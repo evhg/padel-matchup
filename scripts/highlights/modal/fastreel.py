@@ -89,6 +89,10 @@ PY = ['numpy==2.4.6', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'opencv-pyth
       'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1']
 base = modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0').pip_install(*PY)
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
+# The serve reader (serve_reader.py): a model reads where each clip's serve is; the key is the Modal secret
+# "anthropic-secret", and only this function holds it.
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg').pip_install('anthropic==2.14.0')
+                .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
 sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'nodejs')
@@ -323,6 +327,16 @@ def players(W, req, answer):
     times['who'], log = sh(['python', '-u', f'{H}/who.py', f'{M}/request.json', answer], env=dict(env, GALLERY=gal, CLEAN=f'{W}/clean4k.mp4'))
     vol.commit()
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
+
+
+@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('anthropic-secret')], cpu=2, memory=2048, timeout=1800, max_containers=6)
+def read_serve(job):
+    """One clip's serve, read from the picture (serve_reader.py). Six clips at a time; a reel's clips are 12 at most and a
+    clip's reader 14 sheets at most, so a reel costs about $2 and never much over $4."""
+    import sys; sys.path.insert(0, '/root/hl'); import serve_reader
+    pid, video, a, b, last_t = job
+    r = serve_reader.read_clip(video, a, b, last_t)
+    return pid, r
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800, max_containers=16)
@@ -633,6 +647,16 @@ def run_make(req):
     env.update(CHEERS=f'{ASSETS}/cheers', ENDCARD=f'{ASSETS}/endcard/feedback.png')
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
+    if whole:       # each clip opens on its serve, read from the picture (serve_reader.py); a clip with no sure answer keeps its opening
+        import sys; sys.path.insert(0, '/root/hl'); import serve_reader
+        pts = json.load(open(f'{M}/points.json')); win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
+        jobs = [(p['id'], f'{W}/proxy.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
+                for p in pts['points'] if isinstance(p, dict) and 'id' in p and int(p['id'][1:]) in win]
+        got = dict(read_serve.map(jobs)) if jobs else {}
+        moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
+        json.dump(pts, open(f'{M}/points.json', 'w'), indent=1)
+        clock['serves'] = {'read': len(got), 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values())}
+        print('serves', clock['serves'], flush=True)
     if not CH['numbers']:       # the card of numbers (reel_points.py "card"): fast_points.py writes none yet, and none goes in
         pts = json.load(open(f'{M}/points.json')); pts.pop('card', None); json.dump(pts, open(f'{M}/points.json', 'w'), indent=1)
     score = None
