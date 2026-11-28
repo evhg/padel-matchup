@@ -446,6 +446,11 @@ learning can be a test, a gate step or a script, make it one and put the story i
   took the knocks and bounces before the serve as the rally, and two clips opened 7 to 9 s early, which
   is worse. Shorter no-flight pauses moved serves to the end of the rally (the bounces before a serve
   are flights to the ball tracker). The serve needs a detector from the picture; no lead fixes it.
+  What finally worked (same day, same marks): a model that reads the clip in steps (scan, zoom, check
+  the receiver plays the ball), `serve_reader.py`, at $0.15 a clip on Opus; one sheet per moment to
+  Haiku or Sonnet was wrong most of the time, and a stepwise Sonnet quit after three sheets. The
+  marks themselves were wrong twice (a feed taken as a serve, a serve out of the picture missed):
+  check a surprising disagreement in the frames before you trust either side.
 - **"Everybody was told" means everybody with an address.** Erik asked twice in one hour why the
   players got no email for his match. The match's notices all ran through `participantsWithEmail`,
   and six of the fifty-six people in the database have an address at all — so "the line-up is
