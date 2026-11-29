@@ -1836,6 +1836,14 @@ linked and four have an email address.
    - The owner asks the players for a second iPhone on the side fence at three or four filmed matches
      (option A). Nothing in the app asks for it.
 
+   The films for training: the two whole 4K 60 fps films of 13 and 24 November 2026 give about 360
+   serves, enough for round 1. The target is 10 films (about 1,800 serves), and two of them stay out
+   of training for the test. Variety counts more than count: films from 3 or 4 courts, with one test
+   film from a court that training never saw; other players beside the usual group; daylight and
+   evening light. Keep the iPhone settings (4K, 60 fps) and the place behind the back glass. Type the
+   set scores of every film in Kicksmash, for step 5. The 1080p 30 fps film helps the sound models
+   only.
+
    Still open: an Apple Watch recorder for steps 2 and 6, which needs an Apple developer account.
    That decision comes after step 1.
 6. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
