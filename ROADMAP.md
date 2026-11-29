@@ -1859,7 +1859,55 @@ linked and four have an email address.
 
    Still open: an Apple Watch recorder for steps 2 and 6, which needs an Apple developer account.
    That decision comes after step 1.
-6. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
+
+   To redo at 4K (standing order 12; found on 29 November 2026). Most tests of who won a point read
+   the 1080p proxy in frames of 480 px, so their verdicts are no evidence. In order:
+   1. Who won the point on native 4K crops: set 3 of match 2, 44 points a player confirmed, against
+      the same moments at 1080p (running on Roteo on 29 November 2026).
+   2. If 4K lifts the winners well above the old 70%: the running score of that set again, the 4K
+      reader into `score_engine.py`. Then step 5 moves up, before step 4.
+   3. `winner.py` with poses at 10 frames a second, 6–8 s after the point, and the far feet from 4K.
+   4. The serve tests with cheaper models (Haiku, Sonnet) on sharp 4K crops.
+   5. Distance run and the fastest shot with the far feet from 4K (the far error is the proxy's).
+   6. The shot counter with the 4K 60 fps ball (the ball is not invisible there).
+   7. The ranking in `docs/research/padel-video-analysis.md`, which puts the point score last on
+      the old 70–79%.
+6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
+   for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
+   results). The scripts are in the session's scratchpad (`bench/`); move them into the repository
+   before the article.
+
+   Found so far:
+   - Both answer as `claude-opus-5-5`. On identical bytes (24 frozen requests, 5 times each),
+     Roteo agreed with Anthropic (21 of 39 pairs) about as often as Anthropic with itself (45%).
+     One call takes about the same time (median 10–11 s).
+   - Roteo bills exactly 24 more input tokens than Anthropic for the same bytes, every time.
+     Something adds text to each request. Ask Roteo what.
+   - At 8 requests at a time, 81 of 120 Roteo requests got 429 "Too many requests". The reader
+     passed only because the SDK retried quietly, which also made a clip three times slower.
+   - Roteo refuses a body over about 4.5 MB (3.5 MB passes, 5.3 MB gets 413), and refuses any user
+     agent but Claude Code's until its fix (about 13 December 2026). Anthropic takes 32 MB.
+   - The production reader on the 24 marked clips: Roteo 11 right, 3 wrong; Anthropic 11 right,
+     3 wrong. The cost is about 76% less on Roteo (an estimate from its price list).
+
+   Still to do:
+   1. The byte-for-byte test again, with the same retry rule for both (wait as `retry-after` says).
+   2. The rate-limit curve: 1, 2, 4 and 8 requests at a time; 429s and the wait.
+   3. What adds the 24 tokens: Roteo's answer, in writing.
+   4. The real bill: the Roteo wallet on the blockchain against the estimates, and Anthropic's cost
+      report.
+   5. An uptime probe every 15 minutes for 4 weeks (Haiku 5.5 and Opus 5.5 on both).
+   6. Streaming: the time to the first token.
+   7. Large requests up to each limit, and long context.
+   8. The agent replay: the reader's exact conversations, turn by turn, to both services.
+   9. Claude Code on 5–10 fixed coding tasks, through both.
+   10. Prompt-cache billing: writes (2x for 1 hour on Roteo) and reads, over an agent loop.
+   11. The same tests with identical headers, after Roteo's user-agent fix.
+   12. Roteo's data handling and terms, in writing.
+   Rules for the article: the metrics before the first run; the same code and bytes for both; list
+   price on both; the test code and raw logs published; say that we know Roteo's founders and that
+   nobody paid; Roteo sees the results one week before they are published.
+7. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
    "Telegram crew group now, Meta clock starts today". A business cannot join a group that somebody
    else made. Meta's Groups API lets the business make its own group, and players join it by an
    invite link. The API needs an Official Business Account. It allows 8 people at most and no edit
