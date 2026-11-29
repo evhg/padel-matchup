@@ -78,4 +78,19 @@ try:
 finally:
     sr._read_with = keep
 
+# Roteo carries its user agent and its body limit; Anthropic carries neither
+ro, an = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
+check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY, ro)
+check(an['headers'] == {} and an['max_body'] is None, an)
+
+# the sheet budget: no limit, no cap; the budget shrinks as sheets are sent; every turn fits under the limit
+check(sr.sheet_cap(None, 10**7, 13) is None, 'no limit, no cap')
+first = sr.sheet_cap(3_300_000, 0, 0)
+check(first == int((3_300_000 - 300_000) / 14 * 3 / 4), first)
+sent = 0
+for calls in range(sr.MAX_SHEETS):          # each sheet uses its whole cap: the last request still fits
+    sent += sr.sheet_cap(3_300_000, sent, calls) * 4 / 3
+check(sent <= 3_300_000 - 300_000 + 1, f'all sheets {sent:.0f} bytes of base64')
+check(sr.sheet_cap(3_300_000, 3_100_000, 13) == 0, 'no room: zero')
+
 print('ok', CHECKS, 'checks')
