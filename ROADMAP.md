@@ -1776,8 +1776,76 @@ linked and four have an email address.
    when. No payment passes through Kicksmash. This one waits for the owner, because a hold is a
    promise to a person about a physical thing, and the cancellation rule is the club's policy rather
    than ours to invent.
-5. **Performance analytics by integration.** Shots, positioning and workload from smartwatch and camera
-   integrations, with the player's consent. A match will carry sensor sessions.
+5. **The full reel at the v8 standard: serve, best rallies, running score, statistics.** Written on
+   29 November 2026 from the open-source research in `docs/research/padel-video-analysis.md`. The
+   owner's order of 29 November 2026:
+   - Every clip starts on the serve.
+   - The rallies that the reel selects are long, very exciting, or funny with audible laughter or
+     celebration. This is the baseline for the fast reel.
+   - The full reel also gets a running score, match statistics and player statistics.
+   - The only automatic input is the iPhone film (4K, 60 fps, behind the near back glass).
+   - Other tools are for training and checks only: a second iPhone on the side fence, the fence
+     recorders, an Apple Watch, a racket sensor, a radar gun, hand labels and public datasets.
+   - Taps on a phone or a watch during play are never an input.
+
+   What is built: the sound finds the rallies. The Opus frame reader (`scripts/highlights/serve_reader.py`)
+   moves the opening of each full-reel clip to the serve. The reader costs about $0.15 a clip, and it
+   found 4 of 6 serves right and none wrong. `score_engine.py` decodes the games from the typed set
+   scores. No open project has a decoder like it. No running score is shown yet.
+
+   The limit: a correct score on screen needs the point winner right in about 98% of points. Today
+   `winner.py` is right in 61%, and general video models are at chance (46–57% in tennis). So the
+   games come first, and the point score comes last. The ranked steps, each measured on films that
+   training did not use:
+   1. **Serve spotter.** Fine-tune E2E-Spot (BSD-3) at 60 fps with RTMPose skeletons and the sound.
+      Train it on about 1,800 serves from 10 films: the Opus reader pre-labels them, and a person
+      confirms each one. Target: recall 98% and precision 99% within ±3 frames, on 300 or more serves.
+      Then the fast reel and the full reel open on the serve. The reader cost leaves the $2 budget of a
+      reel, and the score engine gets every serve and the side of every point.
+   2. **Point list and fast-reel ranker.** A point is a serve plus a dead ball, and its length is the
+      count of hits between them. A phone-only hit model and a reaction model learn from the fence
+      recorders and an Apple Watch. A laugh counts only in the 0–6 s after the point, near the level
+      of our own hits, and with a reaction in the picture. Target: 5 of 6 reel clips rated 3 or more
+      of 5 by the owner or a builder, never by players.
+   3. **Court, the four players and movement statistics.** A court-point model and smoothed foot
+      tracks, with a second iPhone on the side fence as the truth. Target: feet within 30 cm on the
+      near half and 60 cm on the far half, distance within 5%, no swap of identity in a match.
+   4. **The far-end ball and how each point ended.** WASB or TrackNetV3 (MIT) at 60 fps, plus a
+      classifier for net, out, glass, second bounce and winner. Target: ball F1 0.9 near and 0.8
+      far, end type right in 90%. Measure the GPU cost against the $2 budget first.
+   5. **Running score and match statistics.** A phone-only point-winner model, decoded by
+      `score_engine.py`. Show the games when every game passes the margin gate. Show point scores
+      only at 95% a point on held-out films, and a full point-by-point score only at 98%.
+   6. **Hits and shot types for each player.** The sound gives the hit, the nearest player gives the
+      hitter, and BST (MIT) gives the stroke of the near pair. Apple Watch labels are the truth.
+   7. **Ball speed and the fastest shot.** A physics fit, checked against a radar gun. Show only
+      near-side shots that are within 10% of the radar.
+   8. **New cards and edits.** Player of the match, the longest point, distance run, time in no
+      man's land, the quickest reaction, a bloopers clip, a clutch clip, 2x slow motion from 60 fps.
+
+   Licences: Ultralytics YOLO and every model trained with it are AGPL-3.0, so do not use them. The
+   padel repositories `lmrt0572/padel-analysis` (AGPL-3.0) and Padex (GPL-3.0) are ideas only, never
+   code. PadelVic is for research only. The Ghent hit-sound set needs a licence from its authors.
+   PadelTracker100 (CC BY 4.0) needs attribution only.
+
+   The owner's decisions of 29 November 2026:
+   - The Anthropic API limit goes to $40 a month (option A).
+   - The labels grow in rounds (option A). The reader pre-labels 300 serves, a session confirms them
+     in the frames, and a first spotter is trained. The spotter then labels the rest, and the reader
+     checks only the serves that the spotter is unsure of. The total is about $60–80, not $270.
+   - The owner asks the players for a second iPhone on the side fence at three or four filmed matches
+     (option A). Nothing in the app asks for it.
+
+   The films for training: the two whole 4K 60 fps films of 13 and 24 November 2026 give about 360
+   serves, enough for round 1. The target is 10 films (about 1,800 serves), and two of them stay out
+   of training for the test. Variety counts more than count: films from 3 or 4 courts, with one test
+   film from a court that training never saw; other players beside the usual group; daylight and
+   evening light. Keep the iPhone settings (4K, 60 fps) and the place behind the back glass. Type the
+   set scores of every film in Kicksmash, for step 5. The 1080p 30 fps film helps the sound models
+   only.
+
+   Still open: an Apple Watch recorder for steps 2 and 6, which needs an Apple developer account.
+   That decision comes after step 1.
 6. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
    "Telegram crew group now, Meta clock starts today". A business cannot join a group that somebody
    else made. Meta's Groups API lets the business make its own group, and players join it by an
