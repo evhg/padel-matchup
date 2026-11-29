@@ -6,7 +6,10 @@ moment to a small model was wrong most of the time. A reader that scans the clip
 and checks that the receiver plays the ball found 4 of 6 serves right and none wrong, at $0.15 a clip (Opus, effort
 medium); where it is not sure it says nothing, and the clip keeps the sound's opening.
 
-`read_clip` asks the model (the key is the Modal secret "anthropic-secret"); `apply_serves` is pure: it moves a clip's
+`read_clip` asks the model through Roteo first (the owner, 29 November 2026: "use roteo API instead but keep an eye out
+on reliability"; the key is the Modal secret "roteo-secret") and through Anthropic when Roteo gives no answer (the Modal
+secret "anthropic-secret"). Each answer names the provider that gave it and the failures before it, so the reel's clock
+shows how reliable each one is. `apply_serves` is pure: it moves a clip's
 opening to SERVE_LEAD before the serve the reader found, when the serve is inside the clip and at least BEFORE_LAST
 before the point's last shot.
 """
@@ -56,33 +59,93 @@ TOOLS = [
                       'required': ['serve_t', 'end', 'confidence', 'why'], 'additionalProperties': False}},
 ]
 PRICE = {'claude-opus-5-5': (4.0, 20.0, 5.0, 0.20), 'claude-sonnet-5-5': (2.0, 10.0, 2.5, 0.10)}      # $ per 1M: in, out, cache write, cache read
+# Roteo's prices (its live list, 29 November 2026): a cache write costs twice the input; the cache read of Opus 5.5 is
+# not listed, so it is taken as a tenth of the input, as at Anthropic. Check it against the wallet after a run.
+ROTEO_PRICE = {'claude-opus-5-5': (0.65, 3.10, 1.30, 0.065), 'claude-sonnet-5-5': (0.35, 1.55, 0.70, 0.035)}
+ROTEO_URL = 'https://api.roteo.ai'
+# Roteo's gateway answers 403 "This gateway currently supports Claude Code only." to any other user agent, its own SDK
+# example included: a leftover check, not a rule. Its developer asked us on 29 November 2026 to send a Claude Code user
+# agent until the fix, about two weeks later. Take this out when a request without it answers 200.
+ROTEO_USER_AGENT = 'claude-cli/2.1.251 (external, cli)'
+# Roteo refuses a request body over about 4.5 MB (413; 3.5 MB passes, 5.3 MB does not, 29 November 2026). The reader
+# sends every sheet again in each turn, so on Roteo each sheet gets a share of this budget (see sheet_cap).
+ROTEO_MAX_BODY = 3_300_000
+QUALITIES = (5, 8, 11, 14, 17, 20, 23, 26, 29, 31)     # ffmpeg -q:v, best first
+# Roteo answers 429 with a retry-after of 1 to 3 s from about 2 requests at a time (29 November 2026: 24 of 24 passed
+# one at a time, 16 of 24 two at a time, 6 of 24 four at a time). The SDK waits as retry-after says; more retries let
+# a busy minute pass instead of handing the clip to Anthropic.
+ROTEO_RETRIES = 8
 
 
-def sheet(video, t, dur, fps, view, out):
+def providers(env=None):
+    """The providers to ask, in order: Roteo when its key is set, then Anthropic when its key is set. Pure."""
+    env = os.environ if env is None else env; out = []
+    if env.get('ROTEO_API_KEY'): out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
+                                             'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
+    if env.get('ANTHROPIC_API_KEY'): out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
+                                                 'headers': {}, 'max_body': None, 'retries': 2})
+    return out
+
+
+def sheet_cap(max_body, sent, calls):
+    """The most bytes the next sheet's JPEG may take, so that every later turn still fits under max_body; None means no
+    limit. `sent`: base64 bytes of the sheets already in the conversation; `calls`: sheets so far. The next sheet and all
+    later ones share what is left (0.3 MB kept for the text), and base64 makes a file 4/3 larger. Pure."""
+    if not max_body: return None
+    left = max_body - 300_000 - sent
+    return max(0, int(left / max(1, MAX_SHEETS - calls) * 3 / 4))
+
+
+def sheet(video, t, dur, fps, view, out, max_bytes=None):
+    """One sheet of frames as a JPEG at `out`: quality 5, or the best quality under max_bytes."""
     fps = max(0.5, min(float(fps), 15.0)); n = max(1, min(24, int(float(dur) * fps))); cols = 6 if n > 12 else 4; rows = -(-n // cols)
     lab = "drawtext=text='%{eif\\:(t+" + f"{max(0.0, float(t)):g}" + ")*100\\:d}':x=5:y=5:fontsize=22:fontcolor=yellow:box=1:boxcolor=black"
     r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, float(t)):g}', '-i', video, '-t', f'{n / fps + 0.05:g}', '-vf',
-                        f"fps={fps:g},{VIEWS.get(view, VIEWS['full'])},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', '5', out], capture_output=True, text=True)
+                        f"fps={fps:g},{VIEWS.get(view, VIEWS['full'])},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', str(QUALITIES[0]), out], capture_output=True, text=True)
+    if max_bytes and os.path.exists(out) and os.path.getsize(out) > max_bytes:
+        # too big: encode the sheet image again at lower qualities; the video is decoded only once (a decode per try made
+        # a clip three times slower, 29 November 2026)
+        src = out + '.best.jpg'; os.replace(out, src)
+        for q in QUALITIES[1:]:
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-q:v', str(q), out], capture_output=True)
+            if os.path.exists(out) and os.path.getsize(out) <= max_bytes: break
+        os.remove(src)
     return n, r.stderr[-300:]
 
 
-def read_clip(video, a, b, last_t, model=MODEL, effort=EFFORT, tmp='/tmp/serve-sheet.jpg'):
-    """One clip: the reader's answer (or None) and what it cost. Never raises: a failed call is no answer."""
+def read_clip(video, a, b, last_t, model=MODEL, effort=EFFORT, tmp='/tmp/serve-sheet.jpg', env=None):
+    """One clip: the reader's answer (or None), what it cost, the provider that answered and the failures before it.
+    Never raises. A provider that gives no answer (an error, no network, an empty wallet) hands the clip to the next one,
+    which starts the clip again; with no provider left the clip keeps the sound's opening."""
+    failures = []; spent = 0.0; sheets = 0
+    for prov in providers(env):
+        r = _read_with(prov, video, a, b, last_t, model, effort, tmp, env)
+        spent += r['cost']; sheets += r['sheets']
+        if r['error'] is None:          # the provider worked, even when the model found no answer
+            return {**r, 'cost': round(spent, 4), 'sheets': sheets, 'provider': prov['name'], 'failures': failures}
+        failures.append({'provider': prov['name'], 'error': r['error']})
+    return {'result': None, 'sheets': sheets, 'usage': None, 'cost': round(spent, 4), 'provider': None, 'failures': failures}
+
+
+def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
     import anthropic
+    env = os.environ if env is None else env
     task = (f"The clip runs from {a:.2f} s to {b:.2f} s. The point it shows ends with its last shot at about {last_t:.2f} s. "
             "Find the serve that starts this point, or say the clip has none.")
-    msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None
+    msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None; error = None; sent = 0
     try:
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
+                                     **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(MAX_SHEETS + 3):
             r = None
             for k in range(4):
                 try:
                     r = client.messages.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
                                                output_config={'effort': effort}, cache_control={'type': 'ephemeral'}); break
-                except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError):
-                    time.sleep(15 * (k + 1))
+                except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
+                    error = f'{type(e).__name__}'; time.sleep(15 * (k + 1))
             if r is None: break
+            error = None            # a retry that came through clears the error before it
             u = r.usage; use['in'] += u.input_tokens; use['out'] += u.output_tokens
             use['cw'] += u.cache_creation_input_tokens or 0; use['cr'] += u.cache_read_input_tokens or 0
             msgs.append({'role': 'assistant', 'content': r.content})
@@ -97,19 +160,23 @@ def read_clip(video, a, b, last_t, model=MODEL, effort=EFFORT, tmp='/tmp/serve-s
                 calls += 1
                 if calls > MAX_SHEETS:
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
-                n, err = sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp)
+                cap = sheet_cap(prov['max_body'], sent, calls - 1)
+                if cap is not None and cap < 60_000:      # no room left for a readable sheet under the provider's limit
+                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
+                n, err = sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp, max_bytes=cap)
                 if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:
-                    data = base64.standard_b64encode(open(tmp, 'rb').read()).decode(); os.remove(tmp)
+                    data = base64.standard_b64encode(open(tmp, 'rb').read()).decode(); os.remove(tmp); sent += len(data)
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': [
                         {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}}, {'type': 'text', 'text': f'{n} frames'}]})
                 else: out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': f'no frames: {err}', 'is_error': True})
             msgs.append({'role': 'user', 'content': out})
             if result is not None: break
-    except Exception as e:          # no key, no network: the clip keeps the sound's opening
-        print('serve reader failed:', type(e).__name__, str(e)[:200], flush=True)
-    pin, pout, pcw, pcr = PRICE.get(model, PRICE[MODEL])
+    except Exception as e:          # an error, an empty wallet, no network: the next provider gets the clip
+        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
+        print('serve reader failed on', prov['name'], error, flush=True)
+    table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
-    return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4)}
+    return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4), 'error': error if result is None else None, 'image_mb': round(sent / 1e6, 2)}
 
 
 def apply_serves(points, windows, answers):

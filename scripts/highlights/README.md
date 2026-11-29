@@ -1089,3 +1089,17 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   the candidates with their three weakest tests: look at it after a change of a weight.
 - **Look at the frames.** Every fault above was found on a sheet of frames, after the numbers looked good
   (99% on held-out seeds while the far names were close to random).
+- **Say what the model saw before you say what it cannot do** (CLAUDE.md order 12, 29 November 2026). The serve
+  reader, the six readers of the point log, the running-score trial and the one-sheet serve trials all read the
+  1920×1080, 30 fps proxy in frames of 480 px (a sheet of 2880 px, which the API shrinks to 2576). The film is
+  3840×2160 at 60 fps. Their verdicts ("winners 7 in 10", "a running score from frames is not possible", "a small
+  model cannot find a serve") were taken as limits; they were limits of the input. A detail check reads native-pixel
+  crops of the camera file, each image at most 2576 px on the long side.
+- **Two pictures are not a test of resolution.** Native 4K and 1080p crops of the same regions, two images a point
+  (the far half at four moments, the near half at one), gave 23 of 44 winners in both arms and no answer with a
+  confidence of 0.8: five moments do not show how a point ended. A test of resolution needs the moments too.
+- **Roteo is the same model with three limits** (`serve_reader.py`, 29 November 2026): a body over about 4.5 MB gets
+  413 (so each sheet gets a byte budget, `sheet_cap`); 429 with a retry-after of 1 to 3 s from about two requests at a
+  time (so two clips at a time and eight retries); any user agent but Claude Code's gets 403 until its fix. On the same
+  bytes it bills 24 input tokens more than Anthropic. On the 24 marked clips it read as well as Anthropic (11 right,
+  3 wrong each), at about a quarter of the cost.
