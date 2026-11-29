@@ -56,6 +56,13 @@ rather than rediscovering it.
     put in through the secure form, never in the chat. Claude looks at each post before it goes out and
     posts only A+ content (order 10). The owner gets one summary a day: what was posted, where, and what
     waits. The owner, 25 November 2026: "A, you approve each post at first but send me a daily summary."
+12. **4K is the minimum for a call on the ball.** Whether a ball was in, on or out of a line, and so who
+    won a point, needs the full 4K frame of the film (3840×2160, 60 fps). A proxy, a downscaled sheet or a
+    soft JPEG cannot decide it, and a result from one is no evidence that the call is impossible. Before
+    any picture test, say the resolution, the frame rate and the JPEG quality that the model or the
+    detector really got. The owner, 29 November 2026: "without the full 4k resolution, you cannot
+    determine if a ball was in/on/out the line accurately. 4k is the minimum resolution needed to have
+    a reliable decisions."
 
 ## The one habit underneath all of it
 
