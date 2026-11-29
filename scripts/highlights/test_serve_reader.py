@@ -80,7 +80,7 @@ finally:
 
 # Roteo carries its user agent and its body limit; Anthropic carries neither
 ro, an = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
-check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY, ro)
+check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY and ro['retries'] == sr.ROTEO_RETRIES, ro)
 check(an['headers'] == {} and an['max_body'] is None, an)
 
 # the sheet budget: no limit, no cap; the budget shrinks as sheets are sent; every turn fits under the limit

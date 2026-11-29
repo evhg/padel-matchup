@@ -329,9 +329,10 @@ def players(W, req, answer):
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
 
 
-@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=2, memory=2048, timeout=1800, max_containers=6)
+@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=2, memory=2048, timeout=1800, max_containers=2)
 def read_serve(job):
-    """One clip's serve, read from the picture (serve_reader.py). Six clips at a time; a reel's clips are 12 at most and a
+    """One clip's serve, read from the picture (serve_reader.py). Two clips at a time, Roteo's rate limit (serve_reader.py,
+    ROTEO_RETRIES); a reel's clips are 12 at most and a
     clip's reader 14 sheets at most, so a reel costs about $0.35 through Roteo ($2 through Anthropic)."""
     import sys; sys.path.insert(0, '/root/hl'); import serve_reader
     pid, video, a, b, last_t = job

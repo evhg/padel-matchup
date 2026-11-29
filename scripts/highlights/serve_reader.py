@@ -71,15 +71,19 @@ ROTEO_USER_AGENT = 'claude-cli/2.1.251 (external, cli)'
 # sends every sheet again in each turn, so on Roteo each sheet gets a share of this budget (see sheet_cap).
 ROTEO_MAX_BODY = 3_300_000
 QUALITIES = (5, 8, 11, 14, 17, 20, 23, 26, 29, 31)     # ffmpeg -q:v, best first
+# Roteo answers 429 with a retry-after of 1 to 3 s from about 2 requests at a time (29 November 2026: 24 of 24 passed
+# one at a time, 16 of 24 two at a time, 6 of 24 four at a time). The SDK waits as retry-after says; more retries let
+# a busy minute pass instead of handing the clip to Anthropic.
+ROTEO_RETRIES = 8
 
 
 def providers(env=None):
     """The providers to ask, in order: Roteo when its key is set, then Anthropic when its key is set. Pure."""
     env = os.environ if env is None else env; out = []
     if env.get('ROTEO_API_KEY'): out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
-                                             'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY})
+                                             'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
     if env.get('ANTHROPIC_API_KEY'): out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
-                                                 'headers': {}, 'max_body': None})
+                                                 'headers': {}, 'max_body': None, 'retries': 2})
     return out
 
 
@@ -130,7 +134,7 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
             "Find the serve that starts this point, or say the clip has none.")
     msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None; error = None; sent = 0
     try:
-        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None,
+        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(MAX_SHEETS + 3):
             r = None
