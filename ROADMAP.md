@@ -1828,9 +1828,16 @@ linked and four have an email address.
    code. PadelVic is for research only. The Ghent hit-sound set needs a licence from its authors.
    PadelTracker100 (CC BY 4.0) needs attribution only.
 
-   Waiting for the owner: the Anthropic API usage limit, which step 1 needs for the pre-labels. Later,
-   a second iPhone on the side fence at a few filmed matches (steps 3 to 5) and an Apple Watch
-   recorder (steps 2 and 6).
+   The owner's decisions of 29 November 2026:
+   - The Anthropic API limit goes to $40 a month (option A).
+   - The labels grow in rounds (option A). The reader pre-labels 300 serves, a session confirms them
+     in the frames, and a first spotter is trained. The spotter then labels the rest, and the reader
+     checks only the serves that the spotter is unsure of. The total is about $60–80, not $270.
+   - The owner asks the players for a second iPhone on the side fence at three or four filmed matches
+     (option A). Nothing in the app asks for it.
+
+   Still open: an Apple Watch recorder for steps 2 and 6, which needs an Apple developer account.
+   That decision comes after step 1.
 6. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
    "Telegram crew group now, Meta clock starts today". A business cannot join a group that somebody
    else made. Meta's Groups API lets the business make its own group, and players join it by an
