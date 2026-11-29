@@ -96,13 +96,17 @@ def sheet(video, t, dur, fps, view, out, max_bytes=None):
     """One sheet of frames as a JPEG at `out`: quality 5, or the best quality under max_bytes."""
     fps = max(0.5, min(float(fps), 15.0)); n = max(1, min(24, int(float(dur) * fps))); cols = 6 if n > 12 else 4; rows = -(-n // cols)
     lab = "drawtext=text='%{eif\\:(t+" + f"{max(0.0, float(t)):g}" + ")*100\\:d}':x=5:y=5:fontsize=22:fontcolor=yellow:box=1:boxcolor=black"
-    err = ''
-    for q in (QUALITIES if max_bytes else QUALITIES[:1]):
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, float(t)):g}', '-i', video, '-t', f'{n / fps + 0.05:g}', '-vf',
-                            f"fps={fps:g},{VIEWS.get(view, VIEWS['full'])},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', str(q), out], capture_output=True, text=True)
-        err = r.stderr[-300:]
-        if not max_bytes or (os.path.exists(out) and os.path.getsize(out) <= max_bytes): break
-    return n, err
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, float(t)):g}', '-i', video, '-t', f'{n / fps + 0.05:g}', '-vf',
+                        f"fps={fps:g},{VIEWS.get(view, VIEWS['full'])},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', str(QUALITIES[0]), out], capture_output=True, text=True)
+    if max_bytes and os.path.exists(out) and os.path.getsize(out) > max_bytes:
+        # too big: encode the sheet image again at lower qualities; the video is decoded only once (a decode per try made
+        # a clip three times slower, 29 November 2026)
+        src = out + '.best.jpg'; os.replace(out, src)
+        for q in QUALITIES[1:]:
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-q:v', str(q), out], capture_output=True)
+            if os.path.exists(out) and os.path.getsize(out) <= max_bytes: break
+        os.remove(src)
+    return n, r.stderr[-300:]
 
 
 def read_clip(video, a, b, last_t, model=MODEL, effort=EFFORT, tmp='/tmp/serve-sheet.jpg', env=None):
