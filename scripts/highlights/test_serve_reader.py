@@ -47,4 +47,35 @@ for ans, why in [({'serve_t': None, 'confidence': 0.9}, 'no serve in the clip'),
 p = pts(); sr.apply_serves(p, WIN, {'c7': {'serve_t': 281.0, 'confidence': 0.9}})
 check(p[4]['start_t'] == round(280.68 + 0.05, 2), p[4])
 
+# the providers: Roteo first when its key is set, then Anthropic; none without keys
+names = lambda env: [x['name'] for x in sr.providers(env)]
+check(names({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}) == ['roteo', 'anthropic'], 'Roteo first')
+check(names({'ANTHROPIC_API_KEY': 'k'}) == ['anthropic'], 'Anthropic alone')
+check(names({'ROTEO_API_KEY': ''}) == [], 'an empty key is no key')
+check(sr.providers({'ROTEO_API_KEY': 'k'})[0]['base_url'] == 'https://api.roteo.ai', 'the Roteo address')
+
+# a provider that fails hands the clip to the next; a provider that works but finds no serve does not
+def fake(outcomes):
+    calls = []
+    def run(prov, *args):
+        calls.append(prov['name']); res, err = outcomes[prov['name']]
+        return {'result': res, 'sheets': 5, 'usage': {}, 'cost': 0.02, 'error': err}
+    return run, calls
+both = {'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}
+keep = sr._read_with
+try:
+    sr._read_with, calls = fake({'roteo': (None, 'APIStatusError: 402'), 'anthropic': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
+    r = sr.read_clip('v.mp4', 197.4, 232.1, 227.8, env=both)
+    check(calls == ['roteo', 'anthropic'] and r['provider'] == 'anthropic', r)
+    check(r['failures'] == [{'provider': 'roteo', 'error': 'APIStatusError: 402'}] and r['cost'] == 0.04 and r['sheets'] == 10, r)
+    sr._read_with, calls = fake({'roteo': (None, None), 'anthropic': ({'serve_t': 1.0, 'confidence': 1}, None)})
+    r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
+    check(calls == ['roteo'] and r['provider'] == 'roteo' and r['result'] is None and r['failures'] == [], 'no serve found is an answer')
+    sr._read_with, calls = fake({'roteo': (None, 'APIConnectionError'), 'anthropic': (None, 'APIConnectionError')})
+    r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
+    check(r['result'] is None and r['provider'] is None and len(r['failures']) == 2, 'both down: the clip keeps its opening')
+    check(sr.read_clip('v.mp4', 0, 10, 9, env={})['result'] is None, 'no key: no answer, no error')
+finally:
+    sr._read_with = keep
+
 print('ok', CHECKS, 'checks')
