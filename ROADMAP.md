@@ -1835,8 +1835,9 @@ linked and four have an email address.
      checks only the serves that the spotter is unsure of. The total is about $60–80, not $270.
    - The owner asks the players for a second iPhone on the side fence at three or four filmed matches
      (option A). Nothing in the app asks for it.
-   - Where the second iPhone goes (29 November 2026): on the corner post where a side wall meets the
-     far back wall, 3.5 to 4 m high, above the top of the glass, with the lens through the mesh. From
+   - Where the second iPhone goes (29 November 2026): outside the far corner, where a side wall meets
+     the far back wall, 2.5 m high (the highest place without a ladder), with the lens flat against
+     the glass so that the glass gives no reflection. From
      there one 90-degree view holds the whole court, and the far half (the weak half of the film) is
      close. At the middle of the side fence, no lens holds both back corners of its own side, where
      the servers stand. Settings: 4K, 60 fps, the 0.5x lens, landscape, exposure and focus locked,
