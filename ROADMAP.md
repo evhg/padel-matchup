@@ -1813,6 +1813,12 @@ linked and four have an email address.
    4. **The far-end ball and how each point ended.** WASB or TrackNetV3 (MIT) at 60 fps, plus a
       classifier for net, out, glass, second bounce and winner. Target: ball F1 0.9 near and 0.8
       far, end type right in 90%. Measure the GPU cost against the $2 budget first.
+      The detail comes from the 4K original, never from the proxy (the owner, 29 November 2026: at
+      1080p the ball was too small to call in or out). The serve reader reads the 1920×1080, 30 fps
+      proxy in sheets of 24 frames of 480 px; that is enough for a serve and far too little for a
+      bounce. A detail check uses native-pixel crops of the 4K film at 60 fps around the bounce, the
+      glass or the net: a few sharp images, each at most 2576 px on the long side (the API shrinks a
+      larger one), at high JPEG quality, never the byte budget of `serve_reader.sheet_cap`.
    5. **Running score and match statistics.** A phone-only point-winner model, decoded by
       `score_engine.py`. Show the games when every game passes the margin gate. Show point scores
       only at 95% a point on held-out films, and a full point-by-point score only at 98%.
