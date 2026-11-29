@@ -1784,7 +1784,7 @@ linked and four have an email address.
      celebration. This is the baseline for the fast reel.
    - The full reel also gets a running score, match statistics and player statistics.
    - The only automatic input is the iPhone film (4K, 60 fps, behind the near back glass).
-   - Other tools are for training and checks only: a second iPhone on the side fence, the fence
+   - Other tools are for training and checks only: a second iPhone at the far corner of the court, the fence
      recorders, an Apple Watch, a racket sensor, a radar gun, hand labels and public datasets.
    - Taps on a phone or a watch during play are never an input.
 
@@ -1808,7 +1808,7 @@ linked and four have an email address.
       of our own hits, and with a reaction in the picture. Target: 5 of 6 reel clips rated 3 or more
       of 5 by the owner or a builder, never by players.
    3. **Court, the four players and movement statistics.** A court-point model and smoothed foot
-      tracks, with a second iPhone on the side fence as the truth. Target: feet within 30 cm on the
+      tracks, with a second iPhone at the far corner as the truth. Target: feet within 30 cm on the
       near half and 60 cm on the far half, distance within 5%, no swap of identity in a match.
    4. **The far-end ball and how each point ended.** WASB or TrackNetV3 (MIT) at 60 fps, plus a
       classifier for net, out, glass, second bounce and winner. Target: ball F1 0.9 near and 0.8
@@ -1835,6 +1835,13 @@ linked and four have an email address.
      checks only the serves that the spotter is unsure of. The total is about $60–80, not $270.
    - The owner asks the players for a second iPhone on the side fence at three or four filmed matches
      (option A). Nothing in the app asks for it.
+   - Where the second iPhone goes (29 November 2026): outside the far corner, where a side wall meets
+     the far back wall, 2.5 m high (the highest place without a ladder), with the lens flat against
+     the glass so that the glass gives no reflection. From
+     there one 90-degree view holds the whole court, and the far half (the weak half of the film) is
+     close. At the middle of the side fence, no lens holds both back corners of its own side, where
+     the servers stand. Settings: 4K, 60 fps, the 0.5x lens, landscape, exposure and focus locked,
+     a power bank, and 50 GB free. Start it before the warm-up.
 
    The films for training: the two whole 4K 60 fps films of 13 and 24 November 2026 give about 360
    serves, enough for round 1. The target is 10 films (about 1,800 serves), and two of them stay out
