@@ -1938,8 +1938,7 @@ linked and four have an email address.
      run at 4K with its walls and band, not be patched.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
-   results). The scripts are in the session's scratchpad (`bench/`); move them into the repository
-   before the article.
+   results). The scripts are in `scripts/bench/` (its README lists what each one measures).
 
    Found so far:
    - Both answer as `claude-opus-5-5`. On identical bytes (24 frozen requests, 5 times each),
