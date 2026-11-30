@@ -1793,7 +1793,13 @@ linked and four have an email address.
    real pixels, up to 60 fps, through Roteo. On the 24 marked clips it found the serve time within
    0.05 s in 12 of 20 serves (the 1080p reader: 7), and it gave 14 right answers and 4 wrong ones (the
    1080p reader: 11 and 3). It costs $0.05–0.11 a clip, as Roteo bills it. A wrong answer takes the serve
-   of another point or a later hit: that is the next fault to fix, and the serve finder's target. `score_engine.py` decodes the games from the typed set
+   of another point or a later hit: that is the next fault to fix, and the serve finder's target.
+   Tried on 30 November 2026 and dropped: the sound's hit times and a "last serve" rule in the reader's
+   task (9 right, against 14), and a second short check of each answer (it removed 1 wrong answer and
+   1 right one). The 24 marked clips hold at least two serves that the markers missed, found on real 4K
+   pixels, and a third that is probably missed, so the 144 labels that the Mac confirms at 4K become
+   the test set. The Mac's queue (issue 374): step 5 the point-end reader on the 44 confirmed points,
+   step 6 the 144 serve labels at 4K, step 7 the first serve finder (train on one film, test on the other). `score_engine.py` decodes the games from the typed set
    scores. No open project has a decoder like it. No running score is shown yet.
 
    The limit: a correct score on screen needs the point winner right in about 98% of points. Today
@@ -1916,6 +1922,17 @@ linked and four have an email address.
    | Score engine with the rules of the game | the set scores right | the scores typed in the app |
 
    The 10 films are filmed when the serve finder and the point-end reader pass their targets.
+
+   Measured on 30 November 2026:
+   - 4K decoding: `clean4k.mp4` decodes at three times real speed on 8 Modal CPUs, the far half cut out
+     at real pixels too; a 90-minute film is about 30 CPU-minutes (about $0.20). The camera file itself
+     (HEVC, HDR) needs 200 s for 60 s of film when every frame is turned to normal colour, so analysis
+     reads `clean4k.mp4`, which the reel job makes once.
+   - Court lines: at the far service line one 4K pixel is about 7 cm of court, at the near one under
+     4 mm. A close serve at the far service line cannot be called from this camera at any resolution.
+     The 1080p court fit is about 4 px (1.5 cm) off at the near service line at 4K. A refit on the 4K
+     lines lowers that to 1.5 px but moves the camera to an unlikely height, so the court finder must
+     run at 4K with its walls and band, not be patched.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in the session's scratchpad (`bench/`); move them into the repository
