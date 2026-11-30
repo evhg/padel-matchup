@@ -75,9 +75,11 @@ TOOLS = [
                       'required': ['serve_t', 'end', 'confidence', 'why'], 'additionalProperties': False}},
 ]
 PRICE = {'claude-opus-5-5': (4.0, 20.0, 5.0, 0.20), 'claude-sonnet-5-5': (2.0, 10.0, 2.5, 0.10)}      # $ per 1M: in, out, cache write, cache read
-# Roteo's prices (its live list, 29 November 2026): a cache write costs twice the input; the cache read of Opus 5.5 is
-# not listed, so it is taken as a tenth of the input, as at Anthropic. Check it against the wallet after a run.
-ROTEO_PRICE = {'claude-opus-5-5': (0.65, 3.10, 1.30, 0.065), 'claude-sonnet-5-5': (0.35, 1.55, 0.70, 0.035)}
+# Roteo's prices as it bills them (x-roteo-cost-usd on calls of known size, 30 November 2026): Opus 5.5 input 0.51,
+# output 2.42, cache write 1.01 (twice the input, the same for 5 minutes and 1 hour), cache read 0.039, and at least
+# $0.001 a request (Sonnet: its list price times the same 0.78, not measured). Only an estimate for a call without
+# the header; the reader reports the billed figure.
+ROTEO_PRICE = {'claude-opus-5-5': (0.51, 2.42, 1.01, 0.039), 'claude-sonnet-5-5': (0.27, 1.21, 0.55, 0.021)}
 ROTEO_URL = 'https://api.roteo.ai'
 # Roteo's gateway answers 403 "This gateway currently supports Claude Code only." to any other user agent, its own SDK
 # example included: a leftover check, not a rule. Its developer asked us on 29 November 2026 to send a Claude Code user
