@@ -329,11 +329,12 @@ def players(W, req, answer):
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
 
 
-@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=4, memory=4096, timeout=1800, max_containers=3)
+@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=4, memory=4096, timeout=1800, max_containers=4)
 def read_serve(job):
-    """One clip's serve, read from the 4K film (serve_reader.py; clean4k.mp4, 3840x2160 at 60 fps). Three clips at a
-    time: Roteo allows 60 Claude calls a minute for each account (its developer, 30 November 2026), and a clip makes
-    about 8 calls in a minute; the SDK waits as retry-after says (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
+    """One clip's serve, read from the 4K film (serve_reader.py; clean4k.mp4, 3840x2160 at 60 fps). Four clips at a
+    time: Roteo allows 60 Claude calls a minute for each account (its developer, 30 November 2026), and its rate curve
+    of that day passed 24 of 24 calls at 4 at a time (20 of 24 at 8); the SDK waits as retry-after says
+    (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
     most, a clip's reader 14 sheets at most: about $0.10 a clip through Roteo, as Roteo bills it (x-roteo-cost-usd)."""
     import sys; sys.path.insert(0, '/root/hl'); import serve_reader
     pid, video, a, b, last_t = job

@@ -1972,8 +1972,9 @@ linked and four have an email address.
    - Roteo's changes of 30 November 2026: `media.roteo.ai` takes request bodies up to 32 MB (the same
      key; a request over 4 MB is held in private storage for at most an hour), `api.roteo.ai` stays at
      4 MB, and the rate limits doubled (60 Claude calls a minute for each account).
-   - Rate limit (to-do 2, done): one request at a time, 24 of 24 passed; 2 at a time, 16 of 24; the
-     reel job reads 2 clips at a time and waits as `retry-after` says.
+   - Rate limit (to-do 2, done): on 29 November 2026, one request at a time, 24 of 24 passed; 2 at a
+     time, 16 of 24. After Roteo doubled its limits (30 November 2026): 24 of 24 at 1, 2 and 4 at a time,
+     20 of 24 at 8. The reel job reads 4 clips at a time and waits as `retry-after` says.
 
    Still to do:
    1. The byte-for-byte test again, with the same retry rule for both (wait as `retry-after` says).
