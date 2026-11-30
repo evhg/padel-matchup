@@ -1,0 +1,392 @@
+{
+ "1": {
+  "last": "far",
+  "touch": "net",
+  "returned": null,
+  "sure": "high",
+  "used": "end crop at the net 3635.85-3636.30, wide frame 3635.4",
+  "note": "far right player hits; ball drops on the far side at the net and goes into the net",
+  "dev_check": "right"
+ },
+ "2": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "wide 3660.2-3662.5 (orientation); real crops 3661.62-3662.0 at the near right player, 3661.78-3662.3 at the near left player",
+  "note": "far lob at 3660.2; first bounce at the near right player feet about 3661.72; back glass; second bounce about 3662.2; near left player plays it only at 3662.5",
+  "dev_check": "wrong: the truth says the far shot hit the glass before a bounce (wall_direct); the ball near the near player was coming down from the near back glass"
+ },
+ "3": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "scan 3679-3690 1 s, 3687.2-3688.85 0.15 s; far half crops 1536x480 3687.0-3688.5; far corner crops 3686.2-3686.95",
+  "note": "the far right player chases a soft ball near the far right corner and does not return it; a loose ball lies in that corner",
+  "dev_check": "right"
+ },
+ "4": {
+  "last": "near",
+  "touch": "net",
+  "returned": null,
+  "sure": "medium",
+  "used": "scan 3704.7-3715.7 1 s, 3715.4-3717.05 0.15 s; real crops 3715.5-3716.0 at the net",
+  "note": "near left player lunges and the ball rolls into the net",
+  "dev_check": "wrong: the far overhead went straight to the near back glass at 3715.0 (ball big and blurred at the bottom of the frame); the lunge came after"
+ },
+ "5": {
+  "last": "near",
+  "touch": "net",
+  "returned": null,
+  "sure": "high",
+  "used": "scan 3741.2-3752.2 1 s, 3749.3-3750.95 0.15 s; real crops at the net 3749.8-3750.45",
+  "note": "near left player plays the ball off the back glass into the net (net bulges 3750.15-3750.3)",
+  "dev_check": "right"
+ },
+ "6": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "medium",
+  "used": "scan 3765.3-3776.3 1 s, 3772.6-3774.25 0.15 s; real crops 768x432 at the left side 3773.8-3774.3",
+  "note": "far ball comes down high and reaches the left side fence in the air at 3773.97-3774.05; the near left player does not swing",
+  "dev_check": "right on the winner (A); but the truth note says the near player A0 erred, which contradicts winner A: report as a possible 7th contradiction"
+ },
+ "7": {
+  "last": "near",
+  "touch": null,
+  "returned": null,
+  "sure": "unsure",
+  "used": "scans 3782.3-3793.3 1 s, 3789.0-3792.4 0.15 s; real crops 768x432 at the near left player 3790.45-3790.95",
+  "note": "near left player plays a low ball by the left glass at 3790.79; I did not follow the ball after that",
+  "dev_check": "unsure: the truth says the volley crosses the net slowly and the far pair do not play it (A wins)"
+ },
+ "8": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "medium",
+  "used": "scans 3803.1-3814.1 1 s, 3810.6-3812.25 0.15 s; real crops 768x432 at the near left fence 3811.1-3811.6",
+  "note": "ball seen at the left fence at 3811.355, then on the floor; a bounce above the crop was not ruled out",
+  "dev_check": "wrong: the far overhead bounced deep in the near court (flight.json bounce 0.97, 4.72) and went to the corner; not returned"
+ },
+ "9": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "scan 3816.3-3827.3 1 s; far half 1536x480 at 3824.05-3825.25",
+  "note": "I read the near shot at ~3824.0 as a deep ball the far left player chased and did not return",
+  "dev_check": "winner right (A), question 1 wrong: the note says the far return of serve went into the net; flight.json had a far hitter with a bounce in the far half (12.91)"
+ },
+ "10": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "high",
+  "used": "end flights (near volley 3841.85, bounce far 2.49,18.08); scan 3834-3845 1 s (near pair high-five at 3844)",
+  "note": "near volley at the net bounces deep in the far half; not returned; the near pair high-five",
+  "dev_check": "right"
+ },
+ "11": {
+  "excluded": "truth seen before an answer (kind: not a point)"
+ },
+ "12": {
+  "last": "near",
+  "touch": "floor_out",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (near lob 3901.00 goes straight up; bounce near 4.25,9.53); net crops 640x360 at 3902.45-3902.85 every 3 frames and 3902.55-3904.15 every 12; scan 3904.4-3906.05",
+  "note": "near lob (mishit) comes down steeply and lands just in front of the net on the near side (ball below the net foot at 3902.80), then bounces up over to the far player, who catches it; the ball never crossed",
+  "dev_check": "winner right by chance; Q1 wrong: the far net player hit last after one bounce in the far half, deep to the near-left corner; Q2 wrong (floor_in, not returned). Lesson 11: a steep ball at the net foot: its pixel y cannot tell the side; follow it after the bounce and watch the near pair (one backed into the left corner = play on)"
+ },
+ "13": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (near volley 3932.05); scan 3931.6-3935.2 0.3 s; crops 768x432 at (2300,800) 3932.0-3934.5 every 12 frames",
+  "note": "near pair at the net; near right volley goes into the far half, the ball bounces and runs on to the far right glass; the far player walks back without a swing; the near right player raises her racket. A still ball at the near net foot is a loose ball",
+  "dev_check": "right (winner and Q1)"
+ },
+ "14": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (far serve 3946.00 bounce near 5.09,6.98; second bounce near 5.38,3.55 at 3947.50); scan 3946-3951.4; wide frames 3946.75-3947.3",
+  "note": "short slow serve lands near the net in the near right box and bounces again before the near right receiver reaches it (she plays it after two bounces and sends it back high); the near pair then stand. Possible let (net cord) not checked",
+  "dev_check": "winner right by chance; Q1 wrong: the near return (a lob at 3947.52) was the last hit and flew long onto the far back glass (wall_direct); a far player caught it"
+ },
+ "15": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (far smash 3965.48 from 1.4,12.4 down into the near half; ball comes back out from the near back glass 3965.95-3967.4); scan 3965.3-3968.6 0.3 s",
+  "note": "far left smash bounces in the near half, hits the near back glass and rolls back out toward the net; no near swing; the near pair walk in relaxed",
+  "dev_check": "winner wrong, Q1 right (far hit last), Q2 wrong: the far smash went straight into the near back glass (wall_direct). Afterwards: floor crops 768x432 along its path 3965.50-3965.91 show no bounce"
+ },
+ "16": {
+  "last": "far",
+  "touch": "floor_out",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far back-left shot 3997.93 rises to the top-left corner of the frame); scan 3996.7-4000.0 0.3 s; crops 768x432 at (640,400) 3998.0-3999.0 every 10 frames",
+  "note": "far left player hits from the back; the ball flies high over the left fence (seen at 3998.5 above the fence top, near the hall sign) and leaves the court; the near pair stand, then walk",
+  "dev_check": "winner right, Q1 right; Q2 differs (truth: net, marked probable; I said floor_out from a ball seen above the left fence)"
+ },
+ "17": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (far net smash 4024.98 bounce near 5.09,8.35; ball kicks up to the top of the frame at 4025.5); scan 4024.9-4028.2 0.3 s",
+  "note": "far net player smashes, the ball bounces in the near half and kicks up high out of the frame; the near left player runs in but does not swing; the near pair walk and smile",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "18": {
+  "last": "near",
+  "touch": "net",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far shot 4049.00 to the near right; near right hitter 4049.38 from 7.0,1.6; bounce near 5.33,8.12); net crops 768x432 at (2030,880) 4049.9-4051.0 every 11 frames",
+  "note": "near right player plays the ball off the right glass; it arrives at the net at 4050.45 and is seen at y 994, 65 px BELOW the net foot line there (929): on the near side, so it did not cross; the far net player then juggles a ball",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "19": {
+  "last": "far",
+  "touch": "net",
+  "returned": null,
+  "sure": "high",
+  "used": "end flights (far 7.3,17.8 hitter 4072.15, bounce far 7.56,10.42 = own half); net crops 768x432 at (2350,820) 4072.1-4073.0 every 9 frames",
+  "note": "far net player lunges and volleys at 4072.27; the ball drops into the net mesh and lies at the net foot",
+  "dev_check": "winner right; Q1 differs: truth says the near volley passed and the far player lunged and could not return it (floor_in, not returned). My crops show the ball drop into the net just after his lunge, so he may have touched it"
+ },
+ "20": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (near left overhead 4107.25; ball crosses from far 2317,776 to near right 2947,1290 at 4107.45-4107.62, then to the right edge); scans 4105.9-4109.5 and 4109.5-4112.8 0.3 s",
+  "note": "after a near overhead, a far shot comes back to the near right, bounces at about (3420,1440) and runs to the right glass; no near swing is seen; the near pair stand still from 4108.3; the ball still at the near net foot is loose",
+  "dev_check": "winner right, Q1 right; Q2 differs (truth, marked probable: the far overhead touched the net tape and flew out at the right net post, floor_out; I said floor_in)"
+ },
+ "21": {
+  "last": "near",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far serve 4127.53 to the near left box; near left return 4128.65 to 2035,705); scan 4127.6-4131.2 0.3 s; strips 1536x480 at (2400,700) 4129.0-4130.15 every 12 frames",
+  "note": "the near left return flies deep; at 4129.22 it is still in the air at the height of the far back glass; then it drops near the glass foot and rolls; the far players make no try and one bends to look at it: long onto the back glass",
+  "dev_check": "CONTRADICTION in truth: winner A, but the note says a team A player (same player as the point 19 winner) hit the return into the net on the near side, which gives B. My answer (B, near return long) differs from the recorded winner and also from the note on Q2. Report to the owner; not scored as a plain miss"
+ },
+ "22": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (near right return 4140.3; ball comes down at 2033,611 by 4142.33); scan 4139.8-4143.4 0.3 s; strips 1536x480 4140.35-4140.95, 4142.0-4142.75; crops 640x360 at (2030,660) 4142.30-4142.85 every 4 frames",
+  "note": "near right return is a high lob over the far pair; it comes down at about 4142.5 just in front of the far back glass foot (12 px short of it) and rises again; the far right player half-swings but does not return it",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "23": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (near right lob 4243.60 up to 2035,139; down at 2088,382 by 4244.88); scan 4243.4-4247.0 0.3 s; strips 1536x480 at (2000,640) 4244.75-4246.1 every 13 frames",
+  "note": "near right lob over the far pair; the far right player runs back; the ball comes down near the far back glass at about 4245.4 and is low at his feet; he makes no real swing; the near pair stand and watch, one raises a hand",
+  "dev_check": "winner wrong, Q1 right; Q2 wrong: the lob flew over the far pair straight onto the far back glass (wall_direct)"
+ },
+ "24": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (near left lob return 4254.51; far left overhead 4255.63 toward the near left, path ends at 253,1480); crops 768x432 at (820,960) 4255.98-4256.36 every 4 frames and at (640,1250) 4256.08-4256.58 every 5 frames",
+  "note": "the far left overhead crosses the net close to the left fence and comes down along it in the air; it meets the near left fence at about 4256.33 with no floor bounce seen in either crop",
+  "dev_check": "winner wrong, Q1 right; Q2 wrong: the far smash flew flat down the left side into the near back-left corner, the near player could not return it (floor_in, not returned; truth itself says unclear by sight)"
+ },
+ "25": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (far 4.5,15.7 hitter 4278.75 to the near right; ball back out from the near back glass 4279.77); floor crops 768x432 4279.25-4279.85 every 3 frames; scan 4279.3-4282.6 0.3 s",
+  "note": "far shot bounces at the near right service line (4279.42), goes to the near back glass and comes back low past the near right player; his racket stays low; the ball rolls slowly to the net; he stands with a hand on his mouth",
+  "dev_check": "CONTRADICTION in truth: winner B, but the note says the near team B half-volley (same player as the point 23 lob) rolled along the near floor to the net, which gives A. My answer (A: far shot not returned) agrees with the note, not with the winner. Q1 per note: near hit last (I said far)"
+ },
+ "26": {
+  "last": "near",
+  "touch": "net",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far serve to the near left box; near left return 4292.30 off the left glass); strip 1536x480 at (1700,760) 4292.45-4293.05 every 12 frames; scan 4292.4-4295.4 0.3 s",
+  "note": "the near left return off the side glass is low; at 4292.65 it is at the net tape level by the left post, then drops by the net; the far left player stays in her ready crouch; the near left player walks in with a hand on his face",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "27": {
+  "last": "near",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (far serve to the near right box; near right return lob 4323.58 off the right glass, down at 2391,709 by 4324.77); crops 640x360 at (2400,640) 4324.55-4325.05 every 4 frames",
+  "note": "the near right lob comes down at the base of the far back glass near the right corner (lowest at 4324.83, y 729) and rises; the far right player makes no swing and raises his free hand at once (an out call)",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "28": {
+  "last": "far",
+  "touch": "floor_out",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far 4.8,15.9 hitter 4359.41 to 3807,1046 with no bounce); scan 4359.3-4362.6 0.3 s; crops 768x432 at (3456,980) 4359.70-4360.30 every 6 frames",
+  "note": "the far shot flies high to the right; at 4360.22 it passes the right fence at net height going out of the court; the near right player only watches it; the near left player never moves",
+  "dev_check": "winner wrong, Q1 right; Q2 wrong: the far flat overhead went fast down the near right side past the near player to the wall (truth: winner by the count, bounce not seen). Lesson 15 again: a ball by the side mesh is not proof of out"
+ },
+ "29": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (near left serve 4374.64 to 2166,748; far receiver plays at 4376.10 from 8.5,18.8); net crops 640x360 at (1760,880) 4376.62-4377.15 every 4 frames; scans 4362.5-4374.5 0.8 s and 4376.0-4379.3 0.3 s",
+  "note": "no first serve before it (the players talk until 4372). The far receiver plays the serve late off the back glass; the near net player does not volley the ball but stops it on his racket: the point was already over, so I read a serve winner (the far play was not a valid return). A long first-serve fault is the other reading, but no second serve follows",
+  "dev_check": "winner wrong; Q1 team right (near); Q2 wrong: the near net player volleyed the far return into the net and it dropped at his feet (I read his touch as stopping a dead ball)"
+ },
+ "30": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (far lob 4395.87; near right overhead 4397.49 from 6.4,6.5; ball rises from about 1800,780 in the far half 4397.72-4398.15, comes down again at 1399,788 by 4399.36 with no hitter); scan 4397.2-4400.5 0.3 s",
+  "note": "near right player smashes the far lob near the net; the ball bounces in the far half, kicks up and bounces again with no far swing; the far players chase, the near pair walk back",
+  "dev_check": "right (winner, Q1, Q2)"
+ },
+ "31": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights; scan 4420.4-4423.7 0.3 s; crops 768x432 at (1600,960) 4420.70-4421.10 every 4 frames and at (2250,900) 4421.03-4421.53 every 5; strip 1536x480 at (2850,1250) 4421.55-4422.65",
+  "note": "near left volley at 4420.90 crosses the net; the far right net player volleys it back at 4421.3; it bounces in the near right half near its shadow at 4421.92; the near right player turns after it with his racket down and no swing; then kicks the loose ball",
+  "heldout": true
+ },
+ "32": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (far lob 4445.86 down by the net, bounce near 2.09,9.31; ball kicks up; near left hitter 1.1,8.0 at 4448.96); scan 4445.6-4449.8 0.35 s; strip 1536x480 at (1700,700) 4448.85-4449.85; crops 768x432 at (1450,760) 4449.10-4449.70 every 6 frames and at (1400,850) 4447.30-4448.30",
+  "note": "the far lob drops just over the net on the near left and kicks up; the near left player smashes it from the left fence by the net at about 4448.9; it bounces at the far left player's feet (4449.41) and goes past her; she makes no swing",
+  "heldout": true
+ },
+ "33": {
+  "last": "far",
+  "touch": "net",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (near left shot 4547.74 to 1856,689 at 4548.44; then a path back to 2187,869 at 4549.01); scan 4546.1-4550.0 0.3 s; strip 1536x480 at (2100,760) 4548.40-4549.60; net crops 640x360 at (2150,860) 4548.70-4549.90 every 9 frames",
+  "note": "the near left player plays at 4547.9; the far left player returns it low at about 4548.4; at 4548.70 the ball is above the far floor coming toward the net, it hits the net (the net foot bulges at 4549.16) and rolls along its foot; the far pair stand",
+  "heldout": true
+ },
+ "34": {
+  "last": "near",
+  "touch": "net",
+  "returned": null,
+  "sure": "high",
+  "used": "end flights (near left hitter 1.9,5.9 at 4573.18 to 1529,901); scan 4570.8-4574.4 0.3 s; net crops 768x432 at (1450,860) 4573.35-4574.05 every 7 frames",
+  "note": "the near left player lunges and plays a low ball from the left glass; it flies low below the tape into the net (the net foot bulges at 4573.71) and drops at the net foot",
+  "heldout": true
+ },
+ "35": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (far lob 4588.21 from 5.0,16.6; near right overhead swing 4588.9; path to 3606,730 by 4589.16; ball back into the near court from 3830,1347 at 4589.83); scan 4587.9-4591.2 0.3 s; crops 768x432 at (2750,560) 4588.82-4589.10 every 3 frames, at (3200,640) 4588.98-4589.48 every 5, at (3456,1100) 4589.13-4589.93 every 8",
+  "note": "the near right player swings at the far lob but misses it: the ball passes over her racket with no change of speed or direction (it only grows as it nears the camera); it flies on high and leaves the frame at the right edge at y about 850, above the near floor, so it meets the near right side glass in the air; then drops back into the court. No floor bounce before the side glass",
+  "heldout": true
+ },
+ "36": {
+  "last": "far",
+  "touch": "net",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (far 3.5,15.9 hitter 4616.32; near right 4617.06 path ends at the net 2468,855); scan 4616.3-4619.6 0.3 s; net crops 768x432 at (2480,860) 4617.15-4617.75 every 6 frames and 640x360 at (2500,900) 4617.40-4617.93 every 4",
+  "note": "a far shot comes over the tape level at 4617.25 and drops; it bounces exactly at the net foot line (4617.47) and stays on that line, rolling right; the near right player prepares a forehand and then stops and stands; nobody plays it. Read as a far ball that hit the net and fell on its own side (lesson 11: the side cannot be told from pixels here; the reaction decides)",
+  "heldout": true
+ },
+ "37": {
+  "last": "far",
+  "touch": "net",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far 2.7,16.8 hitter 4632.26, bounce far 4.13,10.24 = own half by the net); net crops 768x432 at (1800,820) 4632.50-4633.10 every 6 frames; scan 4631.5-4634.8 0.3 s",
+  "note": "the far left player hits down; the ball bounces in the far half just behind the net (4632.71) and then bounces about behind the mesh, below the tape, on the far side; it never crosses; the near pair relax and walk",
+  "heldout": true
+ },
+ "38": {
+  "last": "near",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "medium",
+  "used": "end flights (far 8.5,18.3 hitter 4651.74; near left volley 4652.14 rises to 2104,528); scans 4649.0-4653.8 0.4 s and 4652.1-4655.4 0.3 s; crops 768x432 at (2000,720) 4652.10-4652.70, strip 1536x480 4652.75-4653.65, 640x360 at the far back glass (2100,560) 4652.95-4653.45 every 4 frames",
+  "note": "the near left volley pops up high and long; from 4652.96 to 4653.42 it is still high and dim against the far back glass, coming down slowly, beyond the far players; the far right player walks away to the side with no look and no swing; the near volleyer turns away: long onto (or over) the far back glass",
+  "heldout": true
+ },
+ "39": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (far lob 4682.53; near left smash 4683.98 from 2.9,4.3); scan 4683.5-4686.8 0.3 s; strip 1536x480 at (2400,720) 4684.10-4685.10; crops 768x432 at (2150,720) 4684.30-4685.30 every 10 frames",
+  "note": "the near left smash bounces in the far half and reaches the far back glass (ball at the glass foot at 4684.30); it comes off low; the far right player lunges at it but makes no stroke and then turns away; no ball crosses back; the near pair walk back",
+  "heldout": true
+ },
+ "40": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (far serve 4703.43 to the near left; near left return 4704.81; bounce far 3.86,12.44; ball from the far right glass 4705.47-4706.28); scan 4703.4-4706.7 0.3 s; net crops 768x432 at (1500,800) 4704.95-4705.55 every 6 frames",
+  "note": "the near left return crosses low and fast, goes past the feet of the far left net player (who stays in his ready stance with no swing), bounces and runs on to the far right side glass; no far stroke follows",
+  "heldout": true
+ },
+ "41": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (far lob 4728.68 from 2.1,16.0 up out of the frame top); scans 4720.0-4730.4 0.7 s and 4730.3-4733.6 0.3 s; wide frames 4729.2-4730.45",
+  "note": "the far lob goes high over the near pair; the near left player runs back under it watching, with his racket low, and makes no swing; the ball comes down by him at the near back at 4730.2; he then plays with the ball (dead-ball juggling from 4730.6); read as long onto the near back glass. The flights after 4730.45 are dead-ball play",
+  "heldout": true
+ },
+ "42": {
+  "last": "near",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "low",
+  "used": "end flights (near left 4750.50 to 2315,745 in the far half; far right 4752.30 = dead-ball hit); scans 4749.6-4753.2 0.3 s and 4753.2-4757.4 0.35 s; strip 1536x480 at (2300,700) 4750.55-4751.85; crops 768x432 at (2550,760) 4752.30-4753.50, 640x360 at (2750,860) 4753.0-4753.8; wide 4752.7-4753.95",
+  "note": "the near left shot crosses; at 4751.0 it passes the far right player at his hip; he bends but the ball is on the floor behind him at 4751.43; the near pair stand from 4751.4; his later hit at 4752.3 sends the ball back slowly to the near right player, who walks and takes it on her racket (dead ball)",
+  "heldout": true
+ },
+ "43": {
+  "last": "far",
+  "touch": "floor_in",
+  "returned": false,
+  "sure": "medium",
+  "used": "end flights (far 6.7,13.5 overhead 4777.90, bounce near 8.96,7.53, then to 3604,818); scan 4777.6-4780.9 0.3 s; crops 768x432 at (3200,900) 4778.05-4778.65 every 6 frames",
+  "note": "the far overhead bounces in the near right half by the side fence and flies out of the court over the right side fence (at 4778.35 it is beyond the fence); the near pair stand and watch with no swing",
+  "heldout": true
+ },
+ "44": {
+  "last": "far",
+  "touch": "wall_direct",
+  "returned": null,
+  "sure": "low",
+  "used": "end flights (far right lob 4814.26 from 8.2,17.1 up out of the frame top; down at the near right 4815.41-4815.61; ball back from the frame bottom 4816.23); scan 4813.6-4817.2 0.3 s; floor crops 768x432 at (3100,1250) 4815.55-4816.25 every 7 frames and at (3150,1600) 4815.85-4816.25 every 4",
+  "note": "the far lob comes down at the near right, high at 4815.70, and leaves the frame at the bottom (the camera glass); no bounce is seen on the near right floor in two crop sets; it comes back off the near back glass and the near left player catches it in his hand at 4816.6 while the near right player raises her arm: read as long onto the near back glass (comment 17 rule 1)",
+  "heldout": true
+ }
+}
