@@ -1889,6 +1889,8 @@ linked and four have an email address.
      reel job runs alone on rented Modal GPUs and needs an API. Development (fine-tuning, new methods,
      labels): Erik's Mac, through its GitHub issue. Anthropic: only the benchmark of item 6 (and the
      fallback when Roteo fails).
+   - **Fast reels use the 4K serve reader too** (option A), until the trained serve finder replaces it:
+     on the 6 marked fast-reel clips the openings on the serve went from 2 to 4, for about $0.45 a reel.
    - **Fix the building blocks before the 10 films are filmed.** The target is 95% or more, and a
      second iPhone with a low chance of success is not acceptable.
 

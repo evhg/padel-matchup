@@ -650,7 +650,10 @@ def run_make(req):
     env.update(CHEERS=f'{ASSETS}/cheers', ENDCARD=f'{ASSETS}/endcard/feedback.png')
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
-    if whole:       # each clip opens on its serve, read from the 4K film (serve_reader.py); a clip with no sure answer keeps its opening
+    # each clip opens on its serve, read from the 4K film (serve_reader.py); a clip with no sure answer keeps its opening.
+    # Fast reels too: the owner's decision of 30 November 2026 ("A"), until the trained serve finder replaces the reader.
+    # On the 6 marked fast-reel clips the openings that start on the serve went from 2 to 4, for about $0.45 a reel.
+    if True:
         import sys; sys.path.insert(0, '/root/hl'); import serve_reader
         pts = json.load(open(f'{M}/points.json')); win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
         jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
