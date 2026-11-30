@@ -1908,7 +1908,10 @@ linked and four have an email address.
    small 4K crop around the ball at each moment and one narrow question. The structure of the game
    (one server for each game, the serve side after each point) checks the answers. A close call at the
    far line can fall between two frames at 60 fps, so the target is 98% of the points decided and the
-   rest marked "not sure", never 100%.
+   rest marked "not sure", never 100%. The rules are code: `scripts/highlights/point_end.py`.
+   The truth needs a look first: in 6 of the 44 confirmed points of set 3 (2, 3, 4, 15, 24 and 44), the
+   note on how the point ended describes the other team winning. Either the winner or the note is wrong
+   there; the 4K crops decide, and the owner confirms.
 
    **The building blocks, each with its own marked test set, all from the 4K film:**
 
@@ -1958,7 +1961,12 @@ linked and four have an email address.
      about $0.001 a request, so Roteo probably charges a minimum for each request. Confirm with Roteo.
    - Roteo refuses every request when the balance is under 2.00 (402 "Insufficient balance"). On
      30 November 2026 at about 00:30 Bangkok time the wallet reached 1.99 during a label run, and 13
-     clips failed. That is our balance, not an outage; the probe's report counts it apart.
+     clips failed. That is our balance, not an outage: the probe counts a 402 as "balance" (48 of its
+     calls that night), apart from the service's errors.
+   - Roteo's real prices (to-do 10, the Roteo half; calls of known size, 30 November 2026), $ per 1M
+     tokens for Opus 5.5: input 0.51, output 2.42, cache write 1.01 (twice the input, the same for a
+     5-minute and a 1-hour cache), cache read 0.039; Haiku 5.5: input 0.07, cache write 0.14. Every
+     request costs at least $0.001 (a tiny call, and a Haiku answer of 786 tokens, cost exactly that).
    - Each Roteo answer now carries `x-roteo-cost-usd`, the charge of that call (from 30 November 2026).
      On three 4K reader clips it was 78% of the estimate from the price table, so the 20–25% gap
      comes from the price table, not from the work. The reader now reports the billed figure.
