@@ -15,13 +15,27 @@ import features as F
 
 WORK = os.environ.get('SPOT_WORK', os.path.expanduser('~/kicksmash/work'))
 WIN, POS, PEAK, THR = 8.0, 0.1, 1.5, 0.5
+NEG = float(os.environ.get('SPOT_NEG', 0.3))                  # s around a mark the 4K check found not a serve: training negatives
 OFFS = [-30, -20, -15, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3, 5, 7, 10, 15, 20]
 
 
-def labels(film):
-    R = {r['id']: r for r in json.load(open(f'{WORK}/spot/round1.json'))}
-    return [dict(r, film=R[r['id']]['film'], anchor=r['contact_t'] or R[r['id']]['reader_t'])
-            for r in json.load(open(f'{WORK}/spot/round1-confirmed.json')) if R[r['id']]['film'] == film]
+def labels(film, rounds=(1, 2, 3, 4, 5)):
+    """The labels of a film: round 1 (step 6, confirmed) and round 2 (the 4K check of stage 1 marks outside round 1:
+    serves with a contact time, and marks that are not serves, verdict 'no')."""
+    out = []
+    if 1 in rounds:
+        R = {r['id']: r for r in json.load(open(f'{WORK}/spot/round1.json'))}
+        out += [dict(r, film=R[r['id']]['film'], anchor=r['contact_t'] or R[r['id']]['reader_t'], round=1)
+                for r in json.load(open(f'{WORK}/spot/round1-confirmed.json')) if R[r['id']]['film'] == film]
+    import glob
+    for p2 in sorted(glob.glob(f'{WORK}/spot/round[2-9].json')):
+        rd = int(p2[-6])
+        if rd not in rounds: continue
+        for r in json.load(open(p2)):
+            if r['film'] != film: continue
+            if r['verdict'] == 'serve' and r['contact_t']: out.append(dict(r, anchor=r['contact_t'], round=rd))
+            elif r['verdict'] in ('no', 'not_serve'): out.append(dict(r, verdict='no', anchor=r['mark_t'], round=rd))
+    return out
 
 
 def data(film, kind='pooled'):
@@ -33,6 +47,7 @@ def data(film, kind='pooled'):
 def target(t, L):
     y = np.zeros(len(t), int); inwin = np.zeros(len(t), bool)
     for r in L:
+        if r['verdict'] == 'no': inwin |= abs(t - r['anchor']) <= NEG; continue   # a checked mark: a hard negative
         inwin |= abs(t - r['anchor']) <= WIN
         if r['verdict'] == 'serve': y[abs(t - r['contact_t']) <= POS] = 1
     return y, inwin
@@ -53,8 +68,10 @@ def score(t, p, L, thr=THR):
            'marks': len(M)}
     kind = {}
     for m, _ in M:
-        near = [r for r in L if abs(m - r['anchor']) <= WIN]
-        if not near: k = 'outside'
+        no = [r for r in L if r['verdict'] == 'no' and abs(m - r['anchor']) <= 0.5]
+        near = [r for r in L if r['verdict'] != 'no' and abs(m - r['anchor']) <= WIN]
+        if no and not any(r['verdict'] == 'serve' and abs(m - r['contact_t']) <= 0.251 for r in near): k = 'checked_not_serve'
+        elif not near: k = 'outside'
         else:
             r = min(near, key=lambda r: abs(m - r['anchor']))
             k = 'serve_ok' if r['verdict'] == 'serve' and abs(m - r['contact_t']) <= 0.251 else \
