@@ -62,7 +62,10 @@ rather than rediscovering it.
     any picture test, say the resolution, the frame rate and the JPEG quality that the model or the
     detector really got. The owner, 29 November 2026: "without the full 4k resolution, you cannot
     determine if a ball was in/on/out the line accurately. 4k is the minimum resolution needed to have
-    a reliable decisions."
+    a reliable decisions." The API shrinks any picture over 2576 px on its long side, so the real 4K
+    pixels reach a model only as crops of the film that are not shrunk. And no step uses 1080p unless a
+    test proves its result as reliable as the 4K result. The owner, 30 November 2026: "Stop using 1080p,
+    unless you can prove the result is as reliable as using the 4k resolution."
 
 ## The one habit underneath all of it
 

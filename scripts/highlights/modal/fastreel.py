@@ -91,7 +91,7 @@ base = modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install(
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
-reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg').pip_install('anthropic==2.14.0')
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
@@ -329,11 +329,12 @@ def players(W, req, answer):
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
 
 
-@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=2, memory=2048, timeout=1800, max_containers=2)
+@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=4, memory=4096, timeout=1800, max_containers=3)
 def read_serve(job):
-    """One clip's serve, read from the picture (serve_reader.py). Two clips at a time, Roteo's rate limit (serve_reader.py,
-    ROTEO_RETRIES); a reel's clips are 12 at most and a
-    clip's reader 14 sheets at most, so a reel costs about $0.35 through Roteo ($2 through Anthropic)."""
+    """One clip's serve, read from the 4K film (serve_reader.py; clean4k.mp4, 3840x2160 at 60 fps). Three clips at a
+    time: Roteo allows 60 Claude calls a minute for each account (its developer, 30 November 2026), and a clip makes
+    about 8 calls in a minute; the SDK waits as retry-after says (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
+    most, a clip's reader 14 sheets at most: about $0.10 a clip through Roteo, as Roteo bills it (x-roteo-cost-usd)."""
     import sys; sys.path.insert(0, '/root/hl'); import serve_reader
     pid, video, a, b, last_t = job
     r = serve_reader.read_clip(video, a, b, last_t)
@@ -648,10 +649,10 @@ def run_make(req):
     env.update(CHEERS=f'{ASSETS}/cheers', ENDCARD=f'{ASSETS}/endcard/feedback.png')
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
-    if whole:       # each clip opens on its serve, read from the picture (serve_reader.py); a clip with no sure answer keeps its opening
+    if whole:       # each clip opens on its serve, read from the 4K film (serve_reader.py); a clip with no sure answer keeps its opening
         import sys; sys.path.insert(0, '/root/hl'); import serve_reader
         pts = json.load(open(f'{M}/points.json')); win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
-        jobs = [(p['id'], f'{W}/proxy.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
+        jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and int(p['id'][1:]) in win]
         got = dict(read_serve.map(jobs)) if jobs else {}
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})

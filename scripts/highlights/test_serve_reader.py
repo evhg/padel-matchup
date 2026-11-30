@@ -78,19 +78,27 @@ try:
 finally:
     sr._read_with = keep
 
-# Roteo carries its user agent and its body limit; Anthropic carries neither
+# Roteo carries its user agent and its body limit; Anthropic its own larger budget
 ro, an = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
 check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY and ro['retries'] == sr.ROTEO_RETRIES, ro)
-check(an['headers'] == {} and an['max_body'] is None, an)
+check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY, an)
 
-# the sheet budget: no limit, no cap; the budget shrinks as sheets are sent; every turn fits under the limit
-check(sr.sheet_cap(None, 10**7, 13) is None, 'no limit, no cap')
-first = sr.sheet_cap(3_300_000, 0, 0)
-check(first == int((3_300_000 - 300_000) / 14 * 3 / 4), first)
-sent = 0
-for calls in range(sr.MAX_SHEETS):          # each sheet uses its whole cap: the last request still fits
-    sent += sr.sheet_cap(3_300_000, sent, calls) * 4 / 3
-check(sent <= 3_300_000 - 300_000 + 1, f'all sheets {sent:.0f} bytes of base64')
-check(sr.sheet_cap(3_300_000, 3_100_000, 13) == 0, 'no room: zero')
+# the sheets of the 4K film: a box at its real pixels when it fits, shrunk when it does not; the full view at 1/6
+vf, tw, th, cols, rows, cap, note = sr.layout('box', {'x': 1200, 'y': 450, 'w': 640, 'h': 360})
+check(vf == 'crop=640:360:1200:450' and (tw, th, cap) == (640, 360, 16) and 'real pixels' in note, note)
+vf, tw, th, cols, rows, cap, note = sr.layout('box', {'x': 0, 'y': 0, 'w': 3840, 'h': 2160})
+check('scale=' in vf and tw <= 2560 and th <= 1440 and cap == 1 and 'shrunk' in note, note)
+vf, *_ = sr.layout('box', {'x': 3700, 'y': 2100, 'w': 640, 'h': 360})
+check(vf == 'crop=640:360:3200:1800', 'a box past the edge moves inside the frame')
+check(sr.layout('full')[1:6] == (640, 360, 4, 3, 12) and sr.layout('box', None)[5] == 12, 'no box: the full view')
+
+# pruning: the newest sheets that fit the budget keep their images; older ones become text; text stays
+def turn(size): return {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'x', 'content': [
+    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': 'a' * size}}, {'type': 'text', 'text': 'n frames'}]}]}
+msgs = [{'role': 'user', 'content': 'task'}] + [turn(1_000_000) for _ in range(5)]
+check(sr.prune(msgs, 3_000_000) == 3_000_000, 'three sheets fit')
+imgs = [any(c.get('type') == 'image' for c in m['content'][0]['content']) for m in msgs[1:]]
+check(imgs == [False, False, True, True, True], imgs)
+check(msgs[1]['content'][0]['content'][0]['text'].startswith('[this sheet was removed') and msgs[0]['content'] == 'task', 'older sheets become text')
 
 print('ok', CHECKS, 'checks')
