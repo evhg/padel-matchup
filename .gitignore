@@ -44,3 +44,6 @@ packages/*/LICENSE
 
 # Python caches of the reel tools (a Modal run writes one beside the script)
 __pycache__/
+
+# the benchmark scripts write their results here (scripts/bench/README.md)
+bench-out/
