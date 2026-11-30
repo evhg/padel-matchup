@@ -1908,7 +1908,10 @@ linked and four have an email address.
    small 4K crop around the ball at each moment and one narrow question. The structure of the game
    (one server for each game, the serve side after each point) checks the answers. A close call at the
    far line can fall between two frames at 60 fps, so the target is 98% of the points decided and the
-   rest marked "not sure", never 100%.
+   rest marked "not sure", never 100%. The rules are code: `scripts/highlights/point_end.py`.
+   The truth needs a look first: in 6 of the 44 confirmed points of set 3 (2, 3, 4, 15, 24 and 44), the
+   note on how the point ended describes the other team winning. Either the winner or the note is wrong
+   there; the 4K crops decide, and the owner confirms.
 
    **The building blocks, each with its own marked test set, all from the 4K film:**
 
