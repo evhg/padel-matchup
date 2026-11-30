@@ -6,6 +6,12 @@ moment to a small model was wrong most of the time. A reader that scans the clip
 and checks that the receiver plays the ball found 4 of 6 serves right and none wrong, at $0.15 a clip (Opus, effort
 medium); where it is not sure it says nothing, and the clip keeps the sound's opening.
 
+It reads the 4K film (the owner, 30 November 2026: "Stop using 1080p, unless you can prove the result is as reliable
+as using the 4k resolution"). On the 24 marked clips through Roteo, the reader on real 4K pixels at up to 60 fps found
+the serve time within 0.5 s in 16 of 20 serves and within 3 frames (0.05 s) in 12; the same reader on the 1080p
+30 fps proxy, 15 and 7. Right and used: 14 against 11; wrong and used: 4 against 3. Its wrong answers take the serve of
+another point or a later hit, not a blurred contact.
+
 `read_clip` asks the model through Roteo first (the owner, 29 November 2026: "use roteo API instead but keep an eye out
 on reliability"; the key is the Modal secret "roteo-secret") and through Anthropic when Roteo gives no answer (the Modal
 secret "anthropic-secret"). Each answer names the provider that gave it and the failures before it, so the reel's clock
@@ -22,7 +28,6 @@ MIN_SHEETS = 5
 SERVE_LEAD = 1.5        # the clip opens this long before the serve: the bounce and the hit
 BEFORE_LAST = 3.0       # a "serve" this close to the last shot is not the serve of the point
 MIN_CONFIDENCE = 0.5
-VIEWS = {'full': 'scale=480:-2', 'near': 'crop=1920:760:0:320,scale=480:-2', 'far': 'crop=960:360:480:200,scale=480:-2'}
 
 BRIEF = """You find the SERVE that starts the point shown in a clip of a padel doubles match. The video is from one phone
 behind the middle of the NEAR back glass.
@@ -38,12 +43,21 @@ There are ALWAYS four players in a point, two in each half. The far pair is smal
 two players, look at the far half with the "far" view before you decide anything. The far half also holds people of
 other courts behind the glass; the players of this court are inside its lines.
 
-The tool `frames` gives one sheet of up to 24 frames, each labelled with its time in hundredths of a second
-(12345 = 123.45 s). Work like this:
+The video is the 4K film: 3840x2160 pixels, 60 frames a second. The tool `frames` gives one sheet of frames, each
+labelled with its time in hundredths of a second (12345 = 123.45 s). Two views:
+- "full": the whole frame, shrunk to 640x360 (1/6), at most 12 frames a sheet. Thin grid lines mark every 480 pixels
+  of the 4K frame, so you can read positions for a box: the first vertical line is x=480, the first horizontal y=480.
+- "box": a box of the 4K frame that you choose (x, y, w, h in 4K pixels), at its REAL pixels when it fits in
+  2560x1440 (a 640x360 box gives 16 frames a sheet, a 960x540 box 4, a 1280x720 box 2). Use a tight box around the
+  server and the ball to see the contact sharply.
+Only the newest two sheets stay in the conversation; older ones are removed to keep each request small. So after each
+sheet, write down in one or two lines what you saw (times, who stands where, the ball) before you ask for the next.
+Work like this:
 1. Scan the clip from its start to the point's last shot at 1 frame a second ("full" view), to see where play stops and
    starts, and where the players take serve places.
-2. Zoom on the moment just before the rally begins: 5 to 10 frames a second over 2 to 4 s, "near" or "far" view, and
-   find the CONTACT of the serve. Check that the receiver plays the ball after it; if not, it was a feed: look later.
+2. Zoom with a "box" on the server just before the rally begins: 10 to 15 frames a second over 1 to 2 s, then up to 60
+   frames a second over 0.2 to 0.4 s, and find the CONTACT of the serve. Check that the receiver plays the ball after
+   it; if not, it was a feed: look later.
 3. If the clip starts inside a rally that is already running (players already moving and hitting at its first frames,
    with no serve before), the clip has no serve: say so.
 Use at least 5 sheets before you answer, and at most 14. Finish by calling `answer` once."""
@@ -51,8 +65,10 @@ Use at least 5 sheets before you answer, and at most 14. Finish by calling `answ
 TOOLS = [
     {'name': 'frames', 'description': 'A sheet of video frames, each labelled with its time in hundredths of a second.',
      'input_schema': {'type': 'object', 'properties': {'t': {'type': 'number', 'description': 'start, seconds'}, 'dur': {'type': 'number', 'description': 'seconds'},
-                                                       'fps': {'type': 'number', 'description': 'frames a second, 0.5 to 15; 24 frames at most'},
-                                                       'view': {'type': 'string', 'enum': ['full', 'near', 'far']}}, 'required': ['t', 'dur', 'fps', 'view'], 'additionalProperties': False}},
+                                                       'fps': {'type': 'number', 'description': 'frames a second, 0.5 to 60'},
+                                                       'view': {'type': 'string', 'enum': ['full', 'box']},
+                                                       'x': {'type': 'integer'}, 'y': {'type': 'integer'}, 'w': {'type': 'integer'}, 'h': {'type': 'integer'}},
+                      'required': ['t', 'dur', 'fps', 'view'], 'additionalProperties': False}},
     {'name': 'answer', 'description': 'The serve that starts the point shown, or none. Call once, at the end.',
      'input_schema': {'type': 'object', 'properties': {'serve_t': {'type': ['number', 'null'], 'description': 'the contact time in seconds, or null when the clip has no serve'},
                                                        'end': {'type': ['string', 'null'], 'enum': ['near', 'far', None]}, 'confidence': {'type': 'number'}, 'why': {'type': 'string'}},
@@ -67,10 +83,12 @@ ROTEO_URL = 'https://api.roteo.ai'
 # example included: a leftover check, not a rule. Its developer asked us on 29 November 2026 to send a Claude Code user
 # agent until the fix, about two weeks later. Take this out when a request without it answers 200.
 ROTEO_USER_AGENT = 'claude-cli/2.1.251 (external, cli)'
-# Roteo refuses a request body over about 4.5 MB (413; 3.5 MB passes, 5.3 MB does not, 29 November 2026). The reader
-# sends every sheet again in each turn, so on Roteo each sheet gets a share of this budget (see sheet_cap).
+# api.roteo.ai refuses a request body over 4 MB (413; its developer, 30 November 2026). A conversation sends its earlier
+# sheets again in each turn, so `prune` keeps only the newest sheets that fit in the provider's budget, and one sheet is
+# SHEET_MAX bytes at most. Anthropic takes 32 MB; its budget keeps the cost of a turn down, not under a limit.
 ROTEO_MAX_BODY = 3_300_000
-QUALITIES = (5, 8, 11, 14, 17, 20, 23, 26, 29, 31)     # ffmpeg -q:v, best first
+ANTHROPIC_MAX_BODY = 12_000_000
+SHEET_MAX = 1_200_000
 # Roteo answers 429 with a retry-after of 1 to 3 s from about 2 requests at a time (29 November 2026: 24 of 24 passed
 # one at a time, 16 of 24 two at a time, 6 of 24 four at a time). The SDK waits as retry-after says; more retries let
 # a busy minute pass instead of handing the clip to Anthropic.
@@ -83,34 +101,72 @@ def providers(env=None):
     if env.get('ROTEO_API_KEY'): out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
                                              'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
     if env.get('ANTHROPIC_API_KEY'): out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
-                                                 'headers': {}, 'max_body': None, 'retries': 2})
+                                                 'headers': {}, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2})
     return out
 
 
-def sheet_cap(max_body, sent, calls):
-    """The most bytes the next sheet's JPEG may take, so that every later turn still fits under max_body; None means no
-    limit. `sent`: base64 bytes of the sheets already in the conversation; `calls`: sheets so far. The next sheet and all
-    later ones share what is left (0.3 MB kept for the text), and base64 makes a file 4/3 larger. Pure."""
-    if not max_body: return None
-    left = max_body - 300_000 - sent
-    return max(0, int(left / max(1, MAX_SHEETS - calls) * 3 / 4))
+def layout(view, box=None):
+    """The ffmpeg filter and the tiles of a sheet. "full": the whole 4K frame at 640x360 (1/6) with a grid line every
+    480 px, 12 tiles at most. "box": the box of the 4K frame at its real pixels when it fits in 2560x1440, else shrunk to
+    fit; as many tiles as fit, 24 at most. Returns (filter, tile w, tile h, cols, rows, most tiles, note). Pure."""
+    if view == 'box' and box and all(k in box for k in ('x', 'y', 'w', 'h')):
+        w = max(64, min(int(box['w']), 3840)); h = max(36, min(int(box['h']), 2160))
+        x = max(0, min(int(box['x']), 3840 - w)); y = max(0, min(int(box['y']), 2160 - h))
+        sc = min(1.0, 2560 / w, 1440 / h); tw, th = int(w * sc) // 2 * 2, int(h * sc) // 2 * 2
+        cols = max(1, 2560 // tw); rows = max(1, 1440 // th)
+        vf = f'crop={w}:{h}:{x}:{y}' + (f',scale={tw}:{th}' if sc < 1 else '')
+        note = f'box {w}x{h} at {x},{y}, ' + ('real pixels' if sc >= 1 else f'shrunk to {int(sc * 100)}% to fit')
+        return vf, tw, th, cols, rows, min(24, cols * rows), note
+    return 'drawgrid=w=480:h=480:t=3:c=white@0.35,scale=640:360', 640, 360, 4, 3, 12, 'full frame at 1/6'
 
 
-def sheet(video, t, dur, fps, view, out, max_bytes=None):
-    """One sheet of frames as a JPEG at `out`: quality 5, or the best quality under max_bytes."""
-    fps = max(0.5, min(float(fps), 15.0)); n = max(1, min(24, int(float(dur) * fps))); cols = 6 if n > 12 else 4; rows = -(-n // cols)
-    lab = "drawtext=text='%{eif\\:(t+" + f"{max(0.0, float(t)):g}" + ")*100\\:d}':x=5:y=5:fontsize=22:fontcolor=yellow:box=1:boxcolor=black"
-    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, float(t)):g}', '-i', video, '-t', f'{n / fps + 0.05:g}', '-vf',
-                        f"fps={fps:g},{VIEWS.get(view, VIEWS['full'])},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', str(QUALITIES[0]), out], capture_output=True, text=True)
+def prune(msgs, budget):
+    """Keep the images of the newest sheets whose base64 fits in `budget` bytes, and replace older ones with a short
+    text, so a request stays under the provider's body limit. Changes msgs in place; returns the bytes kept."""
+    kept = 0
+    for m in reversed(msgs):
+        if m['role'] != 'user' or not isinstance(m['content'], list): continue
+        for blk in m['content']:
+            if not isinstance(blk, dict) or blk.get('type') != 'tool_result' or not isinstance(blk.get('content'), list): continue
+            size = sum(len(c['source']['data']) for c in blk['content'] if c.get('type') == 'image')
+            if not size: continue
+            if kept + size <= budget: kept += size; continue
+            blk['content'] = [c if c.get('type') != 'image' else {'type': 'text', 'text': '[this sheet was removed to keep the request small]'} for c in blk['content']]
+    return kept
+
+
+_SIZES = {}
+
+
+def _size(video):
+    """The film's width and height (ffprobe), once for each file."""
+    if video not in _SIZES:
+        o = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', video],
+                           capture_output=True, text=True).stdout.strip().split(',')
+        _SIZES[video] = tuple(int(v) for v in o[:2]) if len(o) >= 2 and all(v.isdigit() for v in o[:2]) else None
+    return _SIZES[video]
+
+
+def sheet(video, t, dur, fps, view, out, box=None, max_bytes=SHEET_MAX):
+    """One sheet of the 4K film as a JPEG at `out` (`layout`), at JPEG quality 2 (about 95) or the best quality under
+    max_bytes. Returns (frames, note)."""
+    fps = max(0.5, min(float(fps), 60.0)); t = max(0.0, float(t))
+    vf, tw, th, cols, rows, cap, note = layout(view, box)
+    if _size(video) != (3840, 2160): vf = 'scale=3840:2160,' + vf       # a film that is not 4K keeps the 4K coordinates
+    n = max(1, min(cap, int(float(dur) * fps))); cols = min(cols, n); rows = -(-n // cols)
+    fs = max(16, min(28, tw // 14))
+    lab = "drawtext=text='%{eif\\:(t+" + f"{t:g}" + ")*100\\:d}':x=4:y=4:fontsize=" + str(fs) + ":fontcolor=yellow:box=1:boxcolor=black"
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{t:g}', '-i', video, '-t', f'{n / fps + 0.05:g}', '-vf',
+                        f"fps={fps:g},{vf},{lab},tile={cols}x{rows}", '-frames:v', '1', '-q:v', '2', out], capture_output=True, text=True)
     if max_bytes and os.path.exists(out) and os.path.getsize(out) > max_bytes:
         # too big: encode the sheet image again at lower qualities; the video is decoded only once (a decode per try made
         # a clip three times slower, 29 November 2026)
         src = out + '.best.jpg'; os.replace(out, src)
-        for q in QUALITIES[1:]:
+        for q in (3, 4, 5, 6, 8, 10, 12):
             subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-q:v', str(q), out], capture_output=True)
             if os.path.exists(out) and os.path.getsize(out) <= max_bytes: break
         os.remove(src)
-    return n, r.stderr[-300:]
+    return n, note + (f'; {r.stderr[-200:]}' if r.stderr else '')
 
 
 def read_clip(video, a, b, last_t, model=MODEL, effort=EFFORT, tmp='/tmp/serve-sheet.jpg', env=None):
@@ -137,11 +193,15 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(MAX_SHEETS + 3):
-            r = None
+            prune(msgs, prov['max_body'] - 300_000); r = None
             for k in range(4):
                 try:
-                    r = client.messages.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
-                                               output_config={'effort': effort}, cache_control={'type': 'ephemeral'}); break
+                    raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
+                                                                   output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
+                    r = raw.parse(); billed = raw.headers.get('x-roteo-cost-usd')
+                    if billed is not None: use['billed'] = use.get('billed', 0.0) + float(billed)
+                    else: use['unbilled'] = use.get('unbilled', 0) + 1
+                    break
                 except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
                     error = f'{type(e).__name__}'; time.sleep(15 * (k + 1))
             if r is None: break
@@ -160,14 +220,11 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
                 calls += 1
                 if calls > MAX_SHEETS:
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
-                cap = sheet_cap(prov['max_body'], sent, calls - 1)
-                if cap is not None and cap < 60_000:      # no room left for a readable sheet under the provider's limit
-                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
-                n, err = sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp, max_bytes=cap)
+                n, err = sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp, box=blk.input)
                 if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:
                     data = base64.standard_b64encode(open(tmp, 'rb').read()).decode(); os.remove(tmp); sent += len(data)
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': [
-                        {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}}, {'type': 'text', 'text': f'{n} frames'}]})
+                        {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}}, {'type': 'text', 'text': f'{n} frames, {err}'}]})
                 else: out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': f'no frames: {err}', 'is_error': True})
             msgs.append({'role': 'user', 'content': out})
             if result is not None: break
@@ -176,6 +233,7 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
         print('serve reader failed on', prov['name'], error, flush=True)
     table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
+    if 'billed' in use and not use.get('unbilled'): use['estimate'] = round(cost, 4); cost = use['billed']   # Roteo's x-roteo-cost-usd
     return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4), 'error': error if result is None else None, 'image_mb': round(sent / 1e6, 2)}
 
 

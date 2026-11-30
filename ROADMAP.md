@@ -1789,8 +1789,11 @@ linked and four have an email address.
    - Taps on a phone or a watch during play are never an input.
 
    What is built: the sound finds the rallies. The Opus frame reader (`scripts/highlights/serve_reader.py`)
-   moves the opening of each full-reel clip to the serve. The reader costs about $0.15 a clip, and it
-   found 4 of 6 serves right and none wrong. `score_engine.py` decodes the games from the typed set
+   moves the opening of each full-reel clip to the serve. Since 30 November 2026 it reads the 4K film at
+   real pixels, up to 60 fps, through Roteo. On the 24 marked clips it found the serve time within
+   0.05 s in 12 of 20 serves (the 1080p reader: 7), and it gave 14 right answers and 4 wrong ones (the
+   1080p reader: 11 and 3). It costs $0.05–0.11 a clip, as Roteo bills it. A wrong answer takes the serve
+   of another point or a later hit: that is the next fault to fix, and the serve finder's target. `score_engine.py` decodes the games from the typed set
    scores. No open project has a decoder like it. No running score is shown yet.
 
    The limit: a correct score on screen needs the point winner right in about 98% of points. Today
@@ -1872,6 +1875,47 @@ linked and four have an email address.
    6. The shot counter with the 4K 60 fps ball (the ball is not invisible there).
    7. The ranking in `docs/research/padel-video-analysis.md`, which puts the point score last on
       the old 70–79%.
+
+   The owner's decisions of 30 November 2026:
+   - **No 1080p** unless a test proves that its result is as reliable as the 4K result (CLAUDE.md,
+     standing order 12).
+   - **Where the model calls run.** Production, and every test of production code: Roteo, because the
+     reel job runs alone on rented Modal GPUs and needs an API. Development (fine-tuning, new methods,
+     labels): Erik's Mac, through its GitHub issue. Anthropic: only the benchmark of item 6 (and the
+     fallback when Roteo fails).
+   - **Fix the building blocks before the 10 films are filmed.** The target is 95% or more, and a
+     second iPhone with a low chance of success is not acceptable.
+
+   The 4K winner tests of 29 November 2026 test nothing about 4K. Each point got 2 pictures, right in
+   23 and 26 of 44 points at 4K against 23 and 24 at 1080p, which is coin-toss level. The full frames
+   were shrunk to 2576 px, the most the API takes, so the model never saw the real 4K pixels. The
+   19-frame run at Anthropic had the same fault and was cancelled. Real 4K detail reaches a model only
+   as crops of the film that are not shrunk.
+
+   **The point-end reader** (the next design for who won a point). A referee answers three questions,
+   and the code, not the model, applies the padel rules:
+   1. Who hit the ball last? The sound gives the time of the hit, the player's position the team.
+   2. What did the ball touch first after that hit? The net, or the glass or fence before a bounce, or
+      the floor outside the court: the last hitter loses. The floor inside the court: question 3.
+   3. Did the other team return it before a second bounce? If not, the last hitter wins.
+   Code finds the moments for free (the hits in the sound, the ball's last flight). The model gets one
+   small 4K crop around the ball at each moment and one narrow question. The structure of the game
+   (one server for each game, the serve side after each point) checks the answers. A close call at the
+   far line can fall between two frames at 60 fps, so the target is 98% of the points decided and the
+   rest marked "not sure", never 100%.
+
+   **The building blocks, each with its own marked test set, all from the 4K film:**
+
+   | Block | Target | Test set |
+   |---|---|---|
+   | 4K decoding and crops | a 90-minute film in an acceptable time and cost on Modal | measured |
+   | Serve finder | 98% found, 99% correct, within ±3 frames | 25 marked serves, then 100+ |
+   | Court lines | within a few pixels | marked 4K frames |
+   | Far-end ball, 60 fps | found in 90% of frames near the end of a point | marked 4K frames |
+   | Point-end reader | 98% of points decided, close calls "not sure" | 44 confirmed points of set 3, then more |
+   | Score engine with the rules of the game | the set scores right | the scores typed in the app |
+
+   The 10 films are filmed when the serve finder and the point-end reader pass their targets.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in the session's scratchpad (`bench/`); move them into the repository
@@ -1889,6 +1933,23 @@ linked and four have an email address.
      agent but Claude Code's until its fix (about 13 December 2026). Anthropic takes 32 MB.
    - The production reader on the 24 marked clips: Roteo 11 right, 3 wrong; Anthropic 11 right,
      3 wrong. The cost is about 76% less on Roteo (an estimate from its price list).
+   - The real bill (Roteo's usage page, 30 November 2026): $13.96 in 30 days, 3,597 Opus requests and
+     264 Haiku requests. The estimates for the same work were about 20–25% higher, so Roteo charges
+     less than the price table in `serve_reader.py`. Roteo's own figure: "$64.32 saved", about 82% less than
+     Anthropic's price.
+   - The 264 Haiku requests were mostly the probe's calls of about 41 tokens, yet they cost $0.27:
+     about $0.001 a request, so Roteo probably charges a minimum for each request. Confirm with Roteo.
+   - Roteo refuses every request when the balance is under 2.00 (402 "Insufficient balance"). On
+     30 November 2026 at about 00:30 Bangkok time the wallet reached 1.99 during a label run, and 13
+     clips failed. That is our balance, not an outage; the probe's report counts it apart.
+   - Each Roteo answer now carries `x-roteo-cost-usd`, the charge of that call (from 30 November 2026).
+     On three 4K reader clips it was 78% of the estimate from the price table, so the 20–25% gap
+     comes from the price table, not from the work. The reader now reports the billed figure.
+   - Roteo's changes of 30 November 2026: `media.roteo.ai` takes request bodies up to 32 MB (the same
+     key; a request over 4 MB is held in private storage for at most an hour), `api.roteo.ai` stays at
+     4 MB, and the rate limits doubled (60 Claude calls a minute for each account).
+   - Rate limit (to-do 2, done): one request at a time, 24 of 24 passed; 2 at a time, 16 of 24; the
+     reel job reads 2 clips at a time and waits as `retry-after` says.
 
    Still to do:
    1. The byte-for-byte test again, with the same retry rule for both (wait as `retry-after` says).

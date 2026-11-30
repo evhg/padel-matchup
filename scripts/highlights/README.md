@@ -1099,7 +1099,17 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   (the far half at four moments, the near half at one), gave 23 of 44 winners in both arms and no answer with a
   confidence of 0.8: five moments do not show how a point ended. A test of resolution needs the moments too.
 - **Roteo is the same model with three limits** (`serve_reader.py`, 29 November 2026): a body over about 4.5 MB gets
-  413 (so each sheet gets a byte budget, `sheet_cap`); 429 with a retry-after of 1 to 3 s from about two requests at a
+  413 (its developer: 4 MB on api.roteo.ai; so the reader keeps only the newest sheets, `prune`); 429 with a retry-after of 1 to 3 s from about two requests at a
   time (so two clips at a time and eight retries); any user agent but Claude Code's gets 403 until its fix. On the same
   bytes it bills 24 input tokens more than Anthropic. On the 24 marked clips it read as well as Anthropic (11 right,
   3 wrong each), at about a quarter of the cost.
+- **The serve reader reads the 4K film** (30 November 2026). A sheet is either the whole frame at 1/6 with a grid
+  every 480 px, or a box the model chooses at its real 4K pixels, up to 60 fps. Only the newest sheets that fit the
+  provider's budget stay in the conversation (`prune`), so a 4K sheet of 1.2 MB never meets Roteo's 4 MB limit. On the
+  24 marked clips: the serve time within 0.05 s in 12 of 20 serves, against 7 from the 1080p proxy; 14 right and
+  4 wrong answers, against 11 and 3. Roteo's `x-roteo-cost-usd` header is the real charge: 78% of the price table.
+- **One pixel at the far service line is about 7 cm of court** (`court_find.py`'s camera of a whole film, 4K). At the
+  near service line 10 cm is 27 px; at the far one, 1.5 px. A close serve at the far service line cannot be called
+  from a phone behind the near glass at any resolution; a close one at the near line can, at 4K. The 1080p court fit
+  puts the near service line about 4 px (1.5 cm) off at 4K; a fit to the 4K lines alone brings it to 1.5 px but
+  trades focal length against the camera's place, so the 4K fit needs the band and the walls too.
