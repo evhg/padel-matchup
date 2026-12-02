@@ -1938,6 +1938,25 @@ linked and four have an email address.
      The 1080p court fit is about 4 px (1.5 cm) off at the near service line at 4K. A refit on the 4K
      lines lowers that to 1.5 px but moves the camera to an unlikely height, so the court finder must
      run at 4K with its walls and band, not be patched.
+
+   Measured on 2 December 2026, the serve finder in two steps (the Mac's stage 1, then the 4K reader):
+   - Stage 1 (the Mac, `test/spot/candidates-<film>.json`, each film from the model that did not train
+     on it): 663 and 697 candidates; 90% of the 255 confirmed serves lie within 1 s of one, 95% within
+     2 s. Its score does not tell serves from the 443 checked non-serves (at 0.5 or more, one film keeps
+     57 serves and 88 non-serves), so it only narrows the search.
+   - The 4K reader on 4 s around a candidate (60 candidates, $4.75 on Roteo): on the film whose sheets
+     were sound, all 15 non-serves "no serve", and 8 of 15 serves within 3 frames, 3 more within 0.5 s,
+     3 missed because 4 s starts inside what looks like a running rally. On the other film the reader
+     saw "false colour" in many sheets: the test turned each crop to normal colour after cutting it,
+     which production never does (it reads `clean4k.mp4`). Not reproduced with the standard sheets or
+     an odd-sized box; a 4K test reads `clean4k.mp4` from now on.
+   - Cost: $0.079 and 68 s a candidate, about $54 a film. Too dear for every candidate, and not exact
+     enough at the frame. What is missing is training data: three films give about 600 serves of the
+     roughly 1,500 a trained model needs. The third film (four sets, a new court, the camera at about
+     1.9 m) stays out of training as the whole-film test.
+   - A Drive link to a 54 GB film answered "Quota exceeded" on the first download: Google limits the
+     downloads of a large shared file in a day. The reel job's link path meets the same limit; upload
+     in the app, or a fresh copy of the file, avoids it.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in `scripts/bench/` (its README lists what each one measures).
@@ -1986,6 +2005,11 @@ linked and four have an email address.
      bodies Anthropic was the more consistent in 11, Roteo in 6, equal in 7 (sign test p = 0.33, no
      real difference). Roteo again billed exactly 24 more input tokens on every call. Cost at each
      service's price: $0.77 on Roteo, $6.20 on Anthropic (88% less).
+   - The raw results of that run and the manifest of the 24 bodies are public in
+     `scripts/bench/results/`, and `scripts/bench/fair_report.py` computes every number above from the
+     results file alone. Anthropic's list price for Opus 5.5 is $4 input, $20 output and $0.20 cache
+     read per 1M tokens (checked 2 December 2026). The article for X is drafted; Roteo sees it one week
+     before it is posted, and Erik approves the text (the owner, 2 December 2026: option A).
 
    Still to do:
    1. Done (2 December 2026, above).
