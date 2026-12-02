@@ -791,7 +791,9 @@ try {
   await v.getByTestId("reel-link-input").fill("https://example.com/film.mov");
   await v.getByTestId("reel-link-save").click();
   await v.getByText("That is not a shared link from iCloud, Google Drive, Dropbox or OneDrive.").waitFor({ timeout: 20000 });
-  await v.getByTestId("reel-link-input").fill("Our match https://www.icloud.com/iclouddrive/0a1B2c3D4e#IMG_0042");
+  // An iCloud Photos link stays a link a person fetches; an iCloud Drive, Dropbox or Drive file is fetched by the reel
+  // host since 2 December 2026 (tests/reel-link-fetch.test.ts), so it would not say "the video is here".
+  await v.getByTestId("reel-link-input").fill("Our match https://share.icloud.com/photos/0AbCdEfGhIjKlMn");
   await v.getByTestId("reel-link-save").click();
   await v.getByTestId("reel-here").waitFor({ timeout: 20000 });
   check("a link to the film on a drive is kept, and the page says the video is here", (await v.getByTestId("reel-send").count()) === 0);
