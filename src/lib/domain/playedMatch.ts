@@ -24,6 +24,11 @@ import { isValidTimeZone } from "@/lib/dates";
  * `saveMatchScore`, `settleEventLevels`), so the match is the same as one that was made on the day.
  * Nothing is announced: no card, no notice and no mail about a match that is days old.
  * The same organiser and the same start is the same match: a second call answers with the first one.
+ *
+ * `sets: []` writes the match with its pairs and no score (the owner, 2 December 2026: a filmed match
+ * whose score nobody remembers). Levels do not move, and the organiser adds the score later on the match
+ * page, or through the same door with the match's `code`. Only an empty list means "no score": a set that
+ * is there but empty (0-0) is still refused.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -35,6 +40,7 @@ export type PlayedMatchInput = {
   /** Two players each: the id of a record, or the name of somebody who has none. */
   teamA: string[];
   teamB: string[];
+  /** The score as it was; an empty list writes the match with no score. */
   sets: { sideA: number; sideB: number }[];
   now?: Date;
 };
@@ -50,7 +56,8 @@ export async function recordPlayedMatch(db: Db, input: PlayedMatchInput): Promis
   if (durationMinutes == null) throw new DomainError("invalid", "durationMinutes");
   // A match that is still on, or still to come, is made in the app like any other.
   if (input.startsAt.getTime() + durationMinutes * 60_000 > now.getTime()) throw new DomainError("invalid", "not_played");
-  const sets: SetScore[] = validateSets((input.sets ?? []).map((s, i) => ({ setNumber: i + 1, sideA: s.sideA, sideB: s.sideB })));
+  if (!Array.isArray(input.sets)) throw new DomainError("invalid", "sets");
+  const sets: SetScore[] = input.sets.length === 0 ? [] : validateSets(input.sets.map((s, i) => ({ setNumber: i + 1, sideA: s.sideA, sideB: s.sideB })));
   const ids = named.filter((w) => UUID.test(w));
   const known = ids.length ? await db.select().from(players).where(inArray(players.id, ids)) : [];
   if (known.length !== ids.length) throw new DomainError("not_found");
@@ -75,6 +82,13 @@ export async function recordPlayedMatch(db: Db, input: PlayedMatchInput): Promis
   const ev = await createEvent(db, { creatorPlayerId: four[0].id, type: "match", startsAt: input.startsAt, durationMinutes, tz: input.tz, venueName: input.venueName, whenFull: "closed" });
   const before = new Date(input.startsAt.getTime() - 60_000);
   for (const p of four) await joinEvent(db, { eventId: ev.id, playerId: p.id, now: before });
+  if (sets.length === 0) {
+    // No score: the pairs go on the seats as saveMatchScore puts them, and the score reminder counts as sent,
+    // so nobody gets a mail about a match that is days old.
+    for (const p of four) await db.update(slots).set({ team: p.team }).where(and(eq(slots.eventId, ev.id), eq(slots.playerId, p.id)));
+    await db.update(events).set({ status: "past", scoreReminderSent: true }).where(eq(events.id, ev.id));
+    return { code: ev.code, existed: false, players: four };
+  }
   await saveMatchScore(db, { eventId: ev.id, playerId: four[0].id, isCreator: true, sets, teamA: [four[0].id, four[1].id], now });
   await db.update(events).set({ status: "past" }).where(eq(events.id, ev.id));
   // A confirmed score moves levels, as it does when the organiser saves it on the match page.

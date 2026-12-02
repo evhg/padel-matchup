@@ -65,9 +65,25 @@ describe("a match that was played with no match page", () => {
     await expect(recordPlayedMatch(db, { ...base, teamB: [cy.id] })).rejects.toMatchObject({ code: "invalid", message: "teams" });
     await expect(recordPlayedMatch(db, { ...base, teamB: ["New name", "00000000-0000-4000-8000-000000000000"] })).rejects.toMatchObject({ code: "not_found" });
     await expect(recordPlayedMatch(db, { ...base, teamB: ["New name", cy.id], tz: "Mars/Olympus" })).rejects.toMatchObject({ code: "invalid", message: "tz" });
-    await expect(recordPlayedMatch(db, { ...base, teamB: ["New name", cy.id], sets: [] })).rejects.toMatchObject({ code: "invalid" });
+    await expect(recordPlayedMatch(db, { ...base, teamB: ["New name", cy.id], sets: [{ sideA: 0, sideB: 0 }] })).rejects.toMatchObject({ code: "invalid" });
     await expect(recordPlayedMatch(db, { ...base, durationMinutes: 75 })).rejects.toMatchObject({ code: "invalid", message: "durationMinutes" });
     expect(await rows()).toEqual(before);
+  });
+
+  it("with no score: the match, the four and the pairs, but no sets and no reminder", async () => {
+    const ana = await makePlayer(db, "Ana four");
+    const res = await recordPlayedMatch(db, { startsAt: PLAYED, tz: "Asia/Bangkok", venueName: "Played Club", teamA: [ana.id, "Moe four"], teamB: ["Al four", "Gen four"], sets: [], now: NOW });
+    expect(res.players.map((p) => [p.name, p.team, p.created])).toEqual([["Ana four", "a", false], ["Moe four", "a", true], ["Al four", "b", true], ["Gen four", "b", true]]);
+    const [ev] = await db.select().from(events).where(eq(events.code, res.code));
+    expect(ev).toMatchObject({ status: "past", scoreReminderSent: true, scoreLockedByCreator: false });
+    expect(await db.select().from(scores).where(eq(scores.eventId, ev.id))).toEqual([]);
+    const seats = await db.select().from(slots).where(eq(slots.eventId, ev.id));
+    const teamOf = Object.fromEntries(seats.filter((x) => x.playerId).map((x) => [x.playerId, x.team]));
+    expect(res.players.map((p) => teamOf[p.id])).toEqual(["a", "a", "b", "b"]);
+    // The organiser then adds the score through the same door, by the match's code.
+    const filled = await fillPlayedMatch(db, { code: res.code, teamA: [ana.id, res.players[1].id], teamB: [res.players[2].id, res.players[3].id], sets: SETS, now: NOW });
+    expect(filled.existed).toBe(false);
+    expect((await db.select().from(scores).where(eq(scores.eventId, ev.id))).length).toBe(4);
   });
 });
 
