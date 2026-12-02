@@ -1,7 +1,7 @@
 """Step 7, stage 2: for each stage 1 candidate, "serve or not" and the contact time, from skeletons at 20 a second
 (pose_windows.py) and the sound at 5 ms.
 
-    python verify.py <train film> <test film>      (data in SPOT_WORK)
+    python verify.py <train films> <test film>      (train films joined by '+'; data in SPOT_WORK)
 
 Per picture of a candidate window: the 52 slot numbers of features.rows() (the pictures of the window only), the
 sound over 2 kHz (dB over its 1 s median, maximum within the picture's 0.05 s), and for each half the deepest
@@ -42,6 +42,7 @@ def deep_wrist(box, kp):
 
 
 def windows(film):
+    F.use(film)
     with np.load(f'{S.WORK}/spotter/win-{film}.npz') as z: d = {k: z[k] for k in z.files}   # once, into memory
     env = sound_env(film)
     C, I, T = d['cand'], d['i'], d['t']; rows = []
@@ -76,9 +77,11 @@ def label(C, L):
 def main():
     from sklearn.ensemble import HistGradientBoostingClassifier
     tr, te = sys.argv[1], sys.argv[2]
-    C1, W1 = windows(tr); Y1 = label(C1, S.labels(tr))
     X, y = [], []
-    for w, (v, c) in zip(W1, Y1):
+    pairs = []
+    for f in tr.split('+'):
+        C1, W1 = windows(f); pairs += list(zip(W1, label(C1, S.labels(f))))
+    for w, (v, c) in pairs:
         if w is None or v is None: continue
         t, Xw = w
         if v == 'serve':

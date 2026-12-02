@@ -74,7 +74,7 @@ def batch(items, rng, train=True):
 def main():
     tr, te = sys.argv[1], sys.argv[2]; epochs = int(sys.argv[3]) if len(sys.argv) > 3 else 30
     rng = np.random.default_rng(0); torch.manual_seed(0)
-    D = [z for z in load(tr) if z[2][0] is not None and os.path.exists(z[0])]
+    D = [z for f in tr.split('+') for z in load(f) if z[2][0] is not None and os.path.exists(z[0])]
     D = [z for z in D if z[2][0] == 'no' or target(z[1], z[2]).max() > 0]
     print(len(D), 'training clips:', sum(z[2][0] == 'serve' for z in D), 'serves', flush=True)
     net = Net().to(DEV); opt = torch.optim.AdamW(net.parameters(), lr=3e-4, weight_decay=1e-4)

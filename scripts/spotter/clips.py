@@ -19,7 +19,7 @@ def place(box, kp):
     pl = F.players(box, kp); out = {}
     far = min(pl['far'], key=lambda q: q[1]) if pl['far'] else None
     near = max(pl['near'], key=lambda q: q[1]) if pl['near'] else None
-    out['far'] = ((far[4][0] + far[4][2]) / 2, (far[4][1] + far[4][3]) / 2) if far else (1920, 760)
+    out['far'] = ((far[4][0] + far[4][2]) / 2, (far[4][1] + far[4][3]) / 2) if far else (1920, (F.FAR_Y[0] + F.FAR_Y[1]) / 2 - 100)
     out['near'] = ((near[4][0] + near[4][2]) / 2, (near[4][1] + near[4][3]) / 2) if near else (1920, 1700)
     return out
 
@@ -43,13 +43,13 @@ def clip(film, c, pf, pn):
 
 
 def main():
-    film = sys.argv[1]; d = np.load(f'{S.WORK}/spotter/win-{film}.npz')
+    film = sys.argv[1]; d = np.load(f'{S.WORK}/spotter/win-{film}.npz'); F.use(film)
     C, I, T, B, K = d['cand'], d['i'], d['t'], d['box'], d['kp']
     out = f'{S.WORK}/spotter/clips-{film}'; os.makedirs(out, exist_ok=True); idx = []
     for ci, c in enumerate(C):
         k = np.flatnonzero(I == ci)
         j = k[np.argmin(abs(T[k] - c))] if len(k) else None
-        pl = place(B[j], K[j]) if j is not None else {'far': (1920, 760), 'near': (1920, 1700)}
+        pl = place(B[j], K[j]) if j is not None else {'far': (1920, (F.FAR_Y[0] + F.FAR_Y[1]) / 2 - 100), 'near': (1920, 1700)}
         ims, ts, cr = clip(film, float(c), pl['far'], pl['near'])
         np.save(f'{out}/{ci}.npy', ims); idx.append(dict(n=ci, cand=float(c), times=[round(v, 4) for v in ts], crops=cr))
         if ci % 100 == 0: print(ci, 'of', len(C), flush=True); json.dump(idx, open(f'{out}/index.json', 'w'))

@@ -1,9 +1,11 @@
 """Step 7, stage 1: one feature row every 0.1 s of a film, from the skeletons (pose_pass.py) and the sound.
 
-The court in the 4K picture (both films, camera behind the near back glass):
+The court in the 4K picture is set for each film in geo.py (use(film)); zetn and match2:
 - far half: feet at y FAR_Y (beyond y 640 stands the far glass and the people behind it);
 - near half: feet under the net foot (y about 905-930) down to the picture's bottom; a near server can be cut by
   the bottom edge or stand outside a side edge.
+The foot y of a slot is a depth from 0 (far back glass) through 0.5 (net) to 1 (picture bottom), so that films with
+another camera height give comparable numbers.
 Each picture keeps up to two players in each half (the two with the most confident skeletons), sorted by x.
 A player gives 12 numbers: foot x and y, box height, the two wrists against the hips (x, y, in box heights), the
 wrist speed, the foot speed (both in box heights a second), the cut flag (box at the picture edge) and the
@@ -12,12 +14,25 @@ The sound: the band over 2 kHz of the spatial track (channel 0), dB over its own
 0.1 s step (stage 1 timing only; the serve hit is weak: near serves about 4 dB, far serves no clear peak).
 Pure functions except load()."""
 import numpy as np
+import geo as G
 
 FAR_Y = (640, 905)
 NEAR_Y0 = 905
 W, H = 3840, 2160
 STEP = 0.1
 PER = 13                    # numbers per player slot (12 + present)
+
+
+def use(film):
+    """Set the court of a film (geo.py)."""
+    global FAR_Y, NEAR_Y0
+    g = G.get(film); FAR_Y, NEAR_Y0 = g['far_y'], g['near_y0']
+
+
+def depth(y):
+    """0 at the far back glass, 0.5 at the net foot, 1 at the picture bottom."""
+    if y < NEAR_Y0: return 0.5 * (y - FAR_Y[0]) / (FAR_Y[1] - FAR_Y[0])
+    return 0.5 + 0.5 * (y - NEAR_Y0) / (H - NEAR_Y0)
 
 
 def foot(kp, box):
@@ -57,7 +72,7 @@ def slot(p, prev, dt):
         px, py, ph, pk, _, _ = prev
         ws = max(np.linalg.norm(k[9, :2] - pk[9, :2]), np.linalg.norm(k[10, :2] - pk[10, :2])) / h / dt
         fs = np.hypot(x - px, y - py) / h / dt
-    return np.array([x / W, y / H, h / H, lw[0], lw[1], rw[0], rw[1], min(ws, 20), min(fs, 20), cut,
+    return np.array([x / W, depth(y), h / H, lw[0], lw[1], rw[0], rw[1], min(ws, 20), min(fs, 20), cut,
                      float(np.mean(k[:, 2])), 0.0, 1.0], np.float32)
 
 
@@ -99,6 +114,7 @@ def window(R, s, i, offs):
 
 def load(pose_npz, wav):
     import soundfile as sf
+    use(G.film_name(pose_npz))
     d = np.load(pose_npz); t = d['t']
     x, sr = sf.read(wav, dtype='float32')
     return t, rows(t, d['box'], d['kp']), sound_steps(x, sr, t)

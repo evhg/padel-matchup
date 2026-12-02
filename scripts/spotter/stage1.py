@@ -1,6 +1,8 @@
 """Step 7, stage 1: the serve moment to about +-0.1 s, from the skeleton rows and the sound (features.py).
 
-    python stage1.py <train film> <test film> [pooled|slots]   (films: match2, zetn; data in SPOT_WORK)
+    python stage1.py <train films> <test film> [pooled|slots]   (films: match2, zetn, match4; data in SPOT_WORK)
+
+<train films>: one film, or several joined by '+' (zetn+match2): their rows are pooled for training.
 
 Training rows: the pictures within WIN s of each step 6 label (serve, feed, rally, unsure) of the training film.
 Each such window holds one serve at most, so no serve that step 6 did not list becomes a negative by mistake.
@@ -16,6 +18,14 @@ import features as F
 WORK = os.environ.get('SPOT_WORK', os.path.expanduser('~/kicksmash/work'))
 WIN, POS, PEAK, THR = 8.0, 0.1, 1.5, 0.5
 NEG = float(os.environ.get('SPOT_NEG', 0.3))                  # s around a mark the 4K check found not a serve: training negatives
+FILMS = ('zetn', 'match2', 'match4')                       # leave-one-film-out: train on the others
+
+
+def others(film):
+    """The training films of a held-out film, joined by '+' (the name in the stage 1 file names)."""
+    return '+'.join(f for f in FILMS if f != film)
+
+
 OFFS = [-30, -20, -15, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3, 5, 7, 10, 15, 20]
 
 
@@ -81,13 +91,20 @@ def score(t, p, L, thr=THR):
     return res, M
 
 
-def main():
+def train(films, kind='pooled'):
+    """The stage 1 model on the labelled windows of one or more films."""
     from sklearn.ensemble import HistGradientBoostingClassifier
-    tr, te = sys.argv[1], sys.argv[2]; kind = sys.argv[3] if len(sys.argv) > 3 else 'pooled'
-    t1, X1 = data(tr, kind); y1, w1 = target(t1, labels(tr))
+    Xs, ys = [], []
+    for f in films:
+        t1, X1 = data(f, kind); y1, w1 = target(t1, labels(f)); Xs.append(X1[w1]); ys.append(y1[w1])
     m = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=7, l2_regularization=1.0,
                                        min_samples_leaf=40, class_weight='balanced', random_state=0)
-    m.fit(X1[w1], y1[w1])
+    return m.fit(np.concatenate(Xs), np.concatenate(ys))
+
+
+def main():
+    tr, te = sys.argv[1], sys.argv[2]; kind = sys.argv[3] if len(sys.argv) > 3 else 'pooled'
+    m = train(tr.split('+'), kind)
     t2, X2 = data(te, kind); L2 = labels(te)
     p = m.predict_proba(X2)[:, 1]
     np.save(f'{WORK}/spotter/stage1-{tr}-to-{te}-{kind}.npy', np.stack([t2, p]))

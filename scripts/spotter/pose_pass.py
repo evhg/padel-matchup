@@ -13,7 +13,7 @@ import numpy as np
 from rtmlib import YOLOX, RTMPose
 
 FPS = 60000 / 1001
-FAR = (1024, 330, 1792, 640)      # x, y, w, h: the far half of the court at real pixels
+FAR = (1024, 330, 1792, 640)      # x, y, w, h: the far half of the court at real pixels (set per film: geo.py)
 NEAR = (0, 760, 3840, 1400)       # the near half
 MAXP = 8
 DET = 'https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_tiny_8xb8-300e_humanart-6f3252f9.zip'
@@ -71,7 +71,11 @@ def iou(a, b):
 
 
 def main():
+    global FAR, NEAR
     film, out = sys.argv[1], sys.argv[2]
+    import geo
+    g = geo.get(geo.film_name(film)); FAR, NEAR = g['far_crop'], g['near_crop']
+    print('film', geo.film_name(film), 'FAR', FAR, 'NEAR', NEAR, flush=True)
     t0 = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     dur = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
     every = int(sys.argv[5]) if len(sys.argv) > 5 else 6
