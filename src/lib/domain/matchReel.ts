@@ -322,7 +322,8 @@ export function driveFileOf(url: string | null | undefined): string | null {
  * "Dropbox and iCloud", until Kicksmash has its own app). An iCloud Photos link is not one: Apple's page for it gives
  * no file, so it stays a link the owner fetches. Pure.
  */
-export type LinkSource = { kind: "drive"; file: string } | { kind: "dropbox"; url: string } | { kind: "icloud"; id: string };
+/** `refresh`: a Google refresh token from "Choose from Google Drive", for this one download (src/lib/domain/googleDrive.ts). */
+export type LinkSource = { kind: "drive"; file: string; refresh?: string } | { kind: "dropbox"; url: string } | { kind: "icloud"; id: string };
 export function linkSourceOf(url: string | null | undefined): LinkSource | null {
   const file = driveFileOf(url);
   if (file) return { kind: "drive", file };

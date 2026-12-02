@@ -9,6 +9,7 @@ import { FastError, fastCut, type FilmTimes } from "./reelFast";
 import { ReelChoicesCard } from "./ReelChoices";
 import { AutoRefresh } from "./tournament/AutoRefresh";
 import type { ReelChoices } from "@/lib/domain/reelChoices";
+import type { DriveWhy } from "@/lib/domain/googleDrive";
 
 /** One part of the film. The reel host takes 64 MB a part and 150 seconds a request; 32 MB is 26 s on a line of 10 Mbit/s. */
 const PART = 32 * 1024 * 1024;
@@ -54,6 +55,8 @@ export function ReelSend({
   musicBase,
   auto,
   again = false,
+  drive = false,
+  driveWhy = null,
 }: {
   code: string;
   /** Somebody began an upload that is not finished. */ started: boolean;
@@ -64,6 +67,8 @@ export function ReelSend({
   /** The reel host, for ten seconds of each track. */ musicBase: string | null;
   /** The reel's job starts by itself for this match (two pairs of two), from the clips or the whole film. */ auto: boolean;
   /** "Make a new reel": the match has a reel that plays, and the new one takes its place. */ again?: boolean;
+  /** "Choose from Google Drive" is on (the Google keys are set): the sign-in comes only here, once the player asks for a full reel. */ drive?: boolean;
+  /** Why the last "Choose from Google Drive" came back without the film (`?drive=` on the page). */ driveWhy?: DriveWhy | null;
 }) {
   const t = useTranslations("reel");
   const tr = useTranslations();
@@ -320,6 +325,20 @@ export function ReelSend({
                   {started || phase.at === "stopped" ? t("chooseAgain") : t("choose")}
                 </button>
                 <p className="mt-2 text-xs text-faint">{t("kept7")}</p>
+              </>
+            )}
+            {/* "Choose from Google Drive": a full-page sign-in with Google's picker in it, and the reel host downloads the
+                film as the player, so Google's daily limit for shared links does not stop it (src/lib/domain/googleDrive.ts). */}
+            {drive && (
+              <>
+                <a className="btn-ghost mt-2 w-full text-center" href={`/api/google/drive/start?code=${encodeURIComponent(code)}${again ? "&again=1" : ""}`} data-testid="reel-drive">
+                  {t("driveChoose")}
+                </a>
+                {driveWhy && (
+                  <p className="mt-2 text-sm font-semibold text-danger" role="status" data-testid="reel-drive-why">
+                    {t(`drive_${driveWhy}`)}
+                  </p>
+                )}
               </>
             )}
             <details className="mt-2 text-sm" open={!canUpload} data-testid="reel-link">

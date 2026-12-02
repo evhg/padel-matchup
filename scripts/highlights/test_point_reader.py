@@ -31,4 +31,8 @@ check(pr.winner({'last': 'unsure', 'touch': 'net', 'returned': None, 'sure': 'hi
 check(pr.winner(None, 'A') == 'unsure', 'no answer')
 # the tools: frames is the serve reader's, then knocks and answer
 check([t['name'] for t in pr.TOOLS] == ['frames', 'knocks', 'answer'], 'tools')
+# version 2: the ready sheets of the first message
+check(pr.prepared_sheets(100.0) == [(96.5, 4.0, 3)], pr.prepared_sheets(100.0))
+check(pr.prepared_sheets(100.0, 98.0) == [(96.5, 4.0, 3), (97.6, 1.2, 10)], pr.prepared_sheets(100.0, 98.0))
+check(pr.prepared_sheets(2.0)[0][0] == 0.0, 'never before the film')
 print('ok', CHECKS, 'checks')

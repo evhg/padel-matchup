@@ -15,6 +15,10 @@ import serve_reader as sr
 
 MAX_SHEETS = 12
 MIN_SHEETS = 3
+# Version 2 (2 December 2026): the first test spent most of its 12 sheets looking for the end of the point (31 of 38
+# answers at the cap, 28 "low"). Now two sheets come ready in the first message: the end of the point, and the last hit
+# when the sound gives one. The agent's own sheets go on real-pixel boxes.
+PREPARED = True
 KNOCK_OVER = 9.0          # dB over the 0.4 s median (rule 10)
 KNOCK_DECAY_MS = 300      # falls 15 dB within this time (rule 10)
 
@@ -45,9 +49,10 @@ The tool `knocks` lists the sound events of a span: time, dB over the 0.4 s medi
 passes the knock test (9 dB or more, 15 dB decay within 300 ms).
 
 Work like this:
-1. Scan the end of the point in the "full" view, about 3 s before the given end to 1 s after, at 3 to 5 frames a
-   second. The given end is often 1 to 4 s late. Find the LAST real shot: the players stop and relax 0.3 to 1 s after
-   it, and someone may catch the ball in the hand (then the point was already over).
+1. The first message already holds the end of the point in the "full" view (and the last hit, when the sound gives
+   one): start from them, do not scan again. The given end is often 1 to 4 s late. Find the LAST real shot: the
+   players stop and relax 0.3 to 1 s after it, and someone may catch the ball in the hand (then the point was already
+   over).
 2. Zoom with boxes on that last hit (who swings, at 10 to 20 frames a second), then follow the ball along its path to
    where it ends: at the net foot, along the floor, at the far back glass foot, down to the bottom of the frame.
 3. Ask `knocks` from the last hit to 2.5 s after it.
@@ -139,13 +144,29 @@ def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='
     return {'result': None, 'sheets': sheets, 'usage': None, 'cost': round(spent, 4), 'provider': None, 'failures': failures}
 
 
+def prepared_sheets(dead_t, last_hit_t=None):
+    """The sheets the reader gets before it asks: (start, seconds, frames a second) of the full view. The end of the
+    point (3.5 s before the given end to 0.5 s after, 3 a second, 12 frames) and, when the sound gives the last hit,
+    0.4 s before it to 0.8 s after at 10 a second (12 frames). Pure."""
+    out = [(max(0.0, dead_t - 3.5), 4.0, 3)]
+    if last_hit_t: out.append((max(0.0, last_hit_t - 0.4), 1.2, 10))
+    return out
+
+
 def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env):
     import anthropic
     env = os.environ if env is None else env
     hint = f" The sound puts the last racket hit at about {last_hit_t:.2f} s (it can be wrong)." if last_hit_t else ''
     task = (f"The point starts with the serve at {serve_t:.2f} s and is over by {dead_t:.2f} s (that time can be 1 to 4 s "
             f"late).{hint} How did it end?")
-    msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None; error = None
+    first = [{'type': 'text', 'text': task}]
+    for t0, dur, fps in (prepared_sheets(dead_t, last_hit_t) if PREPARED else []):
+        n, err = sr.sheet(video, t0, dur, fps, 'full', tmp)
+        if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:
+            first += [{'type': 'text', 'text': f'Ready: the full view from {t0:.2f} s for {dur:.1f} s at {fps:g} frames a second ({n} frames).'},
+                      {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': base64.standard_b64encode(open(tmp, 'rb').read()).decode()}}]
+            os.remove(tmp)
+    msgs = [{'role': 'user', 'content': first}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = len(first) // 2; result = None; error = None
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))

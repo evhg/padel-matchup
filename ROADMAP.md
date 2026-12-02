@@ -1957,9 +1957,22 @@ linked and four have an email address.
    - A Drive link to a 54 GB film answered "Quota exceeded" on the first download: Google limits the
      downloads of a large shared file in a day. The reel job's link path meets the same limit; upload
      in the app, or a fresh copy of the file, avoids it.
+   - **"Choose from Google Drive"**, built 3 December 2026 (the owner: Drive, iCloud and Dropbox until Kicksmash has
+     its own app; the sign-in only once the player asks for a full reel). The full reel's card opens Google's sign-in
+     with the picker in it (scope `drive.file` only), and the reel host downloads the picked film as the player through
+     the Drive API, so the daily limit for shared links does not apply. Dropbox and iCloud Drive links shipped on
+     2 December. Hidden until the owner makes the Google OAuth client and puts its two values in Vercel.
    - The owner, 2 December 2026: the third film is not held out for ever. The serve finder is tested
      **leave-one-film-out**: train on two films, test on the third, and rotate, so every film adds training data
      and every test is still on a film training never saw. Step 8 on issue 374 gives the Mac match4.
+   - The point-end reader for production (`scripts/highlights/point_reader.py`, the Mac's recipe as one agent on
+     Roteo) on the 44 points of match2 set 3, read from a clean4k copy of the set made with production's filter (the
+     clock checked: a sound event at the last hit's exact time, and the serve where a person marked it). 8 right,
+     2 wrong, 28 "not sure", 6 with no answer (Roteo's wallet ran out during the run: 402 "Insufficient balance"; the
+     test had no fallback, the reel job has Anthropic). $5.97, $0.15 and about 1.8 minutes a point. Most points used
+     all 12 sheets and ended "low": the agent spent its sheets looking for the end of the point. The Mac, with the same
+     rules, placed its crops with the ball's flights and decided nearly every point. Next: the first sheets made
+     ready (the end at 0.3 s steps, real-pixel crops around the last hitter), so the agent starts at the decision.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.

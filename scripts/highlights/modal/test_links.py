@@ -19,6 +19,26 @@ check(L.source_of({'kind': 'drive', 'file': FILE}) == {'kind': 'drive', 'file': 
 check(L.source_of({'file': 'short'}) is None and L.source_of({'file': '../x' * 10}) is None, 'bad Drive id')
 check(L.download_url({'kind': 'drive', 'file': FILE}).startswith('https://drive.usercontent.google.com/download?id=' + FILE), 'Drive address')
 
+# "Choose from Google Drive": the refresh token kept, checked; the Drive API with a fresh token every try
+TOK = '1//0gAbCdEfGhIjKlMnOpQrStUvWxYz-0123456789'
+check(L.source_of({'kind': 'drive', 'file': FILE, 'refresh': TOK}) == {'kind': 'drive', 'file': FILE, 'refresh': TOK}, 'refresh kept')
+for bad in ('', 'has space in it', 'x' * 2001, 42, 'short'):
+    check(L.source_of({'kind': 'drive', 'file': FILE, 'refresh': bad}) is None, f'bad refresh {bad!r}')
+seen = []
+def fresh():
+    seen.append(1); return f'ya29.t{len(seen)}'
+r1 = L.request_for({'kind': 'drive', 'file': FILE, 'refresh': TOK}, 0, fresh)
+check(r1.full_url == f'https://www.googleapis.com/drive/v3/files/{FILE}?alt=media&supportsAllDrives=true', r1.full_url)
+check(r1.get_header('Authorization') == 'Bearer ya29.t1' and r1.get_header('Range') is None, 'first try: token, no range')
+r2 = L.request_for({'kind': 'drive', 'file': FILE, 'refresh': TOK}, 1000, fresh)
+check(r2.get_header('Authorization') == 'Bearer ya29.t2' and r2.get_header('Range') == 'bytes=1000-', 'next try: fresh token, range')
+try:
+    L.request_for({'kind': 'drive', 'file': FILE, 'refresh': TOK}, 0, None); check(False, 'no access function')
+except ValueError:
+    check(True, 'no access function')
+r3 = L.request_for({'kind': 'drive', 'file': FILE}, 5)
+check(r3.full_url.startswith('https://drive.usercontent.google.com/') and r3.get_header('Authorization') is None and r3.get_header('Range') == 'bytes=5-', 'shared link: no token')
+
 # Dropbox: dl=1, the rlkey kept, dl=0 and raw dropped, other hosts and pages refused
 new = 'https://www.dropbox.com/scl/fi/abc123XYZ/IMG_7679.MOV?rlkey=k3y&st=s1&dl=0'
 got = L.dropbox_url(new)
