@@ -54,6 +54,7 @@ import { MatchReel } from "@/components/MatchReel";
 import { ReelSend } from "@/components/ReelSend";
 import { pairName } from "@/lib/domain/reelChoices";
 import { REEL_SEND_DAYS, reelState, reelStillAt } from "@/lib/domain/matchReel";
+import { driveWhyOf } from "@/lib/domain/googleDrive";
 import { matchNumbers } from "@/lib/domain/matchStats";
 import { SeriesDoor } from "@/components/SeriesBits";
 import { CopyButton, MatchShare } from "@/components/ShareSheet";
@@ -69,7 +70,7 @@ import { stayUpdated } from "@/lib/domain/stayUpdated";
 import { bindDeepLink } from "@/lib/telegram/deepLinks";
 import { calendarTitle } from "@/lib/calendar";
 import { isValidShareCode } from "@/lib/codes";
-import { baseUrl, emailEnabled, passportKeys, reelUploadUrl } from "@/lib/config";
+import { baseUrl, emailEnabled, googleDriveKeys, passportKeys, reelUploadUrl } from "@/lib/config";
 import { defaultLength, eventEnd, isOver, parseMatchLength } from "@/lib/domain/matchLength";
 import { formatEventDay, formatEventDayLong, formatEventTime, formatWeekdayTime, relativeTime, tzLabel, utcToZonedParts, weekdayName } from "@/lib/dates";
 import { afterMatchView, SHARE_CARD_AFTER_MATCH } from "@/lib/domain/afterMatch";
@@ -117,7 +118,7 @@ import { fixOpen, fixRights, fixUntil } from "@/lib/domain/fixWindow";
 import { playsHeld } from "@/lib/domain/heldPlay";
 import { FixOpenPlace, FixPlace } from "@/components/LineupFix";
 
-type Props = { params: Promise<{ code: string }>; searchParams?: Promise<{ s?: string; join?: string; manage?: string }> };
+type Props = { params: Promise<{ code: string }>; searchParams?: Promise<{ s?: string; join?: string; manage?: string; drive?: string }> };
 
 /**
  * One read of the match for each request: `generateMetadata` and the page both want it, and the two
@@ -181,6 +182,8 @@ async function EventPage({ params, searchParams }: Props) {
   const openJoin = query?.join === "1";
   // An organizer link that did not work (`/[code]/manage/[manage]`): the page says so instead of only lacking the tools.
   const wrongManage = query?.manage === "wrong";
+  // "Choose from Google Drive" that came back without the film (`/api/google/drive/callback`): the reel card says why.
+  const driveWhy = driveWhyOf(query?.drive);
   const { code } = await params;
   if (!isValidShareCode(code)) notFound();
   // Taken before the first read, by whichever of the page and its metadata read the match first
@@ -1059,7 +1062,7 @@ async function EventPage({ params, searchParams }: Props) {
             <summary className="cursor-pointer font-semibold">{t("reel.againOpen")}</summary>
             <p className="mt-2 text-[0.9375rem] text-muted">{t("reel.againNote")}</p>
             <div className="mt-3">
-              <ReelSend code={code} started={false} canUpload={Boolean(reelUploadUrl() && passportKeys())} failed={false} teams={reelTeams(roster, t("reel.teamOne"), t("reel.teamTwo"))} musicBase={reelUploadUrl()} auto={autoReel} again />
+              <ReelSend code={code} started={false} canUpload={Boolean(reelUploadUrl() && passportKeys())} failed={false} teams={reelTeams(roster, t("reel.teamOne"), t("reel.teamTwo"))} musicBase={reelUploadUrl()} auto={autoReel} again drive={Boolean(googleDriveKeys() && reelUploadUrl() && passportKeys())} driveWhy={driveWhy} />
             </div>
           </details>
         )}
@@ -1085,7 +1088,7 @@ async function EventPage({ params, searchParams }: Props) {
         {/* "Did you film it? Make the reel." (the owner's screen 3, and both ways to send the film, 23 November 2026).
             A signed-in player sends, once the match is over and for two weeks after it, so an old match does not ask
             for ever; a film that is here says so until the reel plays. */}
-        {me && over && now.getTime() - ev.startsAt.getTime() <= REEL_SEND_DAYS * 86_400_000 && (reel?.kind === "none" || reel?.kind === "sending") && <ReelSend code={code} started={reel.kind === "sending"} canUpload={Boolean(reelUploadUrl() && passportKeys())} failed={reel.kind === "none" && reel.failed} linkFailed={reel.kind === "none" && reel.linkFailed === true} teams={reelTeams(roster, t("reel.teamOne"), t("reel.teamTwo"))} musicBase={reelUploadUrl()} auto={autoReel} />}
+        {me && over && now.getTime() - ev.startsAt.getTime() <= REEL_SEND_DAYS * 86_400_000 && (reel?.kind === "none" || reel?.kind === "sending") && <ReelSend code={code} started={reel.kind === "sending"} canUpload={Boolean(reelUploadUrl() && passportKeys())} failed={reel.kind === "none" && reel.failed} linkFailed={reel.kind === "none" && reel.linkFailed === true} teams={reelTeams(roster, t("reel.teamOne"), t("reel.teamTwo"))} musicBase={reelUploadUrl()} auto={autoReel} drive={Boolean(googleDriveKeys() && reelUploadUrl() && passportKeys())} driveWhy={driveWhy} />}
         {/* The fast reel's job waits for who is who: a player of the match answers; anybody else sees that it waits. */}
         {reel?.kind === "working" && reel.progress.names && me && (viewer.isCreator || isSeated(detail, me.id)) ? (
           <ReelNames code={code} host={reel.progress.names.host} upload={reel.progress.names.upload} />

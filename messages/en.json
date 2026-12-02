@@ -3085,6 +3085,11 @@
     "againNote": "Send the video again. This reel plays until you send it; then the new reel takes its place.",
     "hereAutoBody": "The video is here. The reel starts by itself in a few minutes, and this page then shows how long it takes. All four players get a message when it is ready.",
     "fullByHand": "Ready in about 30 minutes, with no person. The score, the winner of each point and the numbers show only when Kicksmash is sure of them.",
-    "failedLinkLine": "Kicksmash could not get the video from this link. Share it with “Anyone with the link”: in Google Drive, or in Files for iCloud Drive. A free Dropbox account cannot share a video this large, and Google Drive stops downloads of a large video for a day: then choose the video here instead."
+    "failedLinkLine": "Kicksmash could not get the video from this link. Share it with “Anyone with the link”: in Google Drive, or in Files for iCloud Drive. A free Dropbox account cannot share a video this large, and Google Drive stops downloads of a large video for a day: then choose the video here instead.",
+    "driveChoose": "Choose from Google Drive",
+    "drive_denied": "Google did not give access, so no video came. Try again, or paste a link.",
+    "drive_expired": "The sign-in took longer than ten minutes. Try again.",
+    "drive_failed": "Google Drive did not send the video. Try again, or paste a link.",
+    "drive_nofile": "No video was chosen. Try again and tap the match video."
   }
 }

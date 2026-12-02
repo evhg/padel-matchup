@@ -3085,6 +3085,11 @@
     "againNote": "Envía el vídeo otra vez. Este vídeo se ve hasta que lo envíes; después el nuevo ocupa su lugar.",
     "hereAutoBody": "El vídeo está aquí. El reel empieza solo en unos minutos, y esta página muestra cuánto falta. Los cuatro jugadores reciben un mensaje cuando esté listo.",
     "fullByHand": "Listo en unos 30 minutos, sin ninguna persona. El marcador, quién ganó cada punto y los números aparecen solo cuando Kicksmash está seguro de ellos.",
-    "failedLinkLine": "Kicksmash no pudo obtener el vídeo de este enlace. Compártelo con «Cualquier persona con el enlace»: en Google Drive, o en Archivos para iCloud Drive. Una cuenta gratuita de Dropbox no puede compartir un vídeo tan grande, y Google Drive detiene las descargas de un vídeo grande durante un día: entonces elige el vídeo aquí."
+    "failedLinkLine": "Kicksmash no pudo obtener el vídeo de este enlace. Compártelo con «Cualquier persona con el enlace»: en Google Drive, o en Archivos para iCloud Drive. Una cuenta gratuita de Dropbox no puede compartir un vídeo tan grande, y Google Drive detiene las descargas de un vídeo grande durante un día: entonces elige el vídeo aquí.",
+    "driveChoose": "Elegir de Google Drive",
+    "drive_denied": "Google no dio acceso y el vídeo no llegó. Inténtalo de nuevo o pega un enlace.",
+    "drive_expired": "El inicio de sesión tardó más de diez minutos. Inténtalo de nuevo.",
+    "drive_failed": "Google Drive no envió el vídeo. Inténtalo de nuevo o pega un enlace.",
+    "drive_nofile": "No se eligió ningún vídeo. Inténtalo de nuevo y toca el vídeo del partido."
   }
 }

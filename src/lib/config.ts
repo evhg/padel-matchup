@@ -150,6 +150,17 @@ export const tiktokKeys = (): { clientKey: string; clientSecret: string } | null
 };
 
 /**
+ * The Google app's OAuth client for "Choose from Google Drive" (the owner, 2 December 2026): a player who asks for a full
+ * reel picks the film in Google's own picker, with the `drive.file` scope only. Null when either value is missing: then
+ * no page shows the button and the routes send the player back.
+ */
+export const googleDriveKeys = (): { clientId: string; clientSecret: string } | null => {
+  const clientId = (process.env.GOOGLE_OAUTH_CLIENT_ID ?? "").trim();
+  const clientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET ?? "").trim();
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+};
+
+/**
  * Whether the reel of this match shows "Share to TikTok": both TikTok values are set, and `TIKTOK_SHARE` is `on`
  * or a comma-separated list of match codes that holds this one (`shareSwitchOn`). The routes answer either way.
  * The app is in TikTok's sandbox until TikTok audits it, and there only the app's test users can sign in: any other

@@ -1957,6 +1957,11 @@ linked and four have an email address.
    - A Drive link to a 54 GB film answered "Quota exceeded" on the first download: Google limits the
      downloads of a large shared file in a day. The reel job's link path meets the same limit; upload
      in the app, or a fresh copy of the file, avoids it.
+   - **"Choose from Google Drive"**, built 3 December 2026 (the owner: Drive, iCloud and Dropbox until Kicksmash has
+     its own app; the sign-in only once the player asks for a full reel). The full reel's card opens Google's sign-in
+     with the picker in it (scope `drive.file` only), and the reel host downloads the picked film as the player through
+     the Drive API, so the daily limit for shared links does not apply. Dropbox and iCloud Drive links shipped on
+     2 December. Hidden until the owner makes the Google OAuth client and puts its two values in Vercel.
    - The owner, 2 December 2026: the third film is not held out for ever. The serve finder is tested
      **leave-one-film-out**: train on two films, test on the third, and rotate, so every film adds training data
      and every test is still on a film training never saw. Step 8 on issue 374 gives the Mac match4.

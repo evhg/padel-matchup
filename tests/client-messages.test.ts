@@ -99,6 +99,8 @@ const DYNAMIC: DynamicTable = {
     // `errorLine` in src/lib/errorLine.ts: an action's error code with a line of its own, else "generic".
     "`errors.${errorLine(asked.error)}`": ["errors.*"],
     "`errors.${errorLine(r.error)}`": ["errors.*"],
+    // `driveWhy` is a DriveWhy (src/lib/domain/googleDrive.ts), read from `?drive=` by `driveWhyOf`.
+    "`drive_${driveWhy}`": ["drive_denied", "drive_expired", "drive_failed", "drive_nofile"],
   },
   "src/components/PhotoButton.tsx": {
     // `errorLine` in src/lib/errorLine.ts: an action's error code with a line of its own, else "generic".

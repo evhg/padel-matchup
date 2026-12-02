@@ -3,6 +3,10 @@
 
 A source is a dict that serve.py keeps in uploads/<token>/link.json:
   {"kind": "drive",   "file": "<Drive file id>"}       shared with "anyone with the link"
+  {"kind": "drive",   "file": "...", "refresh": "..."}  picked with "Choose from Google Drive": downloaded as the player
+                                                        through the Drive API, so the daily limit of shared links does
+                                                        not apply; Kicksmash trades the refresh token for an access
+                                                        token (POST /api/google/drive/token) and keeps the secret
   {"kind": "dropbox", "url":  "https://www.dropbox.com/scl/fi/..."}   any shared link; a free account's daily share
                                                         (20 GB) is smaller than a match, so it fails there
   {"kind": "icloud",  "id":   "<iCloud Drive share id>"}  a Files app link with "Anyone with the link"
@@ -12,6 +16,7 @@ can stop working with no notice. Its download address lives a short time, so eve
 import json, re, urllib.parse, urllib.request
 
 DRIVE_FILE = re.compile(r'[A-Za-z0-9_-]{20,100}')
+REFRESH = re.compile(r'[\x21-\x7e]{10,2000}')          # printable, no space: Google's refresh tokens ("1//0g...")
 ICLOUD_ID = re.compile(r'[A-Za-z0-9_-]{10,80}')
 DROPBOX_HOSTS = ('www.dropbox.com', 'dropbox.com')
 ICLOUD_RESOLVE = 'https://ckdatabasews.icloud.com/database/1/com.apple.cloudkit/production/public/records/resolve'
@@ -35,7 +40,10 @@ def source_of(body):
     kind = body.get('kind') or ('drive' if 'file' in body else None)
     if kind == 'drive':
         f = str(body.get('file', ''))
-        return {'kind': 'drive', 'file': f} if DRIVE_FILE.fullmatch(f) else None
+        if not DRIVE_FILE.fullmatch(f): return None
+        r = body.get('refresh')
+        if r is None: return {'kind': 'drive', 'file': f}
+        return {'kind': 'drive', 'file': f, 'refresh': r} if isinstance(r, str) and REFRESH.fullmatch(r) else None
     if kind == 'dropbox':
         u = dropbox_url(body.get('url', ''))
         return {'kind': 'dropbox', 'url': u} if u else None
@@ -70,3 +78,21 @@ def download_url(src, opener=urllib.request.urlopen):
         if not u: raise ValueError('iCloud gave no file: share it from Files with "Anyone with the link"')
         return u
     raise ValueError(f"unknown kind {src.get('kind')!r}")
+
+
+def drive_api_url(file):
+    """The Drive API's download of a file the player picked: it answers ranges, and has no daily limit for shared links."""
+    return f"https://www.googleapis.com/drive/v3/files/{file}?alt=media&supportsAllDrives=true"
+
+
+def request_for(src, got=0, access=None, opener=urllib.request.urlopen):
+    """The request that downloads the film from byte `got` on, built afresh for every try. A Drive file picked with
+    "Choose from Google Drive" goes as the player: `access()` gives a fresh access token (an hour each). Raises
+    ValueError when the link gives no file."""
+    h = {'User-Agent': 'kicksmash-reels'}
+    if got: h['Range'] = f'bytes={got}-'
+    if src['kind'] == 'drive' and src.get('refresh'):
+        if access is None: raise ValueError('no way to get a Google access token')
+        h['Authorization'] = f'Bearer {access()}'
+        return urllib.request.Request(drive_api_url(src['file']), headers=h)
+    return urllib.request.Request(download_url(src, opener), headers=h)

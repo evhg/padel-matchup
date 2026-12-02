@@ -396,7 +396,8 @@ def tell_and_start(token, ticket, size):
 
 @app.function(image=image, volumes={'/vol': vol}, secrets=[settings], cpu=1, memory=1024, timeout=4 * 3600, max_containers=3)
 def fetch_link(token: str):
-    """Fetch a player's linked film (uploads/<token>/link.json: Drive, Dropbox or iCloud Drive, links.py) to
+    """Fetch a player's linked film (uploads/<token>/link.json: Drive, Dropbox or iCloud Drive, links.py; a Drive file
+    picked with "Choose from Google Drive" goes as the player, with an access token from Kicksmash) to
     uploads/<token>/video.mov, report the share done for the page's bar every half minute, and then go on as `assemble`
     does. A link that gives no film (not shared with "anyone with the link", a Drive or Dropbox limit for the day: the
     drive answers with a page) is reported as failed, and the page asks for it again."""
@@ -407,6 +408,12 @@ def fetch_link(token: str):
     src = ln if ln.get('kind') else {'kind': 'drive', 'file': ln['file']}     # link.json from before 2 December 2026
     out = f'{d}/video.mov'; tmp = out + '.tmp'       # "video." already: a second POST of the link is "done"
 
+    def access():
+        """A fresh Google access token for a file picked with "Choose from Google Drive" (Kicksmash keeps the secret)."""
+        status, got_ = tell('/api/google/drive/token', {'ticket': ticket, 'refresh': src['refresh']}, timeout=20)
+        if status != 200 or not (got_ or {}).get('access'): raise RuntimeError(f'no Google token ({status})')
+        return got_['access']
+
     def report(**body):
         try: tell('/api/reel/fetch', {'ticket': ticket, **body}, timeout=15)
         except Exception as e: print('report failed:', e, flush=True)
@@ -415,8 +422,7 @@ def fetch_link(token: str):
     with open(tmp, 'wb') as w:
         for k in range(6):                            # go on where it stopped, when the line breaks
             try:
-                url = links.download_url(src)        # every try: an iCloud address lives a short time
-                req = urllib.request.Request(url, headers={'Range': f'bytes={got}-', 'User-Agent': 'kicksmash-reels'} if got else {'User-Agent': 'kicksmash-reels'})
+                req = links.request_for(src, got, access)   # every try: an iCloud address and a Google token live a short time
                 with urllib.request.urlopen(req, timeout=60) as r:
                     if got and r.status != 206: w.seek(0); w.truncate(); got = 0
                     if 'text/html' in (r.headers.get('content-type') or ''): why = 'a page, not a film'; break
