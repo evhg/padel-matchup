@@ -1976,6 +1976,20 @@ linked and four have an email address.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
+   - **The serve finder, leave-one-film-out on three films** (issue 374, steps 8 to 9, 3 December 2026). The third
+     film has 193 serves confirmed at 4K (143 near, 50 far) and 1,214 checked non-serves. The models get raw 4K frames
+     (no JPEG); skeletons run at 20 a second.
+     - Within 1 s, stage 1 finds 96% (zetn), 91% (match2) and 96% (match4, an upper limit: its labels come from stage 1
+       marks) of the serves. The new court and the lower camera do not lower it. A second training film nearly
+       doubles stage 2.
+     - To the frame it fails: about 31–35% of serves within ±3 frames, about 10% within ±1 frame. Skeletons at 20 a
+       second cannot place a hit to one frame. A frame-exact contact (shot speed) comes later, from 60 fps clips
+       around a mark that is already right.
+     - Stage 2 as a filter: it removes 40–52% of the marks and keeps 97% of the serves, but 547–825 marks a film stay.
+       The 4K AI reader at $0.079 a mark would cost $43–65 a film, against $2 for a whole reel. So the AI reader
+       cannot check every mark.
+     - Next (step 10, no AI): a decoder over time. One serve a point, or a fault and a second serve 2–8 s later.
+       The target is about 1.2 marks a point or fewer, and then about $12 a film for the AI check.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in `scripts/bench/` (its README lists what each one measures).
