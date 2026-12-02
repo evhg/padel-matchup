@@ -20,8 +20,9 @@ export const dynamic = "force-dynamic";
  * record is sent by name. The first player of `teamA` is the organiser, and a set is [pair A, pair B].
  * The answer has the match code and the four players. Nothing is announced to anybody. The same
  * organiser and the same start is the same match: a second call answers `existed: true` and writes
- * nothing. `src/lib/domain/playedMatch.ts` says why this door exists; `/api/admin/match-stats` then
- * takes the numbers of the match.
+ * nothing. `"sets": []` (said, never left out) writes the match and its pairs with no score, for a filmed
+ * match whose score nobody remembers; the organiser adds it later. `src/lib/domain/playedMatch.ts` says
+ * why this door exists; `/api/admin/match-stats` then takes the numbers of the match.
  *
  * A match that has its page but no score: send its `code` with `teamA`, `teamB` and `sets` (no start,
  * zone or venue). The four take the places they have, the places held for them, or open places, and the
@@ -35,6 +36,8 @@ export async function POST(req: Request) {
   const startsAt = typeof body?.startsAt === "string" ? new Date(body.startsAt) : new Date(Number.NaN);
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   const sets = Array.isArray(body?.sets) ? body.sets.map((s) => (Array.isArray(s) ? { sideA: Number(s[0]), sideB: Number(s[1]) } : { sideA: Number.NaN, sideB: Number.NaN })) : [];
+  // Only a list says what the score is; "no score" is an empty list that somebody wrote, never a field left out.
+  if (!Array.isArray(body?.sets)) return NextResponse.json({ error: "invalid", detail: "sets", hint: "sets: [[a, b], …], or [] for a match with no score" }, { status: 400 });
   try {
     if (typeof body?.code === "string") {
       const db = await getDb();
