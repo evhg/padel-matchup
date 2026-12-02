@@ -1,0 +1,205 @@
+"""The point-end reader for production: how a padel point ended, from the 4K film (roadmap item 5, building block
+"decide how each point ended"). Claude Opus answers the referee's three questions with crops of real 4K pixels and
+the sound; `point_end.decide` (not the model) applies the rules. The method is the Mac's recipe
+(scripts/pointend/RECIPE.md on mac/pointend: steps, the ten rules, the sound test of rule 10), made into one agent
+that runs alone on Roteo, with Anthropic as the fallback (`serve_reader.providers`).
+
+usage (a test):  read_point(video, serve_t, dead_t, last_hit_t, env) -> {'result': {...}, 'cost', 'sheets', ...}
+The answer: last ('near' | 'far' | 'unsure'), touch (point_end.TOUCHES or 'unsure'), returned (bool or None), sure
+('low' | 'medium' | 'high'), why. The caller maps 'near' to a team (the serve end tells which pair is near) and calls
+`decide`. A 'low' answer counts as "not sure": on the Mac all 4 wrong held-out answers were 'low'.
+"""
+import base64, json, os, subprocess, time
+import numpy as np
+import serve_reader as sr
+
+MAX_SHEETS = 12
+MIN_SHEETS = 3
+KNOCK_OVER = 9.0          # dB over the 0.4 s median (rule 10)
+KNOCK_DECAY_MS = 300      # falls 15 dB within this time (rule 10)
+
+BRIEF = """You are the referee of one point of a padel doubles match, filmed by one phone behind the middle of the NEAR
+back glass (4K, 60 frames a second). The point is over. Answer three questions about how it ended; a rule then gives
+the winner, so answer what you SEE and HEAR, never who you think won.
+
+1. last: which pair hit the ball last, the "near" pair (big, close to the camera) or the "far" pair (small, beyond
+   the net)?
+2. touch: after that last hit, what did the ball touch FIRST?
+   - "net": the net, and it stayed on the hitter's side (a ball that clips the net and goes over is "floor_in");
+   - "wall_direct": the glass or the fence on the full, before any bounce in the other half;
+   - "floor_out": the floor outside the court (through a door or an open side), or the hitter's own half;
+   - "floor_in": the floor of the other half;
+   - "player": the body of a player of the other pair before a bounce.
+3. returned: only for "floor_in": did the other pair play the ball back before its second bounce (true), or not (false)?
+   A ball that bounces and then hits the glass or the fence is still in play: only the second bounce counts.
+Say "unsure" (or null) when you cannot see it, and set sure to "low", "medium" or "high" honestly. A wrong sure answer
+costs much more than an "unsure": the score is also checked against the final set scores.
+
+The tool `frames` gives a sheet of frames, each labelled with its time in hundredths of a second (12345 = 123.45 s).
+- "full": the whole frame shrunk to 640x360 (1/6), up to 12 frames, with thin grid lines every 480 px of the 4K frame
+  (the first vertical line is x=480, the first horizontal y=480), to place a box.
+- "box": a box of the 4K frame (x, y, w, h in 4K pixels) at its REAL pixels when it fits in 2560x1440 (640x360 gives
+  16 frames a sheet, 768x432 gives 9, 960x540 gives 4). Use boxes for every decision.
+Only the newest two sheets stay in the conversation: after each sheet write one or two lines of what you saw.
+The tool `knocks` lists the sound events of a span: time, dB over the 0.4 s median, the decay time, and KNOCK when it
+passes the knock test (9 dB or more, 15 dB decay within 300 ms).
+
+Work like this:
+1. Scan the end of the point in the "full" view, about 3 s before the given end to 1 s after, at 3 to 5 frames a
+   second. The given end is often 1 to 4 s late. Find the LAST real shot: the players stop and relax 0.3 to 1 s after
+   it, and someone may catch the ball in the hand (then the point was already over).
+2. Zoom with boxes on that last hit (who swings, at 10 to 20 frames a second), then follow the ball along its path to
+   where it ends: at the net foot, along the floor, at the far back glass foot, down to the bottom of the frame.
+3. Ask `knocks` from the last hit to 2.5 s after it.
+4. Check the reactions (a high five or a raised fist: that pair won; a far player who does not swing and raises a free
+   hand: out). They confirm or reject your answer.
+
+Rules learnt on our films (each one fixed a wrong answer):
+- A far shot that grows fast and leaves the frame at the bottom with no bounce in the near half went into the near back
+  glass (the camera's glass): "wall_direct". A near touch after it does not count.
+- A far ball that reaches the near glass usually bounced first: say "wall_direct" only when the floor crops along the
+  whole path show no ball on the floor.
+- A hitter and the ball's bounce in the same half: the ball went into the net.
+- Net side: a ball in the air shows above its ground point. Measure in one crop: a ball 60 px or more below the line
+  of the net's foot is on the near side; 20 px or less cannot tell the side: follow the ball after the bounce.
+- A ball seen in front of the side mesh is no proof of a fence touch or of out; it can fly along the side in the air.
+  Say so only when the ball changes direction at the fence or is seen beyond it.
+- A net player whose racket meets the ball, after which the ball drops at his feet, volleyed into the net.
+- A still ball in a corner or at the net foot is a loose ball: follow the moving ball.
+- Sound: a far shot, then a KNOCK 0.3 to 2 s later with no swing at that moment and no bounce in the crops before it =
+  "wall_direct" into the near glass. A knock after a bounce the crops show = a bounced ball that then hit a near fence
+  or glass: keep "floor_in". No knock proves nothing (a ball on the far glass is not heard). Racket hits are events
+  too: check the frames at a knock's time.
+Use at least 3 sheets and at most 12. Finish by calling `answer` once."""
+
+TOOLS = [
+    sr.TOOLS[0],
+    {'name': 'knocks', 'description': 'The sound events of a span of the film, with KNOCK marked.',
+     'input_schema': {'type': 'object', 'properties': {'t': {'type': 'number', 'description': 'start, seconds'},
+                                                       'dur': {'type': 'number', 'description': 'seconds, at most 6'}},
+                      'required': ['t', 'dur'], 'additionalProperties': False}},
+    {'name': 'answer', 'description': 'How the point ended. Call once, at the end.',
+     'input_schema': {'type': 'object', 'properties': {
+         'last': {'type': 'string', 'enum': ['near', 'far', 'unsure']},
+         'touch': {'type': 'string', 'enum': ['net', 'wall_direct', 'floor_out', 'floor_in', 'player', 'unsure']},
+         'returned': {'type': ['boolean', 'null']},
+         'last_hit_t': {'type': ['number', 'null'], 'description': 'the time of the last hit, seconds'},
+         'sure': {'type': 'string', 'enum': ['low', 'medium', 'high']},
+         'why': {'type': 'string'}},
+         'required': ['last', 'touch', 'returned', 'last_hit_t', 'sure', 'why'], 'additionalProperties': False}},
+]
+
+
+def _median(x, k):
+    """The running median of x over k frames (k odd), edges padded. numpy only."""
+    h = k // 2; p = np.pad(x, h, mode='edge')
+    return np.median(np.lib.stride_tricks.sliding_window_view(p, k), axis=1)
+
+
+def sound_events(y, sr_hz=48000, t0=0.0, thr=8.0):
+    """The onsets of mono samples y (float): 5 ms frames `thr` dB over the 0.4 s median, local peaks 60 ms apart, with
+    the decay to 15 dB under the peak (capped at 500 ms) and the knock test of rule 10. Pure."""
+    hop = sr_hz // 200
+    n = len(y) // hop
+    if n < 3: return []
+    e = 10 * np.log10(np.square(y[:n * hop].astype(np.float64)).reshape(n, hop).mean(axis=1) + 1e-12)
+    c = e - _median(e, 81)
+    cand = [i for i in range(1, n - 1) if c[i] >= thr and e[i] >= e[i - 1] and e[i] >= e[i + 1]]
+    keep = []
+    for i in sorted(cand, key=lambda i: -c[i]):
+        if all(abs(i - j) >= 12 for j in keep): keep.append(i)
+    out = []
+    for i in sorted(keep):
+        d = next((k for k in range(i, min(i + 100, n)) if e[k] < e[i] - 15), i + 100) - i
+        over, decay = round(float(c[i]), 1), d * 5
+        out.append({'t': round(t0 + i * hop / sr_hz, 3), 'over': over, 'decay_ms': decay, 'knock': over >= KNOCK_OVER and decay <= KNOCK_DECAY_MS})
+    return out
+
+
+def knocks(video, t, dur):
+    """The sound events of [t, t + dur] of the film (its first sound track, mixed to mono at 48 kHz), as text."""
+    dur = max(0.5, min(float(dur), 6.0)); t = max(0.0, float(t))
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{t:.3f}', '-t', f'{dur:.3f}', '-i', video, '-map', '0:a:0',
+                        '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], capture_output=True)
+    y = np.frombuffer(r.stdout, dtype=np.float32)
+    ev = sound_events(y, 48000, t)
+    if not ev: return f'no sound events from {t:.2f} to {t + dur:.2f} s'
+    return '\n'.join(f"t={e['t']:.2f} s  over={e['over']} dB  decay={e['decay_ms']} ms" + ('  KNOCK' if e['knock'] else '') for e in ev)
+
+
+def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='high', tmp='/tmp/point-sheet.jpg', env=None):
+    """One point: the answer (or None), its cost, the provider and the failures before it. Never raises."""
+    failures = []; spent = 0.0; sheets = 0
+    for prov in sr.providers(env):
+        r = _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env)
+        spent += r['cost']; sheets += r['sheets']
+        if r['error'] is None:
+            return {**r, 'cost': round(spent, 4), 'sheets': sheets, 'provider': prov['name'], 'failures': failures}
+        failures.append({'provider': prov['name'], 'error': r['error']})
+    return {'result': None, 'sheets': sheets, 'usage': None, 'cost': round(spent, 4), 'provider': None, 'failures': failures}
+
+
+def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env):
+    import anthropic
+    env = os.environ if env is None else env
+    hint = f" The sound puts the last racket hit at about {last_hit_t:.2f} s (it can be wrong)." if last_hit_t else ''
+    task = (f"The point starts with the serve at {serve_t:.2f} s and is over by {dead_t:.2f} s (that time can be 1 to 4 s "
+            f"late).{hint} How did it end?")
+    msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None; error = None
+    try:
+        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
+                                     **({'base_url': prov['base_url']} if prov['base_url'] else {}))
+        for _ in range(MAX_SHEETS + 6):
+            sr.prune(msgs, prov['max_body'] - 300_000); r = None
+            for k in range(4):
+                try:
+                    raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
+                                                                   output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
+                    r = raw.parse(); billed = raw.headers.get('x-roteo-cost-usd')
+                    if billed is not None: use['billed'] = use.get('billed', 0.0) + float(billed)
+                    else: use['unbilled'] = use.get('unbilled', 0) + 1
+                    break
+                except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
+                    error = type(e).__name__; time.sleep(15 * (k + 1))
+            if r is None: break
+            error = None
+            u = r.usage; use['in'] += u.input_tokens; use['out'] += u.output_tokens
+            use['cw'] += u.cache_creation_input_tokens or 0; use['cr'] += u.cache_read_input_tokens or 0
+            msgs.append({'role': 'assistant', 'content': r.content})
+            if r.stop_reason != 'tool_use': break
+            out = []
+            for blk in r.content:
+                if blk.type != 'tool_use': continue
+                if blk.name == 'answer' and calls < MIN_SHEETS:
+                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': f'Too early: you used {calls} sheets. Look again (at least {MIN_SHEETS}), then answer.', 'is_error': True}); continue
+                if blk.name == 'answer':
+                    result = blk.input; out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'ok'}); continue
+                if blk.name == 'knocks':
+                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': knocks(video, blk.input['t'], blk.input['dur'])}); continue
+                calls += 1
+                if calls > MAX_SHEETS:
+                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
+                n, err = sr.sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp, box=blk.input)
+                if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:
+                    data = base64.standard_b64encode(open(tmp, 'rb').read()).decode(); os.remove(tmp)
+                    out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': [
+                        {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}}, {'type': 'text', 'text': f'{n} frames, {err}'}]})
+                else: out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': f'no frames: {err}', 'is_error': True})
+            msgs.append({'role': 'user', 'content': out})
+            if result is not None: break
+    except Exception as e:
+        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
+        print('point reader failed on', prov['name'], error, flush=True)
+    table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[sr.MODEL])
+    cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
+    if 'billed' in use and not use.get('unbilled'): use['estimate'] = round(cost, 4); cost = use['billed']
+    return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4), 'error': error if result is None else None}
+
+
+def winner(answer, near_team):
+    """The winning team ('A' / 'B'), 'unsure' or 'play on' from the reader's answer and the team at the near end. A 'low'
+    answer is 'unsure'. Pure."""
+    from point_end import decide
+    if not answer or answer.get('sure') == 'low': return 'unsure'
+    team = {'near': near_team, 'far': {'A': 'B', 'B': 'A'}.get(near_team)}.get(answer.get('last'))
+    return decide(team, answer.get('touch'), answer.get('returned'))
