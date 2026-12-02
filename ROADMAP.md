@@ -1978,8 +1978,17 @@ linked and four have an email address.
      time, 16 of 24. After Roteo doubled its limits (30 November 2026): 24 of 24 at 1, 2 and 4 at a time,
      20 of 24 at 8. The reel job reads 4 clips at a time and waits as `retry-after` says.
 
+   - The byte-for-byte test again (to-do 1, done on 2 December 2026, after Roteo doubled its limits; no
+     retries on either side; raw results on the store, `test/bench/fair-results-2026-12-02.json`):
+     120 of 120 calls answered on each service (on 29 November, 81 of 120 Roteo calls got 429). Median
+     time 10.3 s on Roteo, 10.1 s on Anthropic. Agreement on the serve (within 0.5 s, or both "none"):
+     Roteo against Anthropic 49%, Anthropic against itself 58%, Roteo against itself 48%; on the 24
+     bodies Anthropic was the more consistent in 11, Roteo in 6, equal in 7 (sign test p = 0.33, no
+     real difference). Roteo again billed exactly 24 more input tokens on every call. Cost at each
+     service's price: $0.77 on Roteo, $6.20 on Anthropic (88% less).
+
    Still to do:
-   1. The byte-for-byte test again, with the same retry rule for both (wait as `retry-after` says).
+   1. Done (2 December 2026, above).
    2. The rate-limit curve: 1, 2, 4 and 8 requests at a time; 429s and the wait.
    3. What adds the 24 tokens: Roteo's answer, in writing.
    4. The real bill: the Roteo wallet on the blockchain against the estimates, and Anthropic's cost
