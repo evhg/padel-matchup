@@ -20,6 +20,9 @@ def fetch(file_id: str, name: str):
     size = os.path.getsize(f) if os.path.exists(f) else 0
     head = open(f, 'rb').read(600) if size else b''
     if size < 5_000_000 or b'<html' in head.lower():
+        # Drive's page is not a film: remove it, or it sits on the store as video.mov (2 December 2026: a 2 KB "Quota
+        # exceeded" page stood in match4/ for hours, and an upload of the real film would have refused to write over it)
+        if size: os.remove(f); vol.commit()
         return {'ok': False, 'why': 'Drive did not give the video (a page came back: no permission, or too many downloads)', 'bytes': size, 'start': head[:200].decode('utf-8', 'replace')}
     t_dl = time.time() - t
     pr = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,profile,width,height,pix_fmt,r_frame_rate,avg_frame_rate,color_transfer,color_primaries,channels,sample_rate,nb_frames:format=duration,bit_rate', '-of', 'json', f], capture_output=True, text=True).stdout)

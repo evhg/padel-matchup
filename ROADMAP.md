@@ -1957,6 +1957,12 @@ linked and four have an email address.
    - A Drive link to a 54 GB film answered "Quota exceeded" on the first download: Google limits the
      downloads of a large shared file in a day. The reel job's link path meets the same limit; upload
      in the app, or a fresh copy of the file, avoids it.
+   - The owner, 2 December 2026: the third film is not held out for ever. The serve finder is tested
+     **leave-one-film-out**: train on two films, test on the third, and rotate, so every film adds training data
+     and every test is still on a film training never saw. Step 8 on issue 374 gives the Mac match4.
+   - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
+     piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
+     cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in `scripts/bench/` (its README lists what each one measures).
