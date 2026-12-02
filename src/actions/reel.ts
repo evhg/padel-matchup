@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { later } from "@/lib/alerts";
 import { passportKeys, reelUploadUrl } from "@/lib/config";
-import { askReelUpload, namesUpload, reelFetchFailed, setReelLink, signUploadTicket, type SendWay } from "@/lib/domain/matchReel";
+import { askReelUpload, namesUpload, reelFetchFailed, setReelLink, signUploadTicket, type LinkSource, type SendWay } from "@/lib/domain/matchReel";
 import { tellOwnerVideoHere } from "@/lib/reelNotice";
 import { getSessionPlayer } from "@/lib/session";
 import { ActionFailure, loadEvent, runA, type ActionResult } from "./shared";
@@ -48,14 +48,17 @@ export async function setReelLinkAction(code: string, text: string, again = fals
   });
 }
 
-/** The reel host takes the link's Drive file (`POST /u/<token>/link` in serve.py); false when it did not answer yes. */
-async function askHostToFetch(host: string, link: { token: string; file: string }, keys: { priv: string; pub: string }): Promise<boolean> {
+/**
+ * The reel host takes the link's file (`POST /u/<token>/link` in serve.py); false when it did not answer yes. A Drive file
+ * keeps the `file` field, the shape a reel host from before 2 December 2026 reads.
+ */
+async function askHostToFetch(host: string, link: { token: string; source: LinkSource }, keys: { priv: string; pub: string }): Promise<boolean> {
   try {
     const ticket = await signUploadTicket(link.token, keys, new Date());
     const res = await fetch(`${host}/u/${link.token}/link`, {
       method: "POST",
       headers: { authorization: `Bearer ${ticket}`, "content-type": "application/json" },
-      body: JSON.stringify({ file: link.file }),
+      body: JSON.stringify(link.source),
       signal: AbortSignal.timeout(20_000),
     });
     return res.ok;

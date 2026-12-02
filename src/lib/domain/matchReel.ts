@@ -315,6 +315,30 @@ export function driveFileOf(url: string | null | undefined): string | null {
   return id && /^[A-Za-z0-9_-]{20,100}$/.test(id) ? id : null;
 }
 
+/**
+ * A link the reel host can download itself (`links.py` beside serve.py), or null: a Google Drive file shared with "anyone
+ * with the link"; a Dropbox shared file (a free account's daily share, 20 GB, is smaller than a match, so it can fail
+ * there); an iCloud Drive file shared from the Files app with "Anyone with the link" (the owner, 2 December 2026:
+ * "Dropbox and iCloud", until Kicksmash has its own app). An iCloud Photos link is not one: Apple's page for it gives
+ * no file, so it stays a link the owner fetches. Pure.
+ */
+export type LinkSource = { kind: "drive"; file: string } | { kind: "dropbox"; url: string } | { kind: "icloud"; id: string };
+export function linkSourceOf(url: string | null | undefined): LinkSource | null {
+  const file = driveFileOf(url);
+  if (file) return { kind: "drive", file };
+  let u: URL;
+  try {
+    u = new URL(url ?? "");
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== "https:" || u.username || u.password) return null;
+  if ((host === "www.dropbox.com" || host === "dropbox.com") && /^\/(s|scl\/fi)\/[A-Za-z0-9_-]+\//.test(u.pathname)) return { kind: "dropbox", url: u.toString() };
+  const id = host === "www.icloud.com" || host === "icloud.com" ? /^\/iclouddrive\/([A-Za-z0-9_-]{10,80})\/?$/.exec(u.pathname)?.[1] : null;
+  return id ? { kind: "icloud", id } : null;
+}
+
 /** The fetch of a link as the page's bar: a share done, the minutes left (the fetch's and then the job's), the step. */
 const fetchNote = (pct: number, minutesLeft: number, now: Date) => JSON.stringify({ pct: Math.round(pct), readyBy: new Date(now.getTime() + minutesLeft * 60_000).toISOString(), step: "fetch" });
 /**
@@ -381,20 +405,20 @@ export async function askReelUpload(db: Db, input: { eventId: string; playerId: 
 export async function setReelLink(
   db: Db,
   input: { eventId: string; playerId: string; text: unknown; again?: boolean; /** The reel host is on, so it can fetch a Drive file itself. */ fetch?: boolean; now?: Date },
-): Promise<{ code: string; fetch: { token: string; file: string } | null }> {
+): Promise<{ code: string; fetch: { token: string; source: LinkSource } | null }> {
   const now = input.now ?? new Date();
   const url = videoLinkOf(input.text);
   if (!url) throw new DomainError("invalid", "link");
   const { ev } = await senderOf(db, input.eventId, input.playerId, now, input.again === true);
-  // A Drive file goes the way of an upload (the owner, 27 November 2026: "The screen just says 'The video is here'.
+  // A Drive, Dropbox or iCloud Drive file goes the way of an upload (the owner, 27 November 2026: "The screen just says 'The video is here'.
   // Improve that. Remaining minutes and progress bar"): the row waits as "asked" while the reel host fetches the film to
   // uploads/<token>, with the bar from the first minute; then `reelUploadReceived` starts the job as for an upload.
-  const file = input.fetch ? driveFileOf(url) : null;
-  const values = file
+  const source = input.fetch ? linkSourceOf(url) : null;
+  const values = source
     ? { status: "asked" satisfies ReelStatus, source: "upload", sourceUrl: url, reelToken: newReelToken(), requestedBy: input.playerId, host: null, readyAt: null, note: fetchNote(0, LINK_START_MINUTES, now) }
     : { status: "received" satisfies ReelStatus, source: "link", sourceUrl: url, reelToken: newReelToken(), requestedBy: input.playerId, host: null, readyAt: null, note: null };
   await db.insert(matchReels).values({ eventId: ev.id, ...values }).onConflictDoUpdate({ target: matchReels.eventId, set: values });
-  return { code: ev.code, fetch: file ? { token: values.reelToken, file } : null };
+  return { code: ev.code, fetch: source ? { token: values.reelToken, source } : null };
 }
 
 /** A link the reel host fetches: the row of that token, while the fetch runs. */
