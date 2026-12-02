@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db";
 import { events, matchReels } from "@/db/schema";
-import { LINK_START_MINUTES, driveFileOf, progressOf, reelFetchFailed, reelStateOf, reelUploadReceived, setReelFetch, setReelLink, signUploadTicket } from "@/lib/domain/matchReel";
+import { LINK_START_MINUTES, driveFileOf, linkSourceOf, progressOf, reelFetchFailed, reelStateOf, reelUploadReceived, setReelFetch, setReelLink, signUploadTicket } from "@/lib/domain/matchReel";
 import { recordPlayedMatch } from "@/lib/domain/playedMatch";
 import { makePlayer } from "./helpers/db";
 
@@ -50,12 +50,47 @@ describe("the Drive file of a link", () => {
   });
 });
 
+// The owner, 2 December 2026: "Dropbox and iCloud", until Kicksmash has its own app. A Drive link of a large film had
+// failed with Google's daily limit for links; Dropbox and an iCloud Drive link from the Files app go the same way.
+describe("the links the reel host fetches itself", () => {
+  it("knows a Drive file, a Dropbox file and an iCloud Drive file, and nothing else", () => {
+    expect(linkSourceOf(LINK)).toEqual({ kind: "drive", file: FILE });
+    const box = "https://www.dropbox.com/scl/fi/abc123XYZ/IMG_7679.MOV?rlkey=k3y&dl=0";
+    expect(linkSourceOf(box)).toEqual({ kind: "dropbox", url: box });
+    expect(linkSourceOf("https://dropbox.com/s/abc123/match.mov?dl=0")).toMatchObject({ kind: "dropbox" });
+    expect(linkSourceOf("https://www.icloud.com/iclouddrive/0a1B2c3D4e5F6g7H8i9J0kLmN#IMG_7679")).toEqual({ kind: "icloud", id: "0a1B2c3D4e5F6g7H8i9J0kLmN" });
+    // An iCloud Photos link gives no file to a server: it stays a link the owner fetches by hand.
+    expect(linkSourceOf("https://www.icloud.com/photos/#0AbCdEfGhIjKlMn")).toBeNull();
+    expect(linkSourceOf("https://share.icloud.com/photos/0AbCdEfGhIjKlMn")).toBeNull();
+    expect(linkSourceOf("https://www.dropbox.com/home")).toBeNull();
+    expect(linkSourceOf("http://www.dropbox.com/s/abc/m.mov")).toBeNull();
+    expect(linkSourceOf("https://www.dropbox.com.evil.com/s/abc/m.mov")).toBeNull();
+    expect(linkSourceOf("https://1drv.ms/v/s!AbCdEf")).toBeNull();
+    expect(linkSourceOf(null)).toBeNull();
+  });
+
+  it("puts a Dropbox link on the bar from the first minute, as a Drive file", async () => {
+    const { ev, ana } = await played("dropbox fetch");
+    const box = "https://www.dropbox.com/scl/fi/abc123XYZ/IMG_7679.MOV?rlkey=k3y&dl=0";
+    const got = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: box, fetch: true });
+    expect(got.fetch?.source).toEqual({ kind: "dropbox", url: box });
+    expect(await rowOf(ev.id)).toMatchObject({ status: "asked", source: "upload", sourceUrl: box });
+  });
+
+  it("keeps an iCloud Photos link for the owner, with no fetch", async () => {
+    const { ev, ana } = await played("photos link");
+    const got = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: "https://share.icloud.com/photos/0AbCdEfGhIjKlMn", fetch: true });
+    expect(got.fetch).toBeNull();
+    expect(await rowOf(ev.id)).toMatchObject({ status: "received", source: "link" });
+  });
+});
+
 describe("a Drive link the reel host fetches", () => {
   it("shows the bar from the first minute, then starts as an upload does", async () => {
     const { ev, ana, bo } = await played("link fetch");
     const now = new Date();
     const got = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: `Here it is ${LINK}`, fetch: true, now });
-    expect(got.fetch?.file).toBe(FILE);
+    expect(got.fetch?.source).toEqual({ kind: "drive", file: FILE });
     const row = await rowOf(ev.id);
     expect(row).toMatchObject({ status: "asked", source: "upload", sourceUrl: LINK, reelToken: got.fetch?.token });
     // The page shows the bar and the minutes at once, never "The video is here" with nothing behind it.
@@ -101,8 +136,9 @@ describe("a Drive link the reel host fetches", () => {
 
   it("keeps every other link as before: the video is here, for a person", async () => {
     const { ev, ana } = await played("link other");
-    const dropbox = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: "https://www.dropbox.com/s/abc/match.mov", fetch: true });
-    expect(dropbox.fetch).toBeNull();
+    // OneDrive (and an iCloud Photos link) stay a link for a person; Dropbox and iCloud Drive are fetched since 2 December.
+    const onedrive = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: "https://1drv.ms/v/s!AbCdEfGh", fetch: true });
+    expect(onedrive.fetch).toBeNull();
     const row = await rowOf(ev.id);
     expect(row).toMatchObject({ status: "received", source: "link", note: null });
     expect(reelStateOf(row, new Date())).toEqual({ kind: "here", source: "link" });

@@ -33,9 +33,10 @@ POST /u/<token>/choices           {"teams": [a, b], "crowd": bool, "numbers": bo
                                   also after the finish. Kept in uploads/<token>/choices.json; the reel's job reads it.
 POST /u/<token>/names             {"names": {"<track>": "<player id>"}}: the players' answer to reels/<token>/names.json
                                   (fastreel.py stops there when it is not sure who is who); the fast reel goes on.
-POST /u/<token>/link              {"file": "<Google Drive file id>"}: a player pasted a Drive link (`setReelLink`). `fetch_link`
-                                  fetches the film to uploads/<token>/video.mov, reports its share done to Kicksmash
-                                  (/api/reel/fetch) for the page's bar, and then goes on as `assemble` does.
+POST /u/<token>/link              a player pasted a link (`setReelLink`): {"file": "<Google Drive file id>"}, or
+                                  {"kind": "dropbox", "url": ...} or {"kind": "icloud", "id": ...} (links.py says which).
+                                  `fetch_link` fetches the film to uploads/<token>/video.mov, reports its share done to
+                                  Kicksmash (/api/reel/fetch) for the page's bar, and then goes on as `assemble` does.
 GET  /music/<track>               ten seconds of a reel's track, for the page's "tap to hear". No ticket.
 GET  /r/<token>/names.json        (on `web`) what fastreel.py asks, beside face-<n>.jpg; never cached.
 
@@ -57,14 +58,14 @@ SETTINGS = {'REELS_APP': os.environ.get('REELS_APP', 'kicksmash-reels'), 'KICKSM
 app = modal.App(SETTINGS['REELS_APP'])
 vol = modal.Volume.from_name('kicksmash-matches')
 settings = modal.Secret.from_dict(SETTINGS)
-image = modal.Image.debian_slim(python_version='3.11').pip_install('fastapi[standard]==0.115.6', 'cryptography==44.0.0')
+image = (modal.Image.debian_slim(python_version='3.11').pip_install('fastapi[standard]==0.115.6', 'cryptography==44.0.0')
+         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'links.py'), '/root/links.py'))
 KEEP_DAYS = {'reels': 30, 'uploads': 7}
 PART = 1 << 20
 PART_MAX = 64 << 20          # one part of an upload, at most
 UPLOAD_MAX = 80 << 30        # one match video, at most (a 4K film of 97 minutes is 44 GB)
 TICKET_PREFIX = 'kicksmash-reel-upload.'
 
-DRIVE_FILE = re.compile(r'[A-Za-z0-9_-]{20,100}')
 
 
 def b64url(s):
@@ -316,11 +317,11 @@ def up():
         t = allowed(request, token)
         if not t: return no
         if done(token): return {'ok': True, 'again': True}
-        body = await request.json()
-        file = str((body or {}).get('file', '')) if isinstance(body, dict) else ''
-        if not DRIVE_FILE.fullmatch(file): return JSONResponse({'error': 'file'}, status_code=400)
+        import links
+        src = links.source_of(await request.json())
+        if not src: return JSONResponse({'error': 'file'}, status_code=400)
         d = f'/vol/uploads/{token}'; os.makedirs(d, exist_ok=True)
-        with open(f'{d}/link.json', 'w') as f: json.dump({'file': file, 'ticket': t['ticket'], 'max': t['max'], 'at': time.time()}, f)
+        with open(f'{d}/link.json', 'w') as f: json.dump({**src, 'ticket': t['ticket'], 'max': t['max'], 'at': time.time()}, f)
         await vol.commit.aio()
         await fetch_link.spawn.aio(token)
         return {'ok': True}
@@ -395,14 +396,16 @@ def tell_and_start(token, ticket, size):
 
 @app.function(image=image, volumes={'/vol': vol}, secrets=[settings], cpu=1, memory=1024, timeout=4 * 3600, max_containers=3)
 def fetch_link(token: str):
-    """Fetch a player's Drive file (uploads/<token>/link.json) to uploads/<token>/video.mov, report the share done for the
-    page's bar every half minute, and then go on as `assemble` does. A link that gives no film (not shared with "anyone
-    with the link": Drive answers with a page) is reported as failed, and the page asks for it again."""
+    """Fetch a player's linked film (uploads/<token>/link.json: Drive, Dropbox or iCloud Drive, links.py) to
+    uploads/<token>/video.mov, report the share done for the page's bar every half minute, and then go on as `assemble`
+    does. A link that gives no film (not shared with "anyone with the link", a Drive or Dropbox limit for the day: the
+    drive answers with a page) is reported as failed, and the page asks for it again."""
     import json, time, urllib.request
+    import links
     vol.reload()
     d = f'/vol/uploads/{token}'; ln = json.load(open(f'{d}/link.json')); ticket = ln['ticket']
+    src = ln if ln.get('kind') else {'kind': 'drive', 'file': ln['file']}     # link.json from before 2 December 2026
     out = f'{d}/video.mov'; tmp = out + '.tmp'       # "video." already: a second POST of the link is "done"
-    url = f"https://drive.usercontent.google.com/download?id={ln['file']}&export=download&confirm=t"
 
     def report(**body):
         try: tell('/api/reel/fetch', {'ticket': ticket, **body}, timeout=15)
@@ -412,6 +415,7 @@ def fetch_link(token: str):
     with open(tmp, 'wb') as w:
         for k in range(6):                            # go on where it stopped, when the line breaks
             try:
+                url = links.download_url(src)        # every try: an iCloud address lives a short time
                 req = urllib.request.Request(url, headers={'Range': f'bytes={got}-', 'User-Agent': 'kicksmash-reels'} if got else {'User-Agent': 'kicksmash-reels'})
                 with urllib.request.urlopen(req, timeout=60) as r:
                     if got and r.status != 206: w.seek(0); w.truncate(); got = 0
@@ -428,6 +432,8 @@ def fetch_link(token: str):
                             pct = min(99, got * 100 / total) if total else 0
                             report(pct=round(pct), minutesLeft=round((total - got) / rate / 60, 1) if total else 10)
                 if why or not total or got >= total: break
+            except ValueError as e:                   # the link names no file: no point in trying again
+                why = str(e); break
             except Exception as e:
                 print('fetch stopped:', str(e)[-200:], 'try', k + 1, flush=True); time.sleep(15)
     head = open(tmp, 'rb').read(600) if got else b''
