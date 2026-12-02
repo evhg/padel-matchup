@@ -1988,8 +1988,18 @@ linked and four have an email address.
      - Stage 2 as a filter: it removes 40–52% of the marks and keeps 97% of the serves, but 547–825 marks a film stay.
        The 4K AI reader at $0.079 a mark would cost $43–65 a film, against $2 for a whole reel. So the AI reader
        cannot check every mark.
-     - Next (step 10, no AI): a decoder over time. One serve a point, or a fault and a second serve 2–8 s later.
-       The target is about 1.2 marks a point or fewer, and then about $12 a film for the AI check.
+     - Step 10, a decoder over time (one serve a point, or a fault and a second serve 2–8 s later): no. It leaves 3–5
+       marks a serve; on match4 half of the extra marks lie in breaks and warm-up.
+     - Step 11, the sound gives the points: no. The phone's microphone behind the glass hears the serve or the return
+       for about one serve in three, and a four-player gate drops real serves (the near server is often at the edge).
+       Only 17–27% of serves stay.
+     - Step 12, a cheaper look at every mark: the Mac's triage sheet, four marks on one picture (1792x2144 px; far court
+       shrunk 2x, near half 6x; at t-0.5 s and t+0.3 s). By eye on the Mac: of "serve" verdicts 83–94% are serves at 4K,
+       of "maybe" 41–57%, and a blind 4K check of 64 "no" marks found no match serve. So it is a first pass; a kept mark
+       gets a check at 4K. `scripts/highlights/triage_reader.py` makes the sheet and asks one plain call a sheet (Roteo,
+       then Anthropic); `test_triage_reader.py` has 18 checks. About 150 calls a film; estimated $0.45 a film on Roteo,
+       $3.60 on Anthropic. Not yet tested against the labels: the test of about 108 sheets on match4 waits for the
+       owner's decision on the AI money (Roteo's wallet is empty).
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in `scripts/bench/` (its README lists what each one measures).
