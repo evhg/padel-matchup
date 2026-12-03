@@ -2045,6 +2045,12 @@ linked and four have an email address.
      an unclear call at the glass (a finger up, a calm catch = out). First run with it: 23, 25, 27 right; on the 31 points
      that ran, 27 right, 1 wrong (28, a low-sure answer in the truth too), 3 not sure (96.4% of decided). 12 points
      failed on Roteo's 402: the wallet fell to about $3.90 (the $20 top-up went on about 9 test runs this day).
+   - **The ball detector on a new court** (the Mac's step 15 marks: 5 points of match4, 5 of zetn; at most 3 helpers,
+     4.44 GB at the most). On match4, which it never saw, strict spots + following + gap filling, with no retuning and
+     no trained check: **77.0% recall, 89.0% precision** of 126 marked balls (`scripts/highlights/ball_score_film.py`,
+     each window cut from the original with production's tone map; the cut starts one frame early, so offset -1 is the
+     true clock). On match2 the same steps gave about 71–73% at 93%. The colour limits measured on match2 hold. zetn's
+     full film is not on the store (only a 196 s clean4k clip), so the Mac scores zetn with the same script.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
