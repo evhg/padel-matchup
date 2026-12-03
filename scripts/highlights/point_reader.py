@@ -132,11 +132,11 @@ def knocks(video, t, dur):
     return '\n'.join(f"t={e['t']:.2f} s  over={e['over']} dB  decay={e['decay_ms']} ms" + ('  KNOCK' if e['knock'] else '') for e in ev)
 
 
-def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='high', tmp='/tmp/point-sheet.jpg', env=None):
+def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='high', tmp='/tmp/point-sheet.jpg', env=None, ball=None):
     """One point: the answer (or None), its cost, the provider and the failures before it. Never raises."""
     failures = []; spent = 0.0; sheets = 0
     for prov in sr.providers(env):
-        r = _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env)
+        r = _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball)
         spent += r['cost']; sheets += r['sheets']
         if r['error'] is None:
             return {**r, 'cost': round(spent, 4), 'sheets': sheets, 'provider': prov['name'], 'failures': failures}
@@ -153,20 +153,26 @@ def prepared_sheets(dead_t, last_hit_t=None):
     return out
 
 
-def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env):
+def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball=None):
     import anthropic
     env = os.environ if env is None else env
     hint = f" The sound puts the last racket hit at about {last_hit_t:.2f} s (it can be wrong)." if last_hit_t else ''
     task = (f"The point starts with the serve at {serve_t:.2f} s and is over by {dead_t:.2f} s (that time can be 1 to 4 s "
             f"late).{hint} How did it end?")
     first = [{'type': 'text', 'text': task}]
+    # The far-end ball track (ball_far.describe), when the caller has one (3 December 2026: 6 of the 8 wrong answers of
+    # the fair run were lobs to the far half, where the reader could not tell whether the far pair played the ball back).
+    if ball:
+        first.append({'type': 'text', 'text': ball + "\nUse this track to see where the ball went at the far end, above all whether "
+                      "the far pair played it back. It can miss the ball or, rarely, mark something else: check with sheets "
+                      "where the answer depends on it."})
     for t0, dur, fps in (prepared_sheets(dead_t, last_hit_t) if PREPARED else []):
         n, err = sr.sheet(video, t0, dur, fps, 'full', tmp)
         if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:
             first += [{'type': 'text', 'text': f'Ready: the full view from {t0:.2f} s for {dur:.1f} s at {fps:g} frames a second ({n} frames).'},
                       {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': base64.standard_b64encode(open(tmp, 'rb').read()).decode()}}]
             os.remove(tmp)
-    msgs = [{'role': 'user', 'content': first}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = len(first) // 2; result = None; error = None
+    msgs = [{'role': 'user', 'content': first}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = sum(1 for b in first if b['type'] == 'image'); result = None; error = None
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))

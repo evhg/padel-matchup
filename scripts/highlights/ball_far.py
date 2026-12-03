@@ -25,6 +25,8 @@ import subprocess
 import numpy as np
 
 W, H = 3840, 2160
+# The rows of the far half in the 4K frame (geo.py on mac/spotter): the foot of the far back glass, the foot of the net.
+FAR_Y = {'zetn': (640, 905), 'match2': (640, 905), 'match4': (1040, 1230)}
 # x, y, w, h of the far half in the 4K frame, per film (geo.py on mac/spotter). A new film needs the court finder.
 FAR_CROP = {'zetn': (1024, 330, 1792, 640), 'match2': (1024, 330, 1792, 640), 'match4': (960, 760, 1792, 560)}
 GAP = 2              # frames before and after for the motion test (1/30 s at 60 fps)
@@ -222,3 +224,23 @@ def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60, follow=True):
     rows = [{'t': round(t, 4), 'ball': (round(p[0] + x0, 1), round(p[1] + y0, 1)) if p else None, 'spots': len(c)}
             for t, p, c in zip(times, pos, cands)]
     return {'fps': fps, 't0': t0, 'crop': list(crop), 'tracks': len(tracks), 'frames': rows}
+
+
+def describe(result, far_y, every=3):
+    """The far-end ball as text for the point-end reader: a summary, then the position every `every` frames (20 a second
+    at 60 fps) in 4K pixels. Pure."""
+    glass, net = far_y
+    seen = [(r['t'], r['ball']) for r in result['frames'] if r['ball']]
+    head = [f"The far-end ball, found by a detector on the 4K film at 60 fps (it finds the ball in about 80% of frames where a "
+            f"person sees it, and is right about 93% of the time it marks one). Pixels of the 3840x2160 frame: y {glass} is the "
+            f"foot of the far back glass, y {net} the foot of the net; a larger y is nearer the camera. 'none' = not found "
+            f"(the ball in the near half, hidden, out of the picture, or missed)."]
+    if not seen:
+        return '\n'.join(head + ['The detector did not find the ball in the far half in this window.'])
+    t_last, (x_last, y_last) = seen[-1]
+    tail = [b for t, b in seen if t >= t_last - 0.25]
+    dy = (tail[-1][1] - tail[0][1]) if len(tail) >= 2 else 0.0
+    way = 'towards the net (coming back)' if dy > 8 else 'away from the net (towards the far glass)' if dy < -8 else 'with little change in depth'
+    head.append(f"First seen {seen[0][0]:.2f} s, last seen {t_last:.2f} s at x {x_last:.0f}, y {y_last:.0f}, moving {way} in its last 0.25 s.")
+    rows = [f"t={r['t']:.2f} " + (f"x={r['ball'][0]:.0f} y={r['ball'][1]:.0f}" if r['ball'] else 'none') for r in result['frames'][::every]]
+    return '\n'.join(head + rows)

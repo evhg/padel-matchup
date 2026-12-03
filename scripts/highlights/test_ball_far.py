@@ -68,4 +68,10 @@ for k in range(8): wall[k, 100:104, 20 + 20 * k:24 + 20 * k] = (200, 205, 110)
 check(all(not cs for cs in B.spots(wall)), 'no strict spot from contrast')
 check(sum(len(cs) for cs in B.spots(wall, **B.LOOSE)) >= 3, 'loose spots from contrast')
 
+# The text for the reader: a summary line and one row every 3rd frame; a ball coming back towards the net says so.
+res = {'frames': [{'t': 10 + k / 60, 'ball': (1500.0, 700.0 + 5 * k) if k < 30 else None} for k in range(45)]}
+txt = B.describe(res, (640, 905))
+check('towards the net' in txt and 'last seen 10.48 s' in txt and txt.count('t=') == 15, txt[:300])
+check('did not find' in B.describe({'frames': [{'t': 1.0, 'ball': None}]}, (640, 905)), 'no ball')
+
 print('ok', CHECKS, 'checks')
