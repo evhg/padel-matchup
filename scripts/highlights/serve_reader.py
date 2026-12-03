@@ -122,18 +122,30 @@ def layout(view, box=None):
     return 'drawgrid=w=480:h=480:t=3:c=white@0.35,scale=640:360', 640, 360, 4, 3, 12, 'full frame at 1/6'
 
 
+GONE = {'type': 'text', 'text': '[this sheet was removed to keep the request small]'}
+
+
 def prune(msgs, budget):
     """Keep the images of the newest sheets whose base64 fits in `budget` bytes, and replace older ones with a short
-    text, so a request stays under the provider's body limit. Changes msgs in place; returns the bytes kept."""
+    text, so a request stays under the provider's body limit. A sheet is an image in a tool result, or an image put
+    straight into a user message (the point reader's ready sheets: on 3 December 2026 they were not counted, and 43 of
+    44 requests went to Roteo at 4.0 to 4.5 MB and got 413). Changes msgs in place; returns the bytes kept."""
     kept = 0
     for m in reversed(msgs):
         if m['role'] != 'user' or not isinstance(m['content'], list): continue
-        for blk in m['content']:
-            if not isinstance(blk, dict) or blk.get('type') != 'tool_result' or not isinstance(blk.get('content'), list): continue
+        for i in range(len(m['content']) - 1, -1, -1):
+            blk = m['content'][i]
+            if not isinstance(blk, dict): continue
+            if blk.get('type') == 'image':
+                size = len(blk['source']['data'])
+                if kept + size <= budget: kept += size
+                else: m['content'][i] = dict(GONE)
+                continue
+            if blk.get('type') != 'tool_result' or not isinstance(blk.get('content'), list): continue
             size = sum(len(c['source']['data']) for c in blk['content'] if c.get('type') == 'image')
             if not size: continue
             if kept + size <= budget: kept += size; continue
-            blk['content'] = [c if c.get('type') != 'image' else {'type': 'text', 'text': '[this sheet was removed to keep the request small]'} for c in blk['content']]
+            blk['content'] = [c if c.get('type') != 'image' else dict(GONE) for c in blk['content']]
     return kept
 
 

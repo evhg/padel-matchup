@@ -1973,6 +1973,13 @@ linked and four have an email address.
      all 12 sheets and ended "low": the agent spent its sheets looking for the end of the point. The Mac, with the same
      rules, placed its crops with the ball's flights and decided nearly every point. Next: the first sheets made
      ready (the end at 0.3 s steps, real-pixel crops around the last hitter), so the agent starts at the decision.
+   - Version 2 (two ready sheets in the first message), 3 December 2026, the same 44 points on Roteo: 7 right, 5 wrong,
+     32 "not sure"; $6.69, $0.15 and a median 107 s a point. No better than version 1: 30 of 44 points still used every
+     sheet, and 29 answers were "low". The first try of version 2 sent 43 requests of 4.0 to 4.5 MB to Roteo (413):
+     `serve_reader.prune` did not count pictures put straight into a message. It counts them now (a test fails on the
+     old code). Conclusion: an agent that places its own crops does not find the ball's last flights. The Mac decided
+     nearly every point because it knew where the ball flew. So the point-end reader waits for the far-end ball track
+     (building block "4K decoding cost and far-end ball detection"); no more runs of this design.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
