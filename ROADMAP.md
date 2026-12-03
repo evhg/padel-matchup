@@ -2045,6 +2045,16 @@ linked and four have an email address.
      an unclear call at the glass (a finger up, a calm catch = out). First run with it: 23, 25, 27 right; on the 31 points
      that ran, 27 right, 1 wrong (28, a low-sure answer in the truth too), 3 not sure (96.4% of decided). 12 points
      failed on Roteo's 402: the wallet fell to about $3.90 (the $20 top-up went on about 9 test runs this day).
+   - **The full run with the players'-call rule** (all 44 points after the top-up; $2.57, $0.058 a point, median 7
+     sheets): **35 right, 2 wrong (6, 28), 6 not sure (3, 15, 25, 27, 33, 35): 94.6% of decided**, 81.4% of all 43.
+     Points 25 and 27 were right in the first run and "not sure" in this one: on the hard points the reader varies from
+     run to run. Most "not sure" points are a ball that leaves the picture at the near end or stops at the foot of the
+     far glass; on point 3 the rally went on past the window. At $0.058 a point, a match of 150 points is about $8.70,
+     over the $2 a reel: the reader can read only the points the free signals cannot decide.
+   - **Memory of the ball detector** (pull request 418, 3 December 2026). On a window of 552 frames (1792x640) one
+     process held 11.5 GB: `spots()` widened the whole window to int16, and `read()` held ffmpeg's bytes twice. Now
+     1.9 GB, the window of crops alone, with identical spots. `ball_score_film.py` now says why each detection that is
+     no hit counts against precision (`not_hits`), for the low zetn precision (74.5% recall, 73.9% precision, step 16).
    - **The ball detector on a new court** (the Mac's step 15 marks: 5 points of match4, 5 of zetn; at most 3 helpers,
      4.44 GB at the most). On match4, which it never saw, strict spots + following + gap filling, with no retuning and
      no trained check: **77.0% recall, 89.0% precision** of 126 marked balls (`scripts/highlights/ball_score_film.py`,
