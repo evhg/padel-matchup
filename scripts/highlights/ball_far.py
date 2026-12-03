@@ -34,6 +34,11 @@ MOTION = 22          # grey-level change that counts as moving, both ways
 # 245,255,217. So the ball is the brightest green in the picture with red nearly equal to green. Limits with a margin:
 BALL_G = 235         # green at least this
 BALL_RG = 88         # red at least 0.88 of green (percent)
+BALL_B = 60          # blue at most 0.60 of min(red, green) (percent)
+# A moving blob larger than PLAYER_AREA px is a player (or a racket and arm); court uncovered by a moving leg lies next to
+# one, so spots within PLAYER_PAD px of such a blob are dropped. 0 turns the test off.
+PLAYER_AREA = 0
+PLAYER_PAD = 0
 AREA_MIN, AREA_MAX = 2, 1200
 LONG_MAX = 70        # px: a streak longer than this is not a ball
 MIN_SPEED = 3.0      # px a frame, the median step of a track
@@ -52,20 +57,28 @@ def read(video, t0, dur, crop, fps=60):
     return fr, [max(0.0, t0) + k / fps for k in range(n)]
 
 
-def spots(frames):
-    """The candidate spots of each frame: a list per frame of (x, y, area, score), in crop pixels. Pure."""
+def spots(frames, g=None, rg=None, b=None):
+    """The candidate spots of each frame: a list per frame of (x, y, area, score), in crop pixels. The colour limits
+    default to the strict ones (BALL_G, BALL_RG, BALL_B). Pure."""
+    g = BALL_G if g is None else g; rg = BALL_RG if rg is None else rg; b = BALL_B if b is None else b
     from scipy import ndimage
     f = frames.astype(np.int16)
     grey = (f[..., 0] + f[..., 1]) // 2
     R, G, Bl = f[..., 0], f[..., 1], f[..., 2]
     lo = np.minimum(R, G)
-    ballish = (G >= BALL_G) & (R * 100 >= G * BALL_RG) & (Bl * 10 <= lo * 6)
+    ballish = (G >= g) & (R * 100 >= G * rg) & (Bl * 100 <= lo * b)
     yellow = lo - Bl
     out = [[] for _ in range(len(frames))]
     for k in range(GAP, len(frames) - GAP):
         moving = np.minimum(np.abs(grey[k] - grey[k - GAP]), np.abs(grey[k] - grey[k + GAP]))
         mask = (moving > MOTION) & ballish[k]
         if not mask.any(): continue
+        if PLAYER_AREA:
+            blobs, nb = ndimage.label(moving > MOTION, structure=np.ones((3, 3)))
+            if nb:
+                sizes = ndimage.sum_labels(np.ones_like(blobs), blobs, index=np.arange(1, nb + 1))
+                big = np.isin(blobs, np.nonzero(sizes > PLAYER_AREA)[0] + 1)
+                if big.any(): mask &= ~ndimage.binary_dilation(big, iterations=PLAYER_PAD)
         lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
         if n == 0 or n > 400: continue                       # nothing, or a flash over the whole picture
         for i, sl in enumerate(ndimage.find_objects(lab), 1):
@@ -110,6 +123,42 @@ def link(cands):
     return [t for t in tracks if len(t) >= MIN_TRACK and speed(t) >= MIN_SPEED]
 
 
+# Following a track (3 December 2026): the strict colour finds the ball in about 45% of labelled frames at 94% precision;
+# looser colour finds more, but false spots flood in (precision under 50%). So the strict tracks start, and each track
+# is followed frame by frame with the LOOSE spots, only within GATE px (plus GATE_GROW px a missed frame) of where it
+# must be at its last speed. Far from a track the loose spots are never used.
+LOOSE = dict(g=225, rg=81, b=80)
+GATE = 18
+GATE_GROW = 10
+FOLLOW_MISS = 3      # frames a followed track may miss before it stops
+
+
+def extend(tracks, loose):
+    """Each track followed forwards and backwards through the loose spots, inside the gate. Returns new tracks. Pure."""
+    def walk(tr, step):
+        tr = list(tr) if step > 0 else list(reversed(tr))
+        miss = 0
+        while miss <= FOLLOW_MISS:
+            k1, x1, y1 = tr[-1]; k0, x0, y0 = tr[-2] if len(tr) >= 2 else tr[-1]
+            dk = (k1 - k0) or step; vx, vy = (x1 - x0) / dk * step, (y1 - y0) / dk * step
+            k = k1 + step * (miss + 1)
+            if not 0 <= k < len(loose): break
+            g = miss + 1
+            px, py = x1 + vx * g, y1 + vy * g
+            best = min(loose[k], key=lambda c: (c[0] - px) ** 2 + (c[1] - py) ** 2, default=None)
+            if best and ((best[0] - px) ** 2 + (best[1] - py) ** 2) ** 0.5 <= GATE + GATE_GROW * miss:
+                tr.append((k, best[0], best[1])); miss = 0
+            else:
+                miss += 1
+        return tr if step > 0 else list(reversed(tr))
+    out = []
+    for tr in tracks:
+        fwd = walk(tr, 1)
+        both = walk(fwd, -1)
+        out.append(sorted(set(both)))
+    return out
+
+
 def ball_per_frame(n, tracks):
     """One ball position (or None) per frame: the spot of the longest track in that frame. Pure."""
     pos = [None] * n; size = [0] * n
@@ -119,11 +168,12 @@ def ball_per_frame(n, tracks):
     return pos
 
 
-def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60):
+def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60, follow=True):
     """The ball in the far half from t0 for dur seconds: one row a frame, in full-frame 4K pixels."""
     frames, times = read(video, t0, dur, crop, fps)
     cands = spots(frames)
     tracks = link(cands)
+    if follow: tracks = extend(tracks, spots(frames, **LOOSE))
     pos = ball_per_frame(len(frames), tracks)
     x0, y0 = crop[0], crop[1]
     rows = [{'t': round(t, 4), 'ball': (round(p[0] + x0, 1), round(p[1] + y0, 1)) if p else None, 'spots': len(c)}

@@ -1987,8 +1987,15 @@ linked and four have an email address.
      dot or short streak, linked into a track that moves at least 3 px a frame. The first two colour tests found faces,
      knees and the court where a leg had moved; the measured one finds the ball at the racket and nothing else on the
      points looked at. It misses the ball high in front of the bright glass (motion blur mixes in the white). Real 4K
-     pixels of the far crop (1792x640), every frame at 60 fps; about 6 s of CPU on 8 cores for 2.6 s of film. Its score
-     waits for marked frames: the Mac marks about 700 (issue 374, step 13).
+     pixels of the far crop (1792x640), every frame at 60 fps; about 6 s of CPU on 8 cores for 2.6 s of film.
+   - **Its score** on the Mac's marked frames (issue 374, step 13: 20 points of match2 set 3, 1,034 frames at 20 a
+     second, 710 with the moving ball inside the crop; real 4K pixels, PNG, no JPEG). Found = the detection within
+     15 px of the mark; the clocks agree (frame offset 0 is best by far). Strict colour only: recall 44.6%, precision
+     93.8%. In 355 of the 389 misses no spot passed: the real ball is often red/green 0.83–0.87 (the court 0.81–0.83),
+     and blur over the glass raises the blue. Looser colour alone floods in false spots (precision 32–49%), with or
+     without a test that drops spots beside a player. **Strict tracks followed through looser spots inside a search
+     window: recall 70.8%, precision 93.1%** (`extend`). The target is 90%. A caution: 665 of the 724 marks were
+     snapped to the centre of a yellow moving spot by the Mac's own tool, so the marks favour detectors of this kind.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
