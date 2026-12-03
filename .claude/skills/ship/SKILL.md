@@ -130,6 +130,11 @@ learning can be a test, a gate step or a script, make it one and put the story i
   shell that held the live key every unit run, the gate's included, sent the notifications its tests
   trigger through the real mail service. CI has no key, so nothing ever went red. `tests/helpers/setup.ts`
   now deletes it; a new outward key gets the same line there before its first test.
+- **A fact written down is not a fact in the code.** On 30 November 2026 Roteo opened `media.roteo.ai` for request
+  bodies up to 32 MB. The roadmap, an X article and a Substack post said so; `serve_reader.py` still said
+  `api.roteo.ai` (4 MB), and a test pinned it there. On 3 December 43 of 44 point-reader requests got 413 and the
+  owner had to point it out. When a document records a change of a service, change the code in the same pull
+  request, and give it a test that fails on the old value (`test_serve_reader.py` checks the Roteo address now).
 - **Read the build output, never the build config.** 18 MB of `@electric-sql/pglite` — the test
   database, which `createPgliteDb()` throws before importing when `onVercel()` — shipped inside every
   route while `next.config.ts` looked correct. It went unnoticed until Vercel's function storage hit
