@@ -2038,6 +2038,13 @@ linked and four have an email address.
      the points it decides**, 81.4% of all 43 ($2.59). It is more careful, not more often right. One "not sure" was a
      Roteo 400 ("The request body could not be ...", cut at 120 characters; the readers now keep 600): not the size,
      since media.roteo.ai took bodies up to 31.6 MB in a probe.
+   - **The owner's answers on 23, 25, 27, 38** (3 December 2026, from clips): A, B, A, B. Three follow the players'
+     call ("out", a finger pointing up), one the rules. When the 4K picture cannot decide a call at the glass, the
+     players' call decides; the truth is `owner_winner` where present (`test/pointend/truth-44.json`). Scored with
+     these answers, the earlier runs fall to 85–89% of decided points. The brief now makes the players' call decide
+     an unclear call at the glass (a finger up, a calm catch = out). First run with it: 23, 25, 27 right; on the 31 points
+     that ran, 27 right, 1 wrong (28, a low-sure answer in the truth too), 3 not sure (96.4% of decided). 12 points
+     failed on Roteo's 402: the wallet fell to about $3.90 (the $20 top-up went on about 9 test runs this day).
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.

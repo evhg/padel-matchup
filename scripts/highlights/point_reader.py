@@ -56,8 +56,12 @@ Work like this:
 2. Zoom with boxes on that last hit (who swings, at 10 to 20 frames a second), then follow the ball along its path to
    where it ends: at the net foot, along the floor, at the far back glass foot, down to the bottom of the frame.
 3. Ask `knocks` from the last hit to 2.5 s after it.
-4. Check the reactions (a high five or a raised fist: that pair won; a far player who does not swing and raises a free
-   hand: out). They confirm or reject your answer.
+4. Check the reactions, from the last hit to 3 s after it (a high five or a raised fist: that pair won; a player who
+   points a finger UP or raises a free hand: he calls the ball OUT; a pair that walks to its next places without a
+   word accepts the call). When the ball's path at the glass or fence is not clear in your crops, the players' call
+   DECIDES (the owner, 3 December 2026): a lob that drops at the far back glass, slides down it, or seems to bounce
+   within a few pixels of the glass foot, and a player of the receiving pair points up or catches it calmly = the
+   ball was out: "wall_direct", sure "medium", and say in why that the players called it.
 
 Rules learnt on our films (each one fixed a wrong answer):
 - A far shot that grows fast and leaves the frame at the bottom with no bounce in the near half went into the near back
