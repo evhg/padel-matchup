@@ -1998,8 +1998,15 @@ linked and four have an email address.
        of "maybe" 41–57%, and a blind 4K check of 64 "no" marks found no match serve. So it is a first pass; a kept mark
        gets a check at 4K. `scripts/highlights/triage_reader.py` makes the sheet and asks one plain call a sheet (Roteo,
        then Anthropic); `test_triage_reader.py` has 18 checks. About 150 calls a film; estimated $0.45 a film on Roteo,
-       $3.60 on Anthropic. Not yet tested against the labels: the test of about 108 sheets on match4 waits for the
-       owner's decision on the AI money (Roteo's wallet is empty).
+       $3.60 on Anthropic.
+     - The test on match4 (3 December 2026, Roteo, 108 sheets, $0.40 a run, $0.0037 and about 20 s a sheet): 193 serves,
+       118 marks rejected at 4K, 120 court-triage "no" marks. First instructions: 174 of 193 serves kept (90%), 33% of
+       the hard and 72% of the easy non-serves removed. The lost serves were mostly far serves with the near half empty:
+       the camera is low and the near players are cut or out of the picture. With instructions that say so: 191 of 193
+       kept (99%), but only 3% and 37% removed. So two shrunk frames a mark cannot both keep the serves and remove the
+       marks. The reader works and is cheap; what it sees is not enough.
+     - Roteo answers 503 "overloaded" at once to a request that forces a tool (`tool_choice` of type "tool"); "auto"
+       works. The SDK's retries turned that into about 14 minutes a sheet before the cause was found.
 6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
    for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
    results). The scripts are in `scripts/bench/` (its README lists what each one measures).

@@ -45,19 +45,22 @@ the NEAR back glass. The sheet shows up to four numbered moments, one below the 
   moment's number in yellow.
 
 A padel serve: the server stands behind the service line, at one side of the centre line, bounces the ball once on the
-ground and hits it at or below waist height, underhand or side-arm, diagonally into the opposite service box. The other
-three players stand still and ready: the receiver diagonally across, both partners near their positions. Then the
-rally starts.
+ground and hits it at or below waist height, underhand or side-arm, diagonally into the opposite service box. The
+receiver waits diagonally across. Then the rally starts.
 
-Not a serve: a rally shot (players spread and moving), an overhead or smash, players walking, picking up balls or
-changing ends, a ball fed in warm-up with nobody in a ready stance, an empty court.
+The camera is low and close to the near glass, so the NEAR players are often cut by the edge of the picture, very
+large, blurred, or not in the picture at all. An empty or half-empty near row is normal and is NOT evidence against a
+serve. Judge first from the far row: a far player bouncing the ball or swinging low behind the far service line, or the
+far pair standing still and ready to receive, means "serve" or "maybe".
+
+Say "no" only when the moment clearly shows something else: a rally with players spread and running, an overhead or
+smash, players walking off or changing ends, balls being collected with nobody ready, or an empty court on both rows.
 
 For each moment give:
-- verdict: "serve" when you see a serve; "maybe" when it could be one (the server is hidden, cut by the edge or blurred,
-  but the others stand ready for a serve); "no" when it is clearly not one;
+- verdict: "serve" when you see a serve; "maybe" when it could be one or you cannot tell; "no" only as above;
 - end: which half the server is in ("near" or "far"), or "unsure".
-Answer with the tool `marks`, one entry per moment, in order. Do not guess a "no" for a moment you cannot see: say
-"maybe"."""
+Answer with the tool `marks`, one entry per moment, in order. A missed serve costs much more than a "maybe" too many:
+when in doubt, say "maybe"."""
 
 TOOL = {'name': 'marks', 'description': 'The verdict for each numbered moment on the sheet, in order.',
         'input_schema': {'type': 'object', 'required': ['marks'], 'properties': {'marks': {'type': 'array', 'items': {
@@ -137,14 +140,15 @@ def _ask(prov, data, n, model, effort, env):
     import anthropic
     use = {'in': 0, 'out': 0}; billed = None; error = None; answer = None
     try:
-        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
+        client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'], timeout=180,
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         content = [{'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}},
                    {'type': 'text', 'text': f'This sheet has {n} moment{"s" if n > 1 else ""}. Sort each one.'}]
         for k in range(3):
             try:
+                # No forced tool_choice: Roteo answers 503 "overloaded" at once to every request that forces a tool (3 December
+                # 2026, with and without effort; "auto" answered in 1.7 s), and the SDK's retries then spent minutes a sheet.
                 raw = client.messages.with_raw_response.create(model=model, max_tokens=4000, system=BRIEF, tools=[TOOL],
-                                                               tool_choice={'type': 'tool', 'name': 'marks'},
                                                                messages=[{'role': 'user', 'content': content}], output_config={'effort': effort})
                 r = raw.parse(); b = raw.headers.get('x-roteo-cost-usd'); billed = float(b) if b is not None else None
                 use['in'] += r.usage.input_tokens; use['out'] += r.usage.output_tokens
@@ -152,7 +156,7 @@ def _ask(prov, data, n, model, effort, env):
                 error = None if answer is not None else 'no tool answer'
                 break
             except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
-                error = type(e).__name__; time.sleep(10 * (k + 1))
+                error = f"{type(e).__name__} {getattr(e, 'status_code', '')}"; time.sleep(10 * (k + 1))
     except Exception as e:
         error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
     table = prov['price']; pin, pout = table.get(model, table[sr.MODEL])[:2]
