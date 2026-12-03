@@ -74,4 +74,20 @@ txt = B.describe(res, (640, 905))
 check('towards the net' in txt and 'last seen 10.48 s' in txt and txt.count('t=') == 15, txt[:300])
 check('did not find' in B.describe({'frames': [{'t': 1.0, 'ball': None}]}, (640, 905)), 'no ball')
 
+# Events: a ball falling 4 px a frame that turns up at 3 px a frame is a bounce at the turn; a straight path is no event;
+# a sideways kick is a bend.
+fall = [(k / 60, (1500.0 + 2 * k, 600.0 + 4 * k if k <= 10 else 640.0 - 3 * (k - 10))) for k in range(21)]
+ev = B.events(fall)
+check([e[0] for e in ev] == ['bounce'] and abs(ev[0][1] - 10 / 60) < 1e-6 and ev[0][3] == 640.0, ev)
+check(B.events([(k / 60, (1000.0 + 5 * k, 500.0 + 2 * k)) for k in range(20)]) == [], 'straight: no event')
+# A slow V (point 38: 727, 727, 733, 718, 707) is still a bounce; a fast ball with a 3 px jitter is no bend.
+slow = [(k / 60, (2196.0 - 8 * k, [721, 724, 727, 727, 733, 718, 707, 700][k])) for k in range(8)]
+check([e[0] for e in B.events(slow)] == ['bounce'], B.events(slow))
+jit = [(k / 60, (1000.0 + 25 * k, 500.0 + 10 * k + (3 if k % 2 else 0))) for k in range(20)]
+check(B.events(jit) == [], B.events(jit))
+kick = [(k / 60, (1000.0 + (5 * k if k <= 10 else 50 - 8 * (k - 10)), 500.0 + 2 * k)) for k in range(21)]
+check([e[0] for e in B.events(kick)] == ['bend'], B.events(kick))
+txt2 = B.describe({'frames': [{'t': t_, 'ball': b} for t_, b in fall]}, (600, 905))
+check('FLOOR BOUNCE' in txt2 and '+40 px from the foot' in txt2, txt2[:600])
+
 print('ok', CHECKS, 'checks')

@@ -247,7 +247,7 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
             msgs.append({'role': 'user', 'content': out})
             if result is not None: break
     except Exception as e:          # an error, an empty wallet, no network: the next provider gets the clip
-        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
+        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:600]}"
         print('serve reader failed on', prov['name'], error, flush=True)
     table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr

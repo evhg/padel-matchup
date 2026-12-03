@@ -158,7 +158,7 @@ def _ask(prov, data, n, model, effort, env):
             except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
                 error = f"{type(e).__name__} {getattr(e, 'status_code', '')}"; time.sleep(10 * (k + 1))
     except Exception as e:
-        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
+        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:600]}"
     table = prov['price']; pin, pout = table.get(model, table[sr.MODEL])[:2]
     cost = billed if billed is not None else use['in'] / 1e6 * pin + use['out'] / 1e6 * pout
     return answer, round(cost, 5), use, error
