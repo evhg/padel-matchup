@@ -52,7 +52,7 @@ names = lambda env: [x['name'] for x in sr.providers(env)]
 check(names({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}) == ['roteo', 'anthropic'], 'Roteo first')
 check(names({'ANTHROPIC_API_KEY': 'k'}) == ['anthropic'], 'Anthropic alone')
 check(names({'ROTEO_API_KEY': ''}) == [], 'an empty key is no key')
-check(sr.providers({'ROTEO_API_KEY': 'k'})[0]['base_url'] == 'https://api.roteo.ai', 'the Roteo address')
+check(sr.providers({'ROTEO_API_KEY': 'k'})[0]['base_url'] == 'https://media.roteo.ai', 'the Roteo address')
 
 # a provider that fails hands the clip to the next; a provider that works but finds no serve does not
 def fake(outcomes):
@@ -81,6 +81,9 @@ finally:
 # Roteo carries its user agent and its body limit; Anthropic its own larger budget
 ro, an = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
 check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY and ro['retries'] == sr.ROTEO_RETRIES, ro)
+# media.roteo.ai, never api.roteo.ai: api refuses a body over 4 MB (413). The roadmap said media from 30 November 2026
+# and the code said api until 3 December 2026; this check keeps them the same.
+check(ro['base_url'] == 'https://media.roteo.ai' and sr.ROTEO_MAX_BODY > 4_000_000, (ro['base_url'], sr.ROTEO_MAX_BODY))
 check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY, an)
 
 # the sheets of the 4K film: a box at its real pixels when it fits, shrunk when it does not; the full view at 1/6

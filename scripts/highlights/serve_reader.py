@@ -80,15 +80,19 @@ PRICE = {'claude-opus-5-5': (4.0, 20.0, 5.0, 0.20), 'claude-sonnet-5-5': (2.0, 1
 # $0.001 a request (Sonnet: its list price times the same 0.78, not measured). Only an estimate for a call without
 # the header; the reader reports the billed figure.
 ROTEO_PRICE = {'claude-opus-5-5': (0.51, 2.42, 1.01, 0.039), 'claude-sonnet-5-5': (0.27, 1.21, 0.55, 0.021)}
-ROTEO_URL = 'https://api.roteo.ai'
+# media.roteo.ai takes request bodies up to 32 MB with the same key (Roteo, 30 November 2026); api.roteo.ai refuses
+# anything over 4 MB (413). This file said api.roteo.ai until 3 December 2026, three days after the roadmap, an X article
+# and a Substack post said media: 43 of 44 point-reader requests then got 413. Measured on 3 December 2026: 9.5 MB to
+# media answered in 3.9 s ($0.006); the same request to api got 413. test_serve_reader.py fails if this goes back.
+ROTEO_URL = 'https://media.roteo.ai'
 # Roteo's gateway answers 403 "This gateway currently supports Claude Code only." to any other user agent, its own SDK
 # example included: a leftover check, not a rule. Its developer asked us on 29 November 2026 to send a Claude Code user
 # agent until the fix, about two weeks later. Take this out when a request without it answers 200.
 ROTEO_USER_AGENT = 'claude-cli/2.1.251 (external, cli)'
-# api.roteo.ai refuses a request body over 4 MB (413; its developer, 30 November 2026). A conversation sends its earlier
-# sheets again in each turn, so `prune` keeps only the newest sheets that fit in the provider's budget, and one sheet is
-# SHEET_MAX bytes at most. Anthropic takes 32 MB; its budget keeps the cost of a turn down, not under a limit.
-ROTEO_MAX_BODY = 3_300_000
+# A conversation sends its earlier sheets again in each turn, so `prune` keeps only the newest sheets that fit in the
+# provider's budget, and one sheet is SHEET_MAX bytes at most. Both services take 32 MB; the budget keeps the cost of a
+# turn down, not under a limit.
+ROTEO_MAX_BODY = 12_000_000
 ANTHROPIC_MAX_BODY = 12_000_000
 SHEET_MAX = 1_200_000
 # Roteo answers 429 with a retry-after of 1 to 3 s from about 2 requests at a time (29 November 2026: 24 of 24 passed
