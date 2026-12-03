@@ -4,7 +4,9 @@ marked frames (a test/ball/far-labels-<film>.json file), on any computer with ff
 usage:  python3 ball_score_film.py <original 4K film> <labels.json> <film: zetn | match2 | match4>
 
 Each marked window is cut from the original film with production's tone map (fastreel.clean_part's filter, as
-clean4k.mp4), one window at a time, so it holds at most about 0.6 GB (the Mac's limit is 24 GB in all). The clocks
+clean4k.mp4), one window at a time. It holds one window of crops (about 3.4 MB a frame at 1792x640, so about 2 GB for a 10 s window;
+3 December 2026: the first version of this script said 0.6 GB and took 9.07 GB, which spots() and read() no longer do;
+the Mac's limit is 24 GB in all). The clocks
 are checked at frame offsets -1, 0 and +1; the best is the true one (a cut starts within a frame of the asked time).
 Prints recall and precision of the moving balls marked inside the film's far crop, and counts those above the crop.
 No AI, no network."""

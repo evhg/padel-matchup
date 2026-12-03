@@ -53,12 +53,29 @@ MIN_TRACK = 4
 
 
 def read(video, t0, dur, crop, fps=60):
-    """The crop of every frame from t0 for dur seconds, RGB uint8 (n, h, w, 3), and the frame times (t0 + k / fps)."""
+    """The crop of every frame from t0 for dur seconds, RGB uint8 (n, h, w, 3), and the frame times (t0 + k / fps).
+    The frames go straight from ffmpeg into one array, frame by frame: capture_output held every byte twice while it
+    joined them, which was half of the peak memory on a 20 s window."""
     x, y, w, h = crop
-    p = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0.0, t0):.3f}', '-t', f'{dur:.3f}', '-i', video,
-                        '-map', '0:v:0', '-vf', f'crop={w}:{h}:{x}:{y}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
-    n = len(p.stdout) // (w * h * 3)
-    fr = np.frombuffer(p.stdout[:n * w * h * 3], np.uint8).reshape(n, h, w, 3)
+    size = w * h * 3
+    cap = int(dur * fps) + 4
+    fr = np.empty((cap, h, w, 3), np.uint8)
+    p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0.0, t0):.3f}', '-t', f'{dur:.3f}', '-i', video,
+                          '-map', '0:v:0', '-vf', f'crop={w}:{h}:{x}:{y}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    n = 0
+    while True:
+        if n == cap:                                    # more frames than asked (a variable frame rate): grow
+            fr = np.concatenate([fr, np.empty((cap // 2, h, w, 3), np.uint8)]); cap = len(fr)
+        view = memoryview(fr[n].reshape(-1)); got = 0
+        while got < size:
+            k = p.stdout.readinto(view[got:])
+            if not k: break
+            got += k
+        if got < size: break
+        n += 1
+    p.stdout.close(); p.wait()
+    fr = fr[:n]
     return fr, [max(0.0, t0) + k / fps for k in range(n)]
 
 
@@ -74,24 +91,36 @@ YC_SIZE = 15
 def spots(frames, g=None, rg=None, b=None, feats=False, contrast=None):
     """The candidate spots of each frame: a list per frame of (x, y, area, score), in crop pixels. The colour limits
     default to the strict ones (BALL_G, BALL_RG, BALL_B). With feats, also a parallel list per frame of the measures
-    in FEATURES (for the trained check). Pure."""
+    in FEATURES (for the trained check). Pure.
+
+    Memory: only the frames k - GAP, k and k + GAP are widened to int16 at a time. On 3 December 2026 the whole-window
+    int16 copy and its grey, colour and yellow planes took one process to 9.07 GB on a 20 s window (the estimate had
+    said 0.6 GB); now the window itself (uint8, from read) is the only large array."""
     g = BALL_G if g is None else g; rg = BALL_RG if rg is None else rg; b = BALL_B if b is None else b
     contrast = contrast or 0
     from scipy import ndimage
-    f = frames.astype(np.int16)
-    grey = (f[..., 0] + f[..., 1]) // 2
-    R, G, Bl = f[..., 0], f[..., 1], f[..., 2]
-    lo = np.minimum(R, G)
-    ballish = (G >= g) & (R * 100 >= G * rg) & (Bl * 100 <= lo * b)
-    yellow = lo - Bl
+    greys = {}
+
+    def grey_of(j):
+        if j not in greys:
+            fj = frames[j].astype(np.int16); greys[j] = (fj[..., 0] + fj[..., 1]) // 2
+        return greys[j]
+
     out = [[] for _ in range(len(frames))]
     fout = [[] for _ in range(len(frames))]
     for k in range(GAP, len(frames) - GAP):
-        moving = np.minimum(np.abs(grey[k] - grey[k - GAP]), np.abs(grey[k] - grey[k + GAP]))
+        for j in [j for j in greys if j < k - GAP]: del greys[j]
+        gk = grey_of(k)
+        moving = np.minimum(np.abs(gk - grey_of(k - GAP)), np.abs(gk - grey_of(k + GAP)))
+        fk = frames[k].astype(np.int16)
+        R, G, Bl = fk[..., 0], fk[..., 1], fk[..., 2]
+        lo = np.minimum(R, G)
+        ballish = (G >= g) & (R * 100 >= G * rg) & (Bl * 100 <= lo * b)
+        yellow = lo - Bl
         local = None
         if contrast or feats:
-            local = yellow[k] - ndimage.uniform_filter(yellow[k].astype(np.float32), YC_SIZE)
-        mask = (moving > MOTION) & (ballish[k] | ((local > contrast) if contrast else False))
+            local = yellow - ndimage.uniform_filter(yellow.astype(np.float32), YC_SIZE)
+        mask = (moving > MOTION) & (ballish | ((local > contrast) if contrast else False))
         if not mask.any(): continue
         if PLAYER_AREA:
             blobs, nb = ndimage.label(moving > MOTION, structure=np.ones((3, 3)))
@@ -108,12 +137,12 @@ def spots(frames, g=None, rg=None, b=None, feats=False, contrast=None):
             if max(hh, ww) > LONG_MAX: continue
             ys, xs = np.nonzero(sub)
             cy, cx = sl[0].start + ys.mean(), sl[1].start + xs.mean()
-            score = float(yellow[k][sl][sub].mean() + moving[sl][sub].mean())
+            score = float(yellow[sl][sub].mean() + moving[sl][sub].mean())
             out[k].append((float(cx), float(cy), area, score))
             if feats:
-                px = f[k][sl][sub]; r_, g_, b_ = (float(v) for v in px.mean(0))
+                px = fk[sl][sub]; r_, g_, b_ = (float(v) for v in px.mean(0))
                 y0, y1 = max(0, sl[0].start - 6), sl[0].stop + 6; x0, x1 = max(0, sl[1].start - 6), sl[1].stop + 6
-                ring = grey[k][y0:y1, x0:x1].astype(float); inner = grey[k][sl][sub].astype(float).mean()
+                ring = gk[y0:y1, x0:x1].astype(float); inner = gk[sl][sub].astype(float).mean()
                 fout[k].append((area, r_, g_, b_, r_ / max(1.0, g_), b_ / max(1.0, min(r_, g_)), float(moving[sl][sub].max()),
                                 float(moving[sl][sub].mean()), inner - float(ring.mean()), max(hh, ww) / max(1.0, area ** 0.5),
                                 area / float(hh * ww), float(cy), float(local[sl][sub].mean())))
