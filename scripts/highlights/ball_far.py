@@ -57,10 +57,21 @@ def read(video, t0, dur, crop, fps=60):
     return fr, [max(0.0, t0) + k / fps for k in range(n)]
 
 
-def spots(frames, g=None, rg=None, b=None):
+FEATURES = ('area', 'r', 'g', 'b', 'rg', 'bmin', 'motion', 'motion_mean', 'ring', 'long', 'fill', 'y', 'ycontrast')
+# A pale ball high in front of the white back wall fails every colour limit (point 1 of the marked set lost a whole lob,
+# 12 frames), but it is still more yellow than the pixels round it. With contrast (in LOOSE only), a moving spot whose
+# min(R, G) - B is that much above its 15 px neighbourhood is a loose spot too; the trained check decides. Never for the
+# strict spots that start tracks: on 3 December 2026 a default of 25 here reached them too and precision fell from 93%
+# to 81%.
+YC_SIZE = 15
+
+
+def spots(frames, g=None, rg=None, b=None, feats=False, contrast=None):
     """The candidate spots of each frame: a list per frame of (x, y, area, score), in crop pixels. The colour limits
-    default to the strict ones (BALL_G, BALL_RG, BALL_B). Pure."""
+    default to the strict ones (BALL_G, BALL_RG, BALL_B). With feats, also a parallel list per frame of the measures
+    in FEATURES (for the trained check). Pure."""
     g = BALL_G if g is None else g; rg = BALL_RG if rg is None else rg; b = BALL_B if b is None else b
+    contrast = contrast or 0
     from scipy import ndimage
     f = frames.astype(np.int16)
     grey = (f[..., 0] + f[..., 1]) // 2
@@ -69,9 +80,13 @@ def spots(frames, g=None, rg=None, b=None):
     ballish = (G >= g) & (R * 100 >= G * rg) & (Bl * 100 <= lo * b)
     yellow = lo - Bl
     out = [[] for _ in range(len(frames))]
+    fout = [[] for _ in range(len(frames))]
     for k in range(GAP, len(frames) - GAP):
         moving = np.minimum(np.abs(grey[k] - grey[k - GAP]), np.abs(grey[k] - grey[k + GAP]))
-        mask = (moving > MOTION) & ballish[k]
+        local = None
+        if contrast or feats:
+            local = yellow[k] - ndimage.uniform_filter(yellow[k].astype(np.float32), YC_SIZE)
+        mask = (moving > MOTION) & (ballish[k] | ((local > contrast) if contrast else False))
         if not mask.any(): continue
         if PLAYER_AREA:
             blobs, nb = ndimage.label(moving > MOTION, structure=np.ones((3, 3)))
@@ -90,7 +105,14 @@ def spots(frames, g=None, rg=None, b=None):
             cy, cx = sl[0].start + ys.mean(), sl[1].start + xs.mean()
             score = float(yellow[k][sl][sub].mean() + moving[sl][sub].mean())
             out[k].append((float(cx), float(cy), area, score))
-    return out
+            if feats:
+                px = f[k][sl][sub]; r_, g_, b_ = (float(v) for v in px.mean(0))
+                y0, y1 = max(0, sl[0].start - 6), sl[0].stop + 6; x0, x1 = max(0, sl[1].start - 6), sl[1].stop + 6
+                ring = grey[k][y0:y1, x0:x1].astype(float); inner = grey[k][sl][sub].astype(float).mean()
+                fout[k].append((area, r_, g_, b_, r_ / max(1.0, g_), b_ / max(1.0, min(r_, g_)), float(moving[sl][sub].max()),
+                                float(moving[sl][sub].mean()), inner - float(ring.mean()), max(hh, ww) / max(1.0, area ** 0.5),
+                                area / float(hh * ww), float(cy), float(local[sl][sub].mean())))
+    return (out, fout) if feats else out
 
 
 def link(cands):
@@ -127,7 +149,7 @@ def link(cands):
 # looser colour finds more, but false spots flood in (precision under 50%). So the strict tracks start, and each track
 # is followed frame by frame with the LOOSE spots, only within GATE px (plus GATE_GROW px a missed frame) of where it
 # must be at its last speed. Far from a track the loose spots are never used.
-LOOSE = dict(g=225, rg=81, b=80)
+LOOSE = dict(g=225, rg=81, b=80, contrast=25)
 GATE = 18
 GATE_GROW = 10
 FOLLOW_MISS = 3      # frames a followed track may miss before it stops
@@ -156,6 +178,27 @@ def extend(tracks, loose):
         fwd = walk(tr, 1)
         both = walk(fwd, -1)
         out.append(sorted(set(both)))
+    return out
+
+
+FILL_GAP = 3          # frames: a gap inside a track up to this is filled from the curve through its neighbours
+
+
+def fill(tracks, max_gap=FILL_GAP):
+    """Short gaps inside each track (the ball behind the net tape or a player, at the racket) filled with a quadratic
+    through up to three spots on each side (a straight line when there are fewer). Returns new tracks. Pure."""
+    out = []
+    for tr in tracks:
+        tr = sorted(tr); new = list(tr)
+        for i in range(len(tr) - 1):
+            ka, kb = tr[i][0], tr[i + 1][0]
+            if not 1 < kb - ka <= max_gap + 1: continue
+            near = tr[max(0, i - 2):i + 4]
+            ks = np.array([p[0] for p in near], float); xs = np.array([p[1] for p in near]); ys = np.array([p[2] for p in near])
+            deg = 2 if len(near) >= 4 else 1
+            cx, cy = np.polyfit(ks, xs, deg), np.polyfit(ks, ys, deg)
+            for k in range(ka + 1, kb): new.append((k, float(np.polyval(cx, k)), float(np.polyval(cy, k))))
+        out.append(sorted(new))
     return out
 
 

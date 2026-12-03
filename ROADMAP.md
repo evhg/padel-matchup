@@ -1996,6 +1996,15 @@ linked and four have an email address.
      without a test that drops spots beside a player. **Strict tracks followed through looser spots inside a search
      window: recall 70.8%, precision 93.1%** (`extend`). The target is 90%. A caution: 665 of the 724 marks were
      snapped to the centre of a yellow moving spot by the Mac's own tool, so the marks favour detectors of this kind.
+   - Then, each tested leave-points-out (the 20 points in 5 groups; a group is scored by a model trained on the other
+     15; `scripts/highlights/modal/ball_eval.py` reproduces every number): a trained check (gradient boosting on 13
+     measures of each loose spot) adds approved loose spots as track starts: 77.0% / 94.1%. A second way in for a pale
+     ball high in front of the white back wall, which fails every colour limit (point 1 lost a whole lob): a moving spot
+     clearly more yellow than its neighbourhood, loose only: 80.3% / 94.1%. Gaps of up to 3 frames inside a track
+     filled from the curve through its neighbours: **82.7% recall, 92.6% precision**. The first try of the contrast
+     route also reached the strict spots and fell to 81% precision; re-running the scoring from the repository caught it.
+     Still missed: the ball at the racket, at the net tape and mesh, slow near the top of a lob, and lobs above the
+     crop (5 of the 20 points).
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
