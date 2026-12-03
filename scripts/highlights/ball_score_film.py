@@ -1,0 +1,60 @@
+"""Score the far-end ball detector (ball_far.py: strict spots, following, gap filling; no trained check) on a film's
+marked frames (a test/ball/far-labels-<film>.json file), on any computer with ffmpeg, numpy and scipy.
+
+usage:  python3 ball_score_film.py <original 4K film> <labels.json> <film: zetn | match2 | match4>
+
+Each marked window is cut from the original film with production's tone map (fastreel.clean_part's filter, as
+clean4k.mp4), one window at a time, so it holds at most about 0.6 GB (the Mac's limit is 24 GB in all). The clocks
+are checked at frame offsets -1, 0 and +1; the best is the true one (a cut starts within a frame of the asked time).
+Prints recall and precision of the moving balls marked inside the film's far crop, and counts those above the crop.
+No AI, no network."""
+import json, os, subprocess, sys, tempfile
+import ball_far as B
+
+TONE = ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+        "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,eq=contrast=1.13:brightness=-0.02:saturation=1.22")
+
+
+def window(film_path, a, b, out):
+    """The window [a, b] of the original film, tone-mapped as production's clean4k.mp4."""
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-threads', '2', '-ss', f'{a:.3f}', '-t', f'{b - a:.3f}', '-i', film_path,
+                    '-map', '0:v:0', '-vf', TONE, '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', out], check=True)
+
+
+def score(rows, res, crop, off, tol=15.0):
+    """Recall and precision over the marked rows, at a frame offset. Pure."""
+    x0, y0, w, h = crop
+    hit = miss = det = above = 0
+    for r in rows:
+        fr = res.get(r['point'])
+        if not fr: continue
+        k = min(range(len(fr)), key=lambda i: abs(fr[i][0] - r['film_t'])) + off
+        if not 0 <= k < len(fr): continue
+        d = fr[k][1]; lab = r['ball']; det += d is not None
+        if isinstance(lab, dict) and r.get('moving', True):
+            if lab['y'] < y0: above += 1; continue
+            if not (x0 <= lab['x'] < x0 + w and lab['y'] < y0 + h): continue
+            if d and ((d[0] - lab['x']) ** 2 + (d[1] - lab['y']) ** 2) ** 0.5 <= tol: hit += 1
+            else: miss += 1
+    return {'recall': round(hit / max(1, hit + miss), 3), 'precision': round(hit / max(1, det), 3), 'found': hit,
+            'in_crop': hit + miss, 'above_crop': above}
+
+
+def main(film_path, labels_path, film):
+    L = json.load(open(labels_path)); crop = B.FAR_CROP[film]; res = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for p in L['points']:
+            a, b = p['window'][0] - 0.2, p['window'][1] + 0.2
+            v = os.path.join(tmp, 'w.mp4'); window(film_path, a, b, v)
+            fr, times = B.read(v, 0.0, b - a, crop)
+            tr = B.fill(B.extend(B.link(B.spots(fr)), B.spots(fr, **B.LOOSE)))
+            pos = B.ball_per_frame(len(fr), tr)
+            res[p['point']] = [(t + a, (q[0] + crop[0], q[1] + crop[1]) if q else None) for t, q in zip(times, pos)]
+            print('point', p['point'], len(fr), 'frames', flush=True)
+            del fr
+    for off in (-1, 0, 1):
+        print(film, 'offset', off, score(L['rows'], res, crop, off))
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:4])
