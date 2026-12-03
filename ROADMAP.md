@@ -2012,6 +2012,14 @@ linked and four have an email address.
      catches the ball), so the key itself, rebuilt from serve labels and who served next, is not proven. Step 14 (issue
      374): the Mac checks the winner of each of the 44 points at 4K, the 7 disputed ones first, before the reader is
      tuned towards the owner's 95%.
+   - **The checked answers** (step 14, `test/pointend/truth-44.json`: each point decided at 4K, lossless crops, nine
+     helpers who did not see the key, then the Mac on every disagreement). Point 11 is not a point. On 4 points
+     (23, 25, 27, 38) the players' accepted result differs from the rules as the 4K picture shows them: mostly a lob that
+     bounces in near the far back glass and is caught (a floor bounce turns the ball's height down and up; at the far
+     end 1 px is about 8 cm of depth). Scored by the rules, the reader without the ball track is **37 right, 2 wrong,
+     4 not sure: 94.9% of the points it decides** (37 of 43 counting "not sure" as not right); with the track 38, 3, 2
+     (92.7%). Scored by the players' call: 84.6% and 82.9%. Which answer the engine owes (the rules, the players' call,
+     or the rules for each point with the typed set scores kept) is the owner's decision.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
