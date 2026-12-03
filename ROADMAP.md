@@ -1965,6 +1965,12 @@ linked and four have an email address.
    - The owner, 2 December 2026: the third film is not held out for ever. The serve finder is tested
      **leave-one-film-out**: train on two films, test on the third, and rotate, so every film adds training data
      and every test is still on a film training never saw. Step 8 on issue 374 gives the Mac match4.
+   - **Work on Erik's Mac: free, and never at the Mac's risk** (the owner, 3 December 2026: "Happy for the mac to work
+     on this as its free, just dont crash it"). Step 15 used about 90 GB of RAM and nearly crashed the system: many
+     Claude helpers at once, each decoding full 4K frames (25 MB each). Every step given to the Mac carries these
+     limits: at most 3 helpers at a time; ffmpeg cuts the crop and writes it straight to a PNG, never a full 4K frame
+     held in memory; one point at a time for each helper; a memory check before each batch; 24 GB at most for all its
+     work together; a bigger run is asked on issue 374 first, and each report gives the most memory used.
    - The point-end reader for production (`scripts/highlights/point_reader.py`, the Mac's recipe as one agent on
      Roteo) on the 44 points of match2 set 3, read from a clean4k copy of the set made with production's filter (the
      clock checked: a sound event at the last hit's exact time, and the serve where a person marked it). 8 right,
