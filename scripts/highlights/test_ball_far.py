@@ -90,4 +90,21 @@ check([e[0] for e in B.events(kick)] == ['bend'], B.events(kick))
 txt2 = B.describe({'frames': [{'t': t_, 'ball': b} for t_, b in fall]}, (600, 905))
 check('FLOOR BOUNCE' in txt2 and '+40 px from the foot' in txt2, txt2[:600])
 
+# read() streams ffmpeg's frames into one array (3 December 2026: capture_output held them twice). Same frames as the
+# plain way, also when the clip has more frames than dur * fps says (the array grows), and none past the end.
+import os, shutil, subprocess, tempfile
+if shutil.which('ffmpeg'):
+    with tempfile.TemporaryDirectory() as tmp:
+        v = os.path.join(tmp, 't.mp4')
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=60:duration=1', '-c:v', 'libx264',
+                        '-pix_fmt', 'yuv444p', '-crf', '0', v], check=True)
+        plain = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', '0.200', '-t', '0.500', '-i', v, '-map', '0:v:0', '-vf',
+                                'crop=64:32:10:20', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        a, ta = B.read(v, 0.2, 0.5, (10, 20, 64, 32))
+        check(a.shape == (30, 32, 64, 3) and a.tobytes() == plain and len(ta) == 30, a.shape)
+        g, _ = B.read(v, 0.2, 0.5, (10, 20, 64, 32), fps=10)          # room for 9 frames, 30 come: it grows
+        check(g.shape == a.shape and (g == a).all(), g.shape)
+        e, _ = B.read(v, 0.8, 5, (10, 20, 64, 32))                     # asks past the end: only the 12 that exist
+        check(len(e) == 12, len(e))
+
 print('ok', CHECKS, 'checks')
