@@ -48,4 +48,11 @@ gap = [[] for _ in range(12)]
 for k in list(range(0, 5)) + list(range(7, 12)): gap[k] = [(100.0 + 20 * k, 200.0, 4, 100.0)]
 check(len(B.link(gap)) == 1, 'two missed frames are bridged')
 
+# Following: a strict track of 5 spots goes on through loose spots on its path, and ignores a loose spot far away.
+strict = [[(100.0 + 10 * k, 200.0, 4, 100.0)] if k < 5 else [] for k in range(12)]
+loose = [[(100.0 + 10 * k, 200.0, 4, 50.0), (900.0, 500.0, 4, 50.0)] for k in range(12)]
+tr = B.extend(B.link(strict), loose)
+check(len(tr) == 1 and [k for k, _, _ in tr[0]] == list(range(12)), [k for k, _, _ in tr[0]])
+check(all(x < 300 for _, x, _ in tr[0]), 'the far loose spot is never taken')
+
 print('ok', CHECKS, 'checks')
