@@ -101,4 +101,16 @@ imgs = [any(c.get('type') == 'image' for c in m['content'][0]['content']) for m 
 check(imgs == [False, False, True, True, True], imgs)
 check(msgs[1]['content'][0]['content'][0]['text'].startswith('[this sheet was removed') and msgs[0]['content'] == 'task', 'older sheets become text')
 
+# Sheets that come in the first message (the point reader's two ready sheets) count too, and go first when they are the
+# oldest: the run of 3 December 2026 sent 4.0 to 4.5 MB to Roteo (413) because they were never counted.
+def img(size): return {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': 'b' * size}}
+msgs = [{'role': 'user', 'content': [{'type': 'text', 'text': 'task'}, img(1_500_000), {'type': 'text', 'text': 'ready'}, img(1_500_000)]}] + \
+       [{'role': 'assistant', 'content': 'x'}] + [turn(1_000_000) for _ in range(2)]
+kept = sr.prune(msgs, 3_600_000)
+body = sum(len(c['source']['data']) for m in msgs if isinstance(m['content'], list) for b in m['content'] if isinstance(b, dict)
+           for c in ([b] if b.get('type') == 'image' else b.get('content', []) if isinstance(b.get('content'), list) else []) if c.get('type') == 'image')
+check(kept == body == 3_500_000, (kept, body))
+check([b.get('type') for b in msgs[0]['content']] == ['text', 'text', 'text', 'image'], 'the oldest ready sheet becomes text, the newer one stays')
+check(all(any(c.get('type') == 'image' for c in m['content'][0]['content']) for m in msgs[2:]), 'the newest sheets stay')
+
 print('ok', CHECKS, 'checks')
