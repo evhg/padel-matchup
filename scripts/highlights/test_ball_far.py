@@ -55,4 +55,17 @@ tr = B.extend(B.link(strict), loose)
 check(len(tr) == 1 and [k for k, _, _ in tr[0]] == list(range(12)), [k for k, _, _ in tr[0]])
 check(all(x < 300 for _, x, _ in tr[0]), 'the far loose spot is never taken')
 
+# Filling: a gap of 3 frames inside a straight track is filled on the line; a gap longer than FILL_GAP is not.
+line = [(k, 100.0 + 10 * k, 200.0 + 2 * k) for k in (0, 1, 2, 3, 7, 8, 9)]
+f = B.fill([line])[0]
+check([k for k, _, _ in f] == list(range(10)) and all(abs(x - (100 + 10 * k)) < 1e-6 and abs(y - (200 + 2 * k)) < 1e-6 for k, x, y in f), f)
+far = [(k, float(k), 0.0) for k in (0, 1, 2, 20, 21, 22)]
+check(len(B.fill([far])[0]) == 6, 'a long gap stays open')
+
+# The contrast route is for loose spots only: a pale moving spot on a white wall is no strict spot, but a loose one.
+wall = np.zeros((8, 200, 300, 3), np.uint8); wall[...] = (225, 228, 222)
+for k in range(8): wall[k, 100:104, 20 + 20 * k:24 + 20 * k] = (200, 205, 110)
+check(all(not cs for cs in B.spots(wall)), 'no strict spot from contrast')
+check(sum(len(cs) for cs in B.spots(wall, **B.LOOSE)) >= 3, 'loose spots from contrast')
+
 print('ok', CHECKS, 'checks')
