@@ -1973,13 +1973,22 @@ linked and four have an email address.
      all 12 sheets and ended "low": the agent spent its sheets looking for the end of the point. The Mac, with the same
      rules, placed its crops with the ball's flights and decided nearly every point. Next: the first sheets made
      ready (the end at 0.3 s steps, real-pixel crops around the last hitter), so the agent starts at the decision.
-   - Version 2 (two ready sheets in the first message), 3 December 2026, the same 44 points on Roteo: 7 right, 5 wrong,
-     32 "not sure"; $6.69, $0.15 and a median 107 s a point. No better than version 1: 30 of 44 points still used every
-     sheet, and 29 answers were "low". The first try of version 2 sent 43 requests of 4.0 to 4.5 MB to Roteo (413):
-     `serve_reader.prune` did not count pictures put straight into a message. It counts them now (a test fails on the
-     old code). Conclusion: an agent that places its own crops does not find the ball's last flights. The Mac decided
-     nearly every point because it knew where the ball flew. So the point-end reader waits for the far-end ball track
-     (building block "4K decoding cost and far-end ball detection"); no more runs of this design.
+   - Version 2 (two ready sheets in the first message), 3 December 2026, the same 44 points on Roteo. The first runs
+     were not fair: the code still sent everything to api.roteo.ai (4 MB) with a budget of 3.3 MB, so `prune` left the
+     agent only its newest sheet; they gave 7 right, 5 wrong, 32 "not sure" ($6.69), and one try lost 43 of 44
+     requests to 413 because `prune` did not count the ready sheets (it does now). On media.roteo.ai (32 MB; the
+     roadmap said so from 30 November, the code did not until 3 December), nothing removed: **32 right, 8 wrong,
+     4 "not sure"**: 40 of 44 points decided, 80% of them right (held out 31–44: 9 right, 3 wrong, 2 not sure).
+     $2.91, $0.07 and a median 96 s a point; 40 answers "medium". The owner's target is 95%. Next: the far-end ball
+     track as an input, and a look at the 8 wrong points.
+   - **Far-end ball, first detector** (`scripts/highlights/ball_far.py`, 3 December 2026, numpy and scipy, CPU only):
+     the ball in play is the thing that moves AND has the ball's measured colour (match2: the ball 236,253,126 and
+     237,255,0; the lime court 181,218,102 to 190,236,128, so red ≥ 0.88 of green and green ≥ 235 separate them), as a
+     dot or short streak, linked into a track that moves at least 3 px a frame. The first two colour tests found faces,
+     knees and the court where a leg had moved; the measured one finds the ball at the racket and nothing else on the
+     points looked at. It misses the ball high in front of the bright glass (motion blur mixes in the white). Real 4K
+     pixels of the far crop (1792x640), every frame at 60 fps; about 6 s of CPU on 8 cores for 2.6 s of film. Its score
+     waits for marked frames: the Mac marks about 700 (issue 374, step 13).
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
