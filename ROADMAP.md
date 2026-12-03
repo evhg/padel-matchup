@@ -2059,8 +2059,8 @@ linked and four have an email address.
      after a, up to one frame later, and the scorer gave its first frame the time a; so the best offset was -1 in some
      windows and 0 in others, and most "wrong" detections were on the real ball one frame away. `ball_score_film.py`
      now takes each frame's real time from the film (`frame_times`). The detector did not change: **match4 rises from
-     77.0% / 89.0% to 81.0% recall, 93.6% precision**, with offset 0 the clear best. zetn with the best offset of each
-     window: 85.4% recall, 88.6% precision on faults only; of its 15 remaining not-hits, 5 are detector faults (printed
+     77.0% / 89.0% to 81.0% recall, 93.6% precision**, with offset 0 the clear best. **zetn (step 18, the same fix,
+     offset 0 the best): 85.4% recall, 86.0% precision, 88.6% on faults only** (was 74.5% / 73.9%); of its 15 remaining not-hits, 5 are detector faults (printed
      letters on the net band, spots by a paddle with no ball), 5 are weak marks, and 5 are a big blurred near ball or a
      streak whose centre differs by more than 15 px.
    - **The ball detector on a new court** (the Mac's step 15 marks: 5 points of match4, 5 of zetn; at most 3 helpers,
