@@ -2055,6 +2055,14 @@ linked and four have an email address.
      process held 11.5 GB: `spots()` widened the whole window to int16, and `read()` held ffmpeg's bytes twice. Now
      1.9 GB, the window of crops alone, with identical spots. `ball_score_film.py` now says why each detection that is
      no hit counts against precision (`not_hits`), for the low zetn precision (74.5% recall, 73.9% precision, step 16).
+   - **The scoring clock** (the Mac's step 17, 4 December 2026). A cut from `-ss a` starts at the first frame at or
+     after a, up to one frame later, and the scorer gave its first frame the time a; so the best offset was -1 in some
+     windows and 0 in others, and most "wrong" detections were on the real ball one frame away. `ball_score_film.py`
+     now takes each frame's real time from the film (`frame_times`). The detector did not change: **match4 rises from
+     77.0% / 89.0% to 81.0% recall, 93.6% precision**, with offset 0 the clear best. zetn with the best offset of each
+     window: 85.4% recall, 88.6% precision on faults only; of its 15 remaining not-hits, 5 are detector faults (printed
+     letters on the net band, spots by a paddle with no ball), 5 are weak marks, and 5 are a big blurred near ball or a
+     streak whose centre differs by more than 15 px.
    - **The ball detector on a new court** (the Mac's step 15 marks: 5 points of match4, 5 of zetn; at most 3 helpers,
      4.44 GB at the most). On match4, which it never saw, strict spots + following + gap filling, with no retuning and
      no trained check: **77.0% recall, 89.0% precision** of 126 marked balls (`scripts/highlights/ball_score_film.py`,

@@ -7,7 +7,7 @@ Each marked window is cut from the original film with production's tone map (fas
 clean4k.mp4), one window at a time. It holds one window of crops (about 3.4 MB a frame at 1792x640, so about 2 GB for a 10 s window;
 3 December 2026: the first version of this script said 0.6 GB and took 9.07 GB, which spots() and read() no longer do;
 the Mac's limit is 24 GB in all). The clocks
-are checked at frame offsets -1, 0 and +1; the best is the true one (a cut starts within a frame of the asked time).
+use each frame's real time in the film (frame_times); offsets -1, 0 and +1 are still printed, and 0 must be the best.
 Prints recall and precision of the moving balls marked inside the film's far crop, and counts those above the crop.
 No AI, no network."""
 import json, os, subprocess, sys, tempfile
@@ -21,6 +21,23 @@ def window(film_path, a, b, out):
     """The window [a, b] of the original film, tone-mapped as production's clean4k.mp4."""
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-threads', '2', '-ss', f'{a:.3f}', '-t', f'{b - a:.3f}', '-i', film_path,
                     '-map', '0:v:0', '-vf', TONE, '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', out], check=True)
+
+
+def frame_times(film_path, a, b):
+    """The real times of the frames that the cut [a, b] holds, from the film's start: the original's frame times from
+    the first at or after a, with one or two more after b (a frame exactly at b may be in the cut or not). The cut
+    starts at the first frame at or after a, up to one frame later than a. The Mac's step 17 (4 December 2026): the
+    best clock offset was -1 for two windows and 0 for three, so one offset for the whole film was wrong for some
+    windows. Reads packets only (no decoding), from a few seconds before a."""
+    st = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=start_time', '-of', 'csv=p=0',
+                         film_path], capture_output=True, text=True).stdout.strip()
+    st = (st.splitlines() or [''])[0].split(',')[0]                # a MOV can print '0.000000,' (side data after a comma)
+    start = float(st) if st not in ('', 'N/A') else 0.0
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{max(0.0, a - 5):.3f}%{b + 2:.3f}',
+                          '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', film_path], capture_output=True, text=True).stdout
+    vals = (line.split(',')[0].strip() for line in out.splitlines())
+    ts = sorted({float(x) - start for x in vals if x not in ('', 'N/A')})
+    return [t for t in ts if t >= a]                    # the cut's frame k has time [k]; the end can hold one frame more
 
 
 def score(rows, res, crop, off, tol=15.0):
@@ -63,11 +80,13 @@ def main(film_path, labels_path, film):
         for p in L['points']:
             a, b = p['window'][0] - 0.2, p['window'][1] + 0.2
             v = os.path.join(tmp, 'w.mp4'); window(film_path, a, b, v)
-            fr, times = B.read(v, 0.0, b - a, crop)
+            fr, _ = B.read(v, 0.0, b - a, crop)
+            times = frame_times(film_path, a, b)[:len(fr)]
+            if len(times) < len(fr): print('point', p['point'], 'has', len(fr), 'frames but', len(times), 'frame times', flush=True)
             tr = B.fill(B.extend(B.link(B.spots(fr)), B.spots(fr, **B.LOOSE)))
             pos = B.ball_per_frame(len(fr), tr)
-            res[p['point']] = [(t + a, (q[0] + crop[0], q[1] + crop[1]) if q else None) for t, q in zip(times, pos)]
-            print('point', p['point'], len(fr), 'frames', flush=True)
+            res[p['point']] = [(t, (q[0] + crop[0], q[1] + crop[1]) if q else None) for t, q in zip(times, pos)]
+            print('point', p['point'], len(fr), 'frames, first at', round(times[0], 4) if times else None, flush=True)
             del fr
     for off in (-1, 0, 1):
         print(film, 'offset', off, score(L['rows'], res, crop, off))
