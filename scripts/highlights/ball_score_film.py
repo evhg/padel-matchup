@@ -24,22 +24,37 @@ def window(film_path, a, b, out):
 
 
 def score(rows, res, crop, off, tol=15.0):
-    """Recall and precision over the marked rows, at a frame offset. Pure."""
+    """Recall and precision over the marked rows, at a frame offset, and why each detection that is no hit was counted
+    against precision ('wrong': where no ball, or another ball, was marked; 'still': on a ball marked as not moving;
+    'above' / 'outside': the marked ball is above or beside the crop; 'none': no ball marked in the frame). Only
+    'wrong' and 'none' are detector faults. Pure."""
     x0, y0, w, h = crop
     hit = miss = det = above = 0
+    why = {'wrong': 0, 'still': 0, 'above': 0, 'outside': 0, 'none': 0}
     for r in rows:
         fr = res.get(r['point'])
         if not fr: continue
         k = min(range(len(fr)), key=lambda i: abs(fr[i][0] - r['film_t'])) + off
         if not 0 <= k < len(fr): continue
         d = fr[k][1]; lab = r['ball']; det += d is not None
+        near = isinstance(lab, dict) and d is not None and ((d[0] - lab['x']) ** 2 + (d[1] - lab['y']) ** 2) ** 0.5 <= tol
         if isinstance(lab, dict) and r.get('moving', True):
-            if lab['y'] < y0: above += 1; continue
-            if not (x0 <= lab['x'] < x0 + w and lab['y'] < y0 + h): continue
-            if d and ((d[0] - lab['x']) ** 2 + (d[1] - lab['y']) ** 2) ** 0.5 <= tol: hit += 1
-            else: miss += 1
+            if lab['y'] < y0:
+                above += 1
+                if d is not None: why['above'] += 1
+                continue
+            if not (x0 <= lab['x'] < x0 + w and lab['y'] < y0 + h):
+                if d is not None: why['outside'] += 1
+                continue
+            if near: hit += 1
+            else:
+                miss += 1
+                if d is not None: why['wrong'] += 1
+        elif d is not None:
+            why['still' if near else 'none' if not isinstance(lab, dict) else 'wrong'] += 1
     return {'recall': round(hit / max(1, hit + miss), 3), 'precision': round(hit / max(1, det), 3), 'found': hit,
-            'in_crop': hit + miss, 'above_crop': above}
+            'in_crop': hit + miss, 'above_crop': above, 'not_hits': why,
+            'precision_faults_only': round(hit / max(1, hit + why['wrong'] + why['none']), 3)}
 
 
 def main(film_path, labels_path, film):
