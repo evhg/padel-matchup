@@ -1,0 +1,131 @@
+"""The far-end ball: where the ball in play is, frame by frame, in the far half of the 4K film at 60 fps (roadmap item 4,
+building block "far-end ball, 60 fps": found in 90% of frames near the end of a point, tested on marked 4K frames).
+
+Why: the point-end reader could not decide most points because it did not know where the ball flew; the Mac's recipe
+decided nearly every point because it did (3 December 2026). No trained model first: the camera stands still, so the
+ball in play is the small bright-yellow thing that MOVES. Order 12 (CLAUDE.md): real 4K pixels only, never a proxy.
+
+The steps, for each frame k of the far crop (real pixels, every frame at 60 fps):
+  1. moving: the pixel differs from frame k-GAP AND from frame k+GAP (balls lying still and the background drop out;
+     a moving player leaves a large blob, removed in step 3);
+  2. ball colour, measured: the ball is the brightest green in the picture, with red nearly equal to green and blue
+     low (BALL_G, BALL_RG, B <= 0.6 min(R, G)). The first try (3 December 2026) used min(R, G) - B and found faces and
+     knees; the second used a loose hue and found the lime court where a leg had moved. Skin, the court, the lines,
+     the glass and the net tape all fail the measured limits;
+  3. a dot or a short streak: AREA_MIN..AREA_MAX pixels, not too long (a ball high by the side glass is much larger
+     than one on the far court);
+  4. a track: spots in nearby frames (at most LINK_GAP frames apart) within the reach of a ball (MAX_STEP px a frame)
+     join into tracks; a track of fewer than MIN_TRACK spots, or whose median step is under MIN_SPEED px a frame (a face,
+     a knee, a racket drifting), is not the ball. In each frame the spot of the longest track wins.
+Pure numpy and scipy.ndimage (BSD); ffmpeg reads the film. No GPL or AGPL code.
+
+usage:  track(video, t0, dur, crop=FAR_CROP['match2']) -> {'fps', 't0', 'frames': [{'t', 'ball': (x, y) | None, ...}]}
+"""
+import subprocess
+import numpy as np
+
+W, H = 3840, 2160
+# x, y, w, h of the far half in the 4K frame, per film (geo.py on mac/spotter). A new film needs the court finder.
+FAR_CROP = {'zetn': (1024, 330, 1792, 640), 'match2': (1024, 330, 1792, 640), 'match4': (960, 760, 1792, 560)}
+GAP = 2              # frames before and after for the motion test (1/30 s at 60 fps)
+MOTION = 22          # grey-level change that counts as moving, both ways
+# Measured on match2 set 3 (clean4k, 3 December 2026), red, green, blue: the ball 236,253,126 and 237,255,0 (R/G 0.93);
+# the lime court 181,218,102 and 190,236,128 (R/G 0.81-0.83); the centre line 212,228,152 (too much blue); the net tape
+# 245,255,217. So the ball is the brightest green in the picture with red nearly equal to green. Limits with a margin:
+BALL_G = 235         # green at least this
+BALL_RG = 88         # red at least 0.88 of green (percent)
+AREA_MIN, AREA_MAX = 2, 1200
+LONG_MAX = 70        # px: a streak longer than this is not a ball
+MIN_SPEED = 3.0      # px a frame, the median step of a track
+MAX_STEP = 70        # px a frame: about 30 m/s at the far service line (7 cm a pixel)
+LINK_GAP = 3         # frames a track may miss (behind a player, a blink of the motion test)
+MIN_TRACK = 4
+
+
+def read(video, t0, dur, crop, fps=60):
+    """The crop of every frame from t0 for dur seconds, RGB uint8 (n, h, w, 3), and the frame times (t0 + k / fps)."""
+    x, y, w, h = crop
+    p = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0.0, t0):.3f}', '-t', f'{dur:.3f}', '-i', video,
+                        '-map', '0:v:0', '-vf', f'crop={w}:{h}:{x}:{y}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
+    n = len(p.stdout) // (w * h * 3)
+    fr = np.frombuffer(p.stdout[:n * w * h * 3], np.uint8).reshape(n, h, w, 3)
+    return fr, [max(0.0, t0) + k / fps for k in range(n)]
+
+
+def spots(frames):
+    """The candidate spots of each frame: a list per frame of (x, y, area, score), in crop pixels. Pure."""
+    from scipy import ndimage
+    f = frames.astype(np.int16)
+    grey = (f[..., 0] + f[..., 1]) // 2
+    R, G, Bl = f[..., 0], f[..., 1], f[..., 2]
+    lo = np.minimum(R, G)
+    ballish = (G >= BALL_G) & (R * 100 >= G * BALL_RG) & (Bl * 10 <= lo * 6)
+    yellow = lo - Bl
+    out = [[] for _ in range(len(frames))]
+    for k in range(GAP, len(frames) - GAP):
+        moving = np.minimum(np.abs(grey[k] - grey[k - GAP]), np.abs(grey[k] - grey[k + GAP]))
+        mask = (moving > MOTION) & ballish[k]
+        if not mask.any(): continue
+        lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
+        if n == 0 or n > 400: continue                       # nothing, or a flash over the whole picture
+        for i, sl in enumerate(ndimage.find_objects(lab), 1):
+            sub = lab[sl] == i; area = int(sub.sum())
+            if not AREA_MIN <= area <= AREA_MAX: continue
+            hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            if max(hh, ww) > LONG_MAX: continue
+            ys, xs = np.nonzero(sub)
+            cy, cx = sl[0].start + ys.mean(), sl[1].start + xs.mean()
+            score = float(yellow[k][sl][sub].mean() + moving[sl][sub].mean())
+            out[k].append((float(cx), float(cy), area, score))
+    return out
+
+
+def link(cands):
+    """Tracks through the candidates: each spot joins the best track that ended at most LINK_GAP frames before it,
+    within MAX_STEP px for each frame of the gap (straight on from the track's last speed when it has one). Returns
+    tracks as lists of (frame, x, y). Pure."""
+    tracks = []                                              # each: list of (k, x, y)
+    for k, cs in enumerate(cands):
+        taken = set()
+        for x, y, area, score in sorted(cs, key=lambda c: -c[3]):
+            best, bd = None, None
+            for ti, tr in enumerate(tracks):
+                if ti in taken: continue
+                k0, x0, y0 = tr[-1]; g = k - k0
+                if not 1 <= g <= LINK_GAP: continue
+                if len(tr) >= 2:                             # where it should be now, at its last speed
+                    k1, x1, y1 = tr[-2]; vx, vy = (x0 - x1) / (k0 - k1), (y0 - y1) / (k0 - k1)
+                    px, py = x0 + vx * g, y0 + vy * g
+                    d = ((x - px) ** 2 + (y - py) ** 2) ** 0.5
+                    if d > MAX_STEP * 0.6 * g: continue
+                else:
+                    d = ((x - x0) ** 2 + (y - y0) ** 2) ** 0.5
+                    if d > MAX_STEP * g: continue
+                if bd is None or d < bd: best, bd = ti, d
+            if best is None: tracks.append([(k, x, y)])
+            else: tracks[best].append((k, x, y)); taken.add(best)
+    def speed(t):
+        steps = [((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 / (k1 - k0) for (k0, x0, y0), (k1, x1, y1) in zip(t, t[1:])]
+        return float(np.median(steps)) if steps else 0.0
+    return [t for t in tracks if len(t) >= MIN_TRACK and speed(t) >= MIN_SPEED]
+
+
+def ball_per_frame(n, tracks):
+    """One ball position (or None) per frame: the spot of the longest track in that frame. Pure."""
+    pos = [None] * n; size = [0] * n
+    for tr in tracks:
+        for k, x, y in tr:
+            if len(tr) > size[k]: pos[k], size[k] = (x, y), len(tr)
+    return pos
+
+
+def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60):
+    """The ball in the far half from t0 for dur seconds: one row a frame, in full-frame 4K pixels."""
+    frames, times = read(video, t0, dur, crop, fps)
+    cands = spots(frames)
+    tracks = link(cands)
+    pos = ball_per_frame(len(frames), tracks)
+    x0, y0 = crop[0], crop[1]
+    rows = [{'t': round(t, 4), 'ball': (round(p[0] + x0, 1), round(p[1] + y0, 1)) if p else None, 'spots': len(c)}
+            for t, p, c in zip(times, pos, cands)]
+    return {'fps': fps, 't0': t0, 'crop': list(crop), 'tracks': len(tracks), 'frames': rows}

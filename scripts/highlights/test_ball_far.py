@@ -1,0 +1,51 @@
+"""Tests of ball_far.py on a made-up far half: a green court, a flying yellow ball, a yellow ball lying still, and a
+large moving 'player'. No film. usage: python3 test_ball_far.py"""
+import numpy as np
+import ball_far as B
+
+CHECKS = 0
+
+
+def check(ok, what):
+    global CHECKS
+    CHECKS += 1
+    assert ok, what
+
+
+h, w, n = 640, 1792, 40
+fr = np.zeros((n, h, w, 3), np.uint8); fr[...] = (185, 225, 110)              # lime court (measured: 181,218,102 to 190,236,128)
+path = [(200 + 25 * k, 300 + 6 * k - 0.15 * k * k) for k in range(n)]          # a lob from left to right, in the picture
+for k in range(n):
+    x, y = path[k]
+    fr[k, int(y) - 2:int(y) + 3, int(x) - 2:int(x) + 3] = (236, 253, 126)      # the ball in play, 5x5 px (measured)
+    fr[k, 500:505, 900:905] = (236, 253, 126)                                  # a ball lying still
+    px = 1200 + 8 * k; fr[k, 200:400, px:px + 60] = (200, 160, 120)            # a player walking (large, not yellow)
+    fx = 700 + k; fr[k, 100:106, fx:fx + 6] = (235, 185, 140)                  # a face or a knee: skin colour, moving
+c = B.spots(fr)
+check(all(not cs for cs in c[:B.GAP]) and all(not cs for cs in c[-B.GAP:]), 'no motion test at the ends')
+inner = [cs for cs in c[B.GAP:-B.GAP]]
+check(all(len(cs) == 1 for cs in inner), [len(cs) for cs in inner][:10])
+check(all(abs(cs[0][0] - path[k + B.GAP][0]) < 1.5 and abs(cs[0][1] - path[k + B.GAP][1]) < 1.5 for k, cs in enumerate(inner)), 'the spot is the flying ball')
+tracks = B.link(c)
+check(len(tracks) == 1 and len(tracks[0]) == n - 2 * B.GAP, [len(t) for t in tracks])
+pos = B.ball_per_frame(n, tracks)
+check(pos[0] is None and pos[B.GAP] is not None and pos[-1] is None, 'positions only where tested')
+
+# A slow track (a face, a knee: 1 px a frame) is not the ball, even when its colour passes.
+slow = [[(300.0 + k, 300.0, 6, 100.0)] for k in range(20)]
+check(B.link(slow) == [], 'a slow track is not the ball')
+# A lone spot (one frame of noise) never becomes the ball.
+noise = [[] for _ in range(20)]; noise[7] = [(500.0, 300.0, 4, 100.0)]
+check(B.link(noise) == [], 'a lone spot is no track')
+# Two spots far apart in nearby frames do not join.
+jump = [[] for _ in range(10)]
+for k in range(5): jump[k] = [(100.0 + 10 * k, 100.0, 4, 100.0)]
+for k in range(5, 10): jump[k] = [(1500.0 + 10 * k, 500.0, 4, 100.0)]
+tr = B.link(jump)
+check(len(tr) == 2 and all(len(t) == 5 for t in tr), [len(t) for t in tr])
+# A track that misses two frames (behind a player) keeps going.
+gap = [[] for _ in range(12)]
+for k in list(range(0, 5)) + list(range(7, 12)): gap[k] = [(100.0 + 20 * k, 200.0, 4, 100.0)]
+check(len(B.link(gap)) == 1, 'two missed frames are bridged')
+
+print('ok', CHECKS, 'checks')
