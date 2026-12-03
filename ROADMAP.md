@@ -2023,6 +2023,15 @@ linked and four have an email address.
      picture shows them, keeps the players' typed set scores, and turns each point where the two differ into a
      "camera call" moment in the reel ("The 4K camera says this ball bounced in"). So the reader is scored by the rules;
      the truth files keep `played_as_winner` for the camera calls. The owner looks at points 23, 25, 27 and 38 by eye.
+   - **Events in the ball track** (`ball_far.events`): a floor bounce is a V of the picture height (at least 5 px down to
+     the lowest point and 5 px back up over the 3 found frames on each side), a bend a change of velocity of at least
+     6 px a frame and 35% of the ball's speed. Checked against the Mac's four measured bounces: point 27 found at the
+     exact frame (19 px in front of the glass foot; the Mac measured 23); 38, 22 and 23 not found, because the detector
+     loses the ball where glass meets floor. `FAR_Y` for match2 was 70 px wrong (geo.py's 640; the floor starts at row
+     about 712, measured by the Mac and here). The reader with the events: **35 right, 1 wrong, 7 not sure: 97.2% of
+     the points it decides**, 81.4% of all 43 ($2.59). It is more careful, not more often right. One "not sure" was a
+     Roteo 400 ("The request body could not be ...", cut at 120 characters; the readers now keep 600): not the size,
+     since media.roteo.ai took bodies up to 31.6 MB in a probe.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.

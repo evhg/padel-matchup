@@ -25,8 +25,11 @@ import subprocess
 import numpy as np
 
 W, H = 3840, 2160
-# The rows of the far half in the 4K frame (geo.py on mac/spotter): the foot of the far back glass, the foot of the net.
-FAR_Y = {'zetn': (640, 905), 'match2': (640, 905), 'match4': (1040, 1230)}
+# The rows of the far half in the 4K frame: the foot of the far back glass, the foot of the net. match2: the glass foot
+# measured by the Mac at 4K (y 709-713 at x 2111, step 14) and here (the floor starts at row 720 at x 2111, 3 December
+# 2026); geo.py's 640 was about 70 px too high. zetn is the same court. match4: geo.py's values, NOT checked. The camera
+# moves a little during a film, so a court finder must measure these in each frame in the end.
+FAR_Y = {'zetn': (712, 905), 'match2': (712, 905), 'match4': (1040, 1230)}
 # x, y, w, h of the far half in the 4K frame, per film (geo.py on mac/spotter). A new film needs the court finder.
 FAR_CROP = {'zetn': (1024, 330, 1792, 640), 'match2': (1024, 330, 1792, 640), 'match4': (960, 760, 1792, 560)}
 GAP = 2              # frames before and after for the motion test (1/30 s at 60 fps)
@@ -226,6 +229,45 @@ def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60, follow=True):
     return {'fps': fps, 't0': t0, 'crop': list(crop), 'tracks': len(tracks), 'frames': rows}
 
 
+# Events in the track (3 December 2026: the Mac decided bounce-or-glass at the far end from the ball's picture height: a
+# floor bounce turns it down then up, a "V"; and a paddle touch from a bend in the per-frame path).
+V_DROP = 5.0         # px: the picture height falls at least this over the 3 found frames before the turn ...
+V_RISE = 5.0         # ... and rises at least this over the 3 after it (point 38's fall was only 1.5 px a frame)
+BEND = 6.0           # px a frame, and ...
+BEND_SHARE = 0.35    # ... this share of the ball's speed: a change of velocity this large is a bend (a fast ball jitters)
+EVENT_GAP = 10       # frames: the 3 found frames on a side may spread over this many (point 38: 2 of 6 found before the V)
+
+
+def events(frames):
+    """Bounces (a V turn of the picture height) and bends (a sudden change of velocity) in a list of (t, x, y or None),
+    one row a frame. Uses runs of 3 found frames on each side. Returns [(kind, t, x, y)]. Pure."""
+    pts = [(i, t, b) for i, (t, b) in enumerate(frames) if b]
+    out = []
+    for j in range(3, len(pts) - 3):
+        a, m, c = pts[j - 3], pts[j], pts[j + 3]
+        if m[0] - a[0] > EVENT_GAP or c[0] - m[0] > EVENT_GAP: continue   # too many missed frames to judge
+        vin = ((m[2][0] - a[2][0]) / (m[0] - a[0]), (m[2][1] - a[2][1]) / (m[0] - a[0]))
+        vout = ((c[2][0] - m[2][0]) / (c[0] - m[0]), (c[2][1] - m[2][1]) / (c[0] - m[0]))
+        lowest = m[2][1] >= max(p[2][1] for p in pts[j - 3:j + 4])
+        if lowest and m[2][1] - a[2][1] >= V_DROP and m[2][1] - c[2][1] >= V_RISE:
+            out.append(('bounce', m[1], m[2][0], m[2][1]))
+            continue
+        dv = ((vout[0] - vin[0]) ** 2 + (vout[1] - vin[1]) ** 2) ** 0.5
+        speed = max((vin[0] ** 2 + vin[1] ** 2) ** 0.5, (vout[0] ** 2 + vout[1] ** 2) ** 0.5)
+        if dv >= BEND and dv >= BEND_SHARE * speed:
+            out.append(('bend', m[1], m[2][0], m[2][1]))
+    bounces = [e[1] for e in out if e[0] == 'bounce']           # a bounce turns the velocity too: no bend beside it
+    out = [e for e in out if e[0] == 'bounce' or all(abs(e[1] - b) > 0.06 for b in bounces)]
+    merged = []                                                # one event for a run of neighbouring frames
+    for e in out:
+        if merged and merged[-1][0] == e[0] and e[1] - merged[-1][1] < 0.1:
+            prev = merged[-1]
+            if e[0] == 'bounce' and e[3] > prev[3]: merged[-1] = e     # the lowest point of the V
+            continue
+        merged.append(e)
+    return merged
+
+
 def describe(result, far_y, every=3):
     """The far-end ball as text for the point-end reader: a summary, then the position every `every` frames (20 a second
     at 60 fps) in 4K pixels. Pure."""
@@ -242,5 +284,11 @@ def describe(result, far_y, every=3):
     dy = (tail[-1][1] - tail[0][1]) if len(tail) >= 2 else 0.0
     way = 'towards the net (coming back)' if dy > 8 else 'away from the net (towards the far glass)' if dy < -8 else 'with little change in depth'
     head.append(f"First seen {seen[0][0]:.2f} s, last seen {t_last:.2f} s at x {x_last:.0f}, y {y_last:.0f}, moving {way} in its last 0.25 s.")
+    for kind, t, x, y in events([(r['t'], r['ball']) for r in result['frames']]):
+        if kind == 'bounce':
+            where = 'at the net' if abs(y - net) <= 20 else f'{y - glass:+.0f} px from the foot of the far back glass (+ is in front of it)'
+            head.append(f"Event: a FLOOR BOUNCE (the picture height turns down then up) at {t:.2f} s, x {x:.0f}, y {y:.0f}: {where}.")
+        else:
+            head.append(f"Event: a sudden change of speed or direction at {t:.2f} s, x {x:.0f}, y {y:.0f} (a hit, a touch, the glass or the net).")
     rows = [f"t={r['t']:.2f} " + (f"x={r['ball'][0]:.0f} y={r['ball'][1]:.0f}" if r['ball'] else 'none') for r in result['frames'][::every]]
     return '\n'.join(head + rows)

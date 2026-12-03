@@ -215,7 +215,7 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
             msgs.append({'role': 'user', 'content': out})
             if result is not None: break
     except Exception as e:
-        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:120]}"
+        error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:600]}"
         print('point reader failed on', prov['name'], error, flush=True)
     table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[sr.MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
