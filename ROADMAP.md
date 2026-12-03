@@ -2005,6 +2005,13 @@ linked and four have an email address.
      route also reached the strict spots and fell to 81% precision; re-running the scoring from the repository caught it.
      Still missed: the ball at the racket, at the net tape and mesh, slow near the top of a lob, and lobs above the
      crop (5 of the 20 points).
+   - **The point reader with the ball track** (`ball_far.describe`, a text of the far-end ball 20 times a second from
+     4 s before the end, in its first message; the detector without its trained check): 33 right, 9 wrong, 2 "not sure"
+     of 44, $2.63. Without the track: 32, 8, 4. No real change: points flip between runs, and 7 are wrong in both. Two
+     of those 7 disagree with the Mac's own 4K reading in step 13 (point 11 is not a point; in point 27 the far player
+     catches the ball), so the key itself, rebuilt from serve labels and who served next, is not proven. Step 14 (issue
+     374): the Mac checks the winner of each of the 44 points at 4K, the 7 disputed ones first, before the reader is
+     tuned towards the owner's 95%.
    - A film from a Mac reaches the store in 2 GiB pieces (`split -b 2g`, then `modal volume put --force` for each
      piece, retried alone). One `modal volume put` of 54 GB failed on a single 502 from the storage provider and
      cannot continue a broken upload. The pieces are joined on Modal and checked against the exact size.
