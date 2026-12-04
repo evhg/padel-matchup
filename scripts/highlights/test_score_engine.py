@@ -1,0 +1,109 @@
+"""Tests of score_engine.py on made-up matches: a normal set, a tie-break at 6-6, a set that is only a tie-break, and a
+tie-break with a wrong reading and an unseen point. No film. usage: python3 test_score_engine.py"""
+import json, os, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CHECKS = 0
+SERVERS = ['a1', 'b1', 'a2', 'b2']                  # the order of service, one per game
+PAIR_OF = {'a1': 'A', 'a2': 'A', 'b1': 'B', 'b2': 'B'}
+
+
+def check(ok, what):
+    global CHECKS
+    CHECKS += 1
+    assert ok, what
+
+
+def game(t, server, winner, setno, lost=0):
+    """A game won to `lost` (4-lost), the winner's points last; sides R, L, R, ..."""
+    loser = 'B' if winner == 'A' else 'A'
+    ws = [loser] * lost + [winner] * 4
+    return [{'serve_t': t + 20.0 * k, 'server': server, 'winner': w, 'confidence': 0.8, 'side': 'RL'[k % 2], 'set': setno}
+            for k, w in enumerate(ws)], t + 20.0 * len(ws) + 30
+
+
+def tiebreak(t, first, ws, setno):
+    """A tie-break: the server `first` serves 1 point, then each next server 2; sides R, then L, R, ..."""
+    order = SERVERS[SERVERS.index(first):] + SERVERS[:SERVERS.index(first)]
+    pts = []
+    for k, w in enumerate(ws):
+        server = order[0 if k == 0 else ((k + 1) // 2) % 4]
+        pts.append({'serve_t': t + 20.0 * k, 'server': server, 'winner': w, 'confidence': 0.8, 'side': 'RL'[k % 2], 'set': setno})
+    return pts, t + 20.0 * len(ws) + 30
+
+
+def run(points, final, sets_field=True):
+    with tempfile.TemporaryDirectory() as tmp:
+        m = os.path.join(tmp, 'match.json')
+        json.dump({'names': {k: k for k in PAIR_OF}, 'team': {k: 0 if v == 'A' else 1 for k, v in PAIR_OF.items()},
+                   'team_a': 'A', 'team_b': 'B'}, open(m, 'w'))
+        if not sets_field: points = [{k: v for k, v in p.items() if k != 'set'} for p in points]
+        f = os.path.join(tmp, 'points.json'); json.dump({'points': points}, open(f, 'w'))
+        out = os.path.join(tmp, 'out.json')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'score_engine.py'), out, final, f], env=dict(os.environ, HL_MATCH=m),
+                           capture_output=True, text=True)
+        return r, (json.load(open(out)) if os.path.exists(out) else None)
+
+
+# A set at 6-6, then a tie-break 7-5 to pair A: 12 games (A, B, A, B, ...), each to love, then the tie-break.
+pts, t = [], 0.0
+for g in range(12):
+    gp, t = game(t, SERVERS[g % 4], 'A' if g % 2 == 0 else 'B', 1); pts += gp
+tb = ['A', 'B', 'A', 'B', 'A', 'B', 'A', 'B', 'A', 'B', 'A', 'A']          # 7-5
+tp, t = tiebreak(t, SERVERS[12 % 4], tb, 1); pts += tp
+r, out = run(pts, '7-6')
+check(r.returncode == 0 and out['ok'], r.stdout + r.stderr)
+check('counted as 7-6; 0 winners changed' in r.stdout, r.stdout)
+check(sum(1 for p in out['points'] if p.get('rule') == 'tb') == 12, [p.get('rule') for p in out['points']][-14:])
+
+# A tie-break point read wrong, with low confidence: the 11th (really A) read as B. The reading ends 6-6, which is not
+# the end of a tie-break, so the count changes that one point back, and adds nothing.
+bad = [dict(p) for p in pts]
+bad[len(bad) - 2] = dict(bad[len(bad) - 2], winner='B', confidence=0.55)
+r, out = run(bad, '7-6')
+check(out and out['ok'] and 'counted as 7-6; 1 winners changed against the reader, 0 unseen points added' in r.stdout, r.stdout + r.stderr)
+
+# A tie-break point the reader did not see (the 7th, an A point), every other point sure (0.95) and with no side: the
+# reading ends 6-5, and one unseen point (price MISS 2.5) is cheaper than changing a sure point (about 2.9).
+gone = [dict(p, confidence=0.95) for p in pts]
+del gone[len(gone) - 6]
+for p in gone[len(gone) - 11:]: p['side'] = None
+r, out = run(gone, '7-6')
+check(out and out['ok'] and 'counted as 7-6; 0 winners changed against the reader, 1 unseen points added' in r.stdout, r.stdout + r.stderr)
+
+# Without "set" on the points, a tie-break set cannot be cut out: a clear message, no output.
+r, out = run(pts, '7-6', sets_field=False)
+check(r.returncode != 0 and 'needs "set"' in (r.stdout + r.stderr) and out is None, r.stdout + r.stderr)
+
+# A set 6-3 to B, then a set that is only a tie-break to 10, won 10-8 by B.
+pts2, t = [], 0.0
+for g, w in enumerate(['B', 'A', 'B', 'A', 'B', 'B', 'A', 'B', 'B']):
+    gp, t = game(t, SERVERS[g % 4], w, 1, lost=1); pts2 += gp
+super_tb = ['A', 'B'] * 8 + ['B', 'B']                                     # 8-8, then B twice: 10-8 to B
+tp, t = tiebreak(t, SERVERS[9 % 4], super_tb, 2); pts2 += tp
+r, out = run(pts2, '3-6 0-1tb')
+check(out and out['ok'] and 'set 1: counted as 3-6' in r.stdout and 'set 2: counted as 0-1' in r.stdout, r.stdout + r.stderr)
+check(sum(1 for p in out['points'] if p.get('rule') == 'tb' and p['set'] == 2) == 18, len(out['points']))
+
+# A normal set with no "set" field still works the old way.
+r, out = run(pts2[:45], '3-6', sets_field=False)
+check(out and out['ok'] and 'counted as 3-6; 0 winners changed' in r.stdout, r.stdout + r.stderr)
+
+# More games than the typed score: they count, so it does not fit.
+r, out = run(pts2[:45] + game(t, 'b1', 'A', 9)[0], '3-6', sets_field=False)
+check(out and not out['ok'] and 'does NOT fit' in r.stdout, r.stdout)
+
+# stats.py and score_rows.py read the count of the 7-6 set: the tie-break is one game (7-6 in games, not 7 + 12 tiny
+# games), it holds no break, and the score box shows its points as numbers.
+sys.path.insert(0, HERE)
+import stats
+r, out = run(pts, '7-6')
+S = stats.stats_of(out)
+check(S['games'] == [[7, 6]] and S['breaks']['by'] == [0, 0], S)
+with tempfile.TemporaryDirectory() as tmp:
+    e, o = os.path.join(tmp, 'e.json'), os.path.join(tmp, 'o.json'); json.dump(out, open(e, 'w'))
+    subprocess.run([sys.executable, os.path.join(HERE, 'score_rows.py'), e, o], check=True, capture_output=True)
+    rows = json.load(open(o))['points']
+check(rows[-2]['before']['points'] == ['5', '5'] and rows[-1]['before']['points'] == ['6', '5'], rows[-2:])
+check(rows[-1]['after']['sets'] == [1, 0], rows[-1]['after'])
+print('ok', CHECKS, 'checks')

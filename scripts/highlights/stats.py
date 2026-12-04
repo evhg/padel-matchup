@@ -14,15 +14,16 @@ import itertools, json, sys
 
 
 def games_of(engine):
-    """The games of the count, in order: [{"set", "server", "serving", "points": [rows]}]. A game is a run of rows with
-    the same set, the same games before it and the same server. Pure."""
+    """The games of the count, in order: [{"set", "server", "serving", "tb", "points": [rows]}]. A game is a run of rows
+    with the same set and the same games before it. The server is not part of the key: in a tie-break (rule "tb", "tb"
+    true) it changes inside the game. The server of a game is the server of its first point. Pure."""
     out = []
     for r in engine.get('points', []):
         b = r.get('before') or {}
-        k = (r.get('set'), tuple(b.get('games') or ()), r.get('server'))
+        k = (r.get('set'), tuple(b.get('games') or ()))
         if not out or out[-1]['key'] != k:
-            out.append({'key': k, 'set': r.get('set'), 'server': r.get('server'), 'serving': b.get('serving'), 'points': []})
-        out[-1]['points'].append(r)
+            out.append({'key': k, 'set': r.get('set'), 'server': r.get('server'), 'serving': b.get('serving'), 'tb': False, 'points': []})
+        out[-1]['points'].append(r); out[-1]['tb'] = out[-1]['tb'] or r.get('rule') == 'tb'
     return out
 
 
@@ -65,7 +66,7 @@ def forced(engine, sure=None):
         if w is None: continue
         if sure is None: fx = [r['won'] if r.get('confidence') == 1.0 and not r.get('unseen') else None for r in P]
         else: fx = [sure.get(r.get('serve_t')) for r in P]
-        odd = any(r.get('unseen') or r.get('side_fits') is False for r in P)
+        odd = any(r.get('unseen') or r.get('side_fits') is False for r in P) or g['tb']   # a tie-break: only its last point
         ws = [] if odd else ways(len(P), fx, w)
         for i, r in enumerate(P):
             if r.get('unseen') or r.get('serve_t') is None: continue
@@ -89,6 +90,7 @@ def stats_of(engine):
         s = sets.setdefault(g['set'], [0, 0]); s[w] += 1
         run = run + 1 if w == run_pair else 1; run_pair = w
         if run > best: best, best_pair = run, w
+        if g['tb']: continue                     # a tie-break counts as a game of its set; no break, deuce or serve in it
         if g['serving'] in (0, 1) and w != g['serving']: breaks[w] += 1
         a = b = 0; at_deuce = False
         for r in g['points']:
