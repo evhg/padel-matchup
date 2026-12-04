@@ -2055,6 +2055,25 @@ linked and four have an email address.
      process held 11.5 GB: `spots()` widened the whole window to int16, and `read()` held ffmpeg's bytes twice. Now
      1.9 GB, the window of crops alone, with identical spots. `ball_score_film.py` now says why each detection that is
      no hit counts against precision (`not_hits`), for the low zetn precision (74.5% recall, 73.9% precision, step 16).
+   - **The owner's decisions of 4 December 2026.**
+     - 94.6% of decided points is good enough for now. The roadmap keeps a path to 99%: the free signals first
+       (the typed set scores, the server order, the side changes, a second serve after a fault, a serve
+       repeated after a let, the players' reaction), then the reader on what they leave.
+     - 100% is not possible from one iPhone at 0.5x behind the glass: reflections, and the near corners
+       out of the picture.
+     - The full v8 reel of the film of 3 December is made first on the Mac, with the Mac's own Claude and no
+       API money (issue 374, step 19). The owner checks it against the v8 standard. Only then does the method
+       move to Modal with Roteo.
+   - **Definitions for each point** (step 19):
+     - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
+     - **Rally start:** the contact of the serve that is played.
+     - **Point end:** the first frame where the ball is dead by the rules: the second bounce; the ball out
+       (on the floor out, or on the mesh or the glass before it bounces on the opponents' side); the net,
+       when the ball does not cross; the ball hits a player; a double fault.
+     - The players' reaction is not the end. It is recorded separately, for the reel.
+     - **Serves:** each one in order, as `in`, `fault` or `let`.
+     A statistic with no check of its own (the number of lets) is only as sure as the picture: the score
+     has the set scores and the server order to correct it, a let has neither.
    - **The scoring clock** (the Mac's step 17, 4 December 2026). A cut from `-ss a` starts at the first frame at or
      after a, up to one frame later, and the scorer gave its first frame the time a; so the best offset was -1 in some
      windows and 0 in others, and most "wrong" detections were on the real ball one frame away. `ball_score_film.py`
