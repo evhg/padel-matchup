@@ -18,12 +18,18 @@ the reader did not see, and the unseen point goes there. A side that does not fi
 SIDES=<points files, with commas>: rows that only lend their "side" to a point of the log that has none (a person
 who corrects the winners does not write the sides again).
 
+A tie-break (4 December 2026, the film of that day went to 6-6): a set typed 7-6 or 6-7 ends in one, after its 12
+games, counted to TB_TO points (7), two clear; a set typed with "tb" ("0-1tb") is only a tie-break, to TB_SUPER (10).
+In a tie-break the server changes after the first point and then every two, so the server cannot mark its start or
+its end: each point must carry "set" (its set number, from the key: a handshake, a break, a change of ends), and the
+points of the set after its 12th game are the tie-break. The side rule is the same as in a game (R, then L, R, ...).
+
 Each row has "game_margin": how much more (log units) the cheapest count costs that gives its game to the other
 pair (null: no count does). A weak reader still fits the typed score, and the margin says which games rest on it:
 on match2 the readers' games of set 3 had 1.5 to 7.8 and were all right; with winner.py as the reader, the two wrong
 games had 0.16 and 0.5 (README, "Who won the point, with no person"). honest.py shows a game only from log(19) up.
 """
-import sys, os, json, math, itertools
+import sys, os, re, json, math, itertools
 
 out, final = sys.argv[1], sys.argv[2]; files = sys.argv[3:]
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,6 +39,8 @@ PAIR = [MT.get('team_a') or MT['pair_a'], MT.get('team_b') or MT['pair_b']]
 MISS = float(os.environ.get('MISS', 2.5))        # the price (in log units) of one point the reader did not see
 ODD = {'adv': 0.0, 'golden': 0.7, 'star': 0.7}   # the price of a rule at 40-40 that is not the usual one
 SIDE = float(os.environ.get('SIDE', 3.0))        # the price of one serve from the wrong side for its place in the game
+TB_TO = int(os.environ.get('TB_TO', 7))           # the points of a tie-break at 6-6
+TB_SUPER = int(os.environ.get('TB_SUPER', 10))   # the points of a set that is only a tie-break (typed "0-1tb")
 
 
 def pair(name):
@@ -112,6 +120,41 @@ def best_game(points):
     return res
 
 
+def tb_over(a, b, to):
+    return max(a, b) >= to and abs(a - b) >= 2
+
+
+def best_tb(points, to):
+    """The same as best_game, for a tie-break to `to` points, two clear (the rule is 'tb'). The points can be many, so
+    this counts by the score (a, b) and not by every way to give the winners. One unseen point may go in at any place,
+    at the price MISS; the side of a point must fit its place in the tie-break, as in a game."""
+    pr = [p0(p) for p in points]; sides = [p.get('side') for p in points]
+    states = {(0, 0, False): (0.0, [], None)}            # (points of pair 0, of pair 1, an unseen point used) -> (cost, winners, its place)
+
+    def keep(d, key, val):
+        if key not in d or val[0] < d[key][0] - 1e-9: d[key] = val
+
+    for i in range(len(pr) + 1):
+        for (a, b, used), (c, ws, miss) in list(states.items()):    # an unseen point here
+            if used or tb_over(a, b, to): continue
+            for x in (0, 1): keep(states, (a + (x == 0), b + (x == 1), True), (c + MISS, ws + [x], len(ws)))
+        if i == len(pr): break
+        nd = {}; q = pr[i]; sd = sides[i]
+        for (a, b, used), (c, ws, miss) in states.items():
+            if tb_over(a, b, to): continue                            # it was over before this point
+            price = SIDE if sd in ('R', 'L') and sd != 'RL'[(a + b) % 2] else 0.0
+            for x in (0, 1):
+                cost = c + price - (math.log(q if x == 0 else 1 - q) if q != 0.5 else 0.0)
+                keep(nd, (a + (x == 0), b + (x == 1), used), (cost, ws + [x], miss))
+        states = nd
+    res = {}
+    for (a, b, used), (c, ws, miss) in states.items():
+        if not tb_over(a, b, to): continue
+        w = 0 if a > b else 1
+        if w not in res or c < res[w][0] - 1e-9: res[w] = (c, ws, 'tb', miss)
+    return res
+
+
 def solve_set(games, want, opts=None, force=None):
     """games: lists of points. want: (games of pair 0, games of pair 1). -> the winner of each game, the total cost.
     force: (index of a game, its winner), for the cheapest count in which that game goes the other way."""
@@ -134,19 +177,47 @@ def solve_set(games, want, opts=None, force=None):
 
 
 merged = load(files)
-games = []
-for p in merged:
-    if not games or p.get('server') != games[-1][0].get('server'): games.append([])
-    games[-1].append(p)
-want = [tuple(int(x) for x in s.split('-')) for s in final.split()]
-need = sum(a + b for a, b in want)
-print(f"{len(merged)} points, {len(games)} games; the typed score needs {need} games")
-rows = []; gi = 0; ok = len(games) == need; sets = [0, 0]
+
+
+def server_games(pts):
+    games = []
+    for p in pts:
+        if not games or p.get('server') != games[-1][0].get('server'): games.append([])
+        games[-1].append(p)
+    return games
+
+
+want, tbs = [], []
+for tok in final.split():
+    m = re.fullmatch(r'(\d+)-(\d+)(tb)?', tok)
+    if not m: sys.exit(f'not a set score: {tok!r} (write 6-3, 7-6, or 0-1tb for a set that is only a tie-break)')
+    want.append((int(m[1]), int(m[2]))); tbs.append(bool(m[3]))
+tied = [bool(t) or sorted(w) == [6, 7] for w, t in zip(want, tbs)]
+units = []                     # for each set: its games, each (points, None) or a tie-break (points, points to win)
+if all(isinstance(p.get('set'), int) for p in merged) and merged:
+    for si, (wnt, tb) in enumerate(zip(want, tbs)):
+        pts = [p for p in merged if p['set'] == si + 1]
+        if tb: units.append([(pts, TB_SUPER)]); continue
+        gs = server_games(pts)
+        if sorted(wnt) == [6, 7] and len(gs) > 12: units.append([(g, None) for g in gs[:12]] + [([p for g in gs[12:] for p in g], TB_TO)])
+        else: units.append([(g, None) for g in gs])
+    extra = sorted({p['set'] for p in merged} - set(range(1, len(want) + 1)))
+    if extra: print(f'  points of set {extra} are not in the typed score, and are left out')
+elif any(tied): sys.exit('a set with a tie-break needs "set" on every point (its set number, from the key)')
+else:
+    games = server_games(merged); gi = 0
+    for wnt in want: units.append([(g, None) for g in games[gi:gi + sum(wnt)]]); gi += sum(wnt)
+    if gi < len(games): units.append([(g, None) for g in games[gi:]])   # more games than the typed score: they count, so it does not fit
+need = sum(1 if tb else sum(w) for w, tb in zip(want, tbs))
+have = sum(len(u) for u in units)
+print(f"{len(merged)} points, {have} games; the typed score needs {need} games")
+rows = []; ok = have == need; sets = [0, 0]
 if not ok: print('  the number of games does NOT fit: a server was read wrong, or a game is missing')
 for si, wnt in enumerate(want):
-    sg = games[gi:gi + sum(wnt)]; gi += sum(wnt)
-    if len(sg) != sum(wnt): ok = False; break
-    sol, opts = solve_set(sg, wnt)
+    us = units[si] if si < len(units) else []
+    if len(us) != (1 if tbs[si] else sum(wnt)): ok = False; break
+    sg = [g for g, _ in us]
+    sol, opts = solve_set(sg, wnt, [best_tb(g, to) if to else best_game(g) for g, to in us])
     if sol is None: print(f"  set {si + 1}: no way to count it as {wnt[0]}-{wnt[1]}"); ok = False; continue
     cost, winners = sol; gm = [0, 0]; changed = unseen = 0
     # how sure each game's winner is: the extra cost (log units) of the cheapest count that gives it to the other pair.
