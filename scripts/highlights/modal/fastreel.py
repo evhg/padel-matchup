@@ -504,7 +504,8 @@ class Report:
         for m in self.req['matches']:
             progress = {'pct': pct, 'minutesLeft': left, 'step': step}
             # the page reads names.json and the faces from the reel host while the job waits
-            if waiting: progress.update(waiting=waiting, host=os.environ['REELS_HOST'], upload=self.req['upload'])
+            # a dry run has no upload: its names go to reels/test (run_make), so the line says the same
+            if waiting: progress.update(waiting=waiting, host=os.environ['REELS_HOST'], upload=self.req.get('upload') or 'test')
             self.post({'code': m['code'], 'progress': progress})
         print(f'STEP {step} {pct}% after {spent:.1f} min', flush=True)
 

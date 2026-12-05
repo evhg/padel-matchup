@@ -39,6 +39,57 @@ SEX_W = 3.0              # the man/woman split: this many times the log of the m
 LOOK_0, COLOUR_0 = 0.05, 0.05   # a far voice inside this dead zone says nothing (the look, the colour of the shirt)
 SEX_GAP = 0.5            # the man/woman voice speaks for a far pair only when its two tracks differ this much at the near end
 SEX_0 = 0.3              # ... and inside this dead zone it says nothing
+FAR_W = 1.0              # pair first: the weight of the far pairs' looks against the near pairs'
+
+
+def pair_first(persons, pm, far=None):
+    """The four tracks of one match, pair first (5 December 2026). `persons`: [(clip, sightings)], the near people of
+    each clip; `pm`: their mean look. In each clip the near pair is one pair of the match, so the clips with two near
+    people split into two groups by the look of the pair (both people, matched either way), and then the two people of
+    each group split across its clips, the two of one clip never together. A person thus keeps one partner. On the films
+    of 3 and 4 December 2026 the join by look alone gave one track to two people of different pairs who were never near
+    in the same clip (their shirts looked alike) and two tracks to one person. -> clusters (lists of indices into
+    persons), or None when fewer than two clips have two near people. Clips with one near person: their person joins
+    the closest track. `far`: {clip: (look, look)}, the two far people of a clip. Two clips are of one group when their
+    near pairs AND their far pairs look alike: when a player's look changes (the light, a jacket), the near pair alone
+    can look like the other pair, but the far end still shows the other pair. Pure."""
+    by = {}
+    for k, (s, _) in enumerate(persons): by.setdefault(s, []).append(k)
+    two = [v[:2] for v in by.values() if len(v) >= 2]
+    if len(two) < 2: return None
+    d = lambda i, j: float(np.linalg.norm(pm[i] - pm[j]))
+    def cd(a, b):     # two clips' pairs: the cheaper of the two ways to match their people
+        return min(d(a[0], b[0]) + d(a[1], b[1]), d(a[0], b[1]) + d(a[1], b[0]))
+    far = far or {}; fl = lambda x, y: float(np.linalg.norm(x - y))
+    def fd(s, t):     # the far pairs of two clips, the same way (0 when a clip has none)
+        if s not in far or t not in far: return 0.0
+        (a0, a1), (b0, b1) = far[s], far[t]
+        return min(fl(a0, b0) + fl(a1, b1), fl(a0, b1) + fl(a1, b0))
+    cs = [persons[q[0]][0] for q in two]
+    n = len(two); D = np.array([[cd(two[i], two[j]) + FAR_W * fd(cs[i], cs[j]) for j in range(n)] for i in range(n)])
+    g = [[i] for i in range(n)]                         # average linkage down to two groups of clips
+    while len(g) > 2:
+        x, i, j = min(((np.mean(D[np.ix_(g[i], g[j])]), i, j) for i in range(len(g)) for j in range(i + 1, len(g))), key=lambda q: q[0])
+        g[i] = g[i] + g[j]; del g[j]
+    out = []
+    for grp in g:
+        pairs = [two[i] for i in grp]
+        seed = max(pairs, key=lambda q: d(q[0], q[1]))
+        cen = [pm[seed[0]].copy(), pm[seed[1]].copy()]
+        for _ in range(10):
+            lab = [[], []]
+            for a, b in pairs:
+                keep = np.linalg.norm(pm[a] - cen[0]) + np.linalg.norm(pm[b] - cen[1]); swap = np.linalg.norm(pm[a] - cen[1]) + np.linalg.norm(pm[b] - cen[0])
+                x, y = (a, b) if keep <= swap else (b, a); lab[0].append(x); lab[1].append(y)
+            cen = [np.mean([pm[k] for k in lab[c]], 0) for c in (0, 1)]
+        out += lab
+    used = {k for c in out for k in c}
+    for k in range(len(persons)):                       # a clip with one near person
+        if k in used: continue
+        s = persons[k][0]
+        ok = [c for c in range(len(out)) if not any(persons[q][0] == s for q in out[c])]
+        if ok: out[min(ok, key=lambda c: np.linalg.norm(pm[k] - np.mean([pm[q] for q in out[c]], 0)))].append(k)
+    return out
 
 
 def main():
@@ -116,12 +167,20 @@ def main():
             if len(ii) >= 3: persons.append((s, ii))
     pm = [X[ii].mean(0) for _, ii in persons]
     cl = [[k] for k in range(len(persons))]
+    farp = {}                                   # the two far people of each clip, for the pair first
+    for s in range(len(STR)):
+        idx = np.where(person & (zn == 'far') & (st == s))[0]
+        if len(idx) < 4: continue
+        lab = split2(idx); sl = [[i for i, v in lab.items() if v == k] for k in (0, 1)]
+        if min(len(x) for x in sl) >= 2: farp[s] = tuple(X[x].mean(0) for x in sl)
+    PF = pair_first(persons, pm, farp) if len(REQ['matches']) == 1 else None      # one match: one pairing, so the pair first
 
     def cdist(a, b):
         if {persons[k][0] for k in a} & {persons[k][0] for k in b}: return np.inf
         return float(np.mean([np.linalg.norm(pm[i] - pm[j]) for i in a for j in b]))
     merges = []
-    while len(cl) > 1:
+    if PF: cl = [c for c in PF if c]; print('tracks pair first:', [len(c) for c in cl], 'people')
+    while not PF and len(cl) > 1:
         d, i, j = min(((cdist(cl[i], cl[j]), i, j) for i in range(len(cl)) for j in range(i + 1, len(cl))), key=lambda x: x[0])
         if not np.isfinite(d) or len(cl) <= 4: break
         merges.append(round(d, 2)); cl[i] = cl[i] + cl[j]; del cl[j]
