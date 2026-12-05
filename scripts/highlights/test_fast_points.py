@@ -77,4 +77,11 @@ check(rx is not None and rx['who'] == 1 and rx['t0'] == 0.8 and rx['from'] == 'k
 check(fp.key_reaction(two, [0, 1], [{'t': 1.0, 'what': 'far left player laughs'}], 3.9) is None, 'a far player gets no close look')
 check(fp.key_reaction(two, [0, 1], [], 3.9) is None, 'no note, no close look')
 
+# A cheer for each point, never one twice (cheers.py refuses it): 14 points, 12 cheers on 3 December 2026.
+pts14 = [{'serve_t': 0.0, 'dead_t': 10.0 + n} for n in range(14)]; pts14[3] = None; pts14[5]['dead_t'] = 2.0
+ch = fp.cheer_of(pts14, [f'cheer-{k:02d}.mp3' for k in range(1, 13)])
+check(len(ch) == 12 and len(set(ch.values())) == 12, ch)
+check(3 not in ch and 5 not in ch and 0 in ch, '13 points, 12 cheers: the left-out point and the shortest rally get none')
+check(list(ch) == sorted(ch) and ch[0] == 'cheer-01.mp3' and ch[6] == 'cheer-05.mp3', 'the cheers go in the order of the reel')
+check(fp.cheer_of(pts14, []) == {} and len(fp.cheer_of(pts14[:4], ['a', 'b', 'c', 'd'])) == 3, 'no cheers, or enough')
 print('ok', CHECKS, 'checks')

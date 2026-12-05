@@ -316,6 +316,18 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+def cheer_of(pts, cheers):
+    """Each kept point its own cheer, in the order of the reel: {index into pts: file}. cheers.py refuses a cheer used
+    twice. The 3 December 2026 reel kept 14 points and there are 12 cheers: the list wrapped, and the job stopped. When
+    there are more points than cheers, the shortest rallies get none (the owner, 5 December 2026: a sound only where it
+    fits; none is better than a wrong one). Pure."""
+    kept = [n for n, p in enumerate(pts) if p is not None]
+    if not cheers: return {}
+    if len(kept) > len(cheers):
+        kept = sorted(sorted(kept, key=lambda n: -(pts[n]['dead_t'] - pts[n]['serve_t']))[:len(cheers)])
+    return {n: cheers[k] for k, n in enumerate(kept)}
+
+
 def note_place(what):
     """Where a key's note puts its player: ('near' | 'far' | None, 'left' | 'right' | None). Pure."""
     w = (what or '').lower()
@@ -471,8 +483,7 @@ def main():
         used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
     for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.5, 'after': 1.0}
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
-    for n, p in enumerate(pts):
-        if cheers and p is not None: p['cheer'] = cheers[n % len(cheers)]
+    for n, ch in cheer_of(pts, cheers).items(): pts[n]['cheer'] = ch
     # an opening before the first clip of each match after the first (versus.py, VERSUS for the first one)
     out, seen = [], {C[0]['match']} if C else set()
     for c, p in zip(C, pts):
