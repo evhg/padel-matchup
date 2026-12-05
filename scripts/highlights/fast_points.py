@@ -316,6 +316,28 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+def key_title(length, hits):
+    """The title of a point from a 4K key: '' when it is not a long rally. Long: 10 s or more from the played serve to
+    the dead ball (the key), and the sound hears a rally in it (rally_title's rules, or 6 hits; 10 hits for 20 s or
+    more). The seconds come from the key, not from the hits: the phone hears about half of them, and on 3 December
+    2026 a point of 12.0 s by the key was called a "9-second rally" from its first to its last heard hit. Pure."""
+    if length < 10: return ''
+    if rally_title(hits) or len(hits) >= (10 if length >= 20 else 6): return f'{int(round(length))}-second rally'
+    return ''
+
+
+def cheer_of(pts, cheers):
+    """Each kept point its own cheer, in the order of the reel: {index into pts: file}. cheers.py refuses a cheer used
+    twice. The 3 December 2026 reel kept 14 points and there are 12 cheers: the list wrapped, and the job stopped. When
+    there are more points than cheers, the shortest rallies get none (the owner, 5 December 2026: a sound only where it
+    fits; none is better than a wrong one). Pure."""
+    kept = [n for n, p in enumerate(pts) if p is not None]
+    if not cheers: return {}
+    if len(kept) > len(cheers):
+        kept = sorted(sorted(kept, key=lambda n: -(pts[n]['dead_t'] - pts[n]['serve_t']))[:len(cheers)])
+    return {n: cheers[k] for k, n in enumerate(kept)}
+
+
 def note_place(what):
     """Where a key's note puts its player: ('near' | 'far' | None, 'left' | 'right' | None). Pure."""
     w = (what or '').lower()
@@ -418,9 +440,7 @@ def main():
             serve, dead = k['serve_t'], k['dead_t']
             r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
             start = round(max(a + 0.05, serve - 1.5), 2); end = round(min(b - 0.05, k['cut_t'], dead + 3.5), 2)
-            title = rally_title([h[0] for h in r]) if k['len'] >= 10 else ''
-            if not title and k['len'] >= 20 and len(r) >= 10: title = 'Marathon rally'
-            elif not title and k['len'] >= 10 and len(r) >= 6: title = 'Long rally'
+            title = key_title(k['len'], [h[0] for h in r])
             if not title and not k.get('special'):
                 print(f'c{n}: the sound hears {len(r)} hits in {k["len"]} s, not a long rally: left out')
                 pts.append(None); left.append({'id': f'c{n}', 'why': 'short'}); continue
@@ -471,8 +491,7 @@ def main():
         used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
     for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.5, 'after': 1.0}
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
-    for n, p in enumerate(pts):
-        if cheers and p is not None: p['cheer'] = cheers[n % len(cheers)]
+    for n, ch in cheer_of(pts, cheers).items(): pts[n]['cheer'] = ch
     # an opening before the first clip of each match after the first (versus.py, VERSUS for the first one)
     out, seen = [], {C[0]['match']} if C else set()
     for c, p in zip(C, pts):
