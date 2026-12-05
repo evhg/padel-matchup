@@ -40,6 +40,12 @@ LOOK_0, COLOUR_0 = 0.05, 0.05   # a far voice inside this dead zone says nothing
 SEX_GAP = 0.5            # the man/woman voice speaks for a far pair only when its two tracks differ this much at the near end
 SEX_0 = 0.3              # ... and inside this dead zone it says nothing
 FAR_W = 1.0              # pair first: the weight of the far pairs' looks against the near pairs'
+LOOK_W = 0.1             # the weight of the look (DINO) beside the clothes' colours, when people are grouped. The look
+                         # follows the side of the court more than the person: on the film of 3 December 2026 the near
+                         # left and near right players were 15.6 apart in the look and the two men of one pair 11.9, while
+                         # the shirt colour kept them 2.1 apart with a spread of 0.5. At 0.3 two clips where the men had
+                         # changed sides gave one name to both; at 0.1 every clip of 3 and 4 December joins the right
+                         # person, and without a key the clips also group by pair, not by the light (test_who_pairs.py).
 
 
 def pair_first(persons, pm, far=None, groups=None):
@@ -140,7 +146,7 @@ def main():
     pca = PCA(min(48, int(person.sum()) - 1), random_state=0).fit(emb[person])
     pemb = pca.transform(emb)
     c9 = col.copy(); c9[:, 3:6] *= ok[:, 1:2]; c9[:, 6:9] *= ok[:, 2:3]
-    X = np.concatenate([c9 * 4.0, ok[:, 1:3], pemb[:, :32] * 0.3], 1)        # the look for clustering (checked: 0.3)
+    X = np.concatenate([c9 * 4.0, ok[:, 1:3], pemb[:, :32] * LOOK_W], 1)     # the look for clustering (LOOK_W)
 
     def split2(idx):
         """The sightings of one end of one clip as two people: two in one frame are two people."""

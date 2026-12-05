@@ -63,4 +63,25 @@ cl = who.pair_first(persons, pm, None, kn)
 check(cl is not None and all(len({truth[k] for k in c}) == 1 for c in cl), [[truth[k] for k in c] for c in (cl or [])])
 check(who.pair_first(persons, pm, None, {c: 'A' for c in range(clip)}) is None, 'a key with one pair only: no answer')
 
+
+# The weight of the look against the colours (LOOK_W), with the sizes measured on the film of 3 December 2026: the shirt
+# colour keeps the two men of a pair 2.1 apart (spread 0.33 a clip); the look keeps them 11.9 apart, but the player on
+# one side of the court looks 14 more like "that side" than like himself. The players change sides from clip to clip.
+def mixed(w, seed):
+    rng = np.random.default_rng(seed)
+    dirn = rng.normal(0, 1, 32); dirn /= np.linalg.norm(dirn)
+    side_look = rng.normal(0, 1, 32); side_look *= 14.0 / np.linalg.norm(side_look)
+    look = {'a1': np.zeros(32), 'a2': dirn * 11.9, 'b1': rng.normal(0, 4, 32), 'b2': rng.normal(0, 4, 32) + dirn * 11.9}
+    colour = {'a1': np.array([0.0, 0]), 'a2': np.array([2.1, 0]), 'b1': np.array([0, 3.0]), 'b2': np.array([2.1, 3.0])}
+    ps, pm_, truth_, kn_ = [], [], [], {}
+    for c in range(14):
+        kind = 'A' if c in (0, 1, 2, 3, 7, 8, 9) else 'B'; kn_[c] = kind; side = rng.integers(2)
+        for j, p in enumerate(('a1', 'a2') if kind == 'A' else ('b1', 'b2')):
+            ps.append((c, None)); truth_.append(p)
+            pm_.append(np.concatenate([colour[p] + rng.normal(0, 0.33, 2), (look[p] + side_look * (j == side) + rng.normal(0, 1.8, 32)) * w]))
+    return sum(len({truth_[k] for k in c}) > 1 for c in who.pair_first(ps, pm_, None, kn_))
+
+
+check(sum(mixed(who.LOOK_W, s) > 0 for s in range(40)) == 0, f'LOOK_W {who.LOOK_W}: a track holds two people')
+check(sum(mixed(0.3, s) > 0 for s in range(40)) >= 10, 'the old weight 0.3 is expected to give one track to two people here')
 print('ok', CHECKS, 'checks')

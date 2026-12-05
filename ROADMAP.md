@@ -2084,6 +2084,12 @@ linked and four have an email address.
      - **Sound:** an EDM track with deep bass; a deep fight-night announcer (not a copy of a real person's voice).
      - **Quality checks:** the owner gets the full-quality file, never a compressed preview. The full files go to the
        Mac's disk from the store.
+   - **Who is who inside a pair** (5 December 2026). In the new reel of 3 December, two tracks held the same man and the
+     other man had no track. The look (DINO) follows the side of the court more than the person: the near left and near
+     right players were 15.6 apart in the look, the two men of the pair 11.9. The shirt colour kept them 2.1 apart, with
+     a spread of 0.5. `who.py` now gives the look a weight of 0.1, not 0.3 (`LOOK_W`). On 3 and 4 December every clip
+     then joins the right person. Without a key, the clips also group by pair and not by the light, which was the
+     known fault of 4 December. `test_who_pairs.py` holds the measured sizes.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
