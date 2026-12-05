@@ -2090,6 +2090,17 @@ linked and four have an email address.
      a spread of 0.5. `who.py` now gives the look a weight of 0.1, not 0.3 (`LOOK_W`). On 3 and 4 December every clip
      then joins the right person. Without a key, the clips also group by pair and not by the light, which was the
      known fault of 4 December. `test_who_pairs.py` holds the measured sizes.
+   - **The new reel of 3 December** (5 December 2026). Three more faults, found before the owner saw it:
+     - **Titles:** the seconds came from the first and the last heard hit, and the phone hears about half of them. A
+       point of 12.0 s by the key was called a "9-second rally". With a key, the title now takes the key's seconds
+       (`key_title`).
+     - **Cheers:** 14 points and 12 cheers. The list wrapped, `cheers.py` refused a cheer used twice, and the job
+       stopped. Now each point gets its own cheer, and the shortest rallies get none (`cheer_of`).
+     - **Opening portrait:** the chosen frame of one player had a glass reflection over the mouth. The face in the
+       reel was broken, and every test of `portrait.py` passed it (mouth 1.0, skin 1.0): the reflection has the
+       colour of skin. Frames a few seconds earlier were clean, sharp and twice as large (about 130 pixels in 4K).
+       For this reel the frame was chosen by eye. **Next:** a test that finds a reflection over a face, or the
+       player's profile photo when no frame of the film is clean.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
