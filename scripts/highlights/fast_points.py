@@ -316,6 +316,16 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+def key_title(length, hits):
+    """The title of a point from a 4K key: '' when it is not a long rally. Long: 10 s or more from the played serve to
+    the dead ball (the key), and the sound hears a rally in it (rally_title's rules, or 6 hits; 10 hits for 20 s or
+    more). The seconds come from the key, not from the hits: the phone hears about half of them, and on 3 December
+    2026 a point of 12.0 s by the key was called a "9-second rally" from its first to its last heard hit. Pure."""
+    if length < 10: return ''
+    if rally_title(hits) or len(hits) >= (10 if length >= 20 else 6): return f'{int(round(length))}-second rally'
+    return ''
+
+
 def cheer_of(pts, cheers):
     """Each kept point its own cheer, in the order of the reel: {index into pts: file}. cheers.py refuses a cheer used
     twice. The 3 December 2026 reel kept 14 points and there are 12 cheers: the list wrapped, and the job stopped. When
@@ -430,9 +440,7 @@ def main():
             serve, dead = k['serve_t'], k['dead_t']
             r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
             start = round(max(a + 0.05, serve - 1.5), 2); end = round(min(b - 0.05, k['cut_t'], dead + 3.5), 2)
-            title = rally_title([h[0] for h in r]) if k['len'] >= 10 else ''
-            if not title and k['len'] >= 20 and len(r) >= 10: title = 'Marathon rally'
-            elif not title and k['len'] >= 10 and len(r) >= 6: title = 'Long rally'
+            title = key_title(k['len'], [h[0] for h in r])
             if not title and not k.get('special'):
                 print(f'c{n}: the sound hears {len(r)} hits in {k["len"]} s, not a long rally: left out')
                 pts.append(None); left.append({'id': f'c{n}', 'why': 'short'}); continue
