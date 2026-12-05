@@ -42,7 +42,7 @@ SEX_0 = 0.3              # ... and inside this dead zone it says nothing
 FAR_W = 1.0              # pair first: the weight of the far pairs' looks against the near pairs'
 
 
-def pair_first(persons, pm, far=None):
+def pair_first(persons, pm, far=None, groups=None):
     """The four tracks of one match, pair first (5 December 2026). `persons`: [(clip, sightings)], the near people of
     each clip; `pm`: their mean look. In each clip the near pair is one pair of the match, so the clips with two near
     people split into two groups by the look of the pair (both people, matched either way), and then the two people of
@@ -52,7 +52,10 @@ def pair_first(persons, pm, far=None):
     persons), or None when fewer than two clips have two near people. Clips with one near person: their person joins
     the closest track. `far`: {clip: (look, look)}, the two far people of a clip. Two clips are of one group when their
     near pairs AND their far pairs look alike: when a player's look changes (the light, a jacket), the near pair alone
-    can look like the other pair, but the far end still shows the other pair. Pure."""
+    can look like the other pair, but the far end still shows the other pair. `groups`: {clip: 'A' | 'B'}, which pair
+    is near in each clip, when a key says it (a person's or a model's 4K key): the clips then split by it, not by look.
+    On the film of 4 December 2026 the light and the phone's angle changed after set 1, and the looks split the clips
+    into set 1 and the rest, not into the two pairs; a key avoids that. Pure."""
     by = {}
     for k, (s, _) in enumerate(persons): by.setdefault(s, []).append(k)
     two = [v[:2] for v in by.values() if len(v) >= 2]
@@ -68,6 +71,11 @@ def pair_first(persons, pm, far=None):
     cs = [persons[q[0]][0] for q in two]
     n = len(two); D = np.array([[cd(two[i], two[j]) + FAR_W * fd(cs[i], cs[j]) for j in range(n)] for i in range(n)])
     g = [[i] for i in range(n)]                         # average linkage down to two groups of clips
+    if groups:
+        g = [[i for i in range(n) if groups.get(cs[i]) == x] for x in ('A', 'B')]
+        rest = [i for i in range(n) if groups.get(cs[i]) not in ('A', 'B')]
+        if not g[0] or not g[1]: return None
+        for i in rest: g[min((0, 1), key=lambda x: np.mean(D[i, g[x]]))].append(i)
     while len(g) > 2:
         x, i, j = min(((np.mean(D[np.ix_(g[i], g[j])]), i, j) for i in range(len(g)) for j in range(i + 1, len(g))), key=lambda q: q[0])
         g[i] = g[i] + g[j]; del g[j]
@@ -173,7 +181,9 @@ def main():
         if len(idx) < 4: continue
         lab = split2(idx); sl = [[i for i, v in lab.items() if v == k] for k in (0, 1)]
         if min(len(x) for x in sl) >= 2: farp[s] = tuple(X[x].mean(0) for x in sl)
-    PF = pair_first(persons, pm, farp) if len(REQ['matches']) == 1 else None      # one match: one pairing, so the pair first
+    # a key's near pair of each clip ({"<clip>": "A" | "B"}), when the job has one (fastreel.py, a 4K key)
+    KN = {int(k): v for k, v in json.load(open(f'{M}/key-near.json')).items()} if os.path.exists(f'{M}/key-near.json') else None
+    PF = pair_first(persons, pm, farp, KN) if len(REQ['matches']) == 1 else None      # one match: one pairing, so the pair first
 
     def cdist(a, b):
         if {persons[k][0] for k in a} & {persons[k][0] for k in b}: return np.inf

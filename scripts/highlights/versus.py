@@ -250,6 +250,10 @@ lines = [(0.72, f"{' and '.join(names[k] for k in A) if not MT.get('team_a') els
          (3.12, f"{' and '.join(names[k] for k in B) if not MT.get('team_b') else 'Team ' + MT['team_b']}!"), (T_GO - 0.02, 'Game on!')]
 if MT.get('title_a'): lines[0] = (0.72, MT['title_a'].replace('&', 'and') + '!')
 if MT.get('title_b'): lines[2] = (3.12, MT['title_b'].replace('&', 'and') + '!')
+# ANNOUNCER=fight (the owner, 5 December 2026: a fight-night announcement, not a copy of any real person's voice): a
+# deeper voice, slower and lower, a bigger hall, and the fight call at the end
+FIGHT = os.environ.get('ANNOUNCER') == 'fight'
+if FIGHT: lines[3] = (T_GO - 0.02, "Let's get it on!")
 # The voice. First choice: Kokoro (Apache 2.0, commercial use permitted), voice VOICE_NAME. Second: the piper test voice
 # (its data is for non-commercial use). Neither there, or VOICE=0: the opening has no speech.
 def speak_kokoro(text, td):
@@ -258,7 +262,9 @@ def speak_kokoro(text, td):
     global _kok
     try: _kok
     except NameError: _kok = Kokoro(f'{S}/models/kokoro/kokoro-v1.0.onnx', f'{S}/models/kokoro/voices-v1.0.bin')
-    a, sr = _kok.create(text, voice=os.environ.get('VOICE_NAME', 'am_michael'), speed=0.92, lang='en-us'); sf.write(f'{td}/a.wav', a, sr); return int(sr * 0.97)
+    name = os.environ.get('VOICE_NAME') or ('am_onyx' if os.environ.get('ANNOUNCER') == 'fight' else 'am_michael')
+    a, sr = _kok.create(text, voice=name, speed=0.86 if os.environ.get('ANNOUNCER') == 'fight' else 0.92, lang='en-us'); sf.write(f'{td}/a.wav', a, sr)
+    return int(sr * (0.90 if os.environ.get('ANNOUNCER') == 'fight' else 0.97))
 def speak_piper(text, td):
     subprocess.run([piper, '-m', voice, '-f', f'{td}/a.wav'], input=text.encode(), check=True, capture_output=True); return int(22050 * 0.92)
 voice = f'{S}/models/voice/en_US-ryan-high.onnx'; piper = os.path.join(os.path.dirname(sys.executable), 'piper')
@@ -276,7 +282,8 @@ if speak:
         with tempfile.TemporaryDirectory() as td:
             rate = speak(text, td)
             # a little slower and deeper, with a short hall behind it
-            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{td}/a.wav', '-af', f'asetrate={rate},aresample=48000,aecho=0.8:0.6:70|140:0.22|0.12,acompressor=threshold=-18dB:ratio=4:makeup=4',
+            hall = 'aecho=0.8:0.7:90|180|270:0.35|0.22|0.12' if FIGHT else 'aecho=0.8:0.6:70|140:0.22|0.12'
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{td}/a.wav', '-af', f'asetrate={rate},aresample=48000,{hall},acompressor=threshold=-18dB:ratio=4:makeup=4',
                                   '-ac', '1', '-f', 'f32le', '-'], capture_output=True, check=True).stdout
             v = np.frombuffer(raw, np.float32).astype(np.float64); v = v / (np.abs(v).max() + 1e-9)
             add(v, t0, 0.95); print(f'voice {t0:.2f} s  {len(v) / SR:.2f} s  "{text}"')

@@ -434,6 +434,9 @@ def finish_layout(job):
     times['level'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', f'/tmp/{k}-c.mp4', '-c:v', 'copy', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k',
                             '-movflags', '+faststart', f'/tmp/{k}-n.mp4'])
     src = f'/tmp/{k}-n.mp4'
+    if os.path.exists(f'{M}/score-sets.json'):       # the set box (5 December 2026), drawn before the music, at full size
+        times['setbox'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', f'{M}/score-sets.json', f'/tmp/{k}-s.mp4', '16'], env=dict(env, MISSING='skip'))
+        src = f'/tmp/{k}-s.mp4'
     if music != 'none':
         name, menv = track_of(music); times['track'] = [name, menv]
         times['music'], _ = sh(['python', f'{H}/music.py', src, work, f'{M}/points.json', f'{ASSETS}/{name}', f'/tmp/{k}-m.mp4'], env=dict(env, **menv))
@@ -447,6 +450,12 @@ def finish_layout(job):
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
     times['1080p'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *enc, *keys, '-c:a', 'copy', '-movflags', '+faststart', f'/tmp/{k}-1080.mp4'])
     out = f'{W}/{k}.mp4'; sh(['cp', f'/tmp/{k}-1080.mp4', out])
+    # the 4K master (the owner, 5 December 2026: "don't lose the 4k sharpness"; a 1080p copy to share beside it): the
+    # parts are drawn at SCALE 2 from the 4K film, so the join is 4K already and is copied, not encoded again
+    if scale >= 2:
+        times['4k'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, '-c', 'copy', '-movflags', '+faststart', f'/tmp/{k}-4k.mp4'])
+        sh(['cp', f'/tmp/{k}-4k.mp4', f'{W}/{k}-4k.mp4'])
+    elif os.path.exists(f'{W}/{k}-4k.mp4'): os.remove(f'{W}/{k}-4k.mp4')     # a master of an earlier run never passes for this one
     if tall:
         sheet(out, f'{W}/sheet-tall.jpg')
         # The public version. When it fails, tall.mp4 and wide.mp4 still go out; reel.json then says "share": false,
@@ -708,6 +717,8 @@ def run_make(req):
     R.step('finish')
     token = pysecrets.token_urlsafe(24); d = f"{P['reels']}/{token}"; os.makedirs(d, exist_ok=True)
     sh(['cp', f'{W}/wide.mp4', f'{d}/wide.mp4']); sh(['cp', f'{W}/tall.mp4', f'{d}/tall.mp4'])
+    for f in ('wide-4k.mp4', 'tall-4k.mp4'):        # the 4K masters, when the film was 4K (finish_layout)
+        if os.path.exists(f'{W}/{f}'): sh(['cp', f'{W}/{f}', f'{d}/{f}'])
     # share.mp4, the public version for TikTok and @kicksma.sh (finish_layout, share.py): only from this run
     share = os.path.exists(f'{W}/share.mp4')
     if share: sh(['cp', f'{W}/share.mp4', f'{d}/share.mp4'])

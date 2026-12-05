@@ -57,4 +57,10 @@ while len(cl0) > 4:
 check(any(len({truth[k] for k in c}) > 1 for c in cl0), 'the old join is expected to mix two people here')
 
 check(who.pair_first([(0, None), (0, None)], [np.zeros(4), np.ones(4)]) is None, 'one clip with a pair: not enough')
+# A key's near pair of each clip decides the groups, even where the looks would split them otherwise.
+kn = {c: ('A' if (c < 4 or 8 <= c < 11) else 'B') for c in range(clip)}
+cl = who.pair_first(persons, pm, None, kn)
+check(cl is not None and all(len({truth[k] for k in c}) == 1 for c in cl), [[truth[k] for k in c] for c in (cl or [])])
+check(who.pair_first(persons, pm, None, {c: 'A' for c in range(clip)}) is None, 'a key with one pair only: no answer')
+
 print('ok', CHECKS, 'checks')

@@ -316,6 +316,43 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+def note_place(what):
+    """Where a key's note puts its player: ('near' | 'far' | None, 'left' | 'right' | None). Pure."""
+    w = (what or '').lower()
+    end = 'near' if 'near' in w else 'far' if 'far' in w else None
+    side = 'left' if 'left' in w else 'right' if 'right' in w else None
+    return end, side
+
+
+def near_on_side(tr, near, t, side):
+    """The near player on `side` ('left' or 'right' of the picture) at time t: the one whose box is more to that
+    side, from the boxes within 0.3 s of t. None when the tracker holds fewer than two of them there. Pure."""
+    xs = {}
+    for who in near:
+        p = tr['players'].get(str(who))
+        if not p: continue
+        f = np.array(p['f']) / tr['fps'] + tr['t0']; m = np.abs(f - t) <= 0.3
+        if m.any(): bx = np.array(p['box'])[m]; xs[int(who)] = float(np.median((bx[:, 0] + bx[:, 2]) / 2))
+    if len(xs) < 2 or side not in ('left', 'right'): return None
+    return (min if side == 'left' else max)(xs, key=xs.get)
+
+
+def key_reaction(tr, near, notes, end):
+    """The close look from the 4K key (the owner, 5 December 2026: a close look only shows a face with an emotion,
+    never a back or a walk). `notes`: the key's notes of a player's emotion after the point ({"t", "what"}, clip times).
+    Only a near player (a far one is a blur), the one the note names, from 0.4 s before the note for 2.4 s, and only
+    when the window shows the player (closeup.framed). None when no note gives one. Pure but for closeup."""
+    import closeup
+    for n in notes or []:
+        e, side = note_place(n.get('what'))
+        if e != 'near': continue
+        who = near_on_side(tr, near, n['t'], side)
+        if who is None: continue
+        t0 = round(max(n['t'] - 0.4, 0.0), 2); t1 = round(min(t0 + 2.4, end), 2)
+        if t1 - t0 >= 1.2 and closeup.framed(tr, who, t0, t1)['ok']: return {'who': who, 't0': t0, 't1': t1, 'from': 'key'}
+    return None
+
+
 def main():
     video, reqf, outf = sys.argv[1:4]
     Z = os.environ['HL_HOME']; M = f'{Z}/match'
@@ -325,6 +362,9 @@ def main():
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', video, '-vn', '-ac', '1', '-ar', str(SR), '-f', 's16le', raw], check=True)
     x = np.fromfile(raw, np.int16).astype(np.float32) / 32768
     multi = len(REQ['matches']) > 1
+    # the 4K key of a person or a model (5 December 2026): each clip's played serve, dead ball, end and reactions, on the
+    # clip clock; it decides the clip's limits, its title and its close look (ROADMAP item 5, the owner's review)
+    KEY = json.load(open(f'{M}/key-points.json')) if os.path.exists(f'{M}/key-points.json') else None
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
     pts, cands = [], []
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)
@@ -373,10 +413,25 @@ def main():
              'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': rally_title([h[0] for h in r]),
              'sub': (f"Match {WORDS[c['match'] - 1] if c['match'] <= len(WORDS) else c['match']}" if multi else f'Point {n + 1}'), 'hits': [h[0] for h in r],
              'names_sure': c.get('names_sure', True)}
+        k = (KEY or {}).get(f'c{n}')
+        if k:       # one clip, one point: from the played serve to the dead ball, cut before the next point
+            serve, dead = k['serve_t'], k['dead_t']
+            r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
+            start = round(max(a + 0.05, serve - 1.5), 2); end = round(min(b - 0.05, k['cut_t'], dead + 3.5), 2)
+            title = rally_title([h[0] for h in r]) if k['len'] >= 10 else ''
+            if not title and k['len'] >= 20 and len(r) >= 10: title = 'Marathon rally'
+            elif not title and k['len'] >= 10 and len(r) >= 6: title = 'Long rally'
+            if not title and not k.get('special'):
+                print(f'c{n}: the sound hears {len(r)} hits in {k["len"]} s, not a long rally: left out')
+                pts.append(None); left.append({'id': f'c{n}', 'why': 'short'}); continue
+            p.update(start_t=start, serve_t=round(serve, 2), last_t=round(dead - 0.75, 2), dead_t=round(dead, 2), end=end, title=title,
+                     hits=[h[0] for h in r], key=True)
         pts.append(p)
         if os.path.exists(trf):
             tr = json.load(open(trf))
-            misses = []; rx = reaction(tr, c['near'], dead, end, misses)
+            misses = []
+            if k: rx = key_reaction(tr, c['near'], k.get('react'), p['end'])
+            else: rx = reaction(tr, c['near'], dead, end, misses)
             if rx: p['react'] = rx
             elif misses: left.append({'id': f'c{n}', 'why': 'closeup'})
             for who in c['near']:
@@ -402,6 +457,7 @@ def main():
         team_of[c['match']] = {int(k): v for k, v in mt.get('team', {}).items()}
     used = set(); chosen = []; by_team = {0: [], 1: []}
     cap = min(4, max(2, sum(p is not None for p in pts) // 2 + 1)); cap -= cap % 2      # even: as many for each pair
+    if KEY: cap = sum(p is not None for p in pts)     # the owner, 5 December 2026: the shot of each rally, when captured
     for sp, n, who, t_ in sorted(cands, key=lambda c: -c[0]):
         if sp > 0 and pts[n] is not None: by_team[team_of[C[n]['match']].get(int(who), 0)].append((n, who, t_))
     seen_who = set()
