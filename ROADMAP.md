@@ -2064,6 +2064,26 @@ linked and four have an email address.
      - The full v8 reel of the film of 3 December is made first on the Mac, with the Mac's own Claude and no
        API money (issue 374, step 19). The owner checks it against the v8 standard. Only then does the method
        move to Modal with Roteo.
+   - **The owner's review of the first reels from the 4K keys (5 December 2026): neither meets the v8 standard.**
+     The rules that follow from it:
+     - **One clip, one point.** A clip starts at the serve that is played (not a first serve that is out) and ends
+       after the winning shot and a short reaction, always before the next serve. On 3 December clips started with a
+       fault, ran on after the point, or held two points.
+     - **"Long rally" only for a long rally:** long in seconds (the key) and in shots (the hits heard between the
+       played serve and the dead ball). A point that ends in its first few shots on an error is not included, unless it
+       is special: a smash winner, a ball out of the court, a great retrieval, a funny moment.
+     - **After each rally:** the shot of the rally in slow motion (a smash, the winner, an exceptional return; either end
+       of the court), whenever it is captured properly; and a close look only when it shows a face with an emotion
+       (a celebration, a laugh, a high five, frustration), never a back or a walk. The Mac's key says who reacts, how
+       and when. A sound effect only where it matches the moment; none is better than a wrong one.
+     - **4K:** a 4K master (3840x2160 and 2160x3840) and a 1080p copy for sharing (about 400 MB; WhatsApp takes 2 GB at
+       most). The faces must be sharp on an iPhone: the opening faces and every close look come from the 4K original.
+     - **The score:** a box with the set score only, where the score during play cannot be shown (the games inside a
+       set rest on the winners of the points, which are not sure enough).
+     - **The tall layout follows the ball** as well as the players, so a ball does not leave the picture.
+     - **Sound:** an EDM track with deep bass; a deep fight-night announcer (not a copy of a real person's voice).
+     - **Quality checks:** the owner gets the full-quality file, never a compressed preview. The full files go to the
+       Mac's disk from the store.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
