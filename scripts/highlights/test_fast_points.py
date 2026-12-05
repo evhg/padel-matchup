@@ -64,4 +64,17 @@ cut = fp.on_court(frames(144.9, 150.9, 2, 2, whole=0), 144.9, 150.9)
 check(cut['both'] == 1.0 and fp.not_a_point(cut, None, 144.9, 150.9) is None, 'cut-off players still play')
 check(cut['three'] < fp.ON_COURT_KEEP, 'cut-off players are not in the picture')
 
+# The 4K key's close look (5 December 2026): only a near player that the note names, on the named side, framed.
+check(fp.note_place('near right player (white T-shirt) raises both arms, celebrating') == ('near', 'right'), 'near right')
+check(fp.note_place('far left player laughs') == ('far', 'left') and fp.note_place('he smiles') == (None, None), 'far, none')
+two = {'fps': 30.0, 't0': 0.0, 'players': {
+    '0': {'f': list(range(0, 120, 2)), 'box': [[1300, 400, 1500, 900]] * 60, 'head': [[1400, 400]] * 60},       # right
+    '1': {'f': list(range(0, 120, 2)), 'box': [[300, 400, 500, 900]] * 60, 'head': [[400, 400]] * 60}}}          # left
+check(fp.near_on_side(two, [0, 1], 1.0, 'right') == 0 and fp.near_on_side(two, [0, 1], 1.0, 'left') == 1, 'the side picks the player')
+check(fp.near_on_side(two, [0, 1], 1.0, None) is None, 'no side, no player')
+rx = fp.key_reaction(two, [0, 1], [{'t': 1.0, 'what': 'far right player shrugs'}, {'t': 1.2, 'what': 'near left player jumps, celebrating'}], 3.9)
+check(rx is not None and rx['who'] == 1 and rx['t0'] == 0.8 and rx['from'] == 'key', rx)
+check(fp.key_reaction(two, [0, 1], [{'t': 1.0, 'what': 'far left player laughs'}], 3.9) is None, 'a far player gets no close look')
+check(fp.key_reaction(two, [0, 1], [], 3.9) is None, 'no note, no close look')
+
 print('ok', CHECKS, 'checks')
