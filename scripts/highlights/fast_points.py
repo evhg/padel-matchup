@@ -316,6 +316,19 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+def key_shot(tr, names, shot):
+    """The slow look of a key point: the shot the key names, and no other (the owner, 6 December 2026: the slow looks
+    showed a serve, a player who walks back, a return in the middle of the rally; it must be the shot that wins the
+    point or the last save). `shot`: {"t": the contact (clip time), "who": the player's name in this match};
+    `names`: {track: name} (match-<m>.json). None when the key names no shot, the name is not a player of the match,
+    or the close look would not show the player (replay_framed: a far player is a small figure): no slow look is
+    better than a wrong one. Pure but for closeup."""
+    if not shot or shot.get('t') is None: return None
+    who = next((int(k) for k, v in (names or {}).items() if v == shot.get('who')), None)
+    if who is None or not replay_framed(tr, who, shot['t']): return None
+    return {'who': who, 't': round(float(shot['t']), 2), 'before': 1.5, 'after': 1.0, 'from': 'key'}
+
+
 def key_title(length, hits):
     """The title of a point from a 4K key: '' when it is not a long rally. Long: 10 s or more from the played serve to
     the dead ball (the key), and the sound hears a rally in it (rally_title's rules, or 6 hits; 10 hits for 20 s or
@@ -454,6 +467,10 @@ def main():
             else: rx = reaction(tr, c['near'], dead, end, misses)
             if rx: p['react'] = rx
             elif misses: left.append({'id': f'c{n}', 'why': 'closeup'})
+            if k:       # a key point: only the shot the key names (key_shot), never the fastest wrist of the rally
+                ks = key_shot(tr, json.load(open(f'{M}/match-{c["match"]}.json')).get('names'), k.get('shot'))
+                if ks: p['replay'] = ks
+                continue
             for who in c['near']:
                 for t_, lvl in r:
                     first = held_from(tr, who, t_ - 1.7, t_ + 1.0)
@@ -491,7 +508,9 @@ def main():
         used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
     for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.5, 'after': 1.0}
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
-    for n, ch in cheer_of(pts, cheers).items(): pts[n]['cheer'] = ch
+    # A reel from a key has no cheers (the owner, 6 December 2026: "the sound effects are almost always off": a laugh
+    # over a player who walks back, a cheer in the middle of a rally). The players' own sound is the sound.
+    for n, ch in ({} if KEY else cheer_of(pts, cheers)).items(): pts[n]['cheer'] = ch
     # an opening before the first clip of each match after the first (versus.py, VERSUS for the first one)
     out, seen = [], {C[0]['match']} if C else set()
     for c, p in zip(C, pts):

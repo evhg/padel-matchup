@@ -1,6 +1,6 @@
 """Draw the score box on a finished reel: the score before each point, and the new score when the ball is dead.
 
-usage: scorebox.py <reel.mp4> <workdir of reel_points.py> <points.json> <score.json of score_log.py> <out.mp4> [crf=22]
+usage: scorebox.py <reel.mp4> <workdir of reel_points.py> <points.json> <score.json of score_log.py | -> <out.mp4> [crf=22]
 
 The reel is made first and the score is added last, like the cheers: a score is a fact that needs its own proof
 (score_log.py), and that proof can come later than the pictures. This file refuses to draw when
@@ -17,15 +17,24 @@ Environment: SCALE as for the reel; AF (an ffmpeg sound filter for the same pass
 MISSING=skip: a point of the reel that the log does not hold gets no box, and the run says which. This is for a log
 that is proven for some sets only (score_log.py was then run on those sets with their final score): the first real
 log agreed with the typed score in two sets of four, and the box stands only on the points of those two.
+
+The same pass draws two more things in that corner (the owner, 6 December 2026; stamp.py):
+- MARK=1: the mark of the reel under the score box, on every point and replay (not on the opening and the cards);
+- CLOCK_START=<the time the film began, ISO, with its offset>, FILM=<film.json>, STRETCHES=<stretches.json>: the time
+  of day above the score box, in 24 hours, on each point clip. No start, or a clip with no place in the film: no clock.
+With "-" for the score file there is no score box: the mark and the clock alone.
 """
 import sys, os, glob, json, subprocess, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx
+import gfx, stamp
 
 reel, work, pointsf, scoref, out = sys.argv[1:6]; crf = sys.argv[6] if len(sys.argv) > 6 else '22'
-P = json.load(open(pointsf)); SC = json.load(open(scoref)); K = gfx.reel_scale()
-if SC['verdict'] != 'agrees with the final score': sys.exit('no score box: the log ' + SC['verdict'])
-names = P.get('score_names') or SC['pairs']
+P = json.load(open(pointsf)); SC = json.load(open(scoref)) if scoref != '-' else None; K = gfx.reel_scale()
+if SC and SC['verdict'] != 'agrees with the final score': sys.exit('no score box: the log ' + SC['verdict'])
+names = (P.get('score_names') or SC['pairs']) if SC else None
+MARK = os.environ.get('MARK') == '1'; START = stamp.film_start(os.environ.get('CLOCK_START')) if os.environ.get('CLOCK_START') else None
+FILM = json.load(open(os.environ['FILM']))['clips'] if os.environ.get('FILM') and os.path.exists(os.environ['FILM']) else []
+STR = json.load(open(os.environ['STRETCHES']))['stretches'] if os.environ.get('STRETCHES') and os.path.exists(os.environ['STRETCHES']) else []
 
 
 def length(f): return float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout.strip())
@@ -33,7 +42,8 @@ def length(f): return float(subprocess.run(['ffprobe', '-v', 'error', '-show_ent
 
 r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', reel], capture_output=True, text=True).stdout.strip().split(',')
 RW, RH = int(r[0]), int(r[1]); TALL = RH > RW; edge, top = (40, 70) if TALL else (48, 40)
-segs = sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')); at = 0.0; spans = []; imgs = {}
+segs = sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')); at = 0.0; spans = []; imgs = {}; marks = []; clips = []
+CLOCK_H, BOX_H = 52, 122      # the corner, from the top: the clock, the score box, the mark (design pixels)
 
 
 def img(st, hot=None):
@@ -46,6 +56,10 @@ def img(st, hot=None):
 cur = None
 for s in segs:
     d = json.load(open(s)); n = os.path.basename(s)[3:-5]; ln = length(s[:-5] + '.mp4')
+    if d['kind'] in ('clip', 'replay') and MARK: marks.append((at, at + ln))
+    if d['kind'] == 'clip' and n.startswith('point') and str(P['points'][int(n[5:])].get('id', ''))[1:].isdigit():
+        clips.append((at, int(P['points'][int(n[5:])]['id'][1:]), d['t0']))
+    if not SC: at += ln; continue
     if d['kind'] == 'clip' and n.startswith('point'):
         c = P['points'][int(n[5:])]; row = min(SC['points'], key=lambda q: abs(q['serve_t'] - c['serve_t']))
         if abs(row['serve_t'] - c['serve_t']) > 4.0:
@@ -58,12 +72,23 @@ for s in segs:
     elif d['kind'] == 'replay' and cur: spans.append((at, at + ln, img(cur['after'])))
     else: cur = None
     at += ln
-if not spans: sys.exit('no point of the reel has a score')
+clock = stamp.clock_offsets(clips, STR, FILM, START)
+if not spans and not marks and not clock: sys.exit('no point of the reel has a score')
 files = sorted(set(f for _, _, f in spans)); ins = []; g = []; last = '0:v'
 for f in files: ins += ['-i', f]
+y_box = top + (CLOCK_H if clock else 0)
 for k, (a, b, f) in enumerate(spans):
     w = cv2.imread(f, cv2.IMREAD_UNCHANGED).shape[1]
-    g.append(f"[{last}][{files.index(f) + 1}:v]overlay={RW - w - int(edge * K)}:{int(top * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[v{k}]"); last = f'v{k}'
+    g.append(f"[{last}][{files.index(f) + 1}:v]overlay={RW - w - int(edge * K)}:{int(y_box * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[v{k}]"); last = f'v{k}'
+if marks:       # the mark keeps one place, under where the score box is, on every point and replay
+    mf = f'{work}/mark.png'; mk = gfx.watermark(*stamp.MARK); cv2.imwrite(mf, mk); ins += ['-i', mf]
+    on = '+'.join(f'between(t,{a:.3f},{b - 0.001:.3f})' for a, b in marks)
+    g.append(f"[{last}][{len(files) + 1}:v]overlay={RW - mk.shape[1] - int(edge * K)}:{int((y_box + (BOX_H if SC else 0)) * K)}:enable='{on}'[vm]"); last = 'vm'
+ends = {a: next((b for x, b in marks if abs(x - a) < 0.01), None) for a, _ in clock}
+for k, (a, off) in enumerate(clock):       # the time of day of each point: the reel's time plus the clip's place in the film
+    b = ends[a] if ends[a] is not None else next((x for x, _ in clock if x > a), a + 600)
+    g.append(f"[{last}]drawtext=fontfile={gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf:text='%{{pts\\:gmtime\\:{off:.3f}\\:%H\\\\\\:%M\\\\\\:%S}}':fontsize={int(36 * K)}:fontcolor=white:"
+             f"box=1:boxcolor=0x14161A@0.9:boxborderw={int(8 * K)}:x=w-tw-{int((edge + 8) * K)}:y={int((top + 8) * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[c{k}]"); last = f'c{k}'
 # The sound of a joined reel is a little longer than its picture (each part ends on a whole block of sound). A player
 # shows black for that last half second, so the output stops with the last picture.
 vd = float(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', reel], capture_output=True, text=True).stdout.strip().strip(','))

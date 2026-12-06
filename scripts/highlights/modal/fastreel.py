@@ -412,6 +412,23 @@ def render_part(job):
     return os.path.basename(out), t
 
 
+def request_of(M):
+    try: return json.load(open(f'{M}/request.json'))
+    except (OSError, ValueError): return {}
+
+
+def film_start(M):
+    """When the film began, for the clock of the reel (stamp.py): the request's "film_start" (ISO, with its offset), or
+    what the camera wrote into the file (an iPhone: com.apple.quicktime.creationdate, the time at the court with its
+    offset). '' when neither is there: the reel then has no clock, which is better than a wrong one."""
+    req = request_of(M)
+    if req.get('film_start'): return str(req['film_start'])
+    v = '/vol/' + req['video'].lstrip('/') if req.get('video') else None
+    if not v or not os.path.exists(v): return ''
+    r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags=com.apple.quicktime.creationdate', '-of', 'csv=p=0', v], capture_output=True, text=True)
+    return r.stdout.strip().split('\n')[0].strip()
+
+
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=8192, timeout=1800, max_containers=2)
 def finish_layout(job):
     """One layout: the parts joined (reel_points.py), the crowd, the level, the music, then 1080p. The tall layout also
@@ -434,9 +451,13 @@ def finish_layout(job):
     times['level'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', f'/tmp/{k}-c.mp4', '-c:v', 'copy', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k',
                             '-movflags', '+faststart', f'/tmp/{k}-n.mp4'])
     src = f'/tmp/{k}-n.mp4'
-    if os.path.exists(f'{M}/score-sets.json'):       # the set box (5 December 2026), drawn before the music, at full size
-        times['setbox'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', f'{M}/score-sets.json', f'/tmp/{k}-s.mp4', '16'], env=dict(env, MISSING='skip'))
-        src = f'/tmp/{k}-s.mp4'
+    # The corner of each point (scorebox.py), drawn before the music, at full size: the mark of the reel always (the
+    # owner, 6 December 2026: a clip taken into TikTok or Instagram still says where it came from); the time of day
+    # when the film says when it began; the set box (5 December 2026) when the job has the sets.
+    sets = f'{M}/score-sets.json' if os.path.exists(f'{M}/score-sets.json') else '-'
+    times['corner'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', sets, f'/tmp/{k}-s.mp4', '16'],
+                            env=dict(env, MISSING='skip', MARK='1', CLOCK_START=film_start(M) or '', FILM=f'{W}/film.json', STRETCHES=f'{M}/stretches.json'))
+    src = f'/tmp/{k}-s.mp4'
     if music != 'none':
         name, menv = track_of(music); times['track'] = [name, menv]
         times['music'], _ = sh(['python', f'{H}/music.py', src, work, f'{M}/points.json', f'{ASSETS}/{name}', f'/tmp/{k}-m.mp4'], env=dict(env, **menv))
@@ -450,9 +471,10 @@ def finish_layout(job):
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
     times['1080p'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *enc, *keys, '-c:a', 'copy', '-movflags', '+faststart', f'/tmp/{k}-1080.mp4'])
     out = f'{W}/{k}.mp4'; sh(['cp', f'/tmp/{k}-1080.mp4', out])
-    # the 4K master (the owner, 5 December 2026: "don't lose the 4k sharpness"; a 1080p copy to share beside it): the
-    # parts are drawn at SCALE 2 from the 4K film, so the join is 4K already and is copied, not encoded again
-    if scale >= 2:
+    # The 4K master, only when the request asks ("master4k"). The owner, 6 December 2026, after both: the faces are
+    # sharp in the 1080p reel, and the 4K file (0.6 to 2.3 GB) adds little. The parts are still drawn at SCALE 2 from
+    # the 4K film: that is where the sharp faces of the 1080p reel come from.
+    if scale >= 2 and request_of(M).get('master4k'):
         times['4k'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, '-c', 'copy', '-movflags', '+faststart', f'/tmp/{k}-4k.mp4'])
         sh(['cp', f'/tmp/{k}-4k.mp4', f'{W}/{k}-4k.mp4'])
     elif os.path.exists(f'{W}/{k}-4k.mp4'): os.remove(f'{W}/{k}-4k.mp4')     # a master of an earlier run never passes for this one
