@@ -175,7 +175,7 @@ elif seg['kind'] == 'clip':
     # too far apart), held where nobody is followed, smoothed over a second, and kept inside the picture.
     follow = None
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
-        nf = int(np.ceil((t1 - t0) * FPS)) + 2; want = []; last = W / 2
+        nf = int(np.ceil((t1 - t0) * FPS)) + 2; want = []; last = W / 2; los = []; his = []
         far = set(tr.get('far', []))        # the far players have names now (track.py "far"); the window keeps to the near pair
         for q in range(nf):
             xs = [((b[0] + b[2]) / 2, b[3] - b[1]) for k, b in track_at(tr, q + off).items() if k not in far]
@@ -183,10 +183,16 @@ elif seg['kind'] == 'clip':
                 lo, hi = min(x for x, _ in xs), max(x for x, _ in xs)
                 # far apart: the nearer (taller) players count more, they are the ones a viewer sees
                 last = (lo + hi) / 2 if hi - lo <= 1240 else sum(x * h for x, h in xs) / sum(h for _, h in xs)
+            los.append(min(x for x, _ in xs) if xs else np.nan); his.append(max(x for x, _ in xs) if xs else np.nan)
             want.append(last)
-        k = int(FPS); w = np.convolve(np.pad(np.array(want), k, mode='edge'), np.ones(2 * k + 1) / (2 * k + 1), mode='valid')
-        follow = np.clip(w - 720, 0, W - 1440)
-        print(f'tall window follows the players: VX {follow.min():.0f}-{follow.max():.0f}')
+        # ... and it moves as far as the ball needs (tallfollow.py; the owner, 5 December 2026: the ball left the picture
+        # at the side glass): the clip's ball file is beside its track file, match/ball/<clip>.npz
+        import tallfollow
+        bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
+        fl, bt0, bfps = tallfollow.flights_of(bf)
+        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps))) if fl else None
+        follow = tallfollow.window(want, bx, FPS, los, his)
+        print(f'tall window follows the players' + (f' and the ball ({int((~np.isnan(bx)).sum())} of {nf} frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
     for t, img in pictures(src, t0, t1 - t0):
