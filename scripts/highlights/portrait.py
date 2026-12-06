@@ -29,6 +29,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOMENTS = 8          # moments of each player that go to the 4K pass
+SIZE_POW = 2.0       # how much a small face loses. At 0.8 (until 6 December 2026) a face of 50 pixels in the 4K frame
+                     # kept 0.44 of its score and won over large ones: the portraits of that week with 40 to 60 pixels
+                     # were soft or behind the mesh of the cage, and every portrait chosen by eye had 116 or more.
 APART = 1.0          # seconds between two moments of one player
 HALF = 0.2           # seconds before and after a moment in the 4K pass
 XS, YS = [0, 4, 6, 8, 10, 12], [1, 5, 7, 9, 11, 13]      # the x and the y values of a YuNet row (2 and 3 are its size)
@@ -131,7 +134,20 @@ def looks(img, f):
     ycc = cv2.cvtColor(inner, cv2.COLOR_BGR2YCrCb)
     skin = float(((ycc[:, :, 1] >= 133) & (ycc[:, :, 1] <= 178) & (ycc[:, :, 2] >= 77) & (ycc[:, :, 2] <= 135)).mean())
     return {'sharp': sharp, 'aniso': aniso, 'eyes_dark': eyes, 'mouth_dark': mouth, 'smile': smile, 'light': L, 'burnt': burnt, 'half': half, 'skin': skin,
-            'w': w, 'yaw': yaw, 'roll': roll, 'pitch': pitch}
+            'w': w, 'yaw': yaw, 'roll': roll, 'pitch': pitch, 'ball': ball_in_cut(img, f)}
+
+
+def ball_in_cut(img, f):
+    """The largest patch of the ball's yellow-green in the part that versus.py cuts for the portrait, as a share of the
+    face's box. On 6 December 2026 two of eight portraits had a ball in them (one over the mouth, one at the chest):
+    0.39 and 0.23 of the face's box; the twelve clean portraits of that week had 0.13 or less."""
+    x, y, w, h = (float(v) for v in f[:4]); r = max(w, h); cx = x + w / 2
+    x0, x1, y0, y1 = int(max(0, cx - 2.1 * r)), int(min(img.shape[1], cx + 2.1 * r)), int(max(0, y - 1.1 * r)), int(min(img.shape[0], y + 3.9 * r))
+    if x1 - x0 < 8 or y1 - y0 < 8: return 0.0
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 0] >= 28) & (hsv[:, :, 0] <= 45) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 150)).astype(np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    return float(max([st[i, cv2.CC_STAT_AREA] for i in range(1, n)] or [0]) / max(1.0, w * h))
 
 
 def look_factors(m, top):
@@ -141,7 +157,8 @@ def look_factors(m, top):
             'eyes': 0.5 + 0.5 * min(1.0, m['eyes_dark'] / (0.5 * top['eyes_dark'] + 1e-6)), 'mouth': 1.0 - min(0.5, max(0.0, m['mouth_dark'] - 0.15) / 0.6),
             'smile': 0.85 + 0.15 * min(1.0, max(0.0, (m['smile'] - 0.78) / 0.15)),
             'light': bell(m['light'] - 135, 45, 40) * (1 - min(0.8, 3 * m['burnt'])) * bell(m['half'], 0.2, 0.25),
-            'size': min(1.0, m['w'] / 140) ** 0.8, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5}
+            'size': min(1.0, m['w'] / 140) ** SIZE_POW, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5,
+            'ball': 1.0 - 0.8 * min(1.0, max(0.0, (m.get('ball', 0.0) - 0.14) / 0.08))}
 
 
 def detect_near(det, img, cx, cy, w, scale=1.0):
@@ -201,7 +218,7 @@ def main():
         face = [float(x) for x in f[:4]]
         P = pose_score(kp, s['box'], others, f[2], face, im.shape[1], im.shape[0], float(np.mean(v)) if v else None)
         P.update(face_score(f))
-        P['size'] = min(1.0, f[2] / 75) ** 0.8
+        P['size'] = min(1.0, f[2] / 75) ** SIZE_POW
         cand[k].append({'f': fname, 't': float(T[n - 1]), 'box': s['box'], 'face': face, 'why1': P, 's1': float(np.prod(list(P.values())))})
     a1 = time.time()
     print('faces at 3 a second', {k: len(v) for k, v in cand.items()}, f'{a1 - a0:.0f} s', flush=True)
