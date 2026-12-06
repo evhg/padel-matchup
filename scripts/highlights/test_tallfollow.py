@@ -22,6 +22,14 @@ inside = [(w[k] + tf.MARGIN * 0.5 <= ball[k] <= w[k] + tf.VIEW - tf.MARGIN * 0.5
 check(all(inside), 'the ball stays in the window while it flies')
 check(w[85] > w[10] + 80 and abs(w[10] - 240) < 30, (w[10], w[85]))       # it moved right for the ball, and not before the flight
 check(w.max() <= tf.W - tf.VIEW and w.min() >= 0, 'the window stays in the picture')
+# the players come first: a near player at x 300 stays in the window when the ball flies to the right glass
+lo, hi = np.full(n, 300.0), np.full(n, 1100.0)
+w2 = tf.window([700.0] * n, ball, lo=lo, hi=hi)
+check(all(w2[k] + tf.KEEP - 1e-6 <= 300 for k in range(n)), 'the left player stays inside')
+check(w2.max() > tf.window([700.0] * n, None).max() + 20, 'and the window still moves toward the ball as far as it can')
+# players too far apart for one window: the ball does not move it
+w3 = tf.window([960.0] * n, ball, lo=np.full(n, 100.0), hi=np.full(n, 1800.0))
+check(np.allclose(w3, 240, atol=1e-6), 'far apart players: the window keeps to them')
 # a ball in the middle changes nothing
 mid = np.full(n, 900.0)
 check(np.allclose(tf.window([960.0] * n, mid), 240, atol=1e-6), 'a ball inside the window does not move it')
