@@ -38,3 +38,10 @@ def clock_offsets(clips, stretches, film, start):
 
 def hms(stamp):
     return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime('%H:%M:%S')
+
+
+def change_time(at, t0, dead, early=None):
+    """The time in the reel at which the score box changes: 0.35 s after the dead moment of the clip that starts at
+    `at` in the reel and at `t0` in its source. `early` (seconds): the score changed that long before the dead moment,
+    because the clip holds a second, short point after it. Never before the clip is half a second old. Pure."""
+    return max(at + 0.5, at + dead - t0 + 0.35 - (early or 0.0))
