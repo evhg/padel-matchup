@@ -60,7 +60,7 @@ def stage(fr, frame=False):
 def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
 # where the standing graphics go
 BUG = (48, 40) if not TALL else (40, 70)
-BADGE_L = (48, 104) if not TALL else (40, 140)
+BADGE_L = (48, 128) if not TALL else (40, 140)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
 LT = (48, 900) if not TALL else (40, 250)
 def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 70) if y is None else y)
 

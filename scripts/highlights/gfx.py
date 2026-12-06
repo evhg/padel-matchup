@@ -233,14 +233,36 @@ def score_box(names, serving, sets, games, points, hot=None):
             d.text((x + (cw - text_w(txt, f2)) / 2, y + 2), txt, font=f2, fill=tuple(fg) + (255,))
     return rgba_to_bgra(im)
 
-def watermark(line1, line2):
-    """Top-right, under the score: the mark of the reel, small (the owner, 6 December 2026: a clip that a player takes
-    into TikTok, Instagram or an editor still says where it came from). Two lines on the plate of the score box."""
-    f1, f2 = font(30, 'ExtraBold'), font(22, 'SemiBold')
-    w = 16 + int(max(tracked_w(line1.upper(), f1, 2), tracked_w(line2, f2, 0.5))) + 16; h = 74
+def app_logo(px):
+    """The app's icon (src/app/icon.svg: a dark tile, a lime ball, its two seams), px real pixels wide, drawn four
+    times as large and made smaller, so its curves are smooth."""
+    n = px * 4; u = n / 64; im = Image.new('RGBA', (n, n), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, n - 1, n - 1), 16 * u, fill=INK + (255,)); d.ellipse((14 * u, 14 * u, 50 * u, 50 * u), fill=LIME + (255,))
+    for p0, c1, c2, p3 in (((18, 22), (26, 25), (30, 30), (30, 40)), ((46, 22), (38, 25), (34, 30), (34, 40))):
+        pts = [tuple(u * ((1 - t) ** 3 * p0[k] + 3 * (1 - t) ** 2 * t * c1[k] + 3 * (1 - t) * t * t * c2[k] + t ** 3 * p3[k]) for k in (0, 1)) for t in np.linspace(0, 1, 24)]
+        d.line(pts, fill=INK + (255,), width=int(round(3.5 * u)), joint='curve')
+        for x, y in (pts[0], pts[-1]): d.ellipse((x - 1.75 * u, y - 1.75 * u, x + 1.75 * u, y + 1.75 * u), fill=INK + (255,))
+    return im.resize((px, px), Image.LANCZOS)
+
+
+def watermark(site, line2, tag='TV'):
+    """The mark of the reel (the owner, 6 December 2026: a clip that a player takes into TikTok, Instagram or an
+    editor still says where it came from; with the app's logo and the whole address, so that people see it is a web
+    app). One plate: the logo, the address with a small tag, and one line of what the app does."""
+    f1, f2, f3 = font(32, 'ExtraBold'), font(22, 'SemiBold'), font(20, 'ExtraBold')
+    scheme, host = (site.split('://', 1) + [''])[:2] if '://' in site else ('', site)
+    scheme = scheme + '://' if scheme else ''
+    ws, wh, wt = tracked_w(scheme, f1, 1) if scheme else 0, tracked_w(host, f1, 1), tracked_w(tag, f3, 1.5)
+    x0 = 12 + 52 + 14; top_w = ws + (1 if scheme else 0) + wh + 12 + wt + 16
+    w = int(x0 + max(top_w, tracked_w(line2, f2, 0.5)) + 16); h = 76
     im, d = _sheet('RGBA', (w, h), (0, 0, 0, 0))
-    d.rectangle((0, 0, w - 1, h - 1), fill=INK + (225,)); d.rectangle((0, 0, 7, h - 1), fill=LIME + (255,))
-    tracked(d, (18, 4), line1.upper(), f1, LIME + (255,), 2); tracked(d, (18, 42), line2, f2, WHITE + (235,), 0.5)
+    d.rounded_rectangle((0, 0, w - 1, h - 1), 14, fill=INK + (228,))
+    lg = app_logo(int(round(52 * K))); im.paste(lg, (int(round(12 * K)), int(round(12 * K))), lg)
+    if scheme: tracked(d, (x0, 5), scheme, f1, (170, 176, 186, 255), 1)
+    tracked(d, (x0 + ws + (1 if scheme else 0), 5), host, f1, WHITE + (255,), 1)
+    tx = x0 + ws + (1 if scheme else 0) + wh + 12
+    d.rounded_rectangle((tx, 13, tx + wt + 15, 37), 6, fill=LIME + (255,)); tracked(d, (tx + 8, 12), tag, f3, INK + (255,), 1.5)
+    tracked(d, (x0, 44), line2, f2, (214, 218, 224, 255), 0.5)
     return rgba_to_bgra(im)
 
 def _shot(im, shot_bgr, x, y, h):

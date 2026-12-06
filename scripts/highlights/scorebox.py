@@ -76,19 +76,26 @@ clock = stamp.clock_offsets(clips, STR, FILM, START)
 if not spans and not marks and not clock: sys.exit('no point of the reel has a score')
 files = sorted(set(f for _, _, f in spans)); ins = []; g = []; last = '0:v'
 for f in files: ins += ['-i', f]
-y_box = top + (CLOCK_H if clock else 0)
+# The corner. Tall: one stack at the top right, in the band above the picture (clock, score box, mark). Wide: the
+# mark and the clock at the top left, the score box alone at the top right (the owner, 6 December 2026: "feels heavy
+# everything crammed in the top right corner").
+mk = gfx.watermark(*stamp.MARK) if marks else None; mw = mk.shape[1] if mk is not None else 0; mh = mk.shape[0] if mk is not None else 0
+y_box = top + (CLOCK_H if clock and TALL else 0)
 for k, (a, b, f) in enumerate(spans):
     w = cv2.imread(f, cv2.IMREAD_UNCHANGED).shape[1]
     g.append(f"[{last}][{files.index(f) + 1}:v]overlay={RW - w - int(edge * K)}:{int(y_box * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[v{k}]"); last = f'v{k}'
-if marks:       # the mark keeps one place, under where the score box is, on every point and replay
-    mf = f'{work}/mark.png'; mk = gfx.watermark(*stamp.MARK); cv2.imwrite(mf, mk); ins += ['-i', mf]
+if marks:       # the mark keeps one place on every point and replay
+    mf = f'{work}/mark.png'; cv2.imwrite(mf, mk); ins += ['-i', mf]
     on = '+'.join(f'between(t,{a:.3f},{b - 0.001:.3f})' for a, b in marks)
-    g.append(f"[{last}][{len(files) + 1}:v]overlay={RW - mk.shape[1] - int(edge * K)}:{int((y_box + (BOX_H if SC else 0)) * K)}:enable='{on}'[vm]"); last = 'vm'
+    mx, my = (RW - mw - int(edge * K), int((y_box + (BOX_H if SC else 0)) * K)) if TALL else (int(edge * K), int(top * K))
+    g.append(f"[{last}][{len(files) + 1}:v]overlay={mx}:{my}:enable='{on}'[vm]"); last = 'vm'
 ends = {a: next((b for x, b in marks if abs(x - a) < 0.01), None) for a, _ in clock}
+fs = int(36 * K); pad = int(10 * K)
+cx, cy = (f'w-tw-{int((edge + 8) * K)}', int((top + 8) * K)) if TALL else (str(int(edge * K) + mw + int(12 * K) + pad), int(top * K) + (mh - fs) // 2 if mh else int((top + 8) * K))
 for k, (a, off) in enumerate(clock):       # the time of day of each point: the reel's time plus the clip's place in the film
     b = ends[a] if ends[a] is not None else next((x for x, _ in clock if x > a), a + 600)
-    g.append(f"[{last}]drawtext=fontfile={gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf:text='%{{pts\\:gmtime\\:{off:.3f}\\:%H\\\\\\:%M\\\\\\:%S}}':fontsize={int(36 * K)}:fontcolor=white:"
-             f"box=1:boxcolor=0x14161A@0.9:boxborderw={int(8 * K)}:x=w-tw-{int((edge + 8) * K)}:y={int((top + 8) * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[c{k}]"); last = f'c{k}'
+    g.append(f"[{last}]drawtext=fontfile={gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf:text='%{{pts\\:gmtime\\:{off:.3f}\\:%H\\\\\\:%M\\\\\\:%S}}':fontsize={fs}:fontcolor=white:"
+             f"box=1:boxcolor=0x14161A@0.9:boxborderw={pad}:x={cx}:y={cy}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[c{k}]"); last = f'c{k}'
 # The sound of a joined reel is a little longer than its picture (each part ends on a whole block of sound). A player
 # shows black for that last half second, so the output stops with the last picture.
 vd = float(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', reel], capture_output=True, text=True).stdout.strip().strip(','))

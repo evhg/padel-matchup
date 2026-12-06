@@ -7,7 +7,7 @@ the frame in the clip. Pure: numbers in, numbers out.
 """
 import datetime
 
-MARK = ('KICKSMA.SH TV', 'Set up a match in 10 seconds')
+MARK = ('https://kicksma.sh', 'Set up a match in 10 seconds')
 
 
 def film_start(iso):

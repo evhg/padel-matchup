@@ -316,17 +316,31 @@ def meter_of(clips, times, hr):
     return {'label': f"{hr.get('player', '').upper()} BPM", 'series': series} if series else None
 
 
+WIDE_ZOOM = 1.5          # the slow look of a far player's winner: half as close as a close look
+
+
 def key_shot(tr, names, shot):
     """The slow look of a key point: the shot the key names, and no other (the owner, 6 December 2026: the slow looks
     showed a serve, a player who walks back, a return in the middle of the rally; it must be the shot that wins the
     point or the last save). `shot`: {"t": the contact (clip time), "who": the player's name in this match};
     `names`: {track: name} (match-<m>.json). None when the key names no shot, the name is not a player of the match,
-    or the close look would not show the player (replay_framed: a far player is a small figure): no slow look is
-    better than a wrong one. Pure but for closeup."""
+    or the tracker does not hold the player. A far player is a small figure, so the look is wider ("wide", "zoom":
+    WIDE_ZOOM) and not a close look: no slow look is better than a wrong one. Pure but for closeup."""
     if not shot or shot.get('t') is None: return None
     who = next((int(k) for k, v in (names or {}).items() if v == shot.get('who')), None)
-    if who is None or not replay_framed(tr, who, shot['t']): return None
-    return {'who': who, 't': round(float(shot['t']), 2), 'before': 1.5, 'after': 1.0, 'from': 'key'}
+    if who is None: return None
+    out = {'who': who, 't': round(float(shot['t']), 2), 'before': 1.5, 'after': 1.0, 'from': 'key'}
+    if replay_framed(tr, who, shot['t']): return out
+    # A winner at the far end: the player is small, so no close look. A wider slow look (WIDE_ZOOM, which shows the
+    # player, the ball and the half of the court) when the tracker holds the player for the whole of it and the player
+    # is in the window but small. A near player whom the edge of the picture cuts gets none: on 6 December 2026 the
+    # wider look of such a player showed an empty court and a shoulder in the corner.
+    import closeup
+    first = held_from(tr, who, shot['t'] - 1.5, shot['t'] + 1.0)
+    if first is None or first > shot['t'] - 1.0: return None
+    q = closeup.framed(tr, who, max(shot['t'] - 1.5, first), shot['t'] + 1.0)
+    if q['share'] >= closeup.SHARE and q['tall'] < closeup.TALL: return dict(out, wide=True, zoom=WIDE_ZOOM)
+    return None
 
 
 def key_title(length, hits):
