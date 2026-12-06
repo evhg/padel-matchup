@@ -263,8 +263,10 @@ def speak_kokoro(text, td):
     try: _kok
     except NameError: _kok = Kokoro(f'{S}/models/kokoro/kokoro-v1.0.onnx', f'{S}/models/kokoro/voices-v1.0.bin')
     name = os.environ.get('VOICE_NAME') or ('am_onyx' if os.environ.get('ANNOUNCER') == 'fight' else 'am_michael')
-    a, sr = _kok.create(text, voice=name, speed=0.86 if os.environ.get('ANNOUNCER') == 'fight' else 0.92, lang='en-us'); sf.write(f'{td}/a.wav', a, sr)
-    return int(sr * (0.90 if os.environ.get('ANNOUNCER') == 'fight' else 0.97))
+    # The fight voice at its natural speed and pitch: slowed to 0.86 and lowered to 0.90 (5 December 2026) it sounded
+    # like a recording played too slowly (the owner, 6 December 2026: "a voice that was played at 0.3x speed").
+    a, sr = _kok.create(text, voice=name, speed=1.04 if os.environ.get('ANNOUNCER') == 'fight' else 0.92, lang='en-us'); sf.write(f'{td}/a.wav', a, sr)
+    return int(sr * (1.0 if os.environ.get('ANNOUNCER') == 'fight' else 0.97))
 def speak_piper(text, td):
     subprocess.run([piper, '-m', voice, '-f', f'{td}/a.wav'], input=text.encode(), check=True, capture_output=True); return int(22050 * 0.92)
 voice = f'{S}/models/voice/en_US-ryan-high.onnx'; piper = os.path.join(os.path.dirname(sys.executable), 'piper')

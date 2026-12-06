@@ -233,6 +233,16 @@ def score_box(names, serving, sets, games, points, hot=None):
             d.text((x + (cw - text_w(txt, f2)) / 2, y + 2), txt, font=f2, fill=tuple(fg) + (255,))
     return rgba_to_bgra(im)
 
+def watermark(line1, line2):
+    """Top-right, under the score: the mark of the reel, small (the owner, 6 December 2026: a clip that a player takes
+    into TikTok, Instagram or an editor still says where it came from). Two lines on the plate of the score box."""
+    f1, f2 = font(30, 'ExtraBold'), font(22, 'SemiBold')
+    w = 16 + int(max(tracked_w(line1.upper(), f1, 2), tracked_w(line2, f2, 0.5))) + 16; h = 74
+    im, d = _sheet('RGBA', (w, h), (0, 0, 0, 0))
+    d.rectangle((0, 0, w - 1, h - 1), fill=INK + (225,)); d.rectangle((0, 0, 7, h - 1), fill=LIME + (255,))
+    tracked(d, (18, 4), line1.upper(), f1, LIME + (255,), 2); tracked(d, (18, 42), line2, f2, WHITE + (235,), 0.5)
+    return rgba_to_bgra(im)
+
 def _shot(im, shot_bgr, x, y, h):
     """Paste a screenshot of the app, h design pixels high, with a lime edge. -> its design width."""
     sh = Image.fromarray(cv2.cvtColor(shot_bgr, cv2.COLOR_BGR2RGB)); w = int(round(h * sh.width / sh.height))

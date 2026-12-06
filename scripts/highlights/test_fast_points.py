@@ -89,4 +89,11 @@ check(fp.key_title(12.0, [3.0 + k for k in range(10)]) == '12-second rally', fp.
 check(fp.key_title(31.3, [k * 1.5 for k in range(12)]) == '31-second rally', 'a marathon by the key')
 check(fp.key_title(9.6, [k for k in range(10)]) == '', 'under 10 s: not a long rally')
 check(fp.key_title(14.0, [0.0, 7.0, 12.0]) == '' and fp.key_title(22.0, [k * 4.0 for k in range(7)]) == "", 'too few hits heard')
+# The slow look of a key point: the named player's named shot, or none (6 December 2026).
+ks = fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, {'t': 2.0, 'who': 'Bo'})
+check(ks is not None and ks['who'] == 1 and ks['t'] == 2.0 and ks['from'] == 'key', ks)
+check(fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, {'t': 2.0, 'who': 'Cy'}) is None, 'not a player of the match')
+check(fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, None) is None and fp.key_shot(two, {'0': 'Ana'}, {'who': 'Ana'}) is None, 'no shot, no slow look')
+small = {'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': list(range(0, 120, 2)), 'box': [[900, 300, 940, 400]] * 60, 'head': [[920, 300]] * 60}}}
+check(fp.key_shot(small, {'0': 'Ana'}, {'t': 2.0, 'who': 'Ana'}) is None, 'a small far player gets no close slow look')
 print('ok', CHECKS, 'checks')
