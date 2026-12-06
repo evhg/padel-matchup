@@ -145,7 +145,7 @@ for i, c in enumerate(P['points']):
         if first is None or b - max(a, first) < 1.2: print(f'point {i}: no replay, the tracker has player {r["who"]} for less than 1.2 s of {a}-{b}')
         else:
             a = round(max(a, first), 2); z = r.get('zoom') or zoom_for(trf, r['who'], a, b)
-            if framed(i, trf, r['who'], a, b, z, 'replay'):
+            if r.get('wide') or framed(i, trf, r['who'], a, b, z, 'replay'):       # "wide": a far player's winner, not a close look
                 add({'kind': 'replay', 't0': a, 't1': b, 'track': trf, 'speed': 0.5, 'focus': r['who'], 'focus_name': cn_[r['who']], 'focus_team': team[r['who']],
                      'zoom': z, 'title': r.get('title') or cn_[r['who']] or None, 'sub': r.get('sub'), 'badge_left': BADGE_LEFT}, f'replay{i}', M_)
 

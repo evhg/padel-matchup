@@ -2101,6 +2101,23 @@ linked and four have an email address.
        colour of skin. Frames a few seconds earlier were clean, sharp and twice as large (about 130 pixels in 4K).
        For this reel the frame was chosen by eye. **Next:** a test that finds a reflection over a face, or the
        player's profile photo when no frame of the film is clean.
+   - **The owner's review of 6 December 2026: the reels of 3 and 4 December are good enough for the fast reel.**
+     Made from the Mac's 4K recheck (step 25): of 57 "long rallies" of the keys, 13 held two points and 2 held none.
+     The reels hold the 8 best real rallies of each match, 1080p only (the 4K master added little), with the wall
+     clock, the set box and the mark "https://kicksma.sh TV" with the app's logo. On the wide reel the mark and the
+     clock are top left and the score box top right; on the tall reel they are one stack in the band above the picture.
+     - **Slow looks:** only the shot the key names (the winner or the last save); a far player's winner gets a wider
+       slow look, not a close one. **Sound:** no cheers with a key (almost every effect was wrong for its moment).
+     - **A person still does two jobs** for these reels: the Mac's Claude finds the real serve and the real end of each
+       rally, and rates the rallies. The fast reel in the app needs both from the job itself.
+     - **A reel that plays shows on the match page to anybody with the link** (it did on the reel's own page only).
+   - **Fast reel and full reel: what each is, and what each costs** (the owner, 6 December 2026).
+     - **Fast reel: always free.** The quality above. And sending the whole film of a match must be much quicker and
+       easier for the player than it is today: that is part of the fast reel, not an extra.
+     - **Full reel:** the fast reel plus the score during play, the winner of each point, the match numbers and the
+       fastest shot. Open for later, not decided: a price of about 99 baht for a full reel, once it fully delivers:
+       99% of points right, advice to each team on how to improve its game, and an analysis of each player's
+       technique. Until then nothing is charged.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.

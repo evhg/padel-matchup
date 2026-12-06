@@ -95,7 +95,9 @@ check(ks is not None and ks['who'] == 1 and ks['t'] == 2.0 and ks['from'] == 'ke
 check(fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, {'t': 2.0, 'who': 'Cy'}) is None, 'not a player of the match')
 check(fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, None) is None and fp.key_shot(two, {'0': 'Ana'}, {'who': 'Ana'}) is None, 'no shot, no slow look')
 small = {'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': list(range(0, 120, 2)), 'box': [[900, 300, 940, 400]] * 60, 'head': [[920, 300]] * 60}}}
-check(fp.key_shot(small, {'0': 'Ana'}, {'t': 2.0, 'who': 'Ana'}) is None, 'a small far player gets no close slow look')
+ws = fp.key_shot(small, {'0': 'Ana'}, {'t': 2.0, 'who': 'Ana'})
+check(ws is not None and ws.get('wide') is True and ws['zoom'] == fp.WIDE_ZOOM, 'a small far player gets the wider slow look')
+check(fp.key_shot(small, {'0': 'Ana'}, {'t': 0.4, 'who': 'Ana'}) is None, 'the tracker must hold the player from the start of the look')
 rn = fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, {'0': 'Ana', '1': 'Bo'})
 check(rn is not None and rn['who'] == 1, rn)
 check(fp.key_reaction(two, [0], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, {'0': 'Ana', '1': 'Bo'}) is None, 'a named far player gets no close look')
