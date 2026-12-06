@@ -23,6 +23,8 @@ The same pass draws two more things in that corner (the owner, 6 December 2026; 
 - CLOCK_START=<the time the film began, ISO, with its offset>, FILM=<film.json>, STRETCHES=<stretches.json>: the time
   of day above the score box, in 24 hours, on each point clip. No start, or a clip with no place in the film: no clock.
 With "-" for the score file there is no score box: the mark and the clock alone.
+A row of the score file may carry "early" (seconds): the clip holds a second, short point after the one that
+changed the score, and the box changes that long before the dead moment of the clip.
 """
 import sys, os, glob, json, subprocess, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -67,7 +69,7 @@ for s in segs:
             print(f"no box on the point served at {c['serve_t']}: the log does not hold it"); cur = None; at += ln; continue
         if not row.get('sure'): sys.exit(f"no score box: the game of the point served at {c['serve_t']} could not be counted")
         if c.get('won') in (0, 1) and c['won'] != row['won']: sys.exit(f"no score box: the reel says pair {c['won']} won the point served at {c['serve_t']}, the log says pair {row['won']}")
-        dead = at + d['dead'] - d['t0'] + 0.35
+        dead = stamp.change_time(at, d['t0'], d['dead'], row.get('early'))
         spans += [(at, dead, img(row['before'])), (dead, dead + 1.25, img(row['after'], row['won'])), (dead + 1.25, at + ln, img(row['after']))]; cur = row
     elif d['kind'] == 'replay' and cur: spans.append((at, at + ln, img(cur['after'])))
     else: cur = None

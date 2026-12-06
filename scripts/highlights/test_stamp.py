@@ -24,4 +24,8 @@ off = stamp.clock_offsets([(57.0, 2, 45.0), (99.0, 3, 80.0)], STR, FILM, s)
 check(len(off) == 1 and stamp.hms(off[0][0] + off[0][1]) == '09:46:00', off)       # 784.596 s after 09:32:56
 check(stamp.hms(60.0 + off[0][1]) == '09:46:03', 'three seconds later in the reel, three seconds later on the clock')
 check(stamp.clock_offsets([(57.0, 2, 45.0)], STR, FILM, None) == [], 'no start of the film: no clock')
+# the score box changes 0.35 s after the dead moment; "early" moves it for a clip with a second short point
+check(abs(stamp.change_time(100.0, 3.0, 27.5) - 124.85) < 1e-6, stamp.change_time(100.0, 3.0, 27.5))
+check(abs(stamp.change_time(100.0, 3.0, 34.5, 25.8) - 106.05) < 1e-6, 'the score changed 25.8 s before the end of the clip')
+check(stamp.change_time(100.0, 3.0, 5.0, 30.0) == 100.5, 'never before the clip is half a second old')
 print('ok', CHECKS, 'checks')
