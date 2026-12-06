@@ -360,7 +360,7 @@ try {
   );
   check("that door is the operator's too", (await fetch(`${BASE}/api/admin/played-match`, { method: "POST", body: "{}" })).status === 401);
   // The reel of a filmed match (the owner, 23 November 2026): the operator says where it is, and the players
-  // of the match see it play on the match page with its two save buttons. A visitor does not see it.
+  // of the match see it play on the match page with its two save buttons. So does a visitor with the link.
   const reelToken = "e2e_reel_token_of_22_chars";
   const reelSet = await fetch(`${BASE}/api/admin/match-reel`, { method: "POST", headers: CRON, body: JSON.stringify({ code: mcode, host: "https://reels.example.test", token: reelToken }) }).then(async (x) => ({ status: x.status, body: await x.json().catch(() => null) }));
   await p.goto(`${BASE}/${mcode}`);
@@ -471,7 +471,8 @@ try {
   const reelVisitor = await newPage();
   await reelVisitor.goto(`${BASE}/${mcode}`);
   await reelVisitor.getByRole("heading", { name: /players/ }).first().waitFor({ timeout: 20000 });
-  check("a visitor does not see the reel or Make a new reel, and the door is the operator's", (await reelVisitor.getByTestId("match-reel").count()) === 0 && (await reelVisitor.getByTestId("reel-again").count()) === 0 && !(await reelVisitor.content()).includes(reelToken) && (await fetch(`${BASE}/api/admin/match-reel`, { method: "POST", body: "{}" })).status === 401);
+  // Anybody with the match's link sees the reel play (the owner, 6 December 2026); Make a new reel stays with the match's own people.
+  check("a visitor with the link sees the reel on the match page but no Make a new reel, and the door is the operator's", (await reelVisitor.getByTestId("match-reel").count()) === 1 && (await reelVisitor.getByTestId("reel-video").getAttribute("src")) === `https://reels.example.test/r/${reelToken}/tall.mp4` && (await reelVisitor.getByTestId("reel-again").count()) === 0 && (await fetch(`${BASE}/api/admin/match-reel`, { method: "POST", body: "{}" })).status === 401);
   // The reel's own page, for anybody with the link (CLAUDE.md order 10): a computer shares this link.
   await reelVisitor.goto(`${BASE}/${mcode}/reel`);
   await reelVisitor.getByTestId("reel-page-video").waitFor({ timeout: 20000 });

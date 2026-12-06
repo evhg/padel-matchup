@@ -342,9 +342,13 @@ async function EventPage({ params, searchParams }: Props) {
   const seatOf = seatOfPlayer(namedSlots);
   const nameOf = new Map<string, string>(namedSlots.filter((s) => s.playerId).map((s) => [s.playerId!, `${s.player?.displayName ?? s.invitedName ?? "?"}${me && s.playerId === me.id ? ` (${t("common.you")})` : ""}`]));
   const canPlayAgain = viewer.isCreator || isMember;
-  // The reel of a filmed match (`match_reels`), for the match's own players and organiser: one read on the
+  // The reel of a filmed match (`match_reels`): one read on the
   // match's unique index, only once it has started. A failed read shows no reel, never an error page.
-  const reel = started && !cancelled && ev.type === "match" && canPlayAgain ? await reelState(db, ev.id, now).catch(() => null) : null;
+  // A reel that plays is for anybody with the match's link (the owner, 6 December 2026: "Anyone can see the reel if
+  // they have the match page link"); it already was on the reel's own page. Its bar, its questions and the cards that
+  // send a film stay with the match's own people.
+  const reelAny = started && !cancelled && ev.type === "match" ? await reelState(db, ev.id, now).catch(() => null) : null;
+  const reel = canPlayAgain || reelAny?.kind === "ready" ? reelAny : null;
   // The reel's job starts by itself for two pairs of two (`fastReelStart`), from clips or the whole film; for any other
   // line-up, or a link to a drive, a person makes it.
   const autoReel = (["a", "b"] as const).every((team) => roster.filter((s) => s.team === team && s.playerId && isOccupied(s)).length === 2);
