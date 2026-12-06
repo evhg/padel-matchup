@@ -105,7 +105,7 @@ def seen_from(trf, who, a, b):
     return float(f[m][0]) if m.any() else None
 
 
-BADGE_LEFT = bool(P.get('score_box'))             # "score_box": true in the file: scorebox.py will take the top right corner
+BADGE_LEFT = True      # the top right corner is the score box's and, on the tall reel, the mark's and the clock's (scorebox.py)
 
 vs = os.environ.get('VERSUS')
 if vs and os.path.exists(vs + '-wide.mp4') and os.path.exists(vs + '-tall.mp4'):

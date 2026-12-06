@@ -97,6 +97,8 @@ check(fp.key_shot(two, {'0': 'Ana', '1': 'Bo'}, None) is None and fp.key_shot(tw
 small = {'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': list(range(0, 120, 2)), 'box': [[900, 300, 940, 400]] * 60, 'head': [[920, 300]] * 60}}}
 ws = fp.key_shot(small, {'0': 'Ana'}, {'t': 2.0, 'who': 'Ana'})
 check(ws is not None and ws.get('wide') is True and ws['zoom'] == fp.WIDE_ZOOM, 'a small far player gets the wider slow look')
+edge = {'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': list(range(0, 120, 2)), 'box': [[1700 + 6 * k, 500, 2000 + 6 * k, 1080] for k in range(60)], 'head': [[1850, 500]] * 60}}}
+check(fp.key_shot(edge, {'0': 'Ana'}, {'t': 2.0, 'who': 'Ana'}) is None, 'a near player who leaves the picture gets no slow look')
 check(fp.key_shot(small, {'0': 'Ana'}, {'t': 0.4, 'who': 'Ana'}) is None, 'the tracker must hold the player from the start of the look')
 rn = fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, {'0': 'Ana', '1': 'Bo'})
 check(rn is not None and rn['who'] == 1, rn)

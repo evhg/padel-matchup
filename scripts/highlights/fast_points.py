@@ -332,9 +332,14 @@ def key_shot(tr, names, shot):
     out = {'who': who, 't': round(float(shot['t']), 2), 'before': 1.5, 'after': 1.0, 'from': 'key'}
     if replay_framed(tr, who, shot['t']): return out
     # A winner at the far end: the player is small, so no close look. A wider slow look (WIDE_ZOOM, which shows the
-    # player, the ball and the half of the court) when the tracker holds the player for the whole of it.
+    # player, the ball and the half of the court) when the tracker holds the player for the whole of it and the player
+    # is in the window but small. A near player whom the edge of the picture cuts gets none: on 6 December 2026 the
+    # wider look of such a player showed an empty court and a shoulder in the corner.
+    import closeup
     first = held_from(tr, who, shot['t'] - 1.5, shot['t'] + 1.0)
-    if first is not None and first <= shot['t'] - 1.0: return dict(out, wide=True, zoom=WIDE_ZOOM)
+    if first is None or first > shot['t'] - 1.0: return None
+    q = closeup.framed(tr, who, max(shot['t'] - 1.5, first), shot['t'] + 1.0)
+    if q['share'] >= closeup.SHARE and q['tall'] < closeup.TALL: return dict(out, wide=True, zoom=WIDE_ZOOM)
     return None
 
 
