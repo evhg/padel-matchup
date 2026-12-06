@@ -102,6 +102,37 @@ def p0(p):
     return c if p['w'] == 0 else 1 - c
 
 
+def _state(a, b, mode):
+    """The score of a game as the count needs it. With advantages a game has no longest length (deuce, advantage,
+    deuce, ...), and from 3-3 only the difference matters: 5-4 is 4-3."""
+    if mode == 'adv' and a >= 3 and b >= 3:
+        d = a - b; return (3 + max(d, 0), 3 + max(-d, 0))
+    return (a, b)
+
+
+def cheapest(prs, mode):
+    """-> {winner: (cost, [winner of each point])}: the cheapest winners of the points `prs` (the chance that pair 0 won
+    each; 0.5 costs nothing) for a game that ends on its last point, under the rule `mode`. A walk over the scores of
+    the game, not over every list of winners: a game of any length is counted (the owner, 6 December 2026: "It could
+    be a 100 points even"; the count over every list stopped at 13 points and refused a set with a longer game)."""
+    states = {(0, 0): (0.0, [])}; out = {}
+    for i, q in enumerate(prs):
+        new = {}
+        for (a, b), (c, path) in states.items():
+            for x in (0, 1):
+                na, nb = a + (x == 0), b + (x == 1)
+                cc = c - (math.log(q if x == 0 else 1 - q) if q != 0.5 else 0.0)
+                if over(na, nb, mode):
+                    if i == len(prs) - 1:
+                        w = 0 if na > nb else 1
+                        if w not in out or cc < out[w][0] - 1e-9: out[w] = (cc, path + [x])
+                    continue
+                k = _state(na, nb, mode)
+                if k not in new or cc < new[k][0] - 1e-9: new[k] = (cc, path + [x])
+        states = new
+    return out
+
+
 def best_game(points):
     """-> {winner: (cost, [winner of each point], rule, index of an unseen point or None)}, the cheapest way for each winner."""
     pr = [p0(p) for p in points]; n = len(pr); res = {}; sides = [p.get('side') for p in points]
@@ -109,14 +140,10 @@ def best_game(points):
     # one unseen point, at each place: the serve sides say which place fits
     for k in range(n + 1): cands.append((pr[:k] + [0.5] + pr[k:], k, MISS + side_cost(sides, k)))
     for prs, miss, price in cands:
-        m = len(prs)
-        if m > 13: continue
-        for ws in itertools.product((0, 1), repeat=m):
-            for mode in ('adv', 'golden', 'star'):
-                w = ends_on_last(ws, mode)
-                if w is None: continue
-                cost = price + ODD[mode] - sum(math.log(q if x == 0 else 1 - q) for q, x in zip(prs, ws) if q != 0.5)
-                if w not in res or cost < res[w][0] - 1e-9: res[w] = (cost, list(ws), mode, miss)
+        for mode in ('adv', 'golden', 'star'):
+            for w, (c, ws) in cheapest(prs, mode).items():
+                cost = price + ODD[mode] + c
+                if w not in res or cost < res[w][0] - 1e-9: res[w] = (cost, ws, mode, miss)
     return res
 
 

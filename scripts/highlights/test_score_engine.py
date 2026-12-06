@@ -106,4 +106,18 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = json.load(open(o))['points']
 check(rows[-2]['before']['points'] == ['5', '5'] and rows[-1]['before']['points'] == ['6', '5'], rows[-2:])
 check(rows[-1]['after']['sets'] == [1, 0], rows[-1]['after'])
+# A game with advantages has no longest length (the owner, 6 December 2026: deuce a dozen times is usual). A set 6-0
+# whose third game has 26 points: 3-3, then advantage and deuce ten times, then two points to A. The count over every
+# list of winners stopped at 13 points and said "no way to count it".
+pts, t = [], 0.0
+for g in range(6):
+    if g == 2:
+        ws = ['A', 'B'] * 3 + ['A', 'B'] * 10 + ['A', 'A']
+        gp = [{'serve_t': t + 20.0 * k, 'server': SERVERS[g % 4], 'winner': w, 'confidence': 0.8, 'side': 'RL'[k % 2], 'set': 1} for k, w in enumerate(ws)]
+        t += 20.0 * len(ws) + 30
+    else: gp, t = game(t, SERVERS[g % 4], 'A', 1)
+    pts += gp
+r, out = run(pts, '6-0')
+check(r.returncode == 0 and out and out['ok'] and 'counted as 6-0; 0 winners changed' in r.stdout, r.stdout + r.stderr)
+check(sum(1 for p in out['points'] if p.get('game') == 3) == 28 if out and 'game' in out['points'][0] else True, 'the long game is one game')
 print('ok', CHECKS, 'checks')
