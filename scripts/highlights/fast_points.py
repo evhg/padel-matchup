@@ -372,16 +372,19 @@ def near_on_side(tr, near, t, side):
     return (min if side == 'left' else max)(xs, key=xs.get)
 
 
-def key_reaction(tr, near, notes, end):
+def key_reaction(tr, near, notes, end, names=None):
     """The close look from the 4K key (the owner, 5 December 2026: a close look only shows a face with an emotion,
     never a back or a walk). `notes`: the key's notes of a player's emotion after the point ({"t", "what"}, clip times).
     Only a near player (a far one is a blur), the one the note names, from 0.4 s before the note for 2.4 s, and only
     when the window shows the player (closeup.framed). None when no note gives one. Pure but for closeup."""
     import closeup
     for n in notes or []:
-        e, side = note_place(n.get('what'))
-        if e != 'near': continue
-        who = near_on_side(tr, near, n['t'], side)
+        if n.get('who') is not None:        # the note names the player (a recheck of the key): a near player only
+            who = next((int(k) for k, v in (names or {}).items() if v == n['who'] and int(k) in [int(x) for x in near]), None)
+        else:
+            e, side = note_place(n.get('what'))
+            if e != 'near': continue
+            who = near_on_side(tr, near, n['t'], side)
         if who is None: continue
         t0 = round(max(n['t'] - 0.4, 0.0), 2); t1 = round(min(t0 + 2.4, end), 2)
         if t1 - t0 >= 1.2 and closeup.framed(tr, who, t0, t1)['ok']: return {'who': who, 't0': t0, 't1': t1, 'from': 'key'}
@@ -463,7 +466,7 @@ def main():
         if os.path.exists(trf):
             tr = json.load(open(trf))
             misses = []
-            if k: rx = key_reaction(tr, c['near'], k.get('react'), p['end'])
+            if k: rx = key_reaction(tr, c['near'], k.get('react'), p['end'], json.load(open(f'{M}/match-{c["match"]}.json')).get('names'))
             else: rx = reaction(tr, c['near'], dead, end, misses)
             if rx: p['react'] = rx
             elif misses: left.append({'id': f'c{n}', 'why': 'closeup'})
