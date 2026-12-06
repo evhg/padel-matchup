@@ -2101,6 +2101,15 @@ linked and four have an email address.
        colour of skin. Frames a few seconds earlier were clean, sharp and twice as large (about 130 pixels in 4K).
        For this reel the frame was chosen by eye. **Next:** a test that finds a reflection over a face, or the
        player's profile photo when no frame of the film is clean.
+     - **Portraits, two new rules** (6 December 2026, `portrait.py`). Of the eight portraits of the reels of 6 December,
+       five were chosen by eye: a ball over the mouth, a ball at the chest, the mesh of the cage over a face, a lunge,
+       a reflection. Now a ball in the part that the opening cuts counts against a frame (`ball_in_cut`: 0.39 and 0.23
+       of the face's box in the two bad frames, 0.13 or less in twelve clean ones), and a small face loses much more
+       (`SIZE_POW` 2.0, was 0.8: the soft and meshed faces were 40 to 60 pixels wide, each one chosen by eye 116 or
+       more). Run again with no person: two of the five are right by themselves (a face of 125 pixels where it was
+       56; the frame that was chosen by eye), one is better (the ball is beside the head, not over the mouth), and
+       two are as before (the lunge; a face of 60 pixels behind the mesh, whose only large frames are in a stroke).
+       **Still open:** the mesh and a reflection over a face have no test; the profile photo is the way out.
    - **The owner's review of 6 December 2026: the reels of 3 and 4 December are good enough for the fast reel.**
      Made from the Mac's 4K recheck (step 25): of 57 "long rallies" of the keys, 13 held two points and 2 held none.
      The reels hold the 8 best real rallies of each match, 1080p only (the 4K master added little), with the wall
