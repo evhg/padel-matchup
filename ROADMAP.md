@@ -2127,6 +2127,27 @@ linked and four have an email address.
        fastest shot. Open for later, not decided: a price of about 99 baht for a full reel, once it fully delivers:
        99% of points right, advice to each team on how to improve its game, and an analysis of each player's
        technique. Until then nothing is charged.
+   - **The narration of a point** (the owner's idea, 6 December 2026; the Mac's steps 28 to 30 on the film of
+     4 December, typed scores 6-7, 3-6, 3-4). The reader does not say who won. It writes the serve, each shot, the
+     last event and what the players do after it; the rules give the winner (`winner_by_rules`), apart from the
+     winner that the reaction suggests.
+     - **Result, set 1:** changed winners 13 of 95 to 8 of 94, weak games (margin under 0.5) 7 of 13 to 0, with the
+       serve sides and without. **Set 3:** weak games 3 of 7 to 0 after a second look at the 12 ends "not seen"
+       (8 became seen; 3 stay: the ball or the receiver is outside the picture). Set 2 had 0 changed before.
+     - **What it found in the point list:** rows that are no points (a first serve that was a fault, a let), missed
+       points, rows that hold two points, serve times that were the return. The first read of an end agreed with the
+       second look for 4 of 15 points only: a narration needs the whole rally and the seconds after it.
+     - **Limits:** one match; the set scores were typed; the Mac's Claude wrote the narration, not the reel job.
+       A "changed winner" is a point the engine changed to fit the typed score, not a check against a true list.
+     - **Its price as a model call** (10 points of that film, Opus through Roteo, 4K sheets, at most 20 sheets):
+       $2.44, $0.24 and 2 to 4.5 minutes a point; a winner for 8 of 10, the same as the reference for 7 of those 8.
+       A match of 190 points would cost about $46; the three-question point reader costs $0.07 a point ($13).
+     - **The owner's decision (7 December 2026):** the limit of $2 for a reel stays. The Mac's Claude writes the
+       narration, free, for the matches the owner chooses. The reel job makes no running score by itself until a
+       reader exists that fits the limit.
+     - **A reel with the games score** (4 December, made by hand from these results): the box shows sets and games.
+       A row of the score file may carry `early`, for a clip that holds a second short point after the one that
+       ended a game (`stamp.change_time`). Two of that reel's eight "best rallies" each hold two short points.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
