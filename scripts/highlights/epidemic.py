@@ -30,9 +30,10 @@ def search_url(term, bpm_min=None, bpm_max=None, vocal='NONE', limit=20):
 
 
 def usable(tracks, seconds=0):
-    """The tracks of a search answer that a reel can carry: at least `seconds` long, not explicit, not preview only.
-    The order of the answer (its relevance) stays. Pure."""
-    return [t for t in tracks if (t.get('length') or 0) >= seconds and not t.get('isExplicit') and not t.get('isPreviewOnly')]
+    """The tracks of a search answer that a reel can carry: at least `seconds` long and not explicit. Epidemic Sound sets
+    `isPreviewOnly: true` on search results even when downloadable (known API issue), so that flag is ignored. The order
+    of the answer (its relevance) stays. Pure."""
+    return [t for t in tracks if (t.get('length') or 0) >= seconds and not t.get('isExplicit')]
 
 
 def line(t):
@@ -50,11 +51,12 @@ def tempo_of(beats):
 
 def drop_of(beats, highlights):
     """Where the reel's first cut lands in the track: the start of its best part (the API's "highlights": the most
-    used section), moved to the nearest beat. None when the API names no part. Pure."""
+    used section, where `from`/`to` are milliseconds and `duration` is seconds), moved to the nearest beat. None when
+    the API names no part. Pure."""
     if not highlights: return None
-    start = min(highlights, key=lambda h: -(h.get('duration') or 0))['from']
+    start = min(highlights, key=lambda h: -(h.get('duration') or 0))['from'] / 1000.0
     ts = [b['time'] for b in beats or []]
-    return round(min(ts, key=lambda t: abs(t - start)), 2) if ts else float(start)
+    return round(min(ts, key=lambda t: abs(t - start)), 2) if ts else round(start, 2)
 
 
 def place(folder, name, plan):
@@ -63,6 +65,13 @@ def place(folder, name, plan):
     safe = ''.join(c for c in name.lower() if c.isalnum() or c == '-')
     if not safe: raise ValueError('a track needs a name of letters, digits or "-"')
     return os.path.join(folder if (plan or '').lower() in PAID else os.path.join(folder, 'trial'), f'kicksmash-music-{safe}.mp3')
+
+
+def first_track(meta):
+    """One track dict from /tracks/metadata, which returns a JSON list (or a dict in older shapes). Pure."""
+    if isinstance(meta, list): return meta[0] if meta else {}
+    if isinstance(meta, dict): return (meta.get('tracks') or [meta])[0]
+    return {}
 
 
 def _get(path_or_url, key):
@@ -77,16 +86,17 @@ def fetch(track_id, name, folder, key, plan):
     out = place(folder, name, plan); os.makedirs(os.path.dirname(out), exist_ok=True)
     if os.path.exists(out): return out       # a second call would count as a second download
     meta = _get('/tracks/metadata?' + urllib.parse.urlencode({'trackId': track_id}), key)
-    t = (meta.get('tracks') or [meta])[0]
+    t = first_track(meta)
     beats = _get(f'/tracks/{track_id}/beats', key).get('beats') or []
     hi = _get(f'/tracks/{track_id}/highlights', key).get('highlights') or []
     link = _get(f'/tracks/{track_id}/download?format=mp3&quality=high', key)['url']
     with urllib.request.urlopen(link, timeout=300) as r, open(out + '.part', 'wb') as f: f.write(r.read())
     os.replace(out + '.part', out)
-    json.dump({'source': 'epidemic sound', 'id': track_id, 'title': t.get('title'), 'artists': t.get('mainArtists'), 'isrc': t.get('isrc'),
-               'bpm': tempo_of(beats) or t.get('bpm'), 'drop': drop_of(beats, hi), 'plan': (plan or 'free').lower(),
-               'may_publish': (plan or '').lower() in PAID, 'fetched': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())},
-              open(out[:-4] + '.json', 'w'), indent=1)
+    with open(out[:-4] + '.json', 'w') as f:
+        json.dump({'source': 'epidemic sound', 'id': track_id, 'title': t.get('title'), 'artists': t.get('mainArtists'), 'isrc': t.get('isrc'),
+                   'bpm': tempo_of(beats) or t.get('bpm'), 'drop': drop_of(beats, hi), 'plan': (plan or 'free').lower(),
+                   'may_publish': (plan or '').lower() in PAID, 'fetched': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())},
+                  f, indent=1)
     return out
 
 

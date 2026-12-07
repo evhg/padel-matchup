@@ -2165,7 +2165,15 @@ linked and four have an email address.
        may be published. A paid plan (Scale, price from their sales team) carries the licence for the app and its
        players, on social media too. So a track fetched on the Free plan lands in `assets/trial/`, which no reel
        reads; only `EPIDEMIC_PLAN=scale` puts a track where a reel can use it.
-     - **Open, the owner's:** the account and its API key (`EPIDEMIC_API_KEY`), and the plan.
+     - **Live Free-plan test (7 December 2026):** `EPIDEMIC_API_KEY` verified live. Fixed three real-API mismatches in
+       `epidemic.py`: ignored `isPreviewOnly` (known API issue where downloadable tracks carry `isPreviewOnly: true`),
+       converted `highlights` `from`/`to` from milliseconds to seconds, and parsed the `/tracks/metadata` JSON list.
+       Verified `search` (20 tracks for `"EDM deep bass"`, 120–140 bpm) and one trial `get` into `trial/` ("Like a
+       Hurricane (Instrumental Version)", 125.0 bpm, drop 64.8 s, 6,241,804 bytes, `may_publish: false`, repeat call
+       cached). 1,100 of 25,000 Free credits spent (1,000 for 1 download, 100 for 1 stream probe); 24 music
+       downloads left.
+     - **Open, the owner's:** the Free API key is set and tested; upgrading to Scale for publishable tracks (and
+       setting `epidemic-secret` on Modal) remains the owner's decision.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
