@@ -59,8 +59,9 @@ browser suites this change can break (`node scripts/suites.mjs --why` explains t
 rule claims runs all sixteen, which is the safe default, never something to "fix" by adding a rule).
 
 A Claude Code hook runs the gate without the browser suites before any `git push` and blocks the push
-when it fails, so a push always carries a green typecheck, lint, drift check and unit suite. The
-browser suites are yours to run: the hook cannot afford them on every push.
+when it fails, so a push from Claude Code carries a green typecheck, lint, drift check and unit suite.
+Antigravity and other coding agents do not run `.claude/settings.json` hooks, so run `GATE_E2E=auto bash scripts/gate.sh`
+directly before pushing (and if a low-CPU VM's shell command timeout interrupts single-worker `vitest` — Vitest defaults to 1 worker on 2-vCPU VMs — run the fast gate checks + `pnpm exec vitest run --maxWorkers 2 --shard 1/2` and `--shard 2/2` + `node scripts/check-strays.mjs` in separate commands, while CI still runs the single-worker and real-Postgres suites). The browser suites are always yours to run: the hook cannot afford them on every push.
 
 **When the schema changed**, the gate's drift check fails until the migration exists. Then:
 `pnpm db:generate`, and commit `drizzle/`. That is all. **The Migrate workflow applies it to
@@ -112,6 +113,14 @@ learning can be a test, a gate step or a script, make it one and put the story i
 
 ### Check the thing, not the description of the thing
 
+- **Switching between coding agents (7 December 2026):** Antigravity auto-loads `AGENTS.md`; Claude Code auto-loads
+  `CLAUDE.md` and `.claude/settings.json` hooks. Keep standing orders summarized at the top of `AGENTS.md`, keep
+  enforced checks in repo scripts (`tests/rules.test.ts`, `scripts/gate.sh`) and CI rather than hooks alone, keep
+  all project memory in git, and coordinate the Mac lab through GitHub issue #374 without agent-specific messaging IDs.
+- **Epidemic Sound live API mismatches (7 December 2026):** `isPreviewOnly` is `true` on downloadable search and
+  collection tracks (documented known issue), `/tracks/{id}/highlights` returns `from`/`to` in milliseconds while
+  `beats` and `duration` are in seconds, and `/tracks/metadata` returns a JSON list rather than a dict
+  (`scripts/highlights/test_epidemic.py` guards all three).
 - **A whole film's sound is cheap; its picture is not.** `ffmpeg -map 0:a:0 -vn` read the sound of a 40 GB 4K film
   on the store in 25 s (27 November 2026), because the demuxer skips the picture. Choose from the sound, then decode
   only the chosen stretches. A dry run of the reel job can stop at "players" for names: put the answer in

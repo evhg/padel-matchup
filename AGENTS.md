@@ -2,6 +2,15 @@
 
 Kicksmash (kicksma.sh) is an open-source, agent-native padel match-up: create a match, share one link, people or their assistants join. Next.js 15 App Router, React 19, Drizzle + Postgres (PGlite locally), next-intl (en/ru/es), Tailwind v4, Vercel.
 
+## Working across coding agents (Claude Code, Antigravity, any agent)
+
+1. **Standing orders (`CLAUDE.md` orders 1–12 apply to every agent).** Read `CLAUDE.md` on turn 1. Summary so any agent that auto-loads only `AGENTS.md` obeys all twelve on turn 1: (1) wall clock first, credits second; (2) improve or preserve scalability (rule 12); (3) one-shot autonomy, stop only for owner decisions (migrations, identity/personal data, behaviour people rely on, outward-facing actions, payments); (4) Simplified Technical English (ASD-STE100) and Thailand time (`Asia/Bangkok`, UTC+7) to the owner; (5) thank every player whose note ships and add a `/built` line (plus image when visible); (6) read production via `/api/admin/sql`, never Supabase MCP; (7) frame owner questions as decisions with options, pros/cons, and recommendation; (8) no unsolicited privacy steps; (9) compliance never worsens UX; (10) A+/v8 bar only, v8 reels may go public with match sound; (11) official social APIs only, the active agent reviews each post, daily summary to the owner; (12) full 4K pixels (unshrunk crops) are the minimum for ball/line calls.
+2. **Git is the only shared memory.** Never rely on one platform's chat history, hidden memory, or artifacts. Record every decision, measured result, and open item in `ROADMAP.md`, `docs/DECIDING.md`, `AGENTS.md`, or `.claude/skills/ship/SKILL.md` in the same pull request.
+3. **Repo scripts and CI enforce rules; `.claude/` hooks are Claude Code only.** Antigravity and other agents do not run `.claude/settings.json` hooks (`pre-push.sh`, `session-start.sh`, auto-mode classifier). Every agent must run `GATE_E2E=auto bash scripts/gate.sh` before pushing (or, on low-CPU VMs where single-worker vitest exceeds the shell command timeout, run the fast gate checks + `pnpm exec vitest run --maxWorkers 2 --shard 1/2` and `--shard 2/2` + `node scripts/check-strays.mjs`), and manually respect additive-migration / no-drop rules (rule 7). Put new checks in `tests/rules.test.ts`, `scripts/gate.sh`, or `.github/workflows/ci.yml`, not only in `.claude/`.
+4. **Secrets live where their code runs, never in a shared Supabase, Vercel, or GitHub vault.** Web-app keys live in Vercel, reel-pipeline keys (`roteo-secret`, `anthropic-secret`, `epidemic-secret`) in Modal secrets, `pg_cron` secret in Supabase Vault, CI/migration secrets in GitHub Actions, and the small agent-session key set (`docs/OPERATING.md`) once in each agent platform's secure environment/credential store backed by the owner's password manager. Prefer hiding third-party APIs behind one runtime door (`/api/admin/*` with `CRON_SECRET`, or a Modal function with `modal.Secret.from_name(...)`). Never commit, print, or paste secrets.
+5. **Mac lab hand-off is agent-neutral on GitHub issue #374.** Cloud and local Mac sessions (Claude Code or Antigravity) coordinate through comments on GitHub issue #374 (`gh issue view 374 --comments` / `gh issue comment 374`) and `mac/<topic>` branches — never relying on Claude-specific `SendMessage` session IDs. Never post player names, club names, secrets, images, or video in issue comments or commits.
+6. **Clean session hand-over.** Before switching agents or ending a batch: leave `main` green (or PRs open with squash auto-merge), leave no stray files, update `ROADMAP.md`, and end with three lines to the owner: what shipped, what is next, what waits on the owner. No model identifiers in commits, pull requests, or code.
+
 ## Commands
 
 ```bash
@@ -25,7 +34,7 @@ bash scripts/gate.sh              # the gate: typecheck, lint, unit suite in CI'
 
 What this project has already paid to learn — the mistakes worth not repeating, and what actually cuts wall clock — is at the end of `.claude/skills/ship/SKILL.md`. Add to it the moment something finally comes out right, and prefer the enforceable form: a check that fails beats a paragraph nobody opens.
 
-`.claude/settings.json` asks Claude Code to run the gate before every `git push` (`scripts/hooks/pre-push.sh`) and to block the push when it fails. **Check that it actually runs, because it has not always.** In a Claude Code cloud session on 16 September 2026 it did not: a no-op `git push` returned in one second. On 23 September it did: `git push --dry-run` took 113 seconds, the length of the gate. Time a dry-run push to know which case you are in. Either way, run `GATE_E2E=auto bash scripts/gate.sh` by hand before pushing, because the hook skips the browser suites, and treat a push that reaches GitHub as only as checked as whoever made it. CI is the part that always runs: the real-Postgres suite, the build and the browser suites.
+`.claude/settings.json` asks Claude Code to run the gate before every `git push` (`scripts/hooks/pre-push.sh`) and to block the push when it fails. That hook runs in Claude Code only, not in Antigravity or other agents, so other agents must run the gate explicitly before pushing. **Even in Claude Code, check that it actually runs, because it has not always.** In a Claude Code cloud session on 16 September 2026 it did not: a no-op `git push` returned in one second. On 23 September it did: `git push --dry-run` took 113 seconds, the length of the gate. Time a dry-run push to know which case you are in. Either way, run `GATE_E2E=auto bash scripts/gate.sh` by hand before pushing, because the hook skips the browser suites, and treat a push that reaches GitHub as only as checked as whoever made it. CI is the part that always runs: the real-Postgres suite, the build and the browser suites.
 
 ## Where things live
 
@@ -116,7 +125,7 @@ tooling it leans on:
   two suites instead of sixteen. A path no rule claims runs all of them, which is the safe default and
   not a gap to close. CI uses the same map, inside the job, so the check still reports on every pull
   request; a push to main always runs everything.
-- `scripts/gate.sh` is the gate, and a Claude Code hook runs it before any push. It also says when
+- `scripts/gate.sh` is the gate, and a Claude Code hook runs it before any push in Claude Code (other coding agents must run it directly before pushing). It also says when
   `origin/main` has moved ahead, because a branch built on a stale main is how a green pull request lands
   on a red main.
 
