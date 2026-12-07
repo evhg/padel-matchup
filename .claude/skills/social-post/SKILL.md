@@ -13,7 +13,7 @@ Instagram works today (`scripts/social/instagram.py`). TikTok is not built yet: 
 
 ## What you need
 
-- The Instagram token is a network secret of the Claude environment for `graph.facebook.com`. You never see it and
+- The Instagram token is a network secret of the agent environment (Claude cloud or Antigravity HTTP secret card) for `graph.facebook.com`. You never see it and
   never pass it: the proxy adds it. `curl -sS https://graph.facebook.com/v27.0/me` must answer "Kicksmash System
   User". If it answers an error, stop and say so in the summary.
 - Modal (`pip install modal`; `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` are in the environment, never print them).

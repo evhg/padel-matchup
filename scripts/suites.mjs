@@ -27,7 +27,7 @@ const RULES = [
   [/^e2e\/([a-z]+)\.mjs$/, (m) => [m[1]], "the suite itself"],
 
   // Documents, configuration and tooling that no browser journey reads.
-  [/^(README|ROADMAP|CONTRIBUTING|SECURITY|AGENTS)\.md$/, [], "a document"],
+  [/^(README|ROADMAP|CONTRIBUTING|SECURITY|AGENTS|CLAUDE)\.md$/, [], "a document"],
   [/^docs\//, [], "a document"],
   [/^\.github\//, [], "CI configuration, which CI itself re-reads"],
   [/^\.claude\//, [], "Claude Code configuration and skills, which the running app never reads"],

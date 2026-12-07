@@ -1,7 +1,7 @@
 # Kicksmash
 
-**Read [AGENTS.md](AGENTS.md) before changing anything.** It has the code map, the twelve rules that
-reviews enforce, and the two recipes ("Adding a feature", "Adding a channel"). Then:
+**Read [AGENTS.md](AGENTS.md) before changing anything.** It has the cross-agent rules (Claude Code, Antigravity, or any coding agent), the code map, the twelve rules that
+reviews enforce, and the two recipes ("Adding a feature", "Adding a channel"). Antigravity reads `AGENTS.md` automatically, while Claude Code reads `CLAUDE.md`: keep the shared rules and standing-order summary in `AGENTS.md` in sync whenever a standing order below changes. Then:
 `docs/DECIDING.md` says whether a request should be built at all, `docs/VISION.md` says who it is for,
 `ROADMAP.md` says what is built and what is next, `docs/OPERATING.md` has the ceilings we live under,
 `docs/JOURNEYS.md` says what each stakeholder meets on the way in.
@@ -53,7 +53,7 @@ rather than rediscovering it.
     never goes public.
 11. **Instagram and TikTok (@kicksma.sh): the official APIs; Claude approves each post, the owner gets
     a summary each day.** No password and no browser bot: a token from each platform's developer app,
-    put in through the secure form, never in the chat. Claude looks at each post before it goes out and
+    put in through the secure form, never in the chat. Claude (the active coding agent) looks at each post before it goes out and
     posts only A+ content (order 10). The owner gets one summary a day: what was posted, where, and what
     waits. The owner, 25 November 2026: "A, you approve each post at first but send me a daily summary."
 12. **4K is the minimum for a call on the ball.** Whether a ball was in, on or out of a line, and so who

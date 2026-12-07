@@ -1018,7 +1018,7 @@ The digest is the first thing the hourly listening step does on a Sunday from 07
 ## Handover for a fresh session
 
 Everything a session needs to continue the work is in the repository and in the plan; a fresh
-session reads this file, `AGENTS.md`, `docs/DECIDING.md` and the plan, and knows what the owner
+cloud or local session (Claude Code, Antigravity, or another coding agent) reads this file, `AGENTS.md`, `CLAUDE.md`, `docs/DECIDING.md` and the plan, and knows what the owner
 and the previous session knew.
 
 **The plan** is `ROADMAP.md`: what is built, what is next, and the small open items, with
@@ -1035,14 +1035,14 @@ Telegram; free tiers until fifty emails a day; Porkbun keys stay out of Vercel; 
 and manage links never in public data; never interpolate a `Date` into a raw `sql` template;
 `pnpm db:push` is disabled (it would drop the RLS policies), migrations go through
 `pnpm db:generate` and reach production through the Migrate workflow when they merge; no model identifiers in commits, pull requests or
-code; commits end with the `Co-Authored-By` and `Claude-Session` trailers; three languages with
+code; Claude Code sessions end commits with the `Co-Authored-By` and `Claude-Session` trailers (other agents follow the same no-model-identifier rule); three languages with
 identical message keys; a unit test with every change; a browser suite where pages or bots change.
 
 **The pipeline** (owner's word, 10 September, with the gate added on 12 September): one pull request
 per feature or area with its adversarial review run while CI runs and fixed on the same branch before
 merging. Before any push, `bash scripts/gate.sh` (typecheck, lint, schema versus migrations, the unit
 suite), which a Claude Code hook in `.claude/settings.json` runs by itself and which blocks the push
-when it fails; `GATE_E2E=<suite> bash scripts/gate.sh` adds a production build and the one browser
+when it fails (Antigravity and other agents do not run `.claude/` hooks, so they must run the gate directly before pushing); `GATE_E2E=<suite> bash scripts/gate.sh` adds a production build and the one browser
 suite that covers the change. CI runs everything, including the unit suite a second time on a real
 Postgres. Squash-merge, then reset the working branch (the one the owner names for the session) onto
 main; a health check after each deploy and the full production check once per batch; a side branch
@@ -1068,7 +1068,7 @@ what was refused and why; a heart rate is refused only for a player who switched
 
 ## What the session's environment must hold
 
-A Claude session in the cloud runs in a fresh container with no socket to the database and no
+A cloud agent session (Claude Code or Antigravity) runs in a fresh container with no socket to the database and no
 credentials of its own. On 23 September 2026 the environment was emptied on my advice — the advice
 was about moving the *migration* secret to GitHub, and it was read as "clear the lot". It cost that
 day's work: the Resend log could not be read, `claude@kicksma.sh` could not send, and every
@@ -1090,6 +1090,8 @@ fetched and pasted.
 GitHub cannot stand in for this. A repository secret can be *used* by a workflow and never *read*
 back through the API — that is the whole point of it — so `DIRECT_DATABASE_URL` reaching the Migrate
 workflow does nothing for a session that needs to ask a question now.
+
+**Where secrets live across agents.** Do not use Supabase, Vercel, or GitHub as a shared agent secret store: `/api/admin/sql` hides secret columns and the Supabase MCP pauses on every query, Vercel holds only runtime variables that `kicksma.sh` itself needs, and GitHub secrets are write-only to workflows. Store each runtime secret where its code runs (web-app keys in Vercel, reel-pipeline keys such as `roteo-secret`, `anthropic-secret`, and `epidemic-secret` in Modal secrets, `pg_cron` secret in Supabase Vault, migration/CI secrets in GitHub Actions), keep the owner's password manager as the master copy, and configure the short session key list above once in each agent platform's own secure credential store. Prefer hiding third-party APIs behind one runtime door (`/api/admin/*` with `CRON_SECRET`, or a Modal function with `modal.Secret.from_name(...)`) so new agents need almost no keys of their own.
 
 **The read-only query door.** `GET /api/admin/sql?q=<one select>` with the operator bearer answers
 rows as JSON, capped at 500.
