@@ -2148,6 +2148,24 @@ linked and four have an email address.
      - **A reel with the games score** (4 December, made by hand from these results): the box shows sets and games.
        A row of the score file may carry `early`, for a clip that holds a second short point after the one that
        ended a game (`stamp.change_time`). Two of that reel's eight "best rallies" each hold two short points.
+     - **A second film, 24 November** (steps 31 and 32; set 1, typed 6-3, 49 points): the narration does not prove
+       the score there. First look: 22 winners by the rules, 26 ends "not seen", and the engine fitted one pair with
+       1 changed winner and 0 weak games. Second look: 37 winners, 12 ends not seen, and the fit got worse (4 changed,
+       2 weak games of 9 for one pair; 7 and 4 for the other). **Few read winners fit almost any typed score: a good
+       engine line with under about three quarters of the winners read is no proof.** The cause is the camera: low,
+       very wide and close behind the near glass. Of the 12 ends that stay unseen, 9 need a camera further back and
+       higher (the near corners, the floor under the camera, the space above the court); a less wide lens alone
+       makes it worse. The narration of one set also used up the week's limit of the owner's plan: it costs no API
+       money, but it is not free.
+   - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
+     soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
+     plain words, reads a track's beats and its best part, and fetches the track with a `.json` beside it;
+     `fastreel.py` `track_of` reads a fetched `.mp3` and takes the beat and the drop from that file.
+     - **The licence decides.** The Free plan (25 music downloads in all) is for a prototype: no licence, nothing
+       may be published. A paid plan (Scale, price from their sales team) carries the licence for the app and its
+       players, on social media too. So a track fetched on the Free plan lands in `assets/trial/`, which no reel
+       reads; only `EPIDEMIC_PLAN=scale` puts a track where a reel can use it.
+     - **Open, the owner's:** the account and its API key (`EPIDEMIC_API_KEY`), and the plan.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.
