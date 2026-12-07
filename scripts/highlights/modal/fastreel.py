@@ -198,10 +198,14 @@ def beat_of(path):
 
 
 def track_of(name):
-    """The file of a track on the store and music.py's settings for it; a track that is not there plays as "bounce"."""
-    f = f'kicksmash-music-{name}.m4a'
-    if name == 'bounce' or not os.path.exists(f'{ASSETS}/{f}'): return TRACKS['bounce']
+    """The file of a track on the store (.m4a, or .mp3 from epidemic.py) and music.py's settings for it; a track that
+    is not there plays as "bounce"."""
+    f = next((x for x in (f'kicksmash-music-{name}.m4a', f'kicksmash-music-{name}.mp3') if os.path.exists(f'{ASSETS}/{x}')), None)
+    if name == 'bounce' or not f: return TRACKS['bounce']
     drop, bpm = beat_of(f'{ASSETS}/{f}')
+    side = f'{ASSETS}/{f[:-4]}.json'       # a track from a catalogue (epidemic.py) brings its own beat and best part
+    if os.path.exists(side):
+        m = json.load(open(side)); drop, bpm = (m.get('drop') if m.get('drop') is not None else drop), (m.get('bpm') or bpm)
     env = {'DROP': str(drop), 'BPM': str(bpm), 'BARS': '8'}
     if duration(f'{ASSETS}/{f}') > 120: env['SECTION'] = '8'       # a full-length track moves on one section at each hit
     return f, env
