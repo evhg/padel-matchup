@@ -15,13 +15,17 @@ check('limit=60' in ep.search_url('x', limit=500) and 'bpmMin' not in ep.search_
 
 T = [{'id': 'a', 'length': 200, 'title': 'One', 'mainArtists': ['P'], 'bpm': 128, 'moods': [{'name': 'Euphoric'}]},
      {'id': 'b', 'length': 45}, {'id': 'c', 'length': 300, 'isExplicit': True}, {'id': 'd', 'length': 300, 'isPreviewOnly': True}]
-check([t['id'] for t in ep.usable(T, 60)] == ['a'], 'too short, explicit and preview-only tracks stay out')
+check([t['id'] for t in ep.usable(T, 60)] == ['a', 'd'], 'too short and explicit tracks stay out; isPreviewOnly is kept')
 check(ep.line(T[0]) == 'a  One - P  128 bpm  200 s  Euphoric', ep.line(T[0]))
 
 B = [{'time': 0.5 * k, 'value': k % 4 + 1} for k in range(40)]       # a beat each 0.5 s: 120 a minute
 check(ep.tempo_of(B) == 120.0 and ep.tempo_of(B[:3]) is None, ep.tempo_of(B))
-check(ep.drop_of(B, [{'from': 7, 'to': 22, 'duration': 15}, {'from': 3, 'to': 33, 'duration': 30}]) == 3.0, 'the longest best part, on a beat')
-check(ep.drop_of(B, [{'from': 7.2, 'to': 22, 'duration': 15}]) == 7.0 and ep.drop_of(B, []) is None, 'moved to the nearest beat; none named: None')
+check(ep.drop_of(B, [{'from': 7000, 'to': 22000, 'duration': 15}, {'from': 3000, 'to': 33000, 'duration': 30}]) == 3.0, 'the longest best part (ms to s), on a beat')
+check(ep.drop_of(B, [{'from': 7200, 'to': 22200, 'duration': 15}]) == 7.0 and ep.drop_of([], [{'from': 7250, 'to': 22250, 'duration': 15}]) == 7.25 and ep.drop_of(B, []) is None, 'moved to the nearest beat; no beats: seconds; none named: None')
+check(ep.first_track([{'id': 'a', 'title': 'One'}]) == {'id': 'a', 'title': 'One'}, 'metadata list')
+check(ep.first_track([]) == {}, 'empty metadata list')
+check(ep.first_track({'tracks': [{'id': 'a'}]}) == {'id': 'a'}, 'dict with tracks list')
+check(ep.first_track({'id': 'a'}) == {'id': 'a'}, 'flat dict')
 
 # the licence: a Free-plan track never lands where a reel reads it
 check(ep.place('/a', 'Night-Run', 'free') == '/a/trial/kicksmash-music-night-run.mp3', ep.place('/a', 'Night-Run', 'free'))
