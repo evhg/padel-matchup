@@ -2201,8 +2201,23 @@ linked and four have an email address.
          on `match6` set 3, and 2 end-swap plus 3 serve-rotation misfits on `match7` set 1. Proved that structural locks
          protect game boundaries and server order but leave 86.2% of points (`162 of 188`, about 138 to 155 points in a
          90-minute match) needing point-winner evidence when 0 winners are read.
-       - **Part 2 (dispatched on issue #374, 8 December 2026):** Mac benchmarks cheaper 4K cropped point-end readers on
-         `test/pointend/truth-44.json` against the 94.6% / $0.058-a-point baseline (paid API spend capped under $2.00).
+       - **Part 2 (8 December 2026):** Mac worker 2 benchmarked Roteo models on `test/pointend/truth-44.json`
+         (`3840x2160` 59.94 fps unshrunk 4K crops via `scripts/highlights/modal/bench_pointend.py`, total paid spend
+         `$1.896`, under the `$2.00` cap; raw outputs in `/vol/test/pointend/step33-qwen38max.json` and
+         `step33-sonnet55.json`):
+         - `qwen3.8-max` (Roteo `/v1/chat/completions`, 43 scored): `25 right, 18 wrong, 0 not sure` (**58.1%** of
+           decided, `11.5 s/pt`, `$0.0127/pt`, `$0.5594` + `$0.0129` probe). **Eliminated** (overconfident, near
+           coin-flip).
+         - `claude-sonnet-5-5` (Roteo `/v1/messages`, `point_reader.py`, 24 scored, stopped at cap): `10 right, 4 wrong,
+           10 not sure` (**71.4%** of decided, `97.6 s/pt`, `$0.0530/pt`, `$1.3237`). **Eliminated** (same cost as
+           Opus 5.5's `$0.058/pt` baseline, slower and much weaker).
+         - **Remaining two rows (owner approved Option 1 budget, 8 December 2026):** extended
+           `scripts/highlights/modal/bench_pointend.py` (with pure helpers in `bench_pointend_helpers.py` and CI checks
+           in `test_bench_pointend.py`) to run both directly on Modal with zero Mac SSD use: (1) Gemini
+           (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen` via Modal secret `gemini-secret`, unshrunk
+           4K `1280x720` cropped 59.94 fps MP4 clips with audio at explicit `videoMetadata.fps=10` and
+           `MEDIA_RESOLUTION_HIGH` plus overview sheet and knocks), and (2) `Qwen/Qwen3-VL-8B-Instruct` on one warm
+           Modal L4 GPU (`max_containers=1`, `max_pixels=2560x1440`, HF cache on separate `kicksmash-hf-cache` volume).
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
      plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes
@@ -2211,6 +2226,9 @@ linked and four have an email address.
      `kicksmash-music-bounce.mp3` override `warm-bounce.m4a`, rejecting `may_publish: false`, and clamping late drops
      before an 8-bar loop overflow). `scripts/highlights/modal/epidemic.py` (`kicksmash-epidemic`) searches, fetches,
      and builds previews directly onto `/vol/assets` on Modal using `modal.Secret.from_name('epidemic-secret')`.
+     Verified live on Modal (8 December 2026): search returned 20 tracks and one Free-plan trial fetch wrote
+     `/vol/assets/trial/kicksmash-music-bounce.mp3` (`6.3 MiB`), `preview-bounce.m4a` (`161.2 KiB`), and metadata
+     (`may_publish: false`, `bpm: 125.0`, `drop: 65.04`), leaving live `/vol/assets/preview-bounce.m4a` untouched.
      - **The licence decides.** The Free plan (25 music downloads in all) is for a prototype: no licence, nothing
        may be published. A paid plan (Scale, price from their sales team) carries the licence for the app and its
        players, on social media too. So a track fetched on the Free plan lands in `assets/trial/` (and its preview in
