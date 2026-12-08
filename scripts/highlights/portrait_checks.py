@@ -1,0 +1,234 @@
+"""Pure-Python face-occlusion checks for portrait.py: cage mesh, glass reflection, and profile-photo fallback.
+
+Closes the two open portrait faults documented in ROADMAP.md (5-6 December 2026):
+  1. Cage mesh over a face: welded-wire or chain-link fencing introduces repeating periodic dark bars
+     across both axes of the inner face crop (`mesh_score`).
+  2. Glass reflection over a face/mouth: a specular glass reflection mixes with skin tone so the YCrCb
+     skin test still passes 1.0, yet creates a bright low-contrast veil or streak across the face
+     (`reflection_score`).
+  3. Profile-photo fallback (`choose_portrait_with_fallback`): when every film frame scores below
+     `MIN_CLEAN_SCORE` or is degraded by cage mesh / reflection, falls back cleanly to the player's
+     profile photo (`PORTRAIT_PROFILES`) when supplied.
+
+Pure Python, standard library only (runs in CI without OpenCV/NumPy; called by portrait.py on a 64x64
+grayscale inner-face grid).
+"""
+import math
+import statistics
+
+MIN_CLEAN_SCORE = 0.22
+MIN_OCCLUSION_FACTOR = 0.45
+
+
+def _as_grid(patch):
+    """Accept a 2D list/tuple or numpy array (via .tolist()) and return a list of float rows."""
+    if hasattr(patch, 'tolist'):
+        patch = patch.tolist()
+    if not patch or not patch[0]:
+        return []
+    return [[float(v) for v in row] for row in patch]
+
+
+def _periodic_bar_strength(profile):
+    """Measure repeating dark-bar dips along a 1D luminance profile (normalized 0..1).
+
+    Clean faces vary smoothly across columns (cheek -> nose -> cheek) and have at most two broad dark
+    bands across rows (eyes, mouth). Cage mesh creates 4+ repeating sharp narrow dark dips spaced
+    roughly 5-16 px apart on a 64 px crop. Pure.
+    """
+    n = len(profile)
+    if n < 16:
+        return 0.0
+    # Local 7-pixel baseline (sliding mean) vs value: sharp narrow dark dips have large positive residual.
+    dips = []
+    half = 3
+    for i in range(n):
+        lo = max(0, i - half)
+        hi = min(n, i + half + 1)
+        local_mean = sum(profile[lo:hi]) / (hi - lo)
+        dips.append(max(0.0, local_mean - profile[i]))
+
+    # Count distinct local-maximum dark-bar dips deeper than 8 luminance units.
+    peaks = []
+    for i in range(1, n - 1):
+        if dips[i] >= 8.0 and dips[i] >= dips[i - 1] and dips[i] >= dips[i + 1]:
+            if not peaks or (i - peaks[-1][0]) >= 3:
+                peaks.append((i, dips[i]))
+
+    if len(peaks) < 3:
+        return 0.0
+
+    # Check spacing regularity: cage mesh bars have fairly regular pitch (coefficient of variation < 0.45).
+    spacings = [peaks[i + 1][0] - peaks[i][0] for i in range(len(peaks) - 1)]
+    mean_sp = sum(spacings) / len(spacings)
+    if mean_sp < 3.0 or mean_sp > 20.0:
+        return 0.0
+    std_sp = math.sqrt(sum((s - mean_sp) ** 2 for s in spacings) / len(spacings))
+    cv = std_sp / max(1e-6, mean_sp)
+    regularity = max(0.0, min(1.0, (0.55 - cv) / 0.35))
+    mean_depth = sum(d for _, d in peaks) / len(peaks)
+    depth_norm = max(0.0, min(1.0, (mean_depth - 6.0) / 28.0))
+    count_norm = max(0.0, min(1.0, (len(peaks) - 2) / 5.0))
+    return round(min(1.0, regularity * depth_norm * count_norm * 1.4), 4)
+
+
+def mesh_score(gray_patch):
+    """Detect welded-wire / chain-link cage mesh over an inner face patch (0..1 severity, 1..0.15 factor). Pure."""
+    grid = _as_grid(gray_patch)
+    h = len(grid)
+    if h < 16 or len(grid[0]) < 16:
+        return {'mesh': 0.0, 'col_bars': 0.0, 'row_bars': 0.0, 'factor': 1.0}
+    w = len(grid[0])
+
+    # Column-mean profile (catches vertical cage wires) and row-mean profile (catches horizontal wires).
+    row_prof = [sum(row) / w for row in grid]
+    col_prof = [sum(grid[r][c] for r in range(h)) / h for c in range(w)]
+
+    col_bars = _periodic_bar_strength(col_prof)
+    row_bars = _periodic_bar_strength(row_prof)
+
+    # Diagonal-mean profile catches 45-degree chain-link diamonds too.
+    diag_prof = []
+    for k in range(-(h // 2), w - (h // 4)):
+        vals = [grid[r][r + k] for r in range(h) if 0 <= r + k < w]
+        if len(vals) >= h // 3:
+            diag_prof.append(sum(vals) / len(vals))
+    diag_bars = _periodic_bar_strength(diag_prof)
+
+    # Welded mesh lights up both axes (or strong vertical + diagonal); a single eye/mouth band never lights up columns.
+    combined = max(
+        0.65 * col_bars + 0.55 * row_bars,
+        0.85 * diag_bars,
+        0.90 * col_bars,
+    )
+    sev = round(max(0.0, min(1.0, combined)), 4)
+    # Clean faces score < 0.15; penalize smoothly from 0.15 -> 0.70 down to factor 0.15.
+    penalty = max(0.0, min(1.0, (sev - 0.15) / 0.55))
+    factor = round(1.0 - 0.85 * penalty, 4)
+    return {'mesh': sev, 'col_bars': col_bars, 'row_bars': row_bars, 'diag_bars': diag_bars, 'factor': factor}
+
+
+def reflection_score(gray_patch, bright_delta=38.0, bright_floor=195.0):
+    """Detect a bright glass reflection veil or specular streak over an inner face patch.
+
+    Works even when the reflection mixes with skin tone (passing YCrCb skin checks): measures both
+    washed-out bright-low-gradient veiled area (weighted heavier in the lower face/mouth half) and
+    long contiguous specular streaks crossing the face. Pure.
+    """
+    grid = _as_grid(gray_patch)
+    h = len(grid)
+    if h < 12 or len(grid[0]) < 12:
+        return {'reflection': 0.0, 'veil_share': 0.0, 'streak_ratio': 0.0, 'factor': 1.0}
+    w = len(grid[0])
+
+    flat = [v for row in grid for v in row]
+    med = statistics.median(flat)
+    thresh = max(bright_floor, med + bright_delta)
+    # Also catch very high specular peaks relative to a darker face (med < 145 -> med + 48).
+    if med < 145.0:
+        thresh = min(thresh, med + 48.0)
+
+    # Mark bright pixels that are washed-out (flat local gradient < 14) or near-specular (> 228).
+    veil_weight = 0.0
+    total_weight = 0.0
+    bright_mask = [[False] * w for _ in range(h)]
+
+    for r in range(1, h - 1):
+        # Lower half (mouth/chin/cheeks) carries 1.5x weight: glass reflections across the mouth ruin portraits.
+        wt = 1.5 if r >= h // 2 else 1.0
+        for c in range(1, w - 1):
+            v = grid[r][c]
+            total_weight += wt
+            if v >= thresh:
+                gx = abs(grid[r][c + 1] - grid[r][c - 1]) * 0.5
+                gy = abs(grid[r + 1][c] - grid[r - 1][c]) * 0.5
+                grad = math.hypot(gx, gy)
+                if grad < 14.0 or v >= 228.0:
+                    bright_mask[r][c] = True
+                    veil_weight += wt
+
+    veil_share = veil_weight / max(1.0, total_weight)
+
+    # Longest contiguous bright streak horizontally, vertically, or diagonally.
+    max_run = 0
+    for r in range(h):
+        run = 0
+        for c in range(w):
+            run = run + 1 if bright_mask[r][c] else 0
+            if run > max_run:
+                max_run = run
+    for c in range(w):
+        run = 0
+        for r in range(h):
+            run = run + 1 if bright_mask[r][c] else 0
+            if run > max_run:
+                max_run = run
+    # Main diagonals
+    for k in range(-(h - 1), w):
+        run = 0
+        for r in range(h):
+            c = r + k
+            if 0 <= c < w:
+                run = run + 1 if bright_mask[r][c] else 0
+                if run > max_run:
+                    max_run = run
+    for k in range(h + w - 1):
+        run = 0
+        for r in range(h):
+            c = k - r
+            if 0 <= c < w:
+                run = run + 1 if bright_mask[r][c] else 0
+                if run > max_run:
+                    max_run = run
+
+    streak_ratio = max_run / max(1.0, float(min(h, w)))
+    # Normal highlights on forehead/nose cover < 6% and short runs (< 0.25 of face width).
+    # A glass reflection covers 12%+ or cuts across 40%+ of the face.
+    sev_veil = max(0.0, min(1.0, (veil_share - 0.06) / 0.28))
+    sev_streak = max(0.0, min(1.0, (streak_ratio - 0.28) / 0.45))
+    sev = round(max(0.0, min(1.0, 0.55 * sev_veil + 0.65 * sev_streak)), 4)
+    factor = round(1.0 - 0.85 * sev, 4)
+    return {
+        'reflection': sev,
+        'veil_share': round(veil_share, 4),
+        'streak_ratio': round(streak_ratio, 4),
+        'factor': factor,
+    }
+
+
+def choose_portrait_with_fallback(candidates, profile_photo_path=None, min_score=MIN_CLEAN_SCORE, min_occlusion=MIN_OCCLUSION_FACTOR):
+    """Choose the best clean film portrait, or fall back to the player's profile photo when none is clean.
+
+    `candidates`: list of portrait dicts sorted best-first, each with `score` and `why` (may contain
+    `mesh` and `reflection`). Returns a chosen entry dict (with `source` = 'film' or 'profile_photo')
+    or None if no film candidate and no profile photo exist. Pure.
+    """
+    best = candidates[0] if candidates else None
+    if best is not None:
+        why = best.get('why') or {}
+        score_ok = float(best.get('score') or 0.0) >= float(min_score)
+        mesh_ok = float(why.get('mesh', 1.0)) >= float(min_occlusion)
+        refl_ok = float(why.get('reflection', 1.0)) >= float(min_occlusion)
+        if score_ok and mesh_ok and refl_ok:
+            return {**best, 'source': 'film'}
+
+    if profile_photo_path:
+        reason = 'no_film_frame'
+        if best is not None:
+            why = best.get('why') or {}
+            if float(why.get('mesh', 1.0)) < float(min_occlusion):
+                reason = 'mesh_over_face'
+            elif float(why.get('reflection', 1.0)) < float(min_occlusion):
+                reason = 'glass_reflection'
+            else:
+                reason = 'low_film_score'
+        return {
+            'source': 'profile_photo',
+            'file': str(profile_photo_path),
+            'reason': reason,
+            'best_film_score': round(float(best.get('score') or 0.0), 4) if best else None,
+        }
+
+    if best is not None:
+        return {**best, 'source': 'film', 'low_quality': True}
+    return None
