@@ -1837,11 +1837,42 @@ linked and four have an email address.
       near-side shots that are within 10% of the radar.
    8. **New cards and edits.** Player of the match, the longest point, distance run, time in no
       man's land, the quickest reaction, a bloopers clip, a clutch clip, 2x slow motion from 60 fps.
+   9. **Player video technique analysis (future paid feature — Full Reel & 15-second Form Check).**
+      Planned on 8 December 2026 after studying a single-camera gym form-check prototype (`@0xJeyx`,
+      7 December 2026) that uses `MediaPipe Pose Landmarker Heavy` (33 landmarks plus full-body
+      segmentation mask), OpenCV, NumPy and FFmpeg on CPU. Every angle, distance, timing and speed
+      comes from deterministic per-frame pose math rather than model guesses, keeping per-clip cost
+      to pennies. Target features for padel:
+      - **Automatic shot-variant recognition before grading:** classify stroke variants (bandeja vs
+        vibora vs flat smash vs kick smash, open vs closed stance, continental vs semi-western volley,
+        underhand vs slice serve) and judge each shot against its own biomechanics norms so valid
+        style is never flagged as an error.
+      - **Proportion-matched ideal "ghost" overlay:** draw a white skeletal ghost matched to the
+        player's own body proportions over slow-motion strokes (preparation, trophy/elbow-up overhead,
+        split-step, contact point in front of the body, follow-through).
+      - **Color-coded biomechanics video & telemetry sidebar:** render joint lines in teal (on
+        target), amber (borderline) and magenta (fix), strobe the hand/racket path, show a live
+        phase strip (`split-step | prep | contact | follow-through`), live angle/cm/velocity readouts,
+        and a bottom chart recorder stamping every rep or shot across the clip.
+      - **Real-unit calibration, fatigue drop & occlusion handling:** calibrate pixels to centimetres
+        from player proportions (or `court.json` on match films), track peak wrist/swing speed drop
+        across reps or sets (fatigue), use body-mask contours for trunk/back posture, and estimate
+        cropped feet/ankles near the bottom of the frame.
+      - **2-page shareable Technique Report:** Page 1 with 0–100 score gauges per shot/rep, KPI strip
+        (shots analyzed, average score, recognized variant, errors + borderline count, speed + fatigue
+        drop), verdict, transparent measurement notes, and **"Next session: 3 things"** (3 concrete
+        numeric fixes). Page 2 with a **"What each shot showed"** metric-by-metric table and a
+        **"What works"** table of passing checks against norms.
+      - **Two entry doors:** (a) **Match-film breakdown** bundled into the paid Full Reel using each
+        player's cleanest near-side 4K strokes; (b) **Standalone 15-second Form Check** where a player
+        or coach films 3 to 5 practice reps from a side or back angle on any phone and gets the ghost
+        video plus 2-page report in under a minute (also shareable inside the coach's book).
 
    Licences: Ultralytics YOLO and every model trained with it are AGPL-3.0, so do not use them. The
    padel repositories `lmrt0572/padel-analysis` (AGPL-3.0) and Padex (GPL-3.0) are ideas only, never
    code. PadelVic is for research only. The Ghent hit-sound set needs a licence from its authors.
-   PadelTracker100 (CC BY 4.0) needs attribution only.
+   PadelTracker100 (CC BY 4.0) needs attribution only. `MediaPipe Pose Landmarker Heavy` is
+   Apache 2.0 (commercial use permitted).
 
    The owner's decisions of 29 November 2026:
    - The Anthropic API limit goes to $40 a month (option A).
@@ -2126,7 +2157,9 @@ linked and four have an email address.
      - **Full reel:** the fast reel plus the score during play, the winner of each point, the match numbers and the
        fastest shot. Open for later, not decided: a price of about 99 baht for a full reel, once it fully delivers:
        99% of points right, advice to each team on how to improve its game, and an analysis of each player's
-       technique. Until then nothing is charged.
+       technique (see step 9 above: shot-variant recognition, proportion-matched ghost overlay, color-coded
+       biomechanics telemetry, fatigue tracking, and a 2-page shareable technique report, plus a standalone
+       15-second Form Check add-on for practice and coaching). Until then nothing is charged.
    - **The narration of a point** (the owner's idea, 6 December 2026; the Mac's steps 28 to 30 on the film of
      4 December, typed scores 6-7, 3-6, 3-4). The reader does not say who won. It writes the serve, each shot, the
      last event and what the players do after it; the rules give the winner (`winner_by_rules`), apart from the
