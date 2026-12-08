@@ -15,7 +15,7 @@ import { CITIES } from "@/lib/domain/cities";
 import { listClubsForPicking } from "@/lib/domain/clubs";
 import { competitionDraws, drawScored } from "@/lib/domain/competitionDraw";
 import { COURTS, orderOfPlay } from "@/lib/domain/competitionSchedule";
-import { competitionPage, getCompetition, isOrganizer } from "@/lib/domain/competitions";
+import { competitionPage, getCompetition, isOrganizer, manageDeskOrder, type DeskSection } from "@/lib/domain/competitions";
 import { utcToZonedParts } from "@/lib/dates";
 import { getSessionPlayer } from "@/lib/session";
 import { withClientMessages } from "@/i18n/withClientMessages";
@@ -55,19 +55,9 @@ async function ManageTournamentPage({ params }: Props) {
     { key: "live", href: `/t/${c.slug}/tv`, done: over },
     { key: "results", href: `/t/${c.slug}/results.csv`, done: over },
   ];
-  return (
-    <>
-      <Header />
-      <main className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-2 pb-12">
-        <section className="card">
-          <span className="chip-muted">{t("tournament.manage")}</span>
-          <h1 className="mt-3 text-3xl font-extrabold leading-tight tracking-tight">{c.name}</h1>
-          <Link href={`/t/${c.slug}`} prefetch={false} className="btn-ghost btn-sm mt-3">
-            {t("tournament.open")}
-          </Link>
-        </section>
-        <WeekendStrip stages={stages} />
-        <div id="entries" className="flex flex-col gap-4">
+  const sections: Record<DeskSection, React.ReactNode> = {
+    entries: (
+      <div key="entries" id="entries" className="flex flex-col gap-4">
         <ManagePanel
           slug={c.slug}
           status={c.status}
@@ -82,15 +72,20 @@ async function ManageTournamentPage({ params }: Props) {
             waiting: k.waiting.map((p) => ({ id: p.id, p1: p.p1.name, p2: p.p2.name, paid: p.paid, claimed: p.claimed, position: p.position, seed: p.seed, wildcard: p.wildcard, checkedIn: p.checkedIn })),
           }))}
         />
-        </div>
-        <div id="courts">
-          <CourtsForm slug={c.slug} courtNames={c.courtNames ?? []} dayStart={c.dayStart ?? COURTS.defaultStart} dayEnd={c.dayEnd ?? COURTS.defaultEnd} hasDraw={draws.size > 0} />
-        </div>
+      </div>
+    ),
+    courts: (
+      <div key="courts" id="courts" className="flex flex-col gap-4">
+        <CourtsForm slug={c.slug} courtNames={c.courtNames ?? []} dayStart={c.dayStart ?? COURTS.defaultStart} dayEnd={c.dayEnd ?? COURTS.defaultEnd} hasDraw={draws.size > 0} />
         {play.length > 0 && <OrderOfPlay rows={play} tz={c.tz} />}
-        {page.categories.map(({ category }, i) => {
+      </div>
+    ),
+    draw: (
+      <div key="draw" id="draw" className="flex flex-col gap-4">
+        {page.categories.map(({ category }) => {
           const view = draws.get(category.id);
           return (
-            <section key={category.id} id={i === 0 ? "draw" : undefined} className="flex flex-col gap-4">
+            <section key={category.id} className="flex flex-col gap-4">
               <DrawControls
                 slug={c.slug}
                 categoryId={category.id}
@@ -109,6 +104,22 @@ async function ManageTournamentPage({ params }: Props) {
             </section>
           );
         })}
+      </div>
+    ),
+  };
+  return (
+    <>
+      <Header />
+      <main className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-2 pb-12">
+        <section className="card">
+          <span className="chip-muted">{t("tournament.manage")}</span>
+          <h1 className="mt-3 text-3xl font-extrabold leading-tight tracking-tight">{c.name}</h1>
+          <Link href={`/t/${c.slug}`} prefetch={false} className="btn-ghost btn-sm mt-3">
+            {t("tournament.open")}
+          </Link>
+        </section>
+        <WeekendStrip stages={stages} />
+        {manageDeskOrder(c.status).map((key) => sections[key])}
         <section className="flex flex-col gap-2">
           <h2 className="px-1 text-lg font-extrabold">{t("tournament.details")}</h2>
           <CompetitionForm
