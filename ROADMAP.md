@@ -2157,14 +2157,25 @@ linked and four have an email address.
        higher (the near corners, the floor under the camera, the space above the court); a less wide lens alone
        makes it worse. The narration of one set also used up the week's limit of the owner's plan: it costs no API
        money, but it is not free.
+     - **Option 2C and Step 33 benchmarks (7 December 2026):** the owner chose one-iPhone-only Option 2C (suction cup flat
+       on the back glass at 2 to 2.5 m standing height, 4K 60 fps 0.5x zoom; extra microphones, clickers and second cameras
+       parked for next year; selective narration kept in reserve only for unsure points and weak games; $2.00 full-reel
+       budget cap unchanged). Step 33 is posted on issue #374 for the Mac: add free `near_pair` end-swap and four-player
+       serve-order locks to `score_engine.py`, and benchmark cheaper 4K cropped point-end readers on
+       `test/pointend/truth-44.json` against the 94.6% / $0.058-a-point baseline before picking a production vision host.
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
-     plain words, reads a track's beats and its best part, and fetches the track with a `.json` beside it;
-     `fastreel.py` `track_of` reads a fetched `.mp3` and takes the beat and the drop from that file.
+     plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes
+     normalized 10 s `preview-<name>.m4a` clips (`make_preview`), and resolves tracks safely (`resolve_track`);
+     `fastreel.py` `track_of` delegates to `resolve_track` (preferring paid `.mp3` over `.m4a`, letting a paid
+     `kicksmash-music-bounce.mp3` override `warm-bounce.m4a`, rejecting `may_publish: false`, and clamping late drops
+     before an 8-bar loop overflow). `scripts/highlights/modal/epidemic.py` (`kicksmash-epidemic`) searches, fetches,
+     and builds previews directly onto `/vol/assets` on Modal using `modal.Secret.from_name('epidemic-secret')`.
      - **The licence decides.** The Free plan (25 music downloads in all) is for a prototype: no licence, nothing
        may be published. A paid plan (Scale, price from their sales team) carries the licence for the app and its
-       players, on social media too. So a track fetched on the Free plan lands in `assets/trial/`, which no reel
-       reads; only `EPIDEMIC_PLAN=scale` puts a track where a reel can use it.
+       players, on social media too. So a track fetched on the Free plan lands in `assets/trial/` (and its preview in
+       `assets/trial/preview-<name>.m4a`), which no reel or `/music/<track>` route reads; only `EPIDEMIC_PLAN=scale`
+       puts a track and its preview in `/vol/assets/`.
      - **Live Free-plan test (7 December 2026):** `EPIDEMIC_API_KEY` verified live. Fixed three real-API mismatches in
        `epidemic.py`: ignored `isPreviewOnly` (known API issue where downloadable tracks carry `isPreviewOnly: true`),
        converted `highlights` `from`/`to` from milliseconds to seconds, and parsed the `/tracks/metadata` JSON list.
@@ -2172,8 +2183,8 @@ linked and four have an email address.
        Hurricane (Instrumental Version)", 125.0 bpm, drop 64.8 s, 6,241,804 bytes, `may_publish: false`, repeat call
        cached). 1,100 of 25,000 Free credits spent (1,000 for 1 download, 100 for 1 stream probe); 24 music
        downloads left.
-     - **Open, the owner's:** the Free API key is set and tested; upgrading to Scale for publishable tracks (and
-       setting `epidemic-secret` on Modal) remains the owner's decision.
+     - **Open, the owner's:** the Free API key is set and tested; upgrading to Scale for publishable tracks and
+       storing `epidemic-secret` in Modal (with `EPIDEMIC_API_KEY` and `EPIDEMIC_PLAN=scale`) remain the owner's decision.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.

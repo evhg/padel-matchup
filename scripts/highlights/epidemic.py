@@ -3,7 +3,8 @@ soundtracks, 11labs is only good for voiceovers"). Search the catalogue, read a 
 fetch the track into the store's assets, where the reel job finds it by name (fastreel.py `track_of`).
 
 usage: epidemic.py search "<words>" [bpm_min bpm_max]          a list: id, title, artists, tempo, length, moods
-       epidemic.py get <trackId> <name> <dir>                  <dir>/kicksmash-music-<name>.mp3 and its .json
+       epidemic.py get <trackId> <name> <dir> [--preview]      <dir>/kicksmash-music-<name>.mp3 and its .json
+       epidemic.py preview <name> <dir>                        <dir>/preview-<name>.m4a from an existing .mp3
 The API: https://api.epidemicsound.com, `Authorization: Bearer $EPIDEMIC_API_KEY` (developers.epidemicsound.com;
 the specification is docs/openapi/spec.yaml there). Every `download` call that returns a track counts as one download,
 a repeat too, so `get` asks once and keeps the file.
@@ -13,7 +14,7 @@ a track from it may not be published. A paid plan (Scale) carries the licence fo
 writes the plan into the track's .json, and `place` puts a track of the Free plan in <dir>/trial/, which the reel job
 never reads. Only EPIDEMIC_PLAN=scale (or enterprise) puts a track where a reel can use it.
 Nothing here prints the key."""
-import json, os, sys, time, urllib.parse, urllib.request
+import json, os, subprocess, sys, time, urllib.parse, urllib.request
 
 API = 'https://api.epidemicsound.com/v0'
 PAID = ('scale', 'enterprise')
@@ -59,12 +60,79 @@ def drop_of(beats, highlights):
     return round(min(ts, key=lambda t: abs(t - start)), 2) if ts else round(start, 2)
 
 
+def safe_name(name):
+    """Letters, digits and '-' only, lowercase; raises ValueError when empty. Pure."""
+    safe = ''.join(c for c in (name or '').lower() if c.isalnum() or c == '-')
+    if not safe: raise ValueError('a track needs a name of letters, digits or "-"')
+    return safe
+
+
 def place(folder, name, plan):
     """The file of a fetched track: the reel job's own folder only for a paid plan; a Free-plan track goes to trial/,
     which no reel reads. Pure."""
-    safe = ''.join(c for c in name.lower() if c.isalnum() or c == '-')
-    if not safe: raise ValueError('a track needs a name of letters, digits or "-"')
+    safe = safe_name(name)
     return os.path.join(folder if (plan or '').lower() in PAID else os.path.join(folder, 'trial'), f'kicksmash-music-{safe}.mp3')
+
+
+def preview_place(folder, name, plan):
+    """The 10-second preview file for the match page's "Hear" button: paid plan in `folder`, Free plan in `folder`/trial/. Pure."""
+    safe = safe_name(name)
+    return os.path.join(folder if (plan or '').lower() in PAID else os.path.join(folder, 'trial'), f'preview-{safe}.m4a')
+
+
+def preview_cmd(src, out, drop=None, seconds=10, length=None):
+    """ffmpeg command for a normalized, faded preview clip starting near `drop`. Pure."""
+    secs = max(1.0, float(seconds))
+    start = max(0.0, float(drop)) if drop is not None else 0.0
+    if length is not None and float(length) > 0:
+        start = min(start, max(0.0, float(length) - secs))
+    fade_out = max(0.0, secs - 1.0)
+    af = f'loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.3,afade=t=out:st={fade_out:.2f}:d=1.0'
+    return ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-ss', f'{start:.2f}', '-t', f'{secs:.2f}', '-i', src, '-vn',
+            '-af', af, '-ar', '48000', '-ac', '2', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out]
+
+
+def make_preview(src, out, drop=None, seconds=10, length=None):
+    """Encode a 10-second `.m4a` preview atomically via a `.part.m4a` sibling so ffmpeg keeps the MP4 muxer."""
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    tmp = out[:-4] + '.part.m4a' if out.endswith('.m4a') else out + '.part.m4a'
+    r = subprocess.run(preview_cmd(src, tmp, drop=drop, seconds=seconds, length=length), capture_output=True, text=True)
+    if r.returncode != 0:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise RuntimeError(f'preview failed: {(r.stdout + r.stderr)[-800:]}')
+    os.replace(tmp, out)
+    return out
+
+
+def resolve_track(name, assets, fallback, beat_fn, dur_fn):
+    """Resolve `name` inside `assets` to `(filename, env)` for music.py, preferring paid `.mp3` over `.m4a`
+    (so a paid `kicksmash-music-bounce.mp3` overrides the default) and never returning a track whose sidecar
+    says `may_publish: false`. Clamps `DROP` when needed so `music.py`'s 8-bar loop fits inside the track."""
+    try: safe = safe_name(name)
+    except ValueError: return fallback
+    for cand in (f'kicksmash-music-{safe}.mp3', f'kicksmash-music-{safe}.m4a'):
+        path = os.path.join(assets, cand)
+        if not os.path.exists(path): continue
+        meta = {}; side = f'{path[:-4]}.json'
+        has_mp3 = os.path.exists(os.path.join(assets, f'kicksmash-music-{safe}.mp3'))
+        if os.path.exists(side) and (cand.endswith('.mp3') or not has_mp3):
+            with open(side) as sf: meta = json.load(sf)
+            if meta.get('may_publish') is False: continue
+        drop, bpm = meta.get('drop'), meta.get('bpm')
+        if drop is None or not bpm:
+            b_drop, b_bpm = beat_fn(path)
+            if drop is None: drop = b_drop
+            if not bpm: bpm = b_bpm
+        raw_dur = dur_fn(path)
+        dur = float(raw_dur if raw_dur is not None else (meta.get('length') or 0))
+        loop_s = 8 * 4 * (60.0 / float(bpm))
+        if dur > 0 and float(drop) + loop_s > dur - 1.0:
+            drop = round(max(0.0, dur - loop_s - 1.0), 2)
+        env = {'DROP': str(drop), 'BPM': str(bpm), 'BARS': '8'}
+        if dur > 120: env['SECTION'] = '8'
+        return cand, env
+    return fallback
 
 
 def first_track(meta):
@@ -80,11 +148,22 @@ def _get(path_or_url, key):
         return json.load(r)
 
 
-def fetch(track_id, name, folder, key, plan):
+def fetch(track_id, name, folder, key, plan, preview=False):
     """One track into `folder`: the file (mp3, high quality) and a .json beside it with what the job and a later
-    reader need (id, title, artists, isrc, tempo, drop, plan, time). One download call. Returns the file's path."""
+    reader need (id, title, artists, isrc, length, tempo, drop, plan, time), plus a 10 s preview when `preview` is true.
+    One download call. Returns the file's path."""
     out = place(folder, name, plan); os.makedirs(os.path.dirname(out), exist_ok=True)
-    if os.path.exists(out): return out       # a second call would count as a second download
+    side = out[:-4] + '.json'
+    prev = preview_place(folder, name, plan) if preview else None
+    if os.path.exists(out):
+        if preview:
+            meta = {}
+            if os.path.exists(side):
+                with open(side) as sf: meta = json.load(sf)
+            eff = 'free' if meta.get('may_publish') is False else plan
+            prev = preview_place(folder, name, eff)
+            if not os.path.exists(prev): make_preview(out, prev, drop=meta.get('drop'), length=meta.get('length'))
+        return out       # a second call would count as a second download
     meta = _get('/tracks/metadata?' + urllib.parse.urlencode({'trackId': track_id}), key)
     t = first_track(meta)
     beats = _get(f'/tracks/{track_id}/beats', key).get('beats') or []
@@ -92,20 +171,31 @@ def fetch(track_id, name, folder, key, plan):
     link = _get(f'/tracks/{track_id}/download?format=mp3&quality=high', key)['url']
     with urllib.request.urlopen(link, timeout=300) as r, open(out + '.part', 'wb') as f: f.write(r.read())
     os.replace(out + '.part', out)
-    with open(out[:-4] + '.json', 'w') as f:
-        json.dump({'source': 'epidemic sound', 'id': track_id, 'title': t.get('title'), 'artists': t.get('mainArtists'), 'isrc': t.get('isrc'),
-                   'bpm': tempo_of(beats) or t.get('bpm'), 'drop': drop_of(beats, hi), 'plan': (plan or 'free').lower(),
-                   'may_publish': (plan or '').lower() in PAID, 'fetched': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())},
-                  f, indent=1)
+    info = {'source': 'epidemic sound', 'id': track_id, 'title': t.get('title'), 'artists': t.get('mainArtists'), 'isrc': t.get('isrc'),
+            'length': t.get('length'), 'bpm': tempo_of(beats) or t.get('bpm'), 'drop': drop_of(beats, hi),
+            'plan': (plan or 'free').lower(), 'may_publish': (plan or '').lower() in PAID,
+            'fetched': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    with open(side, 'w') as f: json.dump(info, f, indent=1)
+    if preview: make_preview(out, prev, drop=info['drop'], length=info.get('length'))
     return out
 
 
 if __name__ == '__main__':
+    plan = os.environ.get('EPIDEMIC_PLAN', 'free')
+    if len(sys.argv) == 4 and sys.argv[1] == 'preview':
+        src = place(sys.argv[3], sys.argv[2], plan); side = src[:-4] + '.json'
+        if not os.path.exists(src): sys.exit(f'missing track: {src}')
+        meta = {}
+        if os.path.exists(side):
+            with open(side) as sf: meta = json.load(sf)
+        eff = 'free' if meta.get('may_publish') is False else plan
+        print(make_preview(src, preview_place(sys.argv[3], sys.argv[2], eff), drop=meta.get('drop'), length=meta.get('length')))
+        sys.exit(0)
     key = os.environ.get('EPIDEMIC_API_KEY')
     if not key: sys.exit('EPIDEMIC_API_KEY is not set')
     if len(sys.argv) >= 3 and sys.argv[1] == 'search':
         r = _get(search_url(sys.argv[2], *(sys.argv[3:5] if len(sys.argv) >= 5 else ())), key)
         for t in usable(r.get('tracks') or [], 60): print(line(t))
-    elif len(sys.argv) == 5 and sys.argv[1] == 'get':
-        print(fetch(sys.argv[2], sys.argv[3], sys.argv[4], key, os.environ.get('EPIDEMIC_PLAN', 'free')))
+    elif len(sys.argv) in (5, 6) and sys.argv[1] == 'get' and (len(sys.argv) == 5 or sys.argv[5] == '--preview'):
+        print(fetch(sys.argv[2], sys.argv[3], sys.argv[4], key, plan, preview='--preview' in sys.argv[5:]))
     else: sys.exit(__doc__)
