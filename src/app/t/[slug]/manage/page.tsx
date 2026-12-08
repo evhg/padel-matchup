@@ -55,6 +55,17 @@ async function ManageTournamentPage({ params }: Props) {
     { key: "live", href: `/t/${c.slug}/tv`, done: over },
     { key: "results", href: `/t/${c.slug}/results.csv`, done: over },
   ];
+  const [orderOfPlayEl, weekendStripEl, drawPairs] = await Promise.all([
+    play.length > 0 ? OrderOfPlay({ rows: play, tz: c.tz }) : Promise.resolve(null),
+    WeekendStrip({ stages }),
+    Promise.all(
+      page.categories.map(async ({ category }) => {
+        const view = draws.get(category.id);
+        return [category.id, view ? await DrawView({ view, slug: c.slug, organizer: true, tz: c.tz, courtNames: c.courtNames ?? [] }) : null] as const;
+      }),
+    ),
+  ]);
+  const drawEls = new Map(drawPairs);
   const sections: Record<DeskSection, React.ReactNode> = {
     entries: (
       <div key="entries" id="entries" className="flex flex-col gap-4">
@@ -77,13 +88,14 @@ async function ManageTournamentPage({ params }: Props) {
     courts: (
       <div key="courts" id="courts" className="flex flex-col gap-4">
         <CourtsForm slug={c.slug} courtNames={c.courtNames ?? []} dayStart={c.dayStart ?? COURTS.defaultStart} dayEnd={c.dayEnd ?? COURTS.defaultEnd} hasDraw={draws.size > 0} />
-        {play.length > 0 && <OrderOfPlay rows={play} tz={c.tz} />}
+        {orderOfPlayEl}
       </div>
     ),
     draw: (
       <div key="draw" id="draw" className="flex flex-col gap-4">
         {page.categories.map(({ category }) => {
           const view = draws.get(category.id);
+          const drawEl = drawEls.get(category.id);
           return (
             <section key={category.id} className="flex flex-col gap-4">
               <DrawControls
@@ -93,12 +105,12 @@ async function ManageTournamentPage({ params }: Props) {
                 scored={view ? drawScored(view) : false}
                 settings={{ format: category.format, groupSize: category.groupSize, groupsThrough: category.groupsThrough, consolation: category.consolation, qualifyingSpots: category.qualifyingSpots, scoringGroup: category.scoringGroup, scoringKnockout: category.scoringKnockout, scoringFinal: category.scoringFinal, goldenPoint: category.goldenPoint, drawStatus: category.drawStatus, maxPairs: category.maxPairs }}
               />
-              {view && (
+              {drawEl && (
                 <section className="card">
                   <h2 className="text-lg font-extrabold">
                     {t("tournament.draw")} · {category.name}
                   </h2>
-                  <DrawView view={view} slug={c.slug} organizer tz={c.tz} courtNames={c.courtNames ?? []} />
+                  {drawEl}
                 </section>
               )}
             </section>
@@ -118,7 +130,7 @@ async function ManageTournamentPage({ params }: Props) {
             {t("tournament.open")}
           </Link>
         </section>
-        <WeekendStrip stages={stages} />
+        {weekendStripEl}
         {manageDeskOrder(c.status).map((key) => sections[key])}
         <section className="flex flex-col gap-2">
           <h2 className="px-1 text-lg font-extrabold">{t("tournament.details")}</h2>

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { Metadata } from "next";
 import { localeAlternates } from "@/lib/seo";
 import Link from "next/link";
@@ -62,6 +63,11 @@ export default async function ClubsPage({ searchParams }: { searchParams: Promis
     }
     return [...taken.values()].map((p) => ({ name: p.name, left: Math.max(0, CLUB_LIMITS.foundingPerCity - p.n) }));
   };
+  const clubRows = new Map(
+    await Promise.all(
+      clubs.map(async (c) => [c.slug, <Fragment key={c.slug}>{await ClubRow({ club: c })}</Fragment>] as const),
+    ),
+  );
   return (
     <>
       <Header />
@@ -137,9 +143,7 @@ export default async function ClubsPage({ searchParams }: { searchParams: Promis
                 <p className="mt-2 text-sm text-muted">{t("club.noClubs")}</p>
               ) : (
                 <ul className="mt-3 flex flex-col gap-2">
-                  {list.map((c) => (
-                    <ClubRow key={c.slug} club={c} />
-                  ))}
+                  {list.map((c) => clubRows.get(c.slug))}
                 </ul>
               )}
             </section>
@@ -158,9 +162,7 @@ export default async function ClubsPage({ searchParams }: { searchParams: Promis
               </div>
             )}
             <ul className="mt-3 flex flex-col gap-2">
-              {list.map((c) => (
-                <ClubRow key={c.slug} club={c} />
-              ))}
+              {list.map((c) => clubRows.get(c.slug))}
             </ul>
           </section>
         ))}

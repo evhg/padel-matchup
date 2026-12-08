@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { Footer, Header } from "@/components/Header";
@@ -27,6 +28,10 @@ export async function CityPage({ city }: { city: City }) {
   const liveSlugs = new Set(clubs.map((c) => c.slug));
   const otherClubs = board.clubs.filter((c) => !liveSlugs.has(c.slug));
   const foundingLeft = Math.max(0, CLUB_LIMITS.foundingPerCity - clubs.filter((c) => c.founding).length);
+  const [clubRows, recentResultsEl] = await Promise.all([
+    Promise.all(clubs.map(async (c) => <Fragment key={c.slug}>{await ClubRow({ club: c })}</Fragment>)),
+    RecentResults({ results, showVenue: true }),
+  ]);
   return (
     <>
       <Header />
@@ -104,13 +109,7 @@ export async function CityPage({ city }: { city: City }) {
               {t("club.seeAll")} →
             </Link>
           </div>
-          {clubs.length > 0 && (
-            <ul className="mt-3 flex flex-col gap-2">
-              {clubs.map((c) => (
-                <ClubRow key={c.slug} club={c} />
-              ))}
-            </ul>
-          )}
+          {clubs.length > 0 && <ul className="mt-3 flex flex-col gap-2">{clubRows}</ul>}
           {otherClubs.length > 0 && (
             <div className={clubs.length > 0 ? "mt-4 border-t border-line pt-3" : "mt-2"}>
               <div className="text-xs font-bold uppercase tracking-wider text-faint">{t("city.clubs")}</div>
@@ -136,7 +135,7 @@ export async function CityPage({ city }: { city: City }) {
           </div>
         </section>
 
-        <RecentResults results={results} showVenue />
+        {recentResultsEl}
 
         <section className="card">
           <h2 className="text-lg font-extrabold">{t("city.ranking", { city: city.name })}</h2>

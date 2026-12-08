@@ -32,6 +32,14 @@ async function MyStatsPage() {
   const day = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
   const matches = new Map<string, PlayerStat[]>();
   for (const r of rows) matches.set(r.code, [...(matches.get(r.code) ?? []), r]);
+  const bestsTiles = rows.length > 0 ? await StatTiles({ rows: bestsOf(rows).map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, note: day.format(r.startsAt) })) }) : null;
+  const matchRows = await Promise.all(
+    [...matches.entries()].map(async ([code, list]) => ({
+      code,
+      list,
+      tiles: await StatTiles({ rows: list.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: r.partnerName ? pairName(r.name, r.partnerName) : null })) }),
+    })),
+  );
   return (
     <>
       <Header />
@@ -47,18 +55,18 @@ async function MyStatsPage() {
           <>
             <section className="card" data-testid="my-bests">
               <h2 className="text-lg font-extrabold">{t("bests")}</h2>
-              <StatTiles rows={bestsOf(rows).map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, note: day.format(r.startsAt) }))} />
+              {bestsTiles}
             </section>
             <section className="card" data-testid="my-stats-matches">
               <h2 className="text-lg font-extrabold">{t("byMatch")}</h2>
               <ul className="mt-1 divide-y divide-line">
-                {[...matches.entries()].map(([code, list]) => (
+                {matchRows.map(({ code, list, tiles }) => (
                   <li key={code} className="py-3">
                     <Link href={`/${code}`} prefetch={false} className="link text-sm font-semibold">
                       {day.format(list[0].startsAt)}
                       {list[0].venueName ? ` · ${list[0].venueName}` : ""}
                     </Link>
-                    <StatTiles rows={list.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: r.partnerName ? pairName(r.name, r.partnerName) : null }))} />
+                    {tiles}
                   </li>
                 ))}
               </ul>

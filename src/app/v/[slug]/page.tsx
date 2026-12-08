@@ -88,6 +88,13 @@ async function VenueBoardPage({ params }: Props) {
   const results = await recentResults(db, { venueSlug: slug });
   const tz = club?.tz ?? "UTC";
   const dayLabel = (date: string) => new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", timeZone: tz }).format(zonedTimeToUtc(date, "12:00", tz));
+  const showFreeCourts = Boolean(shown && freeCourtsCardShown(shown, Boolean(club), new Date()));
+  const [clubBadgesEl, bookingButtonEl, freeCourtsEl, recentResultsEl] = await Promise.all([
+    shown ? ClubBadges({ club: shown }) : Promise.resolve(null),
+    shown ? BookingButton({ club: shown }) : Promise.resolve(null),
+    showFreeCourts && shown ? FreeCourts({ club: shown }) : Promise.resolve(null),
+    RecentResults({ results }),
+  ]);
   return (
     <>
       <Header />
@@ -98,7 +105,7 @@ async function VenueBoardPage({ params }: Props) {
           <p className="mt-1 text-muted">{shown?.about ?? t("venue.boardSub")}</p>
           {shown && (
             <div className="mt-3">
-              <ClubBadges club={shown} />
+              {clubBadgesEl}
               {courts.length > 0 && (
                 <ul className="mt-2 flex flex-wrap gap-1.5" data-testid="club-courts" aria-label={t("club.courtsTitle")}>
                   {courts.map((c) => (
@@ -112,7 +119,7 @@ async function VenueBoardPage({ params }: Props) {
             </div>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
-            {shown && <BookingButton club={shown} />}
+            {bookingButtonEl}
             {shown?.website && (
               <a href={shown.website} target="_blank" rel="noopener noreferrer" className="btn-ghost btn-sm">
                 {t("club.website")}
@@ -140,12 +147,10 @@ async function VenueBoardPage({ params }: Props) {
           </section>
         )}
         {/* A club Kicksmash lists gets the card too while a read of its platform is fresh: the hours its row shows on /clubs are here, with the platform named (DECIDING rule 35). */}
-        {shown && freeCourtsCardShown(shown, Boolean(club), new Date()) && (
+        {freeCourtsEl && (
           <section className="card" data-testid="club-free">
             <h2 className="text-lg font-extrabold">{t("club.freeToday")}</h2>
-            <div className="mt-2">
-              <FreeCourts club={shown} />
-            </div>
+            <div className="mt-2">{freeCourtsEl}</div>
           </section>
         )}
         {day.length > 0 && (
@@ -265,7 +270,7 @@ async function VenueBoardPage({ params }: Props) {
             })}
           </ul>
         )}
-        <RecentResults results={results} />
+        {recentResultsEl}
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <Link href={`/v/${slug}/ranking`} prefetch={false} className="link">
             {t("ranking.title")}
