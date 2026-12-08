@@ -39,6 +39,7 @@ async function VenueRankingPage({ params }: Props) {
   // The club's records from filmed matches, opted-in players only, like the ranking above them.
   const records = await venueRecords(db, slug);
   const day = new Intl.DateTimeFormat(await getLocale(), { day: "numeric", month: "short", year: "numeric" });
+  const recordTiles = records.size > 0 ? await StatTiles({ rows: [...records.values()].flatMap((board) => board.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: pairName(r.name, r.partnerName), note: day.format(r.startsAt) }))) }) : null;
   return (
     <>
       <Header />
@@ -50,11 +51,11 @@ async function VenueRankingPage({ params }: Props) {
           <RankingTable rows={ranking.rows} events={ranking.events} highlightId={me?.id ?? null} />
           {me ? <RankingOptIn optedIn={me.rankingOptIn} /> : <p className="mt-3 text-xs text-faint">{t("ranking.optInOnly")}</p>}
         </section>
-        {records.size > 0 && (
+        {recordTiles && (
           <section className="card" data-testid="club-records">
             <h2 className="text-lg font-extrabold">{t("stats.recordsTitle")}</h2>
             <p className="mt-1 text-xs text-muted">{t("stats.recordsLead")}</p>
-            <StatTiles rows={[...records.values()].flatMap((board) => board.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: pairName(r.name, r.partnerName), note: day.format(r.startsAt) })))} />
+            {recordTiles}
           </section>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 text-sm">

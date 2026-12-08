@@ -85,7 +85,7 @@ export async function FreeCourts({ club, now = new Date(), whenUnconfigured }: {
 
 /** One club in a list: name, badges, booking button, free court-hours. */
 export async function ClubRow({ club, now = new Date() }: { club: Club; now?: Date }) {
-  const t = await getTranslations();
+  const [t, bookingButton] = await Promise.all([getTranslations(), BookingButton({ club })]);
   const hours = freeCourtHours(club, now);
   return (
     <li className="flex items-center gap-3 rounded-2xl bg-card px-4 py-3">
@@ -102,7 +102,7 @@ export async function ClubRow({ club, now = new Date() }: { club: Club; now?: Da
           {hours != null && <span className={hours > 0 ? "text-ok" : ""}>{hours > 0 ? t("club.freeHours", { count: hours }) : t("club.freeNone")}</span>}
         </div>
       </div>
-      <BookingButton club={club} />
+      {bookingButton}
     </li>
   );
 }

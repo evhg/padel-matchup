@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -51,6 +52,13 @@ async function CoachesInCityPage({ params }: Props) {
     name: t("title", { city: city.name }),
     itemListElement: coaches.map((c, i) => ({ "@type": "ListItem", position: i + 1, url: `${base}/c/${c.handle}`, item: { "@type": "Person", name: c.displayName, jobTitle: tCoach("page.coach"), url: `${base}/c/${c.handle}`, knowsLanguage: c.languages, ...(c.clubNames.length ? { worksFor: c.clubNames.map((name) => ({ "@type": "SportsActivityLocation", name })) } : {}) } })),
   };
+  const coachCards = await Promise.all(
+    coaches.map(async (c) => (
+      <Fragment key={c.id}>
+        {await CoachListCard({ coach: coachCardFacts(c, busy.get(c.id) ?? NO_BUSY, offers.get(c.id) ?? [], now, { reachable: reachable.has(c.id), photo: photos.has(c.id), proof: proof.get(c.id) }), locale, foundingCity: city.name })}
+      </Fragment>
+    )),
+  );
   return (
     <>
       <Header />
@@ -68,9 +76,7 @@ async function CoachesInCityPage({ params }: Props) {
         ) : (
           <ul className="flex flex-col gap-3" data-testid="coach-list">
             {/* The same card as the index, so a player compares on the same facts wherever they land. */}
-            {coaches.map((c) => (
-              <CoachListCard key={c.id} coach={coachCardFacts(c, busy.get(c.id) ?? NO_BUSY, offers.get(c.id) ?? [], now, { reachable: reachable.has(c.id), photo: photos.has(c.id), proof: proof.get(c.id) })} locale={locale} foundingCity={city.name} />
-            ))}
+            {coachCards}
           </ul>
         )}
         <WantCoachForm citySlug={city.slug} cityName={city.name} hasIdentity={Boolean(me)} reachable={Boolean(me?.email || me?.telegramId)} waiting={waiting} />

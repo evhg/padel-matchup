@@ -87,6 +87,17 @@ async function TournamentPage({ params, searchParams }: Props) {
     organizer: { "@type": "Person", name: page.organizerName },
     ...(c.venueName ? { location: { "@type": "Place", name: c.venueName } } : {}),
   };
+  const [myMatchesEl, orderOfPlayEl, drawPairs] = await Promise.all([
+    draws.size > 0 && myPairIds.size > 0 ? MyMatches({ draws, myPairIds, slug: c.slug, tz: c.tz }) : Promise.resolve(null),
+    play.length > 0 ? OrderOfPlay({ rows: play, tz: c.tz, myPairIds: [...myPairIds] }) : Promise.resolve(null),
+    Promise.all(
+      page.categories.map(async ({ category }) => {
+        const view = draws.get(category.id);
+        return [category.id, view ? await DrawView({ view, slug: c.slug, tz: c.tz }) : null] as const;
+      }),
+    ),
+  ]);
+  const drawEls = new Map(drawPairs);
   return (
     <>
       <Header />
@@ -166,7 +177,7 @@ async function TournamentPage({ params, searchParams }: Props) {
             </ul>
           </section>
         )}
-        {draws.size > 0 && myPairIds.size > 0 && <MyMatches draws={draws} myPairIds={myPairIds} slug={c.slug} tz={c.tz} />}
+        {myMatchesEl}
         {mine.length > 0 && (
           <section className="card" data-testid="my-entries">
             <h2 className="text-lg font-extrabold">{t("tournament.yourEntries")}</h2>
@@ -203,7 +214,7 @@ async function TournamentPage({ params, searchParams }: Props) {
           </section>
         )}
 
-        {play.length > 0 && <OrderOfPlay rows={play} tz={c.tz} myPairIds={[...myPairIds]} />}
+        {orderOfPlayEl}
 
         {page.categories.length === 0 ? (
           <section className="card">
@@ -252,9 +263,7 @@ async function TournamentPage({ params, searchParams }: Props) {
                   </div>
                 )}
                 {c.status === "open" && category.drawStatus === "none" && <EnterForm slug={c.slug} categoryId={category.id} categoryName={category.name} hasIdentity={Boolean(me)} full={full} alreadyIn={!enterShown(c, category, mine)} />}
-                {draws.get(category.id) && (
-                  <DrawView view={draws.get(category.id)!} slug={c.slug} tz={c.tz} />
-                )}
+                {drawEls.get(category.id)}
               </section>
             );
           })

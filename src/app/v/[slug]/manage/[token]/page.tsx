@@ -50,6 +50,17 @@ async function ClubManagePage({ params }: Props) {
   // Seven days back, not the calendar week: a club looking on a Tuesday wants the last seven days,
   // not two days of a week that began yesterday.
   const coaching = await coachingAtClub(db, club.slug, new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000), now);
+  const freeCourtsEl = await FreeCourts({
+    club,
+    whenUnconfigured: (
+      <p className="text-sm text-muted">
+        {t("club.freeUnknownOwner")}{" "}
+        <a href="#feed" className="link">
+          {t("club.shareFeed")} →
+        </a>
+      </p>
+    ),
+  });
   return (
     <>
       <Header />
@@ -186,17 +197,7 @@ async function ClubManagePage({ params }: Props) {
           <h2 className="text-lg font-extrabold">{t("club.freeToday")}</h2>
           <div className="mt-2">
             {/* The club reads its own page here: the line says where to share the calendar, not that somebody else should. */}
-            <FreeCourts
-              club={club}
-              whenUnconfigured={
-                <p className="text-sm text-muted">
-                  {t("club.freeUnknownOwner")}{" "}
-                  <a href="#feed" className="link">
-                    {t("club.shareFeed")} →
-                  </a>
-                </p>
-              }
-            />
+            {freeCourtsEl}
           </div>
         </section>
       </main>

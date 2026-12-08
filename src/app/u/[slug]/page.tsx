@@ -46,6 +46,7 @@ export default async function PublicProfilePage({ params }: Props) {
     { label: t("level.stats.winRate"), value: stats.decided ? `${Math.round((stats.won / stats.decided) * 100)}%` : "—" },
     { label: t("level.stats.podiums"), value: String(stats.podiums) },
   ];
+  const bestsTiles = bests.length > 0 ? await StatTiles({ rows: bests.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin })) }) : null;
   return (
     <>
       <Header />
@@ -93,10 +94,10 @@ export default async function PublicProfilePage({ params }: Props) {
           )}
         </section>
 
-        {bests.length > 0 && (
+        {bestsTiles && (
           <section className="card" data-testid="profile-numbers">
             <h2 className="text-lg font-extrabold">{t("stats.profileTitle")}</h2>
-            <StatTiles rows={bests.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin }))} />
+            {bestsTiles}
           </section>
         )}
 

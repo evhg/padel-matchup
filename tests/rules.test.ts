@@ -306,7 +306,7 @@ function asyncJsxInsideHost(source: string, asyncNames: ReadonlySet<string>): st
   return found;
 }
 
-describe("core pages render no unawaited async Server Component inside a host element", () => {
+describe("no page or component renders an unawaited async Server Component inside a host element", () => {
   const asyncNames = asyncServerComponentNames();
 
   it("catches an unawaited async component inside <main> and passes when awaited", () => {
@@ -315,18 +315,15 @@ describe("core pages render no unawaited async Server Component inside a host el
     expect(asyncJsxInsideHost("export default async function P() { const m = await MyMatches(); return <main>{m}</main>; }", asyncNames)).toEqual([]);
   });
 
-  for (const file of [
-    "src/app/page.tsx",
-    "src/components/CreateScreen.tsx",
-    "src/app/[code]/page.tsx",
-    "src/components/MatchNumbers.tsx",
-    "src/app/[code]/i/[invite]/page.tsx",
-    "src/app/me/page.tsx",
-    "src/app/p/[token]/page.tsx",
-    "src/components/MyNumbers.tsx",
-  ]) {
-    it(file, () => {
-      expect(asyncJsxInsideHost(readFileSync(root(file), "utf8"), asyncNames)).toEqual([]);
-    });
-  }
+  it("holds across every .tsx file in src/app and src/components", () => {
+    const offenders: string[] = [];
+    for (const dir of [root("src/app"), root("src/components")]) {
+      for (const file of sourceFiles(dir)) {
+        if (!file.endsWith(".tsx")) continue;
+        const hits = asyncJsxInsideHost(readFileSync(file, "utf8"), asyncNames);
+        if (hits.length > 0) offenders.push(`${path.relative(root("."), file)}: ${hits.join(", ")}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
 });
