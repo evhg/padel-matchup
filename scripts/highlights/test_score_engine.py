@@ -14,12 +14,16 @@ def check(ok, what):
     assert ok, what
 
 
-def game(t, server, winner, setno, lost=0):
+def game(t, server, winner, setno, lost=0, near_pair=None):
     """A game won to `lost` (4-lost), the winner's points last; sides R, L, R, ..."""
     loser = 'B' if winner == 'A' else 'A'
     ws = [loser] * lost + [winner] * 4
-    return [{'serve_t': t + 20.0 * k, 'server': server, 'winner': w, 'confidence': 0.8, 'side': 'RL'[k % 2], 'set': setno}
-            for k, w in enumerate(ws)], t + 20.0 * len(ws) + 30
+    pts = []
+    for k, w in enumerate(ws):
+        row = {'serve_t': t + 20.0 * k, 'server': server, 'winner': w, 'confidence': 0.8, 'side': 'RL'[k % 2], 'set': setno}
+        if near_pair is not None: row['near_pair'] = near_pair
+        pts.append(row)
+    return pts, t + 20.0 * len(ws) + 30
 
 
 def tiebreak(t, first, ws, setno):
@@ -120,4 +124,69 @@ for g in range(6):
 r, out = run(pts, '6-0')
 check(r.returncode == 0 and out and out['ok'] and 'counted as 6-0; 0 winners changed' in r.stdout, r.stdout + r.stderr)
 check(sum(1 for p in out['points'] if p.get('game') == 3) == 28 if out and 'game' in out['points'][0] else True, 'the long game is one game')
+
+# End-swap lock: valid padel end-swaps after odd games (1, 3, 5) -> A, B, B, A, A, B -> zero penalty.
+end_ok = ['A', 'B', 'B', 'A', 'A', 'B']
+pts_es, t = [], 0.0
+for g in range(6):
+    gp, t = game(t, SERVERS[g % 4], 'A', 1, near_pair=end_ok[g]); pts_es += gp
+r, out = run(pts_es, '6-0')
+check(r.returncode == 0 and out and out['ok'], r.stdout + r.stderr)
+lk = out['locks'][0]
+check(lk['end_swap_cost'] == 0.0 and lk['end_swap_misfits'] == [], lk)
+check(lk['serve_rot_cost'] == 0.0 and lk['serve_rot_misfits'] == [] and lk['serve_order'] == SERVERS, lk)
+
+# End-swap lock: impossible same-end transition after game 1 (A -> A) surfaces automatically.
+end_bad = ['A', 'A', 'B', 'A', 'A', 'B']
+pts_es_bad, t = [], 0.0
+for g in range(6):
+    gp, t = game(t, SERVERS[g % 4], 'A', 1, near_pair=end_bad[g]); pts_es_bad += gp
+r, out = run(pts_es_bad, '6-0')
+check(r.returncode == 0 and out and out['ok'], r.stdout + r.stderr)
+lk = out['locks'][0]
+check(lk['end_swap_cost'] == 6.0 and len(lk['end_swap_misfits']) == 2, lk)
+check(lk['end_swap_misfits'][0]['kind'] == 'same_end_after_odd' and lk['end_swap_misfits'][0]['after_game'] == 1, lk)
+check(lk['end_swap_misfits'][1]['kind'] == 'swap_after_even' and lk['end_swap_misfits'][1]['after_game'] == 2, lk)
+check('2 end-swap' in r.stdout, r.stdout)
+
+# End-swap lock: mixed near_pair inside one regular game (merged game) is penalized.
+pts_mix = [dict(p) for p in pts_es]
+pts_mix[0]['near_pair'] = 'B'
+r, out = run(pts_mix, '6-0')
+lk = out['locks'][0]
+check(lk['end_swap_cost'] == 3.0 and any(m['kind'] == 'mixed_in_game' for m in lk['end_swap_misfits']), lk)
+
+# End-swap lock: tie-break internal end switches do not trigger false regular-game end-swap misfits.
+pts_tb_es, t = [], 0.0
+for g in range(12):
+    np = 'A' if ((g + 1) // 2) % 2 == 0 else 'B'
+    gp, t = game(t, SERVERS[g % 4], 'A' if g % 2 == 0 else 'B', 1, near_pair=np); pts_tb_es += gp
+tp, t = tiebreak(t, SERVERS[12 % 4], tb, 1)
+for k, p in enumerate(tp): p['near_pair'] = 'A' if k < 6 else 'B'
+pts_tb_es += tp
+r, out = run(pts_tb_es, '7-6')
+lk = out['locks'][0]
+check(out and out['ok'] and lk['end_swap_cost'] == 0.0 and lk['serve_rot_cost'] == 0.0, lk)
+
+# Four-player serve rotation: single misread server (game 4 has b1 instead of b2) is tolerated and surfaced.
+srv_one_bad = ['a1', 'b1', 'a2', 'b1', 'a1', 'b1']
+pts_sr1, t = [], 0.0
+for g in range(6):
+    gp, t = game(t, srv_one_bad[g], 'A', 1, near_pair=end_ok[g]); pts_sr1 += gp
+r, out = run(pts_sr1, '6-0')
+check(r.returncode == 0 and out and out['ok'], r.stdout + r.stderr)
+lk = out['locks'][0]
+check(lk['serve_rot_cost'] == 3.0 and len(lk['serve_rot_misfits']) == 1, lk)
+check(lk['serve_rot_misfits'][0] == {'game': 4, 'got': 'b1', 'expected': 'b2'}, lk)
+check(lk['serve_order'] == SERVERS, lk)
+
+# Four-player serve rotation: shifted order (missed game after game 2) accumulates multiple misfits.
+srv_shift = ['a1', 'b1', 'b2', 'a1', 'b1', 'a2']
+pts_sr2, t = [], 0.0
+for g in range(6):
+    gp, t = game(t, srv_shift[g], 'A', 1); pts_sr2 += gp
+r, out = run(pts_sr2, '6-0')
+check(r.returncode == 0 and out and out['ok'], r.stdout + r.stderr)
+lk = out['locks'][0]
+check(len(lk['serve_rot_misfits']) >= 2 and lk['serve_rot_cost'] >= 6.0, lk)
 print('ok', CHECKS, 'checks')

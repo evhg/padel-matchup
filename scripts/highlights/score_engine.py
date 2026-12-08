@@ -28,6 +28,14 @@ Each row has "game_margin": how much more (log units) the cheapest count costs t
 pair (null: no count does). A weak reader still fits the typed score, and the margin says which games rest on it:
 on match2 the readers' games of set 3 had 1.5 to 7.8 and were all right; with winner.py as the reader, the two wrong
 games had 0.16 and 0.5 (README, "Who won the point, with no person"). honest.py shows a game only from log(19) up.
+
+Two free structural locks check the game sequence of each set without needing a vision model:
+  - End-swap lock (END_SWAP): pairs switch ends after every odd total game (1, 3, 5, ...) in a set. When points or
+    games carry "near_pair", impossible transitions (same end after an odd game total, or an end switch after an even
+    game total) and mixed near_pair inside one regular game each cost END_SWAP so missed or merged games surface.
+  - Four-player serve rotation (SERVE_ROT): within a set, regular-game servers cycle in a fixed four-player order
+    repeating every four games (g % 4). Each game that disagrees with the best-fitting four-player cycle costs
+    SERVE_ROT, so a single misread server is tolerated while missed or shifted games surface clearly.
 """
 import sys, os, re, json, math, itertools
 
@@ -39,18 +47,34 @@ PAIR = [MT.get('team_a') or MT['pair_a'], MT.get('team_b') or MT['pair_b']]
 MISS = float(os.environ.get('MISS', 2.5))        # the price (in log units) of one point the reader did not see
 ODD = {'adv': 0.0, 'golden': 0.7, 'star': 0.7}   # the price of a rule at 40-40 that is not the usual one
 SIDE = float(os.environ.get('SIDE', 3.0))        # the price of one serve from the wrong side for its place in the game
+END_SWAP = float(os.environ.get('END_SWAP', 3.0))   # the price of an impossible end-swap transition between games
+SERVE_ROT = float(os.environ.get('SERVE_ROT', 3.0)) # the price of a game whose server breaks the 4-player rotation
 TB_TO = int(os.environ.get('TB_TO', 7))           # the points of a tie-break at 6-6
 TB_SUPER = int(os.environ.get('TB_SUPER', 10))   # the points of a set that is only a tie-break (typed "0-1tb")
 
 
 def pair(name):
-    if not name: return None
-    n = name.strip().lower()
+    if name is None or name == '' or isinstance(name, bool): return None
+    if isinstance(name, int): return name if name in (0, 1) else None
+    n = str(name).strip().lower()
     for i, p in enumerate(PAIR):
         if n == p.lower(): return i
+    for k, v in MT['team'].items():
+        if n == k.lower(): return v
     for k, v in team_of.items():
         if n == k.lower(): return v
     return None
+
+
+def player_id(name):
+    """-> (canonical player key in MT['team'] or None, team index 0/1 or None)."""
+    if name is None or name == '': return None, None
+    n = str(name).strip().lower()
+    for k, v in MT['team'].items():
+        if n == k.lower(): return k, v
+    for k, nm in MT['names'].items():
+        if n == nm.lower(): return k, MT['team'][k]
+    return None, pair(name)
 
 
 def load(files):
@@ -58,7 +82,7 @@ def load(files):
     for f in files:
         for p in json.load(open(f))['points']:
             if p.get('kind', 'point') not in ('point', 'double fault'): continue
-            pts.append(dict(p, src=os.path.basename(f), w=pair(p.get('winner')), st=pair(p.get('server'))))
+            pts.append(dict(p, src=os.path.basename(f), w=pair(p.get('winner')), st=pair(p.get('server')), np=pair(p.get('near_pair'))))
     pts.sort(key=lambda p: p['serve_t']); merged = []
     for p in pts:
         if merged and abs(p['serve_t'] - merged[-1]['serve_t']) < 6.0 and p['src'] != merged[-1]['src']:
@@ -182,10 +206,72 @@ def best_tb(points, to):
     return res
 
 
-def solve_set(games, want, opts=None, force=None):
+def end_swap_cost(games, regular_n=None):
+    """End-swap lock over regular games: pairs switch ends after every odd total game (1, 3, 5, ...) in a set.
+    Penalizes impossible transitions (same end after odd game total, or end switch after even game total) and a
+    regular game with mixed near_pair values (a sign of merged games). -> (cost, misfits, per_game_near_pair)."""
+    m = len(games) if regular_n is None else min(regular_n, len(games))
+    gnp = []; misfits = []; cost = 0.0
+    for gi in range(m):
+        vals = [p.get('np') if p.get('np') in (0, 1) else pair(p.get('near_pair')) for p in games[gi]]
+        vals = [v for v in vals if v in (0, 1)]
+        if not vals: gnp.append(None); continue
+        c0, c1 = vals.count(0), vals.count(1)
+        maj = 0 if c0 >= c1 else 1
+        gnp.append(maj)
+        if c0 and c1:
+            cost += END_SWAP
+            misfits.append({'after_game': gi + 1, 'kind': 'mixed_in_game', 'counts': [c0, c1]})
+    for gi in range(m - 1):
+        if gnp[gi] is None or gnp[gi + 1] is None: continue
+        total_after = gi + 1
+        expect_swap = (total_after % 2 == 1)
+        did_swap = (gnp[gi + 1] != gnp[gi])
+        if did_swap != expect_swap:
+            cost += END_SWAP
+            misfits.append({'after_game': total_after,
+                            'kind': 'same_end_after_odd' if expect_swap else 'swap_after_even',
+                            'from': PAIR[gnp[gi]], 'to': PAIR[gnp[gi + 1]]})
+    return cost, misfits, gnp
+
+
+def serve_rot_cost(games, regular_n=None):
+    """Four-player serve rotation lock over regular games: servers cycle in a fixed 4-player order repeating every
+    4 games (g % 4), alternating pairs and partners. Picks the best-fitting valid 4-player cycle so a single misread
+    server is tolerated at cost SERVE_ROT while shifted or missed games accumulate penalties. -> (cost, misfits, order)."""
+    m = len(games) if regular_n is None else min(regular_n, len(games))
+    if m == 0: return 0.0, [], None
+    t0 = [k for k, v in MT['team'].items() if v == 0]
+    t1 = [k for k, v in MT['team'].items() if v == 1]
+    if len(t0) != 2 or len(t1) != 2: return 0.0, [], None
+    obs = [player_id(games[gi][0].get('server')) if games[gi] else (None, None) for gi in range(m)]
+    if all(pid is None and st is None for pid, st in obs): return 0.0, [], None
+    cycles = []
+    for a0, a1 in ((t0[0], t0[1]), (t0[1], t0[0])):
+        for b0, b1 in ((t1[0], t1[1]), (t1[1], t1[0])):
+            cycles.append([a0, b0, a1, b1])
+            cycles.append([b0, a0, b1, a1])
+    best = None
+    for cyc in cycles:
+        mis = []
+        for gi, (pid, st) in enumerate(obs):
+            exp = cyc[gi % 4]; exp_t = MT['team'][exp]
+            if pid is not None:
+                if pid != exp: mis.append({'game': gi + 1, 'got': games[gi][0].get('server'), 'expected': exp})
+            elif st is not None:
+                if st != exp_t: mis.append({'game': gi + 1, 'got': games[gi][0].get('server'), 'expected': exp})
+        if best is None or len(mis) < len(best[0]): best = (mis, cyc)
+    misfits, order = best
+    return len(misfits) * SERVE_ROT, misfits, order
+
+
+def solve_set(games, want, opts=None, force=None, regular_n=None):
     """games: lists of points. want: (games of pair 0, games of pair 1). -> the winner of each game, the total cost.
     force: (index of a game, its winner), for the cheapest count in which that game goes the other way."""
     opts = opts or [best_game(g) for g in games]; n = len(games); setw = 0 if want[0] > want[1] else 1
+    es_cost, _, _ = end_swap_cost(games, regular_n)
+    sr_cost, _, _ = serve_rot_cost(games, regular_n)
+    struct_cost = es_cost + sr_cost
     INF = 1e9; dp = {(0, 0): (0.0, [])}
     for gi in range(n):
         nd = {}
@@ -200,7 +286,8 @@ def solve_set(games, want, opts=None, force=None):
                 if (na, nb) not in nd or cc < nd[(na, nb)][0]: nd[(na, nb)] = (cc, path + [w])
         dp = nd
     if tuple(want) not in dp: return None, opts
-    return dp[tuple(want)], opts
+    c, path = dp[tuple(want)]
+    return (c + struct_cost, path), opts
 
 
 merged = load(files)
@@ -238,20 +325,26 @@ else:
 need = sum(1 if tb else sum(w) for w, tb in zip(want, tbs))
 have = sum(len(u) for u in units)
 print(f"{len(merged)} points, {have} games; the typed score needs {need} games")
-rows = []; ok = have == need; sets = [0, 0]
+rows = []; locks = []; ok = have == need; sets = [0, 0]
 if not ok: print('  the number of games does NOT fit: a server was read wrong, or a game is missing')
 for si, wnt in enumerate(want):
     us = units[si] if si < len(units) else []
     if len(us) != (1 if tbs[si] else sum(wnt)): ok = False; break
     sg = [g for g, _ in us]
-    sol, opts = solve_set(sg, wnt, [best_tb(g, to) if to else best_game(g) for g, to in us])
+    reg_n = sum(1 for _, to in us if to is None)
+    es_cost, es_misfits, _ = end_swap_cost(sg, reg_n)
+    sr_cost, sr_misfits, sr_order = serve_rot_cost(sg, reg_n)
+    sol, opts = solve_set(sg, wnt, [best_tb(g, to) if to else best_game(g) for g, to in us], regular_n=reg_n)
     if sol is None: print(f"  set {si + 1}: no way to count it as {wnt[0]}-{wnt[1]}"); ok = False; continue
     cost, winners = sol; gm = [0, 0]; changed = unseen = 0
+    locks.append({'set': si + 1, 'cost': round(cost, 2), 'end_swap_cost': round(es_cost, 2),
+                  'end_swap_misfits': es_misfits, 'serve_rot_cost': round(sr_cost, 2),
+                  'serve_rot_misfits': sr_misfits, 'serve_order': sr_order})
     # how sure each game's winner is: the extra cost (log units) of the cheapest count that gives it to the other pair.
     # A weak reader still fits the typed score; the margin says which games the fit rests on (honest.py, GAME_SURE).
     margins = []
     for k_, w_ in enumerate(winners):
-        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_)); margins.append(round(alt[0] - cost, 2) if alt else None)
+        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_), regular_n=reg_n); margins.append(round(alt[0] - cost, 2) if alt else None)
     for g, o, w, margin in zip(sg, opts, winners, margins):
         c, ws, mode, miss = o[w]; a = b = 0; k = 0
         for j, x in enumerate(ws):
@@ -265,8 +358,9 @@ for si, wnt in enumerate(want):
                 rows.append({'serve_t': real['serve_t'], 'dead_t': real.get('dead_t'), 'set': si + 1, 'server': real.get('server'), 'won': x, 'read': real['w'], 'confidence': real.get('confidence'), 'rule': mode, 'side': real.get('side'), 'side_fits': real.get('side') not in ('R', 'L') or real['side'] == 'RL'[j % 2], 'game_margin': margin, 'before': before}); k += 1
         gm[w] += 1
     sets[0 if wnt[0] > wnt[1] else 1] += 1
-    print(f"  set {si + 1}: counted as {gm[0]}-{gm[1]}; {changed} winners changed against the reader, {unseen} unseen points added")
-json.dump({'pairs': PAIR, 'final': final, 'ok': ok, 'points': rows}, open(out, 'w'), indent=1)
+    lock_note = f"; locks: {len(es_misfits)} end-swap, {len(sr_misfits)} serve-rot" if (es_misfits or sr_misfits) else ""
+    print(f"  set {si + 1}: counted as {gm[0]}-{gm[1]}; {changed} winners changed against the reader, {unseen} unseen points added{lock_note}")
+json.dump({'pairs': PAIR, 'final': final, 'ok': ok, 'locks': locks, 'points': rows}, open(out, 'w'), indent=1)
 
 truth = os.environ.get('TRUTH')
 if truth:
