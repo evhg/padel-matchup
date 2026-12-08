@@ -1,0 +1,435 @@
+"""Option 2C selective escalation planner and 4K camera-call extractor for the score engine.
+
+usage: escalate.py plan <engine.json> [--budget 2.00] [--spent 0.0] [--cost 0.058] [--out plan.json]
+       escalate.py camera-calls <engine.json> <reader.json> [--min-conf 0.85] [--out calls.json]
+
+Implements two roadmap requirements (ROADMAP.md item 5, Option 2C and 3 December 2026 option 3):
+  1. Selective escalation (`plan_escalations`, `merge_escalations`, `budget_summary`):
+     Keeps full-reel point reading inside the owner's $2.00 budget cap by escalating ONLY the points
+     that need stronger evidence after a cheap first pass + structural locks (END_SWAP, SERVE_ROT,
+     serve side, typed set scores):
+       - Priority 1 (`lock_misfit`): points in games flagged by END_SWAP or SERVE_ROT misfits.
+       - Priority 2 (`weak_game_unsure`, `weak_game_flip`, `weak_game`): points inside games whose
+         `game_margin` is below `WEAK_MARGIN` (0.5) or `GAME_SURE` (log(19) ~= 2.94), ordered by
+         unsure first, then engine/reader flips, then lowest reader confidence.
+       - Priority 3 (`side_misfit`): points where `side_fits` is False.
+       - Priority 4 (`unsure_point`, `low_conf_flip`): remaining unsure points or low-confidence flips.
+     Never escalates synthetic `unseen` points or human/narrated points with `confidence >= 1.0`.
+
+  2. Camera calls (`find_camera_calls`):
+     When the 4K rules reading is confident (`>= min_confidence`) and disagrees with either an explicit
+     `played_as_winner` or the forced winner in a sure game from the players' typed set scores, emits a
+     reel moment card ("The 4K camera says this ball bounced in.") while keeping the typed set scores.
+
+Pure Python, standard library only.
+"""
+import argparse
+import json
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import honest
+
+FULL_REEL_BUDGET_USD = 2.00
+DEFAULT_ESCALATE_COST_USD = 0.058   # measured Opus 4K point_reader.py cost/pt on match2 set 3
+NARRATION_COST_USD = 0.24           # measured Opus full-rally narration cost/pt
+WEAK_MARGIN = 0.50                  # ROADMAP.md: weak game threshold (log units)
+LOW_CONF_THRESHOLD = 0.70           # flip threshold when reader was unsure-leaning
+CAMERA_CALL_MIN_CONF = 0.85         # minimum rules-reader confidence to surface a camera call
+MATCH_WINDOW_S = 4.0                # serve_t matching tolerance (same as score_engine.py)
+
+_CAMERA_CALL_LINES = {
+    'floor_in': 'The 4K camera says this ball bounced in.',
+    'floor_out': 'The 4K camera says this ball bounced out.',
+    'wall_direct': 'The 4K camera says this ball hit the glass before the bounce.',
+    'net': 'The 4K camera says this ball caught the net.',
+    'player': 'The 4K camera says this ball touched a player.',
+}
+_CAMERA_CALL_FALLBACK = 'The 4K camera calls this point the other way.'
+
+
+def _game_key(row):
+    """Identify which (set, game_index) a score_engine point row belongs to (1-based game index)."""
+    s = int(row.get('set') or 1)
+    before = row.get('before') or {}
+    gm = before.get('games') or [0, 0]
+    return (s, int(gm[0]) + int(gm[1]) + 1)
+
+
+def _lock_misfits_by_game(engine):
+    """Map (set, 1-based game_index) -> sorted list of lock misfit labels from engine['locks']."""
+    out = {}
+    for lk in engine.get('locks') or []:
+        s = int(lk.get('set') or 1)
+        for m in lk.get('end_swap_misfits') or []:
+            g = int(m.get('game') or 0)
+            if g > 0:
+                out.setdefault((s, g), set()).add(f"end_swap:{m.get('kind', 'misfit')}")
+        for m in lk.get('serve_rot_misfits') or []:
+            g = int(m.get('game') or 0)
+            if g > 0:
+                out.setdefault((s, g), set()).add('serve_rot')
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _normalize_winner(val, pairs=None):
+    """Normalize winner representation (0/1, 'A'/'B', or pair name) to 0 or 1, else None."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val if val in (0, 1) else None
+    s = str(val).strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low in ('0', 'a', 'pair_a', 'team_a'):
+        return 0
+    if low in ('1', 'b', 'pair_b', 'team_b'):
+        return 1
+    if pairs:
+        for idx, name in enumerate(pairs):
+            if name and low == str(name).strip().lower():
+                return idx
+    return None
+
+
+def _pair_label(idx, pairs=None):
+    if pairs and idx in (0, 1) and len(pairs) > idx and pairs[idx]:
+        return str(pairs[idx])
+    return 'A' if idx == 0 else 'B'
+
+
+def plan_escalations(
+    engine,
+    budget_usd=FULL_REEL_BUDGET_USD,
+    already_spent_usd=0.0,
+    cost_per_point=DEFAULT_ESCALATE_COST_USD,
+    game_sure=honest.GAME_SURE,
+    weak_margin=WEAK_MARGIN,
+    low_conf=LOW_CONF_THRESHOLD,
+):
+    """Select the highest-value points to escalate under the remaining budget cap.
+
+    Returns a deterministic escalation plan dictionary. Pure.
+    """
+    budget = max(0.0, float(budget_usd))
+    spent = max(0.0, float(already_spent_usd))
+    remaining = max(0.0, round(budget - spent, 6))
+    unit_cost = float(cost_per_point)
+    if unit_cost <= 0:
+        raise ValueError('cost_per_point must be > 0')
+    max_calls = int(math.floor((remaining + 1e-9) / unit_cost))
+
+    lock_map = _lock_misfits_by_game(engine)
+    points = engine.get('points') or []
+
+    # Collect per-game margins and lock misfits for reporting.
+    game_info = {}
+    for row in points:
+        gk = _game_key(row)
+        margin = row.get('game_margin')
+        info = game_info.setdefault(gk, {'set': gk[0], 'game': gk[1], 'game_margin': margin, 'lock_misfits': lock_map.get(gk, [])})
+        if margin is not None and (info['game_margin'] is None or margin < info['game_margin']):
+            info['game_margin'] = margin
+
+    weak_games = sorted(
+        (
+            info for info in game_info.values()
+            if info['lock_misfits'] or (info['game_margin'] is not None and info['game_margin'] < game_sure)
+        ),
+        key=lambda x: (0 if x['lock_misfits'] else 1, x['game_margin'] if x['game_margin'] is not None else 999.0, x['set'], x['game']),
+    )
+
+    candidates = []
+    seen_t = set()
+    for row in points:
+        if row.get('unseen') or row.get('serve_t') is None:
+            continue
+        serve_t = round(float(row['serve_t']), 3)
+        if serve_t in seen_t:
+            continue
+        conf = row.get('confidence')
+        conf_val = float(conf) if conf is not None else None
+        # Human-verified or narrated truth (confidence == 1.0) never needs escalation.
+        if conf_val is not None and conf_val >= 1.0:
+            continue
+
+        gk = _game_key(row)
+        misfits = lock_map.get(gk, [])
+        margin = row.get('game_margin')
+        read_w = row.get('read')
+        won = row.get('won')
+        is_unsure = read_w is None
+        is_flip = read_w is not None and won is not None and read_w != won
+        side_bad = row.get('side_fits') is False
+        is_very_weak = margin is not None and margin < weak_margin
+        is_unsure_game = margin is not None and margin < game_sure
+
+        reasons = []
+        priority = None
+
+        if misfits:
+            reasons.extend(misfits)
+            priority = 1
+        if is_very_weak or is_unsure_game:
+            if is_unsure:
+                reasons.append('weak_game_unsure' if is_very_weak else 'unsure_game_unsure')
+                priority = min(priority, 2) if priority is not None else 2
+            elif is_flip:
+                reasons.append('weak_game_flip' if is_very_weak else 'unsure_game_flip')
+                priority = min(priority, 2) if priority is not None else 2
+            elif is_very_weak:
+                reasons.append('weak_game')
+                priority = min(priority, 3) if priority is not None else 3
+            elif conf_val is None or conf_val < low_conf:
+                reasons.append('unsure_game_low_conf')
+                priority = min(priority, 3) if priority is not None else 3
+        if side_bad:
+            reasons.append('side_misfit')
+            priority = min(priority, 3) if priority is not None else 3
+        if is_unsure and priority is None:
+            reasons.append('unsure_point')
+            priority = 4
+        if is_flip and (conf_val is None or conf_val < low_conf) and priority is None:
+            reasons.append('low_conf_flip')
+            priority = 4
+
+        if priority is None:
+            continue
+
+        seen_t.add(serve_t)
+        candidates.append({
+            'serve_t': serve_t,
+            'dead_t': row.get('dead_t'),
+            'set': gk[0],
+            'game': gk[1],
+            'priority': priority,
+            'reasons': reasons,
+            'game_margin': margin,
+            'confidence': conf_val,
+            'read': read_w,
+            'won': won,
+        })
+
+    # Rank: priority asc, unsure before decided, lower game_margin first, lower confidence first, earlier serve_t.
+    candidates.sort(
+        key=lambda c: (
+            c['priority'],
+            0 if c['read'] is None else 1,
+            c['game_margin'] if c['game_margin'] is not None else 999.0,
+            c['confidence'] if c['confidence'] is not None else 0.0,
+            c['serve_t'],
+        )
+    )
+
+    selected = candidates[:max_calls]
+    deferred = max(0, len(candidates) - len(selected))
+    est_cost = round(len(selected) * unit_cost, 4)
+
+    return {
+        'ok': bool(engine.get('ok')),
+        'budget_usd': round(budget, 4),
+        'already_spent_usd': round(spent, 4),
+        'remaining_usd': round(remaining, 4),
+        'cost_per_point': round(unit_cost, 4),
+        'max_calls': max_calls,
+        'candidates': len(candidates),
+        'selected': selected,
+        'deferred': deferred,
+        'estimated_cost_usd': est_cost,
+        'fits_budget': deferred == 0,
+        'weak_games': weak_games,
+    }
+
+
+def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S):
+    """Merge second-pass escalated reader answers into base points.json rows (returns new list).
+
+    Matches each escalated row to the nearest base point within `match_window_s` on `serve_t`.
+    Overrides `winner` and `confidence` when the escalated row decided a winner (`winner` not None)
+    and has higher confidence than the base row (or base had no winner). Preserves `first_touch`,
+    `returned`, `last_team`, and `escalated_from` metadata. Pure.
+    """
+    merged = [dict(p) for p in base_points]
+    applied = 0
+    unmatched = []
+
+    for esc in escalated_rows:
+        et = esc.get('serve_t')
+        if et is None:
+            continue
+        et = float(et)
+        best_idx = None
+        best_dt = match_window_s + 1.0
+        for i, bp in enumerate(merged):
+            bt = bp.get('serve_t')
+            if bt is None:
+                continue
+            dt = abs(float(bt) - et)
+            if dt <= match_window_s and dt < best_dt:
+                best_dt = dt
+                best_idx = i
+        if best_idx is None:
+            unmatched.append(et)
+            continue
+
+        bp = merged[best_idx]
+        esc_w = esc.get('winner')
+        esc_conf = float(esc['confidence']) if esc.get('confidence') is not None else None
+        base_w = bp.get('winner')
+        base_conf = float(bp['confidence']) if bp.get('confidence') is not None else 0.0
+
+        # Apply when escalated decided a winner and either base was unsure or escalated is at least as confident.
+        should_apply = esc_w is not None and (base_w is None or esc_conf is None or esc_conf >= base_conf)
+        if should_apply:
+            bp['first_pass_winner'] = base_w
+            bp['first_pass_confidence'] = bp.get('confidence')
+            bp['winner'] = esc_w
+            if esc_conf is not None:
+                bp['confidence'] = esc_conf
+            bp['escalated'] = True
+            for k in ('first_touch', 'returned', 'last_team', 'played_as_winner', 'rules_winner', 'model'):
+                if k in esc and esc[k] is not None:
+                    bp[k] = esc[k]
+            applied += 1
+
+    return {'points': merged, 'applied': applied, 'unmatched': unmatched}
+
+
+def budget_summary(total_points, first_pass_cost_per_pt, escalate_rate, escalate_cost_per_pt=DEFAULT_ESCALATE_COST_USD, total_cap=FULL_REEL_BUDGET_USD):
+    """Project full-match cost for a two-tier Option 2C pipeline against the $2.00 cap. Pure."""
+    n = max(0, int(total_points))
+    rate = min(1.0, max(0.0, float(escalate_rate)))
+    esc_pts = int(round(n * rate))
+    first_usd = round(n * float(first_pass_cost_per_pt), 4)
+    esc_usd = round(esc_pts * float(escalate_cost_per_pt), 4)
+    total_usd = round(first_usd + esc_usd, 4)
+    cap = float(total_cap)
+    return {
+        'total_points': n,
+        'escalated_points': esc_pts,
+        'first_pass_usd': first_usd,
+        'escalation_usd': esc_usd,
+        'total_usd': total_usd,
+        'cap_usd': round(cap, 4),
+        'under_cap': total_usd <= cap + 1e-9,
+        'headroom_usd': round(cap - total_usd, 4),
+    }
+
+
+def camera_call_headline(first_touch=None):
+    """Return the plain-English camera-call headline for a rules touch."""
+    return _CAMERA_CALL_LINES.get(first_touch, _CAMERA_CALL_FALLBACK)
+
+
+def find_camera_calls(engine, reader_rows, pairs=None, min_confidence=CAMERA_CALL_MIN_CONF, game_sure=honest.GAME_SURE, match_window_s=MATCH_WINDOW_S):
+    """Extract 'camera call' reel moments where confident 4K rules disagree with what was played.
+
+    Owner decision (3 December 2026, option 3): keep the players' typed set scores, and turn each point
+    where the 4K picture's rules disagree with the played call into a camera-call moment card. Pure.
+    """
+    pair_names = pairs or engine.get('pairs') or ['A', 'B']
+    engine_pts = [r for r in (engine.get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None]
+    calls = []
+
+    for row in reader_rows or []:
+        rt = row.get('serve_t')
+        if rt is None:
+            continue
+        rt = float(rt)
+        conf = row.get('confidence')
+        conf_val = float(conf) if conf is not None else 0.0
+        if conf_val < float(min_confidence):
+            continue
+
+        rules_w = _normalize_winner(row.get('rules_winner') if row.get('rules_winner') is not None else row.get('winner'), pair_names)
+        if rules_w is None:
+            continue
+
+        # Match nearest engine point within tolerance.
+        eng = None
+        best_dt = match_window_s + 1.0
+        for ep in engine_pts:
+            dt = abs(float(ep['serve_t']) - rt)
+            if dt <= match_window_s and dt < best_dt:
+                best_dt = dt
+                eng = ep
+
+        explicit_played = _normalize_winner(row.get('played_as_winner'), pair_names)
+        played_w = None
+        source = None
+
+        if explicit_played is not None and explicit_played != rules_w:
+            played_w = explicit_played
+            source = 'played_as'
+        elif eng is not None and eng.get('won') in (0, 1) and eng['won'] != rules_w:
+            margin = eng.get('game_margin')
+            if margin is None or margin >= game_sure:
+                played_w = eng['won']
+                source = 'typed_score'
+
+        if played_w is None:
+            continue
+
+        first_touch = row.get('first_touch')
+        rules_label = _pair_label(rules_w, pair_names)
+        played_label = _pair_label(played_w, pair_names)
+        calls.append({
+            'serve_t': round(rt, 3),
+            'dead_t': row.get('dead_t') if row.get('dead_t') is not None else (eng.get('dead_t') if eng else None),
+            'set': int(eng.get('set') or row.get('set') or 1) if eng else int(row.get('set') or 1),
+            'score_before': eng.get('before') if eng else None,
+            'rules_winner': rules_w,
+            'played_winner': played_w,
+            'rules_pair': rules_label,
+            'played_pair': played_label,
+            'confidence': round(conf_val, 3),
+            'first_touch': first_touch,
+            'source': source,
+            'headline': camera_call_headline(first_touch),
+            'subtitle': f"Point played as {played_label}; 4K rules point to {rules_label}.",
+        })
+
+    calls.sort(key=lambda c: c['serve_t'])
+    return calls
+
+
+def _main(argv=None):
+    ap = argparse.ArgumentParser(description='Option 2C selective escalation planner and 4K camera-call extractor.')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+
+    p_plan = sub.add_parser('plan', help='Plan selective escalations from score_engine.py output')
+    p_plan.add_argument('engine_json', help='Path to score_engine.py output JSON')
+    p_plan.add_argument('--budget', type=float, default=FULL_REEL_BUDGET_USD)
+    p_plan.add_argument('--spent', type=float, default=0.0)
+    p_plan.add_argument('--cost', type=float, default=DEFAULT_ESCALATE_COST_USD)
+    p_plan.add_argument('--out', help='Optional JSON output path')
+
+    p_cc = sub.add_parser('camera-calls', help='Extract 4K camera-call moments')
+    p_cc.add_argument('engine_json', help='Path to score_engine.py output JSON')
+    p_cc.add_argument('reader_json', help='Path to reader points JSON')
+    p_cc.add_argument('--min-conf', type=float, default=CAMERA_CALL_MIN_CONF)
+    p_cc.add_argument('--out', help='Optional JSON output path')
+
+    args = ap.parse_args(argv)
+    engine = json.load(open(args.engine_json))
+    if args.cmd == 'plan':
+        res = plan_escalations(engine, budget_usd=args.budget, already_spent_usd=args.spent, cost_per_point=args.cost)
+    else:
+        raw = json.load(open(args.reader_json))
+        rows = raw['points'] if isinstance(raw, dict) and 'points' in raw else raw
+        res = {'pairs': engine.get('pairs'), 'camera_calls': find_camera_calls(engine, rows, min_confidence=args.min_conf)}
+
+    text = json.dumps(res, indent=2)
+    if args.out:
+        with open(args.out, 'w') as fh:
+            fh.write(text + '\n')
+    else:
+        print(text)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(_main())
