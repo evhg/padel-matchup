@@ -27,6 +27,9 @@ import sys, os, json, time, subprocess, threading, numpy as np, cv2
 from fractions import Fraction
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import portrait_checks as _pc
+
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOMENTS = 8          # moments of each player that go to the 4K pass
 SIZE_POW = 2.0       # how much a small face loses. At 0.8 (until 6 December 2026) a face of 50 pixels in the 4K frame
@@ -133,8 +136,13 @@ def looks(img, f):
     # skin: a racket, a hand or a net post over the face is not skin
     ycc = cv2.cvtColor(inner, cv2.COLOR_BGR2YCrCb)
     skin = float(((ycc[:, :, 1] >= 133) & (ycc[:, :, 1] <= 178) & (ycc[:, :, 2] >= 77) & (ycc[:, :, 2] <= 135)).mean())
+    # cage mesh and glass reflection (ROADMAP.md, 5-6 December 2026): run on a normalized 64x64 inner face grid
+    g64 = cv2.resize(gi, (64, 64), interpolation=cv2.INTER_AREA)
+    mesh_res = _pc.mesh_score(g64)
+    refl_res = _pc.reflection_score(g64)
     return {'sharp': sharp, 'aniso': aniso, 'eyes_dark': eyes, 'mouth_dark': mouth, 'smile': smile, 'light': L, 'burnt': burnt, 'half': half, 'skin': skin,
-            'w': w, 'yaw': yaw, 'roll': roll, 'pitch': pitch, 'ball': ball_in_cut(img, f)}
+            'w': w, 'yaw': yaw, 'roll': roll, 'pitch': pitch, 'ball': ball_in_cut(img, f),
+            'mesh_factor': mesh_res['factor'], 'reflection_factor': refl_res['factor']}
 
 
 def ball_in_cut(img, f):
@@ -158,7 +166,8 @@ def look_factors(m, top):
             'smile': 0.85 + 0.15 * min(1.0, max(0.0, (m['smile'] - 0.78) / 0.15)),
             'light': bell(m['light'] - 135, 45, 40) * (1 - min(0.8, 3 * m['burnt'])) * bell(m['half'], 0.2, 0.25),
             'size': min(1.0, m['w'] / 140) ** SIZE_POW, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5,
-            'ball': 1.0 - 0.8 * min(1.0, max(0.0, (m.get('ball', 0.0) - 0.14) / 0.08))}
+            'ball': 1.0 - 0.8 * min(1.0, max(0.0, (m.get('ball', 0.0) - 0.14) / 0.08)),
+            'mesh': float(m.get('mesh_factor', 1.0)), 'reflection': float(m.get('reflection_factor', 1.0))}
 
 
 def detect_near(det, img, cx, cy, w, scale=1.0):
@@ -303,6 +312,17 @@ def main():
     if fb and os.path.exists(fb):
         for k, lst in json.load(open(fb)).items():
             if not chosen.get(k) and lst: chosen[k] = lst; print(f'portrait {k}: no face passed here; the choice of faces.py', flush=True)
+    # optional profile-photo fallback (ROADMAP.md, 5-6 December 2026): when a player's best film frame is
+    # occluded by cage mesh or a glass reflection (or low score), prefer their profile photo if supplied.
+    pf = os.environ.get('PORTRAIT_PROFILES')
+    if pf and os.path.exists(pf):
+        profiles = json.load(open(pf))
+        for k, photo in profiles.items():
+            if not photo: continue
+            pick = _pc.choose_portrait_with_fallback(chosen.get(str(k)) or [], profile_photo_path=photo)
+            if pick and pick.get('source') == 'profile_photo':
+                chosen[str(k)] = [pick] + (chosen.get(str(k)) or [])
+                print(f"portrait {k}: film frame failed ({pick['reason']}); using profile photo {photo}", flush=True)
     json.dump(chosen, open(outf, 'w'))
     if os.environ.get('PORTRAIT_SHEET'): sheet(best, players, os.environ['PORTRAIT_SHEET'])
     print(f'portraits in {time.time() - a0:.0f} s', flush=True)

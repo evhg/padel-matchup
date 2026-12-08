@@ -1,0 +1,122 @@
+"""Unit checks for scripts/highlights/portrait_checks.py and syntax check for portrait.py."""
+import math
+import os
+import py_compile
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import portrait_checks as pc
+
+checks = 0
+
+
+def ok(cond, msg):
+    global checks
+    if not cond:
+        raise AssertionError(msg)
+    checks += 1
+
+
+def _clean_face(size=64):
+    """Smooth synthetic grayscale face with realistic cheek shading, dark eye band, and subtle mouth line."""
+    g = []
+    for r in range(size):
+        row = []
+        for c in range(size):
+            # Gentle radial illumination centered on nose bridge
+            dx = (c - size * 0.5) / (size * 0.5)
+            dy = (r - size * 0.45) / (size * 0.5)
+            val = 148.0 - 24.0 * (dx * dx + dy * dy)
+            # Two eyes around row 20, cols 18 and 46
+            if abs(r - 20) <= 2 and (abs(c - 18) <= 4 or abs(c - 46) <= 4):
+                val -= 55.0
+            # Subtle closed mouth around row 46, cols 22..42
+            if abs(r - 46) <= 1 and 22 <= c <= 42:
+                val -= 28.0
+            row.append(max(10.0, min(250.0, val)))
+        g.append(row)
+    return g
+
+
+# 1. Clean face passes both mesh and reflection checks with high factors.
+clean = _clean_face()
+m_clean = pc.mesh_score(clean)
+r_clean = pc.reflection_score(clean)
+ok(m_clean['mesh'] < 0.15 and m_clean['factor'] == 1.0, f'clean face flagged as mesh: {m_clean}')
+ok(r_clean['reflection'] < 0.15 and r_clean['factor'] > 0.85, f'clean face flagged as reflection: {r_clean}')
+
+# 2. Welded-wire cage mesh (periodic dark vertical + horizontal wires every 8 px) is caught strongly.
+welded = [list(row) for row in clean]
+for r in range(64):
+    for c in range(64):
+        if c % 8 == 0 or r % 8 == 0:
+            welded[r][c] = max(15.0, welded[r][c] - 58.0)
+m_welded = pc.mesh_score(welded)
+ok(m_welded['mesh'] >= 0.45 and m_welded['factor'] < 0.55, f'welded cage mesh missed: {m_welded}')
+
+# 3. Diagonal chain-link cage mesh is caught via diagonal bar profile.
+chain = [list(row) for row in clean]
+for r in range(64):
+    for c in range(64):
+        if (c - r) % 9 == 0:
+            chain[r][c] = max(15.0, chain[r][c] - 55.0)
+m_chain = pc.mesh_score(chain)
+ok(m_chain['diag_bars'] >= 0.35 and m_chain['factor'] < 0.70, f'chain-link mesh missed: {m_chain}')
+
+# 4. Bright glass reflection streak across mouth/lower face is caught strongly (even if skin-colored).
+refl = [list(row) for row in clean]
+for r in range(34, 58):
+    for c in range(8, 56):
+        # Wide bright washed-out specular glass band across mouth and cheeks
+        if abs((r - 44) - 0.15 * (c - 32)) <= 6.5:
+            refl[r][c] = 224.0
+r_bad = pc.reflection_score(refl)
+ok(r_bad['reflection'] >= 0.50 and r_bad['factor'] < 0.60, f'glass reflection over mouth missed: {r_bad}')
+ok(r_bad['streak_ratio'] >= 0.50, f'expected long specular streak: {r_bad}')
+
+# 5. Diagonal glass glare band across face is also caught.
+diag_refl = [list(row) for row in clean]
+for r in range(64):
+    for c in range(64):
+        if abs(r - c) <= 4:
+            diag_refl[r][c] = 232.0
+r_diag = pc.reflection_score(diag_refl)
+ok(r_diag['reflection'] >= 0.55 and r_diag['factor'] < 0.55, f'diagonal glass glare missed: {r_diag}')
+
+# 6. Small natural nose/forehead highlight is NOT falsely penalized.
+nose_hi = [list(row) for row in clean]
+for r in range(28, 33):
+    for c in range(30, 34):
+        nose_hi[r][c] = 200.0
+r_nose = pc.reflection_score(nose_hi)
+ok(r_nose['factor'] >= 0.90, f'small nose highlight over-penalized: {r_nose}')
+
+# 7. Profile-photo fallback logic.
+good_cand = [{'f': '000010.jpg', 'score': 0.52, 'why': {'mesh': 1.0, 'reflection': 0.95}}]
+c_good = pc.choose_portrait_with_fallback(good_cand, profile_photo_path='/vol/profiles/p1.jpg')
+ok(c_good['source'] == 'film' and c_good['f'] == '000010.jpg', f'clean film frame should win: {c_good}')
+
+mesh_cand = [{'f': '000012.jpg', 'score': 0.35, 'why': {'mesh': 0.28, 'reflection': 1.0}}]
+c_mesh = pc.choose_portrait_with_fallback(mesh_cand, profile_photo_path='/vol/profiles/p1.jpg')
+ok(c_mesh['source'] == 'profile_photo' and c_mesh['reason'] == 'mesh_over_face', f'mesh should trigger profile fallback: {c_mesh}')
+
+refl_cand = [{'f': '000014.jpg', 'score': 0.30, 'why': {'mesh': 1.0, 'reflection': 0.32}}]
+c_refl = pc.choose_portrait_with_fallback(refl_cand, profile_photo_path='/vol/profiles/p1.jpg')
+ok(c_refl['source'] == 'profile_photo' and c_refl['reason'] == 'glass_reflection', f'reflection should trigger profile fallback: {c_refl}')
+
+low_cand = [{'f': '000016.jpg', 'score': 0.10, 'why': {'mesh': 1.0, 'reflection': 1.0}}]
+c_low = pc.choose_portrait_with_fallback(low_cand, profile_photo_path='/vol/profiles/p1.jpg')
+ok(c_low['source'] == 'profile_photo' and c_low['reason'] == 'low_film_score', f'low score should trigger fallback: {c_low}')
+
+c_nofb = pc.choose_portrait_with_fallback(low_cand, profile_photo_path=None)
+ok(c_nofb['source'] == 'film' and c_nofb.get('low_quality') is True, f'without profile photo keep best film frame marked low_quality: {c_nofb}')
+
+c_empty = pc.choose_portrait_with_fallback([], profile_photo_path='/vol/profiles/p1.jpg')
+ok(c_empty['source'] == 'profile_photo' and c_empty['reason'] == 'no_film_frame', f'empty candidates with profile photo failed: {c_empty}')
+ok(pc.choose_portrait_with_fallback([], profile_photo_path=None) is None, 'empty candidates without profile photo should be None')
+
+# 8. portrait.py itself compiles cleanly with zero syntax errors.
+py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)
+ok(True, 'portrait.py compiles')
+
+print(f'ok {checks} checks')
