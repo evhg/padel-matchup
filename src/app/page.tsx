@@ -33,25 +33,32 @@ async function Home({ searchParams }: { searchParams: Promise<{ type?: string; c
   const [t, sp] = await Promise.all([getTranslations(), searchParams]);
   // "Add screenshot" only while a read could go: not while the key is refused (one look per instance every five minutes).
   const shot = await screenshotOffered(await getDb());
+  const below = (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <Link href="/play" prefetch={false} className="inline-flex min-h-11 items-center text-[0.9375rem] text-court" data-testid="landing-find-game">
+        {t("common.findGame")} ›
+      </Link>
+      <PasteBooking max={PASTE_TEXT_MAX} shot={shot} mail={bookMailOpen() ? bookAddress() : null} />
+    </div>
+  );
+  // Resolve async Server Components before returning <main> so no lazy Flight child sits inside a host element
+  // (prevents React 19 replayBeginWork error 418, same guard as /me in tests/rules.test.ts).
+  const header = await Header({});
+  const createScreen = await CreateScreen({
+    heading: t("landing.formTitle"),
+    // Decision C (9 October 2026): one compact chip to the open games, under the headline. It
+    // must not push the form down by more than a line on a phone, so it is a pill, not a card.
+    // "Booked already? Paste it" shares that line as a quiet link (the owner, 11 October 2026),
+    // and opens its box under the line only when tapped.
+    below,
+    prefill: { type: sp.type, capacity: sp.capacity, group: sp.group, venue: sp.venue, date: sp.date, time: sp.time, tz: sp.tz, tg: sp.tg, dc: sp.dc, names: sp.names, src: sp.src, len: sp.len, court: sp.court, cost: sp.cost, total: sp.total, booked: sp.booked, check: sp.check, invite: sp.invite },
+  });
+  const footer = await Footer({ spacious: true, note: t("landing.feedbackHelp") });
   return (
     <>
-      <Header />
+      {header}
       <main className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-2">
-        <CreateScreen
-          heading={t("landing.formTitle")}
-          // Decision C (9 October 2026): one compact chip to the open games, under the headline. It
-          // must not push the form down by more than a line on a phone, so it is a pill, not a card.
-          // "Booked already? Paste it" shares that line as a quiet link (the owner, 11 October 2026),
-          // and opens its box under the line only when tapped.
-          below={
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <Link href="/play" prefetch={false} className="inline-flex min-h-11 items-center text-[0.9375rem] text-court" data-testid="landing-find-game">
-                {t("common.findGame")} ›
-              </Link>
-              <PasteBooking max={PASTE_TEXT_MAX} shot={shot} mail={bookMailOpen() ? bookAddress() : null} />
-            </div>
-          }
-          prefill={{ type: sp.type, capacity: sp.capacity, group: sp.group, venue: sp.venue, date: sp.date, time: sp.time, tz: sp.tz, tg: sp.tg, dc: sp.dc, names: sp.names, src: sp.src, len: sp.len, court: sp.court, cost: sp.cost, total: sp.total, booked: sp.booked, check: sp.check, invite: sp.invite }} />
+        {createScreen}
         <section className="mt-6 grid gap-2">
           {[t("landing.step1"), t("landing.step2"), t("landing.step3")].map((s, i) => (
             <div key={i} className="flex items-center gap-3 px-1 text-sm text-muted">
@@ -84,7 +91,7 @@ async function Home({ searchParams }: { searchParams: Promise<{ type?: string; c
         <section className="mt-8">
         </section>
       </main>
-      <Footer spacious note={t("landing.feedbackHelp")} />
+      {footer}
     </>
   );
 }

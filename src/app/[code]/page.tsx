@@ -896,10 +896,22 @@ async function EventPage({ params, searchParams }: Props) {
     );
   };
 
+  // Resolve async Server Components before returning <main> so no lazy Flight child sits inside a host element
+  // (prevents React 19 replayBeginWork error 418, guarded by tests/rules.test.ts).
+  const header = await Header({});
+  const [matchReelEl, matchNumbersEl, returningEl, filmCardEl, activityFeedEl, footer] = await Promise.all([
+    reel?.kind === "ready" ? MatchReel({ reel: reel.view, code, keptUntil: formatEventDayLong(reel.view.keptUntil, ev.tz, locale) }) : Promise.resolve(null),
+    MatchNumbers({ rows: numbers }),
+    !me && !joinFormHere ? ReturningPlayer({ collapsed: true }) : Promise.resolve(null),
+    ev.type === "match" && !cancelled && !started && canPlayAgain ? FilmCard({ code }) : Promise.resolve(null),
+    ActivityFeed({ items: detail.activity, viewerId: me?.id ?? null }),
+    Footer({ signedInVia: me?.telegramId ? "telegram" : "none" }),
+  ]);
+
   return (
     <>
       <SourceTag source={source} />
-      <Header />
+      {header}
       {/* No scroll anchoring, as on the share page: on Chromium the join grew the hero by "Stay updated" while the
           line-up held the anchor, so the page moved 310 px and the card ended above the screen (15 October 2026).
           Safari has none, so Chromium now does what Safari did. A live night keeps it: AutoRefresh renders it
@@ -1054,7 +1066,7 @@ async function EventPage({ params, searchParams }: Props) {
 
         {/* The reel leads once it is ready: after a filmed match it is what everybody opens the page for (a player,
             24 November 2026: "the reel once ready should probably move up"). */}
-        {reel?.kind === "ready" && <MatchReel reel={reel.view} code={code} keptUntil={formatEventDayLong(reel.view.keptUntil, ev.tz, locale)} />}
+        {matchReelEl}
         {/* "Make a new reel": a reel that plays can be made again by a player of the match or its organiser, in the same
             two weeks (the owner, 26 November 2026: "Erik will redo the reel"). Folded, and directly under the reel it
             replaces (the owner, the same day, of its first place lower down: "makes no sense"). The reel plays until the
@@ -1117,7 +1129,7 @@ async function EventPage({ params, searchParams }: Props) {
             <HighlightsLink code={code} url={ev.highlightsUrl ?? null} canRemove={Boolean(me && ev.highlightsUrl && (ev.highlightsBy === me.id || ev.creatorPlayerId === me.id))} />
           </div>
         )}
-        <MatchNumbers rows={numbers} />
+        {matchNumbersEl}
         {/* After the match the share led with the result card's message here, under the result and the reel. Off for now
             (`SHARE_CARD_AFTER_MATCH`): "Share the game results" under the card does the job (the owner, 26 November 2026). */}
         {over && SHARE_CARD_AFTER_MATCH && shareCard}
@@ -1236,11 +1248,7 @@ async function EventPage({ params, searchParams }: Props) {
             Sign in", which opens the join form and its help: a player seated from another browser needs
             no Join to find the way back in.
           */}
-          {!me && !joinFormHere && (
-            <div data-testid="event-back-in">
-              <ReturningPlayer collapsed />
-            </div>
-          )}
+          {!me && !joinFormHere && <div data-testid="event-back-in">{returningEl}</div>}
           {joinFormHere && <BackInOpener label={t("identity.backInOpen")} doorsOn={Boolean(backIn?.email || backIn?.telegram)} />}
           {/* Back from Telegram: the button lives in the join form, which is closed on load, so the return is read here. */}
           {joinFormHere && backIn?.telegram && <TelegramReturn authUrl={backIn.telegram.authUrl} />}
@@ -1268,7 +1276,7 @@ async function EventPage({ params, searchParams }: Props) {
 
         {/* "Film this match. Get a reel.": before the start, for the match's own players and organiser (the owner's
             screen 1 of the reel flow, 22 November 2026). The four instructions are on /film. */}
-        {ev.type === "match" && !cancelled && !started && canPlayAgain && <FilmCard code={code} />}
+        {filmCardEl}
 
         {viewer.isCreator && (
           <CreatorPanel
@@ -1295,7 +1303,7 @@ async function EventPage({ params, searchParams }: Props) {
           </section>
         )}
 
-        <ActivityFeed items={detail.activity} viewerId={me?.id ?? null} />
+        {activityFeedEl}
 
         {/* For a visitor only: the organiser and the players have "Play again" (the owner, 9 November 2026, one primary). */}
         {(cancelled || over) && !viewer.isCreator && !isMember && (
@@ -1309,7 +1317,7 @@ async function EventPage({ params, searchParams }: Props) {
         )}
       </main>
       {/* "Tell us what should change" is the footer's, on every screen, and opens here in place. */}
-      <Footer signedInVia={me?.telegramId ? "telegram" : "none"} />
+      {footer}
       {autofill && <PasskeyAutofill options={autofill} />}
       <JoinBar
         code={code}
