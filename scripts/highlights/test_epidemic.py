@@ -1,5 +1,5 @@
 """The Epidemic Sound client's pure parts: python3 scripts/highlights/test_epidemic.py"""
-import os, sys
+import json, os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import epidemic as ep
 
@@ -27,6 +27,22 @@ check(ep.first_track([]) == {}, 'empty metadata list')
 check(ep.first_track({'tracks': [{'id': 'a'}]}) == {'id': 'a'}, 'dict with tracks list')
 check(ep.first_track({'id': 'a'}) == {'id': 'a'}, 'flat dict')
 
+# safe_name and preview paths
+check(ep.safe_name('../Night-Run!') == 'night-run', 'safe_name strips traversal and keeps alnum + "-"')
+check(ep.preview_place('/a', 'bounce', 'Scale') == '/a/preview-bounce.m4a', 'paid preview lands in assets root')
+check(ep.preview_place('/a', 'bounce', 'free') == '/a/trial/preview-bounce.m4a', 'free preview lands in trial/')
+try: ep.safe_name('..!!'); ok = False
+except ValueError: ok = True
+check(ok, 'empty safe_name refuses')
+
+# preview_cmd: normal drop, end-clamped drop, drop=None
+cmd1 = ep.preview_cmd('/in.mp3', '/out.m4a', drop=64.8, seconds=10, length=180)
+check(cmd1[cmd1.index('-ss') + 1] == '64.80' and cmd1[cmd1.index('-t') + 1] == '10.00' and 'afade=t=out:st=9.00:d=1.0' in ' '.join(cmd1), cmd1)
+cmd2 = ep.preview_cmd('/in.mp3', '/out.m4a', drop=175.0, seconds=10, length=180)
+check(cmd2[cmd2.index('-ss') + 1] == '170.00', 'late drop clamps so preview stays 10s long')
+cmd3 = ep.preview_cmd('/in.mp3', '/out.m4a', drop=None, seconds=10, length=180)
+check(cmd3[cmd3.index('-ss') + 1] == '0.00', 'None drop starts at 0.00')
+
 # the licence: a Free-plan track never lands where a reel reads it
 check(ep.place('/a', 'Night-Run', 'free') == '/a/trial/kicksmash-music-night-run.mp3', ep.place('/a', 'Night-Run', 'free'))
 check(ep.place('/a', 'nightrun', None) == '/a/trial/kicksmash-music-nightrun.mp3', 'no plan named is the Free plan')
@@ -37,4 +53,40 @@ check(ok, 'a name keeps letters, digits and "-" only')
 try: ep.place('/a', '!!', 'scale'); ok = False
 except ValueError: ok = True
 check(ok, 'an empty name is refused')
+
+# resolve_track: precedence, bounce override, licence guard, loop-length clamp, legacy m4a fallback
+FALLBACK = ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})
+with tempfile.TemporaryDirectory() as d:
+    check(ep.resolve_track('missing', d, FALLBACK, lambda p: (0, 120), lambda p: 180) == FALLBACK, 'missing track uses fallback')
+    check(ep.resolve_track('bounce', d, FALLBACK, lambda p: (0, 120), lambda p: 180) == FALLBACK, 'bounce without .mp3 uses fallback')
+    check(ep.resolve_track('../..', d, FALLBACK, lambda p: (0, 120), lambda p: 180) == FALLBACK, 'bad track name uses fallback')
+
+    # bounce overridden by paid .mp3 without calling beat_fn
+    open(os.path.join(d, 'kicksmash-music-bounce.mp3'), 'wb').close()
+    json.dump({'drop': 64.8, 'bpm': 125.0, 'may_publish': True}, open(os.path.join(d, 'kicksmash-music-bounce.json'), 'w'))
+    calls = []
+    got = ep.resolve_track('bounce', d, FALLBACK, lambda p: calls.append(p) or (1.0, 99.0), lambda p: 190.0)
+    check(got == ('kicksmash-music-bounce.mp3', {'DROP': '64.8', 'BPM': '125.0', 'BARS': '8', 'SECTION': '8'}) and not calls, got)
+
+    # .mp3 preferred over .m4a for same name
+    open(os.path.join(d, 'kicksmash-music-dnb.m4a'), 'wb').close()
+    open(os.path.join(d, 'kicksmash-music-dnb.mp3'), 'wb').close()
+    json.dump({'drop': 22.0, 'bpm': 174.0, 'may_publish': True}, open(os.path.join(d, 'kicksmash-music-dnb.json'), 'w'))
+    check(ep.resolve_track('dnb', d, FALLBACK, lambda p: (0, 120), lambda p: 200.0)[0] == 'kicksmash-music-dnb.mp3', 'paid .mp3 overrides .m4a')
+
+    # may_publish: false is rejected and skipped (falls back to legacy .m4a if present, else FALLBACK)
+    json.dump({'drop': 22.0, 'bpm': 174.0, 'may_publish': False}, open(os.path.join(d, 'kicksmash-music-dnb.json'), 'w'))
+    got_m4a = ep.resolve_track('dnb', d, FALLBACK, lambda p: (9.5, 172.0), lambda p: 90.0)
+    check(got_m4a == ('kicksmash-music-dnb.m4a', {'DROP': '9.5', 'BPM': '172.0', 'BARS': '8'}), 'legacy .m4a calls beat_fn and omits SECTION at <= 120s')
+
+    open(os.path.join(d, 'kicksmash-music-sunrise.mp3'), 'wb').close()
+    json.dump({'drop': 10.0, 'bpm': 120.0, 'may_publish': False}, open(os.path.join(d, 'kicksmash-music-sunrise.json'), 'w'))
+    check(ep.resolve_track('sunrise', d, FALLBACK, lambda p: (0, 120), lambda p: 180.0) == FALLBACK, 'trial-only .mp3 is never resolved')
+
+    # late drop clamps so 8-bar loop fits inside track (at 120 bpm, 8 bars = 16.0 s; on 100 s track max drop <= 83.0)
+    open(os.path.join(d, 'kicksmash-music-bigscreen.mp3'), 'wb').close()
+    json.dump({'drop': 95.0, 'bpm': 120.0, 'may_publish': True}, open(os.path.join(d, 'kicksmash-music-bigscreen.json'), 'w'))
+    got_clamp = ep.resolve_track('bigscreen', d, FALLBACK, lambda p: (0, 120), lambda p: 100.0)
+    check(got_clamp == ('kicksmash-music-bigscreen.mp3', {'DROP': '83.0', 'BPM': '120.0', 'BARS': '8'}), got_clamp)
+
 print('ok', CHECKS, 'checks')

@@ -155,7 +155,8 @@ FASTREEL_SECRET= modal run scripts/highlights/modal/fastreel.py --request req.js
 
 What it needs on the store: `assets/models/` (yolox_s, rtmpose-m, dinov2_small, yunet, sface, kokoro,
 `u2net/birefnet-general-lite`), `assets/fonts/`, `assets/cheers/`, `assets/endcard/feedback.png`, the tracks
-`assets/kicksmash-music-*.m4a`, `gallery/faces.json` (the face templates, gallery.py) and `courts/<place>.json` (the
+`assets/kicksmash-music-*.mp3` / `.m4a` and 10 s previews `assets/preview-*.m4a` (fetched onto the store via
+`modal/epidemic.py`), `gallery/faces.json` (the face templates, gallery.py) and `courts/<place>.json` (the
 court lines of the camera place, court.py). The player's choices are `uploads/<token>/choices.json`. Never in the
 repository: a video, a frame, a face picture, a gallery, a court file of a real place, a `match.json`.
 

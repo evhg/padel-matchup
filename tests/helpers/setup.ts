@@ -47,6 +47,9 @@ delete process.env.RESEND_API_KEY;
 delete process.env.TIKTOK_CLIENT_KEY;
 delete process.env.TIKTOK_CLIENT_SECRET;
 delete process.env.TIKTOK_SHARE;
+// And Epidemic Sound: tests never hit api.epidemicsound.com or inherit EPIDEMIC_PLAN from a shell.
+delete process.env.EPIDEMIC_API_KEY;
+delete process.env.EPIDEMIC_PLAN;
 
 // Files share a worker (`isolate: false`), so one file's environment is the next one's. Whatever a
 // test sets, adds or deletes is undone when the file ends, and a file therefore starts from the same

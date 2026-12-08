@@ -32,8 +32,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   {"teams": [nameA | null, nameB | null], "crowd": bool, "numbers": bool, "music": "bounce" | "dnb" | "bigscreen" |
    "sunrise" | "none", "at": seconds}. teams: the titles of the upload's own match (the first one), null for the
   first names of the pair. crowd false: no cheers. numbers false: no card of numbers (the fast reel has none yet).
-  music: assets/kicksmash-music-<name>.m4a ("bounce": kicksmash-music-warm-bounce.m4a), "none": the match sound only.
-  No file: all on, and "bounce".
+  music: assets/kicksmash-music-<name>.mp3 or .m4a (.mp3 takes precedence; a paid kicksmash-music-bounce.mp3 overrides
+  warm-bounce.m4a), "none": the match sound only. No file: all on, and "bounce".
 
   A player's watch: uploads/<token>/hr.json, {"player": "Ana", "zone": "Asia/Bangkok", "rows": [{"t": "10:24", "bpm": 171}]},
   one value a minute (read from a screenshot of the watch's graph). With the clip times of meta.json ("times": the place
@@ -105,8 +105,8 @@ who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytor
              .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 
 ASSETS = '/vol/assets'
-# The player's track (choices.json): assets/kicksmash-music-<name>.m4a. "bounce" is the first track (36 s, its drop and
-# tempo measured by hand: 7.2 s, 100 a minute); a longer track gets its drop and tempo from `beat_of`.
+# The player's track (choices.json): assets/kicksmash-music-<name>.mp3 (from epidemic.py, preferred) or .m4a.
+# "bounce" defaults to warm-bounce.m4a (36 s, 7.2 s, 100 bpm) unless a paid kicksmash-music-bounce.mp3 is fetched.
 TRACKS = {'bounce': ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})}
 CHOICES = {'teams': [None, None], 'crowd': True, 'numbers': True, 'music': 'bounce'}
 STEPS = ['clips', 'players', 'follow', 'replays', 'opening', 'music', 'finish']
@@ -198,17 +198,16 @@ def beat_of(path):
 
 
 def track_of(name):
-    """The file of a track on the store (.m4a, or .mp3 from epidemic.py) and music.py's settings for it; a track that
-    is not there plays as "bounce"."""
-    f = next((x for x in (f'kicksmash-music-{name}.m4a', f'kicksmash-music-{name}.mp3') if os.path.exists(f'{ASSETS}/{x}')), None)
-    if name == 'bounce' or not f: return TRACKS['bounce']
-    drop, bpm = beat_of(f'{ASSETS}/{f}')
-    side = f'{ASSETS}/{f[:-4]}.json'       # a track from a catalogue (epidemic.py) brings its own beat and best part
-    if os.path.exists(side):
-        m = json.load(open(side)); drop, bpm = (m.get('drop') if m.get('drop') is not None else drop), (m.get('bpm') or bpm)
-    env = {'DROP': str(drop), 'BPM': str(bpm), 'BARS': '8'}
-    if duration(f'{ASSETS}/{f}') > 120: env['SECTION'] = '8'       # a full-length track moves on one section at each hit
-    return f, env
+    """The file of a track on the store (.mp3 from epidemic.py preferred, or .m4a) and music.py's settings for it;
+    a missing or unpublishable track falls back to "bounce" (a paid kicksmash-music-bounce.mp3 overrides warm-bounce.m4a)."""
+    import sys
+    for d in ('/root/hl', HL):
+        if os.path.isdir(d):
+            if d in sys.path: sys.path.remove(d)
+            sys.path.insert(0, d)
+            break
+    import epidemic
+    return epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration)
 
 
 # ---------------------------------------------------------------- step functions
