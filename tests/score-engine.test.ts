@@ -11,4 +11,8 @@ describe("the score engine and match stats", () => {
   it("passes the match stats checks (scripts/highlights/test_stats.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_stats.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
+
+  it("passes the Step 33 point-end benchmark checks (scripts/highlights/test_bench_pointend.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_bench_pointend.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
 });
