@@ -96,7 +96,7 @@ export async function CreateScreen({ heading, below, prefill }: { heading: strin
   const formKey = JSON.stringify(prefill ?? {});
   // A device that has never seen this person shows a name field. Somebody who has played before is
   // looking for their own matches, and the only door was navigating to My matches and knowing to.
-  const returning = me ? null : <ReturningPlayer collapsed />;
+  const returning = me ? null : await ReturningPlayer({ collapsed: true });
   // The passkey above the keyboard in the organiser's own name field (the owner, 28 October 2026): the
   // page's own challenge, no read and no call (src/lib/passkeys/page.ts); null while the kill switch is off.
   const autofill = me ? null : pageSignInOptions();

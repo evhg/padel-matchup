@@ -110,9 +110,15 @@ async function InvitePage({ params, searchParams }: Props) {
       ? (await playersWithEmail(db, slot.invitedEmail)).some((p) => p.id !== me?.id)
       : false;
 
+  const [header, returningDoors, footer] = await Promise.all([
+    Header({ minimal: true }),
+    view === "sign_in_first" ? ReturningPlayer({ bare: true }) : Promise.resolve(null),
+    Footer({}),
+  ]);
+
   return (
     <>
-      <Header minimal />
+      {header}
       <main className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-4 pb-12">
         <section className="card">
           <div className="text-xs font-extrabold uppercase tracking-wider text-faint">{t(ev.type === "match" ? "event.match" : "event.tournament")}</div>
@@ -167,9 +173,7 @@ async function InvitePage({ params, searchParams }: Props) {
             <div data-testid="held-sign-in-first">
               <h2 className="text-xl font-extrabold">{t("invitePage.signInFirst", { name })}</h2>
               <p className="mt-1 text-sm text-muted">{t("invitePage.signInFirstHelp", { name })}</p>
-              <div className="mt-4">
-                <ReturningPlayer bare />
-              </div>
+              <div className="mt-4">{returningDoors}</div>
               <Link href={eventHref} className="btn-ghost mt-4 w-full">
                 {t("invitePage.goToEvent")}
               </Link>
@@ -237,7 +241,7 @@ async function InvitePage({ params, searchParams }: Props) {
           )}
         </section>
       </main>
-      <Footer />
+      {footer}
     </>
   );
 }

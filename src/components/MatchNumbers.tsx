@@ -10,12 +10,12 @@ import { StatTiles, pairName } from "./StatTiles";
  */
 export async function MatchNumbers({ rows }: { rows: ShownStat[] }) {
   if (rows.every((r) => isHealthKind(r.kind))) return null;
-  const t = await getTranslations("stats");
+  const [t, tiles] = await Promise.all([getTranslations("stats"), StatTiles({ rows: rows.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: pairName(r.name, r.partnerName) })) })]);
   return (
     <section className="card" data-testid="match-numbers">
       <h2 className="text-lg font-extrabold">{t("title")}</h2>
       <p className="mt-1 text-xs text-muted">{t("lead")}</p>
-      <StatTiles rows={rows.map((r) => ({ kind: r.kind, value: r.value, margin: r.margin, who: pairName(r.name, r.partnerName) }))} />
+      {tiles}
     </section>
   );
 }

@@ -306,7 +306,7 @@ function asyncJsxInsideHost(source: string, asyncNames: ReadonlySet<string>): st
   return found;
 }
 
-describe("My matches renders no unawaited async Server Component inside a host element", () => {
+describe("core pages render no unawaited async Server Component inside a host element", () => {
   const asyncNames = asyncServerComponentNames();
 
   it("catches an unawaited async component inside <main> and passes when awaited", () => {
@@ -315,7 +315,16 @@ describe("My matches renders no unawaited async Server Component inside a host e
     expect(asyncJsxInsideHost("export default async function P() { const m = await MyMatches(); return <main>{m}</main>; }", asyncNames)).toEqual([]);
   });
 
-  for (const file of ["src/app/me/page.tsx", "src/app/p/[token]/page.tsx", "src/components/MyNumbers.tsx"]) {
+  for (const file of [
+    "src/app/page.tsx",
+    "src/components/CreateScreen.tsx",
+    "src/app/[code]/page.tsx",
+    "src/components/MatchNumbers.tsx",
+    "src/app/[code]/i/[invite]/page.tsx",
+    "src/app/me/page.tsx",
+    "src/app/p/[token]/page.tsx",
+    "src/components/MyNumbers.tsx",
+  ]) {
     it(file, () => {
       expect(asyncJsxInsideHost(readFileSync(root(file), "utf8"), asyncNames)).toEqual([]);
     });
