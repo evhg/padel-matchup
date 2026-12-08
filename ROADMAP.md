@@ -2190,12 +2190,19 @@ linked and four have an email address.
        higher (the near corners, the floor under the camera, the space above the court); a less wide lens alone
        makes it worse. The narration of one set also used up the week's limit of the owner's plan: it costs no API
        money, but it is not free.
-     - **Option 2C and Step 33 benchmarks (7 December 2026):** the owner chose one-iPhone-only Option 2C (suction cup flat
+     - **Option 2C and Step 33 benchmarks (7–8 December 2026):** the owner chose one-iPhone-only Option 2C (suction cup flat
        on the back glass at 2 to 2.5 m standing height, 4K 60 fps 0.5x zoom; extra microphones, clickers and second cameras
        parked for next year; selective narration kept in reserve only for unsure points and weak games; $2.00 full-reel
-       budget cap unchanged). Step 33 is posted on issue #374 for the Mac: add free `near_pair` end-swap and four-player
-       serve-order locks to `score_engine.py`, and benchmark cheaper 4K cropped point-end readers on
-       `test/pointend/truth-44.json` against the 94.6% / $0.058-a-point baseline before picking a production vision host.
+       budget cap unchanged).
+       - **Part 1 (8 December 2026, merged from `mac/score-locks`):** added `END_SWAP` (odd-game end switches and mixed
+         `near_pair` inside a regular game) and `SERVE_ROT` (best-fitting four-player server cycle) to
+         `scripts/highlights/score_engine.py`, wired into CI via `tests/score-engine.test.ts` (`31` score-engine checks,
+         `47` stats checks). Measured on `match6` and `match7`: surfaced 0 misfits on `match6` set 1, 2 end-swap misfits
+         on `match6` set 3, and 2 end-swap plus 3 serve-rotation misfits on `match7` set 1. Proved that structural locks
+         protect game boundaries and server order but leave 86.2% of points (`162 of 188`, about 138 to 155 points in a
+         90-minute match) needing point-winner evidence when 0 winners are read.
+       - **Part 2 (dispatched on issue #374, 8 December 2026):** Mac benchmarks cheaper 4K cropped point-end readers on
+         `test/pointend/truth-44.json` against the 94.6% / $0.058-a-point baseline (paid API spend capped under $2.00).
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
      plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes

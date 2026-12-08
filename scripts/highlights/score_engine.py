@@ -54,7 +54,7 @@ TB_SUPER = int(os.environ.get('TB_SUPER', 10))   # the points of a set that is o
 
 
 def pair(name):
-    if name is None or name == '': return None
+    if name is None or name == '' or isinstance(name, bool): return None
     if isinstance(name, int): return name if name in (0, 1) else None
     n = str(name).strip().lower()
     for i, p in enumerate(PAIR):
