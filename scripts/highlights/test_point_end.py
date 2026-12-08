@@ -1,5 +1,7 @@
 """Tests of point_end.py: the padel rules that turn the referee's three answers into a winner.
 usage: python3 test_point_end.py"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import point_end as pe
 
 CHECKS = 0
