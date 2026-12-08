@@ -18,7 +18,7 @@ Examples:
 import base64, json, modal, os, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HL = os.path.dirname(HERE)
+HL = '/root/hl' if os.path.isdir('/root/hl') else os.path.dirname(HERE)
 if HL not in sys.path:
     sys.path.insert(0, HL)
 
@@ -43,6 +43,7 @@ gpu_img = (modal.Image.debian_slim(python_version='3.11')
            .apt_install('ffmpeg')
            .pip_install(
                'torch',
+               'torchvision',
                'transformers>=4.57.0',
                'accelerate',
                'qwen-vl-utils',
@@ -200,7 +201,7 @@ def eval_gemini(item, model='gemini-3.8-flash', fps=10.0):
         "Use both the video motion, the audio, the overview sheet (for near-side players and reactions), and the sound events.\n"
         "Return strict JSON only."
     )
-    payload = h.gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=fps)
+    payload = h.gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=fps, max_output_tokens=8192)
     url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
     api_key = os.environ['GEMINI_API_KEY'].strip()
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
