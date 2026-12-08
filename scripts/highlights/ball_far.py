@@ -21,8 +21,11 @@ Pure numpy and scipy.ndimage (BSD); ffmpeg reads the film. No GPL or AGPL code.
 
 usage:  track(video, t0, dur, crop=FAR_CROP['match2']) -> {'fps', 't0', 'frames': [{'t', 'ball': (x, y) | None, ...}]}
 """
-import subprocess
+import os, subprocess, sys
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ball_clean as _bc
 
 W, H = 3840, 2160
 # The rows of the far half in the 4K frame: the foot of the far back glass, the foot of the net. match2: the glass foot
@@ -245,17 +248,24 @@ def ball_per_frame(n, tracks):
     return pos
 
 
-def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60, follow=True):
+def track(video, t0, dur, crop=FAR_CROP['match2'], fps=60, follow=True, clean_static=True):
     """The ball in the far half from t0 for dur seconds: one row a frame, in full-frame 4K pixels."""
     frames, times = read(video, t0, dur, crop, fps)
     cands = spots(frames)
+    static_removed = []
+    if clean_static:
+        cands, static_removed = _bc.suppress_static_clusters(cands)
     tracks = link(cands)
-    if follow: tracks = extend(tracks, spots(frames, **LOOSE))
+    if follow:
+        loose = spots(frames, **LOOSE)
+        if clean_static:
+            loose, _ = _bc.suppress_static_clusters(loose)
+        tracks = extend(tracks, loose)
     pos = ball_per_frame(len(frames), tracks)
     x0, y0 = crop[0], crop[1]
     rows = [{'t': round(t, 4), 'ball': (round(p[0] + x0, 1), round(p[1] + y0, 1)) if p else None, 'spots': len(c)}
             for t, p, c in zip(times, pos, cands)]
-    return {'fps': fps, 't0': t0, 'crop': list(crop), 'tracks': len(tracks), 'frames': rows}
+    return {'fps': fps, 't0': t0, 'crop': list(crop), 'tracks': len(tracks), 'static_suppressed': len(static_removed), 'frames': rows}
 
 
 # Events in the track (3 December 2026: the Mac decided bounce-or-glass at the far end from the ball's picture height: a
@@ -313,11 +323,17 @@ def describe(result, far_y, every=3):
     dy = (tail[-1][1] - tail[0][1]) if len(tail) >= 2 else 0.0
     way = 'towards the net (coming back)' if dy > 8 else 'away from the net (towards the far glass)' if dy < -8 else 'with little change in depth'
     head.append(f"First seen {seen[0][0]:.2f} s, last seen {t_last:.2f} s at x {x_last:.0f}, y {y_last:.0f}, moving {way} in its last 0.25 s.")
-    for kind, t, x, y in events([(r['t'], r['ball']) for r in result['frames']]):
+    frame_pairs = [(r['t'], r['ball']) for r in result['frames']]
+    ev = events(frame_pairs)
+    bounce_ts = [e[1] for e in ev if e[0] == 'bounce']
+    for kind, t, x, y in ev:
         if kind == 'bounce':
             where = 'at the net' if abs(y - net) <= 20 else f'{y - glass:+.0f} px from the foot of the far back glass (+ is in front of it)'
             head.append(f"Event: a FLOOR BOUNCE (the picture height turns down then up) at {t:.2f} s, x {x:.0f}, y {y:.0f}: {where}.")
         else:
             head.append(f"Event: a sudden change of speed or direction at {t:.2f} s, x {x:.0f}, y {y:.0f} (a hit, a touch, the glass or the net).")
+    for rb in _bc.recover_glass_foot_bounces(frame_pairs, glass_y=glass):
+        if all(abs(rb['t'] - bt) > 0.12 for bt in bounce_ts):
+            head.append(f"Event: RECOVERED GLASS-FOOT TURN ({rb['call']}, {rb['gap_frames']}-frame gap) at {rb['t']:.2f} s, x {rb['x']:.0f}, y {rb['y']:.0f}: {rb['dist_from_glass_px']:+.0f} px from the foot of the far back glass.")
     rows = [f"t={r['t']:.2f} " + (f"x={r['ball'][0]:.0f} y={r['ball'][1]:.0f}" if r['ball'] else 'none') for r in result['frames'][::every]]
     return '\n'.join(head + rows)
