@@ -18,7 +18,7 @@ Examples:
 import base64, json, modal, os, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HL = os.path.dirname(HERE)
+HL = '/root/hl' if os.path.isdir('/root/hl') else os.path.dirname(HERE)
 if HL not in sys.path:
     sys.path.insert(0, HL)
 
@@ -31,18 +31,20 @@ hf_vol = modal.Volume.from_name('kicksmash-hf-cache', create_if_missing=True)
 ROTEO_SECRET = modal.Secret.from_name('roteo-secret')
 GEMINI_SECRET = modal.Secret.from_name('gemini-secret')
 
+LOCAL_HL = os.path.dirname(HERE)
 img = (modal.Image.debian_slim(python_version='3.11')
        .apt_install('ffmpeg')
        .pip_install('numpy==2.1.3', 'pillow==11.0.0', 'anthropic')
-       .add_local_file(f'{HL}/serve_reader.py', '/root/hl/serve_reader.py')
-       .add_local_file(f'{HL}/point_reader.py', '/root/hl/point_reader.py')
-       .add_local_file(f'{HL}/point_end.py', '/root/hl/point_end.py')
-       .add_local_file(f'{HL}/bench_pointend_helpers.py', '/root/hl/bench_pointend_helpers.py'))
+       .add_local_file(f'{LOCAL_HL}/serve_reader.py', '/root/hl/serve_reader.py')
+       .add_local_file(f'{LOCAL_HL}/point_reader.py', '/root/hl/point_reader.py')
+       .add_local_file(f'{LOCAL_HL}/point_end.py', '/root/hl/point_end.py')
+       .add_local_file(f'{LOCAL_HL}/bench_pointend_helpers.py', '/root/hl/bench_pointend_helpers.py'))
 
 gpu_img = (modal.Image.debian_slim(python_version='3.11')
            .apt_install('ffmpeg')
            .pip_install(
                'torch',
+               'torchvision',
                'transformers>=4.57.0',
                'accelerate',
                'qwen-vl-utils',
@@ -51,10 +53,10 @@ gpu_img = (modal.Image.debian_slim(python_version='3.11')
                'hf-transfer',
            )
            .env({'HF_HOME': '/hf', 'HF_HUB_ENABLE_HF_TRANSFER': '1'})
-           .add_local_file(f'{HL}/serve_reader.py', '/root/hl/serve_reader.py')
-           .add_local_file(f'{HL}/point_reader.py', '/root/hl/point_reader.py')
-           .add_local_file(f'{HL}/point_end.py', '/root/hl/point_end.py')
-           .add_local_file(f'{HL}/bench_pointend_helpers.py', '/root/hl/bench_pointend_helpers.py'))
+           .add_local_file(f'{LOCAL_HL}/serve_reader.py', '/root/hl/serve_reader.py')
+           .add_local_file(f'{LOCAL_HL}/point_reader.py', '/root/hl/point_reader.py')
+           .add_local_file(f'{LOCAL_HL}/point_end.py', '/root/hl/point_end.py')
+           .add_local_file(f'{LOCAL_HL}/bench_pointend_helpers.py', '/root/hl/bench_pointend_helpers.py'))
 
 T0 = bh.T0
 VIDEO = bh.VIDEO
@@ -200,7 +202,7 @@ def eval_gemini(item, model='gemini-3.8-flash', fps=10.0):
         "Use both the video motion, the audio, the overview sheet (for near-side players and reactions), and the sound events.\n"
         "Return strict JSON only."
     )
-    payload = h.gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=fps)
+    payload = h.gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=fps, max_output_tokens=8192)
     url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
     api_key = os.environ['GEMINI_API_KEY'].strip()
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
