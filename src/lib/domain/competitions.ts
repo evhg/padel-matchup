@@ -359,6 +359,16 @@ export function withdrawRefusal(c: Pick<Competition, "endsOn" | "tz">, category:
 export const enterShown = (c: Pick<Competition, "status">, category: Pick<CompetitionCategory, "id" | "drawStatus">, mine: readonly Pick<CompetitionPair, "categoryId" | "status">[]): boolean =>
   c.status === "open" && category.drawStatus === "none" && !mine.some((e) => e.categoryId === category.id && e.status !== "withdrawn");
 
+export type DeskSection = "entries" | "courts" | "draw";
+
+/**
+ * The order of the organiser's desk: while entries are open the roster leads; once entries close,
+ * the draw settings and courts move above the pairs so the organiser is not scrolling past the full
+ * field to make or publish the draw.
+ */
+export const manageDeskOrder = (status: CompetitionStatus): readonly DeskSection[] =>
+  status === "open" ? ["entries", "courts", "draw"] : ["draw", "courts", "entries"];
+
 export async function withdrawPair(db: Db, input: { pairId: string; actorPlayerId: string; now?: Date; /** The account goes: every entry leaves, whatever the state. */ always?: boolean }): Promise<Withdrawn> {
   const { pair, competition } = await loadPair(db, input.pairId);
   const mine = pair.p1PlayerId === input.actorPlayerId || pair.p2PlayerId === input.actorPlayerId;

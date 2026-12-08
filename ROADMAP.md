@@ -2379,10 +2379,10 @@ the player, and invite them to try it.
    by `tests/security.test.ts`: every operator route checks the token first, and `kicksmash` can use
    every table. Still open on 11 October 2026: production has 21 player records, and the app still
    connects as `postgres` (`pg_stat_activity`).
-2. **The desk's order after entries close.** Still open on 11 October 2026: the manage page shows the
-   entries, then the courts, then each category's draw settings, whatever the entries' status. The
-   strip at the top (`WeekendStrip`) links to each part, but once entries close the draw's settings
-   still belong above the pairs.
+2. **The desk's order after entries close: closed on 8 December 2026.** `manageDeskOrder` in
+   `src/lib/domain/competitions.ts` keeps entries first while open (`entries`, `courts`, `draw`) and
+   moves the draw settings and courts above the pairs once entries close (`draw`, `courts`, `entries`)
+   on `src/app/t/[slug]/manage/page.tsx`. Proven in `tests/competitions.test.ts` and `e2e/tournament.mjs`.
 3. **React error 418 on My matches.** Open on 11 October 2026. When hydration starts before the page's
    rows arrive, React replays the suspended `<main>`, meets the "My matches" `<h1>`, throws 418 and
    renders the page again in the browser. The screen comes out right, so nobody sees it, but the page

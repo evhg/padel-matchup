@@ -11,6 +11,7 @@ import {
   enterShown,
   entriesOf,
   listOpenCompetitions,
+  manageDeskOrder,
   pairByClaimToken,
   removeCategory,
   setCompetitionStatus,
@@ -212,5 +213,10 @@ describe("a pair leaves only while its category is still being played", () => {
     expect(enterShown({ status: "open" }, cat, [{ categoryId: "gold", status: "waiting" }])).toBe(false);
     expect(enterShown({ status: "open" }, cat, [{ categoryId: "silver", status: "entered" }])).toBe(true);
     expect(enterShown({ status: "closed" }, cat, [])).toBe(false);
+  });
+
+  it("keeps entries first while open and moves draw settings above pairs once entries close", () => {
+    expect(manageDeskOrder("open")).toEqual(["entries", "courts", "draw"]);
+    expect(manageDeskOrder("closed")).toEqual(["draw", "courts", "entries"]);
   });
 });

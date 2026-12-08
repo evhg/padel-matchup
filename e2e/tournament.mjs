@@ -139,6 +139,10 @@ try {
   await cal.reload();
   const goldNow = await category(cal, "Gold").innerText();
   check("Cal and Dee moved up into the field", goldNow.includes("Cal & Dee") && !goldNow.toLowerCase().includes("waiting list") && (await cal.getByTestId("my-entries").innerText()).includes("You are in Gold."));
+  const above = async (a, b) => ((await a.boundingBox())?.y ?? 1e9) < ((await b.boundingBox())?.y ?? -1);
+  // While entries are open, the roster sits above the draw settings.
+  const goldControls = org.locator('[data-testid^="draw-controls-"]').filter({ hasText: "Draw settings · Gold" }); // "Golden point" sits in every card
+  check("while entries are open, entries sit above the draw settings", await above(gold, goldControls));
   await shot(org, "tournament-manage-full");
 
   // 8. Entries closed: the chip says so and the doors are gone.
@@ -153,7 +157,8 @@ try {
 
   // 9. The draw for Gold: groups of four, the top two through, made from the desk and looked at before anyone sees it.
   await org.reload();
-  const controls = org.locator('[data-testid^="draw-controls-"]').filter({ hasText: "Draw settings · Gold" }); // "Golden point" sits in every card
+  const controls = org.locator('[data-testid^="draw-controls-"]').filter({ hasText: "Draw settings · Gold" });
+  check("once entries close, the draw settings move above the pairs", await above(controls, gold));
   await controls.getByRole("button", { name: "Make the draw" }).click();
   await controls.getByRole("button", { name: "Publish the draw" }).waitFor({ timeout: 20000 });
   check("the draw is made and waits for publication", (await low(controls)).includes("draw made") && (await org.getByTestId("group-A").count()) === 1 && (await org.getByTestId("group-B").count()) === 1);
@@ -169,7 +174,6 @@ try {
 
   // 10. Cal's own matches come first on his page, each with its form; a score outside the rule is refused by name.
   const myMatches = cal.getByTestId("my-matches");
-  const above = async (a, b) => ((await a.boundingBox())?.y ?? 1e9) < ((await b.boundingBox())?.y ?? -1);
   check("Your matches lists Cal's three group matches, above the categories", (await myMatches.locator('[data-testid^="my-match-"]').count()) === 3 && (await above(myMatches, category(cal, "Gold"))));
   check("Cal sees a score form under his three group matches and nobody else's", (await cal.locator('[data-testid^="score-"]').count()) === 3 && (await myMatches.locator('[data-testid^="score-"]').count()) === 3);
   const myForm = cal.locator('[data-testid^="score-"]').first();
