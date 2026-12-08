@@ -1,6 +1,7 @@
 """Tests of links.py: which pasted links the reel host can download, and from where.
 usage: python3 test_links.py"""
-import io, json
+import io, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import links as L
 
 CHECKS = 0

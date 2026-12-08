@@ -1,4 +1,6 @@
 """Tests of stamp.py (the wall clock of a reel). usage: python3 test_stamp.py"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stamp
 
 CHECKS = 0
