@@ -9,12 +9,12 @@ import { StatTiles } from "./StatTiles";
 export async function MyNumbers({ db, playerId }: { db: Db; playerId: string }) {
   const rows = await playerNumbers(db, playerId);
   if (rows.length === 0) return null;
-  const t = await getTranslations("stats");
+  const [t, tiles] = await Promise.all([getTranslations("stats"), StatTiles({ rows: bestsOf(rows).slice(0, 3).map((r) => ({ kind: r.kind, value: r.value, margin: r.margin })) })]);
   return (
     <section className="card" data-testid="my-numbers">
       <h2 className="text-lg font-extrabold">{t("mineTitle")}</h2>
       <p className="mt-1 text-xs text-muted">{t("mineLead")}</p>
-      <StatTiles rows={bestsOf(rows).slice(0, 3).map((r) => ({ kind: r.kind, value: r.value, margin: r.margin }))} />
+      {tiles}
       <Link href="/me/stats" prefetch={false} className="link mt-3 inline-block text-sm" data-testid="my-stats-link">
         {t("mineAll")}
       </Link>

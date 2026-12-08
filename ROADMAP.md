@@ -2383,15 +2383,21 @@ the player, and invite them to try it.
    `src/lib/domain/competitions.ts` keeps entries first while open (`entries`, `courts`, `draw`) and
    moves the draw settings and courts above the pairs once entries close (`draw`, `courts`, `entries`)
    on `src/app/t/[slug]/manage/page.tsx`. Proven in `tests/competitions.test.ts` and `e2e/tournament.mjs`.
-3. **React error 418 on My matches.** Open on 11 October 2026. When hydration starts before the page's
-   rows arrive, React replays the suspended `<main>`, meets the "My matches" `<h1>`, throws 418 and
-   renders the page again in the browser. The screen comes out right, so nobody sees it, but the page
-   renders twice. Each page now gives the browser only its own messages (`withClientMessages`), which
-   cuts the HTML before `/me` can hydrate from 176,867 to 60,377 bytes in English. That makes the race
-   rarer. It does not remove it: a proxy that sends the first 30,000 bytes of the document, waits
-   1.5 s and then trickles the rest still gives 418 on both builds (main 3 in 20 loads, the lean build
-   1 in 15). Start the root cause there, at the `<h1>` under `<main>` on `/me`. Do not relax a browser
-   check that already reads order from the elements (`headingOrder` in `e2e/core.mjs`).
+3. **React error 418 on My matches: closed on 8 December 2026.** Opened on 11 October 2026. Root cause
+   in React 19 (`react-dom-client`, `replayBeginWork` + `unwindInterruptedWork` on `HostComponent`
+   tag 5): `MePage` returned unawaited async Server Components (`MyMatches`, `MySettings`,
+   `SameNameCard`, `MomentsStrip`, `MyNumbers`, `NoticeInbox`, `CoachCard`) directly inside `<main>`
+   and `<div data-testid="me-settings-body">`, which Flight serialized as lazy `"$L…"` children in
+   their parent host elements' arrays. Because `MyMatches` finished last, its Flight row arrived after
+   `<header>` and `<main>`; when hydration entered `<main>` before `MyMatches` arrived, `<main>`
+   claimed `<main>`, moved `nextHydratableInstance` to `<h1>My matches</h1>`, suspended on `"$L1f"`,
+   and replayed `<main>` without resetting `nextHydratableInstance` — matching `<main>` against `<h1>`
+   and throwing React error 418 (reproduced deterministically when pausing the HTML stream right before
+   `MyMatches`'s Flight chunk). Fixed by awaiting async Server Components before returning host
+   elements in `src/app/me/page.tsx`, `src/app/p/[token]/page.tsx`, and `src/components/MyNumbers.tsx`,
+   and guarded by an AST check in `tests/rules.test.ts` (0/18 hydration errors across every Flight
+   chunk split and slow-trickle proxy test, cold and warm cache; `headingOrder` in `e2e/core.mjs`
+   kept as-is).
 4. **Four more ways to bring in a booked court: not built.** The owner asked "Some other ideas?" on
    11 October 2026, and a session named four. None is built, and none is decided. To build one is
    the owner's decision.

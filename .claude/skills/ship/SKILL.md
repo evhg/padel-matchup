@@ -426,8 +426,13 @@ learning can be a test, a gate step or a script, make it one and put the story i
   the CI browser (`playwright install chromium-headless-shell` into a scratch `PLAYWRIGHT_BROWSERS_PATH`)
   and four busy loops on the CPU, then load a signed-in `/me` in fresh contexts: 1 to 2 in 50. On
   demand: a proxy in front of `next start` that sends the first 30,000 bytes of the document, waits
-  1.5 s and trickles the rest. The lean messages below made the window smaller, not gone: that proxy
-  still gives 418 on both builds. It stays open (ROADMAP.md, "Open, small"); never call it fixed.
+  1.5 s and trickles the rest — or pauses right before `MyMatches`'s Flight chunk. Fixed on 8 December
+  2026: React 19's `replayBeginWork` on a suspended `HostComponent` (`<main>`) does not reset
+  `nextHydratableInstance` when an unawaited async Server Component (`MyMatches`) sits directly inside
+  `<main>` as a lazy `"$L…"` Flight child; awaiting async Server Components before returning host
+  elements in `src/app/me/page.tsx`, `src/app/p/[token]/page.tsx`, and `src/components/MyNumbers.tsx`
+  removed the 418 across every Flight chunk split and trickle test, and `tests/rules.test.ts` guards
+  against regressions. Still read order from the elements (`headingOrder`), never from `page.content()`.
 - **A picture in a message is checked where it will be read from.** The thank-you for a shipped note can
   carry a picture of the change (`publicImage`, a file in `public/built/`). The desk refuses the picture
   until the file answers on the live site (`picture_not_live`), because the link goes to a person: a
