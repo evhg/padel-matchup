@@ -53,20 +53,20 @@ async function MePage({ searchParams }: Props) {
     // Most people arriving here signed out have played before (another phone, another browser):
     // the way back comes first, the first-time path second.
     const returning = canRestore();
+    // Resolve async Server Components before returning host elements (<main>, <section>): in React 19,
+    // a host element that suspends on a lazy Flight child replays without resetting nextHydratableInstance
+    // and throws React error 418.
+    const [header, returningCard, footer] = await Promise.all([Header({ minimal: true }), returning ? ReturningPlayer({}) : Promise.resolve(null), Footer({})]);
     return (
       <>
-        <Header minimal />
+        {header}
         <main className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-2">
           <h1 className="text-3xl font-extrabold tracking-tight">{t("me.title")}</h1>
           {note === "invalid" && <p className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-danger">{t("telegram.invalid")}</p>}
-          {returning && (
-            <section className="card">
-              <ReturningPlayer />
-            </section>
-          )}
+          {returningCard && <section className="card">{returningCard}</section>}
           <NameGate title={t("me.firstTimeTitle")} autoFocus={!returning} />
         </main>
-        <Footer />
+        {footer}
       </>
     );
   }
@@ -82,7 +82,7 @@ async function MePage({ searchParams }: Props) {
   // The inbox goes first while it has new notices: the header's bell ("2 new updates") lands on it, and
   // nobody reads the count as a count of matches (the owner, 12 October 2026). Read once, here.
   const inbox = await inboxOf(db, me.id);
-  const inboxCard = <NoticeInbox inbox={inbox} />;
+  const inboxCard = await NoticeInbox({ inbox });
   // "Phones that remember you" (DECIDING rule 39): one read down `passkeys_player_idx`, then a label, two
   // dates and an opaque handle each; the credential id never leaves the server. This browser may save
   // one, and remove one, unless its session came in by name. With no passkey yet, the offer is the
@@ -100,22 +100,34 @@ async function MePage({ searchParams }: Props) {
   // holds, and while the deployment keeps keys the switch shows with no phone too, so the player can always object.
   const byNameOnly = await nameOnly(me);
   const proofDoors: ProofDoors = emailEnabled() && telegramBotId() ? "both" : emailEnabled() ? "email" : telegramBotId() ? "telegram" : "other";
+  // Resolve every async Server Component before returning <main> so no lazy Flight reference ($L…) sits
+  // inside a host element's children: when hydration met <main> before MyMatches's Flight row arrived,
+  // React 19 replayed <main> without resetting nextHydratableInstance, met <h1> and threw error 418.
+  // Sequential to keep the pooler free of pipelined bursts (rule 8).
+  const header = await Header({ current: "play" });
+  const coachCard = asCoach ? await CoachCard({ db, coach: asCoach.coach }) : null;
+  const myMatches = await MyMatches({ player: me, first: inbox.unread > 0 ? inboxCard : null });
+  const sameNameCard = await SameNameCard({ db, player: me });
+  const momentsStrip = await MomentsStrip({ db, playerId: me.id });
+  const myNumbers = await MyNumbers({ db, playerId: me.id });
+  const mySettings = await MySettings({ player: me, personalToken: token, hasMatches, signOut: true });
+  const footer = await Footer({ signedInVia: me.telegramId ? "telegram" : "none", shipped: showsShipped(shipped) ? shipped : undefined });
   return (
     <>
       {/* The doors belong here too: this screen used to be a room with only the logo to leave by, so a coach who landed on it lost their book. */}
-      <Header current="play" />
+      {header}
       <main className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 pt-2">
         {note === "linked" && <p className="rounded-2xl bg-ok-soft px-4 py-3 text-sm font-semibold text-ok">✓ {t("telegram.justLinked")}</p>}
         {note === "invalid" && <p className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-danger">{t("telegram.invalid")}</p>}
-        {asCoach && <CoachCard db={db} coach={asCoach.coach} />}
-        <MyMatches player={me} first={inbox.unread > 0 ? inboxCard : null} />
+        {coachCard}
+        {myMatches}
         {inbox.unread === 0 && inboxCard}
-        <SameNameCard db={db} player={me} />
+        {sameNameCard}
         {/* The card stays mounted with `offer` false once the record has a passkey, so the save's own
             confirmation outlives the render that the action's cookie change brings. */}
         {canSavePasskey && <RememberPhone offer={phones.length === 0} where="me" />}
-        <MomentsStrip db={db} playerId={me.id} />
-        <MyNumbers db={db} playerId={me.id} />
+        {momentsStrip}
+        {myNumbers}
         {/* The screen is the inbox, the matches and "New match"; everything you set is behind one line, in the
             order it always had (the owner, 9 November 2026: "Tidy both"). `e2e/player-states.mjs` reads that
             order inside the fold. Open on the way back from Telegram, whose sign-in lives in here. */}
@@ -159,13 +171,13 @@ async function MePage({ searchParams }: Props) {
         {/* No "do you coach?" here, and no door for a club or an organiser either. This screen is a
             player's matches; the stakeholders have their own front doors on the landing page, and
             asking a player to become something else is not what they came for. */}
-        <MySettings player={me} personalToken={token} hasMatches={hasMatches} signOut />
+        {mySettings}
         {/* Last on the page, always: the one action that cannot be undone. */}
         <DeleteAccount byName={byNameOnly ? proofDoors : null} />
           </div>
         </details>
       </main>
-      <Footer signedInVia={me.telegramId ? "telegram" : "none"} shipped={showsShipped(shipped) ? shipped : undefined} />
+      {footer}
     </>
   );
 }

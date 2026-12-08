@@ -37,19 +37,26 @@ async function PersonalPage({ params, searchParams }: { params: Promise<{ token:
   // identity, and through the hand-off route, which sets the cookie and redirects on, when it does not. No client step either way.
   const next = safeNext(sp.next);
   if (next) redirect(sessionId === player.id ? next : `/p/${token}/go?next=${encodeURIComponent(next)}`);
+  const hasMatches = await playerHasEvents(db, player.id);
+  // Same React 19 hydration guard as /me: resolve async Server Components before returning <main> so
+  // no lazy Flight child sits inside a host element.
+  const header = await Header({ minimal: true });
+  const myMatches = await MyMatches({ player });
+  const mySettings = await MySettings({ player, personalToken: token, hasMatches });
+  const footer = await Footer({});
   return (
     <>
-      <Header minimal />
+      {header}
       <AdoptToken token={token} needsCookie={sessionId !== player.id} />
       <main className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 pt-2">
-        <MyMatches player={player} />
+        {myMatches}
         {/* Settings and the delete button came with MyMatches until they were lifted out of it. They
             belong on the page somebody reaches by their own link, so they are here, in the order the
             rest of the app uses: what you read, then what you set, then the one thing you cannot undo. */}
-        <MySettings player={player} personalToken={token} hasMatches={await playerHasEvents(db, player.id)} />
+        {mySettings}
         <DeleteAccount />
       </main>
-      <Footer />
+      {footer}
     </>
   );
 }

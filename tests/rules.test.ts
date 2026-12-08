@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db";
@@ -262,4 +263,61 @@ describe("the browser code runs on Safari 15", () => {
     }
     expect(offenders).toEqual([]);
   });
+});
+
+/**
+ * React error 418 on /me (closed on 8 December 2026): in React 19, when a host element (<main>,
+ * <section>, <div>) directly holds an unawaited async Server Component as a JSX child, Flight emits
+ * a lazy element ("$L…") inside that host element's children array. If hydration reaches <main>
+ * before that Flight row arrives (MyMatches always finished last), <main> suspends and React's
+ * replayBeginWork replays <main> without resetting nextHydratableInstance — meeting <h1> and
+ * throwing error 418. Resolving async Server Components before returning host elements keeps the
+ * whole subtree in one Flight chunk with zero lazy children inside <main>.
+ */
+function asyncServerComponentNames(): Set<string> {
+  const names = new Set<string>();
+  for (const file of sourceFiles(root("src/components"))) {
+    const text = readFileSync(file, "utf8");
+    for (const m of text.matchAll(/\bexport\s+async\s+function\s+([A-Z]\w*)\b/g)) names.add(m[1]);
+  }
+  return names;
+}
+
+function asyncJsxInsideHost(source: string, asyncNames: ReadonlySet<string>): string[] {
+  const sf = ts.createSourceFile("check.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found: string[] = [];
+  const tagOf = (tag: ts.JsxTagNameExpression): string | null => (ts.isIdentifier(tag) ? tag.text : null);
+  const visit = (node: ts.Node, inHost: boolean) => {
+    if (ts.isJsxElement(node)) {
+      const name = tagOf(node.openingElement.tagName);
+      if (inHost && name && asyncNames.has(name)) found.push(name);
+      const isHost = Boolean(name && /^[a-z]/.test(name));
+      for (const child of node.children) visit(child, inHost || isHost);
+      return;
+    }
+    if (ts.isJsxSelfClosingElement(node)) {
+      const name = tagOf(node.tagName);
+      if (inHost && name && asyncNames.has(name)) found.push(name);
+      return;
+    }
+    ts.forEachChild(node, (c) => visit(c, inHost));
+  };
+  visit(sf, false);
+  return found;
+}
+
+describe("My matches renders no unawaited async Server Component inside a host element", () => {
+  const asyncNames = asyncServerComponentNames();
+
+  it("catches an unawaited async component inside <main> and passes when awaited", () => {
+    expect(asyncNames.has("MyMatches")).toBe(true);
+    expect(asyncJsxInsideHost("export default async function P() { return <main><MyMatches /></main>; }", asyncNames)).toEqual(["MyMatches"]);
+    expect(asyncJsxInsideHost("export default async function P() { const m = await MyMatches(); return <main>{m}</main>; }", asyncNames)).toEqual([]);
+  });
+
+  for (const file of ["src/app/me/page.tsx", "src/app/p/[token]/page.tsx", "src/components/MyNumbers.tsx"]) {
+    it(file, () => {
+      expect(asyncJsxInsideHost(readFileSync(root(file), "utf8"), asyncNames)).toEqual([]);
+    });
+  }
 });
