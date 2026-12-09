@@ -698,6 +698,30 @@ def _load(f):
     return cv2.resize(img, (W0, H0), interpolation=cv2.INTER_AREA) if img.shape[:2] != (H0, W0) else img
 
 
+def _majority_consensus(part_keys, max_spread=MAX_SPREAD / 2.0):
+    """Return sorted indices of a strict majority of parts whose 6 court key points pairwise agree within max_spread."""
+    total = len(part_keys)
+    if total < 3:
+        return []
+    valid = [(i, k) for i, k in part_keys if k is not None]
+    if len(valid) * 2 <= total:
+        return []
+    best = []
+    best_spread = float('inf')
+    for _, ki in valid:
+        grp = [(j, kj) for j, kj in valid if float(np.abs(kj - ki).max()) <= max_spread]
+        if len(grp) * 2 <= total:
+            continue
+        pair_max = max(
+            (float(np.abs(a - b).max()) for p, (_, a) in enumerate(grp) for _, b in grp[p + 1:]),
+            default=0.0,
+        )
+        if pair_max <= max_spread and (len(grp) > len(best) or (len(grp) == len(best) and pair_max < best_spread)):
+            best = [j for j, _ in grp]
+            best_spread = pair_max
+    return sorted(best)
+
+
 def find_court(frames, parts=3, per_part=15):
     """frames: pictures of one film in its order (paths or BGR arrays, any size of 16:9). Each part of the film gives
     a background (the median of up to per_part of its frames, so the players vanish) and a court; the court of the
@@ -735,9 +759,39 @@ def find_court(frames, parts=3, per_part=15):
     spread = None
     if oks and whole.get('camera') is not None:
         spread = max(float(np.abs(key_points(r['camera'])[:6] - key_points(whole['camera'])[:6]).max()) for r in oks)
+    consensus_parts = None
+    consensus_spread = None
+    if (
+        moved <= MOVED_PX
+        and changed >= MIN_MATCH
+        and len(groups) >= 3
+        and (not whole['ok'] or (spread is not None and spread > MAX_SPREAD))
+    ):
+        cons_limit = MAX_SPREAD / 2.0
+        part_keys = [
+            (i, key_points(r['camera'])[:6] if r.get('ok') and r.get('camera') is not None else None)
+            for i, r in enumerate(res)
+        ]
+        cluster = _majority_consensus(part_keys, max_spread=cons_limit)
+        if cluster:
+            c_idx = sorted({int(i) for p in cluster for i in pick(groups[p]) if int(i) in imgs})
+            c_idx = c_idx[:: max(1, len(c_idx) // 25)]
+            cons = solve(background([imgs[i] for i in c_idx])) if c_idx else dict(ok=False, camera=None)
+            if cons.get('ok') and cons.get('camera') is not None:
+                c_spread = max(
+                    float(np.abs(key_points(res[p]['camera'])[:6] - key_points(cons['camera'])[:6]).max())
+                    for p in cluster
+                )
+                if c_spread <= cons_limit:
+                    whole = cons
+                    spread = c_spread
+                    consensus_parts = cluster
+                    consensus_spread = round(c_spread, 1)
     report = dict(status='not_sure', reason=None, detail='', confidence=0.0, checks=whole.get('checks'),
                   parts=part_info, moved_px=round(moved, 1), picture_match=round(changed, 2),
                   lines_moved_px=round(lines_moved, 1), spread_px=None if spread is None else round(spread, 1))
+    if consensus_parts is not None:
+        report.update(consensus_parts=consensus_parts, consensus_spread_px=consensus_spread)
     if moved > MOVED_PX or changed < MIN_MATCH:
         report.update(reason='moved', detail=f'the picture moved {moved:.0f} px between parts of the film' if moved > MOVED_PX
                       else f'the parts of the film do not show the same picture (match {changed:.2f})')

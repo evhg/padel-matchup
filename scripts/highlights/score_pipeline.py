@@ -117,6 +117,30 @@ def _enrich_jobs(jobs, reader_rows, max_sheets=10):
     return out
 
 
+def _load_prior_tried_ts(work_dir):
+    """Return sorted serve_t values already attempted by 4K escalation without API failure."""
+    esc = runner._read_json(os.path.join(work_dir, 'escalation-run.json'))
+    if not isinstance(esc, dict):
+        return []
+    out = set()
+    for t in esc.get('tried_ts') or []:
+        try:
+            out.add(round(float(t), 3))
+        except (TypeError, ValueError):
+            pass
+    for row in esc.get('rows') or []:
+        if not isinstance(row, dict):
+            continue
+        st = row.get('serve_t')
+        if st is None or not row.get('provider') or row.get('failures'):
+            continue
+        try:
+            out.add(round(float(st), 3))
+        except (TypeError, ValueError):
+            pass
+    return sorted(out)
+
+
 def run_two_wave_escalation(
     work_dir,
     video,
@@ -133,6 +157,7 @@ def run_two_wave_escalation(
     reserve_usd=0.15,
     batch_size=4,
     max_waves=8,
+    skip_prior=True,
 ):
     """Run zero-API pre-pass repair + selective 4K escalation + score_engine recount + score-sets.json build.
 
@@ -176,6 +201,7 @@ def run_two_wave_escalation(
 
     # Reserve Modal compute inside total $2.00 cap so API + compute stays <= budget_usd.
     api_left = round(max(0.0, float(budget_usd) - float(modal_compute_usd) - float(already_spent_usd)), 4)
+    prior_tried = _load_prior_tried_ts(work_dir) if skip_prior else []
 
     first = runner.run_work_dir(
         work_dir=work_dir,
@@ -186,7 +212,7 @@ def run_two_wave_escalation(
     )
     full_plan = first['bundle']['escalation_plan']
     w1_mode = 'bottleneck' if wave_mode == 'adaptive' else ('full' if wave_mode == 'full' else 'deciders')
-    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, batch_size=batch_size) if engine_doc else full_plan
+    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, exclude_ts=prior_tried or None, batch_size=batch_size) if engine_doc else full_plan
 
     reserve_eff = float(er.RESERVE_USD if wave_mode == 'full' else reserve_usd)
     jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
@@ -207,6 +233,7 @@ def run_two_wave_escalation(
             'wave_mode': wave_mode,
             'max_sheets': int(max_sheets),
             'reserve_usd': round(reserve_eff, 4),
+            'prior_tried_count': len(prior_tried),
             'prepass': prepass,
             'planned': len(wave1_plan.get('selected') or []),
             'jobs': len(jobs_w1),
@@ -245,7 +272,7 @@ def run_two_wave_escalation(
     spent_total = float(res1['spent_usd'])
     all_esc_rows = list(res1['rows'])
     all_skipped = list(skipped_w1)
-    read_ts = [float(j['serve_t']) for j in jobs_w1[: res1['read']]]
+    read_ts = list(prior_tried) + [float(j['serve_t']) for j in jobs_w1[: res1['read']]]
 
     mid = runner.run_work_dir(
         work_dir=work_dir,
@@ -345,8 +372,16 @@ def run_two_wave_escalation(
 
     total_cost = round(float(modal_compute_usd) + float(already_spent_usd) + spent_total, 4)
     w1_summ = er.summary(res1, skipped_w1, wave1_plan)
+    new_tried = [
+        round(float(r['serve_t']), 3)
+        for r in all_esc_rows
+        if isinstance(r, dict) and r.get('serve_t') is not None and r.get('provider') and not r.get('failures')
+    ]
+    tried_ts = sorted(set(prior_tried) | set(new_tried))
     run_record = {
         'wave_mode': wave_mode,
+        'prior_tried_count': len(prior_tried),
+        'tried_ts': tried_ts,
         'prepass': prepass,
         'wave1': w1_summ,
         'wave2': wave2_summ,
@@ -369,6 +404,7 @@ def run_two_wave_escalation(
     return {
         'dry': False,
         'wave_mode': wave_mode,
+        'prior_tried_count': len(prior_tried),
         'prepass': prepass,
         'wave1': w1_summ,
         'wave2': wave2_summ,
@@ -391,10 +427,12 @@ def inspect_work_dir(work_dir, score=''):
     rp_doc = runner._read_json(os.path.join(work_dir, 'reader-points.json'), {})
     eng_doc = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
     first = runner.run_work_dir(work_dir=work_dir, score=typed or None, write_outputs=False)
+    prior_tried = _load_prior_tried_ts(work_dir)
 
     per_game = []
     tiebreak_rows = []
     mismatch_rows = []
+    weak_game_points = []
     if eng_doc:
         games = stats.games_of(eng_doc)
         for idx, g in enumerate(games):
@@ -418,6 +456,24 @@ def inspect_work_dir(work_dir, score=''):
                 'min_margin': round(min_m, 4) if min_m is not None else None,
                 'sure_game': bool(sure_g),
             })
+            if not sure_g:
+                for r in pts:
+                    st = r.get('serve_t')
+                    tried = st is not None and any(abs(float(st) - t) <= 1.0 for t in prior_tried)
+                    weak_game_points.append({
+                        'idx': idx,
+                        'set': g.get('set'),
+                        'games': list(b0.get('games') or []),
+                        'serve_t': st,
+                        'dead_t': r.get('dead_t'),
+                        'won': r.get('won'),
+                        'read': r.get('read'),
+                        'confidence': r.get('confidence'),
+                        'unseen': bool(r.get('unseen')),
+                        'side_fits': r.get('side_fits'),
+                        'game_margin': r.get('game_margin'),
+                        'prior_tried': tried,
+                    })
             for r in pts:
                 if r.get('read') is not None and r.get('won') is not None and r.get('read') != r.get('won'):
                     mismatch_rows.append({
@@ -493,8 +549,10 @@ def inspect_work_dir(work_dir, score=''):
         'game_sure_threshold': honest.GAME_SURE,
         'reader_rows': len(raw_rows),
         'reader_missing_near_pair': missing_np,
+        'prior_tried_count': len(prior_tried),
         'summary': first['summary'],
         'per_game': per_game,
+        'weak_game_points': weak_game_points,
         'mismatch_rows': mismatch_rows,
         'tiebreak_rows': tiebreak_rows,
         'last_run': last_run,

@@ -118,6 +118,7 @@ def run_escalate_remote(
     max_sheets: int = 10,
     batch_size: int = 4,
     max_waves: int = 8,
+    skip_prior: bool = True,
     dry: bool = True,
 ):
     """Stage 2 + Stage 3 on a match folder via `score_pipeline.run_two_wave_escalation`.
@@ -146,6 +147,7 @@ def run_escalate_remote(
         max_sheets=max_sheets,
         batch_size=batch_size,
         max_waves=max_waves,
+        skip_prior=skip_prior,
     )
     if not dry and 'error' not in ans:
         vol.commit()
@@ -226,6 +228,7 @@ def main(
     max_sheets: int = 10,
     batch_size: int = 4,
     max_waves: int = 8,
+    retry_prior: bool = False,
     write: bool = False,
     video: str = '',
     paid: bool = False,
@@ -262,6 +265,7 @@ def main(
                 max_sheets=max_sheets,
                 batch_size=batch_size,
                 max_waves=max_waves,
+                skip_prior=not retry_prior,
                 dry=not paid,
             ),
             indent=2,
