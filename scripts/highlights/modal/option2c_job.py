@@ -38,6 +38,11 @@ img = (
     .add_local_file(f'{HL_LOCAL}/movement.py', '/root/hl/movement.py')
     .add_local_file(f'{HL_LOCAL}/score_bridge.py', '/root/hl/score_bridge.py')
     .add_local_file(f'{HL_LOCAL}/pass1_score.py', '/root/hl/pass1_score.py')
+    .add_local_file(f'{HL_LOCAL}/point_end.py', '/root/hl/point_end.py')
+    .add_local_file(f'{HL_LOCAL}/escalate_run.py', '/root/hl/escalate_run.py')
+    .add_local_file(f'{HL_LOCAL}/serve_filter.py', '/root/hl/serve_filter.py')
+    .add_local_file(f'{HL_LOCAL}/pass1_extract.py', '/root/hl/pass1_extract.py')
+    .add_local_file(f'{HL_LOCAL}/score_pipeline.py', '/root/hl/score_pipeline.py')
     .add_local_file(f'{HL_LOCAL}/option2c.py', '/root/hl/option2c.py')
     .add_local_file(f'{HL_LOCAL}/option2c_runner.py', '/root/hl/option2c_runner.py')
     .add_local_file(f'{HL_LOCAL}/archive_plan.py', '/root/hl/archive_plan.py')
@@ -90,7 +95,14 @@ def read_point_remote(job: dict):
     sys.path.insert(0, '/root/hl')
     import point_reader
 
-    r = point_reader.read_point(job['video'], job['serve_t'], job['dead_t'], tmp=f"/tmp/esc-{int(job['serve_t'] * 100)}.jpg")
+    r = point_reader.read_point(
+        job['video'],
+        job['serve_t'],
+        job['dead_t'],
+        last_hit_t=job.get('last_hit_t'),
+        tmp=f"/tmp/esc-{int(job['serve_t'] * 100)}.jpg",
+        max_sheets=int(job.get('max_sheets') or 8),
+    )
     return {k: r.get(k) for k in ('result', 'cost', 'provider', 'failures', 'sheets')}
 
 
@@ -103,12 +115,13 @@ def run_escalate_remote(
     already_spent_usd: float = 0.0,
     modal_compute_usd: float = 0.25,
     wave_mode: str = 'two_wave',
+    max_sheets: int = 8,
     dry: bool = True,
 ):
     """Stage 2 + Stage 3 on a match folder via `score_pipeline.run_two_wave_escalation`.
 
     Repairs missing `near_pair` via `ident.json` + padel `END_SWAP` parity, reserves `modal_compute_usd` inside
-    the `$2.00` total budget, runs Wave-1 game-winning deciders first (plus Wave-2 fallback only if still needed),
+    the `$2.00` total budget, runs Wave-1 game-winning deciders first (plus Wave-2 round-robin fallback if needed),
     recounts `score_engine.py`, and atomically writes `score-sets.json` ready for `fastreel.py` + `scorebox.py`.
     Without `--write --paid` it is a dry run: zero reader calls and zero files written."""
     hl = '/root/hl' if os.path.isdir('/root/hl') else HL_LOCAL
@@ -128,10 +141,23 @@ def run_escalate_remote(
         dry=dry,
         wave_mode=wave_mode,
         hl_dir=hl,
+        max_sheets=max_sheets,
     )
     if not dry and 'error' not in ans:
         vol.commit()
     return ans
+
+
+@app.function(image=img, cpu=1, memory=1024, timeout=180, volumes={'/vol': vol})
+def run_inspect_remote(work_dir: str, score: str = ''):
+    """Zero-API, read-only diagnostic on score-engine.json + reader-points.json."""
+    hl = '/root/hl' if os.path.isdir('/root/hl') else HL_LOCAL
+    if hl not in sys.path:
+        sys.path.insert(0, hl)
+    import score_pipeline as sp
+
+    vol.reload()
+    return sp.inspect_work_dir(work_dir=work_dir, score=score)
 
 
 @app.function(image=img, cpu=2, memory=2048, timeout=300, volumes={'/vol': vol})
@@ -193,12 +219,18 @@ def main(
     spent: float = 0.0,
     compute: float = 0.25,
     wave: str = 'two_wave',
+    max_sheets: int = 8,
     write: bool = False,
     video: str = '',
     paid: bool = False,
 ):
     if mode == 'archive-audit':
         print(json.dumps(run_archive_audit_remote.remote(), indent=2))
+        return
+    if mode == 'inspect':
+        if not work_dir:
+            raise SystemExit('--work-dir is required for --mode inspect')
+        print(json.dumps(run_inspect_remote.remote(work_dir=work_dir, score=score), indent=2))
         return
     if mode == 'plan':
         if not work_dir:
@@ -221,6 +253,7 @@ def main(
                 already_spent_usd=spent,
                 modal_compute_usd=compute,
                 wave_mode=wave,
+                max_sheets=max_sheets,
                 dry=not paid,
             ),
             indent=2,

@@ -136,11 +136,11 @@ def knocks(video, t, dur):
     return '\n'.join(f"t={e['t']:.2f} s  over={e['over']} dB  decay={e['decay_ms']} ms" + ('  KNOCK' if e['knock'] else '') for e in ev)
 
 
-def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='high', tmp='/tmp/point-sheet.jpg', env=None, ball=None):
+def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='high', tmp='/tmp/point-sheet.jpg', env=None, ball=None, max_sheets=MAX_SHEETS):
     """One point: the answer (or None), its cost, the provider and the failures before it. Never raises."""
     failures = []; spent = 0.0; sheets = 0
     for prov in sr.providers(env):
-        r = _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball)
+        r = _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball, max_sheets=max_sheets)
         spent += r['cost']; sheets += r['sheets']
         if r['error'] is None:
             return {**r, 'cost': round(spent, 4), 'sheets': sheets, 'provider': prov['name'], 'failures': failures}
@@ -157,7 +157,7 @@ def prepared_sheets(dead_t, last_hit_t=None):
     return out
 
 
-def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball=None):
+def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env, ball=None, max_sheets=MAX_SHEETS):
     import anthropic
     env = os.environ if env is None else env
     hint = f" The sound puts the last racket hit at about {last_hit_t:.2f} s (it can be wrong)." if last_hit_t else ''
@@ -177,11 +177,12 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
                       {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': base64.standard_b64encode(open(tmp, 'rb').read()).decode()}}]
             os.remove(tmp)
     msgs = [{'role': 'user', 'content': first}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = sum(1 for b in first if b['type'] == 'image'); result = None; error = None
+    sheet_limit = int(max_sheets)
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
-        for _ in range(MAX_SHEETS + 6):
-            sr.prune(msgs, prov['max_body'] - 300_000); r = None
+        for _ in range(sheet_limit + 6):
+            sr.prune(msgs, prov['max_body'] - 300_000, max_images=2); r = None
             for k in range(4):
                 try:
                     raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
@@ -208,7 +209,7 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
                 if blk.name == 'knocks':
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': knocks(video, blk.input['t'], blk.input['dur'])}); continue
                 calls += 1
-                if calls > MAX_SHEETS:
+                if calls > sheet_limit:
                     out.append({'type': 'tool_result', 'tool_use_id': blk.id, 'content': 'No more sheets: call answer now.', 'is_error': True}); continue
                 n, err = sr.sheet(video, blk.input['t'], blk.input['dur'], blk.input['fps'], blk.input.get('view', 'full'), tmp, box=blk.input)
                 if os.path.exists(tmp) and os.path.getsize(tmp) > 1000:

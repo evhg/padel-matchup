@@ -229,4 +229,23 @@ with tempfile.TemporaryDirectory() as td:
     tier_b2 = honest.tiers(['6-4 6-3'], len(pts_blind), engine=json.load(open(eng_path)))
     ok(tier_b2['sets'] is True and tier_b2['games'] is True and tier_b2['sure_games'] == [19, 19], f'blind wave1 must prove 19/19 games: {tier_b2}')
 
+# 10. plan_round_robin_wave spreads 1 read across every weak game before taking a 2nd read in any game.
+rr_engine = {
+    'ok': True,
+    'locks': [],
+    'points': [
+        _pt(10, games=(0, 0), won=0, read=None, conf=None, margin=0.2),
+        _pt(20, games=(0, 0), won=0, read=1, conf=0.60, margin=0.2),
+        _pt(30, games=(1, 0), won=1, read=None, conf=None, margin=0.4),
+        _pt(40, games=(1, 0), won=1, read=0, conf=0.62, margin=0.4),
+        _pt(50, games=(1, 1), won=0, read=None, conf=None, margin=0.8),
+        _pt(60, games=(2, 1), won=1, read=None, conf=None, margin=1.2),
+    ],
+}
+rr4 = escalate.plan_round_robin_wave(rr_engine, budget_usd=0.25, cost_per_point=0.058, max_per_game=2)
+ok(rr4['wave'] == 'round_robin' and len(rr4['selected']) == 4, rr4)
+ok([c['game'] for c in rr4['selected']] == [1, 2, 3, 4], f'must pick 1 from each weak game first: {rr4["selected"]}')
+rr6 = escalate.plan_round_robin_wave(rr_engine, budget_usd=1.00, cost_per_point=0.058, max_per_game=2)
+ok([c['game'] for c in rr6['selected']] == [1, 2, 3, 4, 1, 2], f'round 1 then picks 2nd point in games 1 and 2: {rr6["selected"]}')
+
 print(f'ok {checks} checks')

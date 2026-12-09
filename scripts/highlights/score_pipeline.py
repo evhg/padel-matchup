@@ -57,12 +57,26 @@ def _load_rallies(work_dir):
 
 
 def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0):
-    """Build either a Wave-1 decider plan or a full/Wave-2 escalation plan, optionally excluding already-read times."""
+    """Build a Wave-1 decider plan, Wave-2 round-robin plan, or full escalation plan, excluding already-read times."""
+    eng_in = engine
+    if exclude_ts and isinstance(engine, dict) and engine.get('points'):
+        pts = []
+        for row in engine['points']:
+            st = row.get('serve_t')
+            if st is not None and any(abs(float(st) - float(t)) <= float(tol) for t in exclude_ts):
+                pts.append(dict(row, confidence=max(float(row.get('confidence') or 0.0), 0.99)))
+            else:
+                pts.append(row)
+        eng_in = dict(engine, points=pts)
+
     decider_fn = getattr(escalate, 'plan_decider_wave', None)
+    rr_fn = getattr(escalate, 'plan_round_robin_wave', None)
     if mode == 'deciders' and decider_fn is not None:
-        plan = decider_fn(engine, budget_usd=api_budget_left, already_spent_usd=0.0)
+        plan = decider_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
+    elif mode == 'round_robin' and rr_fn is not None:
+        plan = rr_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
     else:
-        plan = escalate.plan_escalations(engine, budget_usd=api_budget_left, already_spent_usd=0.0)
+        plan = escalate.plan_escalations(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
     if not exclude_ts:
         return plan
     kept = [
@@ -79,6 +93,30 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
     )
 
 
+def _enrich_jobs(jobs, reader_rows, max_sheets=8):
+    """Attach max_sheets and last_hit_t hints to read jobs so prepared_sheets starts on the rally end."""
+    out = []
+    for job in jobs or []:
+        j = dict(job)
+        j['max_sheets'] = int(max_sheets)
+        st = j.get('serve_t')
+        dt = j.get('dead_t')
+        hit = None
+        if st is not None:
+            for r in reader_rows or []:
+                rs = r.get('serve_t')
+                if rs is not None and abs(float(rs) - float(st)) <= 1.0:
+                    hit = r.get('last_hit_t') if r.get('last_hit_t') is not None else r.get('last_t')
+                    if hit is not None:
+                        break
+        if hit is None and st is not None and dt is not None and (float(dt) - float(st)) >= 2.0:
+            hit = round(float(dt) - 0.75, 2)
+        if hit is not None:
+            j['last_hit_t'] = float(hit)
+        out.append(j)
+    return out
+
+
 def run_two_wave_escalation(
     work_dir,
     video,
@@ -91,6 +129,8 @@ def run_two_wave_escalation(
     wave_mode='two_wave',
     hl_dir=None,
     python=None,
+    max_sheets=8,
+    reserve_usd=0.15,
 ):
     """Run zero-API pre-pass repair + two-wave 4K escalation + score_engine recount + score-sets.json build.
 
@@ -145,7 +185,9 @@ def run_two_wave_escalation(
     w1_mode = 'full' if wave_mode == 'full' else 'deciders'
     wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode) if engine_doc else full_plan
 
+    reserve_eff = float(er.RESERVE_USD if wave_mode == 'full' else reserve_usd)
     jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
+    jobs_w1 = _enrich_jobs(jobs_w1, rows, max_sheets=max_sheets)
     jobs_full, skipped_full = er.jobs_of(full_plan, rows, video)
     budget_report = p1.compute_total_budget(
         wave1_plan,
@@ -155,11 +197,13 @@ def run_two_wave_escalation(
     )
 
     if dry:
-        worst_case_reads = min(len(jobs_w1), int((api_left + 1e-9) // er.RESERVE_USD))
+        worst_case_reads = min(len(jobs_w1), int((api_left + 1e-9) // reserve_eff)) if reserve_eff > 0 else len(jobs_w1)
         mean_reads = min(len(jobs_w1), int((api_left + 1e-9) // escalate.DEFAULT_ESCALATE_COST_USD))
         return {
             'dry': True,
             'wave_mode': wave_mode,
+            'max_sheets': int(max_sheets),
+            'reserve_usd': round(reserve_eff, 4),
             'prepass': prepass,
             'planned': len(wave1_plan.get('selected') or []),
             'jobs': len(jobs_w1),
@@ -180,7 +224,7 @@ def run_two_wave_escalation(
         runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
 
     # Wave 1 execution.
-    res1 = er.run(jobs_w1, read_batch, decide, api_left)
+    res1 = er.run(jobs_w1, read_batch, decide, api_left, reserve=reserve_eff)
     merged1 = escalate.merge_escalations(rows, res1['rows'])
     rows = merged1['points']
     runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
@@ -199,17 +243,18 @@ def run_two_wave_escalation(
         write_outputs=False,
     )
 
-    # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= RESERVE_USD.
+    # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= reserve_eff.
     wave2_summ = None
     recount2 = 'not_needed'
     api_after_w1 = round(max(0.0, api_left - spent_total), 4)
-    if wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= er.RESERVE_USD:
+    if wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= reserve_eff:
         eng_mid = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
         if eng_mid:
-            wave2_plan = _plan_wave(eng_mid, api_after_w1, mode='full', exclude_ts=read_ts)
+            wave2_plan = _plan_wave(eng_mid, api_after_w1, mode='round_robin', exclude_ts=read_ts)
             jobs_w2, skipped_w2 = er.jobs_of(wave2_plan, rows, video)
+            jobs_w2 = _enrich_jobs(jobs_w2, rows, max_sheets=max_sheets)
             if jobs_w2:
-                res2 = er.run(jobs_w2, read_batch, decide, api_after_w1)
+                res2 = er.run(jobs_w2, read_batch, decide, api_after_w1, reserve=reserve_eff)
                 spent_total = round(spent_total + float(res2['spent_usd']), 4)
                 all_esc_rows.extend(res2['rows'])
                 all_skipped.extend(skipped_w2)
@@ -278,4 +323,77 @@ def run_two_wave_escalation(
         'costs': run_record['costs'],
         'first_pass': first['summary'],
         'final': final['summary'],
+    }
+
+
+def inspect_work_dir(work_dir, score=''):
+    """Zero-API, read-only diagnostic for score-engine.json + reader-points.json. Never exposes names."""
+    import honest
+    import stats
+
+    req = runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}
+    typed = (score or '').strip() or (((req.get('matches') or [{}])[0].get('score') or '').strip())
+    rp_doc = runner._read_json(os.path.join(work_dir, 'reader-points.json'), {})
+    eng_doc = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+    first = runner.run_work_dir(work_dir=work_dir, score=typed or None, write_outputs=False)
+
+    per_game = []
+    tiebreak_rows = []
+    if eng_doc:
+        games = stats.games_of(eng_doc)
+        for idx, g in enumerate(games):
+            pts = g.get('points') or []
+            margins = [float(r['game_margin']) for r in pts if r.get('game_margin') is not None]
+            min_m = min(margins) if margins else None
+            sure_g = all('game_margin' in r and (r['game_margin'] is None or r['game_margin'] >= honest.GAME_SURE) for r in pts)
+            b0 = (pts[0].get('before') or {}) if pts else {}
+            per_game.append({
+                'idx': idx,
+                'set': g.get('set'),
+                'games': list(b0.get('games') or []),
+                'serving': g.get('serving'),
+                'tb': bool(g.get('tb')),
+                'winner': stats.winner_of(g),
+                'points': len(pts),
+                'unseen': sum(1 for r in pts if r.get('unseen')),
+                'read': sum(1 for r in pts if r.get('read') is not None),
+                'sure_conf': sum(1 for r in pts if (r.get('confidence') or 0.0) >= 0.85),
+                'mismatches': sum(1 for r in pts if r.get('read') is not None and r.get('won') is not None and r.get('read') != r.get('won')),
+                'min_margin': round(min_m, 4) if min_m is not None else None,
+                'sure_game': bool(sure_g),
+            })
+
+        for r in eng_doc.get('points') or []:
+            bef = r.get('before') or {}
+            if r.get('rule') == 'tb' or bef.get('games') == [6, 6]:
+                tiebreak_rows.append({
+                    'serve_t': r.get('serve_t'),
+                    'dead_t': r.get('dead_t'),
+                    'set': r.get('set'),
+                    'rule': r.get('rule'),
+                    'games': list(bef.get('games') or []),
+                    'p': list(bef.get('p') or []),
+                    'serving': bef.get('serving'),
+                    'near_pair': r.get('near_pair'),
+                    'side': r.get('side'),
+                    'won': r.get('won'),
+                    'read': r.get('read'),
+                    'confidence': r.get('confidence'),
+                    'game_margin': r.get('game_margin'),
+                    'unseen': bool(r.get('unseen')),
+                    'side_fits': r.get('side_fits'),
+                })
+
+    raw_rows = runner._extract_list(rp_doc, 'points') if rp_doc is not None else []
+    missing_np = sum(1 for r in raw_rows if r.get('near_pair') not in ('A', 'B', 0, 1))
+    return {
+        'work_dir': work_dir,
+        'score_given': bool(typed),
+        'engine_ok': bool(eng_doc and eng_doc.get('ok')),
+        'game_sure_threshold': honest.GAME_SURE,
+        'reader_rows': len(raw_rows),
+        'reader_missing_near_pair': missing_np,
+        'summary': first['summary'],
+        'per_game': per_game,
+        'tiebreak_rows': tiebreak_rows,
     }

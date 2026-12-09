@@ -77,9 +77,12 @@ def _make_match_folder(td):
 with tempfile.TemporaryDirectory() as td:
     mdir, video, truth = _make_match_folder(td)
 
+    seen_jobs = []
+
     def fake_read_batch(jobs):
         out = []
         for j in jobs:
+            seen_jobs.append(dict(j))
             w, np_letter = truth[round(j['serve_t'], 2)]
             # Map true winner (0='A', 1='B') to point_reader's last='near'|'far' + floor_in + returned=False.
             w_letter = 'A' if w == 0 else 'B'
@@ -95,6 +98,7 @@ with tempfile.TemporaryDirectory() as td:
     # 1. Dry run repairs 100% of missing near_pair in memory, spends $0, and projects strictly under $2.00 total!
     dry_res = sp.run_two_wave_escalation(mdir, video, fake_read_batch, score='6-4', budget_usd=2.00, dry=True)
     check(dry_res['dry'] is True, dry_res)
+    check(dry_res['max_sheets'] == 8 and dry_res['reserve_usd'] == 0.15, dry_res)
     check(dry_res['prepass']['still_missing_near_pair'] == 0 and dry_res['prepass']['filled_parity'] > 0, dry_res['prepass'])
     check(dry_res['skipped'] == 0 and dry_res['jobs'] > 0, dry_res)
     check(dry_res['budget_report']['under_budget'] is True, dry_res['budget_report'])
@@ -115,5 +119,54 @@ with tempfile.TemporaryDirectory() as td:
     check(sc_doc['pairs'] == ['Aces', 'Lobs'] and sc_doc['verdict'] == 'agrees with the final score', sc_doc['pairs'])
     row, space, _ = stamp.match_score_row(sc_doc['points'], 5.0, clip_idx=0, stretches=[[0.0, 25.0]], film=[[95.0, 120.0]])
     check(row is not None and space == 'film' and row['before']['points'] == ['0', '0'] and row['after']['points'] == ['15', '0'], row)
+
+    # 4. Every submitted escalation job carried max_sheets=8 and a last_hit_t hint before dead_t.
+    check(len(seen_jobs) > 0, 'expected seen escalation jobs')
+    check(all(j.get('max_sheets') == 8 and j.get('last_hit_t') == round(j['dead_t'] - 0.75, 2) for j in seen_jobs), seen_jobs[:2])
+
+    # 5. inspect_work_dir returns anonymized per_game margins and captures tiebreak rows without leaking names.
+    insp = sp.inspect_work_dir(mdir, score='6-4')
+    check(insp['engine_ok'] is True and len(insp['per_game']) == 10, insp)
+    check(all('server' not in g and 'min_margin' in g and 'sure_game' in g for g in insp['per_game']), insp['per_game'])
+    check(insp['tiebreak_rows'] == [], insp['tiebreak_rows'])
+
+    with tempfile.TemporaryDirectory() as td_tb:
+        mdir_tb, _, _ = _make_match_folder(td_tb)
+        eng_tb_path = os.path.join(mdir_tb, 'score-engine.json')
+        eng_tb = json.load(open(eng_tb_path))
+        eng_tb['points'].append({
+            'serve_t': 999.1, 'dead_t': 1007.1, 'set': 1, 'server': 'Alice', 'rule': 'tb',
+            'before': {'serving': 0, 'games': [6, 6], 'p': [3, 3]},
+            'near_pair': 'A', 'side': 'R', 'won': 0, 'read': 1, 'confidence': 0.91,
+            'game_margin': 1.2, 'unseen': False, 'side_fits': True,
+        })
+        json.dump(eng_tb, open(eng_tb_path, 'w'))
+        tb_insp = sp.inspect_work_dir(mdir_tb, score='6-4')
+        check(len(tb_insp['tiebreak_rows']) == 1 and tb_insp['tiebreak_rows'][0]['serve_t'] == 999.1, tb_insp)
+        check('Alice' not in json.dumps(tb_insp) and 'server' not in tb_insp['tiebreak_rows'][0], tb_insp)
+
+    # 6. When Wave 1 leaves weak games unresolved, Wave 2 triggers via round_robin and reads across weak games.
+    with tempfile.TemporaryDirectory() as td2:
+        mdir2, video2, truth2 = _make_match_folder(td2)
+        w1_count = [dry_res['jobs']]
+        w2_ts = []
+
+        def wave2_read_batch(jobs):
+            out = []
+            for j in jobs:
+                if w1_count[0] > 0:
+                    w1_count[0] -= 1
+                    out.append({'result': {'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'low', 'why': 'unclear'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+                else:
+                    w2_ts.append(round(j['serve_t'], 2))
+                    w, np_letter = truth2[round(j['serve_t'], 2)]
+                    w_letter = 'A' if w == 0 else 'B'
+                    last_end = 'near' if w_letter == np_letter else 'far'
+                    out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+            return out
+
+        res_w2 = sp.run_two_wave_escalation(mdir2, video2, wave2_read_batch, score='6-4', budget_usd=2.00, dry=False)
+        check(res_w2['wave2'] is not None and res_w2['wave2']['read'] > 0 and len(w2_ts) > 0, res_w2)
+        check(res_w2['costs']['under_total_budget'] is True, res_w2['costs'])
 
 print('ok', CHECKS, 'checks')

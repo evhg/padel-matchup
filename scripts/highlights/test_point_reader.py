@@ -35,4 +35,8 @@ check([t['name'] for t in pr.TOOLS] == ['frames', 'knocks', 'answer'], 'tools')
 check(pr.prepared_sheets(100.0) == [(96.5, 4.0, 3)], pr.prepared_sheets(100.0))
 check(pr.prepared_sheets(100.0, 98.0) == [(96.5, 4.0, 3), (97.6, 1.2, 10)], pr.prepared_sheets(100.0, 98.0))
 check(pr.prepared_sheets(2.0)[0][0] == 0.0, 'never before the film')
+import inspect, os
+check('max_sheets' in inspect.signature(pr.read_point).parameters, 'read_point must accept max_sheets')
+pr_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py')).read()
+check('max_images=2' in pr_src, 'point_reader must keep only newest 2 sheets in context')
 print('ok', CHECKS, 'checks')

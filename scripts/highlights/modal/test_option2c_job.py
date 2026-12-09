@@ -53,10 +53,26 @@ with tempfile.TemporaryDirectory() as td:
     ans = option2c_job.run_escalate_remote(work_dir=td, video=os.path.join(td, 'missing.mov'), dry=True)
     ok(ans.get('error') == 'no_video' and _vol.commits == 0, ans)
 
-# 2. Source wiring checks: score_pipeline, wave_mode, modal_compute_usd, and score-sets.json in option2c_job.py.
+    insp_empty = option2c_job.run_inspect_remote(work_dir=td, score='6-4')
+    ok(insp_empty.get('engine_ok') is False and insp_empty.get('reader_rows') == 0, insp_empty)
+
+with tempfile.TemporaryDirectory() as td_tb:
+    json.dump({'points': [{
+        'serve_t': 123.4, 'dead_t': 130.0, 'set': 1, 'server': 'HiddenName', 'rule': 'tb',
+        'before': {'serving': 0, 'games': [6, 6], 'p': [2, 1]},
+        'near_pair': 'A', 'side': 'R', 'won': 0, 'read': 1, 'confidence': 0.9, 'game_margin': 1.1,
+    }], 'ok': True, 'final': '7-6', 'pairs': ['A', 'B']}, open(os.path.join(td_tb, 'score-engine.json'), 'w'))
+    insp_tb = option2c_job.run_inspect_remote(work_dir=td_tb, score='7-6')
+    ok(insp_tb.get('engine_ok') is True and len(insp_tb.get('tiebreak_rows') or []) == 1, insp_tb)
+    ok('HiddenName' not in json.dumps(insp_tb), insp_tb)
+
+# 2. Source wiring checks: score_pipeline, wave_mode, modal_compute_usd, last_hit_t, max_sheets, and inspect mode.
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'option2c_job.py')).read()
 ok('sp.run_two_wave_escalation(' in src, 'run_two_wave_escalation missing')
 ok("wave_mode: str = 'two_wave'" in src and "modal_compute_usd: float = 0.25" in src, 'two_wave or compute default missing')
 ok("'score-sets.json'" in src and 'score_bridge.py' in src, 'score-sets.json or score_bridge mount missing')
+ok("last_hit_t=job.get('last_hit_t')" in src and "max_sheets=int(job.get('max_sheets') or 8)" in src, 'read_point_remote cost controls missing')
+ok('max_sheets: int = 8' in src and 'def run_inspect_remote' in src and "mode == 'inspect'" in src, 'inspect mode or max_sheets arg missing')
+ok('score_pipeline.py' in src and 'serve_filter.py' in src, 'score_pipeline or serve_filter mount missing')
 
 print(f'ok {checks} checks')
