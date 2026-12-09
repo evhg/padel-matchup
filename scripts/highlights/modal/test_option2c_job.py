@@ -76,6 +76,6 @@ ok('max_sheets: int = 12' in src and 'def run_inspect_remote' in src and "mode =
 ok('score_pipeline.py' in src and 'serve_filter.py' in src and 'ball_clean.py' in src, 'score_pipeline, serve_filter, or ball_clean mount missing')
 ok('import ball_far' in src and 'scipy==1.17.1' in src and 'ball=ball_text' in src, 'ball_far 60fps tracking wiring missing')
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
-ok('skip_prior: bool = True' in src and 'retry_prior: bool = False' in src and 'skip_prior=not retry_prior' in src, 'skip_prior/retry_prior wiring missing')
+ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')
 
 print(f'ok {checks} checks')
