@@ -515,17 +515,33 @@ class Report:
     def __init__(self, req, total_min):
         self.req, self.t0, self.total = req, time.time(), total_min
 
-    def post(self, body):
+    def post(self, body, retries=None, delays=(2, 5, 10, 20), sleep_fn=None):
         if self.req.get('dry'):
             print('POST /api/reel/report', json.dumps({k: v for k, v in body.items() if k != 'token'} | ({'token': '<new token>'} if 'token' in body else {})), flush=True); return 'dry'
-        import urllib.request
-        req = urllib.request.Request(os.environ['KICKSMASH_URL'].rstrip('/') + '/api/reel/report', data=json.dumps(body).encode(), method='POST',
-                                     headers={'Authorization': f"Bearer {self.req.get('report', '')}", 'Content-Type': 'application/json'})
+        import urllib.error, urllib.request
+        url = os.environ['KICKSMASH_URL'].rstrip('/') + '/api/reel/report'
+        payload = json.dumps(body).encode()
+        headers = {'Authorization': f"Bearer {self.req.get('report', '')}", 'Content-Type': 'application/json'}
         what = 'failed' if 'failed' in body else 'progress ' + str(body['progress'].get('step')) if 'progress' in body else 'reel'
-        try:
-            with urllib.request.urlopen(req, timeout=20) as r: got = r.status
-        except Exception as e:      # a progress line that does not arrive stops nothing, but the log says so
-            got = f'failed: {str(e)[:120]}'
+        critical = ('token' in body) or ('failed' in body)
+        attempts = int(retries) if retries is not None else (5 if 'token' in body else 3 if critical else 1)
+        _sleep = sleep_fn or time.sleep
+        got = None
+        for i in range(max(1, attempts)):
+            req = urllib.request.Request(url, data=payload, method='POST', headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    got = r.status
+                    break
+            except urllib.error.HTTPError as e:
+                got = f'failed: HTTP {e.code}'
+                if e.code < 500 or i + 1 >= attempts:
+                    break
+            except Exception as e:
+                got = f'failed: {str(e)[:120]}'
+                if i + 1 >= attempts:
+                    break
+            _sleep(delays[min(i, len(delays) - 1)])
         print('POST', body.get('code'), what, '->', got, flush=True)
         return got
 
@@ -755,15 +771,20 @@ def run_make(req):
     # only .mp4, .jpg and names.json, so this file stays on the store.
     # A whole film's reel says whether it has a score, and why not (honest.py); every reel says what it could not do
     # (missing.py), and the match page says it in the fold "What this reel could not do".
-    json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-               **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need')}} if score else {}), 'missing': gaps,
-               'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, open(f'{d}/reel.json', 'w'), indent=1)
+    with open(f'{d}/reel.json.tmp', 'w') as fh:
+        json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need')}} if score else {}), 'missing': gaps,
+                   'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
+    os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()
     clock['all'] = round(time.time() - t0)
     no_score = {'noScore': score['why']} if score and not score['shown'] else {}
-    for m in req['matches']: R.post({'code': m['code'], 'host': os.environ['REELS_HOST'], 'token': token, **no_score, 'missing': gaps})
-    if req.get('dry'): json.dump({'clock': clock, 'reel': d}, open(f'{W}/clock.json', 'w'), indent=1); vol.commit()
-    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'clock': clock}
+    published = {m['code']: R.post({'code': m['code'], 'host': os.environ['REELS_HOST'], 'token': token, **no_score, 'missing': gaps}) for m in req['matches']}
+    if req.get('dry'):
+        with open(f'{W}/clock.json.tmp', 'w') as fh: json.dump({'clock': clock, 'reel': d}, fh, indent=1)
+        os.replace(f'{W}/clock.json.tmp', f'{W}/clock.json')
+        vol.commit()
+    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock}
 
 
 @app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=3600)
@@ -771,7 +792,10 @@ def resume(upload: str, names: dict):
     """The players answered names.json (serve.py, POST /u/<token>/names, checked there): keep the answer beside the
     upload and go on from "players"; the steps before it are on the store and are not made again."""
     vol.reload()
-    json.dump({'names': names, 'at': int(time.time())}, open(f'/vol/uploads/{upload}/names-answer.json', 'w')); vol.commit()
+    ans_path = f'/vol/uploads/{upload}/names-answer.json'
+    with open(ans_path + '.tmp', 'w') as fh: json.dump({'names': names, 'at': int(time.time())}, fh)
+    os.replace(ans_path + '.tmp', ans_path)
+    vol.commit()
     return make.remote(json.load(open(f'/vol/work/fastreel/{upload}/request.json')))
 
 
