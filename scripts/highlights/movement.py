@@ -302,26 +302,28 @@ def build_match_stats_payload(
     # 1. Pair stats from score_engine / stats.py (exact counts -> margin 0.0).
     if engine_stats and engine_stats.get('ok'):
         ir = engine_stats.get('in_a_row') or {}
-        if ir.get('pair') in pairs and (ir.get('games') or 0) >= 2:
+        games_run = int(ir.get('games') or 0)
+        if ir.get('pair') in pairs and 2 <= games_run <= 24:
             a, b = pairs[ir['pair']]
-            rows.append({'kind': 'gamesInRow', 'player': a, 'partner': b, 'value': int(ir['games']), 'margin': 0.0})
+            rows.append({'kind': 'gamesInRow', 'player': a, 'partner': b, 'value': games_run, 'margin': 0.0})
 
         br = (engine_stats.get('breaks') or {}).get('by') or []
         for idx, count in enumerate(br):
-            if idx in pairs and count >= 1:
+            c_int = int(count)
+            if idx in pairs and 1 <= c_int <= 40:
                 a, b = pairs[idx]
-                rows.append({'kind': 'breaks', 'player': a, 'partner': b, 'value': int(count), 'margin': 0.0})
+                rows.append({'kind': 'breaks', 'player': a, 'partner': b, 'value': c_int, 'margin': 0.0})
 
         on_serve = (engine_stats.get('on_serve') or {}).get('by_server') or {}
         for name, (won, total) in on_serve.items():
             if name and total >= 4:
-                pct = round((won / total) * 100.0, 1)
+                pct = max(0.0, min(100.0, round((won / total) * 100.0, 1)))
                 rows.append({'kind': 'servePointsWon', 'player': name, 'value': pct, 'margin': 0.0})
 
-    # 2. Longest rally (pair stat).
-    if longest_rally and longest_rally.get('duration_s', 0) >= 3.0 and longest_rally.get('pair') in pairs:
+    # 2. Longest rally (pair stat, 3..600 s).
+    if longest_rally and 3.0 <= float(longest_rally.get('duration_s') or 0.0) <= 600.0 and longest_rally.get('pair') in pairs:
         a, b = pairs[longest_rally['pair']]
-        margin = float(longest_rally.get('margin') or 0.02)
+        margin = float(longest_rally.get('margin') if longest_rally.get('margin') is not None else 0.02)
         if margin <= MAX_MARGIN:
             rows.append({'kind': 'longestRally', 'player': a, 'partner': b, 'value': round(float(longest_rally['duration_s']), 1), 'margin': round(margin, 2)})
         else:
@@ -338,12 +340,12 @@ def build_match_stats_payload(
 
     # 4. Fastest shot (individual stat, 20..250 km/h, margin <= 0.10).
     for name, sh in (fastest_shots or {}).items():
-        if sh.get('ok') and sh.get('kmh') is not None and float(sh.get('margin') or 0.0) <= MAX_MARGIN:
+        if sh.get('ok') and sh.get('kmh') is not None and MIN_SHOT_KMH <= float(sh['kmh']) <= MAX_SHOT_KMH and float(sh.get('margin') or 0.0) <= MAX_MARGIN:
             rows.append({'kind': 'fastestShot', 'player': name, 'value': round(float(sh['kmh']), 1), 'margin': round(float(sh['margin']), 2)})
         else:
             dropped.append({'kind': 'fastestShot', 'player': name, 'why': sh.get('why') or 'rejected'})
 
-    return {'stats': rows, 'dropped': dropped}
+    return {'stats': rows[:60], 'dropped': dropped}
 
 
 def build_reel_stats_card(payload_rows, player_zones=None, team_of=None, pair_labels=None):
