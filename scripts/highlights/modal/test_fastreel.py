@@ -129,7 +129,14 @@ with tempfile.TemporaryDirectory() as td_seed:
     json.dump({'tier': 'points'}, open(os.path.join(src_d, 'score-sets.json'), 'w'))
     copied = fastreel.seed_score_dir({'score_dir': src_d}, dst_d)
     ok(copied == ['score-engine.json', 'score-sets.json'] and os.path.isfile(os.path.join(dst_d, 'score-engine.json')), copied)
-    ok(fastreel.seed_score_dir({'score_dir': src_d}, dst_d) == [], 'existing files must not be overwritten')
+    ok(fastreel.seed_score_dir({'score_dir': src_d}, dst_d) == [], 'unchanged files must not be overwritten')
+    # When score_dir produces a newer recount (e.g. Step M2 lifting sets -> games), refresh atomically on re-render.
+    ss_src = os.path.join(src_d, 'score-sets.json')
+    json.dump({'tier': 'games'}, open(ss_src, 'w'))
+    newer = os.path.getmtime(os.path.join(dst_d, 'score-sets.json')) + 5.0
+    os.utime(ss_src, (newer, newer))
+    refreshed = fastreel.seed_score_dir({'score_dir': src_d}, dst_d)
+    ok(refreshed == ['score-sets.json'] and json.load(open(os.path.join(dst_d, 'score-sets.json')))['tier'] == 'games', refreshed)
 
 # 8. apply_whole_film_score writes atomic score-sets.json when score-engine.json passes honest.tiers(),
 #    and falls back to no_winners + strips claims when score-engine.json is absent.

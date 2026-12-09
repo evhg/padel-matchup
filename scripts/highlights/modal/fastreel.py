@@ -165,7 +165,7 @@ def paths(req):
 
 
 def seed_score_dir(req, match_dir):
-    """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent."""
+    """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent or newer."""
     raw = str((req or {}).get('score_dir') or '').strip()
     if not raw: return []
     src_dir = raw if raw.startswith('/') else '/vol/' + raw.lstrip('/')
@@ -174,7 +174,7 @@ def seed_score_dir(req, match_dir):
     os.makedirs(match_dir, exist_ok=True)
     for fn in ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'option2c-plan.json'):
         src = os.path.join(src_dir, fn); dst = os.path.join(match_dir, fn)
-        if os.path.isfile(src) and not os.path.exists(dst):
+        if os.path.isfile(src) and (not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst)):
             with open(src, 'rb') as rf, open(dst + '.tmp', 'wb') as wf: wf.write(rf.read())
             os.replace(dst + '.tmp', dst)
             copied.append(fn)
