@@ -137,6 +137,17 @@ with tempfile.TemporaryDirectory() as td_seed:
     os.utime(ss_src, (newer, newer))
     refreshed = fastreel.seed_score_dir({'score_dir': src_d}, dst_d)
     ok(refreshed == ['score-sets.json'] and json.load(open(os.path.join(dst_d, 'score-sets.json')))['tier'] == 'games', refreshed)
+    # cached_serve_reads avoids paying twice on cached re-renders.
+    cache_p = os.path.join(dst_d, 'serves-cache.json')
+    calls = []
+    def fake_map(jobs):
+        calls.append(len(jobs))
+        return [(j[0], {'result': {'serve_t': 12.5, 'sure': 'high'}, 'cost': 0.055, 'sheets': 7, 'provider': 'roteo', 'failures': []}) for j in jobs]
+    j_list = [('c0', 'v.mp4', 0.0, 25.0, 22.0), ('c1', 'v.mp4', 25.0, 50.0, 47.0)]
+    g1, c1 = fastreel.cached_serve_reads(cache_p, j_list, fake_map)
+    ok(c1 == 0 and calls == [2] and round(sum(v['cost'] for v in g1.values()), 3) == 0.11, (g1, c1, calls))
+    g2, c2 = fastreel.cached_serve_reads(cache_p, j_list, fake_map)
+    ok(c2 == 2 and calls == [2] and sum(v['cost'] for v in g2.values()) == 0.0 and g2['c0']['result']['serve_t'] == 12.5, (g2, c2, calls))
 
 # 8. apply_whole_film_score writes atomic score-sets.json when score-engine.json passes honest.tiers(),
 #    and falls back to no_winners + strips claims when score-engine.json is absent.

@@ -213,4 +213,9 @@ pts_title = {'points': [{'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 1
 ref_t = sb.refine_fastreel_points(pts_title, stretches=stretches_v8, film=film_v8)
 check(ref_t['downgraded_titles'] == 1 and pts_title['points'][0]['title'] == '', (ref_t, pts_title))
 
+# 10. snap_serves_from_engine falls back to matching dead_t near clip last_t when sound onset is >4s late.
+pts_late = [{'id': 'c0', 'serve_t': 12.5, 'start_t': 11.0, 'last_t': 15.5}]  # film serve_t=112.5 is 7.5s late vs 105.0, dead_t=115.0 matches last_t=115.5!
+snapped_late, rem_late = sb.snap_serves_from_engine(pts_late, eng_v8, stretches_v8, film_v8, tol=4.0)
+check(snapped_late == ['c0'] and rem_late == [] and pts_late[0]['serve_t'] == 5.0 and pts_late[0]['serve_source'] == 'score_engine', (snapped_late, pts_late))
+
 print('ok', CHECKS, 'checks')
