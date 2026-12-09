@@ -146,4 +146,87 @@ ok(calls[1]['serve_t'] == 150.0 and calls[1]['source'] == 'played_as', f'second 
 ok('hit the glass' in calls[1]['headline'], f'wrong wall_direct headline: {calls[1]["headline"]}')
 ok(escalate.camera_call_headline(None) == 'The 4K camera calls this point the other way.', 'fallback headline wrong')
 
+# 8. plan_decider_wave picks ONLY the last point of each weak regular game (4x-6x cheaper than full plan_escalations).
+w_plan = escalate.plan_decider_wave(mixed_engine, budget_usd=2.00, already_spent_usd=0.0, cost_per_point=0.058)
+ok(w_plan['wave'] == 'deciders' and w_plan['candidates'] == 2, f'expected 2 deciders (game 2 + game 3), got {w_plan}')
+ok([c['serve_t'] for c in w_plan['selected']] == [40.0, 90.0], f'expected last point of game 2 (40.0) and game 3 (90.0): {w_plan["selected"]}')
+ok(w_plan['estimated_cost_usd'] == round(2 * 0.058, 4), f'wrong decider wave cost: {w_plan["estimated_cost_usd"]}')
+
+# 9. REAL score_engine.py 2-set match round-trip proof ("6-4 6-3", 19 games, 95 points):
+#    (a) Noisy Pass 1 (6 weak games) -> Wave 1 escalates ONLY the weak-game deciders -> proves 19/19 games for <= $0.60 API!
+#    (b) Even 100% blind Pass 1 (0 winner signals on all 95 points) -> Wave 1 escalates 18 deciders ($1.044 vs $5.51 naive) -> proves 19/19 games!
+import json, subprocess, tempfile, honest
+with tempfile.TemporaryDirectory() as td:
+    match_json = os.path.join(td, 'match.json')
+    json.dump({'pair_a': 'Pair A', 'pair_b': 'Pair B', 'names': {'0': 'P0', '1': 'P1', '2': 'P2', '3': 'P3'},
+               'team': {'0': 0, '1': 0, '2': 1, '3': 1}}, open(match_json, 'w'))
+    # Set 1: 6-4 (10 games). Set 2: 6-3 (9 games). Alternating padel serve order: P0 (A) -> P2 (B) -> P1 (A) -> P3 (B).
+    set_winners = [[0, 0, 1, 0, 1, 0, 1, 0, 1, 0], [0, 1, 0, 1, 0, 1, 0, 0, 0]]
+    serve_cycle = ['P0', 'P2', 'P1', 'P3']
+    pts_pass1 = []
+    pts_blind = []
+    truth_by_t = {}
+    t = 100.0
+    for si, gws in enumerate(set_winners, 1):
+        for gi, gw in enumerate(gws):
+            srv = serve_cycle[gi % 4]
+            seq = [1 - gw, gw, gw, gw, gw]
+            noisy = (si == 1 and gi in (1, 2, 5, 6)) or (si == 2 and gi in (1, 2))
+            for pi, w in enumerate(seq):
+                st = round(t, 2)
+                truth_by_t[st] = w
+                read_w = (1 - w) if (noisy and pi in (0, 2, 4)) else w
+                conf = 0.58 if noisy else 0.85
+                base_row = {
+                    'serve_t': st, 'dead_t': round(st + 8.0, 2), 'set': si, 'server': srv,
+                    'side': 'R' if pi % 2 == 0 else 'L',
+                    'near_pair': 0 if (((gi + 1) // 2) % 2 == 0) else 1,
+                }
+                pts_pass1.append(dict(base_row, winner=read_w, confidence=conf))
+                pts_blind.append(dict(base_row, winner=None, confidence=None))
+                t += 18.0
+        t += 120.0
+
+    hl_dir = os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ, HL_MATCH=match_json)
+
+    # 9a. Noisy Pass 1 -> Wave-1 deciders prove all 19/19 games cleanly under $1.00 API.
+    rp_path = os.path.join(td, 'reader-points.json')
+    eng_path = os.path.join(td, 'score-engine.json')
+    json.dump({'points': pts_pass1}, open(rp_path, 'w'))
+    r1 = subprocess.run([sys.executable, os.path.join(hl_dir, 'score_engine.py'), eng_path, '6-4 6-3', rp_path],
+                        env=env, capture_output=True, text=True)
+    ok(r1.returncode == 0, f'pass1 score_engine failed: {r1.stderr}')
+    eng1 = json.load(open(eng_path))
+    tier1 = honest.tiers(['6-4 6-3'], len(pts_pass1), engine=eng1)
+    ok(tier1['sets'] is True and tier1['games'] is False, f'expected noisy pass1 to fail games tier: {tier1}')
+
+    full_plan = escalate.plan_escalations(eng1, budget_usd=10.00)
+    wave1 = escalate.plan_decider_wave(eng1, budget_usd=1.75)
+    ok(len(wave1['selected']) < len(full_plan['selected']), f'decider wave must beat full plan: {len(wave1["selected"])} vs {len(full_plan["selected"])}')
+    ok(wave1['estimated_cost_usd'] <= 0.70, f'noisy 2-set wave 1 should cost <= $0.70 API: {wave1["estimated_cost_usd"]}')
+
+    esc_rows = [{'serve_t': c['serve_t'], 'winner': truth_by_t[c['serve_t']], 'confidence': 0.95} for c in wave1['selected']]
+    merged = escalate.merge_escalations(pts_pass1, esc_rows)
+    json.dump({'points': merged['points']}, open(rp_path, 'w'))
+    r2 = subprocess.run([sys.executable, os.path.join(hl_dir, 'score_engine.py'), eng_path, '6-4 6-3', rp_path],
+                        env=env, capture_output=True, text=True)
+    ok(r2.returncode == 0, f'pass2 score_engine failed: {r2.stderr}')
+    eng2 = json.load(open(eng_path))
+    tier2 = honest.tiers(['6-4 6-3'], len(pts_pass1), engine=eng2)
+    ok(tier2['sets'] is True and tier2['games'] is True and tier2['sure_games'] == [19, 19], f'Wave-1 deciders must prove 19/19 games: {tier2}')
+
+    # 9b. Even 100% blind Pass 1 -> Wave-1 deciders cost ~$1.044 (vs $5.51 naive) and prove ALL 19/19 games!
+    json.dump({'points': pts_blind}, open(rp_path, 'w'))
+    subprocess.run([sys.executable, os.path.join(hl_dir, 'score_engine.py'), eng_path, '6-4 6-3', rp_path], env=env, check=True, capture_output=True)
+    eng_b1 = json.load(open(eng_path))
+    fb = escalate.plan_escalations(eng_b1, budget_usd=10.00)
+    wb = escalate.plan_decider_wave(eng_b1, budget_usd=1.75)
+    ok(fb['estimated_cost_usd'] > 5.0 and wb['estimated_cost_usd'] <= 1.15, f'blind 2-set wave1 ({wb["estimated_cost_usd"]}) vs full ({fb["estimated_cost_usd"]})')
+    esc_b = [{'serve_t': c['serve_t'], 'winner': truth_by_t[c['serve_t']], 'confidence': 0.95} for c in wb['selected']]
+    json.dump({'points': escalate.merge_escalations(pts_blind, esc_b)['points']}, open(rp_path, 'w'))
+    subprocess.run([sys.executable, os.path.join(hl_dir, 'score_engine.py'), eng_path, '6-4 6-3', rp_path], env=env, check=True, capture_output=True)
+    tier_b2 = honest.tiers(['6-4 6-3'], len(pts_blind), engine=json.load(open(eng_path)))
+    ok(tier_b2['sets'] is True and tier_b2['games'] is True and tier_b2['sure_games'] == [19, 19], f'blind wave1 must prove 19/19 games: {tier_b2}')
+
 print(f'ok {checks} checks')
