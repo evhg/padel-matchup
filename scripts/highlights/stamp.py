@@ -22,8 +22,37 @@ def film_start(iso):
 def film_time(n, t, stretches, film):
     """The film time of clip time t in clip n: `stretches` are the clips in the clean file, `film` the same clips in
     the film (film.json). None when the clip has no place in the film."""
-    if n >= len(stretches) or n >= len(film): return None
+    if n is None or n < 0 or n >= len(stretches) or n >= len(film): return None
     return film[n][0] + (t - stretches[n][0])
+
+
+def clip_time(n, ft, stretches, film):
+    """Inverse of `film_time`: the clean/proxy clip time of original film time `ft` inside clip n, or None if outside."""
+    if n is None or n < 0 or n >= len(stretches) or n >= len(film): return None
+    fa, fb = film[n][0], film[n][1]
+    if ft < fa - 1e-6 or ft > fb + 1e-6: return None
+    return stretches[n][0] + (ft - fa)
+
+
+def match_score_row(score_points, clip_serve_t, clip_idx=None, stretches=None, film=None, tol=4.0):
+    """Match a reel clip's `clip_serve_t` to its row in a score log (`score-sets.json`).
+
+    Tries original whole-film time first when `clip_idx`, `stretches`, and `film` map the clip into the film
+    (required for whole-film `score_engine.py` logs whose `serve_t` is in film seconds), then falls back to
+    direct clip-time lookup for legacy proxy-time score files. Returns `(row, space, matched_t)`. Pure."""
+    pts = [q for q in (score_points or []) if isinstance(q, dict) and q.get('serve_t') is not None]
+    ft = film_time(clip_idx, float(clip_serve_t), stretches or [], film or []) if (stretches and film) else None
+    if not pts:
+        return None, None, ft if ft is not None else float(clip_serve_t)
+    if ft is not None:
+        best_f = min(pts, key=lambda q: abs(float(q['serve_t']) - ft))
+        if abs(float(best_f['serve_t']) - ft) <= float(tol):
+            return best_f, 'film', ft
+    ct = float(clip_serve_t)
+    best_c = min(pts, key=lambda q: abs(float(q['serve_t']) - ct))
+    if abs(float(best_c['serve_t']) - ct) <= float(tol):
+        return best_c, 'clip', ct
+    return None, None, ft if ft is not None else ct
 
 
 def clock_offsets(clips, stretches, film, start):

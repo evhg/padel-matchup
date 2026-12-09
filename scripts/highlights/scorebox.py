@@ -63,14 +63,18 @@ for s in segs:
         clips.append((at, int(P['points'][int(n[5:])]['id'][1:]), d['t0']))
     if not SC: at += ln; continue
     if d['kind'] == 'clip' and n.startswith('point'):
-        c = P['points'][int(n[5:])]; row = min(SC['points'], key=lambda q: abs(q['serve_t'] - c['serve_t']))
-        if abs(row['serve_t'] - c['serve_t']) > 4.0:
-            if os.environ.get('MISSING') != 'skip': sys.exit(f"no score box: the point served at {c['serve_t']} is not in the log")
-            print(f"no box on the point served at {c['serve_t']}: the log does not hold it"); cur = None; at += ln; continue
-        if not row.get('sure'): sys.exit(f"no score box: the game of the point served at {c['serve_t']} could not be counted")
-        if c.get('won') in (0, 1) and c['won'] != row['won']: sys.exit(f"no score box: the reel says pair {c['won']} won the point served at {c['serve_t']}, the log says pair {row['won']}")
+        c = P['points'][int(n[5:])]
+        cid = str(c.get('id', ''))
+        clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
+        row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
+        if row is None:
+            if os.environ.get('MISSING') != 'skip': sys.exit(f"no score box: the point served at {matched_t} is not in the log")
+            print(f"no box on the point served at {matched_t}: the log does not hold it"); cur = None; at += ln; continue
+        if not row.get('sure'): sys.exit(f"no score box: the game of the point served at {matched_t} could not be counted")
+        if c.get('won') in (0, 1) and row.get('won') in (0, 1) and c['won'] != row['won']:
+            sys.exit(f"no score box: the reel says pair {c['won']} won the point served at {matched_t}, the log says pair {row['won']}")
         dead = stamp.change_time(at, d['t0'], d['dead'], row.get('early'))
-        spans += [(at, dead, img(row['before'])), (dead, dead + 1.25, img(row['after'], row['won'])), (dead + 1.25, at + ln, img(row['after']))]; cur = row
+        spans += [(at, dead, img(row['before'])), (dead, dead + 1.25, img(row['after'], row.get('won'))), (dead + 1.25, at + ln, img(row['after']))]; cur = row
     elif d['kind'] == 'replay' and cur: spans.append((at, at + ln, img(cur['after'])))
     else: cur = None
     at += ln
