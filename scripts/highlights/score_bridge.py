@@ -305,8 +305,21 @@ def snap_serves_from_engine(points_list, engine, stretches, film, tol=4.0):
             continue
         best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_est))
         if abs(float(best['serve_t']) - ft_est) > float(tol):
-            remaining.append(cid)
-            continue
+            # Fallback: long rallies often start mid-rally in sound onset; match by dead_t near clip last_t.
+            ft_a = stamp.film_time(idx, float(stretches[idx][0]), stretches, film)
+            ft_last = stamp.film_time(idx, float(p.get('last_t', p['serve_t'])), stretches, film)
+            in_win = [
+                r for r in eng_pts
+                if r.get('dead_t') is not None
+                and ft_a is not None
+                and ft_last is not None
+                and ft_a - 1.0 <= float(r['serve_t']) <= ft_last - 1.0
+                and abs(float(r['dead_t']) - ft_last) <= float(tol)
+            ]
+            if not in_win:
+                remaining.append(cid)
+                continue
+            best = min(in_win, key=lambda r: abs(float(r['dead_t']) - ft_last))
         ct = stamp.clip_time(idx, float(best['serve_t']), stretches, film)
         if ct is None or ct >= float(p.get('last_t', ct + 1.0)) - 1.0:
             remaining.append(cid)

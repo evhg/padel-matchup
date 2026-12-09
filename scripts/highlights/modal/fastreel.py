@@ -181,6 +181,42 @@ def seed_score_dir(req, match_dir):
     return copied
 
 
+def cached_serve_reads(cache_path, jobs, run_fn):
+    """Reuse prior successful `read_serve` results across cached re-renders to avoid paying twice for the same clips."""
+    try:
+        cache = json.load(open(cache_path)) if cache_path and os.path.isfile(cache_path) else {}
+    except (OSError, ValueError):
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    got = {}
+    todo = []
+    keys = {}
+    for job in jobs or []:
+        cid, _vid, a, b, last_t = job
+        key = f'{cid}:{float(a):.2f}:{float(b):.2f}:{float(last_t):.2f}'
+        keys[cid] = key
+        hit = cache.get(key)
+        if isinstance(hit, dict) and hit.get('result') is not None:
+            got[cid] = {'result': hit['result'], 'cost': 0.0, 'sheets': 0, 'provider': 'cache', 'failures': []}
+        else:
+            todo.append(job)
+    cached_n = len(got)
+    if todo:
+        fresh = dict(run_fn(todo))
+        changed = False
+        for cid, val in fresh.items():
+            got[cid] = val
+            if isinstance(val, dict) and val.get('result') is not None and cid in keys:
+                cache[keys[cid]] = {'result': val['result']}
+                changed = True
+        if changed and cache_path:
+            with open(cache_path + '.tmp', 'w') as fh:
+                json.dump(cache, fh, indent=1)
+            os.replace(cache_path + '.tmp', cache_path)
+    return got, cached_n
+
+
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
     numbers, the track. No file: all on, and the request's track or "bounce". The player can change the file while the
@@ -773,7 +809,7 @@ def run_make(req):
         snapped_set = set(snapped)
         jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
-        got = dict(read_serve.map(jobs)) if jobs else {}
+        got, cached_n = cached_serve_reads(f'{M}/serves-cache.json', jobs, read_serve.map)
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
         eng_doc = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
         str_doc = json.load(open(f'{M}/stretches.json')).get('stretches') if os.path.exists(f'{M}/stretches.json') else []
@@ -784,8 +820,8 @@ def run_make(req):
         print('v8_refine', clock['v8_refine'], flush=True)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
-        clock['serves'] = {'snapped': len(snapped), 'read': len(got), 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
-                           'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', None)},
+        clock['serves'] = {'snapped': len(snapped), 'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
+                           'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
                            'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]}
         print('serves', clock['serves'], flush=True)
     if not CH['numbers']:       # the card of numbers (reel_points.py "card"): strip when the player turned numbers off
