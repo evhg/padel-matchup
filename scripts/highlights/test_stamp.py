@@ -30,4 +30,16 @@ check(stamp.clock_offsets([(57.0, 2, 45.0)], STR, FILM, None) == [], 'no start o
 check(abs(stamp.change_time(100.0, 3.0, 27.5) - 124.85) < 1e-6, stamp.change_time(100.0, 3.0, 27.5))
 check(abs(stamp.change_time(100.0, 3.0, 34.5, 25.8) - 106.05) < 1e-6, 'the score changed 25.8 s before the end of the clip')
 check(stamp.change_time(100.0, 3.0, 5.0, 30.0) == 100.5, 'never before the clip is half a second old')
+# inverse mapping (film time -> clip time) and film-time score-row lookup for whole-film reels
+check(abs(stamp.clip_time(2, 786.096, STR, FILM) - 46.5) < 1e-6, 'clip_time inverts film_time')
+check(stamp.clip_time(2, 900.0, STR, FILM) is None, 'film time outside clip returns None')
+film_rows = [{'serve_t': 349.1, 'won': 0}, {'serve_t': 786.2, 'won': 1}]
+row_f, space_f, mt_f = stamp.match_score_row(film_rows, 46.5, clip_idx=2, stretches=STR, film=FILM)
+check(row_f is film_rows[1] and space_f == 'film' and abs(mt_f - 786.096) < 1e-6, (row_f, space_f, mt_f))
+# legacy clip-time score rows still match via clip fallback
+clip_rows = [{'serve_t': 46.4, 'won': 0}]
+row_c, space_c, _ = stamp.match_score_row(clip_rows, 46.5, clip_idx=2, stretches=STR, film=FILM)
+check(row_c is clip_rows[0] and space_c == 'clip', (row_c, space_c))
+row_none, space_none, _ = stamp.match_score_row(film_rows, 25.0, clip_idx=1, stretches=STR, film=FILM)
+check(row_none is None and space_none is None, 'unmatched point returns None')
 print('ok', CHECKS, 'checks')
