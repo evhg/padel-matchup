@@ -105,20 +105,35 @@ def make_preview(src, out, drop=None, seconds=10, length=None):
     return out
 
 
-def resolve_track(name, assets, fallback, beat_fn, dur_fn):
-    """Resolve `name` inside `assets` to `(filename, env)` for music.py, preferring paid `.mp3` over `.m4a`
-    (so a paid `kicksmash-music-bounce.mp3` overrides the default) and never returning a track whose sidecar
-    says `may_publish: false`. Clamps `DROP` when needed so `music.py`'s 8-bar loop fits inside the track."""
+def resolve_track(name, assets, fallback, beat_fn, dur_fn, allow_trial=False):
+    """Resolve `name` inside `assets` to `(rel_filename, env)` for music.py.
+
+    Order:
+      1. Paid/licensed `kicksmash-music-<name>.mp3` in `assets/` (`may_publish` not False).
+      2. When `allow_trial=True` (private non-commercial prototype reels; public `share.mp4` uses match sound only):
+         `trial/kicksmash-music-<name>.mp3` or a `may_publish: false` `.mp3` in `assets/`.
+      3. Legacy `kicksmash-music-<name>.m4a` in `assets/`.
+      4. `fallback`.
+    Clamps `DROP` when needed so `music.py`'s 8-bar loop fits inside the track."""
     try: safe = safe_name(name)
     except ValueError: return fallback
-    for cand in (f'kicksmash-music-{safe}.mp3', f'kicksmash-music-{safe}.m4a'):
+
+    candidates = [(f'kicksmash-music-{safe}.mp3', False)]
+    if allow_trial:
+        candidates.append((f'trial/kicksmash-music-{safe}.mp3', True))
+    candidates.append((f'kicksmash-music-{safe}.m4a', False))
+
+    has_root_mp3 = os.path.exists(os.path.join(assets, f'kicksmash-music-{safe}.mp3'))
+    for cand, is_trial_dir in candidates:
         path = os.path.join(assets, cand)
         if not os.path.exists(path): continue
         meta = {}; side = f'{path[:-4]}.json'
-        has_mp3 = os.path.exists(os.path.join(assets, f'kicksmash-music-{safe}.mp3'))
-        if os.path.exists(side) and (cand.endswith('.mp3') or not has_mp3):
+        if os.path.exists(side) and (cand.endswith('.mp3') or not has_root_mp3):
             with open(side) as sf: meta = json.load(sf)
-            if meta.get('may_publish') is False: continue
+            if meta.get('may_publish') is False and not allow_trial:
+                continue
+        if is_trial_dir and not allow_trial:
+            continue
         drop, bpm = meta.get('drop'), meta.get('bpm')
         if drop is None or not bpm:
             b_drop, b_bpm = beat_fn(path)

@@ -256,8 +256,15 @@ def up():
     @api.get('/music/{track}')
     def music(track: str):
         from fastapi.responses import FileResponse, Response as Plain
+        if track not in MUSIC or track == 'none': return Plain(status_code=404)
+        # Prefer paid track preview if a paid .mp3 exists; else trial preview (owner decision 9 Dec 2026: private
+        # prototype reels play Free-plan trial tracks); else legacy preview-<track>.m4a.
+        paid_mp3 = f'/vol/assets/kicksmash-music-{track}.mp3'
+        trial_prev = f'/vol/assets/trial/preview-{track}.m4a'
         path = f'/vol/assets/preview-{track}.m4a'
-        if track not in MUSIC or track == 'none' or not os.path.isfile(path): return Plain(status_code=404)
+        if not os.path.isfile(paid_mp3) and os.path.isfile(trial_prev):
+            path = trial_prev
+        if not os.path.isfile(path): return Plain(status_code=404)
         return FileResponse(path, media_type='audio/mp4', headers={'Cache-Control': 'public, max-age=86400'})
 
     @api.post('/u/{token}/choices')

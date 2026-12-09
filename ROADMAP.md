@@ -2294,11 +2294,14 @@ linked and four have an email address.
      Verified live on Modal (8 December 2026): search returned 20 tracks and one Free-plan trial fetch wrote
      `/vol/assets/trial/kicksmash-music-bounce.mp3` (`6.3 MiB`), `preview-bounce.m4a` (`161.2 KiB`), and metadata
      (`may_publish: false`, `bpm: 125.0`, `drop: 65.04`), leaving live `/vol/assets/preview-bounce.m4a` untouched.
-     - **The licence decides.** The Free plan (25 music downloads in all) is for a prototype: no licence, nothing
-       may be published. A paid plan (Scale, price from their sales team) carries the licence for the app and its
-       players, on social media too. So a track fetched on the Free plan lands in `assets/trial/` (and its preview in
-       `assets/trial/preview-<name>.m4a`), which no reel or `/music/<track>` route reads; only `EPIDEMIC_PLAN=scale`
-       puts a track and its preview in `/vol/assets/`.
+     - **The licence decides (owner decision, 9 December 2026).** The Free plan (25 music downloads in all) is for
+       non-commercial prototyping: no public licence, nothing may be published commercially. A paid plan (Scale)
+       carries the commercial licence and stays parked until commercial launch. A track fetched on the Free plan
+       lands in `assets/trial/` (and its preview in `assets/trial/preview-<name>.m4a`). Private prototype reels
+       (`wide.mp4`, `tall.mp4` via `fastreel.py`, `allow_trial=True`) and match-page previews (`GET /music/<track>`
+       in `serve.py`) now play `assets/trial/` tracks when no paid root track exists, while paid tracks in
+       `/vol/assets/` still win when present. Public `share.mp4` remains strictly match-sound-only (`join`), so no
+       Free-plan trial track ever reaches public social posts.
      - **Live Free-plan test (7 December 2026):** `EPIDEMIC_API_KEY` verified live. Fixed three real-API mismatches in
        `epidemic.py`: ignored `isPreviewOnly` (known API issue where downloadable tracks carry `isPreviewOnly: true`),
        converted `highlights` `from`/`to` from milliseconds to seconds, and parsed the `/tracks/metadata` JSON list.
@@ -2306,8 +2309,9 @@ linked and four have an email address.
        Hurricane (Instrumental Version)", 125.0 bpm, drop 64.8 s, 6,241,804 bytes, `may_publish: false`, repeat call
        cached). 1,100 of 25,000 Free credits spent (1,000 for 1 download, 100 for 1 stream probe); 24 music
        downloads left.
-     - **Open, the owner's:** the Free API key is set and tested; upgrading to Scale for publishable tracks and
-       storing `epidemic-secret` in Modal (with `EPIDEMIC_API_KEY` and `EPIDEMIC_PLAN=scale`) remain the owner's decision.
+     - **Decided (9 December 2026):** `epidemic-secret` is stored in Modal on the Free plan for private prototype
+       reels; re-deploying `fastreel.py` and `serve.py` activates `trial/` playback on Modal, and Scale upgrade is
+       parked until commercial launch.
    - **Definitions for each point** (step 19):
      - **Point start:** the racket contact of the first serve. A fault or a let does not start a new point.
      - **Rally start:** the contact of the serve that is played.

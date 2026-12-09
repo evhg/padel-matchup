@@ -198,8 +198,8 @@ def beat_of(path):
 
 
 def track_of(name):
-    """The file of a track on the store (.mp3 from epidemic.py preferred, or .m4a) and music.py's settings for it;
-    a missing or unpublishable track falls back to "bounce" (a paid kicksmash-music-bounce.mp3 overrides warm-bounce.m4a)."""
+    """The file of a track on the store (.mp3 from epidemic.py preferred, including Free-plan trial/ tracks for
+    private prototype reels per the owner's 9 December 2026 decision; public share.mp4 uses match sound only)."""
     import sys
     for d in ('/root/hl', HL):
         if os.path.isdir(d):
@@ -207,7 +207,7 @@ def track_of(name):
             sys.path.insert(0, d)
             break
     import epidemic
-    return epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration)
+    return epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration, allow_trial=True)
 
 
 # ---------------------------------------------------------------- step functions
