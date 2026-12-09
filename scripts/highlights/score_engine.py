@@ -63,6 +63,8 @@ def pair(name):
         if n == k.lower(): return v
     for k, v in team_of.items():
         if n == k.lower(): return v
+    if n in ('a', 'pair_a', 'team_a', '0'): return 0
+    if n in ('b', 'pair_b', 'team_b', '1'): return 1
     return None
 
 

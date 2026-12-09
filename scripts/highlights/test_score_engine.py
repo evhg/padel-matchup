@@ -189,4 +189,22 @@ r, out = run(pts_sr2, '6-0')
 check(r.returncode == 0 and out and out['ok'], r.stdout + r.stderr)
 lk = out['locks'][0]
 check(len(lk['serve_rot_misfits']) >= 2 and lk['serve_rot_cost'] >= 6.0, lk)
+
+# Canonical 'A'/'B' winner and near_pair labels must resolve even when match.json uses full display pair names.
+with tempfile.TemporaryDirectory() as tmp:
+    m = os.path.join(tmp, 'match.json')
+    json.dump({'names': {k: k for k in PAIR_OF}, 'team': {k: 0 if v == 'A' else 1 for k, v in PAIR_OF.items()},
+               'team_a': 'Pair Alpha', 'team_b': 'Pair Beta'}, open(m, 'w'))
+    pts_ab, t = [], 0.0
+    for g in range(6):
+        np = 'A' if g == 1 else ('A' if ((g + 1) // 2) % 2 == 0 else 'B')  # game 2 (g=1) fails to swap -> END_SWAP misfit!
+        gp, t = game(t, SERVERS[g % 4], 'A', 1, near_pair=np); pts_ab += gp
+    f = os.path.join(tmp, 'points.json'); json.dump({'points': pts_ab}, open(f, 'w'))
+    outf = os.path.join(tmp, 'out.json')
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'score_engine.py'), outf, '6-0', f], env=dict(os.environ, HL_MATCH=m),
+                       capture_output=True, text=True)
+    out_ab = json.load(open(outf))
+    check(r.returncode == 0 and out_ab['ok'], r.stdout + r.stderr)
+    check(all(p['read'] == 0 for p in out_ab['points'] if not p.get('unseen')), 'A/B winners must not drop to None')
+    check(len(out_ab['locks'][0]['end_swap_misfits']) >= 1, f'A/B near_pair must activate END_SWAP lock: {out_ab["locks"]}')
 print('ok', CHECKS, 'checks')
