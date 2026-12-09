@@ -36,4 +36,33 @@ describe("Python highlight pipeline CI guards", () => {
     );
     expect(out).toMatch(/^ok \d+ files/);
   });
+
+  it("classifies highlight-only vs full PR scopes pessimistically in scripts/ci-scope.mjs", () => {
+    const hi = execFileSync(
+      "node",
+      ["scripts/ci-scope.mjs", "--files", "scripts/highlights/escalate.py", "tests/score-pipeline.test.ts", "ROADMAP.md"],
+      { encoding: "utf8" },
+    ).trim();
+    expect(hi).toBe("highlights");
+
+    for (const fullPath of [
+      "src/lib/domain/matchReel.ts",
+      "drizzle/0001_init.sql",
+      ".github/workflows/ci.yml",
+      "package.json",
+      "tests/match-reel.test.ts",
+    ]) {
+      const got = execFileSync(
+        "node",
+        ["scripts/ci-scope.mjs", "--files", "scripts/highlights/escalate.py", fullPath],
+        { encoding: "utf8" },
+      ).trim();
+      expect(got).toBe("full");
+    }
+
+    expect(execFileSync("node", ["scripts/ci-scope.mjs", "--files"], { encoding: "utf8" }).trim()).toBe("full");
+    const list = execFileSync("node", ["scripts/ci-scope.mjs", "--highlight-tests"], { encoding: "utf8" }).trim();
+    expect(list).toContain("tests/highlights-python-ci.test.ts");
+    expect(list).toContain("tests/rules.test.ts");
+  });
 });
