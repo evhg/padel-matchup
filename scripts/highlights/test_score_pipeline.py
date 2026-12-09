@@ -169,4 +169,24 @@ with tempfile.TemporaryDirectory() as td:
         check(res_w2['wave2'] is not None and res_w2['wave2']['read'] > 0 and len(w2_ts) > 0, res_w2)
         check(res_w2['costs']['under_total_budget'] is True, res_w2['costs'])
 
+    # 7. Adaptive bottleneck micro-waves dry-run exposes batch1_targets and paid run stops as soon as ready_for_score_box flips True!
+    with tempfile.TemporaryDirectory() as td3:
+        mdir3, video3, truth3 = _make_match_folder(td3)
+        dry_ad = sp.run_two_wave_escalation(mdir3, video3, fake_read_batch, score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive', batch_size=4)
+        check(dry_ad['dry'] is True and dry_ad['wave_mode'] == 'adaptive' and dry_ad['jobs'] <= 4, dry_ad)
+        check(len(dry_ad.get('batch1_targets') or []) == dry_ad['jobs'], dry_ad)
+
+        def adaptive_batch(jobs):
+            out = []
+            for j in jobs:
+                w, np_letter = truth3[round(j['serve_t'], 2)]
+                w_letter = 'A' if w == 0 else 'B'
+                last_end = 'near' if w_letter == np_letter else 'far'
+                out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+            return out
+
+        res_ad = sp.run_two_wave_escalation(mdir3, video3, adaptive_batch, score='6-4', budget_usd=1.00, dry=False, wave_mode='adaptive', batch_size=4)
+        check(res_ad['final']['ready_for_score_box'] is True and res_ad['costs']['under_total_budget'] is True, res_ad)
+        check(len(res_ad.get('waves') or []) >= 1 and res_ad['score_sets']['level'] in ('games', 'points'), res_ad)
+
 print('ok', CHECKS, 'checks')

@@ -207,4 +207,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 0 and out_ab['ok'], r.stdout + r.stderr)
     check(all(p['read'] == 0 for p in out_ab['points'] if not p.get('unseen')), 'A/B winners must not drop to None')
     check(len(out_ab['locks'][0]['end_swap_misfits']) >= 1, f'A/B near_pair must activate END_SWAP lock: {out_ab["locks"]}')
+
+# Tie-break serving team must rotate after point 1 and every 2 points thereafter (0, 1, 1, 0, 0, 1, 1), and near_pair passes through.
+pts_tb, t = [], 0.0
+for g in range(12):
+    gw = 'A' if g % 2 == 0 else 'B'
+    np_g = 'A' if ((g + 1) // 2) % 2 == 0 else 'B'
+    gp, t = game(t, SERVERS[g % 4], gw, 1, near_pair=np_g); pts_tb += gp
+for i in range(7):
+    pts_tb.append({'serve_t': t, 'dead_t': t + 5.0, 'set': 1, 'server': SERVERS[0 if ((i + 1) // 2) % 2 == 0 else 1],
+                   'side': 'RL'[i % 2], 'winner': 'A', 'confidence': 0.9, 'near_pair': 'A' if i < 6 else 'B'})
+    t += 15.0
+r_tb, out_tb = run(pts_tb, '7-6')
+check(r_tb.returncode == 0 and out_tb and out_tb['ok'], r_tb.stdout + r_tb.stderr)
+tb_rows = [p for p in out_tb['points'] if p.get('rule') == 'tb']
+check([p['before']['serving'] for p in tb_rows] == [0, 1, 1, 0, 0, 1, 1], [p['before']['serving'] for p in tb_rows])
+check([p.get('near_pair') for p in tb_rows] == ['A', 'A', 'A', 'A', 'A', 'A', 'B'], [p.get('near_pair') for p in tb_rows])
 print('ok', CHECKS, 'checks')
