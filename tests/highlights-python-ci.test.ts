@@ -16,6 +16,10 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/modal/test_links.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  it("passes the reel host serve helper and retry checks (scripts/highlights/modal/test_serve.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/modal/test_serve.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
     const out = execFileSync(
       "python3",
