@@ -158,6 +158,69 @@ def _load_prior_tried_ts(work_dir):
     return sorted(out)
 
 
+def _parse_only_ts(raw):
+    """Parse optional comma-separated string or iterable of serve_t floats, deduplicated in order."""
+    if raw is None or raw == '':
+        return []
+    parts = [s.strip() for s in raw.split(',')] if isinstance(raw, str) else list(raw)
+    out = []
+    for item in parts:
+        if item == '' or item is None:
+            continue
+        t = float(item)
+        if all(abs(t - prev) > 0.01 for prev in out):
+            out.append(t)
+    return out
+
+
+def _plan_only_ts(targets, rows, engine=None, tol=1.0):
+    """Build a single-batch escalation plan containing only the requested serve_t points."""
+    eng_pts = (engine or {}).get('points') or []
+    selected = []
+    for t in targets:
+        base = None
+        best_bd = tol + 1.0
+        for r in rows or []:
+            st = r.get('serve_t')
+            if st is None:
+                continue
+            d = abs(float(st) - t)
+            if d <= tol and d < best_bd:
+                best_bd = d
+                base = r
+        eng = None
+        best_ed = tol + 1.0
+        for r in eng_pts:
+            st = r.get('serve_t')
+            if st is None:
+                continue
+            d = abs(float(st) - t)
+            if d <= tol and d < best_ed:
+                best_ed = d
+                eng = r
+        st = float(base['serve_t']) if base is not None else (float(eng['serve_t']) if eng is not None else float(t))
+        dead = (base.get('dead_t') if base and base.get('dead_t') is not None else (eng.get('dead_t') if eng else None))
+        near = (base.get('near_pair') if base and base.get('near_pair') is not None else (eng.get('near_pair') if eng else None))
+        selected.append({
+            'serve_t': st,
+            'dead_t': dead,
+            'near_pair': near,
+            'priority': 100.0,
+            'reasons': ['only_ts'],
+            'set': eng.get('set') if eng else (base.get('set') if base else None),
+            'game_margin': eng.get('game_margin') if eng else None,
+        })
+    unit = float(escalate.DEFAULT_ESCALATE_COST_USD)
+    return {
+        'candidates': len(selected),
+        'selected': selected,
+        'deferred': 0,
+        'cost_per_point': unit,
+        'estimated_cost_usd': round(len(selected) * unit, 4),
+        'only_ts': [float(t) for t in targets],
+    }
+
+
 def run_two_wave_escalation(
     work_dir,
     video,
@@ -175,6 +238,7 @@ def run_two_wave_escalation(
     batch_size=4,
     max_waves=8,
     skip_prior=True,
+    only_ts=None,
 ):
     """Run zero-API pre-pass repair + selective 4K escalation + score_engine recount + score-sets.json build.
 
@@ -235,9 +299,13 @@ def run_two_wave_escalation(
         already_spent_usd=float(modal_compute_usd) + float(already_spent_usd),
         write_outputs=False,
     )
+    targets = _parse_only_ts(only_ts)
     full_plan = first['bundle']['escalation_plan']
-    w1_mode = 'bottleneck' if wave_mode == 'adaptive' else ('full' if wave_mode == 'full' else 'deciders')
-    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, exclude_ts=prior_tried or None, batch_size=batch_size) if engine_doc else full_plan
+    if targets:
+        wave1_plan = _plan_only_ts(targets, rows, engine=engine_doc)
+    else:
+        w1_mode = 'bottleneck' if wave_mode == 'adaptive' else ('full' if wave_mode == 'full' else 'deciders')
+        wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, exclude_ts=prior_tried or None, batch_size=batch_size) if engine_doc else full_plan
 
     reserve_eff = float(er.RESERVE_USD if wave_mode == 'full' else reserve_usd)
     jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
@@ -255,7 +323,7 @@ def run_two_wave_escalation(
         mean_reads = min(len(jobs_w1), int((api_left + 1e-9) // escalate.DEFAULT_ESCALATE_COST_USD))
         out_dry = {
             'dry': True,
-            'wave_mode': wave_mode,
+            'wave_mode': 'only_ts' if targets else wave_mode,
             'max_sheets': int(max_sheets),
             'far_ball_enabled': bool(far_geo),
             'reserve_usd': round(reserve_eff, 4),
@@ -274,7 +342,13 @@ def run_two_wave_escalation(
             'budget_report': budget_report,
             'first_pass': first['summary'],
         }
-        if wave_mode == 'adaptive':
+        if targets:
+            out_dry['only_ts'] = targets
+            out_dry['targets'] = [
+                {'serve_t': j['serve_t'], 'dead_t': j['dead_t'], 'near_pair': j['near_pair']}
+                for j in jobs_w1
+            ]
+        elif wave_mode == 'adaptive':
             out_dry['batch_size'] = int(batch_size)
             out_dry['max_waves'] = int(max_waves)
             out_dry['bottleneck_games'] = wave1_plan.get('bottleneck_games') or []
@@ -313,7 +387,7 @@ def run_two_wave_escalation(
     recount2 = 'not_needed'
     api_after_w1 = round(max(0.0, api_left - spent_total), 4)
 
-    if wave_mode == 'adaptive':
+    if not targets and wave_mode == 'adaptive':
         cur_mid = mid
         for _w_idx in range(2, max(2, int(max_waves)) + 1):
             if cur_mid['summary']['ready_for_score_box']:
@@ -351,7 +425,7 @@ def run_two_wave_escalation(
             )
             if res_n['read'] == 0:
                 break
-    elif wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= reserve_eff:
+    elif not targets and wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= reserve_eff:
         # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= reserve_eff.
         eng_mid = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
         if eng_mid:

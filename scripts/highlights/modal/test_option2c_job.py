@@ -77,5 +77,6 @@ ok('score_pipeline.py' in src and 'serve_filter.py' in src and 'ball_clean.py' i
 ok('import ball_far' in src and 'scipy==1.17.1' in src and 'ball=ball_text' in src, 'ball_far 60fps tracking wiring missing')
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
 ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')
+ok("only_ts: str = ''" in src and 'only_ts=only_ts or None' in src, 'only_ts wiring missing')
 
 print(f'ok {checks} checks')

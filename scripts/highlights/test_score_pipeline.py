@@ -237,4 +237,30 @@ with tempfile.TemporaryDirectory() as td:
         dec_ts = [c['serve_t'] for c in dry_dec['batch1_targets']]
         check(first_t in dec_ts and second_t not in dec_ts, (first_t, second_t, dec_ts))
 
+        # 9. only_ts isolates strictly the requested serve_t points (even if already escalated=True at 0.85)
+        # and runs a single batch without triggering Wave 2 or adaptive follow-ups.
+        dry_only = sp.run_two_wave_escalation(
+            mdir4, video4, lambda jobs: [], score='6-4', budget_usd=0.75, dry=True,
+            wave_mode='adaptive', only_ts=f'{first_t},{second_t}',
+        )
+        check(dry_only['wave_mode'] == 'only_ts' and dry_only['jobs'] == 2, dry_only)
+        check([t['serve_t'] for t in dry_only['targets']] == [first_t, second_t], dry_only['targets'])
+
+        called_only = []
+        def only_batch(jobs):
+            for j in jobs:
+                called_only.append(j['serve_t'])
+            return [
+                {'result': {'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'recheck'},
+                 'cost': 0.08, 'provider': 'roteo', 'sheets': 5}
+                for _ in jobs
+            ]
+        paid_only = sp.run_two_wave_escalation(
+            mdir4, video4, only_batch, score='6-4', budget_usd=0.75, dry=False,
+            wave_mode='adaptive', only_ts=f'{first_t},{second_t}',
+        )
+        check(called_only == [first_t, second_t], called_only)
+        check(paid_only['wave2'] is None and len(paid_only['waves']) == 1, paid_only)
+        check(paid_only['wave1']['read'] == 2 and paid_only['wave1']['decided'] == 2, paid_only['wave1'])
+
 print('ok', CHECKS, 'checks')
