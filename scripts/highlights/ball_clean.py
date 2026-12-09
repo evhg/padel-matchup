@@ -181,3 +181,35 @@ def recover_glass_foot_bounces(
         })
 
     return out
+
+
+def far_crop_from_court(court, width_4k=3840, height_4k=2160):
+    """Derive 4K `(far_crop, far_y)` for `ball_far.track`/`describe` from a 1920x1080 `court.json` dict. Pure.
+
+    Returns `{'far_crop': [x0, y0, w, h], 'far_y': [glass_y, net_y]}` in 4K pixels (16-px aligned crop,
+    capped to `<= 2048x800` for bounded ffmpeg RAM), or `None` if court fields are missing or implausible.
+    """
+    if not isinstance(court, dict):
+        return None
+    try:
+        far_top = float(court['FAR_TOP_Y'])
+        net_foot = float(court['NET_FOOT_Y'])
+        post_l = float(court.get('POST_L', court.get('FAR_L0')))
+        post_r = float(court.get('POST_R', court.get('FAR_R0')))
+    except (KeyError, TypeError, ValueError):
+        return None
+    sx = float(width_4k) / 1920.0
+    sy = float(height_4k) / 1080.0
+    glass_y = int(round(far_top * sy))
+    net_y = int(round(net_foot * sy))
+    if not (0 < glass_y < net_y < height_4k) or post_r <= post_l:
+        return None
+    x0 = max(0, (int(round(post_l * sx)) - 48) & ~15)
+    x1 = min(int(width_4k), (int(round(post_r * sx)) + 48 + 15) & ~15)
+    w = min(2048, x1 - x0) & ~15
+    y0 = max(0, (glass_y - 380) & ~15)
+    y1 = min(int(height_4k), (net_y + 80 + 15) & ~15)
+    h = min(800, y1 - y0) & ~15
+    if w < 320 or h < 240:
+        return None
+    return {'far_crop': [x0, y0, w, h], 'far_y': [glass_y, net_y]}

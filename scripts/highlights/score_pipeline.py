@@ -22,6 +22,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ball_clean
 import escalate
 import escalate_run as er
 import option2c_runner as runner
@@ -96,12 +97,15 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
     )
 
 
-def _enrich_jobs(jobs, reader_rows, max_sheets=10):
-    """Attach max_sheets and measured last_hit_t hints (only when recorded; never guess from dead_t)."""
+def _enrich_jobs(jobs, reader_rows, max_sheets=12, far_geo=None):
+    """Attach max_sheets, optional 4K far-end ball crop, and measured last_hit_t hints (never guess from dead_t)."""
     out = []
     for job in jobs or []:
         j = dict(job)
         j['max_sheets'] = int(max_sheets)
+        if far_geo:
+            j['far_crop'] = list(far_geo['far_crop'])
+            j['far_y'] = list(far_geo['far_y'])
         st = j.get('serve_t')
         hit = None
         if st is not None:
@@ -153,7 +157,7 @@ def run_two_wave_escalation(
     wave_mode='two_wave',
     hl_dir=None,
     python=None,
-    max_sheets=10,
+    max_sheets=12,
     reserve_usd=0.15,
     batch_size=4,
     max_waves=8,
@@ -173,6 +177,8 @@ def run_two_wave_escalation(
         return {'error': 'no_video', 'work_dir': work_dir}
 
     req = runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}
+    court_doc = runner._read_json(os.path.join(work_dir, 'court.json')) or req.get('court')
+    far_geo = ball_clean.far_crop_from_court(court_doc)
     typed = (score or '').strip() or (((req.get('matches') or [{}])[0].get('score') or '').strip())
     engine_doc = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
     ident_doc = runner._read_json(os.path.join(work_dir, 'ident.json'))
@@ -216,7 +222,7 @@ def run_two_wave_escalation(
 
     reserve_eff = float(er.RESERVE_USD if wave_mode == 'full' else reserve_usd)
     jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
-    jobs_w1 = _enrich_jobs(jobs_w1, rows, max_sheets=max_sheets)
+    jobs_w1 = _enrich_jobs(jobs_w1, rows, max_sheets=max_sheets, far_geo=far_geo)
     jobs_full, skipped_full = er.jobs_of(full_plan, rows, video)
     budget_report = p1.compute_total_budget(
         wave1_plan,
@@ -232,6 +238,7 @@ def run_two_wave_escalation(
             'dry': True,
             'wave_mode': wave_mode,
             'max_sheets': int(max_sheets),
+            'far_ball_enabled': bool(far_geo),
             'reserve_usd': round(reserve_eff, 4),
             'prior_tried_count': len(prior_tried),
             'prepass': prepass,
@@ -300,7 +307,7 @@ def run_two_wave_escalation(
                 break
             w_plan = _plan_wave(eng_cur, api_now, mode='bottleneck', exclude_ts=read_ts, batch_size=batch_size)
             jobs_wn, skipped_wn = er.jobs_of(w_plan, rows, video)
-            jobs_wn = _enrich_jobs(jobs_wn, rows, max_sheets=max_sheets)
+            jobs_wn = _enrich_jobs(jobs_wn, rows, max_sheets=max_sheets, far_geo=far_geo)
             if not jobs_wn:
                 break
             res_n = er.run(jobs_wn, read_batch, decide, api_now, reserve=reserve_eff)
@@ -331,7 +338,7 @@ def run_two_wave_escalation(
         if eng_mid:
             wave2_plan = _plan_wave(eng_mid, api_after_w1, mode='round_robin', exclude_ts=read_ts)
             jobs_w2, skipped_w2 = er.jobs_of(wave2_plan, rows, video)
-            jobs_w2 = _enrich_jobs(jobs_w2, rows, max_sheets=max_sheets)
+            jobs_w2 = _enrich_jobs(jobs_w2, rows, max_sheets=max_sheets, far_geo=far_geo)
             if jobs_w2:
                 res2 = er.run(jobs_w2, read_batch, decide, api_after_w1, reserve=reserve_eff)
                 spent_total = round(spent_total + float(res2['spent_usd']), 4)
