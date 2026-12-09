@@ -30,11 +30,14 @@ vol = modal.Volume.from_name('kicksmash-matches')
 img = (
     modal.Image.debian_slim(python_version='3.11')
     .add_local_file(f'{HL_LOCAL}/honest.py', '/root/hl/honest.py')
+    .add_local_file(f'{HL_LOCAL}/stamp.py', '/root/hl/stamp.py')
     .add_local_file(f'{HL_LOCAL}/stats.py', '/root/hl/stats.py')
     .add_local_file(f'{HL_LOCAL}/escalate.py', '/root/hl/escalate.py')
     .add_local_file(f'{HL_LOCAL}/rally_rank.py', '/root/hl/rally_rank.py')
     .add_local_file(f'{HL_LOCAL}/slowmo.py', '/root/hl/slowmo.py')
     .add_local_file(f'{HL_LOCAL}/movement.py', '/root/hl/movement.py')
+    .add_local_file(f'{HL_LOCAL}/score_bridge.py', '/root/hl/score_bridge.py')
+    .add_local_file(f'{HL_LOCAL}/pass1_score.py', '/root/hl/pass1_score.py')
     .add_local_file(f'{HL_LOCAL}/option2c.py', '/root/hl/option2c.py')
     .add_local_file(f'{HL_LOCAL}/option2c_runner.py', '/root/hl/option2c_runner.py')
     .add_local_file(f'{HL_LOCAL}/archive_plan.py', '/root/hl/archive_plan.py')
@@ -45,6 +48,7 @@ img = (
 def run_plan_remote(work_dir: str, score: str = '', budget_usd: float = 2.00, already_spent_usd: float = 0.0, dry: bool = True):
     sys.path.insert(0, '/root/hl')
     import option2c_runner as runner
+    import score_bridge as sb
 
     vol.reload()
     res = runner.run_work_dir(
@@ -54,12 +58,24 @@ def run_plan_remote(work_dir: str, score: str = '', budget_usd: float = 2.00, al
         already_spent_usd=already_spent_usd,
         write_outputs=not dry,
     )
+    score_sets = {'written': False, 'level': 'none', 'points_shown': 0}
+    eng = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+    if eng:
+        req = runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}
+        typed = (score or '').strip() or (((req.get('matches') or [{}])[0].get('score') or '').strip())
+        fp = runner._read_json(os.path.join(work_dir, 'film-plan.json'), {})
+        found = fp.get('rallies') if isinstance(fp, dict) else None
+        built = sb.build_scorebox_file(eng, typed, found_points=found)
+        score_sets = {'written': False, 'level': built['level'], 'points_shown': built['points_shown']}
+        if not dry and built['score_doc'] is not None:
+            runner._write_json_atomic(os.path.join(work_dir, 'score-sets.json'), built['score_doc'])
+            score_sets['written'] = True
     if not dry:
         vol.commit()
-    return {'dry': dry, 'work_dir': work_dir, 'summary': res['summary']}
+    return {'dry': dry, 'work_dir': work_dir, 'summary': res['summary'], 'score_sets': score_sets}
 
 
-# Stage 2 (escalate_run.py): the 4K point reader on the plan's points. Only these two functions hold the reader's keys.
+# Stage 2 (score_pipeline.py + escalate_run.py): 4K point reader on weak-game deciders under a hard $2.00 total cap.
 reader_img = (
     modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core')
     .pip_install('anthropic==2.14.0', 'numpy==2.4.6')
@@ -79,55 +95,43 @@ def read_point_remote(job: dict):
 
 
 @app.function(image=reader_img, cpu=2, memory=2048, timeout=5400, volumes={'/vol': vol})
-def run_escalate_remote(work_dir: str, video: str, score: str = '', budget_usd: float = 2.00, already_spent_usd: float = 0.0, dry: bool = True):
-    """Stage 2 on a match folder: the plan's points through the 4K reader under a hard money stop, merged back into
-    `reader-points.json`, and the plan made again (`option2c-final.json`, `escalation-run.json`). `dry`: the jobs
-    and the most the run can cost, with no reader call and nothing written."""
-    sys.path.insert(0, '/root/hl')
-    import escalate_run as er
-    import option2c_runner as runner
-    from point_end import decide
+def run_escalate_remote(
+    work_dir: str,
+    video: str,
+    score: str = '',
+    budget_usd: float = 2.00,
+    already_spent_usd: float = 0.0,
+    modal_compute_usd: float = 0.25,
+    wave_mode: str = 'two_wave',
+    dry: bool = True,
+):
+    """Stage 2 + Stage 3 on a match folder via `score_pipeline.run_two_wave_escalation`.
+
+    Repairs missing `near_pair` via `ident.json` + padel `END_SWAP` parity, reserves `modal_compute_usd` inside
+    the `$2.00` total budget, runs Wave-1 game-winning deciders first (plus Wave-2 fallback only if still needed),
+    recounts `score_engine.py`, and atomically writes `score-sets.json` ready for `fastreel.py` + `scorebox.py`.
+    Without `--write --paid` it is a dry run: zero reader calls and zero files written."""
+    hl = '/root/hl' if os.path.isdir('/root/hl') else HL_LOCAL
+    if hl not in sys.path:
+        sys.path.insert(0, hl)
+    import score_pipeline as sp
 
     vol.reload()
-    if not os.path.isfile(video):
-        return {'error': 'no_video', 'work_dir': work_dir}
-    first = runner.run_work_dir(work_dir=work_dir, score=score or None, budget_usd=budget_usd, already_spent_usd=already_spent_usd, write_outputs=False)
-    plan = first['bundle']['escalation_plan']
-    rows = runner._extract_list(runner._read_json(os.path.join(work_dir, 'reader-points.json'), []), 'points', 'results', 'rows')
-    jobs, skipped = er.jobs_of(plan, rows, video)
-    left = max(0.0, budget_usd - already_spent_usd)
-    if dry:
-        can = min(len(jobs), int((left + 1e-9) // er.RESERVE_USD))
-        return {'dry': True, 'planned': len(plan.get('selected') or []), 'jobs': len(jobs), 'skipped': len(skipped),
-                'skipped_why': sorted({s['why'] for s in skipped}), 'money_left_usd': round(left, 4),
-                'reads_the_money_covers': can, 'most_it_can_cost_usd': round(can * er.RESERVE_USD, 2),
-                'estimate_usd': plan.get('estimated_cost_usd'), 'first_pass': first['summary']}
-    res = er.run(jobs, lambda part: list(read_point_remote.map(part)), decide, left)
-    import escalate
-    import shutil
-    import subprocess
-
-    merged = escalate.merge_escalations(rows, res['rows'])
-    runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': merged['points']})
-    # the score, counted again from the merged rows: without it the weak games stay weak in the plan
-    typed = score or (((runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}).get('matches') or [{}])[0].get('score') or '')
-    engine, why = er.engine_cmd(work_dir, typed, '/root/hl')
-    if engine:
-        old = os.path.join(work_dir, 'score-engine.json')
-        if os.path.isfile(old): shutil.copyfile(old, os.path.join(work_dir, 'score-engine-pass1.json'))
-        p = subprocess.run(engine[0], env=dict(os.environ, **engine[1]), capture_output=True, text=True)
-        if p.returncode != 0:
-            why = 'engine_failed'; print(p.stderr[-600:], flush=True)
-            if os.path.isfile(os.path.join(work_dir, 'score-engine-pass1.json')): shutil.copyfile(os.path.join(work_dir, 'score-engine-pass1.json'), old)
-    final = runner.run_work_dir(work_dir=work_dir, score=score or None, budget_usd=budget_usd,
-                                already_spent_usd=already_spent_usd + res['spent_usd'], write_outputs=False)
-    runner._write_json_atomic(os.path.join(work_dir, 'option2c-final.json'), final['bundle'])
-    runner._write_json_atomic(os.path.join(work_dir, 'match-stats-payload.json'), final['bundle']['match_stats'])
-    summ = er.summary(res, skipped, plan)
-    runner._write_json_atomic(os.path.join(work_dir, 'escalation-run.json'), {'summary': summ, 'rows': res['rows'], 'skipped': skipped, 'engine_recount': why or 'done'})
-    vol.commit()
-    return {'dry': False, 'escalation': summ, 'applied': merged['applied'], 'unmatched': len(merged['unmatched']),
-            'engine_recount': why or 'done', 'first_pass': first['summary'], 'final': final['summary']}
+    ans = sp.run_two_wave_escalation(
+        work_dir=work_dir,
+        video=video,
+        read_batch=lambda part: list(read_point_remote.map(part)),
+        score=score,
+        budget_usd=budget_usd,
+        modal_compute_usd=modal_compute_usd,
+        already_spent_usd=already_spent_usd,
+        dry=dry,
+        wave_mode=wave_mode,
+        hl_dir=hl,
+    )
+    if not dry and 'error' not in ans:
+        vol.commit()
+    return ans
 
 
 @app.function(image=img, cpu=2, memory=2048, timeout=300, volumes={'/vol': vol})
@@ -171,7 +175,6 @@ def run_archive_audit_remote(target_fill_pct: float = 65.0):
             })
 
     plan = ap.build_archive_plan(entries, target_fill_pct=target_fill_pct)
-    # Strip specific folder identifiers if desired; return anonymized category totals + safe candidate counts.
     return {
         'volume_summary': plan['volume_summary'],
         'by_category': plan['by_category'],
@@ -182,8 +185,18 @@ def run_archive_audit_remote(target_fill_pct: float = 65.0):
 
 
 @app.local_entrypoint()
-def main(mode: str = 'archive-audit', work_dir: str = '', score: str = '', budget: float = 2.00, spent: float = 0.0, write: bool = False,
-         video: str = '', paid: bool = False):
+def main(
+    mode: str = 'archive-audit',
+    work_dir: str = '',
+    score: str = '',
+    budget: float = 2.00,
+    spent: float = 0.0,
+    compute: float = 0.25,
+    wave: str = 'two_wave',
+    write: bool = False,
+    video: str = '',
+    paid: bool = False,
+):
     if mode == 'archive-audit':
         print(json.dumps(run_archive_audit_remote.remote(), indent=2))
         return
@@ -197,6 +210,20 @@ def main(mode: str = 'archive-audit', work_dir: str = '', score: str = '', budge
             raise SystemExit('--work-dir and --video (the 4K film on /vol) are required for --mode escalate')
         if write != paid:
             raise SystemExit('a paid run needs both --write and --paid; with neither it is a dry run')
-        print(json.dumps(run_escalate_remote.remote(work_dir=work_dir, video=video, score=score, budget_usd=budget, already_spent_usd=spent, dry=not paid), indent=2))
+        if wave not in ('two_wave', 'deciders', 'full'):
+            raise SystemExit(f'unknown --wave: {wave}')
+        print(json.dumps(
+            run_escalate_remote.remote(
+                work_dir=work_dir,
+                video=video,
+                score=score,
+                budget_usd=budget,
+                already_spent_usd=spent,
+                modal_compute_usd=compute,
+                wave_mode=wave,
+                dry=not paid,
+            ),
+            indent=2,
+        ))
         return
     raise SystemExit(f'unknown mode: {mode}')

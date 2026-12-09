@@ -1,0 +1,119 @@
+"""End-to-end tests for scripts/highlights/score_pipeline.py (real score_engine.py + score_bridge.py + stamp.py).
+usage: python3 -I scripts/highlights/test_score_pipeline.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import score_pipeline as sp
+import stamp
+
+CHECKS = 0
+
+
+def check(cond, msg=''):
+    global CHECKS
+    CHECKS += 1
+    assert cond, msg
+
+
+def _make_match_folder(td):
+    """Build a realistic 1-set match folder ('6-4', 10 games, 50 points) with noisy weak games AND 80% missing near_pair."""
+    mdir = os.path.join(td, 'match')
+    os.makedirs(mdir)
+    video = os.path.join(td, 'video.mov')
+    open(video, 'wb').close()
+
+    # Match metadata using canonical pair names matching score_engine.py.
+    json.dump({
+        'pair_a': 'A', 'pair_b': 'B',
+        'names': {'0': 'P0', '1': 'P1', '2': 'P2', '3': 'P3'},
+        'team': {'0': 0, '1': 0, '2': 1, '3': 1},
+    }, open(os.path.join(mdir, 'match.json'), 'w'))
+    json.dump({'matches': [{'score': '6-4', 'title_a': 'Aces', 'title_b': 'Lobs'}]},
+              open(os.path.join(mdir, 'request.json'), 'w'))
+
+    set_winners = [0, 0, 1, 0, 1, 0, 1, 0, 1, 0]  # 6-4
+    serve_cycle = ['P0', 'P2', 'P1', 'P3']
+    rows = []
+    truth = {}
+    t = 100.0
+    for gi, gw in enumerate(set_winners):
+        srv = serve_cycle[gi % 4]
+        true_near = 'A' if (((gi + 1) // 2) % 2 == 0) else 'B'
+        # Games 0, 3, 7 are love games (4 pts -> proven 0/15/30/40 point scores!); others 5 pts.
+        seq = [gw, gw, gw, gw] if gi in (0, 3, 7) else [1 - gw, gw, gw, gw, gw]
+        noisy = gi in (1, 2, 5, 6)  # 4 weak games!
+        for pi, w in enumerate(seq):
+            st = round(t, 2)
+            dt = round(st + 9.0, 2)
+            truth[st] = (w, true_near)
+            read_w = (1 - w) if (noisy and pi in (0, 2, 4)) else w
+            conf = 0.58 if noisy else 0.85
+            # Only anchor near_pair on 2 games out of 10 (80% missing -> tests Step G3 END_SWAP repair!).
+            rows.append({
+                'serve_t': st, 'dead_t': dt, 'set': 1, 'server': srv,
+                'side': 'R' if pi % 2 == 0 else 'L',
+                'near_pair': true_near if (pi == 0 and gi in (0, 4)) else None,
+                'winner': read_w, 'confidence': conf,
+            })
+            t += 20.0
+
+    rp_path = os.path.join(mdir, 'reader-points.json')
+    eng_path = os.path.join(mdir, 'score-engine.json')
+    json.dump({'points': rows}, open(rp_path, 'w'))
+    json.dump({'rallies': len(rows) + 4, 'stretches': [[95.0, 120.0]]}, open(os.path.join(mdir, 'film-plan.json'), 'w'))
+
+    hl = os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ, HL_MATCH=os.path.join(mdir, 'match.json'))
+    subprocess.run([sys.executable, os.path.join(hl, 'score_engine.py'), eng_path, '6-4', rp_path],
+                   env=env, check=True, capture_output=True)
+    return mdir, video, truth
+
+
+with tempfile.TemporaryDirectory() as td:
+    mdir, video, truth = _make_match_folder(td)
+
+    def fake_read_batch(jobs):
+        out = []
+        for j in jobs:
+            w, np_letter = truth[round(j['serve_t'], 2)]
+            # Map true winner (0='A', 1='B') to point_reader's last='near'|'far' + floor_in + returned=False.
+            w_letter = 'A' if w == 0 else 'B'
+            last_end = 'near' if w_letter == np_letter else 'far'
+            out.append({
+                'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'},
+                'cost': 0.058,
+                'provider': 'roteo',
+                'sheets': 4,
+            })
+        return out
+
+    # 1. Dry run repairs 100% of missing near_pair in memory, spends $0, and projects strictly under $2.00 total!
+    dry_res = sp.run_two_wave_escalation(mdir, video, fake_read_batch, score='6-4', budget_usd=2.00, dry=True)
+    check(dry_res['dry'] is True, dry_res)
+    check(dry_res['prepass']['still_missing_near_pair'] == 0 and dry_res['prepass']['filled_parity'] > 0, dry_res['prepass'])
+    check(dry_res['skipped'] == 0 and dry_res['jobs'] > 0, dry_res)
+    check(dry_res['budget_report']['under_budget'] is True, dry_res['budget_report'])
+    check(dry_res['first_pass']['ready_for_score_box'] is False, dry_res['first_pass'])
+    check(not os.path.exists(os.path.join(mdir, 'score-sets.json')), 'dry run must write nothing')
+
+    # 2. Paid run executes under $2.00 total, flips ready_for_score_box -> True, and writes score-sets.json!
+    paid_res = sp.run_two_wave_escalation(mdir, video, fake_read_batch, score='6-4', budget_usd=2.00, dry=False)
+    check(paid_res['dry'] is False, paid_res)
+    check(paid_res['costs']['under_total_budget'] is True, paid_res['costs'])
+    check(paid_res['costs']['total_cost_usd'] <= 2.00, paid_res['costs'])
+    check(paid_res['final']['ready_for_score_box'] is True, paid_res['final'])
+    check(paid_res['score_sets']['written'] is True and paid_res['score_sets']['level'] == 'points', paid_res['score_sets'])
+    check(paid_res['score_sets']['points_shown'] >= 12, f'love games must show proven point scores: {paid_res["score_sets"]}')
+
+    # 3. Verify written score-sets.json aligns cleanly with a reel clip in proxy seconds via stamp.match_score_row!
+    sc_doc = json.load(open(os.path.join(mdir, 'score-sets.json')))
+    check(sc_doc['pairs'] == ['Aces', 'Lobs'] and sc_doc['verdict'] == 'agrees with the final score', sc_doc['pairs'])
+    row, space, _ = stamp.match_score_row(sc_doc['points'], 5.0, clip_idx=0, stretches=[[0.0, 25.0]], film=[[95.0, 120.0]])
+    check(row is not None and space == 'film' and row['before']['points'] == ['0', '0'] and row['after']['points'] == ['15', '0'], row)
+
+print('ok', CHECKS, 'checks')
