@@ -76,6 +76,30 @@ ok(cons['right'] == 1 and cons['wrong'] == 0 and cons['disagreed'] == 3 and cons
 cons_fb = bc.evaluate_consensus(fast_run, weak_run, tmap, fallback_run=strong_run)
 ok(cons_fb['right'] == 4 and cons_fb['wrong'] == 0 and cons_fb['pct_decided'] == 100.0, f'consensus with fallback wrong: {cons_fb}')
 
+# 4b. 3-way unanimous consensus (all 3 cheap models agree -> keep; disagree -> escalate to Opus fallback).
+third_run = {
+    'model': 'qwen3.8-max',
+    'results': [
+        {'n': 1, 'call': 'A', 'cost': 0.0127},
+        {'n': 2, 'call': 'B', 'cost': 0.0127},
+        {'n': 3, 'call': 'B', 'cost': 0.0127},
+        {'n': 4, 'call': 'B', 'cost': 0.0127},
+    ],
+}
+opus_schema = {
+    'model': 'claude-opus-5-5',
+    'points': [
+        {'n': 1, 'winner': 'A'},
+        {'n': 2, 'winner': 'B'},
+        {'n': 3, 'winner': 'A'},
+        {'n': 4, 'winner': 'B'},
+    ],
+}
+tri = bc.evaluate_n_way_consensus([fast_run, weak_run, third_run], tmap)
+ok(tri['right'] == 1 and tri['wrong'] == 0 and tri['disagreed'] == 3 and tri['pct_decided'] == 100.0, f'3-way consensus wrong: {tri}')
+tri_fb = bc.evaluate_n_way_consensus([fast_run, weak_run, third_run], tmap, fallback_run=opus_schema)
+ok(tri_fb['right'] == 4 and tri_fb['wrong'] == 0 and tri_fb['pct_decided'] == 100.0, f'3-way consensus with Opus winner-key schema wrong: {tri_fb}')
+
 # 5. Markdown table renders baseline + evaluated rows cleanly.
 md = bc.format_markdown_table([s_fast, s_weak])
 ok('claude-opus-5-5 (baseline)' in md and '`gemini-3.8-flash`' in md and '`qwen3-vl-8b`' in md, f'markdown table missing rows: {md}')
@@ -86,5 +110,10 @@ bp_src = open(bp_path).read()
 ok("'/root/hl'" in bp_src and "'torchvision'" in bp_src and 'max_output_tokens=8192' in bp_src, 'bench_pointend.py missing Mac worker 2 fixes')
 py_compile.compile(bp_path, doraise=True)
 ok(True, 'bench_pointend.py compiles')
+
+# 7. modal/validate_modules.py compiles cleanly.
+vm_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal', 'validate_modules.py')
+py_compile.compile(vm_path, doraise=True)
+ok(True, 'modal/validate_modules.py compiles')
 
 print(f'ok {checks} checks')
