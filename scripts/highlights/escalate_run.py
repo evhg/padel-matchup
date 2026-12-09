@@ -60,8 +60,10 @@ def row_of(job, read, decide):
     `decide(team, touch, returned)` is point_end.decide. No answer, a 'low' answer or 'play on' give no winner (the
     first-pass row then stays as it is). Pure."""
     ans = (read or {}).get('result') or {}
-    out = {'serve_t': job['serve_t'], 'winner': None, 'confidence': None, 'cost': float((read or {}).get('cost') or 0.0),
-           'provider': (read or {}).get('provider'), 'sure': ans.get('sure'), 'why': ans.get('why')}
+    out = {'serve_t': job['serve_t'], 'dead_t': job.get('dead_t'), 'winner': None, 'confidence': None,
+           'cost': float((read or {}).get('cost') or 0.0), 'sheets': (read or {}).get('sheets'),
+           'provider': (read or {}).get('provider'), 'failures': (read or {}).get('failures') or None,
+           'sure': ans.get('sure'), 'why': ans.get('why')}
     if not ans: return dict(out, failed=bool((read or {}).get('failures')))
     last = {'near': job['near_pair'], 'far': {'A': 'B', 'B': 'A'}[job['near_pair']]}.get(ans.get('last'))
     out.update(first_touch=ans.get('touch'), returned=ans.get('returned'), last_team=last, model=(read or {}).get('model'))

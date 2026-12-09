@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as td:
     # 1. Dry run repairs 100% of missing near_pair in memory, spends $0, and projects strictly under $2.00 total!
     dry_res = sp.run_two_wave_escalation(mdir, video, fake_read_batch, score='6-4', budget_usd=2.00, dry=True)
     check(dry_res['dry'] is True, dry_res)
-    check(dry_res['max_sheets'] == 8 and dry_res['reserve_usd'] == 0.15, dry_res)
+    check(dry_res['max_sheets'] == 10 and dry_res['reserve_usd'] == 0.15, dry_res)
     check(dry_res['prepass']['still_missing_near_pair'] == 0 and dry_res['prepass']['filled_parity'] > 0, dry_res['prepass'])
     check(dry_res['skipped'] == 0 and dry_res['jobs'] > 0, dry_res)
     check(dry_res['budget_report']['under_budget'] is True, dry_res['budget_report'])
@@ -120,9 +120,9 @@ with tempfile.TemporaryDirectory() as td:
     row, space, _ = stamp.match_score_row(sc_doc['points'], 5.0, clip_idx=0, stretches=[[0.0, 25.0]], film=[[95.0, 120.0]])
     check(row is not None and space == 'film' and row['before']['points'] == ['0', '0'] and row['after']['points'] == ['15', '0'], row)
 
-    # 4. Every submitted escalation job carried max_sheets=8 and a last_hit_t hint before dead_t.
+    # 4. Every submitted escalation job carried max_sheets=10 and omitted guessed last_hit_t when unmeasured.
     check(len(seen_jobs) > 0, 'expected seen escalation jobs')
-    check(all(j.get('max_sheets') == 8 and j.get('last_hit_t') == round(j['dead_t'] - 0.75, 2) for j in seen_jobs), seen_jobs[:2])
+    check(all(j.get('max_sheets') == 10 and 'last_hit_t' not in j for j in seen_jobs), seen_jobs[:2])
 
     # 5. inspect_work_dir returns anonymized per_game margins and captures tiebreak rows without leaking names.
     insp = sp.inspect_work_dir(mdir, score='6-4')
