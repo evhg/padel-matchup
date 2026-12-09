@@ -364,7 +364,7 @@ def run_two_wave_escalation(
 
     # Wave 1 execution.
     res1 = er.run(jobs_w1, read_batch, decide, api_left, reserve=reserve_eff)
-    merged1 = escalate.merge_escalations(rows, res1['rows'])
+    merged1 = escalate.merge_escalations(rows, res1['rows'], allow_demote=bool(targets))
     rows = merged1['points']
     runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
     recount1 = _recount_engine(work_dir, typed, hl, python=python) if res1['read'] > 0 or prepass['filled_parity'] > 0 else 'skipped'
@@ -631,7 +631,7 @@ def inspect_work_dir(work_dir, score=''):
                 'touch': raw_res.get('touch') or erow.get('first_touch'),
                 'returned': raw_res.get('returned') if 'returned' in raw_res else erow.get('returned'),
                 'sure': erow.get('sure') if erow.get('sure') is not None else raw_res.get('sure'),
-                'why': str(erow.get('why') or raw_res.get('why') or '')[:160] or None,
+                'why': str(erow.get('why') or raw_res.get('why') or '')[:500] or None,
             })
         last_run = {
             'wave_mode': esc_run.get('wave_mode'),

@@ -263,4 +263,20 @@ with tempfile.TemporaryDirectory() as td:
         check(paid_only['wave2'] is None and len(paid_only['waves']) == 1, paid_only)
         check(paid_only['wave1']['read'] == 2 and paid_only['wave1']['decided'] == 2, paid_only['wave1'])
 
+        # 10. only_ts targeted re-read returning a clean sure='low' demotes a stale overconfident row to winner=None.
+        def low_batch(jobs):
+            return [
+                {'result': {'last': 'far', 'touch': 'unsure', 'returned': None, 'sure': 'low', 'why': 'hidden at net foot'},
+                 'cost': 0.06, 'provider': 'roteo', 'sheets': 6}
+                for _ in jobs
+            ]
+        demote_res = sp.run_two_wave_escalation(
+            mdir4, video4, low_batch, score='6-4', budget_usd=0.75, dry=False,
+            wave_mode='adaptive', only_ts=str(first_t),
+        )
+        check(demote_res['wave1']['read'] == 1 and demote_res['wave1']['decided'] == 0, demote_res['wave1'])
+        rp_after = json.load(open(os.path.join(mdir4, 'reader-points.json')))['points']
+        dem_row = [r for r in rp_after if abs(float(r['serve_t']) - first_t) <= 0.5][0]
+        check(dem_row['winner'] is None and dem_row['confidence'] is None and dem_row.get('demoted_low') is True, dem_row)
+
 print('ok', CHECKS, 'checks')
