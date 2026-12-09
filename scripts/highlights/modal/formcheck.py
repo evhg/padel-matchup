@@ -34,7 +34,7 @@ vol = modal.Volume.from_name('kicksmash-matches')
 
 img = (
     modal.Image.debian_slim(python_version='3.11')
-    .apt_install('ffmpeg', 'libgl1', 'libglib2.0-0')
+    .apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'libegl1', 'libgles2')
     .pip_install('mediapipe>=0.10.14', 'opencv-python-headless==4.10.0.84', 'numpy==2.1.3')
     .run_commands(
         'mkdir -p /root/models',
@@ -274,7 +274,7 @@ def analyze_formcheck_video(
         'height': height,
         'fps': round(float(fps), 2),
         'reps': len(windows),
-        'shot_types': [r['shot']['shot_type'] for r in report['reps']],
+        'shot_types': [r.get('variant') or (r.get('shot') or {}).get('shot_type') for r in report['reps']],
         'kpi': report['kpi'],
         'report_html_bytes': os.path.getsize(report_html_path),
         'overlay_mp4_bytes': os.path.getsize(final_mp4),
