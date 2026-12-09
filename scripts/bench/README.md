@@ -15,6 +15,8 @@ nobody paid; Roteo sees the results one week before they are published.
 | `ratecurve.py` | Roteo's rate limit at 1, 2, 4 and 8 requests at a time | `modal run ratecurve.py` | 429 from about 2 at a time (29 November); Roteo doubled its limits on 30 November, so run again |
 | `billing.py` | Roteo's real charge for each kind of token, from `x-roteo-cost-usd` | `modal run billing.py` | Opus 5.5: input 0.51, output 2.42, cache write 1.01, cache read 0.039 per 1M tokens; at least $0.001 a request |
 | `probe.py` | Uptime and latency every 15 minutes for 4 weeks, Haiku 5.5 and Opus 5.5 on both | deployed as `kicksmash-bench-probe` | Rows in `test/bench/probe/<UTC date>.jsonl` on the store; a 402 counts as "balance" (our wallet), not as the service |
+| `report_all.py` | Reproducible analyzers for `probe.py`, `ratecurve.py`, and `billing.py` raw logs | `python3 report_all.py probe\|ratecurve\|billing <path>` | Pure stdlib; emits JSON or Markdown tables for the public article (`test_bench_reports.py`) |
+| `stream_ttft.py` | Streaming time to first token (TTFT), ITL, tokens/s, and +24 input-token parity on identical SSE bytes | `modal run stream_ttft.py --rounds 5` | Ready to run on Modal (`stream_ttft_helpers.py` + `test_stream_ttft.py` also cover 5-turn prompt-cache loop savings) |
 
 `results/` holds the raw results of the run of 2 December 2026 and the manifest of the 24 frozen bodies (their names,
 sizes and SHA-256 hashes; the bodies themselves hold match frames, so they stay on the store). Each row has the
