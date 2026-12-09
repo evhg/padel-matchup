@@ -1867,15 +1867,21 @@ linked and four have an email address.
         player's cleanest near-side 4K strokes; (b) **Standalone 15-second Form Check** where a player
         or coach films 3 to 5 practice reps from a side or back angle on any phone and gets the ghost
         video plus 2-page report in under a minute (also shareable inside the coach's book).
-      - **Built on 8–9 December 2026 (CI-tested, pending Modal CPU live smoke validation in Step C):**
-        deterministic biomechanics engine (`scripts/highlights/technique.py`, `29` checks in
+      - **Built & verified live on Modal CPU (8–9 December 2026):**
+        deterministic biomechanics engine (`scripts/highlights/technique.py`, `31` checks in
         `tests/technique.test.ts` — MediaPipe 33 + COCO-17 adapter, calibration, cropped-foot estimation,
-        8-variant recognition before grading, teal/amber/magenta checks, proportion-matched ghost, fatigue
-        drop, 2-page HTML report), video overlay layout engine (`scripts/highlights/technique_overlay.py`,
-        `24` checks in `tests/technique-overlay.test.ts` — multi-rep segmentation, bone status colors,
-        wrist strobe trail, chart recorder), and Modal CPU Form-Check worker
-        (`scripts/highlights/modal/formcheck.py`, Apache 2.0 `MediaPipe Pose Landmarker Heavy`, clip slice
-        and crop support for full 4K match films).
+        visibility-gated 3-frame median wrist smoothing + `42 m/s` glitch cap, 8-variant recognition before
+        grading, teal/amber/magenta checks, proportion-matched ghost, fatigue drop, 2-page HTML report),
+        video overlay layout engine (`scripts/highlights/technique_overlay.py`, `24` checks in
+        `tests/technique-overlay.test.ts`), match-film near-side COCO-17 bridge
+        (`scripts/highlights/match_technique.py`, `14` checks in `tests/slowmo-matchtech.test.ts`), and
+        Modal CPU Form-Check worker (`scripts/highlights/modal/formcheck.py`, Apache 2.0 `MediaPipe Pose
+        Landmarker Heavy`, clip slice + crop support). Verified live on real 4K footage
+        (`/vol/test/pointend/set3-clean4k.mp4`, 8 s `1920x1440` `59.94 fps` crop, `$0` API spend, `0 GB`
+        Mac SSD): `smoke1` caught a `59.3 m/s` 1-frame MediaPipe jitter spike; after adding 3-frame median
+        smoothing, `smoke2` (`/vol/test/formcheck/smoke2`) ran in **`38.57 s`** on Modal CPU, eliminated the
+        spike (**`peak_speed_ms = 10.95 m/s`**, `slice_serve`, `average_score = 46.0`), and wrote
+        `overlay.mp4` (`6.2 MiB`), `report.json`, and `report.html` (`3.3 KiB`).
 
    Licences: Ultralytics YOLO and every model trained with it are AGPL-3.0, so do not use them. The
    padel repositories `lmrt0572/padel-analysis` (AGPL-3.0) and Padex (GPL-3.0) are ideas only, never
@@ -2235,27 +2241,41 @@ linked and four have an email address.
            for thinking tokens): `2 right, 1 wrong, 0 not sure` on `n=3` (+1 smoke, `~19.2 s/pt`, median
            `21,360 in / 94 out / 1,975 thoughts`, `~$0.0165/pt`, `$0.0663` total); **blocked by Google AI
            Studio free-tier 5 RPD `HTTP 429` quota** (paid billing tier is an owner decision).
-         - `gemini-3.8-flash` (Google AI Studio, same 4K crop MP4 + audio): **blocked by `HTTP 503
-           UNAVAILABLE`** across 3 attempts (`22:06`, `22:25`, `22:50 +07`, `$0.00` spent).
-         - **Key finding & next step (Step C):** every single-pass cheap vision model (`qwen3-vl-8b`,
-           `qwen3.8-max`, `gemini-3.5-flash-lite`) plateaus at `58–61%` with `0` abstentions. High accuracy
-           requires either multi-turn active 4K inspection (`claude-opus-5-5` at `94.6%`, selectively escalated
-           under Option 2C on the unsure/weak ~10–15% of points to stay under `$2.00`) or an unblocked paid
-           frontier video model. Step C evaluates offline 2-way/3-way consensus with Opus fallback on the saved
-           JSONs (`bench_compare.py` + `modal/validate_modules.py`) and smoke-tests `portrait_checks.py` and
-           `modal/formcheck.py` on real `/vol` data at zero API spend.
-       - **Option 2C & highlights pipeline modules shipped to CI (8–9 December 2026, zero schema changes):**
+         - `gemini-3.8-flash` (Google AI Studio, same 4K crop MP4 + audio, `max_output_tokens=8192`):
+           initially `HTTP 503 UNAVAILABLE` on 8 December (`22:06–22:50 +07`); endpoint recovered on 9 December
+           (`07:46 +07`, `pt 1` OK `20,396 in / 85 out / 770 thoughts`), then hit the **5 RPD free-tier `HTTP 429`
+           quota** on `pt 5/44` (stopped immediately, `$0.0557` spent). Partial `n=4` completed: `1 right,
+           2 wrong, 1 unsure` (**33.3%** of decided, `52.85 s/pt` median, `$0.01185/pt`).
+         - **Step C offline consensus & portrait audit (9 December 2026, `$0` API spend, `modal/validate_modules.py`):**
+           2-way and 3-way unanimous consensus of cheap models (`gemini-3.5-flash-lite`, `qwen3.8-max`, `qwen3-vl-8b`)
+           is **definitively eliminated** — 3-way disagreed on `74.4%` of points (`9 right, 2 wrong, 32 disagreed`,
+           projecting `$20.05/160 pts` with Opus fallback). On `40` real anonymized volume portraits under
+           `/vol/test/`, `portrait_checks.py` flagged **`4` real glass reflections** (`36` clean, `0` false mesh
+           flags).
+         - **Conclusion & owner decision:** single-pass cheap vision models (`58–61%`, `0` abstentions), cheap
+           ensembles, and `claude-sonnet-5-5` (`71.4%`, `$0.053/pt`) are all eliminated. Only multi-turn active
+           4K `claude-opus-5-5` (`94.6%`, `$0.058/pt`) meets the accuracy bar today; keeping Option 2C's
+           deterministic physics/geometry first pass + selective Opus escalation on the ~10–15% unsure/weak points
+           keeps full reels under `$2.00` with zero new billing setup (upgrading Google AI Studio to paid tier to
+           finish `gemini-4-hydrogen` / `gemini-3.8-flash` 44-pt runs is an owner decision).
+       - **Option 2C, highlights & benchmark modules shipped to CI (8–9 December 2026, zero schema changes):**
          `escalate.py` (selective escalation planner & 4K camera-call crop extractor), `portrait_checks.py`
          (wired into `portrait.py`: cage-mesh + glass-reflection occlusion filter & profile-photo fallback),
          `ball_clean.py` (wired into `ball_far.py`: static net-band cluster suppression & glass-foot bounce
-         recovery), `rally_rank.py` (v8 fast-reel rally ranker & "one clip, one point" guard), `movement.py`
-         (Steps 3/7/8 court homography, tactical zone shares, near-side shot speed physics with `<=10%` honesty
-         gate, `/api/admin/match-stats` + 6-tile `cards.py` builder), `serve_filter.py` (Step 1 stage-2
-         candidate filter, warm-up/break detector, edge-safe 3-player serve scorer, 60 fps contact snapper,
-         fault-to-second-serve linker), `option2c.py` (end-to-end Option 2C orchestrator), `bench_compare.py`
-         (multi-model + N-way consensus comparator), `scripts/bench/report_all.py` (Step 6 reproducible uptime,
-         rate-limit, and billing analyzers), and `tests/highlights-python-ci.test.ts` (wiring `test_point_end.py`,
-         `test_stamp.py`, `modal/test_links.py`, and repo-wide `py_compile` across all `scripts/**/*.py`).
+         recovery), `rally_rank.py` (v8 fast-reel rally ranker & "one clip, one point" guard), `slowmo.py`
+         (Step 8 native-60fps 2x slow-mo & unshrunk 4K camera-call replay builder), `movement.py` (Steps 3/7/8
+         court homography, tactical zone shares, near-side shot speed physics with `<=10%` honesty gate,
+         `/api/admin/match-stats` + 6-tile `cards.py` builder + Python-to-Postgres contract test in
+         `tests/movement.test.ts`), `serve_filter.py` (Step 1 stage-2 candidate filter, warm-up/break detector,
+         edge-safe 3-player serve scorer, 60 fps contact snapper, fault-to-second-serve linker), `option2c.py`
+         (end-to-end Option 2C orchestrator including slow-mo replay inserts), `gemini_point_reader.py` (opt-in
+         production Gemini 4K point-end adapter with `8192` token floor, budget cap, and `429` hard-stop),
+         `bench_compare.py` + `modal/validate_modules.py` (multi-model + N-way consensus comparator),
+         `modal/serve.py` & `modal/fastreel.py` reliability hardening (orphan temp cleanup, atomic JSON writes,
+         bounded 5xx retries on upload/publish callbacks), `scripts/bench/report_all.py`, `stream_ttft.py`, and
+         `size_and_replay.py` (Roadmap item 6 analyzers & Modal harnesses), and `tests/highlights-python-ci.test.ts`
+         (wiring `test_point_end.py`, `test_stamp.py`, `modal/test_links.py`, `modal/test_serve.py`, and
+         repo-wide `py_compile` across all `scripts/**/*.py`).
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
      plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes
