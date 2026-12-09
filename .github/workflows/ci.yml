@@ -31,19 +31,36 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Unit test scope for this change
+        id: scope
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            scope=$(node scripts/ci-scope.mjs "${{ github.event.pull_request.base.sha }}...HEAD")
+          else
+            scope=full
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "Scope: $scope"
       - run: pnpm typecheck
       - run: pnpm lint
       - name: Schema and migrations agree
         run: bash scripts/check-migrations.sh
+      - name: Unit tests (highlights & Python fast scope)
+        if: steps.scope.outputs.scope == 'highlights'
+        run: pnpm exec vitest run $(node scripts/ci-scope.mjs --highlight-tests)
       - name: Unit tests (embedded PGlite)
+        if: steps.scope.outputs.scope != 'highlights'
         run: pnpm test
       - name: Unit tests (real Postgres, true concurrency)
+        if: steps.scope.outputs.scope != 'highlights'
         run: pnpm test
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/kicksmash_test
