@@ -1,0 +1,281 @@
+"""End-to-end two-wave running-score pipeline orchestrator (under $2.00 total budget including Modal compute).
+
+Connects all pure-Python running-score stages into one testable orchestrator called by `modal/option2c_job.py`:
+  0. Pre-pass repair (zero API spend): runs `pass1_score.fill_near_pair` (resolving Step G3's `no_near_pair`
+     skips via `ident.json` + padel `END_SWAP` parity without inventing values) and optional `pass1_extract.backfill_dead_t`.
+  1. Total-budget split (`pass1_score.compute_total_budget`): reserves `modal_compute_usd` ($0.25) inside the
+     `$2.00` total budget so API + Modal compute together NEVER exceed `$2.00`.
+  2. Wave 1 (Game-Decider Wave): uses `escalate.plan_decider_wave` (only the game-winning last point of each weak
+     regular game + up to 3 points in weak tie-breaks) -> `escalate_run.run` under hard money stop -> merges ->
+     re-runs `score_engine.py`. If `honest.tiers()['games']` is already True, stops immediately with zero Wave-2 spend.
+  3. Wave 2 (Selective Fallback): ONLY if any game remains weak after Wave 1 and remaining API budget >= `RESERVE_USD`,
+     runs `escalate.plan_escalations` skipping points already read in Wave 1 -> merges -> re-runs `score_engine.py`.
+  4. Stage 3 scorebox artifact (`score_bridge.build_scorebox_file`): atomically writes `score-sets.json` ready for
+     `fastreel.py` + `scorebox.py`, along with `option2c-final.json`, `match-stats-payload.json`, and `escalation-run.json`.
+
+Pure Python, standard library only (plus subprocess call to `score_engine.py`).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import escalate
+import escalate_run as er
+import option2c_runner as runner
+import pass1_score as p1
+import score_bridge as sb
+from point_end import decide
+
+
+def _recount_engine(work_dir, typed_score, hl_dir, python=None):
+    """Run `score_engine.py` on `work_dir/reader-points.json` with pass-1 backup/restore on failure."""
+    py = python or sys.executable
+    engine_spec, why = er.engine_cmd(work_dir, typed_score, hl_dir, python=py)
+    if not engine_spec:
+        return why
+    old = os.path.join(work_dir, 'score-engine.json')
+    bak = os.path.join(work_dir, 'score-engine-pass1.json')
+    if os.path.isfile(old) and not os.path.isfile(bak):
+        shutil.copyfile(old, bak)
+    p = subprocess.run(engine_spec[0], env=dict(os.environ, **engine_spec[1]), capture_output=True, text=True)
+    if p.returncode != 0:
+        if os.path.isfile(bak):
+            shutil.copyfile(bak, old)
+        return 'engine_failed'
+    return 'done'
+
+
+def _load_rallies(work_dir):
+    fp = runner._read_json(os.path.join(work_dir, 'film-plan.json'), {})
+    if isinstance(fp, dict) and isinstance(fp.get('stretches'), list):
+        return fp['stretches']
+    ral = runner._read_json(os.path.join(work_dir, 'rallies.json'), [])
+    return ral if isinstance(ral, list) else (ral.get('rallies') if isinstance(ral, dict) else [])
+
+
+def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0):
+    """Build either a Wave-1 decider plan or a full/Wave-2 escalation plan, optionally excluding already-read times."""
+    decider_fn = getattr(escalate, 'plan_decider_wave', None)
+    if mode == 'deciders' and decider_fn is not None:
+        plan = decider_fn(engine, budget_usd=api_budget_left, already_spent_usd=0.0)
+    else:
+        plan = escalate.plan_escalations(engine, budget_usd=api_budget_left, already_spent_usd=0.0)
+    if not exclude_ts:
+        return plan
+    kept = [
+        c for c in (plan.get('selected') or [])
+        if all(abs(float(c['serve_t']) - float(t)) > float(tol) for t in exclude_ts)
+    ]
+    unit = float(plan.get('cost_per_point') or escalate.DEFAULT_ESCALATE_COST_USD)
+    return dict(
+        plan,
+        candidates=len(kept),
+        selected=kept,
+        deferred=0,
+        estimated_cost_usd=round(len(kept) * unit, 4),
+    )
+
+
+def run_two_wave_escalation(
+    work_dir,
+    video,
+    read_batch,
+    score='',
+    budget_usd=2.00,
+    modal_compute_usd=p1.DEFAULT_COMPUTE_USD,
+    already_spent_usd=0.0,
+    dry=True,
+    wave_mode='two_wave',
+    hl_dir=None,
+    python=None,
+):
+    """Run zero-API pre-pass repair + two-wave 4K escalation + score_engine recount + score-sets.json build.
+
+    `wave_mode`:
+      - `'two_wave'` (default): Wave 1 reads game-winning deciders first, recounts, and only runs Wave 2 if
+        any game is still weak and remaining API budget covers >= 1 read.
+      - `'deciders'`: Wave 1 only (minimum cost).
+      - `'full'`: legacy single-wave `plan_escalations`.
+    """
+    hl = hl_dir or os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(video):
+        return {'error': 'no_video', 'work_dir': work_dir}
+
+    req = runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}
+    typed = (score or '').strip() or (((req.get('matches') or [{}])[0].get('score') or '').strip())
+    engine_doc = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+    ident_doc = runner._read_json(os.path.join(work_dir, 'ident.json'))
+    rows = runner._extract_list(runner._read_json(os.path.join(work_dir, 'reader-points.json'), []), 'points', 'results', 'rows')
+
+    # Step 0: Zero-API pre-pass repair (END_SWAP near_pair propagation + measured dead_t backfill).
+    np_res = p1.fill_near_pair(rows, engine=engine_doc, ident=ident_doc)
+    rows = np_res['points']
+    dead_filled = 0
+    try:
+        import pass1_extract as pe
+        rallies = _load_rallies(work_dir)
+        if rallies:
+            bf = pe.backfill_dead_t(rows, rallies=rallies)
+            rows = bf['points']
+            dead_filled = bf['filled_dead_t']
+    except ImportError:
+        pass
+
+    prepass = {
+        'filled_ident': np_res['filled_ident'],
+        'filled_parity': np_res['filled_parity'],
+        'still_missing_near_pair': np_res['still_missing'],
+        'filled_dead_t': dead_filled,
+    }
+
+    # Reserve Modal compute inside total $2.00 cap so API + compute stays <= budget_usd.
+    api_left = round(max(0.0, float(budget_usd) - float(modal_compute_usd) - float(already_spent_usd)), 4)
+
+    first = runner.run_work_dir(
+        work_dir=work_dir,
+        score=typed or None,
+        budget_usd=float(budget_usd),
+        already_spent_usd=float(modal_compute_usd) + float(already_spent_usd),
+        write_outputs=False,
+    )
+    full_plan = first['bundle']['escalation_plan']
+    w1_mode = 'full' if wave_mode == 'full' else 'deciders'
+    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode) if engine_doc else full_plan
+
+    jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
+    jobs_full, skipped_full = er.jobs_of(full_plan, rows, video)
+    budget_report = p1.compute_total_budget(
+        wave1_plan,
+        serve_reader_clips=0,
+        modal_compute_usd=modal_compute_usd,
+        budget_usd=budget_usd,
+    )
+
+    if dry:
+        worst_case_reads = min(len(jobs_w1), int((api_left + 1e-9) // er.RESERVE_USD))
+        mean_reads = min(len(jobs_w1), int((api_left + 1e-9) // escalate.DEFAULT_ESCALATE_COST_USD))
+        return {
+            'dry': True,
+            'wave_mode': wave_mode,
+            'prepass': prepass,
+            'planned': len(wave1_plan.get('selected') or []),
+            'jobs': len(jobs_w1),
+            'skipped': len(skipped_w1),
+            'skipped_why': sorted({s['why'] for s in skipped_w1}),
+            'full_plan_jobs': len(jobs_full),
+            'full_plan_skipped': len(skipped_full),
+            'api_budget_left_usd': api_left,
+            'reads_worst_case_reserve': worst_case_reads,
+            'reads_expected_at_mean': mean_reads,
+            'estimate_usd': wave1_plan.get('estimated_cost_usd'),
+            'budget_report': budget_report,
+            'first_pass': first['summary'],
+        }
+
+    # Paid run: persist pre-pass near_pair/dead_t repairs before Wave 1.
+    if prepass['filled_ident'] + prepass['filled_parity'] + prepass['filled_dead_t'] > 0:
+        runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
+
+    # Wave 1 execution.
+    res1 = er.run(jobs_w1, read_batch, decide, api_left)
+    merged1 = escalate.merge_escalations(rows, res1['rows'])
+    rows = merged1['points']
+    runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
+    recount1 = _recount_engine(work_dir, typed, hl, python=python) if res1['read'] > 0 or prepass['filled_parity'] > 0 else 'skipped'
+
+    spent_total = float(res1['spent_usd'])
+    all_esc_rows = list(res1['rows'])
+    all_skipped = list(skipped_w1)
+    read_ts = [float(j['serve_t']) for j in jobs_w1[: res1['read']]]
+
+    mid = runner.run_work_dir(
+        work_dir=work_dir,
+        score=typed or None,
+        budget_usd=float(budget_usd),
+        already_spent_usd=float(modal_compute_usd) + float(already_spent_usd) + spent_total,
+        write_outputs=False,
+    )
+
+    # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= RESERVE_USD.
+    wave2_summ = None
+    recount2 = 'not_needed'
+    api_after_w1 = round(max(0.0, api_left - spent_total), 4)
+    if wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= er.RESERVE_USD:
+        eng_mid = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+        if eng_mid:
+            wave2_plan = _plan_wave(eng_mid, api_after_w1, mode='full', exclude_ts=read_ts)
+            jobs_w2, skipped_w2 = er.jobs_of(wave2_plan, rows, video)
+            if jobs_w2:
+                res2 = er.run(jobs_w2, read_batch, decide, api_after_w1)
+                spent_total = round(spent_total + float(res2['spent_usd']), 4)
+                all_esc_rows.extend(res2['rows'])
+                all_skipped.extend(skipped_w2)
+                merged2 = escalate.merge_escalations(rows, res2['rows'])
+                rows = merged2['points']
+                runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
+                recount2 = _recount_engine(work_dir, typed, hl, python=python)
+                wave2_summ = er.summary(res2, skipped_w2, wave2_plan)
+
+    final = runner.run_work_dir(
+        work_dir=work_dir,
+        score=typed or None,
+        budget_usd=float(budget_usd),
+        already_spent_usd=float(modal_compute_usd) + float(already_spent_usd) + spent_total,
+        write_outputs=False,
+    )
+    runner._write_json_atomic(os.path.join(work_dir, 'option2c-final.json'), final['bundle'])
+    runner._write_json_atomic(os.path.join(work_dir, 'match-stats-payload.json'), final['bundle']['match_stats'])
+
+    # Stage 3: Build honesty-gated `score-sets.json` ready for `fastreel.py` + `scorebox.py`!
+    eng_final = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+    film_plan = runner._read_json(os.path.join(work_dir, 'film-plan.json'), {})
+    found = film_plan.get('rallies') if isinstance(film_plan, dict) else None
+    matches = req.get('matches') or []
+    pairs_override = (
+        [matches[0]['title_a'], matches[0]['title_b']]
+        if matches and matches[0].get('title_a') and matches[0].get('title_b')
+        else None
+    )
+    sb_res = sb.build_scorebox_file(eng_final, typed, found_points=found, pairs_override=pairs_override) if eng_final else {'level': 'none', 'score_doc': None, 'points_shown': 0}
+    score_sets_written = False
+    if sb_res['score_doc'] is not None:
+        runner._write_json_atomic(os.path.join(work_dir, 'score-sets.json'), sb_res['score_doc'])
+        score_sets_written = True
+
+    total_cost = round(float(modal_compute_usd) + float(already_spent_usd) + spent_total, 4)
+    w1_summ = er.summary(res1, skipped_w1, wave1_plan)
+    run_record = {
+        'wave_mode': wave_mode,
+        'prepass': prepass,
+        'wave1': w1_summ,
+        'wave2': wave2_summ,
+        'engine_recount': {'wave1': recount1, 'wave2': recount2},
+        'score_sets': {'written': score_sets_written, 'level': sb_res['level'], 'points_shown': sb_res['points_shown']},
+        'costs': {
+            'api_spent_usd': round(spent_total, 4),
+            'modal_compute_usd': round(float(modal_compute_usd), 4),
+            'already_spent_usd': round(float(already_spent_usd), 4),
+            'total_cost_usd': total_cost,
+            'budget_usd': round(float(budget_usd), 4),
+            'under_total_budget': total_cost <= float(budget_usd) + 1e-9,
+        },
+        'rows': all_esc_rows,
+        'skipped': all_skipped,
+    }
+    runner._write_json_atomic(os.path.join(work_dir, 'escalation-run.json'), run_record)
+
+    return {
+        'dry': False,
+        'wave_mode': wave_mode,
+        'prepass': prepass,
+        'wave1': w1_summ,
+        'wave2': wave2_summ,
+        'engine_recount': {'wave1': recount1, 'wave2': recount2},
+        'score_sets': run_record['score_sets'],
+        'costs': run_record['costs'],
+        'first_pass': first['summary'],
+        'final': final['summary'],
+    }
