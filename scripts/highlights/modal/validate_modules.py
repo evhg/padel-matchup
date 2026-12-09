@@ -26,6 +26,8 @@ vol = modal.Volume.from_name('kicksmash-matches')
 img = (
     modal.Image.debian_slim(python_version='3.11')
     .pip_install('opencv-python-headless==4.10.0.84', 'numpy==2.1.3')
+    .add_local_file(f'{HL_LOCAL}/stats.py', '/root/hl/stats.py')
+    .add_local_file(f'{HL_LOCAL}/honest.py', '/root/hl/honest.py')
     .add_local_file(f'{HL_LOCAL}/escalate.py', '/root/hl/escalate.py')
     .add_local_file(f'{HL_LOCAL}/bench_pointend_helpers.py', '/root/hl/bench_pointend_helpers.py')
     .add_local_file(f'{HL_LOCAL}/bench_compare.py', '/root/hl/bench_compare.py')
@@ -53,9 +55,11 @@ def run_step_c_validation():
     if os.path.exists(truth_path) and run_paths:
         tmap = bc.truth_map(json.load(open(truth_path)))
         loaded = [json.load(open(p)) for p in run_paths]
-        full_cheap = [r for r in loaded if len(r.get('results') or r.get('points') or []) >= 40]
+        full_cheap = [r for r in loaded if len(bc._run_rows(r)) >= 40]
         opus_run = json.load(open(opus_path)) if os.path.exists(opus_path) else None
-        if opus_run and 'model' not in opus_run:
+        if isinstance(opus_run, list):
+            opus_run = {'model': 'claude-opus-5-5', 'results': opus_run}
+        elif isinstance(opus_run, dict) and 'model' not in opus_run:
             opus_run['model'] = 'claude-opus-5-5'
 
         singles = [bc.score_run(r, tmap) for r in loaded]

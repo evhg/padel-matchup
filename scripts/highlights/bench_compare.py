@@ -32,14 +32,40 @@ OPUS_BASELINE = {
 
 
 def truth_map(truth_data):
-    """Map point number `n` -> truth winner ('A' | 'B'), skipping non-points (owner_winner/rules_winner None)."""
+    """Map point number `n` -> truth winner ('A' | 'B'), skipping non-points."""
     pts = truth_data['points'] if isinstance(truth_data, dict) else truth_data
     out = {}
     for p in pts:
-        w = p.get('owner_winner') if p.get('owner_winner') is not None else p.get('rules_winner')
+        if p.get('is_point') is False:
+            continue
+        w = p.get('owner_winner')
+        if w is None:
+            w = p.get('rules_winner')
+        if w is None:
+            w = p.get('winner')
         if w in ('A', 'B'):
             out[int(p['n'])] = w
     return out
+
+
+def _run_rows(run_data):
+    """Extract per-point row list from any benchmark JSON shape. Pure."""
+    if isinstance(run_data, list):
+        return run_data
+    if isinstance(run_data, dict):
+        return run_data.get('results') or run_data.get('rows') or run_data.get('points') or []
+    return []
+
+
+def _run_model(run_data):
+    """Extract model name from top-level or summary dict. Pure."""
+    if isinstance(run_data, dict):
+        if run_data.get('model'):
+            return run_data['model']
+        summ = run_data.get('summary')
+        if isinstance(summ, dict) and summ.get('model'):
+            return summ['model']
+    return 'unknown'
 
 
 def _row_call(r):
@@ -53,8 +79,8 @@ def _row_call(r):
 
 def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_ESCALATE_COST_USD, cap_usd=escalate.FULL_REEL_BUDGET_USD):
     """Score one Step 33 benchmark run JSON against `tmap` and project Option 2C full-match cost. Pure."""
-    rows = run_data.get('results') or run_data.get('points') or []
-    model = run_data.get('model') or 'unknown'
+    rows = _run_rows(run_data)
+    model = _run_model(run_data)
     right = wrong = not_sure = errors = 0
     secs = []
     costs = []
@@ -127,8 +153,8 @@ def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_E
 
 def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD):
     """Evaluate a two-tier cascade: fast model first; escalate only its `unsure`/error points to strong model. Pure."""
-    fast_by_n = {int(r['n']): r for r in (fast_run.get('results') or fast_run.get('points') or [])}
-    strong_by_n = {int(r['n']): r for r in (strong_run.get('results') or strong_run.get('points') or [])}
+    fast_by_n = {int(r['n']): r for r in _run_rows(fast_run)}
+    strong_by_n = {int(r['n']): r for r in _run_rows(strong_run)}
 
     right = wrong = not_sure = escalated = 0
     fast_costs = []
@@ -160,8 +186,8 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
     esc_rate = escalated / max(1, scored)
     proj = escalate.budget_summary(match_points, fast_unit, esc_rate, strong_unit, cap_usd)
     return {
-        'fast_model': fast_run.get('model'),
-        'strong_model': strong_run.get('model'),
+        'fast_model': _run_model(fast_run),
+        'strong_model': _run_model(strong_run),
         'scored': scored,
         'right': right,
         'wrong': wrong,
@@ -176,8 +202,8 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
 
 def evaluate_n_way_consensus(runs, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD, fallback_default_cost=escalate.DEFAULT_ESCALATE_COST_USD):
     """Evaluate unanimous N-model consensus: keep unanimous 'A'/'B' calls, mark disagreements unsure or escalate to fallback. Pure."""
-    maps = [{int(r['n']): r for r in (run.get('results') or run.get('points') or [])} for run in runs]
-    map_fb = {int(r['n']): r for r in (fallback_run.get('results') or fallback_run.get('points') or [])} if fallback_run else {}
+    maps = [{int(r['n']): r for r in _run_rows(run)} for run in runs]
+    map_fb = {int(r['n']): r for r in _run_rows(fallback_run)} if fallback_run else {}
 
     right = wrong = not_sure = disagreed = 0
     base_cost = 0.0
@@ -215,8 +241,8 @@ def evaluate_n_way_consensus(runs, tmap, fallback_run=None, match_points=160, ca
     esc_rate = disagreed / max(1, seen)
     proj = escalate.budget_summary(match_points, unit_base, esc_rate if fallback_run else 0.0, unit_fb, cap_usd)
     return {
-        'models': [run.get('model') for run in runs],
-        'fallback': fallback_run.get('model') if fallback_run else None,
+        'models': [_run_model(run) for run in runs],
+        'fallback': _run_model(fallback_run) if fallback_run else None,
         'scored': seen,
         'right': right,
         'wrong': wrong,
