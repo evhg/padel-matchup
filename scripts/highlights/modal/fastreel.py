@@ -153,7 +153,8 @@ def paths(req):
     up = req.get('upload') or ''
     if req.get('dry'):
         root = '/vol/' + req.get('out', f"test/fastreel-{time.strftime('%Y-%m-%d')}").strip('/')
-        return {'W': f'{root}/work', 'reels': f'{root}/reels', 'answer': f'{root}/names-answer.json', 'choices': f'{root}/choices.json',
+        reels_dir = '/vol/reels' if req.get('publish_private') else f'{root}/reels'
+        return {'W': f'{root}/work', 'reels': reels_dir, 'answer': f'{root}/names-answer.json', 'choices': f'{root}/choices.json',
                 'video': '/vol/' + req['video'].lstrip('/') if req.get('video') else None, 'up': f'/vol/uploads/{up}' if up else None}
     video = None
     if req.get('video'): video = '/vol/' + req['video'].lstrip('/')
@@ -161,6 +162,23 @@ def paths(req):
         d = f'/vol/uploads/{up}'; video = next((f'{d}/{n}' for n in sorted(os.listdir(d)) if n.startswith('video.')), None) if os.path.isdir(d) else None
     return {'W': f'/vol/work/fastreel/{up}', 'reels': '/vol/reels', 'answer': f'/vol/uploads/{up}/names-answer.json', 'choices': f'/vol/uploads/{up}/choices.json', 'video': video,
             'up': f'/vol/uploads/{up}' if up else None}
+
+
+def seed_score_dir(req, match_dir):
+    """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent."""
+    raw = str((req or {}).get('score_dir') or '').strip()
+    if not raw: return []
+    src_dir = raw if raw.startswith('/') else '/vol/' + raw.lstrip('/')
+    if not os.path.isdir(src_dir): return []
+    copied = []
+    os.makedirs(match_dir, exist_ok=True)
+    for fn in ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'option2c-plan.json'):
+        src = os.path.join(src_dir, fn); dst = os.path.join(match_dir, fn)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            with open(src, 'rb') as rf, open(dst + '.tmp', 'wb') as wf: wf.write(rf.read())
+            os.replace(dst + '.tmp', dst)
+            copied.append(fn)
+    return copied
 
 
 def choices_of(P, req):
@@ -675,9 +693,10 @@ def run_make(req):
     t0 = time.time(); vol.reload(); P = paths(req); W = P['W']; M = f'{W}/match'; os.makedirs(M, exist_ok=True)
     if not P['video'] or not os.path.exists(P['video']): raise RuntimeError('no clips for this request')
     teams_from_zero(req)
+    seeded = seed_score_dir(req, M)
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
-    clock = {}; R = Report(req, 30 if whole else 25)
+    clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
     CH = choices_of(P, req); clock['choices_start'] = CH
     for i, t in enumerate(CH['teams']):       # the team names the player chose are for the upload's own match, the first
         if t: req['matches'][0]['title_a' if i == 0 else 'title_b'] = t

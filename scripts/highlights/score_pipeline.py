@@ -397,6 +397,7 @@ def inspect_work_dir(work_dir, score=''):
 
     per_game = []
     tiebreak_rows = []
+    mismatch_rows = []
     if eng_doc:
         games = stats.games_of(eng_doc)
         for idx, g in enumerate(games):
@@ -420,6 +421,19 @@ def inspect_work_dir(work_dir, score=''):
                 'min_margin': round(min_m, 4) if min_m is not None else None,
                 'sure_game': bool(sure_g),
             })
+            for r in pts:
+                if r.get('read') is not None and r.get('won') is not None and r.get('read') != r.get('won'):
+                    mismatch_rows.append({
+                        'idx': idx,
+                        'set': g.get('set'),
+                        'games': list(b0.get('games') or []),
+                        'serve_t': r.get('serve_t'),
+                        'dead_t': r.get('dead_t'),
+                        'won': r.get('won'),
+                        'read': r.get('read'),
+                        'confidence': r.get('confidence'),
+                        'game_margin': r.get('game_margin'),
+                    })
 
         for r in eng_doc.get('points') or []:
             bef = r.get('before') or {}
@@ -442,6 +456,37 @@ def inspect_work_dir(work_dir, score=''):
                     'side_fits': r.get('side_fits'),
                 })
 
+    esc_run = runner._read_json(os.path.join(work_dir, 'escalation-run.json'))
+    last_run = None
+    if isinstance(esc_run, dict):
+        safe_rows = []
+        for erow in (esc_run.get('rows') or []):
+            if not isinstance(erow, dict):
+                continue
+            raw_res = erow.get('result') if isinstance(erow.get('result'), dict) else {}
+            safe_rows.append({
+                'serve_t': erow.get('serve_t'),
+                'dead_t': erow.get('dead_t'),
+                'winner': erow.get('winner'),
+                'verdict': erow.get('verdict'),
+                'confidence': erow.get('confidence'),
+                'provider': erow.get('provider'),
+                'sheets': erow.get('sheets'),
+                'cost': erow.get('cost'),
+                'failures': erow.get('failures'),
+                'last': raw_res.get('last') or erow.get('last_team'),
+                'touch': raw_res.get('touch') or erow.get('first_touch'),
+                'returned': raw_res.get('returned') if 'returned' in raw_res else erow.get('returned'),
+                'sure': raw_res.get('sure'),
+                'why': str(raw_res.get('why') or '')[:160] if raw_res.get('why') else None,
+            })
+        last_run = {
+            'wave_mode': esc_run.get('wave_mode'),
+            'costs': esc_run.get('costs'),
+            'waves': esc_run.get('waves'),
+            'rows': safe_rows,
+        }
+
     raw_rows = runner._extract_list(rp_doc, 'points') if rp_doc is not None else []
     missing_np = sum(1 for r in raw_rows if r.get('near_pair') not in ('A', 'B', 0, 1))
     return {
@@ -453,5 +498,7 @@ def inspect_work_dir(work_dir, score=''):
         'reader_missing_near_pair': missing_np,
         'summary': first['summary'],
         'per_game': per_game,
+        'mismatch_rows': mismatch_rows,
         'tiebreak_rows': tiebreak_rows,
+        'last_run': last_run,
     }

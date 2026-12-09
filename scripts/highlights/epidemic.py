@@ -269,14 +269,14 @@ def audition_search(term, folder, key, bpm_min=None, bpm_max=None, vocal='NONE',
     return {'term': term, 'count': len(clips), 'credits_est': fresh * 100, 'clips': clips}
 
 
-def fetch(track_id, name, folder, key, plan, preview=False):
+def fetch(track_id, name, folder, key, plan, preview=False, force=False):
     """One track into `folder`: the file (mp3, high quality) and a .json beside it with what the job and a later
     reader need (id, title, artists, isrc, length, tempo, drop, plan, time), plus a 10 s preview when `preview` is true.
-    One download call. Returns the file's path."""
+    One download call. Pass `force=True` to replace an existing track file with a new track_id. Returns the file's path."""
     out = place(folder, name, plan); os.makedirs(os.path.dirname(out), exist_ok=True)
     side = out[:-4] + '.json'
     prev = preview_place(folder, name, plan) if preview else None
-    if os.path.exists(out):
+    if not force and os.path.exists(out):
         if preview:
             meta = {}
             if os.path.exists(side):
@@ -296,7 +296,8 @@ def fetch(track_id, name, folder, key, plan, preview=False):
             'length': t.get('length'), 'bpm': tempo_of(beats) or t.get('bpm'), 'drop': drop_of(beats, hi),
             'plan': (plan or 'free').lower(), 'may_publish': (plan or '').lower() in PAID,
             'fetched': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    with open(side, 'w') as f: json.dump(info, f, indent=1)
+    with open(side + '.tmp', 'w') as f: json.dump(info, f, indent=1)
+    os.replace(side + '.tmp', side)
     if preview: make_preview(out, prev, drop=info['drop'], length=info.get('length'))
     return out
 
@@ -321,6 +322,6 @@ if __name__ == '__main__':
         cnt = int(sys.argv[4]) if len(sys.argv) >= 5 else 6
         bmin, bmax = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) == 7 else (None, None)
         print(json.dumps(audition_search(sys.argv[2], sys.argv[3], key, bpm_min=bmin, bpm_max=bmax, count=cnt), indent=1))
-    elif len(sys.argv) in (5, 6) and sys.argv[1] == 'get' and (len(sys.argv) == 5 or sys.argv[5] == '--preview'):
-        print(fetch(sys.argv[2], sys.argv[3], sys.argv[4], key, plan, preview='--preview' in sys.argv[5:]))
+    elif len(sys.argv) in (5, 6, 7) and sys.argv[1] == 'get' and all(a in ('--preview', '--force') for a in sys.argv[5:]):
+        print(fetch(sys.argv[2], sys.argv[3], sys.argv[4], key, plan, preview='--preview' in sys.argv[5:], force='--force' in sys.argv[5:]))
     else: sys.exit(__doc__)

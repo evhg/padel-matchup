@@ -118,6 +118,19 @@ src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fastreel.py
 ok('reel.json.tmp' in src and "ans_path + '.tmp'" in src, 'atomic writes missing from fastreel.py')
 ok('score_bridge.snap_serves_from_engine(' in src and 'apply_whole_film_score(' in src, 'score_bridge wiring missing from fastreel.py')
 
+# 8. Dry run with publish_private routes reels to /vol/reels and seed_score_dir copies score artifacts safely.
+p_priv = fastreel.paths({'dry': True, 'publish_private': True, 'out': 'test/proto', 'video': 'match6/video.mov'})
+ok(p_priv['reels'] == '/vol/reels' and p_priv['W'] == '/vol/test/proto/work', p_priv)
+p_iso = fastreel.paths({'dry': True, 'out': 'test/proto', 'video': 'match6/video.mov'})
+ok(p_iso['reels'] == '/vol/test/proto/reels', p_iso)
+with tempfile.TemporaryDirectory() as td_seed:
+    src_d = os.path.join(td_seed, 'src'); dst_d = os.path.join(td_seed, 'dst'); os.makedirs(src_d)
+    json.dump({'ok': True}, open(os.path.join(src_d, 'score-engine.json'), 'w'))
+    json.dump({'tier': 'points'}, open(os.path.join(src_d, 'score-sets.json'), 'w'))
+    copied = fastreel.seed_score_dir({'score_dir': src_d}, dst_d)
+    ok(copied == ['score-engine.json', 'score-sets.json'] and os.path.isfile(os.path.join(dst_d, 'score-engine.json')), copied)
+    ok(fastreel.seed_score_dir({'score_dir': src_d}, dst_d) == [], 'existing files must not be overwritten')
+
 # 8. apply_whole_film_score writes atomic score-sets.json when score-engine.json passes honest.tiers(),
 #    and falls back to no_winners + strips claims when score-engine.json is absent.
 with tempfile.TemporaryDirectory() as td:

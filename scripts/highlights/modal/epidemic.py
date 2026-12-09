@@ -43,7 +43,7 @@ def search(term: str, bpm_min: int = 0, bpm_max: int = 0, vocal: str = 'NONE', l
 
 
 @app.function(image=image, volumes={'/vol': vol}, secrets=[SECRET], cpu=1, memory=1024, timeout=300)
-def fetch(track_id: str, name: str, plan: str = ''):
+def fetch(track_id: str, name: str, plan: str = '', force: bool = False):
     """Fetch a track (mp3 + metadata json) and encode its 10 s preview directly into `/vol/assets`."""
     ep = _ep()
     safe = ep.safe_name(name)
@@ -51,7 +51,7 @@ def fetch(track_id: str, name: str, plan: str = ''):
     if not key: raise RuntimeError('EPIDEMIC_API_KEY is not set in epidemic-secret')
     effective_plan = (plan or os.environ.get('EPIDEMIC_PLAN') or 'free').lower()
     vol.reload()
-    out = ep.fetch(track_id, safe, '/vol/assets', key, effective_plan, preview=True)
+    out = ep.fetch(track_id, safe, '/vol/assets', key, effective_plan, preview=True, force=force)
     vol.commit()
     meta = {}
     side = out[:-4] + '.json'
@@ -101,7 +101,7 @@ def audition(term: str, bpm_min: int = 0, bpm_max: int = 0, vocal: str = 'NONE',
 
 
 @app.local_entrypoint()
-def main(action: str = 'search', term: str = '', track_id: str = '', name: str = '', plan: str = '', bpm_min: int = 0, bpm_max: int = 0, count: int = 6):
+def main(action: str = 'search', term: str = '', track_id: str = '', name: str = '', plan: str = '', bpm_min: int = 0, bpm_max: int = 0, count: int = 6, force: bool = False):
     if action == 'search':
         if not term: raise SystemExit('search requires --term')
         for row in search.remote(term, bpm_min=bpm_min, bpm_max=bpm_max): print(row)
@@ -110,7 +110,7 @@ def main(action: str = 'search', term: str = '', track_id: str = '', name: str =
         print(json.dumps(audition.remote(term, bpm_min=bpm_min, bpm_max=bpm_max, count=count), indent=1))
     elif action == 'fetch':
         if not track_id or not name: raise SystemExit('fetch requires --track-id and --name')
-        print(json.dumps(fetch.remote(track_id, name, plan=plan), indent=1))
+        print(json.dumps(fetch.remote(track_id, name, plan=plan, force=force), indent=1))
     elif action == 'preview':
         if not name: raise SystemExit('preview requires --name')
         print(json.dumps(preview.remote(name, plan=plan or 'scale'), indent=1))

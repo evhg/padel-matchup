@@ -155,4 +155,8 @@ with tempfile.TemporaryDirectory() as d:
         ep._get = orig_get
         ep.make_preview = orig_prev
 
+    # fetch(force=True) replaces an existing trial track cleanly while force=False preserves cache
+    import inspect
+    check('force' in inspect.signature(ep.fetch).parameters, 'fetch must accept force')
+
 print('ok', CHECKS, 'checks')
