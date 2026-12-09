@@ -111,9 +111,27 @@ ok("'/root/hl'" in bp_src and "'torchvision'" in bp_src and 'max_output_tokens=8
 py_compile.compile(bp_path, doraise=True)
 ok(True, 'bench_pointend.py compiles')
 
-# 7. modal/validate_modules.py compiles cleanly.
+# 7. modal/validate_modules.py compiles cleanly and includes honest.py + stats.py.
 vm_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal', 'validate_modules.py')
+vm_src = open(vm_path).read()
+ok('honest.py' in vm_src and 'stats.py' in vm_src, 'modal/validate_modules.py missing honest/stats deps')
 py_compile.compile(vm_path, doraise=True)
 ok(True, 'modal/validate_modules.py compiles')
+
+# 8. Step C schema compatibility: `rows` + `summary.model`, list-shaped run, and `is_point: False` + `winner` truth fallback.
+t_stepc = bc.truth_map([
+    {'n': 1, 'winner': 'A'},
+    {'n': 2, 'winner': 'B', 'is_point': False},
+    {'n': 3, 'rules_winner': 'B'},
+])
+ok(t_stepc == {1: 'A', 3: 'B'}, f'Step C truth_map wrong: {t_stepc}')
+rows_run = {
+    'summary': {'model': 'gemini-3.8-flash'},
+    'rows': [{'n': 1, 'call': 'A', 'cost': 0.008}, {'n': 3, 'call': 'B', 'cost': 0.008}],
+}
+s_rows = bc.score_run(rows_run, t_stepc)
+ok(s_rows['model'] == 'gemini-3.8-flash' and s_rows['right'] == 2 and s_rows['pct_decided'] == 100.0, f'rows+summary.model parse wrong: {s_rows}')
+list_fb = [{'n': 1, 'winner': 'A'}, {'n': 3, 'winner': 'B'}]
+ok(len(bc._run_rows(list_fb)) == 2, 'list-shaped run_rows failed')
 
 print(f'ok {checks} checks')

@@ -185,4 +185,14 @@ ok('data-page="1"' in html_doc and 'data-page="2"' in html_doc, 'HTML report mus
 ok('Next session: 3 things' in html_doc and 'What each shot showed' in html_doc and 'What works' in html_doc, 'HTML headings missing')
 ok('Alex &lt;Test&gt;' in html_doc and '<Test>' not in html_doc, 'HTML must escape player name')
 
+# 6. Single-frame MediaPipe teleport / visibility dropout never causes an unphysical 59 m/s speed spike.
+glitched = [list(fr) for fr in rep1]
+# Inject a 1-frame +600 px wrist teleport on frame 4 and a 1-frame (0, 0, 0, 0) dropout on frame 15.
+glitched[4][tech.MP_R_WRIST] = (1200.0, 100.0, 0.0, 0.95)
+glitched[15][tech.MP_R_WRIST] = (0.0, 0.0, 0.0, 0.0)
+g_clean = tech.grade_stroke(rep1, fps=60.0, px_per_cm=2.0)
+g_glitch = tech.grade_stroke(glitched, fps=60.0, px_per_cm=2.0)
+ok(g_glitch['metrics']['peak_wrist_speed_ms'] <= tech.MAX_HUMAN_WRIST_MS, f'glitch spiked speed above cap: {g_glitch["metrics"]}')
+ok(abs(g_glitch['metrics']['peak_wrist_speed_ms'] - g_clean['metrics']['peak_wrist_speed_ms']) < 1.5, f'3-frame median should preserve real swing peak: clean={g_clean["metrics"]["peak_wrist_speed_ms"]}, glitch={g_glitch["metrics"]["peak_wrist_speed_ms"]}')
+
 print(f'ok {checks} checks')

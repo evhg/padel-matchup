@@ -273,25 +273,84 @@ def _dom_indices(handedness='right'):
     return MP_R_SHOULDER, MP_R_ELBOW, MP_R_WRIST, MP_R_HIP, MP_R_KNEE, MP_R_ANKLE
 
 
+MAX_HUMAN_WRIST_MS = 42.0
+
+
 def _wrist_velocities(frames, wrist_idx, fps, px_per_cm):
-    """Compute per-frame (vx_ms, vy_ms, speed_ms) for the dominant wrist. Pure."""
+    """Compute per-frame (vx_ms, vy_ms, speed_ms) for the dominant wrist with 1-frame glitch suppression.
+
+    Applies visibility gating (bridging short dropouts), a 3-frame median filter to eliminate
+    single-frame MediaPipe landmark teleports, and a physical discontinuity guard (> 42 m/s) so
+    multi-player person-switches on 60 fps court video cannot spike peak speed. Pure.
+    """
     n = len(frames)
     if n == 0:
         return []
     dt = 1.0 / max(1.0, float(fps))
     px_per_m = max(1e-6, px_per_cm * 100.0)
-    pts = [_xy(fr, wrist_idx) for fr in frames]
+
+    # 1. Visibility-gated wrist points (None where missing/invisible).
+    raw = []
+    for fr in frames:
+        if wrist_idx < len(fr):
+            lm = fr[wrist_idx]
+            vis = float(lm[3]) if len(lm) > 3 else 1.0
+            if vis >= MIN_VISIBILITY and (float(lm[0]) != 0.0 or float(lm[1]) != 0.0):
+                raw.append((float(lm[0]), float(lm[1])))
+                continue
+        raw.append(None)
+
+    # 2. Interpolate short visibility gaps (up to 2 frames) linearly; leave longer gaps None.
+    filled = list(raw)
+    i = 0
+    while i < n:
+        if filled[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and filled[j] is None:
+            j += 1
+        gap = j - i
+        if 0 < gap <= 2 and i > 0 and j < n and filled[i - 1] is not None and filled[j] is not None:
+            p0, p1 = filled[i - 1], filled[j]
+            for k in range(gap):
+                alpha = (k + 1) / (gap + 1)
+                filled[i + k] = (p0[0] + (p1[0] - p0[0]) * alpha, p0[1] + (p1[1] - p0[1]) * alpha)
+        i = j
+
+    # 3. 3-frame median filter on valid neighbors to remove 1-frame landmark jumps without blunting real swings.
+    smooth = []
+    for k in range(n):
+        if filled[k] is None:
+            smooth.append(None)
+            continue
+        nbrs = [filled[m] for m in range(max(0, k - 1), min(n, k + 2)) if filled[m] is not None]
+        if len(nbrs) == 3:
+            xs = sorted(p[0] for p in nbrs)
+            ys = sorted(p[1] for p in nbrs)
+            smooth.append((xs[1], ys[1]))
+        else:
+            smooth.append(filled[k])
+
+    # 4. Central-difference velocity with physical discontinuity guard.
     out = []
-    for i in range(n):
-        if n == 1:
+    for k in range(n):
+        if n == 1 or smooth[k] is None:
             out.append((0.0, 0.0, 0.0))
             continue
-        i0 = max(0, i - 1)
-        i1 = min(n - 1, i + 1)
+        i0 = k - 1 if (k > 0 and smooth[k - 1] is not None) else k
+        i1 = k + 1 if (k + 1 < n and smooth[k + 1] is not None) else k
+        if i0 == i1:
+            out.append((0.0, 0.0, 0.0))
+            continue
         span_t = max(dt, (i1 - i0) * dt)
-        vx = (pts[i1][0] - pts[i0][0]) / px_per_m / span_t
-        vy = (pts[i1][1] - pts[i0][1]) / px_per_m / span_t
-        out.append((vx, vy, math.hypot(vx, vy)))
+        vx = (smooth[i1][0] - smooth[i0][0]) / px_per_m / span_t
+        vy = (smooth[i1][1] - smooth[i0][1]) / px_per_m / span_t
+        spd = math.hypot(vx, vy)
+        if spd > MAX_HUMAN_WRIST_MS:
+            out.append((0.0, 0.0, 0.0))
+        else:
+            out.append((vx, vy, spd))
     return out
 
 
