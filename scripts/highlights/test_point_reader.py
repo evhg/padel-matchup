@@ -40,4 +40,5 @@ check('max_sheets' in inspect.signature(pr.read_point).parameters, 'read_point m
 pr_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py')).read()
 check("sr.prune(msgs, prov['max_body'] - 300_000)" in pr_src, 'point_reader must keep prompt-cache-safe body prune')
 check('second bounce on the near floor is always last "far"' in pr_src, 'near-half second-bounce rule missing')
+check('Calling "net" on a far shot:' in pr_src, 'far-shot net rule missing')
 print('ok', CHECKS, 'checks')

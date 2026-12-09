@@ -75,6 +75,11 @@ Rules learnt on our films (each one fixed a wrong answer):
 - A hitter and the ball's bounce in the same half: the ball went into the net.
 - Net side: a ball in the air shows above its ground point. Measure in one crop: a ball 60 px or more below the line
   of the net's foot is on the near side; 20 px or less cannot tell the side: follow the ball after the bounce.
+- Calling "net" on a far shot: a soft drop or low scoop that clears the net can bounce right beside the net foot behind
+  the net mesh. Call "net" only when you see the ball rebound back into the far half or shake the net tape (with hit
+  timing matching `knocks` and any far-ball track), AND the players' reaction 0.5 to 2 s later confirms the far pair
+  lost; if the ball drops within 20 px of the net foot with no clear net rebound and no reaction settles who won, set
+  sure to "low".
 - A ball seen in front of the side mesh is no proof of a fence touch or of out; it can fly along the side in the air.
   Say so only when the ball changes direction at the fence or is seen beyond it.
 - A net player whose racket meets the ball, after which the ball drops at his feet, volleyed into the net.

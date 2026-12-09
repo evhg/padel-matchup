@@ -637,16 +637,18 @@ def plan_bottleneck_batch(
     }
 
 
-def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S):
+def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S, allow_demote=False):
     """Merge second-pass escalated reader answers into base points.json rows (returns new list).
 
     Matches each escalated row to the nearest base point within `match_window_s` on `serve_t`.
     Overrides `winner` and `confidence` when the escalated row decided a winner (`winner` not None)
-    and has higher confidence than the base row (or base had no winner). Preserves `first_touch`,
-    `returned`, `last_team`, and `escalated_from` metadata. Pure.
+    and has higher confidence than the base row (or base had no winner). When `allow_demote=True`
+    (explicit targeted re-reads), a clean `sure == 'low'` answer clears a stale overconfident row
+    to `winner=None, confidence=None` instead of keeping the outdated guess. Pure.
     """
     merged = [dict(p) for p in base_points]
     applied = 0
+    demoted = 0
     unmatched = []
 
     for esc in escalated_rows:
@@ -683,12 +685,21 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             if esc_conf is not None:
                 bp['confidence'] = esc_conf
             bp['escalated'] = True
+            bp.pop('demoted_low', None)
             for k in ('first_touch', 'returned', 'last_team', 'played_as_winner', 'rules_winner', 'model'):
                 if k in esc and esc[k] is not None:
                     bp[k] = esc[k]
             applied += 1
+        elif allow_demote and esc_w is None and esc.get('sure') == 'low' and esc.get('provider') and not esc.get('failures'):
+            bp['first_pass_winner'] = base_w
+            bp['first_pass_confidence'] = bp.get('confidence')
+            bp['winner'] = None
+            bp['confidence'] = None
+            bp['escalated'] = False
+            bp['demoted_low'] = True
+            demoted += 1
 
-    return {'points': merged, 'applied': applied, 'unmatched': unmatched}
+    return {'points': merged, 'applied': applied, 'demoted': demoted, 'unmatched': unmatched}
 
 
 def budget_summary(total_points, first_pass_cost_per_pt, escalate_rate, escalate_cost_per_pt=DEFAULT_ESCALATE_COST_USD, total_cap=FULL_REEL_BUDGET_USD):
