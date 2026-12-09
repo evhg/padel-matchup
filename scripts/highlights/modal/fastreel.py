@@ -210,6 +210,43 @@ def track_of(name):
     return epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration, allow_trial=True)
 
 
+def apply_whole_film_score(match_dir, req, include_numbers=True):
+    """Evaluate honesty-gated running score from `match_dir/score-engine.json` via `score_bridge.py`.
+
+    Atomically updates `points.json` and `score.json`, and atomically writes `score-sets.json` when proven
+    (`sets` / `games` / `points` tier) so `finish_layout` -> `scorebox.py` renders the live score box.
+    Falls back cleanly to legacy `honest.verdict(..., found)` when `score-engine.json` is absent."""
+    import sys
+    for d in ('/root/hl', HL):
+        if os.path.isdir(d):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            break
+    import score_bridge
+
+    pts_path = os.path.join(match_dir, 'points.json')
+    pts = json.load(open(pts_path))
+    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
+    score = prep['score']
+    with open(pts_path + '.tmp', 'w') as fh:
+        json.dump(pts, fh, indent=1)
+    os.replace(pts_path + '.tmp', pts_path)
+
+    sets_path = os.path.join(match_dir, 'score-sets.json')
+    if prep['score_doc'] is not None:
+        with open(sets_path + '.tmp', 'w') as fh:
+            json.dump(prep['score_doc'], fh, indent=1)
+        os.replace(sets_path + '.tmp', sets_path)
+    elif os.path.exists(os.path.join(match_dir, 'score-engine.json')) and os.path.exists(sets_path):
+        os.remove(sets_path)
+
+    score_path = os.path.join(match_dir, 'score.json')
+    with open(score_path + '.tmp', 'w') as fh:
+        json.dump(score, fh, indent=1)
+    os.replace(score_path + '.tmp', score_path)
+    return score
+
+
 # ---------------------------------------------------------------- step functions
 
 @app.function(image=sound_image, volumes={'/vol': vol}, cpu=2, memory=4096, timeout=1800)
@@ -701,33 +738,38 @@ def run_make(req):
     env.update(CHEERS=f'{ASSETS}/cheers', ENDCARD=f'{ASSETS}/endcard/feedback.png')
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
-    # each clip opens on its serve, read from the 4K film (serve_reader.py); a clip with no sure answer keeps its opening.
-    # Fast reels too: the owner's decision of 30 November 2026 ("A"), until the trained serve finder replaces the reader.
-    # On the 6 marked fast-reel clips the openings that start on the serve went from 2 to 4, for about $0.45 a reel.
+    # each clip opens on its serve, read from the 4K film (serve_reader.py); when a solved score-engine.json
+    # already knows a clip's serve in film time, snap it for $0 first to preserve the $2.00 total reel budget.
     if True:
-        import sys; sys.path.insert(0, '/root/hl'); import serve_reader
+        import sys; sys.path.insert(0, '/root/hl'); import serve_reader, score_bridge
         pts = json.load(open(f'{M}/points.json')); win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
+        snapped = []
+        if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
+            snapped, _ = score_bridge.snap_serves_from_engine(
+                pts['points'],
+                json.load(open(f'{M}/score-engine.json')),
+                json.load(open(f'{M}/stretches.json')).get('stretches') or [],
+                json.load(open(f'{W}/film.json')).get('clips') or [],
+            )
+        snapped_set = set(snapped)
         jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
-                for p in pts['points'] if isinstance(p, dict) and 'id' in p and int(p['id'][1:]) in win]
+                for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
         got = dict(read_serve.map(jobs)) if jobs else {}
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
-        json.dump(pts, open(f'{M}/points.json', 'w'), indent=1)
-        clock['serves'] = {'read': len(got), 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
+        with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+        os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
+        clock['serves'] = {'snapped': len(snapped), 'read': len(got), 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
                            'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', None)},
                            'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]}
         print('serves', clock['serves'], flush=True)
-    if not CH['numbers']:       # the card of numbers (reel_points.py "card"): fast_points.py writes none yet, and none goes in
-        pts = json.load(open(f'{M}/points.json')); pts.pop('card', None); json.dump(pts, open(f'{M}/points.json', 'w'), indent=1)
+    if not CH['numbers']:       # the card of numbers (reel_points.py "card"): strip when the player turned numbers off
+        pts = json.load(open(f'{M}/points.json')); pts.pop('card', None)
+        with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+        os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
     score = None
-    if whole:       # a score, a winner of each point and numbers only when the engine is sure (honest.py)
-        import sys; sys.path.insert(0, '/root/hl'); import honest
-        # the points the sound heard; none counted when a person chose the stretches (fullclips.py by hand)
-        found = json.load(open(f'{M}/film-plan.json')).get('rallies') if os.path.exists(f'{M}/film-plan.json') else None
-        shown, why, need = honest.verdict([m.get('score') for m in req['matches']], found)
-        score = {'shown': shown, 'why': why, 'found': found, 'need': need}
-        if not shown:
-            pts = json.load(open(f'{M}/points.json')); score['stripped'] = honest.strip(pts); json.dump(pts, open(f'{M}/points.json', 'w'), indent=1)
-        json.dump(score, open(f'{M}/score.json', 'w')); clock['score'] = score; print('score', score, flush=True)
+    if whole:       # a score, a winner of each point and numbers only when the engine is sure (honest.py + score_bridge.py)
+        score = apply_whole_film_score(M, req, include_numbers=CH['numbers'])
+        clock['score'] = score; print('score', score, flush=True)
     # What the reel could not do, and why (missing.py): codes only; the match page has the words and a tip for each.
     import sys; sys.path.insert(0, '/root/hl'); import missing
     heart = bool(P.get('up')) and os.path.exists(f"{P['up']}/hr.json")
@@ -773,7 +815,7 @@ def run_make(req):
     # (missing.py), and the match page says it in the fold "What this reel could not do".
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need')}} if score else {}), 'missing': gaps,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps,
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()
