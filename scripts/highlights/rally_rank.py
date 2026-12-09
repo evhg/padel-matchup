@@ -157,16 +157,25 @@ def honest_rally_title(duration_s, hits_count=None, special=None):
     return ''
 
 
+def _hits_count(point):
+    """Return integer hit count from scalar `hits`, list `hits`, or `hit_times`. Pure."""
+    hits = point.get('hits')
+    if isinstance(hits, (list, tuple)):
+        return len(hits)
+    if hits is not None:
+        return int(hits)
+    if point.get('hit_times') is not None:
+        return len(point['hit_times'])
+    return None
+
+
 def score_rally(point):
     """Compute deterministic highlight-worth score and eligibility for a cleaned point. Pure."""
     if not point.get('valid', True):
         return {'eligible': False, 'score': 0.0, 'reject_reason': point.get('reject_reason') or 'invalid', 'reasons': []}
 
     dur = float(point.get('duration_s') if point.get('duration_s') is not None else max(0.0, float(point.get('dead_t', 0)) - float(point.get('serve_t', 0))))
-    hits = point.get('hits')
-    if hits is None and point.get('hit_times') is not None:
-        hits = len(point['hit_times'])
-    hits_n = int(hits) if hits is not None else None
+    hits_n = _hits_count(point)
 
     raw_special = point.get('special') or []
     specials = [raw_special] if isinstance(raw_special, str) else [str(s) for s in raw_special if s]
@@ -245,7 +254,7 @@ def select_reel_rallies(points, max_clips=8, max_seconds=120.0, min_gap_s=2.0, s
             else:
                 rejected_invalid += 1
             continue
-        hits_n = p.get('hits') if p.get('hits') is not None else (len(p['hit_times']) if p.get('hit_times') is not None else None)
+        hits_n = _hits_count(p)
         title = p.get('title') or honest_rally_title(p['duration_s'], hits_n, p.get('special'))
         cleaned.append({
             **p,
