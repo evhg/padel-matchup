@@ -2264,6 +2264,23 @@ linked and four have an email address.
            audit Modal usage and generate verify-before-delete `rclone copy` + `rclone check` offload manifests to
            move completed raw 4K films (`> 7 days`) off Modal to `20 TB` Google Drive while protecting `assets/`,
            `courts/`, active `uploads/` (`< 7 days`), and live `reels/` (`< 30 days`).
+         - **Option A, stage 2: the selective escalation is wired (9 December 2026).** `escalate_run.py` turns the
+           plan of the first pass (`escalate-queue.json`) into jobs for the 4K point reader, runs them under a hard
+           money stop and maps each answer to a row for `escalate.merge_escalations`.
+           `modal/option2c_job.py --mode escalate` runs it on a match folder: the reads (4 at a time, `claude-opus-5-5`
+           by Roteo, Anthropic as the fallback), the merge into `reader-points.json`, the score counted again by
+           `score_engine.py` (the first count stays as `score-engine-pass1.json`), and `option2c-final.json` with
+           `escalation-run.json`. Without `--write --paid` it is a dry run: the jobs and the most the run can cost.
+           - **The money stop:** the plan's estimate is a mean (`$0.058` a point); one read can cost three times
+             that. Before each batch the run needs `$0.20` for every read in it, and it stops at the first batch
+             the money does not cover. A read with no winner still costs its money.
+           - **Not proven on a film yet.** No match folder on the store holds the first pass's files
+             (`score-engine.json`, `reader-points.json`, `match.json`): the first pass itself is not wired into
+             the reel job. The checks (24) run the money stop, the mapping and the merge with no API call.
+           - **A lesson from the narration tests (6–7 December), for this stage:** a typed score fits almost any
+             list when few winners are read, so the engine's line after the recount proves little under about
+             three quarters of the winners read. And one set by a low, wide camera close to the glass left 12 of
+             49 ends unseen after two looks: the escalation cannot repair a poor camera place.
        - **Option 2C, highlights & benchmark modules shipped to CI (8–9 December 2026, zero schema changes):**
          `escalate.py` (selective escalation planner & 4K camera-call crop extractor), `portrait_checks.py`
          (wired into `portrait.py`: cage-mesh + glass-reflection occlusion filter & profile-photo fallback),
