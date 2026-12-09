@@ -286,10 +286,16 @@ def up():
                 n += len(chunk)
                 if n > PART_MAX or n > room: break
                 await anyio.to_thread.run_sync(f.write, chunk)
-        finally:
+        except Exception:
             await anyio.to_thread.run_sync(f.close)
+            try: os.remove(tmp)
+            except OSError: pass
+            raise
+        await anyio.to_thread.run_sync(f.close)
         if n > PART_MAX or n > room or n == 0:
-            os.remove(tmp); return JSONResponse({'error': 'empty' if n == 0 else 'too_large'}, status_code=413 if n else 400)
+            try: os.remove(tmp)
+            except OSError: pass
+            return JSONResponse({'error': 'empty' if n == 0 else 'too_large'}, status_code=413 if n else 400)
         os.replace(tmp, f'{d}/{index}')
         return {'ok': True, 'bytes': n}
 
@@ -354,14 +360,21 @@ def assemble(token: str):
     vol.reload()
     d = f'/vol/uploads/{token}'; meta = json.load(open(f'{d}/meta.json')); out = f"{d}/video.{meta['ext']}"
     if not os.path.isfile(out) or os.path.getsize(out) != meta['bytes']:
-        with open(out + '.tmp', 'wb') as w:
-            for i in range(meta['parts']):
-                with open(f'{d}/parts/{i}', 'rb') as r: shutil.copyfileobj(r, w, 16 << 20)
-        if os.path.getsize(out + '.tmp') != meta['bytes']: raise RuntimeError(f"the film has {os.path.getsize(out + '.tmp')} bytes, the page said {meta['bytes']}")
-        os.replace(out + '.tmp', out)
+        tmp_out = out + '.tmp'
+        try:
+            with open(tmp_out, 'wb') as w:
+                for i in range(meta['parts']):
+                    with open(f'{d}/parts/{i}', 'rb') as r: shutil.copyfileobj(r, w, 16 << 20)
+            if os.path.getsize(tmp_out) != meta['bytes']: raise RuntimeError(f"the film has {os.path.getsize(tmp_out)} bytes, the page said {meta['bytes']}")
+            os.replace(tmp_out, out)
+        except Exception:
+            try: os.remove(tmp_out)
+            except OSError: pass
+            raise
     shutil.rmtree(f'{d}/parts', ignore_errors=True)
     ticket = meta.pop('ticket', None)
-    with open(f'{d}/meta.json', 'w') as f: json.dump({**meta, 'joined': True}, f)   # the ticket's work is done: it is not kept
+    with open(f'{d}/meta.json.tmp', 'w') as f: json.dump({**meta, 'joined': True}, f)   # the ticket's work is done: it is not kept
+    os.replace(f'{d}/meta.json.tmp', f'{d}/meta.json')
     vol.commit()
     return tell_and_start(token, ticket, meta['bytes'])
 
@@ -375,12 +388,31 @@ def tell(path, body, timeout=30):
         except ValueError: return r.status, None
 
 
+def tell_retry(path, body, timeout=30, attempts=3, delays=(2, 6), sleep_fn=None):
+    """Call `tell` with bounded retries on transient network/5xx failures; never retries 4xx client errors."""
+    import time, urllib.error
+    _sleep = sleep_fn or time.sleep
+    last_err = None
+    for i in range(max(1, int(attempts))):
+        try:
+            return tell(path, body, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                raise
+            last_err = e
+        except Exception as e:
+            last_err = e
+        if i + 1 < int(attempts):
+            _sleep(delays[min(i, len(delays) - 1)])
+    raise last_err
+
+
 def tell_and_start(token, ticket, size):
     """The film is uploads/<token>/video.<ext>: tell Kicksmash, and start the reel's job from its answer."""
     told, start = None, None
     if ticket:
         try:
-            told, answer = tell('/api/reel/upload', {'ticket': ticket, 'bytes': size})
+            told, answer = tell_retry('/api/reel/upload', {'ticket': ticket, 'bytes': size})
             start = (answer or {}).get('fastReel')
         except Exception as e: told = f'failed: {e}'
     # Kicksmash answers with the job's start request (fastreel.py: the matches, the players, the music), for the clips of
@@ -452,7 +484,8 @@ def fetch_link(token: str):
         vol.commit(); report(failed=True)
         return {'ok': False, 'why': why}
     os.replace(tmp, out); os.remove(f'{d}/link.json')     # the ticket's work is done: it is not kept
-    with open(f'{d}/meta.json', 'w') as f: json.dump({'bytes': got, 'ext': 'mov', 'link': True, 'joined': True, 'fetch_s': round(time.time() - t0)}, f)
+    with open(f'{d}/meta.json.tmp', 'w') as f: json.dump({'bytes': got, 'ext': 'mov', 'link': True, 'joined': True, 'fetch_s': round(time.time() - t0)}, f)
+    os.replace(f'{d}/meta.json.tmp', f'{d}/meta.json')
     vol.commit()
     print('fetched', got, 'bytes in', round(time.time() - t0), 's', flush=True)
     return tell_and_start(token, ticket, got)
@@ -477,7 +510,8 @@ def sweep(dry: bool = False):
     # 1 TiB of a month costs nothing, and the owner hears before the store is near it.
     total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk('/vol') for f in fs if not os.path.islink(os.path.join(d, f)))
     if not dry:
-        with open('/vol/usage.json', 'w') as f: json.dump({'bytes': total, 'at': int(now)}, f)
+        with open('/vol/usage.json.tmp', 'w') as f: json.dump({'bytes': total, 'at': int(now)}, f)
+        os.replace('/vol/usage.json.tmp', '/vol/usage.json')
         vol.commit()
     print('dry run' if dry else 'deleted', gone, '| the store holds', round(total / 2 ** 30, 1), 'GiB')
     return {'gone': gone, 'bytes': total}
