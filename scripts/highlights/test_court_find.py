@@ -151,6 +151,18 @@ class MadeUpCourt(unittest.TestCase):
         rep = cf.find_court(self.frames[:2])
         self.assertEqual(rep['reason'], 'too_few_frames')
 
+    def test_majority_consensus(self):
+        base = np.array([[500.0, 450.0], [1310.0, 450.0], [720.0, 368.0], [1130.0, 368.0], [960.0, 600.0], [960.0, 800.0]])
+        p0_outlier = base + np.array([0.0, -45.0])
+        p1_good = base.copy()
+        p2_good = base + np.array([6.0, 12.0])
+        self.assertEqual(cf._majority_consensus([(0, p0_outlier), (1, p1_good), (2, p2_good)], max_spread=20.0), [1, 2])
+        # Reject when all 3 parts disagree by > 20 px.
+        p2_far = base + np.array([25.0, 25.0])
+        self.assertEqual(cf._majority_consensus([(0, p0_outlier), (1, p1_good), (2, p2_far)], max_spread=20.0), [])
+        # Reject when fewer than a strict majority of parts succeeded.
+        self.assertEqual(cf._majority_consensus([(0, None), (1, p1_good), (2, None)], max_spread=20.0), [])
+
 
 if __name__ == '__main__':
     unittest.main()

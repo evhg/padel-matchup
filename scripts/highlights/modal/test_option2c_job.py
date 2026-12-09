@@ -75,5 +75,6 @@ ok("last_hit_t=job.get('last_hit_t')" in src and "max_sheets=int(job.get('max_sh
 ok('max_sheets: int = 10' in src and 'def run_inspect_remote' in src and "mode == 'inspect'" in src, 'inspect mode or max_sheets arg missing')
 ok('score_pipeline.py' in src and 'serve_filter.py' in src, 'score_pipeline or serve_filter mount missing')
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
+ok('skip_prior: bool = True' in src and 'retry_prior: bool = False' in src and 'skip_prior=not retry_prior' in src, 'skip_prior/retry_prior wiring missing')
 
 print(f'ok {checks} checks')

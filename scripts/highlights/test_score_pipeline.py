@@ -191,5 +191,35 @@ with tempfile.TemporaryDirectory() as td:
         insp_ad = sp.inspect_work_dir(mdir3, score='6-4')
         check(isinstance(insp_ad.get('mismatch_rows'), list) and insp_ad.get('last_run') is not None, insp_ad)
         check(insp_ad['last_run']['wave_mode'] == 'adaptive' and len(insp_ad['last_run']['rows']) > 0, insp_ad['last_run'])
+        check(isinstance(insp_ad.get('weak_game_points'), list) and insp_ad.get('prior_tried_count', 0) > 0, insp_ad)
+
+    # 8. Cross-run prior-tried memory: a follow-up run skips points already attempted cleanly (including sure=low),
+    # retries points that had API failures, and inspect_work_dir lists weak_game_points with prior_tried flag.
+    with tempfile.TemporaryDirectory() as td4:
+        mdir4, video4, _ = _make_match_folder(td4)
+        insp_before = sp.inspect_work_dir(mdir4, score='6-4')
+        check(len(insp_before.get('weak_game_points') or []) > 0, insp_before)
+        dry_first = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive')
+        check(dry_first['prior_tried_count'] == 0 and len(dry_first['batch1_targets']) > 0, dry_first)
+        first_t = dry_first['batch1_targets'][0]['serve_t']
+        second_t = dry_first['batch1_targets'][1]['serve_t'] if len(dry_first['batch1_targets']) > 1 else first_t + 10.0
+        # Record first_t as a clean sure=low read and second_t as a transient API failure.
+        with open(os.path.join(mdir4, 'escalation-run.json'), 'w') as f:
+            json.dump({
+                'wave_mode': 'adaptive',
+                'rows': [
+                    {'serve_t': first_t, 'winner': None, 'provider': 'roteo', 'failures': None, 'sure': 'low'},
+                    {'serve_t': second_t, 'winner': None, 'provider': None, 'failures': [{'provider': 'roteo', 'error': '402'}]},
+                ],
+            }, f)
+        dry_skip = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive')
+        skip_ts = [c['serve_t'] for c in dry_skip['batch1_targets']]
+        check(dry_skip['prior_tried_count'] == 1 and first_t not in skip_ts, (first_t, skip_ts))
+        dry_retry = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive', skip_prior=False)
+        retry_ts = [c['serve_t'] for c in dry_retry['batch1_targets']]
+        check(dry_retry['prior_tried_count'] == 0 and first_t in retry_ts, (first_t, retry_ts))
+        insp_after = sp.inspect_work_dir(mdir4, score='6-4')
+        marked = [r for r in insp_after['weak_game_points'] if r['serve_t'] is not None and abs(float(r['serve_t']) - first_t) <= 1.0]
+        check(len(marked) == 1 and marked[0]['prior_tried'] is True, marked)
 
 print('ok', CHECKS, 'checks')
