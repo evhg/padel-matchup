@@ -2252,12 +2252,18 @@ linked and four have an email address.
            projecting `$20.05/160 pts` with Opus fallback). On `40` real anonymized volume portraits under
            `/vol/test/`, `portrait_checks.py` flagged **`4` real glass reflections** (`36` clean, `0` false mesh
            flags).
-         - **Conclusion & owner decision:** single-pass cheap vision models (`58–61%`, `0` abstentions), cheap
-           ensembles, and `claude-sonnet-5-5` (`71.4%`, `$0.053/pt`) are all eliminated. Only multi-turn active
-           4K `claude-opus-5-5` (`94.6%`, `$0.058/pt`) meets the accuracy bar today; keeping Option 2C's
-           deterministic physics/geometry first pass + selective Opus escalation on the ~10–15% unsure/weak points
-           keeps full reels under `$2.00` with zero new billing setup (upgrading Google AI Studio to paid tier to
-           finish `gemini-4-hydrogen` / `gemini-3.8-flash` 44-pt runs is an owner decision).
+         - **Owner decision (9 December 2026): Option A approved.** Single-pass cheap vision models (`58–61%`,
+           `0` abstentions), cheap ensembles, and `claude-sonnet-5-5` (`71.4%`, `$0.053/pt`) are all eliminated.
+           Only multi-turn active 4K `claude-opus-5-5` (`94.6%`, `$0.058/pt`) meets the accuracy bar today. The
+           owner approved **Option A**: keep Option 2C's deterministic physics/geometry first pass + selective
+           `claude-opus-5-5` escalation via Roteo on the ~10–15% unsure/weak points under the `$2.00` cap (no
+           paid Google AI Studio tier upgrade).
+         - **20 TB Google Ultra Drive archive storage (9 December 2026):** The owner's Google Ultra plan includes
+           `20 TB` of Google Drive storage (~450 full 4K match films). Modal's free volume ceiling stays at `1 TiB`
+           (`85%` warn threshold): `scripts/highlights/archive_plan.py` + `modal/option2c_job.py --mode archive-audit`
+           audit Modal usage and generate verify-before-delete `rclone copy` + `rclone check` offload manifests to
+           move completed raw 4K films (`> 7 days`) off Modal to `20 TB` Google Drive while protecting `assets/`,
+           `courts/`, active `uploads/` (`< 7 days`), and live `reels/` (`< 30 days`).
        - **Option 2C, highlights & benchmark modules shipped to CI (8–9 December 2026, zero schema changes):**
          `escalate.py` (selective escalation planner & 4K camera-call crop extractor), `portrait_checks.py`
          (wired into `portrait.py`: cage-mesh + glass-reflection occlusion filter & profile-photo fallback),
@@ -2267,15 +2273,16 @@ linked and four have an email address.
          court homography, tactical zone shares, near-side shot speed physics with `<=10%` honesty gate,
          `/api/admin/match-stats` + 6-tile `cards.py` builder + Python-to-Postgres contract test in
          `tests/movement.test.ts`), `serve_filter.py` (Step 1 stage-2 candidate filter, warm-up/break detector,
-         edge-safe 3-player serve scorer, 60 fps contact snapper, fault-to-second-serve linker), `option2c.py`
-         (end-to-end Option 2C orchestrator including slow-mo replay inserts), `gemini_point_reader.py` (opt-in
-         production Gemini 4K point-end adapter with `8192` token floor, budget cap, and `429` hard-stop),
-         `bench_compare.py` + `modal/validate_modules.py` (multi-model + N-way consensus comparator),
-         `modal/serve.py` & `modal/fastreel.py` reliability hardening (orphan temp cleanup, atomic JSON writes,
-         bounded 5xx retries on upload/publish callbacks), `scripts/bench/report_all.py`, `stream_ttft.py`, and
-         `size_and_replay.py` (Roadmap item 6 analyzers & Modal harnesses), and `tests/highlights-python-ci.test.ts`
-         (wiring `test_point_end.py`, `test_stamp.py`, `modal/test_links.py`, `modal/test_serve.py`, and
-         repo-wide `py_compile` across all `scripts/**/*.py`).
+         edge-safe 3-player serve scorer, 60 fps contact snapper, fault-to-second-serve linker), `option2c.py` +
+         `option2c_runner.py` + `modal/option2c_job.py` (two-pass Option A orchestrator, match-folder runner, and
+         Modal CPU worker), `archive_plan.py` (1 TiB Modal -> 20 TB Google Ultra Drive offload planner),
+         `gemini_point_reader.py` (opt-in production Gemini 4K point-end adapter with `8192` token floor, budget
+         cap, and `429` hard-stop), `bench_compare.py` + `modal/validate_modules.py` (multi-model + N-way
+         consensus comparator), `modal/serve.py` & `modal/fastreel.py` reliability hardening (orphan temp cleanup,
+         atomic JSON writes, bounded 5xx retries on upload/publish callbacks), `scripts/bench/report_all.py`,
+         `stream_ttft.py`, and `size_and_replay.py` (Roadmap item 6 analyzers & Modal harnesses), and
+         `tests/highlights-python-ci.test.ts` (wiring `test_point_end.py`, `test_stamp.py`, `modal/test_links.py`,
+         `modal/test_serve.py`, and repo-wide `py_compile` across all `scripts/**/*.py`).
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
      plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes
