@@ -2301,10 +2301,33 @@ linked and four have an email address.
                honesty tiers (`none`/`sets`/`games`/`points`), fixes proxy-clip vs whole-film timestamp alignment
                in `scorebox.py`, snaps reel clip serves from `score-engine.json` (`~$0.45/reel` saved on
                `serve_reader.py`), and atomically writes `score-sets.json` for `finish_layout` -> `scorebox.py`.
-             - **Next live validation (Step H on `#374`):** zero-API dry-run on `/vol/test/option-a/match6-set1/`
-               confirming `0` `no_near_pair` skips + Wave-1 decider cost, then paid two-wave run under `$2.00`
-               total + `modal deploy` of `serve.py`, `fastreel.py`, and `option2c_job.py` + live running-score
-               reel render.
+             - **Live Modal runs & prototype reel (Steps H–O1 on `#374`, 9 December 2026):**
+               - **Workflow Option A shipped & verified (`scripts/ci-scope.mjs`, `.github/workflows/ci.yml`, `AGENTS.md`):**
+                 highlight-only PR CI dropped from 13+ min to `1 min 12 s – 1 min 44 s`, and Mac workers run zero-wait
+                 ephemeral `modal run` checks directly off open PR branches while full PGlite + Postgres remains mandatory
+                 on web/DB PRs and all pushes to `main`.
+               - **Epidemic Sound soundtrack picked & deployed (`modal/epidemic.py`, `modal/serve.py`):** 6 `"EDM deep bass"`
+                 10 s stream audition clips (`600` Free credits) let the owner pick **`Rebellious Way (Instrumental Version)`**
+                 (`079b8952-5a29-3493-8daf-dbec6827d1a1`, Basixx, `125.0` BPM, drop `65.04 s`), fetched via `--force` into
+                 `/vol/assets/trial/kicksmash-music-bounce.mp3` (`22,300` of `25,000` Free credits remaining).
+               - **Stationary court consensus (`court_find.py` `_majority_consensus`):** fixed Match 6's `52 px` false
+                 refusal (stationary phone `moved_px: 0.5`, Part 1 outlier vs Parts 2 & 3 at `13 px`); passed live on
+                 Match 6 (`status: ok`, `confidence: 0.76`, `consensus_parts: [1, 2]`, `spread_px: 14.7`, `13/13` tests).
+               - **Private prototype reel rendered on Modal (Step L3, `17:53 +07`):** `wide.mp4` (`143.01 s`),
+                 `tall.mp4` (`143.01 s`), and public-safe match-sound `share.mp4` (`137.94 s`) published to `/vol/reels`
+                 with `Rebellious Way` (`crowd: false`) and v8 clip/title guards live (`before: 5 -> after: 4`, `1` short
+                 error filtered, `2` false titles downgraded). Also shipped `fastreel.seed_score_dir` mtime refresh and
+                 `cached_serve_reads` (`match/serves-cache.json`) + `dead_t` fallback snapping so cached re-renders skip
+                 `clips`/`follow`/`ball` and save `$0.22` in serve reads.
+               - **Adaptive escalation & 60 fps `ball_far` results (Steps L2, M2, N2, O1):** restoring prompt-cache-safe
+                 pruning (`sr.prune`), raising mismatch skip threshold (`0.95`), wiring 60 fps 4K `ball_far.describe`
+                 (`ball_clean.far_crop_from_court`) + `12` sheets, and adding `--retry-unsure` lifted Match 6 Set 1 from
+                 `6/13` to **`11/13` sure games** (`$1.11` in L2; `4/4` decided in M2 with `ball_far`), leaving only `idx 0`
+                 and `idx 6` coupled. Step O1 (`$0` diagnostic) traced the remaining gap to two near-half second-bounce
+                 misreads by `point_reader.py` (`864.55` in `idx 0` and `2011.2` in `idx 6`); extended `prepared_sheets`
+                 to include `2.0 s` post-point player reaction and sharpened near-half bounce rules in `point_reader.py`.
+                 Full-day spend on `/vol/test/option-a/match6-set1` reached `$1.64` API (`+ $0.25` compute = `$1.89` /
+                 `$2.00` cap), so paid runs are paused awaiting owner direction on the next step.
            - **A lesson from the narration tests (6–7 December), for this stage:** a typed score fits almost any
              list when few winners are read, so the engine's line after the recount proves little under about
              three quarters of the winners read. And one set by a low, wide camera close to the glass left 12 of
