@@ -25,6 +25,7 @@ import escalate
 import honest
 import movement
 import rally_rank
+import slowmo
 import stats
 
 
@@ -88,6 +89,7 @@ def run_option2c(
     escalate_cost=escalate.DEFAULT_ESCALATE_COST_USD,
     max_clips=8,
     max_seconds=120.0,
+    max_replays=slowmo.MAX_REPLAYS_PER_REEL,
 ):
     """Run the complete Option 2C decision & reel-assembly bundle. Pure."""
     score_list = [scores] if isinstance(scores, str) else list(scores or [])
@@ -157,12 +159,30 @@ def run_option2c(
             c.pop('won', None)
         honest_clips.append(c)
 
+    # 6. Native-60fps 2x slow-motion & 4K camera-call replay inserts inside the 200 s reel cap.
+    slowmo_inputs = [
+        {
+            'start_t': c.get('start_t', 0.0),
+            'end_t': c.get('end', c.get('end_t', 0.0)),
+            'dead_t': c.get('dead_t'),
+            'score': c.get('score'),
+            'label': c.get('title') or '',
+        }
+        for c in honest_clips
+    ]
+    replays = slowmo.plan_v8_replay_inserts(
+        slowmo_inputs,
+        camera_calls=camera_calls,
+        max_replays=max_replays,
+    )
+
     return {
         'ready_for_score_box': bool(tier.get('games')),
         'honest_tiers': tier,
         'escalation_plan': esc_plan,
         'camera_calls': camera_calls,
         'reel': {'selected': honest_clips, 'summary': reel['summary']},
+        'replay_inserts': replays,
         'match_stats': stats_payload,
         'reel_card': reel_card,
     }

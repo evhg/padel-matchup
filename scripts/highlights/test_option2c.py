@@ -96,6 +96,11 @@ ok({'gamesInRow', 'breaks', 'longestRally', 'distance', 'fastestShot'}.issubset(
 ok(len(res_sure['match_stats']['dropped']) == 1 and res_sure['match_stats']['dropped'][0]['player'] == 'Bo', 'noisy Bo distance must be dropped')
 ok(len(res_sure['reel_card']) == 6, f'expected 6 reel card tiles: {res_sure["reel_card"]}')
 
+# 3b. Native-60fps 2x slow-mo replay inserts prioritize the 4K camera call and stay inside 200 s cap.
+rp = res_sure['replay_inserts']
+ok(rp['fits_cap'] is True and len(rp['replays']) == 3, f'expected 3 spaced replays (100s, 200s camera call, 400s): {rp}')
+ok(any(r['kind'] == 'camera_call' for r in rp['replays']), f'camera call replay missing: {rp["replays"]}')
+
 # 4. Weak-margin set (margin=0.4 < GAME_SURE) -> ready_for_score_box False, escalations planned inside $2.00 cap,
 #    score-dependent game stats stripped, and per-point `won` stripped from weak-game clips!
 weak_pts = []
