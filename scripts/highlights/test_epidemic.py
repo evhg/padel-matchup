@@ -89,4 +89,20 @@ with tempfile.TemporaryDirectory() as d:
     got_clamp = ep.resolve_track('bigscreen', d, FALLBACK, lambda p: (0, 120), lambda p: 100.0)
     check(got_clamp == ('kicksmash-music-bigscreen.mp3', {'DROP': '83.0', 'BPM': '120.0', 'BARS': '8'}), got_clamp)
 
+    # allow_trial=True resolves trial/ tracks for private prototype reels while allow_trial=False skips them
+    os.makedirs(os.path.join(d, 'trial'), exist_ok=True)
+    open(os.path.join(d, 'trial', 'kicksmash-music-trialonly.mp3'), 'wb').close()
+    json.dump({'drop': 65.04, 'bpm': 125.0, 'may_publish': False}, open(os.path.join(d, 'trial', 'kicksmash-music-trialonly.json'), 'w'))
+    check(ep.resolve_track('trialonly', d, FALLBACK, lambda p: (0, 120), lambda p: 180.0, allow_trial=False) == FALLBACK, 'allow_trial=False skips trial/')
+    got_trial = ep.resolve_track('trialonly', d, FALLBACK, lambda p: (0, 120), lambda p: 180.0, allow_trial=True)
+    check(got_trial == ('trial/kicksmash-music-trialonly.mp3', {'DROP': '65.04', 'BPM': '125.0', 'BARS': '8', 'SECTION': '8'}), got_trial)
+    # Paid track in root still wins over trial/ even when allow_trial=True
+    open(os.path.join(d, 'trial', 'kicksmash-music-bounce.mp3'), 'wb').close()
+    json.dump({'drop': 10.0, 'bpm': 120.0, 'may_publish': False}, open(os.path.join(d, 'trial', 'kicksmash-music-bounce.json'), 'w'))
+    check(ep.resolve_track('bounce', d, FALLBACK, lambda p: (0, 120), lambda p: 190.0, allow_trial=True)[0] == 'kicksmash-music-bounce.mp3', 'paid root .mp3 beats trial/')
+    # trial/ .mp3 beats legacy .m4a when allow_trial=True, while allow_trial=False uses legacy .m4a
+    open(os.path.join(d, 'kicksmash-music-trialonly.m4a'), 'wb').close()
+    check(ep.resolve_track('trialonly', d, FALLBACK, lambda p: (5.0, 120), lambda p: 180.0, allow_trial=True)[0] == 'trial/kicksmash-music-trialonly.mp3', 'trial/ beats legacy .m4a')
+    check(ep.resolve_track('trialonly', d, FALLBACK, lambda p: (5.0, 120), lambda p: 180.0, allow_trial=False)[0] == 'kicksmash-music-trialonly.m4a', 'allow_trial=False uses legacy .m4a')
+
 print('ok', CHECKS, 'checks')

@@ -10,9 +10,9 @@ describe("Epidemic Sound Modal integration", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_epidemic.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
-  it("wires fastreel.py track_of through epidemic.resolve_track", () => {
+  it("wires fastreel.py track_of through epidemic.resolve_track with allow_trial=True for private reels", () => {
     const fastreel = readFileSync("scripts/highlights/modal/fastreel.py", "utf8");
-    expect(fastreel).toContain("epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration)");
+    expect(fastreel).toContain("epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration, allow_trial=True)");
   });
 
   it("uses modal secret epidemic-secret and builds previews in scripts/highlights/modal/epidemic.py", () => {
@@ -21,7 +21,7 @@ describe("Epidemic Sound Modal integration", () => {
     expect(worker).toContain("preview=True");
   });
 
-  it("keeps serve.py's MUSIC list in sync with REEL_MUSIC and serves preview-<track>.m4a", () => {
+  it("keeps serve.py's MUSIC list in sync with REEL_MUSIC and serves preview-<track>.m4a (with trial fallback)", () => {
     const host = readFileSync("scripts/highlights/modal/serve.py", "utf8");
     const match = /MUSIC\s*=\s*\(([^)]+)\)/.exec(host);
     expect(match).not.toBeNull();
@@ -31,5 +31,6 @@ describe("Epidemic Sound Modal integration", () => {
       .filter(Boolean);
     expect(hostMusic).toEqual([...REEL_MUSIC]);
     expect(host).toContain("path = f'/vol/assets/preview-{track}.m4a'");
+    expect(host).toContain("trial_prev = f'/vol/assets/trial/preview-{track}.m4a'");
   });
 });
