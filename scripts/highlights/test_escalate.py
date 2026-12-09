@@ -248,4 +248,30 @@ ok([c['game'] for c in rr4['selected']] == [1, 2, 3, 4], f'must pick 1 from each
 rr6 = escalate.plan_round_robin_wave(rr_engine, budget_usd=1.00, cost_per_point=0.058, max_per_game=2)
 ok([c['game'] for c in rr6['selected']] == [1, 2, 3, 4, 1, 2], f'round 1 then picks 2nd point in games 1 and 2: {rr6["selected"]}')
 
+# 11. plan_bottleneck_batch targets coupled 0.0 bottleneck games first (putting the solo weak Team-1 game #1) and prefers mismatches.
+bn_engine = {
+    'ok': True,
+    'locks': [],
+    'points': [
+        # Game 1 (0-0, winner 0, margin 0.0): 1 mismatch (t=10), 1 low_conf (t=20), 1 decider (t=30)
+        _pt(10, games=(0, 0), won=0, read=1, conf=0.75, margin=0.0),
+        _pt(20, games=(0, 0), won=0, read=0, conf=0.60, margin=0.0),
+        _pt(30, games=(0, 0), won=0, read=0, conf=0.75, margin=0.0),
+        # Game 3 (1-1, winner 0, margin 2.66): non-bottleneck dragged down by Game 6
+        _pt(40, games=(1, 1), won=0, read=1, conf=0.75, margin=2.66),
+        # Game 5 (2-2, winner 0, margin 2.83): non-bottleneck dragged down by Game 6
+        _pt(50, games=(2, 2), won=0, read=None, conf=None, margin=2.83),
+        # Game 6 (3-2, winner 1, margin 0.0): ONLY weak Team-1 game! 1 mismatch (t=60), 1 decider (t=70)
+        _pt(60, games=(3, 2), won=1, read=0, conf=0.75, margin=0.0),
+        _pt(70, games=(3, 2), won=1, read=1, conf=0.60, margin=0.0),
+        # Game 7 (3-3, winner 0, margin 1.10)
+        _pt(80, games=(3, 3), won=0, read=1, conf=0.75, margin=1.10),
+    ],
+}
+bn4 = escalate.plan_bottleneck_batch(bn_engine, budget_usd=1.00, cost_per_point=0.058, batch_size=4, max_per_game=2)
+ok(bn4['wave'] == 'bottleneck' and len(bn4['selected']) == 4, bn4)
+# Solo weak Team-1 game (game 6) must go first, paired with game 1, both picking mismatches first then 2nd point!
+ok([c['serve_t'] for c in bn4['selected']] == [60.0, 10.0, 70.0, 30.0], f'expected bottleneck mismatches+deciders first: {bn4["selected"]}')
+ok(len(bn4['bottleneck_games']) == 2 and [g['game'] for g in bn4['bottleneck_games']] == [6, 1], bn4['bottleneck_games'])
+
 print(f'ok {checks} checks')

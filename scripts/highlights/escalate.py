@@ -485,6 +485,156 @@ def plan_round_robin_wave(
     }
 
 
+def plan_bottleneck_batch(
+    engine,
+    budget_usd=FULL_REEL_BUDGET_USD,
+    already_spent_usd=0.0,
+    cost_per_point=DEFAULT_ESCALATE_COST_USD,
+    game_sure=honest.GAME_SURE,
+    skip_min_conf=0.85,
+    batch_size=4,
+    max_per_game=2,
+    margin_band=0.50,
+):
+    """Bottleneck-first micro-batch planner for adaptive recount loops.
+
+    In `score_engine.solve_set`, every game margin on Team A is coupled to the weakest game on Team B
+    (`margin(i) = delta(i) + min_{j in B} delta(j)`). One weak game on Team B drags down every Team A game.
+    This planner targets the lowest-margin bottleneck games first (putting the team with fewer weak games
+    at the front) and picks the highest-leverage unread points (mismatches/flips, unsure reads, deciders)
+    up to `batch_size` (default 4, matching 4 parallel Modal containers) so `score_engine.py` recounts
+    immediately after every small batch. Pure."""
+    budget = max(0.0, float(budget_usd))
+    spent = max(0.0, float(already_spent_usd))
+    remaining = max(0.0, round(budget - spent, 6))
+    unit_cost = float(cost_per_point)
+    if unit_cost <= 0:
+        raise ValueError('cost_per_point must be > 0')
+    max_calls = int(math.floor((remaining + 1e-9) / unit_cost))
+    cap = min(max(1, int(batch_size)), max_calls)
+
+    lock_map = _lock_misfits_by_game(engine)
+    points = engine.get('points') or []
+
+    by_game = {}
+    for row in points:
+        gk = _game_key(row)
+        info = by_game.setdefault(gk, {'set': gk[0], 'game': gk[1], 'margin': row.get('game_margin'), 'winner': None, 'rows': []})
+        m = row.get('game_margin')
+        if m is not None and (info['margin'] is None or m < info['margin']):
+            info['margin'] = m
+        if row.get('won') in (0, 1):
+            info['winner'] = int(row['won'])
+        if not row.get('unseen') and row.get('serve_t') is not None:
+            info['rows'].append(row)
+
+    weak_games = []
+    per_game_queues = {}
+    for gk, info in by_game.items():
+        misfits = lock_map.get(gk, [])
+        margin = info['margin']
+        if not (misfits or (margin is not None and margin < game_sure)):
+            continue
+        rows_g = info['rows']
+        last_t = max((float(r['serve_t']) for r in rows_g), default=None)
+        weak_games.append({
+            'set': gk[0],
+            'game': gk[1],
+            'winner': info['winner'],
+            'game_margin': margin,
+            'lock_misfits': misfits,
+        })
+        q = []
+        for row in rows_g:
+            conf = float(row['confidence']) if row.get('confidence') is not None else None
+            if conf is not None and conf >= float(skip_min_conf):
+                continue
+            read_w = row.get('read')
+            won = row.get('won')
+            is_flip = (read_w is not None and won is not None and read_w != won)
+            is_unsure = (read_w is None)
+            st_f = float(row['serve_t'])
+            is_last = (last_t is not None and abs(st_f - last_t) < 1e-6)
+            rank = 0 if is_flip else (1 if is_unsure else (2 if is_last else 3))
+            q.append({
+                'serve_t': round(st_f, 3),
+                'dead_t': row.get('dead_t'),
+                'set': gk[0],
+                'game': gk[1],
+                'priority': 1 if (misfits or is_flip) else (2 if (is_unsure or is_last) else 3),
+                'reasons': list(misfits) + ['flip' if is_flip else ('unsure' if is_unsure else ('decider' if is_last else 'low_conf'))],
+                'game_margin': margin,
+                'confidence': conf,
+                'read': read_w,
+                'won': won,
+                '_rank': rank,
+            })
+        q.sort(key=lambda c: (c['_rank'], c['confidence'] if c['confidence'] is not None else 0.0, -c['serve_t']))
+        if q:
+            per_game_queues[gk] = [{k: v for k, v in item.items() if k != '_rank'} for item in q[: int(max_per_game)]]
+
+    # Count weak games per (set, winner): fixing a team with only 1 weak game lifts every weak game on the other team!
+    team_weak_counts = {}
+    min_margin_by_set = {}
+    for wg in weak_games:
+        twk = (wg['set'], wg['winner'])
+        team_weak_counts[twk] = team_weak_counts.get(twk, 0) + 1
+        m = wg['game_margin']
+        if m is not None:
+            cur = min_margin_by_set.get(wg['set'])
+            if cur is None or m < cur:
+                min_margin_by_set[wg['set']] = m
+
+    def _is_bottleneck(wg):
+        if wg['lock_misfits']:
+            return True
+        m = wg['game_margin']
+        ms = min_margin_by_set.get(wg['set'])
+        return m is not None and ms is not None and m <= ms + float(margin_band) + 1e-9
+
+    def _game_sort_key(wg):
+        m = wg['game_margin'] if wg['game_margin'] is not None else 999.0
+        tw_cnt = team_weak_counts.get((wg['set'], wg['winner']), 99)
+        return (0 if wg['lock_misfits'] else 1, round(m, 3), tw_cnt, wg['set'], wg['game'])
+
+    bottlenecks = sorted([wg for wg in weak_games if _is_bottleneck(wg)], key=_game_sort_key)
+    rest = sorted([wg for wg in weak_games if not _is_bottleneck(wg)], key=_game_sort_key)
+
+    candidates = []
+    seen_t = set()
+    for group in (bottlenecks, rest):
+        for rnd in range(int(max_per_game)):
+            for wg in group:
+                gk = (wg['set'], wg['game'])
+                q = per_game_queues.get(gk) or []
+                if rnd < len(q):
+                    c = q[rnd]
+                    if c['serve_t'] not in seen_t:
+                        seen_t.add(c['serve_t'])
+                        candidates.append(c)
+
+    selected = candidates[:cap]
+    deferred = max(0, len(candidates) - len(selected))
+    est_cost = round(len(selected) * unit_cost, 4)
+    return {
+        'ok': bool(engine.get('ok')),
+        'wave': 'bottleneck',
+        'budget_usd': round(budget, 4),
+        'already_spent_usd': round(spent, 4),
+        'remaining_usd': round(remaining, 4),
+        'cost_per_point': round(unit_cost, 4),
+        'max_calls': max_calls,
+        'batch_size': int(batch_size),
+        'candidates': len(candidates),
+        'selected': selected,
+        'deferred': deferred,
+        'estimated_cost_usd': est_cost,
+        'fits_budget': len(selected) <= max_calls,
+        'weak_games': weak_games,
+        'bottleneck_games': bottlenecks,
+    }
+
+
 def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S):
     """Merge second-pass escalated reader answers into base points.json rows (returns new list).
 

@@ -56,8 +56,8 @@ def _load_rallies(work_dir):
     return ral if isinstance(ral, list) else (ral.get('rallies') if isinstance(ral, dict) else [])
 
 
-def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0):
-    """Build a Wave-1 decider plan, Wave-2 round-robin plan, or full escalation plan, excluding already-read times."""
+def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0, batch_size=4):
+    """Build a Wave-1 decider, bottleneck micro-batch, round-robin, or full plan, excluding already-read times."""
     eng_in = engine
     if exclude_ts and isinstance(engine, dict) and engine.get('points'):
         pts = []
@@ -71,7 +71,10 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
 
     decider_fn = getattr(escalate, 'plan_decider_wave', None)
     rr_fn = getattr(escalate, 'plan_round_robin_wave', None)
-    if mode == 'deciders' and decider_fn is not None:
+    bn_fn = getattr(escalate, 'plan_bottleneck_batch', None)
+    if mode == 'bottleneck' and bn_fn is not None:
+        plan = bn_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, batch_size=int(batch_size))
+    elif mode == 'deciders' and decider_fn is not None:
         plan = decider_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
     elif mode == 'round_robin' and rr_fn is not None:
         plan = rr_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
@@ -131,10 +134,13 @@ def run_two_wave_escalation(
     python=None,
     max_sheets=8,
     reserve_usd=0.15,
+    batch_size=4,
+    max_waves=8,
 ):
-    """Run zero-API pre-pass repair + two-wave 4K escalation + score_engine recount + score-sets.json build.
+    """Run zero-API pre-pass repair + selective 4K escalation + score_engine recount + score-sets.json build.
 
     `wave_mode`:
+      - `'adaptive'`: iterative bottleneck micro-waves (`<= batch_size` reads -> recount -> stop on ready_for_score_box).
       - `'two_wave'` (default): Wave 1 reads game-winning deciders first, recounts, and only runs Wave 2 if
         any game is still weak and remaining API budget covers >= 1 read.
       - `'deciders'`: Wave 1 only (minimum cost).
@@ -182,8 +188,8 @@ def run_two_wave_escalation(
         write_outputs=False,
     )
     full_plan = first['bundle']['escalation_plan']
-    w1_mode = 'full' if wave_mode == 'full' else 'deciders'
-    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode) if engine_doc else full_plan
+    w1_mode = 'bottleneck' if wave_mode == 'adaptive' else ('full' if wave_mode == 'full' else 'deciders')
+    wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, batch_size=batch_size) if engine_doc else full_plan
 
     reserve_eff = float(er.RESERVE_USD if wave_mode == 'full' else reserve_usd)
     jobs_w1, skipped_w1 = er.jobs_of(wave1_plan, rows, video)
@@ -199,7 +205,7 @@ def run_two_wave_escalation(
     if dry:
         worst_case_reads = min(len(jobs_w1), int((api_left + 1e-9) // reserve_eff)) if reserve_eff > 0 else len(jobs_w1)
         mean_reads = min(len(jobs_w1), int((api_left + 1e-9) // escalate.DEFAULT_ESCALATE_COST_USD))
-        return {
+        out_dry = {
             'dry': True,
             'wave_mode': wave_mode,
             'max_sheets': int(max_sheets),
@@ -218,6 +224,15 @@ def run_two_wave_escalation(
             'budget_report': budget_report,
             'first_pass': first['summary'],
         }
+        if wave_mode == 'adaptive':
+            out_dry['batch_size'] = int(batch_size)
+            out_dry['max_waves'] = int(max_waves)
+            out_dry['bottleneck_games'] = wave1_plan.get('bottleneck_games') or []
+            out_dry['batch1_targets'] = [
+                {'serve_t': c['serve_t'], 'set': c.get('set'), 'game': c.get('game'), 'reasons': c.get('reasons'), 'game_margin': c.get('game_margin')}
+                for c in (wave1_plan.get('selected') or [])
+            ]
+        return out_dry
 
     # Paid run: persist pre-pass near_pair/dead_t repairs before Wave 1.
     if prepass['filled_ident'] + prepass['filled_parity'] + prepass['filled_dead_t'] > 0:
@@ -243,11 +258,51 @@ def run_two_wave_escalation(
         write_outputs=False,
     )
 
-    # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= reserve_eff.
+    waves_log = [er.summary(res1, skipped_w1, wave1_plan)]
     wave2_summ = None
     recount2 = 'not_needed'
     api_after_w1 = round(max(0.0, api_left - spent_total), 4)
-    if wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= reserve_eff:
+
+    if wave_mode == 'adaptive':
+        cur_mid = mid
+        for _w_idx in range(2, max(2, int(max_waves)) + 1):
+            if cur_mid['summary']['ready_for_score_box']:
+                break
+            api_now = round(max(0.0, api_left - spent_total), 4)
+            if api_now < reserve_eff:
+                break
+            eng_cur = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
+            if not eng_cur:
+                break
+            w_plan = _plan_wave(eng_cur, api_now, mode='bottleneck', exclude_ts=read_ts, batch_size=batch_size)
+            jobs_wn, skipped_wn = er.jobs_of(w_plan, rows, video)
+            jobs_wn = _enrich_jobs(jobs_wn, rows, max_sheets=max_sheets)
+            if not jobs_wn:
+                break
+            res_n = er.run(jobs_wn, read_batch, decide, api_now, reserve=reserve_eff)
+            spent_total = round(spent_total + float(res_n['spent_usd']), 4)
+            all_esc_rows.extend(res_n['rows'])
+            all_skipped.extend(skipped_wn)
+            read_ts.extend(float(j['serve_t']) for j in jobs_wn[: res_n['read']])
+            merged_n = escalate.merge_escalations(rows, res_n['rows'])
+            rows = merged_n['points']
+            runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
+            recount2 = _recount_engine(work_dir, typed, hl, python=python)
+            w_summ = er.summary(res_n, skipped_wn, w_plan)
+            waves_log.append(w_summ)
+            if wave2_summ is None:
+                wave2_summ = w_summ
+            cur_mid = runner.run_work_dir(
+                work_dir=work_dir,
+                score=typed or None,
+                budget_usd=float(budget_usd),
+                already_spent_usd=float(modal_compute_usd) + float(already_spent_usd) + spent_total,
+                write_outputs=False,
+            )
+            if res_n['read'] == 0:
+                break
+    elif wave_mode == 'two_wave' and not mid['summary']['ready_for_score_box'] and api_after_w1 >= reserve_eff:
+        # Wave 2 selective fallback: ONLY if games tier is still False AND remaining API budget >= reserve_eff.
         eng_mid = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
         if eng_mid:
             wave2_plan = _plan_wave(eng_mid, api_after_w1, mode='round_robin', exclude_ts=read_ts)
@@ -263,6 +318,7 @@ def run_two_wave_escalation(
                 runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
                 recount2 = _recount_engine(work_dir, typed, hl, python=python)
                 wave2_summ = er.summary(res2, skipped_w2, wave2_plan)
+                waves_log.append(wave2_summ)
 
     final = runner.run_work_dir(
         work_dir=work_dir,
@@ -297,6 +353,7 @@ def run_two_wave_escalation(
         'prepass': prepass,
         'wave1': w1_summ,
         'wave2': wave2_summ,
+        'waves': waves_log,
         'engine_recount': {'wave1': recount1, 'wave2': recount2},
         'score_sets': {'written': score_sets_written, 'level': sb_res['level'], 'points_shown': sb_res['points_shown']},
         'costs': {
@@ -318,6 +375,7 @@ def run_two_wave_escalation(
         'prepass': prepass,
         'wave1': w1_summ,
         'wave2': wave2_summ,
+        'waves': waves_log,
         'engine_recount': {'wave1': recount1, 'wave2': recount2},
         'score_sets': run_record['score_sets'],
         'costs': run_record['costs'],

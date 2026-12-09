@@ -116,12 +116,14 @@ def run_escalate_remote(
     modal_compute_usd: float = 0.25,
     wave_mode: str = 'two_wave',
     max_sheets: int = 8,
+    batch_size: int = 4,
+    max_waves: int = 8,
     dry: bool = True,
 ):
     """Stage 2 + Stage 3 on a match folder via `score_pipeline.run_two_wave_escalation`.
 
     Repairs missing `near_pair` via `ident.json` + padel `END_SWAP` parity, reserves `modal_compute_usd` inside
-    the `$2.00` total budget, runs Wave-1 game-winning deciders first (plus Wave-2 round-robin fallback if needed),
+    the `$2.00` total budget, runs selective 4K escalation (including `--wave adaptive` bottleneck micro-waves),
     recounts `score_engine.py`, and atomically writes `score-sets.json` ready for `fastreel.py` + `scorebox.py`.
     Without `--write --paid` it is a dry run: zero reader calls and zero files written."""
     hl = '/root/hl' if os.path.isdir('/root/hl') else HL_LOCAL
@@ -142,6 +144,8 @@ def run_escalate_remote(
         wave_mode=wave_mode,
         hl_dir=hl,
         max_sheets=max_sheets,
+        batch_size=batch_size,
+        max_waves=max_waves,
     )
     if not dry and 'error' not in ans:
         vol.commit()
@@ -220,6 +224,8 @@ def main(
     compute: float = 0.25,
     wave: str = 'two_wave',
     max_sheets: int = 8,
+    batch_size: int = 4,
+    max_waves: int = 8,
     write: bool = False,
     video: str = '',
     paid: bool = False,
@@ -242,7 +248,7 @@ def main(
             raise SystemExit('--work-dir and --video (the 4K film on /vol) are required for --mode escalate')
         if write != paid:
             raise SystemExit('a paid run needs both --write and --paid; with neither it is a dry run')
-        if wave not in ('two_wave', 'deciders', 'full'):
+        if wave not in ('adaptive', 'two_wave', 'deciders', 'full'):
             raise SystemExit(f'unknown --wave: {wave}')
         print(json.dumps(
             run_escalate_remote.remote(
@@ -254,6 +260,8 @@ def main(
                 modal_compute_usd=compute,
                 wave_mode=wave,
                 max_sheets=max_sheets,
+                batch_size=batch_size,
+                max_waves=max_waves,
                 dry=not paid,
             ),
             indent=2,

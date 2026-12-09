@@ -351,13 +351,16 @@ for si, wnt in enumerate(want):
         c, ws, mode, miss = o[w]; a = b = 0; k = 0
         for j, x in enumerate(ws):
             real = None if miss == j else g[k]
-            before = {'serving': g[0]['st'], 'sets': list(sets), 'games': list(gm), 'p': [a, b]}
+            srv_team = (g[0]['st'] ^ (((j + 1) // 2) % 2)) if (mode == 'tb' and g[0]['st'] in (0, 1)) else g[0]['st']
+            before = {'serving': srv_team, 'sets': list(sets), 'games': list(gm), 'p': [a, b]}
             if x == 0: a += 1
             else: b += 1
             if real is None: unseen += 1; rows.append({'serve_t': None, 'unseen': True, 'set': si + 1, 'server': g[0].get('server'), 'won': x, 'game_margin': margin, 'before': before})
             else:
                 if real['w'] is not None and real['w'] != x: changed += 1
-                rows.append({'serve_t': real['serve_t'], 'dead_t': real.get('dead_t'), 'set': si + 1, 'server': real.get('server'), 'won': x, 'read': real['w'], 'confidence': real.get('confidence'), 'rule': mode, 'side': real.get('side'), 'side_fits': real.get('side') not in ('R', 'L') or real['side'] == 'RL'[j % 2], 'game_margin': margin, 'before': before}); k += 1
+                row_out = {'serve_t': real['serve_t'], 'dead_t': real.get('dead_t'), 'set': si + 1, 'server': real.get('server'), 'won': x, 'read': real['w'], 'confidence': real.get('confidence'), 'rule': mode, 'side': real.get('side'), 'side_fits': real.get('side') not in ('R', 'L') or real['side'] == 'RL'[j % 2], 'game_margin': margin, 'before': before}
+                if real.get('near_pair') is not None: row_out['near_pair'] = real.get('near_pair')
+                rows.append(row_out); k += 1
         gm[w] += 1
     sets[0 if wnt[0] > wnt[1] else 1] += 1
     lock_note = f"; locks: {len(es_misfits)} end-swap, {len(sr_misfits)} serve-rot" if (es_misfits or sr_misfits) else ""
