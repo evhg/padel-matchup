@@ -1867,6 +1867,15 @@ linked and four have an email address.
         player's cleanest near-side 4K strokes; (b) **Standalone 15-second Form Check** where a player
         or coach films 3 to 5 practice reps from a side or back angle on any phone and gets the ghost
         video plus 2-page report in under a minute (also shareable inside the coach's book).
+      - **Built on 8–9 December 2026 (CI-tested, pending Modal CPU live smoke validation in Step C):**
+        deterministic biomechanics engine (`scripts/highlights/technique.py`, `29` checks in
+        `tests/technique.test.ts` — MediaPipe 33 + COCO-17 adapter, calibration, cropped-foot estimation,
+        8-variant recognition before grading, teal/amber/magenta checks, proportion-matched ghost, fatigue
+        drop, 2-page HTML report), video overlay layout engine (`scripts/highlights/technique_overlay.py`,
+        `24` checks in `tests/technique-overlay.test.ts` — multi-rep segmentation, bone status colors,
+        wrist strobe trail, chart recorder), and Modal CPU Form-Check worker
+        (`scripts/highlights/modal/formcheck.py`, Apache 2.0 `MediaPipe Pose Landmarker Heavy`, clip slice
+        and crop support for full 4K match films).
 
    Licences: Ultralytics YOLO and every model trained with it are AGPL-3.0, so do not use them. The
    padel repositories `lmrt0572/padel-analysis` (AGPL-3.0) and Padex (GPL-3.0) are ideas only, never
@@ -2201,23 +2210,52 @@ linked and four have an email address.
          on `match6` set 3, and 2 end-swap plus 3 serve-rotation misfits on `match7` set 1. Proved that structural locks
          protect game boundaries and server order but leave 86.2% of points (`162 of 188`, about 138 to 155 points in a
          90-minute match) needing point-winner evidence when 0 winners are read.
-       - **Part 2 (8 December 2026):** Mac worker 2 benchmarked Roteo models on `test/pointend/truth-44.json`
-         (`3840x2160` 59.94 fps unshrunk 4K crops via `scripts/highlights/modal/bench_pointend.py`, total paid spend
-         `$1.896`, under the `$2.00` cap; raw outputs in `/vol/test/pointend/step33-qwen38max.json` and
-         `step33-sonnet55.json`):
-         - `qwen3.8-max` (Roteo `/v1/chat/completions`, 43 scored): `25 right, 18 wrong, 0 not sure` (**58.1%** of
-           decided, `11.5 s/pt`, `$0.0127/pt`, `$0.5594` + `$0.0129` probe). **Eliminated** (overconfident, near
-           coin-flip).
-         - `claude-sonnet-5-5` (Roteo `/v1/messages`, `point_reader.py`, 24 scored, stopped at cap): `10 right, 4 wrong,
-           10 not sure` (**71.4%** of decided, `97.6 s/pt`, `$0.0530/pt`, `$1.3237`). **Eliminated** (same cost as
-           Opus 5.5's `$0.058/pt` baseline, slower and much weaker).
-         - **Remaining two rows (owner approved Option 1 budget, 8 December 2026):** extended
-           `scripts/highlights/modal/bench_pointend.py` (with pure helpers in `bench_pointend_helpers.py` and CI checks
-           in `test_bench_pointend.py`) to run both directly on Modal with zero Mac SSD use: (1) Gemini
-           (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen` via Modal secret `gemini-secret`, unshrunk
-           4K `1280x720` cropped 59.94 fps MP4 clips with audio at explicit `videoMetadata.fps=10` and
-           `MEDIA_RESOLUTION_HIGH` plus overview sheet and knocks), and (2) `Qwen/Qwen3-VL-8B-Instruct` on one warm
-           Modal L4 GPU (`max_containers=1`, `max_pixels=2560x1440`, HF cache on separate `kicksmash-hf-cache` volume).
+       - **Part 2 (8 December 2026, complete on Modal + APIs, 0 GB on Mac SSD):** Mac worker 2 benchmarked
+         6 candidate rows on `/vol/test/pointend/set3-clean4k.mp4` (`match2` set 3, `3840x2160` `59.94 fps`,
+         unshrunk 4K crops via `scripts/highlights/modal/bench_pointend.py`, scored through `point_end.decide`
+         on `test/pointend/truth-44.json`, 43 scored points + 1 non-point `n=11`; total study spend `$2.24`
+         across Roteo `$1.896`, Modal L4 `$0.184`, and Gemini `$0.160`, each stage under its approved budget):
+         - **Baseline `claude-opus-5-5`** (Roteo, multi-turn `point_reader.py`, 43 scored): `35 right, 2 wrong,
+           6 not sure` (**94.6%** of decided, `$0.0580/pt`, `$2.55` total, `test/pointend/run-2026-12-02.json`).
+         - `claude-sonnet-5-5` (Roteo `/v1/messages`, `point_reader.py`, 24 scored, stopped at `$1.30` cap):
+           `10 right, 4 wrong, 10 not sure` (**71.4%** of decided, `97.56 s/pt`, `$0.05295/pt`, `$1.3237`,
+           `step33-sonnet55.json`). **Eliminated** (same cost as Opus, slower and much weaker).
+         - `gemini-3.5-flash-lite` (Google AI Studio, unshrunk 4K `1280x720` crop MP4 `fps=10` + audio +
+           overview + knocks, 43 scored, 0 errors): `26 right, 17 wrong, 0 not sure` (**60.5%** of decided,
+           `12.98 s/pt`, median `20,405 in / 105 out / 0 thoughts`, `$0.00203/pt`, `$0.0892`,
+           `step33-gemini35flashlite.json`). **Eliminated standalone** (overconfident coin-flip).
+         - `qwen3-vl-8b` (`Qwen/Qwen3-VL-8B-Instruct` Apache 2.0 on 1x Modal L4, `load_secs=11.85 s`,
+           `max_pixels=2560x1440`, 43 scored, 0 errors): `25 right, 18 wrong, 0 not sure` (**58.1%** of
+           decided, `17.13 s/pt`, median `6,910 in / 118 out`, `$0.00387/pt`, `$0.1701`,
+           `step33-qwen3vl8b.json`). **Eliminated standalone** (overconfident coin-flip).
+         - `qwen3.8-max` (Roteo `/v1/chat/completions`, 43 scored, 0 errors): `25 right, 18 wrong, 0 not sure`
+           (**58.1%** of decided, `11.48 s/pt`, `$0.01271/pt`, `$0.5594` + `$0.0129` probe,
+           `step33-qwen38max.json`). **Eliminated standalone** (overconfident coin-flip).
+         - `gemini-4-hydrogen` (Google AI Studio, same 4K crop MP4 + audio, `max_output_tokens=8192` required
+           for thinking tokens): `2 right, 1 wrong, 0 not sure` on `n=3` (+1 smoke, `~19.2 s/pt`, median
+           `21,360 in / 94 out / 1,975 thoughts`, `~$0.0165/pt`, `$0.0663` total); **blocked by Google AI
+           Studio free-tier 5 RPD `HTTP 429` quota** (paid billing tier is an owner decision).
+         - `gemini-3.8-flash` (Google AI Studio, same 4K crop MP4 + audio): **blocked by `HTTP 503
+           UNAVAILABLE`** across 3 attempts (`22:06`, `22:25`, `22:50 +07`, `$0.00` spent).
+         - **Key finding & next step (Step C):** every single-pass cheap vision model (`qwen3-vl-8b`,
+           `qwen3.8-max`, `gemini-3.5-flash-lite`) plateaus at `58–61%` with `0` abstentions. High accuracy
+           requires either multi-turn active 4K inspection (`claude-opus-5-5` at `94.6%`, selectively escalated
+           under Option 2C on the unsure/weak ~10–15% of points to stay under `$2.00`) or an unblocked paid
+           frontier video model. Step C evaluates offline 2-way/3-way consensus with Opus fallback on the saved
+           JSONs (`bench_compare.py` + `modal/validate_modules.py`) and smoke-tests `portrait_checks.py` and
+           `modal/formcheck.py` on real `/vol` data at zero API spend.
+       - **Option 2C & highlights pipeline modules shipped to CI (8–9 December 2026, zero schema changes):**
+         `escalate.py` (selective escalation planner & 4K camera-call crop extractor), `portrait_checks.py`
+         (wired into `portrait.py`: cage-mesh + glass-reflection occlusion filter & profile-photo fallback),
+         `ball_clean.py` (wired into `ball_far.py`: static net-band cluster suppression & glass-foot bounce
+         recovery), `rally_rank.py` (v8 fast-reel rally ranker & "one clip, one point" guard), `movement.py`
+         (Steps 3/7/8 court homography, tactical zone shares, near-side shot speed physics with `<=10%` honesty
+         gate, `/api/admin/match-stats` + 6-tile `cards.py` builder), `serve_filter.py` (Step 1 stage-2
+         candidate filter, warm-up/break detector, edge-safe 3-player serve scorer, 60 fps contact snapper,
+         fault-to-second-serve linker), `option2c.py` (end-to-end Option 2C orchestrator), `bench_compare.py`
+         (multi-model + N-way consensus comparator), `scripts/bench/report_all.py` (Step 6 reproducible uptime,
+         rate-limit, and billing analyzers), and `tests/highlights-python-ci.test.ts` (wiring `test_point_end.py`,
+         `test_stamp.py`, `modal/test_links.py`, and repo-wide `py_compile` across all `scripts/**/*.py`).
    - **Music from the Epidemic Sound API** (the owner, 7 December 2026: "add epidemic api for royalty free
      soundtracks, 11labs is only good for voiceovers"). `scripts/highlights/epidemic.py` searches the catalogue in
      plain words, reads a track's beats and its best part, fetches the `.mp3` with a `.json` beside it, encodes
@@ -2415,7 +2453,11 @@ the player, and invite them to try it.
    elements in `src/app/me/page.tsx`, `src/app/p/[token]/page.tsx`, and `src/components/MyNumbers.tsx`,
    and guarded by an AST check in `tests/rules.test.ts` (0/18 hydration errors across every Flight
    chunk split and slow-trickle proxy test, cold and warm cache; `headingOrder` in `e2e/core.mjs`
-   kept as-is).
+   kept as-is). Extended app-wide on 8 December 2026 across all remaining Server Components under
+   `src/app/` and `src/components/` (`CreateScreen`, `/[code]`, `MatchNumbers`, `/[code]/i/[invite]`,
+   `ClubBits`, `CityPage`, `clubs`, `coaches/[city]`, `me/stats`, `u/[slug]`, `v/[slug]`,
+   `v/[slug]/manage/[token]`, `v/[slug]/ranking`, `t/[slug]`, `t/[slug]/manage`) and upgraded the
+   `asyncJsxInsideHost` AST check in `tests/rules.test.ts` to guard every `.tsx` file in the app.
 4. **Four more ways to bring in a booked court: not built.** The owner asked "Some other ideas?" on
    11 October 2026, and a session named four. None is built, and none is decided. To build one is
    the owner's decision.
