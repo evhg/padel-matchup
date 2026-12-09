@@ -113,8 +113,45 @@ try:
 finally:
     urllib.request.urlopen = orig_urlopen
 
-# 7. Atomic writes for reel.json and names-answer.json exist in fastreel.py source.
+# 7. Atomic writes & score_bridge serve-snapping / running-score wiring exist in fastreel.py source.
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fastreel.py')).read()
 ok('reel.json.tmp' in src and "ans_path + '.tmp'" in src, 'atomic writes missing from fastreel.py')
+ok('score_bridge.snap_serves_from_engine(' in src and 'apply_whole_film_score(' in src, 'score_bridge wiring missing from fastreel.py')
+
+# 8. apply_whole_film_score writes atomic score-sets.json when score-engine.json passes honest.tiers(),
+#    and falls back to no_winners + strips claims when score-engine.json is absent.
+with tempfile.TemporaryDirectory() as td:
+    mdir = os.path.join(td, 'match')
+    os.makedirs(mdir)
+    pts_6_0 = []
+    for g in range(6):
+        for i in range(4):
+            pts_6_0.append({
+                'serve_t': round(100.0 + g * 120.0 + i * 20.0, 2),
+                'dead_t': round(100.0 + g * 120.0 + i * 20.0 + 10.0, 2),
+                'set': 1, 'server': f'P{g % 2}', 'won': 0, 'read': 0, 'confidence': 0.9,
+                'rule': 'adv', 'side': 'R' if i % 2 == 0 else 'L', 'side_fits': True, 'game_margin': 5.0,
+                'before': {'serving': g % 2, 'sets': [0, 0], 'games': [g, 0], 'p': [i, 0]},
+            })
+    json.dump({'clips': [[95.0, 125.0]]}, open(os.path.join(td, 'film.json'), 'w'))
+    json.dump({'stretches': [[0.0, 30.0]]}, open(os.path.join(mdir, 'stretches.json'), 'w'))
+    json.dump({'rallies': 26}, open(os.path.join(mdir, 'film-plan.json'), 'w'))
+    json.dump({'pairs': ['Pair A', 'Pair B'], 'final': '6-0', 'ok': True, 'points': pts_6_0},
+              open(os.path.join(mdir, 'score-engine.json'), 'w'))
+    json.dump({'points': [{'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'dead_t': 15.0}]},
+              open(os.path.join(mdir, 'points.json'), 'w'))
+    req = {'matches': [{'score': '6-0', 'title_a': 'Aces', 'title_b': 'Lobs'}]}
+    sc = fastreel.apply_whole_film_score(mdir, req, include_numbers=True)
+    ok(sc['shown'] is True and sc['tier'] == 'points' and sc['points_shown'] == 24, f'apply_whole_film_score wrong: {sc}')
+    ok(os.path.isfile(os.path.join(mdir, 'score-sets.json')), 'score-sets.json must be written when proven')
+    pts_after = json.load(open(os.path.join(mdir, 'points.json')))
+    ok(pts_after.get('score_box') is True and pts_after['points'][0]['won'] == 0, f'points.json not updated: {pts_after}')
+
+    # Without score-engine.json -> legacy fallback (no_winners, score_box stripped).
+    os.remove(os.path.join(mdir, 'score-engine.json'))
+    sc_leg = fastreel.apply_whole_film_score(mdir, req, include_numbers=True)
+    ok(sc_leg['shown'] is False and sc_leg['why'] == 'no_winners', f'legacy fallback wrong: {sc_leg}')
+    pts_leg = json.load(open(os.path.join(mdir, 'points.json')))
+    ok('score_box' not in pts_leg and 'won' not in pts_leg['points'][0], f'legacy claims not stripped: {pts_leg}')
 
 print(f'ok {checks} checks')
