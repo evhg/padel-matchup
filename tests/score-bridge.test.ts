@@ -17,4 +17,9 @@ describe("running-score bridge and scorebox film-time alignment", () => {
     const src = readFileSync("scripts/highlights/scorebox.py", "utf8");
     expect(src).toContain("stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)");
   });
+
+  it("wires modal/fastreel.py through score_bridge.refine_fastreel_points for v8 rally/slowmo guards", () => {
+    const src = readFileSync("scripts/highlights/modal/fastreel.py", "utf8");
+    expect(src).toContain("score_bridge.refine_fastreel_points(");
+  });
 });
