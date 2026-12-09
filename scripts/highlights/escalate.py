@@ -244,6 +244,144 @@ def plan_escalations(
     }
 
 
+def plan_decider_wave(
+    engine,
+    budget_usd=FULL_REEL_BUDGET_USD,
+    already_spent_usd=0.0,
+    cost_per_point=DEFAULT_ESCALATE_COST_USD,
+    game_sure=honest.GAME_SURE,
+    skip_min_conf=0.95,
+    max_tb_points=3,
+):
+    """Wave-1 minimum-cost escalation plan: pick ONLY the game-winning last point of each weak game first.
+
+    Why this cuts API spend 4x-6x on full 2-set and 3-set matches:
+      In padel, the pair that wins a game MUST win its last point (`score_engine.ends_on_last`).
+      One 4K `claude-opus-5-5` high-confidence read (`0.95`) on that single last point adds
+      `log(0.95 / 0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin` in ONE call ($0.058),
+      instead of reading 6-8 points in the same weak game ($0.35-$0.46).
+      For a weak tie-break (`rule == 'tb'` or `games == [6, 6]`), selects the last point plus up to
+      `max_tb_points - 1` lowest-confidence points. If any game remains weak after Wave 1 + recount,
+      Wave 2 falls back to `plan_escalations` inside the remaining budget. Pure.
+    """
+    budget = max(0.0, float(budget_usd))
+    spent = max(0.0, float(already_spent_usd))
+    remaining = max(0.0, round(budget - spent, 6))
+    unit_cost = float(cost_per_point)
+    if unit_cost <= 0:
+        raise ValueError('cost_per_point must be > 0')
+    max_calls = int(math.floor((remaining + 1e-9) / unit_cost))
+
+    lock_map = _lock_misfits_by_game(engine)
+    points = engine.get('points') or []
+
+    # Group observed points in order by game key `(set, 1-based game)`.
+    by_game = {}
+    game_order = []
+    for row in points:
+        gk = _game_key(row)
+        if gk not in by_game:
+            by_game[gk] = {'rows': [], 'margin': row.get('game_margin'), 'is_tb': False}
+            game_order.append(gk)
+        g = by_game[gk]
+        m = row.get('game_margin')
+        if m is not None and (g['margin'] is None or m < g['margin']):
+            g['margin'] = m
+        before_gm = (row.get('before') or {}).get('games') or [0, 0]
+        if row.get('rule') == 'tb' or list(before_gm) == [6, 6]:
+            g['is_tb'] = True
+        if not row.get('unseen') and row.get('serve_t') is not None:
+            g['rows'].append(row)
+
+    weak_games = []
+    candidates = []
+    seen_t = set()
+    for gk in game_order:
+        g = by_game[gk]
+        misfits = lock_map.get(gk, [])
+        margin = g['margin']
+        is_weak = bool(misfits) or (margin is not None and margin < game_sure)
+        if not is_weak or not g['rows']:
+            continue
+        weak_games.append({'set': gk[0], 'game': gk[1], 'game_margin': margin, 'lock_misfits': misfits})
+
+        obs = g['rows']
+        picks = []
+        # Always consider the last observed point of the game (the game-winning decider).
+        last_row = obs[-1]
+        last_conf = float(last_row['confidence']) if last_row.get('confidence') is not None else None
+        if last_conf is None or last_conf < float(skip_min_conf):
+            picks.append((last_row, 'game_decider'))
+        elif len(obs) >= 2:
+            # Last point is already high-conf (>= 0.95), pick the weakest earlier point to break any remaining tie.
+            earlier = [r for r in obs[:-1] if r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf)]
+            if earlier:
+                weakest = min(earlier, key=lambda r: (0 if r.get('read') is None else 1, float(r['confidence']) if r.get('confidence') is not None else 0.0, float(r['serve_t'])))
+                picks.append((weakest, 'weak_game_backup'))
+
+        # Tie-breaks can benefit from up to `max_tb_points` reads in Wave 1.
+        if g['is_tb'] and int(max_tb_points) > len(picks):
+            picked_ts = {round(float(r['serve_t']), 3) for r, _ in picks}
+            rest = [
+                r for r in obs
+                if round(float(r['serve_t']), 3) not in picked_ts
+                and (r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf))
+            ]
+            rest.sort(key=lambda r: (0 if r.get('read') is None else 1, float(r['confidence']) if r.get('confidence') is not None else 0.0, -float(r['serve_t'])))
+            for r in rest[: int(max_tb_points) - len(picks)]:
+                picks.append((r, 'tb_decider'))
+
+        for row, tag in picks:
+            st = round(float(row['serve_t']), 3)
+            if st in seen_t:
+                continue
+            seen_t.add(st)
+            conf = float(row['confidence']) if row.get('confidence') is not None else None
+            reasons = list(misfits) + [tag]
+            candidates.append({
+                'serve_t': st,
+                'dead_t': row.get('dead_t'),
+                'set': gk[0],
+                'game': gk[1],
+                'priority': 1 if misfits else 2,
+                'reasons': reasons,
+                'is_game_last': row is last_row,
+                'game_margin': margin,
+                'confidence': conf,
+                'read': row.get('read'),
+                'won': row.get('won'),
+            })
+
+    candidates.sort(
+        key=lambda c: (
+            c['priority'],
+            0 if c.get('is_game_last') else 1,
+            c['game_margin'] if c['game_margin'] is not None else 999.0,
+            c['confidence'] if c['confidence'] is not None else 0.0,
+            c['serve_t'],
+        )
+    )
+    selected = candidates[:max_calls]
+    deferred = max(0, len(candidates) - len(selected))
+    est_cost = round(len(selected) * unit_cost, 4)
+
+    return {
+        'ok': bool(engine.get('ok')),
+        'wave': 'deciders',
+        'budget_usd': round(budget, 4),
+        'already_spent_usd': round(spent, 4),
+        'remaining_usd': round(remaining, 4),
+        'cost_per_point': round(unit_cost, 4),
+        'max_calls': max_calls,
+        'candidates': len(candidates),
+        'selected': selected,
+        'deferred': deferred,
+        'estimated_cost_usd': est_cost,
+        'fits_budget': deferred == 0,
+        'weak_games': weak_games,
+    }
+
+
 def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S):
     """Merge second-pass escalated reader answers into base points.json rows (returns new list).
 
