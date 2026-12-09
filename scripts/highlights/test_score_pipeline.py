@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as td:
     # 1. Dry run repairs 100% of missing near_pair in memory, spends $0, and projects strictly under $2.00 total!
     dry_res = sp.run_two_wave_escalation(mdir, video, fake_read_batch, score='6-4', budget_usd=2.00, dry=True)
     check(dry_res['dry'] is True, dry_res)
-    check(dry_res['max_sheets'] == 10 and dry_res['reserve_usd'] == 0.15, dry_res)
+    check(dry_res['max_sheets'] == 12 and dry_res['reserve_usd'] == 0.15, dry_res)
     check(dry_res['prepass']['still_missing_near_pair'] == 0 and dry_res['prepass']['filled_parity'] > 0, dry_res['prepass'])
     check(dry_res['skipped'] == 0 and dry_res['jobs'] > 0, dry_res)
     check(dry_res['budget_report']['under_budget'] is True, dry_res['budget_report'])
@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # 4. Every submitted escalation job carried max_sheets=10 and omitted guessed last_hit_t when unmeasured.
     check(len(seen_jobs) > 0, 'expected seen escalation jobs')
-    check(all(j.get('max_sheets') == 10 and 'last_hit_t' not in j for j in seen_jobs), seen_jobs[:2])
+    check(all(j.get('max_sheets') == 12 and 'last_hit_t' not in j for j in seen_jobs), seen_jobs[:2])
 
     # 5. inspect_work_dir returns anonymized per_game margins and captures tiebreak rows without leaking names.
     insp = sp.inspect_work_dir(mdir, score='6-4')
@@ -221,5 +221,10 @@ with tempfile.TemporaryDirectory() as td:
         insp_after = sp.inspect_work_dir(mdir4, score='6-4')
         marked = [r for r in insp_after['weak_game_points'] if r['serve_t'] is not None and abs(float(r['serve_t']) - first_t) <= 1.0]
         check(len(marked) == 1 and marked[0]['prior_tried'] is True, marked)
+        # Adding court.json enables 4K far-ball crop enrichment automatically.
+        with open(os.path.join(mdir4, 'court.json'), 'w') as f:
+            json.dump({'FAR_TOP_Y': 368, 'NET_FOOT_Y': 452, 'POST_L': 503, 'POST_R': 1315}, f)
+        dry_ball = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive')
+        check(dry_ball['far_ball_enabled'] is True and dry_ball['max_sheets'] == 12, dry_ball)
 
 print('ok', CHECKS, 'checks')

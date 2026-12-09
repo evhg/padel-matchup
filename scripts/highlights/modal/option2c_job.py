@@ -42,6 +42,7 @@ img = (
     .add_local_file(f'{HL_LOCAL}/escalate_run.py', '/root/hl/escalate_run.py')
     .add_local_file(f'{HL_LOCAL}/serve_filter.py', '/root/hl/serve_filter.py')
     .add_local_file(f'{HL_LOCAL}/pass1_extract.py', '/root/hl/pass1_extract.py')
+    .add_local_file(f'{HL_LOCAL}/ball_clean.py', '/root/hl/ball_clean.py')
     .add_local_file(f'{HL_LOCAL}/score_pipeline.py', '/root/hl/score_pipeline.py')
     .add_local_file(f'{HL_LOCAL}/option2c.py', '/root/hl/option2c.py')
     .add_local_file(f'{HL_LOCAL}/option2c_runner.py', '/root/hl/option2c_runner.py')
@@ -83,7 +84,7 @@ def run_plan_remote(work_dir: str, score: str = '', budget_usd: float = 2.00, al
 # Stage 2 (score_pipeline.py + escalate_run.py): 4K point reader on weak-game deciders under a hard $2.00 total cap.
 reader_img = (
     modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core')
-    .pip_install('anthropic==2.14.0', 'numpy==2.4.6')
+    .pip_install('anthropic==2.14.0', 'numpy==2.4.6', 'scipy==1.17.1')
     .add_local_dir(HL_LOCAL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 )
 READER_SECRETS = [modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')]
@@ -95,15 +96,31 @@ def read_point_remote(job: dict):
     sys.path.insert(0, '/root/hl')
     import point_reader
 
+    ball_text = None
+    if job.get('far_crop') and job.get('far_y'):
+        try:
+            import ball_far
+            st = float(job['serve_t'])
+            dt = float(job['dead_t'])
+            t0 = max(st, dt - 5.0)
+            dur = min(6.5, max(2.0, dt + 1.0 - t0))
+            tr = ball_far.track(job['video'], t0, dur, crop=tuple(job['far_crop']), fps=60)
+            ball_text = ball_far.describe(tr, tuple(job['far_y']))
+        except Exception:
+            ball_text = None
+
     r = point_reader.read_point(
         job['video'],
         job['serve_t'],
         job['dead_t'],
         last_hit_t=job.get('last_hit_t'),
         tmp=f"/tmp/esc-{int(job['serve_t'] * 100)}.jpg",
-        max_sheets=int(job.get('max_sheets') or 10),
+        ball=ball_text,
+        max_sheets=int(job.get('max_sheets') or 12),
     )
-    return {k: r.get(k) for k in ('result', 'cost', 'provider', 'failures', 'sheets')}
+    out = {k: r.get(k) for k in ('result', 'cost', 'provider', 'failures', 'sheets')}
+    out['ball_used'] = bool(ball_text)
+    return out
 
 
 @app.function(image=reader_img, cpu=2, memory=2048, timeout=5400, volumes={'/vol': vol})
@@ -115,7 +132,7 @@ def run_escalate_remote(
     already_spent_usd: float = 0.0,
     modal_compute_usd: float = 0.25,
     wave_mode: str = 'two_wave',
-    max_sheets: int = 10,
+    max_sheets: int = 12,
     batch_size: int = 4,
     max_waves: int = 8,
     skip_prior: bool = True,
@@ -225,7 +242,7 @@ def main(
     spent: float = 0.0,
     compute: float = 0.25,
     wave: str = 'two_wave',
-    max_sheets: int = 10,
+    max_sheets: int = 12,
     batch_size: int = 4,
     max_waves: int = 8,
     retry_prior: bool = False,

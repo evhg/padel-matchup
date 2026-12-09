@@ -97,7 +97,15 @@ for k in range(30):
         frames_big_gap.append((t, (2100.0, 730.0 - 240.0 * abs(dt))))
 ok(bc.recover_glass_foot_bounces(frames_big_gap, glass_y=glass_y) == [], 'gap > max_gap_frames should not extrapolate')
 
-# 7. ball_far.py compiles cleanly with zero syntax errors.
+# 7. far_crop_from_court maps 1080p court.json into 4K far-half ball tracking geometry safely.
+geo = bc.far_crop_from_court({'FAR_TOP_Y': 368, 'NET_FOOT_Y': 452, 'POST_L': 503, 'POST_R': 1315})
+ok(geo is not None and geo['far_y'] == [736, 904], f'bad far_y: {geo}')
+x0, y0, w, h = geo['far_crop']
+ok(0 <= x0 < 1006 and 320 <= w <= 2048 and 240 <= h <= 800 and y0 < 736 and y0 + h > 904, f'bad far_crop: {geo}')
+ok(bc.far_crop_from_court({'FAR_TOP_Y': 500, 'NET_FOOT_Y': 400, 'POST_L': 500, 'POST_R': 1300}) is None, 'inverted y must fail')
+ok(bc.far_crop_from_court({}) is None, 'empty court must return None')
+
+# 8. ball_far.py compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ball_far.py'), doraise=True)
 ok(True, 'ball_far.py compiles')
 
