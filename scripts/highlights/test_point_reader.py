@@ -31,12 +31,13 @@ check(pr.winner({'last': 'unsure', 'touch': 'net', 'returned': None, 'sure': 'hi
 check(pr.winner(None, 'A') == 'unsure', 'no answer')
 # the tools: frames is the serve reader's, then knocks and answer
 check([t['name'] for t in pr.TOOLS] == ['frames', 'knocks', 'answer'], 'tools')
-# version 2: the ready sheets of the first message
-check(pr.prepared_sheets(100.0) == [(96.5, 4.0, 3)], pr.prepared_sheets(100.0))
-check(pr.prepared_sheets(100.0, 98.0) == [(96.5, 4.0, 3), (97.6, 1.2, 10)], pr.prepared_sheets(100.0, 98.0))
+# version 2: the ready sheets of the first message (includes 2.0 s post-point reaction window)
+check(pr.prepared_sheets(100.0) == [(96.5, 5.5, 2.2)], pr.prepared_sheets(100.0))
+check(pr.prepared_sheets(100.0, 98.0) == [(96.5, 5.5, 2.2), (97.6, 1.2, 10)], pr.prepared_sheets(100.0, 98.0))
 check(pr.prepared_sheets(2.0)[0][0] == 0.0, 'never before the film')
 import inspect, os
 check('max_sheets' in inspect.signature(pr.read_point).parameters, 'read_point must accept max_sheets')
 pr_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py')).read()
 check("sr.prune(msgs, prov['max_body'] - 300_000)" in pr_src, 'point_reader must keep prompt-cache-safe body prune')
+check('second bounce on the near floor is always last "far"' in pr_src, 'near-half second-bounce rule missing')
 print('ok', CHECKS, 'checks')

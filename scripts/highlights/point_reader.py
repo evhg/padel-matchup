@@ -67,7 +67,11 @@ Rules learnt on our films (each one fixed a wrong answer):
 - A far shot that grows fast and leaves the frame at the bottom with no bounce in the near half went into the near back
   glass (the camera's glass): "wall_direct". A near touch after it does not count.
 - A far ball that reaches the near glass usually bounced first: say "wall_direct" only when the floor crops along the
-  whole path show no ball on the floor.
+  whole path show no ball on the floor AND the near pair's reaction 0.5 to 2 s after the dead moment confirms OUT (if
+  they slump or turn away without calling OUT, it bounced in: "floor_in", returned false).
+- Before answering "floor_in" with returned false, verify which pair struck that last shot on a 10 to 20 fps box: a
+  second bounce on the near floor is always last "far" (never "near"), and a second bounce on the far floor is always
+  last "near".
 - A hitter and the ball's bounce in the same half: the ball went into the net.
 - Net side: a ball in the air shows above its ground point. Measure in one crop: a ball 60 px or more below the line
   of the net's foot is on the near side; 20 px or less cannot tell the side: follow the ball after the bounce.
@@ -150,9 +154,9 @@ def read_point(video, serve_t, dead_t, last_hit_t=None, model=sr.MODEL, effort='
 
 def prepared_sheets(dead_t, last_hit_t=None):
     """The sheets the reader gets before it asks: (start, seconds, frames a second) of the full view. The end of the
-    point (3.5 s before the given end to 0.5 s after, 3 a second, 12 frames) and, when the sound gives the last hit,
-    0.4 s before it to 0.8 s after at 10 a second (12 frames). Pure."""
-    out = [(max(0.0, dead_t - 3.5), 4.0, 3)]
+    point (3.5 s before the given end to 2.0 s after, 2.2 a second, ~12 frames so post-point reactions show on turn 0)
+    and, when the sound gives the last hit, 0.4 s before it to 0.8 s after at 10 a second (12 frames). Pure."""
+    out = [(max(0.0, dead_t - 3.5), 5.5, 2.2)]
     if last_hit_t: out.append((max(0.0, last_hit_t - 0.4), 1.2, 10))
     return out
 
