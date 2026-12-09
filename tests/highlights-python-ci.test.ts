@@ -12,6 +12,10 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_stamp.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  it("passes the Option A stage 2 escalation checks (scripts/highlights/test_escalate_run.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_escalate_run.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("passes the reel host download-link checks (scripts/highlights/modal/test_links.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/modal/test_links.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
