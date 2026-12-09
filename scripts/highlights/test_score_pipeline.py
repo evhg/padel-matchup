@@ -188,5 +188,8 @@ with tempfile.TemporaryDirectory() as td:
         res_ad = sp.run_two_wave_escalation(mdir3, video3, adaptive_batch, score='6-4', budget_usd=1.00, dry=False, wave_mode='adaptive', batch_size=4)
         check(res_ad['final']['ready_for_score_box'] is True and res_ad['costs']['under_total_budget'] is True, res_ad)
         check(len(res_ad.get('waves') or []) >= 1 and res_ad['score_sets']['level'] in ('games', 'points'), res_ad)
+        insp_ad = sp.inspect_work_dir(mdir3, score='6-4')
+        check(isinstance(insp_ad.get('mismatch_rows'), list) and insp_ad.get('last_run') is not None, insp_ad)
+        check(insp_ad['last_run']['wave_mode'] == 'adaptive' and len(insp_ad['last_run']['rows']) > 0, insp_ad['last_run'])
 
 print('ok', CHECKS, 'checks')
