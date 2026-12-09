@@ -105,4 +105,54 @@ with tempfile.TemporaryDirectory() as d:
     check(ep.resolve_track('trialonly', d, FALLBACK, lambda p: (5.0, 120), lambda p: 180.0, allow_trial=True)[0] == 'trial/kicksmash-music-trialonly.mp3', 'trial/ beats legacy .m4a')
     check(ep.resolve_track('trialonly', d, FALLBACK, lambda p: (5.0, 120), lambda p: 180.0, allow_trial=False)[0] == 'kicksmash-music-trialonly.m4a', 'allow_trial=False uses legacy .m4a')
 
+    # Audition helpers and /stream clip pipeline (never calls /download)
+    check(ep.audition_dir(d) == os.path.join(d, 'audition'), 'audition_dir path')
+    sl = ep.slug_for('ES_123', 'Deep Bass Drop!!')
+    check(sl == 'deep-bass-drop-es-123', sl)
+    check(ep.audition_place(d, sl) == os.path.join(d, 'audition', 'deep-bass-drop-es-123.m4a'), 'audition_place path')
+    try: ep.slug_for('!!', '...'); ok_bad_slug = False
+    except ValueError: ok_bad_slug = True
+    check(ok_bad_slug, 'empty slug_for must raise')
+
+    os.makedirs(ep.audition_dir(d), exist_ok=True)
+    open(ep.audition_place(d, 'cached-clip'), 'wb').close()
+    json.dump({'slug': 'cached-clip', 'id': 'tr0', 'title': 'Cached'}, open(ep.audition_place(d, 'cached-clip')[:-4] + '.json', 'w'))
+    orig_get, orig_prev = ep._get, ep.make_preview
+    seen_paths = []
+    try:
+        ep._get = lambda path, key: seen_paths.append(path) or (_ for _ in ()).throw(AssertionError(f'unexpected API call {path}'))
+        got_cached = ep.audition_clip('tr0', 'cached-clip', d, 'k')
+        check(got_cached.get('cached') is True and got_cached.get('title') == 'Cached' and not seen_paths, got_cached)
+
+        def fake_get(path, key):
+            seen_paths.append(path)
+            if '/tracks/search?' in path:
+                return {'tracks': [
+                    {'id': 'ES_1', 'title': 'One Club', 'mainArtists': [{'name': 'DJ A'}], 'bpm': 126, 'length': 140, 'moods': [{'name': 'Dark'}]},
+                    {'id': 'ES_2', 'title': 'Two Bass', 'mainArtists': ['DJ B'], 'bpm': 132, 'length': 150, 'moods': []},
+                ]}
+            if '/beats' in path:
+                return {'beats': [{'time': 0.5 * k} for k in range(20)]}
+            if '/highlights' in path:
+                return {'highlights': [{'from': 3000, 'to': 18000, 'duration': 15}]}
+            if path.endswith('/stream'):
+                return {'url': 'https://hls-storage.example.test/master.m3u8'}
+            raise AssertionError(f'unexpected endpoint: {path}')
+
+        def fake_prev(src, out, drop=None, seconds=10, length=None):
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            open(out, 'wb').write(b'fake-m4a')
+            return out
+
+        ep._get = fake_get
+        ep.make_preview = fake_prev
+        res = ep.audition_search('EDM deep bass', d, 'k', bpm_min=120, bpm_max=140, count=2)
+        check(res['count'] == 2 and res['credits_est'] == 200, res)
+        check(any('/stream' in p for p in seen_paths) and not any('/download' in p for p in seen_paths), seen_paths)
+        idx_doc = json.load(open(os.path.join(ep.audition_dir(d), 'index.json')))
+        check(len(idx_doc['clips']) == 2 and idx_doc['clips'][0]['bpm'] == 120.0, idx_doc)
+    finally:
+        ep._get = orig_get
+        ep.make_preview = orig_prev
+
 print('ok', CHECKS, 'checks')

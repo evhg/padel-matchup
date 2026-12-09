@@ -157,10 +157,116 @@ def first_track(meta):
     return {}
 
 
+def audition_dir(folder):
+    """Directory holding temporary 10-second Epidemic Sound stream auditions under `folder`. Pure."""
+    return os.path.join(folder, 'audition')
+
+
+def slug_for(track_id, title=''):
+    """URL-safe lowercase slug matching `^[a-z0-9][a-z0-9-]{0,63}$` for an audition clip. Pure."""
+    import re
+    tid = re.sub(r'[^a-z0-9]+', '-', str(track_id or '').lower()).strip('-')
+    tpart = re.sub(r'[^a-z0-9]+', '-', str(title or '').lower()).strip('-')
+    if tpart and tid:
+        keep_t = max(0, 63 - len(tid))
+        tpart = tpart[:keep_t].strip('-')
+        raw = f'{tpart}-{tid}' if tpart else tid
+    else:
+        raw = tpart or tid
+    raw = re.sub(r'-+', '-', raw).strip('-')[:64].strip('-')
+    if not raw or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', raw):
+        raise ValueError('audition slug needs letters or digits')
+    return raw
+
+
+def audition_place(folder, slug):
+    """Path to one 10-second audition `.m4a` file inside `audition/`. Pure."""
+    return os.path.join(audition_dir(folder), f'{safe_name(slug)}.m4a')
+
+
 def _get(path_or_url, key):
     url = path_or_url if path_or_url.startswith('http') else API + path_or_url
     with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': f'Bearer {key}', 'Accept': 'application/json'}), timeout=60) as r:
         return json.load(r)
+
+
+def stream_url(track_id, key):
+    """Fetch temporary HLS `.m3u8` stream URL (`100` Free credits vs `1,000` for `/download`)."""
+    return _get(f'/tracks/{track_id}/stream', key)['url']
+
+
+def audition_clip(track_id, slug, folder, key, drop=None, length=None, seconds=10, track_meta=None):
+    """Encode a 10 s normalised audition `.m4a` via `/tracks/{id}/stream` (never calls `/download`)."""
+    safe = safe_name(slug)
+    out = audition_place(folder, safe)
+    side = out[:-4] + '.json'
+    if os.path.exists(out) and os.path.exists(side):
+        with open(side, encoding='utf-8') as sf:
+            return {**json.load(sf), 'cached': True}
+    t = dict(track_meta or {})
+    if not t:
+        meta = _get('/tracks/metadata?' + urllib.parse.urlencode({'trackId': track_id}), key)
+        t = dict(first_track(meta))
+    beats = _get(f'/tracks/{track_id}/beats', key).get('beats') or []
+    hi = _get(f'/tracks/{track_id}/highlights', key).get('highlights') or []
+    if drop is None:
+        drop = drop_of(beats, hi)
+    if length is None:
+        length = t.get('length')
+    hls_url = stream_url(track_id, key)
+    make_preview(hls_url, out, drop=drop, seconds=seconds, length=length)
+    moods = [m.get('name') if isinstance(m, dict) else str(m) for m in (t.get('moods') or [])]
+    artists = [a.get('name') if isinstance(a, dict) else str(a) for a in (t.get('mainArtists') or [])]
+    info = {
+        'slug': safe,
+        'id': str(track_id),
+        'title': t.get('title') or '',
+        'artists': [a for a in artists if a],
+        'bpm': tempo_of(beats) or t.get('bpm'),
+        'length': t.get('length'),
+        'drop': drop,
+        'moods': [m for m in moods if m],
+        'seconds': int(seconds),
+        'source': 'epidemic sound stream audition',
+        'may_publish': False,
+        'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    tmp_side = side + '.tmp'
+    with open(tmp_side, 'w', encoding='utf-8') as f:
+        json.dump(info, f, indent=1)
+    os.replace(tmp_side, side)
+    return info
+
+
+def audition_search(term, folder, key, bpm_min=None, bpm_max=None, vocal='NONE', count=6, min_seconds=60, seconds=10):
+    """Search Epidemic Sound and build up to `count` (1-10) 10 s audition `.m4a` clips + `index.json` via `/stream`."""
+    n = max(1, min(int(count), 10))
+    url = search_url(term, bpm_min, bpm_max, vocal, limit=max(20, n * 3))
+    tracks = usable(_get(url, key).get('tracks') or [], min_seconds)[:n]
+    clips = []
+    for t in tracks:
+        tid = t.get('id')
+        if not tid:
+            continue
+        slug = slug_for(tid, t.get('title') or '')
+        clips.append(audition_clip(tid, slug, folder, key, length=t.get('length'), seconds=seconds, track_meta=t))
+    adir = audition_dir(folder)
+    os.makedirs(adir, exist_ok=True)
+    idx_path = os.path.join(adir, 'index.json')
+    idx_tmp = idx_path + '.tmp'
+    fresh = sum(1 for c in clips if not c.get('cached'))
+    doc = {
+        'term': term,
+        'count': len(clips),
+        'credits_est': fresh * 100,
+        'updated': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'clips': clips,
+    }
+    with open(idx_tmp, 'w', encoding='utf-8') as f:
+        json.dump(doc, f, indent=1)
+    os.replace(idx_tmp, idx_path)
+    return {'term': term, 'count': len(clips), 'credits_est': fresh * 100, 'clips': clips}
 
 
 def fetch(track_id, name, folder, key, plan, preview=False):
@@ -211,6 +317,10 @@ if __name__ == '__main__':
     if len(sys.argv) >= 3 and sys.argv[1] == 'search':
         r = _get(search_url(sys.argv[2], *(sys.argv[3:5] if len(sys.argv) >= 5 else ())), key)
         for t in usable(r.get('tracks') or [], 60): print(line(t))
+    elif len(sys.argv) in (4, 5, 7) and sys.argv[1] == 'audition':
+        cnt = int(sys.argv[4]) if len(sys.argv) >= 5 else 6
+        bmin, bmax = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) == 7 else (None, None)
+        print(json.dumps(audition_search(sys.argv[2], sys.argv[3], key, bpm_min=bmin, bpm_max=bmax, count=cnt), indent=1))
     elif len(sys.argv) in (5, 6) and sys.argv[1] == 'get' and (len(sys.argv) == 5 or sys.argv[5] == '--preview'):
         print(fetch(sys.argv[2], sys.argv[3], sys.argv[4], key, plan, preview='--preview' in sys.argv[5:]))
     else: sys.exit(__doc__)

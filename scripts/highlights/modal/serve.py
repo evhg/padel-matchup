@@ -113,6 +113,12 @@ MUSIC = ('bounce', 'dnb', 'bigscreen', 'sunrise', 'none')
 TEAM_MAX = 32
 
 
+def audition_slug_ok(slug):
+    """True when `slug` is a safe lowercase audition clip filename stem (1-64 chars `[a-z0-9-]`). Pure."""
+    import re
+    return bool(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', str(slug or '')))
+
+
 def clean_choices(raw):
     """The player's choices for the reel, each one cleaned, or its default: every option on, Bounce. The same rules
     as `cleanChoices` in src/lib/domain/reelChoices.ts; a team name that is not one is None, and the job then
@@ -252,6 +258,35 @@ def up():
         d = f'/vol/uploads/{token}'; os.makedirs(d, exist_ok=True)
         with open(f'{d}/choices.json.tmp', 'w') as f: json.dump({**clean_choices(raw), 'at': time.time()}, f)
         os.replace(f'{d}/choices.json.tmp', f'{d}/choices.json')
+
+    @api.get('/music/audition')
+    async def audition_list():
+        try: await vol.reload.aio()
+        except Exception: pass
+        idx = '/vol/assets/audition/index.json'
+        if not os.path.isfile(idx):
+            return JSONResponse({'clips': []}, headers={'Cache-Control': 'no-store'})
+        try:
+            with open(idx, encoding='utf-8') as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            return JSONResponse({'clips': []}, headers={'Cache-Control': 'no-store'})
+        clips = []
+        for c in (doc.get('clips') or []):
+            slug = str((c or {}).get('slug') or '')
+            if audition_slug_ok(slug) and os.path.isfile(f'/vol/assets/audition/{slug}.m4a'):
+                clips.append({**c, 'url': f'/music/audition/{slug}'})
+        return JSONResponse({**doc, 'clips': clips}, headers={'Cache-Control': 'no-store'})
+
+    @api.get('/music/audition/{slug}')
+    async def audition_audio(slug: str):
+        from fastapi.responses import FileResponse, Response as Plain
+        if not audition_slug_ok(slug): return Plain(status_code=404)
+        try: await vol.reload.aio()
+        except Exception: pass
+        path = f'/vol/assets/audition/{slug}.m4a'
+        if not os.path.isfile(path): return Plain(status_code=404)
+        return FileResponse(path, media_type='audio/mp4', headers={'Cache-Control': 'public, max-age=3600'})
 
     @api.get('/music/{track}')
     def music(track: str):

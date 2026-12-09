@@ -78,11 +78,36 @@ def preview(name: str, plan: str = 'scale'):
     return {'preview': out, 'drop': meta.get('drop'), 'bpm': meta.get('bpm'), 'may_publish': bool(meta.get('may_publish'))}
 
 
+@app.function(image=image, volumes={'/vol': vol}, secrets=[SECRET], cpu=1, memory=1024, timeout=300)
+def audition(term: str, bpm_min: int = 0, bpm_max: int = 0, vocal: str = 'NONE', count: int = 6, min_seconds: int = 60, seconds: int = 10):
+    """Build up to `count` 10 s stream audition clips in `/vol/assets/audition/` without calling `/download`."""
+    ep = _ep()
+    key = os.environ.get('EPIDEMIC_API_KEY')
+    if not key: raise RuntimeError('EPIDEMIC_API_KEY is not set in epidemic-secret')
+    vol.reload()
+    res = ep.audition_search(
+        term,
+        '/vol/assets',
+        key,
+        bpm_min=bpm_min or None,
+        bpm_max=bpm_max or None,
+        vocal=vocal or None,
+        count=count,
+        min_seconds=min_seconds,
+        seconds=seconds,
+    )
+    vol.commit()
+    return res
+
+
 @app.local_entrypoint()
-def main(action: str = 'search', term: str = '', track_id: str = '', name: str = '', plan: str = '', bpm_min: int = 0, bpm_max: int = 0):
+def main(action: str = 'search', term: str = '', track_id: str = '', name: str = '', plan: str = '', bpm_min: int = 0, bpm_max: int = 0, count: int = 6):
     if action == 'search':
         if not term: raise SystemExit('search requires --term')
         for row in search.remote(term, bpm_min=bpm_min, bpm_max=bpm_max): print(row)
+    elif action == 'audition':
+        if not term: raise SystemExit('audition requires --term')
+        print(json.dumps(audition.remote(term, bpm_min=bpm_min, bpm_max=bpm_max, count=count), indent=1))
     elif action == 'fetch':
         if not track_id or not name: raise SystemExit('fetch requires --track-id and --name')
         print(json.dumps(fetch.remote(track_id, name, plan=plan), indent=1))
@@ -90,4 +115,4 @@ def main(action: str = 'search', term: str = '', track_id: str = '', name: str =
         if not name: raise SystemExit('preview requires --name')
         print(json.dumps(preview.remote(name, plan=plan or 'scale'), indent=1))
     else:
-        raise SystemExit(f'unknown action {action!r}; choose search, fetch, or preview')
+        raise SystemExit(f'unknown action {action!r}; choose search, fetch, preview, or audition')

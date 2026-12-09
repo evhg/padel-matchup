@@ -103,4 +103,10 @@ src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'serve.py'))
 ok("usage.json.tmp" in src and "meta.json.tmp" in src, 'atomic temp writes missing from serve.py')
 ok("os.remove(tmp_out)" in src and "tell_retry('/api/reel/upload'" in src, 'assemble cleanup or tell_retry missing')
 
+# 9. Audition slug validation and FastAPI route precedence before /music/{track}.
+ok(serve.audition_slug_ok('deep-bass-tr1') is True, 'valid audition slug rejected')
+ok(not serve.audition_slug_ok('../etc') and not serve.audition_slug_ok('Upper') and not serve.audition_slug_ok('') and not serve.audition_slug_ok('a' * 65), 'unsafe audition slug must fail')
+ok(src.index("@api.get('/music/audition')") < src.index("@api.get('/music/{track}')"), '/music/audition must precede /music/{track}')
+ok(src.index("@api.get('/music/audition/{slug}')") < src.index("@api.get('/music/{track}')"), '/music/audition/{slug} must precede /music/{track}')
+
 print(f'ok {checks} checks')
