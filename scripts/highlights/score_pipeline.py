@@ -96,14 +96,13 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
     )
 
 
-def _enrich_jobs(jobs, reader_rows, max_sheets=8):
-    """Attach max_sheets and last_hit_t hints to read jobs so prepared_sheets starts on the rally end."""
+def _enrich_jobs(jobs, reader_rows, max_sheets=10):
+    """Attach max_sheets and measured last_hit_t hints (only when recorded; never guess from dead_t)."""
     out = []
     for job in jobs or []:
         j = dict(job)
         j['max_sheets'] = int(max_sheets)
         st = j.get('serve_t')
-        dt = j.get('dead_t')
         hit = None
         if st is not None:
             for r in reader_rows or []:
@@ -112,8 +111,6 @@ def _enrich_jobs(jobs, reader_rows, max_sheets=8):
                     hit = r.get('last_hit_t') if r.get('last_hit_t') is not None else r.get('last_t')
                     if hit is not None:
                         break
-        if hit is None and st is not None and dt is not None and (float(dt) - float(st)) >= 2.0:
-            hit = round(float(dt) - 0.75, 2)
         if hit is not None:
             j['last_hit_t'] = float(hit)
         out.append(j)
@@ -132,7 +129,7 @@ def run_two_wave_escalation(
     wave_mode='two_wave',
     hl_dir=None,
     python=None,
-    max_sheets=8,
+    max_sheets=10,
     reserve_usd=0.15,
     batch_size=4,
     max_waves=8,
@@ -477,8 +474,8 @@ def inspect_work_dir(work_dir, score=''):
                 'last': raw_res.get('last') or erow.get('last_team'),
                 'touch': raw_res.get('touch') or erow.get('first_touch'),
                 'returned': raw_res.get('returned') if 'returned' in raw_res else erow.get('returned'),
-                'sure': raw_res.get('sure'),
-                'why': str(raw_res.get('why') or '')[:160] if raw_res.get('why') else None,
+                'sure': erow.get('sure') if erow.get('sure') is not None else raw_res.get('sure'),
+                'why': str(erow.get('why') or raw_res.get('why') or '')[:160] or None,
             })
         last_run = {
             'wave_mode': esc_run.get('wave_mode'),

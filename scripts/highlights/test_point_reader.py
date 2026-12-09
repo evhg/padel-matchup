@@ -38,5 +38,5 @@ check(pr.prepared_sheets(2.0)[0][0] == 0.0, 'never before the film')
 import inspect, os
 check('max_sheets' in inspect.signature(pr.read_point).parameters, 'read_point must accept max_sheets')
 pr_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py')).read()
-check('max_images=2' in pr_src, 'point_reader must keep only newest 2 sheets in context')
+check("sr.prune(msgs, prov['max_body'] - 300_000)" in pr_src, 'point_reader must keep prompt-cache-safe body prune')
 print('ok', CHECKS, 'checks')

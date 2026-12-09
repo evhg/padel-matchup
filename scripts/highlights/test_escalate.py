@@ -261,8 +261,8 @@ bn_engine = {
         _pt(40, games=(1, 1), won=0, read=1, conf=0.75, margin=2.66),
         # Game 5 (2-2, winner 0, margin 2.83): non-bottleneck dragged down by Game 6
         _pt(50, games=(2, 2), won=0, read=None, conf=None, margin=2.83),
-        # Game 6 (3-2, winner 1, margin 0.0): ONLY weak Team-1 game! 1 mismatch (t=60), 1 decider (t=70)
-        _pt(60, games=(3, 2), won=1, read=0, conf=0.75, margin=0.0),
+        # Game 6 (3-2, winner 1, margin 0.0): ONLY weak Team-1 game! 1 mismatch at conf=0.85 (t=60, Step K1), 1 decider (t=70)
+        _pt(60, games=(3, 2), won=1, read=0, conf=0.85, margin=0.0),
         _pt(70, games=(3, 2), won=1, read=1, conf=0.60, margin=0.0),
         # Game 7 (3-3, winner 0, margin 1.10)
         _pt(80, games=(3, 3), won=0, read=1, conf=0.75, margin=1.10),

@@ -101,7 +101,7 @@ def read_point_remote(job: dict):
         job['dead_t'],
         last_hit_t=job.get('last_hit_t'),
         tmp=f"/tmp/esc-{int(job['serve_t'] * 100)}.jpg",
-        max_sheets=int(job.get('max_sheets') or 8),
+        max_sheets=int(job.get('max_sheets') or 10),
     )
     return {k: r.get(k) for k in ('result', 'cost', 'provider', 'failures', 'sheets')}
 
@@ -115,7 +115,7 @@ def run_escalate_remote(
     already_spent_usd: float = 0.0,
     modal_compute_usd: float = 0.25,
     wave_mode: str = 'two_wave',
-    max_sheets: int = 8,
+    max_sheets: int = 10,
     batch_size: int = 4,
     max_waves: int = 8,
     dry: bool = True,
@@ -223,7 +223,7 @@ def main(
     spent: float = 0.0,
     compute: float = 0.25,
     wave: str = 'two_wave',
-    max_sheets: int = 8,
+    max_sheets: int = 10,
     batch_size: int = 4,
     max_waves: int = 8,
     write: bool = False,

@@ -182,7 +182,9 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(sheet_limit + 6):
-            sr.prune(msgs, prov['max_body'] - 300_000, max_images=2); r = None
+            # Keep prompt-cache prefix intact (mutating earlier turns with max_images=2 broke ephemeral caching and
+            # dropped the full-court overview on Turn 1, causing 6/6 not_sure at $0.107/read in Step J2).
+            sr.prune(msgs, prov['max_body'] - 300_000); r = None
             for k in range(4):
                 try:
                     raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,

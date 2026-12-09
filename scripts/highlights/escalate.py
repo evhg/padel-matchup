@@ -388,7 +388,7 @@ def plan_round_robin_wave(
     already_spent_usd=0.0,
     cost_per_point=DEFAULT_ESCALATE_COST_USD,
     game_sure=honest.GAME_SURE,
-    skip_min_conf=0.85,
+    skip_min_conf=0.90,
     max_per_game=2,
 ):
     """Wave-2 round-robin planner: spreads escalation reads evenly across ALL remaining weak games.
@@ -427,12 +427,13 @@ def plan_round_robin_wave(
         q = []
         for row in info['rows']:
             conf = float(row['confidence']) if row.get('confidence') is not None else None
-            if conf is not None and conf >= float(skip_min_conf):
-                continue
             read_w = row.get('read')
             won = row.get('won')
             is_unsure = read_w is None
             is_flip = (read_w is not None and won is not None and read_w != won)
+            eff_skip = max(float(skip_min_conf), 0.95) if is_flip else float(skip_min_conf)
+            if conf is not None and conf >= eff_skip:
+                continue
             q.append({
                 'serve_t': round(float(row['serve_t']), 3),
                 'dead_t': row.get('dead_t'),
@@ -491,7 +492,7 @@ def plan_bottleneck_batch(
     already_spent_usd=0.0,
     cost_per_point=DEFAULT_ESCALATE_COST_USD,
     game_sure=honest.GAME_SURE,
-    skip_min_conf=0.85,
+    skip_min_conf=0.90,
     batch_size=4,
     max_per_game=2,
     margin_band=0.50,
@@ -547,12 +548,13 @@ def plan_bottleneck_batch(
         q = []
         for row in rows_g:
             conf = float(row['confidence']) if row.get('confidence') is not None else None
-            if conf is not None and conf >= float(skip_min_conf):
-                continue
             read_w = row.get('read')
             won = row.get('won')
             is_flip = (read_w is not None and won is not None and read_w != won)
             is_unsure = (read_w is None)
+            eff_skip = max(float(skip_min_conf), 0.95) if is_flip else float(skip_min_conf)
+            if conf is not None and conf >= eff_skip:
+                continue
             st_f = float(row['serve_t'])
             is_last = (last_t is not None and abs(st_f - last_t) < 1e-6)
             rank = 0 if is_flip else (1 if is_unsure else (2 if is_last else 3))
