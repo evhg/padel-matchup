@@ -138,6 +138,9 @@ def analyze_formcheck_video(
     height_cm: float = 175.0,
     player_name: str = 'Player',
     slow_factor: float = 0.5,
+    start_s: float = 0.0,
+    duration_s: float = 0.0,
+    crop: str = '',
 ):
     """Run MediaPipe Pose Landmarker Heavy on CPU + deterministic technique math + overlay render."""
     import sys
@@ -150,9 +153,24 @@ def analyze_formcheck_video(
     import technique_overlay as tov
 
     t0 = time.time()
-    cap = cv2.VideoCapture(video_path)
+    src_video = video_path
+    tmp_clip = '/tmp/formcheck_slice.mp4'
+    if start_s > 0.0 or duration_s > 0.0 or crop:
+        cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
+        if start_s > 0.0:
+            cmd += ['-ss', f'{float(start_s):.3f}']
+        cmd += ['-i', video_path]
+        if duration_s > 0.0:
+            cmd += ['-t', f'{float(duration_s):.3f}']
+        if crop:
+            cmd += ['-vf', f'crop={crop}']
+        cmd += ['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', tmp_clip]
+        subprocess.run(cmd, check=True)
+        src_video = tmp_clip
+
+    cap = cv2.VideoCapture(src_video)
     if not cap.isOpened():
-        raise RuntimeError(f'cannot open video: {video_path}')
+        raise RuntimeError(f'cannot open video: {src_video}')
     fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -184,6 +202,8 @@ def analyze_formcheck_video(
             lm_frames.append(pts)
             idx += 1
     cap.release()
+    if src_video == tmp_clip and os.path.exists(tmp_clip):
+        os.remove(tmp_clip)
 
     if not lm_frames:
         raise RuntimeError('video contained 0 frames')
@@ -204,9 +224,10 @@ def analyze_formcheck_video(
     html_report = tech.render_report_html(report)
 
     os.makedirs(out_dir, exist_ok=True)
+    report_html_path = os.path.join(out_dir, 'report.html')
     with open(os.path.join(out_dir, 'report.json'), 'w') as fh:
         json.dump(report, fh, indent=2)
-    with open(os.path.join(out_dir, 'report.html'), 'w') as fh:
+    with open(report_html_path, 'w') as fh:
         fh.write(html_report)
 
     # Render slow-motion overlay video.
@@ -249,8 +270,14 @@ def analyze_formcheck_video(
     return {
         'elapsed_s': round(time.time() - t0, 2),
         'frames': len(bgr_frames),
+        'width': width,
+        'height': height,
+        'fps': round(float(fps), 2),
         'reps': len(windows),
+        'shot_types': [r['shot']['shot_type'] for r in report['reps']],
         'kpi': report['kpi'],
+        'report_html_bytes': os.path.getsize(report_html_path),
+        'overlay_mp4_bytes': os.path.getsize(final_mp4),
         'out_dir': out_dir,
     }
 
@@ -262,6 +289,9 @@ def main(
     handedness: str = 'right',
     height_cm: float = 175.0,
     player_name: str = 'Player',
+    start_s: float = 0.0,
+    duration_s: float = 0.0,
+    crop: str = '',
 ):
     res = analyze_formcheck_video.remote(
         video_path=video,
@@ -269,5 +299,8 @@ def main(
         handedness=handedness,
         height_cm=height_cm,
         player_name=player_name,
+        start_s=start_s,
+        duration_s=duration_s,
+        crop=crop,
     )
     print(json.dumps(res, indent=2))

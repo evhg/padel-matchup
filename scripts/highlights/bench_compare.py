@@ -42,6 +42,15 @@ def truth_map(truth_data):
     return out
 
 
+def _row_call(r):
+    """Extract normalized point-end winner call ('A', 'B', or 'unsure') from any benchmark JSON row shape. Pure."""
+    for key in ('call', 'winner', 'decided'):
+        v = r.get(key)
+        if v in ('A', 'B'):
+            return v
+    return 'unsure'
+
+
 def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_ESCALATE_COST_USD, cap_usd=escalate.FULL_REEL_BUDGET_USD):
     """Score one Step 33 benchmark run JSON against `tmap` and project Option 2C full-match cost. Pure."""
     rows = run_data.get('results') or run_data.get('points') or []
@@ -60,7 +69,7 @@ def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_E
             costs.append(float(r['cost']))
         if n not in tmap:
             continue
-        call = r.get('call')
+        call = _row_call(r)
         if call in ('A', 'B'):
             if call == tmap[n]:
                 right += 1
@@ -118,8 +127,8 @@ def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_E
 
 def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD):
     """Evaluate a two-tier cascade: fast model first; escalate only its `unsure`/error points to strong model. Pure."""
-    fast_by_n = {int(r['n']): r for r in (fast_run.get('results') or [])}
-    strong_by_n = {int(r['n']): r for r in (strong_run.get('results') or [])}
+    fast_by_n = {int(r['n']): r for r in (fast_run.get('results') or fast_run.get('points') or [])}
+    strong_by_n = {int(r['n']): r for r in (strong_run.get('results') or strong_run.get('points') or [])}
 
     right = wrong = not_sure = escalated = 0
     fast_costs = []
@@ -129,13 +138,13 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
         if not fr:
             continue
         fast_costs.append(float(fr.get('cost') or 0.0))
-        call = fr.get('call')
+        call = _row_call(fr)
         if call not in ('A', 'B'):
             escalated += 1
             sr = strong_by_n.get(n)
             if sr:
-                strong_costs.append(float(sr.get('cost') or 0.0))
-                call = sr.get('call')
+                strong_costs.append(float(sr.get('cost') or escalate.DEFAULT_ESCALATE_COST_USD))
+                call = _row_call(sr)
         if call in ('A', 'B'):
             if call == truth_w:
                 right += 1
@@ -165,11 +174,10 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
     }
 
 
-def evaluate_consensus(run_a, run_b, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD):
-    """Evaluate two cheap models in consensus: keep agreements, mark disagreements unsure (or escalate to fallback). Pure."""
-    map_a = {int(r['n']): r for r in (run_a.get('results') or [])}
-    map_b = {int(r['n']): r for r in (run_b.get('results') or [])}
-    map_fb = {int(r['n']): r for r in (fallback_run.get('results') or [])} if fallback_run else {}
+def evaluate_n_way_consensus(runs, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD, fallback_default_cost=escalate.DEFAULT_ESCALATE_COST_USD):
+    """Evaluate unanimous N-model consensus: keep unanimous 'A'/'B' calls, mark disagreements unsure or escalate to fallback. Pure."""
+    maps = [{int(r['n']): r for r in (run.get('results') or run.get('points') or [])} for run in runs]
+    map_fb = {int(r['n']): r for r in (fallback_run.get('results') or fallback_run.get('points') or [])} if fallback_run else {}
 
     right = wrong = not_sure = disagreed = 0
     base_cost = 0.0
@@ -177,20 +185,20 @@ def evaluate_consensus(run_a, run_b, tmap, fallback_run=None, match_points=160, 
     seen = 0
 
     for n, truth_w in sorted(tmap.items()):
-        ra, rb = map_a.get(n), map_b.get(n)
-        if not ra or not rb:
+        rows = [m.get(n) for m in maps]
+        if any(r is None for r in rows):
             continue
         seen += 1
-        base_cost += float(ra.get('cost') or 0.0) + float(rb.get('cost') or 0.0)
-        ca, cb = ra.get('call'), rb.get('call')
-        if ca in ('A', 'B') and ca == cb:
-            final = ca
+        base_cost += sum(float(r.get('cost') or 0.0) for r in rows)
+        calls = [_row_call(r) for r in rows]
+        if calls and calls[0] in ('A', 'B') and all(c == calls[0] for c in calls):
+            final = calls[0]
         else:
             disagreed += 1
             rf = map_fb.get(n)
             if rf:
-                fb_cost += float(rf.get('cost') or 0.0)
-                final = rf.get('call')
+                fb_cost += float(rf.get('cost') if rf.get('cost') is not None else fallback_default_cost)
+                final = _row_call(rf)
             else:
                 final = 'unsure'
         if final in ('A', 'B'):
@@ -207,17 +215,23 @@ def evaluate_consensus(run_a, run_b, tmap, fallback_run=None, match_points=160, 
     esc_rate = disagreed / max(1, seen)
     proj = escalate.budget_summary(match_points, unit_base, esc_rate if fallback_run else 0.0, unit_fb, cap_usd)
     return {
-        'models': [run_a.get('model'), run_b.get('model')],
+        'models': [run.get('model') for run in runs],
         'fallback': fallback_run.get('model') if fallback_run else None,
         'scored': seen,
         'right': right,
         'wrong': wrong,
         'not_sure': not_sure,
         'disagreed': disagreed,
+        'disagree_rate_pct': round(esc_rate * 100.0, 1),
         'pct_decided': round((right / decided) * 100.0, 1) if decided else 0.0,
         'projected_160_usd': proj['total_usd'],
         'fits_cap': proj['under_cap'],
     }
+
+
+def evaluate_consensus(run_a, run_b, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD):
+    """Evaluate two cheap models in consensus: keep agreements, mark disagreements unsure (or escalate to fallback). Pure."""
+    return evaluate_n_way_consensus([run_a, run_b], tmap, fallback_run=fallback_run, match_points=match_points, cap_usd=cap_usd)
 
 
 def format_markdown_table(rows, include_baseline=True):
@@ -245,18 +259,45 @@ def _main(argv=None):
     ap = argparse.ArgumentParser(description='Compare Step 33 Part 2 point-end benchmark JSON files.')
     ap.add_argument('truth_json')
     ap.add_argument('runs', nargs='+')
+    ap.add_argument('--fallback', default='', help='Optional strong fallback run JSON (e.g. Opus baseline) for consensus/hybrid.')
+    ap.add_argument('--consensus', action='store_true', help='Also compute all pairwise and full N-way unanimous consensus ensembles.')
     ap.add_argument('--match-points', type=int, default=160)
     ap.add_argument('--cap', type=float, default=escalate.FULL_REEL_BUDGET_USD)
     ap.add_argument('--md', action='store_true')
     args = ap.parse_args(argv)
 
     tmap = truth_map(json.load(open(args.truth_json)))
-    scored = [score_run(json.load(open(p)), tmap, match_points=args.match_points, cap_usd=args.cap) for p in args.runs]
+    loaded = [json.load(open(p)) for p in args.runs]
+    fb = json.load(open(args.fallback)) if args.fallback else None
+    scored = [score_run(r, tmap, match_points=args.match_points, cap_usd=args.cap) for r in loaded]
     scored.sort(key=lambda r: (-r['pct_decided'], r['cost_per_pt']))
+
+    cons_list = []
+    if args.consensus and len(loaded) >= 2:
+        for i in range(len(loaded)):
+            for j in range(i + 1, len(loaded)):
+                cons_list.append(evaluate_consensus(loaded[i], loaded[j], tmap, fallback_run=None, match_points=args.match_points, cap_usd=args.cap))
+                if fb is not None:
+                    cons_list.append(evaluate_consensus(loaded[i], loaded[j], tmap, fallback_run=fb, match_points=args.match_points, cap_usd=args.cap))
+        if len(loaded) >= 3:
+            cons_list.append(evaluate_n_way_consensus(loaded, tmap, fallback_run=None, match_points=args.match_points, cap_usd=args.cap))
+            if fb is not None:
+                cons_list.append(evaluate_n_way_consensus(loaded, tmap, fallback_run=fb, match_points=args.match_points, cap_usd=args.cap))
+
     if args.md:
         print(format_markdown_table(scored))
+        if cons_list:
+            print('\n| Ensemble | Fallback | Scored | Right | Wrong | Not sure | Disagreed | % decided | 160-pt USD | Fits cap |')
+            print('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+            for c in cons_list:
+                print(
+                    f"| `{' + '.join(str(m) for m in c['models'])}` | `{c['fallback'] or 'none'}` | "
+                    f"{c['scored']} | {c['right']} | {c['wrong']} | {c['not_sure']} | {c['disagreed']} ({c['disagree_rate_pct']}%) | "
+                    f"**{c['pct_decided']:.1f}%** | ${c['projected_160_usd']:.2f} | {'yes' if c['fits_cap'] else 'no'} |"
+                )
     else:
-        print(json.dumps(scored, indent=2))
+        out = {'singles': scored, 'consensus': cons_list} if args.consensus else scored
+        print(json.dumps(out, indent=2))
     return 0
 
 

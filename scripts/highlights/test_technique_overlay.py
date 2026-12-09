@@ -99,8 +99,11 @@ ok(plan_contact['phase'] == 'contact' and sum(1 for p in plan_contact['phase_str
 ok(plan_early['show_ghost'] is False and plan_early['ghost'] is None, 'ghost should hide far from contact')
 ok(len(plan_contact['sidebar']) >= 6, 'sidebar should list variant, score, and metrics')
 
-# 8. Modal worker formcheck.py compiles cleanly with zero syntax errors.
-py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal', 'formcheck.py'), doraise=True)
+# 8. Modal worker formcheck.py supports clip slicing/cropping and compiles cleanly with zero syntax errors.
+fc_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal', 'formcheck.py')
+fc_src = open(fc_path).read()
+ok('start_s' in fc_src and 'duration_s' in fc_src and 'crop=' in fc_src, 'modal/formcheck.py missing slice/crop support')
+py_compile.compile(fc_path, doraise=True)
 ok(True, 'modal/formcheck.py compiles')
 
 print(f'ok {checks} checks')
