@@ -1,0 +1,112 @@
+"""Unit checks for scripts/highlights/gemini_point_reader.py."""
+import json
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gemini_point_reader as gpr
+
+checks = 0
+
+
+def ok(cond, msg):
+    global checks
+    if not cond:
+        raise AssertionError(msg)
+    checks += 1
+
+
+class _FakeResp:
+    def __init__(self, obj):
+        self._raw = json.dumps(obj).encode('utf-8')
+    def read(self): return self._raw
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def _gemini_ok_resp(answer_dict, in_tok=20000, out_tok=90, thoughts=700):
+    return {
+        'candidates': [{'content': {'parts': [
+            {'text': 'internal thinking...', 'thought': True},
+            {'text': json.dumps(answer_dict)},
+        ]}}],
+        'usageMetadata': {
+            'promptTokenCount': in_tok,
+            'candidatesTokenCount': out_tok,
+            'thoughtsTokenCount': thoughts,
+            'totalTokenCount': in_tok + out_tok + thoughts,
+        },
+    }
+
+
+# 1. Pure side-to-team mapping and point_end.decide scoring.
+ok(gpr.map_side_to_team('near', near_pair='A') == 'A' and gpr.map_side_to_team('far', near_pair='A') == 'B', 'side map A wrong')
+ok(gpr.map_side_to_team('near', near_pair='B') == 'B' and gpr.map_side_to_team('far', near_pair='B') == 'A', 'side map B wrong')
+
+sc_win = gpr.score_model_answer({'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'double bounce'}, near_pair='A')
+ok(sc_win['winner'] == 'A' and sc_win['confidence'] >= 0.9, f'winner score wrong: {sc_win}')
+
+sc_net = gpr.score_model_answer({'last': 'near', 'touch': 'net', 'returned': None, 'sure': 'medium', 'why': 'into net'}, near_pair='A')
+ok(sc_net['winner'] == 'B' and sc_net['first_touch'] == 'net', f'net fault should award other team B: {sc_net}')
+
+sc_low = gpr.score_model_answer({'last': 'near', 'touch': 'net', 'returned': None, 'sure': 'low', 'why': 'too blurry'}, near_pair='A')
+ok(sc_low['call'] == 'unsure' and sc_low['winner'] is None, f'low confidence must abstain as unsure: {sc_low}')
+
+# 2. Request body enforces maxOutputTokens >= 8192, videoMetadata.fps == 10.0, MEDIA_RESOLUTION_HIGH.
+seen_bodies = []
+
+def _ok_open(req, timeout=180):
+    seen_bodies.append(json.loads(req.data.decode('utf-8')))
+    return _FakeResp(_gemini_ok_resp({'last': 'far', 'touch': 'wall_direct', 'returned': None, 'sure': 'high', 'why': 'hit back glass'}))
+
+res = gpr.read_point_end_gemini(
+    clip_b64='AAAA',
+    overview_b64='BBBB',
+    user_text='Point 1',
+    sys_prompt='Referee',
+    near_pair='A',
+    api_key='test-key',
+    max_output_tokens=1024,  # must be clamped up to >= 8192
+    urlopen_fn=_ok_open,
+)
+ok(res['ok'] is True and res['winner'] == 'A' and res['cost_usd'] > 0, f'gemini read failed: {res}')
+req_body = seen_bodies[0]
+ok(req_body['generationConfig']['maxOutputTokens'] == 8192, f'maxOutputTokens floor not enforced: {req_body["generationConfig"]}')
+ok(req_body['generationConfig']['mediaResolution'] == 'MEDIA_RESOLUTION_HIGH', 'mediaResolution missing')
+vid_parts = [p for p in req_body['contents'][0]['parts'] if 'videoMetadata' in p]
+ok(len(vid_parts) == 1 and vid_parts[0]['videoMetadata']['fps'] == 10.0, f'videoMetadata.fps wrong: {vid_parts}')
+
+# 3. Transient HTTP 503 retries and succeeds.
+calls = []
+sleeps = []
+
+def _flaky_503(req, timeout=180):
+    calls.append(1)
+    if len(calls) < 2:
+        raise urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, None)
+    return _FakeResp(_gemini_ok_resp({'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'}))
+
+r503 = gpr.read_point_end_gemini('AAAA', None, 'Pt', 'Sys', api_key='k', urlopen_fn=_flaky_503, sleep_fn=sleeps.append, delays=(1, 2))
+ok(r503['ok'] is True and r503['winner'] == 'A' and len(calls) == 2 and sleeps == [1], f'503 retry wrong: {r503}, {calls}, {sleeps}')
+
+# 4. HTTP 429 daily quota HARD-STOPS immediately with ZERO retries and stops batch cleanly.
+calls.clear()
+sleeps.clear()
+
+def _429_open(req, timeout=180):
+    calls.append(1)
+    raise urllib.error.HTTPError(req.full_url, 429, 'Too Many Requests', {}, None)
+
+batch_items = [
+    {'n': 1, 'serve_t': 10.0, 'clip_b64': 'A', 'user_text': 'P1', 'near_pair': 'A'},
+    {'n': 2, 'serve_t': 25.0, 'clip_b64': 'B', 'user_text': 'P2', 'near_pair': 'A'},
+]
+b429 = gpr.read_points_batch(batch_items, 'Sys', api_key='k', budget_usd=1.0, urlopen_fn=_429_open, sleep_fn=sleeps.append)
+ok(b429['stopped_reason'] == 'quota_exhausted' and b429['evaluated'] == 1 and len(calls) == 1 and sleeps == [], f'429 must hard-stop with 0 retries: {b429}, {calls}, {sleeps}')
+
+# 5. Budget cap stops batch before exceeding budget_usd.
+b_cap = gpr.read_points_batch(batch_items, 'Sys', api_key='k', budget_usd=0.005, urlopen_fn=_ok_open)
+ok(b_cap['stopped_reason'] == 'budget_cap' and b_cap['evaluated'] == 1, f'budget cap should stop after 1 point (~$0.008): {b_cap}')
+
+print(f'ok {checks} checks')
