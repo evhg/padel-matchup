@@ -2274,9 +2274,37 @@ linked and four have an email address.
            - **The money stop:** the plan's estimate is a mean (`$0.058` a point); one read can cost three times
              that. Before each batch the run needs `$0.20` for every read in it, and it stops at the first batch
              the money does not cover. A read with no winner still costs its money.
-           - **Not proven on a film yet.** No match folder on the store holds the first pass's files
-             (`score-engine.json`, `reader-points.json`, `match.json`): the first pass itself is not wired into
-             the reel job. The checks (24) run the money stop, the mapping and the merge with no API call.
+           - **Live Modal dry-runs (Step F & Step G, 9 December 2026):**
+             - Step F (`--mode archive-audit` + `--mode plan`): Modal `/vol` is `387.53 GiB / 1024 GiB` (`37.8%`),
+               with `5` oldest archive candidates (`51.94 GiB`, `32.8%` after offload); fixed `rally_rank.py`
+               (`_hits_count`) for real `/vol` `points.json` list-typed `hits`.
+             - Step G (`--mode escalate` dry-run on `/vol/test/option-a/match6-set1/`, `94` points, `13` games,
+               `6-7` tie-break set): `sets: true`, `games: false`, `28` escalation candidates (`$1.624`, fits
+               `$2.00`), and exposed `24/28` `no_near_pair` + `1/28` `no_dead_t` skips.
+           - **End-to-end running-score pipeline under `$2.00` total budget (9 December 2026, API + Modal compute):**
+             - **Zero-API Pass 1 (`pass1_extract.py` + `pass1_score.py` + `pass1_runner.py`):** extracts 4-player
+               `server` (including bottom-edge cropped near servers via the visible near-net partner in
+               `ident['pairs']`, unlocking `score_engine.py`'s free `SERVE_ROT` lock), `R`/`L` serve `side`,
+               post-point movement (`away`, `partners`), ball physics fusion, break-based set splitting, measured
+               `dead_t` backfill, and padel `END_SWAP` `near_pair` parity propagation across regular games + 6-point
+               tie-break swaps (resolving Step G3's `24/28` `no_near_pair` skips without inventing values).
+             - **Two-wave game-decider escalation (`escalate.plan_decider_wave` + `score_pipeline.py` +
+               `modal/option2c_job.py --wave two_wave --compute 0.25`):** Wave 1 escalates ONLY the game-winning
+               last point of each weak regular game (plus up to 3 points in weak tie-breaks) because one `0.95`
+               4K Opus read (`$0.058`) adds `log(0.95/0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin`
+               in ONE call (4x–6x cheaper than escalating whole games). Verified on real 2-set `6-4 6-3`
+               `score_engine.py` round-trips (`19` games, `95` points): proves `19/19` games for `<= $0.70` API
+               on noisy Pass 1 (and `$1.044` even on 100% blind Pass 1 vs `$5.51` naive; `$1.29` total with Modal
+               compute). Wave 2 runs selectively only if any game stays weak inside remaining `$2.00` total cap.
+             - **Stage 3 scorebox & fastreel wiring (`score_bridge.py` + `stamp.match_score_row` + `scorebox.py` +
+               `modal/fastreel.py` + `score_engine.py` A/B pair labels):** exact `O(n^3)` DP running point scores,
+               honesty tiers (`none`/`sets`/`games`/`points`), fixes proxy-clip vs whole-film timestamp alignment
+               in `scorebox.py`, snaps reel clip serves from `score-engine.json` (`~$0.45/reel` saved on
+               `serve_reader.py`), and atomically writes `score-sets.json` for `finish_layout` -> `scorebox.py`.
+             - **Next live validation (Step H on `#374`):** zero-API dry-run on `/vol/test/option-a/match6-set1/`
+               confirming `0` `no_near_pair` skips + Wave-1 decider cost, then paid two-wave run under `$2.00`
+               total + `modal deploy` of `serve.py`, `fastreel.py`, and `option2c_job.py` + live running-score
+               reel render.
            - **A lesson from the narration tests (6–7 December), for this stage:** a typed score fits almost any
              list when few winners are read, so the engine's line after the recount proves little under about
              three quarters of the winners read. And one set by a low, wide camera close to the glass left 12 of
