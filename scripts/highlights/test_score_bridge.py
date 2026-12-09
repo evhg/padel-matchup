@@ -171,4 +171,46 @@ with tempfile.TemporaryDirectory() as td:
     check(prep_leg['score']['shown'] is False and prep_leg['score']['why'] == 'no_winners', prep_leg['score'])
     check(prep_leg['score_doc'] is None and 'score_box' not in pts_legacy and 'won' not in pts_legacy['points'][0], pts_legacy)
 
+# 9. refine_fastreel_points enforces one-clip-one-point, filters short routine errors, downgrades false Long rally, clamps replay & attaches 4K camera call.
+eng_v8 = {
+    'ok': True,
+    'points': [
+        {'serve_t': 105.0, 'dead_t': 115.0, 'set': 1, 'won': 0},
+        {'serve_t': 118.0, 'dead_t': 123.0, 'set': 1, 'won': 1},  # second serve inside clip 0's [100, 125]!
+        {'serve_t': 505.0, 'dead_t': 508.0, 'set': 1, 'won': 0},  # short routine error inside clip 1
+    ],
+}
+stretches_v8 = [[0.0, 25.0], [25.0, 50.0]]
+film_v8 = [[100.0, 125.0], [500.0, 525.0]]
+o2c_v8 = {'camera_calls': [{'serve_t': 105.0, 'dead_t': 114.5, 'cx': 2000, 'cy': 900, 'kind': 'far_line'}]}
+pts_v8 = {
+    'points': [
+        {'file': 'versus-m1-wide.mp4'},  # opening card must stay untouched
+        {
+            'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 19.0, 'dead_t': 20.0, 'end': 24.5,
+            'hits': [5.0, 7.0, 9.0, 11.0, 13.0, 14.2, 18.5, 20.0],  # includes 2nd point hits after t=18!
+            'title': 'Long rally',
+            'replay': {'who': 0, 't': 16.5, 'before': 1.5, 'after': 2.0},  # extends past 17.2 next-serve trim!
+        },
+        {
+            'id': 'c1', 'start_t': 28.5, 'serve_t': 30.0, 'last_t': 32.0, 'dead_t': 32.8, 'end': 36.0,
+            'hits': [30.0, 31.8], 'title': 'Long rally',  # short routine error (<4 hits, <5s) -> filtered!
+        },
+    ],
+}
+ref = sb.refine_fastreel_points(pts_v8, engine=eng_v8, stretches=stretches_v8, film=film_v8, option2c_doc=o2c_v8)
+check(ref['before'] == 2 and ref['after'] == 1 and ref['filtered_short_errors'] == 1, ref)
+check(ref['camera_calls_attached'] == 1 and ref['clamped_replays'] == 1, ref)
+check(pts_v8['points'][0] == {'file': 'versus-m1-wide.mp4'}, pts_v8['points'])
+c0 = pts_v8['points'][1]
+check(c0['id'] == 'c0' and c0['end'] <= 17.2 + 1e-6, c0)  # strictly trimmed 0.8 s before 2nd serve at t=18.0!
+check(isinstance(c0['hits'], list) and all(h <= c0['dead_t'] + 0.25 for h in c0['hits']), c0['hits'])
+check(c0['replay']['t'] + c0['replay']['after'] <= c0['end'] + 0.02 and 'slowmo_plan' in c0, c0['replay'])
+check(c0.get('camera_call') and c0['camera_call']['crop_4k'][2:] == [1280, 720], c0.get('camera_call'))
+
+# False 'Long rally' on a 9s rally with only 3 hits is downgraded to '' when unkeyed.
+pts_title = {'points': [{'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 13.5, 'dead_t': 14.2, 'end': 18.0, 'hits': [5.0, 9.0, 13.5], 'title': 'Long rally'}]}
+ref_t = sb.refine_fastreel_points(pts_title, stretches=stretches_v8, film=film_v8)
+check(ref_t['downgraded_titles'] == 1 and pts_title['points'][0]['title'] == '', (ref_t, pts_title))
+
 print('ok', CHECKS, 'checks')

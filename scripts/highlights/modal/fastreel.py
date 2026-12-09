@@ -756,6 +756,13 @@ def run_make(req):
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
         got = dict(read_serve.map(jobs)) if jobs else {}
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
+        eng_doc = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
+        str_doc = json.load(open(f'{M}/stretches.json')).get('stretches') if os.path.exists(f'{M}/stretches.json') else []
+        flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
+        o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
+                   else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
+        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc)
+        print('v8_refine', clock['v8_refine'], flush=True)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
         clock['serves'] = {'snapped': len(snapped), 'read': len(got), 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),

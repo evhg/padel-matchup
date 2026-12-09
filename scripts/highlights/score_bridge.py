@@ -447,6 +447,210 @@ def prepare_fastreel_score(
     }
 
 
+def refine_fastreel_points(
+    pts,
+    engine=None,
+    stretches=None,
+    film=None,
+    option2c_doc=None,
+    max_clips=8,
+    max_seconds=200.0,
+):
+    """Apply v8 rally_rank + slowmo guards onto `pts['points']` in place (zero API spend, pure stdlib).
+
+    1. Enforces 'one clip, one point' (`rally_rank.enforce_one_point`) using `score-engine.json` serves mapped
+       into clip time via `stamp.clip_time`, clamping within each clip's `[clip_a, clip_b]` stretch.
+    2. Downgrades overclaimed 'Long rally'/'Marathon rally' titles when hits or duration fail v8 thresholds
+       (`rally_rank.honest_rally_title`), and filters short routine errors (`< 4` hits and `< 5.0 s`) unless
+       special/reaction or filtering would empty the reel.
+    3. Ranks and trims to `max_clips` via `rally_rank.select_reel_rallies` when extra clips exist, keeping
+       interleaved opening cards intact.
+    4. Clamps every `replay` window inside its trimmed one-point clip via `slowmo.plan_slowmo_window` and
+       attaches matching unshrunk 4K `camera_call` crops from `option2c-final.json` when present.
+    """
+    import rally_rank as rr
+    import slowmo
+
+    items = list((pts or {}).get('points') or [])
+    if not items:
+        return {
+            'before': 0, 'after': 0, 'trimmed_double_points': 0,
+            'filtered_short_errors': 0, 'downgraded_titles': 0,
+            'clamped_replays': 0, 'camera_calls_attached': 0,
+        }
+
+    eng_pts = [r for r in ((engine or {}).get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None]
+    cam_calls = list((option2c_doc or {}).get('camera_calls') or [])
+    str_list = list(stretches or [])
+    film_list = list(film or [])
+
+    trimmed_double = 0
+    downgraded_titles = 0
+    clamped_replays = 0
+    cam_attached = 0
+
+    clip_entries = []
+    other_entries = []
+    for pos, item in enumerate(items):
+        if not isinstance(item, dict) or 'id' not in item or item.get('serve_t') is None:
+            other_entries.append((pos, item))
+            continue
+
+        p = dict(item)
+        cid = str(p['id'])
+        idx = int(cid[1:]) if cid[1:].isdigit() else None
+        clip_a = float(str_list[idx][0]) if (idx is not None and 0 <= idx < len(str_list)) else max(0.0, float(p.get('start_t') or 0.0))
+        clip_b = float(str_list[idx][1]) if (idx is not None and 0 <= idx < len(str_list)) else max(float(p.get('end') or p['serve_t'] + 5.0), float(p['serve_t']) + 5.0)
+
+        # Map all engine serves inside this clip's film span to clip seconds for one-clip-one-point trimming.
+        clip_serves = []
+        matched_eng = None
+        if idx is not None and eng_pts and str_list and film_list:
+            for erow in eng_pts:
+                ct = stamp.clip_time(idx, float(erow['serve_t']), str_list, film_list)
+                if ct is not None:
+                    clip_serves.append(ct)
+            ft_srv = stamp.film_time(idx, float(p['serve_t']), str_list, film_list)
+            if ft_srv is not None:
+                best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_srv))
+                if abs(float(best['serve_t']) - ft_srv) <= 4.0:
+                    matched_eng = best
+                    if best.get('dead_t') is not None:
+                        dt_clip = stamp.clip_time(idx, float(best['dead_t']), str_list, film_list)
+                        if dt_clip is not None and float(p['serve_t']) + 1.0 < dt_clip < float(p.get('dead_t') or clip_b):
+                            p['dead_t'] = round(dt_clip, 2)
+                            p['last_t'] = round(max(float(p['serve_t']), dt_clip - rr.DEAD_OFFSET_S), 2)
+
+        orig_hits = list(p['hits']) if isinstance(p.get('hits'), list) else None
+        cand = dict(p)
+        if orig_hits is not None:
+            cand['hit_times'] = list(orig_hits)
+            cand['hits'] = len(orig_hits)
+        if matched_eng is not None and matched_eng.get('set') is not None and 'set' not in cand:
+            cand['set'] = int(matched_eng['set'])
+
+        enforced = rr.enforce_one_point(cand, all_serves=clip_serves or None)
+        if enforced.get('valid'):
+            if enforced.get('clipped_double_point'):
+                trimmed_double += 1
+            new_start = round(max(clip_a + 0.05, float(enforced['start_t'])), 2)
+            new_end = round(min(clip_b - 0.05, float(enforced['end'])), 2)
+            if new_end > float(enforced['serve_t']) + 0.5:
+                p['serve_t'] = enforced['serve_t']
+                p['last_t'] = enforced['last_t']
+                p['dead_t'] = enforced['dead_t']
+                p['start_t'] = min(new_start, round(max(clip_a + 0.05, float(p['serve_t']) - 0.2), 2))
+                p['end'] = new_end
+                if enforced.get('next_serve_t') is not None:
+                    p['next_serve_t'] = enforced['next_serve_t']
+                if orig_hits is not None:
+                    kept_hits = [h for h in orig_hits if float(p['start_t']) <= float(h) <= float(p['dead_t']) + 0.25]
+                    p['hits'] = kept_hits if kept_hits else orig_hits
+
+        # Enforce v8 honest rally title when unkeyed.
+        if not p.get('key'):
+            dur_s = max(0.0, float(p.get('dead_t') or p['serve_t']) - float(p['serve_t']))
+            hits_n = len(p['hits']) if isinstance(p.get('hits'), list) else (int(p['hits']) if isinstance(p.get('hits'), (int, float)) else None)
+            cur_title = str(p.get('title') or '')
+            if cur_title in ('Long rally', 'Marathon rally'):
+                honest_t = rr.honest_rally_title(dur_s, hits_n, p.get('special'))
+                if honest_t != cur_title:
+                    p['title'] = honest_t
+                    downgraded_titles += 1
+
+        # Attach matching 4K camera call from option2c_doc when available.
+        if idx is not None and cam_calls and str_list and film_list:
+            ft_srv = stamp.film_time(idx, float(p['serve_t']), str_list, film_list)
+            if ft_srv is not None:
+                for cc in cam_calls:
+                    if cc.get('serve_t') is not None and abs(float(cc['serve_t']) - ft_srv) <= 4.0:
+                        t_imp = cc.get('dead_t') if cc.get('dead_t') is not None else cc['serve_t']
+                        ct_imp = stamp.clip_time(idx, float(t_imp), str_list, film_list)
+                        if ct_imp is not None and float(p['start_t']) <= ct_imp <= float(p['end']):
+                            box = slowmo.clamp_4k_crop(cc.get('cx', 1920), cc.get('cy', 1080))
+                            p['camera_call'] = {'t': round(ct_imp, 2), 'crop_4k': list(box), 'kind': cc.get('kind', 'close_call')}
+                            cam_attached += 1
+                            break
+
+        clip_entries.append((pos, p))
+
+    before_n = len(clip_entries)
+
+    # Filter short routine errors using rally_rank.score_rally, without ever emptying a small reel.
+    eligible = []
+    short_filtered = []
+    for pos, p in clip_entries:
+        sc_in = dict(p)
+        if isinstance(p.get('hits'), list):
+            sc_in['hits'] = len(p['hits'])
+        if p.get('react'):
+            sc_in['has_visual_reaction'] = True
+        sc = rr.score_rally(sc_in)
+        if sc.get('eligible') or p.get('key') or p.get('camera_call'):
+            eligible.append((pos, p, float(sc.get('score') or 0.0)))
+        else:
+            short_filtered.append((pos, p, float(sc.get('score') or 0.0)))
+
+    if eligible:
+        filtered_short_n = len(short_filtered)
+        working = eligible
+    else:
+        filtered_short_n = 0
+        working = [(pos, p, sc) for pos, p, sc in short_filtered]
+
+    # Cap to max_clips using rally_rank score + chronological ordering when extra clips exist.
+    if len(working) > int(max_clips):
+        ranked = sorted(working, key=lambda x: (-x[2], -(float(x[1].get('dead_t') or x[1]['serve_t']) - float(x[1]['serve_t'])), x[0]))
+        kept = []
+        total_s = 0.0
+        for item in ranked:
+            if len(kept) >= int(max_clips):
+                break
+            dur_clip = max(0.0, float(item[1].get('end') or item[1]['serve_t']) - float(item[1].get('start_t') or item[1]['serve_t']))
+            if kept and total_s + dur_clip > float(max_seconds):
+                continue
+            kept.append(item)
+            total_s += dur_clip
+        kept.sort(key=lambda x: x[0])
+        working = kept
+
+    # Clamp every replay window safely inside its trimmed one-point clip via slowmo.plan_slowmo_window.
+    for _, p, _ in working:
+        rep = p.get('replay')
+        if isinstance(rep, dict) and rep.get('t') is not None and p.get('start_t') is not None and p.get('end') is not None and float(p['end']) > float(p['start_t']):
+            win = slowmo.plan_slowmo_window(
+                center_t=float(rep['t']),
+                clip_start_t=float(p['start_t']),
+                clip_end_t=float(p['end']),
+                pre_s=float(rep.get('before', 1.5)),
+                post_s=float(rep.get('after', 1.0)),
+            )
+            new_t = round(win['center_t'], 2)
+            new_bef = round(max(0.2, new_t - win['start_t']), 2)
+            new_aft = round(max(0.2, win['end_t'] - new_t), 2)
+            if (new_t, new_bef, new_aft) != (round(float(rep['t']), 2), round(float(rep.get('before', 1.5)), 2), round(float(rep.get('after', 1.0)), 2)):
+                clamped_replays += 1
+            rep['t'] = new_t
+            rep['before'] = new_bef
+            rep['after'] = new_aft
+            p['slowmo_plan'] = win
+
+    # Re-interleave opening cards and surviving clips in original order.
+    combined = [(pos, obj) for pos, obj in other_entries] + [(pos, p) for pos, p, _ in working]
+    combined.sort(key=lambda x: x[0])
+    pts['points'] = [obj for _, obj in combined]
+
+    return {
+        'before': before_n,
+        'after': len(working),
+        'trimmed_double_points': trimmed_double,
+        'filtered_short_errors': filtered_short_n,
+        'downgraded_titles': downgraded_titles,
+        'clamped_replays': clamped_replays,
+        'camera_calls_attached': cam_attached,
+    }
+
+
 def _main(argv=None):
     ap = argparse.ArgumentParser(description='Build an honesty-gated score-sets.json from score-engine.json.')
     ap.add_argument('engine_json', help='Path to score-engine.json')
