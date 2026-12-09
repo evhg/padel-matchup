@@ -15,13 +15,15 @@ describe("Epidemic Sound Modal integration", () => {
     expect(fastreel).toContain("epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration, allow_trial=True)");
   });
 
-  it("uses modal secret epidemic-secret and builds previews in scripts/highlights/modal/epidemic.py", () => {
+  it("uses modal secret epidemic-secret and builds previews + auditions in scripts/highlights/modal/epidemic.py", () => {
     const worker = readFileSync("scripts/highlights/modal/epidemic.py", "utf8");
     expect(worker).toContain("modal.Secret.from_name('epidemic-secret')");
     expect(worker).toContain("preview=True");
+    expect(worker).toContain("action == 'audition'");
+    expect(worker).toContain("ep.audition_search");
   });
 
-  it("keeps serve.py's MUSIC list in sync with REEL_MUSIC and serves preview-<track>.m4a (with trial fallback)", () => {
+  it("keeps serve.py's MUSIC list in sync with REEL_MUSIC and serves previews plus /music/audition before /music/{track}", () => {
     const host = readFileSync("scripts/highlights/modal/serve.py", "utf8");
     const match = /MUSIC\s*=\s*\(([^)]+)\)/.exec(host);
     expect(match).not.toBeNull();
@@ -32,5 +34,8 @@ describe("Epidemic Sound Modal integration", () => {
     expect(hostMusic).toEqual([...REEL_MUSIC]);
     expect(host).toContain("path = f'/vol/assets/preview-{track}.m4a'");
     expect(host).toContain("trial_prev = f'/vol/assets/trial/preview-{track}.m4a'");
+    expect(host.indexOf("@api.get('/music/audition')")).toBeGreaterThan(-1);
+    expect(host.indexOf("@api.get('/music/audition')")).toBeLessThan(host.indexOf("@api.get('/music/{track}')"));
+    expect(host.indexOf("@api.get('/music/audition/{slug}')")).toBeLessThan(host.indexOf("@api.get('/music/{track}')"));
   });
 });
