@@ -74,7 +74,7 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
     rr_fn = getattr(escalate, 'plan_round_robin_wave', None)
     bn_fn = getattr(escalate, 'plan_bottleneck_batch', None)
     if mode == 'bottleneck' and bn_fn is not None:
-        plan = bn_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, batch_size=int(batch_size))
+        plan = bn_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, batch_size=int(batch_size), max_per_game=max(2, int(batch_size)))
     elif mode == 'deciders' and decider_fn is not None:
         plan = decider_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
     elif mode == 'round_robin' and rr_fn is not None:
@@ -119,6 +119,19 @@ def _enrich_jobs(jobs, reader_rows, max_sheets=12, far_geo=None):
             j['last_hit_t'] = float(hit)
         out.append(j)
     return out
+
+
+def _decided_escalated_ts(rows):
+    """Return sorted serve_t values in reader-points.json that already have a decided 4K read (`escalated: True`)."""
+    out = set()
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get('escalated') or row.get('serve_t') is None:
+            continue
+        try:
+            out.add(round(float(row['serve_t']), 3))
+        except (TypeError, ValueError):
+            pass
+    return sorted(out)
 
 
 def _load_prior_tried_ts(work_dir):
@@ -207,7 +220,13 @@ def run_two_wave_escalation(
 
     # Reserve Modal compute inside total $2.00 cap so API + compute stays <= budget_usd.
     api_left = round(max(0.0, float(budget_usd) - float(modal_compute_usd) - float(already_spent_usd)), 4)
-    prior_tried = _load_prior_tried_ts(work_dir) if skip_prior else []
+    decided_ts = _decided_escalated_ts(rows)
+    if skip_prior == 'decided':
+        prior_tried = decided_ts
+    elif skip_prior:
+        prior_tried = sorted(set(_load_prior_tried_ts(work_dir)) | set(decided_ts))
+    else:
+        prior_tried = []
 
     first = runner.run_work_dir(
         work_dir=work_dir,

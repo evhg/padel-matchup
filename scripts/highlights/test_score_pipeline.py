@@ -226,5 +226,15 @@ with tempfile.TemporaryDirectory() as td:
             json.dump({'FAR_TOP_Y': 368, 'NET_FOOT_Y': 452, 'POST_L': 503, 'POST_R': 1315}, f)
         dry_ball = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive')
         check(dry_ball['far_ball_enabled'] is True and dry_ball['max_sheets'] == 12, dry_ball)
+        # skip_prior='decided' skips rows already marked escalated=True while retrying prior unsure (sure=low) rows!
+        rp_path = os.path.join(mdir4, 'reader-points.json')
+        rp_doc = json.load(open(rp_path))
+        for r in rp_doc['points']:
+            if abs(float(r['serve_t']) - second_t) <= 0.5:
+                r['escalated'] = True
+        json.dump(rp_doc, open(rp_path, 'w'))
+        dry_dec = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive', skip_prior='decided')
+        dec_ts = [c['serve_t'] for c in dry_dec['batch1_targets']]
+        check(first_t in dec_ts and second_t not in dec_ts, (first_t, second_t, dec_ts))
 
 print('ok', CHECKS, 'checks')

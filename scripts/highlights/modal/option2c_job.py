@@ -135,7 +135,7 @@ def run_escalate_remote(
     max_sheets: int = 12,
     batch_size: int = 4,
     max_waves: int = 8,
-    skip_prior: bool = True,
+    skip_prior=True,
     dry: bool = True,
 ):
     """Stage 2 + Stage 3 on a match folder via `score_pipeline.run_two_wave_escalation`.
@@ -246,6 +246,7 @@ def main(
     batch_size: int = 4,
     max_waves: int = 8,
     retry_prior: bool = False,
+    retry_unsure: bool = False,
     write: bool = False,
     video: str = '',
     paid: bool = False,
@@ -270,6 +271,7 @@ def main(
             raise SystemExit('a paid run needs both --write and --paid; with neither it is a dry run')
         if wave not in ('adaptive', 'two_wave', 'deciders', 'full'):
             raise SystemExit(f'unknown --wave: {wave}')
+        skip_mode = False if retry_prior else ('decided' if retry_unsure else True)
         print(json.dumps(
             run_escalate_remote.remote(
                 work_dir=work_dir,
@@ -282,7 +284,7 @@ def main(
                 max_sheets=max_sheets,
                 batch_size=batch_size,
                 max_waves=max_waves,
-                skip_prior=not retry_prior,
+                skip_prior=skip_mode,
                 dry=not paid,
             ),
             indent=2,
