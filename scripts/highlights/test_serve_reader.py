@@ -116,4 +116,12 @@ check(kept == body == 3_500_000, (kept, body))
 check([b.get('type') for b in msgs[0]['content']] == ['text', 'text', 'text', 'image'], 'the oldest ready sheet becomes text, the newer one stays')
 check(all(any(c.get('type') == 'image' for c in m['content'][0]['content']) for m in msgs[2:]), 'the newest sheets stay')
 
+# max_images=2 caps conversation context to the newest 2 sheets even under a huge byte budget (point_reader contract).
+msgs2 = [{'role': 'user', 'content': [{'type': 'text', 'text': 'task'}, img(100_000), {'type': 'text', 'text': 'ready'}, img(100_000)]}] + \
+        [{'role': 'assistant', 'content': 'x'}] + [turn(100_000) for _ in range(3)]
+kept2 = sr.prune(msgs2, 10_000_000, max_images=2)
+check(kept2 == 200_000, f'expected 200k kept for 2 sheets, got {kept2}')
+check([b.get('type') for b in msgs2[0]['content']] == ['text', 'text', 'text', 'text'], 'both old ready sheets pruned')
+check([any(c.get('type') == 'image' for c in m['content'][0]['content']) for m in msgs2[2:]] == [False, True, True], 'only newest 2 tool sheets stay')
+
 print('ok', CHECKS, 'checks')

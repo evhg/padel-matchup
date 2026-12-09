@@ -129,12 +129,11 @@ def layout(view, box=None):
 GONE = {'type': 'text', 'text': '[this sheet was removed to keep the request small]'}
 
 
-def prune(msgs, budget):
-    """Keep the images of the newest sheets whose base64 fits in `budget` bytes, and replace older ones with a short
-    text, so a request stays under the provider's body limit. A sheet is an image in a tool result, or an image put
-    straight into a user message (the point reader's ready sheets: on 3 December 2026 they were not counted, and 43 of
-    44 requests went to Roteo at 4.0 to 4.5 MB and got 413). Changes msgs in place; returns the bytes kept."""
+def prune(msgs, budget, max_images=None):
+    """Keep the images of the newest sheets whose base64 fits in `budget` bytes (and at most `max_images` sheets when set),
+    replacing older ones with a short text so a request stays small. Changes msgs in place; returns the bytes kept."""
     kept = 0
+    kept_imgs = 0
     for m in reversed(msgs):
         if m['role'] != 'user' or not isinstance(m['content'], list): continue
         for i in range(len(m['content']) - 1, -1, -1):
@@ -142,14 +141,21 @@ def prune(msgs, budget):
             if not isinstance(blk, dict): continue
             if blk.get('type') == 'image':
                 size = len(blk['source']['data'])
-                if kept + size <= budget: kept += size
-                else: m['content'][i] = dict(GONE)
+                if kept + size <= budget and (max_images is None or kept_imgs < max_images):
+                    kept += size
+                    kept_imgs += 1
+                else:
+                    m['content'][i] = dict(GONE)
                 continue
             if blk.get('type') != 'tool_result' or not isinstance(blk.get('content'), list): continue
-            size = sum(len(c['source']['data']) for c in blk['content'] if c.get('type') == 'image')
-            if not size: continue
-            if kept + size <= budget: kept += size; continue
-            blk['content'] = [c if c.get('type') != 'image' else dict(GONE) for c in blk['content']]
+            imgs = [c for c in blk['content'] if isinstance(c, dict) and c.get('type') == 'image']
+            if not imgs: continue
+            size = sum(len(c['source']['data']) for c in imgs)
+            if kept + size <= budget and (max_images is None or kept_imgs + len(imgs) <= max_images):
+                kept += size
+                kept_imgs += len(imgs)
+                continue
+            blk['content'] = [c if not (isinstance(c, dict) and c.get('type') == 'image') else dict(GONE) for c in blk['content']]
     return kept
 
 

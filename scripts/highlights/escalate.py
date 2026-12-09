@@ -382,6 +382,109 @@ def plan_decider_wave(
     }
 
 
+def plan_round_robin_wave(
+    engine,
+    budget_usd=FULL_REEL_BUDGET_USD,
+    already_spent_usd=0.0,
+    cost_per_point=DEFAULT_ESCALATE_COST_USD,
+    game_sure=honest.GAME_SURE,
+    skip_min_conf=0.85,
+    max_per_game=2,
+):
+    """Wave-2 round-robin planner: spreads escalation reads evenly across ALL remaining weak games.
+
+    Round 0 selects the single highest-leverage unread point from EVERY weak game before Round 1 selects a
+    second point from any game, avoiding starving later weak games under the `$2.00` total budget cap. Pure."""
+    budget = max(0.0, float(budget_usd))
+    spent = max(0.0, float(already_spent_usd))
+    remaining = max(0.0, round(budget - spent, 6))
+    unit_cost = float(cost_per_point)
+    if unit_cost <= 0:
+        raise ValueError('cost_per_point must be > 0')
+    max_calls = int(math.floor((remaining + 1e-9) / unit_cost))
+
+    lock_map = _lock_misfits_by_game(engine)
+    points = engine.get('points') or []
+
+    by_game = {}
+    for row in points:
+        gk = _game_key(row)
+        info = by_game.setdefault(gk, {'set': gk[0], 'game': gk[1], 'margin': row.get('game_margin'), 'rows': []})
+        m = row.get('game_margin')
+        if m is not None and (info['margin'] is None or m < info['margin']):
+            info['margin'] = m
+        if not row.get('unseen') and row.get('serve_t') is not None:
+            info['rows'].append(row)
+
+    weak_games = []
+    per_game_queues = {}
+    for gk, info in by_game.items():
+        misfits = lock_map.get(gk, [])
+        margin = info['margin']
+        if not (misfits or (margin is not None and margin < game_sure)):
+            continue
+        weak_games.append({'set': gk[0], 'game': gk[1], 'game_margin': margin, 'lock_misfits': misfits})
+        q = []
+        for row in info['rows']:
+            conf = float(row['confidence']) if row.get('confidence') is not None else None
+            if conf is not None and conf >= float(skip_min_conf):
+                continue
+            read_w = row.get('read')
+            won = row.get('won')
+            is_unsure = read_w is None
+            is_flip = (read_w is not None and won is not None and read_w != won)
+            q.append({
+                'serve_t': round(float(row['serve_t']), 3),
+                'dead_t': row.get('dead_t'),
+                'set': gk[0],
+                'game': gk[1],
+                'priority': 1 if misfits else (2 if (is_unsure or is_flip) else 3),
+                'reasons': list(misfits) + ['unsure' if is_unsure else ('flip' if is_flip else 'low_conf')],
+                'game_margin': margin,
+                'confidence': conf,
+                'read': read_w,
+                'won': won,
+            })
+        q.sort(key=lambda c: (0 if c['read'] is None else (1 if c['read'] != c['won'] else 2),
+                            c['confidence'] if c['confidence'] is not None else 0.0,
+                            -c['serve_t']))
+        if q:
+            per_game_queues[gk] = q[: int(max_per_game)]
+
+    weak_games.sort(key=lambda x: (0 if x['lock_misfits'] else 1, x['game_margin'] if x['game_margin'] is not None else 999.0, x['set'], x['game']))
+
+    candidates = []
+    seen_t = set()
+    for rnd in range(int(max_per_game)):
+        for wg in weak_games:
+            gk = (wg['set'], wg['game'])
+            q = per_game_queues.get(gk) or []
+            if rnd < len(q):
+                c = q[rnd]
+                if c['serve_t'] not in seen_t:
+                    seen_t.add(c['serve_t'])
+                    candidates.append(c)
+
+    selected = candidates[:max_calls]
+    deferred = max(0, len(candidates) - len(selected))
+    est_cost = round(len(selected) * unit_cost, 4)
+    return {
+        'ok': bool(engine.get('ok')),
+        'wave': 'round_robin',
+        'budget_usd': round(budget, 4),
+        'already_spent_usd': round(spent, 4),
+        'remaining_usd': round(remaining, 4),
+        'cost_per_point': round(unit_cost, 4),
+        'max_calls': max_calls,
+        'candidates': len(candidates),
+        'selected': selected,
+        'deferred': deferred,
+        'estimated_cost_usd': est_cost,
+        'fits_budget': deferred == 0,
+        'weak_games': weak_games,
+    }
+
+
 def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S):
     """Merge second-pass escalated reader answers into base points.json rows (returns new list).
 
