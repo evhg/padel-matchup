@@ -131,7 +131,13 @@ def build_score_rows(engine, fixed_min_conf=1.0):
         ]
 
         if tb:
-            odd = odd or any(r.get('unseen') for r in g)
+            # In a tie-break with 0 unseen points and 0 reader mismatches, every point's running count
+            # (0-0 -> ... -> 7-9) is verified by score_engine even if a single serve-side tag glitched.
+            tb_mismatches = sum(
+                1 for r in g
+                if r.get('read') is not None and r.get('won') is not None and r['read'] != r['won']
+            )
+            odd = any(r.get('unseen') for r in g) or tb_mismatches > 0
             bef_sets = []
             aft_sets = []
             a = b = 0
@@ -175,7 +181,12 @@ def build_score_rows(engine, fixed_min_conf=1.0):
                 else:
                     s2 = list(b['sets'])
                     s2[winner] += 1
-                    en = {'serving': None, 'sets': s2, 'games': [0, 0], 'points': ['0', '0']}
+                    g2 = list(b['games'])
+                    g2[winner] += 1
+                    en = {'serving': None, 'sets': s2, 'games': g2}
+                    if tb and len(aft) == 1 and 'points' in st:
+                        ca, cb = next(iter(aft))
+                        en['points'] = [str(ca), str(cb)]
             else:
                 en = {'serving': b.get('serving'), 'sets': list(b['sets']), 'games': list(b['games'])}
                 if len(aft) == 1 and 'points' in st:
@@ -719,12 +730,13 @@ def has_placeholder_names(req):
     return found
 
 
-def select_scored_stretches(engine, score_doc, max_clips=8, pad_before=3.5, pad_after=5.5):
-    """Pick the best non-overlapping highlight stretches strictly from proven-game rows in `score_doc`.
+def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_after=5.5):
+    """Pick the best non-overlapping highlight stretches strictly from live-updating proven-game rows in `score_doc`.
 
-    Avoids warm-up and unscored sets, ranks by rally duration plus high-leverage bonuses (set point,
-    tie-break, game-winning point, proven running points), caps per-game repetition, clamps each stretch
-    against adjacent points, and returns chronologically sorted `[[start_s, end_s], ...]`. Pure.
+    Avoids warm-up, unscored sets, and static score boxes (`before == after`), always prioritizes the set-winning
+    finale, ranks remaining points by rally duration plus high-leverage bonuses (tie-break, game-winning point,
+    proven running points), caps per-game repetition, clamps each stretch against adjacent points, and returns
+    chronologically sorted `[[start_s, end_s], ...]`. Pure.
     """
     if not engine or not score_doc:
         return []
@@ -744,7 +756,19 @@ def select_scored_stretches(engine, score_doc, max_clips=8, pad_before=3.5, pad_
         st = float(r['serve_t'])
         dt = float(r['dead_t'])
         rally_len = dt - st
-        if rally_len < 2.5:
+        games_b = tuple(bef.get('games') or (0, 0))
+        games_a = tuple(aft.get('games') or games_b)
+        sets_b = tuple(bef.get('sets') or (0, 0))
+        sets_a = tuple(aft.get('sets') or sets_b)
+        is_tb = (games_b == (6, 6))
+        is_set_pt = (sets_a != sets_b)
+        is_game_pt = (games_a != games_b)
+        has_pts = ('points' in bef)
+        visibly_changes = is_set_pt or is_game_pt or (has_pts and bef.get('points') != aft.get('points'))
+        if not visibly_changes:
+            continue
+        min_rally = 2.0 if is_set_pt else 4.0
+        if rally_len < min_rally:
             continue
         prev_dt = max((d for s, d in zip(eng_serves, eng_deads) if s < st - 0.5), default=None)
         next_st = min((s for s in eng_serves if s > st + 0.5), default=None)
@@ -754,26 +778,18 @@ def select_scored_stretches(engine, score_doc, max_clips=8, pad_before=3.5, pad_
         b = dt + float(pad_after)
         if next_st is not None:
             b = min(b, next_st - 0.8)
-        if b - a < 7.0:
+        if b - a < (6.0 if is_set_pt else 7.0):
             continue
-        games_b = tuple(bef.get('games') or (0, 0))
-        games_a = tuple(aft.get('games') or games_b)
-        sets_b = tuple(bef.get('sets') or (0, 0))
-        sets_a = tuple(aft.get('sets') or sets_b)
-        is_tb = (games_b == (6, 6))
-        is_set_pt = (sets_a != sets_b)
-        is_game_pt = (games_a != games_b)
-        has_pts = ('points' in bef)
 
         score = rally_len
         if is_set_pt:
-            score += 8.0
+            score += 100.0
         if is_tb and rally_len >= 5.0:
             score += 4.5
         if is_game_pt and rally_len >= 5.0:
             score += 3.0
         if has_pts:
-            score += 1.5
+            score += 2.0
         game_key = (sets_b, games_b)
         cands.append((score, rally_len, round(a, 2), round(b, 2), game_key, is_tb, is_set_pt))
 

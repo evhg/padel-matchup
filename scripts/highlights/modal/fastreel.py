@@ -259,9 +259,11 @@ def seed_serve_cache_from_points(points_path, cache_path, windows):
 
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
-    numbers, the track. No file: all on, and the request's track or "bounce". The player can change the file while the
-    reel is made, so it is read at the start and again before the music."""
+    numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else all on and "bounce". The player
+    can change the file while the reel is made, so it is read at the start and again before the music."""
     c = dict(CHOICES, music=req.get('music') or 'bounce')
+    for k in ('crowd', 'numbers'):
+        if isinstance(req.get(k), bool): c[k] = req[k]
     try: got = json.load(open(P['choices']))
     except (OSError, ValueError): got = {}
     if isinstance(got, dict):
@@ -727,7 +729,7 @@ def whole_film(P, W, M, R, req=None):
     elif req.get('prefer_scored_clips') and os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/score-sets.json'):
         eng_d = json.load(open(f'{M}/score-engine.json'))
         sc_d = json.load(open(f'{M}/score-sets.json'))
-        st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 8))
+        st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 6))
         if st_scored:
             plan = {'plan': 'scored', 'rallies': max(len(eng_d.get('points') or []), len(sc_d.get('points') or [])), 'stretches': st_scored}
     if not plan or plan.get('plan') not in ('longest', 'scored', 'request'):
