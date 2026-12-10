@@ -199,4 +199,22 @@ with tempfile.TemporaryDirectory() as td:
     pts_leg = json.load(open(os.path.join(mdir, 'points.json')))
     ok('score_box' not in pts_leg and 'won' not in pts_leg['points'][0], f'legacy claims not stripped: {pts_leg}')
 
+# 9. who_cache_valid skips redundant who.py only when state=='sure', matches are identical, and names-answer is not newer.
+with tempfile.TemporaryDirectory() as td_who:
+    m_req = {'matches': [{'code': 'M1', 'score': '6-7', 'title_a': 'Ana & Bo', 'title_b': 'Cy & Di'}]}
+    ok(fastreel.who_cache_valid(td_who, m_req) is False, 'empty dir must not hit who cache')
+    json.dump({'state': 'sure'}, open(os.path.join(td_who, 'who.json'), 'w'))
+    json.dump(m_req, open(os.path.join(td_who, 'request.json'), 'w'))
+    json.dump({'clips': []}, open(os.path.join(td_who, 'clips.json'), 'w'))
+    json.dump({}, open(os.path.join(td_who, 'ident-m1.json'), 'w'))
+    json.dump({}, open(os.path.join(td_who, 'match-1.json'), 'w'))
+    ok(fastreel.who_cache_valid(td_who, m_req) is True, 'matching sure state must hit who cache')
+    changed_req = {'matches': [{'code': 'M1', 'score': '6-7', 'title_a': 'New Name', 'title_b': 'Cy & Di'}]}
+    ok(fastreel.who_cache_valid(td_who, changed_req) is False, 'changed matches must invalidate who cache')
+    ans_f = os.path.join(td_who, 'names-answer.json')
+    json.dump({'names': {'0': '1'}}, open(ans_f, 'w'))
+    newer_t = os.path.getmtime(os.path.join(td_who, 'who.json')) + 5.0
+    os.utime(ans_f, (newer_t, newer_t))
+    ok(fastreel.who_cache_valid(td_who, m_req, ans_f) is False, 'newer names-answer must invalidate who cache')
+
 print(f'ok {checks} checks')

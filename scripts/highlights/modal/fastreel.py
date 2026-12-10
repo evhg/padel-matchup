@@ -257,6 +257,36 @@ def seed_serve_cache_from_points(points_path, cache_path, windows):
     return added
 
 
+def who_cache_valid(match_dir, req, answer_path=''):
+    """True when `who.py` already completed (`state == 'sure'`) for the exact same matches and answer file.
+
+    Skipping redundant `who.py` preserves `ident-m*.json` mtimes so cached score-only or music-only re-renders
+    skip `follow` (~8 min) and `openings` (~3.5 min). Pure filesystem check."""
+    who_p = os.path.join(match_dir, 'who.json')
+    req_p = os.path.join(match_dir, 'request.json')
+    clips_p = os.path.join(match_dir, 'clips.json')
+    if not (os.path.isfile(who_p) and os.path.isfile(req_p) and os.path.isfile(clips_p)):
+        return False
+    try:
+        who = json.load(open(who_p))
+        old_req = json.load(open(req_p))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(who, dict) or who.get('state') != 'sure':
+        return False
+    if not isinstance(old_req, dict) or old_req.get('matches') != (req or {}).get('matches'):
+        return False
+    nm = len((req or {}).get('matches') or [])
+    if nm < 1:
+        return False
+    for i in range(1, nm + 1):
+        if not (os.path.isfile(os.path.join(match_dir, f'ident-m{i}.json')) and os.path.isfile(os.path.join(match_dir, f'match-{i}.json'))):
+            return False
+    if answer_path and os.path.isfile(answer_path) and os.path.getmtime(answer_path) > os.path.getmtime(who_p):
+        return False
+    return True
+
+
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
     numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else all on and "bounce". The player
@@ -825,8 +855,13 @@ def run_make(req):
 
     # 2. players
     a = time.time(); ans = P['answer'] if os.path.exists(P['answer']) else ''
-    w = players.remote(W, req, ans); print(w['log'], flush=True); clock['players'] = round(time.time() - a); clock['players_parts'] = w['times']
-    vol.reload()
+    if who_cache_valid(M, req, ans):
+        w = {'who': json.load(open(f'{M}/who.json')), 'times': {'cached': True}, 'log': 'who cached'}
+        print('who cached: skipping players/who.py', flush=True)
+    else:
+        w = players.remote(W, req, ans); print(w['log'], flush=True)
+        vol.reload()
+    clock['players'] = round(time.time() - a); clock['players_parts'] = w['times']
     if w['who']['state'] != 'sure':
         up = req.get('upload') or 'test'; d = f"{P['reels']}/{up}"; os.makedirs(d, exist_ok=True)
         for f in os.listdir(f'{M}/names'): sh(['cp', f'{M}/names/{f}', f'{d}/{f}'])
@@ -838,7 +873,17 @@ def run_make(req):
 
     # 3. follow, with the openings beside it
     a = time.time()
-    ops = openings.spawn(W, ','.join(str(m) for m in range(1, nm + 1) if any(c['match'] == m for c in C)), scale, req.get('grade', 'glass'))
+    need_openings = [
+        m for m in range(1, nm + 1)
+        if any(c['match'] == m for c in C)
+        and not (
+            os.path.exists(f'{M}/versus-m{m}-wide.mp4')
+            and os.path.exists(f'{M}/versus-m{m}-tall.mp4')
+            and os.path.getmtime(f'{M}/versus-m{m}-wide.mp4') >= os.path.getmtime(f'{M}/match-{m}.json')
+            and os.path.getmtime(f'{M}/versus-m{m}-tall.mp4') >= os.path.getmtime(f'{M}/match-{m}.json')
+        )
+    ]
+    ops = openings.spawn(W, ','.join(str(m) for m in need_openings), scale, req.get('grade', 'glass')) if need_openings else None
     jobs = [(W, n, c['a'], c['b'], c['match']) for n, c in enumerate(C)
             if not os.path.exists(f'{M}/tracks/c{n}.json') or os.path.getmtime(f'{M}/tracks/c{n}.json') < os.path.getmtime(f"{M}/ident-m{c['match']}.json")]
     balls = [ball.spawn((W, n, c['a'], c['b'])) for n, c in enumerate(C) if not os.path.exists(f'{M}/ball/c{n}.npz')]
@@ -897,9 +942,13 @@ def run_make(req):
     heart = bool(P.get('up')) and os.path.exists(f"{P['up']}/hr.json")
     gaps = missing.missing_of(whole, score, json.load(open(f'{M}/points.json')), C, heart, clock.get('court'))
     clock['missing'] = gaps; print('missing', gaps, flush=True)
-    op = ops.get(); clock['portraits'] = op['portraits']; print('\n'.join(op['log']), flush=True)
-    for o in op['openings']: print('opening', o, flush=True)     # reel_points.py puts the opening in only when its files are there
-    vol.reload(); clock['opening_wait'] = round(time.time() - a)
+    if ops is not None:
+        op = ops.get(); clock['portraits'] = op['portraits']; print('\n'.join(op['log']), flush=True)
+        for o in op['openings']: print('opening', o, flush=True)     # reel_points.py puts the opening in only when its files are there
+        vol.reload()
+    else:
+        clock['portraits'] = 0; print('openings cached: skipping portrait/opening render', flush=True)
+    clock['opening_wait'] = round(time.time() - a)
     segs = []
     for tall in (False, True):
         e = dict(env, SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', COUNTER='0', **({'TALL': '1', 'TALL_FOLLOW': '1'} if tall else {}))
