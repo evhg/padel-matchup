@@ -117,6 +117,7 @@ finally:
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fastreel.py')).read()
 ok('reel.json.tmp' in src and "ans_path + '.tmp'" in src, 'atomic writes missing from fastreel.py')
 ok('score_bridge.snap_serves_from_engine(' in src and 'apply_whole_film_score(' in src, 'score_bridge wiring missing from fastreel.py')
+ok('score_bridge.select_scored_stretches(' in src and 'score_bridge.has_placeholder_names(' in src, 'scored stretches or placeholder guard missing from fastreel.py')
 
 # 8. Dry run with publish_private routes reels to /vol/reels and seed_score_dir copies score artifacts safely.
 p_priv = fastreel.paths({'dry': True, 'publish_private': True, 'out': 'test/proto', 'video': 'match6/video.mov'})

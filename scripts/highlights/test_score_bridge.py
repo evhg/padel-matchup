@@ -232,4 +232,24 @@ pts_late = [{'id': 'c0', 'serve_t': 12.5, 'start_t': 11.0, 'last_t': 15.5}]  # f
 snapped_late, rem_late = sb.snap_serves_from_engine(pts_late, eng_v8, stretches_v8, film_v8, tol=4.0)
 check(snapped_late == ['c0'] and rem_late == [] and pts_late[0]['serve_t'] == 5.0 and pts_late[0]['serve_source'] == 'score_engine', (snapped_late, pts_late))
 
+# 11. refine_fastreel_points drops warm-up clips occurring strictly before score-engine.json's first real serve!
+eng_warm = {'ok': True, 'points': [{'serve_t': 760.5, 'dead_t': 774.0, 'set': 1, 'won': 1}]}
+pts_warm = {'points': [
+    {'id': 'c0', 'start_t': 2.0, 'serve_t': 4.0, 'last_t': 18.0, 'dead_t': 18.8, 'end': 23.0, 'hits': [4.0, 6.0, 8.0, 10.0, 12.0, 18.0]},
+    {'id': 'c1', 'start_t': 27.0, 'serve_t': 29.0, 'last_t': 41.0, 'dead_t': 41.8, 'end': 46.0, 'hits': [29.0, 31.0, 33.0, 35.0, 37.0, 41.0]},
+]}
+ref_w = sb.refine_fastreel_points(pts_warm, engine=eng_warm, stretches=[[0.0, 25.0], [25.0, 50.0]], film=[[280.0, 305.0], [755.0, 780.0]])
+check(ref_w['filtered_warmup'] == 1 and ref_w['after'] == 1 and pts_warm['points'][0]['id'] == 'c1', (ref_w, pts_warm))
+
+# 12. select_scored_stretches picks strictly proven-game rows (skipping sets-only games), non-overlapping & chronological.
+st_picked = sb.select_scored_stretches(eng_suffix, built_suf['score_doc'], max_clips=4)
+check(len(st_picked) == 4 and all(a < b for a, b in st_picked), st_picked)
+check(all(st_picked[i][1] < st_picked[i + 1][0] for i in range(len(st_picked) - 1)), st_picked)
+# All picked stretches must be inside the proven suffix (games 3..5 start at t=460.0), never weak games 0..2!
+check(all(a >= 450.0 for a, _ in st_picked), st_picked)
+
+# 13. has_placeholder_names catches dummy shirt-color / Pair A labels while passing real names.
+check(sb.has_placeholder_names({'matches': [{'title_a': 'Pair A', 'title_b': 'Ana & Bo', 'players': [{'name': 'White'}, {'name': 'Ana'}]}]}) == ['Pair A', 'White'], 'placeholder detection failed')
+check(sb.has_placeholder_names({'matches': [{'title_a': 'Ana & Bo', 'title_b': 'Cy & Di', 'players': [{'name': 'Ana'}, {'name': 'Bo'}]}]}) == [], 'real names flagged as placeholders')
+
 print('ok', CHECKS, 'checks')
