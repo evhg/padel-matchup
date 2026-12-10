@@ -405,6 +405,19 @@ def key_reaction(tr, near, notes, end, names=None):
     return None
 
 
+def engine_timing_fallback(a, b, hs, eng_pt):
+    """Clip-time `(serve, last, dead, hits)` anchored to a proven score-engine point inside `[a, b]`. Pure."""
+    serve = round(max(a + 0.05, float(eng_pt['serve_t'])), 2)
+    dead = round(min(b - 0.3, float(eng_pt['dead_t'])), 2)
+    if dead <= serve + 0.15:
+        dead = round(min(b - 0.1, serve + 0.5), 2)
+    last = round(max(serve + 0.5, min(float(eng_pt.get('last_t') or (dead - 0.75)), dead - 0.25)), 2)
+    if last > dead:
+        last = dead
+    r = [h for h in (hs or []) if serve - 0.3 <= h[0] <= dead + 0.01]
+    return serve, last, dead, r
+
+
 def main():
     video, reqf, outf = sys.argv[1:4]
     Z = os.environ['HL_HOME']; M = f'{Z}/match'
@@ -417,40 +430,70 @@ def main():
     # the 4K key of a person or a model (5 December 2026): each clip's played serve, dead ball, end and reactions, on the
     # clip clock; it decides the clip's limits, its title and its close look (ROADMAP item 5, the owner's review)
     KEY = json.load(open(f'{M}/key-points.json')) if os.path.exists(f'{M}/key-points.json') else None
+    SC_ENG = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
+    SC_SETS = json.load(open(f'{M}/score-sets.json')) if os.path.exists(f'{M}/score-sets.json') else None
+    ST_LIST = (json.load(open(f'{M}/stretches.json')).get('stretches') or []) if os.path.exists(f'{M}/stretches.json') else []
+    FLM_LIST = (json.load(open(f'{Z}/film.json')).get('clips') or []) if os.path.exists(f'{Z}/film.json') else []
+    sb = None
+    if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import score_bridge as sb
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
     pts, cands = [], []
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)
     for n, c in enumerate(C):
         a, b = c['a'], c['b']; trf = f'{M}/tracks/c{n}.json'
+        eng_pt = sb.engine_point_for_clip(n, ST_LIST, FLM_LIST, SC_ENG, SC_SETS) if sb else None
         hs = hits_of(x, a + 0.05, b - 0.05); sl = rally(hs)
-        if not sl:      # no rally in the sound: not a point (25 November 2026, a clip of players who walk about)
-            print(f'c{n} has no rally: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
-        serve, last = sl
-        serve = after_idle(ball_spans(f'{M}/ball/c{n}.npz', a), serve, last)
-        if os.path.exists(trf):
-            # a serve from the camera end well after the sound's first hit: what came before it was not play (25 November
-            # 2026: 10 s of a ball fetched from the back glass and juggled, which the phone hears as hits and the ball
-            # finder sees as flights). Within 2.5 s of the sound's serve it is the same serve, or the return.
-            from court import NET_FOOT_Y
-            ps = pose_serve(json.load(open(trf)), c['near'], serve + 2.5, min(last - 4.0, serve + 15.0), NET_FOOT_Y)
-            if ps:
-                print(f'c{n}: the serve from the pose at {ps} (the sound said {serve})'); serve = ps
-        r = [h for h in hs if serve - 0.01 <= h[0] <= last + 0.01]
-        if len(r) < 2 or last - serve < 2.0:
-            print(f'c{n} has no rally after the wait: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
-        dead = round(min(last + 0.75, b - 0.3), 2)
+        used_eng = False
+        if not sl:      # no rally in the sound: fall back to a proven engine point if one lives in this clip
+            if eng_pt:
+                serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                print(f'c{n}: short/quiet proven point anchored to engine ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
+            else:
+                print(f'c{n} has no rally: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
+        else:
+            serve, last = sl
+            serve = after_idle(ball_spans(f'{M}/ball/c{n}.npz', a), serve, last)
+            if os.path.exists(trf):
+                # a serve from the camera end well after the sound's first hit: what came before it was not play (25 November
+                # 2026: 10 s of a ball fetched from the back glass and juggled, which the phone hears as hits and the ball
+                # finder sees as flights). Within 2.5 s of the sound's serve it is the same serve, or the return.
+                from court import NET_FOOT_Y
+                ps = pose_serve(json.load(open(trf)), c['near'], serve + 2.5, min(last - 4.0, serve + 15.0), NET_FOOT_Y)
+                if ps:
+                    print(f'c{n}: the serve from the pose at {ps} (the sound said {serve})'); serve = ps
+            r = [h for h in hs if serve - 0.01 <= h[0] <= last + 0.01]
+            if len(r) < 2 or last - serve < 2.0:
+                if eng_pt:
+                    serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                    print(f'c{n}: short proven point anchored to engine ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
+                else:
+                    print(f'c{n} has no rally after the wait: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
+            elif eng_pt and eng_pt.get('set_point') and abs(serve - eng_pt['serve_t']) > 2.5:
+                serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                print(f'c{n}: set-winning point anchored to engine ({serve}-{dead})')
+            else:
+                dead = round(min(last + 0.75, b - 0.3), 2)
         start = max(a + 0.05, serve - 1.5)
         oc = on_court(cc, serve, dead)
         spans = ball_spans(f'{M}/ball/c{n}.npz', a)
         why = not_a_point(oc, None if spans is None else [x for x, _ in spans if serve - 0.5 <= x <= dead], serve, dead)
         if why:
-            # every clip is a point (the v8 table): not a break that the sound heard as hits
-            print(f'c{n} is not a point ({why}, {oc}): left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
+            if eng_pt and not (why == 'half_empty' and oc and oc.get('both', 1.0) < 0.25):
+                serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                start = max(a + 0.05, serve - 1.5)
+                oc = on_court(cc, serve, dead)
+                print(f'c{n}: kept proven point despite {why} ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
+            else:
+                # every clip is a point (the v8 table): not a break that the sound heard as hits
+                print(f'c{n} is not a point ({why}, {oc}): left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
         if os.path.exists(trf):
             tr_ = json.load(open(trf))
             # the boxes see everyone on the court, the tracker only the players it could name (27 November 2026: a
             # 40 s rally with all four players left out, because the tracker had named the near pair wrongly)
-            if held_share(tr_, c['near'], serve, dead) < 0.25 and not (oc and oc['three'] >= ON_COURT_KEEP):
+            keep_set_pt = bool(eng_pt and eng_pt.get('set_point') and (not oc or oc.get('both', 1.0) >= 0.4))
+            if not keep_set_pt and held_share(tr_, c['near'], serve, dead) < 0.25 and not (oc and oc['three'] >= ON_COURT_KEEP):
                 # the near pair is out of the picture for most of the rally (25 November 2026: legs at the bottom
                 # edge and an empty court; the good clips held the pair 42 to 50% of each rally, this one 14%)
                 print(f'c{n} shows its players too little: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'out_of_frame'}); continue
@@ -458,13 +501,18 @@ def main():
             # serves while the near pair waits under the phone is play (27 November 2026: the clip began 2.7 s after
             # such a serve, at the first near player)
             seen = [x for x in (first_seen(tr_, c['near'], a, dead), first_on_court(cc, a, dead)) if x is not None]
-            start = max(start, min(seen) - 0.3)
-        start = round(min(start, dead - 4.0), 2)
+            if seen:
+                start = max(start, min(seen) - 0.3)
+        start = round(max(a + 0.05, min(start, dead - 4.0)), 2)
         end = round(min(b - 0.05, dead + 5.0), 2)
         p = {'id': f'c{n}', 'match': f'{M}/match-{c["match"]}.json', 'start_t': start, 'serve_t': round(serve, 2), 'last_t': round(last, 2), 'dead_t': dead,
              'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': rally_title([h[0] for h in r]),
              'sub': (f"Match {WORDS[c['match'] - 1] if c['match'] <= len(WORDS) else c['match']}" if multi else f'Point {n + 1}'), 'hits': [h[0] for h in r],
              'names_sure': c.get('names_sure', True)}
+        if eng_pt and eng_pt.get('set_point'):
+            p['set_point'] = True
+            if not p.get('title'):
+                p['title'] = 'Set point'
         k = (KEY or {}).get(f'c{n}')
         if k:       # one clip, one point: from the played serve to the dead ball, cut before the next point
             serve, dead = k['serve_t'], k['dead_t']
@@ -496,9 +544,9 @@ def main():
                     cands.append((wrist_speed(tr, who, t_) * (1 + lvl / 20), n, who, t_))
     # the full reel keeps its longest points (the owner, 27 November 2026: "the clips should focus on the longest
     # rallies"). film_plan.js "longest" plans more stretches than the reel needs, because a third of a busy hall's
-    # "rallies" are not points: the checks above leave those out, and here the shorter points go.
+    # "rallies" are not points: the checks above leave those out, and here the shorter points go (never a set point).
     if REQ.get('whole'):
-        kept = sorted((p for p in pts if p is not None), key=lambda p: p['last_t'] - p['serve_t'], reverse=True)
+        kept = sorted((p for p in pts if p is not None), key=lambda p: (bool(p.get('set_point')), p['last_t'] - p['serve_t']), reverse=True)
         for p in kept[WHOLE_KEEP:]:
             pts[int(p['id'][1:])] = None; left.append({'id': p['id'], 'why': 'shorter'})
             print(f"{p['id']} is shorter than the {WHOLE_KEEP} longest points: left out")

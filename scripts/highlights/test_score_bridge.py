@@ -260,4 +260,38 @@ check(sb.select_scored_stretches(eng_suffix, static_doc, max_clips=4) == [], 'st
 check(sb.has_placeholder_names({'matches': [{'title_a': 'Pair A', 'title_b': 'Ana & Bo', 'players': [{'name': 'White'}, {'name': 'Ana'}]}]}) == ['Pair A', 'White'], 'placeholder detection failed')
 check(sb.has_placeholder_names({'matches': [{'title_a': 'Ana & Bo', 'title_b': 'Cy & Di', 'players': [{'name': 'Ana'}, {'name': 'Bo'}]}]}) == [], 'real names flagged as placeholders')
 
+# 14. engine_point_for_clip maps a short 2.03 s set-winning tie-break point into clip time with set_point=True.
+st_tb = [[0.0, 20.0], [20.0, 31.03]]
+flm_tb = [[3600.0, 3620.0], [3667.47, 3678.5]]
+sc_tb = {
+    'points': [
+        {
+            'serve_t': 3605.0, 'dead_t': 3616.0, 'sure': True, 'won': 0,
+            'before': {'sets': [0, 0], 'games': [6, 6], 'points': ['6', '6']},
+            'after': {'sets': [0, 0], 'games': [6, 6], 'points': ['7', '6']},
+        },
+        {
+            'serve_t': 3670.97, 'dead_t': 3673.0, 'sure': True, 'won': 1,
+            'before': {'sets': [0, 0], 'games': [6, 6], 'points': ['7', '8']},
+            'after': {'sets': [0, 1], 'games': [6, 7], 'points': ['7', '9']},
+        },
+    ],
+}
+ep_fin = sb.engine_point_for_clip(1, st_tb, flm_tb, engine=None, score_doc=sc_tb)
+check(ep_fin is not None and ep_fin['set_point'] is True and abs(ep_fin['serve_t'] - 23.5) < 0.02 and abs(ep_fin['dead_t'] - 25.53) < 0.02, ep_fin)
+ep_reg = sb.engine_point_for_clip(0, st_tb, flm_tb, engine=None, score_doc=sc_tb)
+check(ep_reg is not None and ep_reg['set_point'] is False and abs(ep_reg['serve_t'] - 5.0) < 0.02, ep_reg)
+check(sb.engine_point_for_clip(5, st_tb, flm_tb, engine=None, score_doc=sc_tb) is None, 'out-of-range clip returns None')
+
+# 15. refine_fastreel_points keeps a 2.03 s set-winning tie-break point (exempt from filtered_short_errors and max_clips cap).
+pts_tb = {
+    'points': [
+        {'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 15.25, 'dead_t': 16.0, 'end': 19.5, 'hits': [5.0, 7.0, 9.0, 11.0, 13.0, 15.25]},
+        {'id': 'c1', 'start_t': 22.0, 'serve_t': 23.5, 'last_t': 24.78, 'dead_t': 25.53, 'end': 30.5, 'hits': [23.5], 'title': 'Set point'},
+    ],
+}
+ref_tb = sb.refine_fastreel_points(pts_tb, stretches=st_tb, film=flm_tb, score_doc=sc_tb, max_clips=1)
+check(ref_tb['filtered_short_errors'] == 0 and ref_tb['after'] == 1, ref_tb)
+check(pts_tb['points'][0]['id'] == 'c1' and pts_tb['points'][0].get('set_point') is True, pts_tb['points'])
+
 print('ok', CHECKS, 'checks')
