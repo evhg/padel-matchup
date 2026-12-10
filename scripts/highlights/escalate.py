@@ -690,7 +690,7 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
                 if k in esc and esc[k] is not None:
                     bp[k] = esc[k]
             applied += 1
-        elif allow_demote and esc_w is None and esc.get('sure') == 'low' and esc.get('provider') and not esc.get('failures'):
+        elif allow_demote and bp.get('escalated') and esc_w is None and esc.get('sure') == 'low' and esc.get('provider') and not esc.get('failures'):
             bp['first_pass_winner'] = base_w
             bp['first_pass_confidence'] = bp.get('confidence')
             bp['winner'] = None

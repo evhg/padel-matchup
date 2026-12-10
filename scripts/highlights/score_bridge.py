@@ -226,8 +226,10 @@ def build_scorebox_file(
 
     pairs = list(pairs_override) if pairs_override else list(rows_doc['pairs'])
     allowed_point_ts = set(tier.get('points') or [])
+    proven_game_ts = set(tier.get('proven_games') or [])
+    full_games = bool(tier.get('games'))
 
-    if not tier.get('games'):
+    if not full_games and not proven_game_ts:
         # Honest sets-only tier: never display uncertain game or point counts.
         sets_rows = []
         for r in rows_doc['points']:
@@ -248,10 +250,20 @@ def build_scorebox_file(
         }
         return {'tier': tier, 'level': 'sets', 'score_doc': doc, 'points_shown': 0}
 
-    # Full games + proven running point scores tier.
+    # Full games + proven running point scores for mathematically proven cumulative games; sets-only elsewhere.
     gated_rows = []
     shown = 0
     for r in rows_doc['points']:
+        if not full_games and r['serve_t'] not in proven_game_ts:
+            gated_rows.append({
+                'serve_t': r['serve_t'],
+                'dead_t': r.get('dead_t'),
+                'won': None,
+                'sure': True,
+                'before': {'serving': None, 'sets': list(r['before']['sets'])},
+                'after': {'serving': None, 'sets': list(r['after']['sets'])},
+            })
+            continue
         bef = {'serving': r['before'].get('serving'), 'sets': list(r['before']['sets']), 'games': list(r['before']['games'])}
         aft = {'serving': r['after'].get('serving'), 'sets': list(r['after']['sets']), 'games': list(r['after']['games'])}
         if r['serve_t'] in allowed_point_ts and 'points' in r['before']:
@@ -441,9 +453,10 @@ def prepare_fastreel_score(
 
     clip_tier = dict(tier, winners=clip_winners)
     stripped = honest.strip(pts, clip_tier)
-    # Keep score_box flag when sets-only tier is active (honest.strip drops score_box when tier['games'] is False).
-    if level == 'sets':
+    # Keep score_box flag when score_doc is active (sets-only or proven cumulative games/points); card stays gated on full tier['games'].
+    if score_doc:
         pts['score_box'] = True
+        stripped = [s for s in stripped if s != 'score_box']
 
     return {
         'score': {

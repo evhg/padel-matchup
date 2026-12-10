@@ -93,6 +93,23 @@ def tiers(scores, found, engine=None, rows=None, detector=None, sure=SURE):
     def sure_game(g): return all('game_margin' in r and (r['game_margin'] is None or r['game_margin'] >= GAME_SURE) for r in g['points'])
     in_sure = {r['serve_t'] for g in G if sure_game(g) for r in g['points'] if r.get('serve_t') is not None}
     n_sure = sum(1 for g in G if sure_game(g))
+    # Prefix-or-suffix invariance (owner decision, 10 Dec 2026): within each set, a sure game's cumulative
+    # game score is mathematically invariant iff every game before it is sure (forward from 0-0) OR every game
+    # after it is sure (backward from the typed final set score). Sandwiched games stay sets-only.
+    by_set = []
+    for g in G:
+        s_no = g.get('set')
+        if not by_set or by_set[-1][0] != s_no:
+            by_set.append((s_no, []))
+        by_set[-1][1].append(g)
+    in_proven_cum = set()
+    for _, sg in by_set:
+        flags = [sure_game(g) for g in sg]
+        for k, g in enumerate(sg):
+            if flags[k] and (all(flags[:k]) or all(flags[k + 1:])):
+                for r in g['points']:
+                    if r.get('serve_t') is not None:
+                        in_proven_cum.add(r['serve_t'])
     won = {r['serve_t']: r['won'] for r in engine.get('points', []) if r.get('serve_t') is not None and not r.get('unseen')}
     sure_det = {t: w for t, (w, c) in (detector or {}).items() if c >= sure and won.get(t) == w}
     # what the count forces alone is "forced"; what it forces only with the sure winners of the detector rests on them.
@@ -103,9 +120,9 @@ def tiers(scores, found, engine=None, rows=None, detector=None, sure=SURE):
         if t in in_sure: winners.setdefault(t, [w, 'detector'])
     for t, w in stats.forced(engine, sure=person).items():
         if t in in_sure: winners[t] = [w, 'forced']
-    shown = sorted(r['serve_t'] for r in (rows or {}).get('points', []) if 'points' in (r.get('before') or {}) and r['serve_t'] in in_sure)
-    return {'sets': True, 'games': n_sure == len(G), 'sure_games': [n_sure, len(G)], 'why': None, 'need': need,
-            'points': shown, 'winners': winners}
+    shown = sorted(r['serve_t'] for r in (rows or {}).get('points', []) if 'points' in (r.get('before') or {}) and r['serve_t'] in in_proven_cum)
+    return {'sets': True, 'games': n_sure == len(G), 'sure_games': [n_sure, len(G)], 'proven_games': sorted(in_proven_cum),
+            'why': None, 'need': need, 'points': shown, 'winners': winners}
 
 
 def strip(points, tier=None):
