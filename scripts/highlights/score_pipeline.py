@@ -49,12 +49,22 @@ def _recount_engine(work_dir, typed_score, hl_dir, python=None):
     return 'done'
 
 
-def _load_rallies(work_dir):
-    fp = runner._read_json(os.path.join(work_dir, 'film-plan.json'), {})
-    if isinstance(fp, dict) and isinstance(fp.get('stretches'), list):
-        return fp['stretches']
-    ral = runner._read_json(os.path.join(work_dir, 'rallies.json'), [])
-    return ral if isinstance(ral, list) else (ral.get('rallies') if isinstance(ral, dict) else [])
+def _load_rallies(work_dir, video=None):
+    dirs = [work_dir]
+    if video:
+        vdir = os.path.dirname(os.path.abspath(video))
+        if vdir and vdir not in dirs:
+            dirs.append(vdir)
+    for d in dirs:
+        for fn in ('sound-runs.json', 'rallies.json', 'film-plan.json'):
+            doc = runner._read_json(os.path.join(d, fn))
+            if isinstance(doc, list) and doc:
+                return doc
+            if isinstance(doc, dict):
+                for key in ('runs', 'rallies', 'stretches'):
+                    if isinstance(doc.get(key), list) and doc[key]:
+                        return doc[key]
+    return []
 
 
 def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0, batch_size=4):
@@ -159,7 +169,7 @@ def _load_prior_tried_ts(work_dir):
 
 
 def _parse_only_ts(raw):
-    """Parse optional comma-separated string or iterable of serve_t floats, deduplicated in order."""
+    """Parse comma-separated `serve_t` or `serve_t:dead_t` entries into `[(serve_t, dead_t|None)]`, deduplicated."""
     if raw is None or raw == '':
         return []
     parts = [s.strip() for s in raw.split(',')] if isinstance(raw, str) else list(raw)
@@ -167,20 +177,28 @@ def _parse_only_ts(raw):
     for item in parts:
         if item == '' or item is None:
             continue
-        t = float(item)
-        if all(abs(t - prev) > 0.01 for prev in out):
-            out.append(t)
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            t, dead = float(item[0]), (float(item[1]) if item[1] is not None else None)
+        elif isinstance(item, str) and ':' in item:
+            a, b = item.split(':', 1)
+            t, dead = float(a.strip()), float(b.strip())
+        else:
+            t, dead = float(item), None
+        if all(abs(t - prev[0]) > 0.01 for prev in out):
+            out.append((t, dead))
     return out
 
 
 def _plan_only_ts(targets, rows, engine=None, tol=1.0):
-    """Build a single-batch escalation plan containing only the requested serve_t points."""
+    """Build a single-batch escalation plan containing only the requested serve_t points (supporting unseen `st:dt`)."""
     eng_pts = (engine or {}).get('points') or []
+    rows_out = [dict(r) for r in (rows or [])]
+    inserted = 0
     selected = []
-    for t in targets:
+    for t, explicit_dead in targets:
         base = None
         best_bd = tol + 1.0
-        for r in rows or []:
+        for r in rows_out:
             st = r.get('serve_t')
             if st is None:
                 continue
@@ -188,6 +206,16 @@ def _plan_only_ts(targets, rows, engine=None, tol=1.0):
             if d <= tol and d < best_bd:
                 best_bd = d
                 base = r
+        if base is None and explicit_dead is not None and engine is not None:
+            try:
+                import pass1_extract as pe
+                rec = pe.recover_unseen_from_runs(rows_out, engine=engine, runs=[(t, explicit_dead)])
+                if rec['recovered_unseen'] > 0:
+                    rows_out = rec['points']
+                    inserted += rec['recovered_unseen']
+                    base = next((r for r in rows_out if r.get('serve_t') is not None and abs(float(r['serve_t']) - t) <= tol), None)
+            except ImportError:
+                pass
         eng = None
         best_ed = tol + 1.0
         for r in eng_pts:
@@ -199,7 +227,10 @@ def _plan_only_ts(targets, rows, engine=None, tol=1.0):
                 best_ed = d
                 eng = r
         st = float(base['serve_t']) if base is not None else (float(eng['serve_t']) if eng is not None else float(t))
-        dead = (base.get('dead_t') if base and base.get('dead_t') is not None else (eng.get('dead_t') if eng else None))
+        dead = (
+            base.get('dead_t') if base and base.get('dead_t') is not None
+            else (eng.get('dead_t') if eng and eng.get('dead_t') is not None else explicit_dead)
+        )
         near = (base.get('near_pair') if base and base.get('near_pair') is not None else (eng.get('near_pair') if eng else None))
         selected.append({
             'serve_t': st,
@@ -211,14 +242,15 @@ def _plan_only_ts(targets, rows, engine=None, tol=1.0):
             'game_margin': eng.get('game_margin') if eng else None,
         })
     unit = float(escalate.DEFAULT_ESCALATE_COST_USD)
-    return {
+    plan = {
         'candidates': len(selected),
         'selected': selected,
         'deferred': 0,
         'cost_per_point': unit,
         'estimated_cost_usd': round(len(selected) * unit, 4),
-        'only_ts': [float(t) for t in targets],
+        'only_ts': [float(t) for t, _ in targets],
     }
+    return plan, rows_out, inserted
 
 
 def run_two_wave_escalation(
@@ -261,17 +293,22 @@ def run_two_wave_escalation(
     ident_doc = runner._read_json(os.path.join(work_dir, 'ident.json'))
     rows = runner._extract_list(runner._read_json(os.path.join(work_dir, 'reader-points.json'), []), 'points', 'results', 'rows')
 
-    # Step 0: Zero-API pre-pass repair (END_SWAP near_pair propagation + measured dead_t backfill).
+    # Step 0: Zero-API pre-pass repair (END_SWAP near_pair propagation + measured dead_t backfill + unseen recovery).
     np_res = p1.fill_near_pair(rows, engine=engine_doc, ident=ident_doc)
     rows = np_res['points']
     dead_filled = 0
+    recovered_unseen = 0
     try:
         import pass1_extract as pe
-        rallies = _load_rallies(work_dir)
+        rallies = _load_rallies(work_dir, video=video)
         if rallies:
             bf = pe.backfill_dead_t(rows, rallies=rallies)
             rows = bf['points']
             dead_filled = bf['filled_dead_t']
+            if engine_doc:
+                ru = pe.recover_unseen_from_runs(rows, engine=engine_doc, runs=rallies)
+                rows = ru['points']
+                recovered_unseen = ru['recovered_unseen']
     except ImportError:
         pass
 
@@ -280,6 +317,7 @@ def run_two_wave_escalation(
         'filled_parity': np_res['filled_parity'],
         'still_missing_near_pair': np_res['still_missing'],
         'filled_dead_t': dead_filled,
+        'recovered_unseen': recovered_unseen,
     }
 
     # Reserve Modal compute inside total $2.00 cap so API + compute stays <= budget_usd.
@@ -302,7 +340,9 @@ def run_two_wave_escalation(
     targets = _parse_only_ts(only_ts)
     full_plan = first['bundle']['escalation_plan']
     if targets:
-        wave1_plan = _plan_only_ts(targets, rows, engine=engine_doc)
+        wave1_plan, rows, only_inserted = _plan_only_ts(targets, rows, engine=engine_doc)
+        if only_inserted:
+            prepass['recovered_unseen'] += only_inserted
     else:
         w1_mode = 'bottleneck' if wave_mode == 'adaptive' else ('full' if wave_mode == 'full' else 'deciders')
         wave1_plan = _plan_wave(engine_doc, api_left, mode=w1_mode, exclude_ts=prior_tried or None, batch_size=batch_size) if engine_doc else full_plan
@@ -343,7 +383,7 @@ def run_two_wave_escalation(
             'first_pass': first['summary'],
         }
         if targets:
-            out_dry['only_ts'] = targets
+            out_dry['only_ts'] = [float(t) for t, _ in targets]
             out_dry['targets'] = [
                 {'serve_t': j['serve_t'], 'dead_t': j['dead_t'], 'near_pair': j['near_pair']}
                 for j in jobs_w1
@@ -358,8 +398,8 @@ def run_two_wave_escalation(
             ]
         return out_dry
 
-    # Paid run: persist pre-pass near_pair/dead_t repairs before Wave 1.
-    if prepass['filled_ident'] + prepass['filled_parity'] + prepass['filled_dead_t'] > 0:
+    # Paid run: persist pre-pass near_pair/dead_t/unseen repairs before Wave 1.
+    if prepass['filled_ident'] + prepass['filled_parity'] + prepass['filled_dead_t'] + prepass['recovered_unseen'] > 0:
         runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
 
     # Wave 1 execution.
@@ -367,7 +407,7 @@ def run_two_wave_escalation(
     merged1 = escalate.merge_escalations(rows, res1['rows'], allow_demote=bool(targets))
     rows = merged1['points']
     runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
-    recount1 = _recount_engine(work_dir, typed, hl, python=python) if res1['read'] > 0 or prepass['filled_parity'] > 0 else 'skipped'
+    recount1 = _recount_engine(work_dir, typed, hl, python=python) if res1['read'] > 0 or prepass['filled_parity'] > 0 or prepass['recovered_unseen'] > 0 else 'skipped'
 
     spent_total = float(res1['spent_usd'])
     all_esc_rows = list(res1['rows'])

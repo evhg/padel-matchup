@@ -78,5 +78,6 @@ ok('import ball_far' in src and 'scipy==1.17.1' in src and 'ball=ball_text' in s
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
 ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')
 ok("only_ts: str = ''" in src and 'only_ts=only_ts or None' in src, 'only_ts wiring missing')
+ok('reserve_usd: float = 0.15' in src and 'reserve: float = 0.15' in src, 'reserve CLI wiring missing')
 
 print(f'ok {checks} checks')

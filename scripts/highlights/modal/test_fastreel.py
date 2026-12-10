@@ -148,6 +148,17 @@ with tempfile.TemporaryDirectory() as td_seed:
     ok(c1 == 0 and calls == [2] and round(sum(v['cost'] for v in g1.values()), 3) == 0.11, (g1, c1, calls))
     g2, c2 = fastreel.cached_serve_reads(cache_p, j_list, fake_map)
     ok(c2 == 2 and calls == [2] and sum(v['cost'] for v in g2.values()) == 0.0 and g2['c0']['result']['serve_t'] == 12.5, (g2, c2, calls))
+    # seed_serve_cache_from_points converts legacy reader serves from points.json into serves-cache.json ($0 re-render).
+    leg_pts = os.path.join(dst_d, 'legacy-points.json')
+    leg_cache = os.path.join(dst_d, 'legacy-cache.json')
+    json.dump({'points': [
+        {'id': 'c0', 'serve_t': 11.4, 'last_t': 22.0, 'serve_by': 'reader'},
+        {'id': 'c1', 'serve_t': 30.0, 'last_t': 47.0, 'serve_by': 'engine'},
+    ]}, open(leg_pts, 'w'))
+    seeded_n = fastreel.seed_serve_cache_from_points(leg_pts, leg_cache, {0: (0.0, 25.0), 1: (25.0, 50.0)})
+    ok(seeded_n == 1, seeded_n)
+    g3, c3 = fastreel.cached_serve_reads(leg_cache, [j_list[0]], fake_map)
+    ok(c3 == 1 and g3['c0']['result']['serve_t'] == 11.4 and g3['c0']['cost'] == 0.0, (g3, c3))
 
 # 8. apply_whole_film_score writes atomic score-sets.json when score-engine.json passes honest.tiers(),
 #    and falls back to no_winners + strips claims when score-engine.json is absent.

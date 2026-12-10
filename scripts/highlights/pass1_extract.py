@@ -298,3 +298,74 @@ def backfill_dead_t(rows, rallies=None, tol_s=3.5, max_point_s=60.0):
 
     still_missing = sum(1 for r in out if r.get('dead_t') is None)
     return {'points': out, 'filled_dead_t': filled, 'still_missing_dead_t': still_missing}
+
+
+def _extract_spans(runs):
+    spans = []
+    for sp in (runs or []):
+        if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+            a, b = float(sp[0]), float(sp[1])
+            if b > a:
+                spans.append((a, b))
+        elif isinstance(sp, dict):
+            a = next((sp.get(k) for k in ('serve_t', 'start', 'a', 't0') if sp.get(k) is not None), None)
+            b = next((sp.get(k) for k in ('dead_t', 'end', 'b', 't1') if sp.get(k) is not None), None)
+            if a is not None and b is not None and float(b) > float(a):
+                spans.append((float(a), float(b)))
+    return sorted(spans)
+
+
+def recover_unseen_from_runs(rows, engine=None, runs=None, min_s=2.0, max_s=60.0):
+    """Insert an unread row for any regular-game `unseen` slot in `engine` that matches one unique sound run. Pure."""
+    import stats
+
+    out = [dict(r) for r in (rows or [])]
+    if not engine or not runs:
+        return {'points': out, 'recovered_unseen': 0}
+    spans = _extract_spans(runs)
+    if not spans:
+        return {'points': out, 'recovered_unseen': 0}
+
+    existing_ts = [float(r['serve_t']) for r in out if r.get('serve_t') is not None]
+    added = []
+    for g in stats.games_of(engine):
+        if g.get('tb'):
+            continue
+        pts = g.get('points') or []
+        for idx, pt in enumerate(pts):
+            if not pt.get('unseen'):
+                continue
+            prev_obs = next((pts[k] for k in range(idx - 1, -1, -1) if not pts[k].get('unseen') and pts[k].get('serve_t') is not None), None)
+            next_obs = next((pts[k] for k in range(idx + 1, len(pts)) if not pts[k].get('unseen') and pts[k].get('serve_t') is not None), None)
+            if not prev_obs or not next_obs:
+                continue
+            lo = float(prev_obs['dead_t']) if prev_obs.get('dead_t') is not None else float(prev_obs['serve_t']) + 1.0
+            hi = float(next_obs['serve_t'])
+            if hi <= lo + float(min_s):
+                continue
+            cands = [
+                (a, b) for a, b in spans
+                if a >= lo - 1.0 and b <= hi + 1.0 and float(min_s) <= (b - a) <= float(max_s)
+                and all(abs(a - et) > 4.0 for et in existing_ts)
+            ]
+            if len(cands) != 1:
+                continue
+            a, b = cands[0]
+            side = 'R' if idx % 2 == 0 else 'L'
+            added.append({
+                'serve_t': round(a, 2),
+                'dead_t': round(b, 2),
+                'set': pt.get('set') or g.get('set'),
+                'server': pt.get('server') or prev_obs.get('server'),
+                'side': side,
+                'near_pair': pt.get('near_pair') or prev_obs.get('near_pair'),
+                'winner': None,
+                'confidence': None,
+                'recovered_unseen': True,
+            })
+            existing_ts.append(a)
+
+    if added:
+        out.extend(added)
+        out.sort(key=lambda r: float(r['serve_t']) if r.get('serve_t') is not None else float('inf'))
+    return {'points': out, 'recovered_unseen': len(added)}
