@@ -279,4 +279,22 @@ with tempfile.TemporaryDirectory() as td:
         dem_row = [r for r in rp_after if abs(float(r['serve_t']) - first_t) <= 0.5][0]
         check(dem_row['winner'] is None and dem_row['confidence'] is None and dem_row.get('demoted_low') is True, dem_row)
 
+        # 11. Unseen slot recovery via only_ts 'serve_t:dead_t' inserts the missing point with inherited metadata and reads it!
+        eng_u_path = os.path.join(mdir4, 'score-engine.json')
+        eng_u = json.load(open(eng_u_path))
+        # Inject an unseen slot between the first two points of game 0 (100.0..109.0 and 120.0..129.0 -> gap 112.0..118.0).
+        eng_u['points'].insert(1, {
+            'serve_t': None, 'dead_t': None, 'set': 1, 'server': 'P0', 'rule': 'adv',
+            'before': {'serving': 0, 'games': [0, 0], 'p': [1, 0]},
+            'near_pair': 'A', 'side': None, 'won': 0, 'read': None, 'confidence': None,
+            'game_margin': 1.5, 'unseen': True, 'side_fits': True,
+        })
+        json.dump(eng_u, open(eng_u_path, 'w'))
+        dry_u = sp.run_two_wave_escalation(
+            mdir4, video4, lambda jobs: [], score='6-4', budget_usd=0.50, dry=True,
+            only_ts='112.0:118.0',
+        )
+        check(dry_u['jobs'] == 1 and dry_u['prepass']['recovered_unseen'] == 1, dry_u)
+        check(dry_u['targets'] == [{'serve_t': 112.0, 'dead_t': 118.0, 'near_pair': 'A'}], dry_u['targets'])
+
 print('ok', CHECKS, 'checks')

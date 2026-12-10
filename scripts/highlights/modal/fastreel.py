@@ -217,6 +217,46 @@ def cached_serve_reads(cache_path, jobs, run_fn):
     return got, cached_n
 
 
+def seed_serve_cache_from_points(points_path, cache_path, windows):
+    """Populate `serves-cache.json` from an existing legacy `points.json` before `fast_points.py` rewrites it."""
+    if not points_path or not cache_path or not os.path.isfile(points_path):
+        return 0
+    try:
+        cache = json.load(open(cache_path)) if os.path.isfile(cache_path) else {}
+    except (OSError, ValueError):
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    try:
+        doc = json.load(open(points_path))
+    except (OSError, ValueError):
+        return 0
+    added = 0
+    for p in (doc.get('points') if isinstance(doc, dict) else []) or []:
+        if not isinstance(p, dict) or p.get('serve_by') != 'reader':
+            continue
+        cid = p.get('id')
+        st, lt = p.get('serve_t'), p.get('last_t')
+        if not cid or st is None or lt is None:
+            continue
+        try:
+            idx = int(str(cid)[1:])
+        except ValueError:
+            continue
+        if idx not in (windows or {}):
+            continue
+        a, b = windows[idx]
+        key = f'{cid}:{float(a):.2f}:{float(b):.2f}:{float(lt):.2f}'
+        if key not in cache:
+            cache[key] = {'result': {'serve_t': round(float(st), 2), 'confidence': 0.9, 'seeded_from': 'points.json'}}
+            added += 1
+    if added:
+        with open(cache_path + '.tmp', 'w') as fh:
+            json.dump(cache, fh, indent=1)
+        os.replace(cache_path + '.tmp', cache_path)
+    return added
+
+
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
     numbers, the track. No file: all on, and the request's track or "bounce". The player can change the file while the
@@ -792,12 +832,14 @@ def run_make(req):
     a = time.time(); env = home(W)
     env.update(CHEERS=f'{ASSETS}/cheers', ENDCARD=f'{ASSETS}/endcard/feedback.png')
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
+    win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
+    seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
     sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
     # each clip opens on its serve, read from the 4K film (serve_reader.py); when a solved score-engine.json
     # already knows a clip's serve in film time, snap it for $0 first to preserve the $2.00 total reel budget.
     if True:
         import sys; sys.path.insert(0, '/root/hl'); import serve_reader, score_bridge
-        pts = json.load(open(f'{M}/points.json')); win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
+        pts = json.load(open(f'{M}/points.json'))
         snapped = []
         if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
             snapped, _ = score_bridge.snap_serves_from_engine(
