@@ -101,16 +101,30 @@ check(r0['before']['points'] == ['0', '0'] and r0['after']['points'] == ['15', '
 check(r3['before']['points'] == ['40', '0'] and r3['after']['games'] == [1, 0] and r3['after']['points'] == ['0', '0'], r3)
 check(r_last['before']['games'] == [5, 0] and r_last['after']['sets'] == [1, 0] and r_last['after']['games'] == [0, 0], r_last)
 
-# 4. Weak game margin (< log(19) = 2.94) downgrades cleanly to sets-only ('sets') with zero games/points shown.
-pts_weak = [dict(r) for r in pts_6_0]
-for r in pts_weak[:4]:
+# 4. Weak game margins: when first & last games are weak (no proven prefix or suffix), downgrades to sets-only ('sets');
+#    when only early games are weak, weak + sandwiched games stay sets-only while proven suffix games show games & points!
+pts_no_cum = [dict(r) for r in pts_6_0]
+for r in pts_no_cum[:4] + pts_no_cum[-4:]:
     r['game_margin'] = 1.2
-eng_weak = {'pairs': ['Pair A', 'Pair B'], 'final': '6-0', 'ok': True, 'points': pts_weak}
-built_sets = sb.build_scorebox_file(eng_weak, '6-0', found_points=26)
+eng_no_cum = {'pairs': ['Pair A', 'Pair B'], 'final': '6-0', 'ok': True, 'points': pts_no_cum}
+built_sets = sb.build_scorebox_file(eng_no_cum, '6-0', found_points=26)
 check(built_sets['level'] == 'sets' and built_sets['points_shown'] == 0, built_sets['level'])
 check('games' not in built_sets['score_doc']['points'][0]['before'], 'sets-only must omit games')
 check('points' not in built_sets['score_doc']['points'][0]['before'], 'sets-only must omit points')
 check(built_sets['score_doc']['points'][0]['won'] is None, 'sets-only must omit per-point winner')
+
+pts_suffix = [dict(r) for r in pts_6_0]
+# Games 0 and 2 weak -> Game 0 weak, Game 1 sandwiched (uncertain cumulative!), Game 2 weak; Games 3..5 proven suffix!
+for r in pts_suffix[:4] + pts_suffix[8:12]:
+    r['game_margin'] = 1.2
+eng_suffix = {'pairs': ['Pair A', 'Pair B'], 'final': '6-0', 'ok': True, 'points': pts_suffix}
+built_suf = sb.build_scorebox_file(eng_suffix, '6-0', found_points=26)
+check(built_suf['level'] == 'points' and built_suf['points_shown'] == 12, built_suf)
+check('games' not in built_suf['score_doc']['points'][0]['before'], 'weak game 0 must stay sets-only')
+check('games' not in built_suf['score_doc']['points'][4]['before'], 'sandwiched game 1 must stay sets-only')
+check('games' not in built_suf['score_doc']['points'][8]['before'], 'weak game 2 must stay sets-only')
+check(built_suf['score_doc']['points'][12]['before']['games'] == [3, 0], built_suf['score_doc']['points'][12])
+check(built_suf['score_doc']['points'][12]['before']['points'] == ['0', '0'], built_suf['score_doc']['points'][12])
 
 # 5. Disagreed engine or missing typed score returns level 'none' and score_doc None.
 eng_bad = dict(eng_ok, ok=False)

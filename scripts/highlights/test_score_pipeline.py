@@ -263,21 +263,28 @@ with tempfile.TemporaryDirectory() as td:
         check(paid_only['wave2'] is None and len(paid_only['waves']) == 1, paid_only)
         check(paid_only['wave1']['read'] == 2 and paid_only['wave1']['decided'] == 2, paid_only['wave1'])
 
-        # 10. only_ts targeted re-read returning a clean sure='low' demotes a stale overconfident row to winner=None.
+        # 10. only_ts targeted re-read returning a clean sure='low' demotes a stale escalated row to winner=None,
+        #     while preserving a first-pass (non-escalated) row.
         def low_batch(jobs):
             return [
                 {'result': {'last': 'far', 'touch': 'unsure', 'returned': None, 'sure': 'low', 'why': 'hidden at net foot'},
                  'cost': 0.06, 'provider': 'roteo', 'sheets': 6}
                 for _ in jobs
             ]
+        # Ensure first_t is escalated=True (from test #9) and find a first-pass non-escalated point to verify it is preserved.
+        rp_pre = json.load(open(os.path.join(mdir4, 'reader-points.json')))['points']
+        fp_row = next(r for r in rp_pre if not r.get('escalated') and r.get('winner') is not None)
+        fp_t, fp_w = float(fp_row['serve_t']), fp_row['winner']
         demote_res = sp.run_two_wave_escalation(
             mdir4, video4, low_batch, score='6-4', budget_usd=0.75, dry=False,
-            wave_mode='adaptive', only_ts=str(first_t),
+            wave_mode='adaptive', only_ts=f'{first_t},{fp_t}',
         )
-        check(demote_res['wave1']['read'] == 1 and demote_res['wave1']['decided'] == 0, demote_res['wave1'])
+        check(demote_res['wave1']['read'] == 2 and demote_res['wave1']['decided'] == 0, demote_res['wave1'])
         rp_after = json.load(open(os.path.join(mdir4, 'reader-points.json')))['points']
         dem_row = [r for r in rp_after if abs(float(r['serve_t']) - first_t) <= 0.5][0]
+        kept_row = [r for r in rp_after if abs(float(r['serve_t']) - fp_t) <= 0.5][0]
         check(dem_row['winner'] is None and dem_row['confidence'] is None and dem_row.get('demoted_low') is True, dem_row)
+        check(kept_row['winner'] == fp_w and not kept_row.get('demoted_low'), kept_row)
 
         # 11. Unseen slot recovery via only_ts 'serve_t:dead_t' inserts the missing point with inherited metadata and reads it!
         eng_u_path = os.path.join(mdir4, 'score-engine.json')
