@@ -484,6 +484,67 @@ def prepare_fastreel_score(
     }
 
 
+def engine_point_for_clip(clip_idx, stretches, film, engine=None, score_doc=None):
+    """Return proven clip-time timing for `clip_idx` when `score-sets.json` or `score-engine.json` already proves a
+    point inside that clip's film window.
+
+    Prefers a set-winning point (`sets_after != sets_before`) if one lies inside the clip, else the longest proven
+    point inside `[film[clip_idx][0], film[clip_idx][1]]`. Returns `{'serve_t', 'last_t', 'dead_t', 'set_point'}`
+    on the clip clock, or `None` when no proven point maps inside the clip. Pure.
+    """
+    if clip_idx is None or not stretches or not film:
+        return None
+    if clip_idx < 0 or clip_idx >= len(stretches) or clip_idx >= len(film):
+        return None
+    clip_a, clip_b = float(stretches[clip_idx][0]), float(stretches[clip_idx][1])
+    fa, fb = float(film[clip_idx][0]), float(film[clip_idx][1])
+
+    def _collect(rows, check_set_point):
+        out = []
+        for r in (rows or []):
+            if not isinstance(r, dict) or r.get('unseen'):
+                continue
+            if r.get('serve_t') is None or r.get('dead_t') is None:
+                continue
+            if check_set_point and r.get('sure') is False:
+                continue
+            st = float(r['serve_t'])
+            dt = float(r['dead_t'])
+            if st < fa - 1e-6 or st > fb + 1e-6 or dt <= st + 0.15:
+                continue
+            cs = stamp.clip_time(clip_idx, st, stretches, film)
+            if cs is None:
+                continue
+            cd = stamp.clip_time(clip_idx, dt, stretches, film)
+            if cd is None:
+                cd = min(clip_b - 0.3, cs + (dt - st))
+            else:
+                cd = min(clip_b - 0.3, cd)
+            if cd <= cs + 0.15:
+                continue
+            is_set_pt = False
+            if check_set_point:
+                bef = r.get('before') or {}
+                aft = r.get('after') or {}
+                if 'sets' in bef and 'sets' in aft:
+                    is_set_pt = tuple(aft['sets']) != tuple(bef['sets'])
+            out.append((1 if is_set_pt else 0, dt - st, {
+                'serve_t': round(cs, 2),
+                'last_t': round(max(cs + 0.5, min(cd - 0.25, cd - 0.75)), 2),
+                'dead_t': round(cd, 2),
+                'set_point': is_set_pt,
+            }))
+        return out
+
+    cands = _collect((score_doc or {}).get('points'), check_set_point=True)
+    if not cands:
+        cands = _collect((engine or {}).get('points'), check_set_point=False)
+    if not cands:
+        return None
+    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return cands[0][2]
+
+
 def refine_fastreel_points(
     pts,
     engine=None,
@@ -492,6 +553,7 @@ def refine_fastreel_points(
     option2c_doc=None,
     max_clips=8,
     max_seconds=200.0,
+    score_doc=None,
 ):
     """Apply v8 rally_rank + slowmo guards onto `pts['points']` in place (zero API spend, pure stdlib).
 
@@ -499,9 +561,9 @@ def refine_fastreel_points(
        into clip time via `stamp.clip_time`, clamping within each clip's `[clip_a, clip_b]` stretch.
     2. Downgrades overclaimed 'Long rally'/'Marathon rally' titles when hits or duration fail v8 thresholds
        (`rally_rank.honest_rally_title`), and filters short routine errors (`< 4` hits and `< 5.0 s`) unless
-       special/reaction or filtering would empty the reel.
+       special/reaction/set_point or filtering would empty the reel.
     3. Ranks and trims to `max_clips` via `rally_rank.select_reel_rallies` when extra clips exist, keeping
-       interleaved opening cards intact.
+       interleaved opening cards and set-winning points intact.
     4. Clamps every `replay` window inside its trimmed one-point clip via `slowmo.plan_slowmo_window` and
        attaches matching unshrunk 4K `camera_call` crops from `option2c-final.json` when present.
     """
@@ -517,6 +579,7 @@ def refine_fastreel_points(
         }
 
     eng_pts = [r for r in ((engine or {}).get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None]
+    score_pts = list((score_doc or {}).get('points') or [])
     cam_calls = list((option2c_doc or {}).get('camera_calls') or [])
     str_list = list(stretches or [])
     film_list = list(film or [])
@@ -557,6 +620,14 @@ def refine_fastreel_points(
                         if dt_clip is not None and float(p['serve_t']) + 1.0 < dt_clip < float(p.get('dead_t') or clip_b):
                             p['dead_t'] = round(dt_clip, 2)
                             p['last_t'] = round(max(float(p['serve_t']), dt_clip - rr.DEAD_OFFSET_S), 2)
+
+        if not p.get('set_point') and score_pts and idx is not None and str_list and film_list:
+            srow, _, _ = stamp.match_score_row(score_pts, float(p['serve_t']), idx, str_list, film_list)
+            if srow is not None:
+                bef_s = (srow.get('before') or {}).get('sets')
+                aft_s = (srow.get('after') or {}).get('sets')
+                if bef_s is not None and aft_s is not None and tuple(aft_s) != tuple(bef_s):
+                    p['set_point'] = True
 
         orig_hits = list(p['hits']) if isinstance(p.get('hits'), list) else None
         cand = dict(p)
@@ -631,7 +702,7 @@ def refine_fastreel_points(
 
     before_n = len(clip_entries) + filtered_warmup
 
-    # Filter short routine errors using rally_rank.score_rally, without ever emptying a small reel.
+    # Filter short routine errors using rally_rank.score_rally, without ever emptying a small reel or dropping set points.
     eligible = []
     short_filtered = []
     for pos, p in clip_entries:
@@ -641,7 +712,7 @@ def refine_fastreel_points(
         if p.get('react'):
             sc_in['has_visual_reaction'] = True
         sc = rr.score_rally(sc_in)
-        if sc.get('eligible') or p.get('key') or p.get('camera_call'):
+        if sc.get('eligible') or p.get('key') or p.get('camera_call') or p.get('set_point'):
             eligible.append((pos, p, float(sc.get('score') or 0.0)))
         else:
             short_filtered.append((pos, p, float(sc.get('score') or 0.0)))
@@ -653,16 +724,24 @@ def refine_fastreel_points(
         filtered_short_n = 0
         working = [(pos, p, sc) for pos, p, sc in short_filtered]
 
-    # Cap to max_clips using rally_rank score + chronological ordering when extra clips exist.
+    # Cap to max_clips using rally_rank score + chronological ordering when extra clips exist (never drop set points).
     if len(working) > int(max_clips):
-        ranked = sorted(working, key=lambda x: (-x[2], -(float(x[1].get('dead_t') or x[1]['serve_t']) - float(x[1]['serve_t'])), x[0]))
+        ranked = sorted(
+            working,
+            key=lambda x: (
+                -(1 if x[1].get('set_point') else 0),
+                -x[2],
+                -(float(x[1].get('dead_t') or x[1]['serve_t']) - float(x[1]['serve_t'])),
+                x[0],
+            ),
+        )
         kept = []
         total_s = 0.0
         for item in ranked:
             if len(kept) >= int(max_clips):
                 break
             dur_clip = max(0.0, float(item[1].get('end') or item[1]['serve_t']) - float(item[1].get('start_t') or item[1]['serve_t']))
-            if kept and total_s + dur_clip > float(max_seconds):
+            if kept and not item[1].get('set_point') and total_s + dur_clip > float(max_seconds):
                 continue
             kept.append(item)
             total_s += dur_clip
