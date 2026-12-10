@@ -600,7 +600,25 @@ def refine_fastreel_points(
 
         clip_entries.append((pos, p))
 
-    before_n = len(clip_entries)
+    # Filter warm-up clips occurring strictly before the match's first scored serve (never empty a reel).
+    first_eng_serve = min((float(r['serve_t']) for r in eng_pts), default=None)
+    filtered_warmup = 0
+    if first_eng_serve is not None and str_list and film_list and clip_entries:
+        non_warmup = []
+        for pos, p in clip_entries:
+            cid = str(p.get('id', ''))
+            cidx = int(cid[1:]) if cid[1:].isdigit() else None
+            ft_end = stamp.film_time(cidx, float(p.get('dead_t') or p.get('last_t') or p['serve_t']), str_list, film_list) if cidx is not None else None
+            if ft_end is not None and ft_end < first_eng_serve - 5.0:
+                filtered_warmup += 1
+            else:
+                non_warmup.append((pos, p))
+        if non_warmup:
+            clip_entries = non_warmup
+        else:
+            filtered_warmup = 0
+
+    before_n = len(clip_entries) + filtered_warmup
 
     # Filter short routine errors using rally_rank.score_rally, without ever emptying a small reel.
     eligible = []
@@ -670,11 +688,112 @@ def refine_fastreel_points(
         'before': before_n,
         'after': len(working),
         'trimmed_double_points': trimmed_double,
+        'filtered_warmup': filtered_warmup,
         'filtered_short_errors': filtered_short_n,
         'downgraded_titles': downgraded_titles,
         'clamped_replays': clamped_replays,
         'camera_calls_attached': cam_attached,
     }
+
+
+PLACEHOLDER_LABELS = frozenset({
+    'pair a', 'pair b', 'team a', 'team b',
+    'p0', 'p1', 'p2', 'p3',
+    'player 1', 'player 2', 'player 3', 'player 4',
+    'white', 'black', 'red', 'blue', 'green', 'yellow', 'grey', 'gray', 'orange', 'pink',
+})
+
+
+def has_placeholder_names(req):
+    """Return any placeholder team/player labels in a fastreel request dict (empty list means real names). Pure."""
+    found = []
+    for m in (req or {}).get('matches') or []:
+        for k in ('title_a', 'title_b', 'pair_a', 'pair_b'):
+            v = str(m.get(k) or '').strip()
+            if v.lower() in PLACEHOLDER_LABELS and v not in found:
+                found.append(v)
+        for p in m.get('players') or []:
+            v = str(p.get('name') or '').strip()
+            if v.lower() in PLACEHOLDER_LABELS and v not in found:
+                found.append(v)
+    return found
+
+
+def select_scored_stretches(engine, score_doc, max_clips=8, pad_before=3.5, pad_after=5.5):
+    """Pick the best non-overlapping highlight stretches strictly from proven-game rows in `score_doc`.
+
+    Avoids warm-up and unscored sets, ranks by rally duration plus high-leverage bonuses (set point,
+    tie-break, game-winning point, proven running points), caps per-game repetition, clamps each stretch
+    against adjacent points, and returns chronologically sorted `[[start_s, end_s], ...]`. Pure.
+    """
+    if not engine or not score_doc:
+        return []
+    eng_obs = sorted(
+        [r for r in (engine.get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None],
+        key=lambda r: float(r['serve_t']),
+    )
+    eng_serves = [float(r['serve_t']) for r in eng_obs]
+    eng_deads = [float(r['dead_t']) if r.get('dead_t') is not None else float(r['serve_t']) + 2.0 for r in eng_obs]
+
+    cands = []
+    for r in (score_doc.get('points') or []):
+        bef = r.get('before') or {}
+        aft = r.get('after') or {}
+        if 'games' not in bef or r.get('serve_t') is None or r.get('dead_t') is None:
+            continue
+        st = float(r['serve_t'])
+        dt = float(r['dead_t'])
+        rally_len = dt - st
+        if rally_len < 2.5:
+            continue
+        prev_dt = max((d for s, d in zip(eng_serves, eng_deads) if s < st - 0.5), default=None)
+        next_st = min((s for s in eng_serves if s > st + 0.5), default=None)
+        a = max(0.0, st - float(pad_before))
+        if prev_dt is not None:
+            a = max(a, prev_dt + 0.4)
+        b = dt + float(pad_after)
+        if next_st is not None:
+            b = min(b, next_st - 0.8)
+        if b - a < 7.0:
+            continue
+        games_b = tuple(bef.get('games') or (0, 0))
+        games_a = tuple(aft.get('games') or games_b)
+        sets_b = tuple(bef.get('sets') or (0, 0))
+        sets_a = tuple(aft.get('sets') or sets_b)
+        is_tb = (games_b == (6, 6))
+        is_set_pt = (sets_a != sets_b)
+        is_game_pt = (games_a != games_b)
+        has_pts = ('points' in bef)
+
+        score = rally_len
+        if is_set_pt:
+            score += 8.0
+        if is_tb and rally_len >= 5.0:
+            score += 4.5
+        if is_game_pt and rally_len >= 5.0:
+            score += 3.0
+        if has_pts:
+            score += 1.5
+        game_key = (sets_b, games_b)
+        cands.append((score, rally_len, round(a, 2), round(b, 2), game_key, is_tb, is_set_pt))
+
+    cands.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    chosen = []
+    per_game = {}
+    for item in cands:
+        if len(chosen) >= int(max_clips):
+            break
+        _, _, a, b, gkey, is_tb, is_set_pt = item
+        limit = 3 if is_tb else 2
+        if per_game.get(gkey, 0) >= limit and not is_set_pt:
+            continue
+        if any(not (b + 0.5 <= ca or a >= cb + 0.5) for _, _, ca, cb, _, _, _ in chosen):
+            continue
+        chosen.append(item)
+        per_game[gkey] = per_game.get(gkey, 0) + 1
+
+    chosen.sort(key=lambda x: x[2])
+    return [[a, b] for _, _, a, b, _, _, _ in chosen]
 
 
 def _main(argv=None):

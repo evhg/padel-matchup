@@ -714,23 +714,34 @@ def make(req):
         raise
 
 
-def whole_film(P, W, M, R):
-    """The step "clips" for a whole film: the stretches from its sound (`film_sound`, kept in match/film-plan.json, so a
-    second run reads no sound again), then each stretch decoded from the camera file on its own machine, then one join."""
-    import sys; sys.path.insert(0, '/root/hl'); import film_clips
+def whole_film(P, W, M, R, req=None):
+    """The step "clips" for a whole film: scored stretches when `prefer_scored_clips` + solved score files exist
+    (eliminating warm-up and guaranteeing 100% live running score boxes), explicit `req['stretches']`, or `film_sound`."""
+    import sys; sys.path.insert(0, '/root/hl'); import film_clips, score_bridge
     a = time.time(); fp = f'{M}/film-plan.json'
     plan = json.load(open(fp)) if os.path.exists(fp) else None
-    if not plan or plan.get('plan') != 'longest': plan = film_sound.remote(P['video'])      # an older plan was the phone's
+    req = req or {}
+    if req.get('stretches'):
+        eng_n = len((json.load(open(f'{M}/score-engine.json')).get('points') or [])) if os.path.exists(f'{M}/score-engine.json') else len(req['stretches'])
+        plan = {'plan': 'request', 'rallies': max(eng_n, len(req['stretches'])), 'stretches': req['stretches']}
+    elif req.get('prefer_scored_clips') and os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/score-sets.json'):
+        eng_d = json.load(open(f'{M}/score-engine.json'))
+        sc_d = json.load(open(f'{M}/score-sets.json'))
+        st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 8))
+        if st_scored:
+            plan = {'plan': 'scored', 'rallies': max(len(eng_d.get('points') or []), len(sc_d.get('points') or [])), 'stretches': st_scored}
+    if not plan or plan.get('plan') not in ('longest', 'scored', 'request'):
+        plan = film_sound.remote(P['video'])      # an older plan was the phone's
     json.dump(plan, open(fp, 'w')); vol.commit()
     try: S = film_clips.checked(plan['stretches'])
     except ValueError: raise RuntimeError(f"the sound of the film gave no stretch to make a reel of ({plan.get('rallies')} points heard)")
-    print('film:', plan.get('rallies'), 'points heard,', len(S), 'stretches,', round(sum(b - a_ for a_, b in S)), 's', flush=True)
+    print('film:', plan.get('plan'), plan.get('rallies'), 'points,', len(S), 'stretches,', round(sum(b - a_ for a_, b in S)), 's', flush=True)
     R.step('clips', pct=6)
     info = probe(P['video']); sound = round(time.time() - a)
     parts = sorted(film_stretch.map([(P['video'], i, s, e, info, W) for i, (s, e) in enumerate(S)]), key=lambda p: p['i'])
     j = film_join.remote(W, S, info, parts)
     vol.reload()
-    return {'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
+    return {'plan': plan.get('plan'), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
 def court_of(req, M):
@@ -769,6 +780,11 @@ def run_make(req):
     t0 = time.time(); vol.reload(); P = paths(req); W = P['W']; M = f'{W}/match'; os.makedirs(M, exist_ok=True)
     if not P['video'] or not os.path.exists(P['video']): raise RuntimeError('no clips for this request')
     teams_from_zero(req)
+    if req.get('require_real_names'):
+        import sys; sys.path.insert(0, '/root/hl'); import score_bridge
+        bad = score_bridge.has_placeholder_names(req)
+        if bad:
+            raise RuntimeError(f'refusing to render reel with placeholder names: {bad}')
     seeded = seed_score_dir(req, M)
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
@@ -780,7 +796,7 @@ def run_make(req):
     # 1. clips
     a = time.time()
     if whole and not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
-        clock['film'] = whole_film(P, W, M, R)
+        clock['film'] = whole_film(P, W, M, R, req=req)
     elif not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
         info = probe(P['video']); c = cuts.remote(P['video']); fps = c['fps']
         drop = c['flashes']; n = c['frames']; joins = c['joins']
