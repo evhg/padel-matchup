@@ -99,7 +99,7 @@ r3 = built['score_doc']['points'][3]
 r_last = built['score_doc']['points'][-1]
 check(r0['before']['points'] == ['0', '0'] and r0['after']['points'] == ['15', '0'], r0)
 check(r3['before']['points'] == ['40', '0'] and r3['after']['games'] == [1, 0] and r3['after']['points'] == ['0', '0'], r3)
-check(r_last['before']['games'] == [5, 0] and r_last['after']['sets'] == [1, 0] and r_last['after']['games'] == [0, 0], r_last)
+check(r_last['before']['games'] == [5, 0] and r_last['after']['sets'] == [1, 0] and r_last['after']['games'] == [6, 0], r_last)
 
 # 4. Weak game margins: when first & last games are weak (no proven prefix or suffix), downgrades to sets-only ('sets');
 #    when only early games are weak, weak + sandwiched games stay sets-only while proven suffix games show games & points!
@@ -133,11 +133,14 @@ check(built_bad['level'] == 'none' and built_bad['score_doc'] is None, built_bad
 built_noscore = sb.build_scorebox_file(eng_ok, '', found_points=26)
 check(built_noscore['level'] == 'none' and built_noscore['tier']['why'] == 'no_score', built_noscore['tier'])
 
-# 6. Tie-break formatting uses numeric points ('0','1',...) rather than '15'/'30'.
+# 6. Tie-break formatting uses numeric points ('0','1',...) even if one serve-side tag glitched (0 unseen, 0 mismatches),
+#    and the final tie-break point updates sets to [1, 0], games to [7, 6], and points to ['7', '2']!
 tb_pts = _make_game(800.0, 1, [6, 6], 0, [0, 1, 0, 0, 1, 0, 0, 0, 0], margin=4.5, rule='tb')
+tb_pts[3]['side_fits'] = False
 tb_rows = sb.build_score_rows({'pairs': ['A', 'B'], 'final': '7-6', 'ok': True, 'points': tb_pts})
 check(tb_rows['points'][0]['before']['points'] == ['0', '0'] and tb_rows['points'][1]['before']['points'] == ['1', '0'], tb_rows['points'][:2])
 check(tb_rows['points'][2]['before']['points'] == ['1', '1'], tb_rows['points'][2])
+check(tb_rows['points'][-1]['after'] == {'serving': None, 'sets': [1, 0], 'games': [7, 6], 'points': ['7', '2']}, tb_rows['points'][-1])
 
 # 7. snap_serves_from_engine maps film serves back into proxy/clip seconds and skips serve_reader.py.
 stretches = [[0.0, 30.0], [30.0, 62.0]]
@@ -241,12 +244,17 @@ pts_warm = {'points': [
 ref_w = sb.refine_fastreel_points(pts_warm, engine=eng_warm, stretches=[[0.0, 25.0], [25.0, 50.0]], film=[[280.0, 305.0], [755.0, 780.0]])
 check(ref_w['filtered_warmup'] == 1 and ref_w['after'] == 1 and pts_warm['points'][0]['id'] == 'c1', (ref_w, pts_warm))
 
-# 12. select_scored_stretches picks strictly proven-game rows (skipping sets-only games), non-overlapping & chronological.
+# 12. select_scored_stretches picks strictly live-updating proven-game rows (skipping sets-only and static boxes)
+#     and always includes the set-winning finale!
 st_picked = sb.select_scored_stretches(eng_suffix, built_suf['score_doc'], max_clips=4)
 check(len(st_picked) == 4 and all(a < b for a, b in st_picked), st_picked)
 check(all(st_picked[i][1] < st_picked[i + 1][0] for i in range(len(st_picked) - 1)), st_picked)
-# All picked stretches must be inside the proven suffix (games 3..5 start at t=460.0), never weak games 0..2!
+# All picked stretches must be inside the proven suffix (games 3..5 start at t=460.0), and include final set point (~766.0)!
 check(all(a >= 450.0 for a, _ in st_picked), st_picked)
+check(st_picked[-1][1] >= 775.0, f'set-winning finale must be included: {st_picked}')
+# A static row (before == after, no points) must be skipped cleanly.
+static_doc = {'points': [{'serve_t': 500.0, 'dead_t': 515.0, 'before': {'sets': [0, 0], 'games': [3, 0]}, 'after': {'sets': [0, 0], 'games': [3, 0]}}]}
+check(sb.select_scored_stretches(eng_suffix, static_doc, max_clips=4) == [], 'static score box must be skipped')
 
 # 13. has_placeholder_names catches dummy shirt-color / Pair A labels while passing real names.
 check(sb.has_placeholder_names({'matches': [{'title_a': 'Pair A', 'title_b': 'Ana & Bo', 'players': [{'name': 'White'}, {'name': 'Ana'}]}]}) == ['Pair A', 'White'], 'placeholder detection failed')

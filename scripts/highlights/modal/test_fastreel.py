@@ -54,6 +54,8 @@ ok([p['team'] for p in req_ab['matches'][0]['players']] == [0, 1], 'a/B normaliz
 with tempfile.TemporaryDirectory() as td:
     cpath = os.path.join(td, 'choices.json')
     ok(fastreel.choices_of({'choices': cpath}, {'music': 'dnb'})['music'] == 'dnb', 'default music fallback wrong')
+    c_req = fastreel.choices_of({'choices': cpath}, {'music': 'bounce', 'crowd': False, 'numbers': False})
+    ok(c_req['crowd'] is False and c_req['numbers'] is False, f'choices_of ignored request crowd/numbers: {c_req}')
     with open(cpath, 'w') as fh:
         json.dump({'teams': ['Aces', ''], 'crowd': False, 'numbers': True, 'music': 'sunrise'}, fh)
     got = fastreel.choices_of({'choices': cpath}, {'music': 'bounce'})
