@@ -2327,7 +2327,30 @@ linked and four have an email address.
                  misreads by `point_reader.py` (`864.55` in `idx 0` and `2011.2` in `idx 6`); extended `prepared_sheets`
                  to include `2.0 s` post-point player reaction and sharpened near-half bounce rules in `point_reader.py`.
                  Full-day spend on `/vol/test/option-a/match6-set1` reached `$1.64` API (`+ $0.25` compute = `$1.89` /
-                 `$2.00` cap), so paid runs are paused awaiting owner direction on the next step.
+                 `$2.00` cap) on 9 December.
+               - **Targeted `--only-ts`, unseen recovery, proven cumulative scores & running-score prototype reel (Steps P–S on `#374`, 9–10 December 2026):**
+                 - **Owner `+$0.50` follow-up (Steps P2, Q1, Q2, R2; `$0.5027` API total):** shipped `--only-ts` single-wave
+                   targeted override (`score_pipeline.py`, `option2c_job.py`), far-shot `net` verification (`point_reader.py`),
+                   `recover_unseen_from_runs` + `--only-ts st:dt` + `--reserve` (`pass1_extract.py`), and `seed_serve_cache_from_points`
+                   (`fastreel.py`). `2011.2` flipped cleanly to Team `0` (`0.85`), locking all 5 other Team-1 games `>= 4.57`,
+                   and `idx 10` (`3028.95`, `$0.0273`, 3 sheets) lifted to `3.93` -> **`10/13` sure games** (`idx 7..12` all
+                   sure). `864.55` returned Team `0` across four independent 4K reads (loose ball at net foot `y ≈ 900`), and
+                   off-frame left-edge plays (`2047.8`, `1813.95`) returned honest `sure: "low"` (prompting a guard so
+                   `allow_demote` only clears previously escalated rows, never first-pass rows).
+                 - **Mathematically proven cumulative scores (owner decision, 10 December 2026; `honest.py`, `score_bridge.py`):**
+                   added `proven_games` via prefix-or-suffix invariance per set (a sure game's cumulative score is mathematically
+                   invariant iff every game before it is sure forward from `0-0` OR every game after it is sure backward from
+                   the typed final score; weak and sandwiched games stay sets-only and the 6-tile `card` stays gated on full
+                   `13/13`). On Match 6 Set 1 (`10/13` sure), `score-sets.json` proved `47/95` points with cumulative `games`
+                   and `17` with live `points` (`idx 7..12`, including `c1` at `6-5 | 0-40 -> 6-6 | 0-0`).
+                 - **Running-score `Rebellious Way` prototype reel published privately on Modal (Step S, `12:50 +07`):**
+                   Step S1 (`$0.00` API, `23 s`) + Step S2 (`fastreel.py --dry`, `22m 19s` wall clock, `$0.13` serves for 2
+                   newly included clips with 2 cached + 1 snapped, `0 GB` Mac SSD) produced `wide.mp4` (`192.76 s`),
+                   `tall.mp4` (`192.76 s`), and public-safe match-sound `share.mp4` (`187.65 s`) with `score.shown: true`,
+                   `score.tier: "points"`, `points_shown: 17`, `stripped: []`, `3` live `scorebox.py` PNG overlays on `c1`,
+                   `Rebellious Way` (`125.0` BPM, drop `65.04 s`), and `v8_refine` (`5 -> 5`, `2` false titles downgraded).
+                   Next wall-clock optimization noted: skip redundant `who.py` when `who.json` + `ident-m*.json` already match
+                   so cached score-only re-renders skip `follow`/`openings` (`~22 min -> ~3 min`).
            - **A lesson from the narration tests (6–7 December), for this stage:** a typed score fits almost any
              list when few winners are read, so the engine's line after the recount proves little under about
              three quarters of the winners read. And one set by a low, wide camera close to the glass left 12 of
