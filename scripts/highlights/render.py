@@ -150,6 +150,44 @@ if seg['kind'] == 'card':
         enc.stdin.write(cv2.addWeighted(img, a, black, 1 - a, 0).tobytes() if a < 1 else img.tobytes())
     enc.stdin.close(); enc.wait()
 
+elif seg['kind'] == 'stats_card':
+    import cards
+    print('source: animated stats card', seg['image'], len(seg.get('rows') or []), 'stats')
+    bg = cv2.imread(seg['image'])
+    rows = seg.get('rows') or []
+    base, tiles = cards.stats_card_layers(bg, seg.get('title') or 'Player stats', rows, tall=TALL, foot=seg.get('foot') or '')
+    if base.shape[:2] != (px(OH), px(OW)):
+        base = cv2.resize(base, (px(OW), px(OH)), interpolation=cv2.INTER_CUBIC)
+    sched = cards.stats_card_schedule(
+        len(tiles),
+        lead=float(seg.get('lead', 0.45)),
+        stagger=float(seg.get('stagger', 0.55)),
+        slide=float(seg.get('slide', 0.42)),
+        hold_after=float(seg.get('hold_after', 2.0)),
+        fade_out=float(seg.get('fade_out', 0.25)),
+    )
+    dur = sched['dur']
+    n = int(round(dur * FPS))
+    enc = encoder(out, ['-f', 'lavfi', '-t', f'{dur:.3f}', '-i', 'anullsrc=r=48000:cl=stereo'])
+    black = np.zeros_like(base)
+    fade_in_f = max(1, int(round(0.35 * FPS)))
+    fade_out_f = max(1, int(round(sched['fade_out'] * FPS)))
+    for i in range(n):
+        t = i / FPS
+        fr = base.copy()
+        for tile, (t0_tile, t1_tile) in zip(tiles, sched['tiles']):
+            if t < t0_tile:
+                continue
+            u = min(1.0, (t - t0_tile) / max(1e-3, t1_tile - t0_tile))
+            e = 1.0 - (1.0 - u) ** 3
+            alpha = min(1.0, u / 0.65)
+            tx = px(tile['x'] + tile['dx'] * (1.0 - e))
+            ty = px(tile['y'] + tile['dy'] * (1.0 - e))
+            gfx.blit(fr, tile['bgra'], tx, ty, alpha)
+        a_fade = min(ease(i / fade_in_f), ease((n - 1 - i) / fade_out_f))
+        enc.stdin.write(cv2.addWeighted(fr, a_fade, black, 1 - a_fade, 0).tobytes() if a_fade < 1.0 else fr.tobytes())
+    enc.stdin.close(); enc.wait()
+
 elif seg['kind'] == 'clip':
     t0, t1 = seg['t0'], seg['t1']
     tr = json.load(open(seg['track'])) if seg.get('track') else None

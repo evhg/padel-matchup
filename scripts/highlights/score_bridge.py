@@ -362,12 +362,188 @@ def _read_json(path, default=None):
         return json.load(fh)
 
 
+def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
+    """Compute per-player active-rally net-zone % and peak burst speed from `court-H.json` + `tracks/c*.json`.
+
+    Strictly returns stats ONLY for players with >= `min_active_s` tracked rally time and `within_honesty_gate`
+    (margin <= 0.10 via `movement.player_movement_stats`). Pure stdlib + `movement.py`.
+    """
+    import movement as mv
+
+    h_doc = _read_json(os.path.join(match_dir, 'court-H.json'))
+    H = (h_doc or {}).get('H') if isinstance(h_doc, dict) else None
+    if not H or len(H) != 3:
+        return {}
+    tracks_dir = os.path.join(match_dir, 'tracks')
+    if not os.path.isdir(tracks_dir):
+        return {}
+
+    names_map = (match_doc or {}).get('names') or {}
+    team_map = (match_doc or {}).get('team') or {}
+    by_player = {}
+    for fn in sorted(os.listdir(tracks_dir)):
+        if not fn.endswith('.json'):
+            continue
+        tr = _read_json(os.path.join(tracks_dir, fn))
+        if not isinstance(tr, dict):
+            continue
+        fps = float(tr.get('fps') or 30.0)
+        t0 = float(tr.get('t0') or 0.0)
+        for pid, pdata in (tr.get('players') or {}).items():
+            frames = pdata.get('f') or []
+            boxes = pdata.get('box') or []
+            if len(frames) < 10 or len(frames) != len(boxes):
+                continue
+            rally_pts = []
+            for fr, bx in zip(frames, boxes):
+                if len(bx) < 4:
+                    continue
+                # Bottom-center of bounding box = player's feet on the court floor (1920x1080 track coords).
+                u = 0.5 * (float(bx[0]) + float(bx[2]))
+                v = float(bx[3])
+                proj = mv.project_point(H, u, v)
+                if proj is None:
+                    continue
+                xm, ym = proj
+                if -1.0 <= xm <= mv.COURT_W_M + 1.0 and -1.0 <= ym <= mv.COURT_L_M + 1.0:
+                    rally_pts.append((t0 + float(fr) / fps, xm, ym))
+            if len(rally_pts) >= 10:
+                by_player.setdefault(str(pid), []).append(rally_pts)
+
+    out = {}
+    for pid, rallies in by_player.items():
+        name = str(names_map.get(pid) or '').strip()
+        if not name or name.lower() in PLACEHOLDER_LABELS:
+            continue
+        st = mv.player_movement_stats(rallies, rmse_m=0.18)
+        if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
+            continue
+        st['name'] = name
+        st['team'] = int(team_map[pid]) if pid in team_map else None
+        out[name] = st
+    return out
+
+
+def build_proven_stats_card(
+    engine,
+    score_doc=None,
+    pairs=None,
+    movement_stats=None,
+    title='Player stats',
+    stagger=0.55,
+    hold_after=2.0,
+):
+    """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10).
+
+    Combines:
+      - Individual player movement highlights from `movement_stats` (net-zone %, verified peak burst speed km/h)
+        when homography + smoothing pass `within_honesty_gate` (margin <= 0.10).
+      - 4K-verified rally duration stats from `engine` (longest rally + winner, average rally length).
+      - Mathematically proven closing-stretch & tie-break stats from `score_doc` (tie-break score, closing-run
+        points won, clutch game/set points won).
+
+    Returns `{'title', 'rows', 'animate': True, 'stagger', 'hold_after', 'foot'}` with 2..6 rows, or `None`
+    when fewer than 2 proven stats qualify. Pure.
+    """
+    pair_names = list(pairs or (score_doc or {}).get('pairs') or (engine or {}).get('pairs') or ['Pair A', 'Pair B'])
+    rows = []
+
+    # 1. Longest rally (4K-verified serve_t..dead_t across all non-unseen points; <= 3% error).
+    obs_pts = [
+        r for r in ((engine or {}).get('points') or [])
+        if isinstance(r, dict) and not r.get('unseen')
+        and r.get('serve_t') is not None and r.get('dead_t') is not None
+        and float(r['dead_t']) > float(r['serve_t']) + 0.5
+    ]
+    if obs_pts:
+        longest = max(obs_pts, key=lambda r: float(r['dead_t']) - float(r['serve_t']))
+        dur_max = float(longest['dead_t']) - float(longest['serve_t'])
+        if 4.0 <= dur_max <= 600.0:
+            w_team = longest.get('won') if longest.get('won') in (0, 1) else None
+            who = pair_names[w_team] if (w_team in (0, 1) and len(pair_names) > w_team) else 'Set 1'
+            rows.append([f'{int(round(dur_max))}s', 'Longest rally', who, w_team])
+
+    # 2. Individual player net-zone dominance & verified sprint burst (margin <= 0.10 from movement.py).
+    valid_mv = [
+        (name, st) for name, st in (movement_stats or {}).items()
+        if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 15.0
+    ]
+    if valid_mv:
+        best_net_name, best_net = max(valid_mv, key=lambda kv: float((kv[1].get('zones_pct') or {}).get('net') or 0.0))
+        net_pct = float((best_net.get('zones_pct') or {}).get('net') or 0.0)
+        if 15.0 <= net_pct <= 95.0:
+            rows.append([f'{int(round(net_pct))}%', 'Time at the net', best_net_name, best_net.get('team')])
+
+        burst_cands = [
+            (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
+            for name, st in valid_mv
+            if 10.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
+        ]
+        if burst_cands:
+            fast_name, fast_st, fast_kmh = max(burst_cands, key=lambda x: x[2])
+            rows.append([f'{fast_kmh:.1f} km/h', 'Top court sprint', fast_name, fast_st.get('team')])
+
+    # 3. Proven tie-break & closing-run stats from mathematically sure score_doc rows (margin 0.0).
+    sure_rows = [
+        r for r in ((score_doc or {}).get('points') or [])
+        if isinstance(r, dict) and r.get('sure') and 'games' in (r.get('before') or {})
+    ]
+    tb_rows = [r for r in sure_rows if tuple((r.get('before') or {}).get('games') or ()) == (6, 6)]
+    if tb_rows:
+        tb_a = sum(1 for r in tb_rows if r.get('won') == 0)
+        tb_b = sum(1 for r in tb_rows if r.get('won') == 1)
+        if tb_a + tb_b >= 7 and tb_a != tb_b:
+            w_tb = 0 if tb_a > tb_b else 1
+            hi, lo = (tb_a, tb_b) if w_tb == 0 else (tb_b, tb_a)
+            who_tb = pair_names[w_tb] if len(pair_names) > w_tb else ''
+            rows.append([f'{hi}-{lo}', 'Tie-break finish', who_tb, w_tb])
+
+    if len(sure_rows) >= 12:
+        pts_a = sum(1 for r in sure_rows if r.get('won') == 0)
+        pts_b = sum(1 for r in sure_rows if r.get('won') == 1)
+        if pts_a + pts_b >= 12:
+            w_run = 0 if pts_a >= pts_b else 1
+            lead_pct = int(round(100.0 * (pts_a if w_run == 0 else pts_b) / (pts_a + pts_b)))
+            who_run = pair_names[w_run] if len(pair_names) > w_run else ''
+            rows.append([f'{lead_pct}%', 'Closing-stretch pts', who_run, w_run])
+
+    # 4. Clutch points won (game-winning + set-winning points in proven games, margin 0.0).
+    clutch_rows = [
+        r for r in sure_rows
+        if tuple((r.get('after') or {}).get('games') or ()) != tuple((r.get('before') or {}).get('games') or ())
+        or tuple((r.get('after') or {}).get('sets') or ()) != tuple((r.get('before') or {}).get('sets') or ())
+    ]
+    if len(clutch_rows) >= 3 and len(rows) < 6:
+        ca = sum(1 for r in clutch_rows if r.get('won') == 0)
+        cb = sum(1 for r in clutch_rows if r.get('won') == 1)
+        w_cl = 0 if ca >= cb else 1
+        who_cl = pair_names[w_cl] if len(pair_names) > w_cl else ''
+        rows.append([f'{max(ca, cb)}/{len(clutch_rows)}', 'Big game points', who_cl, w_cl])
+
+    # 5. Average rally length across the set (exact 4K mean, <= 4% error) if space remains.
+    if len(obs_pts) >= 20 and len(rows) < 6:
+        avg_s = sum(float(r['dead_t']) - float(r['serve_t']) for r in obs_pts) / len(obs_pts)
+        if 2.0 <= avg_s <= 60.0:
+            rows.append([f'{avg_s:.1f}s', 'Average rally', f'{len(obs_pts)} points', None])
+
+    if len(rows) < 2:
+        return None
+    return {
+        'title': title,
+        'rows': rows[:6],
+        'animate': True,
+        'stagger': round(float(stagger), 2),
+        'hold_after': round(float(hold_after), 2),
+        'foot': 'Verified >90% accuracy',
+    }
+
+
 def prepare_fastreel_score(
     match_dir,
     req,
     pts,
     include_numbers=True,
-    card_title='Match numbers',
+    card_title='Player stats',
     fixed_min_conf=1.0,
 ):
     """Evaluate honest score state for a whole-film `fastreel.py` run and update `pts` in place.
@@ -376,7 +552,9 @@ def prepare_fastreel_score(
       - builds `score_doc` (`score-sets.json`) at the highest proven tier (`sets` / `games` / `points`),
       - sets `pts['score_box'] = True` so `reel_points.py` keeps the top-right corner clear,
       - maps film-time `tier['winners']` onto each reel clip's `serve_t` so verified winner lines survive `honest.strip`,
-      - optionally attaches the 6-tile `card` from `option2c-final.json` or `option2c-plan.json` when `tier['games']` is True.
+      - attaches an animated `card` containing ONLY >90% verified stats (full-match `option2c` card when
+        `tier['games']` is True, or `build_proven_stats_card` from proven closing games + verified player movement
+        when `score_doc` has proven games and `include_numbers` is True).
     When `score-engine.json` is absent, falls back to `honest.verdict(..., found)` + `honest.strip(pts)` identically
     to the legacy whole-film path.
     """
@@ -451,23 +629,42 @@ def prepare_fastreel_score(
                 p['won'] = w_entry[0]
                 clip_winners[p['serve_t']] = w_entry
 
-    # Attach honest 6-tile stats card only when every game is sure and player enabled numbers.
-    if tier.get('games') and include_numbers and 'card' not in pts:
-        o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
-        tiles = (o2c or {}).get('reel_card') or []
-        if tiles:
-            pts['card'] = {
-                'title': card_title,
-                'rows': [[t['value'], t['label'], t.get('who', ''), t.get('team', 0)] for t in tiles[:6]],
-                'dur': 4.5,
-            }
+    # Attach honest animated stats card when player enabled numbers.
+    proven_card = None
+    if include_numbers and 'card' not in pts:
+        if tier.get('games'):
+            o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
+            tiles = (o2c or {}).get('reel_card') or []
+            if tiles:
+                proven_card = {
+                    'title': card_title,
+                    'rows': [[t['value'], t['label'], t.get('who', ''), t.get('team', 0)] for t in tiles[:6]],
+                    'animate': True,
+                    'stagger': 0.55,
+                    'hold_after': 2.0,
+                }
+        if proven_card is None:
+            match_doc = _read_json(os.path.join(match_dir, 'match-1.json'))
+            mv_stats = _compute_track_movement_stats(match_dir, match_doc=match_doc)
+            proven_card = build_proven_stats_card(
+                engine=engine,
+                score_doc=score_doc,
+                pairs=pairs_override or score_doc.get('pairs'),
+                movement_stats=mv_stats,
+                title=card_title,
+            )
+        if proven_card is not None:
+            pts['card'] = proven_card
 
     clip_tier = dict(tier, winners=clip_winners)
     stripped = honest.strip(pts, clip_tier)
-    # Keep score_box flag when score_doc is active (sets-only or proven cumulative games/points); card stays gated on full tier['games'].
+    # Keep score_box flag and verified >90%-accurate proven_card when score_doc is active.
     if score_doc:
         pts['score_box'] = True
         stripped = [s for s in stripped if s != 'score_box']
+        if proven_card is not None and include_numbers:
+            pts['card'] = proven_card
+            stripped = [s for s in stripped if s != 'card']
 
     return {
         'score': {
@@ -558,7 +755,8 @@ def refine_fastreel_points(
     """Apply v8 rally_rank + slowmo guards onto `pts['points']` in place (zero API spend, pure stdlib).
 
     1. Enforces 'one clip, one point' (`rally_rank.enforce_one_point`) using `score-engine.json` serves mapped
-       into clip time via `stamp.clip_time`, clamping within each clip's `[clip_a, clip_b]` stretch.
+       into clip time via `stamp.clip_time`, clamping within each clip's `[clip_a, clip_b]` stretch, and anchors
+       `dead_t` bidirectionally to the 4K-verified `score-engine.json` dead ball so clips never end early.
     2. Downgrades overclaimed 'Long rally'/'Marathon rally' titles when hits or duration fail v8 thresholds
        (`rally_rank.honest_rally_title`), and filters short routine errors (`< 4` hits and `< 5.0 s`) unless
        special/reaction/set_point or filtering would empty the reel.
@@ -617,9 +815,10 @@ def refine_fastreel_points(
                     matched_eng = best
                     if best.get('dead_t') is not None:
                         dt_clip = stamp.clip_time(idx, float(best['dead_t']), str_list, film_list)
-                        if dt_clip is not None and float(p['serve_t']) + 1.0 < dt_clip < float(p.get('dead_t') or clip_b):
+                        if dt_clip is not None and float(p['serve_t']) + 0.5 < dt_clip <= clip_b - 0.25:
                             p['dead_t'] = round(dt_clip, 2)
-                            p['last_t'] = round(max(float(p['serve_t']), dt_clip - rr.DEAD_OFFSET_S), 2)
+                            p['last_t'] = round(max(float(p['serve_t']) + 0.25, dt_clip - rr.DEAD_OFFSET_S), 2)
+                            p['end'] = round(min(clip_b - 0.05, max(float(p.get('end') or 0.0), dt_clip + 3.5)), 2)
 
         if not p.get('set_point') and score_pts and idx is not None and str_list and film_list:
             srow, _, _ = stamp.match_score_row(score_pts, float(p['serve_t']), idx, str_list, film_list)

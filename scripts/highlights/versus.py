@@ -94,9 +94,22 @@ def portrait(k, height):
     if os.environ.get('GRADE'):      # under the lamps of a hall a face is pale and blue: a little warmer
         cr = np.clip(cr.astype(np.float32) * np.array([0.93, 1.0, 1.06], np.float32), 0, 255).astype(np.uint8)
     rgba = np.array(remove(cv2.cvtColor(cr, cv2.COLOR_BGR2RGB), session=_ses, post_process_mask=os.environ.get('CUTOUT', 'u2net_human_seg').startswith('u2net')))
-    # only the person: a loose hand of somebody else, or a piece of a racket, goes
-    al = (rgba[:, :, 3] > 100).astype(np.uint8); nlab, lab, stats, _ = cv2.connectedComponentsWithStats(al, 8)
-    if nlab > 2: rgba[:, :, 3] = np.where(lab == 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA])), rgba[:, :, 3], 0)
+    # only the person: a loose hand of somebody else, or a piece of a racket, goes.
+    # Bridge thin vertical net/cage posts before component grouping so a single player is never split in half.
+    al = (rgba[:, :, 3] > 100).astype(np.uint8)
+    bridge = cv2.morphologyEx(al, cv2.MORPH_CLOSE, np.ones((3, max(3, int(round(r * 0.22)))), np.uint8))
+    nlab, lab, stats, _ = cv2.connectedComponentsWithStats(bridge, 8)
+    if nlab > 2:
+        fx_i = int(np.clip(round(cx - x0), 0, rgba.shape[1] - 1))
+        fy_i = int(np.clip(round(y + h / 2 - y0), 0, rgba.shape[0] - 1))
+        main_lab = int(lab[fy_i, fx_i])
+        if main_lab == 0:
+            main_lab = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        keep = (lab == main_lab)
+        largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        if largest != main_lab:
+            keep |= (lab == largest)
+        rgba[:, :, 3] = np.where(keep, rgba[:, :, 3], 0)
     # the cut at the chest fades out, so no hard edge shows
     fade = np.ones(rgba.shape[0], np.float32); n = int(rgba.shape[0] * 0.14); fade[-n:] = np.linspace(1, 0, n) ** 0.7
     rgba[:, :, 3] = (rgba[:, :, 3] * fade[:, None]).astype(np.uint8)
@@ -175,7 +188,8 @@ def frame(t):
         if t < T_IN[k]: continue
         if P[k] is not None:
             img, (fx, fy) = P[k]; side = -1 if team[k] == 0 else 1
-            px = SLOT[k][0] - fx + side * (1 - x) * 900 + shake[0]; py = SLOT[k][1] - PH + shake[1]
+            rest_x = max(8.0, min(W - dw(img) - 8.0, SLOT[k][0] - fx))
+            px = rest_x + side * (1 - x) * 900 + shake[0]; py = SLOT[k][1] - PH + shake[1]
             put(c, tint(img, LIME if team[k] == 0 else BLUE), px + side * 18, py)            # a flat shadow in the team's colour
             put(c, img, px, py)
         n = e_back((t - T_IN[k] - 0.22) / 0.2)

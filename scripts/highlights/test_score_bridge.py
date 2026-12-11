@@ -294,4 +294,79 @@ ref_tb = sb.refine_fastreel_points(pts_tb, stretches=st_tb, film=flm_tb, score_d
 check(ref_tb['filtered_short_errors'] == 0 and ref_tb['after'] == 1, ref_tb)
 check(pts_tb['points'][0]['id'] == 'c1' and pts_tb['points'][0].get('set_point') is True, pts_tb['points'])
 
+# 16. refine_fastreel_points extends an early audio dead_t + end to score-engine.json's later 4K dead_t
+#     so clips never cut before the point is won.
+eng_ext = {'ok': True, 'points': [{'serve_t': 1005.0, 'dead_t': 1020.5, 'set': 1, 'won': 0}]}
+st_ext = [[0.0, 26.0]]
+flm_ext = [[1000.0, 1026.0]]
+pts_ext = {
+    'points': [{
+        'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 11.2, 'dead_t': 12.0, 'end': 15.5,
+        'hits': [5.0, 7.0, 9.0, 11.2],
+    }],
+}
+sb.refine_fastreel_points(pts_ext, engine=eng_ext, stretches=st_ext, film=flm_ext)
+c0_ext = pts_ext['points'][0]
+check(abs(c0_ext['dead_t'] - 20.5) < 0.02 and c0_ext['end'] >= 23.9, f'expected extended dead_t=20.5 & end>=23.9, got {c0_ext}')
+
+# 17. build_proven_stats_card emits only >90%-accurate verified stats with animation metadata and drops noisy movement stats.
+mv_mix = {
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 48.0, 'zones_pct': {'net': 42.3, 'mid': 30.0, 'back': 27.7}, 'peak_speed_ms': 4.85, 'team': 0},
+    'Bo': {'within_honesty_gate': True, 'active_time_s': 42.0, 'zones_pct': {'net': 24.0, 'mid': 40.0, 'back': 36.0}, 'peak_speed_ms': 5.4, 'team': 0},
+    'Noisy': {'within_honesty_gate': False, 'active_time_s': 90.0, 'zones_pct': {'net': 88.0}, 'peak_speed_ms': 8.2, 'team': 1},
+    'Short': {'within_honesty_gate': True, 'active_time_s': 8.0, 'zones_pct': {'net': 75.0}, 'peak_speed_ms': 7.5, 'team': 1},
+}
+eng_card = {
+    'ok': True,
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'points': [
+        {'serve_t': 10.0 + i * 20.0, 'dead_t': 10.0 + i * 20.0 + (22.0 if i == 3 else 7.0), 'won': i % 2}
+        for i in range(20)
+    ],
+}
+sc_card = {
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'points': [
+        {'serve_t': 10.0 + i * 20.0, 'dead_t': 18.0 + i * 20.0, 'sure': True, 'won': 1 if i < 9 else 0,
+         'before': {'sets': [0, 0], 'games': [6, 6], 'points': ['0', '0']},
+         'after': {'sets': [0, 1] if i == 15 else [0, 0], 'games': [6, 7] if i == 15 else [6, 6], 'points': ['7', '9']}}
+        for i in range(16)
+    ],
+}
+card = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_mix)
+check(card is not None and card.get('animate') is True and card.get('stagger') == 0.55 and card.get('hold_after') == 2.0, card)
+check(2 <= len(card['rows']) <= 6, card)
+row_labels = [r[1] for r in card['rows']]
+row_whos = [r[2] for r in card['rows']]
+check('Longest rally' in row_labels and 'Time at the net' in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
+check('Noisy' not in row_whos and 'Short' not in row_whos and 'Ana' in row_whos and 'Bo' in row_whos, card)
+
+# prepare_fastreel_score keeps the animated proven stats card even when only a closing suffix of games is proven.
+with tempfile.TemporaryDirectory() as td_suf:
+    mdir_suf = os.path.join(td_suf, 'match')
+    os.makedirs(mdir_suf)
+    with open(os.path.join(mdir_suf, 'score-engine.json'), 'w') as f:
+        json.dump(eng_suffix, f)
+    with open(os.path.join(mdir_suf, 'stretches.json'), 'w') as f:
+        json.dump({'stretches': [[0.0, 20.0]]}, f)
+    with open(os.path.join(td_suf, 'film.json'), 'w') as f:
+        json.dump({'clips': [[758.0, 778.0]]}, f)
+    pts_suf = {'points': [{'id': 'c0', 'start_t': 3.0, 'serve_t': 5.0, 'dead_t': 16.0}]}
+    req_suf = {'matches': [{'score': '6-0', 'title_a': 'Ana & Bo', 'title_b': 'Cy & Di'}]}
+    prep_suf = sb.prepare_fastreel_score(mdir_suf, req_suf, pts_suf, include_numbers=True)
+    check(prep_suf['score']['shown'] is True and 'card' in pts_suf and pts_suf['card'].get('animate') is True, (prep_suf, pts_suf))
+    check('card' not in prep_suf['score']['stripped'], prep_suf['score'])
+
+# 18. Pure stats_card_schedule timing check (without importing cv2/PIL).
+import ast as _ast
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cards.py')) as _f:
+    _tree = _ast.parse(_f.read())
+_fn_node = next(n for n in _tree.body if isinstance(n, _ast.FunctionDef) and n.name == 'stats_card_schedule')
+_ns = {}
+exec(compile(_ast.Module(body=[_fn_node], type_ignores=[]), 'cards.py', 'exec'), _ns)
+sched = _ns['stats_card_schedule'](6, lead=0.45, stagger=0.55, slide=0.42, hold_after=2.0, fade_out=0.25)
+check(len(sched['tiles']) == 6 and sched['tiles'][0] == (0.45, 0.87) and sched['tiles'][5] == (3.2, 3.62), sched)
+check(abs(sched['dur'] - 5.87) < 1e-6, sched)
+
 print('ok', CHECKS, 'checks')
+

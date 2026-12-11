@@ -163,12 +163,26 @@ def backdrop():
 
 
 if P.get('card'):
-    rows = [tuple(r) for r in P['card']['rows']]
-    if any(len(r) > 2 for r in rows) or len(rows) > 4:      # rows with a name: [value, label, who, team], six to a card
-        import cards; card = (cards.stats_grid_tall if TALL else cards.stats_grid)(backdrop(), P['card']['title'], rows)
-    else: card = (gfx.stats_card_tall if TALL else gfx.stats_card)(backdrop(), P['card']['title'], rows)
-    picture(f'{work}/card.jpg', card)
-    add({'kind': 'card', 'image': f'{work}/card.jpg', 'dur': P['card'].get('dur', 4.0)}, 'card')
+    rows = [list(r) for r in P['card']['rows']]
+    animate = P['card'].get('animate', any(len(r) > 2 for r in rows) or len(rows) > 2)
+    if animate and rows:
+        picture(f'{work}/card-bg.jpg', backdrop())
+        add({
+            'kind': 'stats_card',
+            'image': f'{work}/card-bg.jpg',
+            'title': P['card']['title'],
+            'rows': rows[:6],
+            'foot': P['card'].get('foot', ''),
+            'stagger': float(P['card'].get('stagger', 0.55)),
+            'hold_after': float(P['card'].get('hold_after', 2.0)),
+        }, 'card')
+    else:
+        t_rows = [tuple(r) for r in rows]
+        if any(len(r) > 2 for r in t_rows) or len(t_rows) > 4:      # rows with a name: [value, label, who, team], six to a card
+            import cards; card = (cards.stats_grid_tall if TALL else cards.stats_grid)(backdrop(), P['card']['title'], t_rows)
+        else: card = (gfx.stats_card_tall if TALL else gfx.stats_card)(backdrop(), P['card']['title'], t_rows)
+        picture(f'{work}/card.jpg', card)
+        add({'kind': 'card', 'image': f'{work}/card.jpg', 'dur': P['card'].get('dur', 4.0)}, 'card')
 if isinstance(P.get('outro'), dict):
     o = P['outro']; shot = cv2.imread(o['shot']) if o.get('shot') else None
     picture(f'{work}/outro.png', (gfx.end_card_tall if TALL else gfx.end_card)(backdrop(), o['line1'], o['line2'], shot, o.get('shot_title'), o.get('shot_sub')))
@@ -184,7 +198,7 @@ if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 parts = []
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py'))
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py'))
 def newest(s):
     """The newest thing a part is made from: its plan, the drawing code, and a picture that the plan names (a card)."""
     im = json.load(open(s)).get('image'); im = im if im and os.path.isabs(im) else (f'{S}/{im}' if im else None)

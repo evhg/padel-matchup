@@ -96,9 +96,12 @@ def pose_score(kp, box, others, fw, face, W, H, speed):
         ix = max(0.0, min(g[2], d[2]) - max(g[0], d[0])) * max(0.0, min(g[3], d[3]) - max(g[1], d[1]))
         if ix / ga > 0.08: clear = min(clear, 0.1 if d[3] > box[3] - 0.05 * (box[3] - box[1]) else 0.7)
     out['clear'] = clear
-    # room: versus.py cuts 2.1 face sizes to each side, 1.1 above and to the chest below
+    # room: versus.py cuts 2.1 face sizes to each side, 1.1 above and to the chest below; strongly reject edge-clipped players
     hx = (min(W, cx + 2.1 * r) - max(0, cx - 2.1 * r)) / (4.2 * r); vy = (min(H, fy + 2.6 * r) - max(0, fy - 1.1 * r)) / (3.7 * r)
-    out['room'] = float(min(1.0, hx / 0.97) ** 3 * min(1.0, vy / 0.97) ** 3)
+    room = float(min(1.0, hx / 0.97) ** 3 * min(1.0, vy / 0.97) ** 3)
+    if hx < 0.88 or vy < 0.82:
+        room *= 0.02
+    out['room'] = room
     # between points, not in a stroke: the speed of the box, in body heights a second
     out['still'] = 1.0 / (1.0 + (speed / 0.8) ** 2) if speed is not None else 0.8
     return out
@@ -161,11 +164,14 @@ def ball_in_cut(img, f):
 def look_factors(m, top):
     """The factors of looks(): each 0..1, 1 is good. top: the player's highest sharpness and eye darkness of all
     moments (a face's own light and skin set both numbers, so a player is measured against the player)."""
+    size_f = min(1.0, m['w'] / 140) ** SIZE_POW
+    if m['w'] < 95:
+        size_f *= (m['w'] / 95.0) ** 2
     return {'sharp': min(1.0, m['sharp'] / (0.8 * top['sharp'] + 1e-6)) ** 0.7, 'blur': min(1.0, m['aniso'] / 0.35) ** 0.8,
             'eyes': 0.5 + 0.5 * min(1.0, m['eyes_dark'] / (0.5 * top['eyes_dark'] + 1e-6)), 'mouth': 1.0 - min(0.5, max(0.0, m['mouth_dark'] - 0.15) / 0.6),
             'smile': 0.85 + 0.15 * min(1.0, max(0.0, (m['smile'] - 0.78) / 0.15)),
             'light': bell(m['light'] - 135, 45, 40) * (1 - min(0.8, 3 * m['burnt'])) * bell(m['half'], 0.2, 0.25),
-            'size': min(1.0, m['w'] / 140) ** SIZE_POW, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5,
+            'size': size_f, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5,
             'ball': 1.0 - 0.8 * min(1.0, max(0.0, (m.get('ball', 0.0) - 0.14) / 0.08)),
             'mesh': float(m.get('mesh_factor', 1.0)), 'reflection': float(m.get('reflection_factor', 1.0))}
 

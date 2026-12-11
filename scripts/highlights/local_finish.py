@@ -272,6 +272,7 @@ def run_local_finish(
         'left_out': pts.get('left_out') or [],
         'v8_refine': v8_ref,
         'score': prep['score'],
+        'card': pts.get('card'),
         'layouts': {},
     }
     print('LOCAL_PLAN', json.dumps(report), flush=True)
