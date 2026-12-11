@@ -476,6 +476,9 @@ def main():
                 print(f'c{n}: set-winning point anchored to engine ({serve}-{dead})')
             else:
                 dead = round(min(last + 0.75, b - 0.3), 2)
+                if eng_pt and (eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
+                    serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                    print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
         start = max(a + 0.05, serve - 1.5)
         oc = on_court(cc, serve, dead)
         spans = ball_spans(f'{M}/ball/c{n}.npz', a)
