@@ -172,7 +172,7 @@ if P.get('card'):
             'image': f'{work}/card-bg.jpg',
             'title': P['card']['title'],
             'rows': rows[:6],
-            'foot': P['card'].get('foot', ''),
+            'card_foot': P['card'].get('foot', ''),
             'stagger': float(P['card'].get('stagger', 0.55)),
             'hold_after': float(P['card'].get('hold_after', 2.0)),
         }, 'card')

@@ -155,7 +155,7 @@ elif seg['kind'] == 'stats_card':
     print('source: animated stats card', seg['image'], len(seg.get('rows') or []), 'stats')
     bg = cv2.imread(seg['image'])
     rows = seg.get('rows') or []
-    base, tiles = cards.stats_card_layers(bg, seg.get('title') or 'Player stats', rows, tall=TALL, foot=seg.get('foot') or '')
+    base, tiles = cards.stats_card_layers(bg, seg.get('title') or 'Player stats', rows, tall=TALL, foot=seg.get('card_foot') or '')
     if base.shape[:2] != (px(OH), px(OW)):
         base = cv2.resize(base, (px(OW), px(OH)), interpolation=cv2.INTER_CUBIC)
     sched = cards.stats_card_schedule(
