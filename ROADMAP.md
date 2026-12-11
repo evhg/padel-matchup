@@ -2351,6 +2351,29 @@ linked and four have an email address.
                    `Rebellious Way` (`125.0` BPM, drop `65.04 s`), and `v8_refine` (`5 -> 5`, `2` false titles downgraded).
                    Next wall-clock optimization noted: skip redundant `who.py` when `who.json` + `ident-m*.json` already match
                    so cached score-only re-renders skip `follow`/`openings` (`~22 min -> ~3 min`).
+                 - **First 100% local Mac reel passes 6/6 visual QA with live tie-break & set-point finish (Steps T–V on `#374`, 10–11 December 2026):**
+                   - Fixed all Step S and Step T visual QA regressions across `score_bridge.py`, `fast_points.py`, and
+                     `modal/fastreel.py`: `select_scored_stretches` (strictly live-updating `before != after` clips, warm-up
+                     exclusion, finale slot reserved), `has_placeholder_names` / `require_real_names` hard guard, `crowd: false`
+                     respected in `choices_of`, numeric tie-break points + final `0-1 | 6-7 | 7-9` set-winning box in
+                     `build_score_rows`, `who_cache_valid` + cached `openings` skip, and `engine_point_for_clip` + `set_point`
+                     survival so short set-winning points (`2.03 s` at `3670.97..3673.0`) survive `fast_points.py` and
+                     `refine_fastreel_points`. Fixed Modal `home()` missing `film.json` symlink discovered during Step V debug.
+                   - **Owner standing decisions (11 December 2026):** (a) **Erik's Mac for all testing and fine-tuning; Modal for
+                     production only** (or testing a fully automated pipeline already optimized and meeting all criteria;
+                     `modal volume get` allowed to copy store files to the Mac); (b) keep at least **10 GB free on the Mac disk**
+                     at all times; (c) local Mac sessions may edit highlight code (`scripts/highlights/**`) on `mac/<topic>`
+                     branches with tests, while cloud opens PRs with squash auto-merge (only the owner merges/approves).
+                   - **Step V local Mac result (`scripts/highlights/local_finish.py`, `1a054da`, `$0` API, `$0` Modal compute,
+                     `9.2 min` wall, peak `6.9 GB` RAM, `>= 12.6 GB` free disk):** **6/6 visual QA PASS** on `sheet-tall.jpg`
+                     and all `18` `reel-tall/score-*.png` boxes (`c0..c5` all kept, `c5` `set_point: true` titled `Set point`,
+                     live boxes progressing `4-4 AD-40 -> 5-4 -> 6-5 -> TB 2-3, 2-4, 6-6, 7-6, 7-8 -> 0-1 | 6-7 | 7-9`, real
+                     Match 6 names everywhere, `Rebellious Way` `125.0` BPM / drop `65.04 s`, zero `crowd` step, local
+                     `wide.mp4` `143 MB` / `tall.mp4` `68 MB` / `share.mp4` `65 MB`). Added `ffmpeg` `drawtext` preflight
+                     auto-detection (Homebrew `ffmpeg-full`) to `local_finish.py`.
+                   - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
+                     player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
+                     gallery template cleanly when approved by the owner.
            - **A lesson from the narration tests (6–7 December), for this stage:** a typed score fits almost any
              list when few winners are read, so the engine's line after the recount proves little under about
              three quarters of the winners read. And one set by a low, wide camera close to the glass left 12 of

@@ -129,9 +129,12 @@ def sh(cmd, env=None, check=True):
 
 
 def home(W):
-    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ in this job's work folder."""
+    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder."""
     os.makedirs('/work', exist_ok=True); os.makedirs(f'{W}/match', exist_ok=True)
-    for name, src in (('models', f'{ASSETS}/models'), ('fonts', f'{ASSETS}/fonts'), ('match', f'{W}/match')):
+    links = [('models', f'{ASSETS}/models'), ('fonts', f'{ASSETS}/fonts'), ('match', f'{W}/match')]
+    if os.path.exists(f'{W}/film.json'):
+        links.append(('film.json', f'{W}/film.json'))
+    for name, src in links:
         p = f'/work/{name}'
         if os.path.islink(p): os.remove(p)
         os.symlink(src, p)
@@ -897,7 +900,7 @@ def run_make(req):
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
     seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
-    sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=env)
+    sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=dict(env, FILM=f'{W}/film.json'))
     # each clip opens on its serve, read from the 4K film (serve_reader.py); when a solved score-engine.json
     # already knows a clip's serve in film time, snap it for $0 first to preserve the $2.00 total reel budget.
     if True:
