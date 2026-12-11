@@ -1,0 +1,353 @@
+"""Finish a Kicksmash highlight reel 100% locally on macOS/Linux (zero Modal compute, $0 API).
+
+Owner policy (11 December 2026): stop using Modal until a reel produced locally on Erik's Mac meets all
+quality goals; Modal is strictly for production.
+
+Given a local work folder `<work>` containing the cached match assets (`clean4k.mp4`, `proxy.mp4`,
+`index.json`, `film.json`, `match/request.json`, `match/clips.json`, `match/stretches.json`,
+`match/match-1.json`, `match/score-engine.json`, `match/tracks/c*.json`, `match/ball/c*.npz`,
+`match/versus-m1-{wide,tall}.mp4`), this script runs the exact same highlight pipeline steps locally:
+  1. `fast_points.py` (with proven score-engine/score-sets set-point survival)
+  2. `score_bridge.snap_serves_from_engine` ($0 API — zero serve-reader calls)
+  3. `score_bridge.refine_fastreel_points` (v8 one-clip-one-point, warm-up/short-error guard, set-point keep)
+  4. `score_bridge.prepare_fastreel_score` (writes `match/score-sets.json` + updates `match/points.json`)
+  5. For each layout (`wide`, `tall`):
+     - `reel_points.py` (renders changed segments via `render.py` at SCALE 2 from `clean4k.mp4` and joins)
+     - optional `cheers.py` ONLY when `--crowd-dir` is explicitly enabled (`crowd=False` by default)
+     - `ffmpeg` EBU R128 loudness normalization (`loudnorm=I=-16:TP=-1.5:LRA=11`)
+     - `scorebox.py` (live running score box + watermark + wall clock; writes `score-*.png`)
+     - optional `music.py` (beat-synced soundtrack when `--music-file` is passed)
+     - final 1080p BT.709 H.264 encode (`wide.mp4` / `tall.mp4`), plus `share.mp4` and `sheet-tall.jpg`
+
+Pure stdlib at module import time; heavy tools (`ffmpeg`, `cv2`, `numpy`, `scipy`) are only invoked during execution.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import score_bridge
+
+C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+
+
+def load_json(path, default=None):
+    if not path or not os.path.isfile(path):
+        return default
+    with open(path, 'r', encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def write_json_atomic(path, data):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=1)
+        fh.write('\n')
+    os.replace(tmp, path)
+
+
+def encode_args(tall):
+    """FFmpeg 1080p BT.709 video encode arguments matching production fastreel.py. Pure."""
+    size = '1080:1920' if tall else '1920:1080'
+    return ['-vf', f'scale={size}:flags=lanczos', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
+
+
+def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start=''):
+    """Environment dict for reel_points.py / render.py / scorebox.py on a local machine. Pure."""
+    match_dir = os.path.join(work_dir, 'match')
+    env = dict(os.environ)
+    env.update({
+        'HL_HOME': work_dir,
+        'HIRES': work_dir,
+        'SCALE': str(int(scale)),
+        'VERSUS': os.path.join(match_dir, 'versus-m1'),
+        'COUNTER': '0',
+        'CHEER_AT': 'slowmo',
+        'MISSING': 'skip',
+        'MARK': '1',
+        'CLOCK_START': str(clock_start or ''),
+        'FILM': os.path.join(work_dir, 'film.json'),
+        'STRETCHES': os.path.join(match_dir, 'stretches.json'),
+    })
+    if endcard:
+        env['ENDCARD'] = endcard
+    if tall:
+        env['TALL'] = '1'
+        env['TALL_FOLLOW'] = '1'
+    else:
+        env.pop('TALL', None)
+        env.pop('TALL_FOLLOW', None)
+    return env
+
+
+def parse_layouts(raw):
+    """Parse comma-separated layout names ('wide', 'tall') preserving order. Pure."""
+    out = []
+    for part in str(raw or 'wide,tall').split(','):
+        k = part.strip().lower()
+        if k in ('wide', 'tall') and k not in out:
+            out.append(k)
+    if not out:
+        raise ValueError(f'no valid layouts in {raw!r}; expected wide and/or tall')
+    return out
+
+
+def _run(cmd, env=None):
+    t0 = time.time()
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f'command failed ({r.returncode}): {" ".join(cmd)}\n{(r.stdout + r.stderr)[-1200:]}')
+    return round(time.time() - t0, 1), r.stdout + r.stderr
+
+
+def _duration(path):
+    r = subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
+        capture_output=True, text=True, check=True,
+    )
+    return round(float(r.stdout.strip().splitlines()[0]), 2)
+
+
+def _sheet(video, out, step=3.0):
+    import cv2
+    import numpy as np
+    w, h = (480, 270) if 'wide' in os.path.basename(video) else (270, 480)
+    cols = 8 if w > h else 12
+    raw = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-i', video, '-vf', f'fps=1/{step},scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
+        capture_output=True, check=True,
+    ).stdout
+    fr = np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3).copy()
+    for i, f in enumerate(fr):
+        cv2.putText(f, f'{i * step + step / 2:.1f}s', (4, h - 8), 0, 0.55, (255, 255, 255), 2)
+    tiles = list(fr)
+    while len(tiles) % cols:
+        tiles.append(np.zeros_like(tiles[0]))
+    grid = np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)])
+    cv2.imwrite(out, grid, [cv2.IMWRITE_JPEG_QUALITY, 82])
+
+
+def _clean_old_score_pngs(layout_work):
+    if not os.path.isdir(layout_work):
+        return
+    for name in os.listdir(layout_work):
+        if name.startswith('score-') and name.endswith('.png'):
+            os.remove(os.path.join(layout_work, name))
+
+
+def run_local_finish(
+    work_dir,
+    layouts=('wide', 'tall'),
+    music_file=None,
+    bpm='125.0',
+    drop='65.04',
+    bars='8',
+    section='8',
+    crowd_dir=None,
+    endcard=None,
+    clock_start=None,
+    scale=None,
+    include_numbers=None,
+):
+    """Run Steps 4-5 locally on `work_dir` with zero Modal compute and $0 API spend."""
+    work_dir = os.path.abspath(work_dir)
+    match_dir = os.path.join(work_dir, 'match')
+    req_path = os.path.join(match_dir, 'request.json')
+    if not os.path.isfile(req_path):
+        req_path = os.path.join(work_dir, 'request.json')
+    req = load_json(req_path)
+    if not req:
+        raise RuntimeError(f'missing request.json under {work_dir}')
+
+    if req.get('require_real_names', True):
+        bad = score_bridge.has_placeholder_names(req)
+        if bad:
+            raise RuntimeError(f'refusing to render local reel with placeholder names: {bad}')
+
+    # Ensure match/request.json exists for fast_points.py
+    match_req_path = os.path.join(match_dir, 'request.json')
+    if not os.path.isfile(match_req_path):
+        write_json_atomic(match_req_path, req)
+
+    st_doc = load_json(os.path.join(match_dir, 'stretches.json'), {})
+    stretches = st_doc.get('stretches') or []
+    film_doc = load_json(os.path.join(work_dir, 'film.json'), {})
+    film = film_doc.get('clips') or []
+    if scale is None:
+        scale = int(st_doc.get('scale', 2))
+
+    if include_numbers is None:
+        include_numbers = bool(req.get('numbers', True))
+
+    clock_iso = clock_start if clock_start is not None else str(req.get('film_start') or '')
+    proxy = os.path.join(work_dir, 'proxy.mp4')
+    if not os.path.isfile(proxy):
+        raise RuntimeError(f'missing proxy video: {proxy}')
+
+    # Step 4a: fast_points.py
+    fp_env = dict(os.environ, HL_HOME=work_dir)
+    if endcard:
+        fp_env['ENDCARD'] = endcard
+    t_fp, fp_log = _run(
+        [sys.executable, os.path.join(HERE, 'fast_points.py'), proxy, match_req_path, os.path.join(match_dir, 'points.json')],
+        env=fp_env,
+    )
+    print(f'fast_points ({t_fp}s):', fp_log.strip(), flush=True)
+
+    # Step 4b: snap serves ($0 API), v8 refine (preserving set_point), honest score-sets.json refresh
+    pts_path = os.path.join(match_dir, 'points.json')
+    pts = load_json(pts_path)
+    eng_doc = load_json(os.path.join(match_dir, 'score-engine.json'))
+    sc_doc = load_json(os.path.join(match_dir, 'score-sets.json'))
+    o2c_doc = load_json(os.path.join(match_dir, 'option2c-final.json')) or load_json(os.path.join(match_dir, 'option2c-plan.json'))
+
+    snapped = []
+    if eng_doc and stretches and film:
+        snapped, _ = score_bridge.snap_serves_from_engine(pts['points'], eng_doc, stretches, film)
+
+    v8_ref = score_bridge.refine_fastreel_points(
+        pts, engine=eng_doc, stretches=stretches, film=film, option2c_doc=o2c_doc, score_doc=sc_doc,
+    )
+    if not include_numbers:
+        pts.pop('card', None)
+
+    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
+    if prep.get('score_doc') is not None:
+        write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
+    write_json_atomic(pts_path, pts)
+
+    report = {
+        'work': work_dir,
+        'api_cost_usd': 0.0,
+        'modal_compute': False,
+        'snapped_serves': len(snapped),
+        'points_kept': [p['id'] for p in pts.get('points') or [] if isinstance(p, dict) and 'id' in p],
+        'left_out': pts.get('left_out') or [],
+        'v8_refine': v8_ref,
+        'score': prep['score'],
+        'layouts': {},
+    }
+    print('LOCAL_PLAN', json.dumps(report), flush=True)
+
+    # Step 5: render & finish each requested layout locally
+    import share as share_mod
+    sets_arg = os.path.join(match_dir, 'score-sets.json') if os.path.isfile(os.path.join(match_dir, 'score-sets.json')) else '-'
+
+    with tempfile.TemporaryDirectory(prefix='ks-local-finish-') as tmpdir:
+        for layout in layouts:
+            tall = (layout == 'tall')
+            layout_work = os.path.join(match_dir, 'reel-tall' if tall else 'reel')
+            os.makedirs(layout_work, exist_ok=True)
+            _clean_old_score_pngs(layout_work)
+            env = build_layout_env(work_dir, tall=tall, scale=scale, endcard=endcard, clock_start=clock_iso)
+            steps = {}
+
+            join_mp4 = os.path.join(tmpdir, f'{layout}-join.mp4')
+            steps['join'], _ = _run(
+                [sys.executable, os.path.join(HERE, 'reel_points.py'), proxy, pts_path, os.path.join(match_dir, 'match-1.json'), layout_work, join_mp4],
+                env=env,
+            )
+            src = join_mp4
+            if crowd_dir and bool(req.get('crowd', False)):
+                crowd_mp4 = os.path.join(tmpdir, f'{layout}-crowd.mp4')
+                steps['crowd'], _ = _run(
+                    [sys.executable, os.path.join(HERE, 'cheers.py'), src, layout_work, pts_path, crowd_dir, crowd_mp4],
+                    env=env,
+                )
+                src = crowd_mp4
+
+            norm_mp4 = os.path.join(tmpdir, f'{layout}-norm.mp4')
+            steps['level'], _ = _run([
+                'ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src,
+                '-c:v', 'copy', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k',
+                '-movflags', '+faststart', norm_mp4,
+            ])
+            src = norm_mp4
+
+            box_mp4 = os.path.join(tmpdir, f'{layout}-box.mp4')
+            steps['corner'], _ = _run(
+                [sys.executable, os.path.join(HERE, 'scorebox.py'), src, layout_work, pts_path, sets_arg, box_mp4, '16'],
+                env=env,
+            )
+            src = box_mp4
+
+            if music_file and os.path.isfile(music_file):
+                mus_mp4 = os.path.join(tmpdir, f'{layout}-music.mp4')
+                menv = dict(env, BPM=str(bpm), DROP=str(drop), BARS=str(bars), SECTION=str(section))
+                steps['music'], _ = _run(
+                    [sys.executable, os.path.join(HERE, 'music.py'), src, layout_work, pts_path, music_file, mus_mp4],
+                    env=menv,
+                )
+                src = mus_mp4
+
+            enc = encode_args(tall)
+            keys = share_mod.key_args(share_mod.body(layout_work)[0]) if tall else []
+            out_tmp = os.path.join(tmpdir, f'{layout}-1080.mp4')
+            steps['1080p'], _ = _run([
+                'ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *enc, *keys, '-c:a', 'copy', '-movflags', '+faststart', out_tmp,
+            ])
+            out_final = os.path.join(work_dir, f'{layout}.mp4')
+            shutil.copy2(out_tmp, out_final)
+
+            layout_rep = {
+                'file': out_final,
+                'duration_s': _duration(out_final),
+                'steps': steps,
+                'score_pngs': sorted(f for f in os.listdir(layout_work) if f.startswith('score-') and f.endswith('.png')),
+            }
+            if tall:
+                sheet_out = os.path.join(work_dir, 'sheet-tall.jpg')
+                _sheet(out_final, sheet_out)
+                layout_rep['sheet'] = sheet_out
+                share_tmp = os.path.join(tmpdir, 'share.mp4')
+                how, secs = share_mod.cut(layout_work, join_mp4, out_tmp, share_tmp, enc)
+                share_final = os.path.join(work_dir, 'share.mp4')
+                shutil.copy2(share_tmp, share_final)
+                layout_rep['share'] = [how, secs, share_final]
+            report['layouts'][layout] = layout_rep
+
+    print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
+    return report
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Finish a Kicksmash highlight reel 100% locally (no Modal compute, $0 API).')
+    ap.add_argument('--work', required=True, help='Path to local work directory containing proxy.mp4, clean4k.mp4, and match/')
+    ap.add_argument('--layouts', default='wide,tall', help='Comma-separated layouts to render (default: wide,tall)')
+    ap.add_argument('--music-file', default=None, help='Path to local soundtrack mp3 (e.g. Rebellious Way)')
+    ap.add_argument('--bpm', default='125.0', help='Soundtrack BPM (default: 125.0)')
+    ap.add_argument('--drop', default='65.04', help='Soundtrack drop timestamp in seconds (default: 65.04)')
+    ap.add_argument('--bars', default='8', help='Soundtrack bars per phrase (default: 8)')
+    ap.add_argument('--section', default='8', help='Soundtrack section bars (default: 8)')
+    ap.add_argument('--crowd-dir', default=None, help='Optional cheers directory (only used if request.json sets crowd=true)')
+    ap.add_argument('--endcard', default=None, help='Optional endcard screenshot path')
+    ap.add_argument('--clock-start', default=None, help='Optional ISO clock start override (defaults to request.json film_start)')
+    ap.add_argument('--scale', type=int, default=None, help='Render scale override (defaults to stretches.json scale or 2)')
+    args = ap.parse_args(argv)
+
+    run_local_finish(
+        work_dir=args.work,
+        layouts=parse_layouts(args.layouts),
+        music_file=args.music_file,
+        bpm=args.bpm,
+        drop=args.drop,
+        bars=args.bars,
+        section=args.section,
+        crowd_dir=args.crowd_dir,
+        endcard=args.endcard,
+        clock_start=args.clock_start,
+        scale=args.scale,
+    )
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
