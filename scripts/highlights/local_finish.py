@@ -143,6 +143,41 @@ def _clean_old_score_pngs(layout_work):
             os.remove(os.path.join(layout_work, name))
 
 
+DEFAULT_FFMPEG_FULL_BINS = (
+    '/opt/homebrew/opt/ffmpeg-full/bin',
+    '/usr/local/opt/ffmpeg-full/bin',
+)
+
+
+def _ffmpeg_has_drawtext(ffmpeg_bin):
+    try:
+        r = subprocess.run([ffmpeg_bin, '-hide_banner', '-filters'], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and (' drawtext ' in r.stdout or ' drawtext\t' in r.stdout)
+
+
+def ensure_ffmpeg_drawtext(env=None, which_fn=shutil.which, has_drawtext_fn=None, extra_bins=DEFAULT_FFMPEG_FULL_BINS):
+    """Ensure `ffmpeg` on PATH supports `drawtext` (required by scorebox.py); auto-prepend Homebrew `ffmpeg-full`
+    when the default binary lacks it, or raise RuntimeError immediately before rendering starts. Pure-testable."""
+    out_env = dict(os.environ if env is None else env)
+    check_fn = has_drawtext_fn or _ffmpeg_has_drawtext
+    cur_path = out_env.get('PATH') or ''
+    cur_ff = which_fn('ffmpeg', path=cur_path) if cur_path else which_fn('ffmpeg')
+    if cur_ff and check_fn(cur_ff):
+        return out_env, cur_ff
+    for bindir in (extra_bins or ()):
+        cand = os.path.join(bindir, 'ffmpeg')
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and check_fn(cand):
+            out_env['PATH'] = f'{bindir}{os.pathsep}{cur_path}' if cur_path else bindir
+            return out_env, cand
+    raise RuntimeError(
+        'ffmpeg with the drawtext filter is required by scorebox.py, but the active ffmpeg lacks it '
+        f'(found: {cur_ff or "none"}). On macOS, install Homebrew ffmpeg-full (`brew install ffmpeg-full`) '
+        'or put its bin directory first on PATH.'
+    )
+
+
 def run_local_finish(
     work_dir,
     layouts=('wide', 'tall'),
@@ -172,6 +207,10 @@ def run_local_finish(
         if bad:
             raise RuntimeError(f'refusing to render local reel with placeholder names: {bad}')
 
+    base_env, ffmpeg_bin = ensure_ffmpeg_drawtext()
+    os.environ['PATH'] = base_env['PATH']
+    print(f'ffmpeg verified with drawtext: {ffmpeg_bin}', flush=True)
+
     # Ensure match/request.json exists for fast_points.py
     match_req_path = os.path.join(match_dir, 'request.json')
     if not os.path.isfile(match_req_path):
@@ -193,7 +232,7 @@ def run_local_finish(
         raise RuntimeError(f'missing proxy video: {proxy}')
 
     # Step 4a: fast_points.py
-    fp_env = dict(os.environ, HL_HOME=work_dir)
+    fp_env = dict(base_env, HL_HOME=work_dir, FILM=os.path.join(work_dir, 'film.json'))
     if endcard:
         fp_env['ENDCARD'] = endcard
     t_fp, fp_log = _run(

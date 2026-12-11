@@ -59,4 +59,36 @@ with tempfile.TemporaryDirectory() as td:
     except RuntimeError as exc:
         check('placeholder names' in str(exc), str(exc))
 
+# 6. ensure_ffmpeg_drawtext accepts working ffmpeg, falls back to ffmpeg-full bin, or fails fast when missing.
+env_ok, bin_ok = lf.ensure_ffmpeg_drawtext(
+    env={'PATH': '/usr/bin'},
+    which_fn=lambda name, path=None: '/usr/bin/ffmpeg',
+    has_drawtext_fn=lambda p: p == '/usr/bin/ffmpeg',
+    extra_bins=(),
+)
+check(bin_ok == '/usr/bin/ffmpeg' and env_ok['PATH'] == '/usr/bin', (env_ok, bin_ok))
+
+with tempfile.TemporaryDirectory() as td:
+    fake_bin = os.path.join(td, 'ffmpeg')
+    open(fake_bin, 'w').write('#!/bin/sh\n')
+    os.chmod(fake_bin, 0o755)
+    env_fb, bin_fb = lf.ensure_ffmpeg_drawtext(
+        env={'PATH': '/usr/bin'},
+        which_fn=lambda name, path=None: '/usr/bin/ffmpeg',
+        has_drawtext_fn=lambda p: p == fake_bin,
+        extra_bins=(td,),
+    )
+    check(bin_fb == fake_bin and env_fb['PATH'].startswith(td + os.pathsep), (env_fb, bin_fb))
+
+try:
+    lf.ensure_ffmpeg_drawtext(
+        env={'PATH': '/usr/bin'},
+        which_fn=lambda name, path=None: '/usr/bin/ffmpeg',
+        has_drawtext_fn=lambda p: False,
+        extra_bins=(),
+    )
+    raise AssertionError('expected RuntimeError when drawtext is missing')
+except RuntimeError as exc:
+    check('drawtext' in str(exc) and 'ffmpeg-full' in str(exc), str(exc))
+
 print('ok', CHECKS, 'checks')

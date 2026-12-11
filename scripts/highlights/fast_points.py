@@ -433,7 +433,8 @@ def main():
     SC_ENG = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
     SC_SETS = json.load(open(f'{M}/score-sets.json')) if os.path.exists(f'{M}/score-sets.json') else None
     ST_LIST = (json.load(open(f'{M}/stretches.json')).get('stretches') or []) if os.path.exists(f'{M}/stretches.json') else []
-    FLM_LIST = (json.load(open(f'{Z}/film.json')).get('clips') or []) if os.path.exists(f'{Z}/film.json') else []
+    FLM_PATH = os.environ.get('FILM') or f'{Z}/film.json'
+    FLM_LIST = (json.load(open(FLM_PATH)).get('clips') or []) if os.path.exists(FLM_PATH) else []
     sb = None
     if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
