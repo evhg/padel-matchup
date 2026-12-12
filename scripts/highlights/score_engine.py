@@ -51,6 +51,21 @@ END_SWAP = float(os.environ.get('END_SWAP', 3.0))   # the price of an impossible
 SERVE_ROT = float(os.environ.get('SERVE_ROT', 3.0)) # the price of a game whose server breaks the 4-player rotation
 TB_TO = int(os.environ.get('TB_TO', 7))           # the points of a tie-break at 6-6
 TB_SUPER = int(os.environ.get('TB_SUPER', 10))   # the points of a set that is only a tie-break (typed "0-1tb")
+VOTE_CONF = float(os.environ.get('VOTE_CONF', 0.62))   # calibrated cap for $0 pass-1 vote-only rows (never lifts game_margin)
+
+
+def is_vote_only(p):
+    """True when a point's winner rests only on $0 pass-1 votes (not a 4K read or owner answer). Pure."""
+    if not isinstance(p, dict):
+        return False
+    if p.get('escalated') or float(p.get('confidence') or 0.0) >= 1.0:
+        return False
+    src = str(p.get('source') or '').strip().lower()
+    if src in ('4k_read', 'owner', 'human', 'truth', 'reader'):
+        return False
+    if src == 'pass1_votes':
+        return True
+    return bool(p.get('votes'))
 
 
 def pair(name):
@@ -121,9 +136,17 @@ def ends_on_last(ws, mode):
     return None
 
 
-def p0(p):
-    """The reader's chance that pair 0 won this point."""
+def p0(p, verified_only=False):
+    """The reader's chance that pair 0 won this point.
+
+    When `verified_only=True`, $0 pass-1 vote-only rows carry neutral weight (0.5) so noisy votes
+    never lift a non-forced game's `game_margin` past `honest.GAME_SURE`.
+    """
     if p['w'] is None: return 0.5
+    if is_vote_only(p):
+        if verified_only: return 0.5
+        c = min(VOTE_CONF, max(0.55, float(p.get('confidence') or 0.6)))
+        return c if p['w'] == 0 else 1 - c
     c = min(0.95, max(0.55, float(p.get('confidence') or 0.6)))
     return c if p['w'] == 0 else 1 - c
 
@@ -159,9 +182,9 @@ def cheapest(prs, mode):
     return out
 
 
-def best_game(points):
+def best_game(points, verified_only=False):
     """-> {winner: (cost, [winner of each point], rule, index of an unseen point or None)}, the cheapest way for each winner."""
-    pr = [p0(p) for p in points]; n = len(pr); res = {}; sides = [p.get('side') for p in points]
+    pr = [p0(p, verified_only=verified_only) for p in points]; n = len(pr); res = {}; sides = [p.get('side') for p in points]
     cands = [(pr, None, side_cost(sides, None))]
     # one unseen point, at each place: the serve sides say which place fits
     for k in range(n + 1): cands.append((pr[:k] + [0.5] + pr[k:], k, MISS + side_cost(sides, k)))
@@ -177,11 +200,11 @@ def tb_over(a, b, to):
     return max(a, b) >= to and abs(a - b) >= 2
 
 
-def best_tb(points, to):
+def best_tb(points, to, verified_only=False):
     """The same as best_game, for a tie-break to `to` points, two clear (the rule is 'tb'). The points can be many, so
     this counts by the score (a, b) and not by every way to give the winners. One unseen point may go in at any place,
     at the price MISS; the side of a point must fit its place in the tie-break, as in a game."""
-    pr = [p0(p) for p in points]; sides = [p.get('side') for p in points]
+    pr = [p0(p, verified_only=verified_only) for p in points]; sides = [p.get('side') for p in points]
     states = {(0, 0, False): (0.0, [], None)}            # (points of pair 0, of pair 1, an unseen point used) -> (cost, winners, its place)
 
     def keep(d, key, val):
@@ -344,10 +367,26 @@ for si, wnt in enumerate(want):
                   'serve_rot_misfits': sr_misfits, 'serve_order': sr_order})
     # how sure each game's winner is: the extra cost (log units) of the cheapest count that gives it to the other pair.
     # A weak reader still fits the typed score; the margin says which games the fit rests on (honest.py, GAME_SURE).
+    # Vote-only ($0 pass-1) rows carry neutral weight (0.5) in `v_opts` so noisy votes can NEVER lift a non-forced
+    # game past GAME_SURE; only 4K reads, owner answers, or structurally forced games (`v_flip is None`) pass.
+    has_vote_only = any(is_vote_only(p) for g in sg for p in g)
+    v_opts = [best_tb(g, to, verified_only=True) if to else best_game(g, verified_only=True) for g, to in us] if has_vote_only else opts
     margins = []
+    vote_margins = []
     for k_, w_ in enumerate(winners):
-        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_), regular_n=reg_n); margins.append(round(alt[0] - cost, 2) if alt else None)
-    for g, o, w, margin in zip(sg, opts, winners, margins):
+        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_), regular_n=reg_n)
+        raw_m = round(alt[0] - cost, 2) if alt else None
+        vote_margins.append(raw_m)
+        if not has_vote_only:
+            margins.append(raw_m)
+        else:
+            v_flip, _ = solve_set(sg, wnt, v_opts, (k_, 1 - w_), regular_n=reg_n)
+            if v_flip is None:
+                margins.append(None)
+            else:
+                v_same, _ = solve_set(sg, wnt, v_opts, (k_, w_), regular_n=reg_n)
+                margins.append(round(v_flip[0] - v_same[0], 2) if v_same else 0.0)
+    for g, o, w, margin, v_m in zip(sg, opts, winners, margins, vote_margins):
         c, ws, mode, miss = o[w]; a = b = 0; k = 0
         for j, x in enumerate(ws):
             real = None if miss == j else g[k]
@@ -360,6 +399,8 @@ for si, wnt in enumerate(want):
                 if real['w'] is not None and real['w'] != x: changed += 1
                 row_out = {'serve_t': real['serve_t'], 'dead_t': real.get('dead_t'), 'set': si + 1, 'server': real.get('server'), 'won': x, 'read': real['w'], 'confidence': real.get('confidence'), 'rule': mode, 'side': real.get('side'), 'side_fits': real.get('side') not in ('R', 'L') or real['side'] == 'RL'[j % 2], 'game_margin': margin, 'before': before}
                 if real.get('near_pair') is not None: row_out['near_pair'] = real.get('near_pair')
+                if is_vote_only(real): row_out['vote_only'] = True
+                if has_vote_only and v_m is not None: row_out['vote_margin'] = v_m
                 rows.append(row_out); k += 1
         gm[w] += 1
     sets[0 if wnt[0] > wnt[1] else 1] += 1

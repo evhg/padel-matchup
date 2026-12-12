@@ -353,8 +353,10 @@ def build_pass1_reader_points(
 
         winner = pair_letter(raw.get('winner'))
         conf = raw.get('confidence')
+        from_votes = False
         if winner is None:
             winner, conf = fuse_winner_votes(votes, weights=weights)
+            from_votes = True
         elif conf is None:
             conf = 0.70
 
@@ -368,6 +370,8 @@ def build_pass1_reader_points(
             'winner': winner,
             'confidence': round(float(conf), 3) if conf is not None else 0.5,
         }
+        if from_votes and votes:
+            row['source'] = 'pass1_votes'
         if isinstance(raw.get('set'), int):
             row['set'] = raw['set']
         if votes:

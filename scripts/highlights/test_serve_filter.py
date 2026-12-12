@@ -51,6 +51,28 @@ warmup_sightings = [
 f_warm = sf.serve_formation_score(warmup_sightings)
 ok(f_warm['end'] is None and f_warm['formation_score'] <= 0.15, f'warm-up baseline hitting must score low: {f_warm}')
 
+far_mid_partner = [
+    {'zone': 'near', 'depth': 'back', 'cx': 1200},
+    {'zone': 'far', 'depth': 'mid', 'cx': 1100},    # far partner short of the net line
+    {'zone': 'far', 'depth': 'back', 'cx': 800},    # camera-left -> far Right box ('R')
+]
+f4 = sf.serve_formation_score(far_mid_partner, mid_x=957)
+ok(f4['end'] == 'far' and f4['side'] == 'R' and 0.6 <= f4['formation_score'] < 0.9, f'far serve with mid partner must pass: {f4}')
+
+near_no_far = [
+    {'zone': 'near', 'depth': 'net', 'cx': 700},
+    {'zone': 'near', 'depth': 'back', 'cx': 1300},  # server on camera-right -> 'R'
+]
+f5 = sf.serve_formation_score(near_no_far, mid_x=957)
+ok(f5['end'] == 'near' and f5['side'] == 'R' and f5['formation_score'] == 0.60, f'near serve with far pair unseen must pass: {f5}')
+
+two_far_backs = [
+    {'zone': 'near', 'depth': 'back', 'cx': 1200},
+    {'zone': 'far', 'depth': 'back', 'cx': 800},
+    {'zone': 'far', 'depth': 'back', 'cx': 1100},
+]
+ok(sf.serve_formation_score(two_far_backs, mid_x=957)['end'] is None, 'two far players back and nobody at a net is no serve')
+
 # 2. 60 fps contact snapper: audio+pose agreement snaps coarse +/-1 s mark to exact contact frame!
 sn1 = sf.snap_serve_to_contact(100.40, hit_times=[(99.92, 14.0), (100.80, 7.0)], wrist_peaks=[(99.94, 8.5)], fps=60.0)
 ok(sn1['source'] == 'audio+pose' and abs(sn1['t'] - 99.92) < 0.001 and sn1['frame'] == int(round(99.92 * 60)), f'audio+pose snap wrong: {sn1}')
