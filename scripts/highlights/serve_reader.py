@@ -102,12 +102,16 @@ ROTEO_RETRIES = 8
 
 
 def providers(env=None):
-    """The providers to ask, in order: Roteo when its key is set, then Anthropic when its key is set. Pure."""
+    """The providers to ask, in order (owner decision, 12 December 2026): Anthropic direct API first when its key
+    is set, then Roteo as fallback when its key is set. Pure."""
     env = os.environ if env is None else env; out = []
-    if env.get('ROTEO_API_KEY'): out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
-                                             'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
-    if env.get('ANTHROPIC_API_KEY'): out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
-                                                 'headers': {}, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2})
+    if env.get('ANTHROPIC_API_KEY'):
+        ah = {'anthropic-workspace-id': env['ANTHROPIC_WORKSPACE_ID']} if env.get('ANTHROPIC_WORKSPACE_ID') else {}
+        out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
+                    'headers': ah, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2})
+    if env.get('ROTEO_API_KEY'):
+        out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
+                    'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
     return out
 
 
