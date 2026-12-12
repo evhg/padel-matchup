@@ -67,8 +67,9 @@ def _load_rallies(work_dir, video=None):
     return []
 
 
-def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0, batch_size=4):
+def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.0, batch_size=4, cost_per_point=None):
     """Build a Wave-1 decider, bottleneck micro-batch, round-robin, or full plan, excluding already-read times."""
+    unit_cost = float(cost_per_point) if cost_per_point is not None else escalate.default_cost_per_point()
     eng_in = engine
     if exclude_ts and isinstance(engine, dict) and engine.get('points'):
         pts = []
@@ -84,20 +85,20 @@ def _plan_wave(engine, api_budget_left, mode='deciders', exclude_ts=None, tol=1.
     rr_fn = getattr(escalate, 'plan_round_robin_wave', None)
     bn_fn = getattr(escalate, 'plan_bottleneck_batch', None)
     if mode == 'bottleneck' and bn_fn is not None:
-        plan = bn_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, batch_size=int(batch_size), max_per_game=max(2, int(batch_size)))
+        plan = bn_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, cost_per_point=unit_cost, batch_size=int(batch_size), max_per_game=max(2, int(batch_size)))
     elif mode == 'deciders' and decider_fn is not None:
-        plan = decider_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
+        plan = decider_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, cost_per_point=unit_cost)
     elif mode == 'round_robin' and rr_fn is not None:
-        plan = rr_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
+        plan = rr_fn(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, cost_per_point=unit_cost)
     else:
-        plan = escalate.plan_escalations(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0)
+        plan = escalate.plan_escalations(eng_in, budget_usd=api_budget_left, already_spent_usd=0.0, cost_per_point=unit_cost)
     if not exclude_ts:
         return plan
     kept = [
         c for c in (plan.get('selected') or [])
         if all(abs(float(c['serve_t']) - float(t)) > float(tol) for t in exclude_ts)
     ]
-    unit = float(plan.get('cost_per_point') or escalate.DEFAULT_ESCALATE_COST_USD)
+    unit = float(plan.get('cost_per_point') or unit_cost)
     return dict(
         plan,
         candidates=len(kept),
@@ -145,19 +146,26 @@ def _decided_escalated_ts(rows):
 
 
 def _load_prior_tried_ts(work_dir):
-    """Return sorted serve_t values already attempted by 4K escalation without API failure."""
-    esc = runner._read_json(os.path.join(work_dir, 'escalation-run.json'))
-    if not isinstance(esc, dict):
-        return []
+    """Return sorted serve_t values already attempted by 4K escalation without API failure (including checkpoints)."""
     out = set()
-    for t in esc.get('tried_ts') or []:
-        try:
-            out.add(round(float(t), 3))
-        except (TypeError, ValueError):
-            pass
-    for row in esc.get('rows') or []:
-        if not isinstance(row, dict):
-            continue
+    esc = runner._read_json(os.path.join(work_dir, 'escalation-run.json'))
+    if isinstance(esc, dict):
+        for t in esc.get('tried_ts') or []:
+            try:
+                out.add(round(float(t), 3))
+            except (TypeError, ValueError):
+                pass
+        for row in esc.get('rows') or []:
+            if not isinstance(row, dict):
+                continue
+            st = row.get('serve_t')
+            if st is None or not row.get('provider') or row.get('failures'):
+                continue
+            try:
+                out.add(round(float(st), 3))
+            except (TypeError, ValueError):
+                pass
+    for row in er.load_checkpoint(os.path.join(work_dir, 'escalation-checkpoint.jsonl')):
         st = row.get('serve_t')
         if st is None or not row.get('provider') or row.get('failures'):
             continue
@@ -398,12 +406,13 @@ def run_two_wave_escalation(
             ]
         return out_dry
 
-    # Paid run: persist pre-pass near_pair/dead_t/unseen repairs before Wave 1.
+    # Paid run: persist pre-pass near_pair/dead_t/unseen repairs before Wave 1, and checkpoint every completed read.
+    ckpt_path = os.path.join(work_dir, 'escalation-checkpoint.jsonl')
     if prepass['filled_ident'] + prepass['filled_parity'] + prepass['filled_dead_t'] + prepass['recovered_unseen'] > 0:
         runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
 
     # Wave 1 execution.
-    res1 = er.run(jobs_w1, read_batch, decide, api_left, reserve=reserve_eff)
+    res1 = er.run(jobs_w1, read_batch, decide, api_left, reserve=reserve_eff, checkpoint_path=ckpt_path)
     merged1 = escalate.merge_escalations(rows, res1['rows'], allow_demote=bool(targets))
     rows = merged1['points']
     runner._write_json_atomic(os.path.join(work_dir, 'reader-points.json'), {'points': rows})
@@ -443,7 +452,7 @@ def run_two_wave_escalation(
             jobs_wn = _enrich_jobs(jobs_wn, rows, max_sheets=max_sheets, far_geo=far_geo)
             if not jobs_wn:
                 break
-            res_n = er.run(jobs_wn, read_batch, decide, api_now, reserve=reserve_eff)
+            res_n = er.run(jobs_wn, read_batch, decide, api_now, reserve=reserve_eff, checkpoint_path=ckpt_path)
             spent_total = round(spent_total + float(res_n['spent_usd']), 4)
             all_esc_rows.extend(res_n['rows'])
             all_skipped.extend(skipped_wn)
@@ -473,7 +482,7 @@ def run_two_wave_escalation(
             jobs_w2, skipped_w2 = er.jobs_of(wave2_plan, rows, video)
             jobs_w2 = _enrich_jobs(jobs_w2, rows, max_sheets=max_sheets, far_geo=far_geo)
             if jobs_w2:
-                res2 = er.run(jobs_w2, read_batch, decide, api_after_w1, reserve=reserve_eff)
+                res2 = er.run(jobs_w2, read_batch, decide, api_after_w1, reserve=reserve_eff, checkpoint_path=ckpt_path)
                 spent_total = round(spent_total + float(res2['spent_usd']), 4)
                 all_esc_rows.extend(res2['rows'])
                 all_skipped.extend(skipped_w2)

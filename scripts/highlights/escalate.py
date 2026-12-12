@@ -33,12 +33,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import honest
 
 FULL_REEL_BUDGET_USD = 2.00
-DEFAULT_ESCALATE_COST_USD = 0.058   # measured Opus 4K point_reader.py cost/pt on match2 set 3
+ROTEO_ESCALATE_COST_USD = 0.058     # measured Opus 4K point_reader.py cost/pt on Roteo
+ANTHROPIC_ESCALATE_COST_USD = 0.36  # measured Opus 4K point_reader.py cost/pt on Anthropic direct (12 Dec 2026)
+DEFAULT_ESCALATE_COST_USD = ROTEO_ESCALATE_COST_USD
 NARRATION_COST_USD = 0.24           # measured Opus full-rally narration cost/pt
 WEAK_MARGIN = 0.50                  # ROADMAP.md: weak game threshold (log units)
 LOW_CONF_THRESHOLD = 0.70           # flip threshold when reader was unsure-leaning
 CAMERA_CALL_MIN_CONF = 0.85         # minimum rules-reader confidence to surface a camera call
 MATCH_WINDOW_S = 4.0                # serve_t matching tolerance (same as score_engine.py)
+
+
+def default_cost_per_point(env=None):
+    """Expected USD cost per 4K escalation read for the active primary Claude provider. Pure."""
+    e = os.environ if env is None else env
+    if e.get('ANTHROPIC_API_KEY'):
+        return ANTHROPIC_ESCALATE_COST_USD
+    return ROTEO_ESCALATE_COST_USD
 
 _CAMERA_CALL_LINES = {
     'floor_in': 'The 4K camera says this ball bounced in.',

@@ -85,8 +85,9 @@ check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] ==
 # media.roteo.ai, never api.roteo.ai: api refuses a body over 4 MB (413). The roadmap said media from 30 November 2026
 # and the code said api until 3 December 2026; this check keeps them the same.
 check(ro['base_url'] == 'https://media.roteo.ai' and sr.ROTEO_MAX_BODY > 4_000_000, (ro['base_url'], sr.ROTEO_MAX_BODY))
-check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY, an)
-check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'ANTHROPIC_WORKSPACE_ID': 'ws-1'})[0]['headers'] == {'anthropic-workspace-id': 'ws-1'}, 'workspace header forwarded')
+check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY and an['timeout'] == sr.READER_TIMEOUT_S, an)
+check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'ANTHROPIC_WORKSPACE_ID': 'ws-1', 'READER_TIMEOUT_S': '90'})[0]['headers'] == {'anthropic-workspace-id': 'ws-1'}, 'workspace header forwarded')
+check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'READER_TIMEOUT_S': '90'})[0]['timeout'] == 90.0, 'READER_TIMEOUT_S override')
 
 # the sheets of the 4K film: a box at its real pixels when it fits, shrunk when it does not; the full view at 1/6
 vf, tw, th, cols, rows, cap, note = sr.layout('box', {'x': 1200, 'y': 450, 'w': 640, 'h': 360})
