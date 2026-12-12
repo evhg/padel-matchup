@@ -261,58 +261,91 @@ def extract_after_moves(rallies, ident, court=None, height=1080.0):
     return out
 
 
-def smooth_servers(rows):
+EDGE_PARITY_BONUS_S = 15.0   # seconds of rest a split gets when it fits the Right/Left order of the next game
+
+
+def _rest_s(prev, nxt):
+    """Seconds of rest between two rows: the next serve minus the dead ball before it (serve to serve without one)."""
+    end = prev.get('dead_t') if prev.get('dead_t') is not None else prev.get('serve_t')
+    return float(nxt['serve_t']) - float(end)
+
+
+def smooth_servers(rows, parity_bonus_s=EDGE_PARITY_BONUS_S):
     """Fill and repair `server` inside a set by the rule that one player serves a whole game (4 points or more).
 
     Rows are in time order. Inside one `set`:
-      - a run of rows with no server between two rows with the SAME server takes that server;
-      - one gap at a game edge joins the game whose Right/Left order it fits (a game starts from the Right);
-      - one lone row whose server differs from the SAME server on both sides takes that server (a game of one
-        point cannot exist, so the lone value is a misread).
-    Rows at a game edge (different servers on each side) stay as they are. `side` is not changed.
+      1. A lone row whose server differs from both rows next to it (or from its one neighbour at a set edge) is a
+         misread: a game of one point cannot exist. Its server and side are cleared.
+      2. A run of rows with no server between two rows with the SAME server takes that server.
+      3. A run at the start of a set takes the next server; a run at the end of a set takes the server before it.
+      4. A run between two DIFFERENT servers holds one game edge. The edge goes at the longest rest (next serve
+         minus the dead ball before it): players rest longer between games than between points. A split gets
+         `parity_bonus_s` more when it fits the next game's Right/Left order (a game starts from the Right).
     `score_engine.server_games` starts a new game at every change of `server`, None included, so each gap split
     a real game in two. Returns `{'points', 'filled', 'repaired'}`. Pure."""
     out = [dict(r) for r in (rows or [])]
+    n = len(out)
     filled = repaired = 0
-    i, n = 0, len(out)
+
+    def same_set(i, j):
+        return out[i].get('set') == out[j].get('set')
+
+    lone = []
+    for i, x in enumerate(out):
+        if x.get('server') is None:
+            continue
+        nb = [k for k in (i - 1, i + 1) if 0 <= k < n and same_set(i, k)]
+        if nb and all(out[k].get('server') is not None and out[k]['server'] != x['server'] for k in nb):
+            lone.append(i)
+    for i in lone:
+        out[i]['server'] = None
+        out[i]['side'] = None
+        out[i]['server_repaired'] = True
+        repaired += 1
+
+    def fill(k, srv):
+        out[k]['server'] = srv
+        if not out[k].get('server_repaired'):
+            out[k]['server_filled'] = True
+
+    i = 0
     while i < n:
         if out[i].get('server') is not None:
             i += 1
             continue
         j = i
-        while j < n and out[j].get('server') is None:
+        while j < n and out[j].get('server') is None and same_set(i, j):
             j += 1
-        if 0 < i and j < n:
-            a, b = out[i - 1], out[j]
-            same_set = all(out[k].get('set') == a.get('set') for k in range(i, j + 1))
-            if same_set and a.get('server') == b.get('server'):
-                for k in range(i, j):
-                    out[k]['server'] = a['server']
-                    out[k]['server_filled'] = True
-                    filled += 1
-            elif same_set and j - i == 1:
-                # One gap at a game edge. A game starts from the server's Right: if the next row is served from
-                # the Left, the gap is the first (Right) point of the next game; if the row before is a Right
-                # serve, the gap is the Left point after it, in the same game.
-                take = b if b.get('side') == 'L' else (a if a.get('side') == 'R' else None)
-                if take is not None:
-                    out[i]['server'] = take['server']
-                    out[i]['server_filled'] = True
-                    filled += 1
-        elif i == 0 and j < n and j - i == 1 and out[j].get('side') == 'L':
-            # The first row of the film, with the next row a Left serve: the first (Right) point of that game.
-            out[0]['server'] = out[j]['server']
-            out[0]['server_filled'] = True
-            filled += 1
-        i = j
-    for i in range(1, n - 1):
-        a, x, b = out[i - 1], out[i], out[i + 1]
-        if (x.get('server') is not None and a.get('server') is not None and a.get('server') == b.get('server')
-                and x.get('server') != a.get('server') and a.get('set') == x.get('set') == b.get('set')):
-            x['server'] = a['server']
-            x['side'] = None
-            x['server_repaired'] = True
-            repaired += 1
+        has_a = i > 0 and same_set(i - 1, i) and out[i - 1].get('server') is not None
+        has_b = j < n and same_set(i, j) and out[j].get('server') is not None
+        k_run = j - i
+        if has_a and has_b and out[i - 1]['server'] == out[j]['server']:
+            for k in range(i, j):
+                fill(k, out[i - 1]['server'])
+        elif has_a and has_b:
+            # to_b = how many rows of the run open the next game; the edge sits before row j - to_b.
+            best = None
+            for to_b in range(k_run + 1):
+                e = j - to_b
+                score = _rest_s(out[e - 1], out[e])
+                side_b = out[j].get('side')
+                if side_b in ('R', 'L') and (to_b % 2 == 1) == (side_b == 'L'):
+                    score += float(parity_bonus_s)
+                if best is None or score > best[0]:
+                    best = (score, to_b)
+            to_b = best[1]
+            for k in range(i, j - to_b):
+                fill(k, out[i - 1]['server'])
+            for k in range(j - to_b, j):
+                fill(k, out[j]['server'])
+        elif has_b:
+            for k in range(i, j):
+                fill(k, out[j]['server'])
+        elif has_a:
+            for k in range(i, j):
+                fill(k, out[i - 1]['server'])
+        i = max(j, i + 1)
+    filled = sum(1 for r in out if r.get('server_filled'))
     return {'points': out, 'filled': filled, 'repaired': repaired}
 
 
