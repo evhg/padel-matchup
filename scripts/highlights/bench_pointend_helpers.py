@@ -34,6 +34,8 @@ GEMINI_PRICE_PER_M = {
 }
 
 JSON_SUFFIX = (
+    '\nCall touch="net" ONLY when you clearly see the ball hit the net and rebound back into the hitter\'s half '
+    'or visibly shake the net tape; if you do not clearly see a net rebound, do NOT guess "net" (set sure="low").'
     '\nReturn ONLY a single JSON object with keys: last ("near"|"far"|"unsure"), '
     'touch ("net"|"wall_direct"|"floor_out"|"floor_in"|"player"|"unsure"), '
     'returned (true|false|null), last_hit_t (number|null), sure ("low"|"medium"|"high"), why (string).'
@@ -95,11 +97,13 @@ def crop_clip_cmd(video, start, dur, crop, out_path, crf=20):
 
 
 def gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=10.0,
-                        media_resolution='MEDIA_RESOLUTION_HIGH', max_output_tokens=2048):
+                        media_resolution='MEDIA_RESOLUTION_HIGH', max_output_tokens=2048,
+                        thinking_budget=None):
     """Build a Gemini generateContent JSON request carrying an unshrunk 4K cropped MP4 clip + overview sheet.
 
     Explicitly sets `videoMetadata.fps` (Gemini defaults to 1 FPS otherwise) and `MEDIA_RESOLUTION_HIGH`,
-    keeping default temperature per Gemini 3.x/4 guidance.
+    keeping default temperature per Gemini 3.x/4 guidance. When `thinking_budget` is set, caps internal
+    thinking tokens via `thinkingConfig.thinkingBudget` so JSON output is never truncated.
     """
     parts = [{'text': user_text}]
     if overview_b64:
@@ -108,14 +112,17 @@ def gemini_request_body(sys_prompt, user_text, overview_b64, clip_b64, fps=10.0,
         'inlineData': {'mimeType': 'video/mp4', 'data': clip_b64},
         'videoMetadata': {'fps': float(fps)},
     })
+    gen_cfg = {
+        'responseMimeType': 'application/json',
+        'mediaResolution': media_resolution,
+        'maxOutputTokens': int(max_output_tokens),
+    }
+    if thinking_budget is not None and int(thinking_budget) > 0:
+        gen_cfg['thinkingConfig'] = {'thinkingBudget': int(thinking_budget)}
     return {
         'systemInstruction': {'parts': [{'text': sys_prompt}]},
         'contents': [{'role': 'user', 'parts': parts}],
-        'generationConfig': {
-            'responseMimeType': 'application/json',
-            'mediaResolution': media_resolution,
-            'maxOutputTokens': int(max_output_tokens),
-        },
+        'generationConfig': gen_cfg,
     }
 
 

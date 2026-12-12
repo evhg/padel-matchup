@@ -45,15 +45,15 @@ ok(gpr.map_side_to_team('near', near_pair='A') == 'A' and gpr.map_side_to_team('
 ok(gpr.map_side_to_team('near', near_pair='B') == 'B' and gpr.map_side_to_team('far', near_pair='B') == 'A', 'side map B wrong')
 
 sc_win = gpr.score_model_answer({'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'double bounce'}, near_pair='A')
-ok(sc_win['winner'] == 'A' and sc_win['confidence'] >= 0.9, f'winner score wrong: {sc_win}')
+ok(sc_win['winner'] == 'A' and sc_win['confidence'] == 0.78, f'calibrated Gemini high confidence wrong: {sc_win}')
 
 sc_net = gpr.score_model_answer({'last': 'near', 'touch': 'net', 'returned': None, 'sure': 'medium', 'why': 'into net'}, near_pair='A')
-ok(sc_net['winner'] == 'B' and sc_net['first_touch'] == 'net', f'net fault should award other team B: {sc_net}')
+ok(sc_net['winner'] == 'B' and sc_net['first_touch'] == 'net' and sc_net['confidence'] == 0.72, f'net fault should award other team B: {sc_net}')
 
 sc_low = gpr.score_model_answer({'last': 'near', 'touch': 'net', 'returned': None, 'sure': 'low', 'why': 'too blurry'}, near_pair='A')
 ok(sc_low['call'] == 'unsure' and sc_low['winner'] is None, f'low confidence must abstain as unsure: {sc_low}')
 
-# 2. Request body enforces maxOutputTokens >= 8192, videoMetadata.fps == 10.0, MEDIA_RESOLUTION_HIGH.
+# 2. Request body enforces maxOutputTokens >= 12288, thinkingConfig.thinkingBudget == 4096, videoMetadata.fps == 10.0, MEDIA_RESOLUTION_HIGH.
 seen_bodies = []
 
 def _ok_open(req, timeout=180):
@@ -67,12 +67,13 @@ res = gpr.read_point_end_gemini(
     sys_prompt='Referee',
     near_pair='A',
     api_key='test-key',
-    max_output_tokens=1024,  # must be clamped up to >= 8192
+    max_output_tokens=1024,  # must be clamped up to >= 12288
     urlopen_fn=_ok_open,
 )
 ok(res['ok'] is True and res['winner'] == 'A' and res['cost_usd'] > 0, f'gemini read failed: {res}')
 req_body = seen_bodies[0]
-ok(req_body['generationConfig']['maxOutputTokens'] == 8192, f'maxOutputTokens floor not enforced: {req_body["generationConfig"]}')
+ok(req_body['generationConfig']['maxOutputTokens'] == 12288, f'maxOutputTokens floor not enforced: {req_body["generationConfig"]}')
+ok(req_body['generationConfig']['thinkingConfig'] == {'thinkingBudget': 4096}, f'thinkingBudget missing: {req_body["generationConfig"]}')
 ok(req_body['generationConfig']['mediaResolution'] == 'MEDIA_RESOLUTION_HIGH', 'mediaResolution missing')
 vid_parts = [p for p in req_body['contents'][0]['parts'] if 'videoMetadata' in p]
 ok(len(vid_parts) == 1 and vid_parts[0]['videoMetadata']['fps'] == 10.0, f'videoMetadata.fps wrong: {vid_parts}')
@@ -109,8 +110,8 @@ ok(b429['stopped_reason'] == 'quota_exhausted' and b429['evaluated'] == 1 and le
 b_cap = gpr.read_points_batch(batch_items, 'Sys', api_key='k', budget_usd=0.005, urlopen_fn=_ok_open)
 ok(b_cap['stopped_reason'] == 'budget_cap' and b_cap['evaluated'] == 1, f'budget cap should stop after 1 point (~$0.008): {b_cap}')
 
-# 6. Incremental JSONL checkpointing + to_escalate_row adapter for score_pipeline / merge_escalations.
-import tempfile
+# 6. Incremental JSONL checkpointing + to_escalate_row adapter + merge_escalations override over higher-conf pass-1 guess.
+import tempfile, escalate
 with tempfile.TemporaryDirectory() as td:
     ckpt = os.path.join(td, 'gemini-ckpt.jsonl')
     seen_ns = []
@@ -119,7 +120,10 @@ with tempfile.TemporaryDirectory() as td:
     loaded = gpr.load_checkpoint(ckpt)
     ok(b_ck['evaluated'] == 2 and seen_ns == [1, 2] and len(loaded) == 2, (b_ck, seen_ns, loaded))
     esc_row = gpr.to_escalate_row({'serve_t': 10.0, 'dead_t': 22.0}, loaded[0])
-    ok(esc_row['winner'] == 0 and esc_row['provider'] == 'gemini' and esc_row['confidence'] >= 0.9 and esc_row['failures'] is None, esc_row)
+    ok(esc_row['winner'] == 0 and esc_row['provider'] == 'gemini' and esc_row['confidence'] == 0.78 and esc_row['failures'] is None, esc_row)
+    esc_med = gpr.to_escalate_row({'serve_t': 10.0, 'dead_t': 22.0}, {'winner': 'A', 'confidence': 0.72, 'cost_usd': 0.02, 'model': 'gemini-4-hydrogen'})
+    m_ov = escalate.merge_escalations([{'serve_t': 10.0, 'winner': 'B', 'confidence': 0.88}], [esc_med])
+    ok(m_ov['applied'] == 1 and m_ov['points'][0]['winner'] == 0 and m_ov['points'][0]['escalated'] is True, m_ov)
     esc_unsure = gpr.to_escalate_row({'serve_t': 25.0, 'dead_t': 35.0}, {'winner': None, 'confidence': 0.0, 'cost_usd': 0.01, 'error': 'HTTP 429'})
     ok(esc_unsure['winner'] is None and esc_unsure['confidence'] is None and esc_unsure['failures'][0]['error'] == 'HTTP 429', esc_unsure)
 
