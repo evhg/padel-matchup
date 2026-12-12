@@ -36,8 +36,11 @@ the winner, so answer what you SEE and HEAR, never who you think won.
    - "player": the body of a player of the other pair before a bounce.
 3. returned: only for "floor_in": did the other pair play the ball back before its second bounce (true), or not (false)?
    A ball that bounces and then hits the glass or the fence is still in play: only the second bounce counts.
-Say "unsure" (or null) when you cannot see it, and set sure to "low", "medium" or "high" honestly. A wrong sure answer
-costs much more than an "unsure": the score is also checked against the final set scores.
+Say "unsure" (or null) when you cannot see it, and set sure honestly:
+- "high": you directly saw the last hit AND the ending contact (net rebound, clear second bounce, or ball hitting glass/fence before bouncing) in 4K box crops, AND the players' reaction agrees.
+- "medium": the ending is clearly supported by 4K crops plus matching player out-call gesture or knock sound, even if one frame was partly occluded.
+- "low": you did NOT clearly see the ending contact (bounce, net, or glass) and are guessing only from players celebrating, relaxing, or walking. Never set "medium" or "high" from body language alone without a seen contact or explicit out-call gesture.
+A wrong sure answer costs much more than an "unsure": the score is also checked against the final set scores.
 
 The tool `frames` gives a sheet of frames, each labelled with its time in hundredths of a second (12345 = 123.45 s).
 - "full": the whole frame shrunk to 640x360 (1/6), up to 12 frames, with thin grid lines every 480 px of the 4K frame

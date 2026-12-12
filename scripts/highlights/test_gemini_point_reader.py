@@ -109,4 +109,25 @@ ok(b429['stopped_reason'] == 'quota_exhausted' and b429['evaluated'] == 1 and le
 b_cap = gpr.read_points_batch(batch_items, 'Sys', api_key='k', budget_usd=0.005, urlopen_fn=_ok_open)
 ok(b_cap['stopped_reason'] == 'budget_cap' and b_cap['evaluated'] == 1, f'budget cap should stop after 1 point (~$0.008): {b_cap}')
 
+# 6. Incremental JSONL checkpointing + to_escalate_row adapter for score_pipeline / merge_escalations.
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    ckpt = os.path.join(td, 'gemini-ckpt.jsonl')
+    seen_ns = []
+    b_ck = gpr.read_points_batch(batch_items, 'Sys', api_key='k', budget_usd=1.0, urlopen_fn=_ok_open,
+                                 checkpoint_path=ckpt, on_row=lambda r: seen_ns.append(r['n']))
+    loaded = gpr.load_checkpoint(ckpt)
+    ok(b_ck['evaluated'] == 2 and seen_ns == [1, 2] and len(loaded) == 2, (b_ck, seen_ns, loaded))
+    esc_row = gpr.to_escalate_row({'serve_t': 10.0, 'dead_t': 22.0}, loaded[0])
+    ok(esc_row['winner'] == 0 and esc_row['provider'] == 'gemini' and esc_row['confidence'] >= 0.9 and esc_row['failures'] is None, esc_row)
+    esc_unsure = gpr.to_escalate_row({'serve_t': 25.0, 'dead_t': 35.0}, {'winner': None, 'confidence': 0.0, 'cost_usd': 0.01, 'error': 'HTTP 429'})
+    ok(esc_unsure['winner'] is None and esc_unsure['confidence'] is None and esc_unsure['failures'][0]['error'] == 'HTTP 429', esc_unsure)
+
+# 7. point_reader BRIEF explicitly defines high, medium, and low and forbids body-language-only medium/high calls.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py'), encoding='utf-8') as fh:
+    pr_src = fh.read()
+ok('- "high":' in pr_src and '- "medium":' in pr_src and '- "low":' in pr_src, 'point_reader BRIEF must define high/medium/low')
+ok('Never set "medium" or "high" from body language alone' in pr_src, 'point_reader BRIEF must forbid body-language-only medium/high')
+
 print(f'ok {checks} checks')
+
