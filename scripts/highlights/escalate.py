@@ -310,13 +310,13 @@ def plan_decider_wave(
         # Always consider the last observed point of the game (the game-winning decider).
         last_row = obs[-1]
         last_conf = float(last_row['confidence']) if last_row.get('confidence') is not None else None
-        if last_conf is None or last_conf < float(skip_min_conf):
+        if last_row.get('vote_only') or last_conf is None or last_conf < float(skip_min_conf):
             picks.append((last_row, 'game_decider'))
         elif len(obs) >= 2:
-            # Last point is already high-conf (>= 0.95), pick the weakest earlier point to break any remaining tie.
-            earlier = [r for r in obs[:-1] if r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf)]
+            # Last point is already high-conf (>= 0.95) non-vote read; pick the weakest earlier point to break any remaining tie.
+            earlier = [r for r in obs[:-1] if r.get('vote_only') or r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf)]
             if earlier:
-                weakest = min(earlier, key=lambda r: (0 if r.get('read') is None else 1, float(r['confidence']) if r.get('confidence') is not None else 0.0, float(r['serve_t'])))
+                weakest = min(earlier, key=lambda r: (0 if r.get('read') is None else (1 if r.get('vote_only') else 2), float(r['confidence']) if r.get('confidence') is not None else 0.0, float(r['serve_t'])))
                 picks.append((weakest, 'weak_game_backup'))
 
         # Tie-breaks can benefit from up to `max_tb_points` reads in Wave 1.
@@ -325,9 +325,9 @@ def plan_decider_wave(
             rest = [
                 r for r in obs
                 if round(float(r['serve_t']), 3) not in picked_ts
-                and (r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf))
+                and (r.get('vote_only') or r.get('confidence') is None or float(r['confidence']) < float(skip_min_conf))
             ]
-            rest.sort(key=lambda r: (0 if r.get('read') is None else 1, float(r['confidence']) if r.get('confidence') is not None else 0.0, -float(r['serve_t'])))
+            rest.sort(key=lambda r: (0 if r.get('read') is None else (1 if r.get('vote_only') else 2), float(r['confidence']) if r.get('confidence') is not None else 0.0, -float(r['serve_t'])))
             for r in rest[: int(max_tb_points) - len(picks)]:
                 picks.append((r, 'tb_decider'))
 
@@ -676,8 +676,14 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
         base_w = bp.get('winner')
         base_conf = float(bp['confidence']) if bp.get('confidence') is not None else 0.0
 
-        # Apply when escalated decided a winner and either base was unsure or escalated is at least as confident.
-        should_apply = esc_w is not None and (base_w is None or esc_conf is None or esc_conf >= base_conf)
+        # Apply when escalated decided a winner and either base was unsure, base was $0 vote-only,
+        # or escalated is at least as confident.
+        base_vote_only = (
+            not bp.get('escalated')
+            and base_conf < 1.0
+            and (str(bp.get('source') or '').strip().lower() == 'pass1_votes' or bool(bp.get('votes')))
+        )
+        should_apply = esc_w is not None and (base_w is None or base_vote_only or esc_conf is None or esc_conf >= base_conf)
         if should_apply:
             bp['first_pass_winner'] = base_w
             bp['first_pass_confidence'] = bp.get('confidence')
@@ -685,6 +691,7 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             if esc_conf is not None:
                 bp['confidence'] = esc_conf
             bp['escalated'] = True
+            bp['source'] = '4k_read'
             bp.pop('demoted_low', None)
             for k in ('first_touch', 'returned', 'last_team', 'played_as_winner', 'rules_winner', 'model'):
                 if k in esc and esc[k] is not None:

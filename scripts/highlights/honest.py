@@ -90,22 +90,39 @@ def tiers(scores, found, engine=None, rows=None, detector=None, sure=SURE):
     if found is not None and found < need: return off('few_points', need)
     if not engine or not engine.get('ok'): return off('no_winners', need)
     G = stats.games_of(engine)
-    def sure_game(g): return all('game_margin' in r and (r['game_margin'] is None or r['game_margin'] >= GAME_SURE) for r in g['points'])
-    in_sure = {r['serve_t'] for g in G if sure_game(g) for r in g['points'] if r.get('serve_t') is not None}
-    n_sure = sum(1 for g in G if sure_game(g))
-    # Prefix-or-suffix invariance (owner decision, 10 Dec 2026): within each set, a sure game's cumulative
-    # game score is mathematically invariant iff every game before it is sure (forward from 0-0) OR every game
-    # after it is sure (backward from the typed final set score). Sandwiched games stay sets-only.
     by_set = []
     for g in G:
         s_no = g.get('set')
         if not by_set or by_set[-1][0] != s_no:
             by_set.append((s_no, []))
         by_set[-1][1].append(g)
+
+    def sure_game(g, set_all_vote_only=False):
+        pts = g['points']
+        if not all('game_margin' in r and (r['game_margin'] is None or r['game_margin'] >= GAME_SURE) for r in pts):
+            return False
+        # Defense-in-depth: if every observed point in the set is $0 pass-1 vote-only, only structurally forced
+        # games (`game_margin is None`, e.g. 0-6 or the set-winning last game) may be marked sure.
+        if set_all_vote_only and any(r.get('game_margin') is not None for r in pts):
+            return False
+        return True
+
+    in_sure = set()
+    n_sure = 0
+    # Prefix-or-suffix invariance (owner decision, 10 Dec 2026): within each set, a sure game's cumulative
+    # game score is mathematically invariant iff every game before it is sure (forward from 0-0) OR every game
+    # after it is sure (backward from the typed final set score). Sandwiched games stay sets-only.
     in_proven_cum = set()
     for _, sg in by_set:
-        flags = [sure_game(g) for g in sg]
+        set_obs = [r for g in sg for r in g['points'] if not r.get('unseen')]
+        set_all_vote = bool(set_obs) and all(r.get('vote_only') for r in set_obs)
+        flags = [sure_game(g, set_all_vote_only=set_all_vote) for g in sg]
         for k, g in enumerate(sg):
+            if flags[k]:
+                n_sure += 1
+                for r in g['points']:
+                    if r.get('serve_t') is not None:
+                        in_sure.add(r['serve_t'])
             if flags[k] and (all(flags[:k]) or all(flags[k + 1:])):
                 for r in g['points']:
                     if r.get('serve_t') is not None:
