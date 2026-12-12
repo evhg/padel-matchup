@@ -189,6 +189,7 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
     sheet_limit = int(max_sheets)
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
+                                     timeout=float(prov.get('timeout', sr.READER_TIMEOUT_S)),
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(sheet_limit + 6):
             # Keep prompt-cache prefix intact (mutating earlier turns with max_images=2 broke ephemeral caching and

@@ -99,19 +99,21 @@ SHEET_MAX = 1_200_000
 # one at a time, 16 of 24 two at a time, 6 of 24 four at a time). The SDK waits as retry-after says; more retries let
 # a busy minute pass instead of handing the clip to Anthropic.
 ROTEO_RETRIES = 8
+READER_TIMEOUT_S = float(os.environ.get('READER_TIMEOUT_S', 180.0))   # hard per-request HTTP timeout (prevents 60+ min hangs)
 
 
 def providers(env=None):
     """The providers to ask, in order (owner decision, 12 December 2026): Anthropic direct API first when its key
     is set, then Roteo as fallback when its key is set. Pure."""
     env = os.environ if env is None else env; out = []
+    timeout_s = float(env.get('READER_TIMEOUT_S') or READER_TIMEOUT_S)
     if env.get('ANTHROPIC_API_KEY'):
         ah = {'anthropic-workspace-id': env['ANTHROPIC_WORKSPACE_ID']} if env.get('ANTHROPIC_WORKSPACE_ID') else {}
         out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
-                    'headers': ah, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2})
+                    'headers': ah, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2, 'timeout': timeout_s})
     if env.get('ROTEO_API_KEY'):
         out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
-                    'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES})
+                    'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES, 'timeout': timeout_s})
     return out
 
 
@@ -219,6 +221,7 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
     msgs = [{'role': 'user', 'content': task}]; use = {'in': 0, 'out': 0, 'cw': 0, 'cr': 0}; calls = 0; result = None; error = None; sent = 0
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'],
+                                     timeout=float(prov.get('timeout', READER_TIMEOUT_S)),
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
         for _ in range(MAX_SHEETS + 3):
             prune(msgs, prov['max_body'] - 300_000); r = None

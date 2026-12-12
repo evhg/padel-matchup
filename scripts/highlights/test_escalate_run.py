@@ -91,4 +91,17 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, 'reader-points.json'), 'w').write('{"points": []}')
     (cmd, env), why = er.engine_cmd(d, ' 6-3 6-2 ', '/hl')
     ok(why is None and cmd == ['python', '/hl/score_engine.py', f'{d}/score-engine.json', '6-3 6-2', f'{d}/reader-points.json'] and env == {'HL_MATCH': f'{d}/match.json'}, cmd)
+
+    # Incremental JSONL checkpoint saves each completed read to disk immediately (survives mid-run interruption).
+    ckpt = os.path.join(d, 'escalation-checkpoint.jsonl')
+    seen_cb = []
+    res_ck = er.run(jobs, lambda part: [read('far', 'net', None, 'high', 0.36), read('near', 'net', None, 'medium', 0.36)], decide, 2.0,
+                    on_row=lambda r: seen_cb.append(r['serve_t']), checkpoint_path=ckpt)
+    loaded = er.load_checkpoint(ckpt)
+    ok(len(seen_cb) == 2 and len(loaded) == 2 and [r['serve_t'] for r in loaded] == [100.0, 200.0], (seen_cb, loaded))
+    ok(res_ck['spent_usd'] == 0.72 and loaded[0]['winner'] == 0, loaded)
+
+# Provider-aware default cost: Anthropic direct ($0.36) when ANTHROPIC_API_KEY is set, else Roteo ($0.058).
+ok(escalate.default_cost_per_point({'ANTHROPIC_API_KEY': 'k', 'ROTEO_API_KEY': 'r'}) == escalate.ANTHROPIC_ESCALATE_COST_USD, 'Anthropic direct cost')
+ok(escalate.default_cost_per_point({'ROTEO_API_KEY': 'r'}) == escalate.ROTEO_ESCALATE_COST_USD, 'Roteo fallback cost')
 print(f'ok {checks} checks')

@@ -73,19 +73,50 @@ def row_of(job, read, decide):
     return out
 
 
-def run(jobs, read_batch, decide, budget_left, reserve=RESERVE_USD, batch=BATCH):
+def load_checkpoint(path):
+    """Read completed escalation rows previously flushed line-by-line to a JSONL checkpoint file. Pure."""
+    if not path or not os.path.isfile(path):
+        return []
+    import json
+    out = []
+    with open(path, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    out.append(row)
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def run(jobs, read_batch, decide, budget_left, reserve=RESERVE_USD, batch=BATCH, on_row=None, checkpoint_path=None):
     """Read the jobs in batches under a hard money stop. `read_batch(list of jobs)` returns one point_reader result
     for each job, in order. Before a batch the money left must cover `reserve` for every read in it; a batch is cut
-    to what the money covers, and the run stops when it covers none. Returns the rows, the money spent, the count of
-    points not read and the reason the run ended ('done' or 'budget'). Pure but for `read_batch`."""
+    to what the money covers, and the run stops when it covers none. When `checkpoint_path` is given, each completed
+    row is appended and fsynced to disk immediately so a later hang or crash never loses paid reads. Returns the rows,
+    the money spent, the count of points not read and the reason the run ended ('done' or 'budget')."""
+    import json
     rows, spent, i = [], 0.0, 0
     left = max(0.0, float(budget_left))
+    if checkpoint_path:
+        os.makedirs(os.path.dirname(os.path.abspath(checkpoint_path)), exist_ok=True)
     while i < len(jobs):
         n = min(batch, len(jobs) - i, int((left - spent + 1e-9) // reserve))
         if n <= 0: break
         part = jobs[i:i + n]
         for job, read in zip(part, read_batch(part)):
             r = row_of(job, read, decide); rows.append(r); spent += r['cost']
+            if checkpoint_path:
+                with open(checkpoint_path, 'a', encoding='utf-8') as fh:
+                    fh.write(json.dumps(r, sort_keys=True) + '\n')
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            if on_row is not None:
+                on_row(r)
         i += n
     return {'rows': rows, 'spent_usd': round(spent, 4), 'read': len(rows), 'deferred': len(jobs) - i,
             'decided': sum(1 for r in rows if r['winner'] is not None), 'stopped': 'done' if i >= len(jobs) else 'budget'}
