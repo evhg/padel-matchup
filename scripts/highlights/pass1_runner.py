@@ -103,7 +103,8 @@ def run_pass1_folder(
         scores=typed or None,
     )
     bf = pe.backfill_dead_t(built['points'], rallies=rallies)
-    reader_rows = bf['points']
+    sm = pe.smooth_servers(bf['points'])
+    reader_rows = sm['points']
 
     engine_status = 'skipped_dry'
     o2c_summary = None
@@ -129,6 +130,8 @@ def run_pass1_folder(
         'rallies': len(rallies),
         'reader_stats': built['stats'],
         'filled_dead_t': bf['filled_dead_t'],
+        'servers_filled': sm['filled'],
+        'servers_repaired': sm['repaired'],
         'engine_status': engine_status,
         'option2c': o2c_summary,
     }

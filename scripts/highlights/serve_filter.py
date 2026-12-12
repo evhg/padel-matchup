@@ -51,6 +51,21 @@ def serve_formation_score(sightings, mid_x=1920.0):
         side = 'R' if float(far_back[0]['cx']) < mid_x else 'L'
         return {'end': 'far', 'side': side, 'formation_score': round(score, 3), 'players_seen': len(near) + len(far)}
 
+    # Case 3: Far pair serving, far partner standing short of the net line (classified 'mid' at the far end, where
+    # the box sizes are small) and near receivers partly unseen. Exactly one far back + one far net/mid, nobody at
+    # the near net. Measured on match2 (whole match, ~1 ident frame a second): this shape was ~70 of 119 missed serves.
+    far_mid = [s for s in far if s.get('depth') == 'mid']
+    if len(near_net) == 0 and len(far_back) == 1 and len(far_net) + len(far_mid) == 1:
+        score = 0.70 if len(near_back) >= 1 else 0.60
+        side = 'R' if float(far_back[0]['cx']) < mid_x else 'L'
+        return {'end': 'far', 'side': side, 'formation_score': round(score, 3), 'players_seen': len(near) + len(far)}
+
+    # Case 4: Near pair serving with both far receivers unseen (small, behind glass reflections): one near partner
+    # at the net + one near server back, no far player seen at all.
+    if len(near_net) == 1 and len(near_back) == 1 and len(far) == 0:
+        side = 'R' if float(near_back[0]['cx']) >= mid_x else 'L'
+        return {'end': 'near', 'side': side, 'formation_score': 0.60, 'players_seen': len(near)}
+
     # Non-serve formation (e.g. warm-up hitting from both baselines with nobody at net, or changeover walk).
     if len(near_net) == 0 and len(far_net) == 0:
         return {'end': None, 'side': None, 'formation_score': 0.10, 'players_seen': len(near) + len(far)}

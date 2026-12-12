@@ -261,6 +261,61 @@ def extract_after_moves(rallies, ident, court=None, height=1080.0):
     return out
 
 
+def smooth_servers(rows):
+    """Fill and repair `server` inside a set by the rule that one player serves a whole game (4 points or more).
+
+    Rows are in time order. Inside one `set`:
+      - a run of rows with no server between two rows with the SAME server takes that server;
+      - one gap at a game edge joins the game whose Right/Left order it fits (a game starts from the Right);
+      - one lone row whose server differs from the SAME server on both sides takes that server (a game of one
+        point cannot exist, so the lone value is a misread).
+    Rows at a game edge (different servers on each side) stay as they are. `side` is not changed.
+    `score_engine.server_games` starts a new game at every change of `server`, None included, so each gap split
+    a real game in two. Returns `{'points', 'filled', 'repaired'}`. Pure."""
+    out = [dict(r) for r in (rows or [])]
+    filled = repaired = 0
+    i, n = 0, len(out)
+    while i < n:
+        if out[i].get('server') is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and out[j].get('server') is None:
+            j += 1
+        if 0 < i and j < n:
+            a, b = out[i - 1], out[j]
+            same_set = all(out[k].get('set') == a.get('set') for k in range(i, j + 1))
+            if same_set and a.get('server') == b.get('server'):
+                for k in range(i, j):
+                    out[k]['server'] = a['server']
+                    out[k]['server_filled'] = True
+                    filled += 1
+            elif same_set and j - i == 1:
+                # One gap at a game edge. A game starts from the server's Right: if the next row is served from
+                # the Left, the gap is the first (Right) point of the next game; if the row before is a Right
+                # serve, the gap is the Left point after it, in the same game.
+                take = b if b.get('side') == 'L' else (a if a.get('side') == 'R' else None)
+                if take is not None:
+                    out[i]['server'] = take['server']
+                    out[i]['server_filled'] = True
+                    filled += 1
+        elif i == 0 and j < n and j - i == 1 and out[j].get('side') == 'L':
+            # The first row of the film, with the next row a Left serve: the first (Right) point of that game.
+            out[0]['server'] = out[j]['server']
+            out[0]['server_filled'] = True
+            filled += 1
+        i = j
+    for i in range(1, n - 1):
+        a, x, b = out[i - 1], out[i], out[i + 1]
+        if (x.get('server') is not None and a.get('server') is not None and a.get('server') == b.get('server')
+                and x.get('server') != a.get('server') and a.get('set') == x.get('set') == b.get('set')):
+            x['server'] = a['server']
+            x['side'] = None
+            x['server_repaired'] = True
+            repaired += 1
+    return {'points': out, 'filled': filled, 'repaired': repaired}
+
+
 def backfill_dead_t(rows, rallies=None, tol_s=3.5, max_point_s=60.0):
     """Fill missing `dead_t` ONLY from a measured rally span matching `serve_t` (never invents). Pure."""
     out = [dict(r) for r in (rows or [])]

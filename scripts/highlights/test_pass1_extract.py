@@ -86,4 +86,22 @@ check(bf['filled_dead_t'] == 1 and bf['still_missing_dead_t'] == 1, bf)
 check(bf['points'][1]['dead_t'] == 141.5 and bf['points'][1]['dead_t_source'] == 'rally_span', bf['points'][1])
 check(bf['points'][2]['dead_t'] is None, 'must not invent dead_t without measured rally')
 
+# smooth_servers: one player serves a whole game, so gaps and lone misreads inside a game are repaired.
+def row(t, srv, side=None, st=1):
+    return {'serve_t': t, 'server': srv, 'side': side, 'set': st}
+sm = pe.smooth_servers([
+    row(1, None), row(2, 'P0', 'L'), row(3, None), row(4, 'P0', 'L'),        # start gap + inner gap
+    row(5, None), row(6, 'P2', 'L'), row(7, 'P2', 'R'), row(8, 'P1', 'L'),   # edge gap before a Left serve; lone misread
+    row(9, 'P2', 'R'), row(10, 'P2', 'L'),
+    row(11, None), row(12, 'P3', 'R', st=2),                                 # gap across a set break stays
+])
+srv = [r['server'] for r in sm['points']]
+check(srv[:4] == ['P0'] * 4, srv)
+check(srv[4] == 'P2', f'edge gap before a Left serve opens the next game: {srv}')
+check(srv[7] == 'P2' and sm['points'][7]['side'] is None, f'lone misread inside a game is repaired: {srv}')
+check(srv[10] is None, f'no fill across a set break: {srv}')
+check(sm['filled'] == 3 and sm['repaired'] == 1, sm)
+edge = pe.smooth_servers([row(1, 'P0', 'L'), row(2, None), row(3, 'P2', 'R')])
+check(edge['points'][1]['server'] is None, 'an edge gap with no Right/Left evidence stays empty')
+
 print('ok', CHECKS, 'checks')
