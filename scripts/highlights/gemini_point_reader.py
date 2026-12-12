@@ -208,6 +208,49 @@ def read_point_end_gemini(
     }
 
 
+def load_checkpoint(path):
+    """Read completed Gemini point-end rows flushed line-by-line to a JSONL checkpoint file. Pure."""
+    if not path or not os.path.isfile(path):
+        return []
+    out = []
+    with open(path, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    out.append(row)
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def to_escalate_row(job, gres):
+    """Convert one `read_point_end_gemini` result into the row format `escalate.merge_escalations` expects. Pure."""
+    w_letter = (gres or {}).get('winner')
+    w_idx = 0 if w_letter == 'A' else (1 if w_letter == 'B' else None)
+    err = (gres or {}).get('error')
+    return {
+        'serve_t': float(job['serve_t']),
+        'dead_t': job.get('dead_t'),
+        'winner': w_idx,
+        'rules_winner': w_idx,
+        'confidence': float(gres['confidence']) if (w_idx is not None and gres.get('confidence') is not None) else None,
+        'cost': float((gres or {}).get('cost_usd') or 0.0),
+        'sheets': 1,
+        'provider': 'gemini',
+        'model': (gres or {}).get('model'),
+        'first_touch': (gres or {}).get('first_touch'),
+        'returned': (gres or {}).get('returned'),
+        'last_team': (gres or {}).get('last_team'),
+        'sure': (gres or {}).get('sure'),
+        'why': (gres or {}).get('why'),
+        'failures': [{'provider': 'gemini', 'error': err}] if err else None,
+    }
+
+
 def read_points_batch(
     items,
     sys_prompt,
@@ -218,14 +261,18 @@ def read_points_batch(
     delays=(2, 6),
     urlopen_fn=None,
     sleep_fn=None,
+    checkpoint_path=None,
+    on_row=None,
 ):
-    """Run Gemini point-end reading across a list of point jobs with strict budget and 429 hard-stop guards.
+    """Run Gemini point-end reading across a list of point jobs with strict budget, 429 hard-stop, and optional JSONL checkpointing.
 
     Each item in `items` provides: `{'n', 'serve_t', 'clip_b64', 'overview_b64', 'user_text', 'near_pair'}`.
     """
     spent = 0.0
     results = []
     stopped_reason = 'completed'
+    if checkpoint_path:
+        os.makedirs(os.path.dirname(os.path.abspath(checkpoint_path)), exist_ok=True)
 
     for item in (items or []):
         remaining = round(float(budget_usd) - spent, 6)
@@ -248,6 +295,13 @@ def read_points_batch(
         )
         row = {'n': item.get('n'), 'serve_t': item.get('serve_t'), **res}
         results.append(row)
+        if checkpoint_path:
+            with open(checkpoint_path, 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(row, sort_keys=True) + '\n')
+                fh.flush()
+                os.fsync(fh.fileno())
+        if on_row is not None:
+            on_row(row)
         spent = round(spent + float(res.get('cost_usd') or 0.0), 6)
         if res.get('quota_exhausted'):
             stopped_reason = 'quota_exhausted'

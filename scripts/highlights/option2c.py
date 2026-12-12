@@ -102,7 +102,15 @@ def run_option2c(
     # 1. Honesty tier gate.
     tier = honest.tiers(score_list, n_found, engine=engine)
 
-    # 2. Selective escalation plan under remaining $2.00 cap.
+    # 2. Selective escalation plans under remaining budget cap (legacy full queue + Wave-1 decider queue).
+    empty_plan = {
+        'ok': False, 'budget_usd': round(float(budget_usd), 4),
+        'already_spent_usd': round(float(already_spent_usd), 4),
+        'remaining_usd': max(0.0, round(float(budget_usd) - float(already_spent_usd), 4)),
+        'cost_per_point': round(float(escalate_cost), 4),
+        'max_calls': 0, 'candidates': 0, 'selected': [], 'deferred': 0,
+        'estimated_cost_usd': 0.0, 'fits_budget': True, 'weak_games': [],
+    }
     esc_plan = (
         escalate.plan_escalations(
             engine,
@@ -111,14 +119,17 @@ def run_option2c(
             cost_per_point=escalate_cost,
         )
         if engine
-        else {
-            'ok': False, 'budget_usd': round(float(budget_usd), 4),
-            'already_spent_usd': round(float(already_spent_usd), 4),
-            'remaining_usd': max(0.0, round(float(budget_usd) - float(already_spent_usd), 4)),
-            'cost_per_point': round(float(escalate_cost), 4),
-            'max_calls': 0, 'candidates': 0, 'selected': [], 'deferred': 0,
-            'estimated_cost_usd': 0.0, 'fits_budget': True, 'weak_games': [],
-        }
+        else dict(empty_plan)
+    )
+    decider_plan = (
+        escalate.plan_decider_wave(
+            engine,
+            budget_usd=budget_usd,
+            already_spent_usd=already_spent_usd,
+            cost_per_point=escalate_cost,
+        )
+        if engine
+        else dict(empty_plan, wave='deciders')
     )
 
     # 3. 4K camera-call extraction.
@@ -180,6 +191,7 @@ def run_option2c(
         'ready_for_score_box': bool(tier.get('games')),
         'honest_tiers': tier,
         'escalation_plan': esc_plan,
+        'decider_plan': decider_plan,
         'camera_calls': camera_calls,
         'reel': {'selected': honest_clips, 'summary': reel['summary']},
         'replay_inserts': replays,

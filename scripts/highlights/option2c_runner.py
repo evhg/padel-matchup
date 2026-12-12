@@ -80,6 +80,7 @@ def _pair_maps_from_request(req):
 def summarize_bundle(bundle):
     """Return a privacy-safe anonymized metrics summary suitable for Modal logs and GitHub issue #374. Pure."""
     esc = bundle.get('escalation_plan') or {}
+    dec = bundle.get('decider_plan') or {}
     reel = bundle.get('reel') or {}
     replays = bundle.get('replay_inserts') or {}
     mstats = bundle.get('match_stats') or {}
@@ -93,6 +94,9 @@ def summarize_bundle(bundle):
         'escalation_selected': len(esc.get('selected') or []),
         'escalation_deferred': int(esc.get('deferred') or 0),
         'escalation_est_usd': float(esc.get('estimated_cost_usd') or 0.0),
+        'decider_candidates': int(dec.get('candidates') or 0),
+        'decider_selected': len(dec.get('selected') or []),
+        'decider_est_usd': float(dec.get('estimated_cost_usd') or 0.0),
         'fits_budget': bool(esc.get('fits_budget', True)),
         'camera_calls': len(bundle.get('camera_calls') or []),
         'reel_clips': len(reel.get('selected') or []),
