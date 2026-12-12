@@ -47,10 +47,11 @@ for ans, why in [({'serve_t': None, 'confidence': 0.9}, 'no serve in the clip'),
 p = pts(); sr.apply_serves(p, WIN, {'c7': {'serve_t': 281.0, 'confidence': 0.9}})
 check(p[4]['start_t'] == round(280.68 + 0.05, 2), p[4])
 
-# the providers: Roteo first when its key is set, then Anthropic; none without keys
+# the providers: Anthropic direct first when its key is set, then Roteo as fallback; none without keys (owner, 12 Dec 2026)
 names = lambda env: [x['name'] for x in sr.providers(env)]
-check(names({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}) == ['roteo', 'anthropic'], 'Roteo first')
+check(names({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}) == ['anthropic', 'roteo'], 'Anthropic first, Roteo fallback')
 check(names({'ANTHROPIC_API_KEY': 'k'}) == ['anthropic'], 'Anthropic alone')
+check(names({'ROTEO_API_KEY': 'k'}) == ['roteo'], 'Roteo alone')
 check(names({'ROTEO_API_KEY': ''}) == [], 'an empty key is no key')
 check(sr.providers({'ROTEO_API_KEY': 'k'})[0]['base_url'] == 'https://media.roteo.ai', 'the Roteo address')
 
@@ -64,27 +65,28 @@ def fake(outcomes):
 both = {'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}
 keep = sr._read_with
 try:
-    sr._read_with, calls = fake({'roteo': (None, 'APIStatusError: 402'), 'anthropic': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
+    sr._read_with, calls = fake({'anthropic': (None, 'APIStatusError: 429'), 'roteo': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
     r = sr.read_clip('v.mp4', 197.4, 232.1, 227.8, env=both)
-    check(calls == ['roteo', 'anthropic'] and r['provider'] == 'anthropic', r)
-    check(r['failures'] == [{'provider': 'roteo', 'error': 'APIStatusError: 402'}] and r['cost'] == 0.04 and r['sheets'] == 10, r)
-    sr._read_with, calls = fake({'roteo': (None, None), 'anthropic': ({'serve_t': 1.0, 'confidence': 1}, None)})
+    check(calls == ['anthropic', 'roteo'] and r['provider'] == 'roteo', r)
+    check(r['failures'] == [{'provider': 'anthropic', 'error': 'APIStatusError: 429'}] and r['cost'] == 0.04 and r['sheets'] == 10, r)
+    sr._read_with, calls = fake({'anthropic': (None, None), 'roteo': ({'serve_t': 1.0, 'confidence': 1}, None)})
     r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
-    check(calls == ['roteo'] and r['provider'] == 'roteo' and r['result'] is None and r['failures'] == [], 'no serve found is an answer')
-    sr._read_with, calls = fake({'roteo': (None, 'APIConnectionError'), 'anthropic': (None, 'APIConnectionError')})
+    check(calls == ['anthropic'] and r['provider'] == 'anthropic' and r['result'] is None and r['failures'] == [], 'no serve found is an answer')
+    sr._read_with, calls = fake({'anthropic': (None, 'APIConnectionError'), 'roteo': (None, 'APIConnectionError')})
     r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
     check(r['result'] is None and r['provider'] is None and len(r['failures']) == 2, 'both down: the clip keeps its opening')
     check(sr.read_clip('v.mp4', 0, 10, 9, env={})['result'] is None, 'no key: no answer, no error')
 finally:
     sr._read_with = keep
 
-# Roteo carries its user agent and its body limit; Anthropic its own larger budget
-ro, an = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
+# Anthropic carries optional workspace header; Roteo carries its user agent and media.roteo.ai URL
+an, ro = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
 check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY and ro['retries'] == sr.ROTEO_RETRIES, ro)
 # media.roteo.ai, never api.roteo.ai: api refuses a body over 4 MB (413). The roadmap said media from 30 November 2026
 # and the code said api until 3 December 2026; this check keeps them the same.
 check(ro['base_url'] == 'https://media.roteo.ai' and sr.ROTEO_MAX_BODY > 4_000_000, (ro['base_url'], sr.ROTEO_MAX_BODY))
 check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY, an)
+check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'ANTHROPIC_WORKSPACE_ID': 'ws-1'})[0]['headers'] == {'anthropic-workspace-id': 'ws-1'}, 'workspace header forwarded')
 
 # the sheets of the 4K film: a box at its real pixels when it fits, shrunk when it does not; the full view at 1/6
 vf, tw, th, cols, rows, cap, note = sr.layout('box', {'x': 1200, 'y': 450, 'w': 640, 'h': 360})
