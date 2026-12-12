@@ -2371,6 +2371,34 @@ linked and four have an email address.
                      Match 6 names everywhere, `Rebellious Way` `125.0` BPM / drop `65.04 s`, zero `crowd` step, local
                      `wide.mp4` `143 MB` / `tall.mp4` `68 MB` / `share.mp4` `65 MB`). Added `ffmpeg` `drawtext` preflight
                      auto-detection (Homebrew `ffmpeg-full`) to `local_finish.py`.
+                   - **Step W (`v4`, 11 December 2026, 100% local Mac, `$0` API, `$0` Modal, peak `10.5 GB` / `6.9 GB` RAM,
+                     `>= 12.1 GB` free disk):** fixed clip end timing (bidirectional 4K `dead_t` anchor in `score_bridge.py` +
+                     `fast_points.py`, moving Clip 1 `9.40 s -> 17.98 s` and Clip 4 `83.90 s -> 92.79 s`, `6/6` clips playing
+                     past dead ball), opening portrait sharpness & framing (`portrait.py` edge-clip + `< 95 px` penalties,
+                     `versus.py` horizontal post-bridging + clamped `x`, lifting faces `165/66/159/92 px -> 165/192/159/132 px`),
+                     and added the animated end-of-reel `>90%`-accurate `Player stats` card (`cards.py`, `render.py`,
+                     `reel_points.py` `card_foot` fix from `mac/stats-card-foot`; 5 verified stats sliding in `0.55 s` apart,
+                     `2.0 s` pause, then final end card). Passed `6/6` local visual QA (`wide.mp4`/`tall.mp4` `185.95 s`,
+                     `share.mp4` `180.98 s`).
+                   - **Steps X–Y (`match2` 4-set `$0` validation & vote-only game-score gate, 11–12 December 2026, `$0` API,
+                     `$0` Modal, `13.9 GB` free disk):** `mac/serve-detect` (`pass1_extract.py`, `serve_filter.py`,
+                     `pass1_runner.py`) added far-serve detection and game-edge rest-time server smoothing, lifting `$0`
+                     server accuracy across all 4 sets of `match2` from **`58/182` (`32%`) to `180/182` (`98.9%`)** so all
+                     `4/4` sets fit their typed scores (`3-6`, `2-6`, `1-6`, `0-6`) at `$0`. Paired with the **`$0` vote-only
+                     game-score gate** (`score_engine.py` verified `game_margin` with vote-only rows at neutral `0.5`,
+                     `pass1_score.py` `source: 'pass1_votes'`, `honest.py` all-vote-only set guard, and `escalate.py`
+                     `vote_only` priority + unconditional 4K override): Step Y passed across all 4 sets with **`0` wrong
+                     sure games** vs v8 and `truth-44` (`1/9`, `1/8`, `1/7` forced set-final games sure; `6/6` on `0-6`
+                     forced set; Set 1 games 1 and 8 no longer falsely marked sure).
+                   - **Owner API provider decisions (12 December 2026, `15:40 +07`):**
+                     - **Anthropic direct API is primary** for Claude models (`$40` free credits available); **Roteo
+                       (`media.roteo.ai`) is fallback** (`serve_reader.providers()`, also forwarding optional
+                       `ANTHROPIC_WORKSPACE_ID`).
+                     - **Gemini API now has `$40` paid/credit balance** — do not use the 5 RPD free tier (useless).
+                     - **Step Z queued on `#374`:** run live Wave-1 (`plan_decider_wave`) + selective Wave 2 on `match2`
+                       Set 3 locally on Erik's Mac via Anthropic direct primary (hard cap `$4.50` of `$40` credits,
+                       `$0` Modal), score against `truth-44`, plus an optional 6-point `gemini-4-hydrogen` comparison
+                       on the paid Gemini credit tier (hard cap `$0.50`, hard-stop on `429`).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
