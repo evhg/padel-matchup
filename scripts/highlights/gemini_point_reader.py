@@ -30,13 +30,17 @@ import bench_pointend_helpers as bh
 import point_end
 
 DEFAULT_MODEL = 'gemini-3.8-flash'
-MIN_THINKING_OUTPUT_TOKENS = 8192
+MIN_THINKING_OUTPUT_TOKENS = 12288
+DEFAULT_THINKING_BUDGET = 4096
 DEFAULT_VIDEO_FPS = 10.0
 DEFAULT_MEDIA_RESOLUTION = 'MEDIA_RESOLUTION_HIGH'
 DEFAULT_BUDGET_USD = 1.50
 GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
 
-_SURE_CONF = {'high': 0.92, 'medium': 0.78, 'low': 0.40}
+# Calibrated from Step AA1 on truth-44 (13 right, 3 wrong = 81% precision on 'high'):
+# capping 'high' at 0.78 (log-odds 1.27) ensures even 2 correlated wrong Gemini reads in one game
+# stay at 2.53 < honest.GAME_SURE (2.94), while 1 Gemini 'high' (1.27) + 1 Opus 'medium' (1.73) = 3.00 >= 2.94.
+_SURE_CONF = {'high': 0.78, 'medium': 0.72, 'low': 0.40}
 
 
 def map_side_to_team(side, near_pair='A'):
@@ -103,6 +107,7 @@ def read_point_end_gemini(
     fps=DEFAULT_VIDEO_FPS,
     media_resolution=DEFAULT_MEDIA_RESOLUTION,
     max_output_tokens=MIN_THINKING_OUTPUT_TOKENS,
+    thinking_budget=DEFAULT_THINKING_BUDGET,
     budget_remaining_usd=DEFAULT_BUDGET_USD,
     max_retries=2,
     delays=(2, 6),
@@ -126,6 +131,9 @@ def read_point_end_gemini(
         }
 
     out_tokens = max(MIN_THINKING_OUTPUT_TOKENS, int(max_output_tokens))
+    tb = int(thinking_budget) if thinking_budget is not None else None
+    if tb is not None and tb >= out_tokens:
+        out_tokens = tb + 4096
     body = bh.gemini_request_body(
         sys_prompt=sys_prompt,
         user_text=user_text + bh.JSON_SUFFIX,
@@ -134,6 +142,7 @@ def read_point_end_gemini(
         fps=float(fps),
         media_resolution=media_resolution,
         max_output_tokens=out_tokens,
+        thinking_budget=tb,
     )
     url = f'{GEMINI_API_BASE}/{model}:generateContent?key={key}'
     payload = json.dumps(body).encode('utf-8')

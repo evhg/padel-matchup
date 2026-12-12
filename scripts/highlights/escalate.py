@@ -687,13 +687,20 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
         base_conf = float(bp['confidence']) if bp.get('confidence') is not None else 0.0
 
         # Apply when escalated decided a winner and either base was unsure, base was $0 vote-only,
-        # or escalated is at least as confident.
+        # base was not yet escalated and escalated comes from a real 4K provider, or escalated is >= confident.
         base_vote_only = (
             not bp.get('escalated')
             and base_conf < 1.0
             and (str(bp.get('source') or '').strip().lower() == 'pass1_votes' or bool(bp.get('votes')))
         )
-        should_apply = esc_w is not None and (base_w is None or base_vote_only or esc_conf is None or esc_conf >= base_conf)
+        esc_is_4k_provider = str(esc.get('provider') or '').strip().lower() in ('anthropic', 'roteo', 'gemini')
+        should_apply = esc_w is not None and (
+            base_w is None
+            or base_vote_only
+            or (esc_is_4k_provider and not bp.get('escalated') and base_conf < 1.0)
+            or esc_conf is None
+            or esc_conf >= base_conf
+        )
         if should_apply:
             bp['first_pass_winner'] = base_w
             bp['first_pass_confidence'] = bp.get('confidence')
