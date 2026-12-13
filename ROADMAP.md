@@ -2425,7 +2425,19 @@ linked and four have an email address.
                        Local Mac inventory confirmed the `4 Dec` match (`work/zetn`, `87.8 min`, `40.2 GB` full 4K) is
                        the reel target (`v5`) while `match2` (`182` point windows across Sets 1–4) is the multi-set
                        score proof. Owner approved up to `$20` Gemini + `$20` Anthropic (`12:30 +07`) to reach the best
-                       possible local Mac reel (`Step AD` queued on `#374`).
+                       possible local Mac reel.
+                     - **Steps AD–AF (`match2` Sets 1–2 Gemini + Set 1 Opus + `v5` local Mac reel, 13 December 2026,
+                       `$2.17` Gemini + `$3.66` Anthropic, `$0` Modal, `14.87 GB` free):** `gemini-4-hydrogen` completed
+                       `102/102` points across Sets 1–2 (`145/145` valid JSON across Sets 1–3, `0` empty JSON, `$0.021/pt`,
+                       `21 s/pt`), and `9` targeted Opus reads ran on Set 1 (`$0.41/read`, `0` errors), holding **`0` wrong
+                       sure games across all 4 sets of `match2`** (`Set 1: 0`, `Set 2: 0`, `Set 3: 0`, `Set 4: 0`). Shipped
+                       all `v5` visual & reliability upgrades (`versus.py` unclipped `NO_SCORE_SPOILER=1` `MATCH HIGHLIGHTS`
+                       badge, spoiler-free tall footer in `reel_points.py`/`gfx.py`, `+20%` larger `1080×972` native-4K
+                       tall stage in `render.py`/`tallfollow.py`, `>= 1.2 s` winner callout hold + 10-frame tag anti-flicker,
+                       `Verified 90%+ accuracy` stats card, signal-safe temp cleanup in `local_finish.py`, and `kind: file`
+                       mtime cache invalidation in `reel_points.py`). Built and verified **`v5`** locally on Erik's Mac
+                       (`~/kicksmash-local/m6s1-v5/tall.mp4` `185.95 s`, `wide.mp4` `185.95 s`, `share.mp4` `180.98 s`,
+                       peak `4.2 GB` tall / `6.2 GB` both); total Mac spend `$8.86`, paused at `$0` awaiting owner review.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
