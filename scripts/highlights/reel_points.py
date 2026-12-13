@@ -72,7 +72,9 @@ segs = []
 
 def add(seg, name, mt=None):
     mt, tt = mt or (MT, TEAMS)
-    seg['venue'] = mt.get('venue') or ''; seg['foot'] = [tt[0], tt[1], mt['score']]
+    seg['venue'] = mt.get('venue') or ''
+    foot_score = '' if P.get('score_box') else mt['score']
+    seg['foot'] = [tt[0], tt[1], foot_score]
     p = f'{work}/{len(segs):02d}-{name}.json'
     # a segment file is written again only when it changed: the renderer makes a segment again when its file is newer
     new = json.dumps(seg, indent=1)

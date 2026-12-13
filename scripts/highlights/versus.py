@@ -148,12 +148,12 @@ def e_back(x):
 if TALL:
     PH = 600
     SLOT = {A[0]: (280, 800), A[1]: (800, 800), B[0]: (280, 1660), B[1]: (800, 1660)}       # the middle of the feet line of each portrait
-    TITLE_A, TITLE_B = (60, 70, 'l'), (W - 60, 990, 'r'); VS_AT, VS_SIZE = (540, 905), 250; SCORE_Y = 1815; MAXW = W - 120
+    TITLE_A, TITLE_B = (60, 70, 'l'), (W - 60, 990, 'r'); VS_AT, VS_SIZE = (540, 905), 250; SCORE_Y = 1765; MAXW = W - 120
     PANEL_A = [(0, 0), (W, 0), (W, 860), (0, 980)]; PANEL_B = [(0, 1000), (W, 880), (W, H), (0, H)]
 else:
     PH = 560
     SLOT = {A[0]: (195, 800), A[1]: (625, 800), B[0]: (1295, 800), B[1]: (1725, 800)}
-    TITLE_A, TITLE_B = (70, 36, 'l'), (W - 70, 36, 'r'); VS_AT, VS_SIZE = (960, 450), 300; SCORE_Y = 955; MAXW = 800
+    TITLE_A, TITLE_B = (70, 36, 'l'), (W - 70, 36, 'r'); VS_AT, VS_SIZE = (960, 450), 300; SCORE_Y = 940; MAXW = 800
     PANEL_A = [(0, 0), (1030, 0), (870, H), (0, H)]; PANEL_B = [(1050, 0), (W, 0), (W, H), (890, H)]
 P = {k: portrait(k, PH) for k in range(4)}
 def panel(poly, colour, phase):
@@ -167,7 +167,8 @@ VS_IMG = words('VS', VS_SIZE, WHITE, INK, off=VS_SIZE // 16)
 GO = plate('GAME ON', LIME, INK, 190 if not TALL else 112, pad=44 if not TALL else 30, skew=30)
 GO_AT = VS_AT if not TALL else (VS_AT[0], VS_AT[1] + 22)      # vertical: it must not cover the name plates above it
 T_A = fit_words(title_a.upper(), 104, MAXW, WHITE, INK); T_B = fit_words(title_b.upper(), 104, MAXW, WHITE, INK)
-SC = plate(MT['score'].replace('   ', '  ·  '), INK, LIME, 84 if not TALL else 70, pad=40, skew=24)
+_score_text = 'MATCH HIGHLIGHTS' if os.environ.get('NO_SCORE_SPOILER') == '1' else MT['score'].replace('   ', '  ·  ')
+SC = plate(_score_text, INK, LIME, 84 if not TALL else 66, pad=38, skew=24)
 META = words('  ·  '.join(x for x in (MT.get('venue'), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
 NAME = {k: plate(names[k].upper(), LIME if team[k] == 0 else BLUE, INK if team[k] == 0 else WHITE, 62) for k in range(4)}
 # A match where nobody said who is who has the team's name for each player: the title says it once, so no plate under the portrait.

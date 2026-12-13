@@ -29,14 +29,15 @@ def ball_x(flights, n, f0=0):
     return out
 
 
-def window(players, ball, fps=30.0, lo=None, hi=None):
+def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW):
     """The left edge of the window for each frame. `players`: the wanted middle from the players (render.py's rule),
     one for each frame; `ball`: the ball's x or nan. The middle moves toward the ball only when the ball would be
     less than MARGIN inside the window; then it is smoothed (a second for the players, a third of a second after the
     ball's pull, so the ball is still inside) and kept in the picture."""
+    vw = float(view)
     want = np.asarray(players, float); n = len(want); k = int(fps)
     base = np.convolve(np.pad(want, k, mode='edge'), np.ones(2 * k + 1) / (2 * k + 1), mode='valid') if n else want
-    mid = base.copy(); half = VIEW / 2 - MARGIN
+    mid = base.copy(); half = vw / 2 - MARGIN
     b = np.asarray(ball, float)[:n] if ball is not None else np.full(n, np.nan)
     if len(b) < n: b = np.concatenate([b, np.full(n - len(b), np.nan)])
     ok = ~np.isnan(b)
@@ -45,13 +46,13 @@ def window(players, ball, fps=30.0, lo=None, hi=None):
         # The players come first: the ball never pushes a followed player out of the window (6 December 2026: the first
         # run moved the window 240 columns for the ball and cut the near left player off). KEEP columns of room each side.
         lo_, hi_ = np.asarray(lo, float)[:n], np.asarray(hi, float)[:n]
-        fits = (hi_ - lo_) <= VIEW - 2 * KEEP
-        a0, a1 = hi_ + KEEP - VIEW / 2, lo_ - KEEP + VIEW / 2          # the middles that keep both players inside
+        fits = (hi_ - lo_) <= vw - 2 * KEEP
+        a0, a1 = hi_ + KEEP - vw / 2, lo_ - KEEP + vw / 2          # the middles that keep both players inside
         pull = np.where(fits & ~np.isnan(lo_), np.clip(pull, np.minimum(a0, a1), np.maximum(a0, a1)), np.where(fits, pull, mid))
     mid[ok] = pull[ok]
     if ok.any():
         j = max(int(fps / 3), 1); mid = np.convolve(np.pad(mid, j, mode='edge'), np.ones(2 * j + 1) / (2 * j + 1), mode='valid')
-    return np.clip(mid - VIEW / 2, 0, W - VIEW)
+    return np.clip(mid - vw / 2, 0, W - vw)
 
 
 def flights_of(path):

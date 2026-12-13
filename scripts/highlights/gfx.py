@@ -370,11 +370,16 @@ def player_card_tall(frame_bgr, box, name, team, sub=None):
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 def tall_base(venue, pair_a, pair_b, score):
-    """The standing frame of the vertical reel: ink, the two pairs and the score under the picture. No brand (see bug)."""
+    """The standing frame of the vertical reel: ink, the two pairs and optional score/venue under the picture."""
     im, d = _sheet('RGB', (TW, TH), INK)
     d.rectangle((0, 0, TW, 10), fill=LIME)
-    f = _fit(pair_a.upper(), 76, 3, TW - 160)
-    tracked(d, (60, 1420), pair_a.upper(), f, LIME, 3); tracked(d, (60, 1512), 'VS', font(36, 'SemiBold'), (150, 156, 165), 6)
-    tracked(d, (60, 1566), pair_b.upper(), f, (120, 160, 255), 3)
-    tracked(d, (60, 1690), score, font(64, 'ExtraBold'), WHITE, 8)
+    f = _fit(pair_a.upper(), 74, 3, TW - 140)
+    tracked(d, (60, 1465), pair_a.upper(), f, LIME, 3)
+    tracked(d, (60, 1555), 'VS', font(34, 'SemiBold'), (150, 156, 165), 6)
+    tracked(d, (60, 1608), pair_b.upper(), f, (120, 160, 255), 3)
+    if score:
+        tracked(d, (60, 1720), score, font(60, 'ExtraBold'), WHITE, 8)
+    elif venue:
+        fv = _fit(str(venue).upper(), 38, 6, TW - 140, 'SemiBold')
+        tracked(d, (60, 1726), str(venue).upper(), fv, (170, 176, 186), 6)
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)

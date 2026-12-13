@@ -26,10 +26,14 @@ seg = json.load(open(segf))
 FPS_N, FPS_D = 30000, 1001
 FPS = FPS_N / FPS_D
 W, H = 1920, 1080
-# The vertical reel: the middle 1440 columns of the picture, 1080 wide, between a head and a foot of graphics.
+# The vertical reel: 1200 of 1920 columns (2400x2160 native 4K pixels at SCALE=2 -> 1080x972 tall stage, +20% larger players).
 TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
-VY, VS, VX = 480, 0.75, 240
+TALL_VIEW = int(os.environ.get('TALL_VIEW') or 1200)
+VS = 1080.0 / float(TALL_VIEW)
+VH = int(round(H * VS))
+VY = 430
+VX = (W - TALL_VIEW) // 2
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the
 # vertical reel: 1080x1920), and the boxes of a track file do too. SCALE=K makes the output K times as large. Only
 # this block knows K: px() (a design number -> pixels of the output), fit() (a picture -> the size of the output
@@ -54,8 +58,8 @@ def stage(fr, frame=False):
     if not TALL:
         if frame: cv2.rectangle(fr, (0, 0), (PW - 1, PH - 1), gfx.LIME[::-1], px(10))
         return fr
-    c = BASE.copy(); c[px(VY):px(VY) + px(810)] = cv2.resize(fr[:, px(VX):px(VX) + px(1440)], (px(1080), px(810)), interpolation=cv2.INTER_AREA)
-    if frame: cv2.rectangle(c, (0, px(VY)), (px(OW) - 1, px(VY) + px(810) - 1), gfx.LIME[::-1], px(8))
+    c = BASE.copy(); c[px(VY):px(VY) + px(VH)] = cv2.resize(fr[:, px(VX):px(VX) + px(TALL_VIEW)], (px(OW), px(VH)), interpolation=cv2.INTER_AREA)
+    if frame: cv2.rectangle(c, (0, px(VY)), (px(OW) - 1, px(VY) + px(VH) - 1), gfx.LIME[::-1], px(8))
     return c
 def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
 # where the standing graphics go
@@ -202,14 +206,15 @@ elif seg['kind'] == 'clip':
         # 'at' is the moment the ball is dead. The line once came 1.4 s after the last HIT, and at most 1.8 s before the
         # end of the clip: it named the winner while a player was still running for the ball. reel_points.py now gives
         # the dead moment and makes the clip long enough after it.
-        w_at = max(4.7, wn['at'] - t0 + 0.35)
+        w_at = min(max(4.7, wn['at'] - t0 + 0.35), max(0.5, (t1 - t0) - 1.4))
     # "says": [{"t0", "t1" (seconds of the video), "who": player, "text"}]: a bubble over that player's head
     says = [dict(x, img=Art(gfx.speech(x['text'], seg['team'][x['who']]))) for x in seg.get('says', [])]; say_at = {}
     says += [dict(x, img=Art(gfx.stat_bubble(x['value'], x.get('unit', ''), x.get('label'), seg['team'][x['who']]))) for x in seg.get('notes', [])]
     smooth = {}
+    hid_streak = {}
     src = source(t0, t1)
     # TALL_FOLLOW=1: the window of the vertical reel follows the players instead of standing in the middle. Each frame it
-    # takes the middle of the leftmost and the rightmost player (both fit in 1440 of 1920 columns when they are not
+    # takes the middle of the leftmost and the rightmost player (both fit in TALL_VIEW columns when they are not
     # too far apart), held where nobody is followed, smoothed over a second, and kept inside the picture.
     follow = None
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
@@ -220,7 +225,7 @@ elif seg['kind'] == 'clip':
             if xs:
                 lo, hi = min(x for x, _ in xs), max(x for x, _ in xs)
                 # far apart: the nearer (taller) players count more, they are the ones a viewer sees
-                last = (lo + hi) / 2 if hi - lo <= 1240 else sum(x * h for x, h in xs) / sum(h for _, h in xs)
+                last = (lo + hi) / 2 if hi - lo <= max(800, TALL_VIEW - 200) else sum(x * h for x, h in xs) / sum(h for _, h in xs)
             los.append(min(x for x, _ in xs) if xs else np.nan); his.append(max(x for x, _ in xs) if xs else np.nan)
             want.append(last)
         # ... and it moves as far as the ball needs (tallfollow.py; the owner, 5 December 2026: the ball left the picture
@@ -229,7 +234,7 @@ elif seg['kind'] == 'clip':
         bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
         fl, bt0, bfps = tallfollow.flights_of(bf)
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps))) if fl else None
-        follow = tallfollow.window(want, bx, FPS, los, his)
+        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW)
         print(f'tall window follows the players' + (f' and the ball ({int((~np.isnan(bx)).sum())} of {nf} frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
@@ -243,10 +248,15 @@ elif seg['kind'] == 'clip':
             # the bigger (nearer) players first; a tag that would cover another moves up
             bigger = []
             for k, b in sorted(track_at(tr, n + off).items(), key=lambda kb: -(kb[1][3] - kb[1][1])):
-                # a player who stands behind a nearer one gets no tag there: the tag would sit on the wrong back
+                # a player who stands behind a nearer one gets no tag there: hold 10 frames before dropping to avoid 1-frame flicker
                 hid = any(b[3] - b[1] < 0.6 * (q[3] - q[1]) and q[0] - 0.5 * (q[2] - q[0]) < b[4] < q[2] + 0.5 * (q[2] - q[0]) and q[1] - 0.15 * (q[3] - q[1]) < b[5] < q[3] for q in bigger)
                 bigger.append(b)
-                if hid: smooth.pop(k, None); continue
+                if hid:
+                    hid_streak[k] = hid_streak.get(k, 0) + 1
+                    if hid_streak[k] > 10:
+                        smooth.pop(k, None)
+                    continue
+                hid_streak[k] = 0
                 if k not in tags or a <= 0: continue
                 tx, ty = pt(b[4], b[5])
                 if k in smooth: tx, ty = 0.6 * smooth[k][0] + 0.4 * tx, 0.6 * smooth[k][1] + 0.4 * ty

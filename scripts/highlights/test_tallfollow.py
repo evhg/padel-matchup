@@ -39,4 +39,8 @@ bx = tf.ball_x(fl, 100)
 check(np.isnan(bx[5]) and abs(bx[20] - 700) < 1e-6 and np.isnan(bx[45]) and np.isnan(bx[72]), bx[[5, 20, 45, 72]])
 check(abs(tf.ball_x(fl, 50, f0=10)[10] - 700) < 1e-6, 'a clip that starts later in the ball file')
 check(tf.flights_of('/no/such/file.npz')[0] == [], 'no ball file: no flights')
+# 1200-column tall stage (v5 larger vertical crop): centers at VX=360 and stays inside [0, 720]
+w12 = tf.window([960.0] * n, ball, view=1200)
+check(abs(tf.window([960.0] * n, None, view=1200)[75] - 360) < 1e-6, 'view=1200 centers at 360')
+check(w12.max() <= tf.W - 1200 and w12.min() >= 0 and w12[85] > 440, (w12.min(), w12.max(), w12[85]))
 print('ok', CHECKS, 'checks')
