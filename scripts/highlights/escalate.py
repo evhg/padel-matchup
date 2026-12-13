@@ -753,17 +753,29 @@ def admits_unseen_contact(why):
     return bool(_UNSEEN_CONTACT_RE.search(str(why or '')))
 
 
-def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max_conf=0.95, weak_agree_cap=0.85):
+def combine_independent_reads(
+    rows_a,
+    rows_b,
+    match_window_s=MATCH_WINDOW_S,
+    max_conf=0.95,
+    touch_mismatch_cap=0.92,
+    unseen_cap=0.90,
+    both_cap=0.78,
+):
     """Combine two independent 4K provider read lists (e.g. Gemini + Opus) by Bayesian log-odds.
 
     - Same point, BOTH decided and AGREE across distinct model families (e.g. gemini vs claude), WITH
       causal agreement (matching `first_touch` when both provide one) and NEITHER `why` admitting an
-      unseen contact: sums independent log-odds (`logit(c1) + logit(c2)`), capped at `max_conf`
-      (e.g. Gemini 0.78 + Opus 0.85 -> 0.9526 -> 0.95, crossing `GAME_SURE` 2.94 on one decider point!).
-    - Same winner across distinct families, BUT `first_touch` contradicts (e.g. 'net' vs 'floor_in')
-      or either `why` admits an unseen contact (Step AB1 n=4 failure mode): refuses the 0.95 boost and
-      caps confidence below `GAME_SURE` (`min(ca, cb)` on touch mismatch, `<= weak_agree_cap` on unseen
-      contact), recording `agreement_capped_reason` and counting under `capped`.
+      unseen contact: sums independent log-odds (`logit(c1) + logit(c2)`), capped at `max_conf` (0.95,
+      log-odds 2.944 >= `GAME_SURE` 2.94).
+    - Same winner across distinct families with a SINGLE caveat (still capped below `GAME_SURE` 2.94 so
+      one imperfect agreement can never force a sure game alone, but combines cleanly with other points):
+        * `touch_mismatch` alone (both saw the end, named different touches, e.g. Step AC n=9, n=22):
+          Bayesian sum capped at `touch_mismatch_cap` (0.92, log-odds 2.44 < 2.94).
+        * `unseen_contact` alone (same touch, one `why` admits unseen detail, e.g. Step AC n=27):
+          Bayesian sum capped at `unseen_cap` (0.90, log-odds 2.20 < 2.94).
+    - BOTH `touch_mismatch` AND `unseen_contact` (Step AB1/AC n=4 correlated wrong-guess mode):
+      zero boost — capped at `min(ca, cb, both_cap)` (0.78, log-odds 1.27).
     - Same point, BOTH decided and DISAGREE: marks `winner=None, confidence=None, disputed=True` so neither
       provider's hallucination survives.
     - Same model family (e.g. Anthropic direct + Roteo relay) or single provider only: keeps the single
@@ -827,26 +839,34 @@ def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max
                 tb_touch = str(rb.get('first_touch') or '').strip().lower()
                 touch_mismatch = bool(ta_touch and tb_touch and ta_touch != tb_touch)
                 unseen = admits_unseen_contact(ra.get('why')) or admits_unseen_contact(rb.get('why'))
-                if touch_mismatch or unseen:
-                    reasons = []
-                    if touch_mismatch:
-                        reasons.append('touch_mismatch')
-                    if unseen:
-                        reasons.append('unseen_contact')
-                    cap_val = min(ca, cb, float(weak_agree_cap)) if touch_mismatch else min(max(ca, cb), float(weak_agree_cap))
+                raw_comb = 1.0 / (1.0 + math.exp(-(_logit(ca) + _logit(cb))))
+                if touch_mismatch and unseen:
+                    cap_val = min(ca, cb, float(both_cap))
                     row = dict(ra)
                     row.update(
                         winner=wa,
                         confidence=round(cap_val, 3),
                         provider=f'{pa}+{pb}',
                         independent_agreement=False,
-                        agreement_capped_reason='+'.join(reasons),
+                        agreement_capped_reason='touch_mismatch+unseen_contact',
+                    )
+                    out.append(row)
+                    capped += 1
+                elif touch_mismatch or unseen:
+                    reason = 'touch_mismatch' if touch_mismatch else 'unseen_contact'
+                    limit = float(touch_mismatch_cap) if touch_mismatch else float(unseen_cap)
+                    row = dict(ra)
+                    row.update(
+                        winner=wa,
+                        confidence=round(min(limit, raw_comb), 3),
+                        provider=f'{pa}+{pb}',
+                        independent_agreement=False,
+                        agreement_capped_reason=reason,
                     )
                     out.append(row)
                     capped += 1
                 else:
-                    comb = 1.0 / (1.0 + math.exp(-(_logit(ca) + _logit(cb))))
-                    comb = round(min(float(max_conf), comb), 3)
+                    comb = round(min(float(max_conf), raw_comb), 3)
                     row = dict(ra)
                     row.update(
                         winner=wa,
