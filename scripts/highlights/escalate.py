@@ -693,7 +693,8 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             and base_conf < 1.0
             and (str(bp.get('source') or '').strip().lower() == 'pass1_votes' or bool(bp.get('votes')))
         )
-        esc_is_4k_provider = str(esc.get('provider') or '').strip().lower() in ('anthropic', 'roteo', 'gemini')
+        esc_providers = {p.strip() for p in str(esc.get('provider') or '').lower().split('+') if p.strip()}
+        esc_is_4k_provider = bool(esc_providers & {'anthropic', 'roteo', 'gemini'})
         should_apply = esc_w is not None and (
             base_w is None
             or base_vote_only
@@ -710,10 +711,19 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             bp['escalated'] = True
             bp['source'] = '4k_read'
             bp.pop('demoted_low', None)
+            bp.pop('disputed', None)
             for k in ('first_touch', 'returned', 'last_team', 'played_as_winner', 'rules_winner', 'model'):
                 if k in esc and esc[k] is not None:
                     bp[k] = esc[k]
             applied += 1
+        elif esc.get('disputed') and esc_w is None and base_conf < 1.0:
+            bp['first_pass_winner'] = base_w
+            bp['first_pass_confidence'] = bp.get('confidence')
+            bp['winner'] = None
+            bp['confidence'] = None
+            bp['escalated'] = False
+            bp['disputed'] = True
+            demoted += 1
         elif allow_demote and bp.get('escalated') and esc_w is None and esc.get('sure') == 'low' and esc.get('provider') and not esc.get('failures'):
             bp['first_pass_winner'] = base_w
             bp['first_pass_confidence'] = bp.get('confidence')
@@ -724,6 +734,114 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             demoted += 1
 
     return {'points': merged, 'applied': applied, 'demoted': demoted, 'unmatched': unmatched}
+
+
+def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max_conf=0.95):
+    """Combine two independent 4K provider read lists (e.g. Gemini + Opus) by Bayesian log-odds.
+
+    - Same point, BOTH decided and AGREE across distinct model families (e.g. gemini vs claude): sums
+      independent log-odds (`logit(c1) + logit(c2)`), capped at `max_conf` (e.g. Gemini 0.78 + Opus 0.85 ->
+      0.9526 -> 0.95, crossing `GAME_SURE` 2.94 on one decider point!).
+    - Same point, BOTH decided and DISAGREE: marks `winner=None, confidence=None, disputed=True` so neither
+      provider's hallucination survives.
+    - Same model family (e.g. Anthropic direct + Roteo relay) or single provider only: keeps the single
+      provider's calibrated confidence without double-counting.
+    Pure.
+    """
+    def _logit(p):
+        p_c = min(0.99, max(0.501, float(p)))
+        return math.log(p_c / (1.0 - p_c))
+
+    def _norm_w(r):
+        return _normalize_winner(r.get('winner'))
+
+    def _family(provider):
+        p = str(provider or '').strip().lower()
+        if p in ('anthropic', 'roteo', 'claude'):
+            return 'claude'
+        if p.startswith('gemini'):
+            return 'gemini'
+        return p
+
+    out = []
+    used_b = set()
+    agreed = 0
+    disputed = 0
+    single = 0
+
+    b_list = [dict(r) for r in (rows_b or []) if isinstance(r, dict) and r.get('serve_t') is not None]
+    for ra in (rows_a or []):
+        if not isinstance(ra, dict) or ra.get('serve_t') is None:
+            continue
+        ta = float(ra['serve_t'])
+        best_j = None
+        best_dt = float(match_window_s) + 1.0
+        for j, rb in enumerate(b_list):
+            if j in used_b:
+                continue
+            dt = abs(float(rb['serve_t']) - ta)
+            if dt <= float(match_window_s) and dt < best_dt:
+                best_dt = dt
+                best_j = j
+        if best_j is None:
+            if _norm_w(ra) is not None:
+                single += 1
+            out.append(dict(ra))
+            continue
+
+        used_b.add(best_j)
+        rb = b_list[best_j]
+        wa, wb = _norm_w(ra), _norm_w(rb)
+        ca = float(ra['confidence']) if ra.get('confidence') is not None else None
+        cb = float(rb['confidence']) if rb.get('confidence') is not None else None
+        pa = str(ra.get('provider') or 'a')
+        pb = str(rb.get('provider') or 'b')
+        independent = _family(pa) != _family(pb)
+
+        if wa is not None and wb is not None:
+            if wa == wb and ca is not None and cb is not None and independent:
+                comb = 1.0 / (1.0 + math.exp(-(_logit(ca) + _logit(cb))))
+                comb = round(min(float(max_conf), comb), 3)
+                row = dict(ra)
+                row.update(
+                    winner=wa,
+                    confidence=comb,
+                    provider=f'{pa}+{pb}',
+                    independent_agreement=True,
+                )
+                out.append(row)
+                agreed += 1
+            elif wa != wb:
+                row = dict(ra)
+                row.update(
+                    winner=None,
+                    confidence=None,
+                    provider=f'{pa}+{pb}',
+                    disputed=True,
+                    sure='low',
+                )
+                out.append(row)
+                disputed += 1
+            else:
+                single += 1
+                out.append(dict(ra if (ca or 0.0) >= (cb or 0.0) else rb))
+        elif wa is not None:
+            single += 1
+            out.append(dict(ra))
+        elif wb is not None:
+            single += 1
+            out.append(dict(rb))
+        else:
+            out.append(dict(ra))
+
+    for j, rb in enumerate(b_list):
+        if j not in used_b:
+            if _norm_w(rb) is not None:
+                single += 1
+            out.append(dict(rb))
+
+    out.sort(key=lambda r: float(r['serve_t']))
+    return {'rows': out, 'agreed': agreed, 'disputed': disputed, 'single': single}
 
 
 def budget_summary(total_points, first_pass_cost_per_pt, escalate_rate, escalate_cost_per_pt=DEFAULT_ESCALATE_COST_USD, total_cap=FULL_REEL_BUDGET_USD):
