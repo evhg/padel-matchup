@@ -310,5 +310,26 @@ ok(merged_comb['applied'] == 1 and merged_comb['demoted'] == 1, merged_comb)
 ok(merged_comb['points'][0]['winner'] == 0 and merged_comb['points'][0]['confidence'] == 0.95, merged_comb['points'][0])
 ok(merged_comb['points'][1]['winner'] is None and merged_comb['points'][1].get('disputed') is True, merged_comb['points'][1])
 
+# 13. Causal & unseen-contact guards block Step AB1 n=4 accidental agreement boost (Gemini 'net' vs Opus 'floor_in' + unseen contact).
+ab1_like = escalate.combine_independent_reads(
+    [
+        {'serve_t': 10.0, 'winner': 1, 'confidence': 0.78, 'provider': 'gemini', 'first_touch': 'net', 'why': 'ball hit net'},
+        {'serve_t': 20.0, 'winner': 0, 'confidence': 0.78, 'provider': 'gemini', 'first_touch': 'floor_in', 'why': 'bounced twice in far court'},
+        {'serve_t': 30.0, 'winner': 0, 'confidence': 0.78, 'provider': 'gemini', 'first_touch': 'floor_in', 'why': 'clear second bounce on far floor'},
+    ],
+    [
+        {'serve_t': 10.1, 'winner': 1, 'confidence': 0.85, 'provider': 'anthropic', 'first_touch': 'floor_in', 'why': 'the glass contact and the second bounce were not clearly seen'},
+        {'serve_t': 20.1, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic', 'first_touch': 'floor_in', 'why': 'second bounce was not visible, inferred from body language'},
+        {'serve_t': 30.1, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic', 'first_touch': 'floor_in', 'why': 'ball clearly bounced twice in far corner'},
+    ],
+)
+ok(ab1_like['agreed'] == 1 and ab1_like['capped'] == 2, ab1_like)
+ab1_t = {round(r['serve_t']): r for r in ab1_like['rows']}
+ok(ab1_t[10]['confidence'] == 0.78 and ab1_t[10]['independent_agreement'] is False and ab1_t[10]['agreement_capped_reason'] == 'touch_mismatch+unseen_contact', ab1_t[10])
+ok(ab1_t[20]['confidence'] == 0.85 and ab1_t[20]['independent_agreement'] is False and ab1_t[20]['agreement_capped_reason'] == 'unseen_contact', ab1_t[20])
+ok(ab1_t[30]['confidence'] == 0.95 and ab1_t[30]['independent_agreement'] is True, ab1_t[30])
+ok(escalate.admits_unseen_contact('second bounce not clearly seen') is True, 'should flag unseen')
+ok(escalate.admits_unseen_contact('ball clearly seen hitting the net') is False, 'should not flag clearly seen')
+
 print(f'ok {checks} checks')
 
