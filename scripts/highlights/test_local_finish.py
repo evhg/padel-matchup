@@ -91,4 +91,22 @@ try:
 except RuntimeError as exc:
     check('drawtext' in str(exc) and 'ffmpeg-full' in str(exc), str(exc))
 
+# 7. cleanup_stale_tempdirs deletes only old ks-local-finish-* dirs, and _SignalSafeTempDir cleans up on exit.
+with tempfile.TemporaryDirectory() as td:
+    old_dir = os.path.join(td, 'ks-local-finish-old')
+    new_dir = os.path.join(td, 'ks-local-finish-new')
+    other_dir = os.path.join(td, 'other-old')
+    for d in (old_dir, new_dir, other_dir):
+        os.makedirs(d)
+    os.utime(old_dir, (1000.0, 1000.0))
+    os.utime(other_dir, (1000.0, 1000.0))
+    os.utime(new_dir, (9900.0, 9900.0))
+    removed = lf.cleanup_stale_tempdirs(base_dir=td, max_age_s=3600, now=10000.0)
+    check(removed == [old_dir] and not os.path.exists(old_dir), removed)
+    check(os.path.isdir(new_dir) and os.path.isdir(other_dir), 'fresh and unrelated dirs preserved')
+
+with lf._SignalSafeTempDir() as sp:
+    check(os.path.isdir(sp), 'signal-safe tempdir exists inside block')
+check(not os.path.exists(sp), 'signal-safe tempdir cleaned up on exit')
+
 print('ok', CHECKS, 'checks')
