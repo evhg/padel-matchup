@@ -202,9 +202,16 @@ parts = []
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
 HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py'))
 def newest(s):
-    """The newest thing a part is made from: its plan, the drawing code, and a picture that the plan names (a card)."""
-    im = json.load(open(s)).get('image'); im = im if im and os.path.isabs(im) else (f'{S}/{im}' if im else None)
-    return max(os.path.getmtime(s), code, os.path.getmtime(im) if im and os.path.exists(im) else 0)
+    """The newest thing a part is made from: its plan, the drawing code, and a picture or video file that the plan names."""
+    d = json.load(open(s))
+    im = d.get('image'); im = im if im and os.path.isabs(im) else (f'{S}/{im}' if im else None)
+    src = (d.get('path_tall') if TALL else d.get('path')) if d.get('kind') == 'file' else None
+    return max(
+        os.path.getmtime(s),
+        code,
+        os.path.getmtime(im) if im and os.path.exists(im) else 0,
+        os.path.getmtime(src) if src and os.path.exists(src) else 0,
+    )
 for s in segs:
     mp4 = s[:-5] + '.mp4'
     if not os.path.exists(mp4) or os.path.getmtime(mp4) < newest(s):
