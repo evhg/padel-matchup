@@ -27,6 +27,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -736,12 +737,33 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
     return {'points': merged, 'applied': applied, 'demoted': demoted, 'unmatched': unmatched}
 
 
-def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max_conf=0.95):
+_UNSEEN_CONTACT_RE = re.compile(
+    r'\b('
+    r'not\s+(?:clearly\s+|directly\s+)?(?:seen|visible)|'
+    r'(?:did\s+not|didn\'t|cannot|can\'t|could\s+not|couldn\'t)\s+(?:clearly\s+)?see|'
+    r'hard\s+to\s+see|never\s+seen|unseen|out\s+of\s+frame|'
+    r'body\s+language|presumed|assumed|inferred'
+    r')\b',
+    re.IGNORECASE,
+)
+
+
+def admits_unseen_contact(why):
+    """True when a reader's `why` explanation admits the decisive contact was not seen. Pure."""
+    return bool(_UNSEEN_CONTACT_RE.search(str(why or '')))
+
+
+def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max_conf=0.95, weak_agree_cap=0.85):
     """Combine two independent 4K provider read lists (e.g. Gemini + Opus) by Bayesian log-odds.
 
-    - Same point, BOTH decided and AGREE across distinct model families (e.g. gemini vs claude): sums
-      independent log-odds (`logit(c1) + logit(c2)`), capped at `max_conf` (e.g. Gemini 0.78 + Opus 0.85 ->
-      0.9526 -> 0.95, crossing `GAME_SURE` 2.94 on one decider point!).
+    - Same point, BOTH decided and AGREE across distinct model families (e.g. gemini vs claude), WITH
+      causal agreement (matching `first_touch` when both provide one) and NEITHER `why` admitting an
+      unseen contact: sums independent log-odds (`logit(c1) + logit(c2)`), capped at `max_conf`
+      (e.g. Gemini 0.78 + Opus 0.85 -> 0.9526 -> 0.95, crossing `GAME_SURE` 2.94 on one decider point!).
+    - Same winner across distinct families, BUT `first_touch` contradicts (e.g. 'net' vs 'floor_in')
+      or either `why` admits an unseen contact (Step AB1 n=4 failure mode): refuses the 0.95 boost and
+      caps confidence below `GAME_SURE` (`min(ca, cb)` on touch mismatch, `<= weak_agree_cap` on unseen
+      contact), recording `agreement_capped_reason` and counting under `capped`.
     - Same point, BOTH decided and DISAGREE: marks `winner=None, confidence=None, disputed=True` so neither
       provider's hallucination survives.
     - Same model family (e.g. Anthropic direct + Roteo relay) or single provider only: keeps the single
@@ -766,6 +788,7 @@ def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max
     out = []
     used_b = set()
     agreed = 0
+    capped = 0
     disputed = 0
     single = 0
 
@@ -800,17 +823,39 @@ def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max
 
         if wa is not None and wb is not None:
             if wa == wb and ca is not None and cb is not None and independent:
-                comb = 1.0 / (1.0 + math.exp(-(_logit(ca) + _logit(cb))))
-                comb = round(min(float(max_conf), comb), 3)
-                row = dict(ra)
-                row.update(
-                    winner=wa,
-                    confidence=comb,
-                    provider=f'{pa}+{pb}',
-                    independent_agreement=True,
-                )
-                out.append(row)
-                agreed += 1
+                ta_touch = str(ra.get('first_touch') or '').strip().lower()
+                tb_touch = str(rb.get('first_touch') or '').strip().lower()
+                touch_mismatch = bool(ta_touch and tb_touch and ta_touch != tb_touch)
+                unseen = admits_unseen_contact(ra.get('why')) or admits_unseen_contact(rb.get('why'))
+                if touch_mismatch or unseen:
+                    reasons = []
+                    if touch_mismatch:
+                        reasons.append('touch_mismatch')
+                    if unseen:
+                        reasons.append('unseen_contact')
+                    cap_val = min(ca, cb, float(weak_agree_cap)) if touch_mismatch else min(max(ca, cb), float(weak_agree_cap))
+                    row = dict(ra)
+                    row.update(
+                        winner=wa,
+                        confidence=round(cap_val, 3),
+                        provider=f'{pa}+{pb}',
+                        independent_agreement=False,
+                        agreement_capped_reason='+'.join(reasons),
+                    )
+                    out.append(row)
+                    capped += 1
+                else:
+                    comb = 1.0 / (1.0 + math.exp(-(_logit(ca) + _logit(cb))))
+                    comb = round(min(float(max_conf), comb), 3)
+                    row = dict(ra)
+                    row.update(
+                        winner=wa,
+                        confidence=comb,
+                        provider=f'{pa}+{pb}',
+                        independent_agreement=True,
+                    )
+                    out.append(row)
+                    agreed += 1
             elif wa != wb:
                 row = dict(ra)
                 row.update(
@@ -841,7 +886,7 @@ def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max
             out.append(dict(rb))
 
     out.sort(key=lambda r: float(r['serve_t']))
-    return {'rows': out, 'agreed': agreed, 'disputed': disputed, 'single': single}
+    return {'rows': out, 'agreed': agreed, 'capped': capped, 'disputed': disputed, 'single': single}
 
 
 def budget_summary(total_points, first_pass_cost_per_pt, escalate_rate, escalate_cost_per_pt=DEFAULT_ESCALATE_COST_USD, total_cap=FULL_REEL_BUDGET_USD):
