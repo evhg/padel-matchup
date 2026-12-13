@@ -274,4 +274,41 @@ ok(bn4['wave'] == 'bottleneck' and len(bn4['selected']) == 4, bn4)
 ok([c['serve_t'] for c in bn4['selected']] == [60.0, 10.0, 70.0, 30.0], f'expected bottleneck mismatches+deciders first: {bn4["selected"]}')
 ok(len(bn4['bottleneck_games']) == 2 and [g['game'] for g in bn4['bottleneck_games']] == [6, 1], bn4['bottleneck_games'])
 
+# 12. combine_independent_reads fuses agreeing Gemini (0.78) + Opus (0.85) -> 0.95, demotes disputes to None, keeps single-provider reads calibrated, and does not double-count Anthropic + Roteo (same Claude family).
+gem_rows = [
+    {'serve_t': 10.0, 'winner': 0, 'confidence': 0.78, 'provider': 'gemini'},   # agrees with Opus -> 0.95!
+    {'serve_t': 25.0, 'winner': 1, 'confidence': 0.78, 'provider': 'gemini'},   # disagrees with Opus -> None/disputed!
+    {'serve_t': 40.0, 'winner': 0, 'confidence': 0.78, 'provider': 'gemini'},   # Gemini-only -> stays 0.78
+]
+opus_rows = [
+    {'serve_t': 10.2, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic'},
+    {'serve_t': 25.1, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic'},
+    {'serve_t': 60.0, 'winner': 1, 'confidence': 0.85, 'provider': 'anthropic'}, # Opus-only -> stays 0.85
+]
+comb = escalate.combine_independent_reads(gem_rows, opus_rows)
+ok(comb['agreed'] == 1 and comb['disputed'] == 1 and comb['single'] == 2, comb)
+by_t = {round(r['serve_t']): r for r in comb['rows']}
+ok(by_t[10]['winner'] == 0 and by_t[10]['confidence'] == 0.95 and by_t[10].get('independent_agreement') is True, by_t[10])
+ok(by_t[25]['winner'] is None and by_t[25]['confidence'] is None and by_t[25].get('disputed') is True, by_t[25])
+ok(by_t[40]['winner'] == 0 and by_t[40]['confidence'] == 0.78, by_t[40])
+ok(by_t[60]['winner'] == 1 and by_t[60]['confidence'] == 0.85, by_t[60])
+
+same_fam = escalate.combine_independent_reads(
+    [{'serve_t': 10.0, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic'}],
+    [{'serve_t': 10.1, 'winner': 0, 'confidence': 0.85, 'provider': 'roteo'}],
+)
+ok(same_fam['agreed'] == 0 and same_fam['single'] == 1 and same_fam['rows'][0]['confidence'] == 0.85, same_fam)
+
+merged_comb = escalate.merge_escalations(
+    [
+        {'serve_t': 10.0, 'winner': 1, 'confidence': 0.90, 'source': 'pass1_votes'},
+        {'serve_t': 25.0, 'winner': 0, 'confidence': 0.80, 'source': 'pass1_votes'},
+    ],
+    comb['rows'],
+)
+ok(merged_comb['applied'] == 1 and merged_comb['demoted'] == 1, merged_comb)
+ok(merged_comb['points'][0]['winner'] == 0 and merged_comb['points'][0]['confidence'] == 0.95, merged_comb['points'][0])
+ok(merged_comb['points'][1]['winner'] is None and merged_comb['points'][1].get('disputed') is True, merged_comb['points'][1])
+
 print(f'ok {checks} checks')
+
