@@ -27,9 +27,9 @@ lo, hi = np.full(n, 300.0), np.full(n, 1100.0)
 w2 = tf.window([700.0] * n, ball, lo=lo, hi=hi)
 check(all(w2[k] + tf.KEEP - 1e-6 <= 300 for k in range(n)), 'the left player stays inside')
 check(w2.max() > tf.window([700.0] * n, None).max() + 20, 'and the window still moves toward the ball as far as it can')
-# players too far apart for one window: the ball does not move it
+# players spread wider than one window (common doubles positioning): follow the ball instead of freezing on one side
 w3 = tf.window([960.0] * n, ball, lo=np.full(n, 100.0), hi=np.full(n, 1800.0))
-check(np.allclose(w3, 240, atol=1e-6), 'far apart players: the window keeps to them')
+check(w3[85] > 320 and w3[10] < 270, f'spread players should pan toward ball: {w3[10]} -> {w3[85]}')
 # a ball in the middle changes nothing
 mid = np.full(n, 900.0)
 check(np.allclose(tf.window([960.0] * n, mid), 240, atol=1e-6), 'a ball inside the window does not move it')

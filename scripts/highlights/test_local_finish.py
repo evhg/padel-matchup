@@ -109,4 +109,7 @@ with lf._SignalSafeTempDir() as sp:
     check(os.path.isdir(sp), 'signal-safe tempdir exists inside block')
 check(not os.path.exists(sp), 'signal-safe tempdir cleaned up on exit')
 
+import inspect
+check(inspect.signature(lf.run_local_finish).parameters['make_share'].default is False, 'make_share defaults to False locally')
+
 print('ok', CHECKS, 'checks')

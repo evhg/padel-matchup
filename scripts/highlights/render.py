@@ -320,7 +320,10 @@ elif seg['kind'] == 'file':
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, '-vf', f'scale={px(OW)}:{px(OH)}:flags=lanczos', '-r', f'{FPS_N}/{FPS_D}', *X264, '-c:a', 'copy', '-movflags', '+faststart', out], check=True)
 
 elif seg['kind'] == 'replay':
-    t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = seg.get('zoom', 2.0)
+    t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
+    if TALL:
+        # The 1200-col tall stage already adds 1.6x horizontal zoom; cap replay zoom at 1.35x so the ball stays in frame.
+        zoom = min(zoom, 1.35)
     tr = json.load(open(seg['track'])) if seg.get('track') else None
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     # 'badge': null in the segment = no badge (a close look at a reaction is not a replay of a shot)

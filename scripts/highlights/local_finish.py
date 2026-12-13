@@ -259,6 +259,7 @@ def run_local_finish(
     clock_start=None,
     scale=None,
     include_numbers=None,
+    make_share=False,
 ):
     """Run Steps 4-5 locally on `work_dir` with zero Modal compute and $0 API spend."""
     work_dir = os.path.abspath(work_dir)
@@ -416,11 +417,12 @@ def run_local_finish(
                 sheet_out = os.path.join(work_dir, 'sheet-tall.jpg')
                 _sheet(out_final, sheet_out)
                 layout_rep['sheet'] = sheet_out
-                share_tmp = os.path.join(tmpdir, 'share.mp4')
-                how, secs = share_mod.cut(layout_work, join_mp4, out_tmp, share_tmp, enc)
-                share_final = os.path.join(work_dir, 'share.mp4')
-                shutil.copy2(share_tmp, share_final)
-                layout_rep['share'] = [how, secs, share_final]
+                if make_share:
+                    share_tmp = os.path.join(tmpdir, 'share.mp4')
+                    how, secs = share_mod.cut(layout_work, join_mp4, out_tmp, share_tmp, enc)
+                    share_final = os.path.join(work_dir, 'share.mp4')
+                    shutil.copy2(share_tmp, share_final)
+                    layout_rep['share'] = [how, secs, share_final]
             report['layouts'][layout] = layout_rep
 
             # Free intermediate mp4s right after each layout finishes to keep peak SSD footprint low.
@@ -447,6 +449,7 @@ def main(argv=None):
     ap.add_argument('--endcard', default=None, help='Optional endcard screenshot path')
     ap.add_argument('--clock-start', default=None, help='Optional ISO clock start override (defaults to request.json film_start)')
     ap.add_argument('--scale', type=int, default=None, help='Render scale override (defaults to stretches.json scale or 2)')
+    ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
     args = ap.parse_args(argv)
 
     run_local_finish(
@@ -461,6 +464,7 @@ def main(argv=None):
         endcard=args.endcard,
         clock_start=args.clock_start,
         scale=args.scale,
+        make_share=args.make_share,
     )
     return 0
 
