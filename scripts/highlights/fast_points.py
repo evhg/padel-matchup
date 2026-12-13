@@ -252,16 +252,15 @@ def not_a_point(oc, flights, a, b):
     return None
 
 
+REACTION_MIN_UP = 0.35      # wrists above shoulders in >=35% of frames (excludes walking, looking around, picking up a ball)
+REACTION_MIN_MOVE = 0.035   # clear energetic arm motion relative to body height
+
+
 def reaction(tr, near, dead, end, misses=None):
-    """The near player who moves most in the seconds after the ball is dead (arms up, a jump, a turn): the close look
-    of the editor's reel (README, "After the point: the reaction first, then the replay"), 2.4 s from the first moment
-    the tracker holds him. None when nobody is held.
-    Moving most is not enough: a player who walks out of the picture moves too (27 November 2026: the close look
-    followed a player out at the bottom left, then held her last box for 2 s of empty court). So the window must show
-    its player (closeup.framed: in it for 70% of the part, and not small). When it does not, the close look starts
-    later, by 0.2 s at a time up to 3 s after the dead ball and never shorter than 1.2 s, and then the next player is
-    tried. When no window shows a player, there is no close look; the clip and its replay stay. `misses` gets each
-    player who moved but was not in the window (the match page says so: missing.py, "players_out_of_frame")."""
+    """The near player who celebrates most in the seconds after the ball is dead (fist pump, arms up): the close look
+    of the editor's reel. Requires hands raised above shoulder height (`up >= REACTION_MIN_UP`) and energetic motion
+    (`move >= REACTION_MIN_MOVE`) so walking forward, looking around, or bending over to pick up a ball never become
+    slow-motion clips. None when nobody genuinely celebrates or is cleanly framed."""
     import closeup
     ranked = []
     for who in near:
@@ -270,10 +269,12 @@ def reaction(tr, near, dead, end, misses=None):
         f = np.array(p['f']); t = f / tr['fps'] + tr['t0']; m = (t >= dead + 0.2) & (t <= min(end, dead + 3.0))
         if m.sum() < 15: continue
         kp = np.array(p['kp'])[m]; bx = np.array(p['box'])[m]; h = max(float(np.median(bx[:, 3] - bx[:, 1])), 1.0)
-        ok = (kp[:, 9, 2] > 0.3) & (kp[:, 10, 2] > 0.3)
+        ok = (kp[:, 9, 2] > 0.3) & (kp[:, 10, 2] > 0.3) & (kp[:, 5, 2] > 0.3) & (kp[:, 6, 2] > 0.3)
         if ok.sum() < 8: continue
         w = kp[ok][:, [9, 10], :2]; move = float(np.abs(np.diff(w, axis=0)).sum(axis=(1, 2)).mean() / h)
         up = float(((kp[ok][:, [9, 10], 1] < kp[ok][:, [5, 6], 1]).any(axis=1)).mean())
+        if up < REACTION_MIN_UP or move < REACTION_MIN_MOVE:
+            continue
         score = move * (1 + up)
         if score > 0: ranked.append((score, int(who), float(t[m][0])))
     for score, who, first in sorted(ranked, reverse=True):

@@ -43,12 +43,13 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW):
     ok = ~np.isnan(b)
     pull = np.clip(mid, b - half, b + half)
     if lo is not None and hi is not None:
-        # The players come first: the ball never pushes a followed player out of the window (6 December 2026: the first
-        # run moved the window 240 columns for the ball and cut the near left player off). KEEP columns of room each side.
+        # When both followed players fit inside one window, keep both inside while pulling toward the ball.
+        # When the players are spread wider than one window (common in doubles), follow the ball (`pull`)
+        # rather than locking onto one side while the ball is played on the opposite side.
         lo_, hi_ = np.asarray(lo, float)[:n], np.asarray(hi, float)[:n]
         fits = (hi_ - lo_) <= vw - 2 * KEEP
         a0, a1 = hi_ + KEEP - vw / 2, lo_ - KEEP + vw / 2          # the middles that keep both players inside
-        pull = np.where(fits & ~np.isnan(lo_), np.clip(pull, np.minimum(a0, a1), np.maximum(a0, a1)), np.where(fits, pull, mid))
+        pull = np.where(fits & ~np.isnan(lo_), np.clip(pull, np.minimum(a0, a1), np.maximum(a0, a1)), pull)
     mid[ok] = pull[ok]
     if ok.any():
         j = max(int(fps / 3), 1); mid = np.convolve(np.pad(mid, j, mode='edge'), np.ones(2 * j + 1) / (2 * j + 1), mode='valid')

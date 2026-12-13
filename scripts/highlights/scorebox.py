@@ -82,18 +82,17 @@ clock = stamp.clock_offsets(clips, STR, FILM, START)
 if not spans and not marks and not clock: sys.exit('no point of the reel has a score')
 files = sorted(set(f for _, _, f in spans)); ins = []; g = []; last = '0:v'
 for f in files: ins += ['-i', f]
-# The corner. Tall: one stack at the top right, in the band above the picture (clock, score box, mark). Wide: the
-# mark and the clock at the top left, the score box alone at the top right (the owner, 6 December 2026: "feels heavy
-# everything crammed in the top right corner").
+# The corner. Kicksmash logo stands at the top left on both wide and tall reels (owner, 13 December 2026).
+# Wide: mark + clock at top left, score box at top right. Tall: mark at top left, clock + score box at top right.
 mk = gfx.watermark(*stamp.MARK) if marks else None; mw = mk.shape[1] if mk is not None else 0; mh = mk.shape[0] if mk is not None else 0
 y_box = top + (CLOCK_H if clock and TALL else 0)
 for k, (a, b, f) in enumerate(spans):
     w = cv2.imread(f, cv2.IMREAD_UNCHANGED).shape[1]
     g.append(f"[{last}][{files.index(f) + 1}:v]overlay={RW - w - int(edge * K)}:{int(y_box * K)}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[v{k}]"); last = f'v{k}'
-if marks:       # the mark keeps one place on every point and replay
+if marks:       # the mark keeps top-left on every point and replay (both tall and wide)
     mf = f'{work}/mark.png'; cv2.imwrite(mf, mk); ins += ['-i', mf]
     on = '+'.join(f'between(t,{a:.3f},{b - 0.001:.3f})' for a, b in marks)
-    mx, my = (RW - mw - int(edge * K), int((y_box + (BOX_H if SC else 0)) * K)) if TALL else (int(edge * K), int(top * K))
+    mx, my = int(edge * K), int(top * K)
     g.append(f"[{last}][{len(files) + 1}:v]overlay={mx}:{my}:enable='{on}'[vm]"); last = 'vm'
 ends = {a: next((b for x, b in marks if abs(x - a) < 0.01), None) for a, _ in clock}
 fs = int(36 * K); pad = int(10 * K)

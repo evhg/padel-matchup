@@ -368,5 +368,36 @@ sched = _ns['stats_card_schedule'](6, lead=0.45, stagger=0.55, slide=0.42, hold_
 check(len(sched['tiles']) == 6 and sched['tiles'][0] == (0.45, 0.87) and sched['tiles'][5] == (3.2, 3.62), sched)
 check(abs(sched['dur'] - 5.87) < 1e-6, sched)
 
+# 19. Balanced two-pair stats card: even when Pair B wins the set/tie-break, Pair A ALWAYS gets proven tiles (Serve pts won %),
+#     and hardest_shot only appears when within_honesty_gate is True.
+bal_pts = []
+for i in range(12):
+    s_team = 0 if i < 6 else 1
+    w_team = s_team if (i % 3 != 0) else (1 - s_team)
+    bal_pts.append({'serve_t': 100.0 + i * 20.0, 'dead_t': 110.0 + i * 20.0, 'before': {'games': [5, 5], 'serving': s_team}, 'after': {'games': [5, 5]}, 'won': w_team, 'sure': True})
+for i in range(16):
+    w_team = 1 if i < 9 else 0
+    bal_pts.append({'serve_t': 400.0 + i * 15.0, 'dead_t': 408.0 + i * 15.0, 'before': {'games': [6, 6], 'serving': i % 2}, 'after': {'games': [6, 6]}, 'won': w_team, 'sure': True})
+bal_eng = {'points': [{'serve_t': 10.0, 'dead_t': 38.0, 'won': 1, 'before': {'games': [1, 1], 'sets': [0, 0]}, 'after': {'games': [1, 2], 'sets': [0, 0]}}, *bal_pts]}
+bal_card = sb.build_proven_stats_card(
+    bal_eng,
+    score_doc={'points': bal_pts, 'pairs': ['Pair A', 'Pair B']},
+    pairs=['Ana & Bo', 'Cy & Di'],
+    hardest_shot={'kmh': 118.4, 'who': 'Ana', 'team': 0, 'within_honesty_gate': True},
+)
+check(bal_card is not None and any(r[3] == 0 for r in bal_card['rows']) and any(r[3] == 1 for r in bal_card['rows']), bal_card)
+check(any(r[1] == 'Serve pts won' and r[3] == 0 for r in bal_card['rows']) and any(r[1] == 'Serve pts won' and r[3] == 1 for r in bal_card['rows']), bal_card)
+check(any(r[1] == 'Hardest shot' and r[0] == '118 km/h' and r[2] == 'Ana' for r in bal_card['rows']), bal_card)
+bal_bad_shot = sb.build_proven_stats_card(
+    bal_eng,
+    score_doc={'points': bal_pts, 'pairs': ['Pair A', 'Pair B']},
+    pairs=['Ana & Bo', 'Cy & Di'],
+    hardest_shot={'kmh': 140.0, 'who': 'Ana', 'team': 0, 'within_honesty_gate': False},
+)
+check(all(r[1] != 'Hardest shot' for r in bal_bad_shot['rows']), bal_bad_shot)
+
+ranked = sb.rank_best_rallies(bal_eng, score_doc={'points': bal_pts}, top_n=3)
+check(len(ranked) == 3 and ranked[0]['serve_t'] == 10.0 and ranked[0]['dur_s'] == 28.0, ranked)
+
 print('ok', CHECKS, 'checks')
 

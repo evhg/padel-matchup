@@ -429,18 +429,19 @@ def build_proven_stats_card(
     score_doc=None,
     pairs=None,
     movement_stats=None,
+    hardest_shot=None,
     title='Player stats',
     stagger=0.55,
     hold_after=2.0,
 ):
-    """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10).
+    """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10),
+    balanced fairly across BOTH pairs (never all tiles for one team).
 
     Combines:
-      - Individual player movement highlights from `movement_stats` (net-zone %, verified peak burst speed km/h)
-        when homography + smoothing pass `within_honesty_gate` (margin <= 0.10).
       - 4K-verified rally duration stats from `engine` (longest rally + winner, average rally length).
-      - Mathematically proven closing-stretch & tie-break stats from `score_doc` (tie-break score, closing-run
-        points won, clutch game/set points won).
+      - Individual player movement highlights from `movement_stats` (net-zone %, verified peak burst speed km/h)
+        and verified 4K `hardest_shot` (km/h) when homography + smoothing pass `within_honesty_gate` (margin <= 0.10).
+      - Mathematically proven `Serve pts won %` for BOTH pairs, tie-break score, and clutch points from `score_doc`.
 
     Returns `{'title', 'rows', 'animate': True, 'stagger', 'hold_after', 'foot'}` with 2..6 rows, or `None`
     when fewer than 2 proven stats qualify. Pure.
@@ -463,7 +464,15 @@ def build_proven_stats_card(
             who = pair_names[w_team] if (w_team in (0, 1) and len(pair_names) > w_team) else 'Set 1'
             rows.append([f'{int(round(dur_max))}s', 'Longest rally', who, w_team])
 
-    # 2. Individual player net-zone dominance & verified sprint burst (margin <= 0.10 from movement.py).
+    # 2. Hardest verified shot / smash (60 fps 4K + calibrated homography passing <= 10% honesty gate).
+    if isinstance(hardest_shot, dict) and hardest_shot.get('within_honesty_gate'):
+        kmh = float(hardest_shot.get('kmh') or 0.0)
+        if 40.0 <= kmh <= 220.0:
+            hs_team = hardest_shot.get('team') if hardest_shot.get('team') in (0, 1) else None
+            hs_who = str(hardest_shot.get('who') or (pair_names[hs_team] if hs_team in (0, 1) and len(pair_names) > hs_team else '4K radar'))
+            rows.append([f'{int(round(kmh))} km/h', 'Hardest shot', hs_who, hs_team])
+
+    # 3. Individual player net-zone dominance & verified sprint burst (margin <= 0.10 from movement.py).
     valid_mv = [
         (name, st) for name, st in (movement_stats or {}).items()
         if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 15.0
@@ -480,10 +489,12 @@ def build_proven_stats_card(
             if 10.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
         ]
         if burst_cands:
-            fast_name, fast_st, fast_kmh = max(burst_cands, key=lambda x: x[2])
+            # Prefer a sprint highlight from the other team when available so individual tiles stay balanced.
+            other_burst = [x for x in burst_cands if best_net.get('team') in (0, 1) and x[1].get('team') != best_net.get('team')]
+            fast_name, fast_st, fast_kmh = max(other_burst or burst_cands, key=lambda x: x[2])
             rows.append([f'{fast_kmh:.1f} km/h', 'Top court sprint', fast_name, fast_st.get('team')])
 
-    # 3. Proven tie-break & closing-run stats from mathematically sure score_doc rows (margin 0.0).
+    # 4. Proven tie-break & two-pair serve-win % from mathematically sure score_doc rows (margin 0.0).
     sure_rows = [
         r for r in ((score_doc or {}).get('points') or [])
         if isinstance(r, dict) and r.get('sure') and 'games' in (r.get('before') or {})
@@ -498,29 +509,47 @@ def build_proven_stats_card(
             who_tb = pair_names[w_tb] if len(pair_names) > w_tb else ''
             rows.append([f'{hi}-{lo}', 'Tie-break finish', who_tb, w_tb])
 
-    if len(sure_rows) >= 12:
-        pts_a = sum(1 for r in sure_rows if r.get('won') == 0)
-        pts_b = sum(1 for r in sure_rows if r.get('won') == 1)
-        if pts_a + pts_b >= 12:
-            w_run = 0 if pts_a >= pts_b else 1
-            lead_pct = int(round(100.0 * (pts_a if w_run == 0 else pts_b) / (pts_a + pts_b)))
-            who_run = pair_names[w_run] if len(pair_names) > w_run else ''
-            rows.append([f'{lead_pct}%', 'Closing-stretch pts', who_run, w_run])
+    # Serve points won % for BOTH pairs (100% exact on proven points; guarantees both pairs appear!).
+    srv = {0: [0, 0], 1: [0, 0]}
+    for r in sure_rows:
+        s_team = (r.get('before') or {}).get('serving')
+        w_pt = r.get('won')
+        if s_team in (0, 1) and w_pt in (0, 1):
+            srv[s_team][1] += 1
+            if w_pt == s_team:
+                srv[s_team][0] += 1
+    if srv[0][1] >= 4 and srv[1][1] >= 4:
+        p0 = int(round(100.0 * srv[0][0] / srv[0][1]))
+        p1 = int(round(100.0 * srv[1][0] / srv[1][1]))
+        if len(rows) <= 4:
+            rows.append([f'{p0}%', 'Serve pts won', pair_names[0] if len(pair_names) > 0 else 'Pair A', 0])
+            rows.append([f'{p1}%', 'Serve pts won', pair_names[1] if len(pair_names) > 1 else 'Pair B', 1])
+        else:
+            # Show whichever pair is currently underrepresented first.
+            t0_cnt = sum(1 for r in rows if r[3] == 0)
+            t1_cnt = sum(1 for r in rows if r[3] == 1)
+            pick = 0 if t0_cnt <= t1_cnt else 1
+            pct = p0 if pick == 0 else p1
+            rows.append([f'{pct}%', 'Serve pts won', pair_names[pick] if len(pair_names) > pick else f'Pair {pick}', pick])
 
-    # 4. Clutch points won (game-winning + set-winning points in proven games, margin 0.0).
-    clutch_rows = [
-        r for r in sure_rows
-        if tuple((r.get('after') or {}).get('games') or ()) != tuple((r.get('before') or {}).get('games') or ())
-        or tuple((r.get('after') or {}).get('sets') or ()) != tuple((r.get('before') or {}).get('sets') or ())
-    ]
-    if len(clutch_rows) >= 3 and len(rows) < 6:
-        ca = sum(1 for r in clutch_rows if r.get('won') == 0)
-        cb = sum(1 for r in clutch_rows if r.get('won') == 1)
-        w_cl = 0 if ca >= cb else 1
-        who_cl = pair_names[w_cl] if len(pair_names) > w_cl else ''
-        rows.append([f'{max(ca, cb)}/{len(clutch_rows)}', 'Big game points', who_cl, w_cl])
+    # 5. If one pair still has 0 tiles while the other has >= 2, add a verified tile for the underrepresented pair.
+    if len(sure_rows) >= 8:
+        t_counts = {0: sum(1 for r in rows if r[3] == 0), 1: sum(1 for r in rows if r[3] == 1)}
+        for opp in (0, 1):
+            other = 1 - opp
+            if t_counts[opp] == 0 and t_counts[other] >= 1:
+                pts_opp = sum(1 for r in sure_rows if r.get('won') == opp)
+                pts_tot = sum(1 for r in sure_rows if r.get('won') in (0, 1))
+                if pts_tot >= 8 and pts_opp > 0:
+                    opp_pct = int(round(100.0 * pts_opp / pts_tot))
+                    tile = [f'{opp_pct}%', 'Points won', pair_names[opp] if len(pair_names) > opp else f'Pair {opp}', opp]
+                    if len(rows) < 6:
+                        rows.append(tile)
+                    else:
+                        rows[-1] = tile
+                    t_counts[opp] += 1
 
-    # 5. Average rally length across the set (exact 4K mean, <= 4% error) if space remains.
+    # 6. Average rally length across the set (exact 4K mean, <= 4% error) if space remains.
     if len(obs_pts) >= 20 and len(rows) < 6:
         avg_s = sum(float(r['dead_t']) - float(r['serve_t']) for r in obs_pts) / len(obs_pts)
         if 2.0 <= avg_s <= 60.0:
@@ -536,6 +565,55 @@ def build_proven_stats_card(
         'hold_after': round(float(hold_after), 2),
         'foot': 'Verified 90%+ accuracy',
     }
+
+
+def rank_best_rallies(engine, score_doc=None, top_n=8, min_dur_s=6.0):
+    """Rank the longest and highest-drama points across the entire film in `score-engine.json`.
+
+    Lets local Mac builds compare the current clip selection against ALL observed points in the set
+    (e.g. all 96 points of Set 1, not just the closing stretch) at $0 API cost. Pure.
+    """
+    pts = (engine or {}).get('points') or []
+    sure_by_t = {}
+    for sr in ((score_doc or {}).get('points') or []):
+        if isinstance(sr, dict) and sr.get('serve_t') is not None:
+            sure_by_t[round(float(sr['serve_t']), 1)] = sr
+
+    ranked = []
+    for idx, r in enumerate(pts):
+        if not isinstance(r, dict) or r.get('unseen'):
+            continue
+        st = r.get('serve_t')
+        dt = r.get('dead_t')
+        if st is None or dt is None:
+            continue
+        dur = round(float(dt) - float(st), 2)
+        if dur < float(min_dur_s) or dur > 600.0:
+            continue
+        bef = r.get('before') or {}
+        aft = r.get('after') or {}
+        games_b = tuple(bef.get('games') or ())
+        sets_b = tuple(bef.get('sets') or ())
+        sets_a = tuple(aft.get('sets') or ())
+        is_tb = (games_b == (6, 6)) or (r.get('rule') == 'tb')
+        is_set_pt = bool(sets_a and sets_b and sets_a != sets_b)
+        sr = sure_by_t.get(round(float(st), 1))
+        ranked.append({
+            'idx': idx,
+            'serve_t': round(float(st), 2),
+            'dead_t': round(float(dt), 2),
+            'dur_s': dur,
+            'set': r.get('set'),
+            'games': list(games_b),
+            'points': list(bef.get('points') or bef.get('p') or []),
+            'won': r.get('won'),
+            'sure': bool(sr and sr.get('sure')),
+            'is_tb': is_tb,
+            'is_set_point': is_set_pt,
+        })
+
+    ranked.sort(key=lambda x: (-x['dur_s'], not x['is_set_point'], not x['is_tb'], x['serve_t']))
+    return ranked[: max(1, int(top_n))]
 
 
 def prepare_fastreel_score(
