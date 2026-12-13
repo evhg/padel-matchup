@@ -22,9 +22,11 @@ Given a local work folder `<work>` containing the cached match assets (`clean4k.
 Pure stdlib at module import time; heavy tools (`ffmpeg`, `cv2`, `numpy`, `scipy`) are only invoked during execution.
 """
 import argparse
+import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,72 @@ if HERE not in sys.path:
 import score_bridge
 
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+TEMP_PREFIX = 'ks-local-finish-'
+
+
+def cleanup_stale_tempdirs(base_dir=None, prefix=TEMP_PREFIX, max_age_s=7200, now=None):
+    """Remove leftover orphan temp folders from interrupted runs older than `max_age_s` seconds. Pure-testable."""
+    root = base_dir or tempfile.gettempdir()
+    if not os.path.isdir(root):
+        return []
+    cur = time.time() if now is None else float(now)
+    removed = []
+    for name in os.listdir(root):
+        if not name.startswith(prefix):
+            continue
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
+            continue
+        try:
+            age = cur - os.path.getmtime(path)
+        except OSError:
+            continue
+        if age >= float(max_age_s):
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+    return removed
+
+
+class _SignalSafeTempDir:
+    """Temporary directory that removes itself on normal exit, exception, atexit, SIGINT, or SIGTERM."""
+
+    def __init__(self, prefix=TEMP_PREFIX):
+        self.prefix = prefix
+        self.path = None
+        self._prev_handlers = {}
+
+    def cleanup(self):
+        if self.path and os.path.isdir(self.path):
+            shutil.rmtree(self.path, ignore_errors=True)
+
+    def _on_signal(self, signum, _frame):
+        self.cleanup()
+        raise SystemExit(128 + int(signum))
+
+    def __enter__(self):
+        self.path = tempfile.mkdtemp(prefix=self.prefix)
+        atexit.register(self.cleanup)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                self._prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, self._on_signal)
+            except (ValueError, OSError):
+                pass
+        return self.path
+
+    def __exit__(self, exc_type, exc, tb):
+        for sig, prev in self._prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except (ValueError, OSError):
+                pass
+        self._prev_handlers.clear()
+        try:
+            atexit.unregister(self.cleanup)
+        except Exception:
+            pass
+        self.cleanup()
+        return False
 
 
 def load_json(path, default=None):
@@ -281,7 +349,8 @@ def run_local_finish(
     import share as share_mod
     sets_arg = os.path.join(match_dir, 'score-sets.json') if os.path.isfile(os.path.join(match_dir, 'score-sets.json')) else '-'
 
-    with tempfile.TemporaryDirectory(prefix='ks-local-finish-') as tmpdir:
+    cleanup_stale_tempdirs()
+    with _SignalSafeTempDir(prefix=TEMP_PREFIX) as tmpdir:
         for layout in layouts:
             tall = (layout == 'tall')
             layout_work = os.path.join(match_dir, 'reel-tall' if tall else 'reel')
@@ -353,6 +422,13 @@ def run_local_finish(
                 shutil.copy2(share_tmp, share_final)
                 layout_rep['share'] = [how, secs, share_final]
             report['layouts'][layout] = layout_rep
+
+            # Free intermediate mp4s right after each layout finishes to keep peak SSD footprint low.
+            for fn in os.listdir(tmpdir):
+                try:
+                    os.remove(os.path.join(tmpdir, fn))
+                except OSError:
+                    pass
 
     print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
     return report

@@ -168,7 +168,8 @@ GO = plate('GAME ON', LIME, INK, 190 if not TALL else 112, pad=44 if not TALL el
 GO_AT = VS_AT if not TALL else (VS_AT[0], VS_AT[1] + 22)      # vertical: it must not cover the name plates above it
 T_A = fit_words(title_a.upper(), 104, MAXW, WHITE, INK); T_B = fit_words(title_b.upper(), 104, MAXW, WHITE, INK)
 _score_text = 'MATCH HIGHLIGHTS' if os.environ.get('NO_SCORE_SPOILER') == '1' else MT['score'].replace('   ', '  ·  ')
-SC = plate(_score_text, INK, LIME, 84 if not TALL else 66, pad=38, skew=24)
+_sc_size = 84 if not TALL else (54 if len(_score_text) > 10 else 66)
+SC = plate(_score_text, INK, LIME, _sc_size, pad=42, skew=24)
 META = words('  ·  '.join(x for x in (MT.get('venue'), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
 NAME = {k: plate(names[k].upper(), LIME if team[k] == 0 else BLUE, INK if team[k] == 0 else WHITE, 62) for k in range(4)}
 # A match where nobody said who is who has the team's name for each player: the title says it once, so no plate under the portrait.
