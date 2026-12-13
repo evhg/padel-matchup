@@ -534,7 +534,7 @@ def build_proven_stats_card(
         'animate': True,
         'stagger': round(float(stagger), 2),
         'hold_after': round(float(hold_after), 2),
-        'foot': 'Verified >90% accuracy',
+        'foot': 'Verified 90%+ accuracy',
     }
 
 
