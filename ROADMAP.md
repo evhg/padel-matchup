@@ -2395,10 +2395,37 @@ linked and four have an email address.
                        (`media.roteo.ai`) is fallback** (`serve_reader.providers()`, also forwarding optional
                        `ANTHROPIC_WORKSPACE_ID`).
                      - **Gemini API now has `$40` paid/credit balance** — do not use the 5 RPD free tier (useless).
-                     - **Step Z queued on `#374`:** run live Wave-1 (`plan_decider_wave`) + selective Wave 2 on `match2`
-                       Set 3 locally on Erik's Mac via Anthropic direct primary (hard cap `$4.50` of `$40` credits,
-                       `$0` Modal), score against `truth-44`, plus an optional 6-point `gemini-4-hydrogen` comparison
-                       on the paid Gemini credit tier (hard cap `$0.50`, hard-stop on `429`).
+                     - **Steps Z2–AA2 (`match2` Set 3 Anthropic direct + `$0` Opus confidence audit, 12 December 2026,
+                       `$3.95` Anthropic, `$0` Modal):** Run 1 hit a 60-minute socket hang (losing `$1.05`); Run 2 read 8
+                       points (`$2.89`, `$0.36/read`), scoring `5/6` (`83%`) decided accuracy (`0` wrong sure games).
+                       Auditing `51` Opus reads showed `0/51` `high`, `13/16` (`81%`) `medium`, and all `3` wrong
+                       `medium` reads admitted unseen contact. Fixed with `180 s` hard HTTP timeout, per-read `fsync`
+                       JSONL checkpointing, provider-aware cost (`$0.36` Anthropic vs `$0.058` Roteo), and explicit
+                       seen-contact `high`/`medium`/`low` prompt rules (`point_reader.py`, `escalate_run.py`,
+                       `escalate.py`).
+                     - **Step AA1 (`match2` Set 3 `gemini-4-hydrogen` benchmark, 12 December 2026, `$0.957` Gemini,
+                       `$0` Modal):** evaluated `34/43` (`$0.028/pt`, `33 s` median, `0` 429s, `82%` decided accuracy,
+                       `14/17` right); `15/34` (`44%`) returned empty JSON because thinking exhausted `8192` tokens,
+                       and old `0.92` Gemini confidence produced `1` wrong sure game (Game 1). Fixed in
+                       `gemini_point_reader.py` + `bench_pointend_helpers.py` (`thinkingBudget=4096`,
+                       `maxOutputTokens=12288`, anti-hallucination net-rebound rule, calibrated `_SURE_CONF`
+                       `0.78 / 0.72` + unconditional 4K merge override); Mac `$0` re-score confirmed wrong sure games
+                       dropped `1 -> 0`.
+                     - **Steps AB1–AB3 (`match2` Set 3 `gemini-4-hydrogen` re-test + Bayesian hybrid fusion, 13 December
+                       2026, `$0.935` Gemini, `$0` Modal, `13.2 GB` free):** `43/43` completed with **`0/43` empty JSON**
+                       (down from `44%`), `$0.022/pt`, `20 s` median, `81%` decided accuracy (`22/27`). Added
+                       `escalate.combine_independent_reads` (Bayesian log-odds fusion across distinct model families +
+                       dispute clearing + `admits_unseen_contact` + causal `first_touch` guards) and
+                       `escalate.plan_hybrid_verify_wave`; fusing `43` Gemini + `8` saved Opus reads jumped sure games
+                       from `1/7 -> 5/7` with **`0` wrong sure games**.
+                     - **Steps AC1–AC3 (6 targeted Opus checks + local Mac inventory, 13 December 2026, `$2.08` Anthropic
+                       direct, `$0` Modal):** Opus scored **`3/3` right, `0` wrong, `3` honest `low`** (`$0.35/read`).
+                       Calibrated partial-agreement caps in `combine_independent_reads` (`0.95` clean, `0.92`
+                       `touch_mismatch` alone, `0.90` `unseen_contact` alone, `0.78` when both trigger as on `n=4`).
+                       Local Mac inventory confirmed the `4 Dec` match (`work/zetn`, `87.8 min`, `40.2 GB` full 4K) is
+                       the reel target (`v5`) while `match2` (`182` point windows across Sets 1–4) is the multi-set
+                       score proof. Owner approved up to `$20` Gemini + `$20` Anthropic (`12:30 +07`) to reach the best
+                       possible local Mac reel (`Step AD` queued on `#374`).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
