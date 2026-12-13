@@ -889,6 +889,167 @@ def combine_independent_reads(rows_a, rows_b, match_window_s=MATCH_WINDOW_S, max
     return {'rows': out, 'agreed': agreed, 'capped': capped, 'disputed': disputed, 'single': single}
 
 
+def plan_hybrid_verify_wave(
+    engine,
+    gemini_rows,
+    opus_rows=None,
+    budget_usd=2.50,
+    already_spent_usd=0.0,
+    cost_per_point=None,
+    max_per_game=2,
+    match_window_s=MATCH_WINDOW_S,
+    game_sure=honest.GAME_SURE,
+):
+    """Select the highest-leverage Opus verification points after a Gemini 4K sweep.
+
+    In each weak game (`game_margin < GAME_SURE` or lock misfit), skips points already read by Opus
+    (without failure) or already proven (`confidence >= 0.95`), and prioritizes:
+      0. Gemini `high` with seen-contact `why` (1 agreeing Opus read -> 0.95 -> `2.944 >= GAME_SURE`,
+         proving the game in 1 read; 1 disagreeing read disputes & clears a Gemini hallucination)
+      1. Gemini `medium` with seen-contact `why`
+      2. Other Gemini-decided points (decider/last point of game first)
+      3. Gemini-unsure points (decider/last point of game first)
+
+    Round-robins across weak games (lowest-margin bottleneck games and solo-weak teams first) so the
+    minimum number of Opus calls unlocks the maximum number of sure games (and triggers N-1 arithmetic
+    forcing on the final weak game of each set). Pure.
+    """
+    budget = max(0.0, float(budget_usd))
+    spent = max(0.0, float(already_spent_usd))
+    remaining = max(0.0, round(budget - spent, 6))
+    unit_cost = float(cost_per_point) if cost_per_point is not None else default_cost_per_point()
+    if unit_cost <= 0:
+        raise ValueError('cost_per_point must be > 0')
+    max_calls = int(math.floor((remaining + 1e-9) / unit_cost))
+
+    def _match_row(rows_list, t):
+        best = None
+        best_dt = float(match_window_s) + 1.0
+        for r in (rows_list or []):
+            if not isinstance(r, dict) or r.get('serve_t') is None:
+                continue
+            dt = abs(float(r['serve_t']) - float(t))
+            if dt <= float(match_window_s) and dt < best_dt:
+                best_dt = dt
+                best = r
+        return best
+
+    lock_map = _lock_misfits_by_game(engine)
+    by_game = {}
+    for row in (engine.get('points') or []):
+        gk = _game_key(row)
+        info = by_game.setdefault(gk, {'set': gk[0], 'game': gk[1], 'margin': row.get('game_margin'), 'winner': None, 'rows': []})
+        m = row.get('game_margin')
+        if m is not None and (info['margin'] is None or m < info['margin']):
+            info['margin'] = m
+        if row.get('won') in (0, 1):
+            info['winner'] = int(row['won'])
+        if not row.get('unseen') and row.get('serve_t') is not None:
+            info['rows'].append(row)
+
+    weak_games = []
+    per_game_queues = {}
+    for gk, info in by_game.items():
+        misfits = lock_map.get(gk, [])
+        margin = info['margin']
+        if not (misfits or (margin is not None and margin < float(game_sure))):
+            continue
+        rows_g = info['rows']
+        last_t = max((float(r['serve_t']) for r in rows_g), default=None)
+        weak_games.append({
+            'set': gk[0],
+            'game': gk[1],
+            'winner': info['winner'],
+            'game_margin': margin,
+            'lock_misfits': misfits,
+        })
+        q = []
+        for row in rows_g:
+            st_f = float(row['serve_t'])
+            conf = float(row['confidence']) if row.get('confidence') is not None else None
+            if conf is not None and conf >= 0.95:
+                continue
+            op = _match_row(opus_rows, st_f)
+            if op is not None and not op.get('failures'):
+                continue
+            gm = _match_row(gemini_rows, st_f)
+            gw = _normalize_winner(gm.get('winner')) if gm else None
+            gsure = str((gm or {}).get('sure') or '').strip().lower()
+            g_unseen = admits_unseen_contact((gm or {}).get('why'))
+            is_last = (last_t is not None and abs(st_f - last_t) < 1e-6)
+            if gw is not None and gsure == 'high' and not g_unseen:
+                rank, why_tag = 0, 'gemini_high_verify'
+            elif gw is not None and gsure == 'medium' and not g_unseen:
+                rank, why_tag = 1, 'gemini_med_verify'
+            elif gw is not None:
+                rank, why_tag = 2, 'gemini_decided_verify'
+            else:
+                rank, why_tag = 3, 'gemini_unsure_decider' if is_last else 'gemini_unsure_fill'
+            q.append({
+                'serve_t': round(st_f, 3),
+                'dead_t': row.get('dead_t'),
+                'set': gk[0],
+                'game': gk[1],
+                'priority': 1 if rank <= 1 else 2,
+                'reasons': list(misfits) + [why_tag] + (['decider'] if is_last else []),
+                'game_margin': margin,
+                'gemini_winner': gw,
+                'gemini_sure': gsure or None,
+                '_rank': rank,
+                '_last': 0 if is_last else 1,
+            })
+        q.sort(key=lambda c: (c['_rank'], c['_last'], -c['serve_t']))
+        if q:
+            per_game_queues[gk] = [{k: v for k, v in item.items() if not k.startswith('_')} for item in q[: max(1, int(max_per_game))]]
+
+    team_weak_counts = {}
+    for wg in weak_games:
+        twk = (wg['set'], wg['winner'])
+        team_weak_counts[twk] = team_weak_counts.get(twk, 0) + 1
+
+    ordered_games = sorted(
+        weak_games,
+        key=lambda wg: (
+            0 if wg['lock_misfits'] else 1,
+            team_weak_counts.get((wg['set'], wg['winner']), 99),
+            round(wg['game_margin'], 3) if wg['game_margin'] is not None else 999.0,
+            wg['set'],
+            wg['game'],
+        ),
+    )
+
+    candidates = []
+    seen_t = set()
+    for rnd in range(max(1, int(max_per_game))):
+        for wg in ordered_games:
+            gk = (wg['set'], wg['game'])
+            q = per_game_queues.get(gk) or []
+            if rnd < len(q):
+                c = q[rnd]
+                if c['serve_t'] not in seen_t:
+                    seen_t.add(c['serve_t'])
+                    candidates.append(c)
+
+    selected = candidates[:max_calls]
+    deferred = max(0, len(candidates) - len(selected))
+    est_cost = round(len(selected) * unit_cost, 4)
+    return {
+        'ok': bool(engine.get('ok')),
+        'wave': 'hybrid_verify',
+        'budget_usd': round(budget, 4),
+        'already_spent_usd': round(spent, 4),
+        'remaining_usd': round(remaining, 4),
+        'cost_per_point': round(unit_cost, 4),
+        'max_calls': max_calls,
+        'candidates': len(candidates),
+        'selected': selected,
+        'deferred': deferred,
+        'estimated_cost_usd': est_cost,
+        'fits_budget': len(selected) <= max_calls,
+        'weak_games': ordered_games,
+    }
+
+
 def budget_summary(total_points, first_pass_cost_per_pt, escalate_rate, escalate_cost_per_pt=DEFAULT_ESCALATE_COST_USD, total_cap=FULL_REEL_BUDGET_USD):
     """Project full-match cost for a two-tier Option 2C pipeline against the $2.00 cap. Pure."""
     n = max(0, int(total_points))

@@ -331,5 +331,34 @@ ok(ab1_t[30]['confidence'] == 0.95 and ab1_t[30]['independent_agreement'] is Tru
 ok(escalate.admits_unseen_contact('second bounce not clearly seen') is True, 'should flag unseen')
 ok(escalate.admits_unseen_contact('ball clearly seen hitting the net') is False, 'should not flag clearly seen')
 
+# 14. plan_hybrid_verify_wave picks unread Gemini-high points in weak games first (skipping already-Opus points & sure games).
+hv_engine = {
+    'ok': True,
+    'points': [
+        # Game 1 (weak, team 0): t=10 already Opus-read, t=20 Gemini high (pick #1), t=30 Gemini unsure
+        {'serve_t': 10.0, 'dead_t': 14.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 1.27},
+        {'serve_t': 20.0, 'dead_t': 24.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 1.27},
+        {'serve_t': 30.0, 'dead_t': 34.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': None, 'confidence': None, 'game_margin': 1.27},
+        # Game 2 (weak, team 1): t=40 Gemini medium, t=50 Gemini high decider (pick #2)
+        {'serve_t': 40.0, 'dead_t': 44.0, 'set': 1, 'before': {'games': [1, 0]}, 'won': 1, 'read': 1, 'confidence': 0.72, 'game_margin': 1.27},
+        {'serve_t': 50.0, 'dead_t': 54.0, 'set': 1, 'before': {'games': [1, 0]}, 'won': 1, 'read': 1, 'confidence': 0.78, 'game_margin': 1.27},
+        # Game 3 (sure, team 1): must be skipped entirely
+        {'serve_t': 60.0, 'dead_t': 64.0, 'set': 1, 'before': {'games': [1, 1]}, 'won': 1, 'read': 1, 'confidence': 0.95, 'game_margin': 3.50},
+    ],
+    'checks': [],
+}
+hv_gem = [
+    {'serve_t': 10.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear bounce'},
+    {'serve_t': 20.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear net'},
+    {'serve_t': 30.0, 'winner': None, 'confidence': None, 'sure': 'low', 'provider': 'gemini', 'why': 'too far'},
+    {'serve_t': 40.0, 'winner': 1, 'confidence': 0.72, 'sure': 'medium', 'provider': 'gemini', 'why': 'bounce in'},
+    {'serve_t': 50.0, 'winner': 1, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'ball bounced twice'},
+]
+hv_opus = [{'serve_t': 10.1, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic'}]
+hv_plan = escalate.plan_hybrid_verify_wave(hv_engine, hv_gem, opus_rows=hv_opus, budget_usd=1.50, cost_per_point=0.36, max_per_game=2)
+ok(hv_plan['wave'] == 'hybrid_verify' and hv_plan['max_calls'] == 4, hv_plan)
+ok([c['serve_t'] for c in hv_plan['selected']] == [20.0, 50.0, 30.0, 40.0], f'expected round-robin high->rest skipping t=10 and sure game 3: {hv_plan["selected"]}')
+ok(all(c['serve_t'] != 10.0 and c['serve_t'] != 60.0 for c in hv_plan['selected']), hv_plan['selected'])
+
 print(f'ok {checks} checks')
 
