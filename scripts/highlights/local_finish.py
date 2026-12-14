@@ -361,8 +361,11 @@ def run_local_finish(
             steps = {}
 
             join_mp4 = os.path.join(tmpdir, f'{layout}-join.mp4')
+            match_json = os.path.join(match_dir, 'match-1.json')
+            if not os.path.isfile(match_json):
+                match_json = os.path.join(match_dir, 'match.json')
             steps['join'], _ = _run(
-                [sys.executable, os.path.join(HERE, 'reel_points.py'), proxy, pts_path, os.path.join(match_dir, 'match-1.json'), layout_work, join_mp4],
+                [sys.executable, os.path.join(HERE, 'reel_points.py'), proxy, pts_path, match_json, layout_work, join_mp4],
                 env=env,
             )
             src = join_mp4
