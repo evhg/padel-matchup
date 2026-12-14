@@ -2606,10 +2606,19 @@ linked and four have an email address.
                               near-half-only `near_pose_end` (`'near'`/`'far'`) in `extract_serve_candidates` and scoring
                               serving-team alternation (`+3.0 / -4.5` per point) with soft local `END_SWAP` (allowing
                               skipped social changeovers while keeping `-6.0` no-mid-game-flip) in `decode_set_games`.
-                         - **Next (Step AH22, `$0` API, zero Modal):** re-run `pass1_runner.py` with `near_pose_end` +
-                           local-swap DP + `motion.json` on `IMG_7788.MOV`, re-merge paid caches, verify Set 1 `G7/G8/G9`
-                           snaps onto `1999..2221 | 2236..2473 | 2516..2638` (`2637.97` true set point, `0` unseen!), and
-                           recount sure games + multi-set stretches across both sets!
+                         - **Step AH22 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           `near_pose_end` + local-swap DP **locked Set 1 `G9 = 2516.5–2638.0` (`7` pts, `0` unseen)**
+                           and unlocked our **first clean Set 1 stretch (`[2634.5–2650.3]`, true set point `2637.97`)**,
+                           lifting `sure_games` to **`5/18`** (Set 2 `G2=5.06 ✓`, `G6=3.80 ✓`, `G7=3.48 ✓`) and cutting
+                           `unseen` `8 -> 6`. However, `near_pose_end` was skewed `68 near` vs `12 far` because single-box
+                           flickers (`len == 1`) and post-return net rushes (`st .. st+0.5`) fired `'near'` on far serves
+                           (merging Set 2 G1 `4 -> 8` pts). Fixed symmetrically in `extract_serve_candidates` (require
+                           `len(near_items) >= 2`, strict `1 net + 1 back` vs `0 net + 2 back/mid`, pre-serve window
+                           `[st - 3.5, st - 0.2]`).
+                         - **Next (Step AH23, `$0` API, zero Modal):** re-run `pass1_runner.py` with balanced `near_pose_end`
+                           on `IMG_7788.MOV`, verify balanced `near`/`far` counts + Set 1 G9 (`2634.5–2650.3`) + Set 2 G1/G2/G6/G7/G9
+                           re-locking -> if `>= 6` clean multi-set stretches clear, build the local v8 reel; else run the
+                           `$0` 4-frame near-half eye check on Set 2 (all 9 games) as fallback.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

@@ -503,6 +503,17 @@ for r in dp_glare['points']:
         g_lens.append([r['dp_game'], 0])
     g_lens[-1][1] += 1
 check([cnt for _, cnt in g_lens] == [5, 5, 8, 10, 7], f'expected exact [5, 5, 8, 10, 7] across skipped social swap: {g_lens}')
+# Regression guard (Step AH22): far serve with 2 near receivers at mid/back at st-2.0, plus a post-return rush to net
+# at st+0.1 (or a lone single near-net box), must stay 'far' (never falsely labeled 'near')!
+far_rush_ident = {'pairs': [[0, 1], [2, 3]], 'sightings': [
+    {'t': 498.0, 'id': 0, 'box': [700, 560, 790, 760]},   # near mid (fy=760)
+    {'t': 498.0, 'id': 1, 'box': [1120, 560, 1210, 760]}, # near mid (fy=760) -> both deep/mid, 0 at net -> FAR!
+    {'t': 499.0, 'id': 1, 'box': [1120, 440, 1200, 620]}, # single near-net box flicker (len < 2 -> ignored!)
+    {'t': 500.1, 'id': 0, 'box': [700, 620, 790, 900]},   # post-return rush at st+0.1 (outside [st-3.5, st-0.2]!)
+    {'t': 500.1, 'id': 1, 'box': [1120, 440, 1200, 620]},
+]}
+fr_cand = pe.extract_serve_candidates([{'serve_t': 500.0}], far_rush_ident)[0]
+check(fr_cand['near_pose_end'] == 'far', f'far serve with post-return rush must stay far: {fr_cand}')
 
 print('ok', CHECKS, 'checks')
 
