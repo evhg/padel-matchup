@@ -1005,20 +1005,37 @@ def plan_hybrid_verify_wave(
                 rank, why_tag = 2, 'gemini_decided_verify'
             else:
                 rank, why_tag = 3, 'gemini_unsure_decider' if is_last else 'gemini_unsure_fill'
+            supports_winner = (gw is not None and info['winner'] in (0, 1) and gw == info['winner'])
+            if len(rows_g) >= 5:
+                # On 5+ point games, ONLY the last point (decider) is mathematically un-bypassable (winning Point 1
+                # of a 5-point game adds +0.00 game_margin because the opponent can still win 4-1). Verify the
+                # decider first, then points that reinforce the game winner (never wasting Opus on a loser's point).
+                if is_last and gw is not None:
+                    lev = 0
+                elif is_last:
+                    lev = 1
+                elif supports_winner:
+                    lev = 2
+                else:
+                    lev = 3
+            else:
+                # On 4-point (4-0) games every point is equally un-bypassable: pick highest-confidence Gemini read first.
+                lev = 0
             q.append({
                 'serve_t': round(st_f, 3),
                 'dead_t': row.get('dead_t'),
                 'set': gk[0],
                 'game': gk[1],
-                'priority': 1 if rank <= 1 else 2,
+                'priority': 1 if (rank <= 1 or is_last) else 2,
                 'reasons': list(misfits) + [why_tag] + (['decider'] if is_last else []),
                 'game_margin': margin,
                 'gemini_winner': gw,
                 'gemini_sure': gsure or None,
+                '_lev': lev,
                 '_rank': rank,
                 '_last': 0 if is_last else 1,
             })
-        q.sort(key=lambda c: (c['_rank'], c['_last'], -c['serve_t']))
+        q.sort(key=lambda c: (c['_lev'], c['_rank'], c['_last'], -c['serve_t']))
         if q:
             per_game_queues[gk] = [{k: v for k, v in item.items() if not k.startswith('_')} for item in q[: max(1, int(max_per_game))]]
 
