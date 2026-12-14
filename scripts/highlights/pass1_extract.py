@@ -694,7 +694,132 @@ def _majority_near_pair(pts, lo, hi):
     return 0 if c0 >= c1 else 1
 
 
-def decode_set_games(rows, score, ident=None, match=None, first_server=None, serve_cands=None):
+def _norm_read_winner(v):
+    if isinstance(v, bool):
+        return None
+    if v in (0, 1):
+        return int(v)
+    if isinstance(v, str):
+        s = v.strip().upper()
+        if s in ('A', '0'):
+            return 0
+        if s in ('B', '1'):
+            return 1
+    return None
+
+
+def _is_verified_read(p):
+    """True when a point carries a non-vote 4K reader decision (not $0 pass-1 votes). Pure."""
+    if not isinstance(p, dict):
+        return False
+    if p.get('vote_only') or p.get('source') == 'pass1_votes':
+        return False
+    w = _norm_read_winner(p.get('winner'))
+    c = p.get('confidence')
+    return w in (0, 1) and c is not None and float(c) >= 0.65
+
+
+def _game_excess_cost(pts_slice, miss_cost=2.5, side_pen=1.5):
+    """Symmetric excess log-likelihood cost (>=0.0) of treating `pts_slice` as one legal padel game.
+
+    Computes `min(cost_if_A_wins, cost_if_B_wins) - sum(-log(max(q, 1-q)))` over `(adv, golden, star)` with 0 or 1
+    unseen points. 100% symmetric between Team A and Team B (never peeks at the set score or biases game winners):
+    returns `0.0` for a clean legal game with matching decider and `0` unseen points, and increases when a shifted
+    same-end boundary forces an `unseen` point or reader contradiction. Pure.
+    """
+    n = len(pts_slice)
+    if n < 3:
+        return 12.0
+    pr = []
+    base = 0.0
+    sides = []
+    for p in pts_slice:
+        sides.append(p.get('side') if p.get('side') in ('R', 'L') else None)
+        if _is_verified_read(p):
+            w = _norm_read_winner(p.get('winner'))
+            c = min(0.95, max(0.55, float(p['confidence'])))
+            q = c if w == 0 else (1.0 - c)
+            pr.append(q)
+            base -= math.log(c)
+        else:
+            pr.append(0.5)
+
+    def _over(a, b, mode):
+        return max(a, b) >= 4 and (abs(a - b) >= 2 or mode == 'golden' or (mode == 'star' and a + b == 11))
+
+    def _st(a, b, mode):
+        if mode == 'adv' and a >= 3 and b >= 3:
+            d = a - b
+            return (3 + max(d, 0), 3 + max(-d, 0))
+        return (a, b)
+
+    def _side_c(miss):
+        bad = 0
+        for idx, sd in enumerate(sides):
+            pos = idx if (miss is None or idx < miss) else (idx + 1)
+            if sd in ('R', 'L') and sd != 'RL'[pos % 2]:
+                bad += 1
+        return bad * side_pen
+
+    def _cheapest_min(prs, mode):
+        states = {(0, 0): 0.0}
+        best_w = None
+        last_i = len(prs) - 1
+        for idx, q in enumerate(prs):
+            new = {}
+            c0 = -math.log(q) if q != 0.5 else 0.0
+            c1 = -math.log(1.0 - q) if q != 0.5 else 0.0
+            for (a, b), cost in states.items():
+                for x, dc in ((0, c0), (1, c1)):
+                    na, nb = a + (x == 0), b + (x == 1)
+                    cc = cost + dc
+                    if _over(na, nb, mode):
+                        if idx == last_i:
+                            if best_w is None or cc < best_w:
+                                best_w = cc
+                        continue
+                    k = _st(na, nb, mode)
+                    prev_v = new.get(k)
+                    if prev_v is None or cc < prev_v:
+                        new[k] = cc
+            states = new
+            if not states:
+                break
+        return best_w
+
+    odd_pen = {'adv': 0.0, 'golden': 0.7, 'star': 0.7}
+    best_total = None
+    # Try 0 unseen points first; only scan 1 unseen point if needed or cheaper.
+    cands = [(pr, None, _side_c(None))]
+    for k in range(n + 1):
+        cands.append((pr[:k] + [0.5] + pr[k:], k, miss_cost + _side_c(k)))
+    for prs, _, price in cands:
+        if best_total is not None and price + base >= best_total - 1e-6:
+            continue
+        for mode in ('adv', 'golden', 'star'):
+            p_m = price + odd_pen[mode]
+            if best_total is not None and p_m + base >= best_total - 1e-6:
+                continue
+            cm = _cheapest_min(prs, mode)
+            if cm is not None:
+                tot = p_m + cm
+                if best_total is None or tot < best_total:
+                    best_total = tot
+    if best_total is None:
+        return 12.0
+    return max(0.0, best_total - base)
+
+
+def decode_set_games(
+    rows,
+    score,
+    ident=None,
+    match=None,
+    first_server=None,
+    serve_cands=None,
+    use_reads=False,
+    read_weight=1.0,
+):
     """Partition each set's points into the exact game count of `score` using padel's 4-player serve rotation
     and odd-game `END_SWAP` changeover rules via exact Dynamic Programming (zero API calls).
 
@@ -702,7 +827,8 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
       - Exact number of games per set required by the typed score (e.g. `6-3 4-5` -> 9 + 9 = 18 games).
       - Strict alternating-pair 4-player serve rotation `cyc = [A1, B1, A2, B2]` mod 4.
       - Odd-game end-change alignment (`near_pair` flips after games 1, 3, 5, 7, 9, 11; stays same after 2, 4, 6, 8, 10).
-      - Observed `server`, `end` vs `near_pair`, `R/L` parity, and inter-game rest duration `_rest_s`.
+      - Observed `server`, `end` vs `near_pair`, `R/L` parity, inter-game rest duration `_rest_s` (penalizing implausibly
+        short `< 15 s` same-end borders), and optional symmetric read-aware game-validity likelihood (`use_reads=True`).
 
     Returns `{'points', 'decoded_sets', 'cycles', 'games_decoded', 'ok'}`. Pure.
     """
@@ -814,6 +940,14 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
         has_np = any(v in (0, 1) for v in np_arr)
         start_nps = (0, 1) if has_np else (None,)
 
+        # Optional symmetric read-aware game-validity cache (never depends on cycle or team polarity).
+        use_read_ll = bool(use_reads) and float(read_weight) > 0.0 and sum(1 for p in pts if _is_verified_read(p)) >= max(4, N // 4)
+        read_excess_cache = {}
+        if use_read_ll:
+            for a_i in range(N):
+                for b_i in range(a_i + min_reg, min(N, a_i + max_len_reg) + 1):
+                    read_excess_cache[(a_i, b_i)] = _game_excess_cost(pts[a_i:b_i])
+
         for cyc in cand_cycles:
             for start_np in start_nps:
                 # dp[g][i] = best score partitioning pts[0..i) into g games (1..n_games).
@@ -864,7 +998,13 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                         # Boundary score entering game g at prev_i.
                         bnd = 0.0
                         if g > 0:
-                            bnd += min(rest_at[prev_i] / 12.0, 3.0)
+                            r_gap = rest_at[prev_i]
+                            bnd += min(r_gap / 12.0, 3.0)
+                            if g % 2 == 0 and r_gap < 15.0:
+                                # Same-end game changes take >= 15-18 s (Step AH19b); penalize intra-game pauses (5-14 s).
+                                bnd -= 2.5 * (15.0 - r_gap) / 15.0
+                                if r_gap < 10.0:
+                                    bnd -= 1.5
                             b_np, a_np = np_before[prev_i], np_after[prev_i]
                             if b_np is not None and a_np is not None:
                                 if g % 2 == 1:
@@ -899,8 +1039,6 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
                             # Mild regular game-length prior centered around ~6.5 points; strongly penalize L < 4
-                            # (-14.0 so server noise never creates a fake 3-point game on a same-end pair like G4+G5,
-                            # while a genuine END_SWAP-locked 3-point love game costing ~20.0 to cross still aligns)
                             # and penalize implausibly long regular games (L > 12) quadratically.
                             if not is_tb_unit:
                                 L = i - prev_i
@@ -909,6 +1047,8 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                                     seg -= 10.0 * (4 - L)
                                 elif L > 12:
                                     seg -= 0.35 * ((L - 12) ** 2)
+                                if use_read_ll:
+                                    seg -= float(read_weight) * read_excess_cache.get((prev_i, i), 0.0)
                             cand_val = base_dp + bnd + seg
                             if cand_val > dp[g + 1][i]:
                                 dp[g + 1][i] = cand_val
@@ -951,6 +1091,20 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
         'games_decoded': games_decoded,
         'ok': all_ok and decoded_sets == len(units),
     }
+
+
+def refine_boundaries_with_reads(rows, score, ident=None, match=None, first_server=None, serve_cands=None, read_weight=1.0):
+    """Re-solve game boundaries after 4K point reads exist using symmetric padel game-validity likelihood. Pure."""
+    return decode_set_games(
+        rows,
+        score=score,
+        ident=ident,
+        match=match,
+        first_server=first_server,
+        serve_cands=serve_cands,
+        use_reads=True,
+        read_weight=read_weight,
+    )
 
 
 def _median(vals):

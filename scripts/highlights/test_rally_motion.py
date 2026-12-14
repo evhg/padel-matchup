@@ -41,18 +41,23 @@ check(active['pairs'] == 6 and active['court_p80'] >= 0.05 and active['fast_spik
 check(empty['pairs'] == 6 and empty['court_p80'] <= 0.002 and empty['fast_spikes'] == 0 and empty['active_frac'] == 0.0, empty)
 check(rm.summarize_motion_series([], [], [], [], [])['pairs'] == 0, 'empty series')
 
-# 3. filter_motion_rallies drops motionless empty-court candidates while preserving active & unmeasured rallies.
+# 3. filter_motion_rallies drops empty court AND net handshakes/chats (near_p80 < 0.0035 even with high far_p80),
+#    while keeping quiet real rallies (near_p80 = 0.0056) and unmeasured rallies.
 rallies = [
     {'serve_t': 100.0, 'dead_t': 110.0},
-    {'serve_t': 3840.4, 'dead_t': 3848.0},
+    {'serve_t': 200.0, 'dead_t': 208.0},     # quiet real rally (Step AH19a min decided near_p80 = 0.00559) -> KEEP
+    {'serve_t': 2649.7, 'dead_t': 2657.4},   # end-of-set racket taps (near_p80=0.00038, far_p80=0.076) -> DROP
+    {'serve_t': 3840.4, 'dead_t': 3848.0},   # empty court (near_p80=0.0) -> DROP
     {'serve_t': 4000.0, 'dead_t': 4010.0},   # unmeasured -> kept conservatively
 ]
 m_rows = [
     {'serve_t': 100.0, **active},
+    {'serve_t': 200.0, 'pairs': 6, 'court_p80': 0.012, 'court_max': 0.020, 'near_p80': 0.0056, 'far_p80': 0.018},
+    {'serve_t': 2649.7, 'pairs': 6, 'court_p80': 0.0121, 'court_max': 0.0166, 'near_p80': 0.00038, 'far_p80': 0.0762},
     {'serve_t': 3840.4, **empty},
 ]
 flt = rm.filter_motion_rallies(rallies, m_rows)
-check(flt['dropped_motion'] == 1 and flt['dropped_ts'] == [3840.4], flt)
-check([r['serve_t'] for r in flt['rallies']] == [100.0, 4000.0], flt)
+check(flt['dropped_motion'] == 2 and flt['dropped_ts'] == [2649.7, 3840.4], flt)
+check([r['serve_t'] for r in flt['rallies']] == [100.0, 200.0, 4000.0], flt)
 
 print('ok', CHECKS, 'checks')

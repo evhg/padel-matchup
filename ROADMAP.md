@@ -2575,10 +2575,21 @@ linked and four have an email address.
                            end of Set 1 `G9`. Crucially, EVERY weak bottleneck game in both sets (`Set 1 G6/G7`, `G8/G9`;
                            `Set 2 G2/G3`, `G6/G7`, `G8/G9`) sits on a **same-end game pair** with no `END_SWAP` boundary
                            between them, decoded by pass 1 BEFORE non-points were removed or Gemini winners existed.
-                         - **Next (Step AH19, `$0` API, zero Modal):** run `rally_motion.py` (strict inward-masked 4-fps
-                           on-court motion + net-air activity) on all `137` rallies AND audit all `18` games' same-end
-                           boundaries/mismatches (`(G2|G3)`, `(G4|G5)`, `(G6|G7)`, `(G8|G9)`) so we fix pass-1 non-points
-                           and same-end splits at `$0` API toward a full v8 14 December reel.
+                         - **Step AH19 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           1. `rally_motion.py` across all `138` rallies proved **`near_p80 < 0.0035`** separates false
+                              non-points cleanly with **`0/80` false drops** on real decided rallies (`min = 0.00559`):
+                              automatically drops `2649.7` (end-of-set-1 racket taps, `0.00038`), `3840.4` (empty court,
+                              `0.00000`), `5070.2` (post-match chat, `0.00008`), plus `1183.8` & `4027.1` at `$0` API!
+                           2. The 18-game audit exposed why Set 1 `G8/G9` (`14+16` pts, `1` unseen) and Set 2
+                              `G2/G3`, `G4/G5`, `G8/G9` were broken: `decode_set_games` sliced right through short
+                              `5.3–14.2 s` intra-game gaps on same-end pairs (real changeovers are `18–88 s`), and
+                              blindly re-running DP without point reads picked a split readers agreed with less (`4 -> 3`
+                              sure). Fixed in `rally_motion.filter_motion_rallies` (`min_near_p80=0.0035`, wired into
+                              `pass1_runner.py` for optional `motion.json`) and `pass1_extract.refine_boundaries_with_reads`
+                              (penalizes `< 15 s` same-end borders + symmetric padel game-validity excess log-likelihood).
+                         - **Next (Step AH20, `$0` API, zero Modal):** re-run `pass1_runner.py` with `motion.json` (`near_p80 < 0.0035`)
+                           + `refine_boundaries_with_reads` on `IMG_7788.MOV`, recount `score_engine.py`, check if Set 1
+                           `G8/G9` and Set 2 `G2–G9` jump to `SURE` and unlock `>= 6` clean multi-set stretches at `$0`!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

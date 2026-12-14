@@ -426,5 +426,42 @@ check(
     act_np,
 )
 
+# 17. refine_boundaries_with_reads (symmetric game-validity likelihood + short same-end gap penalty):
+#     reproduces a same-end pair (G2/G3) where intra-game pauses are 6s and the true changeover is 24s;
+#     with 4K point reads present, snaps cleanly to the exact 6+6 legal boundary with 0 decider contradictions!
+se_rows = []
+t_se = 100.0
+# 3-game synthetic set ("2-1" -> G1 at end A [4 pts, A wins], G2 at end B [6 pts, B wins 4-2], G3 at end B [6 pts, A wins 4-2]).
+se_spec = [
+    ('A', [0, 0, 0, 0], 40.0),          # G1 (4-0 A), 40s end-swap changeover
+    ('B', [1, 0, 1, 0, 1, 1], 24.0),    # G2 (4-2 B), 24s same-end changeover
+    ('B', [0, 1, 0, 1, 0, 0], 0.0),     # G3 (4-2 A)
+]
+for np_str, wins, gap_after in se_spec:
+    for wi, w in enumerate(wins):
+        se_rows.append({
+            'serve_t': round(t_se, 2),
+            'dead_t': round(t_se + 7.0, 2),
+            'set': 1,
+            'server': None,
+            'near_pair': np_str,
+            'winner': w,
+            'confidence': 0.85,
+            'side': 'RL'[wi % 2] if wi in (0, 2) else None,
+        })
+        t_se += 7.0 + (gap_after if wi == len(wins) - 1 else 6.0)
+ref_res = pe.refine_boundaries_with_reads(se_rows, score='2-1', ident=ident_dp)
+check(ref_res['ok'] is True and ref_res['games_decoded'] == 3, ref_res)
+ref_games = []
+for r in ref_res['points']:
+    if not ref_games or r['dp_game'] != ref_games[-1][0]['dp_game']:
+        ref_games.append([])
+    ref_games[-1].append(r)
+check([len(gm) for gm in ref_games] == [4, 6, 6], f'expected exact [4, 6, 6] boundaries: {[len(gm) for gm in ref_games]}')
+check(pe._game_excess_cost(ref_games[1]) == 0.0 and pe._game_excess_cost(ref_games[2]) == 0.0, 'clean games must have 0 excess cost')
+# Shifted slice (7 pts ending on G3's A-won first point) must carry a clear excess cost > 2.0!
+shifted_g2 = se_rows[4:11]
+check(pe._game_excess_cost(shifted_g2) >= 2.0, f'shifted 7-pt slice must be penalized: {pe._game_excess_cost(shifted_g2)}')
+
 print('ok', CHECKS, 'checks')
 

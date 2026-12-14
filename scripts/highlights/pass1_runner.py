@@ -94,6 +94,15 @@ def run_pass1_folder(
     act = pe.filter_active_court_rallies(rallies, ident, court=court)
     rallies = act['rallies']
 
+    mot_doc = runner._read_json(os.path.join(work_dir, 'motion.json'))
+    mot_rows = mot_doc if isinstance(mot_doc, list) else ((mot_doc or {}).get('rows') or [])
+    if mot_rows:
+        import rally_motion as rm
+        mot_res = rm.filter_motion_rallies(rallies, mot_rows)
+        rallies = mot_res['rallies']
+    else:
+        mot_res = {'dropped_motion': 0}
+
     iso = pe.filter_isolated_break_rallies(rallies)
     rallies = iso['rallies']
 
@@ -180,6 +189,7 @@ def run_pass1_folder(
         'rallies': len(rallies),
         'dropped_empty_court': act['dropped_empty'],
         'dropped_net_huddle': act.get('dropped_net_huddle', 0),
+        'dropped_motion': mot_res.get('dropped_motion', 0),
         'dropped_isolated_break': iso['dropped_isolated'],
         'start_t': eff_start,
         'start_t_source': start_source,
