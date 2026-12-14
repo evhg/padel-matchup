@@ -736,109 +736,113 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
         max_len_reg = max(24, N - (n_games - 1) * min_reg)
         NEG = -1e18
 
+        has_np = any(v in (0, 1) for v in np_arr)
+        start_nps = (0, 1) if has_np else (None,)
+
         for cyc in cand_cycles:
-            # dp[g][i] = best score partitioning pts[0..i) into g games (1..n_games).
-            dp = [[NEG] * (N + 1) for _ in range(n_games + 1)]
-            prv = [[-1] * (N + 1) for _ in range(n_games + 1)]
-            dp[0][0] = 0.0
+            for start_np in start_nps:
+                # dp[g][i] = best score partitioning pts[0..i) into g games (1..n_games).
+                dp = [[NEG] * (N + 1) for _ in range(n_games + 1)]
+                prv = [[-1] * (N + 1) for _ in range(n_games + 1)]
+                dp[0][0] = 0.0
 
-            for g in range(n_games):
-                is_tb_unit = has_tb13 and (g == n_games - 1)
-                exp_srv = cyc[g % 4]
-                exp_team = 0 if exp_srv in set_a else 1
-                min_l = min_tb if is_tb_unit else min_reg
-                max_l = max(30, N) if is_tb_unit else max_len_reg
+                for g in range(n_games):
+                    is_tb_unit = has_tb13 and (g == n_games - 1)
+                    exp_srv = cyc[g % 4]
+                    exp_team = 0 if exp_srv in set_a else 1
+                    exp_np = (start_np ^ (((g + 1) // 2) % 2)) if (start_np is not None and not is_tb_unit) else None
+                    min_l = min_tb if is_tb_unit else min_reg
+                    max_l = max(30, N) if is_tb_unit else max_len_reg
 
-                # Precompute per-point match score for this game's expected server.
-                pt_sc = [0.0] * N
-                for k in range(N):
-                    sc_k = 0.0
-                    if not is_tb_unit:
-                        if obs_srv[k] == exp_srv:
-                            sc_k += 2.5 * obs_wt[k]
-                        elif obs_team[k] == exp_team:
-                            sc_k += 0.4 * obs_wt[k]
-                        elif obs_team[k] is not None:
-                            sc_k -= 1.8 * obs_wt[k]
-                        if obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
-                            want_end = 'near' if np_arr[k] == exp_team else 'far'
-                            sc_k += 1.5 if obs_end[k] == want_end else -1.2
-                    pt_sc[k] = sc_k
-                pt_pref = [0.0] * (N + 1)
-                for k in range(N):
-                    pt_pref[k + 1] = pt_pref[k] + pt_sc[k]
+                    # Precompute per-point match score for this game's expected server and court end.
+                    pt_sc = [0.0] * N
+                    for k in range(N):
+                        sc_k = 0.0
+                        if not is_tb_unit:
+                            if exp_np is not None and np_arr[k] in (0, 1):
+                                # Global odd-game END_SWAP schedule: locks odd boundaries directly onto ident.py end swaps.
+                                sc_k += 3.0 if np_arr[k] == exp_np else -6.0
+                            if obs_srv[k] == exp_srv:
+                                sc_k += 2.5 * obs_wt[k]
+                            elif obs_team[k] == exp_team:
+                                sc_k += 0.4 * obs_wt[k]
+                            elif obs_team[k] is not None:
+                                sc_k -= 1.8 * obs_wt[k]
+                            if obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
+                                want_end = 'near' if np_arr[k] == exp_team else 'far'
+                                sc_k += 1.5 if obs_end[k] == want_end else -1.2
+                        pt_sc[k] = sc_k
+                    pt_pref = [0.0] * (N + 1)
+                    for k in range(N):
+                        pt_pref[k + 1] = pt_pref[k] + pt_sc[k]
 
-                # Earliest and latest feasible end index `i` for game g (0-indexed -> dp[g+1][i]).
-                rem_after = n_games - 1 - g
-                min_after = (rem_after - (1 if (has_tb13 and not is_tb_unit) else 0)) * min_reg + (min_tb if (has_tb13 and not is_tb_unit) else 0)
-                lo_prev = g * min_reg
-                hi_i = N - min_after
-                if g == n_games - 1:
-                    i_range = [N]
-                else:
-                    i_range = range(lo_prev + min_l, hi_i + 1)
+                    # Earliest and latest feasible end index `i` for game g (0-indexed -> dp[g+1][i]).
+                    rem_after = n_games - 1 - g
+                    min_after = (rem_after - (1 if (has_tb13 and not is_tb_unit) else 0)) * min_reg + (min_tb if (has_tb13 and not is_tb_unit) else 0)
+                    lo_prev = g * min_reg
+                    hi_i = N - min_after
 
-                for prev_i in range(lo_prev, hi_i - min_l + 1):
-                    base_dp = dp[g][prev_i]
-                    if base_dp <= NEG * 0.5:
-                        continue
-                    # Boundary score entering game g at prev_i.
-                    bnd = 0.0
-                    if g > 0:
-                        bnd += min(rest_at[prev_i] / 12.0, 3.0)
-                        b_np, a_np = np_before[prev_i], np_after[prev_i]
-                        if b_np is not None and a_np is not None:
-                            if g % 2 == 1:
-                                # After odd game (1, 3, 5, 7, 9, 11): players ALWAYS change ends!
-                                bnd += 5.0 if b_np != a_np else -2.5
-                            else:
-                                # After even game (2, 4, 6, 8, 10): players stay at the SAME end!
-                                bnd += 2.5 if b_np == a_np else -4.0
-
-                    i_lo = max(prev_i + min_l, lo_prev + min_l)
-                    i_hi = min(prev_i + max_l, hi_i)
-                    if g == n_games - 1:
-                        if prev_i + min_l <= N <= prev_i + max_l:
-                            iter_i = (N,)
-                        else:
+                    for prev_i in range(lo_prev, hi_i - min_l + 1):
+                        base_dp = dp[g][prev_i]
+                        if base_dp <= NEG * 0.5:
                             continue
-                    else:
-                        iter_i = range(i_lo, i_hi + 1)
+                        # Boundary score entering game g at prev_i.
+                        bnd = 0.0
+                        if g > 0:
+                            bnd += min(rest_at[prev_i] / 12.0, 3.0)
+                            b_np, a_np = np_before[prev_i], np_after[prev_i]
+                            if b_np is not None and a_np is not None:
+                                if g % 2 == 1:
+                                    # After odd game (1, 3, 5, 7, 9, 11): players ALWAYS change ends!
+                                    bnd += 5.0 if b_np != a_np else -2.5
+                                else:
+                                    # After even game (2, 4, 6, 8, 10): players stay at the SAME end!
+                                    bnd += 2.5 if b_np == a_np else -4.0
 
-                    for i in iter_i:
-                        seg = pt_pref[i] - pt_pref[prev_i]
-                        # Penalize internal near_pair flips inside a single regular game (end swaps happen at boundaries!).
-                        if not is_tb_unit and i > prev_i + 1:
-                            int_flips = flip_pref[i] - flip_pref[prev_i + 1]
-                            seg -= 3.5 * int_flips
-                        # Serve-side parity: regular game starts on Right ('R'), alternating R/L/R/L.
-                        if not is_tb_unit:
-                            par_sc = 0.0
-                            for k in range(prev_i, i):
-                                sd = obs_side[k]
-                                if sd in ('R', 'L'):
-                                    par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
-                            seg += par_sc
-                        # Mild regular game-length prior centered around ~6.5 points to break exact ties cleanly.
-                        if not is_tb_unit:
-                            L = i - prev_i
-                            seg -= 0.04 * abs(L - 6.5)
-                        cand_val = base_dp + bnd + seg
-                        if cand_val > dp[g + 1][i]:
-                            dp[g + 1][i] = cand_val
-                            prv[g + 1][i] = prev_i
+                        i_lo = max(prev_i + min_l, lo_prev + min_l)
+                        i_hi = min(prev_i + max_l, hi_i)
+                        if g == n_games - 1:
+                            if prev_i + min_l <= N <= prev_i + max_l:
+                                iter_i = (N,)
+                            else:
+                                continue
+                        else:
+                            iter_i = range(i_lo, i_hi + 1)
 
-            if dp[n_games][N] > NEG * 0.5 and (best_total is None or dp[n_games][N] > best_total):
-                # Backtrack game boundaries.
-                bounds = []
-                cur_i = N
-                for g in range(n_games, 0, -1):
-                    p_i = prv[g][cur_i]
-                    bounds.append((p_i, cur_i))
-                    cur_i = p_i
-                bounds.reverse()
-                best_total = dp[n_games][N]
-                best_choice = (cyc, bounds)
+                        for i in iter_i:
+                            seg = pt_pref[i] - pt_pref[prev_i]
+                            # Penalize internal near_pair flips inside a single regular game (end swaps happen at boundaries!).
+                            if not is_tb_unit and i > prev_i + 1:
+                                int_flips = flip_pref[i] - flip_pref[prev_i + 1]
+                                seg -= 3.5 * int_flips
+                            # Serve-side parity: regular game starts on Right ('R'), alternating R/L/R/L.
+                            if not is_tb_unit:
+                                par_sc = 0.0
+                                for k in range(prev_i, i):
+                                    sd = obs_side[k]
+                                    if sd in ('R', 'L'):
+                                        par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
+                                seg += par_sc
+                            # Mild regular game-length prior centered around ~6.5 points to break exact ties cleanly.
+                            if not is_tb_unit:
+                                L = i - prev_i
+                                seg -= 0.04 * abs(L - 6.5)
+                            cand_val = base_dp + bnd + seg
+                            if cand_val > dp[g + 1][i]:
+                                dp[g + 1][i] = cand_val
+                                prv[g + 1][i] = prev_i
+
+                if dp[n_games][N] > NEG * 0.5 and (best_total is None or dp[n_games][N] > best_total):
+                    # Backtrack game boundaries.
+                    bounds = []
+                    cur_i = N
+                    for g in range(n_games, 0, -1):
+                        p_i = prv[g][cur_i]
+                        bounds.append((p_i, cur_i))
+                        cur_i = p_i
+                    bounds.reverse()
+                    best_total = dp[n_games][N]
+                    best_choice = (cyc, bounds)
 
         if best_choice is None:
             all_ok = False
