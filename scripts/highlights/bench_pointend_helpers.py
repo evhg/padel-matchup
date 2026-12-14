@@ -60,8 +60,10 @@ GEMINI_PRICE_PER_M = {
 JSON_SUFFIX = (
     '\nCall touch="net" ONLY when you clearly see the ball hit the net and rebound back into the hitter\'s half '
     'or visibly shake the net tape; if you do not clearly see a net rebound, do NOT guess "net" (set sure="low").'
-    '\nReturn ONLY a single JSON object with keys: last ("near"|"far"|"unsure"), '
-    'touch ("net"|"wall_direct"|"floor_out"|"floor_in"|"player"|"unsure"), '
+    '\nIf NO real point is played in the clip (empty court, players walking/stretching between points, net handshake '
+    'or chat, no rally), return last="none", touch="no_play", returned=null, sure="high" or "medium".'
+    '\nReturn ONLY a single JSON object with keys: last ("near"|"far"|"none"|"unsure"), '
+    'touch ("net"|"wall_direct"|"floor_out"|"floor_in"|"player"|"no_play"|"unsure"), '
     'returned (true|false|null), last_hit_t (number|null), sure ("low"|"medium"|"high"), why (string).'
 )
 

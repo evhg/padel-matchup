@@ -73,12 +73,17 @@ def score_model_answer(parsed, near_pair='A', allow_low_sure=False):
     sure = str(parsed.get('sure') or 'low').lower()
     if sure not in _SURE_CONF:
         sure = 'low'
+    last_raw = str(parsed.get('last') or '').strip().lower()
     last_team = map_side_to_team(parsed.get('last'), near_pair=near_pair)
     touch = parsed.get('touch')
+    touch_l = str(touch or '').strip().lower()
     returned = parsed.get('returned') if isinstance(parsed.get('returned'), bool) else None
     why = str(parsed.get('why') or '').strip()
+    is_no_play = (touch_l == 'no_play' or last_raw == 'none' or bool(parsed.get('no_play'))) and (sure in ('high', 'medium') or allow_low_sure)
 
-    if sure == 'low' and not allow_low_sure:
+    if is_no_play:
+        call = 'unsure'
+    elif sure == 'low' and not allow_low_sure:
         call = 'unsure'
     else:
         decided = point_end.decide(last_team, touch, returned)
@@ -89,10 +94,11 @@ def score_model_answer(parsed, near_pair='A', allow_low_sure=False):
         'winner': call if call in ('A', 'B') else None,
         'confidence': _SURE_CONF[sure] if call in ('A', 'B') else 0.0,
         'last_team': last_team,
-        'first_touch': touch if touch in point_end.TOUCHES else None,
+        'first_touch': 'no_play' if is_no_play else (touch if touch in point_end.TOUCHES else None),
         'returned': returned,
         'sure': sure,
         'why': why,
+        'no_play': is_no_play,
     }
 
 
@@ -256,6 +262,7 @@ def to_escalate_row(job, gres):
         'last_team': (gres or {}).get('last_team'),
         'sure': (gres or {}).get('sure'),
         'why': (gres or {}).get('why'),
+        'no_play': bool((gres or {}).get('no_play')),
         'failures': [{'provider': 'gemini', 'error': err}] if err else None,
     }
 

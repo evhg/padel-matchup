@@ -444,5 +444,29 @@ merged_np = escalate.merge_escalations(base_np, fused_np['rows'])
 ok(merged_np['dropped_no_play'] == 2 and len(merged_np['points']) == 2, merged_np)
 ok([p['serve_t'] for p in merged_np['points']] == [4100.0, 5000.0], merged_np['points'])
 
+# 19. Step AH15b-c simulation proof: on 5+ point weak games, ALL `unsure` points (unsure decider, then unsure
+#     non-deciders) rank strictly ahead of re-confirming an already-decided Gemini `high`/`medium` point.
+g6_engine = {
+    'ok': True,
+    'points': [
+        {'serve_t': 10.0, 'dead_t': 15.0, 'set': 2, 'before': {'games': [2, 2]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 2.21},
+        {'serve_t': 20.0, 'dead_t': 25.0, 'set': 2, 'before': {'games': [2, 2]}, 'won': 0, 'read': None, 'confidence': None, 'game_margin': 2.21},
+        {'serve_t': 30.0, 'dead_t': 35.0, 'set': 2, 'before': {'games': [2, 2]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 2.21},
+        {'serve_t': 40.0, 'dead_t': 45.0, 'set': 2, 'before': {'games': [2, 2]}, 'won': 0, 'read': None, 'confidence': None, 'game_margin': 2.21},
+        {'serve_t': 50.0, 'dead_t': 55.0, 'set': 2, 'before': {'games': [2, 2]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 2.21},
+    ],
+    'locks': [],
+}
+g6_gem = [
+    {'serve_t': 10.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear bounce'},
+    {'serve_t': 20.0, 'winner': None, 'confidence': None, 'sure': 'low', 'provider': 'gemini', 'why': 'far'},
+    {'serve_t': 30.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear net'},
+    {'serve_t': 40.0, 'winner': None, 'confidence': None, 'sure': 'low', 'provider': 'gemini', 'why': 'far'},
+    {'serve_t': 50.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear glass'},
+]
+g6_plan = escalate.plan_hybrid_verify_wave(g6_engine, g6_gem, budget_usd=1.00, cost_per_point=0.35, max_per_game=2)
+ok([c['serve_t'] for c in g6_plan['selected']] == [40.0, 20.0], f'expected unsure points [40.0, 20.0] ahead of decided Gemini-high decider 50.0: {g6_plan["selected"]}')
+
 print(f'ok {checks} checks')
+
 

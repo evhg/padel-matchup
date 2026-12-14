@@ -179,6 +179,7 @@ def run_pass1_folder(
         'dry': not write_outputs,
         'rallies': len(rallies),
         'dropped_empty_court': act['dropped_empty'],
+        'dropped_net_huddle': act.get('dropped_net_huddle', 0),
         'dropped_isolated_break': iso['dropped_isolated'],
         'start_t': eff_start,
         'start_t_source': start_source,

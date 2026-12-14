@@ -104,4 +104,13 @@ with tempfile.TemporaryDirectory() as d:
 # Provider-aware default cost: Anthropic direct ($0.36) when ANTHROPIC_API_KEY is set, else Roteo ($0.058).
 ok(escalate.default_cost_per_point({'ANTHROPIC_API_KEY': 'k', 'ROTEO_API_KEY': 'r'}) == escalate.ANTHROPIC_ESCALATE_COST_USD, 'Anthropic direct cost')
 ok(escalate.default_cost_per_point({'ROTEO_API_KEY': 'r'}) == escalate.ROTEO_ESCALATE_COST_USD, 'Roteo fallback cost')
+
+# Structured Opus no_play flows cleanly from row_of -> combine_independent_reads -> merge_escalations (dropped_no_play).
+r_np = er.row_of(J, read('none', 'no_play', None, 'high', 0.14), decide)
+ok(r_np['no_play'] is True and r_np['winner'] is None and r_np['first_touch'] == 'no_play', r_np)
+comb_np = escalate.combine_independent_reads([], [r_np])
+ok(comb_np['no_play_verified'] == 1, comb_np)
+m_np = escalate.merge_escalations(ROWS, comb_np['rows'])
+ok(m_np['dropped_no_play'] == 1 and len(m_np['points']) == len(ROWS) - 1, m_np)
 print(f'ok {checks} checks')
+

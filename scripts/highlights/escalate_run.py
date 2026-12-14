@@ -65,8 +65,16 @@ def row_of(job, read, decide):
            'provider': (read or {}).get('provider'), 'failures': (read or {}).get('failures') or None,
            'sure': ans.get('sure'), 'why': ans.get('why')}
     if not ans: return dict(out, failed=bool((read or {}).get('failures')))
+    last_raw = str(ans.get('last') or '').strip().lower()
+    touch_raw = str(ans.get('touch') or '').strip().lower()
+    is_no_play = (touch_raw == 'no_play' or last_raw == 'none' or bool(ans.get('no_play'))) and (
+        ans.get('sure') in CONFIDENCE or (touch_raw == 'no_play' and last_raw == 'none')
+    )
     last = {'near': job['near_pair'], 'far': {'A': 'B', 'B': 'A'}[job['near_pair']]}.get(ans.get('last'))
     out.update(first_touch=ans.get('touch'), returned=ans.get('returned'), last_team=last, model=(read or {}).get('model'))
+    if is_no_play:
+        out['no_play'] = True
+        return out
     if ans.get('sure') not in CONFIDENCE or last is None: return out
     w = decide(last, ans.get('touch'), ans.get('returned'))
     if w in _PAIRS: out.update(winner=_PAIRS.index(w), rules_winner=_PAIRS.index(w), confidence=CONFIDENCE[ans['sure']])       # 0 / 1: score_engine.py reads it
