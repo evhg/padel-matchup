@@ -134,19 +134,43 @@ describe("the full reel's plan of a whole film", () => {
     }
   });
 
-  it("writes all post-warmup rallies with serve_t/dead_t when --rallies is passed", () => {
+  it("writes all post-warmup rallies with serve_t/dead_t when --rallies is passed, plus --hits and --rallies-mode score", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "film-rallies-"));
     try {
       const m = RF.synthMatch(900, 16000, 7);
       writeFileSync(path.join(dir, "s.raw"), Buffer.from(m.mono.buffer));
       const ralPath = path.join(dir, "rallies.json");
-      execFileSync("node", ["scripts/highlights/film_plan.js", path.join(dir, "s.raw"), "16000", path.join(dir, "plan.json"), "longest", "--rallies", ralPath]);
+      const hitsPath = path.join(dir, "hits.json");
+      execFileSync("node", [
+        "scripts/highlights/film_plan.js",
+        path.join(dir, "s.raw"),
+        "16000",
+        path.join(dir, "plan.json"),
+        "longest",
+        "--rallies",
+        ralPath,
+        "--rallies-mode",
+        "score",
+        "--hits",
+        hitsPath,
+      ]);
       const got = JSON.parse(readFileSync(path.join(dir, "plan.json"), "utf8")) as { plan: string; rallies: number; warmup: number; stretches: [number, number][] };
-      const ral = JSON.parse(readFileSync(ralPath, "utf8")) as { warmup: number; rallies: { serve_t: number; dead_t: number; len: number }[] };
+      const ral = JSON.parse(readFileSync(ralPath, "utf8")) as { mode: string; warmup: number; rallies: { serve_t: number; dead_t: number; len: number }[] };
+      const hd = JSON.parse(readFileSync(hitsPath, "utf8")) as {
+        prep: { p99: number; p999: number };
+        sweep: Record<string, { hits: number; rallies_post_warmup: number }>;
+        hits_default: { t: number; s: number }[];
+        hits_score: { t: number; s: number }[];
+      };
       expect(got.plan).toBe("longest");
+      expect(ral.mode).toBe("score");
       expect(ral.warmup).toBe(got.warmup);
+      expect(ral.rallies.length).toBe(hd.sweep.score.rallies_post_warmup);
       expect(ral.rallies.length).toBeGreaterThan(20);
-      expect(ral.rallies.length).toBeLessThanOrEqual(got.rallies);
+      expect(hd.prep.p999).toBeGreaterThanOrEqual(hd.prep.p99);
+      expect(hd.sweep.score.hits).toBeGreaterThanOrEqual(hd.sweep.default.hits);
+      expect(hd.hits_score.length).toBe(hd.sweep.score.hits);
+      expect(hd.hits_default.length).toBe(hd.sweep.default.hits);
       for (const r of ral.rallies) {
         expect(r.dead_t).toBeGreaterThan(r.serve_t);
         expect(r.len).toBeGreaterThan(0);
