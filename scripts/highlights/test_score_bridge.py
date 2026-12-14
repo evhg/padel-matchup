@@ -536,4 +536,32 @@ sc_mrg = {
 picked_mrg = sb.select_scored_stretches({'points': sc_mrg['points']}, sc_mrg, max_clips=2)
 check(len(picked_mrg) == 2 and all(a >= 190.0 for a, _ in picked_mrg), f'50s merged span must be demoted below clean 18s/14s rallies: {picked_mrg}')
 
+# 26. Unfinished final set (e.g. 6-3 4-5): final game 4-4 -> 4-5 must keep sets=[1, 0] (NOT falsely increment to [1, 1]!),
+#     while a completed final set (5-3 -> 6-3) still increments sets to [1, 0].
+eng_unf = {
+    'ok': True,
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'final': '6-3 4-5',
+    'points': [
+        {'serve_t': 5000.0 + i * 15.0, 'dead_t': 5008.0 + i * 15.0, 'set': 2, 'won': 1, 'confidence': 0.95,
+         'before': {'serving': 'Cy', 'sets': [1, 0], 'games': [4, 4]}}
+        for i in range(4)
+    ],
+}
+rows_unf = sb.build_score_rows(eng_unf)
+check(rows_unf['points'][-1]['after']['sets'] == [1, 0] and rows_unf['points'][-1]['after']['games'] == [4, 5], rows_unf['points'][-1])
+eng_fin = {
+    'ok': True,
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'final': '6-3',
+    'points': [
+        {'serve_t': 2000.0 + i * 15.0, 'dead_t': 2008.0 + i * 15.0, 'set': 1, 'won': 0, 'confidence': 0.95,
+         'before': {'serving': 'Ana', 'sets': [0, 0], 'games': [5, 3]}}
+        for i in range(4)
+    ],
+}
+rows_fin = sb.build_score_rows(eng_fin)
+check(rows_fin['points'][-1]['after']['sets'] == [1, 0] and rows_fin['points'][-1]['after']['games'] == [6, 3], rows_fin['points'][-1])
+
 print('ok', CHECKS, 'checks')
+
