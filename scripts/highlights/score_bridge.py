@@ -180,9 +180,13 @@ def build_score_rows(engine, fixed_min_conf=1.0):
                     en = {'serving': None, 'sets': list(nxt['sets']), 'games': list(nxt['games']), 'points': ['0', '0']}
                 else:
                     s2 = list(b['sets'])
-                    s2[winner] += 1
                     g2 = list(b['games'])
                     g2[winner] += 1
+                    # Increment sets ONLY when this final game actually completes a set (6-0..6-4, 7-5, 7-6 TB),
+                    # never on an unfinished timed set like 4-5 in "6-3 4-5".
+                    set_done = tb or (g2[winner] >= 6 and (g2[winner] - g2[1 - winner] >= 2 or g2[winner] >= 7))
+                    if set_done:
+                        s2[winner] += 1
                     en = {'serving': None, 'sets': s2, 'games': g2}
                     if tb and len(aft) == 1 and 'points' in st:
                         ca, cb = next(iter(aft))
