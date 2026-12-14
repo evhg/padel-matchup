@@ -2627,9 +2627,23 @@ linked and four have an email address.
                               end swap only cost `-1.5`! Fixed in `pass1_extract.py`: cropped-receiver far-serve detection
                               (`n_net == 0 and n_back >= 1`), strict `-6.0` even-game end-swap penalty (keeping soft `-1.5`
                               only for skipped odd swaps), and calibrated `-6.5` `L=3` penalty.
-                         - **Next (Step AH24, `$0` API, zero Modal):** test blind `pass1_runner.py` with the fixed pose +
-                           even-swap lock on `IMG_7788.MOV`, plus check the `$0` ceiling using the exact eye-checked Set 2
-                           borders (no manual winners) to see exact `sure_games` & stretches unlocked by the `$18.00` caches!
+                         - **Step AH24 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           1. `near_pose_end` is now completely balanced (**`far 50, near 44, none 39`**, skew eliminated!).
+                           2. Best blind multi-set result so far (`refined 1.0`): **`5/18` sure games**, **`4` clean
+                              multi-set stretches (`1` Set 1 + `3` Set 2)**: `[2634.5–2650.3]` (Set 1 set point),
+                              `[2981.8–3007.0]`, `[3155.4–3175.5]`, `[5054.1–5071.0]`. Added `ensure_scorable_boundaries`
+                              so dropping a `no_play` point from a 3-point game never leaves an unscorable 2-point game.
+                           3. With eye-checked Set 2 borders (AH24b, zero manual winners): **`5` clean multi-set stretches
+                              (`1` Set 1 + `4` Set 2)** — and Set 2 `G2` (`5/0/0`) is **`2.85` (only `0.09` below `2.94`!)**
+                              between sure `G1 (3.80 ✓)` and `G3 (3.46 ✓)` (lifted the instant Set 2 `G7 (0.32)` moves
+                              `+0.10`, unlocking `G1+G2+G3` prefix -> `7–8` stretches!). Set 1 `G8` still held `22` pts
+                              because shifted social end-swap parity hit `-6.0` on even borders (relaxed to `+1.0` when
+                              `has_pose_signal` is True while preserving `+5.0` odd preference and `-6.0` mid-game flip).
+                         - **Next (Step AH25, `$0` API, zero Modal):** test blind `ensure_scorable_boundaries` + relaxed
+                           even-swap on `IMG_7788.MOV`, run the `$0` 4-frame near-half eye check on Set 1 `G1–G8`
+                           (`690–2480 s`), recount full-match ceiling with exact Set 1 + Set 2 borders, AND simulate
+                           `1–2` surgical Opus reads (`<= $0.75` of the `$2.00` left, e.g. Set 2 `G7`) to cross `>= 6–8`
+                           clean multi-set stretches!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
