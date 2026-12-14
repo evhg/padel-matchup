@@ -352,4 +352,20 @@ for r in dp_n3['points']:
     n3_games[-1].append(r)
 check(min(len(gm) for gm in n3_games) >= 4, f'same-end noise must never create a 3-point game: {[len(gm) for gm in n3_games]}')
 
+# 15. Trimmed warm-up dead_t (film_plan.js trimTrailingHits) + >=40s break before Game 1 (reproducing Step AH14a's
+#     578.1 / 619.7 -> 692.28 regression) must still land on exact Game 1 start, not 2 warm-up rallies early!
+trim_warm = []
+t_tw = 184.0
+for k in range(14):
+    trim_warm.append({'serve_t': t_tw, 'dead_t': t_tw + 5.0, 'end': t_tw + 11.5})
+    t_tw += 11.5 + 6.5
+# Two trailing warm-up rallies with shortened dead_t followed by a 60s break to Game 1 (578.1 / 619.7 -> 692.28 shape).
+trim_warm.append({'serve_t': 578.1, 'dead_t': 584.0, 'end': 595.0})
+trim_warm.append({'serve_t': 619.7, 'dead_t': 625.0, 'end': 635.0})
+t_g1 = 692.28
+for k in range(70):
+    trim_warm.append({'serve_t': t_g1 + k * 25.0, 'dead_t': t_g1 + k * 25.0 + 11.0, 'end': t_g1 + k * 25.0 + 11.0})
+det_tw = pe.detect_match_start(trim_warm, score='6-3 4-5')
+check(det_tw['reason'] == 'warmup_transition' and det_tw['dropped_warmup'] == 16 and abs(det_tw['start_t'] - 692.28) < 0.05, det_tw)
+
 print('ok', CHECKS, 'checks')

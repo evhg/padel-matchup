@@ -954,14 +954,12 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
     if n < 12:
         return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'too_few_rallies'}
 
-    durs = [
-        max(0.0, float(p['dead_t']) - float(p['serve_t'])) if p.get('dead_t') is not None else 0.0
-        for p in pts
-    ]
-    gaps = [
-        max(0.0, float(pts[i + 1]['serve_t']) - float(pts[i].get('dead_t') or pts[i]['serve_t']))
-        for i in range(n - 1)
-    ]
+    def _raw_end(p):
+        st = float(p['serve_t'])
+        return max(st, float(p.get('dead_t') or st), float(p.get('end') or st))
+
+    durs = [max(0.0, _raw_end(p) - float(p['serve_t'])) for p in pts]
+    gaps = [max(0.0, float(pts[i + 1]['serve_t']) - _raw_end(pts[i])) for i in range(n - 1)]
 
     # Early check: require a genuine short-gap warm-up cadence somewhere in the opening stretch (median gap <= 8.0 s).
     open_k = min(8, n - 1)
@@ -998,10 +996,12 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
         if pre_med > 8.0:
             continue
 
-        # Forward match-play cadence: don't trigger on a trailing warm-up rally right before the break to Game 1.
+        # Forward match-play cadence: don't trigger on trailing warm-up rallies sitting right before the break to Game 1.
         if gaps[i] < 9.0:
             continue
         if gaps[i] >= 25.0 and gaps[i - 1] <= 9.0:
+            continue
+        if any(gaps[k] >= 40.0 for k in range(i, min(n - 1, i + 3))):
             continue
         fwd6 = gaps[i: min(n - 1, i + 6)]
         fwd12 = gaps[i: min(n - 1, i + 12)]
