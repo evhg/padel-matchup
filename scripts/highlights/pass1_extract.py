@@ -483,14 +483,16 @@ def recover_unseen_from_runs(rows, engine=None, runs=None, min_s=2.0, max_s=60.0
 
 
 def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_players=2, pad_s=1.5):
-    """Drop false sound rallies on an empty court, one-sided walk-through, or net handshake/chat using `ident.json`.
+    """Drop false sound rallies on an empty court or net handshake/chat using `ident.json`.
 
     - Uses core frames inside `[serve_t, dead_t]` when at least 2 timestamps fall inside the span (falling back to
       `[serve_t - pad_s, dead_t + pad_s]` for sparse fixtures), preventing edge walk-offs from rescuing an empty court.
-    - When `ident` sees both halves across the film, requires at least one frame with BOTH halves occupied (`near` and
-      `far`) and at least 25% of evaluated frames having `>= min_players` on-court players (kills nearby-court audio).
-    - Drops net huddles / end-of-set racket taps / post-match net chats where `>= 3` active frames occur and `>= 75%`
-      of active frames have EVERY visible player bunched at `depth == 'net'` (no player in `mid`/`back`).
+    - Glare-safe active check: keeps any rally with `>= min_players` on-court players in at least 25% of evaluated
+      frames — even when only the near pair is visible (outdoor far-glass glare often hides far players in `ident.json`).
+    - Tail net-huddle check: across the last 60% of `[serve_t, dead_t]`, when `>= 3` active frames occur and `>= 75%`
+      of those tail active frames show BOTH halves (`near` and `far`) with EVERY visible player bunched at `depth == 'net'`
+      (e.g. walking to the net for end-of-set racket taps or post-match net chat), drops the rally. Requiring both halves
+      prevents dropping a real near-at-net volley rally when glare hides the far defenders.
     When `ident` has fewer than 10 total sightings (e.g. sparse unit fixtures), returns all rallies untouched. Pure.
     """
     rlist = list(rallies or [])
@@ -502,23 +504,15 @@ def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_p
     if not times:
         return {'rallies': rlist, 'dropped_empty': 0, 'dropped_net_huddle': 0}
 
-    # Pre-classify each timestamp once so we know whether this camera sees both halves globally.
     classified_by_t = {}
-    has_near_globally = False
-    has_far_globally = False
     for t in times:
         items = []
         for s in by_t[t]:
             cl = classify_box(s.get('box'), court=c, height=height)
             if cl is None:
                 continue
-            if cl['zone'] == 'near':
-                has_near_globally = True
-            elif cl['zone'] == 'far':
-                has_far_globally = True
             items.append((s.get('id'), cl))
         classified_by_t[t] = items
-    require_both_halves = has_near_globally and has_far_globally
 
     import bisect
     kept = []
@@ -532,6 +526,7 @@ def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_p
         st_f = float(st)
         dt = r.get('dead_t')
         dt_f = float(dt) if dt is not None and float(dt) > st_f else st_f + 4.0
+        tail_start = st_f + 0.40 * (dt_f - st_f)
 
         core_lo = bisect.bisect_left(times, st_f)
         core_hi = bisect.bisect_right(times, dt_f)
@@ -545,10 +540,11 @@ def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_p
         seen_ids = set()
         max_anon = 0
         active_frames = 0
-        both_halves_frames = 0
-        all_net_frames = 0
+        tail_active_frames = 0
+        tail_both_net_frames = 0
         for idx in range(lo_i, hi_i):
-            items = classified_by_t[times[idx]]
+            t_cur = times[idx]
+            items = classified_by_t[t_cur]
             frame_ids = set()
             anon_f = 0
             has_n = False
@@ -570,10 +566,10 @@ def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_p
             n_frame = len(frame_ids) + anon_f
             if n_frame >= int(min_players):
                 active_frames += 1
-                if depths and all(d == 'net' for d in depths):
-                    all_net_frames += 1
-            if has_n and has_f:
-                both_halves_frames += 1
+                if t_cur >= tail_start:
+                    tail_active_frames += 1
+                    if has_n and has_f and depths and all(d == 'net' for d in depths):
+                        tail_both_net_frames += 1
 
         n_seen = max(len(seen_ids), max_anon)
         if n_seen < int(min_players):
@@ -582,10 +578,7 @@ def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_p
         if n_frames >= 3 and active_frames < max(1, math.ceil(0.25 * n_frames)):
             dropped_empty += 1
             continue
-        if require_both_halves and n_frames >= 2 and both_halves_frames == 0:
-            dropped_empty += 1
-            continue
-        if active_frames >= 3 and (all_net_frames / active_frames) >= 0.75:
+        if tail_active_frames >= 3 and (tail_both_net_frames / tail_active_frames) >= 0.75:
             dropped_net_huddle += 1
             continue
         kept.append(r)
