@@ -1009,10 +1009,16 @@ def plan_hybrid_verify_wave(
             else:
                 rank, why_tag = 3, 'gemini_unsure_decider' if is_last else 'gemini_unsure_fill'
             supports_winner = (gw is not None and info['winner'] in (0, 1) and gw == info['winner'])
+            opposes_winner = (gw is not None and info['winner'] in (0, 1) and gw != info['winner'])
+            # Never waste paid Opus verification confirming a non-decider point Gemini ALREADY gave to the game loser:
+            # confirming a loser point lowers the game's margin (proven on Set 2 G3 t=3451.2 in Step AH15b: 1.88 -> 0.94).
+            # Keep opposes_winner ONLY on the decider (last point), which MUST belong to the game winner.
+            if opposes_winner and not is_last:
+                continue
             if len(rows_g) >= 5:
                 # On 5+ point games, ONLY the last point (decider) is mathematically un-bypassable (winning Point 1
                 # of a 5-point game adds +0.00 game_margin because the opponent can still win 4-1). Verify the
-                # decider first, then points that reinforce the game winner (never wasting Opus on a loser's point).
+                # decider first, then winner-supporting Gemini points, then unsure points.
                 if is_last and gw is not None:
                     lev = 0
                 elif is_last:
@@ -1022,8 +1028,8 @@ def plan_hybrid_verify_wave(
                 else:
                     lev = 3
             else:
-                # On 4-point (4-0) games every point is equally un-bypassable: pick highest-confidence Gemini read first.
-                lev = 0
+                # On 4-point (4-0) games every point is equally un-bypassable: pick highest-confidence winner read first.
+                lev = 0 if (supports_winner or is_last) else 1
             q.append({
                 'serve_t': round(st_f, 3),
                 'dead_t': row.get('dead_t'),
