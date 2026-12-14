@@ -65,6 +65,7 @@ def run_pass1_folder(
     modal_compute_usd=p1.DEFAULT_COMPUTE_USD,
     hl_dir=None,
     python=None,
+    start_t=None,
 ):
     """Run zero-API Pass 1 extraction, signal fusion, `score_engine.py`, and Option 2C planning on `work_dir`."""
     hl = hl_dir or os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +78,9 @@ def run_pass1_folder(
     court = runner._read_json(os.path.join(work_dir, 'court.json'))
     flight = runner._read_json(os.path.join(work_dir, 'flight.json'))
     match = runner._read_json(os.path.join(work_dir, 'match.json'))
+    eff_start = float(start_t) if start_t is not None else float((match or {}).get('start_t') or 0.0)
+    if eff_start > 0.0:
+        rallies = [r for r in rallies if float(r['serve_t']) >= eff_start - 2.0]
 
     serve_cands = pe.extract_serve_candidates(rallies, ident, court=court, match=match) if (rallies and ident) else []
     after_moves = pe.extract_after_moves(rallies, ident, court=court) if (rallies and ident) else []
@@ -128,6 +132,7 @@ def run_pass1_folder(
     return {
         'dry': not write_outputs,
         'rallies': len(rallies),
+        'start_t': eff_start,
         'reader_stats': built['stats'],
         'filled_dead_t': bf['filled_dead_t'],
         'servers_filled': sm['filled'],
@@ -141,6 +146,7 @@ def _main(argv=None):
     ap = argparse.ArgumentParser(description='Run zero-API Pass 1 extraction + score_engine + Option 2C plan.')
     ap.add_argument('work_dir')
     ap.add_argument('--score', default='')
+    ap.add_argument('--start-t', type=float, default=None)
     ap.add_argument('--budget', type=float, default=2.00)
     ap.add_argument('--compute', type=float, default=p1.DEFAULT_COMPUTE_USD)
     ap.add_argument('--write', action='store_true')
@@ -151,6 +157,7 @@ def _main(argv=None):
         write_outputs=args.write,
         budget_usd=args.budget,
         modal_compute_usd=args.compute,
+        start_t=args.start_t,
     )
     print(json.dumps(res, indent=2))
     return 0

@@ -110,6 +110,28 @@ function pickLongest(rallies, seconds, warm) {
   return pickStretches([taken.map(({ start, end }) => ({ start, end }))], WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS);
 }
 
+/** Full-match point-counting presets beside RF.DEFAULTS (highlight-only).
+ *  RF.DEFAULTS uses floor = 0.42 * p999 and minHits = 4, which drops short 2-3 hit points and quiet far-side
+ *  rallies whenever a single loud smash or laugh spikes p999. `score` (`local_p99`) uses p99 instead of p999,
+ *  sensitivity 7.5, minHits 2, and maxGap 3.6 s (covering high padel lobs).
+ */
+const SCORE_PRESETS = {
+  default: { params: null, useP99: false },
+  sensitive: { params: { sensitivity: 7.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.5 }, useP99: false },
+  score: { params: { sensitivity: 7.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.5 }, useP99: true },
+  local: { params: { sensitivity: 8.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.45 }, useP99: true },
+};
+
+function pickAndGroup(RF, prep, env, presetName) {
+  const spec = SCORE_PRESETS[presetName] || SCORE_PRESETS.default;
+  const params = spec.params ? { ...RF.DEFAULTS, ...spec.params } : RF.DEFAULTS;
+  const pUse = spec.useP99 && prep.p99 > 0 ? { ...prep, ref: prep.p99 } : prep;
+  const picked = RF.pickHits(pUse, params);
+  const rallies = RF.groupRallies(picked.hits, pUse, env, params);
+  const bounds = rallies.map((r) => { const b = RF.pointBounds(r, picked.hits); return { start: r.start, end: r.end, first: b.firstHit, last: b.lastHit, hits: (r.hits || []).length }; });
+  return { picked, rallies, bounds, params };
+}
+
 /** All post-warmup rally spans formatted for `pass1_runner.py` (`rallies.json`). Pure. */
 function ralliesExport(bounds, seconds, warm) {
   const ignoreFrom = seconds > 300 ? seconds - END_IGNORE : Infinity;
@@ -125,32 +147,77 @@ function longestOf(chunks, rate, seconds, sink) {
   const env = new RF.Envelope(rate, seconds);
   for (const x of chunks) env.push(x);
   const prep = RF.prepare(env);
-  const { hits } = RF.pickHits(prep, RF.DEFAULTS);
-  const rallies = RF.groupRallies(hits, prep, env, RF.DEFAULTS);
-  const warm = afterWarmup(rallies, seconds);
-  const bounds = rallies.map((r) => { const b = RF.pointBounds(r, hits); return { start: r.start, end: r.end, first: b.firstHit, last: b.lastHit }; });
-  const stretches = pickLongest(bounds, seconds, warm);
+  const def = pickAndGroup(RF, prep, env, 'default');
+  const warm = afterWarmup(def.rallies, seconds);
+  const stretches = pickLongest(def.bounds, seconds, warm);
   const r3 = (x) => Math.round(x * 1000) / 1000;
   if (sink && typeof sink === 'object') {
-    sink.rallies = { seconds: r3(seconds), rate, hits: hits.length, warmup: warm, rallies: ralliesExport(bounds, seconds, warm) };
+    const mode = sink.ralliesMode && SCORE_PRESETS[sink.ralliesMode] ? sink.ralliesMode : 'default';
+    const chosen = mode === 'default' ? def : pickAndGroup(RF, prep, env, mode);
+    sink.rallies = {
+      seconds: r3(seconds),
+      rate,
+      mode,
+      hits: chosen.picked.hits.length,
+      warmup: warm,
+      rallies: ralliesExport(chosen.bounds, seconds, warm),
+    };
+    if (sink.wantHits) {
+      const sweep = {};
+      const byMode = { default: def };
+      for (const name of Object.keys(SCORE_PRESETS)) {
+        const res = byMode[name] || pickAndGroup(RF, prep, env, name);
+        byMode[name] = res;
+        const exp = ralliesExport(res.bounds, seconds, warm);
+        sweep[name] = {
+          hits: res.picked.hits.length,
+          floor: Number(res.picked.floor.toPrecision(4)),
+          k: Number(res.picked.k.toPrecision(4)),
+          rallies_total: res.rallies.length,
+          rallies_post_warmup: exp.length,
+        };
+      }
+      sink.hits = {
+        seconds: r3(seconds),
+        rate,
+        warmup: warm,
+        prep: {
+          p50: Number(prep.p50.toPrecision(4)),
+          p99: Number(prep.p99.toPrecision(4)),
+          p999: Number(prep.p999.toPrecision(4)),
+          ref: Number(prep.ref.toPrecision(4)),
+          fullMedian: Number(prep.fullMedian.toPrecision(4)),
+          candidates: prep.candF.length,
+        },
+        sweep,
+        hits_default: def.picked.hits.map((h) => ({ t: r3(h.t), s: Number(h.s.toPrecision(4)) })),
+        hits_score: byMode.score.picked.hits.map((h) => ({ t: r3(h.t), s: Number(h.s.toPrecision(4)) })),
+      };
+    }
   }
-  return { seconds: r3(seconds), rate, hits: hits.length, rallies: rallies.length, warmup: warm, plan: 'longest', stretches: stretches.map((s) => [r3(s.start), r3(s.end)]) };
+  return { seconds: r3(seconds), rate, hits: def.picked.hits.length, rallies: def.rallies.length, warmup: warm, plan: 'longest', stretches: stretches.map((s) => [r3(s.start), r3(s.end)]) };
 }
 
 function main() {
   const args = process.argv.slice(2);
   let ralliesOut = null;
+  let hitsOut = null;
+  let ralliesMode = 'default';
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--rallies' && i + 1 < args.length) {
       ralliesOut = args[++i];
+    } else if (args[i] === '--hits' && i + 1 < args.length) {
+      hitsOut = args[++i];
+    } else if (args[i] === '--rallies-mode' && i + 1 < args.length) {
+      ralliesMode = args[++i];
     } else {
       pos.push(args[i]);
     }
   }
   const [raw, rate, out, how] = pos;
   const sr = Number(rate);
-  if (!raw || !out || !(sr > 0)) throw new Error('usage: node film_plan.js <mono f32le raw> <rate> <out.json> [longest] [--rallies <rallies.json>]');
+  if (!raw || !out || !(sr > 0)) throw new Error('usage: node film_plan.js <mono f32le raw> <rate> <out.json> [longest] [--rallies <rallies.json>] [--rallies-mode default|score|local] [--hits <hits.json>]');
   const size = fs.statSync(raw).size;
   const fd = fs.openSync(raw, 'r');
   const CH = sr * 30 * 4;
@@ -163,14 +230,17 @@ function main() {
       pos += n;
     }
   })();
-  const sink = ralliesOut ? {} : null;
-  const plan = (how === 'longest' || ralliesOut ? longestOf : planOf)(chunks, sr, size / 4 / sr, sink);
+  const sink = (ralliesOut || hitsOut) ? { ralliesMode, wantHits: Boolean(hitsOut) } : null;
+  const plan = (how === 'longest' || sink ? longestOf : planOf)(chunks, sr, size / 4 / sr, sink);
   fs.writeFileSync(out, JSON.stringify(plan));
   if (ralliesOut && sink && sink.rallies) {
     fs.writeFileSync(ralliesOut, JSON.stringify(sink.rallies));
   }
+  if (hitsOut && sink && sink.hits) {
+    fs.writeFileSync(hitsOut, JSON.stringify(sink.hits));
+  }
   console.log('seconds', plan.seconds, 'hits', plan.hits, 'rallies', plan.rallies, 'stretches', plan.stretches.length, plan.plan ? `plan ${plan.plan}, warm-up until ${plan.warmup} s` : '');
 }
 
-module.exports = { pickStretches, planOf, longestOf, ralliesExport, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
+module.exports = { pickStretches, planOf, longestOf, ralliesExport, SCORE_PRESETS, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
 if (require.main === module) main();
