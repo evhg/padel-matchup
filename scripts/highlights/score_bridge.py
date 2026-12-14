@@ -638,13 +638,16 @@ def build_proven_stats_card(
 ):
     """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10).
 
-    Per owner feedback on tall v6 (14 December 2026):
-      - Prefer INDIVIDUAL player stats (not team-only stats) whenever verified per-player data exists.
-      - Aim to name EVERY ONE of the 4 players at least once as best (or playfully worst) at something
-        (e.g. `Best server`, `Toughest serve`, `Longest rallies`, `Quickest points`, `Time at the net`,
-        `Back-court anchor`, `Top court sprint`, `Most ground covered`, `Least ground covered`, `Hardest shot`).
+    Per owner decision (14 December 2026, 17:12 +07, "Best-of stats only"):
+      - Each player tile shows ONLY a verified "best-of" stat that makes the player look good
+        (`Hardest shot`, `Top court sprint`, `Most ground covered`, `Time at the net` only when high >= 25%,
+        `Back-court anchor` >= 40%, `Mid-court control` >= 40%, `Best server`, `Longest rallies`,
+        `Longest rally served`, `Most serve points`).
+      - Never show negative/worst-of stats (`Calmest pace`, `Least ground covered`, `Toughest serve`,
+        `Quickest points`) and never show a weak/low percentage as a stat.
       - Never invent numbers: every tile must pass the >90% accuracy gate (margin <= 0.10 or 0% score math error).
-      - Fall back gracefully to balanced two-pair tiles only when no individual server or movement data exists.
+      - Any remaining slots up to 6 go to verified pair/match stats (`Longest rally`, `Tie-break finish`,
+        `Serve pts won` for both pairs, `Average rally`).
 
     Returns `{'title', 'rows', 'animate': True, 'stagger', 'hold_after', 'foot'}` with 2..6 rows, or `None`
     when fewer than 2 proven stats qualify. Pure.
@@ -705,12 +708,8 @@ def build_proven_stats_card(
         if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 15.0
     ]
 
-    # Build prioritized individual best & worst superlative candidates: (val, label, player_name, team).
+    # Build prioritized positive "best-of" superlatives ONLY: (val, label, player_name, team).
     superlatives = []
-    personal_pool = {}        # player_name -> list of verified personal tiles (fallback if player wasn't an extreme)
-
-    def _add_personal(name, tile):
-        personal_pool.setdefault(name, []).append(tile)
 
     # 1. Hardest verified shot (<= 10% error).
     if isinstance(hardest_shot, dict) and hardest_shot.get('within_honesty_gate'):
@@ -722,112 +721,84 @@ def build_proven_stats_card(
                 p_nm, p_tm = _resolve_server_player(hs_who, lookup)
                 who_disp = p_nm or hs_who
                 tm_disp = p_tm if p_tm in (0, 1) else hs_team
-                tile = [f'{int(round(kmh))} km/h', 'Hardest shot', who_disp, tm_disp]
-                superlatives.append(tile)
-                _add_personal(who_disp, tile)
+                superlatives.append([f'{int(round(kmh))} km/h', 'Hardest shot', who_disp, tm_disp])
 
-    # 2. Movement superlatives (margin <= 0.10): A+ positive highlights first (strict thresholds, never weak numbers).
+    # 2. Movement best-of superlatives (margin <= 0.10): positive category winners with strong thresholds only.
     if valid_mv:
         burst_cands = [
             (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
             for name, st in valid_mv
-            if 12.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
+            if 14.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
         ]
         if burst_cands:
-            for name, st, kmh in burst_cands:
-                _add_personal(name, [f'{kmh:.1f} km/h', 'Top court sprint', name, st.get('team')])
             fn, fs, fk = max(burst_cands, key=lambda x: x[2])
             superlatives.append([f'{fk:.1f} km/h', 'Top court sprint', fn, fs.get('team')])
 
         dist_cands = [
             (name, st, float(st.get('distance_m') or 0.0))
             for name, st in valid_mv
-            if float(st.get('distance_m') or 0.0) >= 20.0
+            if float(st.get('distance_m') or 0.0) >= 25.0
         ]
         if dist_cands:
-            for name, st, dm in dist_cands:
-                _add_personal(name, [f'{int(round(dm))}m', 'Ground covered', name, st.get('team')])
             dn, ds, dm = max(dist_cands, key=lambda x: x[2])
             superlatives.append([f'{int(round(dm))}m', 'Most ground covered', dn, ds.get('team')])
 
         net_cands = [
             (name, st, float((st.get('zones_pct') or {}).get('net') or 0.0))
             for name, st in valid_mv
-            if 15.0 <= float((st.get('zones_pct') or {}).get('net') or 0.0) <= 95.0
+            if 25.0 <= float((st.get('zones_pct') or {}).get('net') or 0.0) <= 95.0
         ]
         if net_cands:
-            for name, st, pct in net_cands:
-                _add_personal(name, [f'{int(round(pct))}%', 'Time at the net', name, st.get('team')])
             bn, bs, bp = max(net_cands, key=lambda x: x[2])
             superlatives.append([f'{int(round(bp))}%', 'Time at the net', bn, bs.get('team')])
 
         back_cands = [
             (name, st, float((st.get('zones_pct') or {}).get('back') or 0.0))
             for name, st in valid_mv
-            if 25.0 <= float((st.get('zones_pct') or {}).get('back') or 0.0) <= 98.0
+            if 40.0 <= float((st.get('zones_pct') or {}).get('back') or 0.0) <= 98.0
         ]
         if back_cands:
-            for name, st, pct in back_cands:
-                _add_personal(name, [f'{int(round(pct))}%', 'Back-court anchor', name, st.get('team')])
             bkn, bks, bkp = max(back_cands, key=lambda x: x[2])
             superlatives.append([f'{int(round(bkp))}%', 'Back-court anchor', bkn, bks.get('team')])
 
         mid_cands = [
             (name, st, float((st.get('zones_pct') or {}).get('mid') or 0.0))
             for name, st in valid_mv
-            if 35.0 <= float((st.get('zones_pct') or {}).get('mid') or 0.0) <= 95.0
+            if 40.0 <= float((st.get('zones_pct') or {}).get('mid') or 0.0) <= 95.0
         ]
         if mid_cands:
-            for name, st, pct in mid_cands:
-                _add_personal(name, [f'{int(round(pct))}%', 'Mid-court control', name, st.get('team')])
             mn, ms, mp = max(mid_cands, key=lambda x: x[2])
             superlatives.append([f'{int(round(mp))}%', 'Mid-court control', mn, ms.get('team')])
 
-        if len(dist_cands) >= 2:
-            dn, ds, dm = max(dist_cands, key=lambda x: x[2])
-            ln, ls, lm = min(dist_cands, key=lambda x: x[2])
-            if ln != dn and dm - lm >= 10.0:
-                superlatives.append([f'{int(round(lm))}m', 'Least ground covered', ln, ls.get('team')])
-
-    # 3. Individual serve accuracy (0% math error on sure games): Best server & Toughest serve.
+    # 3. Individual serve best-of (0% math error on sure games): Best server only (>= 50%).
     qual_srv = [
         (name, slot['team'], int(round(100.0 * slot['won'] / slot['tot'])), slot['tot'])
         for name, slot in per_player_srv.items()
         if slot['tot'] >= 3
     ]
     if qual_srv:
-        for name, tm, pct, _ in qual_srv:
-            _add_personal(name, [f'{pct}%', 'Serve pts won', name, tm])
         bs_n, bs_t, bs_p, _ = max(qual_srv, key=lambda x: (x[2], x[3]))
-        superlatives.append([f'{bs_p}%', 'Best server', bs_n, bs_t])
-        if len(qual_srv) >= 2:
-            ws_n, ws_t, ws_p, _ = min(qual_srv, key=lambda x: (x[2], -x[3]))
-            if ws_n != bs_n:
-                superlatives.append([f'{ws_p}%', 'Toughest serve', ws_n, ws_t])
+        if bs_p >= 50:
+            superlatives.append([f'{bs_p}%', 'Best server', bs_n, bs_t])
 
-    # 4. Individual rally lengths on serve (4K exact timing, <= 3% error): Longest rallies & Quickest points.
+    # 4. Individual rally lengths on serve (4K exact timing, <= 3% error): positive best-of leaders only.
     qual_dur = [
         (name, slot['team'], sum(slot['durs']) / len(slot['durs']), max(slot['durs']), len(slot['durs']))
         for name, slot in per_player_dur.items()
         if len(slot['durs']) >= 4
     ]
     if qual_dur:
-        for name, tm, avg_s, max_s, cnt in qual_dur:
-            _add_personal(name, [f'{avg_s:.1f}s', 'Avg rally on serve', name, tm])
         ld_n, ld_t, ld_avg, _, _ = max(qual_dur, key=lambda x: x[2])
-        superlatives.append([f'{ld_avg:.1f}s', 'Longest rallies', ld_n, ld_t])
-        if len(qual_dur) >= 2:
-            qd_n, qd_t, qd_avg, _, _ = min(qual_dur, key=lambda x: x[2])
-            if qd_n != ld_n and (ld_avg - qd_avg) >= 0.6:
-                superlatives.append([f'{qd_avg:.1f}s', 'Quickest points', qd_n, qd_t])
+        if ld_avg >= 6.0:
+            superlatives.append([f'{ld_avg:.1f}s', 'Longest rallies', ld_n, ld_t])
         mr_n, mr_t, _, mr_max, _ = max(qual_dur, key=lambda x: x[3])
-        if 8.0 <= mr_max <= 45.0:
+        if 10.0 <= mr_max <= 45.0:
             superlatives.append([f'{int(round(mr_max))}s', 'Longest rally served', mr_n, mr_t])
         mp_n, mp_t, _, _, mp_cnt = max(qual_dur, key=lambda x: x[4])
         if mp_cnt >= 10:
             superlatives.append([f'{mp_cnt}', 'Most serve points', mp_n, mp_t])
 
-    # Iconic match-level highlights (kept in slots 5-6 alongside the 4 individual player tiles).
+    # Verified pair & match highlights (fill all remaining slots up to 6).
     match_highlights = []
     if obs_pts:
         # Prefer clean single-point rallies <= 45 s so an unverified merged audio span never inflates Longest rally.
@@ -848,12 +819,6 @@ def build_proven_stats_card(
             hi_t, lo_t = (tba, tbb) if wtb == 0 else (tbb, tba)
             who_tb_m = pair_names[wtb] if len(pair_names) > wtb else ''
             match_highlights.append([f'{hi_t}-{lo_t}', 'Tie-break finish', who_tb_m, wtb])
-    if len(obs_pts) >= 20:
-        clean_durs = [float(r['dead_t']) - float(r['serve_t']) for r in obs_pts if 1.0 <= float(r['dead_t']) - float(r['serve_t']) <= 45.0]
-        if len(clean_durs) >= 15:
-            avg_m = sum(clean_durs) / len(clean_durs)
-            if 2.0 <= avg_m <= 45.0:
-                match_highlights.append([f'{avg_m:.1f}s', 'Average rally', f'{len(clean_durs)} points', None])
     srv_m = {0: [0, 0], 1: [0, 0]}
     for r in sure_rows:
         st_m = (r.get('before') or {}).get('serving')
@@ -865,19 +830,24 @@ def build_proven_stats_card(
     if srv_m[0][1] >= 4 and srv_m[1][1] >= 4:
         p0_m = int(round(100.0 * srv_m[0][0] / srv_m[0][1]))
         p1_m = int(round(100.0 * srv_m[1][0] / srv_m[1][1]))
-        top_tm = 0 if p0_m >= p1_m else 1
-        top_pct = p0_m if top_tm == 0 else p1_m
-        match_highlights.append([f'{top_pct}%', 'Serve pts won', pair_names[top_tm] if len(pair_names) > top_tm else f'Pair {top_tm}', top_tm])
+        order_tm = (0, 1) if p0_m >= p1_m else (1, 0)
+        for tm in order_tm:
+            pct = p0_m if tm == 0 else p1_m
+            match_highlights.append([f'{pct}%', 'Serve pts won', pair_names[tm] if len(pair_names) > tm else f'Pair {tm}', tm])
+    if len(obs_pts) >= 20:
+        clean_durs = [float(r['dead_t']) - float(r['serve_t']) for r in obs_pts if 1.0 <= float(r['dead_t']) - float(r['serve_t']) <= 45.0]
+        if len(clean_durs) >= 15:
+            avg_m = sum(clean_durs) / len(clean_durs)
+            if 2.0 <= avg_m <= 45.0:
+                match_highlights.append([f'{avg_m:.1f}s', 'Average rally', f'{len(clean_durs)} points', None])
 
-    # Decide if we have genuine individual player coverage (at least 2 distinct players with verified metrics).
-    indiv_players = {t[2] for t in superlatives if t[2]} | set(personal_pool.keys())
-    use_per_player = len(indiv_players) >= 2 and (len(qual_srv) >= 2 or len(qual_dur) >= 2 or len(valid_mv) >= 3)
+    use_per_player = len(superlatives) >= 1
 
     rows = []
     if use_per_player:
         named = set()
         used_labels = set()
-        # Pass A: pick best/worst superlatives introducing a NEW player with a DISTINCT stat label first.
+        # Pass A: pick genuine "best-of" superlatives, at most one per distinct player and distinct stat label.
         for tile in superlatives:
             if len(rows) >= 4:
                 break
@@ -887,28 +857,17 @@ def build_proven_stats_card(
                 named.add(who_p)
                 used_labels.add(lab)
 
-        # Pass B: ensure every remaining known roster player gets named once, strictly preferring unused stat labels!
-        for r_name, _ in roster:
-            if len(rows) >= 6:
-                break
-            if r_name in named:
-                continue
-            cands = personal_pool.get(r_name) or []
-            picked = next((c for c in cands if c[1] not in used_labels), None) or (cands[0] if cands else None)
-            if picked is not None:
-                rows.append(picked)
-                named.add(r_name)
-                used_labels.add(picked[1])
-
-        # Pass C: add up to 2 iconic match highlights (Longest rally, Tie-break finish) to complete a rich 6-tile card.
+        # Pass B: fill all remaining slots up to 6 with verified pair / match highlights (Serve pts won, Longest rally, Tie-break finish, Average rally).
+        used_mh = set()
         for mh in match_highlights:
             if len(rows) >= 6:
                 break
-            if mh[1] not in used_labels:
+            key = (mh[1], mh[2])
+            if key not in used_mh:
                 rows.append(mh)
-                used_labels.add(mh[1])
+                used_mh.add(key)
 
-        # Pass D: if fewer than 4 tiles remain, fill with remaining distinct superlatives.
+        # Pass C: if fewer than 4 tiles remain (e.g. movement-only match without score rows), add remaining distinct best-of superlatives.
         for tile in superlatives:
             if len(rows) >= 4:
                 break
