@@ -218,24 +218,22 @@ elif seg['kind'] == 'clip':
     # too far apart), held where nobody is followed, smoothed over a second, and kept inside the picture.
     follow = None
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
-        nf = int(np.ceil((t1 - t0) * FPS)) + 2; want = []; last = W / 2; los = []; his = []
-        far = set(tr.get('far', []))        # the far players have names now (track.py "far"); the window keeps to the near pair
-        for q in range(nf):
-            xs = [((b[0] + b[2]) / 2, b[3] - b[1]) for k, b in track_at(tr, q + off).items() if k not in far]
-            if xs:
-                lo, hi = min(x for x, _ in xs), max(x for x, _ in xs)
-                # far apart: the nearer (taller) players count more, they are the ones a viewer sees
-                last = (lo + hi) / 2 if hi - lo <= max(800, TALL_VIEW - 200) else sum(x * h for x, h in xs) / sum(h for _, h in xs)
-            los.append(min(x for x, _ in xs) if xs else np.nan); his.append(max(x for x, _ in xs) if xs else np.nan)
-            want.append(last)
-        # ... and it moves as far as the ball needs (tallfollow.py; the owner, 5 December 2026: the ball left the picture
-        # at the side glass): the clip's ball file is beside its track file, match/ball/<clip>.npz
         import tallfollow
+        nf = int(np.ceil((t1 - t0) * FPS)) + 2
+        far = set(tr.get('far', []))
+        frames_tr = [track_at(tr, q + off) for q in range(nf)]
+        want = tallfollow.active_player_x(frames_tr, fps=FPS, far=far, w=W)
+        los, his = [], []
+        for fmap in frames_tr:
+            xs = [(b[0] + b[2]) / 2 for k, b in fmap.items() if k not in far]
+            los.append(min(xs) if xs else np.nan)
+            his.append(max(xs) if xs else np.nan)
+        # Follow the ball first (tallfollow.py): bridge short gaps and never let an idle player push the ball off screen
         bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
         fl, bt0, bfps = tallfollow.flights_of(bf)
-        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps))) if fl else None
-        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW)
-        print(f'tall window follows the players' + (f' and the ball ({int((~np.isnan(bx)).sum())} of {nf} frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
+        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps) if fl else None
+        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True)
+        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
     for t, img in pictures(src, t0, t1 - t0):

@@ -414,5 +414,47 @@ H_same = sb._ensure_img_to_court_H({'H': H_resolved})
 pt_m2 = _mv.project_point(H_same, 960.0, 700.0)
 check(pt_m2 is not None and abs(pt_m2[0] - 5.0) < 1e-6 and abs(pt_m2[1] - 10.0) < 1e-6, pt_m2)
 
-print('ok', CHECKS, 'checks')
+# 22. Per-player best/worst stats card (v6 owner feedback): when individual server or movement data exists,
+#     stats are by PLAYER (not team) and EVERY ONE of the 4 players is named at least once as best or worst.
+md_4 = {'names': {'0': 'Ana', '1': 'Bo', '2': 'Cy', '3': 'Di'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}
+# Ana: 80% serve win (Best server), 10.0s avg rally; Bo: 40% serve win (Toughest serve), 6.0s avg (Quickest points);
+# Cy: 60% serve win, 15.0s avg (Longest rallies); Di: 60% serve win, 9.5s avg (middle on extremes -> gets personal verified stat!)
+spec_4 = [
+    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),
+    ('1', 0, [0, 0, 1, 1, 1], [6.0, 6.0, 6.0, 6.0, 6.0]),
+    ('2', 1, [1, 1, 1, 0, 0], [15.0, 15.0, 15.0, 15.0, 15.0]),
+    ('3', 1, [1, 1, 1, 0, 0], [9.5, 9.5, 9.5, 9.5, 9.5]),
+]
+eng_4 = {'ok': True, 'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
+sc_4 = {'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
+t_cur = 100.0
+for pid, tm, wins, durs in spec_4:
+    for w_pt, dur in zip(wins, durs):
+        eng_4['points'].append({'serve_t': t_cur, 'dead_t': t_cur + dur, 'server': pid, 'won': w_pt})
+        sc_4['points'].append({
+            'serve_t': t_cur, 'dead_t': t_cur + dur, 'sure': True, 'won': w_pt,
+            'before': {'sets': [0, 0], 'games': [3, 3], 'serving': tm},
+            'after': {'sets': [0, 0], 'games': [3, 3]},
+        })
+        t_cur += 30.0
+card_4 = sb.build_proven_stats_card(eng_4, score_doc=sc_4, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
+check(card_4 is not None and 4 <= len(card_4['rows']) <= 6, card_4)
+whos_4 = [r[2] for r in card_4['rows']]
+labs_4 = [r[1] for r in card_4['rows']]
+check(all(p in whos_4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must be named: {card_4["rows"]}')
+check('Ana & Bo' not in whos_4 and 'Cy & Di' not in whos_4, f'no team-only labels when per-player data exists: {card_4["rows"]}')
+check('Best server' in labs_4 and 'Toughest serve' in labs_4 and 'Longest rallies' in labs_4, card_4['rows'])
 
+# Also verify movement best + playful worst (Most/Least ground covered, Time at the net, Back-court anchor) covers all 4 players.
+mv_4 = {
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 62.0, 'mid': 20.0, 'back': 18.0}, 'peak_speed_ms': 4.5, 'distance_m': 420.0, 'team': 0},
+    'Bo': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 20.0, 'mid': 25.0, 'back': 55.0}, 'peak_speed_ms': 4.2, 'distance_m': 310.0, 'team': 0},
+    'Cy': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'mid': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.8, 'distance_m': 510.0, 'team': 1},
+    'Di': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 38.0, 'mid': 32.0, 'back': 30.0}, 'peak_speed_ms': 4.7, 'distance_m': 240.0, 'team': 1},
+}
+card_mv4 = sb.build_proven_stats_card({'ok': True, 'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_4)
+check(card_mv4 is not None, card_mv4)
+whos_mv4 = [r[2] for r in card_mv4['rows']]
+check(all(p in whos_mv4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players named via movement best/worst: {card_mv4["rows"]}')
+
+print('ok', CHECKS, 'checks')

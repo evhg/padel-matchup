@@ -468,64 +468,218 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
     return out
 
 
+def _resolve_player_roster(pair_names, match_doc=None, players=None):
+    """Build `(roster, lookup)` for the 4 individual players from `match_doc`, `players`, and `pair_names`.
+
+    `roster` is a list of `(display_name, team)` tuples (in pair order, up to 4 unique names).
+    `lookup` maps player IDs (`'0'`, `'p0'`, int `0`), full names, and first names (lowercased) to `(display_name, team)`.
+    Pure.
+    """
+    roster = []
+    seen = set()
+    lookup = {}
+
+    def _add(name, team, aliases=()):
+        nm = str(name or '').strip()
+        if not nm:
+            return
+        t = int(team) if team in (0, 1) else None
+        key = nm.lower()
+        if key not in seen:
+            seen.add(key)
+            roster.append((nm, t))
+        entry = (nm, t)
+        lookup[key] = entry
+        first = nm.split()[0].lower()
+        if first and first not in lookup:
+            lookup[first] = entry
+        for al in aliases:
+            if al is None:
+                continue
+            s = str(al).strip()
+            if s:
+                lookup[s] = entry
+                lookup[s.lower()] = entry
+            if isinstance(al, int):
+                lookup[al] = entry
+
+    if isinstance(match_doc, dict):
+        names_m = match_doc.get('names')
+        teams_m = match_doc.get('team')
+        if isinstance(names_m, dict):
+            for pid, nm in names_m.items():
+                tm = teams_m.get(pid) if isinstance(teams_m, dict) else None
+                aliases = [pid]
+                if str(pid).isdigit():
+                    aliases.extend([int(pid), f'p{pid}'])
+                elif str(pid).startswith('p') and str(pid)[1:].isdigit():
+                    aliases.extend([int(str(pid)[1:]), str(pid)[1:]])
+                _add(nm, tm, aliases=aliases)
+        elif isinstance(names_m, list):
+            for idx, nm in enumerate(names_m):
+                tm = teams_m[idx] if isinstance(teams_m, list) and idx < len(teams_m) else None
+                _add(nm, tm, aliases=[idx, str(idx), f'p{idx}'])
+
+    for p in (players or []):
+        if isinstance(p, dict):
+            _add(p.get('name'), p.get('team'))
+
+    for tidx, pname in enumerate(pair_names or []):
+        if tidx not in (0, 1):
+            continue
+        raw = str(pname or '')
+        for sep in (' & ', ' / ', ' + ', ' and '):
+            if sep in raw:
+                for part in raw.split(sep):
+                    _add(part.strip(), tidx)
+                break
+
+    return roster, lookup
+
+
+def _resolve_server_player(srv_val, lookup):
+    """Map an engine `server` value (player id, int, or name) to `(display_name, team)` or `(None, None)`. Pure."""
+    if srv_val is None:
+        return None, None
+    if srv_val in lookup:
+        return lookup[srv_val]
+    s = str(srv_val).strip()
+    if not s:
+        return None, None
+    if s in lookup:
+        return lookup[s]
+    sl = s.lower()
+    if sl in lookup:
+        return lookup[sl]
+    first = sl.split()[0]
+    if first in lookup:
+        return lookup[first]
+    return None, None
+
+
 def build_proven_stats_card(
     engine,
     score_doc=None,
     pairs=None,
     movement_stats=None,
     hardest_shot=None,
+    match_doc=None,
+    players=None,
     title='Player stats',
     stagger=0.55,
     hold_after=2.0,
 ):
-    """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10),
-    balanced fairly across BOTH pairs (never all tiles for one team).
+    """Build an animated end-of-reel stats card containing ONLY interesting stats proven >90% accurate (margin <= 0.10).
 
-    Combines:
-      - 4K-verified rally duration stats from `engine` (longest rally + winner, average rally length).
-      - Individual player movement highlights from `movement_stats` (net-zone %, verified peak burst speed km/h)
-        and verified 4K `hardest_shot` (km/h) when homography + smoothing pass `within_honesty_gate` (margin <= 0.10).
-      - Mathematically proven `Serve pts won %` for BOTH pairs, tie-break score, and clutch points from `score_doc`.
+    Per owner feedback on tall v6 (14 December 2026):
+      - Prefer INDIVIDUAL player stats (not team-only stats) whenever verified per-player data exists.
+      - Aim to name EVERY ONE of the 4 players at least once as best (or playfully worst) at something
+        (e.g. `Best server`, `Toughest serve`, `Longest rallies`, `Quickest points`, `Time at the net`,
+        `Back-court anchor`, `Top court sprint`, `Most ground covered`, `Least ground covered`, `Hardest shot`).
+      - Never invent numbers: every tile must pass the >90% accuracy gate (margin <= 0.10 or 0% score math error).
+      - Fall back gracefully to balanced two-pair tiles only when no individual server or movement data exists.
 
     Returns `{'title', 'rows', 'animate': True, 'stagger', 'hold_after', 'foot'}` with 2..6 rows, or `None`
     when fewer than 2 proven stats qualify. Pure.
     """
     pair_names = list(pairs or (score_doc or {}).get('pairs') or (engine or {}).get('pairs') or ['Pair A', 'Pair B'])
-    rows = []
+    roster, lookup = _resolve_player_roster(pair_names, match_doc=match_doc, players=players)
+    for mv_name, mv_st in (movement_stats or {}).items():
+        if isinstance(mv_st, dict) and mv_name.strip().lower() not in lookup:
+            t_mv = mv_st.get('team') if mv_st.get('team') in (0, 1) else None
+            roster.append((mv_name.strip(), t_mv))
+            lookup[mv_name.strip().lower()] = (mv_name.strip(), t_mv)
 
-    # 1. Longest rally (4K-verified serve_t..dead_t across all non-unseen points; <= 3% error).
+    # Map engine points by rounded serve_t so sure_rows inherit exact individual `server` IDs.
     obs_pts = [
         r for r in ((engine or {}).get('points') or [])
         if isinstance(r, dict) and not r.get('unseen')
         and r.get('serve_t') is not None and r.get('dead_t') is not None
         and float(r['dead_t']) > float(r['serve_t']) + 0.5
     ]
-    if obs_pts:
-        longest = max(obs_pts, key=lambda r: float(r['dead_t']) - float(r['serve_t']))
-        dur_max = float(longest['dead_t']) - float(longest['serve_t'])
-        if 4.0 <= dur_max <= 600.0:
-            w_team = longest.get('won') if longest.get('won') in (0, 1) else None
-            who = pair_names[w_team] if (w_team in (0, 1) and len(pair_names) > w_team) else 'Set 1'
-            rows.append([f'{int(round(dur_max))}s', 'Longest rally', who, w_team])
+    eng_srv_by_t = {}
+    for r in ((engine or {}).get('points') or []):
+        if isinstance(r, dict) and r.get('serve_t') is not None and r.get('server') is not None:
+            eng_srv_by_t[round(float(r['serve_t']), 1)] = r.get('server')
 
-    # 2. Hardest verified shot / smash (60 fps 4K + calibrated homography passing <= 10% honesty gate).
-    if isinstance(hardest_shot, dict) and hardest_shot.get('within_honesty_gate'):
-        kmh = float(hardest_shot.get('kmh') or 0.0)
-        if 40.0 <= kmh <= 220.0:
-            hs_team = hardest_shot.get('team') if hardest_shot.get('team') in (0, 1) else None
-            hs_who = str(hardest_shot.get('who') or (pair_names[hs_team] if hs_team in (0, 1) and len(pair_names) > hs_team else '4K radar'))
-            rows.append([f'{int(round(kmh))} km/h', 'Hardest shot', hs_who, hs_team])
+    sure_rows = [
+        r for r in ((score_doc or {}).get('points') or [])
+        if isinstance(r, dict) and r.get('sure') and 'games' in (r.get('before') or {})
+    ]
 
-    # 3. Individual player net-zone dominance & verified sprint burst (margin <= 0.10 from movement.py).
+    # Collect per-player verified metrics (>90% accurate only).
+    per_player_srv = {}       # name -> {'won': int, 'tot': int, 'team': int}
+    for r in sure_rows:
+        raw_srv = r.get('server')
+        if raw_srv is None and r.get('serve_t') is not None:
+            raw_srv = eng_srv_by_t.get(round(float(r['serve_t']), 1))
+        pname, pteam = _resolve_server_player(raw_srv, lookup)
+        s_team = (r.get('before') or {}).get('serving')
+        w_pt = r.get('won')
+        if pname and w_pt in (0, 1):
+            eff_team = pteam if pteam in (0, 1) else (s_team if s_team in (0, 1) else None)
+            if eff_team in (0, 1) and (s_team is None or s_team == eff_team):
+                slot = per_player_srv.setdefault(pname, {'won': 0, 'tot': 0, 'team': eff_team})
+                slot['tot'] += 1
+                if w_pt == eff_team:
+                    slot['won'] += 1
+
+    per_player_dur = {}       # name -> {'durs': list[float], 'team': int}
+    for r in obs_pts:
+        pname, pteam = _resolve_server_player(r.get('server'), lookup)
+        if pname:
+            dur = float(r['dead_t']) - float(r['serve_t'])
+            if 1.0 <= dur <= 600.0:
+                slot = per_player_dur.setdefault(pname, {'durs': [], 'team': pteam})
+                slot['durs'].append(dur)
+
     valid_mv = [
         (name, st) for name, st in (movement_stats or {}).items()
         if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 15.0
     ]
+
+    # Build prioritized individual best & worst superlative candidates: (val, label, player_name, team).
+    superlatives = []
+    personal_pool = {}        # player_name -> list of verified personal tiles (fallback if player wasn't an extreme)
+
+    def _add_personal(name, tile):
+        personal_pool.setdefault(name, []).append(tile)
+
+    # 1. Hardest verified shot (<= 10% error).
+    if isinstance(hardest_shot, dict) and hardest_shot.get('within_honesty_gate'):
+        kmh = float(hardest_shot.get('kmh') or 0.0)
+        if 40.0 <= kmh <= 220.0:
+            hs_team = hardest_shot.get('team') if hardest_shot.get('team') in (0, 1) else None
+            hs_who = str(hardest_shot.get('who') or '').strip()
+            if hs_who:
+                p_nm, p_tm = _resolve_server_player(hs_who, lookup)
+                who_disp = p_nm or hs_who
+                tm_disp = p_tm if p_tm in (0, 1) else hs_team
+                tile = [f'{int(round(kmh))} km/h', 'Hardest shot', who_disp, tm_disp]
+                superlatives.append(tile)
+                _add_personal(who_disp, tile)
+
+    # 2. Movement superlatives (margin <= 0.10): best & playful worst.
     if valid_mv:
-        best_net_name, best_net = max(valid_mv, key=lambda kv: float((kv[1].get('zones_pct') or {}).get('net') or 0.0))
-        net_pct = float((best_net.get('zones_pct') or {}).get('net') or 0.0)
-        if 15.0 <= net_pct <= 95.0:
-            rows.append([f'{int(round(net_pct))}%', 'Time at the net', best_net_name, best_net.get('team')])
+        net_cands = [
+            (name, st, float((st.get('zones_pct') or {}).get('net') or 0.0))
+            for name, st in valid_mv
+            if 5.0 <= float((st.get('zones_pct') or {}).get('net') or 0.0) <= 95.0
+        ]
+        if net_cands:
+            for name, st, pct in net_cands:
+                _add_personal(name, [f'{int(round(pct))}%', 'Time at the net', name, st.get('team')])
+            bn, bs, bp = max(net_cands, key=lambda x: x[2])
+            if bp >= 15.0:
+                superlatives.append([f'{int(round(bp))}%', 'Time at the net', bn, bs.get('team')])
+            if len(net_cands) >= 2:
+                wn, ws, wp = min(net_cands, key=lambda x: x[2])
+                back_pct = float((ws.get('zones_pct') or {}).get('back') or 0.0)
+                if wn != bn and bp - wp >= 8.0:
+                    if back_pct >= 20.0:
+                        superlatives.append([f'{int(round(back_pct))}%', 'Back-court anchor', wn, ws.get('team')])
+                    else:
+                        superlatives.append([f'{int(round(wp))}%', 'Least net time', wn, ws.get('team')])
 
         burst_cands = [
             (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
@@ -533,71 +687,193 @@ def build_proven_stats_card(
             if 10.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
         ]
         if burst_cands:
-            # Prefer a sprint highlight from the other team when available so individual tiles stay balanced.
-            other_burst = [x for x in burst_cands if best_net.get('team') in (0, 1) and x[1].get('team') != best_net.get('team')]
-            fast_name, fast_st, fast_kmh = max(other_burst or burst_cands, key=lambda x: x[2])
-            rows.append([f'{fast_kmh:.1f} km/h', 'Top court sprint', fast_name, fast_st.get('team')])
+            for name, st, kmh in burst_cands:
+                _add_personal(name, [f'{kmh:.1f} km/h', 'Top court sprint', name, st.get('team')])
+            fn, fs, fk = max(burst_cands, key=lambda x: x[2])
+            superlatives.append([f'{fk:.1f} km/h', 'Top court sprint', fn, fs.get('team')])
 
-    # 4. Proven tie-break & two-pair serve-win % from mathematically sure score_doc rows (margin 0.0).
-    sure_rows = [
-        r for r in ((score_doc or {}).get('points') or [])
-        if isinstance(r, dict) and r.get('sure') and 'games' in (r.get('before') or {})
+        dist_cands = [
+            (name, st, float(st.get('distance_m') or 0.0))
+            for name, st in valid_mv
+            if float(st.get('distance_m') or 0.0) >= 80.0
+        ]
+        if dist_cands:
+            for name, st, dm in dist_cands:
+                _add_personal(name, [f'{int(round(dm))}m', 'Ground covered', name, st.get('team')])
+            dn, ds, dm = max(dist_cands, key=lambda x: x[2])
+            superlatives.append([f'{int(round(dm))}m', 'Most ground covered', dn, ds.get('team')])
+            if len(dist_cands) >= 2:
+                ln, ls, lm = min(dist_cands, key=lambda x: x[2])
+                if ln != dn and dm - lm >= 40.0:
+                    superlatives.append([f'{int(round(lm))}m', 'Least ground covered', ln, ls.get('team')])
+
+    # 3. Individual serve accuracy (0% math error on sure games): Best server & Toughest serve.
+    qual_srv = [
+        (name, slot['team'], int(round(100.0 * slot['won'] / slot['tot'])), slot['tot'])
+        for name, slot in per_player_srv.items()
+        if slot['tot'] >= 3
     ]
-    tb_rows = [r for r in sure_rows if tuple((r.get('before') or {}).get('games') or ()) == (6, 6)]
-    if tb_rows:
-        tb_a = sum(1 for r in tb_rows if r.get('won') == 0)
-        tb_b = sum(1 for r in tb_rows if r.get('won') == 1)
-        if tb_a + tb_b >= 7 and tb_a != tb_b:
-            w_tb = 0 if tb_a > tb_b else 1
-            hi, lo = (tb_a, tb_b) if w_tb == 0 else (tb_b, tb_a)
-            who_tb = pair_names[w_tb] if len(pair_names) > w_tb else ''
-            rows.append([f'{hi}-{lo}', 'Tie-break finish', who_tb, w_tb])
+    if qual_srv:
+        for name, tm, pct, _ in qual_srv:
+            _add_personal(name, [f'{pct}%', 'Serve pts won', name, tm])
+        bs_n, bs_t, bs_p, _ = max(qual_srv, key=lambda x: (x[2], x[3]))
+        superlatives.append([f'{bs_p}%', 'Best server', bs_n, bs_t])
+        if len(qual_srv) >= 2:
+            ws_n, ws_t, ws_p, _ = min(qual_srv, key=lambda x: (x[2], -x[3]))
+            if ws_n != bs_n:
+                superlatives.append([f'{ws_p}%', 'Toughest serve', ws_n, ws_t])
 
-    # Serve points won % for BOTH pairs (100% exact on proven points; guarantees both pairs appear!).
-    srv = {0: [0, 0], 1: [0, 0]}
-    for r in sure_rows:
-        s_team = (r.get('before') or {}).get('serving')
-        w_pt = r.get('won')
-        if s_team in (0, 1) and w_pt in (0, 1):
-            srv[s_team][1] += 1
-            if w_pt == s_team:
-                srv[s_team][0] += 1
-    if srv[0][1] >= 4 and srv[1][1] >= 4:
-        p0 = int(round(100.0 * srv[0][0] / srv[0][1]))
-        p1 = int(round(100.0 * srv[1][0] / srv[1][1]))
-        if len(rows) <= 4:
-            rows.append([f'{p0}%', 'Serve pts won', pair_names[0] if len(pair_names) > 0 else 'Pair A', 0])
-            rows.append([f'{p1}%', 'Serve pts won', pair_names[1] if len(pair_names) > 1 else 'Pair B', 1])
-        else:
-            # Show whichever pair is currently underrepresented first.
-            t0_cnt = sum(1 for r in rows if r[3] == 0)
-            t1_cnt = sum(1 for r in rows if r[3] == 1)
-            pick = 0 if t0_cnt <= t1_cnt else 1
-            pct = p0 if pick == 0 else p1
-            rows.append([f'{pct}%', 'Serve pts won', pair_names[pick] if len(pair_names) > pick else f'Pair {pick}', pick])
+    # 4. Individual rally lengths on serve (4K exact timing, <= 3% error): Longest rallies & Quickest points.
+    qual_dur = [
+        (name, slot['team'], sum(slot['durs']) / len(slot['durs']), max(slot['durs']), len(slot['durs']))
+        for name, slot in per_player_dur.items()
+        if len(slot['durs']) >= 4
+    ]
+    if qual_dur:
+        for name, tm, avg_s, max_s, cnt in qual_dur:
+            _add_personal(name, [f'{avg_s:.1f}s', 'Avg rally on serve', name, tm])
+        ld_n, ld_t, ld_avg, _, _ = max(qual_dur, key=lambda x: x[2])
+        superlatives.append([f'{ld_avg:.1f}s', 'Longest rallies', ld_n, ld_t])
+        if len(qual_dur) >= 2:
+            qd_n, qd_t, qd_avg, _, _ = min(qual_dur, key=lambda x: x[2])
+            if qd_n != ld_n and (ld_avg - qd_avg) >= 0.6:
+                superlatives.append([f'{qd_avg:.1f}s', 'Quickest points', qd_n, qd_t])
+        mr_n, mr_t, _, mr_max, _ = max(qual_dur, key=lambda x: x[3])
+        if mr_max >= 8.0:
+            superlatives.append([f'{int(round(mr_max))}s', 'Longest rally served', mr_n, mr_t])
+        mp_n, mp_t, _, _, mp_cnt = max(qual_dur, key=lambda x: x[4])
+        if mp_cnt >= 10:
+            superlatives.append([f'{mp_cnt}', 'Most serve points', mp_n, mp_t])
 
-    # 5. If one pair still has 0 tiles while the other has >= 2, add a verified tile for the underrepresented pair.
-    if len(sure_rows) >= 8:
-        t_counts = {0: sum(1 for r in rows if r[3] == 0), 1: sum(1 for r in rows if r[3] == 1)}
-        for opp in (0, 1):
-            other = 1 - opp
-            if t_counts[opp] == 0 and t_counts[other] >= 1:
-                pts_opp = sum(1 for r in sure_rows if r.get('won') == opp)
-                pts_tot = sum(1 for r in sure_rows if r.get('won') in (0, 1))
-                if pts_tot >= 8 and pts_opp > 0:
-                    opp_pct = int(round(100.0 * pts_opp / pts_tot))
-                    tile = [f'{opp_pct}%', 'Points won', pair_names[opp] if len(pair_names) > opp else f'Pair {opp}', opp]
-                    if len(rows) < 6:
-                        rows.append(tile)
-                    else:
-                        rows[-1] = tile
-                    t_counts[opp] += 1
+    # Decide if we have genuine individual player coverage (at least 2 distinct players with verified metrics).
+    indiv_players = {t[2] for t in superlatives if t[2]} | set(personal_pool.keys())
+    use_per_player = len(indiv_players) >= 2 and (len(qual_srv) >= 2 or len(qual_dur) >= 2 or len(valid_mv) >= 3)
 
-    # 6. Average rally length across the set (exact 4K mean, <= 4% error) if space remains.
-    if len(obs_pts) >= 20 and len(rows) < 6:
-        avg_s = sum(float(r['dead_t']) - float(r['serve_t']) for r in obs_pts) / len(obs_pts)
-        if 2.0 <= avg_s <= 60.0:
-            rows.append([f'{avg_s:.1f}s', 'Average rally', f'{len(obs_pts)} points', None])
+    rows = []
+    if use_per_player:
+        named = set()
+        used_labels = set()
+        # Pass A: pick best/worst superlatives that introduce a NEW player first (maximizing 4-player coverage).
+        for tile in superlatives:
+            if len(rows) >= 6:
+                break
+            who_p, lab = tile[2], tile[1]
+            if who_p and who_p not in named and lab not in used_labels:
+                rows.append(tile)
+                named.add(who_p)
+                used_labels.add(lab)
+
+        # Pass B: ensure every remaining known roster player who has a verified personal stat gets named once!
+        for r_name, _ in roster:
+            if len(rows) >= 6:
+                break
+            if r_name in named:
+                continue
+            cands = personal_pool.get(r_name) or []
+            picked = next((c for c in cands if c[1] not in used_labels), None) or (cands[0] if cands else None)
+            if picked is not None:
+                rows.append(picked)
+                named.add(r_name)
+                used_labels.add(picked[1])
+
+        # Pass C: fill up to 4–6 tiles with remaining distinct superlatives (e.g. second highlight or tie-break).
+        for tile in superlatives:
+            if len(rows) >= 6:
+                break
+            if tile[1] not in used_labels and tile not in rows:
+                rows.append(tile)
+                used_labels.add(tile[1])
+                if len(rows) >= 4 and len(named) >= min(4, len(indiv_players)):
+                    break
+
+    # Legacy / fallback path when individual server/movement stats do not cover >= 2 players cleanly.
+    if not use_per_player:
+        # 1. Longest rally (4K-verified serve_t..dead_t across all non-unseen points; <= 3% error).
+        if obs_pts:
+            longest = max(obs_pts, key=lambda r: float(r['dead_t']) - float(r['serve_t']))
+            dur_max = float(longest['dead_t']) - float(longest['serve_t'])
+            if 4.0 <= dur_max <= 600.0:
+                w_team = longest.get('won') if longest.get('won') in (0, 1) else None
+                who = pair_names[w_team] if (w_team in (0, 1) and len(pair_names) > w_team) else 'Set 1'
+                rows.append([f'{int(round(dur_max))}s', 'Longest rally', who, w_team])
+
+        # 2. Hardest verified shot / smash (60 fps 4K + calibrated homography passing <= 10% honesty gate).
+        if isinstance(hardest_shot, dict) and hardest_shot.get('within_honesty_gate'):
+            kmh = float(hardest_shot.get('kmh') or 0.0)
+            if 40.0 <= kmh <= 220.0:
+                hs_team = hardest_shot.get('team') if hardest_shot.get('team') in (0, 1) else None
+                hs_who = str(hardest_shot.get('who') or (pair_names[hs_team] if hs_team in (0, 1) and len(pair_names) > hs_team else '4K radar'))
+                rows.append([f'{int(round(kmh))} km/h', 'Hardest shot', hs_who, hs_team])
+
+        # 3. Individual player net-zone dominance & verified sprint burst (margin <= 0.10 from movement.py).
+        if valid_mv:
+            best_net_name, best_net = max(valid_mv, key=lambda kv: float((kv[1].get('zones_pct') or {}).get('net') or 0.0))
+            net_pct = float((best_net.get('zones_pct') or {}).get('net') or 0.0)
+            if 15.0 <= net_pct <= 95.0:
+                rows.append([f'{int(round(net_pct))}%', 'Time at the net', best_net_name, best_net.get('team')])
+
+            burst_cands = [
+                (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
+                for name, st in valid_mv
+                if 10.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
+            ]
+            if burst_cands:
+                other_burst = [x for x in burst_cands if best_net.get('team') in (0, 1) and x[1].get('team') != best_net.get('team')]
+                fast_name, fast_st, fast_kmh = max(other_burst or burst_cands, key=lambda x: x[2])
+                rows.append([f'{fast_kmh:.1f} km/h', 'Top court sprint', fast_name, fast_st.get('team')])
+
+        # 4. Proven tie-break & two-pair serve-win % from mathematically sure score_doc rows (margin 0.0).
+        tb_rows = [r for r in sure_rows if tuple((r.get('before') or {}).get('games') or ()) == (6, 6)]
+        if tb_rows:
+            tb_a = sum(1 for r in tb_rows if r.get('won') == 0)
+            tb_b = sum(1 for r in tb_rows if r.get('won') == 1)
+            if tb_a + tb_b >= 7 and tb_a != tb_b:
+                w_tb = 0 if tb_a > tb_b else 1
+                hi, lo = (tb_a, tb_b) if w_tb == 0 else (tb_b, tb_a)
+                who_tb = pair_names[w_tb] if len(pair_names) > w_tb else ''
+                rows.append([f'{hi}-{lo}', 'Tie-break finish', who_tb, w_tb])
+
+        srv = {0: [0, 0], 1: [0, 0]}
+        for r in sure_rows:
+            s_team = (r.get('before') or {}).get('serving')
+            w_pt = r.get('won')
+            if s_team in (0, 1) and w_pt in (0, 1):
+                srv[s_team][1] += 1
+                if w_pt == s_team:
+                    srv[s_team][0] += 1
+        if srv[0][1] >= 4 and srv[1][1] >= 4:
+            p0 = int(round(100.0 * srv[0][0] / srv[0][1]))
+            p1 = int(round(100.0 * srv[1][0] / srv[1][1]))
+            if len(rows) <= 4:
+                rows.append([f'{p0}%', 'Serve pts won', pair_names[0] if len(pair_names) > 0 else 'Pair A', 0])
+                rows.append([f'{p1}%', 'Serve pts won', pair_names[1] if len(pair_names) > 1 else 'Pair B', 1])
+            else:
+                t0_cnt = sum(1 for r in rows if r[3] == 0)
+                t1_cnt = sum(1 for r in rows if r[3] == 1)
+                pick = 0 if t0_cnt <= t1_cnt else 1
+                pct = p0 if pick == 0 else p1
+                rows.append([f'{pct}%', 'Serve pts won', pair_names[pick] if len(pair_names) > pick else f'Pair {pick}', pick])
+
+        if len(sure_rows) >= 8:
+            t_counts = {0: sum(1 for r in rows if r[3] == 0), 1: sum(1 for r in rows if r[3] == 1)}
+            for opp in (0, 1):
+                other = 1 - opp
+                if t_counts[opp] == 0 and t_counts[other] >= 1:
+                    pts_opp = sum(1 for r in sure_rows if r.get('won') == opp)
+                    pts_tot = sum(1 for r in sure_rows if r.get('won') in (0, 1))
+                    if pts_tot >= 8 and pts_opp > 0:
+                        opp_pct = int(round(100.0 * pts_opp / pts_tot))
+                        tile = [f'{opp_pct}%', 'Points won', pair_names[opp] if len(pair_names) > opp else f'Pair {opp}', opp]
+                        if len(rows) < 6:
+                            rows.append(tile)
+                        else:
+                            rows[-1] = tile
+                        t_counts[opp] += 1
+
+        if len(obs_pts) >= 20 and len(rows) < 6:
+            avg_s = sum(float(r['dead_t']) - float(r['serve_t']) for r in obs_pts) / len(obs_pts)
+            if 2.0 <= avg_s <= 60.0:
+                rows.append([f'{avg_s:.1f}s', 'Average rally', f'{len(obs_pts)} points', None])
 
     if len(rows) < 2:
         return None
@@ -766,13 +1042,16 @@ def prepare_fastreel_score(
                     'hold_after': 2.0,
                 }
         if proven_card is None:
-            match_doc = _read_json(os.path.join(match_dir, 'match-1.json'))
+            match_doc = _read_json(os.path.join(match_dir, 'match-1.json')) or _read_json(os.path.join(match_dir, 'match.json'))
             mv_stats = _compute_track_movement_stats(match_dir, match_doc=match_doc)
+            req_players = matches[0].get('players') if matches and isinstance(matches[0], dict) else None
             proven_card = build_proven_stats_card(
                 engine=engine,
                 score_doc=score_doc,
                 pairs=pairs_override or score_doc.get('pairs'),
                 movement_stats=mv_stats,
+                match_doc=match_doc,
+                players=req_players,
                 title=card_title,
             )
         if proven_card is not None:
