@@ -2558,9 +2558,20 @@ linked and four have an email address.
                               `gemini_point_reader.py`, `escalate_run.py`, and verified `no_play` dropping in
                               `escalate.combine_independent_reads` / `merge_escalations` (`1` Claude `no_play` OR `2`
                               distinct providers; never `1` Gemini alone, which broke Set 2).
-                         - **Next (Step AH16, `$0` API, zero Modal):** re-run `pass1_runner.py` with the upgraded `$0`
-                           non-point filter on `IMG_7788.MOV`, re-merge all already-paid AH12/AH15 caches, and recount
-                           sure games + multi-set stretches before spending any of the remaining `$2.00`.
+                         - **Steps AH16–AH17 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           Real-footage validation on `IMG_7788.MOV` proved outdoor far-glass glare hides far players in
+                           `ident.json` (requiring both halves dropped 22 real points and reset `start_t = 0.0`). Reordered
+                           `detect_match_start` ahead of `filter_active_court_rallies` in `pass1_runner.py`, made empty-court
+                           filtering glare-safe, fixed unfinished-set score-box sets increment in `score_bridge.build_score_rows`
+                           (keeps `6-3 4-5` at `sets=[1, 0]`), and adopted the zero-false-drop tail-60% net-huddle rule
+                           (`0` `back` players + `near`/`far` at `net` in `>= 50%` of tail active frames -> drops `5070.2`
+                           at `$0`). Result on `138` points: `start_t = 692.28 s`, `4/18` sure games (`6-3 4-5` fit, Set 1
+                           margins `1.27, 2.21, 2.82, 3.80 ✓, 0.64, 0.32, 0.32, 1.27, forced ✓`; Set 2 `4.71 ✓, 1.73, 0.94,
+                           1.73, 2.21, 1.27, 0.94, 2.21, 3.48 ✓`).
+                         - **Next (Step AH18, `$0` API, zero Modal):** run a **coupled multi-game bottleneck simulation**
+                           over Set 1 `{G5, G6, G7}` (because `G6=0.32` & `G7=0.32` tie the coupled `min`, hiding a
+                           2–3 read cascade on `G1/G2/G3` from 1-read-at-a-time simulation!) to see if `<= $2.00` unlocks
+                           prefix-invariant Set 1 `G1–G4` + Set 2 `G1/G8–G9` (`>= 6` clean multi-set stretches).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

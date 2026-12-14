@@ -394,8 +394,8 @@ ident_np['sightings'].extend([
     {'t': 204.0, 'id': 0, 'box': [50, 450, 130, 610]},
     {'t': 207.0, 'id': 0, 'box': [50, 450, 130, 610]},
 ])
-# False rally 3 (t=400..410): end-of-set racket tap — players walk from back (t=400..403) to net, then BOTH halves
-# bunched at depth=='net' for the last 60% (t=404..410) -> MUST DROP as net_huddle!
+# False rally 3 (t=400..410): post-match net chat / handshake — players walk forward (t=400..403), then zero back
+# players and near-net + far-net (even with a partner classed far-mid) in >=50% of tail frames -> MUST DROP!
 for t in range(400, 411):
     if t < 404:
         ident_np['sightings'].extend([
@@ -409,7 +409,7 @@ for t in range(400, 411):
             {'t': float(t), 'id': 0, 'box': [700, 440, 780, 620]},   # near net
             {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]}, # near net
             {'t': float(t), 'id': 2, 'box': [850, 420, 910, 555]},   # far net
-            {'t': float(t), 'id': 3, 'box': [1020, 420, 1080, 555]}, # far net
+            {'t': float(t), 'id': 3, 'box': [1020, 420, 1080, 538]}, # far mid (k=38/70=0.54) standing beside net
         ])
 act_np = pe.filter_active_court_rallies(
     [
