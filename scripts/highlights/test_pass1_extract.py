@@ -197,4 +197,61 @@ check(len(ab_games) == 9, f'expected 9 games, got {len(ab_games)}')
 check(all(len({p['near_pair'] for p in gm}) == 1 for gm in ab_games), [[{p['near_pair'] for p in gm} for gm in ab_games]])
 check([gm[0]['near_pair'] for gm in ab_games] == ['A' if (((g + 1) // 2) % 2 == 0) else 'B' for g in range(9)], [gm[0]['near_pair'] for gm in ab_games])
 
+# 8. Love game with 1 missed quiet hit (3 observed rallies in Game 1, and 7 rallies across Games 4+5 at one end)
+#    stays locked to real END_SWAP boundaries with 0 mixed-near-pair games (impossible when min_reg=4!).
+miss_rows = []
+t_ms = 100.0
+miss_lens = [3, 5, 5, 4, 3, 5, 5, 5, 5]   # Game 1 alone (3 pts at A) & Games 4+5 (7 pts at A) both require L=3!
+for g, n_pts in enumerate(miss_lens):
+    np_str = 'A' if (((g + 1) // 2) % 2 == 0) else 'B'
+    for _ in range(n_pts):
+        miss_rows.append({'serve_t': t_ms, 'dead_t': t_ms + 6.0, 'set': 1, 'server': None, 'near_pair': np_str})
+        t_ms += 14.0
+dp_miss = pe.decode_set_games(miss_rows, score='6-3', ident=ident_dp)
+check(dp_miss['ok'] is True and dp_miss['games_decoded'] == 9, dp_miss)
+miss_games = []
+for r in dp_miss['points']:
+    if not miss_games or r['dp_game'] != miss_games[-1][0]['dp_game']:
+        miss_games.append([])
+    miss_games[-1].append(r)
+check(all(len({p['near_pair'] for p in gm}) == 1 for gm in miss_games), [[{p['near_pair'] for p in gm} for gm in miss_games]])
+check([gm[0]['near_pair'] for gm in miss_games] == ['A' if (((g + 1) // 2) % 2 == 0) else 'B' for g in range(9)], [gm[0]['near_pair'] for gm in miss_games])
+check(len(miss_games[0]) == 3 and len(miss_games[3]) + len(miss_games[4]) == 7, [len(gm) for gm in miss_games])
+
+# 9. detect_match_start: automatically finds warm-up end (short ~6.5s gaps + 68s warm-up block -> >=13s match gaps
+#    + clean far-pair formation), and returns 0.0 when a film starts directly in match play (zero Game 1 clipping).
+warm_rallies = []
+t_w = 184.0
+for k in range(16):
+    dur = 68.0 if k == 3 else 11.5
+    warm_rallies.append({'serve_t': t_w, 'dead_t': t_w + dur})
+    t_w += dur + (44.0 if k == 15 else 6.5)
+first_match_t = round(t_w, 2)
+for k in range(70):
+    dur = 12.0 if k % 3 else 20.0
+    warm_rallies.append({'serve_t': t_w, 'dead_t': t_w + dur})
+    t_w += dur + 13.8
+# Ident sightings: noisy far pair during warm-up (< first_match_t), clean far pair (2,3) after first_match_t.
+ident_warm = {'pairs': [[0, 1], [2, 3]], 'sightings': []}
+for sec in range(200, int(first_match_t) + 180, 2):
+    # Near pair at y2=880, far pair at y2=420 (mixed 0+2 in 50% of warmup frames, pure 2+3 after match start).
+    ident_warm['sightings'].append({'t': float(sec), 'id': 0, 'box': [700, 620, 780, 880]})
+    ident_warm['sightings'].append({'t': float(sec), 'id': 1, 'box': [1120, 620, 1200, 880]})
+    far_ids = (0, 2) if (sec < first_match_t and (sec // 2) % 2 == 0) else (2, 3)
+    ident_warm['sightings'].append({'t': float(sec), 'id': far_ids[0], 'box': [780, 260, 830, 420]})
+    ident_warm['sightings'].append({'t': float(sec), 'id': far_ids[1], 'box': [1050, 260, 1100, 420]})
+
+det_w = pe.detect_match_start(warm_rallies, ident=ident_warm, score='6-3 4-5')
+check(det_w['reason'] == 'warmup_transition' and det_w['dropped_warmup'] == 16 and abs(det_w['start_t'] - first_match_t) < 0.1, det_w)
+
+# Film with NO warm-up (starts directly at match cadence ~13.5 s gaps, <= 24 s rallies): must keep start_t = 0.0!
+no_warm = []
+t_nw = 15.0
+for k in range(60):
+    dur = 11.0 + (k % 5) * 2.5
+    no_warm.append({'serve_t': t_nw, 'dead_t': t_nw + dur})
+    t_nw += dur + 13.5
+det_nw = pe.detect_match_start(no_warm, score='6-3')
+check(det_nw['start_t'] == 0.0 and det_nw['dropped_warmup'] == 0 and det_nw['reason'] == 'no_warmup_signature', det_nw)
+
 print('ok', CHECKS, 'checks')
