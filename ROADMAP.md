@@ -2437,7 +2437,19 @@ linked and four have an email address.
                        `Verified 90%+ accuracy` stats card, signal-safe temp cleanup in `local_finish.py`, and `kind: file`
                        mtime cache invalidation in `reel_points.py`). Built and verified **`v5`** locally on Erik's Mac
                        (`~/kicksmash-local/m6s1-v5/tall.mp4` `185.95 s`, `wide.mp4` `185.95 s`, `share.mp4` `180.98 s`,
-                       peak `4.2 GB` tall / `6.2 GB` both); total Mac spend `$8.86`, paused at `$0` awaiting owner review.
+                       peak `4.2 GB` tall / `6.2 GB` both); total Mac spend `$8.86`.
+                     - **Steps AG1–AG5 (`v6` local Mac reel fixing all 7 owner watch findings, 13–14 December 2026, `$0` API,
+                       `$0` Modal, `53.4 GB` free):** disabled pose-guessed post-point `reaction()` slow-mos by default
+                       (`AUTO_REACT=1` opt-in in `fast_points.py`, dropping `4/4` false positives), capped tall replay zoom
+                       at `1.35x` (`render.py`), moved Kicksmash logo to top left on tall (`scorebox.py`), fixed ball-first
+                       panning when near players are spread wider than one crop (`tallfollow.py` + unweighted midpoint in
+                       `render.py`), added balanced two-pair `Serve pts won %` + `hardest_shot` honesty gate +
+                       `_ensure_img_to_court_H` auto-inversion + `rank_best_rallies` across all `96` Set-1 points
+                       (`score_bridge.py`, identifying `26.9 s` at `4-3` and `21.8 s` at `2-3` for `v6b`), and made
+                       `share.mp4` opt-in (`--make-share` in `local_finish.py`). Built and verified **`v6`**
+                       (`~/kicksmash-local/m6s1-v6/tall.mp4` and `wide.mp4`, `157.46 s`, `0` reactions, `4` shot replays,
+                       `62%` vs `74%` Serve pts won, `6.2 GB` peak RAM); awaiting owner's direct Mac-chat confirmation for
+                       encrypted `modal volume put` remote preview.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
