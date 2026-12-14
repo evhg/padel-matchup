@@ -311,4 +311,25 @@ check(c_def == {'x': 640, 'y': 720, 'w': 2560, 'h': 1440}, c_def)
 c_7788 = bh.court_crop_4k({'cx': 1903, 'net_y': 1264})
 check(c_7788['w'] == 2560 and c_7788['h'] == 1440 and c_7788['x'] == 622 and c_7788['y'] == 716, c_7788)
 
+# 13. Quadratic long-game guard in decode_set_games prevents dumping 20+ points into a single regular game
+#     (reproducing Step AH13a where Set 1 Game 9 absorbed 25 points in the same-end G8+G9 block).
+long_rows = []
+t_lg = 100.0
+lg_lens = [6, 6, 6, 6, 6, 6, 6, 12, 12]   # G8+G9 share near_pair 'A' with 24 points total
+for g, n_pts in enumerate(lg_lens):
+    np_str = 'A' if (((g + 1) // 2) % 2 == 0) else 'B'
+    for k in range(n_pts):
+        # Add mild server noise in G8 that used to push 8 points from G8 into G9 when L>12 had only 0.04/pt penalty!
+        obs = 'P0' if (g == 7 and k >= 4) else None
+        long_rows.append({'serve_t': t_lg, 'dead_t': t_lg + 6.0, 'set': 1, 'server': obs, 'near_pair': np_str})
+        t_lg += 14.0
+dp_lg = pe.decode_set_games(long_rows, score='6-3', ident=ident_dp)
+check(dp_lg['ok'] is True and dp_lg['games_decoded'] == 9, dp_lg)
+lg_games = []
+for r in dp_lg['points']:
+    if not lg_games or r['dp_game'] != lg_games[-1][0]['dp_game']:
+        lg_games.append([])
+    lg_games[-1].append(r)
+check(max(len(gm) for gm in lg_games) <= 15, f'no regular game should absorb 20+ points: {[len(gm) for gm in lg_games]}')
+
 print('ok', CHECKS, 'checks')
