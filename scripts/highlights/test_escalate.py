@@ -401,5 +401,25 @@ s2_engine = {
 s2_plan = escalate.plan_hybrid_verify_wave(s2_engine, [], budget_usd=2.00, cost_per_point=0.35, max_per_game=2)
 ok(len(s2_plan['selected']) == 0 and len(s2_plan['weak_games']) == 0, f'already-sure Set 2 G1 with soft end_swap must be skipped: {s2_plan}')
 
+# 17. Never waste paid Opus verification on a non-decider point Gemini ALREADY gave to the game loser (Step AH15b:
+#     confirming t=3451.2 as A in a B-won game cut margin 1.88 -> 0.94); pick unsure points instead, while still
+#     allowing verification of a contradictory decider (last point).
+g3_engine = {
+    'ok': True,
+    'points': [
+        {'serve_t': 3410.0, 'dead_t': 3416.0, 'set': 2, 'before': {'games': [1, 1]}, 'won': 1, 'read': None, 'confidence': None, 'game_margin': 1.88},
+        {'serve_t': 3451.2, 'dead_t': 3458.0, 'set': 2, 'before': {'games': [1, 1]}, 'won': 1, 'read': 0, 'confidence': 0.78, 'game_margin': 1.88},
+        {'serve_t': 3480.4, 'dead_t': 3488.0, 'set': 2, 'before': {'games': [1, 1]}, 'won': 1, 'read': 1, 'confidence': 0.85, 'game_margin': 1.88},
+    ],
+    'locks': [],
+}
+g3_gem = [
+    {'serve_t': 3410.0, 'winner': None, 'confidence': None, 'sure': 'low', 'provider': 'gemini', 'why': 'far'},
+    {'serve_t': 3451.2, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear net'},   # LOSER point!
+]
+g3_opus = [{'serve_t': 3480.4, 'winner': 1, 'confidence': 0.85, 'provider': 'anthropic'}]   # decider already read
+g3_plan = escalate.plan_hybrid_verify_wave(g3_engine, g3_gem, opus_rows=g3_opus, budget_usd=1.00, cost_per_point=0.35, max_per_game=2)
+ok([c['serve_t'] for c in g3_plan['selected']] == [3410.0], f'loser high point 3451.2 must be skipped in favor of unsure 3410.0: {g3_plan["selected"]}')
+
 print(f'ok {checks} checks')
 
