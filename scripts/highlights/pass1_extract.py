@@ -839,13 +839,16 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                                     if sd in ('R', 'L'):
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
-                            # Mild regular game-length prior centered around ~6.5 points; penalize L < 4 so 3-point
-                            # observed games only appear when END_SWAP proves one quiet hit was missed in audio.
+                            # Mild regular game-length prior centered around ~6.5 points; penalize L < 4 (missing audio hit)
+                            # and penalize implausibly long regular games (L > 12) quadratically so noise never dumps 20+ points
+                            # into a single regular game (e.g. Set 1 Game 9 = 25 points in Step AH13a).
                             if not is_tb_unit:
                                 L = i - prev_i
                                 seg -= 0.04 * abs(L - 6.5)
                                 if L < 4:
                                     seg -= 4.5 * (4 - L)
+                                elif L > 12:
+                                    seg -= 0.25 * ((L - 12) ** 2)
                             cand_val = base_dp + bnd + seg
                             if cand_val > dp[g + 1][i]:
                                 dp[g + 1][i] = cand_val
