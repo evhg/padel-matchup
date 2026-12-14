@@ -2587,9 +2587,16 @@ linked and four have an email address.
                               sure). Fixed in `rally_motion.filter_motion_rallies` (`min_near_p80=0.0035`, wired into
                               `pass1_runner.py` for optional `motion.json`) and `pass1_extract.refine_boundaries_with_reads`
                               (penalizes `< 15 s` same-end borders + symmetric padel game-validity excess log-likelihood).
-                         - **Next (Step AH20, `$0` API, zero Modal):** re-run `pass1_runner.py` with `motion.json` (`near_p80 < 0.0035`)
-                           + `refine_boundaries_with_reads` on `IMG_7788.MOV`, recount `score_engine.py`, check if Set 1
-                           `G8/G9` and Set 2 `G2–G9` jump to `SURE` and unlock `>= 6` clean multi-set stretches at `$0`!
+                         - **Step AH20 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           `pass1_runner.py` with `motion.json` automatically dropped `2649.7`, `3840.4`, `5070.2`,
+                           `1183.8`, `4027.1` at `$0`, plus `1` real point (`4858.7`: `near_p80=0.00559` passed, but old
+                           `court_p80 < 0.010` dropped it due to early `dead_t` trim; tightened `min_court_p80=0.002` /
+                           `min_court_max=0.004` -> `0/80` false drops). Set 1 `G8 + G9` still sits at `12 + 18 = 30` pts
+                           (`1` unseen, `10.3 s` border) — likely because `-0.35 * (L - 12)^2` forces a mid-block split
+                           AND/OR the `29`-point block `[2200..2645 s]` hides extra non-points or a skipped end swap.
+                         - **Next (Step AH21, `$0` API, zero Modal):** re-verify `4858.7` kept (`0/80` false drops), print
+                           the full point-by-point list of Set 1 `G8 + G9` (`2200–2645 s`), and run a `$0` 1-fps eye check
+                           on the real Set 1 `G8 -> G9` & Set 2 `G8 -> G9` game transitions so we fix the exact DP cause.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
