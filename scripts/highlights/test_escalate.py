@@ -363,5 +363,28 @@ ok(hv_plan['wave'] == 'hybrid_verify' and hv_plan['max_calls'] == 4, hv_plan)
 ok([c['serve_t'] for c in hv_plan['selected']] == [20.0, 50.0, 30.0, 40.0], f'expected round-robin high->rest skipping t=10 and sure game 3: {hv_plan["selected"]}')
 ok(all(c['serve_t'] != 10.0 and c['serve_t'] != 60.0 for c in hv_plan['selected']), hv_plan['selected'])
 
+# 15. On 5+ point weak games, plan_hybrid_verify_wave picks the un-bypassable game-winning decider (last point) FIRST
+#     even when an earlier point has higher Gemini confidence, and picks winner-supporting points ahead of loser points.
+g5_engine = {
+    'ok': True,
+    'points': [
+        {'serve_t': 10.0, 'dead_t': 15.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 1, 'confidence': 0.78, 'game_margin': 1.1},
+        {'serve_t': 20.0, 'dead_t': 25.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.78, 'game_margin': 1.1},
+        {'serve_t': 30.0, 'dead_t': 35.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.72, 'game_margin': 1.1},
+        {'serve_t': 40.0, 'dead_t': 45.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.72, 'game_margin': 1.1},
+        {'serve_t': 50.0, 'dead_t': 55.0, 'set': 1, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.72, 'game_margin': 1.1},
+    ],
+    'checks': [],
+}
+g5_gem = [
+    {'serve_t': 10.0, 'winner': 1, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear net'},      # loser's point (high!)
+    {'serve_t': 20.0, 'winner': 0, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini', 'why': 'clear bounce'},   # winner's point (high)
+    {'serve_t': 30.0, 'winner': 0, 'confidence': 0.72, 'sure': 'medium', 'provider': 'gemini', 'why': 'bounce'},
+    {'serve_t': 40.0, 'winner': 0, 'confidence': 0.72, 'sure': 'medium', 'provider': 'gemini', 'why': 'bounce'},
+    {'serve_t': 50.0, 'winner': 0, 'confidence': 0.72, 'sure': 'medium', 'provider': 'gemini', 'why': 'clear glass'},  # LAST POINT (decider!)
+]
+g5_plan = escalate.plan_hybrid_verify_wave(g5_engine, g5_gem, budget_usd=1.00, cost_per_point=0.35, max_per_game=2)
+ok([c['serve_t'] for c in g5_plan['selected']] == [50.0, 20.0], f'expected decider 50.0 then winner-supporting high 20.0, got {g5_plan["selected"]}')
+
 print(f'ok {checks} checks')
 
