@@ -1056,4 +1056,70 @@ def filter_isolated_break_rallies(rallies, min_gap_s=90.0):
     return {'rallies': kept, 'dropped_isolated': dropped}
 
 
+def trim_dead_t_from_hits(serve_t, dead_t, hit_times, max_gap=2.8, resume_hits=3, resume_gap=2.2, pad_s=0.8):
+    """Trim late `dead_t` back onto the true last rally hit using audio hit/knock timestamps ($0). Pure.
+
+    Fixes `sensitive3`'s `endPause=4.5` tail drift where post-point ball-pickup taps extend `dead_t` 4-15 s
+    after the winning shot. Keeps real mid-rally high lobs (gap <= 3.6 s followed by `>= resume_hits` rapid hits).
+    Returns `{'last_hit_t': float | None, 'dead_t': float, 'trimmed_s': float}`.
+    """
+    st = float(serve_t)
+    dt = float(dead_t)
+    inside = sorted(
+        float(t) for t in (hit_times or [])
+        if (st - 0.5) <= float(t) <= (dt + 0.5)
+    )
+    if len(inside) < 2:
+        return {'last_hit_t': None, 'dead_t': round(dt, 2), 'trimmed_s': 0.0}
+
+    last_good = inside[0]
+    i = 1
+    while i < len(inside):
+        gap = inside[i] - inside[i - 1]
+        if gap <= float(max_gap):
+            last_good = inside[i]
+            i += 1
+            continue
+        run = 1
+        for j in range(i + 1, len(inside)):
+            if inside[j] - inside[j - 1] <= float(resume_gap):
+                run += 1
+            else:
+                break
+        if gap <= 3.6 and run >= int(resume_hits):
+            last_good = inside[i]
+            i += 1
+            continue
+        break
+
+    cand_dead = min(dt, round(last_good + float(pad_s), 2))
+    if cand_dead <= st + 0.5:
+        return {'last_hit_t': round(last_good, 2), 'dead_t': round(dt, 2), 'trimmed_s': 0.0}
+    trimmed = round(max(0.0, dt - cand_dead), 2)
+    return {'last_hit_t': round(last_good, 2), 'dead_t': cand_dead, 'trimmed_s': trimmed}
+
+
+def trim_rallies_dead_t(rallies, all_hits, max_gap=2.8, resume_hits=3, resume_gap=2.2, pad_s=0.8, min_trim_s=2.0):
+    """Apply `trim_dead_t_from_hits` across a list of rally/reader rows using one sorted audio hits list. Pure."""
+    hits_sorted = sorted(float(h['t'] if isinstance(h, dict) else h) for h in (all_hits or []))
+    out = []
+    trimmed_count = 0
+    for r in (rallies or []):
+        row = dict(r)
+        st = row.get('serve_t')
+        dt = row.get('dead_t')
+        if st is not None and dt is not None and float(dt) > float(st) + 1.0 and hits_sorted:
+            res = trim_dead_t_from_hits(st, dt, hits_sorted, max_gap=max_gap, resume_hits=resume_hits, resume_gap=resume_gap, pad_s=pad_s)
+            if res['last_hit_t'] is not None:
+                row['last_hit_t'] = res['last_hit_t']
+            if res['trimmed_s'] >= float(min_trim_s):
+                row['raw_dead_t'] = round(float(dt), 2)
+                row['dead_t'] = res['dead_t']
+                row['dead_t_trimmed_s'] = res['trimmed_s']
+                trimmed_count += 1
+        out.append(row)
+    return {'points': out, 'trimmed': trimmed_count}
+
+
+
 

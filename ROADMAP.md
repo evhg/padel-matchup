@@ -2518,8 +2518,22 @@ linked and four have an email address.
                            sure so zero paid verification reads are wasted). `m6s1-v7` `wide.mp4` (`158.02 s`) refreshed and
                            verified by eye with the same 6 best-of-only tiles as `tall.mp4` (both layouts now meet every
                            v8 criterion locally on Mac).
-                         - **Next (Step AH12 — paid):** waiting ONLY on owner raising the Mac-chat budget cap (`$10 -> $20`)
-                           to run unseen `IMG_7788.MOV` 4K scoring (`~$6.50`) + full unseen 2-set v8 reel (`tall.mp4` + `wide.mp4`).
+                         - **Step AH12 (paid unseen `IMG_7788.MOV` 4K scoring, 14 December 2026, `$6.91` = `$3.757` Gemini +
+                           `$3.153` Opus; `$15.77 / $20` used, `$4.23` left, `$0` Modal, `104 GB` free):**
+                           - **Crop breakthrough:** mid-run test caught `1280×720` clipping near-court endings (`10/17` unsure);
+                             switching to unshrunk `2560×1440` real 4K pixels (`court_crop_4k`, far glass to near baseline)
+                             recovered `3/10` unsure points at the **same** per-frame Gemini cost (`$0.018–0.037/pt`).
+                           - **Measured first-sweep results:** `74/143` Gemini decided (`69` unsure), `7/9` Opus decided ->
+                             `3/18` games sure (Set 1 G3 `3.77`, Set 1 G9 forced, Set 2 G1 `3.91`), with **Set 2 Games 2–9
+                             already at `1.41–2.68` vs `GAME_SURE = 2.94`**. Honesty gate refused to render until proven.
+                           - **#1 root cause fixed at `$0`:** `sensitive3`'s `endPause=4.5` glued post-point ball-pickup taps
+                             `4–15 s` onto `dead_t` (so clips missed the winning shot). Added `trimTrailingHits` in
+                             `film_plan.js` and `trim_dead_t_from_hits` in `pass1_extract.py` (strips post-point taps while
+                             preserving real mid-rally high lobs) plus `court_crop_4k` (`2560×1440`) in `bench_pointend_helpers.py`.
+                         - **Next (Step AH13):** trim `dead_t` at `$0` on `IMG_7788.MOV`, print per-game `delta` bottlenecks,
+                           then spend inside the remaining `$4.23` (targeted Gemini re-sweep ONLY on unsure points whose
+                           `dead_t` shifted `>= 2.5 s` + bottleneck-first Opus on Set 2 & Set 1) to unlock `score_bridge`
+                           proven stretches and render the 14 December v8 reel (`tall.mp4` + `wide.mp4`) locally on Mac.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

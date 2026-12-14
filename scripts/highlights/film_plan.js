@@ -123,13 +123,59 @@ const SCORE_PRESETS = {
   local: { params: { sensitivity: 8.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.45 }, useP99: true },
 };
 
+/** Trim post-point ball-pickup / walk-back taps glued onto a rally tail by `endPause` (4.5 s). Pure.
+ *  Walks forward through sorted rally hit timestamps: when a gap > `maxGap` occurs, ends the rally at the hit
+ *  before that pause UNLESS a real rally resumes (`>= resumeHits` hits with gaps <= `resumeGap`, e.g. a high lob).
+ */
+function trimTrailingHits(hitTimes, maxGap = 2.8, resumeHits = 3, resumeGap = 2.2) {
+  const ts = (hitTimes || []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  if (ts.length < 2) return ts.length ? ts[ts.length - 1] : null;
+  let lastGood = ts[0];
+  let i = 1;
+  while (i < ts.length) {
+    const gap = ts[i] - ts[i - 1];
+    if (gap <= maxGap) {
+      lastGood = ts[i];
+      i++;
+      continue;
+    }
+    // Check whether a real rapid exchange resumes right after this pause (e.g. a sky lob).
+    let run = 1;
+    for (let j = i + 1; j < ts.length; j++) {
+      if (ts[j] - ts[j - 1] <= resumeGap) run++;
+      else break;
+    }
+    if (gap <= 3.6 && run >= resumeHits) {
+      lastGood = ts[i];
+      i++;
+      continue;
+    }
+    break;
+  }
+  return lastGood;
+}
+
 function pickAndGroup(RF, prep, env, presetName) {
   const spec = SCORE_PRESETS[presetName] || SCORE_PRESETS.default;
   const params = spec.params ? { ...RF.DEFAULTS, ...spec.params } : RF.DEFAULTS;
   const pUse = spec.useP99 && prep.p99 > 0 ? { ...prep, ref: prep.p99 } : prep;
   const picked = RF.pickHits(pUse, params);
   const rallies = RF.groupRallies(picked.hits, pUse, env, params);
-  const bounds = rallies.map((r) => { const b = RF.pointBounds(r, picked.hits); return { start: r.start, end: r.end, first: b.firstHit, last: b.lastHit, hits: (r.hits || []).length }; });
+  const bounds = rallies.map((r) => {
+    const b = RF.pointBounds(r, picked.hits);
+    const inside = picked.hits
+      .filter((h) => h.t >= b.firstHit - 0.01 && h.t <= b.lastHit + 0.01)
+      .map((h) => h.t);
+    const cleanLast = inside.length >= 2 ? trimTrailingHits(inside) : b.lastHit;
+    return {
+      start: r.start,
+      end: r.end,
+      first: b.firstHit,
+      last: cleanLast != null && cleanLast > b.firstHit ? cleanLast : b.lastHit,
+      rawLast: b.lastHit,
+      hits: inside.length || (r.hits || []).length,
+    };
+  });
   return { picked, rallies, bounds, params };
 }
 
@@ -243,5 +289,5 @@ function main() {
   console.log('seconds', plan.seconds, 'hits', plan.hits, 'rallies', plan.rallies, 'stretches', plan.stretches.length, plan.plan ? `plan ${plan.plan}, warm-up until ${plan.warmup} s` : '');
 }
 
-module.exports = { pickStretches, planOf, longestOf, ralliesExport, SCORE_PRESETS, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
+module.exports = { pickStretches, planOf, longestOf, ralliesExport, trimTrailingHits, SCORE_PRESETS, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
 if (require.main === module) main();
