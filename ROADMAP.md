@@ -2468,12 +2468,35 @@ linked and four have an email address.
                          (`plan_hybrid_verify_wave` on 5+ point weak games in `escalate.py`).
                        - **`v7` watch fixes shipped (`tallfollow.py`, `render.py`, `score_bridge.py`):** broadcast ball-first
                          panning with `1.2 s` gap bridging, `MARGIN=260`, motion-weighted `active_player_x` (zero height
-                         bias), and no-ball far-court safety clamp (`center +-200 px`); per-player 4-player best/worst stats
-                         card (`build_proven_stats_card`); and 5 Hz (`0.20 s`) track binning + real `court-find.json` RMS
-                         (`_bin_track_samples`, `_court_rmse_m`) fixing the `0.036 + 0.100 = 0.136` 30-fps jitter-cap block.
-                       - **Next (Step AH6):** verify all 4 individual players on `m6s1-v7` stats card + clean `112–134 s`
-                         framing (`$0`), pre-cut/track 6 multi-set clips on `IMG_7788.MOV` (`$0`), then run paid 4K running-
-                         score proof (`~$3.02` Gemini + decider-first Opus) once owner raises Mac-chat cap above `$10`.
+                         bias), and no-ball far-court safety clamp (`center +-200 px`); `4 Hz` (`0.25 s`) track binning +
+                         real `court-find.json` `checks.rms` (`_bin_track_samples`, `_court_rmse_m`) fixing the
+                         `0.036 + 0.100 = 0.136` 30-fps jitter-cap block.
+                     - **Steps AH6–AH7 + owner decision `"Best-of stats only"` (14 December 2026, `$0` API, `$0` Modal,
+                       `106 GB` free on Mac):**
+                       - **4 December match (`m6s1-v7`):** `112–134 s` far-court panning drift **FIXED** (whole far court
+                         and both far players kept in frame); **4/4 players passed `<= 10%` movement honesty gate**
+                         (`0.089, 0.098, 0.062, 0.066` with real `checks.rms: 1.25 px -> 0.06 m`).
+                       - **Unseen 14 December match (`IMG_7788.MOV`, `6-3 4-5`):** `track.py` + `ball.py` + `balllink.py`
+                         worked first try on 6 multi-set clips with zero changes (`34%–53%` ball frames across all 6 clips),
+                         and **4/4 unseen players passed the `<= 10%` movement gate** at `4 Hz` with real
+                         `checks.rms: 2.0 px -> 0.09 m` (`0.049, 0.055, 0.063, 0.068`).
+                       - **Root-cause `END_SWAP` DP fix (`pass1_extract.py`):** Step AH7b-1 revealed `end_swap_misfits`
+                         stayed `4 + 4` because `pass1_score.py` emits `near_pair` as `'A'`/`'B'` strings while
+                         `decode_set_games` checked `in (0, 1)`. `_near_pair_int` now normalizes both `0`/`1` and
+                         `'A'`/`'B'`, activating the global odd-game end-swap lock and `obs_end` alignment on real runs.
+                         `select_scored_stretches` also demotes accidental `> 38 s` merged audio spans below clean
+                         single-point rallies.
+                       - **Owner decision (14 December 2026, 17:12 +07): `"Best-of stats only"` on the end stats card.**
+                         Each player tile shows ONLY a verified positive category winner (`Hardest shot`, `Top court sprint`
+                         `>= 14 km/h`, `Most ground covered` `>= 25 m`, `Time at the net` only when high `>= 25%`,
+                         `Back-court anchor` `>= 40%`, `Mid-court control` `>= 40%`, `Best server` `>= 50%`,
+                         `Longest rallies`, `Longest rally served`, `Most serve points`). No `"Calmest pace"`, no
+                         `"Least ground covered"`, no `"Toughest serve"`, no `"Quickest points"`, and no weak/low
+                         percentage shown as a stat. Remaining slots up to 6 go to verified pair/match stats
+                         (`Longest rally`, `Tie-break finish`, `Serve pts won`, `Average rally`).
+                       - **Next (Step AH8):** verify `end_swap_misfits` drop on unseen `IMG_7788.MOV`, collect pre-`672 s`
+                         auto-warmup signals (`$0`), refresh `m6s1-v7` best-of-only stats card (`$0`), then run paid 4K
+                         scoring (`~$6.50`) and full unseen `IMG_7788.MOV` v8 reel once owner raises Mac-chat cap above `$10`.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
