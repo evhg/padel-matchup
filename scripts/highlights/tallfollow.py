@@ -174,6 +174,11 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
         return np.array([], float)
 
     base = _smooth(want, max(int(round(fps * 0.75)), 1))
+    if ball_first:
+        # When no ball is tracked, never let one near player near a side wall drag the crop off the far court!
+        # Center +-200 px keeps [560..1360] (the full far court) always inside a 1200-col tall view; tracked
+        # ball flights still pan all the way to the side glass [0 .. W - vw].
+        base = np.clip(base, W / 2.0 - 200.0, W / 2.0 + 200.0)
     mid = base.copy()
     half = max(60.0, vw / 2.0 - min(MARGIN, vw * 0.28))
 

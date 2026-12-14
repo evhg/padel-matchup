@@ -457,4 +457,20 @@ check(card_mv4 is not None, card_mv4)
 whos_mv4 = [r[2] for r in card_mv4['rows']]
 check(all(p in whos_mv4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players named via movement best/worst: {card_mv4["rows"]}')
 
+# 23. 5 Hz binning removes 30 fps YOLO foot-box jitter (which inflated raw_dist & pinned margin at 0.136 > 0.10)
+#     while keeping true running distance accurate and still rejecting noisy homography (rmse_m=0.55).
+import movement as _mv2
+raw_30fps = []
+for f in range(600):   # 20 s at 30 fps moving smoothly 20 m along court with +/-0.05 m alternating frame jitter
+    t_f = f / 30.0
+    jit = 0.05 if (f % 2 == 0) else -0.05
+    raw_30fps.append((t_f, 5.0 + jit, 10.0 + 1.0 * t_f + jit))
+st_raw = _mv2.player_movement_stats([raw_30fps], rmse_m=0.18)
+st_bin = _mv2.player_movement_stats([sb._bin_track_samples(raw_30fps, bin_s=0.20)], rmse_m=0.18)
+st_bad_h = _mv2.player_movement_stats([sb._bin_track_samples(raw_30fps, bin_s=0.20)], rmse_m=0.55)
+check(st_raw['margin'] > 0.10 and st_raw['within_honesty_gate'] is False, f'unbinned 30fps jitter should fail: {st_raw}')
+check(st_bin['within_honesty_gate'] is True and st_bin['margin'] <= 0.08, f'5Hz binned track must pass cleanly: {st_bin}')
+check(18.5 <= st_bin['distance_m'] <= 21.5, f'5Hz binned distance should match true 20 m: {st_bin}')
+check(st_bad_h['within_honesty_gate'] is False, f'noisy homography must still fail honesty gate: {st_bad_h}')
+
 print('ok', CHECKS, 'checks')

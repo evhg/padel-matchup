@@ -406,6 +406,68 @@ def _ensure_img_to_court_H(h_doc):
     return H
 
 
+def _bin_track_samples(pts, bin_s=0.20):
+    """Downsample high-rate (e.g. 30 fps) foot tracks into `bin_s` (5 Hz) time-averaged bins.
+
+    Human court movement has bandwidth <= 4–5 Hz; raw 30 fps YOLO foot-box edges jitter by ±2–3 px every
+    0.033 s, inflating `raw_dist` and pinning `jitter_err` at the 0.10 cap (producing margin=0.136 even on a
+    clean court homography). Binning to 0.20 s means removes 30 Hz box-edge quantization while preserving
+    true sprints, net runs, and honest homography/tracking error. Pure.
+    """
+    if not pts or len(pts) < 4:
+        return list(pts or [])
+    import math
+    ordered = sorted(pts, key=lambda p: float(p[0]))
+    # Leave already-low-rate tracks (median dt >= 0.12 s) untouched.
+    dts = [ordered[i + 1][0] - ordered[i][0] for i in range(len(ordered) - 1) if ordered[i + 1][0] > ordered[i][0]]
+    if not dts:
+        return ordered
+    dts.sort()
+    if dts[len(dts) // 2] >= 0.12:
+        return ordered
+
+    out = []
+    cur_bin = None
+    acc_t = acc_x = acc_y = 0.0
+    cnt = 0
+    step = float(bin_s)
+    for t, xm, ym in ordered:
+        b = int(math.floor(float(t) / step))
+        if cur_bin is not None and b != cur_bin and cnt > 0:
+            out.append((acc_t / cnt, acc_x / cnt, acc_y / cnt))
+            acc_t = acc_x = acc_y = 0.0
+            cnt = 0
+        cur_bin = b
+        acc_t += float(t)
+        acc_x += float(xm)
+        acc_y += float(ym)
+        cnt += 1
+    if cnt > 0:
+        out.append((acc_t / cnt, acc_x / cnt, acc_y / cnt))
+    return out
+
+
+def _court_rmse_m(match_dir, default_rmse_m=0.18):
+    """Estimate court-floor homography RMSE (metres) from `court-find.json` pixel RMS when available.
+
+    At 1920x1080 behind the near back glass, 1 px averages ~0.045 m across near/far court; clamps cleanly
+    to `[0.06, 0.80] m` so sharp fits (RMS 2.0 px -> 0.09 m) pass honestly and poor fits fail the 10% gate. Pure.
+    """
+    rep = _read_json(os.path.join(match_dir, 'court-find.json'))
+    if not isinstance(rep, dict):
+        return float(default_rmse_m)
+    rms = rep.get('rms')
+    if rms is None and isinstance(rep.get('court'), dict):
+        rms = rep['court'].get('rms')
+    try:
+        r = float(rms)
+    except (TypeError, ValueError):
+        return float(default_rmse_m)
+    if r <= 0.0:
+        return float(default_rmse_m)
+    return round(max(0.06, min(0.80, r * 0.045)), 3)
+
+
 def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
     """Compute per-player active-rally net-zone % and peak burst speed from `court-H.json` + `tracks/c*.json`.
 
@@ -422,6 +484,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
     if not os.path.isdir(tracks_dir):
         return {}
 
+    rmse_m = _court_rmse_m(match_dir)
     names_map = (match_doc or {}).get('names') or {}
     team_map = (match_doc or {}).get('team') or {}
     by_player = {}
@@ -451,15 +514,16 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
                 xm, ym = proj
                 if -1.0 <= xm <= mv.COURT_W_M + 1.0 and -1.0 <= ym <= mv.COURT_L_M + 1.0:
                     rally_pts.append((t0 + float(fr) / fps, xm, ym))
-            if len(rally_pts) >= 10:
-                by_player.setdefault(str(pid), []).append(rally_pts)
+            binned = _bin_track_samples(rally_pts, bin_s=0.20)
+            if len(binned) >= 4:
+                by_player.setdefault(str(pid), []).append(binned)
 
     out = {}
     for pid, rallies in by_player.items():
         name = str(names_map.get(pid) or '').strip()
         if not name or name.lower() in PLACEHOLDER_LABELS:
             continue
-        st = mv.player_movement_stats(rallies, rmse_m=0.18)
+        st = mv.player_movement_stats(rallies, rmse_m=rmse_m)
         if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
             continue
         st['name'] = name
