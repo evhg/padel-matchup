@@ -2530,10 +2530,19 @@ linked and four have an email address.
                              `4–15 s` onto `dead_t` (so clips missed the winning shot). Added `trimTrailingHits` in
                              `film_plan.js` and `trim_dead_t_from_hits` in `pass1_extract.py` (strips post-point taps while
                              preserving real mid-rally high lobs) plus `court_crop_4k` (`2560×1440`) in `bench_pointend_helpers.py`.
-                         - **Next (Step AH13):** trim `dead_t` at `$0` on `IMG_7788.MOV`, print per-game `delta` bottlenecks,
-                           then spend inside the remaining `$4.23` (targeted Gemini re-sweep ONLY on unsure points whose
-                           `dead_t` shifted `>= 2.5 s` + bottleneck-first Opus on Set 2 & Set 1) to unlock `score_bridge`
-                           proven stretches and render the 14 December v8 reel (`tall.mp4` + `wide.mp4`) locally on Mac.
+                         - **Steps AH13–AH15a (`$0` API, `$0` Modal, `104 GB` free):** `film_plan.js` `trimTrailingHits`
+                           verified by eye (`1053.4 s` vs real `~1050 s`), pulling `51/143` points (`30/69` Gemini unsure)
+                           earlier by median `9.1 s`. Added quadratic long-game penalty (`-0.35 * (L - 12)^2`) + calibrated
+                           min-4 penalty (`-10.0`) in `decode_set_games` and raw-end warm-up cadence guard (`max(serve_t,
+                           dead_t, end)` + `>= 40 s` break skip) in `detect_match_start`. Zero-hint blind rebuild on
+                           `rallies-s3-new.json` (with AH12 paid caches re-merged) confirmed: `start_t = 692.28 s`,
+                           **`0/18` mixed games**, every game `>= 4` pts, Set 1 odd-game swaps exact, Set 2 borders
+                           `3 -> 4` & `7 -> 8` locked by `B -> A` end changes, and `3/18` sure games restored with Set 2
+                           Games 2–9 at `1.41–2.68`.
+                         - **Next (Step AH15b–c — Mac standby at `$15.77 / $20`, `$4.23` left):** waiting for owner's Mac-chat
+                           OK to spend the remaining `$4.23` (`~$0.45` Set 2 trimmed-`dead_t` Gemini re-sweep + `~$0.70–$1.10`
+                           Set 2 bottleneck Opus to cascade `9/9` Set 2 games to `SURE`, then Set 1 + local 14 Dec `tall.mp4`
+                           and `wide.mp4` v8 render).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
