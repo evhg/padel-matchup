@@ -1,5 +1,7 @@
 """Tests of point_reader.py's pure parts: the knock test of rule 10 on made-up sound, and the winner from an answer.
 usage: python3 test_point_reader.py"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import point_reader as pr
 

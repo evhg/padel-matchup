@@ -368,16 +368,22 @@ for k in range(70):
 det_tw = pe.detect_match_start(trim_warm, score='6-3 4-5')
 check(det_tw['reason'] == 'warmup_transition' and det_tw['dropped_warmup'] == 16 and abs(det_tw['start_t'] - 692.28) < 0.05, det_tw)
 
-# 16. filter_active_court_rallies drops empty-court adjacent audio (even with a stray edge frame), one-sided
-#     walk-throughs, and net handshakes / post-match chats (all players bunched at net), while keeping real rallies!
+# 16. filter_active_court_rallies is glare-safe (keeps near-only active rallies and near-at-net volleys when glare hides
+#     far players), drops empty-court adjacent audio, and drops walk-to-net tail-60% handshakes (both halves at net).
 ident_np = {'pairs': [[0, 1], [2, 3]], 'sightings': []}
-# Real rally 1 (t=100..108): serve from back -> rush net, far pair at back/mid.
+# Real rally 1 (t=100..108): normal rally with near + far visible.
 for t in range(100, 109):
     ident_np['sightings'].extend([
-        {'t': float(t), 'id': 0, 'box': [700, 620, 780, 900] if t < 103 else [700, 440, 780, 620]},   # near back -> net
-        {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]},                                      # near net
-        {'t': float(t), 'id': 2, 'box': [780, 420, 825, 515]},                                        # far back
-        {'t': float(t), 'id': 3, 'box': [1050, 420, 1095, 515]},                                      # far back
+        {'t': float(t), 'id': 0, 'box': [700, 620, 780, 900] if t < 103 else [700, 440, 780, 620]},
+        {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]},
+        {'t': float(t), 'id': 2, 'box': [780, 420, 825, 515]},
+        {'t': float(t), 'id': 3, 'box': [1050, 420, 1095, 515]},
+    ])
+# Real rally 1b (t=150..158): sun glare hides far pair, 2 near players active at net/back -> MUST BE KEPT!
+for t in range(150, 159):
+    ident_np['sightings'].extend([
+        {'t': float(t), 'id': 0, 'box': [700, 440, 780, 620]},   # near net
+        {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]}, # near net (near-only volley with far hidden by glare)
     ])
 # False rally 2 (t=200..208): empty court (nearby-court audio), only 1 stray frame at t=200 of 1 pair walking off.
 ident_np['sightings'].extend([
@@ -388,32 +394,35 @@ ident_np['sightings'].extend([
     {'t': 204.0, 'id': 0, 'box': [50, 450, 130, 610]},
     {'t': 207.0, 'id': 0, 'box': [50, 450, 130, 610]},
 ])
-# False rally 3 (t=300..308): one-sided walk-through (2 near players picking up balls, far half empty).
-for t in range(300, 309):
-    ident_np['sightings'].extend([
-        {'t': float(t), 'id': 0, 'box': [700, 620, 780, 900]},
-        {'t': float(t), 'id': 1, 'box': [1120, 620, 1200, 900]},
-    ])
-# False rally 4 (t=400..408): end-of-set racket tap / post-match net chat (all 4 bunched at depth=='net').
-for t in range(400, 409):
-    ident_np['sightings'].extend([
-        {'t': float(t), 'id': 0, 'box': [700, 440, 780, 620]},   # near net
-        {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]}, # near net
-        {'t': float(t), 'id': 2, 'box': [850, 420, 910, 555]},   # far net
-        {'t': float(t), 'id': 3, 'box': [1020, 420, 1080, 555]}, # far net
-    ])
+# False rally 3 (t=400..410): end-of-set racket tap — players walk from back (t=400..403) to net, then BOTH halves
+# bunched at depth=='net' for the last 60% (t=404..410) -> MUST DROP as net_huddle!
+for t in range(400, 411):
+    if t < 404:
+        ident_np['sightings'].extend([
+            {'t': float(t), 'id': 0, 'box': [700, 620, 780, 900]},   # near back walking forward
+            {'t': float(t), 'id': 1, 'box': [1120, 620, 1200, 900]},
+            {'t': float(t), 'id': 2, 'box': [780, 420, 825, 515]},   # far back walking forward
+            {'t': float(t), 'id': 3, 'box': [1050, 420, 1095, 515]},
+        ])
+    else:
+        ident_np['sightings'].extend([
+            {'t': float(t), 'id': 0, 'box': [700, 440, 780, 620]},   # near net
+            {'t': float(t), 'id': 1, 'box': [1120, 440, 1200, 620]}, # near net
+            {'t': float(t), 'id': 2, 'box': [850, 420, 910, 555]},   # far net
+            {'t': float(t), 'id': 3, 'box': [1020, 420, 1080, 555]}, # far net
+        ])
 act_np = pe.filter_active_court_rallies(
     [
         {'serve_t': 100.0, 'dead_t': 108.0},
+        {'serve_t': 150.0, 'dead_t': 158.0},
         {'serve_t': 200.0, 'dead_t': 208.0},
-        {'serve_t': 300.0, 'dead_t': 308.0},
-        {'serve_t': 400.0, 'dead_t': 408.0},
+        {'serve_t': 400.0, 'dead_t': 410.0},
     ],
     ident_np,
 )
 check(
-    act_np['dropped_empty'] == 2 and act_np['dropped_net_huddle'] == 1
-    and [r['serve_t'] for r in act_np['rallies']] == [100.0],
+    act_np['dropped_empty'] == 1 and act_np['dropped_net_huddle'] == 1
+    and [r['serve_t'] for r in act_np['rallies']] == [100.0, 150.0],
     act_np,
 )
 
