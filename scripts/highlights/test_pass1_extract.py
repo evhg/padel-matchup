@@ -551,5 +551,20 @@ for r in dp_s2['points']:
     s2_lens[-1][1] += 1
 check([cnt for _, cnt in s2_lens] == [7, 5, 6, 9, 3, 7, 7, 11, 8], f'expected exact AH23c Set 2 game lengths: {s2_lens}')
 
+# 20. ensure_scorable_boundaries repairs a set where dropping a no_play point shrank a 3-pt game to 2 pts
+#     (Step AH24 pass-1 failure mode) while returning untouched rows when every game already has >= 3 pts.
+ok_chk = pe.ensure_scorable_boundaries(dp_s2['points'], score='4-5', ident=ident_dp)
+check(ok_chk['repaired'] is False and ok_chk['reason'] == 'already_scorable', ok_chk)
+# Drop 1 point from the 3-point G5 -> G5 shrinks to 2 pts -> ensure_scorable_boundaries must repair it!
+broken_s2 = [dict(r) for r in dp_s2['points'] if not (r['dp_game'] == 5 and r['serve_t'] == dp_s2['points'][27]['serve_t'])]
+rep_chk = pe.ensure_scorable_boundaries(broken_s2, score='4-5', ident=ident_dp)
+check(rep_chk['repaired'] is True and rep_chk['reason'] == 'refined_after_drop', rep_chk)
+rep_runs = []
+for r in rep_chk['points']:
+    if not rep_runs or rep_runs[-1][0] != r['server']:
+        rep_runs.append([r['server'], 0])
+    rep_runs[-1][1] += 1
+check(len(rep_runs) == 9 and min(c for _, c in rep_runs) >= 3, rep_runs)
+
 print('ok', CHECKS, 'checks')
 

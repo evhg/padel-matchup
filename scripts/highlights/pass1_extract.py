@@ -1061,8 +1061,9 @@ def decode_set_games(
                                     # After odd game (1, 3, 5, 7, ...): prefer end swap, allow skipped social swap when pose flips.
                                     bnd += 5.0 if b_np != a_np else (-1.5 if has_pose_signal else -2.5)
                                 else:
-                                    # After even game (2, 4, 6, 8, ...): players stay at the same end (never push an end swap onto an even border!).
-                                    bnd += 2.5 if b_np == a_np else -6.0
+                                    # After even game (2, 4, 6, 8, ...): prefer same end, but tolerate a real end swap (+1.0)
+                                    # when pose flips indicate an earlier skipped social swap shifted parity (Step AH24 Set 1).
+                                    bnd += 2.5 if b_np == a_np else (1.0 if has_pose_signal else -6.0)
 
                         i_lo = max(prev_i + min_l, lo_prev + min_l)
                         i_hi = min(prev_i + max_l, hi_i)
@@ -1156,6 +1157,52 @@ def refine_boundaries_with_reads(rows, score, ident=None, match=None, first_serv
         use_reads=True,
         read_weight=read_weight,
     )
+
+
+def ensure_scorable_boundaries(rows, score, ident=None, match=None, first_server=None, serve_cands=None, read_weight=1.0):
+    """Guarantee every set's game runs have `>= 3` observed points and match `score`'s game count after `no_play` drops.
+
+    Prevents Step AH24's failure mode where dropping a `no_play` row from a 3-point game leaves a 2-point game that
+    `score_engine.py` cannot count (`2 + 1 unseen < 4`). When all games are already scorable, returns rows untouched;
+    otherwise automatically re-solves boundaries via `refine_boundaries_with_reads`. Pure.
+    """
+    rlist = [dict(r) for r in (rows or [])]
+    units = _parse_set_units(score)
+    if not rlist or not units:
+        return {'points': rlist, 'repaired': False, 'reason': 'no_score_or_rows'}
+
+    needs_repair = False
+    for si, (n_games, _, is_super) in enumerate(units, start=1):
+        if is_super or n_games <= 1:
+            continue
+        s_rows = [r for r in rlist if r.get('set') == si]
+        if not s_rows and len(units) == 1:
+            s_rows = rlist
+        runs = []
+        for r in s_rows:
+            srv = r.get('server')
+            if not runs or runs[-1][0] != srv:
+                runs.append([srv, 0])
+            runs[-1][1] += 1
+        if len(runs) != n_games or any(cnt < 3 for _, cnt in runs):
+            needs_repair = True
+            break
+
+    if not needs_repair:
+        return {'points': rlist, 'repaired': False, 'reason': 'already_scorable'}
+
+    ref = refine_boundaries_with_reads(
+        rlist,
+        score=score,
+        ident=ident,
+        match=match,
+        first_server=first_server,
+        serve_cands=serve_cands,
+        read_weight=read_weight,
+    )
+    if ref.get('ok'):
+        return {'points': ref['points'], 'repaired': True, 'reason': 'refined_after_drop', 'cycles': ref.get('cycles')}
+    return {'points': rlist, 'repaired': False, 'reason': 'refine_failed'}
 
 
 def _median(vals):
