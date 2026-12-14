@@ -52,7 +52,7 @@ rallies = [
 ]
 m_rows = [
     {'serve_t': 100.0, **active},
-    {'serve_t': 200.0, 'pairs': 6, 'court_p80': 0.012, 'court_max': 0.020, 'near_p80': 0.0056, 'far_p80': 0.018},
+    {'serve_t': 200.0, 'pairs': 6, 'court_p80': 0.0048, 'court_max': 0.0090, 'near_p80': 0.00559, 'far_p80': 0.003},
     {'serve_t': 2649.7, 'pairs': 6, 'court_p80': 0.0121, 'court_max': 0.0166, 'near_p80': 0.00038, 'far_p80': 0.0762},
     {'serve_t': 3840.4, **empty},
 ]

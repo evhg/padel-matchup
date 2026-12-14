@@ -117,8 +117,8 @@ def filter_motion_rallies(
     rallies,
     motion_rows,
     min_near_p80=0.0035,
-    min_court_p80=0.010,
-    min_court_max=0.016,
+    min_court_p80=0.002,
+    min_court_max=0.004,
     match_window_s=2.0,
 ):
     """Drop candidate rallies with near-zero on-court interior motion (empty court, net handshakes, post-match chats).
