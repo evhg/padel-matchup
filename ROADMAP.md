@@ -2568,10 +2568,17 @@ linked and four have an email address.
                            at `$0`). Result on `138` points: `start_t = 692.28 s`, `4/18` sure games (`6-3 4-5` fit, Set 1
                            margins `1.27, 2.21, 2.82, 3.80 ✓, 0.64, 0.32, 0.32, 1.27, forced ✓`; Set 2 `4.71 ✓, 1.73, 0.94,
                            1.73, 2.21, 1.27, 0.94, 2.21, 3.48 ✓`).
-                         - **Next (Step AH18, `$0` API, zero Modal):** run a **coupled multi-game bottleneck simulation**
-                           over Set 1 `{G5, G6, G7}` (because `G6=0.32` & `G7=0.32` tie the coupled `min`, hiding a
-                           2–3 read cascade on `G1/G2/G3` from 1-read-at-a-time simulation!) to see if `<= $2.00` unlocks
-                           prefix-invariant Set 1 `G1–G4` + Set 2 `G1/G8–G9` (`>= 6` clean multi-set stretches).
+                         - **Step AH18 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           `filter_active_court_rallies` dropped `5070.2 s` cleanly (`dropped_net_huddle: 1`, `0` false drops,
+                           `137` points). Coupled Set 1 simulation showed `G5` (`0.64`) and `G7` (`0.32`) have `0` unsure points
+                           (Gemini called points against the game winner), and dropping `2649.7` left an `unseen` point at the
+                           end of Set 1 `G9`. Crucially, EVERY weak bottleneck game in both sets (`Set 1 G6/G7`, `G8/G9`;
+                           `Set 2 G2/G3`, `G6/G7`, `G8/G9`) sits on a **same-end game pair** with no `END_SWAP` boundary
+                           between them, decoded by pass 1 BEFORE non-points were removed or Gemini winners existed.
+                         - **Next (Step AH19, `$0` API, zero Modal):** run `rally_motion.py` (strict inward-masked 4-fps
+                           on-court motion + net-air activity) on all `137` rallies AND audit all `18` games' same-end
+                           boundaries/mismatches (`(G2|G3)`, `(G4|G5)`, `(G6|G7)`, `(G8|G9)`) so we fix pass-1 non-points
+                           and same-end splits at `$0` API toward a full v8 14 December reel.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
