@@ -607,10 +607,25 @@ def _valid_cycles(pair_a, pair_b, first_hint=None):
     return cycs
 
 
+def _near_pair_int(v):
+    """Normalize `near_pair` from int `0`/`1` or letter `'A'`/`'B'` to `0`/`1`, or `None`. Pure."""
+    if isinstance(v, bool):
+        return None
+    if v in (0, 1):
+        return int(v)
+    if isinstance(v, str):
+        s = v.strip().upper()
+        if s == 'A':
+            return 0
+        if s == 'B':
+            return 1
+    return None
+
+
 def _majority_near_pair(pts, lo, hi):
     c0 = c1 = 0
     for k in range(max(0, lo), min(len(pts), hi)):
-        npv = pts[k].get('near_pair')
+        npv = _near_pair_int(pts[k].get('near_pair'))
         if npv == 0:
             c0 += 1
         elif npv == 1:
@@ -692,7 +707,7 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
             continue
 
         # Precompute per-point signals and prefix sums of internal near_pair flips.
-        np_arr = [p.get('near_pair') if p.get('near_pair') in (0, 1) else None for p in pts]
+        np_arr = [_near_pair_int(p.get('near_pair')) for p in pts]
         flip_pref = [0] * (N + 1)
         last_np = None
         for k in range(N):

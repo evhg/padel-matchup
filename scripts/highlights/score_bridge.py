@@ -726,46 +726,18 @@ def build_proven_stats_card(
                 superlatives.append(tile)
                 _add_personal(who_disp, tile)
 
-    # 2. Movement superlatives (margin <= 0.10): diverse best & playful worst across net, back-court, sprint, and distance.
+    # 2. Movement superlatives (margin <= 0.10): A+ positive highlights first (strict thresholds, never weak numbers).
     if valid_mv:
-        net_cands = [
-            (name, st, float((st.get('zones_pct') or {}).get('net') or 0.0))
-            for name, st in valid_mv
-            if 1.0 <= float((st.get('zones_pct') or {}).get('net') or 0.0) <= 95.0
-        ]
-        if net_cands:
-            for name, st, pct in net_cands:
-                _add_personal(name, [f'{int(round(pct))}%', 'Time at the net', name, st.get('team')])
-            bn, bs, bp = max(net_cands, key=lambda x: x[2])
-            if bp >= 10.0:
-                superlatives.append([f'{int(round(bp))}%', 'Time at the net', bn, bs.get('team')])
-
-        back_cands = [
-            (name, st, float((st.get('zones_pct') or {}).get('back') or 0.0))
-            for name, st in valid_mv
-            if 15.0 <= float((st.get('zones_pct') or {}).get('back') or 0.0) <= 98.0
-        ]
-        if back_cands:
-            for name, st, pct in back_cands:
-                _add_personal(name, [f'{int(round(pct))}%', 'Back-court anchor', name, st.get('team')])
-            bkn, bks, bkp = max(back_cands, key=lambda x: x[2])
-            if bkp >= 20.0:
-                superlatives.append([f'{int(round(bkp))}%', 'Back-court anchor', bkn, bks.get('team')])
-
         burst_cands = [
             (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
             for name, st in valid_mv
-            if 10.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
+            if 12.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
         ]
         if burst_cands:
             for name, st, kmh in burst_cands:
                 _add_personal(name, [f'{kmh:.1f} km/h', 'Top court sprint', name, st.get('team')])
             fn, fs, fk = max(burst_cands, key=lambda x: x[2])
             superlatives.append([f'{fk:.1f} km/h', 'Top court sprint', fn, fs.get('team')])
-            if len(burst_cands) >= 2:
-                sn, ss, sk = min(burst_cands, key=lambda x: x[2])
-                if sn != fn and fk - sk >= 2.0:
-                    superlatives.append([f'{sk:.1f} km/h', 'Calmest pace', sn, ss.get('team')])
 
         dist_cands = [
             (name, st, float(st.get('distance_m') or 0.0))
@@ -777,10 +749,45 @@ def build_proven_stats_card(
                 _add_personal(name, [f'{int(round(dm))}m', 'Ground covered', name, st.get('team')])
             dn, ds, dm = max(dist_cands, key=lambda x: x[2])
             superlatives.append([f'{int(round(dm))}m', 'Most ground covered', dn, ds.get('team')])
-            if len(dist_cands) >= 2:
-                ln, ls, lm = min(dist_cands, key=lambda x: x[2])
-                if ln != dn and dm - lm >= 8.0:
-                    superlatives.append([f'{int(round(lm))}m', 'Least ground covered', ln, ls.get('team')])
+
+        net_cands = [
+            (name, st, float((st.get('zones_pct') or {}).get('net') or 0.0))
+            for name, st in valid_mv
+            if 15.0 <= float((st.get('zones_pct') or {}).get('net') or 0.0) <= 95.0
+        ]
+        if net_cands:
+            for name, st, pct in net_cands:
+                _add_personal(name, [f'{int(round(pct))}%', 'Time at the net', name, st.get('team')])
+            bn, bs, bp = max(net_cands, key=lambda x: x[2])
+            superlatives.append([f'{int(round(bp))}%', 'Time at the net', bn, bs.get('team')])
+
+        back_cands = [
+            (name, st, float((st.get('zones_pct') or {}).get('back') or 0.0))
+            for name, st in valid_mv
+            if 25.0 <= float((st.get('zones_pct') or {}).get('back') or 0.0) <= 98.0
+        ]
+        if back_cands:
+            for name, st, pct in back_cands:
+                _add_personal(name, [f'{int(round(pct))}%', 'Back-court anchor', name, st.get('team')])
+            bkn, bks, bkp = max(back_cands, key=lambda x: x[2])
+            superlatives.append([f'{int(round(bkp))}%', 'Back-court anchor', bkn, bks.get('team')])
+
+        mid_cands = [
+            (name, st, float((st.get('zones_pct') or {}).get('mid') or 0.0))
+            for name, st in valid_mv
+            if 35.0 <= float((st.get('zones_pct') or {}).get('mid') or 0.0) <= 95.0
+        ]
+        if mid_cands:
+            for name, st, pct in mid_cands:
+                _add_personal(name, [f'{int(round(pct))}%', 'Mid-court control', name, st.get('team')])
+            mn, ms, mp = max(mid_cands, key=lambda x: x[2])
+            superlatives.append([f'{int(round(mp))}%', 'Mid-court control', mn, ms.get('team')])
+
+        if len(dist_cands) >= 2:
+            dn, ds, dm = max(dist_cands, key=lambda x: x[2])
+            ln, ls, lm = min(dist_cands, key=lambda x: x[2])
+            if ln != dn and dm - lm >= 10.0:
+                superlatives.append([f'{int(round(lm))}m', 'Least ground covered', ln, ls.get('team')])
 
     # 3. Individual serve accuracy (0% math error on sure games): Best server & Toughest serve.
     qual_srv = [
@@ -814,7 +821,7 @@ def build_proven_stats_card(
             if qd_n != ld_n and (ld_avg - qd_avg) >= 0.6:
                 superlatives.append([f'{qd_avg:.1f}s', 'Quickest points', qd_n, qd_t])
         mr_n, mr_t, _, mr_max, _ = max(qual_dur, key=lambda x: x[3])
-        if mr_max >= 8.0:
+        if 8.0 <= mr_max <= 45.0:
             superlatives.append([f'{int(round(mr_max))}s', 'Longest rally served', mr_n, mr_t])
         mp_n, mp_t, _, _, mp_cnt = max(qual_dur, key=lambda x: x[4])
         if mp_cnt >= 10:
@@ -823,7 +830,10 @@ def build_proven_stats_card(
     # Iconic match-level highlights (kept in slots 5-6 alongside the 4 individual player tiles).
     match_highlights = []
     if obs_pts:
-        longest_m = max(obs_pts, key=lambda r: float(r['dead_t']) - float(r['serve_t']))
+        # Prefer clean single-point rallies <= 45 s so an unverified merged audio span never inflates Longest rally.
+        clean_obs = [r for r in obs_pts if 4.0 <= float(r['dead_t']) - float(r['serve_t']) <= 45.0]
+        pool_obs = clean_obs or obs_pts
+        longest_m = max(pool_obs, key=lambda r: float(r['dead_t']) - float(r['serve_t']))
         dur_m = float(longest_m['dead_t']) - float(longest_m['serve_t'])
         if 4.0 <= dur_m <= 600.0:
             wm = longest_m.get('won') if longest_m.get('won') in (0, 1) else None
@@ -838,6 +848,26 @@ def build_proven_stats_card(
             hi_t, lo_t = (tba, tbb) if wtb == 0 else (tbb, tba)
             who_tb_m = pair_names[wtb] if len(pair_names) > wtb else ''
             match_highlights.append([f'{hi_t}-{lo_t}', 'Tie-break finish', who_tb_m, wtb])
+    if len(obs_pts) >= 20:
+        clean_durs = [float(r['dead_t']) - float(r['serve_t']) for r in obs_pts if 1.0 <= float(r['dead_t']) - float(r['serve_t']) <= 45.0]
+        if len(clean_durs) >= 15:
+            avg_m = sum(clean_durs) / len(clean_durs)
+            if 2.0 <= avg_m <= 45.0:
+                match_highlights.append([f'{avg_m:.1f}s', 'Average rally', f'{len(clean_durs)} points', None])
+    srv_m = {0: [0, 0], 1: [0, 0]}
+    for r in sure_rows:
+        st_m = (r.get('before') or {}).get('serving')
+        wp_m = r.get('won')
+        if st_m in (0, 1) and wp_m in (0, 1):
+            srv_m[st_m][1] += 1
+            if wp_m == st_m:
+                srv_m[st_m][0] += 1
+    if srv_m[0][1] >= 4 and srv_m[1][1] >= 4:
+        p0_m = int(round(100.0 * srv_m[0][0] / srv_m[0][1]))
+        p1_m = int(round(100.0 * srv_m[1][0] / srv_m[1][1]))
+        top_tm = 0 if p0_m >= p1_m else 1
+        top_pct = p0_m if top_tm == 0 else p1_m
+        match_highlights.append([f'{top_pct}%', 'Serve pts won', pair_names[top_tm] if len(pair_names) > top_tm else f'Pair {top_tm}', top_tm])
 
     # Decide if we have genuine individual player coverage (at least 2 distinct players with verified metrics).
     indiv_players = {t[2] for t in superlatives if t[2]} | set(personal_pool.keys())
@@ -1509,13 +1539,14 @@ def has_placeholder_names(req):
     return found
 
 
-def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_after=5.5):
+def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_after=5.5, max_rally_s=38.0):
     """Pick the best non-overlapping highlight stretches strictly from live-updating proven-game rows in `score_doc`.
 
     Avoids warm-up, unscored sets, and static score boxes (`before == after`), always prioritizes the set-winning
-    finale, ranks remaining points by rally duration plus high-leverage bonuses (tie-break, game-winning point,
-    proven running points), caps per-game repetition, clamps each stretch against adjacent points, and returns
-    chronologically sorted `[[start_s, end_s], ...]`. Pure.
+    finale, ranks remaining points by rally duration (capped at 28 s; suspicious `> max_rally_s` merged spans are
+    demoted below single-point rallies) plus high-leverage bonuses (tie-break, game-winning point, proven running
+    points), caps per-game repetition, clamps each stretch against adjacent points, and returns chronologically
+    sorted `[[start_s, end_s], ...]`. Pure.
     """
     if not engine or not score_doc:
         return []
@@ -1560,7 +1591,9 @@ def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_
         if b - a < (6.0 if is_set_pt else 7.0):
             continue
 
-        score = rally_len
+        score = min(rally_len, 28.0)
+        if max_rally_s and rally_len > float(max_rally_s) and not is_set_pt:
+            score -= 40.0
         if is_set_pt:
             score += 100.0
         if is_tb and rally_len >= 5.0:
