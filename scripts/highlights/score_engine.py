@@ -39,6 +39,9 @@ Two free structural locks check the game sequence of each set without needing a 
 """
 import sys, os, re, json, math, itertools
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import score_calls
+
 out, final = sys.argv[1], sys.argv[2]; files = sys.argv[3:]
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MT = json.load(open(os.environ.get('HL_MATCH') or f'{S}/match/match.json'))
@@ -49,9 +52,13 @@ ODD = {'adv': 0.0, 'golden': 0.7, 'star': 0.7}   # the price of a rule at 40-40 
 SIDE = float(os.environ.get('SIDE', 3.0))        # the price of one serve from the wrong side for its place in the game
 END_SWAP = float(os.environ.get('END_SWAP', 3.0))   # the price of an impossible end-swap transition between games
 SERVE_ROT = float(os.environ.get('SERVE_ROT', 3.0)) # the price of a game whose server breaks the 4-player rotation
+POINT_CALL = float(os.environ.get('POINT_CALL', 2.6)) # the price of disagreeing with a dual-pass spoken point score call
+GAME_CALL = float(os.environ.get('GAME_CALL', 3.5))   # the price of disagreeing with a checksum-verified spoken game score call
 TB_TO = int(os.environ.get('TB_TO', 7))           # the points of a tie-break at 6-6
 TB_SUPER = int(os.environ.get('TB_SUPER', 10))   # the points of a set that is only a tie-break (typed "0-1tb")
 VOTE_CONF = float(os.environ.get('VOTE_CONF', 0.62))   # calibrated cap for $0 pass-1 vote-only rows (never lifts game_margin)
+_CALLS_PATH = os.environ.get('CALLS') or ''
+VERIFIED_CALLS = score_calls.extract_verified_calls(json.load(open(_CALLS_PATH))) if (_CALLS_PATH and os.path.exists(_CALLS_PATH)) else {'point_calls': [], 'game_calls': []}
 
 
 def is_vote_only(p):
@@ -159,18 +166,20 @@ def _state(a, b, mode):
     return (a, b)
 
 
-def cheapest(prs, mode):
+def cheapest(prs, mode, calls=None):
     """-> {winner: (cost, [winner of each point])}: the cheapest winners of the points `prs` (the chance that pair 0 won
     each; 0.5 costs nothing) for a game that ends on its last point, under the rule `mode`. A walk over the scores of
     the game, not over every list of winners: a game of any length is counted (the owner, 6 December 2026: "It could
     be a 100 points even"; the count over every list stopped at 13 points and refused a set with a longer game)."""
     states = {(0, 0): (0.0, [])}; out = {}
     for i, q in enumerate(prs):
+        exp_call = _state(calls[i][0], calls[i][1], mode) if (calls and i in calls) else None
         new = {}
         for (a, b), (c, path) in states.items():
+            call_pen = POINT_CALL if (exp_call is not None and (a, b) != exp_call) else 0.0
             for x in (0, 1):
                 na, nb = a + (x == 0), b + (x == 1)
-                cc = c - (math.log(q if x == 0 else 1 - q) if q != 0.5 else 0.0)
+                cc = c + call_pen - (math.log(q if x == 0 else 1 - q) if q != 0.5 else 0.0)
                 if over(na, nb, mode):
                     if i == len(prs) - 1:
                         w = 0 if na > nb else 1
@@ -182,15 +191,18 @@ def cheapest(prs, mode):
     return out
 
 
-def best_game(points, verified_only=False):
+def best_game(points, verified_only=False, point_calls=None):
     """-> {winner: (cost, [winner of each point], rule, index of an unseen point or None)}, the cheapest way for each winner."""
     pr = [p0(p, verified_only=verified_only) for p in points]; n = len(pr); res = {}; sides = [p.get('side') for p in points]
-    cands = [(pr, None, side_cost(sides, None))]
+    g_calls = point_calls if point_calls is not None else score_calls.match_point_calls_for_game(points, VERIFIED_CALLS['point_calls'])
+    cands = [(pr, None, side_cost(sides, None), g_calls)]
     # one unseen point, at each place: the serve sides say which place fits
-    for k in range(n + 1): cands.append((pr[:k] + [0.5] + pr[k:], k, MISS + side_cost(sides, k)))
-    for prs, miss, price in cands:
+    for k in range(n + 1):
+        shifted = {(idx + 1 if idx >= k else idx): val for idx, val in g_calls.items()} if g_calls else None
+        cands.append((pr[:k] + [0.5] + pr[k:], k, MISS + side_cost(sides, k), shifted))
+    for prs, miss, price, calls_i in cands:
         for mode in ('adv', 'golden', 'star'):
-            for w, (c, ws) in cheapest(prs, mode).items():
+            for w, (c, ws) in cheapest(prs, mode, calls=calls_i).items():
                 cost = price + ODD[mode] + c
                 if w not in res or cost < res[w][0] - 1e-9: res[w] = (cost, ws, mode, miss)
     return res
@@ -290,7 +302,15 @@ def serve_rot_cost(games, regular_n=None):
     return len(misfits) * SERVE_ROT, misfits, order
 
 
-def solve_set(games, want, opts=None, force=None, regular_n=None):
+def _set_finished(want, is_tb=False):
+    """True when `want = (a, b)` is a completed padel set (6-x by 2, 7-6/6-7, or super tie-break), False for unfinished sets like 4-5."""
+    a, b = int(want[0]), int(want[1])
+    if is_tb or max(a, b) >= 10:
+        return True
+    return max(a, b) >= 6 and (abs(a - b) >= 2 or sorted([a, b]) == [6, 7])
+
+
+def solve_set(games, want, opts=None, force=None, regular_n=None, set_finished=True, game_calls=None):
     """games: lists of points. want: (games of pair 0, games of pair 1). -> the winner of each game, the total cost.
     force: (index of a game, its winner), for the cheapest count in which that game goes the other way."""
     opts = opts or [best_game(g) for g in games]; n = len(games); setw = 0 if want[0] > want[1] else 1
@@ -299,15 +319,17 @@ def solve_set(games, want, opts=None, force=None, regular_n=None):
     struct_cost = es_cost + sr_cost
     INF = 1e9; dp = {(0, 0): (0.0, [])}
     for gi in range(n):
+        exp_gm = game_calls.get(gi) if game_calls else None
         nd = {}
         for (a, b), (c, path) in dp.items():
+            gc_pen = GAME_CALL if (exp_gm is not None and (a, b) != exp_gm) else 0.0
             for w in (0, 1):
                 if w not in opts[gi]: continue
                 if force and force[0] == gi and w != force[1]: continue
-                if gi == n - 1 and w != setw: continue
+                if set_finished and gi == n - 1 and w != setw: continue
                 na, nb = a + (w == 0), b + (w == 1)
                 if na > want[0] or nb > want[1]: continue
-                cc = c + opts[gi][w][0]
+                cc = c + gc_pen + opts[gi][w][0]
                 if (na, nb) not in nd or cc < nd[(na, nb)][0]: nd[(na, nb)] = (cc, path + [w])
         dp = nd
     if tuple(want) not in dp: return None, opts
@@ -357,34 +379,37 @@ for si, wnt in enumerate(want):
     if len(us) != (1 if tbs[si] else sum(wnt)): ok = False; break
     sg = [g for g, _ in us]
     reg_n = sum(1 for _, to in us if to is None)
+    fin = _set_finished(wnt, tbs[si])
+    g_calls = score_calls.match_game_calls_for_set(sg, VERIFIED_CALLS['game_calls'])
     es_cost, es_misfits, _ = end_swap_cost(sg, reg_n)
     sr_cost, sr_misfits, sr_order = serve_rot_cost(sg, reg_n)
-    sol, opts = solve_set(sg, wnt, [best_tb(g, to) if to else best_game(g) for g, to in us], regular_n=reg_n)
+    sol, opts = solve_set(sg, wnt, [best_tb(g, to) if to else best_game(g) for g, to in us], regular_n=reg_n, set_finished=fin, game_calls=g_calls)
     if sol is None: print(f"  set {si + 1}: no way to count it as {wnt[0]}-{wnt[1]}"); ok = False; continue
     cost, winners = sol; gm = [0, 0]; changed = unseen = 0
     locks.append({'set': si + 1, 'cost': round(cost, 2), 'end_swap_cost': round(es_cost, 2),
                   'end_swap_misfits': es_misfits, 'serve_rot_cost': round(sr_cost, 2),
-                  'serve_rot_misfits': sr_misfits, 'serve_order': sr_order})
+                  'serve_rot_misfits': sr_misfits, 'serve_order': sr_order,
+                  'set_finished': fin, 'game_calls': {str(k): list(v) for k, v in g_calls.items()}})
     # how sure each game's winner is: the extra cost (log units) of the cheapest count that gives it to the other pair.
     # A weak reader still fits the typed score; the margin says which games the fit rests on (honest.py, GAME_SURE).
     # Vote-only ($0 pass-1) rows carry neutral weight (0.5) in `v_opts` so noisy votes can NEVER lift a non-forced
-    # game past GAME_SURE; only 4K reads, owner answers, or structurally forced games (`v_flip is None`) pass.
+    # game past GAME_SURE; only 4K reads, owner answers, verified spoken calls, or structurally forced games pass.
     has_vote_only = any(is_vote_only(p) for g in sg for p in g)
     v_opts = [best_tb(g, to, verified_only=True) if to else best_game(g, verified_only=True) for g, to in us] if has_vote_only else opts
     margins = []
     vote_margins = []
     for k_, w_ in enumerate(winners):
-        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_), regular_n=reg_n)
+        alt, _ = solve_set(sg, wnt, opts, (k_, 1 - w_), regular_n=reg_n, set_finished=fin, game_calls=g_calls)
         raw_m = round(alt[0] - cost, 2) if alt else None
         vote_margins.append(raw_m)
         if not has_vote_only:
             margins.append(raw_m)
         else:
-            v_flip, _ = solve_set(sg, wnt, v_opts, (k_, 1 - w_), regular_n=reg_n)
+            v_flip, _ = solve_set(sg, wnt, v_opts, (k_, 1 - w_), regular_n=reg_n, set_finished=fin, game_calls=g_calls)
             if v_flip is None:
                 margins.append(None)
             else:
-                v_same, _ = solve_set(sg, wnt, v_opts, (k_, w_), regular_n=reg_n)
+                v_same, _ = solve_set(sg, wnt, v_opts, (k_, w_), regular_n=reg_n, set_finished=fin, game_calls=g_calls)
                 margins.append(round(v_flip[0] - v_same[0], 2) if v_same else 0.0)
     for g, o, w, margin, v_m in zip(sg, opts, winners, margins, vote_margins):
         c, ws, mode, miss = o[w]; a = b = 0; k = 0
@@ -403,9 +428,11 @@ for si, wnt in enumerate(want):
                 if has_vote_only and v_m is not None: row_out['vote_margin'] = v_m
                 rows.append(row_out); k += 1
         gm[w] += 1
-    sets[0 if wnt[0] > wnt[1] else 1] += 1
+    if fin:
+        sets[0 if wnt[0] > wnt[1] else 1] += 1
     lock_note = f"; locks: {len(es_misfits)} end-swap, {len(sr_misfits)} serve-rot" if (es_misfits or sr_misfits) else ""
-    print(f"  set {si + 1}: counted as {gm[0]}-{gm[1]}; {changed} winners changed against the reader, {unseen} unseen points added{lock_note}")
+    call_note = f"; calls: {len(g_calls)} game" if g_calls else ""
+    print(f"  set {si + 1}: counted as {gm[0]}-{gm[1]}; {changed} winners changed against the reader, {unseen} unseen points added{lock_note}{call_note}")
 json.dump({'pairs': PAIR, 'final': final, 'ok': ok, 'locks': locks, 'points': rows}, open(out, 'w'), indent=1)
 
 truth = os.environ.get('TRUTH')

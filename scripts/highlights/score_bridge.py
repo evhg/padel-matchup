@@ -1475,17 +1475,32 @@ def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_
     cands.sort(key=lambda x: (-x[0], -x[1], x[2]))
     chosen = []
     per_game = {}
-    for item in cands:
-        if len(chosen) >= int(max_clips):
-            break
+
+    def _can_pick(item):
         _, _, a, b, gkey, is_tb, is_set_pt = item
         limit = 3 if is_tb else 2
         if per_game.get(gkey, 0) >= limit and not is_set_pt:
-            continue
-        if any(not (b + 0.5 <= ca or a >= cb + 0.5) for _, _, ca, cb, _, _, _ in chosen):
+            return False
+        return not any(not (b + 0.5 <= ca or a >= cb + 0.5) for _, _, ca, cb, _, _, _ in chosen)
+
+    # Multi-set coverage: when >= 2 sets have qualifying scored rallies, guarantee each set gets its best clip first.
+    distinct_sets = sorted({item[4][0] for item in cands})
+    if len(distinct_sets) >= 2 and int(max_clips) >= len(distinct_sets):
+        for s_key in distinct_sets:
+            if len(chosen) >= int(max_clips):
+                break
+            best_for_set = next((item for item in cands if item[4][0] == s_key and _can_pick(item)), None)
+            if best_for_set is not None:
+                chosen.append(best_for_set)
+                per_game[best_for_set[4]] = per_game.get(best_for_set[4], 0) + 1
+
+    for item in cands:
+        if len(chosen) >= int(max_clips):
+            break
+        if item in chosen or not _can_pick(item):
             continue
         chosen.append(item)
-        per_game[gkey] = per_game.get(gkey, 0) + 1
+        per_game[item[4]] = per_game.get(item[4], 0) + 1
 
     chosen.sort(key=lambda x: x[2])
     return [[a, b] for _, _, a, b, _, _, _ in chosen]
