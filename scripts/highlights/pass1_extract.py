@@ -959,11 +959,10 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
         for i in range(n - 1)
     ]
 
-    # Early check: if opening stretch already has match-play cadence (no short-gap warm-up & no >=45s rally), keep all!
+    # Early check: require a genuine short-gap warm-up cadence somewhere in the opening stretch (median gap <= 8.0 s).
     open_k = min(8, n - 1)
     open_med_gap = _median(gaps[:open_k])
-    open_has_long = any(durs[k] >= 45.0 and float(pts[k]['serve_t']) <= 900.0 for k in range(min(16, n)))
-    if open_med_gap > 8.5 and not open_has_long:
+    if open_med_gap > 8.5:
         return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'no_warmup_signature'}
 
     # Score-aware minimum remaining rallies floor so we never over-trim a match.
@@ -989,14 +988,10 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
         t_i = float(pts[i]['serve_t'])
         if t_i > float(max_warmup_s):
             break
-        # Must actually be exiting a warm-up prefix (short gaps, long rally, or clear >=18s break after warm-up).
+        # Must actually be exiting a tight warm-up cadence (pre_med <= 8.0 s) into a >= 1.4x slower match cadence.
         pre_gaps = gaps[: max(1, i - 1)] if i > 1 else gaps[:1]
-        pre_has_warmup = (
-            _median(pre_gaps) <= 9.0
-            or any(durs[k] >= 45.0 for k in range(i))
-            or gaps[i - 1] >= 18.0
-        )
-        if not pre_has_warmup:
+        pre_med = _median(pre_gaps)
+        if pre_med > 8.0:
             continue
 
         # Forward match-play cadence: don't trigger on a trailing warm-up rally right before the break to Game 1.
@@ -1006,14 +1001,19 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
             continue
         fwd6 = gaps[i: min(n - 1, i + 6)]
         fwd12 = gaps[i: min(n - 1, i + 12)]
-        if len(fwd6) < 4 or _median(fwd6) < 10.0 or _median(fwd12) < 10.0:
+        if len(fwd6) < 4:
+            continue
+        fwd6_med = _median(fwd6)
+        fwd12_med = _median(fwd12)
+        min_match_gap = max(10.0, 1.4 * pre_med)
+        if fwd6_med < 10.0 or fwd12_med < min_match_gap:
             continue
         if any(durs[k] >= 45.0 for k in range(i, min(n, i + 5))):
             continue
 
-        # Optional ident far-pair stability check over the next 2 minutes.
+        # Optional ident far-pair stability check shifted +30 s so Game 1 walk-in doesn't delay the true start by 1 point.
         if mid_y is not None and pair0 and pair1:
-            clean_share, _ = _far_pair_cleanliness(ident, t_i, t_i + 120.0, mid_y, pair0, pair1)
+            clean_share, _ = _far_pair_cleanliness(ident, t_i + 30.0, t_i + 120.0, mid_y, pair0, pair1)
             if clean_share is not None and clean_share < 0.70:
                 continue
 
