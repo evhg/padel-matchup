@@ -192,8 +192,10 @@ def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080
             form = serve_filter.serve_formation_score([], mid_x=mid_x)
             agg = []
 
-        # Glare-proof near-half-only serve/receive classifier (Step AH21): never relies on far-court boxes.
-        pose_ts = [t for t in win_ts if st - 3.0 <= t <= st + 0.1] or [t for t in win_ts if st - 3.0 <= t <= st + 0.5]
+        # Glare-proof near-half-only serve/receive classifier (Steps AH21-AH22): never relies on far-court boxes.
+        # Evaluates pre-serve frames [st - 3.5, st - 0.2] (avoiding post-return net rushes at st..st+0.5) and requires
+        # both near players visible so a single flickered box never biases near vs far (fixed AH22's 68-near / 12-far skew).
+        pose_ts = [t for t in win_ts if st - 3.5 <= t <= st - 0.2] or [t for t in win_ts if st - 3.5 <= t <= st + 0.2]
         near_v = 0
         far_v = 0
         for t in pose_ts:
@@ -209,22 +211,18 @@ def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080
                 else:
                     near_anon.append(cl)
             near_items = list(near_by_id.values()) + near_anon
-            if not near_items:
+            if len(near_items) < 2:
                 continue
             n_net = sum(1 for x in near_items if x['depth'] == 'net')
             n_mid = sum(1 for x in near_items if x['depth'] == 'mid')
             n_back = sum(1 for x in near_items if x['depth'] == 'back')
             if n_net == 1 and n_back >= 1:
-                near_v += 2
-            elif n_net == 1 and (n_mid >= 1 or len(near_items) == 1):
                 near_v += 1
-            elif n_net == 0 and n_back >= 2:
-                far_v += 2
-            elif n_net == 0 and n_back == 1 and n_mid >= 1:
+            elif n_net == 0 and (n_back >= 1 or n_mid >= 2):
                 far_v += 1
-        if (near_v >= 2 and near_v >= 2 * far_v) or (near_v > 0 and far_v == 0):
+        if near_v > 0 and (far_v == 0 or near_v >= 2 * far_v):
             near_pose_end = 'near'
-        elif (far_v >= 2 and far_v >= 2 * near_v) or (far_v > 0 and near_v == 0):
+        elif far_v > 0 and (near_v == 0 or far_v >= 2 * near_v):
             near_pose_end = 'far'
         else:
             near_pose_end = None
