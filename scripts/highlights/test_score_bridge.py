@@ -494,5 +494,44 @@ v7_whos = [r[2] for r in card_v7['rows']]
 check(len(set(v7_labs)) == 6, f'all 6 stat labels must be distinct (never repeat Top court sprint): {card_v7["rows"]}')
 check(all(p in v7_whos for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must appear: {card_v7["rows"]}')
 check('Longest rally' in v7_labs and 'Tie-break finish' in v7_labs, f'match highlights must stay in slots 5-6: {card_v7["rows"]}')
+check('Calmest pace' not in v7_labs, f'Calmest pace must not appear: {card_v7["rows"]}')
+
+# 25. A+ stats card never shows <15% Time at the net or Calmest pace, fills 6 tiles on non-tiebreak matches
+#     via Average rally, caps unverified merged >45s rallies on Longest rally, and select_scored_stretches demotes
+#     50s merged double-point spans below clean single-point rallies.
+mv_ah7c = {
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 4.0, 'mid': 42.0, 'back': 54.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 3.0, 'mid': 48.0, 'back': 49.0}, 'peak_speed_ms': 4.11, 'distance_m': 48.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 5.0, 'mid': 35.0, 'back': 60.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
+}
+eng_notb = {
+    'ok': True,
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'points': [
+        {'serve_t': 10.0 + i * 30.0, 'dead_t': 10.0 + i * 30.0 + (51.0 if i == 2 else (24.0 if i == 5 else 8.0)), 'won': i % 2}
+        for i in range(22)
+    ],
+}
+card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_ah7c)
+check(card_aplus is not None and len(card_aplus['rows']) == 6, card_aplus)
+ap_labs = [r[1] for r in card_aplus['rows']]
+ap_whos = [r[2] for r in card_aplus['rows']]
+check('Calmest pace' not in ap_labs and 'Time at the net' not in ap_labs, f'weak <15% net and Calmest pace must be excluded: {card_aplus["rows"]}')
+check(all(p in ap_whos for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players named cleanly: {card_aplus["rows"]}')
+check('Longest rally' in ap_labs and 'Average rally' in ap_labs, f'non-tiebreak 6th tile should include Average rally: {card_aplus["rows"]}')
+lr_row = next(r for r in card_aplus['rows'] if r[1] == 'Longest rally')
+check(lr_row[0] == '24s', f'unverified 51s merged audio span must not inflate Longest rally: {lr_row}')
+
+# select_scored_stretches demotes 50s merged span below clean 18s and 14s single-point rallies.
+sc_mrg = {
+    'points': [
+        {'serve_t': 100.0, 'dead_t': 150.0, 'before': {'sets': [0, 0], 'games': [1, 0], 'points': ['0', '0']}, 'after': {'sets': [0, 0], 'games': [1, 0], 'points': ['15', '0']}},
+        {'serve_t': 200.0, 'dead_t': 218.0, 'before': {'sets': [0, 0], 'games': [2, 0], 'points': ['0', '0']}, 'after': {'sets': [0, 0], 'games': [2, 0], 'points': ['15', '0']}},
+        {'serve_t': 300.0, 'dead_t': 314.0, 'before': {'sets': [0, 0], 'games': [3, 0], 'points': ['0', '0']}, 'after': {'sets': [0, 0], 'games': [3, 0], 'points': ['15', '0']}},
+    ],
+}
+picked_mrg = sb.select_scored_stretches({'points': sc_mrg['points']}, sc_mrg, max_clips=2)
+check(len(picked_mrg) == 2 and all(a >= 190.0 for a, _ in picked_mrg), f'50s merged span must be demoted below clean 18s/14s rallies: {picked_mrg}')
 
 print('ok', CHECKS, 'checks')

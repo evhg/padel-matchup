@@ -169,4 +169,32 @@ check(len(dec_games) == 9, f'expected 9 games, got {len(dec_games)}')
 check([g[0]['server'] for g in dec_games] == [true_cyc[i % 4] for i in range(9)], [g[0]['server'] for g in dec_games])
 check([len(g) for g in dec_games] == [5 + (i % 2) for i in range(9)], [len(g) for g in dec_games])
 
+# 7. Real pass1_score.py emits near_pair as 'A'/'B' strings (not 0/1 ints); decode_set_games must normalize
+#    'A'/'B' so odd-game END_SWAP locks snap every boundary cleanly with 0 mixed-near-pair games.
+ab_rows = []
+t_ab = 100.0
+for g in range(9):
+    np_str = 'A' if (((g + 1) // 2) % 2 == 0) else 'B'
+    n_pts = 5 if g % 2 == 0 else 6
+    for k in range(n_pts):
+        ab_rows.append({
+            'serve_t': t_ab,
+            'dead_t': t_ab + 6.0,
+            'set': 1,
+            'server': None,
+            'near_pair': np_str,
+        })
+        t_ab += 12.0   # uniform gap (no rest hint) so ONLY 'A'/'B' near_pair drives odd-game locks!
+dp_ab = pe.decode_set_games(ab_rows, score='6-3', ident=ident_dp)
+check(dp_ab['ok'] is True and dp_ab['games_decoded'] == 9, dp_ab)
+ab_games = []
+for r in dp_ab['points']:
+    if not ab_games or r['dp_game'] != ab_games[-1][0]['dp_game']:
+        ab_games.append([])
+    ab_games[-1].append(r)
+check(len(ab_games) == 9, f'expected 9 games, got {len(ab_games)}')
+# Every single decoded regular game must have a pure (non-mixed) near_pair matching the odd-game schedule!
+check(all(len({p['near_pair'] for p in gm}) == 1 for gm in ab_games), [[{p['near_pair'] for p in gm} for gm in ab_games]])
+check([gm[0]['near_pair'] for gm in ab_games] == ['A' if (((g + 1) // 2) % 2 == 0) else 'B' for g in range(9)], [gm[0]['near_pair'] for gm in ab_games])
+
 print('ok', CHECKS, 'checks')
