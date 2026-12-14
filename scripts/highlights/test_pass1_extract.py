@@ -332,4 +332,24 @@ for r in dp_lg['points']:
     lg_games[-1].append(r)
 check(max(len(gm) for gm in lg_games) <= 15, f'no regular game should absorb 20+ points: {[len(gm) for gm in lg_games]}')
 
+# 14. Same-end 9-point game pair (G4+G5) with server noise never collapses to 3+6 (min 4 points per regular game
+#     unless forced by an END_SWAP changeover as in Test #8).
+no3_rows = []
+t_n3 = 100.0
+for g, n_pts in enumerate([6, 6, 6, 4, 5, 6, 6, 6, 6]):
+    np_str = 'A' if (((g + 1) // 2) % 2 == 0) else 'B'
+    for k in range(n_pts):
+        # Corrupt the 4th point of G4 to look like G5's server; -14.0 penalty must keep G4 >= 4!
+        obs = 'P3' if (g == 3 and k == 3) else None
+        no3_rows.append({'serve_t': t_n3, 'dead_t': t_n3 + 6.0, 'set': 1, 'server': obs, 'near_pair': np_str})
+        t_n3 += 14.0
+dp_n3 = pe.decode_set_games(no3_rows, score='6-3', ident=ident_dp)
+check(dp_n3['ok'] is True and dp_n3['games_decoded'] == 9, dp_n3)
+n3_games = []
+for r in dp_n3['points']:
+    if not n3_games or r['dp_game'] != n3_games[-1][0]['dp_game']:
+        n3_games.append([])
+    n3_games[-1].append(r)
+check(min(len(gm) for gm in n3_games) >= 4, f'same-end noise must never create a 3-point game: {[len(gm) for gm in n3_games]}')
+
 print('ok', CHECKS, 'checks')
