@@ -66,6 +66,7 @@ def run_pass1_folder(
     hl_dir=None,
     python=None,
     start_t=None,
+    rotation_dp='auto',
 ):
     """Run zero-API Pass 1 extraction, signal fusion, `score_engine.py`, and Option 2C planning on `work_dir`."""
     hl = hl_dir or os.path.dirname(os.path.abspath(__file__))
@@ -81,6 +82,9 @@ def run_pass1_folder(
     eff_start = float(start_t) if start_t is not None else float((match or {}).get('start_t') or 0.0)
     if eff_start > 0.0:
         rallies = [r for r in rallies if float(r['serve_t']) >= eff_start - 2.0]
+
+    act = pe.filter_active_court_rallies(rallies, ident, court=court)
+    rallies = act['rallies']
 
     serve_cands = pe.extract_serve_candidates(rallies, ident, court=court, match=match) if (rallies and ident) else []
     after_moves = pe.extract_after_moves(rallies, ident, court=court) if (rallies and ident) else []
@@ -110,6 +114,37 @@ def run_pass1_folder(
     sm = pe.smooth_servers(bf['points'])
     reader_rows = sm['points']
 
+    # Check whether smoothed servers already match the typed score's exact game count; if not (or forced),
+    # run the zero-API 4-player rotation + odd-game END_SWAP dynamic program.
+    dp_info = {'used': False, 'ok': False, 'games_decoded': 0, 'cycles': []}
+    if typed and rotation_dp in ('auto', 'always'):
+        units = pe._parse_set_units(typed)
+        need_games = sum(g for g, _, _ in units)
+        # Count contiguous server runs per set in smoothed reader_rows.
+        have_games = 0
+        prev_key = None
+        for r in reader_rows:
+            cur_key = (r.get('set'), r.get('server'))
+            if cur_key != prev_key:
+                have_games += 1
+                prev_key = cur_key
+        if rotation_dp == 'always' or (need_games > 0 and have_games != need_games):
+            dp_res = pe.decode_set_games(
+                reader_rows,
+                score=typed,
+                ident=ident,
+                match=match,
+                serve_cands=serve_cands,
+            )
+            if dp_res['ok']:
+                reader_rows = dp_res['points']
+                dp_info = {
+                    'used': True,
+                    'ok': True,
+                    'games_decoded': dp_res['games_decoded'],
+                    'cycles': dp_res['cycles'],
+                }
+
     engine_status = 'skipped_dry'
     o2c_summary = None
     if write_outputs:
@@ -132,11 +167,13 @@ def run_pass1_folder(
     return {
         'dry': not write_outputs,
         'rallies': len(rallies),
+        'dropped_empty_court': act['dropped_empty'],
         'start_t': eff_start,
         'reader_stats': built['stats'],
         'filled_dead_t': bf['filled_dead_t'],
         'servers_filled': sm['filled'],
         'servers_repaired': sm['repaired'],
+        'rotation_dp': dp_info,
         'engine_status': engine_status,
         'option2c': o2c_summary,
     }
@@ -147,6 +184,7 @@ def _main(argv=None):
     ap.add_argument('work_dir')
     ap.add_argument('--score', default='')
     ap.add_argument('--start-t', type=float, default=None)
+    ap.add_argument('--rotation-dp', choices=['auto', 'always', 'off'], default='auto')
     ap.add_argument('--budget', type=float, default=2.00)
     ap.add_argument('--compute', type=float, default=p1.DEFAULT_COMPUTE_USD)
     ap.add_argument('--write', action='store_true')
@@ -158,6 +196,7 @@ def _main(argv=None):
         budget_usd=args.budget,
         modal_compute_usd=args.compute,
         start_t=args.start_t,
+        rotation_dp=args.rotation_dp,
     )
     print(json.dumps(res, indent=2))
     return 0

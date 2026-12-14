@@ -118,6 +118,7 @@ function pickLongest(rallies, seconds, warm) {
 const SCORE_PRESETS = {
   default: { params: null, useP99: false },
   sensitive: { params: { sensitivity: 7.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.5 }, useP99: false },
+  sensitive3: { params: { sensitivity: 7.5, minHits: 3, minGap: 0.45, maxGap: 3.4, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.5 }, useP99: false },
   score: { params: { sensitivity: 7.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.5 }, useP99: true },
   local: { params: { sensitivity: 8.5, minHits: 2, minGap: 0.45, maxGap: 3.6, endPause: 4.5, refractory: 0.25, minGoodGapShare: 0.45 }, useP99: true },
 };

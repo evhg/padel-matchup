@@ -112,4 +112,61 @@ check(par['points'][1]['server'] == 'P2', f'next game served from the Left: the 
 par2 = pe.smooth_servers([row(0, 'P0', 'R', dead=8), row(20, None, dead=28), row(40, 'P2', 'R', dead=48)])
 check(par2['points'][1]['server'] == 'P0', f'next game served from the Right: the gap ends the game before: {par2}')
 
+# 5. filter_active_court_rallies drops empty-court break rallies while keeping real rallies.
+ident_brk = {
+    'pairs': [[0, 1], [2, 3]],
+    'sightings': [
+        # Active rallies around t=100..112 and t=500..512 (need >= 10 sightings total).
+        *[{'t': t, 'id': 0, 'box': [700, 620, 790, 860]} for t in (100, 102, 104, 106, 500, 502, 504, 506)],
+        *[{'t': t, 'id': 1, 'box': [1150, 620, 1240, 860]} for t in (100, 102, 104, 106, 500, 502, 504, 506)],
+        # Empty break at t=300..310 (only 1 walking person).
+        {'t': 302.0, 'id': 0, 'box': [700, 620, 790, 860]},
+    ],
+}
+act = pe.filter_active_court_rallies(
+    [{'serve_t': 100.0, 'dead_t': 108.0}, {'serve_t': 300.0, 'dead_t': 308.0}, {'serve_t': 500.0, 'dead_t': 508.0}],
+    ident_brk,
+)
+check(act['dropped_empty'] == 1 and len(act['rallies']) == 2 and act['rallies'][0]['serve_t'] == 100.0 and act['rallies'][1]['serve_t'] == 500.0, act)
+
+# 6. decode_set_games recovers exact 9-game 4-player rotation + odd-game END_SWAP boundaries on a noisy 6-3 set
+#    even when far servers are mostly missing or misread as P0 (reproducing IMG_7788.MOV failure mode!).
+ident_dp = {'pairs': [[0, 1], [2, 3]]}
+true_cyc = ['P1', 'P3', 'P0', 'P2']   # A1, B1, A2, B2
+dp_rows = []
+t_cur = 700.0
+for g in range(9):
+    # Odd-game end swaps: pair 0 is near in game 0, pair 1 in games 1..2, pair 0 in games 3..4, etc.
+    np_g = ((g + 1) // 2) % 2
+    true_srv = true_cyc[g % 4]
+    n_pts = 5 + (g % 2)   # 5 or 6 points per game
+    for k in range(n_pts):
+        # Corrupt most far serves (P2/P3) to None or misread 'P0' to prove END_SWAP + rotation DP recovers them!
+        if true_srv in ('P2', 'P3'):
+            obs = true_srv if k == 2 else ('P0' if k == 0 else None)
+        else:
+            obs = true_srv if k in (0, 2, 4) else None
+        dp_rows.append({
+            'serve_t': t_cur,
+            'dead_t': t_cur + 7.0,
+            'set': 1,
+            'server': obs,
+            'side': 'RL'[k % 2] if k in (0, 1, 3) else None,
+            'near_pair': np_g,
+        })
+        t_cur += 16.0
+    t_cur += 38.0   # inter-game changeover / rest gap
+
+dp_res = pe.decode_set_games(dp_rows, score='6-3', ident=ident_dp, match={'first_server': 1})
+check(dp_res['ok'] is True and dp_res['games_decoded'] == 9 and dp_res['cycles'] == [true_cyc], dp_res)
+# Verify every single game boundary and every server matches the true 4-player cycle!
+dec_games = []
+for r in dp_res['points']:
+    if not dec_games or r['server'] != dec_games[-1][0]['server']:
+        dec_games.append([])
+    dec_games[-1].append(r)
+check(len(dec_games) == 9, f'expected 9 games, got {len(dec_games)}')
+check([g[0]['server'] for g in dec_games] == [true_cyc[i % 4] for i in range(9)], [g[0]['server'] for g in dec_games])
+check([len(g) for g in dec_games] == [5 + (i % 2) for i in range(9)], [len(g) for g in dec_games])
+
 print('ok', CHECKS, 'checks')
