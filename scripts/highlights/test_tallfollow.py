@@ -66,4 +66,7 @@ check(apx[-1] < 960.0, f'moving player outweighs stationary tall near player: {a
 w12 = tf.window([960.0] * n, ball, view=1200)
 check(abs(tf.window([960.0] * n, None, view=1200)[75] - 360) < 1e-6, 'view=1200 centers at 360')
 check(w12.max() <= tf.W - 1200 and w12.min() >= 0 and w12[85] > 550, (w12.min(), w12.max(), w12[85]))
+# no-ball fallback never drifts off the far court (keeps x=560..1360 inside a 1200-col crop even if a near player stands at x=1800)
+w_edge = tf.window([1800.0] * n, None, view=1200)
+check(w_edge.max() <= 560.0 + 1e-6 and w_edge.min() >= 160.0 - 1e-6, f'no-ball fallback must keep far court in frame: {w_edge[0]}')
 print('ok', CHECKS, 'checks')
