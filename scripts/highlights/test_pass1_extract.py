@@ -566,5 +566,44 @@ for r in rep_chk['points']:
     rep_runs[-1][1] += 1
 check(len(rep_runs) == 9 and min(c for _, c in rep_runs) >= 3, rep_runs)
 
+# 21. Step AH26a drinks-break + exact-border end-swap regression:
+#     A 3-seen-point game (G5) followed by a 259 s drinks break + near_pair flip (A->B) at G6 start must NEVER
+#     swallow the first point after the drinks break (even when the second point of G6 sits 5.4 s later and noisy
+#     side labels are present under use_reads=True).
+s2_break_rows = []
+t_bk = 3546.0
+# 4-game mini-set ("2-2"): G1 (A, near, 4), G2 (A, far, 3, then 259.1 s drinks break + end change A->B!),
+# G3 (B, far, 6, with 5.4 s gap between pts 0 and 1), G4 (B, near, 5).
+bk_spec = [
+    ('A', 'near', 4, [10, 10, 10, 19.0]),
+    ('A', 'far',  3, [9, 9, 259.1]),
+    ('B', 'far',  6, [5.4, 11, 13, 9, 12, 19.0]),
+    ('B', 'near', 5, [8, 12, 10, 9, 0.0]),
+]
+for g_i, (np_s, pe_v, cnt, gaps) in enumerate(bk_spec):
+    for pi in range(cnt):
+        w_val = 'A' if (g_i in (0, 2) and pi < 4) else 'B'
+        s2_break_rows.append({
+            'serve_t': round(t_bk, 2),
+            'dead_t': round(t_bk + 6.0, 2),
+            'set': 1,
+            'near_pair': np_s,
+            'near_pose_end': None if (g_i == 2 and pi == 0) else pe_v,
+            'side': 'L',  # intentionally noisy side labels to verify no double-count in read_excess_cache
+            'server': None,
+            'winner': w_val,
+            'confidence': 0.78 if w_val else None,
+        })
+        t_bk += 6.0 + gaps[pi]
+dp_bk = pe.refine_boundaries_with_reads(s2_break_rows, score='2-2', ident=ident_dp)
+check(dp_bk['ok'] is True and dp_bk['games_decoded'] == 4, dp_bk)
+bk_lens = []
+for r in dp_bk['points']:
+    if not bk_lens or r['dp_game'] != bk_lens[-1][0]:
+        bk_lens.append([r['dp_game'], 0])
+    bk_lens[-1][1] += 1
+check([c for _, c in bk_lens] == [4, 3, 6, 5], f'drinks-break + end-change must never be swallowed into 3-pt game: {bk_lens}')
+
 print('ok', CHECKS, 'checks')
+
 

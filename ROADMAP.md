@@ -2639,11 +2639,30 @@ linked and four have an email address.
                               `+0.10`, unlocking `G1+G2+G3` prefix -> `7–8` stretches!). Set 1 `G8` still held `22` pts
                               because shifted social end-swap parity hit `-6.0` on even borders (relaxed to `+1.0` when
                               `has_pose_signal` is True while preserving `+5.0` odd preference and `-6.0` mid-game flip).
-                         - **Next (Step AH25, `$0` API, zero Modal):** test blind `ensure_scorable_boundaries` + relaxed
-                           even-swap on `IMG_7788.MOV`, run the `$0` 4-frame near-half eye check on Set 1 `G1–G8`
-                           (`690–2480 s`), recount full-match ceiling with exact Set 1 + Set 2 borders, AND simulate
-                           `1–2` surgical Opus reads (`<= $0.75` of the `$2.00` left, e.g. Set 2 `G7`) to cross `>= 6–8`
-                           clean multi-set stretches!
+                         - **Step AH25 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`):**
+                           1. `ensure_scorable_boundaries` repaired Set 1 cleanly (`repaired = True`, `5/18` sure, `4` blind
+                              multi-set stretches).
+                           2. **Set 1 blind DP is 9/9 (100% exact):** 4-frame near-half eye check of all 60 Set 1 `G1–G8`
+                              rallies confirmed every single Set 1 game border matches the blind DP point-for-point
+                              (including the real `22`-point deuce `G8` and repaired `3`-point `G5`).
+                           3. **100-run `$0` surgical simulation (AH25c-2):** on exact borders (`5` stretches at `$18.00`),
+                              **1 single 4K read (`3698.1`, Set 2 `G4`, `21.8 s`, fused reader already `B 0.668`, `~$0.15`)**
+                              flips Set 2 `G2` (`2.85 -> 4.26 ✓`) and `G6` (`1.59 -> 2.99 ✓`) -> **`7/18` sure games, `10`
+                              `points`-level games, `6` clean multi-set stretches (`1` Set 1 + `5` Set 2)**.
+                         - **Step AH26 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`):**
+                           1. 98-run 2nd-read simulation (AH26b) confirmed no 2nd read adds a 7th stretch (`3698.1` alone
+                              at `~$0.15` is the optimal surgical read inside the `$2.00` remaining).
+                           2. Set 2 `G4–G9` rally table exposed why blind Set 2 DP missed `G5/G6` (`4066.1`, `259.1 s` drinks
+                              break + end change `A -> B` swallowed into `3`-pt `G5` because `int_flips = -6.0 < L=3 -6.5`
+                              and 3-pt majority let `4080.2` steal the `+5.0` swap bonus) and double-counted noisy glare
+                              `side` inside `_game_excess_cost`. Fixed universally in `decode_set_games` (`int_flips = -14.0`,
+                              `>= 90 s` drinks-break internal guard `-14.0` + `+2.0` border bonus, exact adjacent `near_pair`
+                              border swap check, `side_pen=0.0` inside `read_excess_cache`, calibrated `near_pose_end`
+                              `+2.2 / -2.8`).
+                         - **Next (Step AH27, `$0` blind re-check + `~$0.15` `3698.1` read once owner confirms in Mac chat):**
+                           re-run blind `pass1_runner` with the drinks-break / exact-swap DP fix, run the single `~$0.15`
+                           4K read on `3698.1`, verify `>= 6` clean multi-set stretches, and build + eye-check the local
+                           14 December v8 `tall.mp4` + `wide.mp4`!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
