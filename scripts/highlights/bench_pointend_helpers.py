@@ -13,6 +13,30 @@ KEY = '/vol/test/pointend/key-44.json'
 
 # Unshrunk 4K real-pixel crop covering far court, net, and upper near court of match2 (3840x2160).
 CROP_4K = {'x': 1280, 'y': 640, 'w': 1280, 'h': 720}
+# Full-court unshrunk 4K crop (2560x1440): covers far glass through near baseline at the same per-frame Gemini cost
+# (proven in Step AH12a on unseen IMG_7788.MOV, recovering 3/10 near-court unsure points with zero extra API spend).
+WIDE_CROP_4K = {'x': 640, 'y': 720, 'w': 2560, 'h': 1440}
+
+
+def court_crop_4k(court=None, frame_w=3840, frame_h=2160, w=2560, h=1440):
+    """Compute an unshrunk 4K crop (`w x h`, even coords) centered on `court.json` from far glass to near baseline. Pure."""
+    fw, fh = int(frame_w), int(frame_h)
+    cw = min(int(w), fw) & ~1
+    ch = min(int(h), fh) & ~1
+    cx = fw // 2
+    y_top = fh - ch  # default 720 on 4K -> covers y=720..2160 (far glass to near baseline)
+    if isinstance(court, dict):
+        # Support explicit centre_x/net_y or homography/lines metadata if present.
+        if court.get('cx') is not None:
+            cx = int(round(float(court['cx'])))
+        elif court.get('center_x') is not None:
+            cx = int(round(float(court['center_x'])))
+        if court.get('net_y') is not None:
+            # Place net roughly 38% down from top of crop so both far back glass and near baseline fit.
+            y_top = int(round(float(court['net_y']) - 0.38 * ch))
+    x = max(0, min(fw - cw, int(round(cx - cw / 2.0)))) & ~1
+    y = max(0, min(fh - ch, y_top)) & ~1
+    return {'x': x, 'y': y, 'w': cw, 'h': ch}
 
 GEMINI_MODELS = (
     'gemini-3.5-flash-lite',

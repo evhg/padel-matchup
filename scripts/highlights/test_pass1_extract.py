@@ -287,4 +287,28 @@ iso_res = pe.filter_isolated_break_rallies(brk_rallies)
 check(iso_res['dropped_isolated'] == 1 and len(iso_res['rallies']) == 12, iso_res)
 check(all(abs(r['serve_t'] - 2876.1) > 1.0 for r in iso_res['rallies']), iso_res)
 
+# 11. trim_dead_t_from_hits strips post-point ball-pickup tap chains (+4..15s late dead_t in sensitive3) while
+#     preserving genuine mid-rally high lobs (>= 3 rapid hits resuming after a ~3.1s lob).
+late_1 = pe.trim_dead_t_from_hits(100.0, 109.2, [100.0, 101.1, 102.3, 103.6, 104.9, 109.2])
+check(late_1['last_hit_t'] == 104.9 and late_1['dead_t'] == 105.7 and late_1['trimmed_s'] >= 3.4, late_1)
+
+late_15 = pe.trim_dead_t_from_hits(200.0, 219.5, [200.0, 201.2, 202.5, 203.8, 205.0, 208.6, 209.4, 213.5, 217.3, 219.5])
+check(late_15['last_hit_t'] == 205.0 and late_15['dead_t'] == 205.8 and late_15['trimmed_s'] >= 13.5, late_15)
+
+high_lob = pe.trim_dead_t_from_hits(300.0, 310.5, [300.0, 301.1, 302.2, 305.3, 306.4, 307.5, 308.7, 309.9])
+check(high_lob['last_hit_t'] == 309.9 and high_lob['trimmed_s'] == 0.0, high_lob)
+
+tr_batch = pe.trim_rallies_dead_t(
+    [{'serve_t': 100.0, 'dead_t': 109.2}, {'serve_t': 300.0, 'dead_t': 310.5}],
+    [{'t': t} for t in [100.0, 101.1, 102.3, 103.6, 104.9, 109.2, 300.0, 301.1, 302.2, 305.3, 306.4, 307.5, 308.7, 309.9]],
+)
+check(tr_batch['trimmed'] == 1 and tr_batch['points'][0]['dead_t'] == 105.7 and tr_batch['points'][1]['dead_t'] == 310.5, tr_batch)
+
+# 12. court_crop_4k produces an even-aligned unshrunk 2560x1440 4K crop centered on court.json.
+import bench_pointend_helpers as bh
+c_def = bh.court_crop_4k()
+check(c_def == {'x': 640, 'y': 720, 'w': 2560, 'h': 1440}, c_def)
+c_7788 = bh.court_crop_4k({'cx': 1903, 'net_y': 1264})
+check(c_7788['w'] == 2560 and c_7788['h'] == 1440 and c_7788['x'] == 622 and c_7788['y'] == 716, c_7788)
+
 print('ok', CHECKS, 'checks')
