@@ -372,6 +372,9 @@ def build_pass1_reader_points(
         }
         if from_votes and votes:
             row['source'] = 'pass1_votes'
+        pose_end = raw.get('near_pose_end') if raw.get('near_pose_end') in ('near', 'far') else ((sc or {}).get('near_pose_end') if (sc or {}).get('near_pose_end') in ('near', 'far') else None)
+        if pose_end:
+            row['near_pose_end'] = pose_end
         if isinstance(raw.get('set'), int):
             row['set'] = raw['set']
         if votes:

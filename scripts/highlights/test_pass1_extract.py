@@ -463,5 +463,46 @@ check(pe._game_excess_cost(ref_games[1]) == 0.0 and pe._game_excess_cost(ref_gam
 shifted_g2 = se_rows[4:11]
 check(pe._game_excess_cost(shifted_g2) >= 2.0, f'shifted 7-pt slice must be penalized: {pe._game_excess_cost(shifted_g2)}')
 
+# 18. Glare-proof near_pose_end + skipped social end swap (reproducing Step AH21 IMG_7788.MOV Set 1 G7/G8/G9):
+#     even with ZERO far-court sightings (glare) and players staying at end A for 3 consecutive games
+#     (near serve -> far serve -> near serve), extract_serve_candidates + decode_set_games must split all 3 games
+#     at exact serve-end transitions instead of smashing them into 2 games!
+glare_ident = {'pairs': [[0, 1], [2, 3]], 'sightings': []}
+glare_rallies = []
+t_g = 100.0
+# 5-game set ("3-2"): G1 (A, near, 5), G2 (B, near, 5), G3 (A, near, 8), G4 (A, far, 10), G5 (A, near, 7) -> skipped swap!
+glare_spec = [
+    ('A', 'near', 5, 45.0),
+    ('B', 'near', 5, 45.0),
+    ('A', 'near', 8, 20.0),
+    ('A', 'far', 10, 37.0),
+    ('A', 'near', 7, 0.0),
+]
+for np_str, pose_e, n_pts, gap_after in glare_spec:
+    for pi in range(n_pts):
+        glare_rallies.append({'serve_t': round(t_g, 2), 'dead_t': round(t_g + 6.0, 2), 'set': 1, 'near_pair': np_str, 'server': None})
+        # ONLY near-half sightings (far half 100% hidden by outdoor glare!)
+        if pose_e == 'near':
+            glare_ident['sightings'].extend([
+                {'t': round(t_g - 1.0, 2), 'id': 0, 'box': [1120, 620, 1240, 910]},  # near back (server)
+                {'t': round(t_g - 1.0, 2), 'id': 1, 'box': [680, 440, 760, 620]},    # near net (partner)
+            ])
+        else:
+            glare_ident['sightings'].extend([
+                {'t': round(t_g - 1.0, 2), 'id': 0, 'box': [700, 620, 800, 910]},    # near back (receiver 1)
+                {'t': round(t_g - 1.0, 2), 'id': 1, 'box': [1120, 620, 1220, 910]},  # near back (receiver 2)
+            ])
+        t_g += 6.0 + (gap_after if pi == n_pts - 1 else 10.0)
+glare_cands = pe.extract_serve_candidates(glare_rallies, glare_ident)
+check(len(glare_cands) == 35 and all(c['near_pose_end'] in ('near', 'far') for c in glare_cands), glare_cands[:3])
+dp_glare = pe.decode_set_games(glare_rallies, score='3-2', ident=glare_ident, serve_cands=glare_cands)
+check(dp_glare['ok'] is True and dp_glare['games_decoded'] == 5, dp_glare)
+g_lens = []
+for r in dp_glare['points']:
+    if not g_lens or r['dp_game'] != g_lens[-1][0]:
+        g_lens.append([r['dp_game'], 0])
+    g_lens[-1][1] += 1
+check([cnt for _, cnt in g_lens] == [5, 5, 8, 10, 7], f'expected exact [5, 5, 8, 10, 7] across skipped social swap: {g_lens}')
+
 print('ok', CHECKS, 'checks')
 

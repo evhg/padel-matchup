@@ -120,6 +120,8 @@ def run_pass1_folder(
                 row['server'] = sc['server']
             if row.get('side') is None and sc.get('side'):
                 row['side'] = sc['side']
+            if row.get('near_pose_end') is None and sc.get('near_pose_end') in ('near', 'far'):
+                row['near_pose_end'] = sc['near_pose_end']
         enriched_rallies.append(row)
 
     built = p1.build_pass1_reader_points(
