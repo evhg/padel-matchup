@@ -971,8 +971,11 @@ def plan_hybrid_verify_wave(
     per_game_queues = {}
     for gk, info in by_game.items():
         misfits = lock_map.get(gk, [])
+        # A skipped changeover after Game 1 of Set 2+ (common right after a set-break end swap) cannot be fixed by
+        # point-winner reads; don't force an already-sure game to waste paid Opus verification calls on it.
+        hard_misfits = [m for m in misfits if not (gk[0] >= 2 and gk[1] == 1 and m == 'end_swap:same_end_after_odd')]
         margin = info['margin']
-        if not (misfits or (margin is not None and margin < float(game_sure))):
+        if not (hard_misfits or (margin is not None and margin < float(game_sure))):
             continue
         rows_g = info['rows']
         last_t = max((float(r['serve_t']) for r in rows_g), default=None)
@@ -981,7 +984,7 @@ def plan_hybrid_verify_wave(
             'game': gk[1],
             'winner': info['winner'],
             'game_margin': margin,
-            'lock_misfits': misfits,
+            'lock_misfits': hard_misfits,
         })
         q = []
         for row in rows_g:

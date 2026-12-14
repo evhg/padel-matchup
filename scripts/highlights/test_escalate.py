@@ -386,5 +386,20 @@ g5_gem = [
 g5_plan = escalate.plan_hybrid_verify_wave(g5_engine, g5_gem, budget_usd=1.00, cost_per_point=0.35, max_per_game=2)
 ok([c['serve_t'] for c in g5_plan['selected']] == [50.0, 20.0], f'expected decider 50.0 then winner-supporting high 20.0, got {g5_plan["selected"]}')
 
+# 16. Soft same_end_after_odd on Set 2 Game 1 (skipped changeover after set-break swap) must NOT waste paid Opus
+#     calls once Set 2 Game 1 is already sure (margin >= GAME_SURE).
+s2_engine = {
+    'ok': True,
+    'points': [
+        {'serve_t': 3000.0, 'dead_t': 3008.0, 'set': 2, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.85, 'game_margin': 3.5},
+        {'serve_t': 3020.0, 'dead_t': 3028.0, 'set': 2, 'before': {'games': [0, 0]}, 'won': 0, 'read': 0, 'confidence': 0.85, 'game_margin': 3.5},
+    ],
+    'locks': [
+        {'set': 2, 'end_swap_misfits': [{'after_game': 1, 'kind': 'same_end_after_odd'}], 'serve_rot_misfits': []},
+    ],
+}
+s2_plan = escalate.plan_hybrid_verify_wave(s2_engine, [], budget_usd=2.00, cost_per_point=0.35, max_per_game=2)
+ok(len(s2_plan['selected']) == 0 and len(s2_plan['weak_games']) == 0, f'already-sure Set 2 G1 with soft end_swap must be skipped: {s2_plan}')
+
 print(f'ok {checks} checks')
 

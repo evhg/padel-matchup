@@ -2510,9 +2510,16 @@ linked and four have an email address.
                          - **Honest court-fit scope (`court_find.py`):** `2/2` (`100%`) on films following `/film`'s centred
                            back-glass placement (`4 Dec` `0.76`, `14 Dec` `0.67`); `0/2` on older pre-guide corner / off-centre
                            ultra-wide films (`1 Dec`, `3 Dec`, both honestly reported `not_sure`, never faking numbers).
-                         - **Next (Step AH11):** verify `dropped_isolated_break = 1` & `0` mixed games on `IMG_7788.MOV` (`$0`),
-                           then run paid 4K running-score proof (`~$6.50`) + full unseen 2-set v8 reel once owner raises the
-                           Mac-chat budget cap above `$10`.
+                         - **Step AH11 (`$0` API, `$0` Modal, `106 GB` free):** `filter_isolated_break_rallies` dropped the
+                           `2876.1 s` break hit-around cleanly (`dropped_isolated_break = 1`, Set 2 opens at `2985.28 s`),
+                           giving **`0` mixed games across all `18/18` games** (`0` misfits in Set 1; only `1` soft
+                           `same_end_after_odd` after Set 2 Game 1, confirmed by `ident.json` vision as a real skipped
+                           changeover after the set break — now ignored by `plan_hybrid_verify_wave` once Set 2 Game 1 is
+                           sure so zero paid verification reads are wasted). `m6s1-v7` `wide.mp4` (`158.02 s`) refreshed and
+                           verified by eye with the same 6 best-of-only tiles as `tall.mp4` (both layouts now meet every
+                           v8 criterion locally on Mac).
+                         - **Next (Step AH12 — paid):** waiting ONLY on owner raising the Mac-chat budget cap (`$10 -> $20`)
+                           to run unseen `IMG_7788.MOV` 4K scoring (`~$6.50`) + full unseen 2-set v8 reel (`tall.mp4` + `wide.mp4`).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
