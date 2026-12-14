@@ -2615,10 +2615,21 @@ linked and four have an email address.
                            (merging Set 2 G1 `4 -> 8` pts). Fixed symmetrically in `extract_serve_candidates` (require
                            `len(near_items) >= 2`, strict `1 net + 1 back` vs `0 net + 2 back/mid`, pre-serve window
                            `[st - 3.5, st - 0.2]`).
-                         - **Next (Step AH23, `$0` API, zero Modal):** re-run `pass1_runner.py` with balanced `near_pose_end`
-                           on `IMG_7788.MOV`, verify balanced `near`/`far` counts + Set 1 G9 (`2634.5–2650.3`) + Set 2 G1/G2/G6/G7/G9
-                           re-locking -> if `>= 6` clean multi-set stretches clear, build the local v8 reel; else run the
-                           `$0` 4-frame near-half eye check on Set 2 (all 9 games) as fallback.
+                         - **Step AH23 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           1. `near_pose_end` was still skewed `51 near / 15 far / 67 none` because on far serves one near
+                              receiver often stands at the side glass (cropped, leaving `len == 1, n_net == 0, n_back == 1`).
+                           2. Full 9-game Set 2 near-half eye check (AH23c) proved ground truth: Set 2 follows exact
+                              alternating serves (`B, A, B, A, B, A, B, A, B`), skips ONLY the G1->G2 changeover, and swaps
+                              ends at `3480->3546` (after G3), `3794->4066` (drinks break 1, after G5), and `4408->4671`
+                              (drinks break 2, after G7); `G5` has `3` seen rallies (`3761.9–3793.8`) and `G8->G9` is at
+                              `4896.7->4920.9` (`24.2 s` gap). The DP had merged `G4(9)+G5(3)` into `G4(12)` and shifted
+                              the `260 s` end swap onto even boundary `G4->G5` because `L=3` cost `-10.0` while an even-game
+                              end swap only cost `-1.5`! Fixed in `pass1_extract.py`: cropped-receiver far-serve detection
+                              (`n_net == 0 and n_back >= 1`), strict `-6.0` even-game end-swap penalty (keeping soft `-1.5`
+                              only for skipped odd swaps), and calibrated `-6.5` `L=3` penalty.
+                         - **Next (Step AH24, `$0` API, zero Modal):** test blind `pass1_runner.py` with the fixed pose +
+                           even-swap lock on `IMG_7788.MOV`, plus check the `$0` ceiling using the exact eye-checked Set 2
+                           borders (no manual winners) to see exact `sure_games` & stretches unlocked by the `$18.00` caches!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

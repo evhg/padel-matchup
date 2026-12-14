@@ -211,12 +211,15 @@ def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080
                 else:
                     near_anon.append(cl)
             near_items = list(near_by_id.values()) + near_anon
-            if len(near_items) < 2:
+            if not near_items:
                 continue
             n_net = sum(1 for x in near_items if x['depth'] == 'net')
             n_mid = sum(1 for x in near_items if x['depth'] == 'mid')
             n_back = sum(1 for x in near_items if x['depth'] == 'back')
-            if n_net == 1 and n_back >= 1:
+            # Near serve: partner at net is always central/visible + server at back (require both visible).
+            # Far serve (near receive): one near receiver often stands at the side glass (cropped), so 0 at net +
+            # >=1 at back (or 2 at mid) is a clean glare-proof far-serve signal (fixes AH23's 51-near / 15-far skew).
+            if len(near_items) >= 2 and n_net == 1 and n_back >= 1:
                 near_v += 1
             elif n_net == 0 and (n_back >= 1 or n_mid >= 2):
                 far_v += 1
@@ -1055,11 +1058,11 @@ def decode_set_games(
                             b_np, a_np = np_before[prev_i], np_after[prev_i]
                             if b_np is not None and a_np is not None:
                                 if g % 2 == 1:
-                                    # After odd game (1, 3, 5, 7, ...): prefer end swap, but allow skipped social swap when pose flips.
+                                    # After odd game (1, 3, 5, 7, ...): prefer end swap, allow skipped social swap when pose flips.
                                     bnd += 5.0 if b_np != a_np else (-1.5 if has_pose_signal else -2.5)
                                 else:
-                                    # After even game (2, 4, 6, 8, ...): prefer same end, tolerate social even swap when pose flips.
-                                    bnd += 2.5 if b_np == a_np else (-1.5 if has_pose_signal else -4.0)
+                                    # After even game (2, 4, 6, 8, ...): players stay at the same end (never push an end swap onto an even border!).
+                                    bnd += 2.5 if b_np == a_np else -6.0
 
                         i_lo = max(prev_i + min_l, lo_prev + min_l)
                         i_hi = min(prev_i + max_l, hi_i)
@@ -1085,13 +1088,14 @@ def decode_set_games(
                                     if sd in ('R', 'L'):
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
-                            # Mild regular game-length prior centered around ~6.5 points; strongly penalize L < 4
-                            # and gently discourage mega-merges (> 14 pts) without walling off genuine long deuce games.
+                            # Mild regular game-length prior centered around ~6.5 points; penalize L < 4 enough to block
+                            # same-end server noise (Test #14) while allowing real 3-seen-point games locked by an END_SWAP
+                            # + pose flip (Step AH23 Set 2 G5), and gently discourage mega-merges (> 14 pts).
                             if not is_tb_unit:
                                 L = i - prev_i
                                 seg -= 0.04 * abs(L - 6.5)
                                 if L < 4:
-                                    seg -= 10.0 * (4 - L)
+                                    seg -= 6.5 * (4 - L)
                                 elif L > 14:
                                     seg -= 0.12 * ((L - 14) ** 2)
                                 if use_read_ll:
