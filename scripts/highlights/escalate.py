@@ -1080,14 +1080,14 @@ def plan_hybrid_verify_wave(
             if opposes_winner and not is_last:
                 continue
             if len(rows_g) >= 5:
-                # On 5+ point games, verify the un-bypassable decider (last point) first, then `unsure` points
-                # (Step AH15b-c $0 simulation proved turning an `unsure` point into a decided read raises sure games
-                # while re-confirming already-decided non-decider Gemini points often adds +0.00 margin).
+                # Step AH15b-c $0 simulation proved confirming an already-decided Gemini high/medium point on a 5+ pt
+                # game adds +0 sure games, while flipping an `unsure` point adds +1: read ALL unsure points first
+                # (unsure decider -> other unsure points), only falling back to decided decider/non-decider if none left.
                 if is_last and gw is None:
                     lev = 0
-                elif is_last:
-                    lev = 1
                 elif gw is None:
+                    lev = 1
+                elif is_last:
                     lev = 2
                 else:
                     lev = 3

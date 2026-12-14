@@ -2539,10 +2539,28 @@ linked and four have an email address.
                            **`0/18` mixed games**, every game `>= 4` pts, Set 1 odd-game swaps exact, Set 2 borders
                            `3 -> 4` & `7 -> 8` locked by `B -> A` end changes, and `3/18` sure games restored with Set 2
                            Games 2–9 at `1.41–2.68`.
-                         - **Next (Step AH15b–c — Mac standby at `$15.77 / $20`, `$4.23` left):** waiting for owner's Mac-chat
-                           OK to spend the remaining `$4.23` (`~$0.45` Set 2 trimmed-`dead_t` Gemini re-sweep + `~$0.70–$1.10`
-                           Set 2 bottleneck Opus to cascade `9/9` Set 2 games to `SURE`, then Set 1 + local 14 Dec `tall.mp4`
-                           and `wide.mp4` v8 render).
+                         - **Steps AH15b–AH15c (`$2.235` spend -> `$18.00 / $20.00`, `$2.00` unused, `98 GB` free):**
+                           Set 2 trimmed-`dead_t` Gemini re-sweep (`4/15` decided, `$0.289`) + Set 1/Set 2 re-sweep (`3/19`
+                           decided, `$0.432`) + Opus waves (`$1.514`) uncovered two key root causes:
+                           1. **Confirming a non-decider loser point lowers margin** (`t=3451.2`, Set 2 G3 `1.88 -> 0.94`),
+                              and `$0` counterfactual simulation proved confirming an already-decided Gemini `high`/`medium`
+                              point on a `5+` point game adds `+0` sure games while flipping an `unsure` point adds `+1`.
+                              Fixed in `escalate.plan_hybrid_verify_wave` (skips loser non-deciders, puts `unsure` points
+                              strictly ahead of already-decided points on `5+` point games).
+                           2. **Pass-1 `sensitive3` leaked false non-points:** Opus + eye check caught 4 non-points (`1587.7`
+                              stretching/walking, `2649.7` end-of-set-1 net racket-tap handshake, `3840.4` empty court with
+                              nearby-court audio, `5070.2` post-match net chat). Dropping the 4 false points lifted sure
+                              games `3 -> 4 / 18` (`level: points`, `8` proven points, `6-3 4-5` fit), leaving 4 Set 2
+                              stretches (`~83 s`) — below the `>= 6` multi-set stretch bar, so Mac paused cleanly per
+                              Order 10. Fixed at the root in `pass1_extract.filter_active_court_rallies` (`$0` both-halves
+                              occupancy + `>= 25%` active core frames + `>= 75%` net-huddle/handshake filter), plus
+                              structured `last="none"` / `touch="no_play"` in `point_reader.py`, `bench_pointend_helpers.py`,
+                              `gemini_point_reader.py`, `escalate_run.py`, and verified `no_play` dropping in
+                              `escalate.combine_independent_reads` / `merge_escalations` (`1` Claude `no_play` OR `2`
+                              distinct providers; never `1` Gemini alone, which broke Set 2).
+                         - **Next (Step AH16, `$0` API, zero Modal):** re-run `pass1_runner.py` with the upgraded `$0`
+                           non-point filter on `IMG_7788.MOV`, re-merge all already-paid AH12/AH15 caches, and recount
+                           sure games + multi-set stretches before spending any of the remaining `$2.00`.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

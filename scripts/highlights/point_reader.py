@@ -91,6 +91,9 @@ Rules learnt on our films (each one fixed a wrong answer):
   "wall_direct" into the near glass. A knock after a bounce the crops show = a bounced ball that then hit a near fence
   or glass: keep "floor_in". No knock proves nothing (a ball on the far glass is not heard). Racket hits are events
   too: check the frames at a knock's time.
+- If NO real point is played in the clip (empty court with nearby-court sound, players stretching or walking between points,
+  players tapping rackets or chatting at the net, or picking up loose balls with no rally), answer last "none", touch
+  "no_play", returned null, sure "high" (or "medium"), and say what you saw in why.
 Use at least 3 sheets and at most 12. Finish by calling `answer` once."""
 
 TOOLS = [
@@ -101,8 +104,8 @@ TOOLS = [
                       'required': ['t', 'dur'], 'additionalProperties': False}},
     {'name': 'answer', 'description': 'How the point ended. Call once, at the end.',
      'input_schema': {'type': 'object', 'properties': {
-         'last': {'type': 'string', 'enum': ['near', 'far', 'unsure']},
-         'touch': {'type': 'string', 'enum': ['net', 'wall_direct', 'floor_out', 'floor_in', 'player', 'unsure']},
+         'last': {'type': 'string', 'enum': ['near', 'far', 'none', 'unsure']},
+         'touch': {'type': 'string', 'enum': ['net', 'wall_direct', 'floor_out', 'floor_in', 'player', 'no_play', 'unsure']},
          'returned': {'type': ['boolean', 'null']},
          'last_hit_t': {'type': ['number', 'null'], 'description': 'the time of the last hit, seconds'},
          'sure': {'type': 'string', 'enum': ['low', 'medium', 'high']},

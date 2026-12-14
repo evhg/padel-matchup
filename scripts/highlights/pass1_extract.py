@@ -483,57 +483,118 @@ def recover_unseen_from_runs(rows, engine=None, runs=None, min_s=2.0, max_s=60.0
 
 
 def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_players=2, pad_s=1.5):
-    """Drop sound rallies occurring on an empty court (e.g. set breaks or post-match chatter) using `ident.json`.
+    """Drop false sound rallies on an empty court, one-sided walk-through, or net handshake/chat using `ident.json`.
 
-    Counts distinct classified on-court player IDs (or anonymous on-court boxes) across `[serve_t - pad_s, dead_t + pad_s]`.
+    - Uses core frames inside `[serve_t, dead_t]` when at least 2 timestamps fall inside the span (falling back to
+      `[serve_t - pad_s, dead_t + pad_s]` for sparse fixtures), preventing edge walk-offs from rescuing an empty court.
+    - When `ident` sees both halves across the film, requires at least one frame with BOTH halves occupied (`near` and
+      `far`) and at least 25% of evaluated frames having `>= min_players` on-court players (kills nearby-court audio).
+    - Drops net huddles / end-of-set racket taps / post-match net chats where `>= 3` active frames occur and `>= 75%`
+      of active frames have EVERY visible player bunched at `depth == 'net'` (no player in `mid`/`back`).
     When `ident` has fewer than 10 total sightings (e.g. sparse unit fixtures), returns all rallies untouched. Pure.
     """
     rlist = list(rallies or [])
     if not rlist or not ident or len((ident or {}).get('sightings') or []) < 10:
-        return {'rallies': rlist, 'dropped_empty': 0}
+        return {'rallies': rlist, 'dropped_empty': 0, 'dropped_net_huddle': 0}
 
     c = _court_cfg(court)
     by_t, times = _index_sightings(ident)
     if not times:
-        return {'rallies': rlist, 'dropped_empty': 0}
+        return {'rallies': rlist, 'dropped_empty': 0, 'dropped_net_huddle': 0}
+
+    # Pre-classify each timestamp once so we know whether this camera sees both halves globally.
+    classified_by_t = {}
+    has_near_globally = False
+    has_far_globally = False
+    for t in times:
+        items = []
+        for s in by_t[t]:
+            cl = classify_box(s.get('box'), court=c, height=height)
+            if cl is None:
+                continue
+            if cl['zone'] == 'near':
+                has_near_globally = True
+            elif cl['zone'] == 'far':
+                has_far_globally = True
+            items.append((s.get('id'), cl))
+        classified_by_t[t] = items
+    require_both_halves = has_near_globally and has_far_globally
 
     import bisect
     kept = []
-    dropped = 0
+    dropped_empty = 0
+    dropped_net_huddle = 0
     for r in rlist:
         st = r.get('serve_t') if isinstance(r, dict) else None
         if st is None:
             kept.append(r)
             continue
-        a = float(st) - float(pad_s)
+        st_f = float(st)
         dt = r.get('dead_t')
-        b = (float(dt) if dt is not None and float(dt) > float(st) else float(st) + 4.0) + float(pad_s)
-        lo_i = bisect.bisect_left(times, a)
-        hi_i = bisect.bisect_right(times, b)
+        dt_f = float(dt) if dt is not None and float(dt) > st_f else st_f + 4.0
+
+        core_lo = bisect.bisect_left(times, st_f)
+        core_hi = bisect.bisect_right(times, dt_f)
+        if core_hi - core_lo >= 2:
+            lo_i, hi_i = core_lo, core_hi
+        else:
+            lo_i = bisect.bisect_left(times, st_f - float(pad_s))
+            hi_i = bisect.bisect_right(times, dt_f + float(pad_s))
+
+        n_frames = hi_i - lo_i
         seen_ids = set()
         max_anon = 0
+        active_frames = 0
+        both_halves_frames = 0
+        all_net_frames = 0
         for idx in range(lo_i, hi_i):
+            items = classified_by_t[times[idx]]
+            frame_ids = set()
             anon_f = 0
-            for s in by_t[times[idx]]:
-                if classify_box(s.get('box'), court=c, height=height) is None:
-                    continue
-                pid = s.get('id')
+            has_n = False
+            has_f = False
+            depths = []
+            for pid, cl in items:
+                if cl['zone'] == 'near':
+                    has_n = True
+                elif cl['zone'] == 'far':
+                    has_f = True
+                depths.append(cl['depth'])
                 if pid is not None and pid >= 0:
                     seen_ids.add(pid)
+                    frame_ids.add(pid)
                 else:
                     anon_f += 1
             if anon_f > max_anon:
                 max_anon = anon_f
+            n_frame = len(frame_ids) + anon_f
+            if n_frame >= int(min_players):
+                active_frames += 1
+                if depths and all(d == 'net' for d in depths):
+                    all_net_frames += 1
+            if has_n and has_f:
+                both_halves_frames += 1
+
         n_seen = max(len(seen_ids), max_anon)
-        if n_seen >= int(min_players):
-            kept.append(r)
-        else:
-            dropped += 1
+        if n_seen < int(min_players):
+            dropped_empty += 1
+            continue
+        if n_frames >= 3 and active_frames < max(1, math.ceil(0.25 * n_frames)):
+            dropped_empty += 1
+            continue
+        if require_both_halves and n_frames >= 2 and both_halves_frames == 0:
+            dropped_empty += 1
+            continue
+        if active_frames >= 3 and (all_net_frames / active_frames) >= 0.75:
+            dropped_net_huddle += 1
+            continue
+        kept.append(r)
 
     # Safety: never wipe out everything if ident times didn't overlap the rallies at all.
     if not kept and rlist:
-        return {'rallies': rlist, 'dropped_empty': 0}
-    return {'rallies': kept, 'dropped_empty': dropped}
+        return {'rallies': rlist, 'dropped_empty': 0, 'dropped_net_huddle': 0}
+    return {'rallies': kept, 'dropped_empty': dropped_empty, 'dropped_net_huddle': dropped_net_huddle}
+
 
 
 def _parse_set_units(score):

@@ -127,11 +127,21 @@ with tempfile.TemporaryDirectory() as td:
     esc_unsure = gpr.to_escalate_row({'serve_t': 25.0, 'dead_t': 35.0}, {'winner': None, 'confidence': 0.0, 'cost_usd': 0.01, 'error': 'HTTP 429'})
     ok(esc_unsure['winner'] is None and esc_unsure['confidence'] is None and esc_unsure['failures'][0]['error'] == 'HTTP 429', esc_unsure)
 
-# 7. point_reader BRIEF explicitly defines high, medium, and low and forbids body-language-only medium/high calls.
+# 7. point_reader BRIEF explicitly defines high, medium, and low, forbids body-language-only medium/high calls, and supports no_play.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'point_reader.py'), encoding='utf-8') as fh:
     pr_src = fh.read()
 ok('- "high":' in pr_src and '- "medium":' in pr_src and '- "low":' in pr_src, 'point_reader BRIEF must define high/medium/low')
 ok('Never set "medium" or "high" from body language alone' in pr_src, 'point_reader BRIEF must forbid body-language-only medium/high')
+ok("'no_play'" in pr_src and "'none'" in pr_src, 'point_reader TOOLS must expose touch=no_play and last=none')
+
+# 8. Structured no_play flows cleanly through score_model_answer -> to_escalate_row without ever inventing a winner.
+sc_np = gpr.score_model_answer({'last': 'none', 'touch': 'no_play', 'returned': None, 'sure': 'high', 'why': 'empty court'}, near_pair='A')
+ok(sc_np['no_play'] is True and sc_np['winner'] is None and sc_np['first_touch'] == 'no_play' and sc_np['call'] == 'unsure', sc_np)
+sc_np_low = gpr.score_model_answer({'last': 'none', 'touch': 'no_play', 'returned': None, 'sure': 'low', 'why': 'unclear'}, near_pair='A')
+ok(sc_np_low['no_play'] is False and sc_np_low['winner'] is None, sc_np_low)
+er_np = gpr.to_escalate_row({'serve_t': 3840.4, 'dead_t': 3848.0}, sc_np)
+ok(er_np['no_play'] is True and er_np['winner'] is None and er_np['first_touch'] == 'no_play', er_np)
 
 print(f'ok {checks} checks')
+
 
