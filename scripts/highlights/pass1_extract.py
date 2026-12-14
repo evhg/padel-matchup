@@ -839,16 +839,17 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                                     if sd in ('R', 'L'):
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
-                            # Mild regular game-length prior centered around ~6.5 points; penalize L < 4 (missing audio hit)
-                            # and penalize implausibly long regular games (L > 12) quadratically so noise never dumps 20+ points
-                            # into a single regular game (e.g. Set 1 Game 9 = 25 points in Step AH13a).
+                            # Mild regular game-length prior centered around ~6.5 points; strongly penalize L < 4
+                            # (-14.0 so server noise never creates a fake 3-point game on a same-end pair like G4+G5,
+                            # while a genuine END_SWAP-locked 3-point love game costing ~20.0 to cross still aligns)
+                            # and penalize implausibly long regular games (L > 12) quadratically.
                             if not is_tb_unit:
                                 L = i - prev_i
                                 seg -= 0.04 * abs(L - 6.5)
                                 if L < 4:
-                                    seg -= 4.5 * (4 - L)
+                                    seg -= 10.0 * (4 - L)
                                 elif L > 12:
-                                    seg -= 0.25 * ((L - 12) ** 2)
+                                    seg -= 0.35 * ((L - 12) ** 2)
                             cand_val = base_dp + bnd + seg
                             if cand_val > dp[g + 1][i]:
                                 dp[g + 1][i] = cand_val
