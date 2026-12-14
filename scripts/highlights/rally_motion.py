@@ -113,9 +113,19 @@ def summarize_motion_series(court_fracs, near_fracs, far_fracs, air_fracs, sharp
     }
 
 
-def filter_motion_rallies(rallies, motion_rows, min_court_p80=0.010, min_court_max=0.016, match_window_s=2.0):
-    """Drop candidate rallies whose strict on-court interior motion falls below thresholds (empty court / motionless).
+def filter_motion_rallies(
+    rallies,
+    motion_rows,
+    min_near_p80=0.0035,
+    min_court_p80=0.010,
+    min_court_max=0.016,
+    match_window_s=2.0,
+):
+    """Drop candidate rallies with near-zero on-court interior motion (empty court, net handshakes, post-match chats).
 
+    Step AH19a measured `near_p80 >= 0.00559` across all 80 Gemini-decided real rallies on outdoor glare footage,
+    while empty courts (`0.00000`), post-match net chats (`0.00008`), and end-of-set racket taps (`0.00038`) collapse
+    below `min_near_p80 = 0.0035` (`1.6x` below the lowest real rally, `9x` above racket taps).
     Rallies with no matching motion measurement are kept untouched (conservative). Pure.
     """
     rlist = list(rallies or [])
@@ -137,9 +147,12 @@ def filter_motion_rallies(rallies, motion_rows, min_court_p80=0.010, min_court_m
             if dt <= float(match_window_s) and dt < best_dt:
                 best_dt = dt
                 best = mr
-        if best is not None and float(best.get('court_p80') or 0.0) < float(min_court_p80) and float(best.get('court_max') or 0.0) < float(min_court_max):
-            dropped_ts.append(round(st_f, 2))
-            continue
+        if best is not None:
+            low_near = (best.get('near_p80') is not None and float(best['near_p80']) < float(min_near_p80))
+            low_court = (float(best.get('court_p80') or 0.0) < float(min_court_p80) and float(best.get('court_max') or 0.0) < float(min_court_max))
+            if low_near or low_court:
+                dropped_ts.append(round(st_f, 2))
+                continue
         kept.append(r)
     if not kept and rlist:
         return {'rallies': rlist, 'dropped_motion': 0, 'dropped_ts': []}
