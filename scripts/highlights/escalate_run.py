@@ -139,4 +139,8 @@ def engine_cmd(work_dir, score, hl, python='python'):
     if not os.path.isfile(match): return None, 'no_match_json'
     if not os.path.isfile(os.path.join(work_dir, 'reader-points.json')): return None, 'no_reader_points'
     cmd = [python, os.path.join(hl, 'score_engine.py'), os.path.join(work_dir, 'score-engine.json'), score.strip(), os.path.join(work_dir, 'reader-points.json')]
-    return (cmd, {'HL_MATCH': match}), None
+    env = {'HL_MATCH': match}
+    calls = os.path.join(work_dir, 'calls.json')
+    if os.path.isfile(calls):
+        env['CALLS'] = calls
+    return (cmd, env), None

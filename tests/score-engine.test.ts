@@ -19,4 +19,8 @@ describe("the score engine and match stats", () => {
   it("passes the Option 2C selective escalation and camera-call checks (scripts/highlights/test_escalate.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_escalate.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
+
+  it("passes the spoken score-call and unfinished-set checks (scripts/highlights/test_score_calls.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_score_calls.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
 });
