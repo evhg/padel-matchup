@@ -942,8 +942,12 @@ def decode_set_games(
                 last_np = np_arr[k]
 
         rest_at = [0.0] * N
+        big_gap_pref = [0] * (N + 1)
         for k in range(1, N):
             rest_at[k] = _rest_s(pts[k - 1], pts[k])
+            big_gap_pref[k + 1] = big_gap_pref[k] + (1 if rest_at[k] >= 90.0 else 0)
+        if N > 0:
+            big_gap_pref[1] = 0
 
         np_before = [_majority_near_pair(pts, k - 3, k) if k > 0 else None for k in range(N)]
         np_after = [_majority_near_pair(pts, k, k + 3) for k in range(N)]
@@ -987,12 +991,13 @@ def decode_set_games(
         start_nps = (None,) if has_pose_signal else ((0, 1) if has_np else (None,))
 
         # Optional symmetric read-aware game-validity cache (never depends on cycle or team polarity).
+        # Pass side_pen=0.0 because decode_set_games already scores obs_side below (avoids double-counting noisy glare sides).
         use_read_ll = bool(use_reads) and float(read_weight) > 0.0 and sum(1 for p in pts if _is_verified_read(p)) >= max(4, N // 4)
         read_excess_cache = {}
         if use_read_ll:
             for a_i in range(N):
                 for b_i in range(a_i + min_reg, min(N, a_i + max_len_reg) + 1):
-                    read_excess_cache[(a_i, b_i)] = _game_excess_cost(pts[a_i:b_i])
+                    read_excess_cache[(a_i, b_i)] = _game_excess_cost(pts[a_i:b_i], side_pen=0.0)
 
         for cyc in cand_cycles:
             for start_np in start_nps:
@@ -1018,9 +1023,9 @@ def decode_set_games(
                                 # Global odd-game END_SWAP schedule when near_pose_end is absent.
                                 sc_k += 3.0 if np_arr[k] == exp_np else -6.0
                             if obs_pose_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
-                                # Glare-proof serving-team alternation from near-half stance alone (Step AH21).
+                                # Glare-proof serving-team alternation from near-half stance alone (Steps AH21-AH26).
                                 want_end = 'near' if np_arr[k] == exp_team else 'far'
-                                sc_k += 3.0 if obs_pose_end[k] == want_end else -4.5
+                                sc_k += 2.2 if obs_pose_end[k] == want_end else -2.8
                             elif obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
                                 want_end = 'near' if np_arr[k] == exp_team else 'far'
                                 sc_k += 1.5 if obs_end[k] == want_end else -1.2
@@ -1050,12 +1055,20 @@ def decode_set_games(
                         if g > 0:
                             r_gap = rest_at[prev_i]
                             bnd += min(r_gap / 12.0, 3.0)
+                            if r_gap >= 90.0:
+                                # Drinks break / long changeover (>= 90 s) is always a strong game border (Step AH26).
+                                bnd += 2.0
                             if g % 2 == 0 and r_gap < 15.0:
                                 # Same-end game changes take >= 15-18 s (Step AH19b); penalize intra-game pauses (5-14 s).
                                 bnd -= 2.5 * (15.0 - r_gap) / 15.0
                                 if r_gap < 10.0:
                                     bnd -= 1.5
-                            b_np, a_np = np_before[prev_i], np_after[prev_i]
+                            # Use exact adjacent near_pair at the border when both are known (prevents prev_i+1 from
+                            # stealing a changeover's +5.0 swap bonus via a 3-point majority window, Step AH26).
+                            if np_arr[prev_i - 1] in (0, 1) and np_arr[prev_i] in (0, 1):
+                                b_np, a_np = np_arr[prev_i - 1], np_arr[prev_i]
+                            else:
+                                b_np, a_np = np_before[prev_i], np_after[prev_i]
                             if b_np is not None and a_np is not None:
                                 if g % 2 == 1:
                                     # After odd game (1, 3, 5, 7, ...): prefer end swap, allow skipped social swap when pose flips.
@@ -1077,10 +1090,13 @@ def decode_set_games(
 
                         for i in iter_i:
                             seg = pt_pref[i] - pt_pref[prev_i]
-                            # Penalize internal near_pair flips inside a single regular game (players never change ends mid-game!).
+                            # Penalize internal near_pair flips and >= 90 s drinks breaks inside a single regular game:
+                            # players never change ends or take a 90+ s drinks break mid-game (strictly dominates L=3 -6.5).
                             if not is_tb_unit and i > prev_i + 1:
                                 int_flips = flip_pref[i] - flip_pref[prev_i + 1]
-                                seg -= (6.0 if has_pose_signal else 3.5) * int_flips
+                                seg -= (14.0 if has_pose_signal else 3.5) * int_flips
+                                int_breaks = big_gap_pref[i] - big_gap_pref[prev_i + 1]
+                                seg -= 14.0 * int_breaks
                             # Serve-side parity: regular game starts on Right ('R'), alternating R/L/R/L.
                             if not is_tb_unit:
                                 par_sc = 0.0
