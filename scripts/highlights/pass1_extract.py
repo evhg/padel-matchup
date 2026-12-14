@@ -114,8 +114,36 @@ def _player_label(pid, match=None):
     return f'P{pid}'
 
 
-def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080.0, pre_window_s=1.5):
-    """Score serve formations and resolve exact individual server + R/L side from `ident.json` sightings. Pure."""
+def _resolve_server_from_agg(form, agg, pairs):
+    """Resolve individual server track id from `form['end']` and classified sightings `agg`. Pure."""
+    server_id = None
+    if form['end'] == 'near':
+        nb = [s for s in agg if s['zone'] == 'near' and s['depth'] == 'back' and s.get('id') is not None]
+        if nb:
+            server_id = nb[0]['id']
+        else:
+            # Near server cropped at bottom edge -> infer partner of the visible near-net player!
+            nn = [s for s in agg if s['zone'] == 'near' and s['depth'] == 'net' and s.get('id') is not None]
+            if nn:
+                server_id = _partner_of(nn[0]['id'], pairs)
+    elif form['end'] == 'far':
+        fb = [s for s in agg if s['zone'] == 'far' and s['depth'] == 'back' and s.get('id') is not None]
+        if fb:
+            server_id = fb[0]['id']
+        else:
+            fn = [s for s in agg if s['zone'] == 'far' and s['depth'] == 'net' and s.get('id') is not None]
+            if fn:
+                server_id = _partner_of(fn[0]['id'], pairs)
+    return server_id
+
+
+def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080.0, pre_window_s=4.0):
+    """Score serve formations and resolve exact individual server + R/L side from `ident.json` sightings.
+
+    Sound-based `serve_t` often lands 1.5–3.5 s after a quiet far serve (on the return), when players have
+    already moved off the serve stance. Searching each keyframe across `[st - pre_window_s, st + 0.5]` and
+    picking the peak pre-serve `formation_score` recovers the true server before players rush the net. Pure.
+    """
     c = _court_cfg(court)
     mid_x = (c['POST_L'] + c['POST_R']) * 0.5
     by_t, times = _index_sightings(ident)
@@ -126,50 +154,45 @@ def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080
         if raw.get('serve_t') is None:
             continue
         st = float(raw['serve_t'])
-        # Collect sightings right before the serve [st - pre_window_s, st + 0.5].
         win_ts = [t for t in times if st - float(pre_window_s) <= t <= st + 0.5]
-        # Aggregate per-player median position in the pre-serve window (deduplicating multi-frame sightings).
-        per_id = {}
-        anon = []
+
+        # Build per-frame classified sightings AND a tight merged [st - 1.5, st + 0.5] fallback for 1-frame flicker.
+        candidates = []
+        per_id_tight = {}
+        anon_tight = []
         for t in win_ts:
+            frame_items = []
             for s in by_t[t]:
                 cl = classify_box(s.get('box'), court=c, height=height)
                 if cl is None:
                     continue
                 pid = s.get('id')
                 entry = dict(cl, id=pid)
-                if pid is not None and pid >= 0:
-                    per_id.setdefault(pid, []).append(entry)
-                else:
-                    anon.append(entry)
+                frame_items.append(entry)
+                if t >= st - 1.5:
+                    if pid is not None and pid >= 0:
+                        per_id_tight.setdefault(pid, []).append(entry)
+                    else:
+                        anon_tight.append(entry)
+            if frame_items:
+                f_score = serve_filter.serve_formation_score(frame_items, mid_x=mid_x)
+                # Prefer highest formation_score, then more players seen, then closest to st - 1.0 s.
+                candidates.append((f_score['formation_score'], f_score['players_seen'], -abs(t - (st - 1.0)), f_score, frame_items))
 
-        agg = []
-        for pid, items in per_id.items():
-            # Pick the sighting closest to the serve moment (last in window).
-            agg.append(items[-1])
-        if not agg and anon:
-            agg = anon[:4]
+        tight_agg = [items[-1] for items in per_id_tight.values()]
+        if not tight_agg and anon_tight:
+            tight_agg = anon_tight[:4]
+        if tight_agg:
+            t_score = serve_filter.serve_formation_score(tight_agg, mid_x=mid_x)
+            candidates.append((t_score['formation_score'], t_score['players_seen'], -0.5, t_score, tight_agg))
 
-        form = serve_filter.serve_formation_score(agg, mid_x=mid_x)
-        server_id = None
-        if form['end'] == 'near':
-            nb = [s for s in agg if s['zone'] == 'near' and s['depth'] == 'back' and s.get('id') is not None]
-            if nb:
-                server_id = nb[0]['id']
-            else:
-                # Near server cropped at bottom edge -> infer partner of the visible near-net player!
-                nn = [s for s in agg if s['zone'] == 'near' and s['depth'] == 'net' and s.get('id') is not None]
-                if nn:
-                    server_id = _partner_of(nn[0]['id'], pairs)
-        elif form['end'] == 'far':
-            fb = [s for s in agg if s['zone'] == 'far' and s['depth'] == 'back' and s.get('id') is not None]
-            if fb:
-                server_id = fb[0]['id']
-            else:
-                fn = [s for s in agg if s['zone'] == 'far' and s['depth'] == 'net' and s.get('id') is not None]
-                if fn:
-                    server_id = _partner_of(fn[0]['id'], pairs)
+        if candidates:
+            _, _, _, form, agg = max(candidates, key=lambda x: (x[0], x[1], x[2]))
+        else:
+            form = serve_filter.serve_formation_score([], mid_x=mid_x)
+            agg = []
 
+        server_id = _resolve_server_from_agg(form, agg, pairs)
         cand = {
             't': round(st, 2),
             'score': form['formation_score'],
@@ -457,3 +480,389 @@ def recover_unseen_from_runs(rows, engine=None, runs=None, min_s=2.0, max_s=60.0
         out.extend(added)
         out.sort(key=lambda r: float(r['serve_t']) if r.get('serve_t') is not None else float('inf'))
     return {'points': out, 'recovered_unseen': len(added)}
+
+
+def filter_active_court_rallies(rallies, ident, court=None, height=1080.0, min_players=2, pad_s=1.5):
+    """Drop sound rallies occurring on an empty court (e.g. set breaks or post-match chatter) using `ident.json`.
+
+    Counts distinct classified on-court player IDs (or anonymous on-court boxes) across `[serve_t - pad_s, dead_t + pad_s]`.
+    When `ident` has fewer than 10 total sightings (e.g. sparse unit fixtures), returns all rallies untouched. Pure.
+    """
+    rlist = list(rallies or [])
+    if not rlist or not ident or len((ident or {}).get('sightings') or []) < 10:
+        return {'rallies': rlist, 'dropped_empty': 0}
+
+    c = _court_cfg(court)
+    by_t, times = _index_sightings(ident)
+    if not times:
+        return {'rallies': rlist, 'dropped_empty': 0}
+
+    import bisect
+    kept = []
+    dropped = 0
+    for r in rlist:
+        st = r.get('serve_t') if isinstance(r, dict) else None
+        if st is None:
+            kept.append(r)
+            continue
+        a = float(st) - float(pad_s)
+        dt = r.get('dead_t')
+        b = (float(dt) if dt is not None and float(dt) > float(st) else float(st) + 4.0) + float(pad_s)
+        lo_i = bisect.bisect_left(times, a)
+        hi_i = bisect.bisect_right(times, b)
+        seen_ids = set()
+        max_anon = 0
+        for idx in range(lo_i, hi_i):
+            anon_f = 0
+            for s in by_t[times[idx]]:
+                if classify_box(s.get('box'), court=c, height=height) is None:
+                    continue
+                pid = s.get('id')
+                if pid is not None and pid >= 0:
+                    seen_ids.add(pid)
+                else:
+                    anon_f += 1
+            if anon_f > max_anon:
+                max_anon = anon_f
+        n_seen = max(len(seen_ids), max_anon)
+        if n_seen >= int(min_players):
+            kept.append(r)
+        else:
+            dropped += 1
+
+    # Safety: never wipe out everything if ident times didn't overlap the rallies at all.
+    if not kept and rlist:
+        return {'rallies': rlist, 'dropped_empty': 0}
+    return {'rallies': kept, 'dropped_empty': dropped}
+
+
+def _parse_set_units(score):
+    """Parse a typed score string like `'6-3 4-5'` or `'6-7 6-2'` into `[(games_in_set, is_tb_13th, is_super_tb), ...]`. Pure."""
+    import re
+    out = []
+    for m in re.finditer(r'(\d+)\s*[-:]\s*(\d+)', str(score or '')):
+        a, b = int(m.group(1)), int(m.group(2))
+        if a == 0 and b == 0:
+            continue
+        is_super = max(a, b) >= 10
+        if is_super:
+            out.append((1, False, True))
+        elif sorted([a, b]) == [6, 7]:
+            out.append((13, True, False))
+        else:
+            out.append((a + b, False, False))
+    return out
+
+
+def _resolve_pair_labels(ident=None, match=None):
+    """Return `([A0, A1], [B0, B1])` display labels for the two pairs from `ident['pairs']` and `match`. Pure."""
+    pairs = (ident or {}).get('pairs') or []
+    if len(pairs) >= 2 and len(pairs[0]) == 2 and len(pairs[1]) == 2:
+        p0 = [_player_label(pid, match=match) for pid in pairs[0]]
+        p1 = [_player_label(pid, match=match) for pid in pairs[1]]
+        return p0, p1
+    if isinstance(match, dict) and isinstance(match.get('names'), dict) and isinstance(match.get('team'), dict):
+        t0 = [match['names'][k] for k, v in match['team'].items() if v == 0 and k in match['names']]
+        t1 = [match['names'][k] for k, v in match['team'].items() if v == 1 and k in match['names']]
+        if len(t0) == 2 and len(t1) == 2:
+            return t0, t1
+    return None, None
+
+
+def _match_player_hint(hint, pair_a, pair_b, ident=None, match=None):
+    """Resolve an optional `first_server` hint (track id, `'P1'`, or name) to one of `pair_a + pair_b`, else `None`. Pure."""
+    if hint is None:
+        return None
+    all_p = list(pair_a) + list(pair_b)
+    if hint in all_p:
+        return hint
+    lbl = _player_label(hint, match=match)
+    if lbl in all_p:
+        return lbl
+    s = str(hint).strip().lower()
+    for p in all_p:
+        if p.lower() == s or p.split()[0].lower() == s:
+            return p
+    if s.startswith('p') and s[1:].isdigit():
+        lbl2 = _player_label(int(s[1:]), match=match)
+        if lbl2 in all_p:
+            return lbl2
+    return None
+
+
+def _valid_cycles(pair_a, pair_b, first_hint=None):
+    """All 8 valid alternating-pair 4-player padel serve rotations `[s0, s1, s2, s3]`, filtered by `first_hint`. Pure."""
+    a0, a1 = pair_a
+    b0, b1 = pair_b
+    cycs = [
+        [a0, b0, a1, b1], [a0, b1, a1, b0],
+        [a1, b0, a0, b1], [a1, b1, a0, b0],
+        [b0, a0, b1, a1], [b0, a1, b1, a0],
+        [b1, a0, b0, a1], [b1, a1, b0, a0],
+    ]
+    if first_hint is not None:
+        filt = [c for c in cycs if c[0] == first_hint]
+        if filt:
+            return filt
+    return cycs
+
+
+def _majority_near_pair(pts, lo, hi):
+    c0 = c1 = 0
+    for k in range(max(0, lo), min(len(pts), hi)):
+        npv = pts[k].get('near_pair')
+        if npv == 0:
+            c0 += 1
+        elif npv == 1:
+            c1 += 1
+    if c0 == 0 and c1 == 0:
+        return None
+    return 0 if c0 >= c1 else 1
+
+
+def decode_set_games(rows, score, ident=None, match=None, first_server=None, serve_cands=None):
+    """Partition each set's points into the exact game count of `score` using padel's 4-player serve rotation
+    and odd-game `END_SWAP` changeover rules via exact Dynamic Programming (zero API calls).
+
+    Enforces:
+      - Exact number of games per set required by the typed score (e.g. `6-3 4-5` -> 9 + 9 = 18 games).
+      - Strict alternating-pair 4-player serve rotation `cyc = [A1, B1, A2, B2]` mod 4.
+      - Odd-game end-change alignment (`near_pair` flips after games 1, 3, 5, 7, 9, 11; stays same after 2, 4, 6, 8, 10).
+      - Observed `server`, `end` vs `near_pair`, `R/L` parity, and inter-game rest duration `_rest_s`.
+
+    Returns `{'points', 'decoded_sets', 'cycles', 'games_decoded', 'ok'}`. Pure.
+    """
+    out = [dict(r) for r in (rows or [])]
+    units = _parse_set_units(score)
+    pair_a, pair_b = _resolve_pair_labels(ident=ident, match=match)
+    if not out or not units or not pair_a or not pair_b:
+        return {'points': out, 'decoded_sets': 0, 'cycles': [], 'games_decoded': 0, 'ok': False}
+
+    # Map serve_cands by serve_t so we can also read `end` ('near'|'far') and `formation_score`.
+    cand_by_t = {}
+    for c in (serve_cands or []):
+        if isinstance(c, dict) and c.get('t') is not None:
+            cand_by_t[round(float(c['t']), 2)] = c
+
+    # Group indices by set number (1..len(units)).
+    set_groups = {}
+    for idx, r in enumerate(out):
+        s_num = r.get('set')
+        if isinstance(s_num, int) and 1 <= s_num <= len(units):
+            set_groups.setdefault(s_num, []).append(idx)
+    if not set_groups and len(units) == 1:
+        set_groups[1] = list(range(len(out)))
+        for idx in set_groups[1]:
+            out[idx]['set'] = 1
+
+    set_a = set(pair_a)
+    first_hint_s1 = _match_player_hint(
+        first_server if first_server is not None else ((match or {}).get('first_server') if isinstance(match, dict) else None),
+        pair_a, pair_b, ident=ident, match=match,
+    )
+    anchors = (match or {}).get('anchors') if isinstance(match, dict) else None
+
+    decoded_sets = 0
+    games_decoded = 0
+    cycles = []
+    all_ok = True
+
+    for si, (n_games, has_tb13, is_super) in enumerate(units, start=1):
+        idxs = set_groups.get(si) or []
+        if not idxs:
+            all_ok = False
+            cycles.append(None)
+            continue
+        pts = [out[i] for i in idxs]
+        N = len(pts)
+
+        # Super tie-break or single unit: no regular game boundaries to decode.
+        if is_super or n_games <= 1:
+            decoded_sets += 1
+            games_decoded += 1
+            cycles.append(None)
+            continue
+
+        # Minimum points per regular game is 4 (unless sparse film has fewer than 4*G points).
+        min_reg = 4 if N >= 4 * n_games else max(1, N // (2 * n_games))
+        min_tb = 7 if (has_tb13 and N >= 4 * (n_games - 1) + 7) else min_reg
+        if N < (n_games - (1 if has_tb13 else 0)) * min_reg + (min_tb if has_tb13 else 0):
+            all_ok = False
+            cycles.append(None)
+            continue
+
+        # Precompute per-point signals and prefix sums of internal near_pair flips.
+        np_arr = [p.get('near_pair') if p.get('near_pair') in (0, 1) else None for p in pts]
+        flip_pref = [0] * (N + 1)
+        last_np = None
+        for k in range(N):
+            fl = 1 if (np_arr[k] is not None and last_np is not None and np_arr[k] != last_np) else 0
+            flip_pref[k + 1] = flip_pref[k] + fl
+            if np_arr[k] is not None:
+                last_np = np_arr[k]
+
+        rest_at = [0.0] * N
+        for k in range(1, N):
+            rest_at[k] = _rest_s(pts[k - 1], pts[k])
+
+        np_before = [_majority_near_pair(pts, k - 3, k) if k > 0 else None for k in range(N)]
+        np_after = [_majority_near_pair(pts, k, k + 3) for k in range(N)]
+
+        obs_srv = []
+        obs_team = []
+        obs_end = []
+        obs_side = []
+        obs_wt = []
+        for p in pts:
+            sv = p.get('raw_server') if p.get('raw_server') is not None else (None if p.get('server_filled') else p.get('server'))
+            c_info = cand_by_t.get(round(float(p['serve_t']), 2)) if p.get('serve_t') is not None else None
+            if sv is None and c_info and c_info.get('server'):
+                sv = c_info['server']
+            obs_srv.append(sv)
+            obs_team.append((0 if sv in set_a else 1) if sv in (set_a | set(pair_b)) else None)
+            obs_end.append((c_info or {}).get('end'))
+            obs_side.append(p.get('side') if p.get('side') in ('R', 'L') else ((c_info or {}).get('side')))
+            fsc = float((c_info or {}).get('formation_score') or 0.75)
+            obs_wt.append(max(0.4, min(1.0, fsc)))
+
+        hint_si = first_hint_s1 if si == 1 else None
+        if hint_si is None and isinstance(anchors, dict):
+            h_raw = anchors.get(f'set{si}_server') or anchors.get(f'set{si}_first_server')
+            hint_si = _match_player_hint(h_raw, pair_a, pair_b, ident=ident, match=match)
+        cand_cycles = _valid_cycles(pair_a, pair_b, first_hint=hint_si)
+
+        best_total = None
+        best_choice = None
+        max_len_reg = max(24, N - (n_games - 1) * min_reg)
+        NEG = -1e18
+
+        for cyc in cand_cycles:
+            # dp[g][i] = best score partitioning pts[0..i) into g games (1..n_games).
+            dp = [[NEG] * (N + 1) for _ in range(n_games + 1)]
+            prv = [[-1] * (N + 1) for _ in range(n_games + 1)]
+            dp[0][0] = 0.0
+
+            for g in range(n_games):
+                is_tb_unit = has_tb13 and (g == n_games - 1)
+                exp_srv = cyc[g % 4]
+                exp_team = 0 if exp_srv in set_a else 1
+                min_l = min_tb if is_tb_unit else min_reg
+                max_l = max(30, N) if is_tb_unit else max_len_reg
+
+                # Precompute per-point match score for this game's expected server.
+                pt_sc = [0.0] * N
+                for k in range(N):
+                    sc_k = 0.0
+                    if not is_tb_unit:
+                        if obs_srv[k] == exp_srv:
+                            sc_k += 2.5 * obs_wt[k]
+                        elif obs_team[k] == exp_team:
+                            sc_k += 0.4 * obs_wt[k]
+                        elif obs_team[k] is not None:
+                            sc_k -= 1.8 * obs_wt[k]
+                        if obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
+                            want_end = 'near' if np_arr[k] == exp_team else 'far'
+                            sc_k += 1.5 if obs_end[k] == want_end else -1.2
+                    pt_sc[k] = sc_k
+                pt_pref = [0.0] * (N + 1)
+                for k in range(N):
+                    pt_pref[k + 1] = pt_pref[k] + pt_sc[k]
+
+                # Earliest and latest feasible end index `i` for game g (0-indexed -> dp[g+1][i]).
+                rem_after = n_games - 1 - g
+                min_after = (rem_after - (1 if (has_tb13 and not is_tb_unit) else 0)) * min_reg + (min_tb if (has_tb13 and not is_tb_unit) else 0)
+                lo_prev = g * min_reg
+                hi_i = N - min_after
+                if g == n_games - 1:
+                    i_range = [N]
+                else:
+                    i_range = range(lo_prev + min_l, hi_i + 1)
+
+                for prev_i in range(lo_prev, hi_i - min_l + 1):
+                    base_dp = dp[g][prev_i]
+                    if base_dp <= NEG * 0.5:
+                        continue
+                    # Boundary score entering game g at prev_i.
+                    bnd = 0.0
+                    if g > 0:
+                        bnd += min(rest_at[prev_i] / 12.0, 3.0)
+                        b_np, a_np = np_before[prev_i], np_after[prev_i]
+                        if b_np is not None and a_np is not None:
+                            if g % 2 == 1:
+                                # After odd game (1, 3, 5, 7, 9, 11): players ALWAYS change ends!
+                                bnd += 5.0 if b_np != a_np else -2.5
+                            else:
+                                # After even game (2, 4, 6, 8, 10): players stay at the SAME end!
+                                bnd += 2.5 if b_np == a_np else -4.0
+
+                    i_lo = max(prev_i + min_l, lo_prev + min_l)
+                    i_hi = min(prev_i + max_l, hi_i)
+                    if g == n_games - 1:
+                        if prev_i + min_l <= N <= prev_i + max_l:
+                            iter_i = (N,)
+                        else:
+                            continue
+                    else:
+                        iter_i = range(i_lo, i_hi + 1)
+
+                    for i in iter_i:
+                        seg = pt_pref[i] - pt_pref[prev_i]
+                        # Penalize internal near_pair flips inside a single regular game (end swaps happen at boundaries!).
+                        if not is_tb_unit and i > prev_i + 1:
+                            int_flips = flip_pref[i] - flip_pref[prev_i + 1]
+                            seg -= 3.5 * int_flips
+                        # Serve-side parity: regular game starts on Right ('R'), alternating R/L/R/L.
+                        if not is_tb_unit:
+                            par_sc = 0.0
+                            for k in range(prev_i, i):
+                                sd = obs_side[k]
+                                if sd in ('R', 'L'):
+                                    par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
+                            seg += par_sc
+                        # Mild regular game-length prior centered around ~6.5 points to break exact ties cleanly.
+                        if not is_tb_unit:
+                            L = i - prev_i
+                            seg -= 0.04 * abs(L - 6.5)
+                        cand_val = base_dp + bnd + seg
+                        if cand_val > dp[g + 1][i]:
+                            dp[g + 1][i] = cand_val
+                            prv[g + 1][i] = prev_i
+
+            if dp[n_games][N] > NEG * 0.5 and (best_total is None or dp[n_games][N] > best_total):
+                # Backtrack game boundaries.
+                bounds = []
+                cur_i = N
+                for g in range(n_games, 0, -1):
+                    p_i = prv[g][cur_i]
+                    bounds.append((p_i, cur_i))
+                    cur_i = p_i
+                bounds.reverse()
+                best_total = dp[n_games][N]
+                best_choice = (cyc, bounds)
+
+        if best_choice is None:
+            all_ok = False
+            cycles.append(None)
+            continue
+
+        cyc, bounds = best_choice
+        cycles.append(list(cyc))
+        decoded_sets += 1
+        games_decoded += len(bounds)
+        for g, (a_i, b_i) in enumerate(bounds):
+            exp_srv = cyc[g % 4]
+            for local_k in range(a_i, b_i):
+                row_ref = out[idxs[local_k]]
+                if 'raw_server' not in row_ref:
+                    row_ref['raw_server'] = row_ref.get('server')
+                row_ref['server'] = exp_srv
+                row_ref['dp_game'] = g + 1
+
+    return {
+        'points': out,
+        'decoded_sets': decoded_sets,
+        'cycles': cycles,
+        'games_decoded': games_decoded,
+        'ok': all_ok and decoded_sets == len(units),
+    }
+
