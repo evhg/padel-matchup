@@ -110,8 +110,17 @@ function pickLongest(rallies, seconds, warm) {
   return pickStretches([taken.map(({ start, end }) => ({ start, end }))], WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS);
 }
 
+/** All post-warmup rally spans formatted for `pass1_runner.py` (`rallies.json`). Pure. */
+function ralliesExport(bounds, seconds, warm) {
+  const ignoreFrom = seconds > 300 ? seconds - END_IGNORE : Infinity;
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  return bounds
+    .filter((b) => b.start >= warm && b.end <= ignoreFrom && b.last > b.first)
+    .map((b) => ({ serve_t: r3(b.first), dead_t: r3(b.last), start: r3(b.start), end: r3(b.end), len: r3(b.last - b.first) }));
+}
+
 /** The full reel's plan of a film's sound: the longest rallies after the warm-up. */
-function longestOf(chunks, rate, seconds) {
+function longestOf(chunks, rate, seconds, sink) {
   const RF = core();
   const env = new RF.Envelope(rate, seconds);
   for (const x of chunks) env.push(x);
@@ -122,13 +131,26 @@ function longestOf(chunks, rate, seconds) {
   const bounds = rallies.map((r) => { const b = RF.pointBounds(r, hits); return { start: r.start, end: r.end, first: b.firstHit, last: b.lastHit }; });
   const stretches = pickLongest(bounds, seconds, warm);
   const r3 = (x) => Math.round(x * 1000) / 1000;
+  if (sink && typeof sink === 'object') {
+    sink.rallies = { seconds: r3(seconds), rate, hits: hits.length, warmup: warm, rallies: ralliesExport(bounds, seconds, warm) };
+  }
   return { seconds: r3(seconds), rate, hits: hits.length, rallies: rallies.length, warmup: warm, plan: 'longest', stretches: stretches.map((s) => [r3(s.start), r3(s.end)]) };
 }
 
 function main() {
-  const [, , raw, rate, out, how] = process.argv;
+  const args = process.argv.slice(2);
+  let ralliesOut = null;
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--rallies' && i + 1 < args.length) {
+      ralliesOut = args[++i];
+    } else {
+      pos.push(args[i]);
+    }
+  }
+  const [raw, rate, out, how] = pos;
   const sr = Number(rate);
-  if (!raw || !out || !(sr > 0)) throw new Error('usage: node film_plan.js <mono f32le raw> <rate> <out.json> [longest]');
+  if (!raw || !out || !(sr > 0)) throw new Error('usage: node film_plan.js <mono f32le raw> <rate> <out.json> [longest] [--rallies <rallies.json>]');
   const size = fs.statSync(raw).size;
   const fd = fs.openSync(raw, 'r');
   const CH = sr * 30 * 4;
@@ -141,10 +163,14 @@ function main() {
       pos += n;
     }
   })();
-  const plan = (how === 'longest' ? longestOf : planOf)(chunks, sr, size / 4 / sr);
+  const sink = ralliesOut ? {} : null;
+  const plan = (how === 'longest' || ralliesOut ? longestOf : planOf)(chunks, sr, size / 4 / sr, sink);
   fs.writeFileSync(out, JSON.stringify(plan));
+  if (ralliesOut && sink && sink.rallies) {
+    fs.writeFileSync(ralliesOut, JSON.stringify(sink.rallies));
+  }
   console.log('seconds', plan.seconds, 'hits', plan.hits, 'rallies', plan.rallies, 'stretches', plan.stretches.length, plan.plan ? `plan ${plan.plan}, warm-up until ${plan.warmup} s` : '');
 }
 
-module.exports = { pickStretches, planOf, longestOf, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
+module.exports = { pickStretches, planOf, longestOf, ralliesExport, afterWarmup, pickLongest, FAST_MAX_CLIPS, FAST_MAX_SECONDS, WHOLE_MAX_CLIPS, WHOLE_MAX_SECONDS, WHOLE_MIN_RALLY, WHOLE_LEAD };
 if (require.main === module) main();

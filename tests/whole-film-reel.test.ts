@@ -133,6 +133,28 @@ describe("the full reel's plan of a whole film", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("writes all post-warmup rallies with serve_t/dead_t when --rallies is passed", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "film-rallies-"));
+    try {
+      const m = RF.synthMatch(900, 16000, 7);
+      writeFileSync(path.join(dir, "s.raw"), Buffer.from(m.mono.buffer));
+      const ralPath = path.join(dir, "rallies.json");
+      execFileSync("node", ["scripts/highlights/film_plan.js", path.join(dir, "s.raw"), "16000", path.join(dir, "plan.json"), "longest", "--rallies", ralPath]);
+      const got = JSON.parse(readFileSync(path.join(dir, "plan.json"), "utf8")) as { plan: string; rallies: number; warmup: number; stretches: [number, number][] };
+      const ral = JSON.parse(readFileSync(ralPath, "utf8")) as { warmup: number; rallies: { serve_t: number; dead_t: number; len: number }[] };
+      expect(got.plan).toBe("longest");
+      expect(ral.warmup).toBe(got.warmup);
+      expect(ral.rallies.length).toBeGreaterThan(20);
+      expect(ral.rallies.length).toBeLessThanOrEqual(got.rallies);
+      for (const r of ral.rallies) {
+        expect(r.dead_t).toBeGreaterThan(r.serve_t);
+        expect(r.len).toBeGreaterThan(0);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /** honest.py as the job calls it: `verdict` for each case, then `strip` on a plan that claims a score. */
