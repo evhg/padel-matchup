@@ -698,9 +698,10 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
             cycles.append(None)
             continue
 
-        # Minimum points per regular game is 4 (unless sparse film has fewer than 4*G points).
-        min_reg = 4 if N >= 4 * n_games else max(1, N // (2 * n_games))
-        min_tb = 7 if (has_tb13 and N >= 4 * (n_games - 1) + 7) else min_reg
+        # Regular games have >= 4 true points; allow 3 observed rallies (with a missing-point penalty below)
+        # so a 4-0 love game that missed one quiet hit in audio stays locked to real odd-game END_SWAP boundaries.
+        min_reg = 3 if N >= 3 * n_games else max(1, N // (2 * n_games))
+        min_tb = 7 if (has_tb13 and N >= 3 * (n_games - 1) + 7) else min_reg
         if N < (n_games - (1 if has_tb13 else 0)) * min_reg + (min_tb if has_tb13 else 0):
             all_ok = False
             cycles.append(None)
@@ -838,10 +839,13 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
                                     if sd in ('R', 'L'):
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
-                            # Mild regular game-length prior centered around ~6.5 points to break exact ties cleanly.
+                            # Mild regular game-length prior centered around ~6.5 points; penalize L < 4 so 3-point
+                            # observed games only appear when END_SWAP proves one quiet hit was missed in audio.
                             if not is_tb_unit:
                                 L = i - prev_i
                                 seg -= 0.04 * abs(L - 6.5)
+                                if L < 4:
+                                    seg -= 4.5 * (4 - L)
                             cand_val = base_dp + bnd + seg
                             if cand_val > dp[g + 1][i]:
                                 dp[g + 1][i] = cand_val
@@ -884,4 +888,141 @@ def decode_set_games(rows, score, ident=None, match=None, first_server=None, ser
         'games_decoded': games_decoded,
         'ok': all_ok and decoded_sets == len(units),
     }
+
+
+def _median(vals):
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    m = len(s) // 2
+    return float(s[m]) if len(s) % 2 == 1 else 0.5 * (float(s[m - 1]) + float(s[m]))
+
+
+def _far_pair_cleanliness(ident, t0, t1, mid_y, pair0, pair1):
+    """Return `(clean_share, frames_checked)` of 1-second far-end sightings showing one clean pair in `[t0, t1]`. Pure."""
+    if not ident or not pair0 or not pair1:
+        return None, 0
+    by_sec = {}
+    for s in (ident.get('sightings') or []):
+        t = s.get('t')
+        if t is None:
+            continue
+        tf = float(t)
+        if tf < t0 or tf > t1:
+            continue
+        box = s.get('box')
+        pid = s.get('id')
+        if not box or len(box) < 4 or pid is None:
+            continue
+        if float(box[3]) < mid_y:
+            by_sec.setdefault(int(round(tf)), set()).add(pid)
+    checked = 0
+    clean = 0
+    for ids in by_sec.values():
+        if len(ids) < 2:
+            continue
+        checked += 1
+        if ids <= pair0 or ids <= pair1:
+            clean += 1
+    if checked < 10:
+        return None, checked
+    return clean / checked, checked
+
+
+def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
+    """Detect match start (`start_t`, end of warm-up) automatically with ZERO human hints. Pure.
+
+    Uses universal padel warm-up vs match-play cadence (measured on Step AH8c):
+      - Warm-up has rapid back-and-forth hitting (median inter-rally gap <= 8.5 s) or continuous >= 45 s
+        rallies within the opening stretch, and unstable pair formation before players take their ends.
+      - Match play settles into >= 10.0 s median inter-rally gaps (players walk back, retrieve balls, set serve)
+        with clean far-pair formation (>= 70% over the next 2 minutes when ident sightings are available).
+      - Safety guards: never clips a film whose opening rallies already have match-play cadence, and never
+        drops rallies below the typed score's minimum point floor.
+
+    Returns `{'start_t': float, 'dropped_warmup': int, 'reason': str}`.
+    """
+    pts = sorted(
+        [r for r in (rallies or []) if isinstance(r, dict) and r.get('serve_t') is not None],
+        key=lambda r: float(r['serve_t']),
+    )
+    n = len(pts)
+    if n < 12:
+        return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'too_few_rallies'}
+
+    durs = [
+        max(0.0, float(p['dead_t']) - float(p['serve_t'])) if p.get('dead_t') is not None else 0.0
+        for p in pts
+    ]
+    gaps = [
+        max(0.0, float(pts[i + 1]['serve_t']) - float(pts[i].get('dead_t') or pts[i]['serve_t']))
+        for i in range(n - 1)
+    ]
+
+    # Early check: if opening stretch already has match-play cadence (no short-gap warm-up & no >=45s rally), keep all!
+    open_k = min(8, n - 1)
+    open_med_gap = _median(gaps[:open_k])
+    open_has_long = any(durs[k] >= 45.0 and float(pts[k]['serve_t']) <= 900.0 for k in range(min(16, n)))
+    if open_med_gap > 8.5 and not open_has_long:
+        return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'no_warmup_signature'}
+
+    # Score-aware minimum remaining rallies floor so we never over-trim a match.
+    min_keep = max(10, int(0.60 * n))
+    if score:
+        units = _parse_set_units(score)
+        need_games = sum(g for g, _, _ in units)
+        if need_games > 0:
+            min_keep = max(min_keep, int(3.4 * need_games))
+
+    # Precompute median foot y2 and pair sets for optional ident far-pair stability check.
+    pair0 = pair1 = None
+    mid_y = None
+    if isinstance(ident, dict) and isinstance(ident.get('pairs'), list) and len(ident['pairs']) >= 2:
+        pair0 = set(ident['pairs'][0])
+        pair1 = set(ident['pairs'][1])
+        ys = [float(s['box'][3]) for s in (ident.get('sightings') or []) if s.get('box') and len(s['box']) >= 4]
+        if len(ys) >= 20:
+            mid_y = _median(ys)
+
+    max_i = min(n - min_keep, n - 10)
+    for i in range(1, max(1, max_i + 1)):
+        t_i = float(pts[i]['serve_t'])
+        if t_i > float(max_warmup_s):
+            break
+        # Must actually be exiting a warm-up prefix (short gaps, long rally, or clear >=18s break after warm-up).
+        pre_gaps = gaps[: max(1, i - 1)] if i > 1 else gaps[:1]
+        pre_has_warmup = (
+            _median(pre_gaps) <= 9.0
+            or any(durs[k] >= 45.0 for k in range(i))
+            or gaps[i - 1] >= 18.0
+        )
+        if not pre_has_warmup:
+            continue
+
+        # Forward match-play cadence: don't trigger on a trailing warm-up rally right before the break to Game 1.
+        if gaps[i] < 9.0:
+            continue
+        if gaps[i] >= 25.0 and gaps[i - 1] <= 9.0:
+            continue
+        fwd6 = gaps[i: min(n - 1, i + 6)]
+        fwd12 = gaps[i: min(n - 1, i + 12)]
+        if len(fwd6) < 4 or _median(fwd6) < 10.0 or _median(fwd12) < 10.0:
+            continue
+        if any(durs[k] >= 45.0 for k in range(i, min(n, i + 5))):
+            continue
+
+        # Optional ident far-pair stability check over the next 2 minutes.
+        if mid_y is not None and pair0 and pair1:
+            clean_share, _ = _far_pair_cleanliness(ident, t_i, t_i + 120.0, mid_y, pair0, pair1)
+            if clean_share is not None and clean_share < 0.70:
+                continue
+
+        return {
+            'start_t': round(t_i, 2),
+            'dropped_warmup': i,
+            'reason': 'warmup_transition',
+        }
+
+    return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'no_transition_found'}
+
 

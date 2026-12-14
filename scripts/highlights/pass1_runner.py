@@ -79,12 +79,20 @@ def run_pass1_folder(
     court = runner._read_json(os.path.join(work_dir, 'court.json'))
     flight = runner._read_json(os.path.join(work_dir, 'flight.json'))
     match = runner._read_json(os.path.join(work_dir, 'match.json'))
-    eff_start = float(start_t) if start_t is not None else float((match or {}).get('start_t') or 0.0)
-    if eff_start > 0.0:
-        rallies = [r for r in rallies if float(r['serve_t']) >= eff_start - 2.0]
-
     act = pe.filter_active_court_rallies(rallies, ident, court=court)
     rallies = act['rallies']
+
+    start_source = 'none'
+    eff_start = float(start_t) if start_t is not None else float((match or {}).get('start_t') or 0.0)
+    if eff_start > 0.0:
+        start_source = 'cli' if start_t is not None else 'match_json'
+    else:
+        auto_st = pe.detect_match_start(rallies, ident=ident, score=typed or None)
+        if auto_st['start_t'] > 0.0:
+            eff_start = float(auto_st['start_t'])
+            start_source = f"auto:{auto_st['reason']}"
+    if eff_start > 0.0:
+        rallies = [r for r in rallies if float(r['serve_t']) >= eff_start - 2.0]
 
     serve_cands = pe.extract_serve_candidates(rallies, ident, court=court, match=match) if (rallies and ident) else []
     after_moves = pe.extract_after_moves(rallies, ident, court=court) if (rallies and ident) else []
@@ -169,6 +177,7 @@ def run_pass1_folder(
         'rallies': len(rallies),
         'dropped_empty_court': act['dropped_empty'],
         'start_t': eff_start,
+        'start_t_source': start_source,
         'reader_stats': built['stats'],
         'filled_dead_t': bf['filled_dead_t'],
         'servers_filled': sm['filled'],
