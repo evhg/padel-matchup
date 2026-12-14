@@ -414,16 +414,16 @@ H_same = sb._ensure_img_to_court_H({'H': H_resolved})
 pt_m2 = _mv.project_point(H_same, 960.0, 700.0)
 check(pt_m2 is not None and abs(pt_m2[0] - 5.0) < 1e-6 and abs(pt_m2[1] - 10.0) < 1e-6, pt_m2)
 
-# 22. Per-player best/worst stats card (v6 owner feedback): when individual server or movement data exists,
-#     stats are by PLAYER (not team) and EVERY ONE of the 4 players is named at least once as best or worst.
+# 22. Per-player best-of stats card (owner decision 14 Dec 17:12 +07, "Best-of stats only"):
+#     only positive category leaders get individual player tiles; players without a best-of stat are NOT given
+#     negative/worst-of tiles (no Toughest serve, no Quickest points, no Calmest pace, no Least ground covered);
+#     remaining slots up to 6 go to verified pair/match stats (Longest rally, Tie-break finish, Serve pts won, Average rally).
 md_4 = {'names': {'0': 'Ana', '1': 'Bo', '2': 'Cy', '3': 'Di'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}
-# Ana: 80% serve win (Best server), 10.0s avg rally; Bo: 40% serve win (Toughest serve), 6.0s avg (Quickest points);
-# Cy: 60% serve win, 15.0s avg (Longest rallies); Di: 60% serve win, 9.5s avg (middle on extremes -> gets personal verified stat!)
 spec_4 = [
-    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),
-    ('1', 0, [0, 0, 1, 1, 1], [6.0, 6.0, 6.0, 6.0, 6.0]),
-    ('2', 1, [1, 1, 1, 0, 0], [15.0, 15.0, 15.0, 15.0, 15.0]),
-    ('3', 1, [1, 1, 1, 0, 0], [9.5, 9.5, 9.5, 9.5, 9.5]),
+    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Best server
+    ('1', 0, [0, 0, 1, 1, 1], [6.0, 6.0, 6.0, 6.0, 6.0]),       # Bo: no best-of stat -> slot goes to pair stat
+    ('2', 1, [1, 1, 1, 0, 0], [15.0, 15.0, 15.0, 15.0, 15.0]),  # Cy: 15.0s Longest rallies
+    ('3', 1, [1, 1, 1, 0, 0], [9.5, 9.5, 9.5, 9.5, 9.5]),       # Di: no best-of stat -> slot goes to pair stat
 ]
 eng_4 = {'ok': True, 'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
 sc_4 = {'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
@@ -438,24 +438,26 @@ for pid, tm, wins, durs in spec_4:
         })
         t_cur += 30.0
 card_4 = sb.build_proven_stats_card(eng_4, score_doc=sc_4, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
-check(card_4 is not None and 4 <= len(card_4['rows']) <= 6, card_4)
-whos_4 = [r[2] for r in card_4['rows'][:4]]
-labs_4 = [r[1] for r in card_4['rows'][:4]]
-check(all(p in whos_4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must be named in first 4 tiles: {card_4["rows"]}')
-check('Ana & Bo' not in whos_4 and 'Cy & Di' not in whos_4, f'first 4 tiles must be individual players: {card_4["rows"]}')
-check(len(set(labs_4)) == 4 and 'Best server' in labs_4 and 'Toughest serve' in labs_4 and 'Longest rallies' in labs_4, card_4['rows'])
+check(card_4 is not None and len(card_4['rows']) == 6, card_4)
+labs_4 = [r[1] for r in card_4['rows']]
+whos_4 = [r[2] for r in card_4['rows']]
+check('Best server' in labs_4 and 'Longest rallies' in labs_4 and 'Ana' in whos_4 and 'Cy' in whos_4, card_4['rows'])
+check(all(bad not in labs_4 for bad in ('Toughest serve', 'Quickest points', 'Calmest pace', 'Least ground covered')), card_4['rows'])
+check('Longest rally' in labs_4 and 'Serve pts won' in labs_4 and 'Average rally' in labs_4, f'pair/match stats fill remaining slots: {card_4["rows"]}')
 
-# Also verify movement best + playful worst (Most/Least ground covered, Time at the net, Back-court anchor) covers all 4 players.
+# Movement best-of leaders across distinct categories (Ana net 62%, Bo back 55%, Cy sprint & dist, Di mid 45%) -> all 4 win a positive category!
 mv_4 = {
     'Ana': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 62.0, 'mid': 20.0, 'back': 18.0}, 'peak_speed_ms': 4.5, 'distance_m': 420.0, 'team': 0},
-    'Bo': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 20.0, 'mid': 25.0, 'back': 55.0}, 'peak_speed_ms': 4.2, 'distance_m': 310.0, 'team': 0},
-    'Cy': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'mid': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.8, 'distance_m': 510.0, 'team': 1},
-    'Di': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 38.0, 'mid': 32.0, 'back': 30.0}, 'peak_speed_ms': 4.7, 'distance_m': 240.0, 'team': 1},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 20.0, 'mid': 25.0, 'back': 55.0}, 'peak_speed_ms': 4.2, 'distance_m': 310.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'mid': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.8, 'distance_m': 510.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 25.0, 'mid': 45.0, 'back': 30.0}, 'peak_speed_ms': 4.7, 'distance_m': 240.0, 'team': 1},
 }
 card_mv4 = sb.build_proven_stats_card({'ok': True, 'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_4)
 check(card_mv4 is not None, card_mv4)
 whos_mv4 = [r[2] for r in card_mv4['rows']]
-check(all(p in whos_mv4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players named via movement best/worst: {card_mv4["rows"]}')
+labs_mv4 = [r[1] for r in card_mv4['rows']]
+check(all(p in whos_mv4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 positive category winners named: {card_mv4["rows"]}')
+check(all(bad not in labs_mv4 for bad in ('Least ground covered', 'Calmest pace')), card_mv4['rows'])
 
 # 23. 5 Hz binning removes 30 fps YOLO foot-box jitter (which inflated raw_dist & pinned margin at 0.136 > 0.10)
 #     while keeping true running distance accurate and still rejecting noisy homography (rmse_m=0.55).
@@ -473,8 +475,8 @@ check(st_bin['within_honesty_gate'] is True and st_bin['margin'] <= 0.08, f'5Hz 
 check(18.5 <= st_bin['distance_m'] <= 21.5, f'5Hz binned distance should match true 20 m: {st_bin}')
 check(st_bad_h['within_honesty_gate'] is False, f'noisy homography must still fail honesty gate: {st_bad_h}')
 
-# 24. _court_rmse_m reads court_find.py's checks.rms, and 6-clip movement stats produce 4 DISTINCT player stat kinds
-#     (never repeating Top court sprint 4 times) PLUS keep Longest rally and Tie-break finish in slots 5-6.
+# 24. _court_rmse_m reads court_find.py's checks.rms, and 6-clip movement stats produce positive best-of player tiles
+#     PLUS fill remaining slots up to 6 with pair/match highlights (Longest rally, Tie-break finish, Average rally).
 with tempfile.TemporaryDirectory() as td_rms:
     json.dump({'status': 'ok', 'checks': {'rms': 1.25}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
     check(sb._court_rmse_m(td_rms) == 0.06, sb._court_rmse_m(td_rms))
@@ -482,26 +484,25 @@ with tempfile.TemporaryDirectory() as td_rms:
     check(sb._court_rmse_m(td_rms) == 0.09, sb._court_rmse_m(td_rms))
 
 mv_6clip = {
-    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 68.0, 'team': 0},
-    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'mid': 42.0, 'back': 55.0}, 'peak_speed_ms': 3.00, 'distance_m': 38.0, 'team': 0},
-    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 18.0, 'mid': 40.0, 'back': 42.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
-    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'mid': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 48.0, 'team': 1},
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'mid': 42.0, 'back': 55.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 28.0, 'mid': 40.0, 'back': 32.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'mid': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
 }
 card_v7 = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_6clip)
 check(card_v7 is not None and len(card_v7['rows']) == 6, card_v7)
 v7_labs = [r[1] for r in card_v7['rows']]
-v7_whos = [r[2] for r in card_v7['rows']]
-check(len(set(v7_labs)) == 6, f'all 6 stat labels must be distinct (never repeat Top court sprint): {card_v7["rows"]}')
-check(all(p in v7_whos for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must appear: {card_v7["rows"]}')
-check('Longest rally' in v7_labs and 'Tie-break finish' in v7_labs, f'match highlights must stay in slots 5-6: {card_v7["rows"]}')
-check('Calmest pace' not in v7_labs, f'Calmest pace must not appear: {card_v7["rows"]}')
+check(len(set(v7_labs)) == 6, f'all 6 stat labels distinct: {card_v7["rows"]}')
+check('Top court sprint' in v7_labs and 'Most ground covered' in v7_labs and 'Time at the net' in v7_labs, card_v7['rows'])
+check('Longest rally' in v7_labs and 'Tie-break finish' in v7_labs, f'match highlights stay in card: {card_v7["rows"]}')
+check(all(bad not in v7_labs for bad in ('Calmest pace', 'Least ground covered', 'Toughest serve', 'Quickest points')), card_v7['rows'])
 
-# 25. A+ stats card never shows <15% Time at the net or Calmest pace, fills 6 tiles on non-tiebreak matches
-#     via Average rally, caps unverified merged >45s rallies on Longest rally, and select_scored_stretches demotes
-#     50s merged double-point spans below clean single-point rallies.
+# 25. Best-of-only rule on AH7c-style data (nobody >= 25% net, Bo 10.1 km/h): never shows <25% Time at the net,
+#     Calmest pace, or Least ground covered; gives remaining slots to pair/match stats; caps unverified >45s merged
+#     rallies on Longest rally; and select_scored_stretches demotes 50s merged double-point spans.
 mv_ah7c = {
     'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
-    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 4.0, 'mid': 42.0, 'back': 54.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 4.0, 'mid': 38.0, 'back': 58.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
     'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 3.0, 'mid': 48.0, 'back': 49.0}, 'peak_speed_ms': 4.11, 'distance_m': 48.0, 'team': 1},
     'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 5.0, 'mid': 35.0, 'back': 60.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
 }
@@ -513,13 +514,14 @@ eng_notb = {
         for i in range(22)
     ],
 }
-card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_ah7c)
+card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': bal_pts}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_ah7c)
 check(card_aplus is not None and len(card_aplus['rows']) == 6, card_aplus)
 ap_labs = [r[1] for r in card_aplus['rows']]
 ap_whos = [r[2] for r in card_aplus['rows']]
-check('Calmest pace' not in ap_labs and 'Time at the net' not in ap_labs, f'weak <15% net and Calmest pace must be excluded: {card_aplus["rows"]}')
-check(all(p in ap_whos for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players named cleanly: {card_aplus["rows"]}')
-check('Longest rally' in ap_labs and 'Average rally' in ap_labs, f'non-tiebreak 6th tile should include Average rally: {card_aplus["rows"]}')
+check(all(bad not in ap_labs for bad in ('Calmest pace', 'Least ground covered', 'Time at the net')), f'no weak/worst stats: {card_aplus["rows"]}')
+check('Bo' not in ap_whos, f'player with no best-of stat gets pair stat instead of dig: {card_aplus["rows"]}')
+check('Top court sprint' in ap_labs and 'Most ground covered' in ap_labs and 'Mid-court control' in ap_labs, card_aplus['rows'])
+check('Longest rally' in ap_labs and 'Serve pts won' in ap_labs, f'pair stats fill remaining slots: {card_aplus["rows"]}')
 lr_row = next(r for r in card_aplus['rows'] if r[1] == 'Longest rally')
 check(lr_row[0] == '24s', f'unverified 51s merged audio span must not inflate Longest rally: {lr_row}')
 
