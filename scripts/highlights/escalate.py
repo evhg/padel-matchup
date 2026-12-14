@@ -648,18 +648,42 @@ def plan_bottleneck_batch(
     }
 
 
+def _provider_family(provider):
+    p = str(provider or '').strip().lower()
+    if any(tok in p for tok in ('anthropic', 'roteo', 'claude', 'opus')):
+        return 'claude'
+    if 'gemini' in p:
+        return 'gemini'
+    return p
+
+
+def is_no_play_read(row):
+    """True when a 4K reader explicitly flagged a candidate as not a real point (`no_play` / `last='none'`). Pure."""
+    if not isinstance(row, dict):
+        return False
+    if row.get('no_play') is True:
+        return True
+    touch = str(row.get('first_touch') or row.get('touch') or '').strip().lower()
+    last = str(row.get('last') or row.get('last_team') or '').strip().lower()
+    return touch == 'no_play' or last == 'none'
+
+
 def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S, allow_demote=False):
     """Merge second-pass escalated reader answers into base points.json rows (returns new list).
 
     Matches each escalated row to the nearest base point within `match_window_s` on `serve_t`.
-    Overrides `winner` and `confidence` when the escalated row decided a winner (`winner` not None)
-    and has higher confidence than the base row (or base had no winner). When `allow_demote=True`
-    (explicit targeted re-reads), a clean `sure == 'low'` answer clears a stale overconfident row
-    to `winner=None, confidence=None` instead of keeping the outdated guess. Pure.
+    - Verified `no_play` rows (`no_play_verified=True`, or 1 Opus/Claude `no_play` read — never 1 Gemini read alone,
+      per Step AH15b-c) drop the false pass-1 point cleanly (`dropped_no_play`).
+    - Overrides `winner` and `confidence` when the escalated row decided a winner (`winner` not None)
+      and has higher confidence than the base row (or base had no winner).
+    - When `allow_demote=True` (explicit targeted re-reads), a clean `sure == 'low'` answer clears a stale
+      overconfident row to `winner=None, confidence=None` instead of keeping the outdated guess. Pure.
     """
     merged = [dict(p) for p in base_points]
+    dropped_idxs = set()
     applied = 0
     demoted = 0
+    dropped_no_play = 0
     unmatched = []
 
     for esc in escalated_rows:
@@ -670,6 +694,8 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
         best_idx = None
         best_dt = match_window_s + 1.0
         for i, bp in enumerate(merged):
+            if i in dropped_idxs:
+                continue
             bt = bp.get('serve_t')
             if bt is None:
                 continue
@@ -679,6 +705,15 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
                 best_idx = i
         if best_idx is None:
             unmatched.append(et)
+            continue
+
+        # Verified no_play drop: 1 Opus/Claude read or 2 independent providers (never 1 Gemini read alone).
+        verified_no_play = bool(esc.get('no_play_verified')) or (
+            is_no_play_read(esc) and _provider_family(esc.get('provider')) == 'claude' and '+' not in str(esc.get('provider') or '')
+        )
+        if verified_no_play and esc.get('winner') is None:
+            dropped_idxs.add(best_idx)
+            dropped_no_play += 1
             continue
 
         bp = merged[best_idx]
@@ -734,7 +769,14 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             bp['demoted_low'] = True
             demoted += 1
 
-    return {'points': merged, 'applied': applied, 'demoted': demoted, 'unmatched': unmatched}
+    kept_points = [p for i, p in enumerate(merged) if i not in dropped_idxs]
+    return {
+        'points': kept_points,
+        'applied': applied,
+        'demoted': demoted,
+        'dropped_no_play': dropped_no_play,
+        'unmatched': unmatched,
+    }
 
 
 _UNSEEN_CONTACT_RE = re.compile(
@@ -778,6 +820,8 @@ def combine_independent_reads(
       zero boost — capped at `min(ca, cb, both_cap)` (0.78, log-odds 1.27).
     - Same point, BOTH decided and DISAGREE: marks `winner=None, confidence=None, disputed=True` so neither
       provider's hallucination survives.
+    - Verified `no_play`: marks `no_play=True, no_play_verified=True` when 1 Opus/Claude read flags `no_play`
+      OR when 2 distinct providers both flag `no_play` (never 1 Gemini read alone).
     - Same model family (e.g. Anthropic direct + Roteo relay) or single provider only: keeps the single
       provider's calibrated confidence without double-counting.
     Pure.
@@ -790,12 +834,7 @@ def combine_independent_reads(
         return _normalize_winner(r.get('winner'))
 
     def _family(provider):
-        p = str(provider or '').strip().lower()
-        if p in ('anthropic', 'roteo', 'claude'):
-            return 'claude'
-        if p.startswith('gemini'):
-            return 'gemini'
-        return p
+        return _provider_family(provider)
 
     out = []
     used_b = set()
@@ -803,6 +842,7 @@ def combine_independent_reads(
     capped = 0
     disputed = 0
     single = 0
+    no_play_verified_n = 0
 
     b_list = [dict(r) for r in (rows_b or []) if isinstance(r, dict) and r.get('serve_t') is not None]
     for ra in (rows_a or []):
@@ -819,9 +859,13 @@ def combine_independent_reads(
                 best_dt = dt
                 best_j = j
         if best_j is None:
-            if _norm_w(ra) is not None:
+            row_a = dict(ra)
+            if is_no_play_read(row_a) and _family(row_a.get('provider')) == 'claude':
+                row_a.update(winner=None, confidence=None, no_play=True, no_play_verified=True)
+                no_play_verified_n += 1
+            elif _norm_w(row_a) is not None:
                 single += 1
-            out.append(dict(ra))
+            out.append(row_a)
             continue
 
         used_b.add(best_j)
@@ -831,7 +875,16 @@ def combine_independent_reads(
         cb = float(rb['confidence']) if rb.get('confidence') is not None else None
         pa = str(ra.get('provider') or 'a')
         pb = str(rb.get('provider') or 'b')
-        independent = _family(pa) != _family(pb)
+        fa, fb = _family(pa), _family(pb)
+        independent = fa != fb
+
+        np_a, np_b = is_no_play_read(ra), is_no_play_read(rb)
+        if (np_a and np_b and independent) or (np_a and fa == 'claude' and wb is None) or (np_b and fb == 'claude' and wa is None):
+            row = dict(rb if (np_b and fb == 'claude') else ra)
+            row.update(winner=None, confidence=None, provider=f'{pa}+{pb}', no_play=True, no_play_verified=True)
+            out.append(row)
+            no_play_verified_n += 1
+            continue
 
         if wa is not None and wb is not None:
             if wa == wb and ca is not None and cb is not None and independent:
@@ -901,12 +954,23 @@ def combine_independent_reads(
 
     for j, rb in enumerate(b_list):
         if j not in used_b:
-            if _norm_w(rb) is not None:
+            row_b = dict(rb)
+            if is_no_play_read(row_b) and _family(row_b.get('provider')) == 'claude':
+                row_b.update(winner=None, confidence=None, no_play=True, no_play_verified=True)
+                no_play_verified_n += 1
+            elif _norm_w(row_b) is not None:
                 single += 1
-            out.append(dict(rb))
+            out.append(row_b)
 
     out.sort(key=lambda r: float(r['serve_t']))
-    return {'rows': out, 'agreed': agreed, 'capped': capped, 'disputed': disputed, 'single': single}
+    return {
+        'rows': out,
+        'agreed': agreed,
+        'capped': capped,
+        'disputed': disputed,
+        'single': single,
+        'no_play_verified': no_play_verified_n,
+    }
 
 
 def plan_hybrid_verify_wave(
@@ -1016,14 +1080,14 @@ def plan_hybrid_verify_wave(
             if opposes_winner and not is_last:
                 continue
             if len(rows_g) >= 5:
-                # On 5+ point games, ONLY the last point (decider) is mathematically un-bypassable (winning Point 1
-                # of a 5-point game adds +0.00 game_margin because the opponent can still win 4-1). Verify the
-                # decider first, then winner-supporting Gemini points, then unsure points.
-                if is_last and gw is not None:
+                # On 5+ point games, verify the un-bypassable decider (last point) first, then `unsure` points
+                # (Step AH15b-c $0 simulation proved turning an `unsure` point into a decided read raises sure games
+                # while re-confirming already-decided non-decider Gemini points often adds +0.00 margin).
+                if is_last and gw is None:
                     lev = 0
                 elif is_last:
                     lev = 1
-                elif supports_winner:
+                elif gw is None:
                     lev = 2
                 else:
                     lev = 3

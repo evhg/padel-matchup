@@ -421,5 +421,28 @@ g3_opus = [{'serve_t': 3480.4, 'winner': 1, 'confidence': 0.85, 'provider': 'ant
 g3_plan = escalate.plan_hybrid_verify_wave(g3_engine, g3_gem, opus_rows=g3_opus, budget_usd=1.00, cost_per_point=0.35, max_per_game=2)
 ok([c['serve_t'] for c in g3_plan['selected']] == [3410.0], f'loser high point 3451.2 must be skipped in favor of unsure 3410.0: {g3_plan["selected"]}')
 
+# 18. Verified no_play dropping (Step AH15b-c): 1 Opus no_play OR 2 distinct providers both no_play drop a false
+#     pass-1 point in merge_escalations; 1 Gemini no_play alone NEVER drops a point!
+base_np = [
+    {'serve_t': 1587.7, 'dead_t': 1595.0, 'winner': None},   # Opus confirms no_play -> MUST DROP
+    {'serve_t': 3840.4, 'dead_t': 3848.0, 'winner': None},   # Gemini + Opus both no_play -> MUST DROP
+    {'serve_t': 4100.0, 'dead_t': 4108.0, 'winner': None},   # ONLY Gemini says no_play -> MUST STAY!
+    {'serve_t': 5000.0, 'dead_t': 5010.0, 'winner': None},   # normal decided point
+]
+gem_np = [
+    {'serve_t': 3840.4, 'winner': None, 'no_play': True, 'provider': 'gemini'},
+    {'serve_t': 4100.0, 'winner': None, 'no_play': True, 'provider': 'gemini'},
+    {'serve_t': 5000.0, 'winner': 1, 'confidence': 0.78, 'sure': 'high', 'provider': 'gemini'},
+]
+opus_np = [
+    {'serve_t': 1587.7, 'winner': None, 'no_play': True, 'provider': 'anthropic'},
+    {'serve_t': 3840.4, 'winner': None, 'touch': 'no_play', 'provider': 'anthropic'},
+]
+fused_np = escalate.combine_independent_reads(gem_np, opus_np)
+ok(fused_np['no_play_verified'] == 2, fused_np)
+merged_np = escalate.merge_escalations(base_np, fused_np['rows'])
+ok(merged_np['dropped_no_play'] == 2 and len(merged_np['points']) == 2, merged_np)
+ok([p['serve_t'] for p in merged_np['points']] == [4100.0, 5000.0], merged_np['points'])
+
 print(f'ok {checks} checks')
 
