@@ -2448,8 +2448,32 @@ linked and four have an email address.
                        (`score_bridge.py`, identifying `26.9 s` at `4-3` and `21.8 s` at `2-3` for `v6b`), and made
                        `share.mp4` opt-in (`--make-share` in `local_finish.py`). Built and verified **`v6`**
                        (`~/kicksmash-local/m6s1-v6/tall.mp4` and `wide.mp4`, `157.46 s`, `0` reactions, `4` shot replays,
-                       `62%` vs `74%` Serve pts won, `6.2 GB` peak RAM); awaiting owner's direct Mac-chat confirmation for
-                       encrypted `modal volume put` remote preview.
+                       `62%` vs `74%` Serve pts won, `6.2 GB` peak RAM); owner reviewed locally on Mac (`tall v6`).
+                     - **Steps AH1–AH5 (unseen 85.1-min 4K match `IMG_7788.MOV` end-to-end proof + `v7` fixes, 14 December 2026,
+                       `$0` API, `$0` Modal, `107 GB` free after owner cleared `101 GB` of old films):**
+                       - **Unseen court & player clustering (`$0`):** `court_find.py` auto-fit passed first try (`RMS 2.0 px`,
+                         confidence `0.67`, far service line ratio `1.008`, camera `X=4.92 m, Y=-3.46 m, Z=2.11 m`, no phone
+                         move); `ident.py` cleanly split pairs (`1.000` near / `0.998` far) and detected all `8` odd-game end
+                         changes matching `6-3 4-5`; far players detected `20/20` at 1080p and `10/10` at 4K.
+                       - **100% blind `18/18` game score fit (`$0` API):** diagnosed `rf-core.js` `DEFAULTS` (`0.42*p999`,
+                         `minHits=4`) dropping quiet far serves (`68` rallies -> `144` via `sensitive3` `s=7.5, minHits=3` in
+                         `film_plan.js --rallies`), added `filter_active_court_rallies` (drops empty-court set breaks), 4 s
+                         pre-serve formation search, and exact 4-player serve-rotation + global odd-game `END_SWAP` DP
+                         (`decode_set_games` in `pass1_extract.py` + `pass1_runner.py`). Blind `sensitive3` (`0` hints,
+                         `0` API) fitted **`18/18` games (`6-3 4-5`, `72+72=144` pts)**, exact Set 1 cycle `[1,2,0,3]`, exact
+                         Set 2 cycle `[2,1,3,0]`, and `3/3` owner server anchors (`672 / 1401 / 2993 s`); added unfinished-set
+                         support (`_set_finished` in `score_engine.py`, `locks[1].set_finished == False`), dual-pass spoken
+                         call lock (`score_calls.py`; `mlx_whisper` on Set 1 produced `0` verified calls due to filler,
+                         parked), multi-set highlight coverage (`select_scored_stretches`), and decider-first Opus planning
+                         (`plan_hybrid_verify_wave` on 5+ point weak games in `escalate.py`).
+                       - **`v7` watch fixes shipped (`tallfollow.py`, `render.py`, `score_bridge.py`):** broadcast ball-first
+                         panning with `1.2 s` gap bridging, `MARGIN=260`, motion-weighted `active_player_x` (zero height
+                         bias), and no-ball far-court safety clamp (`center +-200 px`); per-player 4-player best/worst stats
+                         card (`build_proven_stats_card`); and 5 Hz (`0.20 s`) track binning + real `court-find.json` RMS
+                         (`_bin_track_samples`, `_court_rmse_m`) fixing the `0.036 + 0.100 = 0.136` 30-fps jitter-cap block.
+                       - **Next (Step AH6):** verify all 4 individual players on `m6s1-v7` stats card + clean `112–134 s`
+                         framing (`$0`), pre-cut/track 6 multi-set clips on `IMG_7788.MOV` (`$0`), then run paid 4K running-
+                         score proof (`~$3.02` Gemini + decider-first Opus) once owner raises Mac-chat cap above `$10`.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
