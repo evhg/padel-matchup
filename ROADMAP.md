@@ -2594,9 +2594,22 @@ linked and four have an email address.
                            `min_court_max=0.004` -> `0/80` false drops). Set 1 `G8 + G9` still sits at `12 + 18 = 30` pts
                            (`1` unseen, `10.3 s` border) — likely because `-0.35 * (L - 12)^2` forces a mid-block split
                            AND/OR the `29`-point block `[2200..2645 s]` hides extra non-points or a skipped end swap.
-                         - **Next (Step AH21, `$0` API, zero Modal):** re-verify `4858.7` kept (`0/80` false drops), print
-                           the full point-by-point list of Set 1 `G8 + G9` (`2200–2645 s`), and run a `$0` 1-fps eye check
-                           on the real Set 1 `G8 -> G9` & Set 2 `G8 -> G9` game transitions so we fix the exact DP cause.
+                         - **Step AH21 (`$0` API, zero Modal, spend stays `$18.00 / $20.00`, `98 GB` free):**
+                           1. `filter_motion_rallies` kept `4858.7` (**`0/80` false drops**, `4` motion drops: `2649.7`,
+                              `3840.4`, `1183.8`, `4027.1` + `5070.2` via net huddle).
+                           2. Ground-truth 1-fps near-half eye check across Set 1 `1999.3–2644.8 s` cracked the entire DP
+                              mystery: the `29`-point end-`A` block actually contains **THREE alternating serve blocks**
+                              (`1999.3–2221.6` **near serve**, `2236.5–2473.8` **far serve**, `37.1 s` changeover gap,
+                              `2516.5–2638.0` **near serve** ending on the **TRUE set point `2637.97–2644.81 s`**, Gemini
+                              `A 0.78`) — proving players skipped a social changeover, which `decode_set_games`'s rigid
+                              global `exp_np` schedule (`-6.0/pt`) could not tolerate! Fixed at `$0` by adding glare-proof
+                              near-half-only `near_pose_end` (`'near'`/`'far'`) in `extract_serve_candidates` and scoring
+                              serving-team alternation (`+3.0 / -4.5` per point) with soft local `END_SWAP` (allowing
+                              skipped social changeovers while keeping `-6.0` no-mid-game-flip) in `decode_set_games`.
+                         - **Next (Step AH22, `$0` API, zero Modal):** re-run `pass1_runner.py` with `near_pose_end` +
+                           local-swap DP + `motion.json` on `IMG_7788.MOV`, re-merge paid caches, verify Set 1 `G7/G8/G9`
+                           snaps onto `1999..2221 | 2236..2473 | 2516..2638` (`2637.97` true set point, `0` unseen!), and
+                           recount sure games + multi-set stretches across both sets!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

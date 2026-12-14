@@ -192,12 +192,50 @@ def extract_serve_candidates(rallies, ident, court=None, match=None, height=1080
             form = serve_filter.serve_formation_score([], mid_x=mid_x)
             agg = []
 
+        # Glare-proof near-half-only serve/receive classifier (Step AH21): never relies on far-court boxes.
+        pose_ts = [t for t in win_ts if st - 3.0 <= t <= st + 0.1] or [t for t in win_ts if st - 3.0 <= t <= st + 0.5]
+        near_v = 0
+        far_v = 0
+        for t in pose_ts:
+            near_by_id = {}
+            near_anon = []
+            for s in by_t[t]:
+                cl = classify_box(s.get('box'), court=c, height=height)
+                if cl is None or cl['zone'] != 'near':
+                    continue
+                pid = s.get('id')
+                if pid is not None and pid >= 0:
+                    near_by_id[pid] = cl
+                else:
+                    near_anon.append(cl)
+            near_items = list(near_by_id.values()) + near_anon
+            if not near_items:
+                continue
+            n_net = sum(1 for x in near_items if x['depth'] == 'net')
+            n_mid = sum(1 for x in near_items if x['depth'] == 'mid')
+            n_back = sum(1 for x in near_items if x['depth'] == 'back')
+            if n_net == 1 and n_back >= 1:
+                near_v += 2
+            elif n_net == 1 and (n_mid >= 1 or len(near_items) == 1):
+                near_v += 1
+            elif n_net == 0 and n_back >= 2:
+                far_v += 2
+            elif n_net == 0 and n_back == 1 and n_mid >= 1:
+                far_v += 1
+        if (near_v >= 2 and near_v >= 2 * far_v) or (near_v > 0 and far_v == 0):
+            near_pose_end = 'near'
+        elif (far_v >= 2 and far_v >= 2 * near_v) or (far_v > 0 and near_v == 0):
+            near_pose_end = 'far'
+        else:
+            near_pose_end = None
+
         server_id = _resolve_server_from_agg(form, agg, pairs)
         cand = {
             't': round(st, 2),
             'score': form['formation_score'],
             'formation_score': form['formation_score'],
             'end': form['end'],
+            'near_pose_end': near_pose_end,
             'side': form['side'],
             'players_seen': form['players_seen'],
             'server_id': server_id,
@@ -912,6 +950,7 @@ def decode_set_games(
         obs_srv = []
         obs_team = []
         obs_end = []
+        obs_pose_end = []
         obs_side = []
         obs_wt = []
         for p in pts:
@@ -922,6 +961,8 @@ def decode_set_games(
             obs_srv.append(sv)
             obs_team.append((0 if sv in set_a else 1) if sv in (set_a | set(pair_b)) else None)
             obs_end.append((c_info or {}).get('end'))
+            pe_val = p.get('near_pose_end') if p.get('near_pose_end') in ('near', 'far') else ((c_info or {}).get('near_pose_end') if (c_info or {}).get('near_pose_end') in ('near', 'far') else None)
+            obs_pose_end.append(pe_val)
             obs_side.append(p.get('side') if p.get('side') in ('R', 'L') else ((c_info or {}).get('side')))
             fsc = float((c_info or {}).get('formation_score') or 0.75)
             obs_wt.append(max(0.4, min(1.0, fsc)))
@@ -938,7 +979,11 @@ def decode_set_games(
         NEG = -1e18
 
         has_np = any(v in (0, 1) for v in np_arr)
-        start_nps = (0, 1) if has_np else (None,)
+        # When glare-proof near_pose_end observations cover >= 1/3 of the set (Step AH21), serving-team alternation
+        # drives game boundaries directly and social skipped changeovers are allowed via soft local END_SWAP (no rigid
+        # global exp_np wall). Synthetic near_pair-only sets without near_pose_end keep global exp_np locking.
+        has_pose_signal = sum(1 for e in obs_pose_end if e in ('near', 'far')) >= max(4, N // 3)
+        start_nps = (None,) if has_pose_signal else ((0, 1) if has_np else (None,))
 
         # Optional symmetric read-aware game-validity cache (never depends on cycle or team polarity).
         use_read_ll = bool(use_reads) and float(read_weight) > 0.0 and sum(1 for p in pts if _is_verified_read(p)) >= max(4, N // 4)
@@ -969,17 +1014,21 @@ def decode_set_games(
                         sc_k = 0.0
                         if not is_tb_unit:
                             if exp_np is not None and np_arr[k] in (0, 1):
-                                # Global odd-game END_SWAP schedule: locks odd boundaries directly onto ident.py end swaps.
+                                # Global odd-game END_SWAP schedule when near_pose_end is absent.
                                 sc_k += 3.0 if np_arr[k] == exp_np else -6.0
+                            if obs_pose_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
+                                # Glare-proof serving-team alternation from near-half stance alone (Step AH21).
+                                want_end = 'near' if np_arr[k] == exp_team else 'far'
+                                sc_k += 3.0 if obs_pose_end[k] == want_end else -4.5
+                            elif obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
+                                want_end = 'near' if np_arr[k] == exp_team else 'far'
+                                sc_k += 1.5 if obs_end[k] == want_end else -1.2
                             if obs_srv[k] == exp_srv:
-                                sc_k += 2.5 * obs_wt[k]
+                                sc_k += (1.2 if has_pose_signal else 2.5) * obs_wt[k]
                             elif obs_team[k] == exp_team:
                                 sc_k += 0.4 * obs_wt[k]
                             elif obs_team[k] is not None:
-                                sc_k -= 1.8 * obs_wt[k]
-                            if obs_end[k] in ('near', 'far') and np_arr[k] in (0, 1):
-                                want_end = 'near' if np_arr[k] == exp_team else 'far'
-                                sc_k += 1.5 if obs_end[k] == want_end else -1.2
+                                sc_k -= (0.8 if has_pose_signal else 1.8) * obs_wt[k]
                         pt_sc[k] = sc_k
                     pt_pref = [0.0] * (N + 1)
                     for k in range(N):
@@ -1008,11 +1057,11 @@ def decode_set_games(
                             b_np, a_np = np_before[prev_i], np_after[prev_i]
                             if b_np is not None and a_np is not None:
                                 if g % 2 == 1:
-                                    # After odd game (1, 3, 5, 7, 9, 11): players ALWAYS change ends!
-                                    bnd += 5.0 if b_np != a_np else -2.5
+                                    # After odd game (1, 3, 5, 7, ...): prefer end swap, but allow skipped social swap when pose flips.
+                                    bnd += 5.0 if b_np != a_np else (-1.5 if has_pose_signal else -2.5)
                                 else:
-                                    # After even game (2, 4, 6, 8, 10): players stay at the SAME end!
-                                    bnd += 2.5 if b_np == a_np else -4.0
+                                    # After even game (2, 4, 6, 8, ...): prefer same end, tolerate social even swap when pose flips.
+                                    bnd += 2.5 if b_np == a_np else (-1.5 if has_pose_signal else -4.0)
 
                         i_lo = max(prev_i + min_l, lo_prev + min_l)
                         i_hi = min(prev_i + max_l, hi_i)
@@ -1026,10 +1075,10 @@ def decode_set_games(
 
                         for i in iter_i:
                             seg = pt_pref[i] - pt_pref[prev_i]
-                            # Penalize internal near_pair flips inside a single regular game (end swaps happen at boundaries!).
+                            # Penalize internal near_pair flips inside a single regular game (players never change ends mid-game!).
                             if not is_tb_unit and i > prev_i + 1:
                                 int_flips = flip_pref[i] - flip_pref[prev_i + 1]
-                                seg -= 3.5 * int_flips
+                                seg -= (6.0 if has_pose_signal else 3.5) * int_flips
                             # Serve-side parity: regular game starts on Right ('R'), alternating R/L/R/L.
                             if not is_tb_unit:
                                 par_sc = 0.0
@@ -1039,14 +1088,14 @@ def decode_set_games(
                                         par_sc += 0.7 if sd == 'RL'[(k - prev_i) % 2] else -0.4
                                 seg += par_sc
                             # Mild regular game-length prior centered around ~6.5 points; strongly penalize L < 4
-                            # and penalize implausibly long regular games (L > 12) quadratically.
+                            # and gently discourage mega-merges (> 14 pts) without walling off genuine long deuce games.
                             if not is_tb_unit:
                                 L = i - prev_i
                                 seg -= 0.04 * abs(L - 6.5)
                                 if L < 4:
                                     seg -= 10.0 * (4 - L)
-                                elif L > 12:
-                                    seg -= 0.35 * ((L - 12) ** 2)
+                                elif L > 14:
+                                    seg -= 0.12 * ((L - 14) ** 2)
                                 if use_read_ll:
                                     seg -= float(read_weight) * read_excess_cache.get((prev_i, i), 0.0)
                             cand_val = base_dp + bnd + seg
