@@ -1026,3 +1026,34 @@ def detect_match_start(rallies, ident=None, score=None, max_warmup_s=1500.0):
     return {'start_t': 0.0, 'dropped_warmup': 0, 'reason': 'no_transition_found'}
 
 
+def filter_isolated_break_rallies(rallies, min_gap_s=90.0):
+    """Drop single stray hit-around rallies stranded >= `min_gap_s` from BOTH neighbors inside a set break. Pure.
+
+    In padel, points within a game are ~10-40 s apart; a single rally sitting >90 s after the previous point
+    AND >90 s before the next point (such as a 12 s break hit-around at 2876 s during a 5.5 min set break)
+    is never a match point and otherwise pollutes the first game of the following set.
+    """
+    pts = sorted(
+        [r for r in (rallies or []) if isinstance(r, dict) and r.get('serve_t') is not None],
+        key=lambda r: float(r['serve_t']),
+    )
+    n = len(pts)
+    if n < 10:
+        return {'rallies': pts, 'dropped_isolated': 0}
+
+    kept = []
+    dropped = 0
+    for i, r in enumerate(pts):
+        if 0 < i < n - 1:
+            prev_end = float(pts[i - 1].get('dead_t') or pts[i - 1]['serve_t'])
+            cur_start = float(r['serve_t'])
+            cur_end = float(r.get('dead_t') or cur_start)
+            next_start = float(pts[i + 1]['serve_t'])
+            if (cur_start - prev_end) >= float(min_gap_s) and (next_start - cur_end) >= float(min_gap_s):
+                dropped += 1
+                continue
+        kept.append(r)
+    return {'rallies': kept, 'dropped_isolated': dropped}
+
+
+

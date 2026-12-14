@@ -94,6 +94,9 @@ def run_pass1_folder(
     if eff_start > 0.0:
         rallies = [r for r in rallies if float(r['serve_t']) >= eff_start - 2.0]
 
+    iso = pe.filter_isolated_break_rallies(rallies)
+    rallies = iso['rallies']
+
     serve_cands = pe.extract_serve_candidates(rallies, ident, court=court, match=match) if (rallies and ident) else []
     after_moves = pe.extract_after_moves(rallies, ident, court=court) if (rallies and ident) else []
 
@@ -176,6 +179,7 @@ def run_pass1_folder(
         'dry': not write_outputs,
         'rallies': len(rallies),
         'dropped_empty_court': act['dropped_empty'],
+        'dropped_isolated_break': iso['dropped_isolated'],
         'start_t': eff_start,
         'start_t_source': start_source,
         'reader_stats': built['stats'],
