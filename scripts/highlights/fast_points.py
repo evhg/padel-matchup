@@ -534,7 +534,8 @@ def main():
             tr = json.load(open(trf))
             misses = []
             if k: rx = key_reaction(tr, c['near'], k.get('react'), p['end'], json.load(open(f'{M}/match-{c["match"]}.json')).get('names'))
-            else: rx = reaction(tr, c['near'], dead, end, misses)
+            elif os.environ.get('AUTO_REACT') == '1': rx = reaction(tr, c['near'], dead, end, misses)
+            else: rx = None
             if rx: p['react'] = rx
             elif misses: left.append({'id': f'c{n}', 'why': 'closeup'})
             if k:       # a key point: only the shot the key names (key_shot), never the fastest wrist of the rally
