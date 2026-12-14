@@ -515,5 +515,41 @@ far_rush_ident = {'pairs': [[0, 1], [2, 3]], 'sightings': [
 fr_cand = pe.extract_serve_candidates([{'serve_t': 500.0}], far_rush_ident)[0]
 check(fr_cand['near_pose_end'] == 'far', f'far serve with post-return rush must stay far: {fr_cand}')
 
+# 19. Step AH23c Set 2 ground-truth regression:
+#     (a) Far serve with 1 near receiver cropped at side glass (only 1 near-back box visible, 0 at net) -> 'far'!
+#     (b) 9-game Set 2 with skipped G1 swap, 3-seen-point G5 right before 260s drinks-break end change, and 24s G8->G9
+#         split decodes to exact [7, 5, 6, 9, 3, 7, 7, 11, 8] without merging G4+G5 onto an even end-swap!
+crop_far_ident = {'pairs': [[0, 1], [2, 3]], 'sightings': [
+    {'t': 598.5, 'id': 0, 'box': [700, 620, 790, 900]},   # only 1 near-back receiver visible (partner cropped at side glass)
+]}
+cf_cand = pe.extract_serve_candidates([{'serve_t': 600.0}], crop_far_ident)[0]
+check(cf_cand['near_pose_end'] == 'far', f'cropped single near-back receiver must be far: {cf_cand}')
+
+s2_spec = [
+    ('B', 'near', 7, 21.5),   # G1 (B near, B serves; skipped swap after G1!)
+    ('B', 'far',  5, 17.3),   # G2 (B near, A serves)
+    ('B', 'near', 6, 66.0),   # G3 (B near, B serves; END CHANGE after G3)
+    ('A', 'near', 9, 19.0),   # G4 (A near, A serves)
+    ('A', 'far',  3, 260.0),  # G5 (A near, B serves; 3 seen pts before drinks break 1 + END CHANGE!)
+    ('B', 'far',  7, 15.0),   # G6 (B near, A serves)
+    ('B', 'near', 7, 260.0),  # G7 (B near, B serves; drinks break 2 + END CHANGE!)
+    ('A', 'near', 11, 24.2),  # G8 (A near, A serves; 24.2s gap before G9)
+    ('A', 'far',  8, 0.0),    # G9 (A near, B serves)
+]
+s2_rows = []
+t_s2 = 2985.0
+for np_str, pe_val, n_pts, gap_after in s2_spec:
+    for pi in range(n_pts):
+        s2_rows.append({'serve_t': round(t_s2, 2), 'dead_t': round(t_s2 + 6.0, 2), 'set': 1, 'near_pair': np_str, 'near_pose_end': pe_val, 'server': None})
+        t_s2 += 6.0 + (gap_after if pi == n_pts - 1 else 10.0)
+dp_s2 = pe.decode_set_games(s2_rows, score='4-5', ident=ident_dp)
+check(dp_s2['ok'] is True and dp_s2['games_decoded'] == 9, dp_s2)
+s2_lens = []
+for r in dp_s2['points']:
+    if not s2_lens or r['dp_game'] != s2_lens[-1][0]:
+        s2_lens.append([r['dp_game'], 0])
+    s2_lens[-1][1] += 1
+check([cnt for _, cnt in s2_lens] == [7, 5, 6, 9, 3, 7, 7, 11, 8], f'expected exact AH23c Set 2 game lengths: {s2_lens}')
+
 print('ok', CHECKS, 'checks')
 
