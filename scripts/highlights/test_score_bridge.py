@@ -439,11 +439,11 @@ for pid, tm, wins, durs in spec_4:
         t_cur += 30.0
 card_4 = sb.build_proven_stats_card(eng_4, score_doc=sc_4, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
 check(card_4 is not None and 4 <= len(card_4['rows']) <= 6, card_4)
-whos_4 = [r[2] for r in card_4['rows']]
-labs_4 = [r[1] for r in card_4['rows']]
-check(all(p in whos_4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must be named: {card_4["rows"]}')
-check('Ana & Bo' not in whos_4 and 'Cy & Di' not in whos_4, f'no team-only labels when per-player data exists: {card_4["rows"]}')
-check('Best server' in labs_4 and 'Toughest serve' in labs_4 and 'Longest rallies' in labs_4, card_4['rows'])
+whos_4 = [r[2] for r in card_4['rows'][:4]]
+labs_4 = [r[1] for r in card_4['rows'][:4]]
+check(all(p in whos_4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must be named in first 4 tiles: {card_4["rows"]}')
+check('Ana & Bo' not in whos_4 and 'Cy & Di' not in whos_4, f'first 4 tiles must be individual players: {card_4["rows"]}')
+check(len(set(labs_4)) == 4 and 'Best server' in labs_4 and 'Toughest serve' in labs_4 and 'Longest rallies' in labs_4, card_4['rows'])
 
 # Also verify movement best + playful worst (Most/Least ground covered, Time at the net, Back-court anchor) covers all 4 players.
 mv_4 = {
@@ -472,5 +472,27 @@ check(st_raw['margin'] > 0.10 and st_raw['within_honesty_gate'] is False, f'unbi
 check(st_bin['within_honesty_gate'] is True and st_bin['margin'] <= 0.08, f'5Hz binned track must pass cleanly: {st_bin}')
 check(18.5 <= st_bin['distance_m'] <= 21.5, f'5Hz binned distance should match true 20 m: {st_bin}')
 check(st_bad_h['within_honesty_gate'] is False, f'noisy homography must still fail honesty gate: {st_bad_h}')
+
+# 24. _court_rmse_m reads court_find.py's checks.rms, and 6-clip movement stats produce 4 DISTINCT player stat kinds
+#     (never repeating Top court sprint 4 times) PLUS keep Longest rally and Tie-break finish in slots 5-6.
+with tempfile.TemporaryDirectory() as td_rms:
+    json.dump({'status': 'ok', 'checks': {'rms': 1.25}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
+    check(sb._court_rmse_m(td_rms) == 0.06, sb._court_rmse_m(td_rms))
+    json.dump({'status': 'ok', 'checks': {'rms': 2.0}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
+    check(sb._court_rmse_m(td_rms) == 0.09, sb._court_rmse_m(td_rms))
+
+mv_6clip = {
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 68.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'mid': 42.0, 'back': 55.0}, 'peak_speed_ms': 3.00, 'distance_m': 38.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 18.0, 'mid': 40.0, 'back': 42.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'mid': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 48.0, 'team': 1},
+}
+card_v7 = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_6clip)
+check(card_v7 is not None and len(card_v7['rows']) == 6, card_v7)
+v7_labs = [r[1] for r in card_v7['rows']]
+v7_whos = [r[2] for r in card_v7['rows']]
+check(len(set(v7_labs)) == 6, f'all 6 stat labels must be distinct (never repeat Top court sprint): {card_v7["rows"]}')
+check(all(p in v7_whos for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 players must appear: {card_v7["rows"]}')
+check('Longest rally' in v7_labs and 'Tie-break finish' in v7_labs, f'match highlights must stay in slots 5-6: {card_v7["rows"]}')
 
 print('ok', CHECKS, 'checks')
