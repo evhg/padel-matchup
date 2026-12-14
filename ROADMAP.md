@@ -2494,9 +2494,25 @@ linked and four have an email address.
                          `"Least ground covered"`, no `"Toughest serve"`, no `"Quickest points"`, and no weak/low
                          percentage shown as a stat. Remaining slots up to 6 go to verified pair/match stats
                          (`Longest rally`, `Tie-break finish`, `Serve pts won`, `Average rally`).
-                       - **Next (Step AH8):** verify `end_swap_misfits` drop on unseen `IMG_7788.MOV`, collect pre-`672 s`
-                         auto-warmup signals (`$0`), refresh `m6s1-v7` best-of-only stats card (`$0`), then run paid 4K
-                         scoring (`~$6.50`) and full unseen `IMG_7788.MOV` v8 reel once owner raises Mac-chat cap above `$10`.
+                       - **Steps AH8–AH10 (4-film `$0` generalization proof, 14 December 2026, `$0` API, `$0` Modal,
+                         `106 GB` free on Mac):**
+                         - **`m6s1-v7` (4 Dec) A+ best-of-only stats card verified by eye:** `23.0 km/h Top court sprint`,
+                           `60m Most ground covered`, `27s Longest rally`, `9-7 Tie-break finish`, `74% Serve pts won`,
+                           `62% Serve pts won` — meets every v8 criterion and the owner's 17:12 rule locally on the Mac.
+                         - **Zero-hint auto-warmup (`detect_match_start`) verified `4/4` across full 85–119 min films:**
+                           `1 Dec` (`193` rallies -> `0.0`), `3 Dec` (`136` rallies -> `0.0`), `4 Dec` (`195` rallies ->
+                           `0.0`), and unseen `14 Dec` `IMG_7788.MOV` (`159` rallies -> `692.28 s`, `16` warm-up rallies
+                           dropped, exact first rally of Game 1 with or without `ident`).
+                         - **Unseen `IMG_7788.MOV` zero-hint `END_SWAP` fit:** Set 1 dropped `4 -> 0` misfits (`0.0` cost),
+                           Set 2 dropped `4 -> 2` (`6.0`); trace showed Set 2 Games 2–9 are `100%` pure and the `mixed_in_game`
+                           misfit came from one stray break hit-around at `2876.1 s` (`226 s` after Set 1, `97 s` before Set 2),
+                           now dropped automatically by `filter_isolated_break_rallies` (`>= 90 s` isolation both sides).
+                         - **Honest court-fit scope (`court_find.py`):** `2/2` (`100%`) on films following `/film`'s centred
+                           back-glass placement (`4 Dec` `0.76`, `14 Dec` `0.67`); `0/2` on older pre-guide corner / off-centre
+                           ultra-wide films (`1 Dec`, `3 Dec`, both honestly reported `not_sure`, never faking numbers).
+                         - **Next (Step AH11):** verify `dropped_isolated_break = 1` & `0` mixed games on `IMG_7788.MOV` (`$0`),
+                           then run paid 4K running-score proof (`~$6.50`) + full unseen 2-set v8 reel once owner raises the
+                           Mac-chat budget cap above `$10`.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

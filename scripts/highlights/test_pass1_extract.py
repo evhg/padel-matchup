@@ -276,4 +276,15 @@ for sec in range(200, int(first_match_t) + 180, 2):
 det_late = pe.detect_match_start(warm_rallies, ident=ident_late, score='6-3 4-5')
 check(det_late['dropped_warmup'] == 16 and abs(det_late['start_t'] - first_match_t) < 0.1, det_late)
 
+# 10. filter_isolated_break_rallies drops a stray hit-around stranded inside a 5.5-min set break (>= 90 s both sides)
+#     without touching real opening/closing points of Set 1 or Set 2.
+brk_rallies = [
+    *[{'serve_t': 2550.0 + i * 20.0, 'dead_t': 2559.0 + i * 20.0} for i in range(6)],   # Set 1 close ..2659
+    {'serve_t': 2876.1, 'dead_t': 2888.3},                                               # isolated break tap!
+    *[{'serve_t': 2985.3 + i * 20.0, 'dead_t': 2994.0 + i * 20.0} for i in range(6)],   # Set 2 open 2985.3..
+]
+iso_res = pe.filter_isolated_break_rallies(brk_rallies)
+check(iso_res['dropped_isolated'] == 1 and len(iso_res['rallies']) == 12, iso_res)
+check(all(abs(r['serve_t'] - 2876.1) > 1.0 for r in iso_res['rallies']), iso_res)
+
 print('ok', CHECKS, 'checks')
