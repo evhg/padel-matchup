@@ -254,4 +254,26 @@ for k in range(60):
 det_nw = pe.detect_match_start(no_warm, score='6-3')
 check(det_nw['start_t'] == 0.0 and det_nw['dropped_warmup'] == 0 and det_nw['reason'] == 'no_warmup_signature', det_nw)
 
+# 3 Dec (match5)-style film: steady ~9.9s opening gaps with one 52s rally and ~10.1s later gaps -> MUST NOT clip!
+steady_long = []
+t_sl = 532.0
+for k in range(80):
+    dur = 52.0 if k == 5 else 10.0
+    gap = 9.9 if k < 21 else 10.1
+    steady_long.append({'serve_t': t_sl, 'dead_t': t_sl + dur})
+    t_sl += dur + gap
+det_sl = pe.detect_match_start(steady_long, score='6-4 6-4')
+check(det_sl['start_t'] == 0.0 and det_sl['dropped_warmup'] == 0, f'steady 9.9s->10.1s match must not clip: {det_sl}')
+
+# 14 Dec-style ident transition: far pair stays noisy until 25s AFTER first_match_t, then 100% clean -> still hits exact first_match_t!
+ident_late = {'pairs': [[0, 1], [2, 3]], 'sightings': []}
+for sec in range(200, int(first_match_t) + 180, 2):
+    ident_late['sightings'].append({'t': float(sec), 'id': 0, 'box': [700, 620, 780, 880]})
+    ident_late['sightings'].append({'t': float(sec), 'id': 1, 'box': [1120, 620, 1200, 880]})
+    far_ids = (0, 2) if (sec < first_match_t + 25.0 and (sec // 2) % 2 == 0) else (2, 3)
+    ident_late['sightings'].append({'t': float(sec), 'id': far_ids[0], 'box': [780, 260, 830, 420]})
+    ident_late['sightings'].append({'t': float(sec), 'id': far_ids[1], 'box': [1050, 260, 1100, 420]})
+det_late = pe.detect_match_start(warm_rallies, ident=ident_late, score='6-3 4-5')
+check(det_late['dropped_warmup'] == 16 and abs(det_late['start_t'] - first_match_t) < 0.1, det_late)
+
 print('ok', CHECKS, 'checks')
