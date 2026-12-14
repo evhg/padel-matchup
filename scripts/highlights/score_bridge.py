@@ -362,6 +362,50 @@ def _read_json(path, default=None):
         return json.load(fh)
 
 
+def _invert_3x3(H):
+    """Invert a 3x3 matrix in pure Python, returning None if singular. Pure."""
+    if not H or len(H) != 3 or any(len(r) != 3 for r in H):
+        return None
+    a, b, c = float(H[0][0]), float(H[0][1]), float(H[0][2])
+    d, e, f = float(H[1][0]), float(H[1][1]), float(H[1][2])
+    g, h, i = float(H[2][0]), float(H[2][1]), float(H[2][2])
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if abs(det) < 1e-12:
+        return None
+    inv_det = 1.0 / det
+    return [
+        [(e * i - f * h) * inv_det, (c * h - b * i) * inv_det, (b * f - c * e) * inv_det],
+        [(f * g - d * i) * inv_det, (a * i - c * g) * inv_det, (c * d - a * f) * inv_det],
+        [(d * h - e * g) * inv_det, (b * g - a * h) * inv_det, (a * e - b * d) * inv_det],
+    ]
+
+
+def _ensure_img_to_court_H(h_doc):
+    """Return a 3x3 picture-pixel -> court-metre homography from `court-H.json`.
+
+    Accepts either an explicit `H_img_to_court` key, or `court_find.py`'s `H` (which maps court metres ->
+    picture pixels) by auto-inverting when `(960, 700)` projects inside the court only after inversion. Pure.
+    """
+    import movement as mv
+    if not isinstance(h_doc, dict):
+        return None
+    explicit = h_doc.get('H_img_to_court')
+    if explicit and len(explicit) == 3:
+        return explicit
+    H = h_doc.get('H')
+    if not H or len(H) != 3:
+        return None
+    p_dir = mv.project_point(H, 960.0, 700.0)
+    if p_dir and -2.0 <= p_dir[0] <= mv.COURT_W_M + 2.0 and -2.0 <= p_dir[1] <= mv.COURT_L_M + 2.0:
+        return H
+    H_inv = _invert_3x3(H)
+    if H_inv:
+        p_inv = mv.project_point(H_inv, 960.0, 700.0)
+        if p_inv and -2.0 <= p_inv[0] <= mv.COURT_W_M + 2.0 and -2.0 <= p_inv[1] <= mv.COURT_L_M + 2.0:
+            return H_inv
+    return H
+
+
 def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
     """Compute per-player active-rally net-zone % and peak burst speed from `court-H.json` + `tracks/c*.json`.
 
@@ -371,7 +415,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
     import movement as mv
 
     h_doc = _read_json(os.path.join(match_dir, 'court-H.json'))
-    H = (h_doc or {}).get('H') if isinstance(h_doc, dict) else None
+    H = _ensure_img_to_court_H(h_doc)
     if not H or len(H) != 3:
         return {}
     tracks_dir = os.path.join(match_dir, 'tracks')

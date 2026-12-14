@@ -399,5 +399,20 @@ check(all(r[1] != 'Hardest shot' for r in bal_bad_shot['rows']), bal_bad_shot)
 ranked = sb.rank_best_rallies(bal_eng, score_doc={'points': bal_pts}, top_n=3)
 check(len(ranked) == 3 and ranked[0]['serve_t'] == 10.0 and ranked[0]['dur_s'] == 28.0, ranked)
 
+# 20. _ensure_img_to_court_H auto-inverts court->image matrices (as written by court_find.py) into image->court.
+import movement as _mv
+H_court_to_img = [
+    [100.0, 0.0, 460.0],   # court x=5m -> u=960
+    [0.0, 50.0, 200.0],    # court y=10m -> v=700
+    [0.0, 0.0, 1.0],
+]
+H_resolved = sb._ensure_img_to_court_H({'H': H_court_to_img})
+pt_m = _mv.project_point(H_resolved, 960.0, 700.0)
+check(pt_m is not None and abs(pt_m[0] - 5.0) < 1e-6 and abs(pt_m[1] - 10.0) < 1e-6, pt_m)
+# Already image->court H stays un-inverted.
+H_same = sb._ensure_img_to_court_H({'H': H_resolved})
+pt_m2 = _mv.project_point(H_same, 960.0, 700.0)
+check(pt_m2 is not None and abs(pt_m2[0] - 5.0) < 1e-6 and abs(pt_m2[1] - 10.0) < 1e-6, pt_m2)
+
 print('ok', CHECKS, 'checks')
 
