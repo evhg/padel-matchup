@@ -36,6 +36,42 @@ _GM_TOK = r'(?:love|zero|nil|one|two|three|four|five|six|seven|[0-7])'
 _RE_PT_PAIR = re.compile(rf'\b({_PT_TOK})[\s,\-–:]+({_PT_TOK}|all)\b', re.I)
 _RE_DEUCE = re.compile(r'\bdeuce\b', re.I)
 _RE_GM_PAIR = re.compile(rf'\b({_GM_TOK})[\s,\-–:]+({_GM_TOK}|all)\b', re.I)
+_RE_LOOP_PHRASE = re.compile(r'\b([a-z0-9]+(?:\s+[a-z0-9]+){0,2})(?:[\s.,!?;:\-–]+\1){2,}\b', re.I)
+
+
+def strip_whisper_loops(text):
+    """Drop Whisper hallucination loops (any 1..3-word phrase repeated >= 3 times, e.g. 'Five. Five. Five.'). Pure."""
+    s = str(text or '')
+    if not s:
+        return ''
+    return _RE_LOOP_PHRASE.sub(' ', s)
+
+
+def normalize_score_homophones(text):
+    """Conservative score-context homophone cleanup for unhinted Whisper transcripts (AH44a measured findings).
+
+    Only rewrites homophones (`or two` -> `four two`, `for <num>` -> `four <num>`, `<num> to/too` -> `<num> two`,
+    `fife` -> `five`) when immediately paired with a real score word; dual-pass agreement still gates every call. Pure."""
+    s = str(text or '')
+    if not s:
+        return ''
+    s = re.sub(r'\bfife\b', 'five', s, flags=re.I)
+    s = re.sub(r'\bor[\s,\-–:]+(one|two|three|four|five|six|seven|love|zero|all)\b', r'four \1', s, flags=re.I)
+    s = re.sub(r'\bfor[\s,\-–:]+(love|zero|nil|one|two|three|four|five|six|seven|all|15|30|40|fifteen|thirty|forty)\b', r'four \1', s, flags=re.I)
+    s = re.sub(r'\b(love|zero|nil|one|two|three|four|five|six|seven)[\s,\-–:]+(to|too)\b', r'\1 two', s, flags=re.I)
+    return s
+
+
+def call_window_for_point(prev_dead_t, serve_t, min_before=12.0, max_before=28.0, after=0.4):
+    """Compute `[start_s, end_s]` audio scan window before `serve_t`, reaching back to `prev_dead_t` (up to `max_before` s)
+    so score calls spoken right after the previous point finishes (e.g. 16-19 s before the next serve) are captured. Pure."""
+    st = float(serve_t)
+    lo = st - float(min_before)
+    if prev_dead_t is not None:
+        pd = float(prev_dead_t)
+        if pd < st:
+            lo = min(lo, max(st - float(max_before), pd - 0.5))
+    return (round(max(0.0, lo), 2), round(st + float(after), 2))
 
 
 def parse_point_call(text):
@@ -44,7 +80,7 @@ def parse_point_call(text):
     Only accepts unmistakable tennis/padel point calls (`15`, `30`, `40`, `deuce`); rejects bare `0-0`/`love all`
     to avoid confusing with game scores. Pure.
     """
-    s = str(text or '')
+    s = strip_whisper_loops(text)
     if not s:
         return None
     found = []
@@ -73,7 +109,7 @@ def parse_game_call(text):
 
     Ignores tennis point calls (`15/30/40`) and requires `1 <= a + b <= 12`. Pure.
     """
-    s = str(text or '')
+    s = strip_whisper_loops(text)
     if not s:
         return None
     # Strip tennis point-call phrases first so "fifteen love" doesn't match "love".
@@ -97,10 +133,11 @@ def parse_game_call(text):
     return found[-1][1]
 
 
-def _join_pass_text(entries, min_prob=0.25, max_no_speech=0.75):
-    """Join Whisper pass segments from `hear_calls2.py` (`[(t, text, prob, no_speech), ...]`) or plain string."""
+def _join_pass_text(entries, min_prob=0.30, max_no_speech=0.65):
+    """Join Whisper pass segments from `hear_calls2.py` (`[(t, text, prob, no_speech), ...]`) or plain string,
+    filtering low-probability / high-no-speech segments and Whisper repeat loops."""
     if isinstance(entries, str):
-        return entries
+        return strip_whisper_loops(entries)
     parts = []
     for seg in (entries or []):
         if isinstance(seg, str):
@@ -110,13 +147,14 @@ def _join_pass_text(entries, min_prob=0.25, max_no_speech=0.75):
             nsp = float(seg[3]) if len(seg) >= 4 and seg[3] is not None else 0.0
             if prob >= float(min_prob) and nsp <= float(max_no_speech):
                 parts.append(str(seg[1]))
-    return ' '.join(parts)
+    return strip_whisper_loops(' '.join(parts))
 
 
 def extract_verified_calls(raw_calls):
     """Extract dual-pass agreed point calls and game calls from `hear_calls2.py` output list.
 
-    A call is accepted ONLY when BOTH `plain` and `hint` independently parse to the EXACT same score tuple.
+    A call is accepted ONLY when BOTH `plain` (after conservative score-context homophone cleanup) and `hint`
+    independently parse to the EXACT same score tuple after stripping Whisper repeat loops.
     Returns `{'point_calls': [{t, score}], 'game_calls': [{t, score}]}`. Pure.
     """
     pts = []
@@ -129,10 +167,11 @@ def extract_verified_calls(raw_calls):
         th = _join_pass_text(row.get('hint'))
         if not tp or not th:
             continue
-        pp, ph = parse_point_call(tp), parse_point_call(th)
+        tp_norm = normalize_score_homophones(tp)
+        pp, ph = parse_point_call(tp_norm), parse_point_call(th)
         if pp is not None and pp == ph:
             pts.append({'t': round(t, 2), 'score': list(pp)})
-        gp, gh = parse_game_call(tp), parse_game_call(th)
+        gp, gh = parse_game_call(tp_norm), parse_game_call(th)
         if gp is not None and gp == gh:
             gms.append({'t': round(t, 2), 'score': list(gp)})
     pts.sort(key=lambda x: x['t'])
