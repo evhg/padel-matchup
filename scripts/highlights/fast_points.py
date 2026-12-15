@@ -319,6 +319,8 @@ def first_rally_chain_start(
                     break
             else:
                 non_shot_hops += 1
+        if late_chain_fallback and not stopped_at_serve_shot:
+            return None
         # Never push serve > 1.0 s later than base_serve unless we landed on a serve shot or a >= 1.5 s pause exists.
         if not stopped_at_serve_shot and base_serve is not None and cur_start > float(base_serve) + 1.0:
             if not _has_pre_serve_pause([(s0, s1) for s0, s1, _ in shot_flights], base_serve, cur_start, pause_s=1.5):
