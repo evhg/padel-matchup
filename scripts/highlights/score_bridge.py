@@ -1274,6 +1274,7 @@ def refine_fastreel_points(
         }
 
     eng_pts = [r for r in ((engine or {}).get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None]
+    last_eng_serve = max((float(r['serve_t']) for r in eng_pts), default=None) if len(eng_pts) >= 4 else None
     score_pts = list((score_doc or {}).get('points') or [])
     cam_calls = list((option2c_doc or {}).get('camera_calls') or [])
     str_list = list(stretches or [])
@@ -1300,6 +1301,7 @@ def refine_fastreel_points(
         # Map all engine serves inside this clip's film span to clip seconds for one-clip-one-point trimming.
         clip_serves = []
         matched_eng = None
+        is_final_match_point = False
         if idx is not None and eng_pts and str_list and film_list:
             for erow in eng_pts:
                 ct = stamp.clip_time(idx, float(erow['serve_t']), str_list, film_list)
@@ -1310,12 +1312,20 @@ def refine_fastreel_points(
                 best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_srv))
                 if abs(float(best['serve_t']) - ft_srv) <= 4.0:
                     matched_eng = best
+                    if last_eng_serve is not None and abs(float(best['serve_t']) - last_eng_serve) <= 2.0:
+                        is_final_match_point = True
                     if best.get('dead_t') is not None:
                         dt_clip = stamp.clip_time(idx, float(best['dead_t']), str_list, film_list)
                         if dt_clip is not None and float(p['serve_t']) + 0.5 < dt_clip <= clip_b - 0.25:
                             p['dead_t'] = round(dt_clip, 2)
                             p['last_t'] = round(max(float(p['serve_t']) + 0.25, dt_clip - rr.DEAD_OFFSET_S), 2)
-                            p['end'] = round(min(clip_b - 0.05, max(float(p.get('end') or 0.0), dt_clip + 3.5)), 2)
+                            # Cap post-dead_t tail: final match point cuts at +2.0 s before walk-to-net handshake
+                            # (Step AH30a); normal points cap overgrown walk-offs at +3.5 s (+4.5 s with reaction).
+                            if is_final_match_point and not p.get('react'):
+                                p['end'] = round(min(clip_b - 0.05, dt_clip + 2.0), 2)
+                            else:
+                                tail_max = 4.5 if p.get('react') else 3.5
+                                p['end'] = round(min(clip_b - 0.05, dt_clip + tail_max), 2)
 
         if not p.get('set_point') and score_pts and idx is not None and str_list and film_list:
             srow, _, _ = stamp.match_score_row(score_pts, float(p['serve_t']), idx, str_list, film_list)
@@ -1333,7 +1343,8 @@ def refine_fastreel_points(
         if matched_eng is not None and matched_eng.get('set') is not None and 'set' not in cand:
             cand['set'] = int(matched_eng['set'])
 
-        enforced = rr.enforce_one_point(cand, all_serves=clip_serves or None)
+        eff_hold = 2.0 if (is_final_match_point and not p.get('react')) else rr.HOLD_S
+        enforced = rr.enforce_one_point(cand, all_serves=clip_serves or None, hold_s=eff_hold)
         if enforced.get('valid'):
             if enforced.get('clipped_double_point'):
                 trimmed_double += 1
