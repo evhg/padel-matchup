@@ -232,7 +232,8 @@ elif seg['kind'] == 'clip':
         bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
         fl, bt0, bfps = tallfollow.flights_of(bf)
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps) if fl else None
-        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True)
+        srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
+        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True, serve_frame=srv_f)
         print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
@@ -339,6 +340,18 @@ elif seg['kind'] == 'replay':
     # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
     # window for most of it (closeup.py, `framed`).
     c, first = centres(tr, seg.get('focus'), off, int(np.ceil((t1 - t0) * FPS)) if src.hires else len(frames), (seg.get('cx', W / 2), seg.get('cy', H / 2)))
+    if TALL and seg.get('track') and len(c) > 0:
+        import tallfollow
+        bf_r = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz')
+        fl_r, bt0_r, bfps_r = tallfollow.flights_of(bf_r)
+        if fl_r:
+            bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
+            bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
+            max_shift = cw * 0.28
+            for qi in range(len(c)):
+                if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
+                    dx = float(np.clip((float(bx_r[qi]) - float(c[qi][0])) * 0.45 * float(wt_r[qi]), -max_shift, max_shift))
+                    c[qi][0] = float(c[qi][0]) + dx
     def origin(cc, r=1):
         """The top left corner of the window around a centre. r: the pixels of the source for one design unit."""
         return int(np.clip((cc[0] - cw / 2) * r, 0, (W - cw) * r)), int(np.clip((cc[1] - ch / 2) * r, 0, (H - ch) * r))

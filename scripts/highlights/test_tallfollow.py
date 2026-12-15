@@ -69,4 +69,22 @@ check(w12.max() <= tf.W - 1200 and w12.min() >= 0 and w12[85] > 550, (w12.min(),
 # no-ball fallback never drifts off the far court (keeps x=560..1360 inside a 1200-col crop even if a near player stands at x=1800)
 w_edge = tf.window([1800.0] * n, None, view=1200)
 check(w_edge.max() <= 560.0 + 1e-6 and w_edge.min() >= 160.0 - 1e-6, f'no-ball fallback must keep far court in frame: {w_edge[0]}')
+# AH33 anti-dizzy cinema pan: pre-serve frames stay rock-still (0 px drift) and noisy zigzag ball never whips back and forth!
+n_zz = 360  # 12 s at 30 fps
+players_zz = np.array([960.0 + 120.0 * np.sin(k * 0.4) for k in range(n_zz)])
+ball_zz = np.full(n_zz, np.nan)
+# Pre-serve noise (k=0..59) + zigzag cross-court rally inside middle band (k=60..359, alternating 740 <-> 1180 every 0.5 s)
+ball_zz[10:50] = [960.0 + 110.0 * ((-1) ** (k // 10)) for k in range(40)]
+for k in range(60, n_zz):
+    ball_zz[k] = 960.0 + 220.0 * np.sin((k - 60) * 0.22)
+w_zz = tf.window(players_zz, ball_zz, fps=30.0, view=1200, ball_first=True, serve_frame=60)
+check(np.max(np.abs(np.diff(w_zz[:60]))) < 1e-6, f'pre-serve frames must stay rock-still: drift={np.max(np.abs(np.diff(w_zz[:60])))}')
+spd_zz = np.abs(np.diff(w_zz)) * 30.0
+check(float(spd_zz.max()) <= tf.MAX_SPEED + 15.0, f'cinema pan speed must stay calm: max={spd_zz.max():.1f} px/s')
+# Count genuine direction changes (moving >= 15 px/s in opposite directions)
+dirs = [1 if d * 30.0 > 15.0 else (-1 if d * 30.0 < -15.0 else 0) for d in np.diff(w_zz)]
+nz = [d for d in dirs if d != 0]
+rev_cnt = sum(1 for a, b in zip(nz, nz[1:]) if a != b)
+check(rev_cnt <= 2, f'anti-dizzy pan must avoid ping-pong reversals: {rev_cnt} reversals in 12 s')
 print('ok', CHECKS, 'checks')
+

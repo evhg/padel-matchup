@@ -133,6 +133,7 @@ for i, c in enumerate(P['points']):
     if c.get('says'): seg['says'] = c['says']
     if c.get('notes'): seg['notes'] = c['notes']
     seg['dead'] = dead
+    seg['serve_t'] = c['serve_t']
     add(seg, f'point{i}', M_)
     r = c.get('react')
     if r:   # the player who reacts, close and slow, with the name and no "Replay" badge: it is the same moment, seen closer

@@ -159,13 +159,119 @@ def _smooth(arr, radius):
     return np.convolve(np.pad(arr, r, mode='edge'), ker, mode='valid')
 
 
-def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True):
+MAX_SPEED = 200.0         # normal smooth cinema pan speed (px/s in 1080p coords; ~8x calmer than 1,670 px/s!)
+URGENT_SPEED = 460.0      # emergency speed cap only when ball approaches/exits the crop edge
+MAX_ACCEL = 320.0         # normal smooth acceleration cap (px/s^2)
+URGENT_ACCEL = 960.0      # emergency acceleration cap when ball nears crop edge
+MIN_REV_S = 1.5           # minimum seconds before reversing pan direction (unless urgent edge guard fires)
+DEAD_FRAC = 0.24          # dead-zone half-width as fraction of view (no pan while target stays in inner 48%!)
+EDGE_URGENT = 135.0       # urgent margin from crop edge where speed/reversal guards yield to keep ball in frame
+
+
+def _cinema_pan(
+    target,
+    ball_x_arr,
+    has_ball,
+    fps=30.0,
+    view=VIEW,
+    serve_frame=None,
+    max_speed=MAX_SPEED,
+    max_accel=MAX_ACCEL,
+    min_rev_s=MIN_REV_S,
+):
+    """Cinema-grade smooth horizontal pan controller with dead zone, speed/accel limits, reversal dwell, and pre-serve lock.
+
+    Fixes AH33's erratic 13-14 direction changes / 1,670 px/s dizzying swings:
+      1. Before `serve_frame` (and before the first active ball flight when `serve_frame` is None), holds the camera
+         rock-still so pre-serve noise never swings the crop left and right.
+      2. Dead zone (`+-vw * DEAD_FRAC`): while the target stays comfortably inside the inner crop, desired velocity is 0.
+      3. Velocity + acceleration limits (`max_speed`, `max_accel`) glide smoothly with zero jerk or overshoot.
+      4. Direction-reversal dwell (`min_rev_s = 1.5 s`): refuses back-and-forth ping-pong unless the ball enters
+         the urgent edge band (`< EDGE_URGENT` from crop edge).
+    Pure.
+    """
+    n = len(target)
+    if n == 0:
+        return np.array([], float)
+    vw = float(view)
+    dt = 1.0 / max(float(fps), 1.0)
+    lo_c = vw * 0.5
+    hi_c = float(W) - vw * 0.5
+    dead = max(70.0, vw * DEAD_FRAC)
+    urgent_off = max(dead + 20.0, vw * 0.5 - EDGE_URGENT)
+    rev_frames = max(int(round(float(min_rev_s) * float(fps))), 1)
+
+    lock_until = 0
+    if serve_frame is not None:
+        lock_until = max(0, min(n, int(serve_frame)))
+
+    init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
+    cam = float(np.clip(np.median(init_slice), lo_c, hi_c))
+    vel = 0.0
+    last_dir = 0
+    last_move_k = -rev_frames * 2
+
+    out = np.empty(n, float)
+    for k in range(n):
+        if k < lock_until:
+            vel = 0.0
+            out[k] = cam
+            continue
+
+        b_here = bool(has_ball[k]) and not np.isnan(ball_x_arr[k])
+        ref_x = float(ball_x_arr[k]) if b_here else float(target[k])
+        err = ref_x - cam
+
+        # Dead zone: hold completely still while target stays inside the inner safe band.
+        if abs(err) <= dead:
+            des_err = 0.0
+            urgent = False
+        else:
+            des_err = err - np.sign(err) * dead
+            urgent = b_here and (abs(err) >= urgent_off)
+
+        # Direction-reversal dwell: block rapid ping-pong within min_rev_s unless urgent edge guard fires.
+        want_dir = 1 if des_err > 1.0 else (-1 if des_err < -1.0 else 0)
+        if not urgent and want_dir != 0 and last_dir != 0 and want_dir != last_dir and (k - last_move_k) < rev_frames:
+            des_err = 0.0
+            want_dir = 0
+
+        spd_cap = URGENT_SPEED if urgent else float(max_speed)
+        acc_cap = URGENT_ACCEL if urgent else float(max_accel)
+
+        # Braking-distance target velocity: smoothly decelerates to 0 right at the dead-zone boundary (zero overshoot).
+        if abs(des_err) <= 0.5:
+            v_des = 0.0
+        else:
+            v_brake = float(np.sqrt(2.0 * acc_cap * abs(des_err)))
+            v_des = float(np.sign(des_err)) * min(spd_cap, v_brake)
+
+        dv = float(np.clip(v_des - vel, -acc_cap * dt, acc_cap * dt))
+        vel += dv
+        if abs(vel) < 0.5 and abs(v_des) < 0.5:
+            vel = 0.0
+
+        cam = float(np.clip(cam + vel * dt, lo_c, hi_c))
+        if (cam <= lo_c + 1e-6 and vel < 0.0) or (cam >= hi_c - 1e-6 and vel > 0.0):
+            vel = 0.0
+
+        if abs(vel) >= 12.0:
+            cur_dir = 1 if vel > 0 else -1
+            last_dir = cur_dir
+            last_move_k = k
+
+        out[k] = cam
+
+    return out
+
+
+def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True, serve_frame=None):
     """The left edge of the window for each frame.
 
     `players`: desired center x from the players; `ball`: the ball's x or nan.
-    When `ball_first=True` (default), short ball gaps are bridged and the camera follows the ball first:
-    pulling generously toward the ball (`BALL_PULL`) and guaranteeing the ball stays at least `MARGIN`
-    inside the crop, NEVER letting an idle player clamp push the ball out of frame.
+    When `ball_first=True` (default), short ball gaps are bridged and the camera follows the ball smoothly
+    via `_cinema_pan` (dead zone, speed/acceleration limits, 1.5 s reversal dwell, pre-serve stillness lock),
+    keeping the ball comfortably inside frame without dizzying left-right swings.
     """
     vw = float(view)
     want = np.asarray(players, float)
@@ -193,35 +299,44 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
         wt = np.where(~np.isnan(b), 1.0, 0.0)
 
     has_b = wt > 0.0
-    if has_b.any():
-        b_safe = np.where(has_b, b, mid)
-        # Blend strongly toward the ball center while guaranteeing the ball stays inside [mid - half, mid + half]
-        blended = mid + (BALL_PULL * wt) * (b_safe - mid)
-        clamped_ball = np.clip(blended, b_safe - half, b_safe + half)
-        target = np.where(wt >= 0.5, clamped_ball, blended)
-
-        if lo is not None and hi is not None:
-            lo_ = np.asarray(lo, float)[:n]
-            hi_ = np.asarray(hi, float)[:n]
-            if len(lo_) < n:
-                lo_ = np.concatenate([lo_, np.full(n - len(lo_), np.nan)])
-                hi_ = np.concatenate([hi_, np.full(n - len(hi_), np.nan)])
-            fits_players = (~np.isnan(lo_)) & (~np.isnan(hi_)) & ((hi_ - lo_) <= vw - 2.0 * KEEP)
-            a0 = hi_ + KEEP - vw / 2.0
-            a1 = lo_ - KEEP + vw / 2.0
-            p_lo, p_hi = np.minimum(a0, a1), np.maximum(a0, a1)
-            if ball_first:
-                # Apply player framing ONLY inside the intersection that ALSO keeps the ball inside `half`!
-                i_lo = np.maximum(p_lo, b_safe - half)
-                i_hi = np.minimum(p_hi, b_safe + half)
-                both_fit = fits_players & (i_lo <= i_hi)
-                target = np.where(both_fit & (wt >= 0.5), np.clip(target, i_lo, i_hi), target)
-            else:
+    if not ball_first:
+        if has_b.any():
+            b_safe = np.where(has_b, b, mid)
+            blended = mid + (BALL_PULL * wt) * (b_safe - mid)
+            clamped_ball = np.clip(blended, b_safe - half, b_safe + half)
+            target = np.where(wt >= 0.5, clamped_ball, blended)
+            if lo is not None and hi is not None:
+                lo_ = np.asarray(lo, float)[:n]
+                hi_ = np.asarray(hi, float)[:n]
+                if len(lo_) < n:
+                    lo_ = np.concatenate([lo_, np.full(n - len(lo_), np.nan)])
+                    hi_ = np.concatenate([hi_, np.full(n - len(hi_), np.nan)])
+                fits_players = (~np.isnan(lo_)) & (~np.isnan(hi_)) & ((hi_ - lo_) <= vw - 2.0 * KEEP)
+                a0 = hi_ + KEEP - vw / 2.0
+                a1 = lo_ - KEEP + vw / 2.0
+                p_lo, p_hi = np.minimum(a0, a1), np.maximum(a0, a1)
                 target = np.where(fits_players, np.clip(target, p_lo, p_hi), target)
+            mid = np.where(has_b, target, mid)
+            mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
+        return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
-        mid = np.where(has_b, target, mid)
-        # Fast zero-lag smoothing (~0.20 s) keeps panning silky without lagging behind fast cross-court shots
-        mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
+    # Smooth ball-first cinema pan: never whip-pan back and forth, hold steady before serve and inside dead zone.
+    if has_b.any():
+        mid = _cinema_pan(
+            base,
+            b,
+            wt >= 0.5,
+            fps=fps,
+            view=vw,
+            serve_frame=serve_frame,
+        )
+    elif serve_frame is not None and int(serve_frame) > 0:
+        sf = min(n, int(serve_frame))
+        hold_c = float(np.median(mid[:sf]))
+        mid[:sf] = hold_c
+        mid = _cinema_pan(mid, np.full(n, np.nan), np.zeros(n, bool), fps=fps, view=vw, serve_frame=sf)
+    else:
+        mid = _cinema_pan(mid, np.full(n, np.nan), np.zeros(n, bool), fps=fps, view=vw, serve_frame=0)
 
     return np.clip(mid - vw / 2.0, 0.0, W - vw)
 

@@ -613,7 +613,20 @@ c0_e, c1_e = pts_end['points']
 check(abs(c0_e['end'] - (c0_e['dead_t'] + 3.5)) < 0.05, f'non-final clip should cap at dead_t + 3.5 s: {c0_e}')
 check(abs(c1_e['end'] - (c1_e['dead_t'] + 2.0)) < 0.05, f'final match point must trim to dead_t + 2.0 s before net handshake: {c1_e}')
 
+# 29. AH33 Clip 2 serve-start preservation: snap_serves_from_engine must NOT drag a ball_verified_serve 4 s backward
+#     into pre-serve walking/talking, while still storing engine_serve_t so refine_fastreel_points matches the engine row!
+pts_bv = [{'id': 'c0', 'start_t': 22.3, 'serve_t': 23.5, 'last_t': 35.0, 'dead_t': 35.75, 'end': 39.5, 'ball_verified_serve': True, 'hits': [23.5, 26.0, 29.0, 32.0, 35.0]}]
+eng_bv = {'ok': True, 'points': [{'serve_t': 2985.3, 'dead_t': 3001.5, 'set': 2, 'won': 1}]}
+st_bv = [[15.8, 41.0]]
+flm_bv = [[2981.8, 3007.0]]
+sn_bv, rem_bv = sb.snap_serves_from_engine(pts_bv, eng_bv, st_bv, flm_bv)
+check(sn_bv == ['c0'] and abs(pts_bv[0]['serve_t'] - 23.5) < 0.01 and abs(pts_bv[0]['engine_serve_t'] - 19.3) < 0.05, pts_bv[0])
+doc_bv = {'points': pts_bv}
+sb.refine_fastreel_points(doc_bv, engine=eng_bv, stretches=st_bv, film=flm_bv)
+check(abs(doc_bv['points'][0]['serve_t'] - 23.5) < 0.01 and abs(doc_bv['points'][0]['dead_t'] - 35.5) < 0.05, doc_bv['points'][0])
+
 print('ok', CHECKS, 'checks')
+
 
 
 

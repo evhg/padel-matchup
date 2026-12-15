@@ -298,6 +298,55 @@ def replay_framed(tr, who, t_, before=1.5, after=1.0):
     return first is not None and closeup.framed(tr, who, max(t_ - before, first), t_ + after)['ok']
 
 
+def ball_hit_player(tr, flights, bfps, bt0, near_ids, t_, max_dist=340.0, time_tol=0.40):
+    """Return the near player id closest to the tracked ball at time `t_` (within `max_dist` px), or:
+      - `None` if no ball flight exists within `time_tol` seconds of `t_` (no ball evidence),
+      - `-1` if a ball flight IS present near `t_` but no near player is within `max_dist` (e.g. far-court shot).
+    Fixes AH33's Clip 2 bug where wrist speed alone picked a running partner while the other partner hit the ball off screen. Pure."""
+    if not flights or not tr or not near_ids or not bfps or float(bfps) <= 0:
+        return None
+    best_b = None
+    for fl in flights:
+        for pt in (fl.get('pts') or []):
+            if len(pt) < 3:
+                continue
+            tb = float(bt0) + float(pt[0]) / float(bfps)
+            dt = abs(tb - float(t_))
+            if dt <= float(time_tol) and (best_b is None or dt < best_b[0]):
+                best_b = (dt, float(pt[1]), float(pt[2]))
+    if best_b is None:
+        return None
+    _, bx, by = best_b
+    fps_tr = float(tr.get('fps') or 30.0)
+    t0_tr = float(tr.get('t0') or 0.0)
+    best_who = None
+    best_dist = float('inf')
+    for who in near_ids:
+        p = (tr.get('players') or {}).get(str(who))
+        if not p or not p.get('f') or not p.get('box'):
+            continue
+        fs = p['f']
+        bxs = p['box']
+        closest = None
+        for f_i, box in zip(fs, bxs):
+            tf = t0_tr + float(f_i) / fps_tr
+            dt = abs(tf - float(t_))
+            if dt <= 0.25 and (closest is None or dt < closest[0]):
+                closest = (dt, box)
+        if closest is None:
+            continue
+        x0, y0, x1, y1 = [float(v) for v in closest[1][:4]]
+        px = 0.5 * (x0 + x1)
+        py = y0 + 0.35 * (y1 - y0)
+        dist = ((bx - px) ** 2 + (by - py) ** 2) ** 0.5
+        if dist < best_dist:
+            best_dist = dist
+            best_who = int(who)
+    if best_who is not None and best_dist <= float(max_dist):
+        return best_who
+    return -1
+
+
 def meter_of(clips, times, hr):
     """A player's heart rate on the reel's clock: the phone sends where each clip sits in the film and when the film
     began (meta.json "times"), the watch gives one value a minute (hr.json). Pure."""
@@ -448,6 +497,8 @@ def main():
         eng_pt = sb.engine_point_for_clip(n, ST_LIST, FLM_LIST, SC_ENG, SC_SETS) if sb else None
         hs = hits_of(x, a + 0.05, b - 0.05); sl = rally(hs)
         used_eng = False
+        ball_verified_serve = False
+        spans = ball_spans(f'{M}/ball/c{n}.npz', a)
         if not sl:      # no rally in the sound: fall back to a proven engine point if one lives in this clip
             if eng_pt:
                 serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
@@ -456,7 +507,7 @@ def main():
                 print(f'c{n} has no rally: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
         else:
             serve, last = sl
-            serve = after_idle(ball_spans(f'{M}/ball/c{n}.npz', a), serve, last)
+            serve = after_idle(spans, serve, last)
             if os.path.exists(trf):
                 # a serve from the camera end well after the sound's first hit: what came before it was not play (25 November
                 # 2026: 10 s of a ball fetched from the back glass and juggled, which the phone hears as hits and the ball
@@ -478,11 +529,21 @@ def main():
             else:
                 dead = round(min(last + 0.75, b - 0.3), 2)
                 if eng_pt and (eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
-                    serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
-                    print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
-        start = max(a + 0.05, serve - 1.5)
+                    # AH33 item 3: when after_idle / pose_serve advanced serve past pre-serve chatter with NO ball
+                    # in flight before serve, never drag serve backward into dead walk-up time; only extend dead_t!
+                    early_ball = bool(spans) and any(eng_pt['serve_t'] - 0.3 <= sx <= serve - 0.6 for sx, _ in spans)
+                    if serve > eng_pt['serve_t'] + 1.0 and spans is not None and not early_ball:
+                        ball_verified_serve = True
+                        if eng_pt['dead_t'] > dead + 0.5:
+                            dead = round(min(b - 0.3, float(eng_pt['dead_t'])), 2)
+                            last = round(max(last, dead - 0.75), 2)
+                            r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
+                        print(f'c{n}: kept ball-verified serve {serve} (engine audio was {eng_pt["serve_t"]}, no early ball flight)')
+                    else:
+                        serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                        print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
+        start = max(a + 0.05, serve - (1.2 if ball_verified_serve else 1.5))
         oc = on_court(cc, serve, dead)
-        spans = ball_spans(f'{M}/ball/c{n}.npz', a)
         why = not_a_point(oc, None if spans is None else [x for x, _ in spans if serve - 0.5 <= x <= dead], serve, dead)
         if why:
             if eng_pt and not (why == 'half_empty' and oc and oc.get('both', 1.0) < 0.25):
@@ -514,6 +575,9 @@ def main():
              'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': rally_title([h[0] for h in r]),
              'sub': (f"Match {WORDS[c['match'] - 1] if c['match'] <= len(WORDS) else c['match']}" if multi else f'Point {n + 1}'), 'hits': [h[0] for h in r],
              'names_sure': c.get('names_sure', True)}
+        if ball_verified_serve and eng_pt is not None:
+            p['engine_serve_t'] = round(float(eng_pt['serve_t']), 2)
+            p['ball_verified_serve'] = True
         if eng_pt and eng_pt.get('set_point'):
             p['set_point'] = True
             if not p.get('title'):
@@ -542,8 +606,16 @@ def main():
                 ks = key_shot(tr, json.load(open(f'{M}/match-{c["match"]}.json')).get('names'), k.get('shot'))
                 if ks: p['replay'] = ks
                 continue
+            import tallfollow as _tf_rep
+            fl_b, bt0_b, bfps_b = _tf_rep.flights_of(f'{M}/ball/c{n}.npz')
             for who in c['near']:
                 for t_, lvl in r:
+                    if t_ < serve + 0.8 or t_ > last + 0.25:
+                        continue
+                    if fl_b:
+                        hitter = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_)
+                        if hitter == -1 or (hitter is not None and int(who) != int(hitter)):
+                            continue
                     first = held_from(tr, who, t_ - 1.7, t_ + 1.0)
                     if first is None or t_ + 1.0 - first < 1.2: continue
                     if not replay_framed(tr, who, t_): continue        # its player is not in the close look
