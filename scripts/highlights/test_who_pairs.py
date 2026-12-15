@@ -84,4 +84,11 @@ def mixed(w, seed):
 
 check(sum(mixed(who.LOOK_W, s) > 0 for s in range(40)) == 0, f'LOOK_W {who.LOOK_W}: a track holds two people')
 check(sum(mixed(0.3, s) > 0 for s in range(40)) >= 10, 'the old weight 0.3 is expected to give one track to two people here')
+
+# AH36: who.validate_answer_pairs refuses stale answers whose track order mixes opponents into an observed near pair.
+pl4 = [{'id': 'p0'}, {'id': 'p1'}, {'id': 'p2'}, {'id': 'p3'}]
+tm4 = [{0: 0, 1: 0, 2: 1, 3: 1}]
+check(who.validate_answer_pairs({'0': 'p0', '1': 'p1', '2': 'p2', '3': 'p3'}, pl4, tm4, [(0, 1), (2, 3)], 4) is None, 'valid pair answer')
+check(who.validate_answer_pairs({'0': 'p0', '1': 'p2', '2': 'p1', '3': 'p3'}, pl4, tm4, [(0, 1), (2, 3)], 4) is not None, 'stale swapped answer refused')
+check(who.validate_answer_pairs({'0': 'p0', '1': 'p0'}, pl4, tm4, [(0, 1)], 4) is not None, 'duplicate player id refused')
 print('ok', CHECKS, 'checks')

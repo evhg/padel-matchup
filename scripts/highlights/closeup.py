@@ -18,12 +18,13 @@ to 100% of the frames, at 0.35 to 0.68 of the window's height; the two bad ones 
 and 0.30 of the height (behind the glass).
 Pure: numbers in, numbers out.
 """
+import os
 import numpy as np
 
 FPS = 30000 / 1001
 W, H = 1920, 1080
 ZMIN, ZMAX = 1.5, 2.0       # a window is never narrower than half the picture (README, "A close look at the far end")
-SHOWN = 1440 / 1920         # the tall reel shows the middle 1440 of 1920 columns of the window (render.py, stage)
+SHOWN = int(os.environ.get('TALL_VIEW') or 1200) / 1920  # matches render.py stage() visible width (default 1200 of 1920 cols)
 SHARE = 0.7                 # the player inside the shown window in 70% of the frames of the part, or more
 INSIDE = 0.75               # inside: 75% of the box's area in the shown window, or more
 TALL = 0.33                 # the box's median height: a third of the window's height, or more

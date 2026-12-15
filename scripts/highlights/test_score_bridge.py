@@ -661,6 +661,21 @@ check(not any(a <= 2638.0 <= b for a, b in best_opt1), f'boring 6.8s set point m
 # Both live-scored clips (2985.3 and 4989.8) MUST be kept alongside the marathons!
 check(any(a <= 2985.3 <= b for a, b in best_opt1) and any(a <= 4989.8 <= b for a, b in best_opt1), f'live-scored clips missing: {best_opt1}')
 
+# 31. AH36 Clip 4 (+7.73 s chain shift): ball_verified_serve with engine_serve_t keeps serve_t=114.6 and tight 1.2s lead (start_t=113.4).
+pts_bv2 = [{
+    'id': 'c0', 'start_t': 113.4, 'serve_t': 114.6, 'engine_serve_t': 106.87,
+    'last_t': 127.9, 'dead_t': 128.65, 'end': 132.15,
+    'ball_verified_serve': True, 'hits': [114.6, 117.0, 120.5, 124.0, 127.9],
+}]
+eng_bv2 = {'points': [{'serve_t': 3698.12, 'dead_t': 3719.90, 'set': 2}]}
+st_bv2 = [[103.37, 134.19]]
+flm_bv2 = [[3694.62, 3725.44]]
+sn_bv2, rem_bv2 = sb.snap_serves_from_engine(pts_bv2, eng_bv2, st_bv2, flm_bv2)
+check(sn_bv2 == ['c0'] and abs(pts_bv2[0]['serve_t'] - 114.6) < 0.01 and abs(pts_bv2[0]['engine_serve_t'] - 106.87) < 0.05, pts_bv2[0])
+doc_bv2 = {'points': pts_bv2}
+sb.refine_fastreel_points(doc_bv2, engine=eng_bv2, stretches=st_bv2, film=flm_bv2)
+check(abs(doc_bv2['points'][0]['serve_t'] - 114.6) < 0.01 and abs(doc_bv2['points'][0]['start_t'] - 113.4) < 0.05, doc_bv2['points'][0])
+
 print('ok', CHECKS, 'checks')
 
 

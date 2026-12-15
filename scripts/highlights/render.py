@@ -347,11 +347,19 @@ elif seg['kind'] == 'replay':
         if fl_r:
             bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
-            max_shift = cw * 0.28
+            # Visible tall stage shows 1200/1920 = 62.5% (+-31.25%) of cw; cap bias at 14% of cw and taper to 0
+            # once the ball leaves the hit zone (>0.55*cw away) so a fleeing ball never pushes the player off screen.
+            max_shift = cw * 0.14
+            shifts = np.zeros(len(c), float)
             for qi in range(len(c)):
                 if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
-                    dx = float(np.clip((float(bx_r[qi]) - float(c[qi][0])) * 0.45 * float(wt_r[qi]), -max_shift, max_shift))
-                    c[qi][0] = float(c[qi][0]) + dx
+                    diff = float(bx_r[qi]) - float(c[qi][0])
+                    dist = abs(diff)
+                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.25) / max(cw * 0.30, 1.0))
+                    shifts[qi] = float(np.clip(diff * 0.35 * float(wt_r[qi]) * prox, -max_shift, max_shift))
+            if len(shifts) >= 5:
+                shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
+            c[:, 0] = c[:, 0] + shifts
     def origin(cc, r=1):
         """The top left corner of the window around a centre. r: the pixels of the source for one design unit."""
         return int(np.clip((cc[0] - cw / 2) * r, 0, (W - cw) * r)), int(np.clip((cc[1] - ch / 2) * r, 0, (H - ch) * r))
@@ -366,6 +374,7 @@ elif seg['kind'] == 'replay':
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
     key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
+    if TALL: key += ['tall-bias-v2']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']

@@ -129,6 +129,35 @@ def after_idle(spans, serve, last, gap=6.0):
     return serve
 
 
+def first_rally_chain_start(spans, a, last, max_gap=1.2, min_dur=3.0):
+    """Start time of the first continuous ball-flight chain (gaps <= max_gap, total span >= min_dur) inside [a, last].
+
+    Pre-serve bounces and walk-up chatter have > 1.2 s gaps or last < 3 s, whereas a real padel rally chains serve,
+    return, and follow-up flights continuously. Returns round(chain_start, 2) or None. Pure."""
+    if not spans:
+        return None
+    ordered = sorted(
+        (float(s0), float(s1))
+        for s0, s1 in spans
+        if float(s1) > float(s0) and float(s1) > float(a) and float(s0) < float(last) + 1.5
+    )
+    if not ordered:
+        return None
+    ch_a, ch_b = ordered[0]
+    for s0, s1 in ordered[1:]:
+        if s0 - ch_b <= float(max_gap):
+            if s1 > ch_b:
+                ch_b = s1
+        else:
+            if ch_b - ch_a >= float(min_dur):
+                return round(ch_a, 2)
+            ch_a, ch_b = s0, s1
+    if ch_b - ch_a >= float(min_dur):
+        return round(ch_a, 2)
+    return None
+
+
+
 SERVE_DEEP = 0.55       # a server's feet: this share of the way from the net's foot to the bottom of the picture, or lower
 SERVE_STILL = 0.15      # still: the feet move less than this many of the player's heights in the 1.0 s before the hit
 SERVE_SWING = 2.0       # the hit: a wrist under the shoulders at this many heights a second or more
@@ -298,59 +327,105 @@ def replay_framed(tr, who, t_, before=1.5, after=1.0):
     return first is not None and closeup.framed(tr, who, max(t_ - before, first), t_ + after)['ok']
 
 
-def ball_hit_player(tr, flights, bfps, bt0, near_ids, t_, max_dist=340.0, time_tol=0.40):
-    """Return the near player id closest to the tracked ball at time `t_` (within `max_dist` px), or:
-      - `None` if no ball flight exists within `time_tol` seconds of `t_` (no ball evidence),
-      - `-1` if a ball flight IS present near `t_` but no near player is within `max_dist` (e.g. far-court shot).
-    Fixes AH33's Clip 2 bug where wrist speed alone picked a running partner while the other partner hit the ball off screen. Pure."""
+def ball_hit_player(
+    tr,
+    flights,
+    bfps,
+    bt0,
+    near_ids,
+    t_,
+    max_dist=210.0,
+    time_tol=0.18,
+    endpoint_tol=0.22,
+    min_travel=80.0,
+):
+    """Return the near player id who actually struck the ball at time `t_`, or:
+      - `None` if no real ball flight exists within `time_tol` seconds of `t_` (no ball evidence),
+      - `-1` if a ball flight IS present near `t_` but no near player made contact (e.g. far-court shot, ball flying
+        overhead mid-flight, or a player running past without hitting — AH36 Clip 5).
+
+    `balllink.py` breaks flights at direction changes (racket hits, bounces, glass), so real contacts occur near a
+    flight start/end (`endpoint_tol`) and within `max_dist` (and `0.95 * box_h`) of the player's wrists or upper body
+    at the ball sample's own timestamp `tb`. Pure."""
     if not flights or not tr or not near_ids or not bfps or float(bfps) <= 0:
         return None
+    bfps_f = float(bfps)
+    bt0_f = float(bt0)
+    t_f = float(t_)
     best_b = None
+    any_near_time = False
     for fl in flights:
-        for pt in (fl.get('pts') or []):
+        trv = fl.get('travel')
+        if trv is not None and float(trv) < float(min_travel):
+            continue
+        pts = fl.get('pts') or []
+        if not pts:
+            continue
+        f_first = float(fl['f0']) if fl.get('f0') is not None else float(pts[0][0])
+        f_last = float(fl['f1']) if fl.get('f1') is not None else float(pts[-1][0])
+        t_first = bt0_f + f_first / bfps_f
+        t_last = bt0_f + f_last / bfps_f
+        multi_pt = len(pts) >= 4
+        for pt in pts:
             if len(pt) < 3:
                 continue
-            tb = float(bt0) + float(pt[0]) / float(bfps)
-            dt = abs(tb - float(t_))
-            if dt <= float(time_tol) and (best_b is None or dt < best_b[0]):
-                best_b = (dt, float(pt[1]), float(pt[2]))
+            tb = bt0_f + float(pt[0]) / bfps_f
+            dt = abs(tb - t_f)
+            if dt <= float(time_tol):
+                any_near_time = True
+                if multi_pt and min(abs(tb - t_first), abs(t_last - tb)) > float(endpoint_tol):
+                    continue
+                if best_b is None or dt < best_b[0]:
+                    best_b = (dt, tb, float(pt[1]), float(pt[2]))
     if best_b is None:
-        return None
-    _, bx, by = best_b
+        return -1 if any_near_time else None
+    _, tb, bx, by = best_b
     fps_tr = float(tr.get('fps') or 30.0)
     t0_tr = float(tr.get('t0') or 0.0)
     best_who = None
     best_dist = float('inf')
+    best_cap = float(max_dist)
     for who in near_ids:
         p = (tr.get('players') or {}).get(str(who))
         if not p or not p.get('f') or not p.get('box'):
             continue
         fs = p['f']
         bxs = p['box']
+        kps = p.get('kp')
         closest = None
-        for f_i, box in zip(fs, bxs):
+        for idx_f, (f_i, box) in enumerate(zip(fs, bxs)):
             tf = t0_tr + float(f_i) / fps_tr
-            dt = abs(tf - float(t_))
-            if dt <= 0.25 and (closest is None or dt < closest[0]):
-                closest = (dt, box)
+            dt = abs(tf - tb)
+            if dt <= 0.15 and (closest is None or dt < closest[0]):
+                closest = (dt, box, kps[idx_f] if (kps and idx_f < len(kps)) else None)
         if closest is None:
             continue
         x0, y0, x1, y1 = [float(v) for v in closest[1][:4]]
+        box_h = max(1.0, y1 - y0)
         px = 0.5 * (x0 + x1)
-        py = y0 + 0.35 * (y1 - y0)
+        py = y0 + 0.35 * box_h
         dist = ((bx - px) ** 2 + (by - py) ** 2) ** 0.5
+        kp_i = closest[2]
+        if kp_i is not None and len(kp_i) > 10:
+            for w_idx in (9, 10):
+                if len(kp_i[w_idx]) >= 3 and float(kp_i[w_idx][2]) > 0.3:
+                    wd = ((bx - float(kp_i[w_idx][0])) ** 2 + (by - float(kp_i[w_idx][1])) ** 2) ** 0.5
+                    if wd < dist:
+                        dist = wd
+        cap_i = min(float(max_dist), max(120.0, 0.95 * box_h))
         if dist < best_dist:
             best_dist = dist
             best_who = int(who)
-    if best_who is not None and best_dist <= float(max_dist):
+            best_cap = cap_i
+    if best_who is not None and best_dist <= best_cap:
         return best_who
     return -1
 
 
-def has_continuous_early_play(spans, eng_serve_t, serve_t, max_gap_s=1.5):
+def has_continuous_early_play(spans, eng_serve_t, serve_t, max_gap_s=1.2):
     """Return True ONLY when a ball flight before `serve_t` represents continuous rally play rather than
-    isolated pre-serve ball bounces while walking to the baseline (Step AH34: 18.15-19.22 and 21.15-21.45
-    followed by >1.5 s pauses before real serve 23.5). Pure."""
+    isolated pre-serve ball bounces while walking to the baseline (Step AH34/AH36: isolated bounces with
+    >1.2 s pauses before real serve). Pure."""
     if not spans:
         return False
     ordered = sorted((float(a), float(b)) for a, b in spans if float(b) > float(a))
@@ -528,12 +603,24 @@ def main():
         if not sl:      # no rally in the sound: fall back to a proven engine point if one lives in this clip
             if eng_pt:
                 serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                chain_s = first_rally_chain_start(spans, a, dead)
+                if chain_s is not None and chain_s > serve + 0.8 and chain_s <= dead - 2.0:
+                    print(f'c{n}: serve from first rally flight chain at {chain_s} (engine said {serve})')
+                    serve = chain_s; ball_verified_serve = True
+                    last = round(max(serve + 0.5, last), 2)
+                    r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
                 print(f'c{n}: short/quiet proven point anchored to engine ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
             else:
                 print(f'c{n} has no rally: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
         else:
             serve, last = sl
             serve = after_idle(spans, serve, last)
+            rally_hi = max(last, float(eng_pt['dead_t']) if eng_pt else last)
+            chain_s = first_rally_chain_start(spans, a, rally_hi)
+            if chain_s is not None and chain_s > serve + 0.8 and chain_s <= rally_hi - 2.0:
+                print(f'c{n}: serve from first rally flight chain at {chain_s} (sound said {serve})')
+                serve = chain_s
+                ball_verified_serve = True
             if os.path.exists(trf):
                 # a serve from the camera end well after the sound's first hit: what came before it was not play (25 November
                 # 2026: 10 s of a ball fetched from the back glass and juggled, which the phone hears as hits and the ball
@@ -546,20 +633,26 @@ def main():
             if len(r) < 2 or last - serve < 2.0:
                 if eng_pt:
                     serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                    chain_s2 = first_rally_chain_start(spans, a, dead)
+                    if chain_s2 is not None and chain_s2 > serve + 0.8 and chain_s2 <= dead - 2.0:
+                        print(f'c{n}: serve from first rally flight chain at {chain_s2} (engine said {serve})')
+                        serve = chain_s2; ball_verified_serve = True
+                        last = round(max(serve + 0.5, last), 2)
+                        r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
                     print(f'c{n}: short proven point anchored to engine ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
                 else:
                     print(f'c{n} has no rally after the wait: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue
-            elif eng_pt and eng_pt.get('set_point') and abs(serve - eng_pt['serve_t']) > 2.5:
+            elif eng_pt and eng_pt.get('set_point') and not ball_verified_serve and abs(serve - eng_pt['serve_t']) > 2.5:
                 serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
                 print(f'c{n}: set-winning point anchored to engine ({serve}-{dead})')
             else:
                 dead = round(min(last + 0.75, b - 0.3), 2)
-                if eng_pt and (eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
-                    # AH33/AH34 item 2: when after_idle / pose_serve advanced serve past pre-serve chatter or isolated
-                    # ball bounces (e.g. 18.15-19.22, 21.15-21.45 before serve 23.5) with NO continuous early rally
-                    # play, never drag serve backward into dead walk-up time; only extend dead_t!
-                    early_ball = has_continuous_early_play(spans, eng_pt['serve_t'], serve)
-                    if serve > eng_pt['serve_t'] + 1.0 and spans is not None and not early_ball:
+                if eng_pt and (ball_verified_serve or eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
+                    # AH33/AH34/AH36 item 2: when first_rally_chain_start / after_idle / pose_serve advanced serve past
+                    # pre-serve walk-up or isolated ball bounces with NO continuous early rally play, never drag serve
+                    # backward into dead walk-up time; only extend dead_t!
+                    early_ball = False if ball_verified_serve else has_continuous_early_play(spans, eng_pt['serve_t'], serve)
+                    if (ball_verified_serve or (serve > eng_pt['serve_t'] + 0.8 and spans is not None)) and not early_ball:
                         ball_verified_serve = True
                         if eng_pt['dead_t'] > dead + 0.5:
                             dead = round(min(b - 0.3, float(eng_pt['dead_t'])), 2)

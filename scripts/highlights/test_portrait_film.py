@@ -58,11 +58,20 @@ def _test_ball_hit_player():
     check(fp.ball_hit_player(tr, fl, 30.0, 0.0, [2, 3], 3.0) == 3, 'must pick actual hitting partner 3, never running partner 2')
     fl_far = [{'pts': [[90, 960, 200, 6, 50]]}]
     check(fp.ball_hit_player(tr, fl_far, 30.0, 0.0, [2, 3], 3.0) == -1, 'far-court ball must return -1 so no near player steals replay')
+    # Mid-flight ball passing past a running player (AH36 Clip 5) is NOT a flight endpoint -> must return -1.
+    fl_mid = [{'f0': 60, 'f1': 120, 'travel': 400.0, 'pts': [[60, 200, 620, 6, 50], [75, 280, 620, 6, 50], [90, 360, 620, 6, 50], [105, 440, 620, 6, 50], [120, 520, 620, 6, 50]]}]
+    check(fp.ball_hit_player(tr, fl_mid, 30.0, 0.0, [2, 3], 3.0) == -1, 'mid-flight pass must not count as racket contact')
+    # Real racket contact at a flight endpoint (f0=88) near player 3 -> returns 3.
+    fl_hit = [{'f0': 88, 'f1': 115, 'travel': 320.0, 'pts': [[88, 1350, 620, 6, 50], [95, 1280, 540, 6, 50], [105, 1180, 440, 6, 50], [115, 1080, 360, 6, 50]]}]
+    check(fp.ball_hit_player(tr, fl_hit, 30.0, 0.0, [2, 3], 3.0) == 3, 'flight endpoint near player 3 must return 3')
     check(fp.ball_hit_player(tr, [], 30.0, 0.0, [2, 3], 3.0) is None, 'empty flights returns None')
-    # AH34 Clip 2 pre-serve bounces (18.15-19.22, 21.15-21.45) with >1.5s gaps before serve 23.5 must return False,
-    # whereas genuine continuous early rally play (19.5-20.8 -> 21.6-23.2 -> 23.8-25.0) must return True.
+    # AH34/AH36 pre-serve bounces (1.5-1.9 s gaps) skipped by first_rally_chain_start and has_continuous_early_play.
     check(fp.has_continuous_early_play([(18.15, 19.22), (21.15, 21.45), (23.6, 25.0)], 19.32, 23.5) is False, 'isolated pre-serve bounces are not early play')
     check(fp.has_continuous_early_play([(19.5, 20.8), (21.6, 23.2), (23.8, 25.0)], 19.32, 23.5) is True, 'continuous early rally flights must return True')
+    # AH36 Clip 3: bounces at 79.3, 80.5-81.6, 83.5 (gaps >1.2 s), then continuous rally chain starting at 85.29.
+    c3_spans = [(79.3, 79.5), (80.5, 81.6), (83.5, 83.9), (85.29, 86.4), (87.1, 88.5), (89.0, 91.2)]
+    check(fp.first_rally_chain_start(c3_spans, 78.0, 97.9) == 85.29, 'must start at first continuous rally chain 85.29')
+    check(fp.first_rally_chain_start([(1.0, 1.5), (4.0, 4.4)], 0.0, 10.0) is None, 'short isolated bounces return None')
 
 _test_ball_hit_player()
 
