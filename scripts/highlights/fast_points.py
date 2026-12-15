@@ -257,25 +257,49 @@ def first_rally_chain_start(
                 anchor = ch_a
             if anchor is not None:
                 break
+        late_chain_fallback = False
+        if anchor is None:
+            # AH49 c2 fix: when court.json NET_FOOT_Y is slightly low so the first net-crossing flight occurs late
+            # in a continuous rally (e.g. c2 99.80 at the end of 80.05..100.70), anchor on that crossing inside any
+            # continuous all-flight chain (>= min_dur, >= 1 net cross, >= 3 shots) and walk back to its serve shot.
+            chains = []
+            c_cur = [ordered[0]]
+            c_end = ordered[0][1]
+            for r in ordered[1:]:
+                if r[0] - c_end <= float(cross_gap):
+                    c_cur.append(r)
+                    if r[1] > c_end:
+                        c_end = r[1]
+                else:
+                    chains.append((c_cur, c_end))
+                    c_cur = [r]
+                    c_end = r[1]
+            chains.append((c_cur, c_end))
+            for ch, ch_end in chains:
+                if (ch_end - ch[0][0]) >= float(min_dur) and any(x[2] for x in ch) and sum(1 for x in ch if x[3]) >= 3:
+                    anchor = next(x[0] for x in ch if x[2])
+                    ordered = ch
+                    late_chain_fallback = True
+                    break
         if anchor is None:
             return None
         # Walk BACKWARD from the net-crossing anchor through continuous ball flights (<= cross_gap),
-        # bridging across up to 2 intermediate non-shot return flights (e.g. c3 116.15/116.58) while committing
-        # `cur_start` ONLY onto `is_shot` / `is_serve_shot` flights, and stopping immediately at the first
-        # high-body serve shot (allowing <= 0.25 s overlapping duplicates).
+        # bridging across intermediate non-shot return flights while committing `cur_start` ONLY onto
+        # `is_shot` / `is_serve_shot` flights, and stopping immediately at the first high-body serve shot.
         shot_flights = [(s0, s1, srv_shot) for s0, s1, _, shot, srv_shot in ordered if shot]
         cur_start = anchor
         walk_t = anchor
         non_shot_hops = 0
+        max_non_shot_hops = 8 if late_chain_fallback else 2
         stopped_at_serve_shot = False
         while True:
             prev = None
-            # Prefer an is_shot flight within cross_gap first; otherwise allow up to 2 non-shot bridge hops.
+            # Prefer an is_shot flight within cross_gap first; otherwise bridge across non-shot flights.
             for s0, s1, _, shot, srv_shot in reversed(ordered):
                 if shot and s0 < walk_t and s1 >= walk_t - float(cross_gap):
                     prev = (s0, s1, True, srv_shot)
                     break
-            if prev is None and non_shot_hops < 2:
+            if prev is None and non_shot_hops < max_non_shot_hops:
                 for s0, s1, _, shot, srv_shot in reversed(ordered):
                     if not shot and s0 < walk_t and s1 >= walk_t - float(cross_gap):
                         prev = (s0, s1, False, False)
