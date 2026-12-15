@@ -119,15 +119,14 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
 
 
 def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
-    """Ball flights with court-shot & net-crossing geometry: [(start_s, end_s, crosses_net, is_shot, travel_px), ...].
+    """Ball flights with court-shot & net-crossing geometry:
+    `[(start_s, end_s, crosses_net, is_shot, is_serve_shot, travel_px), ...]`.
 
     - `crosses_net`: endpoints on opposite sides of `net_y`, `travel >= 120 px`, `dur >= 0.19 s`.
-    - `is_shot`: a real court shot — either:
-        (a) `crosses_net`,
-        (b) clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
-        (c) high-body near-court serve/shot starting inside the server's box (`body > 0.70`, `dur >= 0.19 s`,
-            `travel >= 200 px`, and `|dx| >= 175 px` or moving toward the net `y_end <= y_start - 80 px`).
-      Excludes stationary pre-serve bounces (`body ~ 1.0`, `|dx| <= 165 px`, `travel < 200 px`). Returns None if absent."""
+    - `is_serve_shot`: high-body near-court serve shot starting inside the server's box (`body > 0.70`,
+      `dur >= 0.19 s`, `travel >= 200 px`, and `|dx| >= 175 px` or moving toward the net `y_end <= y_start - 80 px`).
+    - `is_shot`: `crosses_net`, clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
+      `is_serve_shot`. Excludes stationary pre-serve bounces (`body ~ 1.0`, `|dx| <= 165 px`, `travel < 200 px`)."""
     if not os.path.exists(path):
         return None
     d = np.load(path, allow_pickle=True)
@@ -157,9 +156,9 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
         toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
         clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
-        near_serve_shot = (dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net))
-        is_shot = bool(crosses or clean_court_shot or near_serve_shot)
-        out.append((s0, s1, crosses, is_shot, trv))
+        is_serve_shot = bool(body > 0.70 and dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net))
+        is_shot = bool(crosses or clean_court_shot or is_serve_shot)
+        out.append((s0, s1, crosses, is_shot, is_serve_shot, trv))
     out.sort(key=lambda r: (r[0], r[1]))
     return out
 
@@ -203,15 +202,15 @@ def first_rally_chain_start(
     """Start time of the first real rally ball-flight chain inside `[a, last]`.
 
     Accepts:
-      - 5-tuples `(s0, s1, crosses_net, is_shot, travel)` or 3+/4-tuples `(s0, s1, crosses_net, ...)` from
-        `ball_flight_records`:
+      - 6-tuples `(s0, s1, crosses_net, is_shot, is_serve_shot, travel)` (or legacy 3/4/5-tuples):
           1. Anchors on the first net-crossing rally chain (`>= min_dur`, `>= 2` net-crossing or `>= 3` flights,
              gaps `<= cross_gap` = 2.2 s) so pure pre-serve bounce clusters never start a rally.
-          2. Walks BACKWARD from that anchor through any earlier `is_shot` flight within `cross_gap` (2.2 s) of
-             the chain start — recovering serves whose ball is lost against the far glass before crossing `net_y`
-             (AH38 Clips 1, 3, 4, 5, 6) while stopping cleanly before same-side vertical bounces (`is_shot=False`).
-          3. When `base_serve` is given (audio/engine serve), refuses to push `serve` more than `+1.0 s` later than
-             `base_serve` unless a `>= 1.5 s` shot-free pause separates `base_serve` from the chain start (AH38 Clip 6).
+          2. Walks BACKWARD from that anchor through earlier `is_shot` flights within `cross_gap` (2.2 s) of the
+             chain start, and STOPS at the first high-body serve shot (`is_serve_shot=True`, allowing overlapping
+             duplicate serve tracks within `0.25 s`) because the serve is the first shot of the point (AH40 Option 1:
+             stops at c3 109.94 and c4 139.77 without walking back to pre-serve ball passes 108.38 / 137.70!).
+          3. When `base_serve` is given and walk-back did NOT stop on a serve shot, refuses to push `serve` more than
+             `+1.0 s` later than `base_serve` unless a `>= 1.5 s` shot-free pause separates them (AH38 Clip 6).
       - plain 2-tuples `(s0, s1)`: legacy continuous flight chain with `max_gap` and `min_dur`.
     Returns `round(chain_start, 2)` or `None`. Pure."""
     if not spans:
@@ -224,16 +223,16 @@ def first_rally_chain_start(
             if s1 <= s0 or s1 <= float(a) or s0 >= float(last) + 1.5:
                 continue
             cr = bool(r[2])
-            # 5-tuple carries explicit `is_shot` at index 3; legacy 3/4-tuples treat `crosses_net` as `is_shot`.
             shot = bool(r[3]) if n_cols >= 5 else cr
-            ordered.append((s0, s1, cr, shot))
+            srv_shot = bool(r[4]) if n_cols >= 6 else False
+            ordered.append((s0, s1, cr, shot, srv_shot))
         ordered.sort(key=lambda x: (x[0], x[1]))
         if not ordered:
             return None
         anchor = None
         ch_a = ch_b = None
         n_fl = n_cross = 0
-        for s0, s1, cr, _ in ordered:
+        for s0, s1, cr, _, _ in ordered:
             if ch_a is None:
                 if not cr:
                     continue
@@ -257,19 +256,30 @@ def first_rally_chain_start(
             anchor = ch_a
         if anchor is None:
             return None
-        # Walk BACKWARD from the net-crossing anchor through continuous court shots (<= cross_gap), stopping at bounces.
-        shot_flights = [(s0, s1) for s0, s1, _, shot in ordered if shot]
+        # Walk BACKWARD from the net-crossing anchor through continuous court shots (<= cross_gap),
+        # stopping immediately once we reach a high-body serve shot (allowing <= 0.25 s overlapping duplicates).
+        shot_flights = [(s0, s1, srv_shot) for s0, s1, _, shot, srv_shot in ordered if shot]
         cur_start = anchor
-        changed = True
-        while changed:
-            changed = False
-            for s0, s1 in reversed(shot_flights):
+        stopped_at_serve_shot = False
+        while True:
+            prev = None
+            for s0, s1, srv_shot in reversed(shot_flights):
                 if s0 < cur_start and s1 >= cur_start - float(cross_gap):
-                    cur_start = s0
-                    changed = True
-        # Never push serve > 1.0 s later than base_serve unless a >= 1.5 s shot-free pause separates them.
-        if base_serve is not None and cur_start > float(base_serve) + 1.0:
-            if not _has_pre_serve_pause(shot_flights, base_serve, cur_start, pause_s=1.5):
+                    prev = (s0, s1, srv_shot)
+                    break
+            if prev is None:
+                break
+            cur_start = prev[0]
+            if prev[2]:
+                # Absorb any simultaneous duplicate serve track starting within 0.25 s (e.g. c0 14.38 & 14.41), then stop!
+                for s0, _, srv_shot in shot_flights:
+                    if srv_shot and cur_start - 0.25 <= s0 < cur_start:
+                        cur_start = s0
+                stopped_at_serve_shot = True
+                break
+        # Never push serve > 1.0 s later than base_serve unless we landed on a serve shot or a >= 1.5 s pause exists.
+        if not stopped_at_serve_shot and base_serve is not None and cur_start > float(base_serve) + 1.0:
+            if not _has_pre_serve_pause([(s0, s1) for s0, s1, _ in shot_flights], base_serve, cur_start, pause_s=1.5):
                 return round(float(base_serve), 2)
         return round(cur_start, 2)
 
