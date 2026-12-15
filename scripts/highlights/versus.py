@@ -164,8 +164,8 @@ def panel(poly, colour, phase):
     mask, dm = sheet((W, H), 'L', 0); dm.polygon(poly, fill=255); im.paste(st, (0, 0), Image.composite(st.split()[3], Image.new('L', im.size, 0), mask))
     return im
 VS_IMG = words('VS', VS_SIZE, WHITE, INK, off=VS_SIZE // 16)
-GO = plate('GAME ON', LIME, INK, 190 if not TALL else 112, pad=44 if not TALL else 30, skew=30)
-GO_AT = VS_AT if not TALL else (VS_AT[0], VS_AT[1] + 22)      # vertical: it must not cover the name plates above it
+GO = plate('GAME ON', LIME, INK, 96 if not TALL else 112, pad=30, skew=24 if not TALL else 30)
+GO_AT = (W // 2, 205) if not TALL else (VS_AT[0], VS_AT[1] + 22)      # wide: above the faces and below team titles; vertical: below Team A plates
 T_A = fit_words(title_a.upper(), 104, MAXW, WHITE, INK); T_B = fit_words(title_b.upper(), 104, MAXW, WHITE, INK)
 _score_text = 'MATCH HIGHLIGHTS' if os.environ.get('NO_SCORE_SPOILER') == '1' else MT['score'].replace('   ', '  ·  ')
 _sc_size = 84 if not TALL else (54 if len(_score_text) > 10 else 66)

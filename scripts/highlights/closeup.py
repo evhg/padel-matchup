@@ -96,6 +96,9 @@ def framed(tr, who, t0, t1, zoom=None):
     cw, ch = window(zoom); n = max(int(np.ceil((t1 - t0) * FPS)), 1); off = int(round((t0 - tr['t0']) * FPS))
     c, _ = centres(tr, who, off, n)
     inside, hs = 0, []
+    tail_start = max(0, int(n * 0.65))
+    tail_n = max(1, n - tail_start)
+    tail_in = 0
     for k in range(n):
         b = track_at(tr, k + off).get(who)
         if b is None: continue
@@ -103,10 +106,13 @@ def framed(tr, who, t0, t1, zoom=None):
         sx0, sx1 = x0 + cw * (1 - SHOWN) / 2, x0 + cw * (1 + SHOWN) / 2
         area = max((b[2] - b[0]) * (b[3] - b[1]), 1.0)
         ix = max(0.0, min(b[2], sx1) - max(b[0], sx0)); iy = max(0.0, min(b[3], y0 + ch) - max(b[1], y0))
-        if ix * iy / area >= INSIDE: inside += 1
+        if ix * iy / area >= INSIDE:
+            inside += 1
+            if k >= tail_start:
+                tail_in += 1
         hs.append((b[3] - b[1]) / ch)
-    share = inside / n; tall = float(np.median(hs)) if hs else 0.0
-    return {'share': round(share, 2), 'tall': round(tall, 2), 'ok': share >= SHARE and tall >= TALL, 'zoom': round(zoom, 2)}
+    share = inside / n; tall = float(np.median(hs)) if hs else 0.0; tail = tail_in / tail_n
+    return {'share': round(share, 2), 'tail': round(tail, 2), 'tall': round(tall, 2), 'ok': share >= SHARE and tall >= TALL, 'zoom': round(zoom, 2)}
 
 
 def _test():

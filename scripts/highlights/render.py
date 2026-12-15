@@ -360,6 +360,15 @@ elif seg['kind'] == 'replay':
             if len(shifts) >= 5:
                 shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
             c[:, 0] = c[:, 0] + shifts
+        # Guarantee the focus player stays inside the visible 1200/1920 tall stage even during fast lunges.
+        focus_id = seg.get('focus')
+        if tr and focus_id is not None:
+            keep_r = cw * 0.14
+            for qi in range(len(c)):
+                bf_p = track_at(tr, qi + off).get(focus_id)
+                if bf_p is not None:
+                    px_f = 0.5 * (float(bf_p[0]) + float(bf_p[2]))
+                    c[qi][0] = float(np.clip(c[qi][0], px_f - keep_r, px_f + keep_r))
     def origin(cc, r=1):
         """The top left corner of the window around a centre. r: the pixels of the source for one design unit."""
         return int(np.clip((cc[0] - cw / 2) * r, 0, (W - cw) * r)), int(np.clip((cc[1] - ch / 2) * r, 0, (H - ch) * r))
@@ -374,7 +383,7 @@ elif seg['kind'] == 'replay':
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
     key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
-    if TALL: key += ['tall-bias-v2']
+    if TALL: key += ['tall-bias-v3']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']
