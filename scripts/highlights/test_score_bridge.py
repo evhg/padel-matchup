@@ -725,6 +725,23 @@ tier_anc = _hon.tiers(['4-2'], None, engine=eng_anc, rows=sb.build_score_rows(en
 check(400.0 in tier_anc['proven_games'], f'spoken game_call anchor must prove G4 cumulative games: {tier_anc}')
 check(200.0 not in tier_anc['proven_games'] and 500.0 not in tier_anc['proven_games'], f'unsure games stay excluded: {tier_anc}')
 
+# 35. AH47 _load_court_homography: finds parent sibling ../match/court-H.json on variant dirs (v8d/) and falls back to court.json 4-corner fit!
+with tempfile.TemporaryDirectory() as td_h:
+    var_m = os.path.join(td_h, 'v8d', 'match')
+    par_m = os.path.join(td_h, 'match')
+    os.makedirs(var_m)
+    os.makedirs(par_m)
+    # 35a. court.json 4-corner fallback works when no court-H.json exists anywhere
+    with open(os.path.join(var_m, 'court.json'), 'w') as fh:
+        json.dump({'FAR_L0': 735, 'FAR_R0': 1180, 'FAR_TOP_Y': 500, 'POST_L': 510, 'POST_R': 1404, 'NET_FOOT_Y': 570}, fh)
+    H_c, src_c = sb._load_court_homography(var_m)
+    check(H_c is not None and src_c == 'court.json', (H_c, src_c))
+    # 35b. parent sibling ../match/court-H.json takes precedence over court.json fallback
+    with open(os.path.join(par_m, 'court-H.json'), 'w') as fh:
+        json.dump({'H_img_to_court': H_c}, fh)
+    H_p, src_p = sb._load_court_homography(var_m)
+    check(H_p is not None and src_p == 'parent/court-H.json', (H_p, src_p))
+
 print('ok', CHECKS, 'checks')
 
 

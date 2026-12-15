@@ -459,11 +459,13 @@ def _bin_track_samples(pts, bin_s=0.20):
 def _court_rmse_m(match_dir, default_rmse_m=0.18):
     """Estimate court-floor homography RMSE (metres) from `court-find.json` pixel RMS when available.
 
+    Checks `match_dir/court-find.json` and parent variant sibling `../match/court-find.json`.
     `court_find.py` writes pixel RMS under `checks.rms` (also checks top-level `rms` and `court.rms`).
     At 1920x1080 behind the near back glass, 1 px averages ~0.045 m across near/far court; clamps cleanly
     to `[0.06, 0.80] m` so sharp fits (RMS 2.0 px -> 0.09 m) pass honestly and poor fits fail the 10% gate. Pure.
     """
-    rep = _read_json(os.path.join(match_dir, 'court-find.json'))
+    parent_match = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(match_dir))), 'match')
+    rep = _read_json(os.path.join(match_dir, 'court-find.json')) or _read_json(os.path.join(parent_match, 'court-find.json'))
     if not isinstance(rep, dict):
         return float(default_rmse_m)
     rms = rep.get('rms')
@@ -480,16 +482,73 @@ def _court_rmse_m(match_dir, default_rmse_m=0.18):
     return round(max(0.06, min(0.80, r * 0.045)), 3)
 
 
-def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
-    """Compute per-player active-rally net-zone % and peak burst speed from `court-H.json` + `tracks/c*.json`.
+def _load_court_homography(match_dir):
+    """Load 3x3 image-pixel -> court-metre homography for `match_dir` (checking variant sibling & `court.json`).
+
+    Search order:
+      1. `match_dir/court-H.json`
+      2. `match_dir/court-find.json`
+      3. Parent sibling `<work>/../match/court-H.json` and `court-find.json` (for variant folders like `v8d/`)
+      4. Direct 4-corner fit from `match_dir/court.json` (`FAR_L0, FAR_R0, FAR_TOP_Y, POST_L, POST_R, NET_FOOT_Y`)
+         via `movement.fit_homography`, validated so the net midpoint projects near `(5.0, 10.0)`.
+    Returns `(H, source_label)` or `(None, None)`. Pure.
+    """
+    import movement as mv
+    parent_match = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(match_dir))), 'match')
+    candidates = [
+        (os.path.join(match_dir, 'court-H.json'), 'court-H.json'),
+        (os.path.join(match_dir, 'court-find.json'), 'court-find.json'),
+    ]
+    if os.path.abspath(parent_match) != os.path.abspath(match_dir):
+        candidates.extend([
+            (os.path.join(parent_match, 'court-H.json'), 'parent/court-H.json'),
+            (os.path.join(parent_match, 'court-find.json'), 'parent/court-find.json'),
+        ])
+    for path, label in candidates:
+        h_doc = _read_json(path)
+        H = _ensure_img_to_court_H(h_doc)
+        if H and len(H) == 3:
+            return H, label
+
+    # Fallback: synthesize exact floor homography from court.json's 4 calibrated floor landmarks
+    c_doc = _read_json(os.path.join(match_dir, 'court.json')) or _read_json(os.path.join(parent_match, 'court.json'))
+    if isinstance(c_doc, dict):
+        need = ('FAR_L0', 'FAR_R0', 'FAR_TOP_Y', 'POST_L', 'POST_R', 'NET_FOOT_Y')
+        if all(k in c_doc for k in need):
+            try:
+                src_pts = [
+                    (float(c_doc['FAR_L0']), float(c_doc['FAR_TOP_Y'])),
+                    (float(c_doc['FAR_R0']), float(c_doc['FAR_TOP_Y'])),
+                    (float(c_doc['POST_L']), float(c_doc['NET_FOOT_Y'])),
+                    (float(c_doc['POST_R']), float(c_doc['NET_FOOT_Y'])),
+                ]
+                dst_pts = [
+                    (0.0, 0.0),
+                    (mv.COURT_W_M, 0.0),
+                    (0.0, mv.COURT_L_M * 0.5),
+                    (mv.COURT_W_M, mv.COURT_L_M * 0.5),
+                ]
+                # Also anchor near side-wall intersections at WALL_OUT_Y when SIDE_SLOPE is calibrated
+                H = mv.fit_homography(src_pts, dst_pts)
+                mid_u = 0.5 * (float(c_doc['POST_L']) + float(c_doc['POST_R']))
+                mid_v = float(c_doc['NET_FOOT_Y'])
+                chk = mv.project_point(H, mid_u, mid_v)
+                if chk and abs(chk[0] - 5.0) < 0.5 and abs(chk[1] - 10.0) < 0.5:
+                    return H, 'court.json'
+            except Exception:
+                pass
+    return None, None
+
+
+def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
+    """Compute per-player active-rally net-zone %, distance, and peak burst speed from court homography + `tracks/c*.json`.
 
     Strictly returns stats ONLY for players with >= `min_active_s` tracked rally time and `within_honesty_gate`
     (margin <= 0.10 via `movement.player_movement_stats`). Pure stdlib + `movement.py`.
     """
     import movement as mv
 
-    h_doc = _read_json(os.path.join(match_dir, 'court-H.json'))
-    H = _ensure_img_to_court_H(h_doc)
+    H, _ = _load_court_homography(match_dir)
     if not H or len(H) != 3:
         return {}
     tracks_dir = os.path.join(match_dir, 'tracks')
@@ -545,7 +604,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=15.0):
 
 
 def _compute_hardest_shot(match_dir, match_doc=None):
-    """Estimate the fastest verified individual near-side flat shot from 60 fps `ball/c*.npz` + `court-H.json` + `tracks/c*.json`.
+    """Estimate the fastest verified individual near-side flat shot from 60 fps `ball/c*.npz` + court homography + `tracks/c*.json`.
 
     Strict <= 10% honesty gate (`movement.estimate_shot_speed_kmh`):
       - Measures ONLY low-to-mid near-side drives/serves moving forward toward the net (`y_m` decreasing from
@@ -562,8 +621,7 @@ def _compute_hardest_shot(match_dir, match_doc=None):
     except ImportError:
         return None
 
-    h_doc = _read_json(os.path.join(match_dir, 'court-H.json'))
-    H = _ensure_img_to_court_H(h_doc)
+    H, _ = _load_court_homography(match_dir)
     if not H or len(H) != 3:
         return None
     ball_dir = os.path.join(match_dir, 'ball')
@@ -845,7 +903,7 @@ def build_proven_stats_card(
 
     valid_mv = [
         (name, st) for name, st in (movement_stats or {}).items()
-        if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 15.0
+        if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 10.0
     ]
 
     # Build prioritized relevant individual "best-of" superlatives ONLY: (val, label, player_name, team).

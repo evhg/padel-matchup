@@ -95,6 +95,20 @@ w_zz = tf.window(players_zz, ball_zz, fps=30.0, view=810, ball_first=True, serve
 check(np.max(np.abs(np.diff(w_zz[:60]))) < 1e-6, f'pre-serve stays rock-still: drift={np.max(np.abs(np.diff(w_zz[:60])))}')
 spd_zz = np.abs(np.diff(w_zz)) * 30.0
 check(float(spd_zz.max()) <= tf.URGENT_SPEED + 25.0, f'pan speed must stay velocity-capped: max={spd_zz.max():.1f} px/s')
+# AH47 c0/c3 fix: stray pre-serve glass detection (x=60, 0.3s before serve) must NEVER pull pre-serve framing onto empty side glass!
+n_s2 = 120
+ball_stray = np.full(n_s2, np.nan)
+ball_stray[24:28] = 60.0                          # stray reflection on left glass before serve (frame 36)
+ball_stray[36:56] = np.linspace(380.0, 1200.0, 20)  # real serve launch from near-left server (x=380)
+w_s2 = tf.window([960.0] * n_s2, ball_stray, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[380.0, 1300.0])
+check(w_s2[0] + 150.0 <= 380.0 <= w_s2[0] + 660.0, f'server at x=380 must be cleanly framed with open court ahead (not empty glass): VX={w_s2[0]}')
+check(w_s2[0] > 40.0, f'inward bias must avoid wasting left side on empty glass: VX={w_s2[0]}')
+# AH47 full-bleed 9:16 crop (view=608) + predictive lookahead keeps fast cross-court ball inside frame
+ball_fast = np.full(120, np.nan)
+ball_fast[20:45] = np.linspace(300.0, 1650.0, 25)
+w_608 = tf.window([960.0] * 120, ball_fast, fps=30.0, view=608, ball_first=True, serve_frame=20, serve_players=[300.0, 1400.0])
+check(w_608.min() >= 0 and w_608.max() <= tf.W - 608, 'view=608 stays strictly inside 1920 bounds')
+check(w_608[20] <= 300.0 <= w_608[20] + 608.0 and w_608[44] <= 1650.0 <= w_608[44] + 608.0, f'view=608 frames serve and cross-court landing: {w_608[20]}, {w_608[44]}')
 print('ok', CHECKS, 'checks')
 
 

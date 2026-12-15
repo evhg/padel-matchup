@@ -128,7 +128,26 @@ def encode_args(tall):
     return ['-vf', f'scale={size}:flags=lanczos', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
 
 
-def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start=''):
+def infer_music_params(music_file, bpm=None, drop=None, bars=None, section=None):
+    """Resolve soundtrack BPM/DROP/BARS/SECTION defaults by track name, letting explicit overrides win.
+
+    Fixes AH46 music-drop mismatch: `kicksmash-music-bounce.mp3` drops at 4.385 s (100 BPM, 10 bars, loop)
+    whereas `Rebellious Way` drops at 65.04 s (125 BPM, 8 bars, 8-bar sections). Pure.
+    """
+    base = os.path.basename(str(music_file or '')).lower()
+    if 'bounce' in base:
+        d_bpm, d_drop, d_bars, d_sec = '100', '4.385', '10', '0'
+    else:
+        d_bpm, d_drop, d_bars, d_sec = '125.0', '65.04', '8', '8'
+    return {
+        'bpm': str(d_bpm if bpm is None else bpm),
+        'drop': str(d_drop if drop is None else drop),
+        'bars': str(d_bars if bars is None else bars),
+        'section': str(d_sec if section is None else section),
+    }
+
+
+def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall_view=None, tall_fill=None):
     """Environment dict for reel_points.py / render.py / scorebox.py on a local machine. Pure."""
     match_dir = os.path.join(work_dir, 'match')
     env = dict(os.environ)
@@ -150,9 +169,15 @@ def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start=''):
     if tall:
         env['TALL'] = '1'
         env['TALL_FOLLOW'] = '1'
+        if tall_view is not None:
+            env['TALL_VIEW'] = str(int(tall_view))
+        if tall_fill:
+            env['TALL_FILL'] = str(tall_fill)
     else:
         env.pop('TALL', None)
         env.pop('TALL_FOLLOW', None)
+        env.pop('TALL_VIEW', None)
+        env.pop('TALL_FILL', None)
     return env
 
 
@@ -250,16 +275,18 @@ def run_local_finish(
     work_dir,
     layouts=('wide', 'tall'),
     music_file=None,
-    bpm='125.0',
-    drop='65.04',
-    bars='8',
-    section='8',
+    bpm=None,
+    drop=None,
+    bars=None,
+    section=None,
     crowd_dir=None,
     endcard=None,
     clock_start=None,
     scale=None,
     include_numbers=None,
     make_share=False,
+    tall_view=None,
+    tall_fill=None,
 ):
     """Run Steps 4-5 locally on `work_dir` with zero Modal compute and $0 API spend."""
     work_dir = os.path.abspath(work_dir)
@@ -360,6 +387,7 @@ def run_local_finish(
     # Step 5: render & finish each requested layout locally
     import share as share_mod
     sets_arg = os.path.join(match_dir, 'score-sets.json') if os.path.isfile(os.path.join(match_dir, 'score-sets.json')) else '-'
+    mparams = infer_music_params(music_file, bpm=bpm, drop=drop, bars=bars, section=section)
 
     cleanup_stale_tempdirs()
     with _SignalSafeTempDir(prefix=TEMP_PREFIX) as tmpdir:
@@ -368,7 +396,15 @@ def run_local_finish(
             layout_work = os.path.join(match_dir, 'reel-tall' if tall else 'reel')
             os.makedirs(layout_work, exist_ok=True)
             _clean_old_score_pngs(layout_work)
-            env = build_layout_env(work_dir, tall=tall, scale=scale, endcard=endcard, clock_start=clock_iso)
+            env = build_layout_env(
+                work_dir,
+                tall=tall,
+                scale=scale,
+                endcard=endcard,
+                clock_start=clock_iso,
+                tall_view=tall_view,
+                tall_fill=tall_fill,
+            )
             steps = {}
 
             join_mp4 = os.path.join(tmpdir, f'{layout}-join.mp4')
@@ -403,13 +439,23 @@ def run_local_finish(
             )
             src = box_mp4
 
+            music_rep = None
             if music_file and os.path.isfile(music_file):
                 mus_mp4 = os.path.join(tmpdir, f'{layout}-music.mp4')
-                menv = dict(env, BPM=str(bpm), DROP=str(drop), BARS=str(bars), SECTION=str(section))
+                menv = dict(
+                    env,
+                    BPM=mparams['bpm'],
+                    DROP=mparams['drop'],
+                    BARS=mparams['bars'],
+                    SECTION=mparams['section'],
+                )
                 steps['music'], _ = _run(
                     [sys.executable, os.path.join(HERE, 'music.py'), src, layout_work, pts_path, music_file, mus_mp4],
                     env=menv,
                 )
+                mjson = load_json(mus_mp4[:-4] + '-music.json')
+                if isinstance(mjson, dict):
+                    music_rep = dict(mjson, params=mparams)
                 src = mus_mp4
 
             enc = encode_args(tall)
@@ -427,6 +473,8 @@ def run_local_finish(
                 'steps': steps,
                 'score_pngs': sorted(f for f in os.listdir(layout_work) if f.startswith('score-') and f.endswith('.png')),
             }
+            if music_rep is not None:
+                layout_rep['music'] = music_rep
             if tall:
                 sheet_out = os.path.join(work_dir, 'sheet-tall.jpg')
                 _sheet(out_final, sheet_out)
@@ -454,15 +502,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description='Finish a Kicksmash highlight reel 100% locally (no Modal compute, $0 API).')
     ap.add_argument('--work', required=True, help='Path to local work directory containing proxy.mp4, clean4k.mp4, and match/')
     ap.add_argument('--layouts', default='wide,tall', help='Comma-separated layouts to render (default: wide,tall)')
-    ap.add_argument('--music-file', default=None, help='Path to local soundtrack mp3 (e.g. Rebellious Way)')
-    ap.add_argument('--bpm', default='125.0', help='Soundtrack BPM (default: 125.0)')
-    ap.add_argument('--drop', default='65.04', help='Soundtrack drop timestamp in seconds (default: 65.04)')
-    ap.add_argument('--bars', default='8', help='Soundtrack bars per phrase (default: 8)')
-    ap.add_argument('--section', default='8', help='Soundtrack section bars (default: 8)')
+    ap.add_argument('--music-file', default=None, help='Path to local soundtrack mp3 (auto-detects bounce vs Rebellious Way drop/BPM)')
+    ap.add_argument('--bpm', default=None, help='Soundtrack BPM override (auto-inferred from filename when omitted)')
+    ap.add_argument('--drop', default=None, help='Soundtrack drop timestamp override in seconds (auto-inferred when omitted)')
+    ap.add_argument('--bars', default=None, help='Soundtrack bars per phrase override (auto-inferred when omitted)')
+    ap.add_argument('--section', default=None, help='Soundtrack section bars override (auto-inferred when omitted)')
     ap.add_argument('--crowd-dir', default=None, help='Optional cheers directory (only used if request.json sets crowd=true)')
     ap.add_argument('--endcard', default=None, help='Optional endcard screenshot path')
     ap.add_argument('--clock-start', default=None, help='Optional ISO clock start override (defaults to request.json film_start)')
     ap.add_argument('--scale', type=int, default=None, help='Render scale override (defaults to stretches.json scale or 2)')
+    ap.add_argument('--tall-view', type=int, default=None, help='Tall crop width in 1080p cols (default 810; 608 = full-bleed 9:16 zero borders)')
+    ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: dark (default) or blur (ambient borderless)')
     ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
     args = ap.parse_args(argv)
 
@@ -479,6 +529,8 @@ def main(argv=None):
         clock_start=args.clock_start,
         scale=args.scale,
         make_share=args.make_share,
+        tall_view=args.tall_view,
+        tall_fill=args.tall_fill,
     )
     return 0
 

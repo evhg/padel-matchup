@@ -159,13 +159,85 @@ def _smooth(arr, radius):
     return np.convolve(np.pad(arr, r, mode='edge'), ker, mode='valid')
 
 
-MAX_SPEED = 560.0         # responsive smooth broadcast pan keeping ball centered (px/s in 1080p coords)
-URGENT_SPEED = 1150.0     # fast catch-up speed when a fast shot approaches the crop edge
-MAX_ACCEL = 1600.0        # smooth acceleration cap (px/s^2)
-URGENT_ACCEL = 3200.0     # fast acceleration cap near crop edge
-MIN_REV_S = 0.25          # brief anti-jitter dwell (0.25 s) without ever blocking real direction reversals
-DEAD_FRAC = 0.06          # tight anti-jitter micro-deadband (+-6% of view) so the ball stays centered & reaches corners!
-EDGE_URGENT = 160.0       # urgent margin from crop edge where fast catch-up engages
+# Reference-reel broadcast pan physics (measured on Pro Padel League vertical reference, 15 Dec 2026):
+#   - Cross-court 95th percentile speed ~105.5%/s of view width; peak whip-pan ~126.5%/s.
+#   - 95th percentile accel ~269%/s^2; peak snap ~604%/s^2.
+#   - Minimum direction reversal spacing ~0.80 s (median 1.60 s) -> zero twitchy micro-reversals.
+#   - Predictive ball lookahead (0.35 s) leads cross-court shots into the landing corner while keeping the live ball
+#     safely inside >= 16% of the frame edge.
+MAX_SPEED = 880.0         # ~108% of 810px view / s (matches reference 95th percentile 105.5%/s)
+URGENT_SPEED = 1400.0     # fast edge catch-up so 0.8s cross-court drives stay in frame even on 608 full-bleed
+MAX_ACCEL = 2200.0        # ~270% of 810px view / s^2 smooth acceleration cap
+URGENT_ACCEL = 4800.0     # urgent snap acceleration (matches reference peak 604%/s^2)
+MAX_SPEED_FRAC = 1.08     # view widths / s (matches measured 105.5%/s)
+URGENT_SPEED_FRAC = 1.75  # view widths / s for fast cross-court catch-up
+MAX_ACCEL_FRAC = 2.70     # view widths / s^2 (matches measured 269%/s^2)
+URGENT_ACCEL_FRAC = 6.00  # view widths / s^2 (matches measured 604%/s^2 peak)
+MIN_REV_S = 0.75          # reference-reel minimum reversal spacing (~0.80 s) — stops dizzying twitching
+DEAD_FRAC = 0.06          # tight micro-deadband (+-6% of view) for calm holds without losing corners
+EDGE_URGENT = 140.0       # urgent margin from crop edge where fast catch-up engages
+LOOKAHEAD_S = 0.35        # predictive lookahead along known future ball trajectory (post-match advantage)
+
+
+def _pick_serve_init_x(raw_ball, bridged_ball, has_ball, target, lock_until, fps, vw, serve_players=None):
+    """Choose rock-still pre-serve camera center x that ALWAYS keeps the server in view and avoids empty side glass.
+
+    Fixes AH46 c0/c3 empty-side-glass start:
+      1. Reads the first UNBRIDGED raw ball launch points starting near `serve_frame` (`[-0.15 s, +1.2 s]`) instead
+         of bridged pre-serve noise.
+      2. Cross-checks against tracked players near `serve_frame`: snaps onto the server near the launch point and
+         rejects stray side-glass reflections where no player stands.
+      3. Applies reference-reel inward court bias (placing a corner server ~26-32% from the edge with open court
+         ahead instead of wasting half the screen on empty side glass behind them).
+    Pure.
+    """
+    n = len(target)
+    lo_c = vw * 0.5
+    hi_c = float(W) - vw * 0.5
+    players_ok = [float(x) for x in (serve_players or []) if 40.0 <= float(x) <= float(W) - 40.0]
+
+    srv_x = None
+    if lock_until > 0:
+        s_lo = max(0, lock_until - int(round(0.15 * fps)))
+        s_hi = min(n, lock_until + int(round(1.25 * fps)))
+        raw_pts = []
+        if raw_ball is not None:
+            raw_pts = [float(raw_ball[i]) for i in range(s_lo, s_hi) if not np.isnan(raw_ball[i])]
+        if not raw_pts:
+            raw_pts = [
+                float(bridged_ball[i]) for i in range(s_lo, s_hi)
+                if bool(has_ball[i]) and not np.isnan(bridged_ball[i])
+            ]
+        if raw_pts:
+            launch_x = float(np.median(raw_pts[:min(5, len(raw_pts))]))
+            if players_ok:
+                nearest_p = min(players_ok, key=lambda px: abs(px - launch_x))
+                if abs(nearest_p - launch_x) <= 360.0:
+                    srv_x = 0.55 * launch_x + 0.45 * nearest_p
+                elif 220.0 <= launch_x <= float(W) - 220.0:
+                    srv_x = launch_x
+                else:
+                    # Stray glass reflection far from every player: frame the tracked players instead of empty glass.
+                    srv_x = float(np.median(players_ok))
+            else:
+                srv_x = launch_x
+
+    if srv_x is None:
+        if players_ok:
+            srv_x = float(np.median(players_ok))
+        else:
+            init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
+            srv_x = float(np.median(init_slice))
+
+    # Reference-reel lead-room bias: shift framing gently inward toward court center (W/2) so a corner server
+    # sits ~26-32% from the side edge with open court ahead instead of empty glass behind them.
+    center = float(W) * 0.5
+    inward = float(np.clip((center - srv_x) * 0.32, -0.18 * vw, 0.18 * vw))
+    init_x = srv_x + inward
+    # Hard guarantee: srv_x stays comfortably inside [0.22 * vw, 0.78 * vw] of the crop whenever possible.
+    safe_half = max(60.0, 0.28 * vw)
+    init_x = float(np.clip(init_x, srv_x - safe_half, srv_x + safe_half))
+    return float(np.clip(init_x, lo_c, hi_c))
 
 
 def _cinema_pan(
@@ -175,19 +247,21 @@ def _cinema_pan(
     fps=30.0,
     view=VIEW,
     serve_frame=None,
-    max_speed=MAX_SPEED,
-    max_accel=MAX_ACCEL,
+    max_speed=None,
+    max_accel=None,
     min_rev_s=MIN_REV_S,
+    raw_ball=None,
+    serve_players=None,
+    lookahead_s=LOOKAHEAD_S,
 ):
-    """Ball-centered smooth horizontal pan controller with server-centered pre-serve lock and full corner reach.
+    """Reference-grade predictive ball-lead horizontal pan controller with server-centered pre-serve lock.
 
-    Fixes owner feedback on tall v8c (15 December 2026):
-      1. Before `serve_frame`, locks rock-still centered on the first serve ball launch position near `serve_frame`
-         (so a server standing near the right or left baseline is ALWAYS in view when serving!).
-      2. Tight dead zone (`+-6%` of view) keeps the ball dead-center and allows full max-pan to `VX = 0` / `W - view`
-         when play moves into deep corners.
-      3. Responsive velocity + braking acceleration limits (`MAX_SPEED=560`, `URGENT_SPEED=1150`) keep pace with
-         cross-court shots with zero overshoot and zero dizzying micro-jitter (`MIN_REV_S=0.25 s`).
+    Combines AH42/AH46 server framing with measured Pro Padel League reference-reel camera physics (15 Dec 2026):
+      1. Before `serve_frame`, locks rock-still on the server with inward court lead-room (zero empty side glass!).
+      2. Predictive lookahead (`0.35 s`) leads cross-court shots into the landing corner while clamping the current
+         ball safely inside >= 16% of the frame edge.
+      3. View-scaled velocity & braking caps (`108%/s` normal, `1400 px/s` urgent; `270%/s^2` normal, `4800 px/s^2`
+         urgent) plus `0.75 s` reversal spacing deliver decisive cross-court pans with zero twitching and zero overshoot.
     Pure.
     """
     n = len(target)
@@ -198,29 +272,25 @@ def _cinema_pan(
     lo_c = vw * 0.5
     hi_c = float(W) - vw * 0.5
     dead = max(28.0, vw * DEAD_FRAC)
-    urgent_off = max(dead + 20.0, vw * 0.5 - EDGE_URGENT)
+    edge_urg = min(EDGE_URGENT, vw * 0.22)
+    urgent_off = max(dead + 20.0, vw * 0.5 - edge_urg)
     rev_frames = max(int(round(float(min_rev_s) * float(fps))), 1)
+    la_frames = max(0, int(round(float(lookahead_s) * float(fps))))
+
+    spd_norm = float(max_speed) if max_speed is not None else min(MAX_SPEED, max(820.0, vw * MAX_SPEED_FRAC))
+    spd_urg = min(URGENT_SPEED, max(1350.0, vw * URGENT_SPEED_FRAC))
+    acc_norm = float(max_accel) if max_accel is not None else min(MAX_ACCEL, max(2100.0, vw * MAX_ACCEL_FRAC))
+    acc_urg = min(URGENT_ACCEL, max(4400.0, vw * URGENT_ACCEL_FRAC))
 
     lock_until = 0
     if serve_frame is not None:
         lock_until = max(0, min(n, int(serve_frame)))
 
-    # Center pre-serve framing on the actual serve launch x (first ball sightings around serve_frame) so a server
-    # near the left or right edge is ALWAYS cleanly in view before and at the serve!
-    init_x = None
-    if lock_until > 0:
-        s_lo = max(0, lock_until - int(round(0.35 * fps)))
-        s_hi = min(n, lock_until + int(round(1.5 * fps)))
-        srv_ball = [float(ball_x_arr[i]) for i in range(s_lo, s_hi) if bool(has_ball[i]) and not np.isnan(ball_x_arr[i])]
-        if srv_ball:
-            init_x = float(np.median(srv_ball[:min(8, len(srv_ball))]))
-    if init_x is None:
-        init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
-        init_x = float(np.median(init_slice))
-    cam = float(np.clip(init_x, lo_c, hi_c))
+    cam = _pick_serve_init_x(raw_ball, ball_x_arr, has_ball, target, lock_until, fps, vw, serve_players=serve_players)
     vel = 0.0
     last_dir = 0
     last_move_k = -rev_frames * 2
+    lead_safe = max(60.0, vw * 0.34)  # keep live ball >= 16% from crop edge even during strong cross-court lead
 
     out = np.empty(n, float)
     for k in range(n):
@@ -230,25 +300,37 @@ def _cinema_pan(
             continue
 
         b_here = bool(has_ball[k]) and not np.isnan(ball_x_arr[k])
-        ref_x = float(ball_x_arr[k]) if b_here else float(target[k])
-        err = ref_x - cam
+        if b_here:
+            bx_now = float(ball_x_arr[k])
+            ref_x = bx_now
+            if la_frames > 0:
+                k_fut = min(n - 1, k + la_frames)
+                if bool(has_ball[k_fut]) and not np.isnan(ball_x_arr[k_fut]):
+                    bx_fut = float(ball_x_arr[k_fut])
+                    # Lead-room framing: anticipate landing side while keeping current ball safely inside frame!
+                    ref_x = float(np.clip(0.45 * bx_now + 0.55 * bx_fut, bx_now - lead_safe, bx_now + lead_safe))
+            err = ref_x - cam
+            live_err = bx_now - cam
+            urgent = (abs(live_err) >= urgent_off) or (abs(err) >= urgent_off)
+        else:
+            ref_x = float(target[k])
+            err = ref_x - cam
+            urgent = False
 
         # Dead zone: hold completely still while target stays inside the tight center micro-band.
-        if abs(err) <= dead:
+        if abs(err) <= dead and not urgent:
             des_err = 0.0
-            urgent = False
         else:
-            des_err = err - np.sign(err) * dead
-            urgent = b_here and (abs(err) >= urgent_off)
+            des_err = err - np.sign(err) * dead if abs(err) > dead else err
 
-        # Brief reversal dwell blocks 1-frame detection noise without delaying real direction changes.
+        # Reference-reel reversal dwell (0.75 s) blocks twitchy micro-reversals; urgent edge protection overrides.
         want_dir = 1 if des_err > 1.0 else (-1 if des_err < -1.0 else 0)
         if not urgent and want_dir != 0 and last_dir != 0 and want_dir != last_dir and (k - last_move_k) < rev_frames:
             des_err = 0.0
             want_dir = 0
 
-        spd_cap = URGENT_SPEED if urgent else float(max_speed)
-        acc_cap = URGENT_ACCEL if urgent else float(max_accel)
+        spd_cap = spd_urg if urgent else spd_norm
+        acc_cap = acc_urg if urgent else acc_norm
 
         # Braking-distance target velocity: smoothly decelerates to 0 right at the dead-zone boundary (zero overshoot).
         if abs(des_err) <= 0.5:
@@ -276,12 +358,23 @@ def _cinema_pan(
     return out
 
 
-def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True, serve_frame=None):
+def window(
+    players,
+    ball,
+    fps=30.0,
+    lo=None,
+    hi=None,
+    view=VIEW,
+    ball_first=True,
+    serve_frame=None,
+    serve_players=None,
+):
     """The left edge of the window for each frame.
 
     `players`: desired center x from the players; `ball`: the ball's x or nan.
-    When `ball_first=True` (default), short ball gaps are bridged/held and the camera tracks the ball centered
-    via `_cinema_pan`, reaching full court corners [0 .. W - view] and centering on the server before serve_frame.
+    When `ball_first=True` (default), short ball gaps are bridged/held and the camera tracks the ball with
+    predictive lead-room via `_cinema_pan`, reaching full court corners [0 .. W - view] and framing the server
+    cleanly (never empty side glass) before `serve_frame`.
     """
     vw = float(view)
     want = np.asarray(players, float)
@@ -325,7 +418,7 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
             mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
         return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
-    # Smooth ball-centered pan: centers on server before serve, follows ball centered all the way into corners.
+    # Smooth predictive ball-lead pan: centers cleanly on server before serve, follows ball into deep corners.
     if has_b.any():
         mid = _cinema_pan(
             base,
@@ -334,12 +427,20 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
             fps=fps,
             view=vw,
             serve_frame=serve_frame,
+            raw_ball=b_raw,
+            serve_players=serve_players,
         )
     elif serve_frame is not None and int(serve_frame) > 0:
         sf = min(n, int(serve_frame))
-        hold_c = float(np.median(mid[:sf]))
-        mid[:sf] = hold_c
-        mid = _cinema_pan(mid, np.full(n, np.nan), np.zeros(n, bool), fps=fps, view=vw, serve_frame=sf)
+        mid = _cinema_pan(
+            mid,
+            np.full(n, np.nan),
+            np.zeros(n, bool),
+            fps=fps,
+            view=vw,
+            serve_frame=sf,
+            serve_players=serve_players,
+        )
     else:
         mid = _cinema_pan(mid, np.full(n, np.nan), np.zeros(n, bool), fps=fps, view=vw, serve_frame=0)
 

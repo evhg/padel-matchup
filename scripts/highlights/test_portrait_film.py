@@ -261,10 +261,21 @@ def _test_ball_hit_player():
         (84.10, 84.80, True, True, False, 260.0),
     ]
     check(fp.best_single_rally_bounds(c2_ah45, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 must stop at serve shot 80.05')
+    # AH47 c2 lob-gap trace: 80.11..82.72 (2.61 s < 3.0 s) followed by a 3.1 s lob gap to 85.82 -> 3.6 s fallback anchors at 80.11 and walks back to 80.05!
+    c2_lob_gap = [
+        (78.41, 78.78, False, True, True, 251.0),
+        (80.05, 80.91, False, True, True, 249.0),     # real serve shot -> MUST stop here!
+        (80.11, 80.41, True, True, False, 190.0),
+        (81.55, 81.92, False, False, False, 117.0),
+        (82.38, 82.72, False, True, False, 154.0),    # gap of 3.10 s (> 2.2 s, < 3.6 s) before next flight!
+        (85.82, 86.30, False, True, False, 210.0),
+        (88.20, 88.90, True, True, False, 260.0),
+    ]
+    check(fp.best_single_rally_bounds(c2_lob_gap, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 with 3.1s lob gap must anchor and walk back to 80.05')
 
 _test_ball_hit_player()
 
-# AH42 static checks (zero numpy/cv2 required): music.py syncs to serve_t & respects talk_end; wide end_card draws shot_title/sub.
+# AH42/AH47 static checks (zero numpy/cv2 required): music.py syncs to serve_t & respects talk_end; wide end_card draws shot_title/sub; render.py supports borderless modes.
 _here = os.path.dirname(os.path.abspath(__file__))
 _mus_src = open(os.path.join(_here, 'music.py')).read()
 check("d['t0'] <= c['serve_t'] <= d['t1']" in _mus_src, 'music.py must sync to serve_t whenever serve lies in [t0, t1]')
@@ -272,6 +283,8 @@ check("max(int(talk_end * SR), i0)" in _mus_src, 'music.py fallback must never s
 _gfx_src = open(os.path.join(_here, 'gfx.py')).read()
 _ec_body = _gfx_src.split('def end_card(')[1].split('def _fitw(')[0]
 check('shot_title' in _ec_body.split('if shot_bgr is None:')[1].split('return cv2.cvtColor')[0], 'wide end_card must render shot_title/shot_sub even when shot_bgr is None')
+_rnd_src = open(os.path.join(_here, 'render.py')).read()
+check("TALL_FILL" in _rnd_src and "serve_players=" in _rnd_src, 'render.py must support TALL_FILL borderless fill and pass serve_players')
 
 print('ok', CHECKS, 'checks')
 
