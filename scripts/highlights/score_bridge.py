@@ -353,7 +353,7 @@ def snap_serves_from_engine(points_list, engine, stretches, film, tol=4.0):
             remaining.append(cid)
             continue
         clip_a = float(stretches[idx][0])
-        if p.get('ball_verified_serve') and float(p['serve_t']) > ct + 0.8:
+        if p.get('ball_verified_serve') and abs(float(p['serve_t']) - ct) > 0.8:
             p['engine_serve_t'] = round(ct, 2)
             p['serve_source'] = 'ball_verified'
         else:

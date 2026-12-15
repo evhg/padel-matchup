@@ -118,6 +118,40 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
     return sorted((t0 + f['f0'] / fps, t0 + f['f1'] / fps) for f in fl if f.get('travel', 0) >= travel)
 
 
+def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
+    """Ball flights with net-crossing geometry: [(start_s, end_s, crosses_net, travel_px), ...] on the clip's clock.
+
+    A pre-serve bounce stays on one side of `net_y`; a real serve or rally return starts on one side of `net_y` and
+    ends on the opposite side (`(y0 > net_y and y1 < net_y - 5)` or `(y0 < net_y - 5 and y1 > net_y)`) with real travel
+    (`>= 120 px`) and duration (`>= 0.20 s`). Returns None when the ball file does not exist."""
+    if not os.path.exists(path):
+        return None
+    d = np.load(path, allow_pickle=True)
+    fl = d['flights']
+    fl = fl.item() if fl.ndim == 0 else list(fl)
+    if isinstance(fl, str):
+        fl = json.loads(fl)
+    fl = [f if isinstance(f, dict) else f.item() for f in fl]
+    fps_f = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else float(fps)
+    out = []
+    for f in fl:
+        trv = float(f.get('travel', 0) or 0)
+        if trv < float(travel):
+            continue
+        s0 = float(t0) + float(f['f0']) / fps_f
+        s1 = float(t0) + float(f['f1']) / fps_f
+        pts = f.get('pts') or []
+        ys = [float(p[2]) for p in pts if len(p) >= 3]
+        crosses = False
+        if net_y is not None and len(ys) >= 2 and (s1 - s0) >= 0.20 and trv >= 120.0:
+            ny = float(net_y)
+            y_start, y_end = ys[0], ys[-1]
+            crosses = (y_start > ny and y_end < ny - 5.0) or (y_start < ny - 5.0 and y_end > ny)
+        out.append((s0, s1, crosses, trv))
+    out.sort(key=lambda r: (r[0], r[1]))
+    return out
+
+
 def after_idle(spans, serve, last, gap=6.0):
     """The serve, moved past a pause with no ball in the air. Players who wait, talk or tie a shoe make sounds that the
     phone hears as hits; on 25 November 2026 a clip's "rally" began 14 s before the first ball flew (the frames show the
@@ -129,22 +163,63 @@ def after_idle(spans, serve, last, gap=6.0):
     return serve
 
 
-def first_rally_chain_start(spans, a, last, max_gap=1.2, min_dur=3.0):
-    """Start time of the first continuous ball-flight chain (gaps <= max_gap, total span >= min_dur) inside [a, last].
+def first_rally_chain_start(spans, a, last, max_gap=1.2, min_dur=3.0, cross_gap=2.2, require_net_cross=True):
+    """Start time of the first real rally ball-flight chain inside `[a, last]`.
 
-    Pre-serve bounces and walk-up chatter have > 1.2 s gaps or last < 3 s, whereas a real padel rally chains serve,
-    return, and follow-up flights continuously. Returns round(chain_start, 2) or None. Pure."""
+    Accepts either:
+      - 3+/4-tuples `(s0, s1, crosses_net, ...)` from `ball_flight_records`: NEVER starts a chain on same-side
+        pre-serve ball bounces (`crosses_net=False`, AH37 Clips 1 & 3), allows gaps up to `cross_gap` (2.2 s) once a
+        net-crossing serve flight begins (bridging unseen far-court flights like AH37 Clip 4's 1.53 s / 1.63 s gaps),
+        and requires span `>= min_dur` with `>= 2` net-crossing flights (or `>= 3` flights total).
+      - plain 2-tuples `(s0, s1)`: legacy continuous flight chain with `max_gap` and `min_dur`.
+    Returns `round(chain_start, 2)` or `None`. Pure."""
     if not spans:
         return None
-    ordered = sorted(
-        (float(s0), float(s1))
-        for s0, s1 in spans
-        if float(s1) > float(s0) and float(s1) > float(a) and float(s0) < float(last) + 1.5
-    )
-    if not ordered:
+    has_cross_flag = len(spans[0]) >= 3
+    if has_cross_flag and require_net_cross:
+        ordered = sorted(
+            (float(r[0]), float(r[1]), bool(r[2]))
+            for r in spans
+            if float(r[1]) > float(r[0]) and float(r[1]) > float(a) and float(r[0]) < float(last) + 1.5
+        )
+        if not ordered:
+            return None
+        ch_a = None
+        ch_b = None
+        n_fl = 0
+        n_cross = 0
+        for s0, s1, cr in ordered:
+            if ch_a is None:
+                if not cr:
+                    continue
+                ch_a, ch_b, n_fl, n_cross = s0, s1, 1, 1
+            elif s0 - ch_b <= float(cross_gap):
+                if s1 > ch_b:
+                    ch_b = s1
+                n_fl += 1
+                if cr:
+                    n_cross += 1
+            else:
+                if (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
+                    return round(ch_a, 2)
+                if cr:
+                    ch_a, ch_b, n_fl, n_cross = s0, s1, 1, 1
+                else:
+                    ch_a = ch_b = None
+                    n_fl = n_cross = 0
+        if ch_a is not None and (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
+            return round(ch_a, 2)
         return None
-    ch_a, ch_b = ordered[0]
-    for s0, s1 in ordered[1:]:
+
+    ordered2 = sorted(
+        (float(r[0]), float(r[1]))
+        for r in spans
+        if float(r[1]) > float(r[0]) and float(r[1]) > float(a) and float(r[0]) < float(last) + 1.5
+    )
+    if not ordered2:
+        return None
+    ch_a, ch_b = ordered2[0]
+    for s0, s1 in ordered2[1:]:
         if s0 - ch_b <= float(max_gap):
             if s1 > ch_b:
                 ch_b = s1
@@ -155,6 +230,7 @@ def first_rally_chain_start(spans, a, last, max_gap=1.2, min_dur=3.0):
     if ch_b - ch_a >= float(min_dur):
         return round(ch_a, 2)
     return None
+
 
 
 
@@ -318,13 +394,26 @@ def reaction(tr, near, dead, end, misses=None):
     return None
 
 
-def replay_framed(tr, who, t_, before=1.5, after=1.0):
+def replay_framed(tr, who, t_, before=1.5, after=1.0, min_share=None, min_tail=None, tall_zoom_cap=None):
     """Whether the replay of the hit at t_ shows its player (closeup.framed), from the moment the tracker holds him, as
-    reel_points.py cuts it. 27 November 2026: a "hit" in a break, its player behind the side glass, 0.30 of the
-    window's height. Pure."""
+    reel_points.py cuts it. When `min_share`/`min_tail` are given (auto replays), rejects clips where the player leaves
+    the visible tall crop in the final frames (AH37 Clips 1 & 5). Pure."""
     import closeup
     first = held_from(tr, who, t_ - before, t_ + after)
-    return first is not None and closeup.framed(tr, who, max(t_ - before, first), t_ + after)['ok']
+    if first is None:
+        return False
+    a_w, b_w = max(t_ - before, first), t_ + after
+    z = closeup.zoom_for(tr, who, a_w, b_w)
+    if tall_zoom_cap is not None:
+        z = min(z, float(tall_zoom_cap))
+    q = closeup.framed(tr, who, a_w, b_w, zoom=z)
+    if not q['ok']:
+        return False
+    if min_share is not None and q['share'] < float(min_share):
+        return False
+    if min_tail is not None and q.get('tail', 1.0) < float(min_tail):
+        return False
+    return True
 
 
 def ball_hit_player(
@@ -338,15 +427,18 @@ def ball_hit_player(
     time_tol=0.18,
     endpoint_tol=0.22,
     min_travel=80.0,
+    net_y=None,
+    min_near_h=190.0,
 ):
     """Return the near player id who actually struck the ball at time `t_`, or:
       - `None` if no real ball flight exists within `time_tol` seconds of `t_` (no ball evidence),
       - `-1` if a ball flight IS present near `t_` but no near player made contact (e.g. far-court shot, ball flying
-        overhead mid-flight, or a player running past without hitting — AH36 Clip 5).
+        overhead mid-flight, or a player running past without hitting — AH36 Clip 5 / AH37 Clip 6).
 
     `balllink.py` breaks flights at direction changes (racket hits, bounces, glass), so real contacts occur near a
-    flight start/end (`endpoint_tol`) and within `max_dist` (and `0.95 * box_h`) of the player's wrists or upper body
-    at the ball sample's own timestamp `tb`. Pure."""
+    flight start/end (`endpoint_tol`) and within `max_dist` (and `0.95 * box_h`) of a real near-court player's wrists
+    or upper body at the ball sample's own timestamp `tb`. When `net_y` is provided, rejects small far-court players
+    (`y1 < net_y - 10` or `box_h < min_near_h`) and far-half balls (`by < net_y - 140`). Pure."""
     if not flights or not tr or not near_ids or not bfps or float(bfps) <= 0:
         return None
     bfps_f = float(bfps)
@@ -380,6 +472,8 @@ def ball_hit_player(
     if best_b is None:
         return -1 if any_near_time else None
     _, tb, bx, by = best_b
+    if net_y is not None and by < float(net_y) - 140.0:
+        return -1
     fps_tr = float(tr.get('fps') or 30.0)
     t0_tr = float(tr.get('t0') or 0.0)
     best_who = None
@@ -402,6 +496,8 @@ def ball_hit_player(
             continue
         x0, y0, x1, y1 = [float(v) for v in closest[1][:4]]
         box_h = max(1.0, y1 - y0)
+        if net_y is not None and (y1 < float(net_y) - 10.0 or box_h < float(min_near_h)):
+            continue
         px = 0.5 * (x0 + x1)
         py = y0 + 0.35 * box_h
         dist = ((bx - px) ** 2 + (by - py) ** 2) ** 0.5
@@ -586,10 +682,14 @@ def main():
     ST_LIST = (json.load(open(f'{M}/stretches.json')).get('stretches') or []) if os.path.exists(f'{M}/stretches.json') else []
     FLM_PATH = os.environ.get('FILM') or f'{Z}/film.json'
     FLM_LIST = (json.load(open(FLM_PATH)).get('clips') or []) if os.path.exists(FLM_PATH) else []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     sb = None
     if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import score_bridge as sb
+    try:
+        from court import NET_FOOT_Y as net_y
+    except Exception:
+        net_y = 570
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
     pts, cands = [], []
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)
@@ -599,13 +699,14 @@ def main():
         hs = hits_of(x, a + 0.05, b - 0.05); sl = rally(hs)
         used_eng = False
         ball_verified_serve = False
-        spans = ball_spans(f'{M}/ball/c{n}.npz', a)
+        f_recs = ball_flight_records(f'{M}/ball/c{n}.npz', a, net_y=net_y)
+        spans = [(r[0], r[1]) for r in f_recs] if f_recs is not None else None
         if not sl:      # no rally in the sound: fall back to a proven engine point if one lives in this clip
             if eng_pt:
                 serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
-                chain_s = first_rally_chain_start(spans, a, dead)
-                if chain_s is not None and chain_s > serve + 0.8 and chain_s <= dead - 2.0:
-                    print(f'c{n}: serve from first rally flight chain at {chain_s} (engine said {serve})')
+                chain_s = first_rally_chain_start(f_recs, a, dead)
+                if chain_s is not None and ((chain_s > serve + 0.8 and chain_s <= dead - 2.0) or (serve > chain_s + 1.5 and chain_s >= a + 0.3)):
+                    print(f'c{n}: serve from first net-crossing rally chain at {chain_s} (engine said {serve})')
                     serve = chain_s; ball_verified_serve = True
                     last = round(max(serve + 0.5, last), 2)
                     r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
@@ -616,26 +717,25 @@ def main():
             serve, last = sl
             serve = after_idle(spans, serve, last)
             rally_hi = max(last, float(eng_pt['dead_t']) if eng_pt else last)
-            chain_s = first_rally_chain_start(spans, a, rally_hi)
-            if chain_s is not None and chain_s > serve + 0.8 and chain_s <= rally_hi - 2.0:
-                print(f'c{n}: serve from first rally flight chain at {chain_s} (sound said {serve})')
+            chain_s = first_rally_chain_start(f_recs, a, rally_hi)
+            if chain_s is not None and ((chain_s > serve + 0.8 and chain_s <= rally_hi - 2.0) or (serve > chain_s + 1.5 and chain_s >= a + 0.3)):
+                print(f'c{n}: serve from first net-crossing rally chain at {chain_s} (sound said {serve})')
                 serve = chain_s
                 ball_verified_serve = True
-            if os.path.exists(trf):
+            if not ball_verified_serve and os.path.exists(trf):
                 # a serve from the camera end well after the sound's first hit: what came before it was not play (25 November
                 # 2026: 10 s of a ball fetched from the back glass and juggled, which the phone hears as hits and the ball
                 # finder sees as flights). Within 2.5 s of the sound's serve it is the same serve, or the return.
-                from court import NET_FOOT_Y
-                ps = pose_serve(json.load(open(trf)), c['near'], serve + 2.5, min(last - 4.0, serve + 15.0), NET_FOOT_Y)
+                ps = pose_serve(json.load(open(trf)), c['near'], serve + 2.5, min(last - 4.0, serve + 15.0), net_y)
                 if ps:
                     print(f'c{n}: the serve from the pose at {ps} (the sound said {serve})'); serve = ps
             r = [h for h in hs if serve - 0.01 <= h[0] <= last + 0.01]
             if len(r) < 2 or last - serve < 2.0:
                 if eng_pt:
                     serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
-                    chain_s2 = first_rally_chain_start(spans, a, dead)
-                    if chain_s2 is not None and chain_s2 > serve + 0.8 and chain_s2 <= dead - 2.0:
-                        print(f'c{n}: serve from first rally flight chain at {chain_s2} (engine said {serve})')
+                    chain_s2 = first_rally_chain_start(f_recs, a, dead)
+                    if chain_s2 is not None and ((chain_s2 > serve + 0.8 and chain_s2 <= dead - 2.0) or (serve > chain_s2 + 1.5 and chain_s2 >= a + 0.3)):
+                        print(f'c{n}: serve from first net-crossing rally chain at {chain_s2} (engine said {serve})')
                         serve = chain_s2; ball_verified_serve = True
                         last = round(max(serve + 0.5, last), 2)
                         r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
@@ -648,9 +748,8 @@ def main():
             else:
                 dead = round(min(last + 0.75, b - 0.3), 2)
                 if eng_pt and (ball_verified_serve or eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
-                    # AH33/AH34/AH36 item 2: when first_rally_chain_start / after_idle / pose_serve advanced serve past
-                    # pre-serve walk-up or isolated ball bounces with NO continuous early rally play, never drag serve
-                    # backward into dead walk-up time; only extend dead_t!
+                    # AH33/AH34/AH36/AH37: when net-crossing serve chain / after_idle / pose_serve anchored serve past
+                    # pre-serve walk-up or bounces, never drag serve backward into dead time; only extend dead_t!
                     early_ball = False if ball_verified_serve else has_continuous_early_play(spans, eng_pt['serve_t'], serve)
                     if (ball_verified_serve or (serve > eng_pt['serve_t'] + 0.8 and spans is not None)) and not early_ball:
                         ball_verified_serve = True
@@ -733,14 +832,15 @@ def main():
                     if t_ < serve + 0.8 or t_ > last + 0.25:
                         continue
                     if fl_b:
-                        # AH34 item 3: when ball tracking exists for this clip, require POSITIVE ball evidence
-                        # at t_ so a ball-tracking gap never lets a non-hitting partner steal the slowmo replay!
-                        hitter = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_)
+                        # AH34/AH37: require POSITIVE near-court ball-endpoint evidence at t_ so a tracking gap,
+                        # mid-flight pass, or far-court player never steals the slowmo replay!
+                        hitter = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_, net_y=net_y)
                         if hitter is None or hitter == -1 or int(who) != int(hitter):
                             continue
-                    first = held_from(tr, who, t_ - 1.7, t_ + 1.0)
-                    if first is None or t_ + 1.0 - first < 1.2: continue
-                    if not replay_framed(tr, who, t_): continue        # its player is not in the close look
+                    first = held_from(tr, who, t_ - 1.1, t_ + 0.55)
+                    if first is None or t_ + 0.55 - first < 1.2: continue
+                    if not replay_framed(tr, who, t_, before=1.1, after=0.55, min_share=0.82, min_tail=0.85, tall_zoom_cap=1.35):
+                        continue        # player not cleanly framed through the end of the tall slowmo
                     cands.append((wrist_speed(tr, who, t_) * (1 + lvl / 20), n, who, t_))
     # the full reel keeps its longest points (the owner, 27 November 2026: "the clips should focus on the longest
     # rallies"). film_plan.js "longest" plans more stretches than the reel needs, because a third of a busy hall's
@@ -771,7 +871,7 @@ def main():
         n, who, t_ = q.pop(0)
         if n in used: continue
         used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
-    for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.5, 'after': 1.0}
+    for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.1, 'after': 0.55}
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
     # A reel from a key has no cheers (the owner, 6 December 2026: "the sound effects are almost always off": a laugh
     # over a player who walks back, a cheer in the middle of a rally). The players' own sound is the sound.

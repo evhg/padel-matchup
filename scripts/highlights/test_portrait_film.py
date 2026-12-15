@@ -72,6 +72,27 @@ def _test_ball_hit_player():
     c3_spans = [(79.3, 79.5), (80.5, 81.6), (83.5, 83.9), (85.29, 86.4), (87.1, 88.5), (89.0, 91.2)]
     check(fp.first_rally_chain_start(c3_spans, 78.0, 97.9) == 85.29, 'must start at first continuous rally chain 85.29')
     check(fp.first_rally_chain_start([(1.0, 1.5), (4.0, 4.4)], 0.0, 10.0) is None, 'short isolated bounces return None')
+    # AH37 Clip 1/3: dense same-side pre-serve bounces (crosses=False, <1.2s gaps) MUST be skipped until net-crossing serve.
+    c1_recs = [
+        (6.74, 7.05, False, 110.0), (7.20, 7.55, False, 115.0), (7.70, 8.10, False, 120.0), (8.30, 8.84, False, 110.0),
+        (10.02, 10.75, True, 260.0), (11.80, 12.60, True, 290.0), (13.60, 14.30, True, 250.0),
+    ]
+    check(fp.first_rally_chain_start(c1_recs, 0.0, 28.0) == 10.02, 'must skip same-side bounces and start at net-crossing serve 10.02')
+    # AH37 Clip 4: net-crossing serve (109.94-110.68) -> return (112.21-112.98, 1.53s gap) -> 114.61 (1.63s gap) MUST keep 109.94!
+    c4_recs = [
+        (109.94, 110.68, True, 240.0), (112.21, 112.98, True, 270.0), (114.61, 115.50, True, 250.0),
+    ]
+    check(fp.first_rally_chain_start(c4_recs, 103.4, 130.0) == 109.94, 'must bridge 1.53s/1.63s cross-court gaps and keep serve 109.94')
+    # AH37 Clip 6: far-court small player (y1=520 < net_y=570, h=110 < 190) MUST be rejected by ball_hit_player.
+    tr_far = {'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': [90], 'box': [[900, 410, 950, 520]]}}}
+    fl_far_hit = [{'f0': 88, 'f1': 110, 'travel': 250.0, 'pts': [[88, 925, 460, 6, 50], [95, 925, 510, 6, 50], [102, 925, 560, 6, 50], [110, 925, 620, 6, 50]]}]
+    check(fp.ball_hit_player(tr_far, fl_far_hit, 30.0, 0.0, [0], 3.0, net_y=570) == -1, 'far-court player must never steal near replay')
+    # AH37 Clip 1/5: player leaving frame in final 35% of replay MUST fail replay_framed(min_tail=0.85).
+    tr_drop = {
+        'fps': 30.0, 't0': 0.0,
+        'players': {'3': {'f': list(range(0, 64, 2)), 'box': [[800, 400, 1000, 900]] * 32, 'head': [[900, 400]] * 32}},
+    }
+    check(fp.replay_framed(tr_drop, 3, 2.0, before=1.1, after=0.55, min_share=0.82, min_tail=0.85, tall_zoom_cap=1.35) is False, 'dropping out at tail must fail')
 
 _test_ball_hit_player()
 
