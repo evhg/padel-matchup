@@ -2659,10 +2659,27 @@ linked and four have an email address.
                               `>= 90 s` drinks-break internal guard `-14.0` + `+2.0` border bonus, exact adjacent `near_pair`
                               border swap check, `side_pen=0.0` inside `read_excess_cache`, calibrated `near_pose_end`
                               `+2.2 / -2.8`).
-                         - **Next (Step AH27, `$0` blind re-check + `~$0.15` `3698.1` read once owner confirms in Mac chat):**
-                           re-run blind `pass1_runner` with the drinks-break / exact-swap DP fix, run the single `~$0.15`
-                           4K read on `3698.1`, verify `>= 6` clean multi-set stretches, and build + eye-check the local
-                           14 December v8 `tall.mp4` + `wide.mp4`!
+                         - **Steps AH27–AH29b (`$0.30` single 4K read on `3698.1`, total `$18.30 / $20.00`, zero Modal, `87 GB` free):**
+                           1. **100% blind multi-set breakthrough on unseen `IMG_7788.MOV` (`6-3 4-5`):** Set 1 blind DP stayed
+                              `9/9` (100% exact), Set 2 drinks break (`4066.1`) fixed, and the single owner-approved 4K read
+                              on `3698.1` (`$0.30`, `A` at `0.85`) unlocked **`6/18` sure games, `10` points shown, tier
+                              `points`, `6` clean multi-set stretches (`1` Set 1 + `5` Set 2)** on the **100% blind refined
+                              split (zero manual borders, zero manual winners!)**.
+                           2. **First full local v8 reels rendered (`wide.mp4` + `tall.mp4`, `141.9 s` each, `Rebellious Way`
+                              `kicksmash-music-bounce.mp3`, `crowd=False`):** accurate live score box (`Set 1: 5-3 -> 6-3`,
+                              `Set 2: 0-0 -> 4-4 -> final 1-0 sets, 4-5`), exact player name tags, best-of-only 6-tile stats
+                              card ("Verified 90%+"), top-left logo, zero black gaps, last clip ending before net handshake.
+                           3. **Two final polish items caught by eye check (Step AH30, `$0` API):**
+                              - `portrait.py` missed `face_recognition_sface_2021dec.onnx` locally (no intro `versus` team
+                                card yet) -> pull `assets/models/sface/face_recognition_sface_2021dec.onnx` via allowed
+                                `modal volume get`, run `portrait.py` + `versus.py` (`versus-m1-{wide,tall}.mp4`).
+                              - 6-tile stats card duplicated the same `32 s` rally as both `Longest rally served` (server)
+                                and `Longest rally` (winning pair) -> deduplicated in `score_bridge.build_proven_stats_card`.
+                         - **Next (Step AH30, `$0` API, zero Modal compute):** pull `sface` ONNX via `modal volume get`,
+                           build sharp 4K `portraits` + `versus-m1-{wide,tall}.mp4` intro team cards, re-run
+                           `local_finish.py` with the deduped 6-tile stats card, and complete full visual QA of both
+                           `tall.mp4` and `wide.mp4` (intro faces, tall ball-first pan, slowmo replays, top-left logo,
+                           live score box, stats card) before handing to the owner!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

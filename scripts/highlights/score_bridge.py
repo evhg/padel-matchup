@@ -866,6 +866,9 @@ def build_proven_stats_card(
         for mh in match_highlights:
             if len(rows) >= 6:
                 break
+            if mh[1] == 'Longest rally' and 'Longest rally served' in used_labels:
+                # Never show the same longest rally twice with server vs winner credit (Step AH29b).
+                continue
             key = (mh[1], mh[2])
             if key not in used_mh:
                 rows.append(mh)
