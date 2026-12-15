@@ -588,6 +588,32 @@ check(card_dup is not None and len(card_dup['rows']) == 6, card_dup)
 dup_labs = [r[1] for r in card_dup['rows']]
 check('Longest rally served' in dup_labs and 'Longest rally' not in dup_labs, f'must not duplicate Longest rally alongside Longest rally served: {card_dup["rows"]}')
 
+# 28. Step AH30a final-point handshake trim: when a clip holds the last point of a match (len(eng_pts) >= 4)
+#     with a 5.4 s post-dead_t buffer containing the walk to the net, refine_fastreel_points trims end to
+#     dead_t + 2.0 s (cutting ~3.4 s before the post-match greeting), while non-final clips keep dead_t + 3.5 s.
+eng_end = {
+    'ok': True,
+    'points': [
+        {'serve_t': 100.0, 'dead_t': 108.0, 'set': 1, 'won': 0},
+        {'serve_t': 125.0, 'dead_t': 133.0, 'set': 1, 'won': 1},
+        {'serve_t': 5027.7, 'dead_t': 5041.5, 'set': 2, 'won': 1},
+        {'serve_t': 5057.6, 'dead_t': 5065.5, 'set': 2, 'won': 1},  # final match point!
+    ],
+}
+st_end = [[0.0, 22.8], [22.8, 39.6]]
+flm_end = [[5024.2, 5047.0], [5054.1, 5070.9]]
+pts_end = {
+    'points': [
+        {'id': 'c0', 'start_t': 0.0, 'serve_t': 3.5, 'last_t': 16.5, 'dead_t': 17.3, 'end': 22.75, 'hits': [3.5, 6.0, 9.0, 12.0, 16.5]},
+        {'id': 'c1', 'start_t': 22.8, 'serve_t': 26.3, 'last_t': 33.4, 'dead_t': 34.2, 'end': 39.55, 'hits': [26.3, 28.0, 30.0, 32.0, 33.4]},
+    ],
+}
+sb.refine_fastreel_points(pts_end, engine=eng_end, stretches=st_end, film=flm_end)
+c0_e, c1_e = pts_end['points']
+check(abs(c0_e['end'] - (c0_e['dead_t'] + 3.5)) < 0.05, f'non-final clip should cap at dead_t + 3.5 s: {c0_e}')
+check(abs(c1_e['end'] - (c1_e['dead_t'] + 2.0)) < 0.05, f'final match point must trim to dead_t + 2.0 s before net handshake: {c1_e}')
+
 print('ok', CHECKS, 'checks')
+
 
 
