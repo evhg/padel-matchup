@@ -563,5 +563,31 @@ eng_fin = {
 rows_fin = sb.build_score_rows(eng_fin)
 check(rows_fin['points'][-1]['after']['sets'] == [1, 0] and rows_fin['points'][-1]['after']['games'] == [6, 3], rows_fin['points'][-1])
 
+# 27. Step AH29b stats-card dedup: when a Pair B player serves a 32 s rally won by Pair A,
+#     Longest rally served (Cy) must NOT be duplicated by a second Longest rally (Ana & Bo) tile for the same rally.
+spec_dup = [
+    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Best server
+    ('1', 0, [0, 0, 1, 1, 1], [15.0, 15.0, 15.0, 15.0, 15.0]),  # Bo: 15.0s Longest rallies
+    ('2', 1, [0, 1, 1, 0, 0], [32.0, 8.0, 8.0, 8.0, 8.0]),      # Cy: serves 32s rally won by Pair A (0)!
+    ('3', 1, [1, 1, 1, 0, 0], [9.0, 9.0, 9.0, 9.0, 9.0]),
+]
+eng_dup = {'ok': True, 'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
+sc_dup = {'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
+t_d = 200.0
+for pid, tm, wins, durs in spec_dup:
+    for w_pt, dur in zip(wins, durs):
+        eng_dup['points'].append({'serve_t': t_d, 'dead_t': t_d + dur, 'server': pid, 'won': w_pt})
+        sc_dup['points'].append({
+            'serve_t': t_d, 'dead_t': t_d + dur, 'sure': True, 'won': w_pt,
+            'before': {'sets': [0, 0], 'games': [2, 2], 'serving': tm},
+            'after': {'sets': [0, 0], 'games': [2, 2]},
+        })
+        t_d += 40.0
+card_dup = sb.build_proven_stats_card(eng_dup, score_doc=sc_dup, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
+check(card_dup is not None and len(card_dup['rows']) == 6, card_dup)
+dup_labs = [r[1] for r in card_dup['rows']]
+check('Longest rally served' in dup_labs and 'Longest rally' not in dup_labs, f'must not duplicate Longest rally alongside Longest rally served: {card_dup["rows"]}')
+
 print('ok', CHECKS, 'checks')
+
 
