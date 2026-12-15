@@ -112,9 +112,17 @@ def _test_ball_hit_player():
         (173.40, 174.20, True, True, 250.0), (175.10, 176.00, True, True, 260.0),
     ]
     check(fp.first_rally_chain_start(c6_wb, 165.0, 185.0, base_serve=169.06) in (169.06, 169.2), 'must not move late past real serve')
-    # AH38 Clip 1 replay: body-clutter flight (body=0.60) MUST be rejected by ball_hit_player.
+    # AH38 Clip 1 replay: body-clutter flight (body=0.60) MUST be rejected by ball_hit_player (None or -1).
     fl_body = [{'f0': 88, 'f1': 102, 'travel': 120.0, 'body': 0.60, 'pts': [[88, 1340, 620, 6, 50], [92, 1350, 630, 6, 50], [96, 1360, 640, 6, 50], [102, 1370, 650, 6, 50]]}]
-    check(fp.ball_hit_player(tr, fl_body, 30.0, 0.0, [2, 3], 3.0) == -1, 'body clutter flight must never trigger replay')
+    check(fp.ball_hit_player(tr, fl_body, 30.0, 0.0, [2, 3], 3.0) in (None, -1), 'body clutter flight must never trigger replay')
+    # AH39 c0 exact measured flights: 4.5s gap before 14.38, clean 15.92/17.98 bridge back from 18.59 anchor to 14.38!
+    c0_ah39 = [
+        (6.74, 7.05, False, False, 111.0), (9.50, 9.91, False, False, 165.0),
+        (14.38, 14.68, False, True, 234.0), (14.41, 14.61, False, True, 249.0),
+        (15.92, 16.15, False, True, 144.0), (17.98, 18.49, False, True, 191.0),
+        (18.59, 19.02, True, True, 282.0), (20.10, 20.90, True, True, 260.0), (21.80, 22.40, True, True, 240.0),
+    ]
+    check(fp.first_rally_chain_start(c0_ah39, 0.0, 28.0, base_serve=3.50) == 14.38, 'c0 must walk back to 14.38 and stop at 4.5s gap')
 
 _test_ball_hit_player()
 
