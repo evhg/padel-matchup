@@ -1621,6 +1621,149 @@ def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_
     return [[a, b] for _, _, a, b, _, _, _ in chosen]
 
 
+def select_best_stretches(
+    engine,
+    score_doc,
+    max_clips=6,
+    pad_before=3.5,
+    pad_after=5.5,
+    max_rally_s=38.0,
+    min_rally_s=10.0,
+    min_live_scored=2,
+):
+    """Owner Option 1 (15 December 2026): pick the match's best rallies across ALL sets & games (live-scored AND sets-only).
+
+    Never forces a boring short routine error (e.g. a 6.8 s net error) into the reel just because it sits in a sure
+    game or on set point. Ranks every clean single-point rally (`min_rally_s <= len <= max_rally_s`) primarily by
+    duration (`min(len, 35.0)`), adds a clean tie-break bonus for live-updating proven scores (`+3.5` games, `+1.5`
+    points), guarantees balanced multi-set coverage (`>= 2` per set when available) AND at least `min_live_scored`
+    live-scored clips when qualifying `>= min_rally_s` live-scored rallies exist.
+    Unsure games already carry `before/after: {'sets': [...]}` (no guessed games/points) in `score-sets.json`, so
+    `scorebox.py` cleanly renders the proven TV set score on unsure-game marathons and full live score on sure games. Pure.
+    """
+    if not engine or not score_doc:
+        return []
+    eng_obs = sorted(
+        [r for r in (engine.get('points') or []) if not r.get('unseen') and r.get('serve_t') is not None],
+        key=lambda r: float(r['serve_t']),
+    )
+    eng_serves = [float(r['serve_t']) for r in eng_obs]
+    eng_deads = [float(r['dead_t']) if r.get('dead_t') is not None else float(r['serve_t']) + 2.0 for r in eng_obs]
+    # Map each engine serve_t to a distinct game bucket so unsure games in the same set never collide on (sets, None).
+    game_bucket = {}
+    cur_g = 0
+    prev_key = None
+    for er in eng_obs:
+        k_sig = (er.get('set'), er.get('dp_game'), er.get('server'))
+        if k_sig != prev_key:
+            cur_g += 1
+            prev_key = k_sig
+        game_bucket[round(float(er['serve_t']), 2)] = cur_g
+
+    def _collect(floor_s):
+        out = []
+        for r in (score_doc.get('points') or []):
+            bef = r.get('before') or {}
+            aft = r.get('after') or {}
+            if 'sets' not in bef or r.get('serve_t') is None or r.get('dead_t') is None:
+                continue
+            st = float(r['serve_t'])
+            dt = float(r['dead_t'])
+            rally_len = dt - st
+            if rally_len < float(floor_s):
+                continue
+            sets_b = tuple(bef.get('sets') or (0, 0))
+            sets_a = tuple(aft.get('sets') or sets_b)
+            has_games = ('games' in bef)
+            games_b = tuple(bef.get('games') or (0, 0)) if has_games else None
+            games_a = tuple(aft.get('games') or games_b) if has_games else None
+            is_tb = (games_b == (6, 6))
+            is_set_pt = (sets_a != sets_b)
+            is_game_pt = has_games and (games_a != games_b)
+            has_pts = has_games and ('points' in bef)
+            live_scored = has_games and (is_set_pt or is_game_pt or (has_pts and bef.get('points') != aft.get('points')))
+
+            prev_dt = max((d for s, d in zip(eng_serves, eng_deads) if s < st - 0.5), default=None)
+            next_st = min((s for s in eng_serves if s > st + 0.5), default=None)
+            a = max(0.0, st - float(pad_before))
+            if prev_dt is not None:
+                a = max(a, prev_dt + 0.4)
+            b = dt + float(pad_after)
+            if next_st is not None:
+                b = min(b, next_st - 0.8)
+            if b - a < 7.0:
+                continue
+
+            sc = min(rally_len, 35.0)
+            if max_rally_s and rally_len > float(max_rally_s):
+                sc -= 40.0
+            if live_scored:
+                sc += 3.5
+                if has_pts:
+                    sc += 1.5
+            if is_set_pt and rally_len >= float(min_rally_s):
+                sc += 4.0
+            if is_tb and rally_len >= float(min_rally_s):
+                sc += 3.0
+            g_id = (sets_b, games_b) if has_games else (sets_b, 'g', game_bucket.get(round(st, 2), round(st // 120.0)))
+            out.append((sc, rally_len, round(a, 2), round(b, 2), sets_b, g_id, is_tb, live_scored))
+        out.sort(key=lambda x: (-x[0], -x[1], x[2]))
+        return out
+
+    cands = _collect(min_rally_s)
+    if len(cands) < int(max_clips):
+        cands = _collect(min(6.0, float(min_rally_s)))
+    if not cands:
+        return []
+
+    chosen = []
+    per_game = {}
+
+    def _can_pick(item):
+        _, _, a, b, _, g_id, is_tb, _ = item
+        limit = 3 if is_tb else 2
+        if per_game.get(g_id, 0) >= limit:
+            return False
+        return not any(not (b + 0.5 <= ca or a >= cb + 0.5) for _, _, ca, cb, _, _, _, _ in chosen)
+
+    def _add(item):
+        chosen.append(item)
+        per_game[item[5]] = per_game.get(item[5], 0) + 1
+
+    # 1. Guarantee balanced multi-set coverage (up to 2 per set when max_clips >= 4 and >= 2 sets exist).
+    distinct_sets = sorted({item[4] for item in cands})
+    per_set_floor = 2 if (len(distinct_sets) >= 2 and int(max_clips) >= 2 * len(distinct_sets)) else 1
+    if len(distinct_sets) >= 2:
+        for _round in range(per_set_floor):
+            for s_key in distinct_sets:
+                if len(chosen) >= int(max_clips):
+                    break
+                best_s = next((it for it in cands if it[4] == s_key and it not in chosen and _can_pick(it)), None)
+                if best_s is not None:
+                    _add(best_s)
+
+    # 2. Guarantee at least `min_live_scored` live-scored rallies when qualifying ones exist.
+    live_now = sum(1 for it in chosen if it[7])
+    for it in cands:
+        if len(chosen) >= int(max_clips) or live_now >= int(min_live_scored):
+            break
+        if it[7] and it not in chosen and _can_pick(it):
+            _add(it)
+            live_now += 1
+
+    # 3. Fill remaining slots with the highest-ranked rallies overall.
+    for it in cands:
+        if len(chosen) >= int(max_clips):
+            break
+        if it in chosen or not _can_pick(it):
+            continue
+        _add(it)
+
+    chosen.sort(key=lambda x: x[2])
+    return [[a, b] for _, _, a, b, _, _, _, _ in chosen]
+
+
+
 def _main(argv=None):
     ap = argparse.ArgumentParser(description='Build an honesty-gated score-sets.json from score-engine.json.')
     ap.add_argument('engine_json', help='Path to score-engine.json')
