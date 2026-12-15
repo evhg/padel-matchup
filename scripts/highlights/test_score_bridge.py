@@ -625,7 +625,44 @@ doc_bv = {'points': pts_bv}
 sb.refine_fastreel_points(doc_bv, engine=eng_bv, stretches=st_bv, film=flm_bv)
 check(abs(doc_bv['points'][0]['serve_t'] - 23.5) < 0.01 and abs(doc_bv['points'][0]['dead_t'] - 35.5) < 0.05, doc_bv['points'][0])
 
+# 30. Owner Option 1 (15 Dec 2026) select_best_stretches: picks exciting 18-32 s marathons across BOTH sets
+#     (including sets-only unsure games), rejects a boring 6.8 s routine net-error set point, and guarantees
+#     both multi-set balance and >= 2 live-scored clips when qualifying live-scored rallies exist.
+eng_opt1 = {
+    'ok': True,
+    'points': [
+        {'serve_t': 1600.9, 'dead_t': 1628.9, 'set': 1, 'dp_game': 6, 'server': 'B1'},  # 28.0 s S1 G6 (sets-only)
+        {'serve_t': 2429.8, 'dead_t': 2462.0, 'set': 1, 'dp_game': 8, 'server': 'B2'},  # 32.2 s S1 G8 (sets-only)
+        {'serve_t': 2638.0, 'dead_t': 2644.8, 'set': 1, 'dp_game': 9, 'server': 'A1'},  # 6.8 s S1 G9 boring net-error set point!
+        {'serve_t': 2985.3, 'dead_t': 3001.5, 'set': 2, 'dp_game': 1, 'server': 'B1'},  # 16.2 s S2 G1 (live-scored)
+        {'serve_t': 3451.2, 'dead_t': 3471.3, 'set': 2, 'dp_game': 3, 'server': 'B2'},  # 20.1 s S2 G3 (sets-only)
+        {'serve_t': 3698.1, 'dead_t': 3719.9, 'set': 2, 'dp_game': 4, 'server': 'A1'},  # 21.8 s S2 G4 (sets-only)
+        {'serve_t': 4301.3, 'dead_t': 4323.7, 'set': 2, 'dp_game': 7, 'server': 'B1'},  # 22.4 s S2 G7 (sets-only)
+        {'serve_t': 4989.8, 'dead_t': 5008.2, 'set': 2, 'dp_game': 9, 'server': 'B2'},  # 18.4 s S2 G9 (live-scored)
+    ],
+}
+sc_opt1 = {
+    'points': [
+        {'serve_t': 1600.9, 'dead_t': 1628.9, 'sure': True, 'before': {'sets': [0, 0]}, 'after': {'sets': [0, 0]}},
+        {'serve_t': 2429.8, 'dead_t': 2462.0, 'sure': True, 'before': {'sets': [0, 0]}, 'after': {'sets': [0, 0]}},
+        {'serve_t': 2638.0, 'dead_t': 2644.8, 'sure': True, 'before': {'sets': [0, 0], 'games': [5, 3], 'points': ['40', '15']}, 'after': {'sets': [1, 0], 'games': [6, 3], 'points': ['0', '0']}},
+        {'serve_t': 2985.3, 'dead_t': 3001.5, 'sure': True, 'before': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '0']}, 'after': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '15']}},
+        {'serve_t': 3451.2, 'dead_t': 3471.3, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
+        {'serve_t': 3698.1, 'dead_t': 3719.9, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
+        {'serve_t': 4301.3, 'dead_t': 4323.7, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
+        {'serve_t': 4989.8, 'dead_t': 5008.2, 'sure': True, 'before': {'sets': [1, 0], 'games': [4, 4], 'points': ['30', '30']}, 'after': {'sets': [1, 0], 'games': [4, 4], 'points': ['30', '40']}},
+    ],
+}
+best_opt1 = sb.select_best_stretches(eng_opt1, sc_opt1, max_clips=6)
+check(len(best_opt1) == 6, best_opt1)
+# Boring 6.8 s set point (2638.0) MUST be excluded; 28.0 s (1600.9) and 32.2 s (2429.8) MUST be included!
+check(any(a <= 1600.9 <= b for a, b in best_opt1) and any(a <= 2429.8 <= b for a, b in best_opt1), f'S1 marathons missing: {best_opt1}')
+check(not any(a <= 2638.0 <= b for a, b in best_opt1), f'boring 6.8s set point must not be picked: {best_opt1}')
+# Both live-scored clips (2985.3 and 4989.8) MUST be kept alongside the marathons!
+check(any(a <= 2985.3 <= b for a, b in best_opt1) and any(a <= 4989.8 <= b for a, b in best_opt1), f'live-scored clips missing: {best_opt1}')
+
 print('ok', CHECKS, 'checks')
+
 
 
 

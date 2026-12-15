@@ -2695,13 +2695,19 @@ linked and four have an email address.
                               - **Clip 2 replay showed wrong partner (`who = 2` while partner hit off-screen):** added
                                 `fast_points.ball_hit_player` requiring the replay player to be the closest near player to
                                 the tracked ball at `t_`, plus tall replay ball-center bias in `render.py`.
-                              - **Clip 1 short `6.8 s` boring net error:** waiting on owner decision (Option 1: pick the
-                                match's best rallies including the `32 s` marathon and hide/set-only unproven point boxes;
-                                vs Option 2: strictly sure-scored clips only, replacing boring Clip 1 with a longer sure rally).
-                         - **Next (Step AH34, `$0` API, zero Modal compute):** run `portrait_film.py` on full `IMG_7788.MOV`,
-                           re-run `local_finish.py` with the cinema pan + ball-verified serve + ball-hitter replay fixes,
-                           re-measure phase-correlation pan speed & direction changes, and rebuild clips once owner picks
-                           Option 1 vs Option 2 for rally selection!
+                              - **Owner decision (15 December 2026 — Option 1):** select the match's best rallies (`>= 10 s`)
+                                across ALL sets and games (`score_bridge.select_best_stretches`), showing the live TV
+                                point-by-point score box on sure games and honest set-only TV score (`0-0` / `1-0`, zero
+                                guessed games/points) on unsure-game marathons, guaranteeing `>= 2` clips per set and
+                                `>= 2` live-scored clips when available — never forcing a boring `6.8 s` routine error.
+                         - **Steps AH34–AH36 (`$0` API, zero Modal compute, `88 GB` free):**
+                           1. **Verified in AH34:** cinema pan cut Clip 1 path `2,118 -> 445 px` (`13 -> 2` reversals), Clip 2
+                              path `3,114 -> 974 px` (`14 -> 5` reversals, pre-serve `801 -> 34 px`); whole-film 4K portraits
+                              (`portrait_film.py`) jumped from `0.005–0.196` to `0.129–0.237` (4/4 sharp correct players).
+                           2. **Shipped AH35 + Option 1 (`select_best_stretches`):** fixed `EDGE_URGENT=190`, pre-serve bounce
+                              filter (`has_continuous_early_play`), strict positive ball evidence for replays, `portrait_film.py`
+                              defaults (`--min-sim 0.40 --per-player 40`), and `select_best_stretches` (`18–32 s` marathons
+                              across both sets). Next: Mac builds `v8c/` Option 1 reel + visual QA!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
