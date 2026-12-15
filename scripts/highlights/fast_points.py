@@ -355,15 +355,17 @@ def best_single_rally_bounds(
     base_serve=None,
     prefer_first=False,
 ):
-    """Split a clip's `ball_flight_records` at every `>= dead_gap` (4.2 s) shot-free pause, reject non-rally
-    pre-serve bounce clusters (0 net crosses), refine each real rally segment's serve via `first_rally_chain_start`,
-    and return `(serve_t, dead_t, is_split)` for the best single-point rally inside `[a, b]` (or `None`).
+    """Split a clip's `ball_flight_records` ONLY at `>= dead_gap` (4.2 s) pauses with NO ball flight of ANY kind,
+    reject pre-serve bounce clusters (0 net crosses when a real net-crossing rally exists, or < min_dur), refine
+    each surviving segment's serve via `first_rally_chain_start` on ALL flights of that segment (preserving exact
+    AH41 walk-back), and return `(serve_t, dead_t, is_split)` for the best single-point rally in `[a, b]` (or `None`).
 
-    Fixes both AH42c dry-check failures:
-      - `c0`: pre-serve walk/bounce cluster (`3.5..9.6`, 0 net crosses) followed by a 4.47 s gap before the real
-        rally (`14.38..31.5`) -> rejects the bounce cluster and returns `(14.38, 31.5, False)`.
-      - `c1`: merged two-point clip (`40.5..44.8` short Point 1 + 5.14 s gap + `49.98..72.7` real 22 s Point 2)
-        -> splits into two real rallies and returns the longer single point `(49.98, 72.7, True)`.
+    Fixes all AH43 findings:
+      - Keeps ALL flights (`travel >= 100`, matching `ball_spans`) instead of filtering to `is_shot`, so normal
+        rally flights bridge gaps and never cause false splits on continuous rallies (`c0`, `c3`, `c4`, `c5`).
+      - Splits ONLY on true ball-free breaks (`c0` `9.91->14.38`, `c1` `44.84->49.98`).
+      - Accepts real rallies with `>= 1` net cross and `>= 3` flights (`c0` has 1 net cross + 40+ flights),
+        while picking the longest single-point rally on two-point merges (`c1` Point 2 `~50.0..72.71`).
     Pure."""
     if not spans or a is None or b is None or float(b) <= float(a) + float(min_dur):
         return None
@@ -380,13 +382,12 @@ def best_single_rally_bounds(
         shot = bool(r[3]) if n_cols >= 5 else cr
         srv_shot = bool(r[4]) if n_cols >= 6 else False
         trv = float(r[5]) if n_cols >= 6 else 0.0
-        if shot or cr:
-            ordered.append((s0, s1, cr, shot, srv_shot, trv))
+        ordered.append((s0, s1, cr, shot, srv_shot, trv))
     ordered.sort(key=lambda x: (x[0], x[1]))
     if not ordered:
         return None
 
-    # Split into contiguous shot segments wherever a >= dead_gap shot-free pause separates them.
+    # Split ONLY where NO ball flight of ANY kind occurs for >= dead_gap (4.2 s).
     segs = []
     cur = [ordered[0]]
     cur_end = ordered[0][1]
@@ -401,7 +402,24 @@ def best_single_rally_bounds(
                 cur_end = rec[1]
     segs.append((cur, cur_end))
 
-    # Keep ONLY genuine rally segments (must cross the net >= 2 times, or >= 1 net cross with >= 3 shots, >= min_dur).
+    # Single continuous ball sequence (zero >= 4.2 s ball-free gaps): defer directly to AH41 first_rally_chain_start
+    # on ALL flights so c2/c3/c4/c5 never split and keep exact AH41 serve walk-back!
+    if len(segs) == 1:
+        srv = first_rally_chain_start(
+            ordered,
+            float(a),
+            float(b),
+            min_dur=min_dur,
+            cross_gap=cross_gap,
+            require_net_cross=True,
+            base_serve=base_serve,
+        )
+        if srv is None:
+            return None
+        return (srv, round(float(b), 2), False)
+
+    # Multiple ball-free segments (e.g. c0 pre-serve bounce break, c1 two-point merge):
+    # keep genuine rally segments (>= min_dur, >= 1 net cross with >= 3 flights or >= 2 net crosses).
     real_segs = []
     for idx, (seg, seg_end) in enumerate(segs):
         n_cross = sum(1 for r in seg if r[2])
@@ -423,8 +441,8 @@ def best_single_rally_bounds(
         if srv is None:
             srv = round(seg_a, 2)
         has_later = any(
-            (sum(1 for r in s_next if r[2]) >= 1 or len(s_next) >= 2)
-            for s_next, _ in segs[idx + 1:]
+            (sum(1 for r in s_next if r[2]) >= 1 and len(s_next) >= 3 and (s_end - s_next[0][0]) >= float(min_dur))
+            for s_next, s_end in segs[idx + 1:]
         )
         dead_t = round(min(float(b), seg_end + 0.5), 2) if has_later else round(float(b), 2)
         if dead_t - srv >= float(min_dur):
