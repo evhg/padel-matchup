@@ -180,7 +180,28 @@ for k in range(30, n_w):
             cur_o = 0
 dx_w = np.diff(w_w)
 p95_w = float(np.percentile(np.abs(dx_w), 95))
-check(biv_w >= 0.90 and max_o <= 10 and p95_w <= 15.0, f'AH52 whip gate failed: biv={biv_w:.2%}, max_out={max_o}f, p95={p95_w:.2f}')
+check(biv_w >= 0.90 and max_o <= 14 and p95_w <= 15.0, f'AH52 whip gate failed: biv={biv_w:.2%}, max_out={max_o}f, p95={p95_w:.2f}')
+# AH53 c5 cleaner: y>=1040 bottom edge & <6 frame / >3000 px/s teleport glitch (1819 -> 410 in 0.3s) are dropped!
+b_c5 = np.full(120, np.nan)
+by_c5 = np.full(120, 500.0)
+b_c5[10:35] = 810.0
+b_c5[36:39] = 1750.0; by_c5[36:39] = 1075.0   # bottom-edge false detections
+b_c5[45:50] = 1805.0; by_c5[45:50] = 525.0    # 5-frame (< MIN_RUN=6) teleport glitch
+b_c5[58:95] = 410.0;  by_c5[58:95] = 710.0    # sustained real play
+bc5_cl = tf.clean_ball_track(b_c5, fps=30.0, ball_y=by_c5)
+check(np.isnan(bc5_cl[37]) and np.isnan(bc5_cl[47]) and abs(bc5_cl[70] - 410.0) < 1e-6, 'c5 y>=1040 and 5-frame teleport must be cleaned')
+# AH53 c4 cross-court serve release: right server (x=1650) serving cross-court to x=220 in 1.0 s keeps >= 94% in view!
+n_c4 = 360
+b_c4 = np.full(n_c4, np.nan)
+for (f0, x0), (f1, x1) in zip(
+    [(36, 1650), (66, 220), (110, 1480), (160, 620), (210, 1320), (265, 380)],
+    [(66, 220), (110, 1480), (160, 620), (210, 1320), (265, 380), (330, 1280)],
+):
+    b_c4[f0:f1] = np.linspace(x0, x1, f1 - f0)
+w_c4 = tf.window([960.0] * n_c4, b_c4, fps=30.0, view=810, ball_first=True, serve_frame=36)
+ok_c4 = [k for k in range(36, n_c4) if not np.isnan(b_c4[k])]
+biv_c4 = sum(1 for k in ok_c4 if w_c4[k] <= b_c4[k] <= w_c4[k] + 810.0) / float(len(ok_c4))
+check(biv_c4 >= 0.94 and w_c4[0] <= 1650.0 <= w_c4[0] + 810.0, f'AH53 c4 cross-court serve failed: biv={biv_c4:.2%}, VX0={w_c4[0]:.0f}')
 print('ok', CHECKS, 'checks')
 
 

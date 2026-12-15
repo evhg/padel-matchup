@@ -300,6 +300,19 @@ def _test_ball_hit_player():
         (25.10, 25.80, False, True, False, 230.0),
     ]
     check(fp.first_rally_chain_start(c0_late_cr, 0.0, 31.50, base_serve=3.50) is None, 'mid-rally lone crossing without serve-shot walkback must return None (c0)')
+    # AH52 exact c0 flight dump: 23.92 is labeled is_serve_shot=True mid-rally with 7 continuous earlier is_shot
+    # flights back to 14.38 -> walk-back MUST pass 23.92 and stop cleanly at real serve 14.38!
+    c0_ah52 = [
+        (14.38, 14.68, False, True, True, 234.0), (14.41, 14.61, False, True, True, 248.0),
+        (14.78, 15.02, False, False, False, 141.0), (15.92, 16.15, False, True, False, 144.0),
+        (17.98, 18.49, False, True, False, 191.0), (18.59, 19.02, False, True, False, 281.0),
+        (20.19, 20.99, False, True, False, 401.0), (20.62, 21.25, False, False, False, 139.0),
+        (21.02, 21.49, False, True, False, 270.0), (22.96, 23.29, False, True, False, 196.0),
+        (22.99, 23.42, False, False, False, 142.0), (23.06, 23.46, False, False, False, 169.0),
+        (23.42, 23.59, False, False, False, 136.0), (23.92, 24.16, False, True, True, 252.0),
+        (25.20, 25.80, True, True, False, 270.0),
+    ]
+    check(fp.first_rally_chain_start(c0_ah52, 0.0, 31.50, base_serve=3.50) == 14.38, 'c0 walk-back must pass mid-rally srv_shot 23.92 and stop at 14.38')
 
 _test_ball_hit_player()
 
