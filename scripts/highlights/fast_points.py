@@ -121,10 +121,13 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
 def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
     """Ball flights with court-shot & net-crossing geometry: [(start_s, end_s, crosses_net, is_shot, travel_px), ...].
 
-    - `crosses_net`: endpoints on opposite sides of `net_y`, `travel >= 120 px`, `dur >= 0.20 s`.
-    - `is_shot`: a real court shot (either `crosses_net`, or non-body ball flight travelling across the court with
-      `travel >= 165 px`, `dur >= 0.22 s`, and `|dx| >= 85 px` or `|dy| >= 120 px`), excluding stationary vertical
-      pre-serve bounces at a player's feet (`|dx| < 85`, `travel < 165`). Returns None when file is absent."""
+    - `crosses_net`: endpoints on opposite sides of `net_y`, `travel >= 120 px`, `dur >= 0.19 s`.
+    - `is_shot`: a real court shot — either:
+        (a) `crosses_net`,
+        (b) clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
+        (c) high-body near-court serve/shot starting inside the server's box (`body > 0.70`, `dur >= 0.19 s`,
+            `travel >= 200 px`, and `|dx| >= 175 px` or moving toward the net `y_end <= y_start - 80 px`).
+      Excludes stationary pre-serve bounces (`body ~ 1.0`, `|dx| <= 165 px`, `travel < 200 px`). Returns None if absent."""
     if not os.path.exists(path):
         return None
     d = np.load(path, allow_pickle=True)
@@ -147,13 +150,15 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
         ys = [float(p[2]) for p in pts if len(p) >= 3]
         body = float(f.get('body', 0.0) or 0.0)
         crosses = False
-        if net_y is not None and len(ys) >= 2 and dur >= 0.20 and trv >= 120.0:
+        if net_y is not None and len(ys) >= 2 and dur >= 0.19 and trv >= 120.0:
             ny = float(net_y)
             y_start, y_end = ys[0], ys[-1]
             crosses = (y_start > ny and y_end < ny - 5.0) or (y_start < ny - 5.0 and y_end > ny)
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
-        dy = abs(ys[-1] - ys[0]) if len(ys) >= 2 else 0.0
-        is_shot = bool(crosses or (body <= 0.40 and dur >= 0.22 and trv >= 165.0 and (dx >= 85.0 or dy >= 120.0)))
+        toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
+        clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
+        near_serve_shot = (dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net))
+        is_shot = bool(crosses or clean_court_shot or near_serve_shot)
         out.append((s0, s1, crosses, is_shot, trv))
     out.sort(key=lambda r: (r[0], r[1]))
     return out
@@ -489,7 +494,7 @@ def ball_hit_player(
     min_travel=80.0,
     net_y=None,
     min_near_h=190.0,
-    max_body=0.35,
+    max_body=0.55,
     min_far_end_dist=150.0,
 ):
     """Return the near player id who actually struck the ball at time `t_`, or:
