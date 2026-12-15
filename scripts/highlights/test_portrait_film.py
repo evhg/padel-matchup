@@ -272,10 +272,27 @@ def _test_ball_hit_player():
         (88.20, 88.90, True, True, False, 260.0),
     ]
     check(fp.best_single_rally_bounds(c2_lob_gap, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 with 3.1s lob gap must anchor and walk back to 80.05')
+    # AH49 c2 exact net_y=632 trace: only 1 cr=1 flight at the end (99.80) -> backward walk stops cleanly at serve shot 80.05!
+    c2_late_cr = [
+        (78.41, 78.78, False, True, True, 251.0), (78.51, 79.05, False, False, False, 145.0),
+        (80.05, 80.91, False, True, True, 249.0), (80.11, 80.41, False, True, False, 190.0),
+        (81.55, 81.92, False, False, False, 117.0), (82.38, 82.72, False, True, False, 153.0),
+        (82.82, 83.12, False, False, False, 104.0), (85.08, 85.55, False, True, False, 153.0),
+        (86.69, 87.22, False, False, False, 112.0), (87.29, 87.95, False, False, False, 129.0),
+        (87.99, 88.45, False, True, False, 264.0), (89.26, 90.29, False, True, False, 288.0),
+        (90.46, 90.69, False, True, False, 281.0), (90.59, 90.89, False, False, False, 112.0),
+        (91.52, 91.76, False, False, False, 136.0), (91.86, 92.29, False, False, False, 141.0),
+        (93.29, 93.83, False, False, False, 147.0), (93.49, 93.93, False, True, False, 167.0),
+        (95.60, 96.36, False, True, False, 466.0), (96.40, 96.83, False, True, False, 378.0),
+        (97.80, 98.10, False, False, False, 176.0), (98.70, 99.17, False, True, False, 432.0),
+        (99.30, 99.53, False, True, False, 309.0), (99.80, 100.03, True, True, False, 192.0),
+        (100.27, 100.70, False, False, False, 115.0),
+    ]
+    check(fp.best_single_rally_bounds(c2_late_cr, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 late-crossing trace must anchor at 99.80 and walk back to 80.05')
 
 _test_ball_hit_player()
 
-# AH42/AH47 static checks (zero numpy/cv2 required): music.py syncs to serve_t & respects talk_end; wide end_card draws shot_title/sub; render.py supports borderless modes.
+# AH42/AH47/AH50 static checks (zero numpy/cv2 required)
 _here = os.path.dirname(os.path.abspath(__file__))
 _mus_src = open(os.path.join(_here, 'music.py')).read()
 check("d['t0'] <= c['serve_t'] <= d['t1']" in _mus_src, 'music.py must sync to serve_t whenever serve lies in [t0, t1]')
@@ -284,7 +301,7 @@ _gfx_src = open(os.path.join(_here, 'gfx.py')).read()
 _ec_body = _gfx_src.split('def end_card(')[1].split('def _fitw(')[0]
 check('shot_title' in _ec_body.split('if shot_bgr is None:')[1].split('return cv2.cvtColor')[0], 'wide end_card must render shot_title/shot_sub even when shot_bgr is None')
 _rnd_src = open(os.path.join(_here, 'render.py')).read()
-check("TALL_FILL" in _rnd_src and "serve_players=" in _rnd_src, 'render.py must support TALL_FILL borderless fill and pass serve_players')
+check("TALL_FILL" in _rnd_src and "serve_players=" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must support TALL_FILL, serve_players, and .follow.json export')
 
 print('ok', CHECKS, 'checks')
 
