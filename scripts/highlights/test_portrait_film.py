@@ -210,6 +210,34 @@ def _test_ball_hit_player():
     ]
     b_lf = fp.best_single_rally_bounds(c1_long_first, 8.0, 40.0, base_serve=10.0)
     check(b_lf == (10.0, 28.5, True), f'long Point 1 + short Point 2 must trim cleanly at 28.5: {b_lf}')
+    # AH44 c0 trace: real rally has ONLY 1 net-crossing flight and non-shot flights bridging 24.16..29.50 -> must pick (14.38, 31.5, False)!
+    c0_one_cross = [
+        (3.60, 4.10, False, False, False, 120.0),
+        (8.90, 9.91, False, True, False, 155.0),
+        (14.38, 14.95, False, True, True, 240.0),
+        (15.30, 16.10, True, True, False, 270.0),   # ONLY net-crossing flight in the whole rally!
+        (17.50, 18.20, False, False, False, 130.0),
+        (20.00, 20.80, False, True, False, 180.0),
+        (23.40, 24.16, False, True, False, 175.0),
+        (25.80, 26.40, False, False, False, 125.0), # non-shot flight bridges 24.16->29.50!
+        (27.90, 28.50, False, False, False, 130.0),
+        (29.50, 30.40, False, True, False, 190.0),
+    ]
+    b_c0_1 = fp.best_single_rally_bounds(c0_one_cross, 0.0, 31.5, base_serve=3.5)
+    check(b_c0_1 == (14.38, 31.5, False), f'c0 with 1 net cross + non-shot bridges must pick (14.38, 31.5, False): {b_c0_1}')
+    # AH44 c4 trace: 4.54 s is_shot gap (146.78->151.32) filled by non-shot flights -> ZERO split, keeps 143.7..164.78!
+    c4_bridge = [
+        (143.70, 144.30, False, True, True, 240.0),
+        (145.10, 145.80, True, True, False, 260.0),
+        (146.10, 146.78, False, True, False, 190.0),
+        (148.20, 148.90, False, False, False, 130.0), # non-shot flight bridges 146.78->151.32!
+        (150.10, 150.70, False, False, False, 125.0),
+        (151.32, 152.10, True, True, False, 250.0),
+        (155.00, 155.80, True, True, False, 245.0),
+        (163.50, 164.20, True, True, False, 240.0),
+    ]
+    b_c4 = fp.best_single_rally_bounds(c4_bridge, 140.0, 164.78, base_serve=143.70)
+    check(b_c4 == (143.7, 164.78, False), f'c4 non-shot flights must bridge 4.54s is_shot gap with zero split: {b_c4}')
 
 _test_ball_hit_player()
 
