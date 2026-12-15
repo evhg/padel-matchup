@@ -115,14 +115,33 @@ def _test_ball_hit_player():
     # AH38 Clip 1 replay: body-clutter flight (body=0.60) MUST be rejected by ball_hit_player (None or -1).
     fl_body = [{'f0': 88, 'f1': 102, 'travel': 120.0, 'body': 0.60, 'pts': [[88, 1340, 620, 6, 50], [92, 1350, 630, 6, 50], [96, 1360, 640, 6, 50], [102, 1370, 650, 6, 50]]}]
     check(fp.ball_hit_player(tr, fl_body, 30.0, 0.0, [2, 3], 3.0) in (None, -1), 'body clutter flight must never trigger replay')
-    # AH39 c0 exact measured flights: 4.5s gap before 14.38, clean 15.92/17.98 bridge back from 18.59 anchor to 14.38!
-    c0_ah39 = [
-        (6.74, 7.05, False, False, 111.0), (9.50, 9.91, False, False, 165.0),
-        (14.38, 14.68, False, True, 234.0), (14.41, 14.61, False, True, 249.0),
-        (15.92, 16.15, False, True, 144.0), (17.98, 18.49, False, True, 191.0),
-        (18.59, 19.02, True, True, 282.0), (20.10, 20.90, True, True, 260.0), (21.80, 22.40, True, True, 240.0),
+    # AH39/AH40 c0 exact measured flights: 14.38 & 14.41 simultaneous serve shots stop at 14.38!
+    c0_ah40 = [
+        (6.74, 7.05, False, False, False, 111.0), (9.50, 9.91, False, False, False, 165.0),
+        (14.38, 14.68, False, True, True, 234.0), (14.41, 14.61, False, True, True, 249.0),
+        (15.92, 16.15, False, True, False, 144.0), (17.98, 18.49, False, True, False, 191.0),
+        (18.59, 19.02, True, True, False, 282.0), (20.10, 20.90, True, True, False, 260.0), (21.80, 22.40, True, True, False, 240.0),
     ]
-    check(fp.first_rally_chain_start(c0_ah39, 0.0, 28.0, base_serve=3.50) == 14.38, 'c0 must walk back to 14.38 and stop at 4.5s gap')
+    check(fp.first_rally_chain_start(c0_ah40, 0.0, 28.0, base_serve=3.50) == 14.38, 'c0 must stop at serve shot 14.38')
+    # AH40 c3: pre-serve clean flight 108.38-108.58 (gap 1.36s) BEFORE high-body serve shot 109.94 -> MUST stop at 109.94!
+    c3_ah40 = [
+        (108.38, 108.58, False, True, False, 172.0),
+        (109.94, 110.64, False, True, True, 260.0),
+        (110.41, 110.68, False, True, False, 144.0),
+        (112.21, 112.55, True, True, False, 123.0),
+        (114.61, 115.18, True, True, False, 335.0),
+        (116.20, 117.10, True, True, False, 280.0),
+    ]
+    check(fp.first_rally_chain_start(c3_ah40, 103.4, 130.0, base_serve=108.21) == 109.94, 'c3 must stop at serve shot 109.94, never pre-serve 108.38')
+    # AH40 c4: pre-serve clean flight 137.70-138.17 (gap 1.60s) BEFORE high-body serve shot 139.77 -> MUST stop at 139.77!
+    c4_ah40 = [
+        (137.70, 138.17, False, True, False, 167.0),
+        (139.77, 140.37, False, True, True, 220.0),
+        (142.04, 142.84, True, True, False, 133.0),
+        (144.10, 144.90, True, True, False, 260.0),
+        (145.80, 146.50, True, True, False, 240.0),
+    ]
+    check(fp.first_rally_chain_start(c4_ah40, 134.0, 162.0, base_serve=137.68) == 139.77, 'c4 must stop at serve shot 139.77, never pre-serve 137.70')
 
 _test_ball_hit_player()
 
