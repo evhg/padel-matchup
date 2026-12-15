@@ -289,6 +289,17 @@ def _test_ball_hit_player():
         (100.27, 100.70, False, False, False, 115.0),
     ]
     check(fp.best_single_rally_bounds(c2_late_cr, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 late-crossing trace must anchor at 99.80 and walk back to 80.05')
+    # AH51 c0 trace: single mid-rally cr=1 flight at 23.92 in a disconnected sub-chain (does NOT walk back to an
+    # is_serve_shot) MUST return None so the engine + bounds path finds the true 14.38 serve instead of cutting to 23.92!
+    c0_late_cr = [
+        (14.38, 15.10, False, True, True, 240.0),      # true serve shot (separated by >2.2s gap before 19.50)
+        (16.20, 17.00, False, True, False, 210.0),
+        (19.50, 20.30, False, True, False, 220.0),     # mid-rally sub-chain (no serve shot!)
+        (21.40, 22.10, False, True, False, 230.0),
+        (23.92, 24.45, True, True, False, 260.0),      # lone cr=1 flight mid-rally
+        (25.10, 25.80, False, True, False, 230.0),
+    ]
+    check(fp.first_rally_chain_start(c0_late_cr, 0.0, 31.50, base_serve=3.50) is None, 'mid-rally lone crossing without serve-shot walkback must return None (c0)')
 
 _test_ball_hit_player()
 

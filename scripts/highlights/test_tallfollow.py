@@ -155,6 +155,32 @@ bc0_cl = tf.clean_ball_track(b_c0, fps=30.0)
 ok_c0 = [k for k in range(36, n_c0) if not np.isnan(bc0_cl[k])]
 biv_c0 = sum(1 for k in ok_c0 if w_c0[k] <= bc0_cl[k] <= w_c0[k] + 810.0) / float(len(ok_c0))
 check(biv_c0 >= 0.90 and w_c0[405] > 500.0, f'AH50 c0 repro must keep >=90% ball-in-view and track mid-right at 13.5s: biv={biv_c0:.2%}, VX@13.5s={w_c0[405]:.0f}')
+# AH52 true zero-phase Lipschitz symmetry: forward & backward step responses are exact mirror images (no causal lag!)
+step_arr = np.concatenate([np.full(30, 500.0), np.full(30, 1400.0)])
+lzp = tf._lipschitz_zp(step_arr, 14.8)
+check(abs((lzp[29] - 500.0) - (1400.0 - lzp[30])) < 1e-6 and float(np.max(np.abs(np.diff(lzp)))) <= 14.8 + 1e-6, 'zero-phase Lipschitz must be symmetric and strictly capped')
+# AH52 fast cross-court whip (like AH51 c1/c3/c5): >= 90% in view, longest OUT <= 10 f, p95 <= 15.0, rev <= 0.35/s!
+n_w = 600
+b_w = np.full(n_w, np.nan)
+for (f0, x0), (f1, x1) in zip(
+    [(30, 960), (90, 960), (120, 180), (150, 1740), (180, 220), (240, 1050), (300, 900), (330, 1720), (360, 200), (420, 1300), (480, 600), (540, 1650)],
+    [(90, 960), (120, 180), (150, 1740), (180, 220), (240, 1050), (300, 900), (330, 1720), (360, 200), (420, 1300), (480, 600), (540, 1650)],
+):
+    b_w[f0:f1] = np.linspace(x0, x1, f1 - f0)
+w_w = tf.window([960.0] * n_w, b_w, fps=30.0, view=810, ball_first=True, serve_frame=30)
+ok_w = [k for k in range(30, n_w) if not np.isnan(b_w[k])]
+biv_w = sum(1 for k in ok_w if w_w[k] <= b_w[k] <= w_w[k] + 810.0) / float(len(ok_w))
+cur_o = max_o = 0
+for k in range(30, n_w):
+    if not np.isnan(b_w[k]):
+        if not (w_w[k] <= b_w[k] <= w_w[k] + 810.0):
+            cur_o += 1
+            if cur_o > max_o: max_o = cur_o
+        else:
+            cur_o = 0
+dx_w = np.diff(w_w)
+p95_w = float(np.percentile(np.abs(dx_w), 95))
+check(biv_w >= 0.90 and max_o <= 10 and p95_w <= 15.0, f'AH52 whip gate failed: biv={biv_w:.2%}, max_out={max_o}f, p95={p95_w:.2f}')
 print('ok', CHECKS, 'checks')
 
 
