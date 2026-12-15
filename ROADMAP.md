@@ -2700,14 +2700,37 @@ linked and four have an email address.
                                 point-by-point score box on sure games and honest set-only TV score (`0-0` / `1-0`, zero
                                 guessed games/points) on unsure-game marathons, guaranteeing `>= 2` clips per set and
                                 `>= 2` live-scored clips when available — never forcing a boring `6.8 s` routine error.
-                         - **Steps AH34–AH36 (`$0` API, zero Modal compute, `88 GB` free):**
+                         - **Steps AH34–AH41 (`v8c/` Option 1 reel delivered 7/7 PASS on 15 December 2026, `$0` extra API, zero Modal compute, `79 GB` free):**
                            1. **Verified in AH34:** cinema pan cut Clip 1 path `2,118 -> 445 px` (`13 -> 2` reversals), Clip 2
                               path `3,114 -> 974 px` (`14 -> 5` reversals, pre-serve `801 -> 34 px`); whole-film 4K portraits
                               (`portrait_film.py`) jumped from `0.005–0.196` to `0.129–0.237` (4/4 sharp correct players).
-                           2. **Shipped AH35 + Option 1 (`select_best_stretches`):** fixed `EDGE_URGENT=190`, pre-serve bounce
-                              filter (`has_continuous_early_play`), strict positive ball evidence for replays, `portrait_film.py`
-                              defaults (`--min-sim 0.40 --per-player 40`), and `select_best_stretches` (`18–32 s` marathons
-                              across both sets). Next: Mac builds `v8c/` Option 1 reel + visual QA!
+                           2. **Closed all AH36–AH40 visual QA items on `main` (`6af38e9`, 6/6 highlight test suites green):**
+                              - **Serve start (`fast_points.ball_flight_records`, `first_rally_chain_start`, `score_bridge`):**
+                                net-crossing anchor + walk-back through clean court flights (`body <= 0.70`, `travel >= 140 px`)
+                                stopping at the first high-body serve shot (`body > 0.70`, `travel >= 200 px`, `|dx| >= 175 px`
+                                or toward-net) and pre-serve pause guard -> all 6 clips within `<= 0.46 s` of human eye ground
+                                truth (`c0 14.38`, `c1 40.87`, `c2 92.79`, `c3 109.94`, `c4 139.77`, `c5 169.06`), zero walk-up
+                                chatter and zero pre-serve bounce triggers.
+                              - **Replays (`closeup.py`, `fast_points.py`, `render.py`):** real-swing floor
+                                (`MIN_REPLAY_WRIST_SPEED=0.08`), near-only height/foot guard + non-body flight-endpoint check
+                                (`max_body=0.55`, `min_far_end_dist=150 px`), crisp `3.3 s` slowmo (`before=1.1, after=0.55`)
+                                with tail-framing gate (`min_share=0.82`, `min_tail=0.85`), and dynamic horizontal edge pan
+                                (`VX` from `centre(nf)` in `render.py`) eliminating the 267 px left/right tall dead border.
+                              - **Wide intro card & `who.py` safety:** moved `wide` `"GAME ON"` plate above all four faces
+                                (`size=96` at `(960, 205)` in `versus.py`), and added `who.validate_answer_pairs` refusing
+                                stale track-name answers that mix non-partners onto an observed near pair.
+                           3. **Final `v8c/` QA scorecard (Mac AH41, 15:59 Thailand time — 7/7 PASS):**
+                              - Files: `~/kicksmash-local/unseen-7788/v8c/tall.mp4` (`157.1 s`, `83.1 MB`) and `wide.mp4`
+                                (`157.1 s`, `159.0 MB`), `Rebellious Way` (`kicksmash-music-bounce.mp3`), `crowd=False`, `v8b/` kept.
+                              - **7/7 PASS:** Serve start (6/6 by eye, `~1.2 s` before serve), Replays (2/2 real hits, ball in
+                                frame, zero edge cut through frame 8), Pan (`429–432 px/s` max, `0 px` pre-serve drift),
+                                Score box (Set 1 `0-0` sets-only; Set 2 G1 live `0-0`, G4/G7 `1-0` sets-only, G9 live `4-4, 40-40`),
+                                Stats card (6 tiles, zero duplicates, `"Verified 90%+"`), Intro cards (`wide` + `tall` 4 sharp 4K
+                                faces, zero `"GAME ON"` overlap), Ending (no walk to net, `0` black gaps >= 0.3 s).
+                              - **Optional polish noted for owner review (not failures):** only 2 replays survived strict swing/body
+                                gates (both Pair A), and Clip 3 (`Set 2 G1`, live-scored) trimmed to `9.8 s` once its real serve
+                                anchored at `92.79` (vs `15–31 s` on the other 5 clips). Awaiting owner watch & sign-off before
+                                any further edits or Modal promotion.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
