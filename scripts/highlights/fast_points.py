@@ -256,27 +256,42 @@ def first_rally_chain_start(
             anchor = ch_a
         if anchor is None:
             return None
-        # Walk BACKWARD from the net-crossing anchor through continuous court shots (<= cross_gap),
-        # stopping immediately once we reach a high-body serve shot (allowing <= 0.25 s overlapping duplicates).
+        # Walk BACKWARD from the net-crossing anchor through continuous ball flights (<= cross_gap),
+        # bridging across up to 2 intermediate non-shot return flights (e.g. c3 116.15/116.58) while committing
+        # `cur_start` ONLY onto `is_shot` / `is_serve_shot` flights, and stopping immediately at the first
+        # high-body serve shot (allowing <= 0.25 s overlapping duplicates).
         shot_flights = [(s0, s1, srv_shot) for s0, s1, _, shot, srv_shot in ordered if shot]
         cur_start = anchor
+        walk_t = anchor
+        non_shot_hops = 0
         stopped_at_serve_shot = False
         while True:
             prev = None
-            for s0, s1, srv_shot in reversed(shot_flights):
-                if s0 < cur_start and s1 >= cur_start - float(cross_gap):
-                    prev = (s0, s1, srv_shot)
+            # Prefer an is_shot flight within cross_gap first; otherwise allow up to 2 non-shot bridge hops.
+            for s0, s1, _, shot, srv_shot in reversed(ordered):
+                if shot and s0 < walk_t and s1 >= walk_t - float(cross_gap):
+                    prev = (s0, s1, True, srv_shot)
                     break
+            if prev is None and non_shot_hops < 2:
+                for s0, s1, _, shot, srv_shot in reversed(ordered):
+                    if not shot and s0 < walk_t and s1 >= walk_t - float(cross_gap):
+                        prev = (s0, s1, False, False)
+                        break
             if prev is None:
                 break
-            cur_start = prev[0]
+            walk_t = prev[0]
             if prev[2]:
-                # Absorb any simultaneous duplicate serve track starting within 0.25 s (e.g. c0 14.38 & 14.41), then stop!
-                for s0, _, srv_shot in shot_flights:
-                    if srv_shot and cur_start - 0.25 <= s0 < cur_start:
-                        cur_start = s0
-                stopped_at_serve_shot = True
-                break
+                cur_start = prev[0]
+                non_shot_hops = 0
+                if prev[3]:
+                    # Absorb any simultaneous duplicate serve track starting within 0.25 s (e.g. c0 14.38 & 14.41), then stop!
+                    for s0, _, srv_shot in shot_flights:
+                        if srv_shot and cur_start - 0.25 <= s0 < cur_start:
+                            cur_start = s0
+                    stopped_at_serve_shot = True
+                    break
+            else:
+                non_shot_hops += 1
         # Never push serve > 1.0 s later than base_serve unless we landed on a serve shot or a >= 1.5 s pause exists.
         if not stopped_at_serve_shot and base_serve is not None and cur_start > float(base_serve) + 1.0:
             if not _has_pre_serve_pause([(s0, s1) for s0, s1, _ in shot_flights], base_serve, cur_start, pause_s=1.5):
@@ -933,10 +948,17 @@ def main():
     sb = None
     if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
         import score_bridge as sb
-    try:
-        from court import NET_FOOT_Y as net_y
-    except Exception:
-        net_y = 570
+    net_y = 570
+    if os.path.exists(f'{M}/court.json'):
+        try:
+            net_y = float(json.load(open(f'{M}/court.json')).get('NET_FOOT_Y', 570))
+        except Exception:
+            net_y = 570
+    else:
+        try:
+            from court import NET_FOOT_Y as net_y
+        except Exception:
+            net_y = 570
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
     pts, cands = [], []
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)
@@ -1020,7 +1042,7 @@ def main():
         )
         if best_bounds is not None:
             b_srv, b_dead, is_split = best_bounds
-            if is_split or b_srv > serve + 0.8 or b_srv < serve - 1.5 or b_dead < dead - 2.0:
+            if is_split or b_srv > serve + 0.8 or b_srv < serve - 1.5 or b_dead < dead - 2.0 or (used_eng and abs(b_srv - serve) > 0.5):
                 print(f'c{n}: ball-verified single rally bounds {b_srv}-{b_dead} (was {serve}-{dead}, split={is_split})')
                 serve = b_srv
                 dead = b_dead

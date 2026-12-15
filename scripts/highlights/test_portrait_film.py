@@ -238,6 +238,29 @@ def _test_ball_hit_player():
     ]
     b_c4 = fp.best_single_rally_bounds(c4_bridge, 140.0, 164.78, base_serve=143.70)
     check(b_c4 == (143.7, 164.78, False), f'c4 non-shot flights must bridge 4.54s is_shot gap with zero split: {b_c4}')
+    # AH45 c3 trace: even when 116.15 and 116.58 are non-shot return flights, 2-hop bridge walks back from 118.55 to serve shot 113.88!
+    c3_ah45 = [
+        (112.31, 112.51, False, True, False, 172.0),
+        (113.88, 114.58, False, True, True, 260.0),   # real serve shot -> MUST stop here!
+        (114.35, 114.61, False, True, False, 144.0),
+        (116.15, 116.48, False, False, False, 123.0), # non-shot bridge hop 2
+        (116.58, 116.92, False, False, False, 114.0), # non-shot bridge hop 1
+        (118.55, 119.12, True, True, False, 335.0),   # anchor
+        (119.15, 119.69, False, True, False, 405.0),
+        (121.00, 121.60, True, True, False, 300.0),
+    ]
+    check(fp.first_rally_chain_start(c3_ah45, 107.31, 133.39, base_serve=112.15) == 113.88, 'c3 must bridge 116.15/116.58 to stop at serve shot 113.88')
+    # AH45 c2 trace: serve shot 80.05 right before net-crossing 80.11 -> stops at 80.05 (never walks back to 78.41)!
+    c2_ah45 = [
+        (78.41, 78.78, False, True, True, 251.0),
+        (78.51, 79.05, False, False, False, 146.0),
+        (80.05, 80.91, False, True, True, 249.0),     # real serve shot -> MUST stop here!
+        (80.11, 80.41, True, True, False, 190.0),
+        (81.55, 81.92, False, False, False, 117.0),
+        (82.38, 82.72, False, True, False, 154.0),
+        (84.10, 84.80, True, True, False, 260.0),
+    ]
+    check(fp.best_single_rally_bounds(c2_ah45, 75.0, 101.83, base_serve=81.68) == (80.05, 101.83, False), 'c2 must stop at serve shot 80.05')
 
 _test_ball_hit_player()
 
