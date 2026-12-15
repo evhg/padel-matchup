@@ -110,4 +110,28 @@ with tempfile.TemporaryDirectory() as td:
     g0_pts = [p for p in eng['points'] if p['before']['games'] == [0, 0]]
     check(g0_pts and g0_pts[0]['won'] == 1 and (g0_pts[0]['game_margin'] or 0) >= 3.0, f'spoken call must lift game_margin >= 3.0: {g0_pts[0]}')
 
+# 6. AH44a measured spoken-call fixes:
+#    - Whisper noise loops ('Five. Five. Five.' x10, 'Four three. Four three. Four three.') are stripped!
+#    - Plain-pass homophone ('for me. Or two.') + hint ('Four two.') agrees on [4, 2] cleanly!
+#    - call_window_for_point reaches back to prev_dead_t (capturing calls spoken 16-19 s before next serve).
+check(sc.parse_game_call('Five. Five. Five. Five. Five. Five.') is None, 'Whisper repeat loop must be stripped')
+check(sc.parse_game_call('Four three. Four three. Four three. Four three.') is None, 'pair repeat loop >= 3x must be stripped')
+ah44_raw = [
+    {
+        't': 4336.58,
+        'plain': [(4317.0, "Okay, now you're gonna take for me. Or two.", 0.65, 0.2)],
+        'hint': [(4317.1, 'Five. Five. Five. Five. Four two.', 0.62, 0.2)],
+    },
+    {
+        't': 4350.0,
+        'plain': [(4335.0, 'Four three. Four three. Four three. Four three.', 0.55, 0.2)],
+        'hint': [(4335.0, 'Four three. Four three. Four three. Four three.', 0.55, 0.2)],
+    },
+]
+ah44_ex = sc.extract_verified_calls(ah44_raw)
+check(len(ah44_ex['game_calls']) == 1 and ah44_ex['game_calls'][0]['score'] == [4, 2], ah44_ex)
+w_lo, w_hi = sc.call_window_for_point(prev_dead_t=4316.0, serve_t=4336.58)
+check(w_lo <= 4317.0 and w_hi >= 4336.9, (w_lo, w_hi))
+
 print('ok', CHECKS, 'checks')
+
