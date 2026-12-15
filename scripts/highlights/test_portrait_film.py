@@ -147,6 +147,9 @@ def _test_ball_hit_player():
         (40.8, 41.4, False, True, True, 240.0),
         (42.2, 43.0, True, True, False, 260.0),
         (44.5, 45.3, True, True, False, 250.0),
+        (47.1, 47.9, True, True, False, 240.0),
+        (49.6, 50.4, True, True, False, 235.0),
+        (51.6, 52.3, True, True, False, 230.0),
         (53.4, 54.2, True, True, False, 220.0),   # last shot of Point 1 (gap to 60.0 = 5.8 s >= 4.2 s!)
         (60.0, 60.7, False, True, True, 230.0),   # Point 2 serve
         (61.5, 62.4, True, True, False, 270.0),   # Point 2 return

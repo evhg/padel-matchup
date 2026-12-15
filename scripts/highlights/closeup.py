@@ -103,7 +103,8 @@ def framed(tr, who, t0, t1, zoom=None):
         b = track_at(tr, k + off).get(who)
         if b is None: continue
         x0 = float(np.clip(c[k][0] - cw / 2, 0, W - cw)); y0 = float(np.clip(c[k][1] - ch / 2, 0, H - ch))
-        sx0, sx1 = x0 + cw * (1 - SHOWN) / 2, x0 + cw * (1 + SHOWN) / 2
+        sw = cw * SHOWN
+        sx0 = float(np.clip(c[k][0] - sw / 2, x0, x0 + cw - sw)); sx1 = sx0 + sw
         area = max((b[2] - b[0]) * (b[3] - b[1]), 1.0)
         ix = max(0.0, min(b[2], sx1) - max(b[0], sx0)); iy = max(0.0, min(b[3], y0 + ch) - max(b[1], y0))
         if ix * iy / area >= INSIDE:
