@@ -143,11 +143,11 @@ def _score_4k_face(img, box_1080, det, rec, ref_embs=None):
     for idx in (1, 5, 7, 9, 11, 13):
         f_full[idx] += cy0
 
-    yaw, roll, pitch = P.geometry(f_full)
+    yaw, roll, pitch = P.geometry(f_full)[:3]
     # Require upright frontal / gentle three-quarter face (no looking down at ball or harsh profile!).
     s_yaw = P.bell(yaw, 0.22, 0.28)
     s_roll = P.bell(roll, 10.0, 14.0)
-    s_pitch = P.bell(pitch - 0.54, 0.14, 0.16)
+    s_pitch = P.bell(pitch - 0.54, 0.10, 0.12)
     # Size score favors crisp 120-220 px 4K faces (never upscaled tiny 60 px faces).
     s_size = min(1.0, (fw / 140.0) ** 1.6)
     fx, fy = int(max(0, f_full[0])), int(max(0, f_full[1]))
@@ -240,8 +240,8 @@ def main(argv=None):
     ap.add_argument('--ident', required=True, help='Path to whole-film ident.json')
     ap.add_argument('--faces', required=True, help='Path to existing clip faces.json (updated in place or written to --out)')
     ap.add_argument('--out', default=None, help='Output faces.json path (defaults to --faces)')
-    ap.add_argument('--per-player', type=int, default=18, help='Candidate close-up moments per player (default: 18)')
-    ap.add_argument('--min-sim', type=float, default=0.32, help='Minimum SFace cosine similarity to match clip track id')
+    ap.add_argument('--per-player', type=int, default=40, help='Candidate close-up moments per player (default: 40)')
+    ap.add_argument('--min-sim', type=float, default=0.40, help='Minimum SFace cosine similarity to match clip track id (default: 0.40)')
     args = ap.parse_args(argv)
 
     import cv2

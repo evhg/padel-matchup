@@ -165,7 +165,7 @@ MAX_ACCEL = 320.0         # normal smooth acceleration cap (px/s^2)
 URGENT_ACCEL = 960.0      # emergency acceleration cap when ball nears crop edge
 MIN_REV_S = 1.5           # minimum seconds before reversing pan direction (unless urgent edge guard fires)
 DEAD_FRAC = 0.24          # dead-zone half-width as fraction of view (no pan while target stays in inner 48%!)
-EDGE_URGENT = 135.0       # urgent margin from crop edge where speed/reversal guards yield to keep ball in frame
+EDGE_URGENT = 190.0       # urgent margin from crop edge where speed/reversal guards yield early so fast balls stay >130 px inside
 
 
 def _cinema_pan(

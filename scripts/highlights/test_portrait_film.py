@@ -59,7 +59,12 @@ def _test_ball_hit_player():
     fl_far = [{'pts': [[90, 960, 200, 6, 50]]}]
     check(fp.ball_hit_player(tr, fl_far, 30.0, 0.0, [2, 3], 3.0) == -1, 'far-court ball must return -1 so no near player steals replay')
     check(fp.ball_hit_player(tr, [], 30.0, 0.0, [2, 3], 3.0) is None, 'empty flights returns None')
+    # AH34 Clip 2 pre-serve bounces (18.15-19.22, 21.15-21.45) with >1.5s gaps before serve 23.5 must return False,
+    # whereas genuine continuous early rally play (19.5-20.8 -> 21.6-23.2 -> 23.8-25.0) must return True.
+    check(fp.has_continuous_early_play([(18.15, 19.22), (21.15, 21.45), (23.6, 25.0)], 19.32, 23.5) is False, 'isolated pre-serve bounces are not early play')
+    check(fp.has_continuous_early_play([(19.5, 20.8), (21.6, 23.2), (23.8, 25.0)], 19.32, 23.5) is True, 'continuous early rally flights must return True')
 
 _test_ball_hit_player()
 
 print('ok', CHECKS, 'checks')
+

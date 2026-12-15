@@ -347,6 +347,32 @@ def ball_hit_player(tr, flights, bfps, bt0, near_ids, t_, max_dist=340.0, time_t
     return -1
 
 
+def has_continuous_early_play(spans, eng_serve_t, serve_t, max_gap_s=1.5):
+    """Return True ONLY when a ball flight before `serve_t` represents continuous rally play rather than
+    isolated pre-serve ball bounces while walking to the baseline (Step AH34: 18.15-19.22 and 21.15-21.45
+    followed by >1.5 s pauses before real serve 23.5). Pure."""
+    if not spans:
+        return False
+    ordered = sorted((float(a), float(b)) for a, b in spans if float(b) > float(a))
+    early = [(a, b) for a, b in ordered if float(eng_serve_t) - 0.3 <= a <= float(serve_t) - 0.6]
+    if not early:
+        return False
+    # Check whether any early flight is either long (>= 1.8 s) or chains continuously (gaps <= max_gap_s) into serve_t.
+    for a, b in early:
+        if (b - a) >= 1.8:
+            return True
+    # Walk backward from serve_t: a chain of flights with <= max_gap_s pauses reaches back into [eng_serve_t, serve_t - 0.6].
+    reach = float(serve_t)
+    for a, b in reversed(ordered):
+        if a > reach + 0.3:
+            continue
+        if b >= reach - float(max_gap_s):
+            reach = min(reach, a)
+            if reach <= float(serve_t) - 0.6 and reach >= float(eng_serve_t) - 0.3:
+                return True
+    return False
+
+
 def meter_of(clips, times, hr):
     """A player's heart rate on the reel's clock: the phone sends where each clip sits in the film and when the film
     began (meta.json "times"), the watch gives one value a minute (hr.json). Pure."""
@@ -529,16 +555,17 @@ def main():
             else:
                 dead = round(min(last + 0.75, b - 0.3), 2)
                 if eng_pt and (eng_pt['dead_t'] > dead + 0.5 or abs(serve - eng_pt['serve_t']) > 2.5):
-                    # AH33 item 3: when after_idle / pose_serve advanced serve past pre-serve chatter with NO ball
-                    # in flight before serve, never drag serve backward into dead walk-up time; only extend dead_t!
-                    early_ball = bool(spans) and any(eng_pt['serve_t'] - 0.3 <= sx <= serve - 0.6 for sx, _ in spans)
+                    # AH33/AH34 item 2: when after_idle / pose_serve advanced serve past pre-serve chatter or isolated
+                    # ball bounces (e.g. 18.15-19.22, 21.15-21.45 before serve 23.5) with NO continuous early rally
+                    # play, never drag serve backward into dead walk-up time; only extend dead_t!
+                    early_ball = has_continuous_early_play(spans, eng_pt['serve_t'], serve)
                     if serve > eng_pt['serve_t'] + 1.0 and spans is not None and not early_ball:
                         ball_verified_serve = True
                         if eng_pt['dead_t'] > dead + 0.5:
                             dead = round(min(b - 0.3, float(eng_pt['dead_t'])), 2)
                             last = round(max(last, dead - 0.75), 2)
                             r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
-                        print(f'c{n}: kept ball-verified serve {serve} (engine audio was {eng_pt["serve_t"]}, no early ball flight)')
+                        print(f'c{n}: kept ball-verified serve {serve} (engine audio was {eng_pt["serve_t"]}, no continuous early play)')
                     else:
                         serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
                         print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
@@ -613,8 +640,10 @@ def main():
                     if t_ < serve + 0.8 or t_ > last + 0.25:
                         continue
                     if fl_b:
+                        # AH34 item 3: when ball tracking exists for this clip, require POSITIVE ball evidence
+                        # at t_ so a ball-tracking gap never lets a non-hitting partner steal the slowmo replay!
                         hitter = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_)
-                        if hitter == -1 or (hitter is not None and int(who) != int(hitter)):
+                        if hitter is None or hitter == -1 or int(who) != int(hitter):
                             continue
                     first = held_from(tr, who, t_ - 1.7, t_ + 1.0)
                     if first is None or t_ + 1.0 - first < 1.2: continue
