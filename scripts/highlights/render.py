@@ -26,14 +26,17 @@ seg = json.load(open(segf))
 FPS_N, FPS_D = 30000, 1001
 FPS = FPS_N / FPS_D
 W, H = 1920, 1080
-# The vertical reel: 810 of 1920 columns (1620x2160 native 4K pixels at SCALE=2 -> 1080x1440 tall stage:
-# 2x smaller top/bottom bands (240 px each vs 430/518 px) and +48% larger players, including back/far players!).
+# The vertical reel: default 810 of 1920 columns (1620x2160 native 4K -> 1080x1440 tall stage, 240 px bands);
+# TALL_VIEW=608 gives true full-bleed 9:16 (1215x2160 native 4K -> 1080x1920, VY=0, ZERO black borders, ZERO upscaling!);
+# TALL_FILL=blur fills top/bottom bands with a darkened blurred mirror of the live court frame (borderless 810-col look).
 TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
 TALL_VIEW = int(os.environ.get('TALL_VIEW') or 810)
+TALL_FILL = (os.environ.get('TALL_FILL') or 'dark').strip().lower()
 VS = 1080.0 / float(TALL_VIEW)
-VH = int(round(H * VS))
-VY = 240
+_vh_raw = int(round(H * VS))
+VH = OH if _vh_raw >= OH - 6 else min(OH, _vh_raw)
+VY = max(0, (OH - VH) // 2)
 VX = (W - TALL_VIEW) // 2
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the
 # vertical reel: 1080x1920), and the boxes of a track file do too. SCALE=K makes the output K times as large. Only
@@ -59,14 +62,37 @@ def stage(fr, frame=False):
     if not TALL:
         if frame: cv2.rectangle(fr, (0, 0), (PW - 1, PH - 1), gfx.LIME[::-1], px(10))
         return fr
-    c = BASE.copy(); c[px(VY):px(VY) + px(VH)] = cv2.resize(fr[:, px(VX):px(VX) + px(TALL_VIEW)], (px(OW), px(VH)), interpolation=cv2.INTER_AREA)
+    crop = cv2.resize(fr[:, px(VX):px(VX) + px(TALL_VIEW)], (px(OW), px(VH)), interpolation=cv2.INTER_AREA)
+    if VY <= 0 and VH >= OH:
+        c = crop
+        if frame: cv2.rectangle(c, (0, 0), (px(OW) - 1, px(OH) - 1), gfx.LIME[::-1], px(8))
+        return c
+    if TALL_FILL == 'blur':
+        c = np.zeros((px(OH), px(OW), 3), np.uint8)
+        top_h = px(VY)
+        bot_y = top_h + px(VH)
+        bot_h = px(OH) - bot_y
+        if top_h > 0:
+            src_t = cv2.flip(crop[:min(crop.shape[0], top_h * 2)], 0)
+            src_t = cv2.resize(src_t, (px(OW), top_h), interpolation=cv2.INTER_LINEAR)
+            src_t = cv2.GaussianBlur(src_t, (0, 0), max(12.0, 22.0 * K))
+            c[:top_h] = (src_t.astype(np.float32) * 0.42).astype(np.uint8)
+        if bot_h > 0:
+            src_b = cv2.flip(crop[max(0, crop.shape[0] - bot_h * 2):], 0)
+            src_b = cv2.resize(src_b, (px(OW), bot_h), interpolation=cv2.INTER_LINEAR)
+            src_b = cv2.GaussianBlur(src_b, (0, 0), max(12.0, 22.0 * K))
+            c[bot_y:] = (src_b.astype(np.float32) * 0.42).astype(np.uint8)
+        c[top_h:bot_y] = crop
+    else:
+        c = BASE.copy()
+        c[px(VY):px(VY) + px(VH)] = crop
     if frame: cv2.rectangle(c, (0, px(VY)), (px(OW) - 1, px(VY) + px(VH) - 1), gfx.LIME[::-1], px(8))
     return c
 def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
 # where the standing graphics go
 BUG = (48, 40) if not TALL else (40, 36)
 BADGE_L = (48, 128) if not TALL else (40, 128)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
-LT = (48, 900) if not TALL else (40, 1700)
+LT = (48, 900) if not TALL else (40, 1650 if VY <= 0 else 1700)
 def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 36) if y is None else y)
 
 X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p']      # one setting for every segment: build.py joins them with a stream copy
@@ -234,8 +260,17 @@ elif seg['kind'] == 'clip':
         fl, bt0, bfps = tallfollow.flights_of(bf)
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps) if fl else None
         srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
-        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True, serve_frame=srv_f)
-        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f}')
+        srv_players = []
+        if srv_f is not None and frames_tr:
+            w_lo = max(0, srv_f - 10)
+            w_hi = min(len(frames_tr), srv_f + 10)
+            by_pid = {}
+            for q_i in range(w_lo, w_hi):
+                for pk, pb in (frames_tr[q_i] or {}).items():
+                    by_pid.setdefault(pk, []).append(0.5 * (float(pb[0]) + float(pb[2])))
+            srv_players = [float(np.median(xs)) for xs in by_pid.values() if xs]
+        follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True, serve_frame=srv_f, serve_players=srv_players)
+        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f})')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
     for t, img in pictures(src, t0, t1 - t0):

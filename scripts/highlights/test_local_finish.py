@@ -112,4 +112,14 @@ check(not os.path.exists(sp), 'signal-safe tempdir cleaned up on exit')
 import inspect
 check(inspect.signature(lf.run_local_finish).parameters['make_share'].default is False, 'make_share defaults to False locally')
 
+# 8. AH47 infer_music_params auto-detects bounce (4.385s/100 BPM) vs Rebellious Way (65.04s/125 BPM) and respects overrides.
+mp_b = lf.infer_music_params('/Users/erik/kicksmash-local/kicksmash-music-bounce.mp3')
+check(mp_b == {'bpm': '100', 'drop': '4.385', 'bars': '10', 'section': '0'}, mp_b)
+mp_r = lf.infer_music_params('/Users/erik/kicksmash-local/rebellious-way.mp3')
+check(mp_r == {'bpm': '125.0', 'drop': '65.04', 'bars': '8', 'section': '8'}, mp_r)
+mp_ov = lf.infer_music_params('kicksmash-music-bounce.mp3', drop='12.5')
+check(mp_ov['drop'] == '12.5' and mp_ov['bpm'] == '100', mp_ov)
+env_ab = lf.build_layout_env('/tmp/my-match', tall=True, tall_view=608, tall_fill='blur')
+check(env_ab['TALL_VIEW'] == '608' and env_ab['TALL_FILL'] == 'blur', env_ab)
+
 print('ok', CHECKS, 'checks')

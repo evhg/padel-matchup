@@ -230,30 +230,33 @@ def first_rally_chain_start(
         if not ordered:
             return None
         anchor = None
-        ch_a = ch_b = None
-        n_fl = n_cross = 0
-        for s0, s1, cr, _, _ in ordered:
-            if ch_a is None:
-                if not cr:
-                    continue
-                ch_a, ch_b, n_fl, n_cross = s0, s1, 1, 1
-            elif s0 - ch_b <= float(cross_gap):
-                if s1 > ch_b:
-                    ch_b = s1
-                n_fl += 1
-                if cr:
-                    n_cross += 1
-            else:
-                if (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
-                    anchor = ch_a
-                    break
-                if cr:
+        for gap_try in (float(cross_gap), max(float(cross_gap), 3.6)):
+            ch_a = ch_b = None
+            n_fl = n_cross = 0
+            for s0, s1, cr, _, _ in ordered:
+                if ch_a is None:
+                    if not cr:
+                        continue
                     ch_a, ch_b, n_fl, n_cross = s0, s1, 1, 1
+                elif s0 - ch_b <= gap_try:
+                    if s1 > ch_b:
+                        ch_b = s1
+                    n_fl += 1
+                    if cr:
+                        n_cross += 1
                 else:
-                    ch_a = ch_b = None
-                    n_fl = n_cross = 0
-        if anchor is None and ch_a is not None and (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
-            anchor = ch_a
+                    if (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
+                        anchor = ch_a
+                        break
+                    if cr:
+                        ch_a, ch_b, n_fl, n_cross = s0, s1, 1, 1
+                    else:
+                        ch_a = ch_b = None
+                        n_fl = n_cross = 0
+            if anchor is None and ch_a is not None and (ch_b - ch_a) >= float(min_dur) and (n_cross >= 2 or n_fl >= 3):
+                anchor = ch_a
+            if anchor is not None:
+                break
         if anchor is None:
             return None
         # Walk BACKWARD from the net-crossing anchor through continuous ball flights (<= cross_gap),
@@ -1051,7 +1054,7 @@ def main():
                 ball_verified_serve = True
                 if is_split:
                     ball_verified_dead = True
-        start = max(a + 0.05, serve - (1.2 if ball_verified_serve else 1.5))
+        start = max(a + 0.05, serve - (0.9 if ball_verified_serve else 1.2))
         oc = on_court(cc, serve, dead)
         why = not_a_point(oc, None if spans is None else [x for x, _ in spans if serve - 0.5 <= x <= dead], serve, dead)
         if why:
