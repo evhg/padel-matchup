@@ -438,7 +438,11 @@ elif seg['kind'] == 'replay':
         total = len(slow)
     r = src.w / W if src.hires else 1
     for m, pic in enumerate(slow):
-        nf = m / steps; x0, y0 = (v / r for v in origin(centre(nf), r))
+        nf = m / steps; cc_m = centre(nf); x0, y0 = (v / r for v in origin(cc_m, r))
+        if TALL:
+            # Map desired centre into the 1920-wide rescaled replay frame so players near the
+            # left (<267 px) or right (>1653 px) court edge stay centred instead of being sliced by fixed VX=360.
+            VX = int(np.clip(round((float(cc_m[0]) - x0) * W / cw - TALL_VIEW / 2), 0, W - TALL_VIEW))
         fr = stage(fit(pic).copy(), frame=True)       # a thin lime frame marks the replay
         put(fr, bugimg, *BUG)
         if rb: put(fr, rb, *(BADGE_L if seg.get('badge_left') else right(rb)))      # "badge_left": the top right corner is kept free (scorebox.py)

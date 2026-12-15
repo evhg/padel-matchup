@@ -93,6 +93,28 @@ def _test_ball_hit_player():
         'players': {'3': {'f': list(range(0, 64, 2)), 'box': [[800, 400, 1000, 900]] * 32, 'head': [[900, 400]] * 32}},
     }
     check(fp.replay_framed(tr_drop, 3, 2.0, before=1.1, after=0.55, min_share=0.82, min_tail=0.85, tall_zoom_cap=1.35) is False, 'dropping out at tail must fail')
+    # AH38 Clip 4: serve flight (109.94, crosses=False, is_shot=True) -> return (112.21, crosses=True) walks BACK to 109.94!
+    c4_wb = [
+        (109.94, 110.68, False, True, 210.0), (112.21, 112.98, True, True, 270.0),
+        (114.61, 115.50, True, True, 250.0), (116.40, 117.20, True, True, 260.0),
+    ]
+    check(fp.first_rally_chain_start(c4_wb, 103.4, 130.0, base_serve=106.87) == 109.94, 'must walk back to non-crossing serve shot 109.94')
+    # AH38 Clip 1: pre-serve bounces (6.74-8.84, is_shot=False) MUST stop walk-back at serve shot 9.30, never reaching 6.74!
+    c1_wb = [
+        (6.74, 7.05, False, False, 110.0), (7.20, 7.55, False, False, 115.0), (8.30, 8.84, False, False, 110.0),
+        (9.30, 9.95, False, True, 200.0), (11.20, 12.00, False, True, 230.0),
+        (13.50, 14.30, True, True, 280.0), (15.40, 16.20, True, True, 260.0), (17.20, 18.00, True, True, 270.0),
+    ]
+    check(fp.first_rally_chain_start(c1_wb, 0.0, 28.0, base_serve=3.50) == 9.30, 'walk-back must reach 9.30 and stop before bounces')
+    # AH38 Clip 6: base_serve=169.06 with NO >=1.5 s shot-free pause before 171.50 MUST keep 169.06!
+    c6_wb = [
+        (169.20, 169.90, False, True, 200.0), (171.50, 172.30, True, True, 270.0),
+        (173.40, 174.20, True, True, 250.0), (175.10, 176.00, True, True, 260.0),
+    ]
+    check(fp.first_rally_chain_start(c6_wb, 165.0, 185.0, base_serve=169.06) in (169.06, 169.2), 'must not move late past real serve')
+    # AH38 Clip 1 replay: body-clutter flight (body=0.60) MUST be rejected by ball_hit_player.
+    fl_body = [{'f0': 88, 'f1': 102, 'travel': 120.0, 'body': 0.60, 'pts': [[88, 1340, 620, 6, 50], [92, 1350, 630, 6, 50], [96, 1360, 640, 6, 50], [102, 1370, 650, 6, 50]]}]
+    check(fp.ball_hit_player(tr, fl_body, 30.0, 0.0, [2, 3], 3.0) == -1, 'body clutter flight must never trigger replay')
 
 _test_ball_hit_player()
 
