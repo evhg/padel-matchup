@@ -52,12 +52,14 @@ hits = []
 for p in parts:
     if p['kind'] != 'clip' or not p['name'].startswith('point'): continue
     c = P['points'][int(p['name'][5:])]; d = p['d']
-    src = c['serve_t'] if not c.get('start_t') else c['last_t']
-    if not d['t0'] <= src <= d['t1']: src = c['serve_t'] if d['t0'] <= c['serve_t'] <= d['t1'] else c['last_t']
+    # Sync every clip's beat/drop to its serve hit whenever the serve lies inside the rendered clip [t0, t1];
+    # fast_points.py always writes `start_t` (~1.2 s before serve), so checking `not c.get('start_t')` wrongly synced
+    # every clip to `last_t` (end of rally) and caused the soundtrack to start at t=0 over the team announcement!
+    src = c['serve_t'] if d['t0'] <= c['serve_t'] <= d['t1'] else c['last_t']
     t = p['at'] + src - d['t0']; dead = p['at'] + d['dead'] - d['t0'] if d.get('dead') else t + 1.0
     a = int((t - 0.6) * SR / hop); b = max(a + 8, int((min(t + 1.0, dead + 0.1)) * SR / hop)); near = 1 - 0.4 * np.abs((np.arange(a, b) + 1) * hop / SR - t)
     k = a + int(np.argmax(click[a:b] * near)); tr = (k + 1) * hop / SR
-    hits.append({'clip': c['id'], 'title': c['title'], 'kind': 'moment' if c.get('start_t') else 'serve', 'plan': round(t, 2), 'hit': round(tr, 3), 'part': p})
+    hits.append({'clip': c['id'], 'title': c['title'], 'kind': 'serve' if src == c['serve_t'] else 'moment', 'plan': round(t, 2), 'hit': round(tr, 3), 'part': p})
 # the track: quiet start, drop, loop
 T = decode(track, 'track'); beat = 60 / BPM; loop0 = int(DROP * SR); loopn = int(round(BARS * 4 * beat * SR))
 if loop0 + loopn > len(T): sys.exit('the track is too short for the loop')
@@ -69,11 +71,18 @@ first = hits[0]['hit']; fi = int(first * SR); talk_end = None
 if os.environ.get('MIXIN', 'dj') == 'dj' and parts and parts[0]['kind'] == 'file':
     oe = int(parts[0]['len'] * SR); vb = sosfilt(butter(4, [300, 3400], 'band', fs=SR, output='sos'), mono[:oe]); blk = SR // 10
     lv = np.array([np.sqrt((vb[i:i + blk] ** 2).mean()) for i in range(0, oe - blk, blk)]); on = np.where(lv > lv.max() * 10 ** (-28 / 20))[0]
-    talk_end = (on[-1] + 1) * 0.1 + 0.1 if len(on) else 0.0
-if talk_end is not None and 0.6 < first - talk_end < loopn / SR:
+    talk_end = (on[-1] + 1) * 0.1 + 0.1 if len(on) else parts[0]['len']
+    # Never let the soundtrack bleed over the team announcement: keep silence until near the end of the intro card.
+    talk_end = max(talk_end, max(0.0, parts[0]['len'] - 0.8))
+if talk_end is not None and 0.4 < first - talk_end < loopn / SR:
     # the first bar of the drop, played backwards and rising: the bass swells up to the hit (a DJ's way into a drop)
     n = fi - int(talk_end * SR); M[fi - n:fi] = loop[:n][::-1] * (np.linspace(0, 1, n)[:, None] ** 1.5 * 0.55); g[fi - n:fi] = 1
-else:
+elif talk_end is not None and first > talk_end:
+    # Fallback when first hit is further than one loop after talk_end: still NEVER start before talk_end!
+    i0 = int((first - DROP) * SR); a = max(int(talk_end * SR), i0); M[a:fi] = T[a - i0:fi - i0]; g[a:fi] = 1
+    fi_fade = min(int(0.4 * SR), max(1, fi - a))
+    M[a:a + fi_fade] *= np.linspace(0, 1, fi_fade)[:, None]
+elif talk_end is None:
     i0 = int((first - DROP) * SR); a = max(0, i0); M[a:fi] = T[a - i0:fi - i0]; g[a:fi] = 1
 gap0 = int(0.12 * SR); M[fi - gap0:fi] *= np.linspace(1, 0, gap0)[:, None] ** 2
 outro = next((p for p in parts if p['kind'] == 'card'), None)      # the first card after the clips (the numbers, or the end card): the beat is whole from there

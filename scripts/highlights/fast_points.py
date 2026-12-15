@@ -304,6 +304,47 @@ def first_rally_chain_start(
     return None
 
 
+def first_rally_chain_end(spans, serve_t, max_end, dead_gap=4.2, post_gap_min_shots=2):
+    """Detect when a clip holds TWO points merged by audio and return Point 1's exact dead-ball time (`round(t, 2)`),
+    or `None` when the clip is already a single continuous rally.
+
+    Walks forward from `serve_t` through `is_shot` flights (6-tuples `(s0, s1, crosses, is_shot, is_serve_shot, trv)`
+    or 2-tuples `(s0, s1)`). When a shot-free gap `>= dead_gap` (4.2 s) occurs after at least 2 shots (or >= 2.0 s of
+    play) AND is followed by a second active rally (`>= post_gap_min_shots` shots or `>= 1` net-crossing shot),
+    Point 1 ended at the last shot before that gap (`cur_end + 0.5 s`). Pure."""
+    if not spans or serve_t is None or max_end is None:
+        return None
+    n_cols = len(spans[0])
+    shots = []
+    for r in spans:
+        s0, s1 = float(r[0]), float(r[1])
+        if s1 <= s0 or s1 < float(serve_t) - 0.25 or s0 > float(max_end) + 0.5:
+            continue
+        cr = bool(r[2]) if n_cols >= 3 else False
+        is_sh = bool(r[3]) if n_cols >= 5 else (cr if n_cols >= 3 else True)
+        if not is_sh:
+            continue
+        shots.append((s0, s1, cr))
+    shots.sort(key=lambda x: (x[0], x[1]))
+    if len(shots) < 3:
+        return None
+
+    cur_end = shots[0][1]
+    cnt = 1
+    for i in range(1, len(shots)):
+        s0, s1, _ = shots[i]
+        gap = s0 - cur_end
+        if gap >= float(dead_gap) and (cnt >= 2 or (cur_end - float(serve_t)) >= 2.0):
+            tail = shots[i:]
+            tail_cross = sum(1 for _, _, cr in tail if cr)
+            if len(tail) >= int(post_gap_min_shots) or tail_cross >= 1:
+                return round(min(float(max_end), cur_end + 0.5), 2)
+        if s1 > cur_end:
+            cur_end = s1
+        cnt += 1
+    return None
+
+
 
 
 SERVE_DEEP = 0.55       # a server's feet: this share of the way from the net's foot to the bottom of the picture, or lower
@@ -851,6 +892,14 @@ def main():
                     else:
                         serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
                         print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
+        ball_verified_dead = False
+        chain_end = first_rally_chain_end(f_recs, serve, dead)
+        if chain_end is not None and chain_end < dead - 2.0 and (chain_end - serve) >= 4.0:
+            print(f'c{n}: split merged two-point clip at ball-verified dead {chain_end} (was {dead})')
+            dead = chain_end
+            last = round(max(serve + 0.5, dead - 0.5), 2)
+            r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
+            ball_verified_dead = True
         start = max(a + 0.05, serve - (1.2 if ball_verified_serve else 1.5))
         oc = on_court(cc, serve, dead)
         why = not_a_point(oc, None if spans is None else [x for x, _ in spans if serve - 0.5 <= x <= dead], serve, dead)
@@ -879,7 +928,7 @@ def main():
             if seen:
                 start = max(start, min(seen) - 0.3)
         start = round(max(a + 0.05, min(start, dead - 4.0)), 2)
-        end = round(min(b - 0.05, dead + 5.0), 2)
+        end = round(min(b - 0.05, dead + (2.5 if ball_verified_dead else 5.0)), 2)
         p = {'id': f'c{n}', 'match': f'{M}/match-{c["match"]}.json', 'start_t': start, 'serve_t': round(serve, 2), 'last_t': round(last, 2), 'dead_t': dead,
              'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': rally_title([h[0] for h in r]),
              'sub': (f"Match {WORDS[c['match'] - 1] if c['match'] <= len(WORDS) else c['match']}" if multi else f'Point {n + 1}'), 'hits': [h[0] for h in r],
@@ -887,6 +936,8 @@ def main():
         if ball_verified_serve and eng_pt is not None:
             p['engine_serve_t'] = round(float(eng_pt['serve_t']), 2)
             p['ball_verified_serve'] = True
+        if ball_verified_dead:
+            p['ball_verified_dead'] = True
         if eng_pt and eng_pt.get('set_point'):
             p['set_point'] = True
             if not p.get('title'):
@@ -981,11 +1032,15 @@ def main():
     if up and os.path.exists(f'{up}/hr.json') and os.path.exists(f'{up}/meta.json'):
         m = meter_of(C, json.load(open(f'{up}/meta.json')).get('times'), json.load(open(f'{up}/hr.json')))
         if m: P['meter'] = m; print('meter', m['label'], len(m['series']), 'values')
-    if os.environ.get('ENDCARD'):
-        P['outro'] = {'line1': 'A free highlights reel', 'line2': 'with every game you play on kicksma.sh', 'shot': os.environ['ENDCARD'], 'shot_title': 'The community builds Kicksmash',
-                      'shot_sub': ['Tap "Tell us what should change"', 'on any screen.'], 'dur': 5.0}
-    else:
-        P['outro'] = 'Your match. Your highlights.'
+    ec_path = os.environ.get('ENDCARD') or ''
+    P['outro'] = {
+        'line1': 'A free highlights reel',
+        'line2': 'with every game you play on kicksma.sh',
+        'shot': ec_path if (ec_path and os.path.isfile(ec_path)) else None,
+        'shot_title': 'The community builds Kicksmash',
+        'shot_sub': ['Tap "Tell us what should change"', 'on any screen.'],
+        'dur': 5.0,
+    }
     json.dump(P, open(outf, 'w'), indent=1)
     for p in (p for p in pts if p is not None): print(p['id'], p['start_t'], p['serve_t'], p['last_t'], p['dead_t'], p['end'], repr(p['title']), p.get('replay'), len(p['hits']), 'hits')
     print('openings', [o['file'] for o in out if o.get('file')])

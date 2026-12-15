@@ -300,6 +300,17 @@ def run_local_finish(
     if not os.path.isfile(proxy):
         raise RuntimeError(f'missing proxy video: {proxy}')
 
+    if not endcard:
+        for cand_ec in (
+            os.path.join(work_dir, '..', 'assets', 'endcard', 'feedback.png'),
+            os.path.join(work_dir, '..', '..', 'assets', 'endcard', 'feedback.png'),
+            os.path.join(HERE, 'assets', 'endcard', 'feedback.png'),
+            os.path.expanduser('~/kicksmash-local/assets/endcard/feedback.png'),
+        ):
+            if os.path.isfile(cand_ec):
+                endcard = os.path.abspath(cand_ec)
+                break
+
     # Step 4a: fast_points.py
     fp_env = dict(base_env, HL_HOME=work_dir, FILM=os.path.join(work_dir, 'film.json'))
     if endcard:

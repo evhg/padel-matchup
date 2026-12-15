@@ -20,12 +20,12 @@ import json
 import numpy as np
 
 W, VIEW = 1920, 1440
-MARGIN = 260              # keep the ball generously inside the crop edge
+MARGIN = 220              # keep the ball generously inside the crop edge
 KEEP = 110                # preferred margin for players when both players AND the ball fit together
 TRAVEL, LONG = 140.0, 4   # a flight counts when the ball travels this far over at least this many frames
 GAP_BRIDGE_S = 1.2        # linearly bridge short gaps between ball flights (bounces, net occlusions)
-HOLD_S = 0.6              # smooth decay after a flight ends before returning to player anchor
-BALL_PULL = 0.72          # how strongly to center on the ball when visible (0 = edge-only, 1 = dead-center)
+HOLD_S = 1.2              # smooth hold after a flight ends so deep-corner play never snaps away to an idle player
+BALL_PULL = 0.85          # how strongly to center on the ball when visible (0 = edge-only, 1 = dead-center)
 
 
 def ball_x(flights, n, f0=0, fps=None, bfps=None):
@@ -100,9 +100,9 @@ def bridge_ball(ball, fps=30.0, max_gap_s=GAP_BRIDGE_S, hold_s=HOLD_S):
 def active_player_x(track_frames, fps=30.0, far=None, w=W):
     """Compute a motion-weighted player anchor `x` across ALL players (near and far), never biased by box height.
 
-    Each player's weight increases with their recent movement speed (`|dx| + 0.5*|dy|` over ~0.35 s) so
-    a player moving to hit the ball pulls the camera while an idle player standing near the back glass
-    does not hijack the view. Applies gentle center gravity when all players are still. Pure.
+    Each player's weight scales strongly with recent sprint speed (`|dx| + 0.5*|dy|` over ~0.35 s) so a player
+    chasing a ball into a deep corner pulls the camera all the way to the corner, while a stationary player on the
+    opposite side never hijacks the view. Gentle center pull applies ONLY when everyone is still. Pure.
     """
     far_set = set(far or ())
     n = len(track_frames)
@@ -138,14 +138,14 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
                 spd = 0.0
             if spd > max_spd:
                 max_spd = spd
-            # Active movement (~35+ px over 0.35 s) strongly outweighs stationary players
-            mv_w = 1.0 + min(spd / 25.0, 4.0)
+            # Sprinting player (~35+ px over 0.35 s) decisively outweighs stationary players on the opposite side
+            mv_w = 1.0 + min((spd / 16.0) ** 1.6, 14.0)
             wt = base_w * mv_w
             num += cx * wt
             den += wt
         anchor = num / den if den > 0 else last
-        # Gentle court-center gravity when everyone is relatively still so idle edge players don't pull into corners
-        center_pull = 0.25 if max_spd < 30.0 else 0.08
+        # Center pull ONLY when all players are relatively still — never fight a player sprinting into a corner!
+        center_pull = 0.25 if max_spd < 15.0 else (0.06 if max_spd < 30.0 else 0.0)
         last = (1.0 - center_pull) * anchor + center_pull * (float(w) / 2.0)
         want[q] = last
     return want
@@ -159,13 +159,13 @@ def _smooth(arr, radius):
     return np.convolve(np.pad(arr, r, mode='edge'), ker, mode='valid')
 
 
-MAX_SPEED = 200.0         # normal smooth cinema pan speed (px/s in 1080p coords; ~8x calmer than 1,670 px/s!)
-URGENT_SPEED = 460.0      # emergency speed cap only when ball approaches/exits the crop edge
-MAX_ACCEL = 320.0         # normal smooth acceleration cap (px/s^2)
-URGENT_ACCEL = 960.0      # emergency acceleration cap when ball nears crop edge
-MIN_REV_S = 1.5           # minimum seconds before reversing pan direction (unless urgent edge guard fires)
-DEAD_FRAC = 0.24          # dead-zone half-width as fraction of view (no pan while target stays in inner 48%!)
-EDGE_URGENT = 190.0       # urgent margin from crop edge where speed/reversal guards yield early so fast balls stay >130 px inside
+MAX_SPEED = 560.0         # responsive smooth broadcast pan keeping ball centered (px/s in 1080p coords)
+URGENT_SPEED = 1150.0     # fast catch-up speed when a fast shot approaches the crop edge
+MAX_ACCEL = 1600.0        # smooth acceleration cap (px/s^2)
+URGENT_ACCEL = 3200.0     # fast acceleration cap near crop edge
+MIN_REV_S = 0.25          # brief anti-jitter dwell (0.25 s) without ever blocking real direction reversals
+DEAD_FRAC = 0.06          # tight anti-jitter micro-deadband (+-6% of view) so the ball stays centered & reaches corners!
+EDGE_URGENT = 160.0       # urgent margin from crop edge where fast catch-up engages
 
 
 def _cinema_pan(
@@ -179,15 +179,15 @@ def _cinema_pan(
     max_accel=MAX_ACCEL,
     min_rev_s=MIN_REV_S,
 ):
-    """Cinema-grade smooth horizontal pan controller with dead zone, speed/accel limits, reversal dwell, and pre-serve lock.
+    """Ball-centered smooth horizontal pan controller with server-centered pre-serve lock and full corner reach.
 
-    Fixes AH33's erratic 13-14 direction changes / 1,670 px/s dizzying swings:
-      1. Before `serve_frame` (and before the first active ball flight when `serve_frame` is None), holds the camera
-         rock-still so pre-serve noise never swings the crop left and right.
-      2. Dead zone (`+-vw * DEAD_FRAC`): while the target stays comfortably inside the inner crop, desired velocity is 0.
-      3. Velocity + acceleration limits (`max_speed`, `max_accel`) glide smoothly with zero jerk or overshoot.
-      4. Direction-reversal dwell (`min_rev_s = 1.5 s`): refuses back-and-forth ping-pong unless the ball enters
-         the urgent edge band (`< EDGE_URGENT` from crop edge).
+    Fixes owner feedback on tall v8c (15 December 2026):
+      1. Before `serve_frame`, locks rock-still centered on the first serve ball launch position near `serve_frame`
+         (so a server standing near the right or left baseline is ALWAYS in view when serving!).
+      2. Tight dead zone (`+-6%` of view) keeps the ball dead-center and allows full max-pan to `VX = 0` / `W - view`
+         when play moves into deep corners.
+      3. Responsive velocity + braking acceleration limits (`MAX_SPEED=560`, `URGENT_SPEED=1150`) keep pace with
+         cross-court shots with zero overshoot and zero dizzying micro-jitter (`MIN_REV_S=0.25 s`).
     Pure.
     """
     n = len(target)
@@ -197,7 +197,7 @@ def _cinema_pan(
     dt = 1.0 / max(float(fps), 1.0)
     lo_c = vw * 0.5
     hi_c = float(W) - vw * 0.5
-    dead = max(70.0, vw * DEAD_FRAC)
+    dead = max(28.0, vw * DEAD_FRAC)
     urgent_off = max(dead + 20.0, vw * 0.5 - EDGE_URGENT)
     rev_frames = max(int(round(float(min_rev_s) * float(fps))), 1)
 
@@ -205,8 +205,19 @@ def _cinema_pan(
     if serve_frame is not None:
         lock_until = max(0, min(n, int(serve_frame)))
 
-    init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
-    cam = float(np.clip(np.median(init_slice), lo_c, hi_c))
+    # Center pre-serve framing on the actual serve launch x (first ball sightings around serve_frame) so a server
+    # near the left or right edge is ALWAYS cleanly in view before and at the serve!
+    init_x = None
+    if lock_until > 0:
+        s_lo = max(0, lock_until - int(round(0.35 * fps)))
+        s_hi = min(n, lock_until + int(round(1.5 * fps)))
+        srv_ball = [float(ball_x_arr[i]) for i in range(s_lo, s_hi) if bool(has_ball[i]) and not np.isnan(ball_x_arr[i])]
+        if srv_ball:
+            init_x = float(np.median(srv_ball[:min(8, len(srv_ball))]))
+    if init_x is None:
+        init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
+        init_x = float(np.median(init_slice))
+    cam = float(np.clip(init_x, lo_c, hi_c))
     vel = 0.0
     last_dir = 0
     last_move_k = -rev_frames * 2
@@ -222,7 +233,7 @@ def _cinema_pan(
         ref_x = float(ball_x_arr[k]) if b_here else float(target[k])
         err = ref_x - cam
 
-        # Dead zone: hold completely still while target stays inside the inner safe band.
+        # Dead zone: hold completely still while target stays inside the tight center micro-band.
         if abs(err) <= dead:
             des_err = 0.0
             urgent = False
@@ -230,7 +241,7 @@ def _cinema_pan(
             des_err = err - np.sign(err) * dead
             urgent = b_here and (abs(err) >= urgent_off)
 
-        # Direction-reversal dwell: block rapid ping-pong within min_rev_s unless urgent edge guard fires.
+        # Brief reversal dwell blocks 1-frame detection noise without delaying real direction changes.
         want_dir = 1 if des_err > 1.0 else (-1 if des_err < -1.0 else 0)
         if not urgent and want_dir != 0 and last_dir != 0 and want_dir != last_dir and (k - last_move_k) < rev_frames:
             des_err = 0.0
@@ -269,9 +280,8 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
     """The left edge of the window for each frame.
 
     `players`: desired center x from the players; `ball`: the ball's x or nan.
-    When `ball_first=True` (default), short ball gaps are bridged and the camera follows the ball smoothly
-    via `_cinema_pan` (dead zone, speed/acceleration limits, 1.5 s reversal dwell, pre-serve stillness lock),
-    keeping the ball comfortably inside frame without dizzying left-right swings.
+    When `ball_first=True` (default), short ball gaps are bridged/held and the camera tracks the ball centered
+    via `_cinema_pan`, reaching full court corners [0 .. W - view] and centering on the server before serve_frame.
     """
     vw = float(view)
     want = np.asarray(players, float)
@@ -279,12 +289,7 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
     if n == 0:
         return np.array([], float)
 
-    base = _smooth(want, max(int(round(fps * 0.75)), 1))
-    if ball_first:
-        # When no ball is tracked, never let one near player near a side wall drag the crop off the far court!
-        # Center +-200 px keeps [560..1360] (the full far court) always inside a 1200-col tall view; tracked
-        # ball flights still pan all the way to the side glass [0 .. W - vw].
-        base = np.clip(base, W / 2.0 - 200.0, W / 2.0 + 200.0)
+    base = _smooth(want, max(int(round(fps * 0.35)), 1))
     mid = base.copy()
     half = max(60.0, vw / 2.0 - min(MARGIN, vw * 0.28))
 
@@ -320,12 +325,12 @@ def window(players, ball, fps=30.0, lo=None, hi=None, view=VIEW, ball_first=True
             mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
         return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
-    # Smooth ball-first cinema pan: never whip-pan back and forth, hold steady before serve and inside dead zone.
+    # Smooth ball-centered pan: centers on server before serve, follows ball centered all the way into corners.
     if has_b.any():
         mid = _cinema_pan(
             base,
             b,
-            wt >= 0.5,
+            wt >= 0.35,
             fps=fps,
             view=vw,
             serve_frame=serve_frame,

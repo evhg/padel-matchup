@@ -109,24 +109,32 @@ def tiers(scores, found, engine=None, rows=None, detector=None, sure=SURE):
 
     in_sure = set()
     n_sure = 0
-    # Prefix-or-suffix invariance (owner decision, 10 Dec 2026): within each set, a sure game's cumulative
-    # game score is mathematically invariant iff every game before it is sure (forward from 0-0) OR every game
-    # after it is sure (backward from the typed final set score). Sandwiched games stay sets-only.
+    # Prefix-or-suffix invariance (owner decision, 10 Dec 2026) plus verified dual-pass spoken game_calls anchors:
+    # within each set, a sure game's cumulative game score is mathematically invariant iff every game between it and
+    # an exact anchor (0-0 start, typed final set score, or a dual-pass verified spoken game call) is sure.
+    lock_calls = {}
+    for lk in (engine.get('locks') or []):
+        if isinstance(lk, dict) and lk.get('set') is not None and isinstance(lk.get('game_calls'), dict):
+            lock_calls[lk['set']] = {int(k) for k in lk['game_calls'].keys() if str(k).isdigit()}
     in_proven_cum = set()
-    for _, sg in by_set:
+    for s_no, sg in by_set:
         set_obs = [r for g in sg for r in g['points'] if not r.get('unseen')]
         set_all_vote = bool(set_obs) and all(r.get('vote_only') for r in set_obs)
         flags = [sure_game(g, set_all_vote_only=set_all_vote) for g in sg]
+        anchors = {0, len(sg)} | {idx for idx in lock_calls.get(s_no, set()) if 0 <= idx <= len(sg)}
         for k, g in enumerate(sg):
             if flags[k]:
                 n_sure += 1
                 for r in g['points']:
                     if r.get('serve_t') is not None:
                         in_sure.add(r['serve_t'])
-            if flags[k] and (all(flags[:k]) or all(flags[k + 1:])):
-                for r in g['points']:
-                    if r.get('serve_t') is not None:
-                        in_proven_cum.add(r['serve_t'])
+            if flags[k]:
+                anchored_left = any(a <= k and all(flags[a:k]) for a in anchors)
+                anchored_right = any(a >= k + 1 and all(flags[k + 1:a]) for a in anchors)
+                if anchored_left or anchored_right:
+                    for r in g['points']:
+                        if r.get('serve_t') is not None:
+                            in_proven_cum.add(r['serve_t'])
     won = {r['serve_t']: r['won'] for r in engine.get('points', []) if r.get('serve_t') is not None and not r.get('unseen')}
     sure_det = {t: w for t, (w, c) in (detector or {}).items() if c >= sure and won.get(t) == w}
     # what the count forces alone is "forced"; what it forces only with the sure winners of the detector rests on them.
