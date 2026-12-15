@@ -352,9 +352,13 @@ def snap_serves_from_engine(points_list, engine, stretches, film, tol=4.0):
             remaining.append(cid)
             continue
         clip_a = float(stretches[idx][0])
-        p['serve_t'] = round(ct, 2)
-        p['start_t'] = round(max(clip_a + 0.05, ct - 1.5), 2)
-        p['serve_source'] = 'score_engine'
+        if p.get('ball_verified_serve') and float(p['serve_t']) > ct + 1.0:
+            p['engine_serve_t'] = round(ct, 2)
+            p['serve_source'] = 'ball_verified'
+        else:
+            p['serve_t'] = round(ct, 2)
+            p['start_t'] = round(max(clip_a + 0.05, ct - 1.5), 2)
+            p['serve_source'] = 'score_engine'
         snapped.append(cid)
     return snapped, remaining
 
@@ -1302,12 +1306,13 @@ def refine_fastreel_points(
         clip_serves = []
         matched_eng = None
         is_final_match_point = False
+        lookup_st = float(p['engine_serve_t']) if p.get('engine_serve_t') is not None else float(p['serve_t'])
         if idx is not None and eng_pts and str_list and film_list:
             for erow in eng_pts:
                 ct = stamp.clip_time(idx, float(erow['serve_t']), str_list, film_list)
                 if ct is not None:
                     clip_serves.append(ct)
-            ft_srv = stamp.film_time(idx, float(p['serve_t']), str_list, film_list)
+            ft_srv = stamp.film_time(idx, lookup_st, str_list, film_list)
             if ft_srv is not None:
                 best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_srv))
                 if abs(float(best['serve_t']) - ft_srv) <= 4.0:
@@ -1328,7 +1333,7 @@ def refine_fastreel_points(
                                 p['end'] = round(min(clip_b - 0.05, dt_clip + tail_max), 2)
 
         if not p.get('set_point') and score_pts and idx is not None and str_list and film_list:
-            srow, _, _ = stamp.match_score_row(score_pts, float(p['serve_t']), idx, str_list, film_list)
+            srow, _, _ = stamp.match_score_row(score_pts, lookup_st, idx, str_list, film_list)
             if srow is not None:
                 bef_s = (srow.get('before') or {}).get('sets')
                 aft_s = (srow.get('after') or {}).get('sets')

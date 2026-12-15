@@ -67,6 +67,8 @@ for s in segs:
         cid = str(c.get('id', ''))
         clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
         row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
+        if row is None and c.get('engine_serve_t') is not None:
+            row, _, matched_t = stamp.match_score_row(SC['points'], c['engine_serve_t'], clip_idx, STR, FILM)
         if row is None:
             if os.environ.get('MISSING') != 'skip': sys.exit(f"no score box: the point served at {matched_t} is not in the log")
             print(f"no box on the point served at {matched_t}: the log does not hold it"); cur = None; at += ln; continue

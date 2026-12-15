@@ -2675,11 +2675,33 @@ linked and four have an email address.
                                 `modal volume get`, run `portrait.py` + `versus.py` (`versus-m1-{wide,tall}.mp4`).
                               - 6-tile stats card duplicated the same `32 s` rally as both `Longest rally served` (server)
                                 and `Longest rally` (winning pair) -> deduplicated in `score_bridge.build_proven_stats_card`.
-                         - **Next (Step AH30, `$0` API, zero Modal compute):** pull `sface` ONNX via `modal volume get`,
-                           build sharp 4K `portraits` + `versus-m1-{wide,tall}.mp4` intro team cards, re-run
-                           `local_finish.py` with the deduped 6-tile stats card, and complete full visual QA of both
-                           `tall.mp4` and `wide.mp4` (intro faces, tall ball-first pan, slowmo replays, top-left logo,
-                           live score box, stats card) before handing to the owner!
+                         - **Steps AH30–AH33 (`$0` API, zero Modal compute, `88 GB` free, `wide.mp4` + `tall.mp4` `137.7 s`):**
+                           1. **Verified on `5bffc90`:** deduped 6-tile stats card (`Best server 67%`, `Longest rallies 9.7 s`,
+                              `Longest rally served 32 s`, `Serve pts won 67% / 62%`, `Average rally 8.2 s`), closing
+                              post-match walk-to-net handshake trimmed cleanly (`dead_t + 2.0 s` on final match point),
+                              SFace model copied via allowed `modal volume get`, intro `versus` cards rendered (`6.5 s`).
+                           2. **Owner review of `v8b/tall.mp4` (Step AH33, 15 December 2026) — 5 concrete defects caught & fixed:**
+                              - **Erratic pan ("I feel dizzy": `13–14` direction changes, `1,429–1,670 px/s`, pre-serve
+                                `±127 px` swings):** replaced `tallfollow.py` whip-pan with cinema-grade `_cinema_pan`
+                                (pre-serve stillness lock via `serve_frame` from `reel_points.py`/`render.py`, inner `48%`
+                                dead zone, `200 px/s` speed cap / `320 px/s²` accel cap, `1.5 s` direction-reversal dwell).
+                              - **Soft/upscaled faces & looking-down poses (`0.005–0.196`):** added `portrait_film.py`
+                                (`$0`) scanning whole-film `ident.json` for upright close-up `120–240 px` 4K faces across
+                                all 85 minutes (changeovers/walk-ups) instead of only 7 action clips.
+                              - **Clip 2 started `4.2 s` before real serve:** preserved `ball_verified_serve` in
+                                `fast_points.py` and `score_bridge.snap_serves_from_engine` (storing `engine_serve_t` for
+                                exact `scorebox.py` / `refine_fastreel_points` lookup) so pre-serve chatter never drags
+                                clips backward.
+                              - **Clip 2 replay showed wrong partner (`who = 2` while partner hit off-screen):** added
+                                `fast_points.ball_hit_player` requiring the replay player to be the closest near player to
+                                the tracked ball at `t_`, plus tall replay ball-center bias in `render.py`.
+                              - **Clip 1 short `6.8 s` boring net error:** waiting on owner decision (Option 1: pick the
+                                match's best rallies including the `32 s` marathon and hide/set-only unproven point boxes;
+                                vs Option 2: strictly sure-scored clips only, replacing boring Clip 1 with a longer sure rally).
+                         - **Next (Step AH34, `$0` API, zero Modal compute):** run `portrait_film.py` on full `IMG_7788.MOV`,
+                           re-run `local_finish.py` with the cinema pan + ball-verified serve + ball-hitter replay fixes,
+                           re-measure phase-correlation pan speed & direction changes, and rebuild clips once owner picks
+                           Option 1 vs Option 2 for rally selection!
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
