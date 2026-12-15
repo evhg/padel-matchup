@@ -270,7 +270,8 @@ elif seg['kind'] == 'clip':
                     by_pid.setdefault(pk, []).append(0.5 * (float(pb[0]) + float(pb[2])))
             srv_players = [float(np.median(xs)) for xs in by_pid.values() if xs]
         follow = tallfollow.window(want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True, serve_frame=srv_f, serve_players=srv_players)
-        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f})')
+        sp_str = [int(round(x)) for x in sorted(srv_players)]
+        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str})')
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
     n = 0
     for t, img in pictures(src, t0, t1 - t0):

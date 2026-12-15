@@ -24,6 +24,14 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/modal/test_serve.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  it("passes the local Mac finish runner checks (scripts/highlights/test_local_finish.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_local_finish.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
+  it("passes the portrait and highlight static checks (scripts/highlights/test_portrait_film.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_portrait_film.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
     const out = execFileSync(
       "python3",
