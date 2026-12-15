@@ -326,7 +326,8 @@ def snap_serves_from_engine(points_list, engine, stretches, film, tol=4.0):
             remaining.append(cid)
             continue
         idx = int(cid[1:])
-        ft_est = stamp.film_time(idx, float(p['serve_t']), stretches, film)
+        lookup_st = float(p['engine_serve_t']) if p.get('engine_serve_t') is not None else float(p['serve_t'])
+        ft_est = stamp.film_time(idx, lookup_st, stretches, film)
         if ft_est is None or not eng_pts:
             remaining.append(cid)
             continue
@@ -352,7 +353,7 @@ def snap_serves_from_engine(points_list, engine, stretches, film, tol=4.0):
             remaining.append(cid)
             continue
         clip_a = float(stretches[idx][0])
-        if p.get('ball_verified_serve') and float(p['serve_t']) > ct + 1.0:
+        if p.get('ball_verified_serve') and float(p['serve_t']) > ct + 0.8:
             p['engine_serve_t'] = round(ct, 2)
             p['serve_source'] = 'ball_verified'
         else:
@@ -1121,6 +1122,8 @@ def prepare_fastreel_score(
         cid = str(p.get('id', ''))
         clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
         row, _, _ = stamp.match_score_row(score_doc['points'], p['serve_t'], clip_idx, stretches, film)
+        if row is None and p.get('engine_serve_t') is not None:
+            row, _, _ = stamp.match_score_row(score_doc['points'], p['engine_serve_t'], clip_idx, stretches, film)
         if row is not None:
             w_entry = film_winners.get(row['serve_t'])
             if w_entry is not None:
@@ -1354,6 +1357,8 @@ def refine_fastreel_points(
             if enforced.get('clipped_double_point'):
                 trimmed_double += 1
             new_start = round(max(clip_a + 0.05, float(enforced['start_t'])), 2)
+            if p.get('ball_verified_serve'):
+                new_start = round(max(new_start, float(enforced['serve_t']) - 1.2), 2)
             new_end = round(min(clip_b - 0.05, float(enforced['end'])), 2)
             if new_end > float(enforced['serve_t']) + 0.5:
                 p['serve_t'] = enforced['serve_t']

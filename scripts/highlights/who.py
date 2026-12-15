@@ -283,10 +283,15 @@ def main():
             for j, p in enumerate(players):
                 if p.get('sex') in ('m', 'f'): score[k, j] += SEX_W * np.log(max(1e-3, pw if p['sex'] == 'f' else 1 - pw))
         print('woman share of each track', {k: round(v, 2) for k, v in sexp.items()})
-    for k, pid in (ANS.get('names') or {}).items():
+    pairs_seen = [tuple(near_of[s]) for s in range(len(STR)) if len(near_of[s]) == 2]
+    ans_names = ANS.get('names') or {}
+    if ans_names:
+        err = validate_answer_pairs(ans_names, players, team_of, pairs_seen, K)
+        if err:
+            raise SystemExit(f'who.py refused invalid answer.json: {err}')
+    for k, pid in ans_names.items():
         j = [p['id'] for p in players].index(str(pid)) if str(pid) in [p['id'] for p in players] else None
         if j is not None and int(k) < K: score[int(k)] += -50; score[int(k), j] += 100     # a player's answer decides
-    pairs_seen = [tuple(near_of[s]) for s in range(len(STR)) if len(near_of[s]) == 2]
     ways = []
     for perm in itertools.permutations(range(NP), K):
         v = sum(score[k, perm[k]] for k in range(K))
@@ -342,6 +347,43 @@ def main():
     print('WHO_SURE')
 
 
+def validate_answer_pairs(ans_names, players, team_of, pairs_seen, num_tracks=None):
+    """Validate an `<answer.json>` track->player map against observed 2-track near pairs.
+
+    Refuses stale or mismatched answers (e.g. from a different stretch/run whose track IDs changed) that either:
+      - assign the same player id to two different tracks, or
+      - map two tracks seen together as a near pair onto players who are NEVER partners in any match (`team_of`).
+    Returns None when valid, else a clear error string. Pure."""
+    if not ans_names:
+        return None
+    id_to_idx = {str(p['id']): idx for idx, p in enumerate(players or [])}
+    track_to_idx = {}
+    seen_players = {}
+    for k_raw, pid in ans_names.items():
+        try:
+            k = int(k_raw)
+        except (TypeError, ValueError):
+            continue
+        if num_tracks is not None and (k < 0 or k >= int(num_tracks)):
+            continue
+        j = id_to_idx.get(str(pid))
+        if j is None:
+            continue
+        if j in seen_players and seen_players[j] != k:
+            return f"duplicate player {pid!r} assigned to tracks {seen_players[j]} and {k}"
+        seen_players[j] = k
+        track_to_idx[k] = j
+    for a, b in (pairs_seen or []):
+        if a in track_to_idx and b in track_to_idx:
+            pa, pb = track_to_idx[a], track_to_idx[b]
+            if not any(pa in tm and pb in tm and tm[pa] == tm[pb] for tm in (team_of or [])):
+                return (
+                    f"observed near pair tracks ({a}, {b}) mapped to non-partners "
+                    f"({players[pa]['id']}, {players[pb]['id']}); track order does not match this run"
+                )
+    return None
+
+
 def edits(a, b):
     """The number of letters to add, remove or change to make a into b (Levenshtein). Pure."""
     row = list(range(len(b) + 1))
@@ -387,7 +429,7 @@ def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid,
         pa = sorted(j for j in tm if tm[j] == 0); pb = sorted(j for j in tm if tm[j] == 1)
         first = next((s for s in S0 if len(near_of[s]) == 2), S0[0])
         near0 = sorted(best[k] for k in near_of[first]) if len(near_of[first]) == 2 else pa
-        pairs = [near0, pb if near0 == pa else pa]
+        pairs = [near0, pb if near0 == pa else pa] if near0 in (pa, pb) else [pa, pb]
         npair = np.zeros(nb, int); sure = np.zeros(nb, bool)
         for b in range(nb):
             s = next((s for s in S0 if STR[s][0] <= b + 0.5 < STR[s][1]), None)
