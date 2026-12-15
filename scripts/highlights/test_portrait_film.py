@@ -142,8 +142,37 @@ def _test_ball_hit_player():
         (145.80, 146.50, True, True, False, 240.0),
     ]
     check(fp.first_rally_chain_start(c4_ah40, 134.0, 162.0, base_serve=137.68) == 139.77, 'c4 must stop at serve shot 139.77, never pre-serve 137.70')
+    # AH42 double-point split: two rallies separated by a 5.8 s dead-ball gap must end at Point 1's dead ball (54.7 s).
+    two_pts = [
+        (40.8, 41.4, False, True, True, 240.0),
+        (42.2, 43.0, True, True, False, 260.0),
+        (44.5, 45.3, True, True, False, 250.0),
+        (53.4, 54.2, True, True, False, 220.0),   # last shot of Point 1 (gap to 60.0 = 5.8 s >= 4.2 s!)
+        (60.0, 60.7, False, True, True, 230.0),   # Point 2 serve
+        (61.5, 62.4, True, True, False, 270.0),   # Point 2 return
+    ]
+    check(fp.first_rally_chain_end(two_pts, 40.8, 72.0) == 54.7, f'merged two-point clip must end at Point 1 dead ball 54.7: {fp.first_rally_chain_end(two_pts, 40.8, 72.0)}')
+    # Genuine single continuous marathon rally (max gap 2.4 s) must NOT be split!
+    one_pt = [
+        (40.8, 41.4, False, True, True, 240.0),
+        (43.2, 44.0, True, True, False, 260.0),
+        (46.1, 47.0, True, True, False, 250.0),
+        (49.4, 50.2, True, True, False, 240.0),
+        (52.1, 53.0, True, True, False, 230.0),
+    ]
+    check(fp.first_rally_chain_end(one_pt, 40.8, 55.0) is None, 'continuous single marathon rally must not be split')
 
 _test_ball_hit_player()
 
+# AH42 static checks (zero numpy/cv2 required): music.py syncs to serve_t & respects talk_end; wide end_card draws shot_title/sub.
+_here = os.path.dirname(os.path.abspath(__file__))
+_mus_src = open(os.path.join(_here, 'music.py')).read()
+check("d['t0'] <= c['serve_t'] <= d['t1']" in _mus_src, 'music.py must sync to serve_t whenever serve lies in [t0, t1]')
+check("max(int(talk_end * SR), i0)" in _mus_src, 'music.py fallback must never start music before talk_end')
+_gfx_src = open(os.path.join(_here, 'gfx.py')).read()
+_ec_body = _gfx_src.split('def end_card(')[1].split('def _fitw(')[0]
+check('shot_title' in _ec_body.split('if shot_bgr is None:')[1].split('return cv2.cvtColor')[0], 'wide end_card must render shot_title/shot_sub even when shot_bgr is None')
+
 print('ok', CHECKS, 'checks')
+
 

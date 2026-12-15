@@ -277,8 +277,15 @@ def end_card(bg_bgr, line1, line2, shot_bgr=None, shot_title=None, shot_sub=None
     shot_sub: one line, or a list of lines."""
     im, d = _over(darken(bg_bgr, 22, 0.24))
     if shot_bgr is None:
-        centred(d, 300, 'KICKSMASH', font(200, 'ExtraBold'), LIME, 10); d.rectangle((W / 2 - 60, 550, W / 2 + 60, 556), fill=LIME)
-        centred(d, 600, line1.upper(), font(64, 'ExtraBold'), WHITE, 5); centred(d, 690, line2.upper(), font(52, 'SemiBold'), LIME, 5)
+        centred(d, 150, 'KICKSMASH', font(185, 'ExtraBold'), LIME, 10); d.rectangle((W / 2 - 60, 370, W / 2 + 60, 376), fill=LIME)
+        centred(d, 415, line1.upper(), font(70, 'ExtraBold'), WHITE, 5); centred(d, 505, line2.upper(), font(54, 'SemiBold'), LIME, 5)
+        subs = [shot_sub] if isinstance(shot_sub, str) else list(shot_sub or [])
+        if shot_title:
+            centred(d, 635, shot_title.upper(), _fitw(shot_title.upper(), 56, 4, W - 240), WHITE, 4)
+        fs = min((_fitw(t.upper(), 42, 3, W - 240, 'SemiBold') for t in subs), key=lambda f: f.size) if subs else None
+        for i, t in enumerate(subs):
+            centred(d, 718 + 54 * i, t.upper(), fs, (200, 205, 212), 3)
+        centred(d, 920, site.upper(), font(48, 'ExtraBold'), LIME, 10)
         return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
     sw = _shot(im, shot_bgr, 1240, 150, 780); x = 130; mw = 1240 - 60 - x
     tracked(d, (x, 170), 'KICKSMASH', _fitw('KICKSMASH', 170, 8, mw), LIME, 8); d.rectangle((x + 4, 390, x + 124, 396), fill=LIME)
@@ -370,16 +377,22 @@ def player_card_tall(frame_bgr, box, name, team, sub=None):
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 def tall_base(venue, pair_a, pair_b, score):
-    """The standing frame of the vertical reel: ink, the two pairs and optional score/venue under the picture."""
+    """The standing frame of the vertical reel: ink, top lime bar, and compact matchup footer in the 240 px bottom band."""
     im, d = _sheet('RGB', (TW, TH), INK)
     d.rectangle((0, 0, TW, 10), fill=LIME)
-    f = _fit(pair_a.upper(), 74, 3, TW - 140)
-    tracked(d, (60, 1465), pair_a.upper(), f, LIME, 3)
-    tracked(d, (60, 1555), 'VS', font(34, 'SemiBold'), (150, 156, 165), 6)
-    tracked(d, (60, 1608), pair_b.upper(), f, (120, 160, 255), 3)
+    a_txt = pair_a.upper(); b_txt = pair_b.upper(); vs_txt = '  VS  '
+    sz = 54
+    while sz > 30 and (tracked_w(a_txt, font(sz, 'ExtraBold'), 2) + tracked_w(vs_txt, font(max(24, sz - 14), 'SemiBold'), 3) + tracked_w(b_txt, font(sz, 'ExtraBold'), 2)) > TW - 100:
+        sz -= 3
+    fa = font(sz, 'ExtraBold'); fvs = font(max(24, sz - 14), 'SemiBold')
+    wa = tracked_w(a_txt, fa, 2); wvs = tracked_w(vs_txt, fvs, 3)
+    x0 = 50; y0 = 1720
+    tracked(d, (x0, y0), a_txt, fa, LIME, 2)
+    tracked(d, (x0 + wa, y0 + max(4, (sz - max(24, sz - 14)) // 2)), vs_txt, fvs, (150, 156, 165), 3)
+    tracked(d, (x0 + wa + wvs, y0), b_txt, fa, (120, 160, 255), 2)
     if score:
-        tracked(d, (60, 1720), score, font(60, 'ExtraBold'), WHITE, 8)
+        tracked(d, (x0, 1806), score, font(46, 'ExtraBold'), WHITE, 6)
     elif venue:
-        fv = _fit(str(venue).upper(), 38, 6, TW - 140, 'SemiBold')
-        tracked(d, (60, 1726), str(venue).upper(), fv, (170, 176, 186), 6)
+        fv = _fit(str(venue).upper(), 34, 5, TW - 100, 'SemiBold')
+        tracked(d, (x0, 1812), str(venue).upper(), fv, (170, 176, 186), 5)
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)

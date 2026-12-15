@@ -338,7 +338,7 @@ check(card is not None and card.get('animate') is True and card.get('stagger') =
 check(2 <= len(card['rows']) <= 6, card)
 row_labels = [r[1] for r in card['rows']]
 row_whos = [r[2] for r in card['rows']]
-check('Longest rally' in row_labels and 'Time at the net' in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
+check('Longest rally' in row_labels and 'Most time at net' in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
 check('Noisy' not in row_whos and 'Short' not in row_whos and 'Ana' in row_whos and 'Bo' in row_whos, card)
 
 # prepare_fastreel_score keeps the animated proven stats card even when only a closing suffix of games is proven.
@@ -368,13 +368,13 @@ sched = _ns['stats_card_schedule'](6, lead=0.45, stagger=0.55, slide=0.42, hold_
 check(len(sched['tiles']) == 6 and sched['tiles'][0] == (0.45, 0.87) and sched['tiles'][5] == (3.2, 3.62), sched)
 check(abs(sched['dur'] - 5.87) < 1e-6, sched)
 
-# 19. Balanced two-pair stats card: even when Pair B wins the set/tie-break, Pair A ALWAYS gets proven tiles (Serve pts won %),
-#     and hardest_shot only appears when within_honesty_gate is True.
+# 19. Individual Serve pts won (NEVER team) + Fastest hit honesty gate.
 bal_pts = []
 for i in range(12):
     s_team = 0 if i < 6 else 1
+    srv_name = 'Ana' if i < 6 else 'Cy'
     w_team = s_team if (i % 3 != 0) else (1 - s_team)
-    bal_pts.append({'serve_t': 100.0 + i * 20.0, 'dead_t': 110.0 + i * 20.0, 'before': {'games': [5, 5], 'serving': s_team}, 'after': {'games': [5, 5]}, 'won': w_team, 'sure': True})
+    bal_pts.append({'serve_t': 100.0 + i * 20.0, 'dead_t': 110.0 + i * 20.0, 'server': srv_name, 'before': {'games': [5, 5], 'serving': s_team}, 'after': {'games': [5, 5]}, 'won': w_team, 'sure': True})
 for i in range(16):
     w_team = 1 if i < 9 else 0
     bal_pts.append({'serve_t': 400.0 + i * 15.0, 'dead_t': 408.0 + i * 15.0, 'before': {'games': [6, 6], 'serving': i % 2}, 'after': {'games': [6, 6]}, 'won': w_team, 'sure': True})
@@ -386,15 +386,16 @@ bal_card = sb.build_proven_stats_card(
     hardest_shot={'kmh': 118.4, 'who': 'Ana', 'team': 0, 'within_honesty_gate': True},
 )
 check(bal_card is not None and any(r[3] == 0 for r in bal_card['rows']) and any(r[3] == 1 for r in bal_card['rows']), bal_card)
-check(any(r[1] == 'Serve pts won' and r[3] == 0 for r in bal_card['rows']) and any(r[1] == 'Serve pts won' and r[3] == 1 for r in bal_card['rows']), bal_card)
-check(any(r[1] == 'Hardest shot' and r[0] == '118 km/h' and r[2] == 'Ana' for r in bal_card['rows']), bal_card)
+check(all(not (r[1] == 'Serve pts won' and '&' in str(r[2])) for r in bal_card['rows']), f'Serve pts won must be individual, never a team: {bal_card}')
+check(any(r[1] == 'Serve pts won' and r[2] in ('Ana', 'Cy') for r in bal_card['rows']), bal_card)
+check(any(r[1] == 'Fastest hit' and r[0] == '118 km/h' and r[2] == 'Ana' for r in bal_card['rows']), bal_card)
 bal_bad_shot = sb.build_proven_stats_card(
     bal_eng,
     score_doc={'points': bal_pts, 'pairs': ['Pair A', 'Pair B']},
     pairs=['Ana & Bo', 'Cy & Di'],
     hardest_shot={'kmh': 140.0, 'who': 'Ana', 'team': 0, 'within_honesty_gate': False},
 )
-check(all(r[1] != 'Hardest shot' for r in bal_bad_shot['rows']), bal_bad_shot)
+check(all(r[1] != 'Fastest hit' for r in bal_bad_shot['rows']), bal_bad_shot)
 
 ranked = sb.rank_best_rallies(bal_eng, score_doc={'points': bal_pts}, top_n=3)
 check(len(ranked) == 3 and ranked[0]['serve_t'] == 10.0 and ranked[0]['dur_s'] == 28.0, ranked)
@@ -414,16 +415,16 @@ H_same = sb._ensure_img_to_court_H({'H': H_resolved})
 pt_m2 = _mv.project_point(H_same, 960.0, 700.0)
 check(pt_m2 is not None and abs(pt_m2[0] - 5.0) < 1e-6 and abs(pt_m2[1] - 10.0) < 1e-6, pt_m2)
 
-# 22. Per-player best-of stats card (owner decision 14 Dec 17:12 +07, "Best-of stats only"):
-#     only positive category leaders get individual player tiles; players without a best-of stat are NOT given
-#     negative/worst-of tiles (no Toughest serve, no Quickest points, no Calmest pace, no Least ground covered);
-#     remaining slots up to 6 go to verified pair/match stats (Longest rally, Tie-break finish, Serve pts won, Average rally).
+# 22. Relevant individual best-of stats ONLY (owner feedback 15 Dec 2026):
+#     Serve pts won is strictly individual (never a team); Longest rally served is NEVER emitted;
+#     Fastest hit, Most distance covered, Top court sprint, Most time at net, Most time at back, and individual
+#     Serve pts won take priority, with clean match highlights (Longest rally, Average rally) filling up to 6.
 md_4 = {'names': {'0': 'Ana', '1': 'Bo', '2': 'Cy', '3': 'Di'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}
 spec_4 = [
-    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Best server
-    ('1', 0, [0, 0, 1, 1, 1], [6.0, 6.0, 6.0, 6.0, 6.0]),       # Bo: no best-of stat -> slot goes to pair stat
-    ('2', 1, [1, 1, 1, 0, 0], [15.0, 15.0, 15.0, 15.0, 15.0]),  # Cy: 15.0s Longest rallies
-    ('3', 1, [1, 1, 1, 0, 0], [9.5, 9.5, 9.5, 9.5, 9.5]),       # Di: no best-of stat -> slot goes to pair stat
+    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Serve pts won
+    ('1', 0, [0, 0, 1, 1, 1], [6.0, 6.0, 6.0, 6.0, 6.0]),       # Bo: 40% (< 50% threshold)
+    ('2', 1, [1, 1, 1, 0, 0], [15.0, 15.0, 15.0, 15.0, 15.0]),  # Cy: 60% Serve pts won
+    ('3', 1, [1, 1, 1, 0, 0], [9.5, 9.5, 9.5, 9.5, 9.5]),       # Di: 60% Serve pts won
 ]
 eng_4 = {'ok': True, 'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
 sc_4 = {'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
@@ -438,25 +439,27 @@ for pid, tm, wins, durs in spec_4:
         })
         t_cur += 30.0
 card_4 = sb.build_proven_stats_card(eng_4, score_doc=sc_4, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
-check(card_4 is not None and len(card_4['rows']) == 6, card_4)
+check(card_4 is not None and len(card_4['rows']) >= 4, card_4)
 labs_4 = [r[1] for r in card_4['rows']]
 whos_4 = [r[2] for r in card_4['rows']]
-check('Best server' in labs_4 and 'Longest rallies' in labs_4 and 'Ana' in whos_4 and 'Cy' in whos_4, card_4['rows'])
-check(all(bad not in labs_4 for bad in ('Toughest serve', 'Quickest points', 'Calmest pace', 'Least ground covered')), card_4['rows'])
-check('Longest rally' in labs_4 and 'Serve pts won' in labs_4 and 'Average rally' in labs_4, f'pair/match stats fill remaining slots: {card_4["rows"]}')
+check('Serve pts won' in labs_4 and 'Ana' in whos_4, card_4['rows'])
+check(all(not (r[1] == 'Serve pts won' and '&' in str(r[2])) for r in card_4['rows']), f'no team Serve pts won: {card_4["rows"]}')
+check(all(bad not in labs_4 for bad in ('Longest rally served', 'Longest rallies', 'Most serve points', 'Toughest serve', 'Quickest points', 'Calmest pace', 'Least ground covered')), card_4['rows'])
+check('Longest rally' in labs_4 and 'Average rally' in labs_4, f'clean match highlights fill remaining slots: {card_4["rows"]}')
 
-# Movement best-of leaders across distinct categories (Ana net 62%, Bo back 55%, Cy sprint & dist, Di mid 45%) -> all 4 win a positive category!
+# Movement best-of leaders across relevant categories (Ana net 62%, Bo back 55%, Cy distance 510m, Di sprint 21.6 km/h) -> all 4 win!
 mv_4 = {
-    'Ana': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 62.0, 'mid': 20.0, 'back': 18.0}, 'peak_speed_ms': 4.5, 'distance_m': 420.0, 'team': 0},
-    'Bo':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 20.0, 'mid': 25.0, 'back': 55.0}, 'peak_speed_ms': 4.2, 'distance_m': 310.0, 'team': 0},
-    'Cy':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'mid': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.8, 'distance_m': 510.0, 'team': 1},
-    'Di':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 25.0, 'mid': 45.0, 'back': 30.0}, 'peak_speed_ms': 4.7, 'distance_m': 240.0, 'team': 1},
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 62.0, 'no_mans_land': 20.0, 'back': 18.0}, 'peak_speed_ms': 4.5, 'distance_m': 420.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 20.0, 'no_mans_land': 25.0, 'back': 55.0}, 'peak_speed_ms': 4.2, 'distance_m': 310.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'no_mans_land': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.2, 'distance_m': 510.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 25.0, 'no_mans_land': 45.0, 'back': 30.0}, 'peak_speed_ms': 6.0, 'distance_m': 240.0, 'team': 1},
 }
 card_mv4 = sb.build_proven_stats_card({'ok': True, 'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_4)
 check(card_mv4 is not None, card_mv4)
 whos_mv4 = [r[2] for r in card_mv4['rows']]
 labs_mv4 = [r[1] for r in card_mv4['rows']]
 check(all(p in whos_mv4 for p in ('Ana', 'Bo', 'Cy', 'Di')), f'all 4 positive category winners named: {card_mv4["rows"]}')
+check({'Most distance covered', 'Top court sprint', 'Most time at net', 'Most time at back'}.issubset(set(labs_mv4)), card_mv4['rows'])
 check(all(bad not in labs_mv4 for bad in ('Least ground covered', 'Calmest pace')), card_mv4['rows'])
 
 # 23. 5 Hz binning removes 30 fps YOLO foot-box jitter (which inflated raw_dist & pinned margin at 0.136 > 0.10)
@@ -476,7 +479,7 @@ check(18.5 <= st_bin['distance_m'] <= 21.5, f'5Hz binned distance should match t
 check(st_bad_h['within_honesty_gate'] is False, f'noisy homography must still fail honesty gate: {st_bad_h}')
 
 # 24. _court_rmse_m reads court_find.py's checks.rms, and 6-clip movement stats produce positive best-of player tiles
-#     PLUS fill remaining slots up to 6 with pair/match highlights (Longest rally, Tie-break finish, Average rally).
+#     (including Most distance covered, Top court sprint, Most time at net, Most time at back) + match highlights up to 6.
 with tempfile.TemporaryDirectory() as td_rms:
     json.dump({'status': 'ok', 'checks': {'rms': 1.25}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
     check(sb._court_rmse_m(td_rms) == 0.06, sb._court_rmse_m(td_rms))
@@ -484,27 +487,26 @@ with tempfile.TemporaryDirectory() as td_rms:
     check(sb._court_rmse_m(td_rms) == 0.09, sb._court_rmse_m(td_rms))
 
 mv_6clip = {
-    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
-    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'mid': 42.0, 'back': 55.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
-    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 28.0, 'mid': 40.0, 'back': 32.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
-    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'mid': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'no_mans_land': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'no_mans_land': 42.0, 'back': 55.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 28.0, 'no_mans_land': 40.0, 'back': 32.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'no_mans_land': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
 }
 card_v7 = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_6clip)
 check(card_v7 is not None and len(card_v7['rows']) == 6, card_v7)
 v7_labs = [r[1] for r in card_v7['rows']]
 check(len(set(v7_labs)) == 6, f'all 6 stat labels distinct: {card_v7["rows"]}')
-check('Top court sprint' in v7_labs and 'Most ground covered' in v7_labs and 'Time at the net' in v7_labs, card_v7['rows'])
+check({'Top court sprint', 'Most distance covered', 'Most time at net', 'Most time at back'}.issubset(set(v7_labs)), card_v7['rows'])
 check('Longest rally' in v7_labs and 'Tie-break finish' in v7_labs, f'match highlights stay in card: {card_v7["rows"]}')
-check(all(bad not in v7_labs for bad in ('Calmest pace', 'Least ground covered', 'Toughest serve', 'Quickest points')), card_v7['rows'])
+check(all(bad not in v7_labs for bad in ('Calmest pace', 'Least ground covered', 'Toughest serve', 'Quickest points', 'Longest rally served')), card_v7['rows'])
 
-# 25. Best-of-only rule on AH7c-style data (nobody >= 25% net, Bo 10.1 km/h): never shows <25% Time at the net,
-#     Calmest pace, or Least ground covered; gives remaining slots to pair/match stats; caps unverified >45s merged
-#     rallies on Longest rally; and select_scored_stretches demotes 50s merged double-point spans.
+# 25. Best-of-only rule on AH7c-style data (nobody >= 25% net, Bo 10.1 km/h): never shows <25% net or team Serve pts won,
+#     caps unverified >45s merged rallies on Longest rally, and includes Most time at back + Most distance covered + Top court sprint!
 mv_ah7c = {
-    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'mid': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
-    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 4.0, 'mid': 38.0, 'back': 58.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
-    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 3.0, 'mid': 48.0, 'back': 49.0}, 'peak_speed_ms': 4.11, 'distance_m': 48.0, 'team': 1},
-    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 5.0, 'mid': 35.0, 'back': 60.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
+    'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'no_mans_land': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
+    'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 4.0, 'no_mans_land': 38.0, 'back': 58.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
+    'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 3.0, 'no_mans_land': 48.0, 'back': 49.0}, 'peak_speed_ms': 4.11, 'distance_m': 48.0, 'team': 1},
+    'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 5.0, 'no_mans_land': 35.0, 'back': 60.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
 }
 eng_notb = {
     'ok': True,
@@ -518,10 +520,10 @@ card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': bal_pts},
 check(card_aplus is not None and len(card_aplus['rows']) == 6, card_aplus)
 ap_labs = [r[1] for r in card_aplus['rows']]
 ap_whos = [r[2] for r in card_aplus['rows']]
-check(all(bad not in ap_labs for bad in ('Calmest pace', 'Least ground covered', 'Time at the net')), f'no weak/worst stats: {card_aplus["rows"]}')
-check('Bo' not in ap_whos, f'player with no best-of stat gets pair stat instead of dig: {card_aplus["rows"]}')
-check('Top court sprint' in ap_labs and 'Most ground covered' in ap_labs and 'Mid-court control' in ap_labs, card_aplus['rows'])
-check('Longest rally' in ap_labs and 'Serve pts won' in ap_labs, f'pair stats fill remaining slots: {card_aplus["rows"]}')
+check(all(bad not in ap_labs for bad in ('Calmest pace', 'Least ground covered', 'Most time at net', 'Longest rally served')), f'no weak/worst stats: {card_aplus["rows"]}')
+check('Bo' not in ap_whos, f'player with no best-of stat does not get negative dig: {card_aplus["rows"]}')
+check({'Top court sprint', 'Most distance covered', 'Most time at back', 'Serve pts won', 'Longest rally'}.issubset(set(ap_labs)), card_aplus['rows'])
+check(all(not (r[1] == 'Serve pts won' and '&' in str(r[2])) for r in card_aplus['rows']), f'Serve pts won strictly individual: {card_aplus["rows"]}')
 lr_row = next(r for r in card_aplus['rows'] if r[1] == 'Longest rally')
 check(lr_row[0] == '24s', f'unverified 51s merged audio span must not inflate Longest rally: {lr_row}')
 
@@ -563,12 +565,11 @@ eng_fin = {
 rows_fin = sb.build_score_rows(eng_fin)
 check(rows_fin['points'][-1]['after']['sets'] == [1, 0] and rows_fin['points'][-1]['after']['games'] == [6, 3], rows_fin['points'][-1])
 
-# 27. Step AH29b stats-card dedup: when a Pair B player serves a 32 s rally won by Pair A,
-#     Longest rally served (Cy) must NOT be duplicated by a second Longest rally (Ana & Bo) tile for the same rally.
+# 27. Owner feedback (15 Dec 2026): Longest rally served is NEVER emitted; Longest rally appears cleanly once!
 spec_dup = [
-    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Best server
-    ('1', 0, [0, 0, 1, 1, 1], [15.0, 15.0, 15.0, 15.0, 15.0]),  # Bo: 15.0s Longest rallies
-    ('2', 1, [0, 1, 1, 0, 0], [32.0, 8.0, 8.0, 8.0, 8.0]),      # Cy: serves 32s rally won by Pair A (0)!
+    ('0', 0, [0, 0, 0, 0, 1], [10.0, 10.0, 10.0, 10.0, 10.0]),  # Ana: 80% Serve pts won
+    ('1', 0, [0, 0, 1, 1, 1], [15.0, 15.0, 15.0, 15.0, 15.0]),
+    ('2', 1, [0, 1, 1, 0, 0], [32.0, 8.0, 8.0, 8.0, 8.0]),
     ('3', 1, [1, 1, 1, 0, 0], [9.0, 9.0, 9.0, 9.0, 9.0]),
 ]
 eng_dup = {'ok': True, 'pairs': ['Ana & Bo', 'Cy & Di'], 'points': []}
@@ -584,9 +585,9 @@ for pid, tm, wins, durs in spec_dup:
         })
         t_d += 40.0
 card_dup = sb.build_proven_stats_card(eng_dup, score_doc=sc_dup, pairs=['Ana & Bo', 'Cy & Di'], match_doc=md_4)
-check(card_dup is not None and len(card_dup['rows']) == 6, card_dup)
+check(card_dup is not None and len(card_dup['rows']) >= 4, card_dup)
 dup_labs = [r[1] for r in card_dup['rows']]
-check('Longest rally served' in dup_labs and 'Longest rally' not in dup_labs, f'must not duplicate Longest rally alongside Longest rally served: {card_dup["rows"]}')
+check('Longest rally served' not in dup_labs and 'Longest rally' in dup_labs, f'must emit Longest rally once and never Longest rally served: {card_dup["rows"]}')
 
 # 28. Step AH30a final-point handshake trim: when a clip holds the last point of a match (len(eng_pts) >= 4)
 #     with a 5.4 s post-dead_t buffer containing the walk to the net, refine_fastreel_points trims end to
@@ -627,18 +628,18 @@ check(abs(doc_bv['points'][0]['serve_t'] - 23.5) < 0.01 and abs(doc_bv['points']
 
 # 30. Owner Option 1 (15 Dec 2026) select_best_stretches: picks exciting 18-32 s marathons across BOTH sets
 #     (including sets-only unsure games), rejects a boring 6.8 s routine net-error set point, and guarantees
-#     both multi-set balance and >= 2 live-scored clips when qualifying live-scored rallies exist.
+#     multi-set balance + min_live_scored live-scored clips.
 eng_opt1 = {
     'ok': True,
     'points': [
         {'serve_t': 1600.9, 'dead_t': 1628.9, 'set': 1, 'dp_game': 6, 'server': 'B1'},  # 28.0 s S1 G6 (sets-only)
         {'serve_t': 2429.8, 'dead_t': 2462.0, 'set': 1, 'dp_game': 8, 'server': 'B2'},  # 32.2 s S1 G8 (sets-only)
         {'serve_t': 2638.0, 'dead_t': 2644.8, 'set': 1, 'dp_game': 9, 'server': 'A1'},  # 6.8 s S1 G9 boring net-error set point!
-        {'serve_t': 2985.3, 'dead_t': 3001.5, 'set': 2, 'dp_game': 1, 'server': 'B1'},  # 16.2 s S2 G1 (live-scored)
-        {'serve_t': 3451.2, 'dead_t': 3471.3, 'set': 2, 'dp_game': 3, 'server': 'B2'},  # 20.1 s S2 G3 (sets-only)
-        {'serve_t': 3698.1, 'dead_t': 3719.9, 'set': 2, 'dp_game': 4, 'server': 'A1'},  # 21.8 s S2 G4 (sets-only)
-        {'serve_t': 4301.3, 'dead_t': 4323.7, 'set': 2, 'dp_game': 7, 'server': 'B1'},  # 22.4 s S2 G7 (sets-only)
-        {'serve_t': 4989.8, 'dead_t': 5008.2, 'set': 2, 'dp_game': 9, 'server': 'B2'},  # 18.4 s S2 G9 (live-scored)
+        {'serve_t': 2985.3, 'dead_t': 2999.0, 'set': 2, 'dp_game': 1, 'server': 'B1'},  # 13.7 s S2 G1 (short live-scored)
+        {'serve_t': 3451.2, 'dead_t': 3471.3, 'set': 2, 'dp_game': 3, 'server': 'B2'},  # 20.1 s S2 G3 (sets-only marathon)
+        {'serve_t': 3698.1, 'dead_t': 3719.9, 'set': 2, 'dp_game': 4, 'server': 'A1'},  # 21.8 s S2 G4 (sets-only marathon)
+        {'serve_t': 4301.3, 'dead_t': 4323.7, 'set': 2, 'dp_game': 7, 'server': 'B1'},  # 22.4 s S2 G7 (sets-only marathon)
+        {'serve_t': 4989.8, 'dead_t': 5008.2, 'set': 2, 'dp_game': 9, 'server': 'B2'},  # 18.4 s S2 G9 (live-scored climax)
     ],
 }
 sc_opt1 = {
@@ -646,20 +647,18 @@ sc_opt1 = {
         {'serve_t': 1600.9, 'dead_t': 1628.9, 'sure': True, 'before': {'sets': [0, 0]}, 'after': {'sets': [0, 0]}},
         {'serve_t': 2429.8, 'dead_t': 2462.0, 'sure': True, 'before': {'sets': [0, 0]}, 'after': {'sets': [0, 0]}},
         {'serve_t': 2638.0, 'dead_t': 2644.8, 'sure': True, 'before': {'sets': [0, 0], 'games': [5, 3], 'points': ['40', '15']}, 'after': {'sets': [1, 0], 'games': [6, 3], 'points': ['0', '0']}},
-        {'serve_t': 2985.3, 'dead_t': 3001.5, 'sure': True, 'before': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '0']}, 'after': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '15']}},
+        {'serve_t': 2985.3, 'dead_t': 2999.0, 'sure': True, 'before': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '0']}, 'after': {'sets': [1, 0], 'games': [0, 0], 'points': ['0', '15']}},
         {'serve_t': 3451.2, 'dead_t': 3471.3, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
         {'serve_t': 3698.1, 'dead_t': 3719.9, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
         {'serve_t': 4301.3, 'dead_t': 4323.7, 'sure': True, 'before': {'sets': [1, 0]}, 'after': {'sets': [1, 0]}},
         {'serve_t': 4989.8, 'dead_t': 5008.2, 'sure': True, 'before': {'sets': [1, 0], 'games': [4, 4], 'points': ['30', '30']}, 'after': {'sets': [1, 0], 'games': [4, 4], 'points': ['30', '40']}},
     ],
 }
-best_opt1 = sb.select_best_stretches(eng_opt1, sc_opt1, max_clips=6)
-check(len(best_opt1) == 6, best_opt1)
-# Boring 6.8 s set point (2638.0) MUST be excluded; 28.0 s (1600.9) and 32.2 s (2429.8) MUST be included!
-check(any(a <= 1600.9 <= b for a, b in best_opt1) and any(a <= 2429.8 <= b for a, b in best_opt1), f'S1 marathons missing: {best_opt1}')
-check(not any(a <= 2638.0 <= b for a, b in best_opt1), f'boring 6.8s set point must not be picked: {best_opt1}')
-# Both live-scored clips (2985.3 and 4989.8) MUST be kept alongside the marathons!
-check(any(a <= 2985.3 <= b for a, b in best_opt1) and any(a <= 4989.8 <= b for a, b in best_opt1), f'live-scored clips missing: {best_opt1}')
+best_opt1_2 = sb.select_best_stretches(eng_opt1, sc_opt1, max_clips=6, min_live_scored=2)
+check(len(best_opt1_2) == 6, best_opt1_2)
+check(any(a <= 1600.9 <= b for a, b in best_opt1_2) and any(a <= 2429.8 <= b for a, b in best_opt1_2), f'S1 marathons missing: {best_opt1_2}')
+check(not any(a <= 2638.0 <= b for a, b in best_opt1_2), f'boring 6.8s set point must not be picked: {best_opt1_2}')
+check(any(a <= 2985.3 <= b for a, b in best_opt1_2) and any(a <= 4989.8 <= b for a, b in best_opt1_2), f'explicit min_live_scored=2 keeps both live-scored clips: {best_opt1_2}')
 
 # 31. AH36 Clip 4 (+7.73 s chain shift): ball_verified_serve with engine_serve_t keeps serve_t=114.6 and tight 1.2s lead (start_t=113.4).
 pts_bv2 = [{
@@ -676,7 +675,58 @@ doc_bv2 = {'points': pts_bv2}
 sb.refine_fastreel_points(doc_bv2, engine=eng_bv2, stretches=st_bv2, film=flm_bv2)
 check(abs(doc_bv2['points'][0]['serve_t'] - 114.6) < 0.01 and abs(doc_bv2['points'][0]['start_t'] - 113.4) < 0.05, doc_bv2['points'][0])
 
+# 32. AH42 default select_best_stretches (min_live_scored=1): picks 20.1 s marathon (3451.2) over short live clip (2985.3)
+#     while still keeping the live-scored climax (4989.8).
+best_opt1_def = sb.select_best_stretches(eng_opt1, sc_opt1, max_clips=6)
+check(len(best_opt1_def) == 6, best_opt1_def)
+check(any(a <= 3451.2 <= b for a, b in best_opt1_def) and any(a <= 4989.8 <= b for a, b in best_opt1_def), f'default min_live_scored=1 must pick 20.1s marathon + climax: {best_opt1_def}')
+check(not any(a <= 2985.3 <= b for a, b in best_opt1_def), f'short S2 G1 clip must not beat 20.1s marathon: {best_opt1_def}')
+
+# 33. AH42 ball_verified_dead protection: refine_fastreel_points must NOT stretch a ball-split single point back across Point 2.
+pts_split = [{
+    'id': 'c0', 'start_t': 39.67, 'serve_t': 40.87, 'engine_serve_t': 40.5,
+    'last_t': 54.0, 'dead_t': 54.5, 'end': 57.0,
+    'ball_verified_serve': True, 'ball_verified_dead': True,
+    'hits': [40.87, 44.0, 48.0, 52.0, 54.0],
+}]
+eng_split = {'points': [{'serve_t': 2429.8, 'dead_t': 2462.0, 'set': 1}]}
+st_split = [[37.0, 76.0]]
+flm_split = [[2426.3, 2465.3]]
+doc_split = {'points': pts_split}
+sb.refine_fastreel_points(doc_split, engine=eng_split, stretches=st_split, film=flm_split)
+check(abs(doc_split['points'][0]['dead_t'] - 54.5) < 0.05 and doc_split['points'][0]['end'] <= 58.5, f'ball_verified_dead must stay at Point 1 dead ball: {doc_split["points"][0]}')
+
+# 34. AH42 spoken game_calls anchor in honest.tiers(): a sandwiched sure game anchored by a verified spoken game call
+#     (e.g. Set 2 G7 "4-2") has mathematically invariant cumulative games and appears in proven_games!
+import honest as _hon
+eng_anc = {
+    'ok': True,
+    'pairs': ['Ana & Bo', 'Cy & Di'],
+    'final': '4-2',
+    'locks': [{'set': 1, 'game_calls': {'3': [2, 1]}}],
+    'points': [],
+}
+for gi, (gm_b, w_g, gm_m) in enumerate([
+    ([0, 0], 0, 5.0),   # G1 sure (anchored at 0)
+    ([1, 0], 0, 0.5),   # G2 unsure
+    ([2, 0], 1, 0.5),   # G3 unsure
+    ([2, 1], 0, 5.0),   # G4 sure AND anchored at 3 by spoken call "2-1"!
+    ([3, 1], 1, 0.5),   # G5 unsure
+    ([3, 2], 0, 5.0),   # G6 sure (anchored at end 6)
+]):
+    for pi in range(4):
+        st_t = 100.0 + gi * 100.0 + pi * 15.0
+        eng_anc['points'].append({
+            'serve_t': st_t, 'dead_t': st_t + 6.0, 'set': 1, 'won': w_g,
+            'game_margin': gm_m, 'confidence': 0.95,
+            'before': {'serving': gi % 2, 'sets': [0, 0], 'games': list(gm_b)},
+        })
+tier_anc = _hon.tiers(['4-2'], None, engine=eng_anc, rows=sb.build_score_rows(eng_anc))
+check(400.0 in tier_anc['proven_games'], f'spoken game_call anchor must prove G4 cumulative games: {tier_anc}')
+check(200.0 not in tier_anc['proven_games'] and 500.0 not in tier_anc['proven_games'], f'unsure games stay excluded: {tier_anc}')
+
 print('ok', CHECKS, 'checks')
+
 
 
 

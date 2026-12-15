@@ -43,7 +43,7 @@ def length(f): return float(subprocess.run(['ffprobe', '-v', 'error', '-show_ent
 
 
 r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', reel], capture_output=True, text=True).stdout.strip().split(',')
-RW, RH = int(r[0]), int(r[1]); TALL = RH > RW; edge, top = (40, 70) if TALL else (48, 40)
+RW, RH = int(r[0]), int(r[1]); TALL = RH > RW; edge, top = (40, 36) if TALL else (48, 40)
 segs = sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')); at = 0.0; spans = []; imgs = {}; marks = []; clips = []
 CLOCK_H, BOX_H = 52, 122      # the corner, from the top: the clock, the score box, the mark (design pixels)
 

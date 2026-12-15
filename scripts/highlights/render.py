@@ -26,13 +26,14 @@ seg = json.load(open(segf))
 FPS_N, FPS_D = 30000, 1001
 FPS = FPS_N / FPS_D
 W, H = 1920, 1080
-# The vertical reel: 1200 of 1920 columns (2400x2160 native 4K pixels at SCALE=2 -> 1080x972 tall stage, +20% larger players).
+# The vertical reel: 810 of 1920 columns (1620x2160 native 4K pixels at SCALE=2 -> 1080x1440 tall stage:
+# 2x smaller top/bottom bands (240 px each vs 430/518 px) and +48% larger players, including back/far players!).
 TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
-TALL_VIEW = int(os.environ.get('TALL_VIEW') or 1200)
+TALL_VIEW = int(os.environ.get('TALL_VIEW') or 810)
 VS = 1080.0 / float(TALL_VIEW)
 VH = int(round(H * VS))
-VY = 430
+VY = 240
 VX = (W - TALL_VIEW) // 2
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the
 # vertical reel: 1080x1920), and the boxes of a track file do too. SCALE=K makes the output K times as large. Only
@@ -63,10 +64,10 @@ def stage(fr, frame=False):
     return c
 def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
 # where the standing graphics go
-BUG = (48, 40) if not TALL else (40, 70)
-BADGE_L = (48, 128) if not TALL else (40, 140)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
-LT = (48, 900) if not TALL else (40, 250)
-def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 70) if y is None else y)
+BUG = (48, 40) if not TALL else (40, 36)
+BADGE_L = (48, 128) if not TALL else (40, 128)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
+LT = (48, 900) if not TALL else (40, 1700)
+def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 36) if y is None else y)
 
 X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p']      # one setting for every segment: build.py joins them with a stream copy
 def encoder(out, audio_args):
@@ -321,8 +322,8 @@ elif seg['kind'] == 'file':
 elif seg['kind'] == 'replay':
     t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
     if TALL:
-        # The 1200-col tall stage already adds 1.6x horizontal zoom; cap replay zoom at 1.35x so the ball stays in frame.
-        zoom = min(zoom, 1.35)
+        # The 810-col tall stage already adds 2.37x horizontal / 1.33x vertical zoom; cap replay zoom at 1.15x so player + ball stay in frame.
+        zoom = min(zoom, 1.15)
     tr = json.load(open(seg['track'])) if seg.get('track') else None
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     # 'badge': null in the segment = no badge (a close look at a reaction is not a replay of a shot)
@@ -347,23 +348,23 @@ elif seg['kind'] == 'replay':
         if fl_r:
             bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
-            # Visible tall stage shows 1200/1920 = 62.5% (+-31.25%) of cw; cap bias at 14% of cw and taper to 0
-            # once the ball leaves the hit zone (>0.55*cw away) so a fleeing ball never pushes the player off screen.
-            max_shift = cw * 0.14
+            # Visible tall stage shows 810/1920 = 42.2% (+-21.1%) of cw; cap bias at 12% of cw and taper to 0
+            # once the ball leaves the hit zone (>0.50*cw away) so a fleeing ball never pushes the player off screen.
+            max_shift = cw * 0.12
             shifts = np.zeros(len(c), float)
             for qi in range(len(c)):
                 if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
                     diff = float(bx_r[qi]) - float(c[qi][0])
                     dist = abs(diff)
-                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.25) / max(cw * 0.30, 1.0))
+                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.22) / max(cw * 0.28, 1.0))
                     shifts[qi] = float(np.clip(diff * 0.35 * float(wt_r[qi]) * prox, -max_shift, max_shift))
             if len(shifts) >= 5:
                 shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
             c[:, 0] = c[:, 0] + shifts
-        # Guarantee the focus player stays inside the visible 1200/1920 tall stage even during fast lunges.
+        # Guarantee the focus player stays inside the visible 810/1920 tall stage even during fast lunges.
         focus_id = seg.get('focus')
         if tr and focus_id is not None:
-            keep_r = cw * 0.14
+            keep_r = cw * 0.12
             for qi in range(len(c)):
                 bf_p = track_at(tr, qi + off).get(focus_id)
                 if bf_p is not None:
@@ -383,7 +384,7 @@ elif seg['kind'] == 'replay':
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
     key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
-    if TALL: key += ['tall-bias-v3']
+    if TALL: key += ['tall-bias-v4']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']

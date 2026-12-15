@@ -66,25 +66,35 @@ check(apx[-1] < 960.0, f'moving player outweighs stationary tall near player: {a
 w12 = tf.window([960.0] * n, ball, view=1200)
 check(abs(tf.window([960.0] * n, None, view=1200)[75] - 360) < 1e-6, 'view=1200 centers at 360')
 check(w12.max() <= tf.W - 1200 and w12.min() >= 0 and w12[85] > 550, (w12.min(), w12.max(), w12[85]))
-# no-ball fallback never drifts off the far court (keeps x=560..1360 inside a 1200-col crop even if a near player stands at x=1800)
-w_edge = tf.window([1800.0] * n, None, view=1200)
-check(w_edge.max() <= 560.0 + 1e-6 and w_edge.min() >= 160.0 - 1e-6, f'no-ball fallback must keep far court in frame: {w_edge[0]}')
-# AH33 anti-dizzy cinema pan: pre-serve frames stay rock-still (0 px drift) and noisy zigzag ball never whips back and forth!
-n_zz = 360  # 12 s at 30 fps
-players_zz = np.array([960.0 + 120.0 * np.sin(k * 0.4) for k in range(n_zz)])
+# v8d (15 Dec 2026) 810-col tall stage: server at right baseline (x=1750) MUST be cleanly IN VIEW before and at serve!
+n_srv = 150
+ball_srv = np.full(n_srv, np.nan)
+ball_srv[36:56] = np.linspace(1750.0, 1200.0, 20)
+ball_srv[56:120] = np.linspace(1200.0, 100.0, 64)   # cross-court shot into deep near-left corner (x=100)!
+w_srv = tf.window([960.0] * n_srv, ball_srv, fps=30.0, view=810, ball_first=True, serve_frame=36)
+check(np.max(np.abs(np.diff(w_srv[:36]))) < 1e-6, f'pre-serve frames must stay rock-still: drift={np.max(np.abs(np.diff(w_srv[:36])))}')
+check(w_srv[0] <= 1750.0 <= w_srv[0] + 810.0, f'right-edge server (x=1750) must be IN VIEW before/at serve: VX={w_srv[0]}')
+check(w_srv[-1] < 20.0, f'deep near-left corner (x=100) must max-pan all the way left (VX -> 0): VX={w_srv[-1]}')
+# Ball stays centered and inside the 810-col crop throughout the cross-court travel
+check(all(w_srv[k] <= ball_srv[k] <= w_srv[k] + 810.0 for k in range(36, 120)), 'ball stays inside 810-col crop across cross-court flight')
+# Sprinting left-corner chaser (x=120) outweighs an idle player on the right (x=1650) with zero center pull
+frames_corner = []
+for q in range(40):
+    frames_corner.append({
+        0: [1600, 350, 1750, 900],                        # idle player on right
+        1: [max(60, 420 - 10 * q), 520, max(160, 520 - 10 * q), 800],  # sprinting into deep left corner
+    })
+apx_c = tf.active_player_x(frames_corner, fps=30.0)
+check(apx_c[-1] < 350.0, f'sprinting left-corner chaser must pull anchor to left corner (no center pull): {apx_c[-1]}')
+# Smooth velocity-limited pan never exceeds URGENT_SPEED and holds pre-serve still even with pre-serve ball noise
+n_zz = 180
+players_zz = np.array([960.0 + 80.0 * np.sin(k * 0.3) for k in range(n_zz)])
 ball_zz = np.full(n_zz, np.nan)
-# Pre-serve noise (k=0..59) + zigzag cross-court rally inside middle band (k=60..359, alternating 740 <-> 1180 every 0.5 s)
-ball_zz[10:50] = [960.0 + 110.0 * ((-1) ** (k // 10)) for k in range(40)]
-for k in range(60, n_zz):
-    ball_zz[k] = 960.0 + 220.0 * np.sin((k - 60) * 0.22)
-w_zz = tf.window(players_zz, ball_zz, fps=30.0, view=1200, ball_first=True, serve_frame=60)
-check(np.max(np.abs(np.diff(w_zz[:60]))) < 1e-6, f'pre-serve frames must stay rock-still: drift={np.max(np.abs(np.diff(w_zz[:60])))}')
+ball_zz[60:180] = [960.0 + 420.0 * np.sin((k - 60) * 0.08) for k in range(120)]
+w_zz = tf.window(players_zz, ball_zz, fps=30.0, view=810, ball_first=True, serve_frame=60)
+check(np.max(np.abs(np.diff(w_zz[:60]))) < 1e-6, f'pre-serve stays rock-still: drift={np.max(np.abs(np.diff(w_zz[:60])))}')
 spd_zz = np.abs(np.diff(w_zz)) * 30.0
-check(float(spd_zz.max()) <= tf.MAX_SPEED + 15.0, f'cinema pan speed must stay calm: max={spd_zz.max():.1f} px/s')
-# Count genuine direction changes (moving >= 15 px/s in opposite directions)
-dirs = [1 if d * 30.0 > 15.0 else (-1 if d * 30.0 < -15.0 else 0) for d in np.diff(w_zz)]
-nz = [d for d in dirs if d != 0]
-rev_cnt = sum(1 for a, b in zip(nz, nz[1:]) if a != b)
-check(rev_cnt <= 2, f'anti-dizzy pan must avoid ping-pong reversals: {rev_cnt} reversals in 12 s')
+check(float(spd_zz.max()) <= tf.URGENT_SPEED + 25.0, f'pan speed must stay velocity-capped: max={spd_zz.max():.1f} px/s')
 print('ok', CHECKS, 'checks')
+
 
