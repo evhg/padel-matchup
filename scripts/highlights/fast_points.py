@@ -345,6 +345,105 @@ def first_rally_chain_end(spans, serve_t, max_end, dead_gap=4.2, post_gap_min_sh
     return None
 
 
+def best_single_rally_bounds(
+    spans,
+    a,
+    b,
+    dead_gap=4.2,
+    min_dur=3.0,
+    cross_gap=2.2,
+    base_serve=None,
+    prefer_first=False,
+):
+    """Split a clip's `ball_flight_records` at every `>= dead_gap` (4.2 s) shot-free pause, reject non-rally
+    pre-serve bounce clusters (0 net crosses), refine each real rally segment's serve via `first_rally_chain_start`,
+    and return `(serve_t, dead_t, is_split)` for the best single-point rally inside `[a, b]` (or `None`).
+
+    Fixes both AH42c dry-check failures:
+      - `c0`: pre-serve walk/bounce cluster (`3.5..9.6`, 0 net crosses) followed by a 4.47 s gap before the real
+        rally (`14.38..31.5`) -> rejects the bounce cluster and returns `(14.38, 31.5, False)`.
+      - `c1`: merged two-point clip (`40.5..44.8` short Point 1 + 5.14 s gap + `49.98..72.7` real 22 s Point 2)
+        -> splits into two real rallies and returns the longer single point `(49.98, 72.7, True)`.
+    Pure."""
+    if not spans or a is None or b is None or float(b) <= float(a) + float(min_dur):
+        return None
+    n_cols = len(spans[0])
+    if n_cols < 3:
+        return None
+
+    ordered = []
+    for r in spans:
+        s0, s1 = float(r[0]), float(r[1])
+        if s1 <= s0 or s1 < float(a) - 0.25 or s0 > float(b) + 0.5:
+            continue
+        cr = bool(r[2])
+        shot = bool(r[3]) if n_cols >= 5 else cr
+        srv_shot = bool(r[4]) if n_cols >= 6 else False
+        trv = float(r[5]) if n_cols >= 6 else 0.0
+        if shot or cr:
+            ordered.append((s0, s1, cr, shot, srv_shot, trv))
+    ordered.sort(key=lambda x: (x[0], x[1]))
+    if not ordered:
+        return None
+
+    # Split into contiguous shot segments wherever a >= dead_gap shot-free pause separates them.
+    segs = []
+    cur = [ordered[0]]
+    cur_end = ordered[0][1]
+    for rec in ordered[1:]:
+        if rec[0] - cur_end >= float(dead_gap):
+            segs.append((cur, cur_end))
+            cur = [rec]
+            cur_end = rec[1]
+        else:
+            cur.append(rec)
+            if rec[1] > cur_end:
+                cur_end = rec[1]
+    segs.append((cur, cur_end))
+
+    # Keep ONLY genuine rally segments (must cross the net >= 2 times, or >= 1 net cross with >= 3 shots, >= min_dur).
+    real_segs = []
+    for idx, (seg, seg_end) in enumerate(segs):
+        n_cross = sum(1 for r in seg if r[2])
+        seg_a = seg[0][0]
+        if (seg_end - seg_a) < float(min_dur):
+            continue
+        if not (n_cross >= 2 or (n_cross >= 1 and len(seg) >= 3)):
+            continue
+        seg_base = base_serve if (base_serve is not None and seg_a - 2.0 <= float(base_serve) <= seg_end) else None
+        srv = first_rally_chain_start(
+            seg,
+            max(float(a), seg_a - 0.5),
+            min(float(b), seg_end + 0.5),
+            min_dur=min_dur,
+            cross_gap=cross_gap,
+            require_net_cross=True,
+            base_serve=seg_base,
+        )
+        if srv is None:
+            srv = round(seg_a, 2)
+        has_later = any(
+            (sum(1 for r in s_next if r[2]) >= 1 or len(s_next) >= 2)
+            for s_next, _ in segs[idx + 1:]
+        )
+        dead_t = round(min(float(b), seg_end + 0.5), 2) if has_later else round(float(b), 2)
+        if dead_t - srv >= float(min_dur):
+            real_segs.append((srv, dead_t, has_later))
+
+    if not real_segs:
+        return None
+    if len(real_segs) == 1:
+        srv, dt, has_later = real_segs[0]
+        return (srv, dt, bool(has_later))
+
+    # Multiple real rallies inside one clip: pick the longest single-point rally (unless prefer_first on a real set point).
+    if prefer_first and (real_segs[0][1] - real_segs[0][0]) >= 6.0:
+        pick = real_segs[0]
+    else:
+        pick = max(real_segs, key=lambda x: (x[1] - x[0], x[0]))
+    return (pick[0], pick[1], True)
+
+
 
 
 SERVE_DEEP = 0.55       # a server's feet: this share of the way from the net's foot to the bottom of the picture, or lower
@@ -893,22 +992,38 @@ def main():
                         serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
                         print(f'c{n}: anchored clip timing to 4K engine ({serve}-{dead}) so clip never cuts early')
         ball_verified_dead = False
-        chain_end = first_rally_chain_end(f_recs, serve, dead)
-        if chain_end is not None and chain_end < dead - 2.0 and (chain_end - serve) >= 4.0:
-            print(f'c{n}: split merged two-point clip at ball-verified dead {chain_end} (was {dead})')
-            dead = chain_end
-            last = round(max(serve + 0.5, dead - 0.5), 2)
-            r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
-            ball_verified_dead = True
+        prefer_first = bool(eng_pt and eng_pt.get('set_point'))
+        best_bounds = best_single_rally_bounds(
+            f_recs,
+            a,
+            dead,
+            base_serve=serve,
+            prefer_first=prefer_first,
+        )
+        if best_bounds is not None:
+            b_srv, b_dead, is_split = best_bounds
+            if is_split or b_srv > serve + 0.8 or b_srv < serve - 1.5 or b_dead < dead - 2.0:
+                print(f'c{n}: ball-verified single rally bounds {b_srv}-{b_dead} (was {serve}-{dead}, split={is_split})')
+                serve = b_srv
+                dead = b_dead
+                last = round(max(serve + 0.5, dead - (0.5 if is_split else 0.75)), 2)
+                r = [h for h in hs if serve - 0.3 <= h[0] <= dead + 0.01]
+                ball_verified_serve = True
+                if is_split:
+                    ball_verified_dead = True
         start = max(a + 0.05, serve - (1.2 if ball_verified_serve else 1.5))
         oc = on_court(cc, serve, dead)
         why = not_a_point(oc, None if spans is None else [x for x, _ in spans if serve - 0.5 <= x <= dead], serve, dead)
         if why:
             if eng_pt and not (why == 'half_empty' and oc and oc.get('both', 1.0) < 0.25):
-                serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
-                start = max(a + 0.05, serve - 1.5)
-                oc = on_court(cc, serve, dead)
-                print(f'c{n}: kept proven point despite {why} ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
+                if ball_verified_serve or ball_verified_dead:
+                    # Never undo a ball-verified serve anchor or two-point split when keeping a proven engine point!
+                    print(f'c{n}: kept ball-verified proven point despite {why} ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
+                else:
+                    serve, last, dead, r = engine_timing_fallback(a, b, hs, eng_pt); used_eng = True
+                    start = max(a + 0.05, serve - 1.5)
+                    oc = on_court(cc, serve, dead)
+                    print(f'c{n}: kept proven point despite {why} ({serve}-{dead}, set_point={eng_pt.get("set_point")})')
             else:
                 # every clip is a point (the v8 table): not a break that the sound heard as hits
                 print(f'c{n} is not a point ({why}, {oc}): left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'no_rally'}); continue

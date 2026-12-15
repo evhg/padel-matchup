@@ -164,6 +164,52 @@ def _test_ball_hit_player():
         (52.1, 53.0, True, True, False, 230.0),
     ]
     check(fp.first_rally_chain_end(one_pt, 40.8, 55.0) is None, 'continuous single marathon rally must not be split')
+    # AH43 c0 trace: pre-serve bounce cluster (3.5..9.88, 0 net crosses) + 4.47 s gap + real rally (14.38..31.5) -> picks (14.38, 31.5, False)!
+    c0_ah43 = [
+        (3.60, 4.10, False, True, False, 150.0),
+        (5.20, 5.70, False, True, False, 160.0),
+        (8.90, 9.88, False, True, False, 155.0),
+        (14.38, 14.95, False, True, True, 240.0),
+        (15.30, 16.10, True, True, False, 270.0),
+        (17.40, 18.20, True, True, False, 260.0),
+        (20.10, 21.00, True, True, False, 255.0),
+        (23.00, 23.90, True, True, False, 250.0),
+        (26.10, 27.00, True, True, False, 250.0),
+        (29.80, 30.60, True, True, False, 250.0),
+    ]
+    b_c0 = fp.best_single_rally_bounds(c0_ah43, 0.0, 31.5, base_serve=3.5)
+    check(b_c0 == (14.38, 31.5, False), f'c0 must skip pre-serve bounce cluster and keep 14.38..31.5: {b_c0}')
+    # AH43 c1 trace: short Point 1 (40.54..44.84) + 5.14 s gap + 22.7 s Point 2 marathon (49.98..72.71) -> picks Point 2 (49.98, 72.71, True)!
+    c1_ah43 = [
+        (40.54, 41.10, False, True, True, 230.0),
+        (41.80, 42.60, True, True, False, 250.0),
+        (43.90, 44.84, True, True, False, 240.0),
+        (49.98, 50.60, False, True, True, 245.0),
+        (51.40, 52.30, True, True, False, 275.0),
+        (54.20, 55.10, True, True, False, 260.0),
+        (57.20, 58.10, True, True, False, 250.0),
+        (60.10, 60.63, True, True, False, 260.0),
+        (63.56, 64.40, True, True, False, 255.0),
+        (66.50, 67.30, True, True, False, 250.0),
+        (68.40, 69.17, True, True, False, 245.0),
+        (71.20, 72.11, True, True, False, 240.0),
+    ]
+    b_c1 = fp.best_single_rally_bounds(c1_ah43, 37.0, 72.71, base_serve=40.47)
+    check(b_c1 == (49.98, 72.71, True), f'c1 must split two-point merge and pick 22s Point 2 (49.98..72.71): {b_c1}')
+    # Mirror case: long Point 1 (18 s) + 5 s gap + short Point 2 (5 s) -> picks Point 1 trimmed cleanly before Point 2!
+    c1_long_first = [
+        (10.0, 10.6, False, True, True, 240.0),
+        (12.0, 12.8, True, True, False, 260.0),
+        (16.0, 16.8, True, True, False, 250.0),
+        (20.0, 20.8, True, True, False, 250.0),
+        (24.0, 24.8, True, True, False, 250.0),
+        (27.2, 28.0, True, True, False, 240.0),
+        (33.2, 33.8, False, True, True, 230.0),
+        (34.5, 35.3, True, True, False, 250.0),
+        (37.0, 37.8, True, True, False, 240.0),
+    ]
+    b_lf = fp.best_single_rally_bounds(c1_long_first, 8.0, 40.0, base_serve=10.0)
+    check(b_lf == (10.0, 28.5, True), f'long Point 1 + short Point 2 must trim cleanly at 28.5: {b_lf}')
 
 _test_ball_hit_player()
 
