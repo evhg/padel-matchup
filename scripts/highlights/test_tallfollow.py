@@ -74,7 +74,7 @@ ball_srv[56:120] = np.linspace(1200.0, 100.0, 64)   # cross-court shot into deep
 w_srv = tf.window([960.0] * n_srv, ball_srv, fps=30.0, view=810, ball_first=True, serve_frame=36)
 check(np.max(np.abs(np.diff(w_srv[:36]))) < 1e-6, f'pre-serve frames must stay rock-still: drift={np.max(np.abs(np.diff(w_srv[:36])))}')
 check(w_srv[0] <= 1750.0 <= w_srv[0] + 810.0, f'right-edge server (x=1750) must be IN VIEW before/at serve: VX={w_srv[0]}')
-check(w_srv[-1] < 20.0, f'deep near-left corner (x=100) must max-pan all the way left (VX -> 0): VX={w_srv[-1]}')
+check(w_srv[119] < 2.0, f'deep near-left corner (x=100) must max-pan all the way left (VX -> 0): VX={w_srv[119]}')
 # Ball stays centered and inside the 810-col crop throughout the cross-court travel
 check(all(w_srv[k] <= ball_srv[k] <= w_srv[k] + 810.0 for k in range(36, 120)), 'ball stays inside 810-col crop across cross-court flight')
 # Sprinting left-corner chaser (x=120) outweighs an idle player on the right (x=1650) with zero center pull
