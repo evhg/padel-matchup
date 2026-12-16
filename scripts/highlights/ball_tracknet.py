@@ -46,24 +46,28 @@ W_DESIGN, H_DESIGN = 1920.0, 1080.0
 TN_W, TN_H = 640, 360
 
 DEFAULT_WEIGHTS_PATH = os.path.expanduser('~/kicksmash-local/models/tracknet_tennis.pt')
-# MIT-licensed PyTorch TrackNet V1 tennis weights (yastrebksv/TrackNet 10.7M BallTrackerNet).
+# Published PyTorch TrackNet V1 tennis weights from yastrebksv/TrackNet (10.7M BallTrackerNet).
+# Every entry MUST carry a pinned 64-hex SHA-256; unhashed URLs are forbidden.
+EXPECTED_WEIGHTS_SHA256 = 'c735bc1a1b13a35f179c6492f778ef4ebb9bffd512a96f4d970b32e076653076'
 WEIGHT_MIRRORS = (
     (
-        'https://huggingface.co/kjfk/tracknet-tennis-ball-mirror/resolve/main/tracknet_tennis.pt',
-        'c735bc1a1b13a35f179c6492f778ef4ebb9bffd512a96f4d970b32e076653076',
+        # Original yastrebksv/TrackNet README pretrained release (Google Drive)
+        'https://drive.usercontent.google.com/download?id=1XEYZ4myUN7QT-NeBYJI0xteLsvs-ZAOl&export=download&confirm=t',
+        EXPECTED_WEIGHTS_SHA256,
     ),
     (
-        'https://huggingface.co/vishnushenoy09/tracknet-v1-tennis/resolve/main/model_best.pt',
-        None,
+        # Byte-identical MIT-licensed mirror pinned to the exact same SHA-256
+        'https://huggingface.co/kjfk/tracknet-tennis-ball-mirror/resolve/main/tracknet_tennis.pt',
+        EXPECTED_WEIGHTS_SHA256,
     ),
 )
 MIN_WEIGHTS_BYTES = 30_000_000
 
 
 def verify_sha256(path, expected_hex):
-    """Return True if `path` matches `expected_hex` (case-insensitive) or `expected_hex` is None. Pure."""
-    if not expected_hex:
-        return True
+    """Return True iff `expected_hex` is a valid 64-hex SHA-256 and `path` matches it. Pure."""
+    if not expected_hex or len(str(expected_hex).strip()) != 64:
+        return False
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
         while True:
@@ -71,7 +75,7 @@ def verify_sha256(path, expected_hex):
             if not chunk:
                 break
             h.update(chunk)
-    return h.hexdigest().lower() == str(expected_hex).lower()
+    return h.hexdigest().lower() == str(expected_hex).strip().lower()
 
 
 def resolve_weights_path(weights_path=None):
@@ -84,17 +88,29 @@ def resolve_weights_path(weights_path=None):
     return DEFAULT_WEIGHTS_PATH
 
 
-def ensure_weights(weights_path=None, timeout_s=120):
-    """Ensure pretrained TrackNet weights exist locally (cached once on disk; never redownloaded)."""
+def ensure_weights(weights_path=None, timeout_s=120, allow_download=False):
+    """Return path to local pretrained TrackNet weights.
+
+    Never downloads silently: requires either a pre-placed local file at `weights_path`
+    (`~/kicksmash-local/models/tracknet_tennis.pt`) or explicit `allow_download=True` (`--download-weights`),
+    in which case every downloaded file MUST pass pinned SHA-256 verification before placement.
+    """
     dst = resolve_weights_path(weights_path)
     if os.path.isfile(dst) and os.path.getsize(dst) >= MIN_WEIGHTS_BYTES:
         return dst
+    if not allow_download:
+        raise FileNotFoundError(
+            f'TrackNet weights not found at {dst}. Place the verified yastrebksv/TrackNet weights there '
+            'or pass --download-weights after owner approval.'
+        )
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + '.tmp'
     last_err = None
     for url, expected_sha in WEIGHT_MIRRORS:
+        if not expected_sha or len(str(expected_sha).strip()) != 64:
+            raise RuntimeError(f'refusing unhashed TrackNet weights URL: {url}')
         try:
-            print(f'ball_tracknet: downloading weights -> {dst} from {url}', flush=True)
+            print(f'ball_tracknet: downloading SHA-256-pinned weights -> {dst} from {url}', flush=True)
             req = urllib.request.Request(url, headers={'User-Agent': 'kicksmash-ball-tracknet/1.0'})
             with urllib.request.urlopen(req, timeout=timeout_s) as resp, open(tmp, 'wb') as out_fh:
                 while True:
@@ -105,10 +121,10 @@ def ensure_weights(weights_path=None, timeout_s=120):
             size = os.path.getsize(tmp)
             if size < MIN_WEIGHTS_BYTES:
                 raise RuntimeError(f'downloaded file too small ({size} bytes)')
-            if expected_sha and not verify_sha256(tmp, expected_sha):
+            if not verify_sha256(tmp, expected_sha):
                 raise RuntimeError(f'SHA-256 mismatch for {url}')
             os.replace(tmp, dst)
-            print(f'ball_tracknet: weights ready ({size / (1024 * 1024):.1f} MB)', flush=True)
+            print(f'ball_tracknet: verified weights ready ({size / (1024 * 1024):.1f} MB, sha256 ok)', flush=True)
             return dst
         except Exception as exc:
             last_err = exc
@@ -118,11 +134,11 @@ def ensure_weights(weights_path=None, timeout_s=120):
             except OSError:
                 pass
             print(f'ball_tracknet: mirror failed ({url}): {exc}', flush=True)
-    raise RuntimeError(f'failed to download TrackNet weights to {dst}: {last_err}')
+    raise RuntimeError(f'failed to download verified TrackNet weights to {dst}: {last_err}')
 
 
-def is_available(weights_path=None, allow_download=True):
-    """Return True if PyTorch + OpenCV + NumPy are importable and weights are cached or downloadable."""
+def is_available(weights_path=None, allow_download=False):
+    """Return True if PyTorch + OpenCV + NumPy are importable and verified weights already exist locally."""
     if os.environ.get('BALL_BACKEND', '').strip().lower() in ('cv4k', 'classical', 'blob'):
         return False
     try:
@@ -338,17 +354,14 @@ def _select_device(requested='auto'):
     return torch.device('cpu')
 
 
-def load_tracknet_model(weights_path=None, device='auto'):
-    """Load pretrained `BallTrackerNet` onto MPS/CUDA/CPU in eval mode."""
+def load_tracknet_model(weights_path=None, device='auto', allow_download=False):
+    """Load pretrained `BallTrackerNet` onto MPS/CUDA/CPU in eval mode using strictly safe `weights_only=True`."""
     import torch
 
-    wpath = ensure_weights(weights_path)
+    wpath = ensure_weights(weights_path, allow_download=allow_download)
     dev = _select_device(device)
     model = _build_tracknet_model(out_channels=256)
-    try:
-        sd = torch.load(wpath, map_location='cpu', weights_only=True)
-    except Exception:
-        sd = torch.load(wpath, map_location='cpu', weights_only=False)
+    sd = torch.load(wpath, map_location='cpu', weights_only=True)
     if isinstance(sd, dict):
         if 'state_dict' in sd and isinstance(sd['state_dict'], dict):
             sd = sd['state_dict']
@@ -637,6 +650,7 @@ def ensure_tracknet_for_points(
     device='auto',
     batch_size=16,
     full_60fps=False,
+    allow_download=False,
 ):
     """Ensure `match/ball4k/cN.npz` exists with 2-view 4K TrackNet tracks for every clip in `pts_doc`."""
     work_dir = os.path.abspath(work_dir)
@@ -674,7 +688,7 @@ def ensure_tracknet_for_points(
     if not todo:
         return results
 
-    model, dev = load_tracknet_model(weights_path=weights_path, device=device)
+    model, dev = load_tracknet_model(weights_path=weights_path, device=device, allow_download=allow_download)
     for cid, a, b, trk, out_npz in todo:
         res = track_clip_tracknet(
             work_dir, cid, a, b, model, dev,
@@ -691,6 +705,7 @@ def main(argv=None):
     ap.add_argument('--clips', default='', help='Optional comma-separated clip IDs (e.g. c0,c4); default: all clips in points.json')
     ap.add_argument('--force', action='store_true', help='Recompute existing match/ball4k/cN.npz files')
     ap.add_argument('--weights', default=None, help='Path to TrackNet .pt weights (default ~/kicksmash-local/models/tracknet_tennis.pt)')
+    ap.add_argument('--download-weights', action='store_true', help='Download SHA-256-pinned weights if missing (requires owner OK)')
     ap.add_argument('--device', default='auto', help='PyTorch device: auto (prefers mps), mps, cuda, or cpu')
     ap.add_argument('--batch-size', type=int, default=16, help='Batch size for TrackNet forward pass (default 16)')
     ap.add_argument('--full-60fps', action='store_true', help='Infer all 60 fps frames (dt=2 stride) instead of native 30 fps')
@@ -710,6 +725,7 @@ def main(argv=None):
         work_dir, pts, stretches=stretches, force=args.force,
         weights_path=args.weights, device=args.device,
         batch_size=args.batch_size, full_60fps=args.full_60fps,
+        allow_download=args.download_weights,
     )
     print('BALL_TRACKNET_DONE', json.dumps({'elapsed_s': round(time.time() - t0_all, 1), 'clips': res}), flush=True)
     return 0
