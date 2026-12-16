@@ -1,0 +1,82 @@
+"""Unit tests for v8f exposure graduated ND, flash-free ending, music continuity, and winning replays (pure stdlib).
+
+usage: python3 -I scripts/highlights/test_exposure.py
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import exposure as exp
+import score_bridge as sb
+
+CHECKS = 0
+
+
+def check(cond, what):
+    global CHECKS
+    assert cond, what
+    CHECKS += 1
+
+
+# 1. Evenly lit indoor/night courts stay 100% untouched (no-op).
+p_even = exp.plan_graduated_nd(far_p90=155.0, near_p90=142.0, far_clip_frac=0.0)
+check(p_even['active'] is False and p_even['gain_top'] == 1.0 and p_even['yellow_boost'] == 0.0, p_even)
+
+p_bright_even = exp.plan_graduated_nd(far_p90=205.0, near_p90=190.0, far_clip_frac=0.01)
+check(p_bright_even['active'] is False, p_bright_even)
+
+# 2. AH68 sunlit backlit court (far_p90=213, near_p90=137 -> delta +76) activates graduated ND + subtle yellow vibrancy.
+p_sun = exp.plan_graduated_nd(far_p90=213.0, near_p90=137.0, far_clip_frac=0.003)
+check(p_sun['active'] is True, p_sun)
+check(0.70 <= p_sun['gain_top'] <= 0.90, p_sun)
+check(1.10 <= p_sun['gamma_top'] <= 1.32, p_sun)
+check(0.14 <= p_sun['yellow_boost'] <= 0.25, p_sun)
+
+# 3. Extreme glare (far_p90=248, clip=0.18) clamps safely above 0.68 (never turns far court black).
+p_ext = exp.plan_graduated_nd(far_p90=248.0, near_p90=120.0, far_clip_frac=0.18)
+check(p_ext['active'] is True and p_ext['gain_top'] >= 0.68 and p_ext['gamma_top'] <= 1.32, p_ext)
+
+# 4. music.py keeps beat unbroken across stats_card + outro with 3.0s fade and logs stats_card_beat_min.
+msrc = open(os.path.join(HERE, 'music.py'), encoding='utf-8').read()
+check("('stats_card', 'card')" in msrc, 'music.py must treat stats_card as part of continuous outro beat')
+check("'stats_card_beat_min'" in msrc, 'music.py must emit stats_card_beat_min for reel_qa')
+check("3.0 * SR" in msrc, 'music.py must fade smoothly over 3.0 s')
+check("starts = [h['hit'] for h in hits]" in msrc, 'music.py must not cut/restart track at stats_card boundary')
+
+# 5. render.py and reel_points.py eliminate pitch-black card flashes and wire exposure.py + fade_audio_out.
+rsrc = open(os.path.join(HERE, 'render.py'), encoding='utf-8').read()
+check('import exposure' in rsrc and 'apply_graduated_nd' in rsrc, 'render.py must wire exposure.apply_graduated_nd')
+check('0.38' in rsrc and 'fade_audio_out' in rsrc, 'render.py must soften card dim floor and support fade_audio_out')
+
+rpsrc = open(os.path.join(HERE, 'reel_points.py'), encoding='utf-8').read()
+check("'exposure.py'" in rpsrc and "'fade_audio_out'" in rpsrc, 'reel_points.py must check exposure.py mtime and fade last clip audio')
+
+# 6. fast_points.ball_spans respects stored npz fps (safe for 60 fps ball4k files).
+fpsrc = open(os.path.join(HERE, 'fast_points.py'), encoding='utf-8').read()
+bs_body = fpsrc.split('def ball_spans(')[1].split('def effective_net_y(')[0]
+check("d['fps']" in bs_body, 'ball_spans must read stored d[fps] for 60 fps compatibility')
+
+# 7. _pick_winning_replay_candidates alternates teams and respects max_replays cap.
+team_of = {0: 0, 1: 0, 2: 1, 3: 1}
+cands = [
+    {'clip_id': 'c0', 'who': 2, 't': 30.8, 'score': 4.1, 'finishing': True, 'overhead': False, 'wrist_speed': 0.12},
+    {'clip_id': 'c4', 'who': 3, 't': 163.6, 'score': 3.9, 'finishing': True, 'overhead': False, 'wrist_speed': 0.11},
+    {'clip_id': 'c2', 'who': 0, 't': 100.9, 'score': 3.8, 'finishing': True, 'overhead': True, 'wrist_speed': 0.19},
+]
+picked = sb._pick_winning_replay_candidates(cands, team_of, max_replays=2)
+check(len(picked) == 2 and {team_of[x['who']] for x in picked} == {0, 1}, picked)
+
+# 8. refine_fastreel_points attaches engine_won and won_confidence without clobbering honest.strip.
+pts_doc = {
+    'points': [{
+        'id': 'c0', 'start_t': 13.0, 'serve_t': 14.38, 'last_t': 30.75, 'dead_t': 31.50, 'end': 35.0,
+        'hits': [14.38, 16.0, 20.0, 25.0, 30.75],
+    }],
+}
+eng_doc = {'points': [{'serve_t': 14.38, 'dead_t': 31.50, 'won': 1, 'confidence': 0.91}]}
+sb.refine_fastreel_points(pts_doc, engine=eng_doc, stretches=[[10.0, 40.0]], film=[[10.0, 40.0]])
+p0 = pts_doc['points'][0]
+check(p0.get('engine_won') == 1 and abs(float(p0.get('won_confidence')) - 0.91) < 1e-3, p0)
+
+print('ok', CHECKS, 'checks')

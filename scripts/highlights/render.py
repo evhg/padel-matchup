@@ -18,8 +18,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
 import hdr
+import exposure
 # where a player is at a frame, and where the window of a close look goes: one copy, which the plan's guard reads too
 from closeup import track_at, centres
+
+GRAD_ND = os.environ.get('GRAD_ND', '1') != '0'
+def _court_net_y_frac():
+    hl = os.environ.get('HL_HOME') or ''
+    if hl:
+        cf = os.path.join(hl, 'court.json')
+        if os.path.isfile(cf):
+            try:
+                return max(0.25, min(0.75, float(json.load(open(cf)).get('NET_FOOT_Y', 560.0)) / 1080.0))
+            except Exception:
+                pass
+    return 560.0 / 1080.0
+NET_Y_FRAC = _court_net_y_frac()
 
 video, segf, out = sys.argv[1], sys.argv[2], sys.argv[3]
 seg = json.load(open(segf))
@@ -175,9 +189,10 @@ if seg['kind'] == 'card':
     if img.shape[:2] != (px(OH), px(OW)): img = cv2.resize(img, (px(OW), px(OH)), interpolation=cv2.INTER_CUBIC)      # a card that was made at another scale
     enc = encoder(out, ['-f', 'lavfi', '-t', f"{seg['dur']:.3f}", '-i', 'anullsrc=r=48000:cl=stereo'])
     black = np.zeros_like(img)
+    floor_a = 0.38 if seg.get('hold_end') else 0.0
     for i in range(n):
-        # the last card of a reel stays to its last picture: a reel that ends on black shows black where it stops
-        a = ease(i / 8) if seg.get('hold_end') else min(ease(i / 8), ease((n - 1 - i) / 8))
+        # the last card of a reel stays to its last picture and eases gently in from a soft dim (no black flash!)
+        a = floor_a + (1.0 - floor_a) * ease(i / 6) if seg.get('hold_end') else min(ease(i / 8), ease((n - 1 - i) / 8))
         enc.stdin.write(cv2.addWeighted(img, a, black, 1 - a, 0).tobytes() if a < 1 else img.tobytes())
     enc.stdin.close(); enc.wait()
 
@@ -201,7 +216,7 @@ elif seg['kind'] == 'stats_card':
     n = int(round(dur * FPS))
     enc = encoder(out, ['-f', 'lavfi', '-t', f'{dur:.3f}', '-i', 'anullsrc=r=48000:cl=stereo'])
     black = np.zeros_like(base)
-    fade_in_f = max(1, int(round(0.35 * FPS)))
+    fade_in_f = max(1, int(round(0.25 * FPS)))
     fade_out_f = max(1, int(round(sched['fade_out'] * FPS)))
     for i in range(n):
         t = i / FPS
@@ -215,7 +230,9 @@ elif seg['kind'] == 'stats_card':
             tx = px(tile['x'] + tile['dx'] * (1.0 - e))
             ty = px(tile['y'] + tile['dy'] * (1.0 - e))
             gfx.blit(fr, tile['bgra'], tx, ty, alpha)
-        a_fade = min(ease(i / fade_in_f), ease((n - 1 - i) / fade_out_f))
+        # Ease from/to 0.38 dimmed canvas (never pitch black!) so clip->stats_card->outro has zero black flash.
+        a_raw = min(ease(i / fade_in_f), ease((n - 1 - i) / fade_out_f))
+        a_fade = 0.38 + 0.62 * a_raw
         enc.stdin.write(cv2.addWeighted(fr, a_fade, black, 1 - a_fade, 0).tobytes() if a_fade < 1.0 else fr.tobytes())
     enc.stdin.close(); enc.wait()
 
@@ -304,9 +321,22 @@ elif seg['kind'] == 'clip':
                     }, f_out)
             except OSError:
                 pass
-    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video])
+    clip_dur = max(0.1, float(t1) - float(t0))
+    audio_args = ['-ss', f'{t0:.3f}', '-t', f'{clip_dur:.3f}', '-i', video]
+    fd_out = float(seg.get('fade_audio_out') or 0.0)
+    if fd_out > 0.05 and clip_dur > fd_out + 0.5:
+        audio_args += ['-af', f'afade=t=out:st={clip_dur - fd_out:.3f}:d={fd_out:.3f}']
+    enc = encoder(out, audio_args)
+    nd_params = None
     n = 0
     for t, img in pictures(src, t0, t1 - t0):
+        if GRAD_ND:
+            if nd_params is None:
+                nd_params = exposure.plan_exposure_from_frames([img], net_y_frac=NET_Y_FRAC)
+                if nd_params.get('active'):
+                    print(f"graduated ND active: gain={nd_params['gain_top']} gamma={nd_params['gamma_top']} yellow_boost={nd_params['yellow_boost']} delta_p90={nd_params['delta_p90']}")
+            if nd_params.get('active'):
+                img = exposure.apply_graduated_nd(img, nd_params, net_y_frac=NET_Y_FRAC)
         if follow is not None: VX = int(round(follow[min(n, len(follow) - 1)]))
         fr = stage(img.copy()); s = n / FPS
         put(fr, bugimg, *BUG)
@@ -507,13 +537,20 @@ elif seg['kind'] == 'replay':
         if HDR: slow = hdr.sdr(np.ascontiguousarray(np.array(slow)), HDR)      # the cache holds the frames as read; the colours are made right here
         total = len(slow)
     r = src.w / W if src.hires else 1
+    nd_rep = None
     for m, pic in enumerate(slow):
         nf = m / steps; cc_m = centre(nf); x0, y0 = (v / r for v in origin(cc_m, r))
         if TALL:
             # Map desired centre into the 1920-wide rescaled replay frame so players near the
             # left (<267 px) or right (>1653 px) court edge stay centred instead of being sliced by fixed VX=360.
             VX = int(np.clip(round((float(cc_m[0]) - x0) * W / cw - TALL_VIEW / 2), 0, W - TALL_VIEW))
-        fr = stage(fit(pic).copy(), frame=True)       # a thin lime frame marks the replay
+        pic_fit = fit(pic).copy()
+        if GRAD_ND:
+            if nd_rep is None:
+                nd_rep = exposure.plan_exposure_from_frames([pic_fit], net_y_frac=NET_Y_FRAC)
+            if nd_rep.get('active'):
+                pic_fit = exposure.apply_graduated_nd(pic_fit, nd_rep, net_y_frac=NET_Y_FRAC)
+        fr = stage(pic_fit, frame=True)       # a thin lime frame marks the replay
         put(fr, bugimg, *BUG)
         if rb: put(fr, rb, *(BADGE_L if seg.get('badge_left') else right(rb)))      # "badge_left": the top right corner is kept free (scorebox.py)
         if tag is not None and tr:

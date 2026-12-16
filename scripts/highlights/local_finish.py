@@ -370,6 +370,15 @@ def run_local_finish(
     prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
     if prep.get('score_doc') is not None:
         write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
+
+    # Step 4c: v8f winner-only decisive slow-mo replay selection (runs AFTER engine_won + won_confidence are attached).
+    match_json_for_rep = os.path.join(match_dir, 'match-1.json')
+    if not os.path.isfile(match_json_for_rep):
+        match_json_for_rep = os.path.join(match_dir, 'match.json')
+    mt_rep = load_json(match_json_for_rep, {}) or {}
+    team_of_rep = {int(k): int(v) for k, v in (mt_rep.get('team') or {}).items()}
+    v8f_replays = score_bridge.select_v8f_replays(pts, match_dir, team_of_rep) if team_of_rep else {'kept': [], 'dropped': 0}
+
     write_json_atomic(pts_path, pts)
 
     report = {
@@ -380,6 +389,7 @@ def run_local_finish(
         'points_kept': [p['id'] for p in pts.get('points') or [] if isinstance(p, dict) and 'id' in p],
         'left_out': pts.get('left_out') or [],
         'v8_refine': v8_ref,
+        'v8f_replays': v8f_replays,
         'score': prep['score'],
         'card': pts.get('card'),
         'layouts': {},

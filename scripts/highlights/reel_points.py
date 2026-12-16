@@ -195,13 +195,24 @@ elif P.get('outro'):
     picture(f'{work}/outro.jpg', (gfx.outro_card_tall if TALL else gfx.outro_card)(bg, P['outro'], ' · '.join(x for x in (MT.get('venue'), MT['date']) if x)))
     add({'kind': 'card', 'image': f'{work}/outro.jpg', 'dur': 2.6, 'hold_end': True}, 'outro')
 
+# Smooth court-audio settle on the final clip before stats_card/outro so audio never drops abruptly at clip->card cut.
+if P.get('card') or P.get('outro'):
+    for sf in reversed(segs):
+        sd = json.load(open(sf))
+        if sd.get('kind') == 'clip':
+            sd['fade_audio_out'] = 0.8
+            new_sd = json.dumps(sd, indent=1)
+            if open(sf).read() != new_sd:
+                open(sf, 'w').write(new_sd)
+            break
+
 print('segments', len(segs)); [print(' ', os.path.basename(s)) for s in segs]
 if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 
 parts = []
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py'))
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py'))
 def newest(s):
     """The newest thing a part is made from: its plan, the drawing code, and a picture or video file that the plan names."""
     d = json.load(open(s))

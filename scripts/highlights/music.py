@@ -85,8 +85,9 @@ elif talk_end is not None and first > talk_end:
 elif talk_end is None:
     i0 = int((first - DROP) * SR); a = max(0, i0); M[a:fi] = T[a - i0:fi - i0]; g[a:fi] = 1
 gap0 = int(0.12 * SR); M[fi - gap0:fi] *= np.linspace(1, 0, gap0)[:, None] ** 2
-outro = next((p for p in parts if p['kind'] == 'card'), None)      # the first card after the clips (the numbers, or the end card): the beat is whole from there
-starts = [h['hit'] for h in hits] + ([outro['at']] if outro else [])
+outro = next((p for p in parts if p['kind'] in ('stats_card', 'card')), None)      # the first card after the clips (stats_card or outro): beat stays whole and unbroken from there
+stats_seg = next((p for p in parts if p['kind'] == 'stats_card'), None)
+starts = [h['hit'] for h in hits]
 for j, st in enumerate(starts):
     a = int(st * SR); b = int(starts[j + 1] * SR) if j + 1 < len(starts) else N; n = b - a
     if SECTION:
@@ -97,7 +98,7 @@ for j, st in enumerate(starts):
     else: M[a:b] = np.tile(loop, (n // loopn + 1, 1))[:n]
     gap = int(0.14 * SR)
     if j + 1 < len(starts): M[b - gap:b] *= np.linspace(1, 0, gap)[:, None] ** 2
-# where the beat is whole: from a hit to the first slow look (or other part) after its clip; and in the outro
+# where the beat is whole: from a hit to the first slow look (or other part) after its clip; and continuously across stats_card + outro
 for j, h in enumerate(hits):
     p = h['part']; end = p['at'] + p['len']; g[int(h['hit'] * SR):int(end * SR)] = 1
 if outro: g[int(outro['at'] * SR):] = 1
@@ -115,12 +116,24 @@ music = (body * soft[:, None] + (lo * 0.55 + oct_ * 0.4) * (1 - soft[:, None])) 
 v = sosfilt(butter(2, [400, 3000], 'band', fs=SR, output='sos'), mono); kk = int(0.25 * SR); ve = np.sqrt(np.maximum(0, smooth(v.astype(np.float64) ** 2, kk)))
 thr = np.percentile(ve[ve > 0], 60); duck = np.clip(20 * np.log10(ve / thr + 1e-9) * 0.7, 0, 7); duck = smooth(duck, kk)
 music *= (10 ** (-duck / 20))[:, None]
-if outro: fo = int(2.5 * SR); e = min(N, int(vd * SR)); music[e - fo:e] *= np.linspace(1, 0, fo)[:, None]; music[e:] = 0
+if outro:
+    fo = min(int(3.0 * SR), max(1, int(vd * SR) - int(outro['at'] * SR)))
+    e = min(N, int(vd * SR))
+    t_fade = np.linspace(0.0, 1.0, fo, dtype=np.float32)
+    curve = (0.5 * (1.0 + np.cos(np.pi * t_fade))) ** 1.5
+    music[e - fo:e] *= curve[:, None]
+    music[e:] = 0
+stats_beat_min = None
+if stats_seg is not None:
+    sa = min(N - 1, int(stats_seg['at'] * SR))
+    sb = min(N, int((stats_seg['at'] + stats_seg['len']) * SR))
+    if sb > sa:
+        stats_beat_min = round(float(soft[sa:sb].min()), 3)
 sf.write(f'{tmp}/mix.wav', A + music, SR, subtype='FLOAT')
 subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', reel, '-i', f'{tmp}/mix.wav', '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-af', 'alimiter=limit=0.84:level=false', '-ar', '48000', '-c:a', 'aac', '-b:a', '320k',
                 '-t', f'{vd:.3f}', '-movflags', '+faststart', out], check=True)
 rep = {'hits': [{k: v for k, v in h.items() if k != 'part'} for h in hits], 'music_gain_db': round(20 * np.log10(gain), 1), 'music_lufs_full': LUFS, 'duck_max_db': round(float(duck.max()), 1),
-       'share_whole_beat': round(float(g.mean()), 2), 'music_starts_s': None if talk_end is None else round(float(talk_end), 2), 'sub_share_of_track': round(float(subshare), 2), 'reel_s': round(vd, 2)}
+       'share_whole_beat': round(float(g.mean()), 2), 'music_starts_s': None if talk_end is None else round(float(talk_end), 2), 'stats_card_beat_min': stats_beat_min, 'sub_share_of_track': round(float(subshare), 2), 'reel_s': round(vd, 2)}
 json.dump(rep, open(out[:-4] + '-music.json', 'w'), indent=1)
 for h in rep['hits']: print('%-22s %-6s plan %7.2f  hit %8.3f' % (h['title'][:22], h['kind'], h['plan'], h['hit']))
 print({k: v for k, v in rep.items() if k != 'hits'}); print('MUSIC_DONE')

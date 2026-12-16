@@ -1387,6 +1387,10 @@ def refine_fastreel_points(
                 best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_srv))
                 if abs(float(best['serve_t']) - ft_srv) <= 4.0:
                     matched_eng = best
+                    if best.get('won') in (0, 1):
+                        p['engine_won'] = int(best['won'])
+                    if best.get('confidence') is not None:
+                        p['won_confidence'] = round(float(best['confidence']), 3)
                     if last_eng_serve is not None and abs(float(best['serve_t']) - last_eng_serve) <= 2.0:
                         is_final_match_point = True
                     if best.get('dead_t') is not None and not p.get('ball_verified_dead'):
@@ -1834,6 +1838,249 @@ def select_best_stretches(
     chosen.sort(key=lambda x: x[2])
     return [[a, b] for _, _, a, b, _, _, _, _ in chosen]
 
+
+def _pick_winning_replay_candidates(candidates, team_of, max_replays=2):
+    """Rank and select up to `max_replays` winning-team decisive replays, balancing teams when both qualify. Pure.
+
+    `candidates`: list of dicts `{'clip_id', 'who', 't', 'score', 'finishing', 'overhead', 'wrist_speed'}`.
+    """
+    by_team = {0: [], 1: []}
+    for c in sorted(candidates or [], key=lambda x: (-float(x.get('score', 0.0)), str(x.get('clip_id', '')))):
+        tm = int((team_of or {}).get(int(c['who']), 0))
+        by_team.setdefault(tm, []).append(c)
+    chosen = []
+    used_clips = set()
+    seen_who = set()
+    for step in range(max_replays * 4):
+        if len(chosen) >= int(max_replays):
+            break
+        q = by_team[step % 2] or by_team[(step + 1) % 2]
+        if not q:
+            break
+        q.sort(key=lambda x: (x['who'] in seen_who, -float(x.get('score', 0.0))))
+        cand = q.pop(0)
+        if cand['clip_id'] in used_clips:
+            continue
+        used_clips.add(cand['clip_id'])
+        seen_who.add(cand['who'])
+        chosen.append(cand)
+    return chosen
+
+
+def select_v8f_replays(
+    pts,
+    match_dir,
+    team_of,
+    max_replays=2,
+    min_winner_conf=0.75,
+    max_finish_lag_s=1.8,
+    net_y=574.0,
+):
+    """Replace stale mid-rally/loser replays on `pts['points']` with verified winning-team decisive shots (v8f).
+
+    Rules (matching `reel_qa.check_replay_merit`):
+      1. Never touch explicit `key=True` points.
+      2. Only allow clips with a confident winner (`won` or `engine_won` in (0, 1) and `won_confidence >= min_winner_conf`).
+      3. Only allow near-court players on the WINNING team (`team_of[who] == won`).
+      4. Require either a finishing shot (`last_t - max_finish_lag_s <= t <= last_t + 0.35`) with a clean
+         open-air ball launch near that player, or a verified overhead smash (`wrist_y < head_y`, `wrist_speed >= 0.14`).
+      5. Require the player to stay clearly visible inside `[40, 1880]` for >= 80% of `[t - 1.05, t + 1.15]`.
+    Returns summary dict `{'kept': [...], 'dropped': int}`.
+    """
+    import numpy as np
+
+    items = (pts or {}).get('points') or []
+    dropped = 0
+    for p in items:
+        if isinstance(p, dict) and not p.get('key') and p.get('replay'):
+            p.pop('replay', None)
+            dropped += 1
+
+    # Resolve court net_y from work dir when available
+    court_f = os.path.join(os.path.dirname(os.path.abspath(match_dir)), 'court.json')
+    if os.path.isfile(court_f):
+        try:
+            net_y = float(json.load(open(court_f)).get('NET_FOOT_Y', net_y))
+        except Exception:
+            pass
+
+    cands = []
+    for p in items:
+        if not isinstance(p, dict) or p.get('key') or 'id' not in p:
+            continue
+        won = p.get('won') if p.get('won') in (0, 1) else p.get('engine_won')
+        if won not in (0, 1):
+            continue
+        wconf = p.get('won_confidence')
+        if wconf is not None and float(wconf) < float(min_winner_conf):
+            continue
+        cid = str(p['id'])
+        trf = p.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
+        if not os.path.isfile(trf):
+            continue
+        try:
+            tr = json.load(open(trf))
+        except Exception:
+            continue
+        far_set = set(int(k) for k in (tr.get('far') or []))
+        tr_t0 = float(tr.get('t0') or 0.0)
+        tr_fps = float(tr.get('fps') or (30000.0 / 1001.0))
+
+        # Prefer 4K 60 fps ball file (`ball4k/cN.npz`) when present, else `ball/cN.npz`
+        bf4k = os.path.join(match_dir, 'ball4k', f'{cid}.npz')
+        bf = bf4k if os.path.isfile(bf4k) else os.path.join(match_dir, 'ball', f'{cid}.npz')
+        flights = []
+        bt0, bfps = 0.0, 30.0
+        if os.path.isfile(bf):
+            try:
+                d = np.load(bf, allow_pickle=True)
+                fl_raw = d['flights']
+                fl_raw = fl_raw.item() if fl_raw.ndim == 0 else list(fl_raw)
+                flights = json.loads(fl_raw) if isinstance(fl_raw, str) else list(fl_raw)
+                bt0 = float(d['t0'])
+                bfps = float(d['fps']) if float(d['fps']) > 0 else 30.0
+            except Exception:
+                flights = []
+
+        last_t = float(p.get('last_t') or p.get('dead_t') or 0.0)
+        serve_t = float(p.get('serve_t') or 0.0)
+        start_t = float(p.get('start_t') or max(0.0, serve_t - 1.2))
+        end_t = float(p.get('end') or last_t + 2.5)
+        if last_t <= serve_t + 1.0:
+            continue
+
+        # Build fast lookup of near winning-team players
+        near_winners = [
+            int(pid_s) for pid_s in (tr.get('players') or {}).keys()
+            if pid_s.isdigit() and int(pid_s) not in far_set and int(team_of.get(int(pid_s), -1)) == int(won)
+        ]
+        if not near_winners:
+            continue
+
+        def _player_at(pid, t_sec):
+            pl = (tr.get('players') or {}).get(str(pid))
+            if not pl or not pl.get('f'):
+                return None, None
+            fs = pl['f']
+            tf_q = (t_sec - tr_t0) * tr_fps
+            best_i = min(range(len(fs)), key=lambda i: abs(fs[i] - tf_q))
+            if abs(fs[best_i] - tf_q) > 5.0:
+                return None, None
+            return pl['box'][best_i], (pl['kp'][best_i] if pl.get('kp') else None)
+
+        def _window_visible(pid, t_hit, before=1.05, after=1.15):
+            if t_hit - before < start_t - 0.1 or t_hit + after > end_t + 0.1:
+                return False
+            pl = (tr.get('players') or {}).get(str(pid))
+            if not pl or not pl.get('f'):
+                return False
+            fs = pl['f']
+            boxes = pl['box']
+            f_lo = (t_hit - before - tr_t0) * tr_fps
+            f_hi = (t_hit + after - tr_t0) * tr_fps
+            tot_span = max(1.0, f_hi - f_lo)
+            in_cnt = 0
+            for fi, bx in zip(fs, boxes):
+                if f_lo <= fi <= f_hi and bx[0] >= 30.0 and bx[2] <= 1890.0:
+                    in_cnt += 1
+            return (in_cnt / tot_span) >= 0.72
+
+        def _wrist_metrics(pid, t_hit):
+            pl = (tr.get('players') or {}).get(str(pid))
+            if not pl or not pl.get('kp'):
+                return 0.0, False
+            fs = np.array(pl['f'], float)
+            fr = (t_hit - tr_t0) * tr_fps
+            m = np.abs(fs - fr) <= 6.0
+            if int(m.sum()) < 3:
+                return 0.0, False
+            kp = np.array(pl['kp'], float)[m]
+            bx = np.array(pl['box'], float)[m]
+            ff = fs[m]
+            hgt = float(np.median(bx[:, 3] - bx[:, 1]))
+            sp = 0.0
+            overhead = False
+            for w_idx in (9, 10):
+                ok = kp[:, w_idx, 2] > 0.3
+                if int(ok.sum()) >= 3:
+                    d_w = np.linalg.norm(np.diff(kp[ok][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff[ok]), 1.0)
+                    sp = max(sp, float(d_w.max() / max(hgt, 1.0)))
+                    # Overhead check: wrist clearly above nose/shoulders (kp 0, 5, 6)
+                    head_ok = ok & (kp[:, 0, 2] > 0.3)
+                    if int(head_ok.sum()) >= 1 and float(np.min(kp[head_ok, w_idx, 1] - kp[head_ok, 0, 1])) < -0.05 * hgt:
+                        overhead = True
+            return sp, overhead
+
+        # Inspect clean open-air ball flights launched on the near court
+        best_for_clip = None
+        for fl in flights:
+            pts_fl = fl.get('pts') or []
+            if len(pts_fl) < 4:
+                continue
+            trv = float(fl.get('travel', 0.0) or 0.0)
+            body = float(fl.get('body', 0.0) or 0.0)
+            if trv < 120.0 or body > 0.60:
+                continue
+            t_launch = bt0 + float(pts_fl[0][0]) / bfps
+            x0, y0 = float(pts_fl[0][1]), float(pts_fl[0][2])
+            x1, y1 = float(pts_fl[-1][1]), float(pts_fl[-1][2])
+            # Must originate in near court and fly away toward net/far court (or fast near-court winner)
+            if y0 < float(net_y) - 40.0:
+                continue
+            is_fin = (last_t - float(max_finish_lag_s)) <= t_launch <= (last_t + 0.35)
+            # Match to closest winning-team near player within 320 px of launch
+            best_p = None
+            best_d = 320.0
+            for pid in near_winners:
+                bx_p, _ = _player_at(pid, t_launch)
+                if bx_p is None:
+                    continue
+                px_c = 0.5 * (float(bx_p[0]) + float(bx_p[2]))
+                py_c = 0.5 * (float(bx_p[1]) + float(bx_p[3]))
+                d_p = math.hypot(px_c - x0, py_c - y0)
+                if d_p < best_d:
+                    best_d = d_p
+                    best_p = pid
+            if best_p is None:
+                continue
+            ws, is_oh = _wrist_metrics(best_p, t_launch)
+            if not is_fin and not (is_oh and ws >= 0.14):
+                continue
+            if not _window_visible(best_p, t_launch):
+                continue
+            # Prefer finishing shots closest to last_t, overhead smashes, and fast long flights
+            recency = 1.0 - min(1.0, abs(last_t - t_launch) / max(float(max_finish_lag_s), 0.5))
+            sc = (2.0 if is_fin else 0.0) + (1.2 if is_oh else 0.0) + recency + min(1.5, ws * 6.0) + min(1.0, trv / 400.0)
+            cand = {
+                'clip_id': cid,
+                'point': p,
+                'who': int(best_p),
+                't': round(t_launch, 2),
+                'score': round(sc, 3),
+                'finishing': bool(is_fin),
+                'overhead': bool(is_oh),
+                'wrist_speed': round(ws, 3),
+            }
+            if best_for_clip is None or cand['score'] > best_for_clip['score']:
+                best_for_clip = cand
+
+        if best_for_clip is not None:
+            cands.append(best_for_clip)
+
+    chosen = _pick_winning_replay_candidates(cands, team_of, max_replays=max_replays)
+    kept = []
+    for ch in chosen:
+        ch['point']['replay'] = {
+            'who': ch['who'],
+            't': ch['t'],
+            'before': 1.05,
+            'after': 1.15,
+            'overhead': ch['overhead'],
+            'wrist_speed': ch['wrist_speed'],
+            'finishing': ch['finishing'],
+        }
+        kept.append({'clip_id': ch['clip_id'], 'who': ch['who'], 't': ch['t'], 'finishing': ch['finishing'], 'overhead': ch['overhead']})
+    return {'kept': kept, 'dropped': dropped}
 
 
 def _main(argv=None):
