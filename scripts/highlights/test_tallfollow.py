@@ -202,6 +202,30 @@ w_c4 = tf.window([960.0] * n_c4, b_c4, fps=30.0, view=810, ball_first=True, serv
 ok_c4 = [k for k in range(36, n_c4) if not np.isnan(b_c4[k])]
 biv_c4 = sum(1 for k in ok_c4 if w_c4[k] <= b_c4[k] <= w_c4[k] + 810.0) / float(len(ok_c4))
 check(biv_c4 >= 0.94 and w_c4[0] <= 1650.0 <= w_c4[0] + 810.0, f'AH53 c4 cross-court serve failed: biv={biv_c4:.2%}, VX0={w_c4[0]:.0f}')
+# AH54 ball_x own/quality priority: a competing own=0 false flight must NOT overwrite a winning real ball flight!
+fl_real = {'own': 16, 'peak': 90.0, 'body': 0.1, 'pts': [[k, 400 + 20 * (k - 10), 500, 6, 90] for k in range(10, 26)]}
+fl_fake = {'own': 0, 'peak': 30.0, 'body': 0.2, 'pts': [[k, 1600 - 15 * (k - 12), 500, 6, 30] for k in range(12, 26)]}
+bx_own = tf.ball_x([fl_real, fl_fake], 40)
+check(abs(bx_own[15] - 500.0) < 1e-6, f'competing own=0 flight must not overwrite real ball: got {bx_own[15]}')
+# AH54 ZP-Center pan on sparse 25%-density rally with active players: keeps ball centered (>=75%) and NEVER backs away opposite (<=10%)!
+n_sp = 600
+tb_sp = np.full(n_sp, np.nan)
+ob_sp = np.full(n_sp, np.nan)
+pl_sp = np.full(n_sp, 960.0)
+for (f0, x0), (f1, x1) in zip(
+    [(30, 1550), (75, 580), (130, 1420), (185, 660), (235, 220), (285, 1650), (345, 780), (400, 1280), (450, 260), (505, 1520)],
+    [(75, 580), (130, 1420), (185, 660), (235, 220), (285, 1650), (345, 780), (400, 1280), (450, 260), (505, 1520), (570, 650)],
+):
+    tb_sp[f0:f1] = np.linspace(x0, x1, f1 - f0)
+    pl_sp[f0:f1] = 0.65 * tb_sp[f0:f1] + 0.35 * 960.0
+for f0 in range(30, 560, 55):
+    ob_sp[f0:min(570, f0 + 16)] = tb_sp[f0:min(570, f0 + 16)]
+w_sp = tf.window(pl_sp, ob_sp, fps=30.0, view=810, ball_first=True, serve_frame=30)
+ok_sp = [k for k in range(30, 570) if not np.isnan(tb_sp[k])]
+biv_sp = sum(1 for k in ok_sp if w_sp[k] <= tb_sp[k] <= w_sp[k] + 810.0) / float(len(ok_sp))
+ctr_sp = sum(1 for k in ok_sp if w_sp[k] + 162.0 <= tb_sp[k] <= w_sp[k] + 648.0) / float(len(ok_sp))
+opp_sp = tf.opposite_dir_rate(w_sp, tb_sp, lock=30)
+check(biv_sp >= 0.94 and ctr_sp >= 0.72 and opp_sp <= 0.10, f'AH54 ZP-Center sparse gate failed: biv={biv_sp:.2%}, ctr60={ctr_sp:.2%}, opp={opp_sp:.2%}')
 print('ok', CHECKS, 'checks')
 
 

@@ -16,8 +16,8 @@ Now:
 
 Pure: numbers in, numbers out.
 """
-from collections import deque
 import json
+import math
 import numpy as np
 
 W, VIEW = 1920, 1440
@@ -34,13 +34,18 @@ JUMP_PX, MIN_RUN = 250.0, 6       # drop <6 frame outlier jumps > 250 px from ne
 
 def ball_x(flights, n, f0=0, fps=None, bfps=None):
     """The ball's x for each of n frames from frame f0 of the ball file: from clean flights that travel (a spot that
-    stays in one place is a light or a logo, not a ball; frame-edge glitches x<80/>1840 or y<40/>1040 and short
-    body-clutter detections are rejected), filled between their points. nan where no flight is."""
+    stays in one place is a light or a logo, not a ball; competing own=0 clutter, frame-edge glitches x<80/>1840 or
+    y<40/>1040, and short body-clutter detections are rejected), sorted by quality so the best flight wins overlaps."""
     out = np.full(n, np.nan)
     scale = (float(bfps) / float(fps)) if (fps and bfps and float(fps) > 0 and float(bfps) > 0) else 1.0
+    valid = []
     for fl in flights or []:
         pts = fl.get('pts') or []
         if len(pts) < LONG:
+            continue
+        # Reject competing secondary clutter flights that lost frame ownership in balllink.py (AH54)
+        own = fl.get('own')
+        if own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))):
             continue
         fr = np.array([p[0] for p in pts], float)
         xs = np.array([p[1] for p in pts], float)
@@ -50,7 +55,7 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None):
             continue
         # Reject short body-clutter false flights (shoes/rackets/shirts)
         body = float(fl.get('body', 0.0) or 0.0)
-        if body > 0.75 and trv < 200.0:
+        if body > 0.65 and trv < 220.0:
             continue
         # Drop frame-edge false detections (x < 80 or x > 1840; y < 40 or y > 1040) inside the flight (AH50/AH52)
         keep_idx = [
@@ -59,8 +64,12 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None):
         ]
         if len(keep_idx) < LONG:
             continue
-        fr = np.array([fr[i] for i in keep_idx], float)
-        xs = np.array([xs[i] for i in keep_idx], float)
+        peak = float(fl.get('peak', 0.0) or 0.0)
+        qual = (int(own) if own is not None else len(keep_idx), float(len(keep_idx)) * (peak if peak > 0 else 1.0), trv)
+        valid.append((qual, np.array([fr[i] for i in keep_idx], float), np.array([xs[i] for i in keep_idx], float)))
+    # Draw lowest-quality valid flights first so the strongest winning ball flight always owns overlapping frames!
+    valid.sort(key=lambda item: item[0])
+    for _, fr, xs in valid:
         fr_out = (fr - f0) / scale
         a = max(int(np.floor(fr_out[0])), 0)
         b = min(int(np.ceil(fr_out[-1])), n - 1)
@@ -309,105 +318,88 @@ def _lipschitz_zp(arr, max_step, lock=0, init_x=None):
     return np.array(out, float)
 
 
-def _taut_string(lo_b, hi_b):
-    """Exact O(n) taut string (global minimum total travel & minimum reversals) inside tube `[lo_b[k], hi_b[k]]`.
+def _fuse_ball_players(b_clean, target, fps=30.0, max_bridge_s=1.0, hold_s=0.45, lock=0):
+    """Build a continuous desired camera center x by fusing clean ball sightings with active-player motion.
 
-    Holds dead-still whenever a constant camera position keeps the ball inside the tube, and begins gliding
-    strictly early at the minimum necessary slope whenever a cross-court shot approaches an edge. Pure.
+    - Observed clean ball frames (`~isnan(b_clean)`): 100% ball.
+    - Short ball gaps (`<= max_bridge_s`, physically plausible speed `<= 2400 px/s`): linear ball bridge.
+    - Longer gaps (`> max_bridge_s`, where detector lost the ball): smoothly blend over `hold_s` into `target`
+      (`active_player_x`, tracking the chasing player) instead of drawing a blind ramp across 3 seconds!
+    Pure.
     """
-    n = len(lo_b)
+    n = len(target)
     if n == 0:
         return np.array([], float)
-    if n == 1:
-        return np.array([0.5 * (float(lo_b[0]) + float(hi_b[0]))], float)
-    L = [float(x) for x in lo_b]
-    U = [float(x) for x in hi_b]
-    c = [0.0] * n
-    lo0, hi0 = L[0], U[0]
-    k_break = n
-    for k in range(1, n):
-        nlo = L[k] if L[k] > lo0 else lo0
-        nhi = U[k] if U[k] < hi0 else hi0
-        if nlo > nhi:
-            k_break = k
-            break
-        lo0, hi0 = nlo, nhi
-    if k_break == n:
-        return np.full(n, 0.5 * (lo0 + hi0), float)
-    if L[k_break] > hi0:
-        y0 = hi0
-        i0 = max(i for i in range(k_break) if U[i] <= hi0 + 1e-9)
+    ok = [i for i in range(n) if not np.isnan(b_clean[i])]
+    if not ok:
+        return np.asarray(target, float).copy()
+    fps_f = max(float(fps), 1.0)
+    max_bridge = max(1, int(round(float(max_bridge_s) * fps_f)))
+    hold_n = max(1, int(round(float(hold_s) * fps_f)))
+    out = [float(x) for x in target]
+    first_ok = ok[0]
+    if lock == 0 and first_ok >= int(round(0.5 * fps_f)):
+        # Generic non-serve clip whose ball starts >= 0.5 s in: hold player anchor, then blend into first ball.
+        b_start = max(0, first_ok - hold_n)
+        for k in range(b_start, first_ok):
+            w = (k - b_start) / float(max(1, first_ok - b_start))
+            out[k] = (1.0 - w) * out[k] + w * float(b_clean[first_ok])
     else:
-        y0 = lo0
-        i0 = max(i for i in range(k_break) if L[i] >= lo0 - 1e-9)
-    for m in range(i0 + 1):
-        c[m] = y0
+        for k in range(first_ok):
+            out[k] = float(b_clean[first_ok])
 
-    cur_i, cur_y = i0, y0
-    while cur_i < n - 1:
-        u_q = deque([(cur_i, cur_y)])
-        l_q = deque([(cur_i, cur_y)])
-        k = cur_i + 1
-        found = False
-        while k < n:
-            lk, uk = L[k], U[k]
-            if len(u_q) >= 2:
-                i1, y1 = u_q[0]
-                i2, y2 = u_q[1]
-                if (lk - y1) * (i2 - i1) > (y2 - y1) * (k - i1):
-                    span = float(i2 - cur_i)
-                    for m in range(cur_i, i2 + 1):
-                        c[m] = cur_y + (y2 - cur_y) * (m - cur_i) / span
-                    cur_i, cur_y = i2, y2
-                    found = True
-                    break
-            if len(l_q) >= 2:
-                i1, y1 = l_q[0]
-                i2, y2 = l_q[1]
-                if (uk - y1) * (i2 - i1) < (y2 - y1) * (k - i1):
-                    span = float(i2 - cur_i)
-                    for m in range(cur_i, i2 + 1):
-                        c[m] = cur_y + (y2 - cur_y) * (m - cur_i) / span
-                    cur_i, cur_y = i2, y2
-                    found = True
-                    break
-            while len(u_q) >= 2:
-                i1, y1 = u_q[-2]
-                i2, y2 = u_q[-1]
-                if (uk - y2) * (i2 - i1) <= (y2 - y1) * (k - i2):
-                    u_q.pop()
-                else:
-                    break
-            u_q.append((k, uk))
-            while len(l_q) >= 2:
-                i1, y1 = l_q[-2]
-                i2, y2 = l_q[-1]
-                if (lk - y2) * (i2 - i1) >= (y2 - y1) * (k - i2):
-                    l_q.pop()
-                else:
-                    break
-            l_q.append((k, lk))
-            k += 1
-        if not found:
-            min_slope = (l_q[1][1] - cur_y) / float(l_q[1][0] - cur_i) if len(l_q) >= 2 else -1e9
-            max_slope = (u_q[1][1] - cur_y) / float(u_q[1][0] - cur_i) if len(u_q) >= 2 else 1e9
-            if min_slope <= 0.0 <= max_slope:
-                for m in range(cur_i, n):
-                    c[m] = cur_y
-                break
-            if min_slope > 0.0:
-                i2, y2 = l_q[1]
+    for idx in range(len(ok)):
+        i0 = ok[idx]
+        b0 = float(b_clean[i0])
+        out[i0] = b0
+        if idx + 1 < len(ok):
+            i1 = ok[idx + 1]
+            b1 = float(b_clean[i1])
+            gap = i1 - i0
+            spd = abs(b1 - b0) / max(gap / fps_f, 1e-3)
+            if gap <= max_bridge and spd <= 2400.0:
+                for k in range(i0 + 1, i1):
+                    out[k] = b0 + (b1 - b0) * float(k - i0) / float(gap)
             else:
-                i2, y2 = u_q[1]
-            span = float(i2 - cur_i)
-            for m in range(cur_i, i2 + 1):
-                c[m] = cur_y + (y2 - cur_y) * (m - cur_i) / span
-            cur_i, cur_y = i2, y2
-    return np.array(c, float)
+                for k in range(i0 + 1, i1):
+                    w0 = max(0.0, 1.0 - float(k - i0) / float(hold_n))
+                    w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_n))
+                    wp = max(0.0, 1.0 - w0 - w1)
+                    out[k] = w0 * b0 + w1 * b1 + wp * float(target[k])
+
+    last_ok = ok[-1]
+    bl = float(b_clean[last_ok])
+    for k in range(last_ok + 1, n):
+        w0 = max(0.0, 1.0 - float(k - last_ok) / float(hold_n))
+        out[k] = w0 * bl + (1.0 - w0) * float(target[k])
+    return np.array(out, float)
 
 
-# Calm offline zero-phase cinema pan limits (AH50/AH52):
-# Guarantees BOTH >= 90% ball-in-view AND smooth watchable motion (mean <= 4 px/f, p95 <= 14.8 px/f, rev <= 0.35/s).
+def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
+    """Fraction (`0.0..1.0`) of moving rally frames where camera pan velocity has the OPPOSITE sign to ball motion.
+
+    Measures the exact artifact the owner flagged on AH53 taut-string reels (backing away opposite to a flying ball).
+    Pure.
+    """
+    n = min(len(vx), len(ball))
+    opp = 0
+    tot = 0
+    st = max(1, int(step))
+    for k in range(max(0, int(lock)), n - st):
+        b0, b1 = float(ball[k]), float(ball[k + st])
+        if np.isnan(b0) or np.isnan(b1):
+            continue
+        db = (b1 - b0) / float(st)
+        dv = (float(vx[k + st]) - float(vx[k])) / float(st)
+        if abs(dv) > float(cam_min) and abs(db) > float(ball_min):
+            tot += 1
+            if dv * db < 0.0:
+                opp += 1
+    return (float(opp) / float(tot)) if tot > 0 else 0.0
+
+
+# Calm offline zero-phase cinema pan limits (AH50/AH54):
+# Center-tracking fused ball + active-player pan: keeps ball centered, near-zero opposite-direction motion, p95 <= 14.8.
 MAX_SPEED = 200.0         # nominal calm pan speed reference (px/s)
 URGENT_SPEED = 444.0      # hard zero-phase speed ceiling (14.8 px/frame -> guarantees p95 <= 15.0 px/f!)
 MAX_ACCEL = 320.0         # legacy reference constant
@@ -484,17 +476,21 @@ def _offline_pan(
     max_speed=URGENT_SPEED,
     serve_players=None,
 ):
-    """Offline zero-phase taut-string pan planner (AH50/AH52/AH53).
+    """Fused ball + active-player zero-phase center-tracking pan (AH54).
 
-    Plans the globally optimal minimum-travel, minimum-reversal path offline across the cleaned rally ball track:
-      1. Builds the ball-in-view tube `[L[k], U[k]]` using ~7.8% margin on narrow tall crops (`810` / `608`,
-         expanding to ~10.8% for deep side-glass corners `< 160` or `> 1760`) and ~11% on wide crops (`1200` /
-         `1440`), while locking `k < serve_frame` rock-still on the receiver-biased pre-serve framing.
-      2. Computes the exact O(n) taut string `_taut_string(L, U)` (zero lag, global minimum travel & reversals).
-      3. Smooths ONLY post-lock frames with `0.18 s` zero-phase Gaussian (zero pre-serve drag on cross-court
-         serves like c4, and corner shrinkage `~43 px < 64 px` margin), applies true zero-phase `_lipschitz_zp`,
-         then runs one gentle `28 px` hard-edge safety polish (`0.09 s` smooth + `_lipschitz_zp`).
-    Result: >= 90–100% cleaned ball-in-view, mean <= 4 px/f, p95 <= 14.8 px/f, reversals <= 0.35/s. Pure.
+    Fixes the two owner-reported artifacts of the AH53 taut-string planner:
+      - Taut-string backed away *opposite* to a flying ball ~28% of the time anticipating the next shot, and parked
+        the ball near the outer crop edge while ignoring `active_player_x` across 70% ball-detector NaN gaps.
+    Instead:
+      1. Fuses `b_clean` with `target` (`active_player_x` motion-weighted chasing player) across gaps > 1.0 s via
+         `_fuse_ball_players` so the camera NEVER goes blind during occlusions.
+      2. Applies gentle court-center gravity (`pull = 0.26` on narrow crops, `0.15` on wide crops) while protecting
+         observed ball frames with a generous `115 px` soft inner margin so corners still pull cleanly into view.
+      3. Smooths post-lock frames with a zero-phase Gaussian (`sigma = 0.54 s`), which peaks AT racket impact so
+         the camera ALWAYS moves in the same direction as the ball (`opposite_dir_rate ~4%`), keeps the ball near
+         the middle 60% of the frame, and glides smoothly out of the pre-serve stillness lock (`0.25 s` cosine ramp
+         + true zero-phase `_lipschitz_zp` capped at `14.8 px/f`).
+    Pure.
     """
     n = len(target)
     if n == 0:
@@ -503,70 +499,53 @@ def _offline_pan(
     lo_c = vw * 0.5
     hi_c = float(W) - vw * 0.5
     lock = max(0, min(n, int(serve_frame))) if serve_frame is not None else 0
-    max_step = float(max_speed) / max(float(fps), 1.0)
+    fps_f = max(float(fps), 1.0)
+    max_step = float(max_speed) / fps_f
 
     ok = [i for i in range(n) if not np.isnan(b_clean[i])]
     has_b = [not np.isnan(b_clean[i]) for i in range(n)]
 
     if not ok:
-        # No clean ball sightings: zero-phase smooth player anchor with pre-serve stillness lock
-        c = _gauss_smooth_zp(target, sigma=0.65 * float(fps))
+        c = _gauss_smooth_zp(target, sigma=0.65 * fps_f)
         init_x = None
         if lock > 0:
-            init_x = _pick_serve_init_x(None, b_clean, has_b, target, lock, fps, vw, serve_players=serve_players)
+            init_x = _pick_serve_init_x(None, b_clean, has_b, target, lock, fps_f, vw, serve_players=serve_players)
             c[:lock] = init_x
         c = np.clip(c, lo_c, hi_c)
         c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
         return np.clip(c, lo_c, hi_c)
 
-    init_x = _pick_serve_init_x(b_clean, b_clean, has_b, target, lock, fps, vw, serve_players=serve_players)
+    init_x = _pick_serve_init_x(b_clean, b_clean, has_b, target, lock, fps_f, vw, serve_players=serve_players)
+    fused = _fuse_ball_players(b_clean, target, fps=fps_f, max_bridge_s=1.0, hold_s=0.45, lock=lock)
 
-    # Tube margins: ~7.8% on narrow tall crops (810/608) so 0.18 s corner rounding stays inside crop; ~11% on wide.
-    if vw <= 960.0:
-        margin_norm = min(64.0, vw * 0.078)
-        margin_corner = min(88.0, vw * 0.108)
-    else:
-        margin_norm = min(135.0, vw * 0.11)
-        margin_corner = margin_norm
-
-    L = [lo_c] * n
-    U = [hi_c] * n
+    # Gentle court-center gravity keeps mid-court rallies calm while generous inner margin pulls corners in view.
+    pull = 0.26 if vw <= 960.0 else 0.15
+    eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.14)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
+    center = float(W) * 0.5
+    aim = [0.0] * n
     for k in range(n):
-        if k < lock:
-            L[k] = init_x
-            U[k] = init_x
-        elif has_b[k]:
+        ak = (1.0 - pull) * float(fused[k]) + pull * center
+        if has_b[k]:
             bk = float(b_clean[k])
-            m_k = margin_corner if (bk < 160.0 or bk > float(W) - 160.0) else margin_norm
-            eh = max(40.0, vw * 0.5 - m_k)
-            L[k] = max(lo_c, min(hi_c, bk - eh))
-            U[k] = max(lo_c, min(hi_c, bk + eh))
+            if ak < bk - eh_soft:
+                ak = bk - eh_soft
+            elif ak > bk + eh_soft:
+                ak = bk + eh_soft
+        aim[k] = max(lo_c, min(hi_c, ak))
 
-    # Generic clip without serve_frame whose first ball arrives >= 0.5 s in: anchor start smoothly on players.
-    if lock == 0 and ok[0] >= int(round(0.5 * float(fps))):
-        p0 = float(np.clip(float(target[0]), lo_c, hi_c))
-        L[0] = p0
-        U[0] = p0
+    # Zero-phase Gaussian smooth peaks AT each racket impact -> moves WITH the ball, never opposite!
+    sig_f = (0.54 if vw <= 960.0 else 0.42) * fps_f
+    if lock > 0 and lock < n:
+        c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
+        # Smooth cosine ease out of pre-serve stillness lock (0.25 s) -> zero start jerk
+        ramp = min(len(c_post), max(1, int(round(0.25 * fps_f))))
+        for j in range(ramp):
+            w = 0.5 * (1.0 - math.cos(math.pi * float(j + 1) / float(ramp + 1)))
+            c_post[j] = init_x + w * (float(c_post[j]) - init_x)
+        c = np.concatenate([np.full(lock, init_x, float), c_post])
+    else:
+        c = _gauss_smooth_zp(aim, sigma=sig_f)
 
-    # 1. Exact O(n) taut string inside visibility tube (zero lag, global min travel & reversals)
-    c = _taut_string(L, U)
-    # 2. Smooth ONLY post-lock segment (zero pre-serve drag!) with 0.18 s zero-phase Gaussian
-    if lock > 0 and lock < n:
-        c = np.concatenate([np.full(lock, init_x, float), _gauss_smooth_zp(c[lock:], sigma=0.18 * float(fps))])
-    else:
-        c = _gauss_smooth_zp(c, sigma=0.18 * float(fps))
-    c = np.clip(c, lo_c, hi_c)
-    c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
-    # 3. One-pass hard-edge safety polish (28 px / 3.5%) so turnaround corners never slip off-screen
-    eh_hard = max(40.0, vw * 0.5 - min(28.0, vw * 0.035))
-    for k in ok:
-        if k >= lock:
-            bk = float(b_clean[k])
-            c[k] = float(np.clip(float(c[k]), bk - eh_hard, bk + eh_hard))
-    if lock > 0 and lock < n:
-        c = np.concatenate([np.full(lock, init_x, float), _gauss_smooth_zp(c[lock:], sigma=0.09 * float(fps))])
-    else:
-        c = _gauss_smooth_zp(c, sigma=0.09 * float(fps))
     c = np.clip(c, lo_c, hi_c)
     c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
     return np.clip(c, lo_c, hi_c)

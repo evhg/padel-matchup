@@ -32,7 +32,7 @@ W, H = 1920, 1080
 TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
 TALL_VIEW = int(os.environ.get('TALL_VIEW') or 810)
-TALL_FILL = (os.environ.get('TALL_FILL') or 'dark').strip().lower()
+TALL_FILL = (os.environ.get('TALL_FILL') or 'blur').strip().lower()
 VS = 1080.0 / float(TALL_VIEW)
 _vh_raw = int(round(H * VS))
 VH = OH if _vh_raw >= OH - 6 else min(OH, _vh_raw)

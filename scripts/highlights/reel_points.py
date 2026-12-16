@@ -201,7 +201,7 @@ if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 parts = []
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py'))
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py'))
 def newest(s):
     """The newest thing a part is made from: its plan, the drawing code, and a picture or video file that the plan names."""
     d = json.load(open(s))
@@ -224,6 +224,8 @@ with open(f'{work}/list.txt', 'w') as fh:
 # scorebox.py and cheers.py read the folder, so such a file would put a second "point 7" into their count.
 keep = {os.path.basename(p)[:-4] for p in parts}
 for f in glob.glob(f'{work}/[0-9][0-9]-*'):
-    if os.path.splitext(os.path.basename(f))[0] not in keep: os.remove(f)
+    bn = os.path.basename(f)
+    stem = bn[:-12] if bn.endswith('.follow.json') else os.path.splitext(bn)[0]
+    if stem not in keep: os.remove(f)
 subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{work}/list.txt', '-c', 'copy', '-movflags', '+faststart', out], check=True)
 print('wrote', out)
