@@ -65,9 +65,21 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
         body = float(fl.get('body', 0.0) or 0.0)
         if not in_srv and body > 0.65 and trv < 220.0:
             continue
-        # Drop frame-edge false detections (x < 80 or x > 1840; y < 40 or y > 1040; relaxed to x in [40, 1880] at serve)
-        ex_lo = 40.0 if in_srv else EDGE_LO
-        ex_hi = 1880.0 if in_srv else EDGE_HI
+        # Reject flat far-court adjacent-court false flights outside the far trapezoid (e.g. AH55 c0 x=1730, y=423)
+        y_mean = float(np.mean(ys))
+        y_span = float(ys.max() - ys.min())
+        x_mean = float(np.mean(xs))
+        if not in_srv and y_mean < 460.0 and y_span < 80.0 and (x_mean < 220.0 or x_mean > 1700.0):
+            continue
+        # Drop frame-edge false detections (x < 80 or x > 1840; y < 40 or y > 1040).
+        # If a flight already has >= LONG interior points ([100, 1820]), keep its deep near-corner continuation
+        # points down to [20, 1900] so corner digs (c0 x=199->55, c3 x=1666->1748) are never truncated (AH57).
+        n_interior = sum(
+            1 for i in range(len(xs))
+            if 100.0 <= float(xs[i]) <= 1820.0 and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
+        )
+        ex_lo = 20.0 if (n_interior >= LONG) else (40.0 if in_srv else EDGE_LO)
+        ex_hi = 1900.0 if (n_interior >= LONG) else (1880.0 if in_srv else EDGE_HI)
         keep_idx = [
             i for i in range(len(xs))
             if ex_lo <= float(xs[i]) <= ex_hi and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
@@ -328,16 +340,19 @@ def _lipschitz_zp(arr, max_step, lock=0, init_x=None):
     return np.array(out, float)
 
 
-def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=0):
-    """Build `(fused, is_player_gap)` by fusing clean ball sightings with active-player motion (AH55/AH56).
+def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=0):
+    """Build `(fused, is_player_gap)` by fusing clean ball sightings with active-player motion (AH55/AH57).
 
     - Observed clean ball frames (`~isnan(b_clean)`): 100% ball (`is_player_gap=False`).
-    - Short ball gaps (`<= short_s = 0.9 s`) OR `<= max_bridge_s = 2.8 s` gaps where the 4-player average is flat
-      (`spread < 120 px`): smoothstep monotone bridge between observed ball positions so `1.1–2.2 s` detector gaps
-      NEVER yank back to the 4-player court-center average (`960`) and create fake reversals.
-    - Active-player gaps (`> short_s` where players swing `>= 120 px` chasing an unseen bounce, or `> max_bridge_s`):
-      smoothly blend over `hold_s = 0.45 s` into `target` (`active_player_x`) and flag `is_player_gap=True` so
-      `_offline_pan` never double-damps already-centered player motion.
+    - Short ball gaps (`<= short_s = 0.60 s`): smoothstep bridge `b0 -> b1` across a bounce or net-tape blip.
+    - Longer gaps (`> 0.60 s`):
+      - When players swing strongly (`spread >= 220 px`, e.g. visible chase across an unseen bounce): blend over
+        `hold_s = 0.45 s` into `target` (`active_player_x`) and flag `is_player_gap=True`.
+      - Otherwise (flat/modest 4-player average): **HOLD `b0`** (the last known ball/corner hitter position — NEVER
+        drift back to empty centre court `960` and NEVER pan `1.7 s` early toward a future flight!), gliding smoothly
+        `b0 -> b1` ONLY over the final `hold_s = 0.45 s` before `b1` actually appears (AH57 c0/c3 fix).
+    - Rally tail (`last_ok + 1 .. n`): **HOLD `b_clean[last_ok]`** so a corner winner stays framed instead of
+      drifting back to empty centre court (AH57 c3 fix).
     Pure.
     """
     n = len(target)
@@ -349,7 +364,6 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2
         return np.asarray(target, float).copy(), [True] * n
     fps_f = max(float(fps), 1.0)
     short_n = max(1, int(round(float(short_s) * fps_f)))
-    max_bridge = max(1, int(round(float(max_bridge_s) * fps_f)))
     hold_n = max(1, int(round(float(hold_s) * fps_f)))
     out = [float(x) for x in target]
     first_ok = ok[0]
@@ -375,12 +389,12 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2
             gap = i1 - i0
             seg_t = [float(target[k]) for k in range(i0, i1 + 1)]
             t_spread = max(seg_t) - min(seg_t)
-            if gap <= short_n or (gap <= max_bridge and t_spread < float(spread_thr)):
+            if gap <= short_n:
                 for k in range(i0 + 1, i1):
                     u = float(k - i0) / float(gap)
                     s = u * u * (3.0 - 2.0 * u)
                     out[k] = b0 + (b1 - b0) * s
-            else:
+            elif t_spread >= float(spread_thr):
                 for k in range(i0 + 1, i1):
                     w0 = max(0.0, 1.0 - float(k - i0) / float(hold_n))
                     w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_n))
@@ -388,18 +402,26 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2
                     out[k] = w0 * b0 + w1 * b1 + wp * float(target[k])
                     if wp >= 0.25:
                         pgap[k] = True
+            else:
+                # Hold last known ball/hitter position (b0); only glide b0 -> b1 over the final hold_n (0.45 s)!
+                trans_start = max(i0 + 1, i1 - hold_n)
+                for k in range(i0 + 1, trans_start):
+                    out[k] = b0
+                span = max(1, i1 - trans_start)
+                for k in range(trans_start, i1):
+                    u = float(k - trans_start) / float(span)
+                    s = u * u * (3.0 - 2.0 * u)
+                    out[k] = b0 + (b1 - b0) * s
 
+    # Rally tail: hold last known ball/corner position instead of drifting back to empty centre court!
     last_ok = ok[-1]
     bl = float(b_clean[last_ok])
     for k in range(last_ok + 1, n):
-        w0 = max(0.0, 1.0 - float(k - last_ok) / float(hold_n))
-        out[k] = w0 * bl + (1.0 - w0) * float(target[k])
-        if w0 < 0.75:
-            pgap[k] = True
+        out[k] = bl
     return np.array(out, float), pgap
 
 
-def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=0):
+def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=0):
     """Backward-compatible wrapper returning only the fused desired camera center x array. Pure."""
     fused, _ = _fuse_ball_players_ex(
         b_clean, target, fps=fps, short_s=short_s, max_bridge_s=max_bridge_s, hold_s=hold_s, spread_thr=spread_thr, lock=lock
@@ -652,7 +674,7 @@ def _offline_pan(
 
     init_x = _pick_serve_init_x(b_clean, b_clean, has_b, target, lock, fps_f, vw, serve_players=serve_players)
     fused, pgap = _fuse_ball_players_ex(
-        b_clean, target, fps=fps_f, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=lock
+        b_clean, target, fps=fps_f, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=lock
     )
 
     # Wide zero-phase hysteresis deadband cuts mean speed (~35%) and reversals while keeping ball in middle 60%!
@@ -662,14 +684,21 @@ def _offline_pan(
         # Generic clip starting on players before first ball: preserve smooth player start at frame 0..ok[0]
         hyst[:ok[0]] = fused[:ok[0]]
 
-    pull = 0.17 if vw <= 960.0 else 0.08
+    pull = 0.16 if vw <= 960.0 else 0.08
     eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.142)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
     center = float(W) * 0.5
     aim = [0.0] * n
     for k in range(n):
+        fk = float(fused[k])
         if pgap[k]:
             # Active-player gap is already smoothed/centered by active_player_x: do not double-damp!
-            ak = float(fused[k])
+            ak = fk
+        elif vw <= 960.0 and fk <= 360.0:
+            # Outer near-left corner: push cleanly to left crop limit VX=0 (never stop short or drift to centre, AH57)
+            ak = lo_c
+        elif vw <= 960.0 and fk >= 1560.0:
+            # Outer near-right corner: push cleanly to right crop limit VX=1110 (AH57 c3 01:36 fix)
+            ak = hi_c
         else:
             ak = (1.0 - pull) * float(hyst[k]) + pull * center
         if has_b[k]:

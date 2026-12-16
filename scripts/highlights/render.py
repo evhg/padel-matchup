@@ -374,8 +374,9 @@ elif seg['kind'] == 'file':
 elif seg['kind'] == 'replay':
     t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
     if TALL:
-        # The 810-col tall stage already adds 2.37x horizontal / 1.33x vertical zoom; cap replay zoom at 1.15x so player + ball stay in frame.
-        zoom = min(zoom, 1.15)
+        # The 810-col tall stage already adds 2.37x horizontal / 1.33x vertical zoom; keep shot replays at 1.0x
+        # (full 810-col crisp 4K width) so both the hitter AND outgoing ball path stay clearly visible (AH57).
+        zoom = min(zoom, 1.0 if seg.get('badge', 'Replay') else 1.15)
     tr = json.load(open(seg['track'])) if seg.get('track') else None
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     # 'badge': null in the segment = no badge (a close look at a reaction is not a replay of a shot)
@@ -400,23 +401,23 @@ elif seg['kind'] == 'replay':
         if fl_r:
             bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
-            # Visible tall stage shows 810/1920 = 42.2% (+-21.1%) of cw; cap bias at 12% of cw and taper to 0
-            # once the ball leaves the hit zone (>0.50*cw away) so a fleeing ball never pushes the player off screen.
-            max_shift = cw * 0.12
+            # Visible tall stage shows 810/1920 = 42.2% (+-21.1%) of cw; lead toward the ball up to 22% of cw
+            # (~420 px at 1.0x) so contact AND outgoing shot direction remain in view while keeping the hitter framed.
+            max_shift = cw * 0.22
             shifts = np.zeros(len(c), float)
             for qi in range(len(c)):
                 if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
                     diff = float(bx_r[qi]) - float(c[qi][0])
                     dist = abs(diff)
-                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.22) / max(cw * 0.28, 1.0))
-                    shifts[qi] = float(np.clip(diff * 0.35 * float(wt_r[qi]) * prox, -max_shift, max_shift))
+                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.35) / max(cw * 0.35, 1.0))
+                    shifts[qi] = float(np.clip(diff * 0.45 * float(wt_r[qi]) * prox, -max_shift, max_shift))
             if len(shifts) >= 5:
                 shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
             c[:, 0] = c[:, 0] + shifts
         # Guarantee the focus player stays inside the visible 810/1920 tall stage even during fast lunges.
         focus_id = seg.get('focus')
         if tr and focus_id is not None:
-            keep_r = cw * 0.12
+            keep_r = cw * 0.18
             for qi in range(len(c)):
                 bf_p = track_at(tr, qi + off).get(focus_id)
                 if bf_p is not None:
@@ -436,7 +437,7 @@ elif seg['kind'] == 'replay':
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
     key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
-    if TALL: key += ['tall-bias-v4']
+    if TALL: key += ['tall-bias-v5']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']

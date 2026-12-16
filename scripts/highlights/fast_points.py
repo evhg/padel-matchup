@@ -740,6 +740,7 @@ def ball_hit_player(
     min_near_h=190.0,
     max_body=0.55,
     min_far_end_dist=150.0,
+    return_time=False,
 ):
     """Return the near player id who actually struck the ball at time `t_`, or:
       - `None` if no real ball flight exists within `time_tol` seconds of `t_` (no ball evidence),
@@ -751,7 +752,7 @@ def ball_hit_player(
     `>= min_far_end_dist` away from the player, and within `max_dist` (and `0.95 * box_h`) of a real near-court
     player's wrists or upper body at the ball sample's own timestamp `tb`. Pure."""
     if not flights or not tr or not near_ids or not bfps or float(bfps) <= 0:
-        return None
+        return (None, None) if return_time else None
     bfps_f = float(bfps)
     bt0_f = float(bt0)
     t_f = float(t_)
@@ -789,10 +790,11 @@ def ball_hit_player(
                         far_end = p_last if abs(tb - t_first) <= abs(t_last - tb) else p_first
                     best_b = (dt, tb, float(pt[1]), float(pt[2]), far_end)
     if best_b is None:
-        return -1 if any_near_time else None
+        r_miss = -1 if any_near_time else None
+        return (r_miss, None) if return_time else r_miss
     _, tb, bx, by, far_end = best_b
     if net_y is not None and by < float(net_y) - 140.0:
-        return -1
+        return (-1, None) if return_time else -1
     fps_tr = float(tr.get('fps') or 30.0)
     t0_tr = float(tr.get('t0') or 0.0)
     best_who = None
@@ -837,8 +839,8 @@ def ball_hit_player(
             best_who = int(who)
             best_cap = cap_i
     if best_who is not None and best_dist <= best_cap:
-        return best_who
-    return -1
+        return (best_who, round(float(tb), 2)) if return_time else best_who
+    return (-1, None) if return_time else -1
 
 
 def has_continuous_early_play(spans, eng_serve_t, serve_t, max_gap_s=1.2):
@@ -1191,17 +1193,20 @@ def main():
                     ws = wrist_speed(tr, who, t_)
                     if ws < MIN_REPLAY_WRIST_SPEED:
                         continue        # standing still / back to camera: never a slowmo replay (AH38 Clip 1)
+                    t_rep = t_
                     if fl_b:
-                        # AH34/AH37/AH38: require POSITIVE near-court non-body ball-endpoint evidence at t_ so a
-                        # tracking gap, body clutter, mid-flight pass, or far-court player never steals the replay!
-                        hitter = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_, net_y=net_y)
+                        # AH34/AH37/AH38/AH57: require POSITIVE near-court non-body ball-endpoint evidence at t_ and
+                        # anchor the replay on the real ball-flight contact timestamp `t_hit` instead of audio peak!
+                        hitter, t_hit = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_, net_y=net_y, return_time=True)
                         if hitter is None or hitter == -1 or int(who) != int(hitter):
                             continue
-                    first = held_from(tr, who, t_ - 1.1, t_ + 0.55)
-                    if first is None or t_ + 0.55 - first < 1.2: continue
-                    if not replay_framed(tr, who, t_, before=1.1, after=0.55, min_share=0.82, min_tail=0.85, tall_zoom_cap=1.35):
+                        if t_hit is not None:
+                            t_rep = t_hit
+                    first = held_from(tr, who, t_rep - 1.05, t_rep + 1.15)
+                    if first is None or t_rep + 1.15 - first < 1.5: continue
+                    if not replay_framed(tr, who, t_rep, before=1.05, after=1.15, min_share=0.80, min_tail=0.80, tall_zoom_cap=1.0):
                         continue        # player not cleanly framed through the end of the tall slowmo
-                    cands.append((ws * (1 + lvl / 20), n, who, t_))
+                    cands.append((ws * (1 + lvl / 20), n, who, t_rep))
     # the full reel keeps its longest points (the owner, 27 November 2026: "the clips should focus on the longest
     # rallies"). film_plan.js "longest" plans more stretches than the reel needs, because a third of a busy hall's
     # "rallies" are not points: the checks above leave those out, and here the shorter points go (never a set point).
@@ -1231,7 +1236,7 @@ def main():
         n, who, t_ = q.pop(0)
         if n in used: continue
         used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
-    for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.1, 'after': 0.55}
+    for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.05, 'after': 1.15}
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
     # A reel from a key has no cheers (the owner, 6 December 2026: "the sound effects are almost always off": a laugh
     # over a player who walks back, a cheer in the middle of a rally). The players' own sound is the sound.
