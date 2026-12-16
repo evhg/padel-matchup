@@ -4,9 +4,22 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm build",
   "regions": ["sin1"],
+  "github": {
+    "silent": true
+  },
   "git": {
     "deploymentEnabled": {
-      "claude/**": false
+      "main": true,
+      "claude/**": false,
+      "feat/**": false,
+      "fix/**": false,
+      "docs/**": false,
+      "mac/**": false,
+      "chore/**": false,
+      "refactor/**": false,
+      "test/**": false,
+      "ci/**": false,
+      "perf/**": false
     }
   },
   "crons": [
