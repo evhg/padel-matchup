@@ -313,9 +313,10 @@ def _test_ball_hit_player():
         (25.20, 25.80, True, True, False, 270.0),
     ]
     check(fp.first_rally_chain_start(c0_ah52, 0.0, 31.50, base_serve=3.50) == 14.38, 'c0 walk-back must pass mid-rally srv_shot 23.92 and stop at 14.38')
-    # AH53 c5 toss cluster: overlapping pre-serve tosses (172.27..173.07) right before real serve 173.31 must NOT
-    # trigger the >=2.5 s earlier-rally bypass -> walk-back MUST stop cleanly at real serve 173.31!
+    # AH53/AH55 c5 toss cluster: warmup bounce (170.20) + overlapping tosses (172.27..173.07) before real serve 173.31
+    # must NOT trigger the >=3-shot >=3.0s earlier-rally bypass -> walk-back MUST stop cleanly at real serve 173.31!
     c5_ah53 = [
+        (170.20, 170.65, False, True, False, 190.0),
         (172.27, 172.55, False, True, True, 210.0), (172.34, 172.60, False, True, True, 215.0),
         (172.61, 172.90, False, True, True, 220.0), (172.61, 173.07, False, True, True, 225.0),
         (173.31, 173.95, False, True, True, 260.0),   # real serve -> MUST stop here!

@@ -226,6 +226,33 @@ biv_sp = sum(1 for k in ok_sp if w_sp[k] <= tb_sp[k] <= w_sp[k] + 810.0) / float
 ctr_sp = sum(1 for k in ok_sp if w_sp[k] + 162.0 <= tb_sp[k] <= w_sp[k] + 648.0) / float(len(ok_sp))
 opp_sp = tf.opposite_dir_rate(w_sp, tb_sp, lock=30)
 check(biv_sp >= 0.94 and ctr_sp >= 0.72 and opp_sp <= 0.10, f'AH54 ZP-Center sparse gate failed: biv={biv_sp:.2%}, ctr60={ctr_sp:.2%}, opp={opp_sp:.2%}')
+# AH55 c4 near-left server lock: server at x=240 serving cross-court to x=1600 MUST stay inside frame at start (VX <= 120, never mid-court 466)!
+n_nl = 180
+b_nl = np.full(n_nl, np.nan)
+b_nl[36:56] = np.linspace(260.0, 900.0, 20)
+b_nl[56:95] = np.linspace(900.0, 1600.0, 39)
+b_nl[95:160] = np.linspace(1600.0, 420.0, 65)
+w_nl = tf.window([960.0] * n_nl, b_nl, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[240.0, 1450.0])
+check(w_nl[0] <= 120.0 and w_nl[0] <= 240.0 <= w_nl[0] + 810.0, f'AH55 near-left server must stay in frame before serve: VX0={w_nl[0]:.0f}')
+# AH55 1.5 s ball-gap + 4-player-average hysteresis: rev/s <= 0.35, opp <= 12%, obs_in >= 95%, ctr60 >= 80%!
+n_h = 660
+b_h = np.full(n_h, np.nan)
+for (f0, x0), (f1, x1) in [
+    ((30, 1650), (50, 1200)), ((95, 760), (115, 1180)), ((165, 1240), (185, 820)),
+    ((235, 300), (258, 700)), ((305, 1480), (328, 1080)), ((378, 860), (400, 1180)),
+    ((450, 340), (475, 820)), ((525, 1420), (550, 960)),
+]:
+    b_h[f0:f1] = np.linspace(x0, x1, f1 - f0)
+w_h = tf.window([960.0] * n_h, b_h, fps=30.0, view=810, ball_first=True, serve_frame=30)
+ok_h = [k for k in range(30, n_h) if not np.isnan(b_h[k])]
+biv_h = sum(1 for k in ok_h if w_h[k] <= b_h[k] <= w_h[k] + 810.0) / float(len(ok_h))
+ctr_h = sum(1 for k in ok_h if w_h[k] + 162.0 <= b_h[k] <= w_h[k] + 648.0) / float(len(ok_h))
+opp_h = tf.opposite_dir_rate(w_h, b_h, lock=30)
+dx_h = np.diff(w_h)
+dirs_h = [1 if d > 1.0 else (-1 if d < -1.0 else 0) for d in dx_h]
+nz_h = [d for d in dirs_h if d != 0]
+rev_h = sum(1 for i in range(1, len(nz_h)) if nz_h[i] != nz_h[i - 1]) / (n_h / 30.0)
+check(biv_h >= 0.95 and ctr_h >= 0.80 and opp_h <= 0.12 and rev_h <= 0.35, f'AH55 hysteresis gap gate failed: biv={biv_h:.2%}, ctr60={ctr_h:.2%}, opp={opp_h:.2%}, rev={rev_h:.2f}/s')
 print('ok', CHECKS, 'checks')
 
 

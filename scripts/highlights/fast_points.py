@@ -341,7 +341,7 @@ def first_rally_chain_start(
                             earl_hops = 0
                         else:
                             earl_hops += 1
-                    if earl_shots >= 2 and (cur_start - earl_min) >= 2.5:
+                    if earl_shots >= 3 and (cur_start - earl_min) >= 3.0:
                         continue
                     # Absorb any simultaneous duplicate serve track starting within 0.25 s (e.g. c0 14.38 & 14.41), then stop!
                     for s0, _, srv_shot in shot_flights:
