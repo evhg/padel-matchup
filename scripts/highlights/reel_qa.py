@@ -758,9 +758,11 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
         dead_t = float(pt.get('dead_t') or pt.get('last_t') or (t0 + len(vx) / fps))
         dead_f = min(len(vx), max(srv_f + 1, int(round((dead_t - t0) * fps))))
 
-        # Load ball flights for this clip
+        # Load ball flights for this clip (preferring native 4K 60 fps ball4k/cN.npz when present)
         trf = pt.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
-        bf = os.path.join(match_dir, 'ball', f'{cid}.npz')
+        bf = tallfollow.prefer_ball_path(trf)
+        if not bf or not os.path.isfile(bf):
+            bf = os.path.join(match_dir, 'ball', f'{cid}.npz')
         fl, bt0, bfps = tallfollow.flights_of(bf)
         bx = tallfollow.ball_x(fl, len(vx), int(round((t0 - bt0) * bfps)), fps=fps, bfps=bfps, serve_frame=srv_f) if fl else np.full(len(vx), np.nan)
         bx_list = [None if np.isnan(x) else float(x) for x in bx]

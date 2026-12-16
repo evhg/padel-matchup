@@ -272,39 +272,74 @@ elif seg['kind'] == 'clip':
             xs = [(b[0] + b[2]) / 2 for k, b in fmap.items() if k not in far]
             los.append(min(xs) if xs else np.nan)
             his.append(max(xs) if xs else np.nan)
-        # Follow the ball first (tallfollow.py): bridge short gaps and never let an idle player push the ball off screen
+        # Follow the ball first (tallfollow.py): prefer 4K 60 fps ball4k npz, drop body-interior false flights,
+        # and pass ALL 4 tracked players (near + far) + 2D ball launch so far servers stay cleanly centered (v8f).
         srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
-        bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
-        fl, bt0, bfps = tallfollow.flights_of(bf)
+        bf = tallfollow.prefer_ball_path(seg.get('track'))
+        fl_raw, bt0, bfps = tallfollow.flights_of(bf)
+        fl = tallfollow.filter_body_flights(fl_raw, frames_tr, t0, bt0, fps=FPS, bfps=bfps) if fl_raw else []
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps, serve_frame=srv_f) if fl else None
         srv_players = []
-        srv_hint = None
+        srv_players_xy = []
         sp_xy = []
+        ball_launch_xy = None
         if srv_f is not None and frames_tr:
             w_lo = max(0, srv_f - 10)
             w_hi = min(len(frames_tr), srv_f + 10)
-            by_pid = {}
+            by_pid_all = {}
             for q_i in range(w_lo, w_hi):
                 for pk, pb in (frames_tr[q_i] or {}).items():
-                    if pk in far:
-                        continue
-                    by_pid.setdefault(pk, []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
-            for pts_p in by_pid.values():
-                if pts_p:
-                    sp_xy.append((float(np.median([p[0] for p in pts_p])), float(np.median([p[1] for p in pts_p]))))
+                    by_pid_all.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
+            srv_t_abs = float(seg['serve_t'])
+            for pid, pts_p in by_pid_all.items():
+                if not pts_p:
+                    continue
+                mx = float(np.median([p[0] for p in pts_p]))
+                my = float(np.median([p[1] for p in pts_p]))
+                ws_p = 0.0
+                pl_rec = (tr.get('players') or {}).get(str(pid))
+                if pl_rec and pl_rec.get('kp') and pl_rec.get('f'):
+                    fs_p = np.array(pl_rec['f'], float)
+                    fr_srv = (srv_t_abs - float(tr['t0'])) * float(tr.get('fps') or FPS)
+                    mk = np.abs(fs_p - fr_srv) <= 10.0
+                    if int(mk.sum()) >= 3:
+                        kp_p = np.array(pl_rec['kp'], float)[mk]
+                        bx_p = np.array(pl_rec['box'], float)[mk]
+                        ff_p = fs_p[mk]
+                        hgt_p = float(np.median(bx_p[:, 3] - bx_p[:, 1]))
+                        for w_idx in (9, 10):
+                            ok_w = kp_p[:, w_idx, 2] > 0.3
+                            if int(ok_w.sum()) >= 3:
+                                dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
+                                ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
+                srv_players_xy.append({'id': pid, 'x': mx, 'y': my, 'far': pid in far, 'wrist_spd': round(ws_p, 3)})
+                if pid not in far:
+                    sp_xy.append((mx, my))
             srv_players = [p[0] for p in sp_xy]
+            # Find earliest clean open-air ball launch near serve_t in 2D (x, y)
+            best_dt = 999.0
+            for fl_i in fl:
+                pts_fl = fl_i.get('pts') or []
+                if len(pts_fl) < 4:
+                    continue
+                t_st = bt0 + float(pts_fl[0][0]) / bfps
+                dt = t_st - srv_t_abs
+                if -0.35 <= dt <= 1.15 and abs(dt) < best_dt:
+                    best_dt = abs(dt)
+                    ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
         follow = tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
             serve_frame=srv_f, serve_players=srv_players,
+            serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
         )
-        sp_str = [(int(round(x)), int(round(y))) for x, y in sorted(sp_xy)]
+        sp_str = [(int(round(p['x'])), int(round(p['y'])), 'F' if p['far'] else 'N') for p in sorted(srv_players_xy, key=lambda q: q['x'])]
         first_b = None
         if bx is not None and srv_f is not None:
             for qi in range(max(0, srv_f - 3), min(len(bx), srv_f + int(round(2.5 * FPS)))):
                 if not np.isnan(bx[qi]):
                     first_b = (round((qi - srv_f) / FPS, 2), int(round(float(bx[qi]))))
                     break
-        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, first_b={first_b})')
+        print(f'tall window follows ball-first ({os.path.basename(os.path.dirname(bf))}/{os.path.basename(bf)}, {len(fl)}/{len(fl_raw)} flights' + (f', {int((~np.isnan(bx)).sum())} of {nf} ball frames' if bx is not None else '') + f'): VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, launch={ball_launch_xy}, first_b={first_b})')
         if segf.endswith('.json'):
             try:
                 f_dir = os.path.join(os.path.dirname(os.path.abspath(segf)), 'follow')
@@ -442,8 +477,11 @@ elif seg['kind'] == 'replay':
     c, first = centres(tr, seg.get('focus'), off, int(np.ceil((t1 - t0) * FPS)) if src.hires else len(frames), (seg.get('cx', W / 2), seg.get('cy', H / 2)))
     if TALL and seg.get('track') and len(c) > 0:
         import tallfollow
-        bf_r = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz')
+        bf_r = tallfollow.prefer_ball_path(seg['track'])
         fl_r, bt0_r, bfps_r = tallfollow.flights_of(bf_r)
+        if fl_r and tr:
+            frames_r = [track_at(tr, q + off) for q in range(len(c))]
+            fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)
         if fl_r:
             bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
