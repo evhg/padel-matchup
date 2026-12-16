@@ -475,15 +475,20 @@ elif seg['kind'] == 'replay':
     # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
     # window for most of it (closeup.py, `framed`).
     c, first = centres(tr, seg.get('focus'), off, int(np.ceil((t1 - t0) * FPS)) if src.hires else len(frames), (seg.get('cx', W / 2), seg.get('cy', H / 2)))
-    if TALL and seg.get('track') and len(c) > 0:
+    REPLAY_TRAIL = os.environ.get('REPLAY_TRAIL') == '1'
+    fl_trail, bt0_trail, bfps_trail = [], 0.0, 60.0
+    if seg.get('track') and (TALL or REPLAY_TRAIL):
         import tallfollow
         bf_r = tallfollow.prefer_ball_path(seg['track'])
         fl_r, bt0_r, bfps_r = tallfollow.flights_of(bf_r)
         if fl_r and tr:
             frames_r = [track_at(tr, q + off) for q in range(len(c))]
             fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)
-        if fl_r:
-            bx_r = tallfollow.ball_x(fl_r, len(c), int(round((t0 - bt0_r) * bfps_r)), fps=FPS, bfps=bfps_r)
+        fl_trail, bt0_trail, bfps_trail = fl_r, bt0_r, bfps_r
+    if TALL and seg.get('track') and len(c) > 0:
+        import tallfollow
+        if fl_trail:
+            bx_r = tallfollow.ball_x(fl_trail, len(c), int(round((t0 - bt0_trail) * bfps_trail)), fps=FPS, bfps=bfps_trail)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
             # Visible tall stage shows 810/1920 = 42.2% (+-21.1%) of cw; lead toward the ball up to 22% of cw
             # (~420 px at 1.0x) so contact AND outgoing shot direction remain in view while keeping the hitter framed.
@@ -576,6 +581,9 @@ elif seg['kind'] == 'replay':
         total = len(slow)
     r = src.w / W if src.hires else 1
     nd_rep = None
+    b3d_mod = None
+    if REPLAY_TRAIL and fl_trail:
+        import ball_3d as b3d_mod
     for m, pic in enumerate(slow):
         nf = m / steps; cc_m = centre(nf); x0, y0 = (v / r for v in origin(cc_m, r))
         if TALL:
@@ -588,6 +596,14 @@ elif seg['kind'] == 'replay':
                 nd_rep = exposure.plan_exposure_from_frames([pic_fit], net_y_frac=NET_Y_FRAC)
             if nd_rep.get('active'):
                 pic_fit = exposure.apply_graduated_nd(pic_fit, nd_rep, net_y_frac=NET_Y_FRAC)
+        if b3d_mod is not None:
+            t_cur = t0 + nf / FPS
+            raw_trail = b3d_mod.verified_replay_trail_points(fl_trail, t_cur, bt0_trail, bfps=bfps_trail)
+            if len(raw_trail) >= 2:
+                sx_p = pic_fit.shape[1] / float(cw)
+                sy_p = pic_fit.shape[0] / float(ch)
+                trail_px = [(age, (u - x0) * sx_p, (v - y0) * sy_p) for age, u, v in raw_trail]
+                pic_fit = b3d_mod.draw_replay_trail(pic_fit, trail_px, scale=pic_fit.shape[1] / float(W))
         fr = stage(pic_fit, frame=True)       # a thin lime frame marks the replay
         put(fr, bugimg, *BUG)
         if rb: put(fr, rb, *(BADGE_L if seg.get('badge_left') else right(rb)))      # "badge_left": the top right corner is kept free (scorebox.py)

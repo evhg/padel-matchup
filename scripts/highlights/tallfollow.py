@@ -972,13 +972,17 @@ def window(
 
 
 def prefer_ball_path(track_path):
-    """Return `match/ball4k/<clip>.npz` when present, else `match/ball/<clip>.npz`, or '' if no track path. Pure-ish."""
+    """Return `match/ball3d/<clip>.npz` (v9), else `match/ball4k/<clip>.npz` (v8f), else `match/ball/<clip>.npz`. Pure-ish."""
     import os as _os
     if not track_path:
         return ''
     base = _os.path.basename(track_path)
     stem = base[:-5] if base.endswith('.json') else _os.path.splitext(base)[0]
     match_dir = _os.path.dirname(_os.path.dirname(track_path))
+    if _os.environ.get('USE_BALL3D', '1') != '0':
+        p3d = _os.path.join(match_dir, 'ball3d', stem + '.npz')
+        if _os.path.isfile(p3d):
+            return p3d
     p4k = _os.path.join(match_dir, 'ball4k', stem + '.npz')
     if _os.path.isfile(p4k):
         return p4k

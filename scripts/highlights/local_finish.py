@@ -147,7 +147,7 @@ def infer_music_params(music_file, bpm=None, drop=None, bars=None, section=None)
     }
 
 
-def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall_view=None, tall_fill=None):
+def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall_view=None, tall_fill=None, replay_trail=False):
     """Environment dict for reel_points.py / render.py / scorebox.py on a local machine. Pure."""
     match_dir = os.path.join(work_dir, 'match')
     env = dict(os.environ)
@@ -166,6 +166,10 @@ def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall
     })
     if endcard:
         env['ENDCARD'] = endcard
+    if replay_trail:
+        env['REPLAY_TRAIL'] = '1'
+    else:
+        env.pop('REPLAY_TRAIL', None)
     if tall:
         env['TALL'] = '1'
         env['TALL_FOLLOW'] = '1'
@@ -288,6 +292,8 @@ def run_local_finish(
     tall_view=None,
     tall_fill=None,
     run_ball4k=True,
+    run_ball3d=False,
+    replay_trail=False,
     run_qa=True,
     strict_qa=False,
 ):
@@ -368,17 +374,23 @@ def run_local_finish(
     if not include_numbers:
         pts.pop('card', None)
 
-    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
-    if prep.get('score_doc') is not None:
-        write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
-
     # Step 4b+: Ensure native 4K 60 fps full-court ball tracks (`match/ball4k/cN.npz`) exist for selected clips (cached, $0 API).
     ball4k_rep = []
     if run_ball4k:
         import ball_4k
         ball4k_rep = ball_4k.ensure_ball4k_for_points(work_dir, pts, stretches=stretches)
 
-    # Step 4c: v8f winner-only decisive slow-mo replay selection (runs AFTER ball4k + engine_won + won_confidence are ready).
+    # Step 4b++: v9 3D physics trajectory solver (`match/ball3d/`) runs BEFORE stats card so true 3D shot speeds feed into stats.
+    ball3d_rep = None
+    if run_ball3d:
+        import ball_3d
+        ball3d_rep = ball_3d.ensure_ball3d_for_points(work_dir, pts)
+
+    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
+    if prep.get('score_doc') is not None:
+        write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
+
+    # Step 4c: v8f winner-only decisive slow-mo replay selection (runs AFTER ball4k/ball3d + engine_won + won_confidence are ready).
     match_json_for_rep = os.path.join(match_dir, 'match-1.json')
     if not os.path.isfile(match_json_for_rep):
         match_json_for_rep = os.path.join(match_dir, 'match.json')
@@ -397,6 +409,7 @@ def run_local_finish(
         'left_out': pts.get('left_out') or [],
         'v8_refine': v8_ref,
         'ball4k': ball4k_rep,
+        'ball3d': ball3d_rep,
         'v8f_replays': v8f_replays,
         'score': prep['score'],
         'card': pts.get('card'),
@@ -424,6 +437,7 @@ def run_local_finish(
                 clock_start=clock_iso,
                 tall_view=tall_view,
                 tall_fill=tall_fill,
+                replay_trail=replay_trail,
             )
             steps = {}
 
@@ -551,6 +565,9 @@ def main(argv=None):
     ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: blur (default, ambient borderless) or dark')
     ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
     ap.add_argument('--no-ball4k', action='store_true', help='Skip automatic native 4K 60 fps ball tracking (fallback to legacy ball/)')
+    ap.add_argument('--ball3d', action='store_true', help='Run v9 3D physics ball trajectory solver (match/ball3d/)')
+    ap.add_argument('--replay-trail', action='store_true', help='Enable v9 3D-verified broadcast comet trail on winning slow-mo replays')
+    ap.add_argument('--v9', action='store_true', help='Enable full v9 standard (--ball3d + --replay-trail)')
     ap.add_argument('--no-qa', action='store_true', help='Skip automated reel_qa gate (not allowed for owner-facing candidates)')
     ap.add_argument('--strict-qa', action='store_true', help='Exit non-zero if automated reel_qa gate finds any failure')
     args = ap.parse_args(argv)
@@ -571,6 +588,8 @@ def main(argv=None):
         tall_view=args.tall_view,
         tall_fill=args.tall_fill,
         run_ball4k=not args.no_ball4k,
+        run_ball3d=bool(args.ball3d or args.v9),
+        replay_trail=bool(args.replay_trail or args.v9),
         run_qa=not args.no_qa,
         strict_qa=args.strict_qa,
     )
