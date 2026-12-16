@@ -246,8 +246,22 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
 
     want = np.empty(n, float)
     last = float(w) / 2.0
+    ghost_max = max(1, int(round(2.5 * float(fps))))
+    wall_seen = {}  # pid -> (last_frame, cx, cy) when last seen near a side wall (AH58 c0 track-loss fix)
     for q in range(n):
-        cur = pos[q]
+        cur = dict(pos[q])
+        for k, (cx, cy) in cur.items():
+            if cx < 200.0 or cx > float(w) - 200.0:
+                wall_seen[k] = (q, cx, cy)
+            elif k in wall_seen:
+                del wall_seen[k]
+        # Keep a player who vanished against a side wall for up to 2.5 s so losing them never teleports to partner!
+        for k, (fq, gx, gy) in list(wall_seen.items()):
+            if k not in cur:
+                if q - fq <= ghost_max:
+                    cur[k] = (gx, gy)
+                else:
+                    del wall_seen[k]
         if not cur:
             want[q] = last
             continue
@@ -394,7 +408,7 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                     u = float(k - i0) / float(gap)
                     s = u * u * (3.0 - 2.0 * u)
                     out[k] = b0 + (b1 - b0) * s
-            elif t_spread >= float(spread_thr):
+            elif t_spread >= float(spread_thr) and 380.0 < b0 < float(W) - 380.0 and abs(float(target[i0]) - b0) <= 450.0:
                 for k in range(i0 + 1, i1):
                     w0 = max(0.0, 1.0 - float(k - i0) / float(hold_n))
                     w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_n))

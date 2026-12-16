@@ -311,41 +311,38 @@ def first_rally_chain_start(
                 cur_start = prev[0]
                 non_shot_hops = 0
                 if prev[3]:
-                    # AH52 c0 fix: a mid-rally high-body shot (e.g. c0 23.92) can trip `is_serve_shot=True` while
-                    # an earlier continuous rally (>= 2 is_shot flights spanning >= 2.5 s within cross_gap) precedes it.
-                    # Only stop here if NO earlier continuous multi-shot rally precedes `cur_start`!
+                    # AH52/AH55/AH58: a mid-rally high-body shot (e.g. c0 23.92) can trip `is_serve_shot=True` while
+                    # an earlier continuous clean rally (>= 3 is_shot flights including >= 2 non-serve shots spanning
+                    # >= 3.0 s with direct is_shot gaps <= 2.0 s, no non-shot clutter hops) precedes it.
+                    # Prevents walking back across a 2.14 s pre-serve walk-back pause (AH57 c1 52.35->54.49)!
                     wt_chk = cur_start
                     earl_shots = 0
+                    earl_clean = 0
                     earl_min = cur_start
                     last_counted = cur_start
-                    earl_hops = 0
                     while True:
                         ep = None
-                        for es0, es1, _, eshot, _ in reversed(ordered):
-                            if eshot and es0 < wt_chk - 0.25 and es1 >= wt_chk - float(cross_gap):
-                                ep = (es0, True)
+                        for es0, es1, _, eshot, esrv in reversed(ordered):
+                            if eshot and es0 < wt_chk - 0.25 and es1 >= wt_chk - 2.0:
+                                ep = (es0, esrv)
                                 break
-                        if ep is None and earl_hops < max_non_shot_hops:
-                            for es0, es1, _, eshot, _ in reversed(ordered):
-                                if not eshot and es0 < wt_chk - 0.25 and es1 >= wt_chk - float(cross_gap):
-                                    ep = (es0, False)
-                                    break
                         if ep is None:
                             break
                         wt_chk = ep[0]
-                        if ep[1]:
-                            if last_counted - ep[0] >= 0.40:
-                                earl_shots += 1
-                                last_counted = ep[0]
-                            earl_min = ep[0]
-                            earl_hops = 0
-                        else:
-                            earl_hops += 1
-                    if earl_shots >= 3 and (cur_start - earl_min) >= 3.0:
+                        if last_counted - ep[0] >= 0.40:
+                            earl_shots += 1
+                            if not ep[1]:
+                                earl_clean += 1
+                            last_counted = ep[0]
+                        earl_min = ep[0]
+                    if earl_shots >= 3 and earl_clean >= 2 and (cur_start - earl_min) >= 3.0:
                         continue
-                    # Absorb any simultaneous duplicate serve track starting within 0.25 s (e.g. c0 14.38 & 14.41), then stop!
-                    for s0, _, srv_shot in shot_flights:
+                    # Absorb any simultaneous duplicate serve track within 0.25 s (e.g. c0 14.38 & 14.41) or an
+                    # overlapping serve-launch flight starting within 0.60 s (e.g. c1 54.49..55.22 & 54.95..55.76)!
+                    for s0, s1, srv_shot in shot_flights:
                         if srv_shot and cur_start - 0.25 <= s0 < cur_start:
+                            cur_start = s0
+                        elif not srv_shot and cur_start - 0.60 <= s0 < cur_start and s1 >= cur_start:
                             cur_start = s0
                     stopped_at_serve_shot = True
                     break

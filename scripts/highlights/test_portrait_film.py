@@ -325,6 +325,19 @@ def _test_ball_hit_player():
         (179.10, 179.95, True, True, False, 280.0),
     ]
     check(fp.first_rally_chain_start(c5_ah53, 170.0, 199.97, base_serve=173.31) == 173.31, 'c5 pre-serve toss cluster must stop cleanly at real serve 173.31')
+    # AH57a/AH58 exact Mac c1 49.0-57.0 s flight dump: 50.32..52.35 are pre-serve near-player walk-back flights followed
+    # by a 2.14 s shot-free pause before the real far-half serve 54.49 / 54.95 -> MUST stop at 54.49 (never 50.32)!
+    c1_ah57 = [
+        (49.98, 50.45, False, False, False, 144.0), (50.32, 51.32, False, True, True, 251.0),
+        (51.42, 51.88, False, True, True, 206.0), (51.45, 52.29, False, True, True, 316.0),
+        (51.75, 52.35, False, True, True, 207.0), (52.05, 52.59, False, False, False, 187.0),
+        (53.09, 53.75, False, False, False, 160.0), (53.55, 53.85, False, False, False, 124.0),
+        (54.49, 55.22, False, True, False, 182.0), (54.95, 55.76, False, True, True, 203.0),
+        (55.49, 55.82, False, True, False, 350.0), (56.89, 57.82, True, True, False, 387.0),
+        (59.20, 60.10, True, True, False, 310.0), (61.50, 62.40, True, True, False, 290.0),
+    ]
+    c1_srv = fp.first_rally_chain_start(c1_ah57, 36.97, 72.71, base_serve=40.87)
+    check(c1_srv == 54.49, f'AH58 c1 real far-half serve must snap to 54.49 (not 50.32 walk-back): got {c1_srv}')
 
 _test_ball_hit_player()
 

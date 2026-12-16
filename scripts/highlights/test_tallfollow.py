@@ -300,6 +300,21 @@ b_g3 = np.full(n_g3, np.nan)
 b_g3[30:90] = np.linspace(800.0, 1666.0, 60)
 w_g3 = tf.window([960.0] * n_g3, b_g3, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(w_g3[89] >= 1060.0 and w_g3[130] >= 1105.0, f'AH57 c3 corner push/hold failed: VX@89={w_g3[89]:.0f}, VX@130={w_g3[130]:.0f}')
+# AH58 Mac c0 player-track loss: near-left hitter (pid 3, x=49) vanishes at wall while watching partner (pid 2) walks
+# 1019 -> 1430 during a 2.1 s ball gap -> active_player_x ghost hold + corner lock MUST hold VX <= 20 (never jump to partner)!
+tf_frames = []
+for q in range(180):
+    px2 = 1019.0 + (411.0 * max(0, q - 60) / 120.0)
+    fm = {2: [px2 - 40, 600, px2 + 40, 950]}
+    if q < 60:
+        fm[3] = [19, 600, 79, 950]  # player 3 at x=49 vanishes against left wall at frame 60!
+    tf_frames.append(fm)
+ap_c0 = tf.active_player_x(tf_frames, fps=30.0)
+b_tl = np.full(180, np.nan)
+b_tl[30:55] = np.linspace(900.0, 199.0, 25)
+b_tl[125:140] = np.linspace(698.0, 598.0, 15)
+w_tl = tf.window(ap_c0, b_tl, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(ap_c0[90] < 950.0 and w_tl[90] <= 20.0, f'AH58 wall track-loss must hold corner instead of jumping to partner: ap={ap_c0[90]:.0f}, VX@90={w_tl[90]:.0f}')
 print('ok', CHECKS, 'checks')
 
 
