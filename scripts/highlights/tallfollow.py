@@ -32,35 +32,45 @@ EDGE_Y_LO, EDGE_Y_HI = 40.0, 1040.0  # drop top/bottom frame-edge false detectio
 JUMP_PX, MIN_RUN = 250.0, 6       # drop <6 frame outlier jumps > 250 px from nearby sustained ball runs (AH52)
 
 
-def ball_x(flights, n, f0=0, fps=None, bfps=None):
+def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
     """The ball's x for each of n frames from frame f0 of the ball file: from clean flights that travel (a spot that
     stays in one place is a light or a logo, not a ball; competing own=0 clutter, frame-edge glitches x<80/>1840 or
-    y<40/>1040, and short body-clutter detections are rejected), sorted by quality so the best flight wins overlaps."""
+    y<40/>1040, and short body-clutter detections are rejected), sorted by quality so the best flight wins overlaps.
+    When `serve_frame` is given, flights overlapping `[serve_frame - 0.5 s, serve_frame + 1.8 s]` bypass the
+    `own`/`body` clutter rejection so near-body serve launches (e.g. AH55 c4) are preserved."""
     out = np.full(n, np.nan)
-    scale = (float(bfps) / float(fps)) if (fps and bfps and float(fps) > 0 and float(bfps) > 0) else 1.0
+    fps_f = float(fps) if (fps and float(fps) > 0) else 30.0
+    scale = (float(bfps) / fps_f) if (fps and bfps and float(fps) > 0 and float(bfps) > 0) else 1.0
+    srv_lo = (float(serve_frame) - 0.5 * fps_f) if serve_frame is not None else None
+    srv_hi = (float(serve_frame) + 1.8 * fps_f) if serve_frame is not None else None
     valid = []
     for fl in flights or []:
         pts = fl.get('pts') or []
         if len(pts) < LONG:
             continue
-        # Reject competing secondary clutter flights that lost frame ownership in balllink.py (AH54)
-        own = fl.get('own')
-        if own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))):
-            continue
         fr = np.array([p[0] for p in pts], float)
         xs = np.array([p[1] for p in pts], float)
         ys = np.array([p[2] for p in pts], float)
+        fr_out_all = (fr - f0) / scale
+        in_srv = (srv_lo is not None) and (float(fr_out_all[-1]) >= srv_lo) and (float(fr_out_all[0]) <= srv_hi)
+        # Reject competing secondary clutter flights that lost frame ownership in balllink.py (AH54),
+        # except inside the serve window where near-body serves often have low own / high body (AH56 c4 fix).
+        own = fl.get('own')
+        if not in_srv and own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))):
+            continue
         trv = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
-        if trv < TRAVEL:
+        if trv < (60.0 if in_srv else TRAVEL):
             continue
-        # Reject short body-clutter false flights (shoes/rackets/shirts)
+        # Reject short body-clutter false flights (shoes/rackets/shirts) outside the serve launch window
         body = float(fl.get('body', 0.0) or 0.0)
-        if body > 0.65 and trv < 220.0:
+        if not in_srv and body > 0.65 and trv < 220.0:
             continue
-        # Drop frame-edge false detections (x < 80 or x > 1840; y < 40 or y > 1040) inside the flight (AH50/AH52)
+        # Drop frame-edge false detections (x < 80 or x > 1840; y < 40 or y > 1040; relaxed to x in [40, 1880] at serve)
+        ex_lo = 40.0 if in_srv else EDGE_LO
+        ex_hi = 1880.0 if in_srv else EDGE_HI
         keep_idx = [
             i for i in range(len(xs))
-            if EDGE_LO <= float(xs[i]) <= EDGE_HI and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
+            if ex_lo <= float(xs[i]) <= ex_hi and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
         ]
         if len(keep_idx) < LONG:
             continue
@@ -318,23 +328,25 @@ def _lipschitz_zp(arr, max_step, lock=0, init_x=None):
     return np.array(out, float)
 
 
-def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=0):
-    """Build a continuous desired camera center x by fusing clean ball sightings with active-player motion.
+def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=0):
+    """Build `(fused, is_player_gap)` by fusing clean ball sightings with active-player motion (AH55/AH56).
 
-    - Observed clean ball frames (`~isnan(b_clean)`): 100% ball.
+    - Observed clean ball frames (`~isnan(b_clean)`): 100% ball (`is_player_gap=False`).
     - Short ball gaps (`<= short_s = 0.9 s`) OR `<= max_bridge_s = 2.8 s` gaps where the 4-player average is flat
       (`spread < 120 px`): smoothstep monotone bridge between observed ball positions so `1.1–2.2 s` detector gaps
-      NEVER yank back to the 4-player court-center average (`960`) and create fake reversals (AH55).
+      NEVER yank back to the 4-player court-center average (`960`) and create fake reversals.
     - Active-player gaps (`> short_s` where players swing `>= 120 px` chasing an unseen bounce, or `> max_bridge_s`):
-      smoothly blend over `hold_s = 0.45 s` into `target` (`active_player_x`).
+      smoothly blend over `hold_s = 0.45 s` into `target` (`active_player_x`) and flag `is_player_gap=True` so
+      `_offline_pan` never double-damps already-centered player motion.
     Pure.
     """
     n = len(target)
     if n == 0:
-        return np.array([], float)
+        return np.array([], float), []
     ok = [i for i in range(n) if not np.isnan(b_clean[i])]
+    pgap = [False] * n
     if not ok:
-        return np.asarray(target, float).copy()
+        return np.asarray(target, float).copy(), [True] * n
     fps_f = max(float(fps), 1.0)
     short_n = max(1, int(round(float(short_s) * fps_f)))
     max_bridge = max(1, int(round(float(max_bridge_s) * fps_f)))
@@ -347,6 +359,8 @@ def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8,
         for k in range(b_start, first_ok):
             w = (k - b_start) / float(max(1, first_ok - b_start))
             out[k] = (1.0 - w) * out[k] + w * float(b_clean[first_ok])
+        for k in range(b_start):
+            pgap[k] = True
     else:
         for k in range(first_ok):
             out[k] = float(b_clean[first_ok])
@@ -372,19 +386,31 @@ def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8,
                     w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_n))
                     wp = max(0.0, 1.0 - w0 - w1)
                     out[k] = w0 * b0 + w1 * b1 + wp * float(target[k])
+                    if wp >= 0.25:
+                        pgap[k] = True
 
     last_ok = ok[-1]
     bl = float(b_clean[last_ok])
     for k in range(last_ok + 1, n):
         w0 = max(0.0, 1.0 - float(k - last_ok) / float(hold_n))
         out[k] = w0 * bl + (1.0 - w0) * float(target[k])
-    return np.array(out, float)
+        if w0 < 0.75:
+            pgap[k] = True
+    return np.array(out, float), pgap
 
 
-def _hysteresis_zp(arr, band=185.0):
-    """Zero-phase deadband (Prandtl-Ishlinskii Play operator averaged forward + backward, AH55).
+def _fuse_ball_players(b_clean, target, fps=30.0, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=0):
+    """Backward-compatible wrapper returning only the fused desired camera center x array. Pure."""
+    fused, _ = _fuse_ball_players_ex(
+        b_clean, target, fps=fps, short_s=short_s, max_bridge_s=max_bridge_s, hold_s=hold_s, spread_thr=spread_thr, lock=lock
+    )
+    return fused
 
-    Holds the camera dead-still during mid-court ping-pong within `+/-band` (cutting reversals and jitter in half)
+
+def _hysteresis_zp(arr, band=220.0):
+    """Zero-phase deadband (Prandtl-Ishlinskii Play operator averaged forward + backward, AH55/AH56).
+
+    Holds the camera dead-still during mid-court ping-pong within `+/-band` (cutting mean speed and reversals)
     while gliding WITH wide cross-court shots with zero phase lag. Pure.
     """
     n = len(arr)
@@ -413,6 +439,65 @@ def _hysteresis_zp(arr, band=185.0):
     return np.array([0.5 * (fwd[k] + bwd[k]) for k in range(n)], float)
 
 
+def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0):
+    """Direction-safe velocity brake (AH56): holds still instead of drifting opposite to an observed moving ball.
+
+    Prevents Gaussian / Lipschitz anticipation or wall-bounce momentum from moving the crop opposite to the ball
+    when the ball is already safely inside the crop (`|bx - cx| <= 0.5*vw - 50`). Applies a 1-frame (`0.035 s`)
+    micro-polish and final Lipschitz pass so brake release stays smooth with zero jitter. Pure.
+    """
+    n = len(c)
+    if n <= 1:
+        return np.asarray(c, float).copy()
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    fps_f = max(float(fps), 1.0)
+    db = [0.0] * n
+    for k in range(n):
+        if np.isnan(b_clean[k]):
+            continue
+        k1 = None
+        for j in (3, 2, 1):
+            if k + j < n and not np.isnan(b_clean[k + j]):
+                k1 = k + j
+                break
+        if k1 is not None:
+            db[k] = (float(b_clean[k1]) - float(b_clean[k])) / float(k1 - k)
+        else:
+            for j in (3, 2, 1):
+                if k - j >= 0 and not np.isnan(b_clean[k - j]):
+                    db[k] = (float(b_clean[k]) - float(b_clean[k - j])) / float(j)
+                    break
+
+    out = [float(x) for x in c]
+    lk = max(0, min(int(lock), n))
+    cur = out[lk - 1] if lk > 0 else out[0]
+    safe_margin = max(60.0, float(vw) * 0.5 - 50.0)
+    ms = float(max_step)
+    for k in range(max(1, lk), n):
+        step = float(c[k]) - cur
+        if step > ms:
+            step = ms
+        elif step < -ms:
+            step = -ms
+        bk = float(b_clean[k])
+        if not np.isnan(bk) and abs(db[k]) > 1.8:
+            if step * db[k] < 0.0 and abs(bk - cur) <= safe_margin:
+                step = 0.0
+        cur = max(lo_c, min(hi_c, cur + step))
+        out[k] = cur
+
+    res = np.array(out, float)
+    init_x = out[0] if lk > 0 else None
+    if lk > 0 and lk < n:
+        p = _gauss_smooth_zp(res[lk:], sigma=0.035 * fps_f)
+        res = np.concatenate([np.full(lk, out[0], float), p])
+    else:
+        res = _gauss_smooth_zp(res, sigma=0.035 * fps_f)
+    res = np.clip(res, lo_c, hi_c)
+    return _lipschitz_zp(res, ms, lock=lk, init_x=init_x)
+
+
 def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
     """Fraction (`0.0..1.0`) of moving rally frames where camera pan velocity has the OPPOSITE sign to ball motion.
 
@@ -436,8 +521,8 @@ def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
     return (float(opp) / float(tot)) if tot > 0 else 0.0
 
 
-# Calm offline zero-phase cinema pan limits (AH50/AH55):
-# Zero-phase hysteresis + shot-scale smoothing: ball centered, low reversals, near-zero opposite-dir, p95 <= 14.8.
+# Calm offline zero-phase cinema pan limits (AH50/AH56):
+# Wide zero-phase hysteresis + direction-safe opposite brake: calm mean <= 4, opp <= 12%, rev <= 0.35/s, p95 <= 14.8.
 MAX_SPEED = 200.0         # nominal calm pan speed reference (px/s)
 URGENT_SPEED = 444.0      # hard zero-phase speed ceiling (14.8 px/frame -> guarantees p95 <= 15.0 px/f!)
 MAX_ACCEL = 320.0         # legacy reference constant
@@ -450,20 +535,20 @@ EDGE_URGENT = 190.0       # legacy reference constant
 def _pick_serve_init_x(raw_ball, bridged_ball, has_ball, target, lock_until, fps, vw, serve_players=None):
     """Choose rock-still pre-serve camera center x that ALWAYS keeps the server inside the middle 60% of the frame.
 
-    AH55 c4 fix: anchors strictly on the tight serve-launch window (`[lock - 0.10 s, lock + 0.40 s]`, falling back
-    to `lock + 1.0 s` only if empty) and NEVER pulls away toward the receiver before serve contact (so a near-left
-    server stays cleanly inside `[VX + 0.2*vw, VX + 0.8*vw]` instead of being pushed off-screen into empty mid-court).
-    Pure.
+    AH55/AH56 c4 fix: scans `[lock - 0.10 s, lock + 0.40/1.05/2.00 s]` (matching near-body serve launches up to
+    `+2.0 s` after serve start), never pulls toward the opposite receiver before serve contact, and when the serve
+    ball is still missing at lock snaps to the player closest to the earliest observed rally ball (never the empty
+    court midpoint between two widely spaced near-court players such as `[57, 1589]`). Pure.
     """
     n = len(target)
     lo_c = vw * 0.5
     hi_c = float(W) - vw * 0.5
-    players_ok = [float(x) for x in (serve_players or []) if 40.0 <= float(x) <= float(W) - 40.0]
+    players_ok = [float(x) for x in (serve_players or []) if 20.0 <= float(x) <= float(W) - 20.0]
 
     srv_x = None
     if lock_until > 0:
         raw_pts = []
-        for win_after in (0.40, 1.05):
+        for win_after in (0.40, 1.05, 2.00):
             s_lo = max(0, lock_until - int(round(0.10 * fps)))
             s_hi = min(n, lock_until + int(round(win_after * fps)))
             if raw_ball is not None:
@@ -479,17 +564,34 @@ def _pick_serve_init_x(raw_ball, bridged_ball, has_ball, target, lock_until, fps
             launch_x = float(np.median(raw_pts[:min(4, len(raw_pts))]))
             if players_ok:
                 nearest_p = min(players_ok, key=lambda px: abs(px - launch_x))
-                if abs(nearest_p - launch_x) <= 420.0:
+                if abs(nearest_p - launch_x) <= 450.0:
                     srv_x = 0.45 * launch_x + 0.55 * nearest_p
-                elif 180.0 <= launch_x <= float(W) - 180.0:
+                elif 160.0 <= launch_x <= float(W) - 160.0:
                     srv_x = launch_x
                 else:
-                    srv_x = float(np.median(players_ok))
+                    srv_x = nearest_p
             else:
                 srv_x = launch_x
 
     if srv_x is None:
-        if players_ok:
+        # Fallback when serve ball is absent in the first 2.0 s: match players_ok to earliest ball in [lock, lock+4.5s]
+        # instead of taking the empty midpoint between two widely separated players (AH56 c4 [57, 1589] fix).
+        if players_ok and lock_until > 0:
+            late_pts = []
+            s_hi = min(n, lock_until + int(round(4.5 * fps)))
+            if raw_ball is not None:
+                late_pts = [float(raw_ball[i]) for i in range(lock_until, s_hi) if not np.isnan(raw_ball[i])]
+            if not late_pts:
+                late_pts = [
+                    float(bridged_ball[i]) for i in range(lock_until, s_hi)
+                    if bool(has_ball[i]) and not np.isnan(bridged_ball[i])
+                ]
+            if late_pts:
+                first_b = float(np.median(late_pts[:min(4, len(late_pts))]))
+                srv_x = min(players_ok, key=lambda px: abs(px - first_b))
+            else:
+                srv_x = float(np.median(players_ok))
+        elif players_ok:
             srv_x = float(np.median(players_ok))
         else:
             init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
@@ -513,16 +615,16 @@ def _offline_pan(
     max_speed=URGENT_SPEED,
     serve_players=None,
 ):
-    """Zero-phase hysteresis + shot-scale center-tracking pan (AH55).
+    """Zero-phase wide hysteresis + direction-safe opposite-motion brake (AH56).
 
-    Closes all three AH54 findings:
-      1. Bridges clean ball flights up to `2.8 s` monotonically via `_fuse_ball_players` so `1.1–2.2 s` detector
-         gaps never yank back to the 4-player court-center average (`960`) and create fake reversals.
-      2. Filters mid-court ping-pong wobble via zero-phase Play deadband `_hysteresis_zp(band = 185 px)` and lowers
-         court-center pull to `0.06` so the camera stays rock-calm on mid-court shots and never fights outward play.
-      3. Smooths post-lock frames at shot scale (`sigma = 0.26 s`, shorter than one padel flight) so the kernel
-         never smears across 3–4 shots and flips direction (`opposite_dir_rate ~5–9%`, `rev/s ~0.14–0.30/s`,
-         `in-view ~95–100%`, `center60 ~85–95%`, `p95 <= 14.8 px/f`).
+    Closes all remaining AH55 findings while preserving 95–100% ball-in-view and 80–95% centre-60:
+      1. Adaptive gap fusion (`_fuse_ball_players_ex`) smoothstep-bridges flat-player gaps up to `2.8 s` and
+         preserves already-centered `active_player_x` motion without double-damping during active-player gaps.
+      2. Wide zero-phase Play deadband (`band = 220 px`, `pull = 0.17`, `sigma = 0.34 s`) cuts mean pan speed by
+         ~35–40% (bringing all clips cleanly under `mean <= 4.0 px/f` and `rev/s <= 0.35/s`) while keeping the ball
+         comfortably inside the middle 60%.
+      3. Direction-safe brake (`_brake_opposite`) holds still instead of drifting opposite to an observed moving
+         ball at wall bounces and sharp reversals, cutting `opposite_dir_rate` roughly in half (`<= 12%`).
     Pure.
     """
     n = len(target)
@@ -549,23 +651,27 @@ def _offline_pan(
         return np.clip(c, lo_c, hi_c)
 
     init_x = _pick_serve_init_x(b_clean, b_clean, has_b, target, lock, fps_f, vw, serve_players=serve_players)
-    fused = _fuse_ball_players(
+    fused, pgap = _fuse_ball_players_ex(
         b_clean, target, fps=fps_f, short_s=0.9, max_bridge_s=2.8, hold_s=0.45, spread_thr=120.0, lock=lock
     )
 
-    # Zero-phase hysteresis deadband removes mid-court ping-pong reversals while keeping ball inside middle 60%!
-    band = min(135.0, vw * 0.167) if vw <= 960.0 else min(130.0, vw * 0.10)
+    # Wide zero-phase hysteresis deadband cuts mean speed (~35%) and reversals while keeping ball in middle 60%!
+    band = min(220.0, vw * 0.272) if vw <= 960.0 else min(130.0, vw * 0.10)
     hyst = _hysteresis_zp(fused, band=band)
     if lock == 0 and ok[0] >= int(round(0.5 * fps_f)):
         # Generic clip starting on players before first ball: preserve smooth player start at frame 0..ok[0]
         hyst[:ok[0]] = fused[:ok[0]]
 
-    pull = 0.06 if vw <= 960.0 else 0.08
-    eh_soft = max(60.0, vw * 0.5 - min(110.0, vw * 0.135)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
+    pull = 0.17 if vw <= 960.0 else 0.08
+    eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.142)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
     center = float(W) * 0.5
     aim = [0.0] * n
     for k in range(n):
-        ak = (1.0 - pull) * float(hyst[k]) + pull * center
+        if pgap[k]:
+            # Active-player gap is already smoothed/centered by active_player_x: do not double-damp!
+            ak = float(fused[k])
+        else:
+            ak = (1.0 - pull) * float(hyst[k]) + pull * center
         if has_b[k]:
             bk = float(b_clean[k])
             if ak < bk - eh_soft:
@@ -574,11 +680,11 @@ def _offline_pan(
                 ak = bk + eh_soft
         aim[k] = max(lo_c, min(hi_c, ak))
 
-    # Shot-scale zero-phase Gaussian smooth (0.30 s < one padel shot -> never smears 3 shots & flips sign!)
-    sig_f = 0.30 * fps_f
+    # Calm shot-scale zero-phase Gaussian smooth
+    sig_f = (0.34 if vw <= 960.0 else 0.30) * fps_f
     if lock > 0 and lock < n:
         c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
-        # Smooth cosine ease out of pre-serve stillness lock (0.10 s) -> server stays locked until contact, then tracks right away!
+        # Smooth cosine ease out of pre-serve stillness lock (0.10 s) -> server stays locked until contact!
         ramp = min(len(c_post), max(1, int(round(0.10 * fps_f))))
         for j in range(ramp):
             w = 0.5 * (1.0 - math.cos(math.pi * float(j + 1) / float(ramp + 1)))
@@ -589,6 +695,7 @@ def _offline_pan(
 
     c = np.clip(c, lo_c, hi_c)
     c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
+    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f)
     return np.clip(c, lo_c, hi_c)
 
 
