@@ -92,7 +92,7 @@ for i in range(10):
 fl_bridged = ball_4k.link_60fps_flights(strict_gap, loose_bridge, fps=30.0, min_len=4, allow_loose_seeds=False)
 check(len(fl_bridged) == 1 and fl_bridged[0]['n'] >= 10, f'loose bridge failed: {fl_bridged}')
 
-# 7. verify_sha256 validates integrity cleanly
+# 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
     tpath = tf.name
@@ -100,9 +100,25 @@ try:
     good_hex = hashlib.sha256(b'kicksmash-tracknet-test').hexdigest()
     check(ball_tracknet.verify_sha256(tpath, good_hex), 'matching sha256 must pass')
     check(not ball_tracknet.verify_sha256(tpath, '0' * 64), 'bad sha256 must fail')
-    check(ball_tracknet.verify_sha256(tpath, None), 'None expected_hex skips check')
+    check(not ball_tracknet.verify_sha256(tpath, None), 'None expected_hex must fail')
+    check(not ball_tracknet.verify_sha256(tpath, 'abc123'), 'short expected_hex must fail')
 finally:
     os.remove(tpath)
+
+# 7b. Security invariants: every mirror has a 64-hex SHA-256, zero weights_only=False, no silent downloads
+check(len(ball_tracknet.WEIGHT_MIRRORS) >= 1, 'at least one pinned mirror required')
+for url_m, sha_m in ball_tracknet.WEIGHT_MIRRORS:
+    check(isinstance(sha_m, str) and len(sha_m) == 64 and all(c in '0123456789abcdef' for c in sha_m.lower()), (url_m, sha_m))
+with open(os.path.join(HERE, 'ball_tracknet.py'), 'r', encoding='utf-8') as fh:
+    tn_src = fh.read()
+check('weights_only=False' not in tn_src, 'weights_only=False is forbidden in ball_tracknet.py')
+check('weights_only=True' in tn_src, 'weights_only=True is required in ball_tracknet.py')
+missing_err = False
+try:
+    ball_tracknet.ensure_weights('/tmp/nonexistent-ks-tracknet-weights-test.pt', allow_download=False)
+except FileNotFoundError:
+    missing_err = True
+check(missing_err, 'ensure_weights must refuse silent download when allow_download=False')
 
 # 8. Replay confidence gate aligned at 0.70 (allows 0.72 winning finish on c0, rejects 0.67 uncertain)
 rep_c0 = reel_qa.check_replay_merit(
