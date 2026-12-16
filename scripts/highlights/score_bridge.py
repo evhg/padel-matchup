@@ -20,6 +20,7 @@ Pure Python, standard library only.
 """
 import argparse
 import json
+import math
 import os
 import sys
 
