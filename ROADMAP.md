@@ -2756,6 +2756,35 @@ linked and four have an email address.
                               `~4%` and keeps the ball in the middle 60% of the frame), plus `ball_x` `own`/quality flight
                               priority, `y`-edge (`40–1040`) + `<6 f` / `>3000 px/s` teleport cleaning, and `reel_points.py`
                               `tallfollow.py` mtime invalidation + `.follow.json` retention.
+                         - **Steps AH55–AH67 (`v8e` local Mac candidate: `6/6` exact serves via `effective_net_y`, corner-holding center-track pan, and full eye-check pass, 16 December 2026, `$0` extra API, zero Modal compute):**
+                           1. **Exact serve timing (`6/6` clips, `fast_points.py` `692df47`):** added `effective_net_y`
+                              to refine a low `court.json` net baseline (`632.0 -> 574.6` on the 14 December film) from
+                              cross-court ball-flight pairs spanning both halves clamped by near-player feet, plus a
+                              single preceding-serve hop in `first_rally_chain_start` (`anchor - orig_start <= 0.50`,
+                              gap `<= 1.25 s`). Result on the unseen 14 December film: **`6/6` serves exact** (`c0`
+                              14.38, `c1` 54.49 opening directly on the far serve with the 3.5 s walk-back gone, `c2`
+                              80.05, `c3` 113.88, `c4` 143.71 far-right serve + near-right receiver framed cleanly,
+                              `c5` 173.31).
+                           2. **Corner-holding & gap-safe tall pan (`tallfollow.py` `633f31e`–`47d1c47`):** tightened
+                              `in_srv` clutter filtering, capped wall-vanish ghost holds to `0.8 s`, added smooth
+                              deep-corner holding + outer-wall glide (`c3 01:36` holds `VX = 1099–1107` cleanly until
+                              the hitter leaves the camera frame), skipped the `b0` hold when a `> 1.8 s` gap opens
+                              with the active player already `> 420 px` off-crop (cutting `c0` empty court from `3.0 s`
+                              to `~0.5 s` with no empty-court U-turn), and widened gap-end transitions to `0.70 s` with
+                              gentle `0.50 * s` blending (fixing `c5` opposite-direction pan `12.5% -> 9.3%`). Also
+                              widened Replay 1 (`zoom = 1.0`, `after = 1.15 s`) so the contact stays clearly visible.
+                           3. **Verified local Mac `v8e` candidate (`118 GB` free; `v8b/` and `v8c/` intact; `$18.30 / $20.00`
+                              total paid API on this film, `$0` extra in AH55–AH67, zero Modal use):**
+                              - `~/kicksmash-local/unseen-7788/v8d/wide.mp4`: `171.30 s`, `183.3 MB` (AH64 `6/6` timing).
+                              - `~/kicksmash-local/unseen-7788/v8d/tall.mp4`: `171.30 s`, `136.7 MB` (AH67 pan, Option B
+                                darkened blurred ambient bands, Option S2 4K 2x slow-mo replays).
+                              - **Measured scorecard & eye check (`8/8` Python test suites pass on `47d1c47`):** ball
+                                in-view **`96.8–100.0%`** across all 6 clips (`0 f` longest out on `c0–c3`, `3–4 f` on
+                                `c4–c5`), opposite-direction pan **`<= 9.3%`** on all 6 clips (down from `~28.5%`
+                                pre-AH54), and **all 6 clips clean by eye**. Remaining numeric gate items are pan mean
+                                speed (`4.40–5.16 px/f`) and reversals (`0.36–0.41/s`), not lost play; awaiting owner
+                                visual sign-off before choosing whether to tune pan calm-down or validate on a 3rd
+                                unseen 4K match locally on Mac before any Modal production transition.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
