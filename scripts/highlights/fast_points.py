@@ -118,11 +118,70 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
     return sorted((t0 + f['f0'] / fps, t0 + f['f1'] / fps) for f in fl if f.get('travel', 0) >= travel)
 
 
+def effective_net_y(court_net_y, flight_ys=None, near_feet_ys=None, far_top_y=None):
+    """Refine `court.json` `NET_FOOT_Y` when cross-court ball flights or near-player volley feet prove it sits too low.
+
+    On a back-glass padel camera the far half is compressed ~3:1 relative to the near half, so clean cross-court
+    ball flights (`|y_end - y_start| >= 60 px`, `body <= 0.70`, `travel >= 140 px`) centre at
+    `0.72 * min(y0, y1) + 0.28 * max(y0, y1)` right on the physical net base (~576 on v8d vs court.json 632).
+    When `court.json` is already accurate (within 18 px), `court_net_y` is returned untouched. Pure."""
+    cny = float(court_net_y)
+    lo_bound = max(350.0, (float(far_top_y) + 30.0) if far_top_y is not None else 380.0)
+    min_allowed = max(lo_bound, cny - 90.0)
+    est = None
+    mids = []
+    for y0, y1 in (flight_ys or []):
+        yf, yn = (float(y0), float(y1)) if float(y0) <= float(y1) else (float(y1), float(y0))
+        if (yn - yf) >= 60.0 and yf >= 200.0 and yn <= 1040.0:
+            mids.append(0.72 * yf + 0.28 * yn)
+    if len(mids) >= 10:
+        med = float(np.median(mids))
+        if med < cny - 18.0:
+            est = med
+    if est is None and near_feet_ys and len(near_feet_ys) >= 40:
+        p02 = float(np.percentile(near_feet_ys, 2))
+        cand = p02 - 22.0
+        if cand < cny - 18.0:
+            est = cand
+    if est is None:
+        return cny
+    return round(float(max(min_allowed, min(cny, est))), 1)
+
+
+def _ball_vertical_pairs(path, travel=140.0):
+    """Clean cross-court `(y_start, y_end)` flight endpoint pairs from one `ball/cN.npz` for `effective_net_y`."""
+    if not os.path.exists(path):
+        return []
+    try:
+        d = np.load(path, allow_pickle=True)
+        fl = d['flights']
+        fl = fl.item() if fl.ndim == 0 else list(fl)
+        if isinstance(fl, str):
+            fl = json.loads(fl)
+        fl = [f if isinstance(f, dict) else f.item() for f in fl]
+        fps_f = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else (30000.0 / 1001.0)
+    except Exception:
+        return []
+    pairs = []
+    for f in fl:
+        trv = float(f.get('travel', 0) or 0)
+        body = float(f.get('body', 0.0) or 0.0)
+        dur = (float(f.get('f1', 0)) - float(f.get('f0', 0))) / fps_f
+        if trv < float(travel) or body > 0.70 or dur < 0.19:
+            continue
+        pts = f.get('pts') or []
+        ys = [float(p[2]) for p in pts if len(p) >= 3]
+        if len(ys) >= 2 and abs(ys[-1] - ys[0]) >= 60.0:
+            pairs.append((ys[0], ys[-1]))
+    return pairs
+
+
 def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
     """Ball flights with court-shot & net-crossing geometry:
     `[(start_s, end_s, crosses_net, is_shot, is_serve_shot, travel_px), ...]`.
 
-    - `crosses_net`: endpoints on opposite sides of `net_y`, `travel >= 120 px`, `dur >= 0.19 s`.
+    - `crosses_net`: endpoints on opposite sides of `net_y` (5 px hysteresis, allows real `body=1.0` crossings),
+      `travel >= 120 px`, `dur >= 0.19 s`.
     - `is_serve_shot`: high-body near-court serve shot starting inside the server's box (`body > 0.70`,
       `dur >= 0.19 s`, `travel >= 200 px`, and `|dx| >= 175 px` or moving toward the net `y_end <= y_start - 80 px`).
     - `is_shot`: `crosses_net`, clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
@@ -151,13 +210,8 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
         crosses = False
         if net_y is not None and len(ys) >= 2 and dur >= 0.19 and trv >= 120.0:
             ny = float(net_y)
-            # Net tape sits above NET_FOOT_Y: when court.json NET_FOOT_Y reads low (e.g. 600-632 on v8d),
-            # require the far-side endpoint to reach above 567 (capped at 65 px above ny for low cameras) so
-            # near-court walk-backs (y_end in 571..595) never falsely trip crosses_net, while keeping real
-            # body=1.0 net crossings intact (AH59a/AH60).
-            ny_far = ny - max(5.0, min(65.0, ny - 567.0))
             y_start, y_end = ys[0], ys[-1]
-            crosses = (y_start > ny and y_end < ny_far) or (y_start < ny_far and y_end > ny)
+            crosses = (y_start > ny and y_end < ny - 5.0) or (y_start < ny - 5.0 and y_end > ny)
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
         toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
         clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
@@ -1013,17 +1067,38 @@ def main():
     sb = None
     if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
         import score_bridge as sb
-    net_y = 570
+    net_y = 570.0
+    far_top_y = None
     if os.path.exists(f'{M}/court.json'):
         try:
-            net_y = float(json.load(open(f'{M}/court.json')).get('NET_FOOT_Y', 570))
+            _cj = json.load(open(f'{M}/court.json'))
+            net_y = float(_cj.get('NET_FOOT_Y', 570))
+            far_top_y = float(_cj['FAR_TOP_Y']) if _cj.get('FAR_TOP_Y') is not None else None
         except Exception:
-            net_y = 570
+            net_y = 570.0
     else:
         try:
-            from court import NET_FOOT_Y as net_y
+            from court import NET_FOOT_Y as net_y, FAR_TOP_Y as far_top_y
         except Exception:
-            net_y = 570
+            net_y = 570.0
+    _vpairs, _nfeet = [], []
+    for _ci, _cc in enumerate(C):
+        _vpairs.extend(_ball_vertical_pairs(f'{M}/ball/c{_ci}.npz'))
+        _trf = f'{M}/tracks/c{_ci}.json'
+        if os.path.exists(_trf):
+            try:
+                _tr = json.load(open(_trf))
+                for _w in (_cc.get('near') or []):
+                    _pl = (_tr.get('players') or {}).get(str(_w)) or {}
+                    for _bx in (_pl.get('box') or []):
+                        if len(_bx) >= 4 and (float(_bx[3]) - float(_bx[1])) >= 120.0:
+                            _nfeet.append(float(_bx[3]))
+            except Exception:
+                pass
+    _raw_net_y = net_y
+    net_y = effective_net_y(net_y, flight_ys=_vpairs, near_feet_ys=_nfeet, far_top_y=far_top_y)
+    if abs(net_y - _raw_net_y) >= 1.0:
+        print(f'net_y refined from court.json {_raw_net_y:.1f} -> {net_y:.1f} ({len(_vpairs)} cross-court flights, {len(_nfeet)} near feet)')
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
     pts, cands = [], []
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)

@@ -107,4 +107,12 @@ check(fp.key_reaction(two, [0], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9
 # Short 2.03 s set-winning point with 0-1 audio hits falls back cleanly to proven engine timing inside [a, b].
 sv, lst, dd, rh = fp.engine_timing_fallback(20.0, 31.03, [(23.52, 8.0), (29.0, 10.0)], {'serve_t': 23.5, 'last_t': 24.78, 'dead_t': 25.53, 'set_point': True})
 check(sv == 23.5 and lst == 24.78 and dd == 25.53 and len(rh) == 1, (sv, lst, dd, rh))
+# AH62 effective_net_y: keeps accurate court.json untouched, refines too-low court.json (632 -> ~576) from cross-court flights or near-player volley feet.
+v8d_pairs = [(700, 525), (530, 695), (710, 520), (540, 680), (690, 535), (515, 705), (720, 525), (530, 690), (705, 530), (520, 710)]
+check(565.0 <= fp.effective_net_y(632.0, flight_ys=v8d_pairs, far_top_y=480.0) <= 585.0, fp.effective_net_y(632.0, flight_ys=v8d_pairs, far_top_y=480.0))
+check(fp.effective_net_y(570.0, flight_ys=v8d_pairs, far_top_y=500.0) == 570.0, 'accurate court.json 570 stays untouched')
+m2_pairs = [(585, 410)] * 12
+check(fp.effective_net_y(452.0, flight_ys=m2_pairs, far_top_y=368.0) == 452.0, 'accurate court.json 452 stays untouched')
+near_feet_v8d = [598.0] * 5 + [700.0] * 45
+check(570.0 <= fp.effective_net_y(632.0, flight_ys=[], near_feet_ys=near_feet_v8d, far_top_y=480.0) <= 580.0, 'near-player volley feet fallback refines 632 -> ~576')
 print('ok', CHECKS, 'checks')
