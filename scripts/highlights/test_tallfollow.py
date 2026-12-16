@@ -315,7 +315,14 @@ b_tl = np.full(180, np.nan)
 b_tl[30:55] = np.linspace(900.0, 199.0, 25)
 b_tl[135:155] = np.linspace(698.0, 598.0, 20)
 w_tl = tf.window(ap_c0, b_tl, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(w_tl[75] <= 40.0 and w_tl[108] >= 150.0, f'AH61 c0 wall hold must hold ~1.0s then release off empty glass: VX@75={w_tl[75]:.0f}, VX@108={w_tl[108]:.0f}')
+check(w_tl[68] <= 35.0 and w_tl[115] >= 550.0, f'AH61/AH65 c0 wall hold must hold corner then glide all the way to visible partner: VX@68={w_tl[68]:.0f}, VX@115={w_tl[115]:.0f}')
+# AH65 in-court gap stability: when ball vanishes inside the court (x=700, NOT an outer wall), MUST hold steady on b0
+# instead of wandering away to players at x=1500 (prevents AH64 c3/c4 gap drift & mean speed spike)!
+b_inc = np.full(180, np.nan)
+b_inc[30:55] = np.linspace(900.0, 700.0, 25)
+b_inc[135:155] = np.linspace(720.0, 680.0, 20)
+w_inc = tf.window([1500.0] * 180, b_inc, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(abs(w_inc[95] - w_inc[55]) <= 80.0, f'AH65 in-court gap must stay near b0 (no wander to 1500): VX@55={w_inc[55]:.0f}, VX@95={w_inc[95]:.0f}')
 # AH61 c4 stationary & outward receiver-edge clutter inside serve window: bobbing (|dx|=18) AND outward-drifting
 # (1580->1700, |dx|=120, trv=180, never entering interior) own=0 receiver blobs MUST be rejected so the real
 # near-left serve flight (x=130->470, moving inward) locks Start VX=0 (never VX=1021 on receiver)!
@@ -325,6 +332,12 @@ fl_real_c4 = {'own': 0, 'peak': 50.0, 'body': 0.85, 'pts': [[k, 130 + 20 * (k - 
 bx_c4_fix = tf.ball_x([fl_recv_bob, fl_recv_edge, fl_real_c4], 180, fps=30.0, bfps=30.0, serve_frame=36)
 w_c4_fix = tf.window([960.0] * 180, bx_c4_fix, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0])
 check(np.isnan(bx_c4_fix[40]) and np.isnan(bx_c4_fix[52]) and not np.isnan(bx_c4_fix[75]) and w_c4_fix[0] <= 20.0, f'AH61 c4 must reject bobbing/outward receiver clutter & start at VX<=20: bob={bx_c4_fix[40]}, edge={bx_c4_fix[52]}, srv={bx_c4_fix[75]}, VX0={w_c4_fix[0]:.0f}')
+# AH65 c4 baseline serve_hint_x: even if the serve ball is missed and the first detected ball is an opposite-side
+# return at x=1640->1200 (+0.8s after serve), baseline server hint x=57 locks Start VX<=20 (never VX=1021)!
+b_c4_late = np.full(180, np.nan)
+b_c4_late[60:80] = np.linspace(1640.0, 1200.0, 20)
+w_c4_hint = tf.window([960.0] * 180, b_c4_late, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0], serve_hint_x=57.0)
+check(w_c4_hint[0] <= 20.0, f'AH65 c4 serve_hint_x=57 must lock Start VX<=20 despite opposite-side return: VX0={w_c4_hint[0]:.0f}')
 print('ok', CHECKS, 'checks')
 
 
