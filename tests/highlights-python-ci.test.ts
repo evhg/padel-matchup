@@ -44,6 +44,10 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_ball_4k.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  it("passes the 2-view 4K TrackNet neural ball tracker checks (scripts/highlights/test_ball_tracknet.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_ball_tracknet.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("passes the v9 3D ball physics solver checks (scripts/highlights/test_ball_3d.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_ball_3d.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });

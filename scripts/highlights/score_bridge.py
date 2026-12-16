@@ -1912,7 +1912,7 @@ def select_v8f_replays(
     match_dir,
     team_of,
     max_replays=2,
-    min_winner_conf=0.75,
+    min_winner_conf=0.70,
     max_finish_lag_s=1.8,
     net_y=574.0,
 ):
@@ -1922,10 +1922,10 @@ def select_v8f_replays(
       1. Never touch explicit `key=True` points.
       2. Only allow clips with a confident winner (`won` or `engine_won` in (0, 1) and `won_confidence >= min_winner_conf`).
       3. Only allow near-court players on the WINNING team (`team_of[who] == won`).
-      4. Require either a finishing shot (`last_t - max_finish_lag_s <= t <= last_t + 0.35`) with a clean
+      4. Require either a finishing shot (`last_t - max_finish_lag_s <= t <= max(last_t + 0.35, dead_t + 0.10)`) with a clean
          open-air ball launch near that player, or a verified overhead smash (`wrist_y < head_y`, `wrist_speed >= 0.14`).
-      5. Require the player to stay clearly visible inside `[40, 1880]` for >= 80% of `[t - 1.05, t + 1.15]`.
-    Returns summary dict `{'kept': [...], 'dropped': int}`.
+      5. Require the player to stay clearly visible inside `[60, 1860]` for >= 65% of the effective slow-mo window.
+    Returns summary dict `{'kept': [...], 'dropped': int, 'diagnostics': [...]}`.
     """
     import numpy as np
 
@@ -1992,9 +1992,11 @@ def select_v8f_replays(
                 flights = []
 
         last_t = float(p.get('last_t') or p.get('dead_t') or 0.0)
+        dead_t = float(p.get('dead_t') or last_t)
+        fin_hi = max(last_t + 0.35, dead_t + 0.10)
         serve_t = float(p.get('serve_t') or 0.0)
         start_t = float(p.get('start_t') or max(0.0, serve_t - 1.2))
-        end_t = float(p.get('end') or last_t + 2.5)
+        end_t = float(p.get('end') or max(last_t, dead_t) + 2.5)
         if last_t <= serve_t + 1.0:
             diagnostics.append({'clip': cid, 'skip': 'too_short'})
             continue
@@ -2082,7 +2084,7 @@ def select_v8f_replays(
             x0, y0 = float(pts_fl[0][1]), float(pts_fl[0][2])
             if y0 < float(net_y) - 60.0:
                 continue
-            is_fin = (last_t - float(max_finish_lag_s)) <= t_launch <= (last_t + 0.35)
+            is_fin = (last_t - float(max_finish_lag_s)) <= t_launch <= fin_hi
             best_p = None
             best_d = 420.0
             for pid in near_winners:
@@ -2124,7 +2126,7 @@ def select_v8f_replays(
         # 2. Secondary (pose-verified finishing strike when ball was occluded right at racket contact near last_t)
         if best_for_clip is None:
             t_scan_lo = max(serve_t + 1.0, last_t - float(max_finish_lag_s))
-            t_scan_hi = min(end_t - 0.55, last_t + 0.30)
+            t_scan_hi = min(end_t - 0.55, max(last_t + 0.30, dead_t + 0.10))
             if t_scan_hi > t_scan_lo + 0.1:
                 for pid in near_winners:
                     pl = (tr.get('players') or {}).get(str(pid))
