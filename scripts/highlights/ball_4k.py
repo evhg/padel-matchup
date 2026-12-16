@@ -44,16 +44,20 @@ def filter_flights_against_boxes(
     bt0,
     fps=30.0,
     bfps=59.94,
-    pad_frac=0.10,
-    max_body_frac=0.55,
+    pad_frac=0.12,
+    max_body_frac=0.75,
+    soft_body_frac=0.55,
+    min_flight_travel=160.0,
     min_open_air_pts=4,
-    min_open_air_travel=180.0,
+    min_open_air_travel=120.0,
 ):
     """Reject false flights stuck inside player bounding boxes (wrists, legs, skirts, rackets, heads).
 
-    A flight with `>= max_body_frac` of its tracked points inside any player box (expanded by `pad_frac`)
-    is dropped UNLESS it exits into open air with at least `min_open_air_pts` consecutive outside-box points
-    traveling `>= min_open_air_travel` px (preserving real serve launches that start near a racket). Pure.
+    Rejects a flight if:
+      - `>= max_body_frac` (0.75) of checked points lie inside any player box (padded by `pad_frac=0.12`), OR
+      - `>= soft_body_frac` (0.55) lie inside a player box AND total flight travel `< min_flight_travel` (160 px),
+    UNLESS it exits into open air with `>= min_open_air_pts` consecutive outside-box points traveling
+    `>= min_open_air_travel` px (preserving real serves & fast volleys crossing a player silhouette). Pure.
     """
     n_tr = len(track_frames or [])
     if n_tr == 0:
@@ -65,6 +69,9 @@ def filter_flights_against_boxes(
         pts = fl.get('pts') or []
         if len(pts) < 4:
             continue
+        xs_all = [float(p[1]) for p in pts if len(p) >= 3]
+        ys_all = [float(p[2]) for p in pts if len(p) >= 3]
+        tot_trv = math.hypot(max(xs_all) - min(xs_all), max(ys_all) - min(ys_all)) if len(xs_all) >= 2 else 0.0
         checked = 0
         inside = 0
         cur_open = []
@@ -109,7 +116,8 @@ def filter_flights_against_boxes(
             kept.append(fl)
             continue
         frac = inside / float(checked)
-        if frac < float(max_body_frac):
+        is_body_stuck = (frac >= float(max_body_frac)) or (frac >= float(soft_body_frac) and tot_trv < float(min_flight_travel))
+        if not is_body_stuck:
             kept.append(fl)
             continue
         # Allow only if it has a clean open-air exit arc (e.g., serve launched from near body)
@@ -220,15 +228,15 @@ def link_60fps_flights(
     fps=59.94,
     min_len=5,
     max_step_1080=135.0,
-    max_miss=4,
-    fill_gap=4,
+    max_miss=7,
+    fill_gap=6,
 ):
     """Link per-frame 1920x1080-space ball candidates into smooth parabolic flights (pure Python).
 
     `strict_cands`: list per frame of `(x, y, score, area, in_body)`.
-    `loose_cands`: optional list per frame of `(x, y, score, area, in_body)` used ONLY to extend strict
-    tracks or fill short occlusions (never to seed noisy tracks on their own unless long & clean).
-    Returns list of flight dicts matching `balllink.py` / `tallfollow.py` schema. Pure.
+    `loose_cands`: optional list per frame of `(x, y, score, area, in_body)` used to extend strict
+    tracks, fill short occlusions, AND seed clean open-air parabolic arcs (`in_body == 0`, `>= 6` pts,
+    `>= 85 px` travel) so pale backlit lobs and fast motion-blurred drives stay tracked. Pure.
     """
     n = len(strict_cands or [])
     if n < min_len:
@@ -236,28 +244,35 @@ def link_60fps_flights(
     loose = loose_cands if loose_cands is not None else [[] for _ in range(n)]
     scale_step = float(max_step_1080) * (60.0 / max(24.0, float(fps)))
 
-    # 1. Seed triplets from strict candidates (3 consecutive or 1-skip frames on a near-linear step)
-    seeds = []
-    for i in range(n - 2):
-        A = strict_cands[i]
-        B = strict_cands[i + 1]
-        D = strict_cands[i + 2]
-        if not (A and B and D):
-            continue
-        for ka, a in enumerate(A):
-            for kb, b in enumerate(B):
-                vx, vy = b[0] - a[0], b[1] - a[1]
-                s = math.hypot(vx, vy)
-                if s < 0.8 or s > scale_step:
+    def _collect_seeds(pool_src, tier_id, open_air_only=False):
+        out_s = []
+        for i in range(n - 2):
+            A = pool_src[i]
+            B = pool_src[i + 1]
+            D = pool_src[i + 2]
+            if not (A and B and D):
+                continue
+            for ka, a in enumerate(A):
+                if open_air_only and float(a[4]) > 0.0:
                     continue
-                px, py = b[0] + vx, b[1] + vy
-                tol = 3.5 + 0.18 * s
-                for kd, d in enumerate(D):
-                    err = math.hypot(d[0] - px, d[1] - py)
-                    if err <= tol:
-                        sc = err / tol - 0.002 * (a[2] + b[2] + d[2])
-                        seeds.append((sc, [(i, 0, ka, a), (i + 1, 0, kb, b), (i + 2, 0, kd, d)]))
-    seeds.sort(key=lambda x: x[0])
+                for kb, b in enumerate(B):
+                    if open_air_only and float(b[4]) > 0.0:
+                        continue
+                    vx, vy = b[0] - a[0], b[1] - a[1]
+                    s = math.hypot(vx, vy)
+                    if s < (3.0 if open_air_only else 0.8) or s > scale_step:
+                        continue
+                    px, py = b[0] + vx, b[1] + vy
+                    tol = (3.0 if open_air_only else 3.5) + 0.18 * s
+                    for kd, d in enumerate(D):
+                        if open_air_only and float(d[4]) > 0.0:
+                            continue
+                        err = math.hypot(d[0] - px, d[1] - py)
+                        if err <= tol:
+                            sc = err / tol - 0.002 * (a[2] + b[2] + d[2])
+                            out_s.append((sc, [(i, tier_id, ka, a), (i + 1, tier_id, kb, b), (i + 2, tier_id, kd, d)]))
+        out_s.sort(key=lambda x: x[0])
+        return out_s
 
     used_strict = set()
     used_loose = set()
@@ -286,8 +301,7 @@ def link_60fps_flights(
                 )
                 tol = 5.0 + 0.18 * v + 3.0 * miss
                 best = None
-                # Prefer strict candidates first, then loose candidates inside tight prediction gate
-                for tier, pool, used_set, t_mult in ((0, strict_cands[f], used_strict, 1.0), (1, loose[f], used_loose, 0.85)):
+                for tier, pool, used_set, t_mult in ((0, strict_cands[f], used_strict, 1.0), (1, loose[f], used_loose, 0.90)):
                     for k_idx, cand in enumerate(pool):
                         if (f, k_idx) in used_set:
                             continue
@@ -307,62 +321,69 @@ def link_60fps_flights(
                 miss = 0
         return tr
 
-    for _, sd in seeds:
-        if any((p[0], p[2]) in used_strict for p in sd):
-            continue
-        tr = _grow(sd)
-        n_pts = len(tr)
-        if n_pts < int(min_len):
-            continue
-        xs = [p[3][0] for p in tr]
-        ys = [p[3][1] for p in tr]
-        ts = [float(p[0]) for p in tr]
-        travel = math.hypot(xs[-1] - xs[0], ys[-1] - ys[0])
-        span = ts[-1] - ts[0] + 1.0
-        fill_r = n_pts / span
-        if travel < 28.0 or fill_r < 0.45:
-            continue
-        cx = _fit_poly(ts, xs, 2 if n_pts >= 5 else 1)
-        cy = _fit_poly(ts, ys, 2 if n_pts >= 5 else 1)
-        res = math.sqrt(sum((_eval_poly(cx, t) - x) ** 2 + (_eval_poly(cy, t) - y) ** 2 for t, x, y in zip(ts, xs, ys)) / n_pts)
-        if res > 4.5 + 0.025 * travel:
-            continue
-        body_mean = sum(float(p[3][4]) for p in tr) / n_pts
-        # Mark consumed spots
-        for f, tier, k_idx, _ in tr:
-            if tier == 0:
-                used_strict.add((f, k_idx))
-            else:
-                used_loose.add((f, k_idx))
-        # Fill short internal gaps (<= fill_gap frames) quadratically
-        pts_filled = []
-        for idx_i, p in enumerate(tr):
-            pts_filled.append([int(p[0]), round(float(p[3][0]), 2), round(float(p[3][1]), 2), round(math.sqrt(max(1.0, float(p[3][3]))), 2), round(float(p[3][2]), 1)])
-            if idx_i + 1 < len(tr):
-                fa, fb = tr[idx_i][0], tr[idx_i + 1][0]
-                if 1 < fb - fa <= int(fill_gap) + 1:
-                    sub = tr[max(0, idx_i - 2):min(len(tr), idx_i + 4)]
-                    st_ = [float(q[0]) for q in sub]
-                    sx_ = [float(q[3][0]) for q in sub]
-                    sy_ = [float(q[3][1]) for q in sub]
-                    fcx = _fit_poly(st_, sx_, 2 if len(sub) >= 4 else 1)
-                    fcy = _fit_poly(st_, sy_, 2 if len(sub) >= 4 else 1)
-                    for fk in range(fa + 1, fb):
-                        pts_filled.append([int(fk), round(_eval_poly(fcx, float(fk)), 2), round(_eval_poly(fcy, float(fk)), 2), 4.0, round(float(p[3][2]) * 0.8, 1)])
-        pts_filled.sort(key=lambda r: r[0])
-        peaks = sorted(float(p[3][2]) for p in tr)
-        peak_med = peaks[len(peaks) // 2]
-        raw_flights.append({
-            'f0': int(pts_filled[0][0]),
-            'f1': int(pts_filled[-1][0]),
-            'pts': pts_filled,
-            'n': len(pts_filled),
-            'travel': round(travel, 1),
-            'res': round(res, 2),
-            'peak': round(peak_med, 1),
-            'fill': round(fill_r, 3),
-            'body': round(body_mean, 3),
-        })
+    def _accept_seeds(seeds_list, loose_seeded=False):
+        req_len = max(int(min_len), 6) if loose_seeded else int(min_len)
+        req_trv = 85.0 if loose_seeded else 28.0
+        for _, sd in seeds_list:
+            if any(((p[0], p[2]) in (used_loose if p[1] == 1 else used_strict)) for p in sd):
+                continue
+            tr = _grow(sd)
+            n_pts = len(tr)
+            if n_pts < req_len:
+                continue
+            xs = [p[3][0] for p in tr]
+            ys = [p[3][1] for p in tr]
+            ts = [float(p[0]) for p in tr]
+            travel = math.hypot(xs[-1] - xs[0], ys[-1] - ys[0])
+            span = ts[-1] - ts[0] + 1.0
+            fill_r = n_pts / span
+            if travel < req_trv or fill_r < (0.50 if loose_seeded else 0.42):
+                continue
+            body_mean = sum(float(p[3][4]) for p in tr) / n_pts
+            if loose_seeded and body_mean > 0.20:
+                continue
+            cx = _fit_poly(ts, xs, 2 if n_pts >= 5 else 1)
+            cy = _fit_poly(ts, ys, 2 if n_pts >= 5 else 1)
+            res = math.sqrt(sum((_eval_poly(cx, t) - x) ** 2 + (_eval_poly(cy, t) - y) ** 2 for t, x, y in zip(ts, xs, ys)) / n_pts)
+            res_lim = (4.0 + 0.02 * travel) if loose_seeded else (4.5 + 0.025 * travel)
+            if res > res_lim:
+                continue
+            for f, tier, k_idx, _ in tr:
+                if tier == 0:
+                    used_strict.add((f, k_idx))
+                else:
+                    used_loose.add((f, k_idx))
+            pts_filled = []
+            for idx_i, p in enumerate(tr):
+                pts_filled.append([int(p[0]), round(float(p[3][0]), 2), round(float(p[3][1]), 2), round(math.sqrt(max(1.0, float(p[3][3]))), 2), round(float(p[3][2]), 1)])
+                if idx_i + 1 < len(tr):
+                    fa, fb = tr[idx_i][0], tr[idx_i + 1][0]
+                    if 1 < fb - fa <= int(fill_gap) + 1:
+                        sub = tr[max(0, idx_i - 2):min(len(tr), idx_i + 4)]
+                        st_ = [float(q[0]) for q in sub]
+                        sx_ = [float(q[3][0]) for q in sub]
+                        sy_ = [float(q[3][1]) for q in sub]
+                        fcx = _fit_poly(st_, sx_, 2 if len(sub) >= 4 else 1)
+                        fcy = _fit_poly(st_, sy_, 2 if len(sub) >= 4 else 1)
+                        for fk in range(fa + 1, fb):
+                            pts_filled.append([int(fk), round(_eval_poly(fcx, float(fk)), 2), round(_eval_poly(fcy, float(fk)), 2), 4.0, round(float(p[3][2]) * 0.8, 1)])
+            pts_filled.sort(key=lambda r: r[0])
+            peaks = sorted(float(p[3][2]) for p in tr)
+            peak_med = peaks[len(peaks) // 2]
+            raw_flights.append({
+                'f0': int(pts_filled[0][0]),
+                'f1': int(pts_filled[-1][0]),
+                'pts': pts_filled,
+                'n': len(pts_filled),
+                'travel': round(travel, 1),
+                'res': round(res, 2),
+                'peak': round(peak_med, 1),
+                'fill': round(fill_r, 3),
+                'body': round(body_mean, 3),
+            })
+
+    _accept_seeds(_collect_seeds(strict_cands, 0, open_air_only=False), loose_seeded=False)
+    _accept_seeds(_collect_seeds(loose, 1, open_air_only=True), loose_seeded=True)
 
     # Assign frame ownership (strongest flight wins overlapping frames)
     raw_flights.sort(key=lambda fl: fl['f0'])
@@ -441,23 +462,39 @@ def _extract_4k_candidates(video_path, t0, dur, width, height, fps, net_y_design
         y_blur = cv2.boxFilter(y_cur.astype(np.float32), -1, (blur_k, blur_k))
         y_loc = np.clip(y_cur.astype(np.float32) - y_blur, 0, 255).astype(np.uint8)
 
-        strict_m = (((dy >= 12) & (mov_min >= 8)) | ((y_loc >= 14) & (mov_min >= 12))).astype(np.uint8)
+        strict_m = (((dy >= 9) & (mov_min >= 6)) | ((y_loc >= 10) & (mov_min >= 9))).astype(np.uint8)
         strict_sc = np.maximum(dy, y_loc)
 
-        # Cue B (Loose): compact moving high-lob / fast-streak blobs (catches bright-sky lobs like 02:29!)
-        loose_m = ((mov_min >= 16) & (strict_m == 0) & ((y_loc >= 4) | (np.arange(height)[:, None] < net_y_src))).astype(np.uint8)
+        # Cue B (Loose): compact moving blobs across the ENTIRE court (catches bright-sky lobs AND fast blurred near drives!)
+        loose_m = ((mov_min >= 12) & (strict_m == 0)).astype(np.uint8)
 
         def _extract(mask, score_img, cap):
             nc, lab, st, _ = cv2.connectedComponentsWithStats(mask, 8)
             out = []
-            if nc <= 1 or nc > 600:
+            if nc <= 1:
                 return out
-            for j in range(1, nc):
+            # Vectorized pre-filter in numpy: NEVER drop a 4K frame just because nc > 600 small noise specks exist!
+            areas = st[1:, cv2.CC_STAT_AREA]
+            ws = st[1:, cv2.CC_STAT_WIDTH]
+            hs = st[1:, cv2.CC_STAT_HEIGHT]
+            max_wh = np.maximum(ws, hs)
+            min_wh = np.maximum(1, np.minimum(ws, hs))
+            keep_m = (
+                (areas >= min_area)
+                & (areas <= max_area)
+                & (max_wh <= max_dim)
+                & ((max_wh <= 6.0 * min_wh) | (areas <= min_area * 4))
+            )
+            valid_ids = np.flatnonzero(keep_m) + 1
+            if len(valid_ids) == 0:
+                return out
+            if len(valid_ids) > 160:
+                # Keep the most compact ball-sized blobs first if a noisy frame has many valid CCs
+                # (prefer areas near typical 4K padel ball ~12..180 px^2)
+                order_v = np.argsort(np.abs(areas[valid_ids - 1].astype(np.float32) - 40.0 * area_scale))
+                valid_ids = valid_ids[order_v[:160]]
+            for j in valid_ids:
                 x, y, w, h, area = st[j]
-                if area < min_area or area > max_area or max(w, h) > max_dim:
-                    continue
-                if max(w, h) / max(1.0, float(min(w, h))) > 6.0 and area > min_area * 4:
-                    continue
                 sub = score_img[y:y + h, x:x + w] * (lab[y:y + h, x:x + w] == j)
                 pk = float(sub.max())
                 wsum = float(sub.sum()) + 1e-6
@@ -468,8 +505,8 @@ def _extract_4k_candidates(video_path, t0, dur, width, height, fps, net_y_design
             out.sort(key=lambda c: -c[2] * min(1.0, c[3] / 8.0))
             return out[:cap]
 
-        strict_all.append(_extract(strict_m, strict_sc, 20))
-        loose_all.append(_extract(loose_m, mov_min, 24))
+        strict_all.append(_extract(strict_m, strict_sc, 24))
+        loose_all.append(_extract(loose_m, mov_min, 28))
 
     try:
         while True:
@@ -562,10 +599,11 @@ def track_clip_4k(work_dir, clip_id, t0, t1, track_json=None, out_npz=None, net_
 
 
 def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False):
-    """Ensure `match/ball4k/cN.npz` exists for every clip in `pts_doc` (cached on disk, $0 API)."""
+    """Ensure `match/ball4k/cN.npz` exists and is fresher than `ball_4k.py` for every clip in `pts_doc` ($0 API)."""
     work_dir = os.path.abspath(work_dir)
     match_dir = os.path.join(work_dir, 'match')
     court_f = os.path.join(work_dir, 'court.json')
+    code_mtime = os.path.getmtime(os.path.abspath(__file__))
     net_y = 574.0
     if os.path.isfile(court_f):
         try:
@@ -578,7 +616,7 @@ def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False):
             continue
         cid = str(p['id'])
         out_npz = os.path.join(match_dir, 'ball4k', f'{cid}.npz')
-        if os.path.isfile(out_npz) and not force:
+        if os.path.isfile(out_npz) and not force and os.path.getmtime(out_npz) >= code_mtime:
             results.append({'clip_id': cid, 'file': out_npz, 'cached': True})
             continue
         idx = int(cid[1:]) if cid[1:].isdigit() else None

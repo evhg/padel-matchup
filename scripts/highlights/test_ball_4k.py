@@ -82,4 +82,20 @@ check('prefer_ball_path' in rsrc and 'filter_body_flights' in rsrc and 'serve_pl
 check('prefer_ball_path' in qsrc, 'reel_qa.py must prefer ball4k')
 check('ensure_ball4k_for_points' in lsrc, 'local_finish.py must auto-run ball_4k')
 
+# 5. Open-air loose-seeded backlit lob (no strict yellow spots, in_body=0) links cleanly in link_60fps_flights
+strict_empty = [[] for _ in range(40)]
+loose_lob = [[] for _ in range(40)]
+for f in range(8, 22):
+    t = f - 8
+    loose_lob[f].append((600.0 + 22.0 * t, 320.0 - 14.0 * t + 0.45 * t * t, 32.0, 7.0, 0.0))
+fl_lob = b4.link_60fps_flights(strict_empty, loose_lob, fps=59.94)
+check(len(fl_lob) == 1 and fl_lob[0]['n'] >= 12, f'open-air loose lob should link: {fl_lob}')
+
+# 6. Fast cross-court volley (>=160px travel, 60% overlapping a player silhouette) is preserved while short wrist jitter is rejected
+tr_v = [{0: [800.0, 420.0, 1120.0, 860.0]}] * 60
+fl_volley = {'pts': [[f, 680.0 + 40.0 * f, 540.0, 5.0, 50.0] for f in range(15)]}   # 560px travel crossing box (~60% overlap)
+fl_wrist = {'pts': [[f, 920.0 + 5.0 * f, 580.0, 5.0, 40.0] for f in range(15)]}     # 70px travel stuck inside box
+kept_v = b4.filter_flights_against_boxes([fl_volley, fl_wrist], tr_v, t0=0.0, bt0=0.0, fps=30.0, bfps=60.0)
+check(len(kept_v) == 1 and kept_v[0] is fl_volley, f'volley kept, wrist rejected: {len(kept_v)}')
+
 print('ok', CHECKS, 'checks')

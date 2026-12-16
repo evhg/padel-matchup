@@ -34,8 +34,10 @@ except ValueError:
 # 3. encode_args matches production 1080p BT.709 profile for wide and tall.
 ew = lf.encode_args(False)
 et = lf.encode_args(True)
-check('scale=1920:1080:flags=lanczos' in ew and 'bt709' in ew, ew)
-check('scale=1080:1920:flags=lanczos' in et and 'bt709' in et, et)
+ew_s = ' '.join(ew)
+et_s = ' '.join(et)
+check('scale=1920:1080:flags=lanczos' in ew_s and 'setparams=colorspace=bt709' in ew_s and 'bt709' in ew, ew)
+check('scale=1080:1920:flags=lanczos' in et_s and 'setparams=colorspace=bt709' in et_s and 'bt709' in et, et)
 
 # 4. build_layout_env wires local paths with ZERO /vol or /root/hl assumptions and toggles TALL cleanly.
 env_w = lf.build_layout_env('/tmp/my-match', tall=False, scale=2, endcard='/tmp/end.png', clock_start='2026-12-03T09:32:56+07:00')

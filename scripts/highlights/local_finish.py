@@ -123,9 +123,15 @@ def write_json_atomic(path, data):
 
 
 def encode_args(tall):
-    """FFmpeg 1080p BT.709 video encode arguments matching production fastreel.py. Pure."""
+    """FFmpeg 1080p BT.709 video encode arguments matching production fastreel.py with explicit VUI tags. Pure."""
     size = '1080:1920' if tall else '1920:1080'
-    return ['-vf', f'scale={size}:flags=lanczos', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
+    vf = f'scale={size}:flags=lanczos:out_color_matrix=bt709,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv'
+    return [
+        '-vf', vf,
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p',
+        '-color_range', 'tv', *C709,
+        '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709',
+    ]
 
 
 def infer_music_params(music_file, bpm=None, drop=None, bars=None, section=None):
