@@ -909,6 +909,13 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
         for f in end_res['failures']:
             all_failures.append(f'[{layout} ending] {f}')
 
+    b3_summary_path = os.path.join(match_dir, 'ball3d', 'summary.json')
+    if os.path.isfile(b3_summary_path):
+        try:
+            checks['ball3d'] = json.load(open(b3_summary_path))
+        except Exception:
+            checks['ball3d'] = None
+
     result = {
         'ok': len(all_failures) == 0,
         'failure_count': len(all_failures),

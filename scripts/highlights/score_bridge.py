@@ -615,6 +615,45 @@ def _compute_hardest_shot(match_dir, match_doc=None):
         than any teammate). Returns `None` if no shot passes the strict 10% gate (never guesses). Pure.
     """
     import math
+    # v9: Prefer true 3D gravity+drag court-wide verified shot speeds from match/ball3d/summary.json
+    # (accurate across the whole court including overhead smashes and far drives, not limited to near-side flat shots).
+    b3_sum = _read_json(os.path.join(match_dir, 'ball3d', 'summary.json'))
+    if isinstance(b3_sum, dict) and b3_sum.get('ok') and b3_sum.get('shots'):
+        names_map_3d = (match_doc or {}).get('names') or {}
+        team_map_3d = (match_doc or {}).get('team') or {}
+        best_3d = None
+        for sh in b3_sum['shots']:
+            if not isinstance(sh, dict):
+                continue
+            kmh = float(sh.get('speed_kmh') or 0.0)
+            rms = float(sh.get('reproj_px') if sh.get('reproj_px') is not None else 99.0)
+            nobs = int(sh.get('n_obs') or 0)
+            hid = sh.get('hitter')
+            if not (45.0 <= kmh <= 170.0 and rms <= 3.0 and nobs >= 10 and hid is not None):
+                continue
+            who_3d = names_map_3d.get(str(hid)) or names_map_3d.get(hid)
+            if not who_3d:
+                continue
+            tm_3d = team_map_3d.get(str(hid))
+            if tm_3d is None:
+                tm_3d = team_map_3d.get(hid)
+            cand_3d = {
+                'kmh': round(kmh, 1),
+                'margin': round(min(0.095, max(0.02, rms / 45.0)), 4),
+                'within_honesty_gate': True,
+                'who': str(who_3d),
+                'team': int(tm_3d) if tm_3d in (0, 1) else None,
+                'clip': sh.get('clip'),
+                'source': 'ball3d',
+                'reproj_px': rms,
+                'n_obs': nobs,
+                'net_clear_m': sh.get('net_clear_m'),
+            }
+            if best_3d is None or cand_3d['kmh'] > best_3d['kmh']:
+                best_3d = cand_3d
+        if best_3d is not None:
+            return best_3d
+
     import movement as mv
     try:
         import numpy as np

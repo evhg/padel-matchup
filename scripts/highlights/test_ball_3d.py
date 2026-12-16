@@ -1,0 +1,173 @@
+"""Pure-stdlib unit tests for scripts/highlights/ball_3d.py (v9 3D ball physics solver)."""
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import ball_3d as b3
+
+CHECKS = 0
+
+
+def check(ok, msg):
+    global CHECKS
+    CHECKS += 1
+    assert ok, msg
+
+
+# 1. Camera3D projection, radial distortion invert, and floor intersection round-trip
+cam_true = b3.Camera3D(
+    f=1120.0,
+    C=(5.0, -0.8, 2.55),
+    ypr_rad=(math.radians(1.2), math.radians(13.5), math.radians(-0.4)),
+    k1=-0.16,
+)
+uv_net = cam_true.project((5.0, 10.0, 0.0))
+check(uv_net is not None and 850 < uv_net[0] < 1070 and 450 < uv_net[1] < 720, f'net floor proj: {uv_net}')
+nx_u, ny_u = cam_true.undistort_norm(uv_net[0], uv_net[1])
+q_net = cam_true.to_cam((5.0, 10.0, 0.0))
+check(abs(nx_u - q_net[0] / q_net[2]) < 1e-5 and abs(ny_u - q_net[1] / q_net[2]) < 1e-5, 'radial undistort exact')
+floor_pt = cam_true.intersect_z(uv_net[0], uv_net[1], z_plane=0.0)
+check(floor_pt is not None and abs(floor_pt[0] - 5.0) < 1e-3 and abs(floor_pt[1] - 10.0) < 1e-3, f'floor intersect: {floor_pt}')
+
+# 2. camera_from_court_json: exact dict + landmark-only fallback
+cam_d, src_d, rms_d = b3.camera_from_court_json({'camera': cam_true.to_dict()})
+check(cam_d is not None and src_d == 'court.json:camera' and rms_d == 0.0, (src_d, rms_d))
+uv_chk = cam_d.project((2.5, 16.0, 1.4))
+uv_ref = cam_true.project((2.5, 16.0, 1.4))
+check(math.hypot(uv_chk[0] - uv_ref[0], uv_chk[1] - uv_ref[1]) < 0.05, f'camera dict roundtrip: {uv_chk} vs {uv_ref}')
+
+# Landmark-only court.json (synthesized from pinhole camera without k1)
+cam_pin = b3.Camera3D(f=1180.0, C=(5.0, -0.6, 2.45), ypr_rad=(0.0, math.radians(12.5), 0.0), k1=0.0)
+fl0 = cam_pin.project((0.0, 20.0, 0.0))
+fr0 = cam_pin.project((10.0, 20.0, 0.0))
+pl0 = cam_pin.project((0.0, 10.0, 0.0))
+pr0 = cam_pin.project((10.0, 10.0, 0.0))
+fh0 = cam_pin.project((5.0, 20.0, 0.0))[1] - cam_pin.project((5.0, 20.0, 1.70))[1]
+fh1 = cam_pin.project((5.0, 10.0, 0.0))[1] - cam_pin.project((5.0, 10.0, 1.70))[1]
+court_lm = {
+    'FAR_L0': round(fl0[0], 1), 'FAR_R0': round(fr0[0], 1), 'FAR_TOP_Y': round(fl0[1], 1),
+    'POST_L': round(pl0[0], 1), 'POST_R': round(pr0[0], 1), 'NET_FOOT_Y': round(pl0[1], 1),
+    'FAR_H0': round(fh0, 1), 'FAR_H1': round(fh1, 1),
+}
+cam_fit, src_fit, rms_fit = b3.camera_from_court_json(court_lm)
+check(cam_fit is not None and src_fit == 'court.json:landmarks' and rms_fit < 1.0, (src_fit, rms_fit))
+
+# 3. RK4 gravity + drag forward/backward reversibility
+p_f, v_f = b3.propagate_state((2.0, 3.0, 1.2), (4.5, 18.0, 6.2), 0.65)
+p_b, v_b = b3.propagate_state(p_f, v_f, -0.65)
+check(math.sqrt(sum((p_b[i] - (2.0, 3.0, 1.2)[i]) ** 2 for i in range(3))) < 1e-3, f'RK4 reversible: {p_b}')
+
+# 4. Gravity-locked 3D solver recovers a padel lob (60 fps with deterministic +-0.8 px noise)
+p0_lob = (2.2, 3.2, 1.05)
+v0_lob = (3.4, 11.2, 9.4)
+true_speed_lob = math.sqrt(sum(c * c for c in v0_lob)) * 3.6
+obs_lob = []
+for k in range(55):
+    tk = 1.0 + k / 60.0
+    pt, _ = b3.propagate_state(p0_lob, v0_lob, k / 60.0)
+    pr = cam_true.project(pt)
+    # Deterministic sub-pixel noise
+    nu = 0.7 * math.sin(k * 1.7)
+    nv = 0.7 * math.cos(k * 2.3)
+    obs_lob.append((tk, pr[0] + nu, pr[1] + nv))
+arc_lob = b3.fit_ballistic_arc(cam_true, obs_lob)
+check(arc_lob is not None and arc_lob['b3d_verified'], f'lob fit failed: {arc_lob}')
+pos_err_lob = math.sqrt(sum((arc_lob['p0'][i] - p0_lob[i]) ** 2 for i in range(3)))
+sp_err_lob = abs(arc_lob['speed_kmh'] - true_speed_lob) / true_speed_lob
+check(pos_err_lob < 0.25 and sp_err_lob < 0.03 and arc_lob['reproj_px'] < 1.5, f'lob accuracy: pos={pos_err_lob:.3f}m, sp_err={sp_err_lob:.3f}, rms={arc_lob["reproj_px"]}')
+
+# 5. Fast cross-court drive (~86 km/h) crossing net Y=10: speed and net clearance accuracy
+p0_drv = (1.8, 3.5, 1.35)
+v0_drv = (8.2, 22.0, 1.85)
+true_sp_drv = math.sqrt(sum(c * c for c in v0_drv)) * 3.6
+obs_drv = []
+for k in range(34):
+    tk = 2.0 + k / 60.0
+    pt, _ = b3.propagate_state(p0_drv, v0_drv, k / 60.0)
+    pr = cam_true.project(pt)
+    obs_drv.append((tk, pr[0] + 0.5 * math.sin(k * 1.3), pr[1] + 0.5 * math.cos(k * 1.9)))
+arc_drv = b3.fit_ballistic_arc(cam_true, obs_drv)
+check(arc_drv is not None and arc_drv['b3d_verified'], f'drive fit failed: {arc_drv}')
+sp_err_drv = abs(arc_drv['speed_kmh'] - true_sp_drv) / true_sp_drv
+check(sp_err_drv < 0.04 and arc_drv['net_clear_m'] is not None and 0.10 < arc_drv['net_clear_m'] < 0.90,
+      f'drive accuracy: sp={arc_drv["speed_kmh"]} vs {true_sp_drv:.1f}, net_clear={arc_drv["net_clear_m"]}')
+
+# 6. Millisecond query `evaluate_3d` matches ground truth between frames (e.g. t = 1.4173 s)
+q_ms = b3.evaluate_3d([arc_lob], 1.4173)
+p_gt, _ = b3.propagate_state(p0_lob, v0_lob, 0.4173)
+check(q_ms is not None and math.sqrt(sum((q_ms['pos'][i] - p_gt[i]) ** 2 for i in range(3))) < 0.25, f'ms query: {q_ms} vs {p_gt}')
+
+# 7. Rejects non-ballistic player wrist jitter (oscillating sideways with upward acceleration)
+obs_fake = [(0.0 + k / 60.0, 960.0 + 45.0 * math.sin(k * 0.6), 540.0 - 25.0 * math.cos(k * 0.6)) for k in range(25)]
+arc_fake = b3.fit_ballistic_arc(cam_true, obs_fake)
+check(arc_fake is None or not arc_fake['b3d_verified'], f'non-ballistic jitter must not verify: {arc_fake}')
+
+# 8. Occlusion bridging: split lob into two visible flights separated by 0.28 s sun-glare gap
+fl_a = {'pts': [[k, obs_lob[k][1], obs_lob[k][2], 5, 50] for k in range(0, 18)]}
+fl_b = {'pts': [[k, obs_lob[k][1], obs_lob[k][2], 5, 50] for k in range(35, 55)]}
+res_occ = b3.solve_clip_3d(cam_true, [fl_a, fl_b], bt0=1.0, bfps=60.0, clip_len_s=1.0)
+check(res_occ['metrics']['bridges'] >= 1, f'expected glare occlusion bridge: {res_occ["metrics"]}')
+check(res_occ['metrics']['coverage_3d'] > res_occ['metrics']['coverage_2d'] + 0.15, f'3D coverage lifts: {res_occ["metrics"]}')
+q_gap = b3.evaluate_3d(res_occ['arcs'], 1.0 + 26 / 60.0)
+p_gap_gt, _ = b3.propagate_state(p0_lob, v0_lob, 26 / 60.0)
+check(q_gap is not None and math.sqrt(sum((q_gap['pos'][i] - p_gap_gt[i]) ** 2 for i in range(3))) < 0.35, f'bridged ms pos: {q_gap} vs {p_gap_gt}')
+
+# 9. Floor bounce splitting + stitching
+p_b0 = (4.0, 8.0, 1.4)
+v_b0 = (1.5, 11.0, -3.5)
+pts_bounce = []
+for k in range(48):
+    tk = k / 60.0
+    pt, _, _ = b3.propagate_with_bounces(p_b0, v_b0, tk)
+    pr = cam_true.project(pt)
+    pts_bounce.append((tk, pr[0], pr[1]))
+segs_b = b3._split_2d_kinks(pts_bounce)
+check(len(segs_b) >= 2, f'floor bounce splits into >=2 arcs: got {len(segs_b)}')
+
+# 10. Verified replay trail points: emitted ONLY for b3d_verified non-bridge flights
+tr_ok = b3.verified_replay_trail_points(res_occ['flights_out'], t_s=1.0 + 15 / 60.0, bt0=1.0, bfps=60.0)
+check(len(tr_ok) >= 4 and tr_ok[0][0] > tr_ok[-1][0], f'verified trail oldest->newest: {tr_ok[:3]}')
+unver = [{'pts': [[k, 900 + k * 5, 500, 5, 50] for k in range(20)], 'b3d_verified': False}]
+check(b3.verified_replay_trail_points(unver, t_s=0.25, bt0=0.0, bfps=60.0) == [], 'unverified flight produces zero trail')
+bridge_only = [{'pts': [[k, 900 + k * 5, 500, 5, 50] for k in range(20)], 'b3d_verified': True, 'b3d_bridge': True}]
+check(b3.verified_replay_trail_points(bridge_only, t_s=0.25, bt0=0.0, bfps=60.0) == [], 'bridged segment produces zero replay trail')
+
+# 11. Player contact attribution populates verified 3D shots
+pr_start = cam_true.project(p0_drv)
+foot_drv = cam_true.project((p0_drv[0], p0_drv[1], 0.0))
+fake_tr = [{2: [foot_drv[0] - 40, foot_drv[1] - 220, foot_drv[0] + 40, foot_drv[1]]} for _ in range(90)]
+fl_drv = {'pts': [[k, obs_drv[k][1], obs_drv[k][2], 5, 50] for k in range(len(obs_drv))]}
+res_sh = b3.solve_clip_3d(cam_true, [fl_drv], bt0=2.0, bfps=60.0, track_frames=fake_tr, track_t0=2.0, track_fps=30.0, clip_len_s=1.0)
+check(len(res_sh['shots']) == 1 and res_sh['shots'][0]['hitter'] == 2, f'3D shot attribution: {res_sh["shots"]}')
+check(abs(res_sh['shots'][0]['speed_kmh'] - true_sp_drv) / true_sp_drv < 0.04, f'3D shot speed: {res_sh["shots"]}')
+
+# 12. Integration: score_bridge._compute_hardest_shot prefers verified ball3d/summary.json & local_finish sets REPLAY_TRAIL
+import json, tempfile
+import score_bridge as sb
+import local_finish as lf
+
+with tempfile.TemporaryDirectory() as td:
+    b3dir = os.path.join(td, 'ball3d')
+    os.makedirs(b3dir)
+    with open(os.path.join(b3dir, 'summary.json'), 'w') as fh:
+        json.dump({
+            'ok': True,
+            'shots': [
+                {'clip': 'c0', 'hitter': 1, 'speed_kmh': 96.4, 'reproj_px': 1.8, 'n_obs': 18, 'net_clear_m': 0.24},
+                {'clip': 'c1', 'hitter': 2, 'speed_kmh': 132.0, 'reproj_px': 4.2, 'n_obs': 14},  # rms > 3.0 rejected
+            ],
+        }, fh)
+    mt_doc = {'names': {'1': 'PlayerOne', '2': 'PlayerTwo'}, 'team': {'1': 0, '2': 1}}
+    hs = sb._compute_hardest_shot(td, match_doc=mt_doc)
+    check(hs is not None and hs['source'] == 'ball3d' and hs['kmh'] == 96.4 and hs['who'] == 'PlayerOne' and hs['within_honesty_gate'],
+          f'score_bridge ball3d hardest shot: {hs}')
+
+env_v9 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=True)
+env_v8 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=False)
+check(env_v9.get('REPLAY_TRAIL') == '1' and 'REPLAY_TRAIL' not in env_v8, 'REPLAY_TRAIL env toggle')
+
+print(f'ok {CHECKS} checks')
