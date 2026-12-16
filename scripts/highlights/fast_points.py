@@ -317,6 +317,7 @@ def first_rally_chain_start(
                     wt_chk = cur_start
                     earl_shots = 0
                     earl_min = cur_start
+                    last_counted = cur_start
                     earl_hops = 0
                     while True:
                         ep = None
@@ -333,7 +334,9 @@ def first_rally_chain_start(
                             break
                         wt_chk = ep[0]
                         if ep[1]:
-                            earl_shots += 1
+                            if last_counted - ep[0] >= 0.40:
+                                earl_shots += 1
+                                last_counted = ep[0]
                             earl_min = ep[0]
                             earl_hops = 0
                         else:

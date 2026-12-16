@@ -313,10 +313,21 @@ def _test_ball_hit_player():
         (25.20, 25.80, True, True, False, 270.0),
     ]
     check(fp.first_rally_chain_start(c0_ah52, 0.0, 31.50, base_serve=3.50) == 14.38, 'c0 walk-back must pass mid-rally srv_shot 23.92 and stop at 14.38')
+    # AH53 c5 toss cluster: overlapping pre-serve tosses (172.27..173.07) right before real serve 173.31 must NOT
+    # trigger the >=2.5 s earlier-rally bypass -> walk-back MUST stop cleanly at real serve 173.31!
+    c5_ah53 = [
+        (172.27, 172.55, False, True, True, 210.0), (172.34, 172.60, False, True, True, 215.0),
+        (172.61, 172.90, False, True, True, 220.0), (172.61, 173.07, False, True, True, 225.0),
+        (173.31, 173.95, False, True, True, 260.0),   # real serve -> MUST stop here!
+        (175.10, 175.85, True, True, False, 290.0),
+        (177.00, 177.80, True, True, False, 270.0),
+        (179.10, 179.95, True, True, False, 280.0),
+    ]
+    check(fp.first_rally_chain_start(c5_ah53, 170.0, 199.97, base_serve=173.31) == 173.31, 'c5 pre-serve toss cluster must stop cleanly at real serve 173.31')
 
 _test_ball_hit_player()
 
-# AH42/AH47/AH50 static checks (zero numpy/cv2 required)
+# AH42/AH47/AH50/AH54 static checks (zero numpy/cv2 required)
 _here = os.path.dirname(os.path.abspath(__file__))
 _mus_src = open(os.path.join(_here, 'music.py')).read()
 check("d['t0'] <= c['serve_t'] <= d['t1']" in _mus_src, 'music.py must sync to serve_t whenever serve lies in [t0, t1]')
@@ -325,7 +336,9 @@ _gfx_src = open(os.path.join(_here, 'gfx.py')).read()
 _ec_body = _gfx_src.split('def end_card(')[1].split('def _fitw(')[0]
 check('shot_title' in _ec_body.split('if shot_bgr is None:')[1].split('return cv2.cvtColor')[0], 'wide end_card must render shot_title/shot_sub even when shot_bgr is None')
 _rnd_src = open(os.path.join(_here, 'render.py')).read()
-check("TALL_FILL" in _rnd_src and "serve_players=" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must support TALL_FILL, serve_players, and .follow.json export')
+check("TALL_FILL" in _rnd_src and "or 'blur'" in _rnd_src and "serve_players=" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must default TALL_FILL=blur and support serve_players + .follow.json export')
+_rp_src = open(os.path.join(_here, 'reel_points.py')).read()
+check("'tallfollow.py'" in _rp_src and "'.follow.json'" in _rp_src, 'reel_points.py must track tallfollow.py mtime and preserve .follow.json sidecars')
 
 print('ok', CHECKS, 'checks')
 

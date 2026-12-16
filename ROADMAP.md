@@ -2731,6 +2731,31 @@ linked and four have an email address.
                                 gates (both Pair A), and Clip 3 (`Set 2 G1`, live-scored) trimmed to `9.8 s` once its real serve
                                 anchored at `92.79` (vs `15–31 s` on the other 5 clips). Awaiting owner watch & sign-off before
                                 any further edits or Modal promotion.
+                         - **Steps AH42–AH54 (`v8d/` borderless A/B, owner framing & slow-mo decisions, and center-tracking tall pan, 15–16 December 2026, `$0` extra API, zero Modal compute):**
+                           1. **Verified on Mac (`v8d/`, `69 GB` free):** `wide.mp4` (`173.17 s`, `186.1 MB`) and `tall.mp4`
+                              (`173.17 s`, `129.8 MB`) synced with 6-tile verified movement/serve stats card via `court.json`
+                              4-corner homography fallback (`score_bridge._load_court_homography`), synced Bounce soundtrack
+                              (`local_finish.infer_music_params`, silent over `0–5.8 s` intro), single-point `c1`, community
+                              end card on both wide and tall, and exact serve timing on `c0` (`14.38`) & `c2` (`80.05`,
+                              `fast_points.first_rally_chain_start` late-crossing & mid-rally `is_serve_shot` guard).
+                           2. **Borderless A/B proof & Owner decisions (16 December 2026):**
+                              - **Tall framing — Option B (`TALL_VIEW=810, TALL_FILL=blur`, darkened blurred ambient bands) is
+                                now the default for fixed back-glass phone mounts.** Measured on Clip 1: `ab-ambient-810.mp4`
+                                kept `89.8%` ball-in-view vs `79.5%` on `ab-fullbleed-608.mp4` (~2x more misses). Full-bleed
+                                9:16 (`TALL_VIEW=608`) stays supported when a camera is mounted on a tripod several meters
+                                behind the back glass.
+                              - **Slow-motion style — Option S2 (post-clip 4K 2x slow-mo replays) ships for `v8e`; Option S1
+                                (inline `0.5x` mid-rally speed-ramp slow-mo inside the live rally with slowed real court audio
+                                and frozen camera, inspired by the Pro Padel League reference reel) is added to the roadmap as
+                                a selectable slow-mo style once the current v8 goal is closed.**
+                           3. **AH54 center-tracking pan upgrade (`tallfollow.py`):** owner review of AH53 `v8d/tall.mp4`
+                              caught that the edge-hugging taut-string planner backed away *opposite* to a flying ball
+                              (`~28.5%` opposite-direction rate) while ignoring `active_player_x` during 70% ball-detector NaN
+                              gaps. Replaced with fused ball + active-player zero-phase center-tracking (`_fuse_ball_players`
+                              + `0.54 s` zero-phase Gaussian peaking at racket impact -> cuts opposite-direction pan ~7x to
+                              `~4%` and keeps the ball in the middle 60% of the frame), plus `ball_x` `own`/quality flight
+                              priority, `y`-edge (`40–1040`) + `<6 f` / `>3000 px/s` teleport cleaning, and `reel_points.py`
+                              `tallfollow.py` mtime invalidation + `.follow.json` retention.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.

@@ -512,7 +512,7 @@ def main(argv=None):
     ap.add_argument('--clock-start', default=None, help='Optional ISO clock start override (defaults to request.json film_start)')
     ap.add_argument('--scale', type=int, default=None, help='Render scale override (defaults to stretches.json scale or 2)')
     ap.add_argument('--tall-view', type=int, default=None, help='Tall crop width in 1080p cols (default 810; 608 = full-bleed 9:16 zero borders)')
-    ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: dark (default) or blur (ambient borderless)')
+    ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: blur (default, ambient borderless) or dark')
     ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
     args = ap.parse_args(argv)
 
