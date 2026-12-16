@@ -230,13 +230,15 @@ def link_60fps_flights(
     max_step_1080=135.0,
     max_miss=7,
     fill_gap=6,
+    allow_loose_seeds=True,
 ):
     """Link per-frame 1920x1080-space ball candidates into smooth parabolic flights (pure Python).
 
     `strict_cands`: list per frame of `(x, y, score, area, in_body)`.
     `loose_cands`: optional list per frame of `(x, y, score, area, in_body)` used to extend strict
-    tracks, fill short occlusions, AND seed clean open-air parabolic arcs (`in_body == 0`, `>= 6` pts,
-    `>= 85 px` travel) so pale backlit lobs and fast motion-blurred drives stay tracked. Pure.
+    tracks, fill short occlusions, and (when `allow_loose_seeds=True`) seed clean open-air parabolic
+    arcs (`in_body == 0`, `>= 6` pts, `>= 85 px` travel). Neural trackers pass `allow_loose_seeds=False`
+    so only confident heatmap peaks seed flights while loose peaks bridge brief occlusions. Pure.
     """
     n = len(strict_cands or [])
     if n < min_len:
@@ -342,6 +344,9 @@ def link_60fps_flights(
             body_mean = sum(float(p[3][4]) for p in tr) / n_pts
             if loose_seeded and body_mean > 0.20:
                 continue
+            # Reject loose-only false arcs high in outer roof trusses / adjacent courts
+            if loose_seeded and max(ys) < 340.0 and (min(xs) < 420.0 or max(xs) > 1500.0):
+                continue
             cx = _fit_poly(ts, xs, 2 if n_pts >= 5 else 1)
             cy = _fit_poly(ts, ys, 2 if n_pts >= 5 else 1)
             res = math.sqrt(sum((_eval_poly(cx, t) - x) ** 2 + (_eval_poly(cy, t) - y) ** 2 for t, x, y in zip(ts, xs, ys)) / n_pts)
@@ -383,7 +388,8 @@ def link_60fps_flights(
             })
 
     _accept_seeds(_collect_seeds(strict_cands, 0, open_air_only=False), loose_seeded=False)
-    _accept_seeds(_collect_seeds(loose, 1, open_air_only=True), loose_seeded=True)
+    if allow_loose_seeds:
+        _accept_seeds(_collect_seeds(loose, 1, open_air_only=True), loose_seeded=True)
 
     # Assign frame ownership (strongest flight wins overlapping frames)
     raw_flights.sort(key=lambda fl: fl['f0'])
@@ -598,8 +604,24 @@ def track_clip_4k(work_dir, clip_id, t0, t1, track_json=None, out_npz=None, net_
     return {'clip_id': clip_id, 'file': out_npz, 'flights': len(flights), 'dropped_body': before_n - len(flights), 'coverage': round(cov, 4)}
 
 
-def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False):
-    """Ensure `match/ball4k/cN.npz` exists and is fresher than `ball_4k.py` for every clip in `pts_doc` ($0 API)."""
+def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False, backend='auto'):
+    """Ensure `match/ball4k/cN.npz` exists for every clip in `pts_doc` ($0 API).
+
+    When `backend` is `'auto'` (default) or `'tracknet'`, prefers the 2-view native-4K neural tracker
+    (`ball_tracknet.ensure_tracknet_for_points` on MPS/CUDA/CPU) and falls back cleanly to classical
+    4K color/motion tracking (`track_clip_4k`) only if PyTorch or weights are unavailable.
+    """
+    bk = str(backend or os.environ.get('BALL_BACKEND', 'auto')).strip().lower()
+    if bk in ('auto', 'tracknet'):
+        try:
+            import ball_tracknet
+            if ball_tracknet.is_available():
+                return ball_tracknet.ensure_tracknet_for_points(work_dir, pts_doc, stretches=stretches, force=force)
+        except Exception as exc:
+            if bk == 'tracknet':
+                raise
+            print(f'ball_4k: TrackNet unavailable ({exc}); falling back to classical 4K tracker', flush=True)
+
     work_dir = os.path.abspath(work_dir)
     match_dir = os.path.join(work_dir, 'match')
     court_f = os.path.join(work_dir, 'court.json')
@@ -631,10 +653,11 @@ def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Run native 4K 60 fps full-court ball tracking for selected highlight clips.')
+    ap = argparse.ArgumentParser(description='Run native 4K full-court ball tracking for selected highlight clips.')
     ap.add_argument('--work', required=True, help='Work directory containing clean4k.mp4 and match/')
     ap.add_argument('--clips', default='', help='Optional comma-separated clip IDs (e.g. c0,c3); default: all clips in points.json')
     ap.add_argument('--force', action='store_true', help='Recompute existing match/ball4k/cN.npz files')
+    ap.add_argument('--backend', default='auto', choices=('auto', 'tracknet', 'cv4k'), help='Ball tracker backend (default: auto -> 2-view 4K TrackNet on MPS)')
     args = ap.parse_args(argv)
     work_dir = os.path.abspath(args.work)
     match_dir = os.path.join(work_dir, 'match')
@@ -644,7 +667,7 @@ def main(argv=None):
     wanted = {x.strip() for x in args.clips.split(',') if x.strip()}
     if wanted:
         pts = {'points': [p for p in (pts.get('points') or []) if isinstance(p, dict) and p.get('id') in wanted]}
-    res = ensure_ball4k_for_points(work_dir, pts, stretches=stretches, force=args.force)
+    res = ensure_ball4k_for_points(work_dir, pts, stretches=stretches, force=args.force, backend=args.backend)
     print('BALL4K_DONE', json.dumps(res), flush=True)
     return 0
 

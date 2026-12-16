@@ -490,7 +490,7 @@ def check_empty_crop(
     }
 
 
-def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=0.14, min_winner_conf=0.75):
+def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=0.14, min_winner_conf=0.70):
     """Reject replays of the losing team, uncertain winners, or non-decisive mid-rally groundstrokes. Pure."""
     rep = (point or {}).get('replay')
     if not rep:

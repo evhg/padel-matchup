@@ -1,0 +1,719 @@
+"""2-View Native 4K Neural Ball Tracker (TrackNet / BallTrackerNet on MPS/CUDA/CPU).
+
+Standing Order 12: real 4K pixels only — never shrinks the far court to 1080p before cropping.
+For each selected reel clip (~20–25 s, ~150 s total across 6 clips), this module:
+  1. Uses a single native-4K FFmpeg filtergraph to emit TWO synchronized 640x360 views stacked vertically
+     (`640x720` bgr24 stream — 18x less pipe traffic than raw 4K, zero aspect-ratio distortion):
+       - View 1 (Full court): full 3840x2160 -> 640x360 (catches near-court drives, deep corners,
+         racket-adjacent blurred balls, and high lobs).
+       - View 2 (Unshrunk 4K Far-Court Crop): exact 16:9 crop of the native 4K far half + net + lob sky
+         derived from `court.json` (~2.0x linear / 4.0x area pixel magnification on the far net, solving
+         sunlit far-net volleys against white back glass).
+  2. Runs pretrained 3-frame temporal `BallTrackerNet` (TrackNet V1 tennis ball weights, MIT license,
+     10.7M params, 9-channel BGR input `(f, f-dt, f-2*dt)`) in batched inference on Apple Silicon MPS
+     (or CUDA/CPU), ~60–90 s total for 6 clips vs ~19 min for classical CPU color-blob tracking.
+  3. Extracts ALL Gaussian heatmap connected components (never dropping elongated motion streaks or
+     multi-blob frames as HoughCircles does):
+       - Strict candidates (`hm >= 127`) seed parabolic flights.
+       - Loose candidates (`40 <= hm < 127`) extend/bridge flights without seeding roof-truss noise.
+  4. Maps View 1 + View 2 detections into 1920x1080 design space, fuses overlapping detections (boosting
+     2-view confirmations), filters out-of-court zones and static clusters (`ball_clean`), links clean
+     parabolic flights (`ball_4k.link_60fps_flights(..., allow_loose_seeds=False)`), filters body-stuck
+     false flights (`ball_4k.filter_flights_against_boxes`), and writes atomic drop-in
+     `match/ball4k/<clip_id>.npz` (`source='tracknet_4k_2view'`).
+
+Pure stdlib at import time (CI tests run without torch/cv2/numpy).
+usage: python3 ball_tracknet.py --work <work_dir> [--clips c0,c1,...] [--force] [--batch-size 16]
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import ball_4k
+import ball_clean
+
+W_DESIGN, H_DESIGN = 1920.0, 1080.0
+TN_W, TN_H = 640, 360
+
+DEFAULT_WEIGHTS_PATH = os.path.expanduser('~/kicksmash-local/models/tracknet_tennis.pt')
+# MIT-licensed PyTorch TrackNet V1 tennis weights (yastrebksv/TrackNet 10.7M BallTrackerNet).
+WEIGHT_MIRRORS = (
+    (
+        'https://huggingface.co/kjfk/tracknet-tennis-ball-mirror/resolve/main/tracknet_tennis.pt',
+        'c735bc1a1b13a35f179c6492f778ef4ebb9bffd512a96f4d970b32e076653076',
+    ),
+    (
+        'https://huggingface.co/vishnushenoy09/tracknet-v1-tennis/resolve/main/model_best.pt',
+        None,
+    ),
+)
+MIN_WEIGHTS_BYTES = 30_000_000
+
+
+def verify_sha256(path, expected_hex):
+    """Return True if `path` matches `expected_hex` (case-insensitive) or `expected_hex` is None. Pure."""
+    if not expected_hex:
+        return True
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower() == str(expected_hex).lower()
+
+
+def resolve_weights_path(weights_path=None):
+    """Resolve local path for cached TrackNet weights. Pure."""
+    if weights_path:
+        return os.path.abspath(os.path.expanduser(str(weights_path)))
+    env_p = os.environ.get('TRACKNET_WEIGHTS', '').strip()
+    if env_p:
+        return os.path.abspath(os.path.expanduser(env_p))
+    return DEFAULT_WEIGHTS_PATH
+
+
+def ensure_weights(weights_path=None, timeout_s=120):
+    """Ensure pretrained TrackNet weights exist locally (cached once on disk; never redownloaded)."""
+    dst = resolve_weights_path(weights_path)
+    if os.path.isfile(dst) and os.path.getsize(dst) >= MIN_WEIGHTS_BYTES:
+        return dst
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + '.tmp'
+    last_err = None
+    for url, expected_sha in WEIGHT_MIRRORS:
+        try:
+            print(f'ball_tracknet: downloading weights -> {dst} from {url}', flush=True)
+            req = urllib.request.Request(url, headers={'User-Agent': 'kicksmash-ball-tracknet/1.0'})
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp, open(tmp, 'wb') as out_fh:
+                while True:
+                    buf = resp.read(1024 * 1024)
+                    if not buf:
+                        break
+                    out_fh.write(buf)
+            size = os.path.getsize(tmp)
+            if size < MIN_WEIGHTS_BYTES:
+                raise RuntimeError(f'downloaded file too small ({size} bytes)')
+            if expected_sha and not verify_sha256(tmp, expected_sha):
+                raise RuntimeError(f'SHA-256 mismatch for {url}')
+            os.replace(tmp, dst)
+            print(f'ball_tracknet: weights ready ({size / (1024 * 1024):.1f} MB)', flush=True)
+            return dst
+        except Exception as exc:
+            last_err = exc
+            try:
+                if os.path.isfile(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            print(f'ball_tracknet: mirror failed ({url}): {exc}', flush=True)
+    raise RuntimeError(f'failed to download TrackNet weights to {dst}: {last_err}')
+
+
+def is_available(weights_path=None, allow_download=True):
+    """Return True if PyTorch + OpenCV + NumPy are importable and weights are cached or downloadable."""
+    if os.environ.get('BALL_BACKEND', '').strip().lower() in ('cv4k', 'classical', 'blob'):
+        return False
+    try:
+        import cv2  # noqa: F401
+        import numpy  # noqa: F401
+        import torch  # noqa: F401
+    except Exception:
+        return False
+    dst = resolve_weights_path(weights_path)
+    if os.path.isfile(dst) and os.path.getsize(dst) >= MIN_WEIGHTS_BYTES:
+        return True
+    return bool(allow_download)
+
+
+def compute_far_crop_box(court, src_w, src_h):
+    """Compute an exact 16:9 native-4K far-court crop box from `court.json` (Standing Order 12).
+
+    Returns dict with:
+      - `px`: `(x, y, w, h)` integer pixels in source `src_w x src_h` (even dimensions, inside bounds)
+      - `design`: `(x0, y0, x1, y1)` exact float rectangle in 1920x1080 design coordinates
+      - `mag`: linear pixel magnification relative to full-court view (typically ~1.8–2.0x)
+    Pure.
+    """
+    c = court or {}
+    far_l = float(c.get('FAR_L0', 555.0))
+    far_r = float(c.get('FAR_R0', 1365.0))
+    far_top = float(c.get('FAR_TOP_Y', 310.0))
+    net_y = float(c.get('NET_FOOT_Y', 574.0))
+
+    cx = 0.5 * (far_l + far_r)
+    span_x = max(400.0, far_r - far_l)
+    w_des = max(920.0, min(1280.0, span_x + 280.0))
+    h_des = w_des * (9.0 / 16.0)
+
+    x0 = max(0.0, min(W_DESIGN - w_des, cx - 0.5 * w_des))
+    x1 = x0 + w_des
+    # Cover far lob sky above far glass down to below the net foot (mid-court volleys)
+    y1 = min(H_DESIGN, max(net_y + 115.0, far_top + h_des - 110.0))
+    y0 = max(0.0, y1 - h_des)
+    y1 = min(H_DESIGN, y0 + h_des)
+
+    sx = float(src_w) / W_DESIGN
+    sy = float(src_h) / H_DESIGN
+    pw = max(64, int(round((x1 - x0) * sx)) & ~1)
+    ph = max(36, int(round((y1 - y0) * sy)) & ~1)
+    pw = min(pw, int(src_w) & ~1)
+    ph = min(ph, int(src_h) & ~1)
+    px = max(0, min(int(src_w) - pw, int(round(x0 * sx)) & ~1))
+    py = max(0, min(int(src_h) - ph, int(round(y0 * sy)) & ~1))
+
+    dx0 = px / sx
+    dy0 = py / sy
+    dx1 = (px + pw) / sx
+    dy1 = (py + ph) / sy
+    return {
+        'px': (px, py, pw, ph),
+        'design': (round(dx0, 3), round(dy0, 3), round(dx1, 3), round(dy1, 3)),
+        'mag': round(W_DESIGN / max(1.0, dx1 - dx0), 2),
+    }
+
+
+def crop_pt_to_design(x_hm, y_hm, design_box, hm_w=TN_W, hm_h=TN_H):
+    """Map a `(x_hm, y_hm)` point in a `640x360` TrackNet heatmap back into `1920x1080` design space. Pure."""
+    x0, y0, x1, y1 = design_box
+    xd = float(x0) + (float(x_hm) / float(hm_w)) * (float(x1) - float(x0))
+    yd = float(y0) + (float(y_hm) / float(hm_h)) * (float(y1) - float(y0))
+    return xd, yd
+
+
+def in_playable_zone(x, y, court=None):
+    """Return True if `(x, y)` in 1920x1080 design space lies inside the court + lob sky envelope.
+
+    Rejects adjacent-court balls and ceiling/roof trusses outside the upper side boundaries while
+    preserving all near-court corners (`x in [0, 1920]` for `y >= net_y - 50`) and high lobs. Pure.
+    """
+    c = court or {}
+    far_l = float(c.get('FAR_L0', 555.0))
+    far_r = float(c.get('FAR_R0', 1365.0))
+    net_y = float(c.get('NET_FOOT_Y', 574.0))
+    if y < 14.0 or y > H_DESIGN - 4.0 or x < 2.0 or x > W_DESIGN - 2.0:
+        return False
+    if y >= net_y - 50.0:
+        return True
+    # Above the net line, taper allowed horizontal envelope smoothly from full width at net_y - 50
+    # to [far_l - 280, far_r + 280] near the top of the frame (keeps side-glass lobs, drops side roofs/courts).
+    frac = max(0.0, min(1.0, (net_y - 50.0 - y) / max(100.0, net_y - 120.0)))
+    x_min = max(0.0, (far_l - 280.0) * frac)
+    x_max = min(W_DESIGN, W_DESIGN - (W_DESIGN - (far_r + 280.0)) * frac)
+    return x_min <= x <= x_max
+
+
+def fuse_view_candidates(v1_cands, v2_cands, court=None, merge_dist_px=24.0, max_per_frame=10):
+    """Fuse View 1 (full-court) and View 2 (4K far-crop) candidates for a single frame in 1920x1080 space.
+
+    Each candidate is `(x, y, score, area, in_body)`.
+    - Filters both views with `in_playable_zone`.
+    - When View 1 and View 2 agree within `merge_dist_px`, merges them using the higher-precision
+      View 2 coordinate and boosts score by `1.25x` (dual-view confirmation!).
+    - Keeps unique View 2 far-court detections (e.g. far-net volleys missed in View 1) AND unique
+      View 1 near/corner/lob detections.
+    Pure.
+    """
+    v1 = [c for c in (v1_cands or []) if in_playable_zone(c[0], c[1], court)]
+    v2 = [c for c in (v2_cands or []) if in_playable_zone(c[0], c[1], court)]
+    used_v1 = set()
+    fused = []
+    for c2 in v2:
+        best_i = None
+        best_d = float(merge_dist_px)
+        for i, c1 in enumerate(v1):
+            if i in used_v1:
+                continue
+            d = math.hypot(float(c2[0]) - float(c1[0]), float(c2[1]) - float(c1[1]))
+            if d <= best_d:
+                best_d = d
+                best_i = i
+        if best_i is not None:
+            used_v1.add(best_i)
+            c1 = v1[best_i]
+            sc = max(float(c2[2]), float(c1[2])) * 1.25
+            fused.append((float(c2[0]), float(c2[1]), sc, float(c2[3]), 0.0))
+        else:
+            fused.append((float(c2[0]), float(c2[1]), float(c2[2]), float(c2[3]), 0.0))
+    for i, c1 in enumerate(v1):
+        if i not in used_v1:
+            fused.append((float(c1[0]), float(c1[1]), float(c1[2]), float(c1[3]), 0.0))
+    fused.sort(key=lambda c: -float(c[2]))
+    return fused[: int(max_per_frame)]
+
+
+def build_2view_filtergraph(far_crop_px, sample_step=2):
+    """Build FFmpeg `-filter_complex` string emitting `640x720` (View 1 stacked above View 2). Pure."""
+    px, py, pw, ph = far_crop_px
+    step_prefix = f'framestep={int(sample_step)},' if int(sample_step) > 1 else ''
+    return (
+        f'[0:v]{step_prefix}split=2[v1][v2];'
+        f'[v1]scale={TN_W}:{TN_H}:flags=area[s1];'
+        f'[v2]crop={pw}:{ph}:{px}:{py},scale={TN_W}:{TN_H}:flags=area[s2];'
+        f'[s1][s2]vstack=inputs=2[out]'
+    )
+
+
+def _build_tracknet_model(out_channels=256):
+    """Instantiate exact `yastrebksv/TrackNet` `BallTrackerNet` (10.7M params, Conv->ReLU->BN)."""
+    import torch.nn as nn
+
+    class ConvBlock(nn.Module):
+        def __init__(self, in_channels, out_channels, kernel_size=3, pad=1, stride=1, bias=True):
+            super().__init__()
+            self.block = nn.Sequential(
+                nn.Conv2d(in_channels, out_channels, kernel_size, stride=stride, padding=pad, bias=bias),
+                nn.ReLU(),
+                nn.BatchNorm2d(out_channels),
+            )
+
+        def forward(self, x):
+            return self.block(x)
+
+    class BallTrackerNet(nn.Module):
+        def __init__(self, out_ch=256):
+            super().__init__()
+            self.out_channels = out_ch
+            self.conv1 = ConvBlock(9, 64)
+            self.conv2 = ConvBlock(64, 64)
+            self.pool1 = nn.MaxPool2d(2, 2)
+            self.conv3 = ConvBlock(64, 128)
+            self.conv4 = ConvBlock(128, 128)
+            self.pool2 = nn.MaxPool2d(2, 2)
+            self.conv5 = ConvBlock(128, 256)
+            self.conv6 = ConvBlock(256, 256)
+            self.conv7 = ConvBlock(256, 256)
+            self.pool3 = nn.MaxPool2d(2, 2)
+            self.conv8 = ConvBlock(256, 512)
+            self.conv9 = ConvBlock(512, 512)
+            self.conv10 = ConvBlock(512, 512)
+            self.ups1 = nn.Upsample(scale_factor=2)
+            self.conv11 = ConvBlock(512, 256)
+            self.conv12 = ConvBlock(256, 256)
+            self.conv13 = ConvBlock(256, 256)
+            self.ups2 = nn.Upsample(scale_factor=2)
+            self.conv14 = ConvBlock(256, 128)
+            self.conv15 = ConvBlock(128, 128)
+            self.ups3 = nn.Upsample(scale_factor=2)
+            self.conv16 = ConvBlock(128, 64)
+            self.conv17 = ConvBlock(64, 64)
+            self.conv18 = ConvBlock(64, self.out_channels)
+            self.softmax = nn.Softmax(dim=1)
+
+        def forward(self, x):
+            bs = x.size(0)
+            x = self.pool1(self.conv2(self.conv1(x)))
+            x = self.pool2(self.conv4(self.conv3(x)))
+            x = self.pool3(self.conv7(self.conv6(self.conv5(x))))
+            x = self.conv10(self.conv9(self.conv8(x)))
+            x = self.conv13(self.conv12(self.conv11(self.ups1(x))))
+            x = self.conv15(self.conv14(self.ups2(x)))
+            x = self.conv18(self.conv17(self.conv16(self.ups3(x))))
+            return x.reshape(bs, self.out_channels, -1)
+
+    return BallTrackerNet(out_ch=out_channels)
+
+
+def _select_device(requested='auto'):
+    import torch
+
+    req = str(requested or 'auto').strip().lower()
+    if req != 'auto':
+        return torch.device(req)
+    if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():
+        return torch.device('mps')
+    if torch.cuda.is_available():
+        return torch.device('cuda')
+    return torch.device('cpu')
+
+
+def load_tracknet_model(weights_path=None, device='auto'):
+    """Load pretrained `BallTrackerNet` onto MPS/CUDA/CPU in eval mode."""
+    import torch
+
+    wpath = ensure_weights(weights_path)
+    dev = _select_device(device)
+    model = _build_tracknet_model(out_channels=256)
+    try:
+        sd = torch.load(wpath, map_location='cpu', weights_only=True)
+    except Exception:
+        sd = torch.load(wpath, map_location='cpu', weights_only=False)
+    if isinstance(sd, dict):
+        if 'state_dict' in sd and isinstance(sd['state_dict'], dict):
+            sd = sd['state_dict']
+        elif 'model_state_dict' in sd and isinstance(sd['model_state_dict'], dict):
+            sd = sd['model_state_dict']
+    model.load_state_dict(sd, strict=True)
+    model = model.to(dev)
+    model.eval()
+    return model, dev
+
+
+def _heatmap_to_candidates(hm_u8, design_box, strict_thr=127, loose_thr=40, max_cands=8):
+    """Extract `(strict, loose)` candidate lists in 1920x1080 design space from a `360x640` uint8 heatmap."""
+    import cv2
+    import numpy as np
+
+    # Binary-trained checkpoints output 0/1; scale cleanly to 0/255 if so.
+    hmax = int(hm_u8.max())
+    if hmax == 0:
+        return [], []
+    if hmax == 1:
+        hm_u8 = (hm_u8 * 255).astype(np.uint8)
+
+    sx_area = ((design_box[2] - design_box[0]) / float(TN_W)) * ((design_box[3] - design_box[1]) / float(TN_H))
+
+    def _extract_cc(mask, cap):
+        nc, lab, st, _ = cv2.connectedComponentsWithStats(mask, 8)
+        out = []
+        if nc <= 1:
+            return out
+        for j in range(1, nc):
+            x, y, w, h, area = st[j]
+            if area < 2 or area > 1200 or max(w, h) > 64:
+                continue
+            sub = hm_u8[y:y + h, x:x + w].astype(np.float32) * (lab[y:y + h, x:x + w] == j)
+            wsum = float(sub.sum())
+            if wsum <= 0.0:
+                continue
+            pk = float(sub.max())
+            cx = x + float((sub.sum(0) * np.arange(w, dtype=np.float32)).sum() / wsum)
+            cy = y + float((sub.sum(1) * np.arange(h, dtype=np.float32)).sum() / wsum)
+            xd, yd = crop_pt_to_design(cx, cy, design_box)
+            # Scale score to ~0..100 for compatibility with link_60fps_flights
+            sc = pk * 0.4
+            out.append((xd, yd, sc, max(2.0, float(area) * sx_area), 0.0))
+        out.sort(key=lambda c: -c[2])
+        return out[:cap]
+
+    strict_m = (hm_u8 >= int(strict_thr)).astype(np.uint8)
+    strict_c = _extract_cc(strict_m, max_cands)
+    loose_m = ((hm_u8 >= int(loose_thr)) & (hm_u8 < int(strict_thr))).astype(np.uint8)
+    loose_c = _extract_cc(loose_m, max_cands)
+    return strict_c, loose_c
+
+
+def _run_tracknet_stream(video_path, t0, dur, src_w, src_h, src_fps, far_crop, model, device, batch_size=16, full_60fps=False):
+    """Stream 2-view 4K frames through FFmpeg and run batched TrackNet inference on MPS/CUDA/CPU."""
+    import numpy as np
+    import torch
+
+    sample_step = 1 if (full_60fps or float(src_fps) <= 35.0) else 2
+    eff_fps = float(src_fps) / float(sample_step)
+    temporal_dt = 2 if (full_60fps and float(src_fps) > 45.0) else 1
+
+    fg = build_2view_filtergraph(far_crop['px'], sample_step=sample_step)
+    cmd = [
+        'ffmpeg', '-v', 'error', '-nostdin',
+        '-ss', f'{max(0.0, float(t0)):.3f}',
+        '-t', f'{float(dur):.3f}',
+        '-i', str(video_path),
+        '-filter_complex', fg,
+        '-map', '[out]',
+        '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-',
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    frame_bytes = TN_W * (TN_H * 2) * 3
+
+    v1_frames = []
+    v2_frames = []
+    try:
+        while True:
+            raw = proc.stdout.read(frame_bytes)
+            if len(raw) < frame_bytes:
+                break
+            im = np.frombuffer(raw, np.uint8).reshape(TN_H * 2, TN_W, 3)
+            v1_frames.append(im[:TN_H].copy())
+            v2_frames.append(im[TN_H:].copy())
+    finally:
+        proc.stdout.close()
+        proc.wait()
+
+    n = len(v1_frames)
+    if n == 0:
+        return (), eff_fps, {'n_frames': 0, 'v1_hits': 0, 'v2_hits': 0, 'hm_max': 0}
+
+    full_box = (0.0, 0.0, W_DESIGN, H_DESIGN)
+    far_box = far_crop['design']
+
+    def _infer_view(frames_list, design_box):
+        strict_out = [[] for _ in range(n)]
+        loose_out = [[] for _ in range(n)]
+        hits = 0
+        hm_max_seen = 0
+        bs = max(1, int(batch_size))
+        # Pre-allocate batch buffer (B, 9, 360, 640) float32
+        with torch.inference_mode():
+            for start in range(0, n, bs):
+                end = min(n, start + bs)
+                b_len = end - start
+                arr = np.empty((b_len, 9, TN_H, TN_W), dtype=np.float32)
+                for j, idx in enumerate(range(start, end)):
+                    f0 = frames_list[idx]
+                    f1 = frames_list[max(0, idx - temporal_dt)]
+                    f2 = frames_list[max(0, idx - 2 * temporal_dt)]
+                    # TrackNet channel order: [cur_B, cur_G, cur_R, prev_B, prev_G, prev_R, preprev_B, preprev_G, preprev_R]
+                    arr[j, 0:3] = f0.transpose(2, 0, 1) * (1.0 / 255.0)
+                    arr[j, 3:6] = f1.transpose(2, 0, 1) * (1.0 / 255.0)
+                    arr[j, 6:9] = f2.transpose(2, 0, 1) * (1.0 / 255.0)
+                inp = torch.from_numpy(arr).to(device)
+                logits = model(inp)
+                preds = logits.argmax(dim=1).detach().cpu().numpy()
+                for j, idx in enumerate(range(start, end)):
+                    hm = preds[j].reshape(TN_H, TN_W).astype(np.uint8)
+                    m_v = int(hm.max())
+                    if m_v > hm_max_seen:
+                        hm_max_seen = m_v
+                    sc, lc = _heatmap_to_candidates(hm, design_box)
+                    if sc:
+                        hits += 1
+                    strict_out[idx] = sc
+                    loose_out[idx] = lc
+        return strict_out, loose_out, hits, hm_max_seen
+
+    v1_s, v1_l, v1_hits, v1_max = _infer_view(v1_frames, full_box)
+    v2_s, v2_l, v2_hits, v2_max = _infer_view(v2_frames, far_box)
+    return (v1_s, v1_l, v2_s, v2_l), eff_fps, {
+        'n_frames': n,
+        'v1_hits': v1_hits,
+        'v2_hits': v2_hits,
+        'hm_max': max(v1_max, v2_max),
+    }
+
+
+def track_clip_tracknet(
+    work_dir,
+    clip_id,
+    t0,
+    t1,
+    model,
+    device,
+    court=None,
+    track_json=None,
+    out_npz=None,
+    batch_size=16,
+    full_60fps=False,
+):
+    """Run 2-view native-4K TrackNet ball tracking for one clip and save `match/ball4k/<clip_id>.npz`."""
+    import numpy as np
+    from closeup import track_at
+
+    t_start = time.time()
+    work_dir = os.path.abspath(work_dir)
+    match_dir = os.path.join(work_dir, 'match')
+    if out_npz is None:
+        out_dir = os.path.join(match_dir, 'ball4k')
+        os.makedirs(out_dir, exist_ok=True)
+        out_npz = os.path.join(out_dir, f'{clip_id}.npz')
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(out_npz)), exist_ok=True)
+
+    src = ball_4k.resolve_hires_source(work_dir, t0, t1)
+    src_w, src_h, src_fps = ball_4k._probe_video(src['file'])
+    dur = max(0.5, float(t1) - float(t0))
+    far_crop = compute_far_crop_box(court, src_w, src_h)
+
+    views_out, eff_fps, stats = _run_tracknet_stream(
+        src['file'], float(t0) - src['shift'], dur,
+        src_w, src_h, src_fps, far_crop, model, device,
+        batch_size=batch_size, full_60fps=full_60fps,
+    )
+    if not views_out:
+        raise RuntimeError(f'ball_tracknet: zero frames decoded for {clip_id} from {src["file"]}')
+    v1_s, v1_l, v2_s, v2_l = views_out
+    n_frames = len(v1_s)
+
+    strict_fused = [fuse_view_candidates(v1_s[i], v2_s[i], court=court) for i in range(n_frames)]
+    loose_fused = [fuse_view_candidates(v1_l[i], v2_l[i], court=court) for i in range(n_frames)]
+
+    # Suppress any static false positives (e.g. a bright shoe/ball on the ground or background logo)
+    min_f_static = 6 if eff_fps <= 35.0 else 10
+    min_span_static = 12 if eff_fps <= 35.0 else 20
+    strict_clean, _ = ball_clean.suppress_static_clusters(
+        strict_fused, radius_px=8.0, min_frames=min_f_static, min_span_frames=min_span_static
+    )
+    loose_clean, _ = ball_clean.suppress_static_clusters(
+        loose_fused, radius_px=8.0, min_frames=min_f_static, min_span_frames=min_span_static
+    )
+
+    # Link parabolic flights from neural strict seeds ONLY (loose used only to bridge/extend -> zero roof noise!)
+    if eff_fps <= 35.0:
+        flights = ball_4k.link_60fps_flights(
+            strict_clean, loose_clean, fps=eff_fps,
+            min_len=4, max_step_1080=140.0, max_miss=4, fill_gap=4,
+            allow_loose_seeds=False,
+        )
+    else:
+        flights = ball_4k.link_60fps_flights(
+            strict_clean, loose_clean, fps=eff_fps,
+            min_len=5, max_step_1080=135.0, max_miss=7, fill_gap=6,
+            allow_loose_seeds=False,
+        )
+
+    # Filter player-box-interior false flights (preserving fast real shots & clean open-air exits)
+    trf = track_json or os.path.join(match_dir, 'tracks', f'{clip_id}.json')
+    before_n = len(flights)
+    if os.path.isfile(trf):
+        tr = json.load(open(trf))
+        tr_t0 = float(tr.get('t0') or 0.0)
+        tr_fps = float(tr.get('fps') or (30000.0 / 1001.0))
+        nf_tr = int(math.ceil(dur * tr_fps)) + 2
+        off = int(round((float(t0) - tr_t0) * tr_fps))
+        frames_tr = [track_at(tr, q + off) for q in range(nf_tr)]
+        flights = ball_4k.filter_flights_against_boxes(
+            flights, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
+            min_open_air_pts=(3 if eff_fps <= 35.0 else 4),
+            min_open_air_travel=100.0,
+        )
+
+    path = np.full((n_frames, 3), np.nan, np.float32)
+    for fl in sorted(flights, key=lambda f: f.get('own', 0)):
+        for pt in fl.get('pts') or []:
+            fk = int(pt[0])
+            if 0 <= fk < n_frames:
+                path[fk] = [float(pt[1]), float(pt[2]), float(pt[3])]
+
+    tmp_npz = out_npz + '.tmp.npz'
+    np.savez_compressed(
+        tmp_npz,
+        t0=float(t0),
+        fps=float(eff_fps),
+        path=path,
+        flights=json.dumps(flights),
+        source='tracknet_4k_2view' if src['hires'] else 'tracknet_proxy_2view',
+    )
+    os.replace(tmp_npz, out_npz)
+    cov = float(np.isfinite(path[:, 0]).mean()) if n_frames > 0 else 0.0
+    dt_s = round(time.time() - t_start, 1)
+    print(
+        f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, far_mag={far_crop['mag']}x, {device}, {dt_s}s): "
+        f"v1={stats['v1_hits']}/{n_frames}f v2={stats['v2_hits']}/{n_frames}f hm_max={stats['hm_max']} "
+        f"flights={len(flights)}/{before_n} cov={cov:.1%}",
+        flush=True,
+    )
+    return {
+        'clip_id': clip_id,
+        'file': out_npz,
+        'backend': 'tracknet_4k_2view',
+        'flights': len(flights),
+        'dropped_body': before_n - len(flights),
+        'coverage': round(cov, 4),
+        'v1_hits': stats['v1_hits'],
+        'v2_hits': stats['v2_hits'],
+        'n_frames': n_frames,
+        'hm_max': stats['hm_max'],
+        'elapsed_s': dt_s,
+    }
+
+
+def _cached_is_tracknet(npz_path):
+    try:
+        import numpy as np
+
+        d = np.load(npz_path, allow_pickle=True)
+        src = str(d['source'].item() if d['source'].ndim == 0 else d['source']) if 'source' in d else ''
+        return src.startswith('tracknet_')
+    except Exception:
+        return False
+
+
+def ensure_tracknet_for_points(
+    work_dir,
+    pts_doc,
+    stretches=None,
+    force=False,
+    weights_path=None,
+    device='auto',
+    batch_size=16,
+    full_60fps=False,
+):
+    """Ensure `match/ball4k/cN.npz` exists with 2-view 4K TrackNet tracks for every clip in `pts_doc`."""
+    work_dir = os.path.abspath(work_dir)
+    match_dir = os.path.join(work_dir, 'match')
+    court_f = os.path.join(work_dir, 'court.json')
+    court = json.load(open(court_f)) if os.path.isfile(court_f) else {}
+    code_mtime = max(
+        os.path.getmtime(os.path.abspath(__file__)),
+        os.path.getmtime(os.path.abspath(ball_4k.__file__)),
+    )
+
+    todo = []
+    results = []
+    for p in (pts_doc or {}).get('points') or []:
+        if not isinstance(p, dict) or 'id' not in p:
+            continue
+        cid = str(p['id'])
+        out_npz = os.path.join(match_dir, 'ball4k', f'{cid}.npz')
+        if (
+            not force
+            and os.path.isfile(out_npz)
+            and os.path.getmtime(out_npz) >= code_mtime
+            and _cached_is_tracknet(out_npz)
+        ):
+            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': 'tracknet_4k_2view'})
+            continue
+        idx = int(cid[1:]) if cid[1:].isdigit() else None
+        if stretches and idx is not None and 0 <= idx < len(stretches):
+            a, b = float(stretches[idx][0]), float(stretches[idx][1])
+        else:
+            a = max(0.0, float(p.get('start_t') or p.get('serve_t') or 0.0) - 1.0)
+            b = float(p.get('end') or p.get('dead_t') or a + 20.0) + 1.0
+        todo.append((cid, a, b, p.get('track'), out_npz))
+
+    if not todo:
+        return results
+
+    model, dev = load_tracknet_model(weights_path=weights_path, device=device)
+    for cid, a, b, trk, out_npz in todo:
+        res = track_clip_tracknet(
+            work_dir, cid, a, b, model, dev,
+            court=court, track_json=trk, out_npz=out_npz,
+            batch_size=batch_size, full_60fps=full_60fps,
+        )
+        results.append(res)
+    return results
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Run 2-view native-4K TrackNet ball tracking on MPS/CUDA/CPU.')
+    ap.add_argument('--work', required=True, help='Work directory containing clean4k.mp4, court.json, and match/')
+    ap.add_argument('--clips', default='', help='Optional comma-separated clip IDs (e.g. c0,c4); default: all clips in points.json')
+    ap.add_argument('--force', action='store_true', help='Recompute existing match/ball4k/cN.npz files')
+    ap.add_argument('--weights', default=None, help='Path to TrackNet .pt weights (default ~/kicksmash-local/models/tracknet_tennis.pt)')
+    ap.add_argument('--device', default='auto', help='PyTorch device: auto (prefers mps), mps, cuda, or cpu')
+    ap.add_argument('--batch-size', type=int, default=16, help='Batch size for TrackNet forward pass (default 16)')
+    ap.add_argument('--full-60fps', action='store_true', help='Infer all 60 fps frames (dt=2 stride) instead of native 30 fps')
+    args = ap.parse_args(argv)
+
+    work_dir = os.path.abspath(args.work)
+    match_dir = os.path.join(work_dir, 'match')
+    pts = json.load(open(os.path.join(match_dir, 'points.json')))
+    st_f = os.path.join(match_dir, 'stretches.json')
+    stretches = (json.load(open(st_f)).get('stretches') or []) if os.path.isfile(st_f) else []
+    wanted = {x.strip() for x in args.clips.split(',') if x.strip()}
+    if wanted:
+        pts = {'points': [p for p in (pts.get('points') or []) if isinstance(p, dict) and p.get('id') in wanted]}
+
+    t0_all = time.time()
+    res = ensure_tracknet_for_points(
+        work_dir, pts, stretches=stretches, force=args.force,
+        weights_path=args.weights, device=args.device,
+        batch_size=args.batch_size, full_60fps=args.full_60fps,
+    )
+    print('BALL_TRACKNET_DONE', json.dumps({'elapsed_s': round(time.time() - t0_all, 1), 'clips': res}), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
