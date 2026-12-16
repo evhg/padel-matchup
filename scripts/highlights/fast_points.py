@@ -115,7 +115,8 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
     fl = fl.item() if fl.ndim == 0 else list(fl)
     if isinstance(fl, str): fl = json.loads(fl)
     fl = [f if isinstance(f, dict) else f.item() for f in fl]
-    return sorted((t0 + f['f0'] / fps, t0 + f['f1'] / fps) for f in fl if f.get('travel', 0) >= travel)
+    fps_f = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else float(fps)
+    return sorted((t0 + f['f0'] / fps_f, t0 + f['f1'] / fps_f) for f in fl if f.get('travel', 0) >= travel)
 
 
 def effective_net_y(court_net_y, flight_ys=None, near_feet_ys=None, far_top_y=None):

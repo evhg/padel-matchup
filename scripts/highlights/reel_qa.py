@@ -407,7 +407,7 @@ def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=
     failures = []
     who = rep.get('who')
     t_rep = rep.get('t')
-    won = point.get('won')
+    won = point.get('won') if point.get('won') in (0, 1) else point.get('engine_won')
     won_conf = point.get('won_confidence')
     who_team = (team_of or {}).get(int(who)) if who is not None else None
     if won in (0, 1) and who_team is not None and int(who_team) != int(won):
