@@ -119,22 +119,25 @@ def ball_spans(path, t0, fps=30000 / 1001, travel=100):
 
 
 def effective_net_y(court_net_y, flight_ys=None, near_feet_ys=None, far_top_y=None):
-    """Refine `court.json` `NET_FOOT_Y` when cross-court ball flights or near-player volley feet prove it sits too low.
+    """Refine `court.json` `NET_FOOT_Y` when genuine cross-court ball flights prove it sits too low.
 
-    On a back-glass padel camera the far half is compressed ~3:1 relative to the near half, so clean cross-court
-    ball flights (`|y_end - y_start| >= 60 px`, `body <= 0.70`, `travel >= 140 px`) centre at
-    `0.72 * min(y0, y1) + 0.28 * max(y0, y1)` right on the physical net base (~576 on v8d vs court.json 632).
-    When `court.json` is already accurate (within 18 px), `court_net_y` is returned untouched. Pure."""
+    Filters to pairs spanning both halves (`min(y) <= cny - 100` and `max(y) >= cny - 35`, rejecting far-only
+    flights such as `(481, 365)` or `(427, 564)` that biased AH62 to 542), takes the median midpoint `0.5 * (yf + yn)`,
+    and clamps above `max(far_top_y + 30, cny - 72, p02_near_feet - 72)` so `v8d` (`cny=632, p02=637`) lands cleanly
+    in `[565, 576]` while accurate courts (`570`, `452`) stay untouched. Pure."""
     cny = float(court_net_y)
     lo_bound = max(350.0, (float(far_top_y) + 30.0) if far_top_y is not None else 380.0)
-    min_allowed = max(lo_bound, cny - 90.0)
+    p02_lo = 0.0
+    if near_feet_ys and len(near_feet_ys) >= 40:
+        p02_lo = float(np.percentile(near_feet_ys, 2)) - 72.0
+    min_allowed = max(lo_bound, cny - 72.0, p02_lo)
     est = None
     mids = []
     for y0, y1 in (flight_ys or []):
         yf, yn = (float(y0), float(y1)) if float(y0) <= float(y1) else (float(y1), float(y0))
-        if (yn - yf) >= 60.0 and yf >= 200.0 and yn <= 1040.0:
-            mids.append(0.72 * yf + 0.28 * yn)
-    if len(mids) >= 10:
+        if (yn - yf) >= 60.0 and yf >= 200.0 and yf <= cny - 100.0 and yn >= cny - 35.0 and yn <= 950.0:
+            mids.append(0.50 * (yf + yn))
+    if len(mids) >= 5:
         med = float(np.median(mids))
         if med < cny - 18.0:
             est = med
@@ -182,8 +185,9 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
 
     - `crosses_net`: endpoints on opposite sides of `net_y` (5 px hysteresis, allows real `body=1.0` crossings),
       `travel >= 120 px`, `dur >= 0.19 s`.
-    - `is_serve_shot`: high-body near-court serve shot starting inside the server's box (`body > 0.70`,
-      `dur >= 0.19 s`, `travel >= 200 px`, and `|dx| >= 175 px` or moving toward the net `y_end <= y_start - 80 px`).
+    - `is_serve_shot`: high-body serve shot (`body > 0.70`, `dur >= 0.19 s`, `travel >= 200 px`, `|dx| >= 175 px`
+      or `y_end <= y_start - 80 px`), excluding near-side returns moving away from the net (`y_start > net_y` and
+      `y_end > y_start + 20 px`, AH63 c5 175.01 fix).
     - `is_shot`: `crosses_net`, clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
       `is_serve_shot`. Excludes stationary pre-serve bounces (`body ~ 1.0`, `|dx| <= 165 px`, `travel < 200 px`)."""
     if not os.path.exists(path):
@@ -214,8 +218,9 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
             crosses = (y_start > ny and y_end < ny - 5.0) or (y_start < ny - 5.0 and y_end > ny)
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
         toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
+        near_away_from_net = (net_y is not None and len(ys) >= 2 and ys[0] > float(net_y) and ys[-1] > ys[0] + 20.0)
         clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
-        is_serve_shot = bool(body > 0.70 and dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net))
+        is_serve_shot = bool(body > 0.70 and dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net) and not near_away_from_net)
         is_shot = bool(crosses or clean_court_shot or is_serve_shot)
         out.append((s0, s1, crosses, is_shot, is_serve_shot, trv))
     out.sort(key=lambda r: (r[0], r[1]))
