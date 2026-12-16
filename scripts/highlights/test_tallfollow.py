@@ -281,6 +281,25 @@ ctr_c5b = sum(1 for k in ok_c5b if w_c5b[k] + 162.0 <= b_c5b[k] <= w_c5b[k] + 64
 opp_c5b = tf.opposite_dir_rate(w_c5b, b_c5b, lock=30)
 mn_c5b = float(np.mean(np.abs(np.diff(w_c5b))))
 check(biv_c5b >= 0.98 and ctr_c5b >= 0.75 and opp_c5b <= 0.08 and mn_c5b <= 5.0, f'AH56 c5 bounce gate failed: biv={biv_c5b:.2%}, ctr60={ctr_c5b:.2%}, opp={opp_c5b:.2%}, mean={mn_c5b:.2f}')
+# AH57 adjacent-court far-edge rejection (c0 29.60 x=1730, y=423) & interior-connected corner continuation (x=199->55)!
+fl_adj = {'own': 12, 'peak': 60.0, 'body': 0.0, 'pts': [[k, 1680 + 8 * (k - 20), 420, 6, 60] for k in range(20, 32)]}
+fl_corner = {'own': 10, 'peak': 70.0, 'body': 0.1, 'pts': [[k, max(50, 220 - 20 * (k - 5)), 600, 6, 70] for k in range(5, 16)]}
+bx_adj = tf.ball_x([fl_adj, fl_corner], 60)
+check(np.isnan(bx_adj[25]) and not np.isnan(bx_adj[14]) and abs(bx_adj[14] - 50.0) < 1e-6, f'AH57 must reject far adjacent-court x=1730,y=420 and keep corner continuation x=50: adj={bx_adj[25]}, cnr={bx_adj[14]}')
+# AH57 Mac c0 corner gap (2.1s) + 1.7s gap: MUST hold near-left VX~0 (never drift to 582!) & never pan 1.7s early to 1097!
+n_g0 = 300
+b_g0 = np.full(n_g0, np.nan)
+b_g0[30:55] = np.linspace(900.0, 199.0, 25)
+b_g0[118:130] = np.linspace(698.0, 598.0, 12)
+b_g0[181:200] = np.linspace(1680.0, 1780.0, 19)
+w_g0 = tf.window([960.0] * n_g0, b_g0, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_g0[80] <= 20.0 and w_g0[145] <= 400.0, f'AH57 c0 gap hold failed: VX@80={w_g0[80]:.0f} (want<=20), VX@145={w_g0[145]:.0f} (want<=400)')
+# AH57 Mac c3 01:36 near-right corner: MUST push all the way to VX=1110 and HOLD 1110 through tail (never drift back to 835)!
+n_g3 = 180
+b_g3 = np.full(n_g3, np.nan)
+b_g3[30:90] = np.linspace(800.0, 1666.0, 60)
+w_g3 = tf.window([960.0] * n_g3, b_g3, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_g3[89] >= 1060.0 and w_g3[130] >= 1105.0, f'AH57 c3 corner push/hold failed: VX@89={w_g3[89]:.0f}, VX@130={w_g3[130]:.0f}')
 print('ok', CHECKS, 'checks')
 
 
