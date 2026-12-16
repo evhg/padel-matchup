@@ -176,7 +176,7 @@ def apply_graduated_nd(img_bgr, params, net_y_frac=0.52):
         # OpenCV Hue 0..179: padel ball yellow-green lives cleanly in 20..46
         ymask = (h_ch >= 20) & (h_ch <= 46) & (s_ch >= 32) & (v_ch >= 85)
         if np.any(ymask):
-            boost = 1.0 + yb * m_roi[:, :, 0]
+            boost = np.broadcast_to(1.0 + yb * m_roi[:, :, 0], s_ch.shape)
             s_new = s_ch.astype(np.float32)
             s_new[ymask] = np.minimum(255.0, s_new[ymask] * boost[ymask])
             hsv[:, :, 1] = s_new.astype(np.uint8)
