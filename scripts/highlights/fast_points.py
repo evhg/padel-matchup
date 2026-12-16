@@ -149,12 +149,15 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
         ys = [float(p[2]) for p in pts if len(p) >= 3]
         body = float(f.get('body', 0.0) or 0.0)
         crosses = False
-        if net_y is not None and body <= 0.70 and len(ys) >= 2 and dur >= 0.19 and trv >= 120.0:
+        if net_y is not None and len(ys) >= 2 and dur >= 0.19 and trv >= 120.0:
             ny = float(net_y)
+            # Net tape sits above NET_FOOT_Y: when court.json NET_FOOT_Y reads low (e.g. 600-632 on v8d),
+            # require the far-side endpoint to reach above 567 (capped at 65 px above ny for low cameras) so
+            # near-court walk-backs (y_end in 571..595) never falsely trip crosses_net, while keeping real
+            # body=1.0 net crossings intact (AH59a/AH60).
+            ny_far = ny - max(5.0, min(65.0, ny - 567.0))
             y_start, y_end = ys[0], ys[-1]
-            # Require clean open-air flight (body <= 0.70) reaching above the net tape (ny - 35) so a near-court
-            # player walking back (e.g. AH58 c1 50.32 at NET_FOOT_Y=632) never falsely trips crosses_net!
-            crosses = (y_start > ny and y_end < ny - 35.0) or (y_start < ny - 35.0 and y_end > ny)
+            crosses = (y_start > ny and y_end < ny_far) or (y_start < ny_far and y_end > ny)
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
         toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
         clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
