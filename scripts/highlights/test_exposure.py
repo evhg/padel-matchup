@@ -79,4 +79,47 @@ sb.refine_fastreel_points(pts_doc, engine=eng_doc, stretches=[[10.0, 40.0]], fil
 p0 = pts_doc['points'][0]
 check(p0.get('engine_won') == 1 and abs(float(p0.get('won_confidence')) - 0.91) < 1e-3, p0)
 
+# 8. AH69 regression: score_bridge has top-level math import, and select_v8f_replays runs cleanly when numpy is available
+check(hasattr(sb, 'math'), 'score_bridge must import math at module top level')
+import json as _json
+import tempfile as _tf
+try:
+    import numpy as _np_chk
+    with _tf.TemporaryDirectory() as _td:
+        os.makedirs(os.path.join(_td, 'tracks'))
+        with open(os.path.join(_td, 'tracks', 'c0.json'), 'w') as _fh:
+            _json.dump({
+                't0': 0.0, 'fps': 30.0,
+                'players': {
+                    '0': {'f': [0, 300], 'box': [[700, 500, 820, 820], [710, 500, 830, 820]], 'head': [[760, 520], [770, 520]]},
+                    '2': {'f': [0, 300], 'box': [[1200, 520, 1320, 840], [1220, 520, 1340, 840]], 'head': [[1260, 540], [1280, 540]]},
+                },
+            }, _fh)
+        _pts_r = {
+            'points': [{
+                'id': 'c0', 'start_t': 0.0, 'serve_t': 1.0, 'last_t': 9.0, 'dead_t': 9.8, 'end': 12.0,
+                'engine_won': 0, 'won_confidence': 0.92,
+                'hits': [1.0, 3.0, 5.0, 7.0, 8.9],
+                'replay': {'t0': 7.5, 't1': 9.5, 'focus': 0, 't_hit': 8.9},
+            }],
+        }
+        _rep_sel = sb.select_v8f_replays(_pts_r, _td, {0: 0, 2: 1})
+        check(len(_rep_sel.get('kept') or []) == 1, f'select_v8f_replays kept winning finishing shot: {_rep_sel}')
+except ImportError:
+    pass
+
+# 9. AH69 regression: apply_graduated_nd broadcasts (y_cut, 1) yellow_boost across full frame width (1920)
+_exp_src = open(os.path.join(HERE, 'exposure.py'), encoding='utf-8').read()
+check('np.broadcast_to(1.0 + yb * m_roi[:, :, 0], s_ch.shape)' in _exp_src, 'yellow_boost must broadcast to s_ch.shape')
+try:
+    import cv2 as _cv2
+    import numpy as _np
+    _img_full = _np.full((1080, 1920, 3), 210, dtype=_np.uint8)
+    _img_full[100:200, 400:600] = (40, 220, 220)  # bright yellow-green patch in far court
+    _p_full = {'active': True, 'gain_top': 0.85, 'gamma_top': 1.15, 'yellow_boost': 0.25}
+    _out_full = exp.apply_graduated_nd(_img_full, _p_full, net_y_frac=0.52)
+    check(_out_full.shape == (1080, 1920, 3) and _out_full.dtype == _np.uint8, _out_full.shape)
+except ImportError:
+    pass
+
 print('ok', CHECKS, 'checks')
