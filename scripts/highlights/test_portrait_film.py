@@ -353,6 +353,8 @@ _rnd_src = open(os.path.join(_here, 'render.py')).read()
 check("TALL_FILL" in _rnd_src and "or 'blur'" in _rnd_src and "serve_players=" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must default TALL_FILL=blur and support serve_players + .follow.json export')
 _rp_src = open(os.path.join(_here, 'reel_points.py')).read()
 check("'tallfollow.py'" in _rp_src and "'.follow.json'" in _rp_src, 'reel_points.py must track tallfollow.py mtime and preserve .follow.json sidecars')
+_fp_src = open(os.path.join(_here, 'fast_points.py')).read()
+check("body <= 0.70" in _fp_src.split("def ball_flight_records(")[1].split("def after_idle(")[0] and "ny - 35.0" in _fp_src, 'ball_flight_records must require clean flight (body<=0.70) and ny-35 far-side margin at NET_FOOT_Y=632')
 
 print('ok', CHECKS, 'checks')
 
