@@ -354,7 +354,9 @@ check("TALL_FILL" in _rnd_src and "or 'blur'" in _rnd_src and "serve_players=" i
 _rp_src = open(os.path.join(_here, 'reel_points.py')).read()
 check("'tallfollow.py'" in _rp_src and "'.follow.json'" in _rp_src, 'reel_points.py must track tallfollow.py mtime and preserve .follow.json sidecars')
 _fp_src = open(os.path.join(_here, 'fast_points.py')).read()
-check("body <= 0.70" in _fp_src.split("def ball_flight_records(")[1].split("def after_idle(")[0] and "ny - 35.0" in _fp_src, 'ball_flight_records must require clean flight (body<=0.70) and ny-35 far-side margin at NET_FOOT_Y=632')
+_bfr_body = _fp_src.split("def ball_flight_records(")[1].split("def after_idle(")[0]
+_cr_block = _bfr_body.split("crosses = False")[1].split("dx = abs(")[0]
+check("body <= 0.70" not in _cr_block and "ny_far = ny - max(5.0, min(65.0, ny - 567.0))" in _cr_block, 'ball_flight_records must allow body=1.0 net crossings and scale ny_far cleanly at NET_FOOT_Y=632')
 
 print('ok', CHECKS, 'checks')
 
