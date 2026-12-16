@@ -170,4 +170,14 @@ env_v9 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=True)
 env_v8 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=False)
 check(env_v9.get('REPLAY_TRAIL') == '1' and 'REPLAY_TRAIL' not in env_v8, 'REPLAY_TRAIL env toggle')
 
+# 13. Real tracks/cN.json (`players: {pid: {f, box, head}}`) expands cleanly with gap interpolation
+real_tr = {
+    't0': 10.0, 'fps': 29.97,
+    'players': {
+        '2': {'f': [4, 10], 'box': [[100.0, 200.0, 180.0, 400.0], [160.0, 200.0, 240.0, 400.0]], 'head': [[140.0, 210.0], [200.0, 210.0]]},
+    },
+}
+exp_fr = b3._expand_track_frames(real_tr)
+check(len(exp_fr) == 11 and 2 in exp_fr[7] and abs(exp_fr[7][2][0] - 130.0) < 1e-6 and 2 in exp_fr[0], f'expand real tracks: {exp_fr[7]}')
+
 print(f'ok {CHECKS} checks')
