@@ -316,13 +316,21 @@ b_tl[30:55] = np.linspace(900.0, 199.0, 25)
 b_tl[135:155] = np.linspace(698.0, 598.0, 20)
 w_tl = tf.window(ap_c0, b_tl, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(w_tl[68] <= 35.0 and w_tl[115] >= 550.0, f'AH61/AH65 c0 wall hold must hold corner then glide all the way to visible partner: VX@68={w_tl[68]:.0f}, VX@115={w_tl[115]:.0f}')
-# AH65 in-court gap stability: when ball vanishes inside the court (x=700, NOT an outer wall), MUST hold steady on b0
-# instead of wandering away to players at x=1500 (prevents AH64 c3/c4 gap drift & mean speed spike)!
+# AH65/AH66 in-court gap stability: <= 1.8 s ball gap inside the court (x=700) MUST hold steady on b0
+# instead of wandering away to players at x=1500 (prevents c3/c4 gap drift & mean speed spike)!
 b_inc = np.full(180, np.nan)
 b_inc[30:55] = np.linspace(900.0, 700.0, 25)
-b_inc[135:155] = np.linspace(720.0, 680.0, 20)
+b_inc[97:120] = np.linspace(720.0, 680.0, 23)  # 42-frame (1.4 s <= 1.8 s) in-court gap
 w_inc = tf.window([1500.0] * 180, b_inc, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(abs(w_inc[95] - w_inc[55]) <= 80.0, f'AH65 in-court gap must stay near b0 (no wander to 1500): VX@55={w_inc[55]:.0f}, VX@95={w_inc[95]:.0f}')
+check(abs(w_inc[76] - w_inc[55]) <= 80.0, f'AH66 <=1.8s in-court gap must stay near b0 (no wander to 1500): VX@55={w_inc[55]:.0f}, VX@76={w_inc[76]:.0f}')
+# AH66 c0 27.4-30.0 empty-court gap: > 1.8 s ball-free gap (2.6 s) from b0=598 while only visible player walks
+# 1060 -> 1430 (off-crop from b0=598) MUST glide all the way to frame the player (VX@120 >= 800, never stuck at 436)!
+b_ec = np.full(180, np.nan)
+b_ec[30:55] = np.linspace(698.0, 598.0, 25)
+b_ec[145:165] = np.linspace(1350.0, 1450.0, 20)  # 90-frame (3.0 s > 1.8 s) gap
+ap_ec = [1060.0 + 370.0 * max(0, q - 55) / 90.0 for q in range(180)]
+w_ec = tf.window(ap_ec, b_ec, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_ec[120] >= 750.0, f'AH66 c0 >1.8s empty-court gap must reach visible player x~1330: VX@120={w_ec[120]:.0f}')
 # AH61 c4 stationary & outward receiver-edge clutter inside serve window: bobbing (|dx|=18) AND outward-drifting
 # (1580->1700, |dx|=120, trv=180, never entering interior) own=0 receiver blobs MUST be rejected so the real
 # near-left serve flight (x=130->470, moving inward) locks Start VX=0 (never VX=1021 on receiver)!

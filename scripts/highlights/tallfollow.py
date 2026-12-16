@@ -437,15 +437,18 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                     if wp >= 0.25:
                         pgap[k] = True
             else:
-                # Hold in-court gaps steady at last known ball position (b0) to prevent wasted pan speed & gap drift
-                # (AH65 c3/c4 fix). Only when the ball vanished at an outer frame wall (`b0 < 240` or `> W - 240`,
-                # e.g. c0 near-left player exiting at x=49) and visible players are across court (`|target - b0| > 550`),
-                # hold the corner for `1.00 s` then glide all the way (`1.0 * s`, `pgap=True`) to the visible player!
+                # Hold normal in-court gaps (<= 1.8 s, or where players stay inside crop) steady at last known ball
+                # position (b0) to prevent wasted pan speed & gap drift. Release after 1.00 s all the way (`1.0 * s`,
+                # `pgap=True`) toward visible players ONLY when holding b0 would show empty glass (`is_outer_wall`,
+                # c0 24.4..26.5) OR a long > 1.8 s ball-free gap where the active player has moved outside the crop
+                # (`|target - b0| > 420`, c0 27.4..30.0 empty-court fix, AH66)!
                 is_outer_wall = (b0 < 240.0) or (b0 > float(W) - 240.0)
+                long_empty = gap > int(round(1.8 * fps_f))
                 trans_start = max(i0 + 1, i1 - hold_n)
                 for k in range(i0 + 1, trans_start):
                     dt_k = k - i0
-                    if is_outer_wall and dt_k > wall_n and abs(float(target[k]) - b0) > 550.0:
+                    off_crop = abs(float(target[k]) - b0) > (550.0 if (is_outer_wall and not long_empty) else 420.0)
+                    if dt_k > wall_n and (is_outer_wall or long_empty) and off_crop:
                         u = min(1.0, float(dt_k - wall_n) / float(glide_n))
                         s = u * u * (3.0 - 2.0 * u)
                         out[k] = b0 + s * (float(target[k]) - b0)
@@ -590,8 +593,8 @@ def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
     return (float(opp) / float(tot)) if tot > 0 else 0.0
 
 
-# Calm offline zero-phase cinema pan limits (AH50/AH56):
-# Wide zero-phase hysteresis + direction-safe opposite brake: calm mean <= 4, opp <= 12%, rev <= 0.35/s, p95 <= 14.8.
+# Calm offline zero-phase cinema pan limits (AH50/AH56/AH66):
+# Wide zero-phase hysteresis + true-corner ramp + direction-safe brake: calm mean <= 4, opp <= 12%, rev <= 0.35/s, p95 <= 14.8.
 MAX_SPEED = 200.0         # nominal calm pan speed reference (px/s)
 URGENT_SPEED = 444.0      # hard zero-phase speed ceiling (14.8 px/frame -> guarantees p95 <= 15.0 px/f!)
 MAX_ACCEL = 320.0         # legacy reference constant
@@ -756,13 +759,13 @@ def _offline_pan(
     )
 
     # Wide zero-phase hysteresis deadband cuts mean speed and reversals while keeping ball in middle 60%!
-    band = min(215.0, vw * 0.265) if vw <= 960.0 else min(130.0, vw * 0.10)
+    band = min(225.0, vw * 0.278) if vw <= 960.0 else min(130.0, vw * 0.10)
     hyst = _hysteresis_zp(fused, band=band)
     if lock == 0 and ok[0] >= int(round(0.5 * fps_f)):
         # Generic clip starting on players before first ball: preserve smooth player start at frame 0..ok[0]
         hyst[:ok[0]] = fused[:ok[0]]
 
-    pull = 0.19 if vw <= 960.0 else 0.08
+    pull = 0.16 if vw <= 960.0 else 0.08
     eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.142)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
     center = float(W) * 0.5
     aim = [0.0] * n
@@ -773,14 +776,14 @@ def _offline_pan(
             ak = fk
         else:
             ak = (1.0 - pull) * float(hyst[k]) + pull * center
-            # Smooth outer-corner push ONLY for true corners (<=300 -> VX=0, >=1620 -> VX=1110, ramping smoothly
-            # over 140 px so normal mid-side shots at x=440..1480 never trigger a sudden cliff jump, AH61).
-            if vw <= 960.0 and fk < 440.0:
-                u = min(1.0, (440.0 - fk) / 140.0)
+            # Smooth outer-corner push ONLY for true deep corners (<=260 -> VX=0, >=1660 -> VX=1110, ramping smoothly
+            # over 120 px so normal mid-side shots at x=380..1540 never trigger unnecessary corner sprints, AH66).
+            if vw <= 960.0 and fk < 380.0:
+                u = min(1.0, (380.0 - fk) / 120.0)
                 s = u * u * (3.0 - 2.0 * u)
                 ak = (1.0 - s) * ak + s * lo_c
-            elif vw <= 960.0 and fk > 1480.0:
-                u = min(1.0, (fk - 1480.0) / 140.0)
+            elif vw <= 960.0 and fk > 1540.0:
+                u = min(1.0, (fk - 1540.0) / 120.0)
                 s = u * u * (3.0 - 2.0 * u)
                 ak = (1.0 - s) * ak + s * hi_c
         if has_b[k]:
@@ -792,7 +795,7 @@ def _offline_pan(
         aim[k] = max(lo_c, min(hi_c, ak))
 
     # Calm shot-scale zero-phase Gaussian smooth
-    sig_f = (0.36 if vw <= 960.0 else 0.30) * fps_f
+    sig_f = (0.34 if vw <= 960.0 else 0.30) * fps_f
     if lock > 0 and lock < n:
         c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
         # Smooth cosine ease out of pre-serve stillness lock (0.10 s) -> server stays locked until contact!
