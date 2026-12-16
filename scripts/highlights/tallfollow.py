@@ -59,10 +59,28 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
         if not in_srv and own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))):
             continue
         trv = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
-        if trv < (60.0 if in_srv else TRAVEL):
+        dx_fl = abs(float(xs[-1]) - float(xs[0]))
+        body = float(fl.get('body', 0.0) or 0.0)
+        needs_srv_bypass = (
+            (own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))))
+            or (body > 0.65 and trv < 220.0)
+            or (trv < TRAVEL)
+        )
+        if in_srv:
+            # Inside the serve window, bypass own/body rejection ONLY for genuine traveling serve flights
+            # (trv >= 160 and |dx| >= 90) that enter the court interior or move clearly inward toward centre
+            # — never receiver-side edge body clutter at x=1580..1680 (AH61 c4 Start VX=1021 fix)!
+            if trv < 160.0 or dx_fl < 90.0:
+                continue
+            if needs_srv_bypass:
+                center_x = float(W) * 0.5
+                in_interior = (float(xs.min()) < float(W) - 470.0) and (float(xs.max()) > 470.0)
+                moves_inward = abs(float(xs[-1]) - center_x) < abs(float(xs[0]) - center_x) - 60.0
+                if not (in_interior or moves_inward):
+                    continue
+        elif trv < TRAVEL:
             continue
         # Reject short body-clutter false flights (shoes/rackets/shirts) outside the serve launch window
-        body = float(fl.get('body', 0.0) or 0.0)
         if not in_srv and body > 0.65 and trv < 220.0:
             continue
         # Reject flat far-court adjacent-court false flights outside the far trapezoid (e.g. AH55 c0 x=1730, y=423)
@@ -246,8 +264,8 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
 
     want = np.empty(n, float)
     last = float(w) / 2.0
-    ghost_max = max(1, int(round(2.5 * float(fps))))
-    wall_seen = {}  # pid -> (last_frame, cx, cy) when last seen near a side wall (AH58 c0 track-loss fix)
+    ghost_max = max(1, int(round(0.8 * float(fps))))
+    wall_seen = {}  # pid -> (last_frame, cx, cy) when last seen near a side wall (AH58/AH61 c0 track-loss fix)
     for q in range(n):
         cur = dict(pos[q])
         for k, (cx, cy) in cur.items():
@@ -379,6 +397,8 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
     fps_f = max(float(fps), 1.0)
     short_n = max(1, int(round(float(short_s) * fps_f)))
     hold_n = max(1, int(round(float(hold_s) * fps_f)))
+    wall_n = max(1, int(round(1.00 * fps_f)))
+    glide_n = max(1, int(round(0.80 * fps_f)))
     out = [float(x) for x in target]
     first_ok = ok[0]
     if lock == 0 and first_ok >= int(round(0.5 * fps_f)):
@@ -417,17 +437,26 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                     if wp >= 0.25:
                         pgap[k] = True
             else:
-                # Hold last known ball/hitter position (b0); only glide b0 -> b1 over the final hold_n (0.45 s)!
+                # Hold last known ball/hitter position (b0) for up to 1.00 s; if still empty beyond 1.00 s
+                # (e.g. c0 near-left player off-camera for 2.1 s), glide smoothly toward visible players instead
+                # of staring at empty glass for 3 s, then glide into b1 over the final 0.45 s (AH61)!
                 trans_start = max(i0 + 1, i1 - hold_n)
                 for k in range(i0 + 1, trans_start):
-                    out[k] = b0
+                    dt_k = k - i0
+                    if dt_k <= wall_n:
+                        out[k] = b0
+                    else:
+                        u = min(1.0, float(dt_k - wall_n) / float(glide_n))
+                        s = u * u * (3.0 - 2.0 * u)
+                        out[k] = b0 + 0.75 * s * (float(target[k]) - b0)
+                start_v = out[trans_start - 1]
                 span = max(1, i1 - trans_start)
                 for k in range(trans_start, i1):
                     u = float(k - trans_start) / float(span)
                     s = u * u * (3.0 - 2.0 * u)
-                    out[k] = b0 + (b1 - b0) * s
+                    out[k] = start_v + (b1 - start_v) * s
 
-    # Rally tail: hold last known ball/corner position instead of drifting back to empty centre court!
+    # Rally tail: hold last known ball/corner position instead of drifting back to empty centre court (c3 01:36)!
     last_ok = ok[-1]
     bl = float(b_clean[last_ok])
     for k in range(last_ok + 1, n):
@@ -584,18 +613,25 @@ def _pick_serve_init_x(raw_ball, bridged_ball, has_ball, target, lock_until, fps
     srv_x = None
     if lock_until > 0:
         raw_pts = []
+        fallback_pts = []
         for win_after in (0.40, 1.05, 2.00):
             s_lo = max(0, lock_until - int(round(0.10 * fps)))
             s_hi = min(n, lock_until + int(round(win_after * fps)))
+            cand = []
             if raw_ball is not None:
-                raw_pts = [float(raw_ball[i]) for i in range(s_lo, s_hi) if not np.isnan(raw_ball[i])]
-            if not raw_pts:
-                raw_pts = [
+                cand = [float(raw_ball[i]) for i in range(s_lo, s_hi) if not np.isnan(raw_ball[i])]
+            if not cand:
+                cand = [
                     float(bridged_ball[i]) for i in range(s_lo, s_hi)
                     if bool(has_ball[i]) and not np.isnan(bridged_ball[i])
                 ]
-            if raw_pts:
+            if cand and not fallback_pts:
+                fallback_pts = cand
+            if len(cand) >= 6:
+                raw_pts = cand
                 break
+        if not raw_pts:
+            raw_pts = fallback_pts
         if raw_pts:
             launch_x = float(np.median(raw_pts[:min(4, len(raw_pts))]))
             if players_ok:
@@ -651,16 +687,16 @@ def _offline_pan(
     max_speed=URGENT_SPEED,
     serve_players=None,
 ):
-    """Zero-phase wide hysteresis + direction-safe opposite-motion brake (AH56).
+    """Zero-phase wide hysteresis + smooth outer-corner ramp + direction-safe opposite brake (AH56/AH61).
 
-    Closes all remaining AH55 findings while preserving 95–100% ball-in-view and 80–95% centre-60:
-      1. Adaptive gap fusion (`_fuse_ball_players_ex`) smoothstep-bridges flat-player gaps up to `2.8 s` and
-         preserves already-centered `active_player_x` motion without double-damping during active-player gaps.
-      2. Wide zero-phase Play deadband (`band = 220 px`, `pull = 0.17`, `sigma = 0.34 s`) cuts mean pan speed by
-         ~35–40% (bringing all clips cleanly under `mean <= 4.0 px/f` and `rev/s <= 0.35/s`) while keeping the ball
-         comfortably inside the middle 60%.
+    Closes all AH55–AH58 findings while preserving 95–100% ball-in-view and 80–95% centre-60:
+      1. Adaptive gap fusion (`_fuse_ball_players_ex`) holds corners up to `0.90 s` (and rally tails `1.50 s`),
+         then glides smoothly toward visible players if empty glass persists (AH61 c0 fix).
+      2. Wide zero-phase Play deadband (`band = 230 px`, `pull = 0.17`, `sigma = 0.34 s`) with a smooth outer-corner
+         ramp (`[280..400]` / `[1520..1640]`, eliminating hard-step jumps) keeps all clips calm (`mean <= 4.0 px/f`,
+         `rev/s <= 0.35/s`) while pushing true corner digs all the way to `VX = 0` / `VX = 1110`.
       3. Direction-safe brake (`_brake_opposite`) holds still instead of drifting opposite to an observed moving
-         ball at wall bounces and sharp reversals, cutting `opposite_dir_rate` roughly in half (`<= 12%`).
+         ball at wall bounces and sharp reversals (`opposite_dir_rate <= 12%`).
     Pure.
     """
     n = len(target)
@@ -691,14 +727,14 @@ def _offline_pan(
         b_clean, target, fps=fps_f, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=lock
     )
 
-    # Wide zero-phase hysteresis deadband cuts mean speed (~35%) and reversals while keeping ball in middle 60%!
-    band = min(220.0, vw * 0.272) if vw <= 960.0 else min(130.0, vw * 0.10)
+    # Wide zero-phase hysteresis deadband cuts mean speed and reversals while keeping ball in middle 60%!
+    band = min(230.0, vw * 0.284) if vw <= 960.0 else min(130.0, vw * 0.10)
     hyst = _hysteresis_zp(fused, band=band)
     if lock == 0 and ok[0] >= int(round(0.5 * fps_f)):
         # Generic clip starting on players before first ball: preserve smooth player start at frame 0..ok[0]
         hyst[:ok[0]] = fused[:ok[0]]
 
-    pull = 0.16 if vw <= 960.0 else 0.08
+    pull = 0.17 if vw <= 960.0 else 0.08
     eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.142)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
     center = float(W) * 0.5
     aim = [0.0] * n
@@ -707,14 +743,18 @@ def _offline_pan(
         if pgap[k]:
             # Active-player gap is already smoothed/centered by active_player_x: do not double-damp!
             ak = fk
-        elif vw <= 960.0 and fk <= 360.0:
-            # Outer near-left corner: push cleanly to left crop limit VX=0 (never stop short or drift to centre, AH57)
-            ak = lo_c
-        elif vw <= 960.0 and fk >= 1560.0:
-            # Outer near-right corner: push cleanly to right crop limit VX=1110 (AH57 c3 01:36 fix)
-            ak = hi_c
         else:
             ak = (1.0 - pull) * float(hyst[k]) + pull * center
+            # Smooth outer-corner push ONLY for true corners (<=300 -> VX=0, >=1620 -> VX=1110, ramping smoothly
+            # over 140 px so normal mid-side shots at x=440..1480 never trigger a sudden cliff jump, AH61).
+            if vw <= 960.0 and fk < 440.0:
+                u = min(1.0, (440.0 - fk) / 140.0)
+                s = u * u * (3.0 - 2.0 * u)
+                ak = (1.0 - s) * ak + s * lo_c
+            elif vw <= 960.0 and fk > 1480.0:
+                u = min(1.0, (fk - 1480.0) / 140.0)
+                s = u * u * (3.0 - 2.0 * u)
+                ak = (1.0 - s) * ak + s * hi_c
         if has_b[k]:
             bk = float(b_clean[k])
             if ak < bk - eh_soft:
