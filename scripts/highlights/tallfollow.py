@@ -437,23 +437,33 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                     if wp >= 0.25:
                         pgap[k] = True
             else:
-                # Hold normal in-court gaps (<= 1.8 s, or where players stay inside crop) steady at last known ball
-                # position (b0) to prevent wasted pan speed & gap drift. Release after 1.00 s all the way (`1.0 * s`,
-                # `pgap=True`) toward visible players ONLY when holding b0 would show empty glass (`is_outer_wall`,
-                # c0 24.4..26.5) OR a long > 1.8 s ball-free gap where the active player has moved outside the crop
-                # (`|target - b0| > 420`, c0 27.4..30.0 empty-court fix, AH66)!
+                # AH66/AH67 gap handling:
+                # 1. Outer empty-wall exit (`b0 < 240` or `> W - 240`, e.g. c0 24.4..26.5): hold corner 1.00 s, then
+                #    glide all the way (`1.0 * s`, `pgap=True`) to the visible player.
+                # 2. Long > 1.8 s in-court empty-court gap where the active player is ALREADY off-crop (`|target[i0] - b0| > 420`,
+                #    e.g. c0 27.4..30.0): skip the `b0` hold (`wall_eff = 0`) and glide smoothly straight onto the visible
+                #    player so the camera never makes a 1.5 s empty-court U-turn!
+                # 3. Normal <= 1.8 s gaps: hold `b0` up to 1.00 s then blend calmly (`0.50 * s`, still inside hysteresis)
+                #    and transition into `b1` over `0.70 s` instead of slamming `0.45 s` (recovers AH64 c5 opp/rev/mean!).
                 is_outer_wall = (b0 < 240.0) or (b0 > float(W) - 240.0)
                 long_empty = gap > int(round(1.8 * fps_f))
-                trans_start = max(i0 + 1, i1 - hold_n)
+                skip_hold = (not is_outer_wall) and long_empty and (abs(float(target[i0]) - b0) > 420.0)
+                wall_eff = 0 if skip_hold else wall_n
+                trans_n = max(hold_n, int(round(0.70 * fps_f)))
+                trans_start = max(i0 + 1, i1 - trans_n)
                 for k in range(i0 + 1, trans_start):
                     dt_k = k - i0
                     off_crop = abs(float(target[k]) - b0) > (550.0 if (is_outer_wall and not long_empty) else 420.0)
-                    if dt_k > wall_n and (is_outer_wall or long_empty) and off_crop:
-                        u = min(1.0, float(dt_k - wall_n) / float(glide_n))
+                    if dt_k > wall_eff and (is_outer_wall or long_empty) and off_crop:
+                        u = min(1.0, float(dt_k - wall_eff) / float(glide_n))
                         s = u * u * (3.0 - 2.0 * u)
                         out[k] = b0 + s * (float(target[k]) - b0)
                         if s >= 0.35:
                             pgap[k] = True
+                    elif dt_k > wall_n:
+                        u = min(1.0, float(dt_k - wall_n) / float(glide_n))
+                        s = u * u * (3.0 - 2.0 * u)
+                        out[k] = b0 + 0.50 * s * (float(target[k]) - b0)
                     else:
                         out[k] = b0
                 start_v = out[trans_start - 1]
@@ -765,7 +775,7 @@ def _offline_pan(
         # Generic clip starting on players before first ball: preserve smooth player start at frame 0..ok[0]
         hyst[:ok[0]] = fused[:ok[0]]
 
-    pull = 0.16 if vw <= 960.0 else 0.08
+    pull = 0.17 if vw <= 960.0 else 0.08
     eh_soft = max(60.0, vw * 0.5 - min(115.0, vw * 0.142)) if vw <= 960.0 else max(60.0, vw * 0.5 - min(135.0, vw * 0.11))
     center = float(W) * 0.5
     aim = [0.0] * n
@@ -776,14 +786,14 @@ def _offline_pan(
             ak = fk
         else:
             ak = (1.0 - pull) * float(hyst[k]) + pull * center
-            # Smooth outer-corner push ONLY for true deep corners (<=260 -> VX=0, >=1660 -> VX=1110, ramping smoothly
-            # over 120 px so normal mid-side shots at x=380..1540 never trigger unnecessary corner sprints, AH66).
-            if vw <= 960.0 and fk < 380.0:
-                u = min(1.0, (380.0 - fk) / 120.0)
+            # Smooth outer-corner push ONLY for true deep corners (<=280 -> VX=0, >=1640 -> VX=1110, ramping smoothly
+            # over 120 px so normal mid-side shots at x=400..1520 never trigger unnecessary corner sprints, AH67).
+            if vw <= 960.0 and fk < 400.0:
+                u = min(1.0, (400.0 - fk) / 120.0)
                 s = u * u * (3.0 - 2.0 * u)
                 ak = (1.0 - s) * ak + s * lo_c
-            elif vw <= 960.0 and fk > 1540.0:
-                u = min(1.0, (fk - 1540.0) / 120.0)
+            elif vw <= 960.0 and fk > 1520.0:
+                u = min(1.0, (fk - 1520.0) / 120.0)
                 s = u * u * (3.0 - 2.0 * u)
                 ak = (1.0 - s) * ak + s * hi_c
         if has_b[k]:
