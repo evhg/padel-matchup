@@ -440,9 +440,21 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                 trans_n = max(hold_n, int(round(0.65 * fps_f)))
                 trans_start = max(i0 + 1, i1 - trans_n)
                 if into_left_corner or into_right_corner:
-                    # Active corner dig: HOLD the corner cleanly until ball re-appears (NEVER pan away to idle partner!).
+                    # Active corner dig: HOLD the corner cleanly for up to 1.65 s (never abandon early on 00:19!),
+                    # then if ball is STILL blind, ease smoothly toward active tracked player `target[k]` so we
+                    # NEVER stare at empty glass for 3-5 seconds!
+                    corner_hold_n = max(1, int(round(1.65 * fps_f)))
                     for k in range(i0 + 1, trans_start):
-                        out[k] = b0
+                        dt_k = k - i0
+                        if dt_k <= corner_hold_n:
+                            out[k] = b0
+                        else:
+                            u = min(1.0, float(dt_k - corner_hold_n) / float(glide_n))
+                            s = u * u * (3.0 - 2.0 * u)
+                            guide = float(target[k])
+                            out[k] = b0 + s * (guide - b0)
+                            if s >= 0.4:
+                                pgap[k] = True
                     start_v = out[trans_start - 1]
                     span = max(1, i1 - trans_start)
                     for k in range(trans_start, i1):
@@ -464,15 +476,17 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         if wp >= 0.25:
                             pgap[k] = True
                 else:
-                    # Longer > 1.25 s non-corner gap: hold b0 for 1.0 s, then glide smoothly toward b1 / visible play.
+                    # Longer > 1.25 s non-corner gap: hold b0 for 0.85 s, then glide toward active player / b1 so crop never goes empty.
+                    long_hold_n = max(1, int(round(0.85 * fps_f)))
                     for k in range(i0 + 1, trans_start):
                         dt_k = k - i0
-                        if dt_k > wall_n:
-                            u = min(1.0, float(dt_k - wall_n) / float(glide_n))
+                        if dt_k > long_hold_n:
+                            u = min(1.0, float(dt_k - long_hold_n) / float(glide_n))
                             s = u * u * (3.0 - 2.0 * u)
-                            # Blend conservatively toward midpoint of (target, b1) so we never swing opposite to b1!
-                            guide = 0.5 * float(target[k]) + 0.5 * b1
-                            out[k] = b0 + 0.45 * s * (guide - b0)
+                            guide = 0.70 * float(target[k]) + 0.30 * b1
+                            out[k] = b0 + 0.75 * s * (guide - b0)
+                            if s >= 0.4:
+                                pgap[k] = True
                         else:
                             out[k] = b0
                     start_v = out[trans_start - 1]
@@ -482,7 +496,7 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         s = u * u * (3.0 - 2.0 * u)
                         out[k] = start_v + (b1 - start_v) * s
 
-    # Rally tail: hold last known ball/corner position instead of drifting back to empty centre court (c3 01:36)!
+    # Rally tail: hold last known ball/corner position so a corner winner stays framed (AH57 c3).
     last_ok = ok[-1]
     bl = float(b_clean[last_ok])
     for k in range(last_ok + 1, n):
@@ -700,6 +714,9 @@ def _pick_serve_init_x(
                 srv_x = 0.70 * px_s + 0.30 * bx0
             else:
                 srv_x = px_s
+            # Never pull an edge server (e.g. x=1817) closer than 115 px to the crop edge!
+            max_srv_off = max(60.0, vw * 0.5 - 115.0)
+            srv_x = max(px_s - max_srv_off, min(px_s + max_srv_off, srv_x))
         else:
             # No clean launch near serve_t: prefer player with clear serve wrist motion across ALL 4 players.
             best_m = max(plist_xy, key=lambda p: float(p.get('wrist_spd') or 0.0))

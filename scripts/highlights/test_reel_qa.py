@@ -190,4 +190,23 @@ check(r_int_ok['ok'], r_int_ok)
 sig = inspect.signature(lf.run_local_finish)
 check(sig.parameters['run_qa'].default is True, 'run_local_finish must default run_qa=True')
 
+# 10. check_empty_crop catches AH69 5-second empty-corner freeze automatically
+vx_emp = [0.0] * 180
+bx_emp = [None] * 180
+bx_emp[0:30] = [150.0] * 30
+tr_emp = [{0: [1200.0, 500.0, 1340.0, 860.0]}] * 180
+r_emp_bad = qa.check_empty_crop(vx_emp, bx_emp, tr_emp, 0, 180, far_set=set(), fps=30.0, view=810.0)
+check(not r_emp_bad['ok'] and r_emp_bad['max_empty_s'] >= 4.5, r_emp_bad)
+vx_ok_e = [900.0] * 180
+r_emp_ok = qa.check_empty_crop(vx_ok_e, bx_emp, tr_emp, 0, 180, far_set=set(), fps=30.0, view=810.0)
+check(r_emp_ok['ok'] and r_emp_ok['empty_rate'] == 0.0, r_emp_ok)
+
+# 11. Edge server at x=1817 with max-right crop VX=1110 (margin 103px) passes physical edge margin
+r_edge_srv = qa.check_server_framing([1110.0] * 60, 20, [{'id': 2, 'x': 1817.0, 'y': 680.0, 'far': False, 'wrist_spd': 0.2}], view=810.0)
+check(r_edge_srv['ok'] and r_edge_srv['min_margin_px'] == 103.0, r_edge_srv)
+
+# 12. local_finish.encode_args emits explicit bt709 VUI tags
+enc_w = ' '.join(lf.encode_args(False))
+check('setparams=colorspace=bt709' in enc_w and 'colorprim=bt709:transfer=bt709:colormatrix=bt709' in enc_w, enc_w)
+
 print('ok', CHECKS, 'checks')

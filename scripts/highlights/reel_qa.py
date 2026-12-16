@@ -307,16 +307,18 @@ def check_server_framing(
     dist0 = min(sx - vx0, (vx0 + vw) - sx)
     dists = min(sx - vxs, (vxs + vw) - sx)
     min_dist = min(dist0, dists)
+    # Physical edge cap: a player at x=1817 cannot be > 103 px from the 1920 right edge of the frame!
+    eff_margin = min(float(margin_px), max(40.0, sx - 12.0), max(40.0, W_DESIGN - 12.0 - sx))
     failures = []
     if min_dist < 0.0:
         failures.append(
             f"server P{chosen['id']} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) OFF SCREEN at serve "
             f"(VX={vx0:.0f}..{vxs:.0f}, crop=[{vxs:.0f},{vxs + vw:.0f}])"
         )
-    elif min_dist < float(margin_px):
+    elif min_dist < eff_margin:
         failures.append(
             f"server P{chosen['id']} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) too close to edge "
-            f"({min_dist:.0f}px < {int(margin_px)}px margin)"
+            f"({min_dist:.0f}px < {int(round(eff_margin))}px margin)"
         )
     return {
         'ok': not failures,
@@ -338,14 +340,19 @@ def check_false_ball_body_overlap(
     bt0,
     fps=30.0,
     bfps=30.0,
-    pad_frac=0.10,
-    max_body_frac=0.55,
+    pad_frac=0.12,
+    max_body_frac=0.75,
+    soft_body_frac=0.55,
+    min_flight_travel=160.0,
+    min_open_air_pts=4,
+    min_open_air_travel=120.0,
     max_bad_flights=0,
 ):
     """Detect false ball flights stuck inside player bounding boxes (wrists, legs, skirts, rackets, heads).
 
-    Catches the exact root cause of v8e 01:23, 01:37, 01:50, and 02:29: 1080p ball tracks riding on
-    moving limbs/rackets inside a player's bounding box. Pure.
+    Aligned with `ball_4k.filter_flights_against_boxes`: flags flights with `>= 0.75` inside player boxes,
+    or `>= 0.55` inside boxes with `< 160 px` total travel, unless they exit into open air (`>= 4` pts,
+    `>= 120 px`). Pure.
     """
     n_tr = len(track_frames or [])
     fps_f = max(1.0, float(fps))
@@ -355,17 +362,28 @@ def check_false_ball_body_overlap(
         pts = fl.get('pts') or []
         if len(pts) < 4:
             continue
+        xs_all = [float(p[1]) for p in pts if len(p) >= 3]
+        ys_all = [float(p[2]) for p in pts if len(p) >= 3]
+        tot_trv = math.hypot(max(xs_all) - min(xs_all), max(ys_all) - min(ys_all)) if len(xs_all) >= 2 else 0.0
         inside = 0
         checked = 0
+        cur_open = []
+        best_open = []
         for p in pts:
             if len(p) < 3:
                 continue
             fr_t = float(bt0) + float(p[0]) / bfps_f
             q = int(round((fr_t - float(t0)) * fps_f))
             if not (0 <= q < n_tr):
+                cur_open.append((float(p[1]), float(p[2])))
+                if len(cur_open) > len(best_open):
+                    best_open = list(cur_open)
                 continue
             fmap = track_frames[q] or {}
             if not fmap:
+                cur_open.append((float(p[1]), float(p[2])))
+                if len(cur_open) > len(best_open):
+                    best_open = list(cur_open)
                 continue
             checked += 1
             bx, by = float(p[1]), float(p[2])
@@ -381,14 +399,25 @@ def check_false_ball_body_overlap(
                     break
             if hit_box:
                 inside += 1
+                cur_open = []
+            else:
+                cur_open.append((bx, by))
+                if len(cur_open) > len(best_open):
+                    best_open = list(cur_open)
         if checked >= 4:
             frac = inside / float(checked)
-            if frac >= float(max_body_frac):
+            is_stuck = (frac >= float(max_body_frac)) or (frac >= float(soft_body_frac) and tot_trv < float(min_flight_travel))
+            has_open_exit = (
+                len(best_open) >= int(min_open_air_pts)
+                and math.hypot(best_open[-1][0] - best_open[0][0], best_open[-1][1] - best_open[0][1]) >= float(min_open_air_travel)
+            )
+            if is_stuck and not has_open_exit:
                 bad.append({
                     'flight_index': idx,
                     'f0': int(pts[0][0]),
                     'f1': int(pts[-1][0]),
                     'pts': checked,
+                    'travel_px': round(tot_trv, 1),
                     'body_overlap': round(frac, 3),
                 })
     failures = []
@@ -397,6 +426,68 @@ def check_false_ball_body_overlap(
             f'{len(bad)} false ball flights stuck inside player boxes (> {int(max_bad_flights)} allowed)'
         )
     return {'ok': not failures, 'bad_flights': bad, 'failures': failures}
+
+
+def check_empty_crop(
+    vx,
+    ball_x,
+    track_frames,
+    serve_idx,
+    dead_idx,
+    far_set=None,
+    fps=30.0,
+    view=DEFAULT_TALL_VIEW,
+    max_empty_rate=0.25,
+    max_empty_streak_s=2.2,
+):
+    """Detect tall crops staring at empty glass (neither ball nor any near tracked player inside the crop).
+
+    Catches the AH69 c0 5-second empty-corner freeze automatically before any human watches the reel. Pure.
+    """
+    n = min(len(vx), len(ball_x), len(track_frames))
+    lo = max(0, min(n, int(serve_idx)))
+    hi = max(lo, min(n, int(dead_idx)))
+    tot = hi - lo
+    if tot <= 0:
+        return {'ok': True, 'empty_rate': 0.0, 'max_empty_s': 0.0, 'failures': []}
+    vw = float(view)
+    fps_f = max(1.0, float(fps))
+    fset = set(far_set or ())
+    empty_cnt = 0
+    cur_streak = 0
+    max_streak = 0
+    for k in range(lo, hi):
+        vxf = float(vx[k])
+        bx = ball_x[k]
+        has_ball = _is_num(bx) and (vxf <= float(bx) <= vxf + vw)
+        has_near = False
+        if not has_ball:
+            for pid, box in (track_frames[k] or {}).items():
+                if int(pid) in fset or len(box) < 4:
+                    continue
+                if float(box[2]) >= vxf + 20.0 and float(box[0]) <= vxf + vw - 20.0:
+                    has_near = True
+                    break
+        if not has_ball and not has_near:
+            empty_cnt += 1
+            cur_streak += 1
+            if cur_streak > max_streak:
+                max_streak = cur_streak
+        else:
+            cur_streak = 0
+    rate = empty_cnt / float(tot)
+    max_s = max_streak / fps_f
+    failures = []
+    if rate > float(max_empty_rate):
+        failures.append(f'empty crop {rate:.1%} > {float(max_empty_rate):.0%} ({empty_cnt}/{tot} rally frames)')
+    if max_s > float(max_empty_streak_s):
+        failures.append(f'longest empty-crop streak {max_s:.2f}s > {float(max_empty_streak_s):.2f}s')
+    return {
+        'ok': not failures,
+        'empty_rate': round(rate, 4),
+        'max_empty_s': round(max_s, 2),
+        'failures': failures,
+    }
 
 
 def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=0.14, min_winner_conf=0.75):
@@ -770,19 +861,21 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
         cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)
         cnt_res = check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
 
-        # Server framing & body-overlap false-ball check using ALL 4 tracked players (near + far)
+        # Server framing, empty-crop check, & body-overlap false-ball check using ALL 4 tracked players (near + far)
         srv_res = {'ok': True, 'failures': []}
         body_res = {'ok': True, 'bad_flights': [], 'failures': []}
+        empty_res = {'ok': True, 'empty_rate': 0.0, 'max_empty_s': 0.0, 'failures': []}
         if os.path.isfile(trf):
             tr = json.load(open(trf))
             off = int(round((t0 - float(tr['t0'])) * fps))
-            far_set = set(tr.get('far') or [])
+            far_set = set(int(k) for k in (tr.get('far') or []))
             frames_tr = [track_at(tr, q_i + off) for q_i in range(len(vx))]
             body_res = check_false_ball_body_overlap(fl, frames_tr, t0, bt0, fps=fps, bfps=bfps)
+            empty_res = check_empty_crop(vx, bx_list, frames_tr, srv_f, dead_f, far_set=far_set, fps=fps, view=vw)
             by_pid = {}
             for q_i in range(max(0, srv_f - 8), min(len(vx), srv_f + 9)):
                 for pk, pb in (frames_tr[q_i] or {}).items():
-                    by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
+                    by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), 0.5 * (float(pb[1]) + float(pb[3]))))
             players_at_srv = []
             for pid, xy_list in by_pid.items():
                 players_at_srv.append({
@@ -810,9 +903,10 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
             'coverage': cov_res,
             'containment': cnt_res,
             'body_overlap': body_res,
+            'empty_crop': empty_res,
             'server': srv_res,
         }
-        for tag, sub in (('coverage', cov_res), ('pan', cnt_res), ('body_ball', body_res), ('serve', srv_res)):
+        for tag, sub in (('coverage', cov_res), ('pan', cnt_res), ('body_ball', body_res), ('empty_crop', empty_res), ('serve', srv_res)):
             for f in sub['failures']:
                 all_failures.append(f'[{cid} {tag}] {f}')
 
