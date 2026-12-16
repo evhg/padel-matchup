@@ -1104,6 +1104,58 @@ def draw_replay_trail(frame_bgr, trail_xy, scale=1.0):
 # Pipeline Runner (`ensure_ball3d_for_points`)
 # ---------------------------------------------------------------------------
 
+def _expand_track_frames(tr_doc):
+    """Expand a `tracks/cN.json` doc (`players: {pid: {f, box, head}}`) into per-frame `{pid: box}` list.
+
+    Matches `closeup.track_at` (interpolates across <= 30-frame gaps; tolerates <= 6-frame ends).
+    Also passes through synthetic docs that already carry `frames: [...]`. Pure stdlib.
+    """
+    if not isinstance(tr_doc, dict):
+        return []
+    if isinstance(tr_doc.get('frames'), list):
+        return tr_doc['frames']
+    players = tr_doc.get('players')
+    if not isinstance(players, dict) or not players:
+        return []
+    max_f = 0
+    parsed = {}
+    for k, p in players.items():
+        if not isinstance(p, dict):
+            continue
+        fs = p.get('f') or []
+        boxes = p.get('box') or []
+        if not fs or len(fs) != len(boxes):
+            continue
+        pid = int(k) if str(k).lstrip('-').isdigit() else k
+        parsed[pid] = (list(map(int, fs)), boxes)
+        if fs[-1] > max_f:
+            max_f = int(fs[-1])
+    if not parsed:
+        return []
+    n_frames = max_f + 1
+    out = [{} for _ in range(n_frames)]
+    for pid, (fs, boxes) in parsed.items():
+        # Fill exact frames + <= 6-frame ends + <= 30-frame interpolated interior gaps
+        f0 = max(0, fs[0] - 6)
+        for q in range(f0, fs[0]):
+            out[q][pid] = list(boxes[0])
+        for idx in range(len(fs)):
+            fi = fs[idx]
+            if 0 <= fi < n_frames:
+                out[fi][pid] = list(boxes[idx])
+            if idx + 1 < len(fs):
+                a, b = fs[idx], fs[idx + 1]
+                if 1 < b - a <= 30:
+                    ba, bb = boxes[idx], boxes[idx + 1]
+                    for q in range(a + 1, b):
+                        w = (q - a) / float(b - a)
+                        out[q][pid] = [(1.0 - w) * float(ba[c]) + w * float(bb[c]) for c in range(min(len(ba), len(bb)))]
+        f_end = min(n_frames - 1, fs[-1] + 6)
+        for q in range(fs[-1] + 1, f_end + 1):
+            out[q][pid] = list(boxes[-1])
+    return out
+
+
 def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
     """Run 3D physics trajectory solving on every selected reel clip and write `match/ball3d/`.
 
@@ -1154,9 +1206,9 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         tr_frames, tr_t0, tr_fps = None, 0.0, 30.0
         if os.path.isfile(tr_path):
             tr = json.load(open(tr_path))
-            tr_frames = tr.get('frames') or []
+            tr_frames = _expand_track_frames(tr)
             tr_t0 = float(tr.get('t0') or 0.0)
-            tr_fps = float(tr.get('fps') or 30.0)
+            tr_fps = float(tr.get('fps') or (30000.0 / 1001.0))
             if fl and tr_frames:
                 fl = tf.filter_body_flights(fl, tr_frames, tr_t0, bt0, fps=tr_fps, bfps=bfps)
 
@@ -1188,12 +1240,27 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             json.dump(doc_out, fh, indent=2)
         os.replace(tmp_j, out_json)
 
+        max_fi = 0
+        for fl_o in res['flights_out']:
+            for pt_o in (fl_o.get('pts') or []):
+                if int(pt_o[0]) > max_fi:
+                    max_fi = int(pt_o[0])
+        path_arr = np.full((max_fi + 1, 3), np.nan, np.float32)
+        for fl_o in res['flights_out']:
+            for pt_o in (fl_o.get('pts') or []):
+                fk = int(pt_o[0])
+                if 0 <= fk <= max_fi:
+                    path_arr[fk] = [float(pt_o[1]), float(pt_o[2]), float(pt_o[3]) if len(pt_o) > 3 else 4.0]
+        tmp_npz = out_npz + '.tmp.npz'
         np.savez_compressed(
-            out_npz,
+            tmp_npz,
             t0=float(bt0),
             fps=float(bfps),
+            path=path_arr,
             flights=json.dumps(res['flights_out']),
+            source='3d',
         )
+        os.replace(tmp_npz, out_npz)
         clips_rep[cid] = res['metrics']
         for sh in res['shots']:
             all_shots.append(dict(sh, clip=cid))
