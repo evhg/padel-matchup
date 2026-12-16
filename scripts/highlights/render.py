@@ -276,16 +276,9 @@ elif seg['kind'] == 'clip':
                 if pts_p:
                     sp_xy.append((float(np.median([p[0] for p in pts_p])), float(np.median([p[1] for p in pts_p]))))
             srv_players = [p[0] for p in sp_xy]
-            if len(sp_xy) >= 2:
-                sp_by_y = sorted(sp_xy, key=lambda p: p[1])
-                shallow_p, deep_p = sp_by_y[0], sp_by_y[-1]
-                # Near-court serve formation: server stands behind the service line (fy >= 780) while their partner
-                # stands >= 75 px shallower toward the net (AH65 c4 baseline server fix).
-                if deep_p[1] >= 780.0 and (deep_p[1] - shallow_p[1]) >= 75.0 and abs(deep_p[0] - shallow_p[0]) >= 350.0:
-                    srv_hint = deep_p[0]
         follow = tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
-            serve_frame=srv_f, serve_players=srv_players, serve_hint_x=srv_hint,
+            serve_frame=srv_f, serve_players=srv_players,
         )
         sp_str = [(int(round(x)), int(round(y))) for x, y in sorted(sp_xy)]
         first_b = None
@@ -294,7 +287,7 @@ elif seg['kind'] == 'clip':
                 if not np.isnan(bx[qi]):
                     first_b = (round((qi - srv_f) / FPS, 2), int(round(float(bx[qi]))))
                     break
-        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, hint={int(round(srv_hint)) if srv_hint is not None else None}, first_b={first_b})')
+        print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, first_b={first_b})')
         if segf.endswith('.json'):
             try:
                 f_dir = os.path.join(os.path.dirname(os.path.abspath(segf)), 'follow')
