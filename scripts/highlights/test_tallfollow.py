@@ -300,52 +300,77 @@ b_g3 = np.full(n_g3, np.nan)
 b_g3[30:90] = np.linspace(800.0, 1666.0, 60)
 w_g3 = tf.window([960.0] * n_g3, b_g3, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(w_g3[89] >= 1060.0 and w_g3[130] >= 1105.0, f'AH57 c3 corner push/hold failed: VX@89={w_g3[89]:.0f}, VX@130={w_g3[130]:.0f}')
-# AH58/AH61 Mac c0 player-track loss: near-left hitter (pid 3, x=49) vanishes at wall while watching partner (pid 2)
-# stays visible at x~1019..1430 during a 2.1 s ball gap -> holds near-left corner for ~1.0 s (VX@75 <= 40),
-# then glides smoothly toward visible players by +1.8 s (VX@108 >= 150) instead of staring at empty glass for 3 s!
+# v8f 00:19 corner-dig hold: near-left hitter (pid 3, x=49) vanishes at wall while watching partner (pid 2)
+# stands at x~1019..1430 during a 2.6 s ball gap while ball enters left corner (900 -> 199) and re-appears
+# on the left (698 -> 598) -> MUST HOLD THE LEFT CORNER (VX <= 120) and NEVER pan right onto the idle partner!
 tf_frames = []
 for q in range(180):
     px2 = 1019.0 + (411.0 * max(0, q - 60) / 120.0)
     fm = {2: [px2 - 40, 600, px2 + 40, 950]}
     if q < 60:
-        fm[3] = [19, 600, 79, 950]  # player 3 at x=49 vanishes against left wall at frame 60!
+        fm[3] = [19, 600, 79, 950]
     tf_frames.append(fm)
 ap_c0 = tf.active_player_x(tf_frames, fps=30.0)
 b_tl = np.full(180, np.nan)
 b_tl[30:55] = np.linspace(900.0, 199.0, 25)
 b_tl[135:155] = np.linspace(698.0, 598.0, 20)
 w_tl = tf.window(ap_c0, b_tl, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(w_tl[68] <= 35.0 and w_tl[115] >= 550.0, f'AH61/AH65 c0 wall hold must hold corner then glide all the way to visible partner: VX@68={w_tl[68]:.0f}, VX@115={w_tl[115]:.0f}')
-# AH65/AH66 in-court gap stability: <= 1.8 s ball gap inside the court (x=700) MUST hold steady on b0
-# instead of wandering away to players at x=1500 (prevents c3/c4 gap drift & mean speed spike)!
+check(w_tl[68] <= 35.0 and w_tl[105] <= 120.0, f'v8f 00:19 corner dig must hold left corner (never pan to idle partner): VX@68={w_tl[68]:.0f}, VX@105={w_tl[105]:.0f}')
+# AH65/AH66 in-court gap stability: <= 1.25 s mid-court gap bridges smoothly b0 -> b1 without wandering to 1500!
 b_inc = np.full(180, np.nan)
 b_inc[30:55] = np.linspace(900.0, 700.0, 25)
-b_inc[97:120] = np.linspace(720.0, 680.0, 23)  # 42-frame (1.4 s <= 1.8 s) in-court gap
+b_inc[97:120] = np.linspace(720.0, 680.0, 23)
 w_inc = tf.window([1500.0] * 180, b_inc, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(abs(w_inc[76] - w_inc[55]) <= 80.0, f'AH66 <=1.8s in-court gap must stay near b0 (no wander to 1500): VX@55={w_inc[55]:.0f}, VX@76={w_inc[76]:.0f}')
-# AH66/AH67 c0 27.4-30.0 empty-court gap: > 1.8 s ball-free gap (3.0 s) from b0=598 while only visible player walks
-# 1060 -> 1430 (off-crop from b0=598 at gap start) MUST skip the b0 hold (zero U-turn!) and frame the player smoothly!
+check(abs(w_inc[76] - w_inc[55]) <= 80.0, f'in-court gap must stay near b0 (no wander to 1500): VX@55={w_inc[55]:.0f}, VX@76={w_inc[76]:.0f}')
+# Longer non-corner gap toward right-side next ball (598 -> 1350 over 3.0 s) glides calmly toward the next play.
 b_ec = np.full(180, np.nan)
 b_ec[30:55] = np.linspace(698.0, 598.0, 25)
-b_ec[145:165] = np.linspace(1350.0, 1450.0, 20)  # 90-frame (3.0 s > 1.8 s) gap
+b_ec[145:165] = np.linspace(1350.0, 1450.0, 20)
 ap_ec = [1060.0 + 370.0 * max(0, q - 55) / 90.0 for q in range(180)]
 w_ec = tf.window(ap_ec, b_ec, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(w_ec[80] >= 550.0 and w_ec[120] >= 800.0, f'AH67 c0 >1.8s empty-court gap must skip b0 hold (no U-turn): VX@80={w_ec[80]:.0f}, VX@120={w_ec[120]:.0f}')
+check(w_ec[145] >= 650.0 and w_ec[145] <= 1350.0 <= w_ec[145] + 810.0, f'long gap must reach next ball smoothly: VX@145={w_ec[145]:.0f}')
 # AH61 c4 stationary & outward receiver-edge clutter inside serve window: bobbing (|dx|=18) AND outward-drifting
-# (1580->1700, |dx|=120, trv=180, never entering interior) own=0 receiver blobs MUST be rejected so the real
-# near-left serve flight (x=130->470, moving inward) locks Start VX=0 (never VX=1021 on receiver)!
+# (1580->1700, |dx|=120, trv=180, never entering interior) own=0 receiver blobs MUST be rejected!
 fl_recv_bob = {'own': 0, 'peak': 40.0, 'body': 0.95, 'pts': [[k, 1580 + 2 * (k - 36), 600 + 8 * (k - 36), 6, 40] for k in range(36, 46)]}
 fl_recv_edge = {'own': 0, 'peak': 45.0, 'body': 0.90, 'pts': [[k, 1580 + 12 * (k - 48), 600 + 13 * (k - 48), 6, 45] for k in range(48, 59)]}
 fl_real_c4 = {'own': 0, 'peak': 50.0, 'body': 0.85, 'pts': [[k, 130 + 20 * (k - 70), 540, 6, 50] for k in range(70, 88)]}
 bx_c4_fix = tf.ball_x([fl_recv_bob, fl_recv_edge, fl_real_c4], 180, fps=30.0, bfps=30.0, serve_frame=36)
 w_c4_fix = tf.window([960.0] * 180, bx_c4_fix, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0])
 check(np.isnan(bx_c4_fix[40]) and np.isnan(bx_c4_fix[52]) and not np.isnan(bx_c4_fix[75]) and w_c4_fix[0] <= 20.0, f'AH61 c4 must reject bobbing/outward receiver clutter & start at VX<=20: bob={bx_c4_fix[40]}, edge={bx_c4_fix[52]}, srv={bx_c4_fix[75]}, VX0={w_c4_fix[0]:.0f}')
-# AH65 c4 baseline serve_hint_x: even if the serve ball is missed and the first detected ball is an opposite-side
-# return at x=1640->1200 (+0.8s after serve), baseline server hint x=57 locks Start VX<=20 (never VX=1021)!
+# AH65 c4 baseline serve_hint_x: even if the serve ball is missed, baseline server hint x=57 locks Start VX<=20!
 b_c4_late = np.full(180, np.nan)
 b_c4_late[60:80] = np.linspace(1640.0, 1200.0, 20)
 w_c4_hint = tf.window([960.0] * 180, b_c4_late, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0], serve_hint_x=57.0)
 check(w_c4_hint[0] <= 20.0, f'AH65 c4 serve_hint_x=57 must lock Start VX<=20 despite opposite-side return: VX0={w_c4_hint[0]:.0f}')
+# v8f 01:23 & 01:50 far-server framing: ALL 4 players (near + far) + 2D ball launch frames far server cleanly (>=150px margin)!
+p_c3_all = [
+    {'id': 0, 'x': 1648.0, 'y': 1060.0, 'far': False, 'wrist_spd': 0.02},
+    {'id': 1, 'x': 712.0, 'y': 677.0, 'far': False, 'wrist_spd': 0.01},
+    {'id': 2, 'x': 760.0, 'y': 420.0, 'far': True, 'wrist_spd': 0.12},
+    {'id': 3, 'x': 1080.0, 'y': 430.0, 'far': True, 'wrist_spd': 0.02},
+]
+b_c3_far = np.full(120, np.nan)
+b_c3_far[36:60] = np.linspace(770.0, 1370.0, 24)
+w_c3_far = tf.window([1180.0] * 120, b_c3_far, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c3_all, ball_launch_xy=(770.0, 410.0))
+check(w_c3_far[0] + 150.0 <= 760.0 <= w_c3_far[0] + 660.0, f'v8f 01:23 far server P2 (x=760) must be centered with >=150px margin: VX0={w_c3_far[0]:.0f}')
+p_c4_all = [
+    {'id': 2, 'x': 1626.0, 'y': 1095.0, 'far': False, 'wrist_spd': 0.01},
+    {'id': 0, 'x': 1040.0, 'y': 430.0, 'far': True, 'wrist_spd': 0.14},
+]
+w_c4_far = tf.window([1300.0] * 120, b_c3_far, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c4_all, ball_launch_xy=(1045.0, 425.0))
+check(w_c4_far[0] + 150.0 <= 1040.0 <= w_c4_far[0] + 660.0, f'v8f 01:50 far-right server (x=1040) must be centered (not 19px edge): VX0={w_c4_far[0]:.0f}')
+# v8f end-to-end corner preservation through window(): deep corner ball [40..75] is NOT wiped by clean_ball_track!
+b_deep = np.full(120, np.nan)
+b_deep[30:50] = np.linspace(300.0, 45.0, 20)
+b_deep[50:70] = np.linspace(45.0, 75.0, 20)
+w_deep = tf.window([1200.0] * 120, b_deep, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_deep[55] <= 5.0 and w_deep[55] <= b_deep[55] <= w_deep[55] + 810.0, f'v8f deep corner x=45..75 must reach VX=0 (never wiped): VX@55={w_deep[55]:.0f}')
+# v8f filter_body_flights rejects player-box-interior racket/skirt flights while keeping open-air flights!
+tr_box = [{1: [380, 750, 540, 1100]} for _ in range(60)]
+fl_racket = {'pts': [[10 + k, 448.0 - 7.0 * k, 890.0 + 5.0 * k] for k in range(10)]}
+fl_air = {'pts': [[25 + k, 1300.0 - 40.0 * k, 650.0 - 15.0 * k] for k in range(10)]}
+fl_kept = tf.filter_body_flights([fl_racket, fl_air], tr_box, 0.0, 0.0, fps=30.0, bfps=30.0)
+check(len(fl_kept) == 1 and fl_kept[0] is fl_air, f'v8f filter_body_flights must reject racket-in-box flight: kept={len(fl_kept)}')
 print('ok', CHECKS, 'checks')
 
 

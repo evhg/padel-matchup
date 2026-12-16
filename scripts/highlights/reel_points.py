@@ -212,17 +212,24 @@ if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 parts = []
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py'))
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py', 'ball_4k.py'))
 def newest(s):
-    """The newest thing a part is made from: its plan, the drawing code, and a picture or video file that the plan names."""
+    """The newest thing a part is made from: its plan, the drawing code, any 4K ball file, and a picture or video file that the plan names."""
     d = json.load(open(s))
     im = d.get('image'); im = im if im and os.path.isabs(im) else (f'{S}/{im}' if im else None)
     src = (d.get('path_tall') if TALL else d.get('path')) if d.get('kind') == 'file' else None
+    b4k = None
+    if TALL and d.get('track'):
+        _trb = os.path.basename(d['track'])
+        _cand = os.path.join(os.path.dirname(os.path.dirname(d['track'])), 'ball4k', (_trb[:-5] if _trb.endswith('.json') else _trb) + '.npz')
+        if os.path.exists(_cand):
+            b4k = _cand
     return max(
         os.path.getmtime(s),
         code,
         os.path.getmtime(im) if im and os.path.exists(im) else 0,
         os.path.getmtime(src) if src and os.path.exists(src) else 0,
+        os.path.getmtime(b4k) if b4k else 0,
     )
 for s in segs:
     mp4 = s[:-5] + '.mp4'
