@@ -293,15 +293,16 @@ b_g0[30:55] = np.linspace(900.0, 199.0, 25)
 b_g0[118:130] = np.linspace(698.0, 598.0, 12)
 b_g0[181:200] = np.linspace(1680.0, 1780.0, 19)
 w_g0 = tf.window([960.0] * n_g0, b_g0, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(w_g0[80] <= 20.0 and w_g0[145] <= 400.0, f'AH57 c0 gap hold failed: VX@80={w_g0[80]:.0f} (want<=20), VX@145={w_g0[145]:.0f} (want<=400)')
+check(w_g0[75] <= 20.0 and w_g0[145] <= 400.0, f'AH57 c0 gap hold failed: VX@75={w_g0[75]:.0f} (want<=20), VX@145={w_g0[145]:.0f} (want<=400)')
 # AH57 Mac c3 01:36 near-right corner: MUST push all the way to VX=1110 and HOLD 1110 through tail (never drift back to 835)!
 n_g3 = 180
 b_g3 = np.full(n_g3, np.nan)
 b_g3[30:90] = np.linspace(800.0, 1666.0, 60)
 w_g3 = tf.window([960.0] * n_g3, b_g3, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(w_g3[89] >= 1060.0 and w_g3[130] >= 1105.0, f'AH57 c3 corner push/hold failed: VX@89={w_g3[89]:.0f}, VX@130={w_g3[130]:.0f}')
-# AH58 Mac c0 player-track loss: near-left hitter (pid 3, x=49) vanishes at wall while watching partner (pid 2) walks
-# 1019 -> 1430 during a 2.1 s ball gap -> active_player_x ghost hold + corner lock MUST hold VX <= 20 (never jump to partner)!
+# AH58/AH61 Mac c0 player-track loss: near-left hitter (pid 3, x=49) vanishes at wall while watching partner (pid 2)
+# stays visible at x~1019..1430 during a 2.1 s ball gap -> holds near-left corner for ~1.0 s (VX@75 <= 40),
+# then glides smoothly toward visible players by +1.8 s (VX@108 >= 150) instead of staring at empty glass for 3 s!
 tf_frames = []
 for q in range(180):
     px2 = 1019.0 + (411.0 * max(0, q - 60) / 120.0)
@@ -312,9 +313,18 @@ for q in range(180):
 ap_c0 = tf.active_player_x(tf_frames, fps=30.0)
 b_tl = np.full(180, np.nan)
 b_tl[30:55] = np.linspace(900.0, 199.0, 25)
-b_tl[125:140] = np.linspace(698.0, 598.0, 15)
+b_tl[135:155] = np.linspace(698.0, 598.0, 20)
 w_tl = tf.window(ap_c0, b_tl, fps=30.0, view=810, ball_first=True, serve_frame=30)
-check(ap_c0[90] < 950.0 and w_tl[90] <= 20.0, f'AH58 wall track-loss must hold corner instead of jumping to partner: ap={ap_c0[90]:.0f}, VX@90={w_tl[90]:.0f}')
+check(w_tl[75] <= 40.0 and w_tl[108] >= 150.0, f'AH61 c0 wall hold must hold ~1.0s then release off empty glass: VX@75={w_tl[75]:.0f}, VX@108={w_tl[108]:.0f}')
+# AH61 c4 stationary & outward receiver-edge clutter inside serve window: bobbing (|dx|=18) AND outward-drifting
+# (1580->1700, |dx|=120, trv=180, never entering interior) own=0 receiver blobs MUST be rejected so the real
+# near-left serve flight (x=130->470, moving inward) locks Start VX=0 (never VX=1021 on receiver)!
+fl_recv_bob = {'own': 0, 'peak': 40.0, 'body': 0.95, 'pts': [[k, 1580 + 2 * (k - 36), 600 + 8 * (k - 36), 6, 40] for k in range(36, 46)]}
+fl_recv_edge = {'own': 0, 'peak': 45.0, 'body': 0.90, 'pts': [[k, 1580 + 12 * (k - 48), 600 + 13 * (k - 48), 6, 45] for k in range(48, 59)]}
+fl_real_c4 = {'own': 0, 'peak': 50.0, 'body': 0.85, 'pts': [[k, 130 + 20 * (k - 70), 540, 6, 50] for k in range(70, 88)]}
+bx_c4_fix = tf.ball_x([fl_recv_bob, fl_recv_edge, fl_real_c4], 180, fps=30.0, bfps=30.0, serve_frame=36)
+w_c4_fix = tf.window([960.0] * 180, bx_c4_fix, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0])
+check(np.isnan(bx_c4_fix[40]) and np.isnan(bx_c4_fix[52]) and not np.isnan(bx_c4_fix[75]) and w_c4_fix[0] <= 20.0, f'AH61 c4 must reject bobbing/outward receiver clutter & start at VX<=20: bob={bx_c4_fix[40]}, edge={bx_c4_fix[52]}, srv={bx_c4_fix[75]}, VX0={w_c4_fix[0]:.0f}')
 print('ok', CHECKS, 'checks')
 
 
