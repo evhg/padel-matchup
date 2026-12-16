@@ -107,19 +107,19 @@ check(fp.key_reaction(two, [0], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9
 # Short 2.03 s set-winning point with 0-1 audio hits falls back cleanly to proven engine timing inside [a, b].
 sv, lst, dd, rh = fp.engine_timing_fallback(20.0, 31.03, [(23.52, 8.0), (29.0, 10.0)], {'serve_t': 23.5, 'last_t': 24.78, 'dead_t': 25.53, 'set_point': True})
 check(sv == 23.5 and lst == 24.78 and dd == 25.53 and len(rh) == 1, (sv, lst, dd, rh))
-# AH62/AH63 effective_net_y: ignores far-only pairs (481,365)/(427,564), keeps accurate courts (570, 452) untouched,
-# and refines too-low court.json (632 with near feet p02=637) cleanly into [560, 576]!
+# AH62/AH64 effective_net_y: ignores far-only pairs (481,365)/(427,564), keeps accurate courts (570, 452) untouched,
+# and refines too-low court.json (632 with near feet p02=636.6) cleanly into [570, 576]!
 v8d_pairs = [(481, 365), (427, 564), (572, 356), (440, 519), (511, 441),
              (457, 675), (470, 670), (460, 680), (485, 655), (454, 665), (490, 650)]
-v8d_feet = [637.0] * 5 + [796.0] * 45
+v8d_feet = [636.6] * 5 + [796.0] * 45
 ny_v8d = fp.effective_net_y(632.0, flight_ys=v8d_pairs, near_feet_ys=v8d_feet, far_top_y=480.0)
-check(560.0 <= ny_v8d <= 576.0, f'AH63 v8d effective_net_y must land in [560, 576]: got {ny_v8d}')
+check(570.0 <= ny_v8d <= 576.0, f'AH64 v8d effective_net_y must land in [570, 576]: got {ny_v8d}')
 check(fp.effective_net_y(570.0, flight_ys=[(440, 680)] * 8, far_top_y=500.0) == 570.0, 'accurate court.json 570 stays untouched')
 check(fp.effective_net_y(452.0, flight_ys=[(330, 570)] * 8, far_top_y=368.0) == 452.0, 'accurate court.json 452 stays untouched')
 near_feet_v8d = [598.0] * 5 + [700.0] * 45
 check(570.0 <= fp.effective_net_y(632.0, flight_ys=[], near_feet_ys=near_feet_v8d, far_top_y=480.0) <= 580.0, 'near-player volley feet fallback refines 632 -> ~576')
-# AH63 v8d c5 at net_y=576: near-side return 175.01 ((1096,632)->(843,673), moving AWAY from net) MUST NOT be
-# marked is_serve_shot, so first_rally_chain_start walks from 175.14 crossing cleanly back to real serve 173.31!
+# AH64 v8d c5 at net_y=574.6: even when return 175.01 is srv=T right on top of crossing 175.14, first_rally_chain_start
+# steps once back across the 0.94 s gap to real near-court serve 173.31 (while keeping c1's 2.14 s gap blocked)!
 import json, tempfile, numpy as np
 with tempfile.TemporaryDirectory() as _td:
     _npz = os.path.join(_td, 'c5.npz')
@@ -137,8 +137,8 @@ with tempfile.TemporaryDirectory() as _td:
          'pts': [[0, 1080, 710, 6, 50], [21, 900, 470, 6, 50]]},
     ]
     np.savez(_npz, flights=np.array(json.dumps(_fl_c5)), fps=np.array(_fps_c5), t0=np.array(170.0))
-    _recs_c5 = fp.ball_flight_records(_npz, 170.0, fps=_fps_c5, net_y=576.0)
-    check(_recs_c5[0][4] is True and _recs_c5[1][4] is False and _recs_c5[2][2] is True, f'AH63 c5 flags wrong: {_recs_c5[:3]}')
+    _recs_c5 = fp.ball_flight_records(_npz, 170.0, fps=_fps_c5, net_y=574.6)
+    check(_recs_c5[0][4] is True and _recs_c5[1][4] is True and _recs_c5[2][2] is True, f'AH64 c5 flags wrong: {_recs_c5[:3]}')
     _c5_srv = fp.first_rally_chain_start(_recs_c5, 170.0, 195.0, base_serve=173.0)
-    check(abs(_c5_srv - 173.31) <= 0.05, f'AH63 c5 at net_y=576 must pick 173.31 (not 175.01): got {_c5_srv}')
+    check(abs(_c5_srv - 173.31) <= 0.05, f'AH64 c5 at net_y=574.6 must pick 173.31 (not 175.01): got {_c5_srv}')
 print('ok', CHECKS, 'checks')

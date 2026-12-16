@@ -129,8 +129,8 @@ def effective_net_y(court_net_y, flight_ys=None, near_feet_ys=None, far_top_y=No
     lo_bound = max(350.0, (float(far_top_y) + 30.0) if far_top_y is not None else 380.0)
     p02_lo = 0.0
     if near_feet_ys and len(near_feet_ys) >= 40:
-        p02_lo = float(np.percentile(near_feet_ys, 2)) - 72.0
-    min_allowed = max(lo_bound, cny - 72.0, p02_lo)
+        p02_lo = float(np.percentile(near_feet_ys, 2)) - 62.0
+    min_allowed = max(lo_bound, cny - 60.0, p02_lo)
     est = None
     mids = []
     for y0, y1 in (flight_ys or []):
@@ -186,8 +186,7 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
     - `crosses_net`: endpoints on opposite sides of `net_y` (5 px hysteresis, allows real `body=1.0` crossings),
       `travel >= 120 px`, `dur >= 0.19 s`.
     - `is_serve_shot`: high-body serve shot (`body > 0.70`, `dur >= 0.19 s`, `travel >= 200 px`, `|dx| >= 175 px`
-      or `y_end <= y_start - 80 px`), excluding near-side returns moving away from the net (`y_start > net_y` and
-      `y_end > y_start + 20 px`, AH63 c5 175.01 fix).
+      or `y_end <= y_start - 80 px`).
     - `is_shot`: `crosses_net`, clean court flight (`body <= 0.70`, `dur >= 0.19 s`, `travel >= 140 px`), or
       `is_serve_shot`. Excludes stationary pre-serve bounces (`body ~ 1.0`, `|dx| <= 165 px`, `travel < 200 px`)."""
     if not os.path.exists(path):
@@ -218,9 +217,8 @@ def ball_flight_records(path, t0, fps=30000 / 1001, travel=100, net_y=None):
             crosses = (y_start > ny and y_end < ny - 5.0) or (y_start < ny - 5.0 and y_end > ny)
         dx = abs(xs[-1] - xs[0]) if len(xs) >= 2 else 0.0
         toward_net = (len(ys) >= 2 and (ys[-1] <= ys[0] - 80.0))
-        near_away_from_net = (net_y is not None and len(ys) >= 2 and ys[0] > float(net_y) and ys[-1] > ys[0] + 20.0)
         clean_court_shot = (body <= 0.70 and dur >= 0.19 and trv >= 140.0)
-        is_serve_shot = bool(body > 0.70 and dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net) and not near_away_from_net)
+        is_serve_shot = bool(body > 0.70 and dur >= 0.19 and trv >= 200.0 and (dx >= 175.0 or toward_net))
         is_shot = bool(crosses or clean_court_shot or is_serve_shot)
         out.append((s0, s1, crosses, is_shot, is_serve_shot, trv))
     out.sort(key=lambda r: (r[0], r[1]))
@@ -402,12 +400,24 @@ def first_rally_chain_start(
                     if earl_shots >= 3 and earl_clean >= 2 and (cur_start - earl_min) >= 3.0:
                         continue
                     # Absorb any simultaneous duplicate serve track within 0.25 s (e.g. c0 14.38 & 14.41) or an
-                    # overlapping serve-launch flight starting within 0.60 s (e.g. c1 54.49..55.22 & 54.95..55.76)!
+                    # overlapping serve-launch flight starting within 0.60 s (e.g. c1 54.49..55.22 & 54.95..55.76).
+                    orig_start = cur_start
                     for s0, s1, srv_shot in shot_flights:
                         if srv_shot and cur_start - 0.25 <= s0 < cur_start:
                             cur_start = s0
                         elif not srv_shot and cur_start - 0.60 <= s0 < cur_start and s1 >= cur_start:
                             cur_start = s0
+                    # AH64 c5 fix: when the stopped srv_shot sits right on the first net-crossing return
+                    # (`anchor - orig_start <= 0.50 s`, e.g. c5 175.01 before 175.14) and a real near-court serve
+                    # (`srv_shot=True`) immediately precedes it within a 1.25 s gap (`173.31..174.07`, lost before
+                    # reaching net_y=574.6), step once back to that serve (never crosses c1's 2.14 s walk-back gap!).
+                    if anchor - orig_start <= 0.50:
+                        prec_srvs = [
+                            s0 for s0, s1, srv_shot in shot_flights
+                            if srv_shot and orig_start - 2.00 <= s0 < cur_start and s1 >= orig_start - 1.25
+                        ]
+                        if prec_srvs:
+                            cur_start = min(prec_srvs)
                     stopped_at_serve_shot = True
                     break
             else:
