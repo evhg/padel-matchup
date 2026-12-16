@@ -253,6 +253,34 @@ dirs_h = [1 if d > 1.0 else (-1 if d < -1.0 else 0) for d in dx_h]
 nz_h = [d for d in dirs_h if d != 0]
 rev_h = sum(1 for i in range(1, len(nz_h)) if nz_h[i] != nz_h[i - 1]) / (n_h / 30.0)
 check(biv_h >= 0.95 and ctr_h >= 0.80 and opp_h <= 0.12 and rev_h <= 0.35, f'AH55 hysteresis gap gate failed: biv={biv_h:.2%}, ctr60={ctr_h:.2%}, opp={opp_h:.2%}, rev={rev_h:.2f}/s')
+# AH56 c4 serve-window ball_x preservation: low-own/high-body near-left serve launch in [srv-0.5s, srv+1.8s] is kept!
+fl_c4_srv = {'own': 1, 'peak': 40.0, 'body': 0.85, 'pts': [[k, 130 + 20 * (k - 68), 540, 6, 40] for k in range(68, 86)]}
+fl_late_clutter = {'own': 0, 'peak': 35.0, 'body': 0.80, 'pts': [[k, 1500 - 12 * (k - 140), 500, 6, 35] for k in range(140, 152)]}
+bx_srv = tf.ball_x([fl_c4_srv, fl_late_clutter], 180, fps=30.0, bfps=30.0, serve_frame=36)
+check(not np.isnan(bx_srv[72]) and np.isnan(bx_srv[145]), 'AH56 ball_x must keep serve-window flight and still reject late own=0 clutter')
+# AH56 c4 [57, 1589] near-left server lock: even if serve ball appears at +1.2s (or +2.5s), NEVER frame empty mid-court (VX=459)!
+n_c4m = 210
+b_c4m = np.full(n_c4m, np.nan)
+b_c4m[110:145] = np.linspace(220.0, 1180.0, 35)
+w_c4m = tf.window([960.0] * n_c4m, b_c4m, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players=[57.0, 1589.0])
+check(w_c4m[0] <= 20.0, f'AH56 c4 [57, 1589] fallback must frame near-left server (VX0<=20), got VX0={w_c4m[0]:.0f}')
+# AH56 c5 sharp wall-bounce brake: keeps biv>=98%, ctr60>=75%, opp<=8%, and calm mean<=5.0!
+n_c5b = 750
+b_c5b = np.full(n_c5b, np.nan)
+pts_c5b = [(30, 950), (65, 1180), (95, 760), (130, 1220), (165, 240), (195, 980),
+           (230, 1120), (260, 180), (295, 890), (330, 1250), (365, 83), (400, 960),
+           (440, 1450), (480, 310), (520, 1080), (565, 420), (610, 1180), (655, 620), (710, 1050)]
+for (f0, x0), (f1, x1) in zip(pts_c5b[:-1], pts_c5b[1:]):
+    b_c5b[f0:f1] = np.linspace(x0, x1, f1 - f0)
+for g0, g1 in [(70, 90), (140, 155), (205, 222), (305, 320), (410, 432), (530, 550), (620, 642)]:
+    b_c5b[g0:g1] = np.nan
+w_c5b = tf.window([960.0] * n_c5b, b_c5b, fps=30.0, view=810, ball_first=True, serve_frame=30)
+ok_c5b = [k for k in range(30, n_c5b) if not np.isnan(b_c5b[k])]
+biv_c5b = sum(1 for k in ok_c5b if w_c5b[k] <= b_c5b[k] <= w_c5b[k] + 810.0) / float(len(ok_c5b))
+ctr_c5b = sum(1 for k in ok_c5b if w_c5b[k] + 162.0 <= b_c5b[k] <= w_c5b[k] + 648.0) / float(len(ok_c5b))
+opp_c5b = tf.opposite_dir_rate(w_c5b, b_c5b, lock=30)
+mn_c5b = float(np.mean(np.abs(np.diff(w_c5b))))
+check(biv_c5b >= 0.98 and ctr_c5b >= 0.75 and opp_c5b <= 0.08 and mn_c5b <= 5.0, f'AH56 c5 bounce gate failed: biv={biv_c5b:.2%}, ctr60={ctr_c5b:.2%}, opp={opp_c5b:.2%}, mean={mn_c5b:.2f}')
 print('ok', CHECKS, 'checks')
 
 

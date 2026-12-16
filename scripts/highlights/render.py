@@ -256,10 +256,10 @@ elif seg['kind'] == 'clip':
             los.append(min(xs) if xs else np.nan)
             his.append(max(xs) if xs else np.nan)
         # Follow the ball first (tallfollow.py): bridge short gaps and never let an idle player push the ball off screen
+        srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
         bf = os.path.join(os.path.dirname(os.path.dirname(seg['track'])), 'ball', os.path.basename(seg['track'])[:-5] + '.npz') if seg.get('track') else ''
         fl, bt0, bfps = tallfollow.flights_of(bf)
-        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps) if fl else None
-        srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
+        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps, serve_frame=srv_f) if fl else None
         srv_players = []
         if srv_f is not None and frames_tr:
             w_lo = max(0, srv_f - 10)
