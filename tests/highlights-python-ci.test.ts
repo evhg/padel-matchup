@@ -32,6 +32,10 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_portrait_film.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  it("passes the automated v8f reel QA gate checks (scripts/highlights/test_reel_qa.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
     const out = execFileSync(
       "python3",

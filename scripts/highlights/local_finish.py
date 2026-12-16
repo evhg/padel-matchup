@@ -287,6 +287,8 @@ def run_local_finish(
     make_share=False,
     tall_view=None,
     tall_fill=None,
+    run_qa=True,
+    strict_qa=False,
 ):
     """Run Steps 4-5 locally on `work_dir` with zero Modal compute and $0 API spend."""
     work_dir = os.path.abspath(work_dir)
@@ -494,6 +496,22 @@ def run_local_finish(
                 except OSError:
                     pass
 
+    if run_qa:
+        import reel_qa
+        qa_res = reel_qa.evaluate_reel(work_dir, report=report, layouts=layouts)
+        report['qa'] = {
+            'ok': qa_res['ok'],
+            'failure_count': qa_res['failure_count'],
+            'failures': qa_res['failures'],
+            'report_path': os.path.join(work_dir, 'qa-report.json'),
+        }
+        print('QA_VERDICT', 'PASS' if qa_res['ok'] else f"FAIL ({qa_res['failure_count']} issues)", flush=True)
+        for fail_msg in qa_res['failures']:
+            print('  QA_FAIL:', fail_msg, flush=True)
+        if strict_qa and not qa_res['ok']:
+            print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
+            raise RuntimeError(f"v8f QA gate failed ({qa_res['failure_count']} issues): " + '; '.join(qa_res['failures'][:5]))
+
     print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
     return report
 
@@ -514,6 +532,8 @@ def main(argv=None):
     ap.add_argument('--tall-view', type=int, default=None, help='Tall crop width in 1080p cols (default 810; 608 = full-bleed 9:16 zero borders)')
     ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: blur (default, ambient borderless) or dark')
     ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
+    ap.add_argument('--no-qa', action='store_true', help='Skip automated reel_qa gate (not allowed for owner-facing candidates)')
+    ap.add_argument('--strict-qa', action='store_true', help='Exit non-zero if automated reel_qa gate finds any failure')
     args = ap.parse_args(argv)
 
     run_local_finish(
@@ -531,6 +551,8 @@ def main(argv=None):
         make_share=args.make_share,
         tall_view=args.tall_view,
         tall_fill=args.tall_fill,
+        run_qa=not args.no_qa,
+        strict_qa=args.strict_qa,
     )
     return 0
 
