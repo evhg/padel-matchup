@@ -87,20 +87,23 @@ try:
     import numpy as _np_chk
     with _tf.TemporaryDirectory() as _td:
         os.makedirs(os.path.join(_td, 'tracks'))
+        os.makedirs(os.path.join(_td, 'ball4k'))
+        _fs = list(range(0, 360))
         with open(os.path.join(_td, 'tracks', 'c0.json'), 'w') as _fh:
             _json.dump({
                 't0': 0.0, 'fps': 30.0,
                 'players': {
-                    '0': {'f': [0, 300], 'box': [[700, 500, 820, 820], [710, 500, 830, 820]], 'head': [[760, 520], [770, 520]]},
-                    '2': {'f': [0, 300], 'box': [[1200, 520, 1320, 840], [1220, 520, 1340, 840]], 'head': [[1260, 540], [1280, 540]]},
+                    '0': {'f': _fs, 'box': [[700, 500, 820, 820]] * len(_fs), 'head': [[760, 520]] * len(_fs)},
+                    '2': {'f': _fs, 'box': [[1200, 520, 1320, 840]] * len(_fs), 'head': [[1260, 540]] * len(_fs)},
                 },
             }, _fh)
+        _fl = [{'pts': [[int(round(8.9 * 60)) + k, 760.0 + 18.0 * k, 660.0 - 14.0 * k, 5.0, 55.0] for k in range(14)], 'travel': 300.0, 'body': 0.1}]
+        _np_chk.savez_compressed(os.path.join(_td, 'ball4k', 'c0.npz'), t0=0.0, fps=60.0, flights=_json.dumps(_fl))
         _pts_r = {
             'points': [{
                 'id': 'c0', 'start_t': 0.0, 'serve_t': 1.0, 'last_t': 9.0, 'dead_t': 9.8, 'end': 12.0,
                 'engine_won': 0, 'won_confidence': 0.92,
                 'hits': [1.0, 3.0, 5.0, 7.0, 8.9],
-                'replay': {'t0': 7.5, 't1': 9.5, 'focus': 0, 't_hit': 8.9},
             }],
         }
         _rep_sel = sb.select_v8f_replays(_pts_r, _td, {0: 0, 2: 1})
