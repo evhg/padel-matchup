@@ -274,7 +274,10 @@ elif seg['kind'] == 'clip':
         print(f'tall window follows ball-first' + (f' ({int((~np.isnan(bx)).sum())} of {nf} ball frames)' if bx is not None else '') + f': VX {follow.min():.0f}-{follow.max():.0f} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str})')
         if segf.endswith('.json'):
             try:
-                with open(segf[:-5] + '.follow.json', 'w', encoding='utf-8') as f_out:
+                f_dir = os.path.join(os.path.dirname(os.path.abspath(segf)), 'follow')
+                os.makedirs(f_dir, exist_ok=True)
+                f_path = os.path.join(f_dir, os.path.basename(segf)[:-5] + '.follow.json')
+                with open(f_path, 'w', encoding='utf-8') as f_out:
                     json.dump({
                         't0': round(float(t0), 3),
                         't1': round(float(t1), 3),

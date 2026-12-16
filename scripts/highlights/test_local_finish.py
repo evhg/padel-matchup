@@ -122,4 +122,12 @@ check(mp_ov['drop'] == '12.5' and mp_ov['bpm'] == '100', mp_ov)
 env_ab = lf.build_layout_env('/tmp/my-match', tall=True, tall_view=608, tall_fill='blur')
 check(env_ab['TALL_VIEW'] == '608' and env_ab['TALL_FILL'] == 'blur', env_ab)
 
+# 9. AH55 .follow.json safety: scorebox/cheers/music ignore *.follow.json and render.py writes them under follow/.
+_here = os.path.dirname(os.path.abspath(__file__))
+for _fn in ('scorebox.py', 'cheers.py', 'music.py'):
+    _src = open(os.path.join(_here, _fn)).read()
+    check("not s.endswith('.follow.json')" in _src, f'{_fn} must skip *.follow.json in segment glob')
+_rnd_src = open(os.path.join(_here, 'render.py')).read()
+check("'follow'" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must write .follow.json into follow/ subdir')
+
 print('ok', CHECKS, 'checks')

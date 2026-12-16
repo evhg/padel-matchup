@@ -42,7 +42,7 @@ def lufs(x):
 A = decode(reel, 'reel'); N = len(A); mono = A.mean(1)
 vd = float(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', reel], capture_output=True, text=True).stdout.strip().strip(','))
 # the parts of the reel on its own clock
-segs = sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')); at = 0.0; parts = []
+segs = [s for s in sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')) if not s.endswith('.follow.json')]; at = 0.0; parts = []
 for s in segs:
     d = json.load(open(s)); n = os.path.basename(s)[3:-5]; ln = length(s[:-5] + '.mp4'); parts.append({'name': n, 'kind': d['kind'], 'at': at, 'len': ln, 'd': d}); at += ln
 # the hit of each clip

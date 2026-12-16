@@ -39,7 +39,7 @@ def length(f):
 
 
 P = json.load(open(pointsf))['points']
-segs = sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')); at = 0.0; clips = {}; slow = {}
+segs = [s for s in sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')) if not s.endswith('.follow.json')]; at = 0.0; clips = {}; slow = {}
 for s in segs:
     d = json.load(open(s)); n = os.path.basename(s)[3:-5]; ln = length(s[:-5] + '.mp4')
     if d['kind'] == 'clip' and n.startswith('point'): clips[int(n[5:])] = (at, ln, d)
