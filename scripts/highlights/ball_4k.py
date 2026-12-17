@@ -231,6 +231,7 @@ def link_60fps_flights(
     max_miss=7,
     fill_gap=6,
     allow_loose_seeds=True,
+    allow_skip1_seeds=False,
 ):
     """Link per-frame 1920x1080-space ball candidates into smooth parabolic flights (pure Python).
 
@@ -238,41 +239,56 @@ def link_60fps_flights(
     `loose_cands`: optional list per frame of `(x, y, score, area, in_body)` used to extend strict
     tracks, fill short occlusions, and (when `allow_loose_seeds=True`) seed clean open-air parabolic
     arcs (`in_body == 0`, `>= 6` pts, `>= 85 px` travel). Neural trackers pass `allow_loose_seeds=False`
-    so only confident heatmap peaks seed flights while loose peaks bridge brief occlusions. Pure.
+    and `allow_skip1_seeds=True` so 1-frame misses never drop valid ballistic arcs while loose peaks
+    only bridge occlusions. Pure.
     """
     n = len(strict_cands or [])
     if n < min_len:
         return []
     loose = loose_cands if loose_cands is not None else [[] for _ in range(n)]
+    is_30 = float(fps) <= 35.0
     scale_step = float(max_step_1080) * (60.0 / max(24.0, float(fps)))
 
     def _collect_seeds(pool_src, tier_id, open_air_only=False):
         out_s = []
+        # Always check consecutive triples (0, 1, 2); optionally check 1-frame-gap triples (0, 1, 3) and (0, 2, 3)
+        patterns = ((1, 2),) if not (allow_skip1_seeds and not open_air_only) else ((1, 2), (1, 3), (2, 3))
         for i in range(n - 2):
             A = pool_src[i]
-            B = pool_src[i + 1]
-            D = pool_src[i + 2]
-            if not (A and B and D):
+            if not A:
                 continue
-            for ka, a in enumerate(A):
-                if open_air_only and float(a[4]) > 0.0:
+            for db, dd in patterns:
+                if i + dd >= n:
                     continue
-                for kb, b in enumerate(B):
-                    if open_air_only and float(b[4]) > 0.0:
+                B = pool_src[i + db]
+                D = pool_src[i + dd]
+                if not (B and D):
+                    continue
+                gap_bonus = 0.0 if (db == 1 and dd == 2) else 0.35
+                for ka, a in enumerate(A):
+                    if open_air_only and float(a[4]) > 0.0:
                         continue
-                    vx, vy = b[0] - a[0], b[1] - a[1]
-                    s = math.hypot(vx, vy)
-                    if s < (3.0 if open_air_only else 0.8) or s > scale_step:
-                        continue
-                    px, py = b[0] + vx, b[1] + vy
-                    tol = (3.0 if open_air_only else 3.5) + 0.18 * s
-                    for kd, d in enumerate(D):
-                        if open_air_only and float(d[4]) > 0.0:
+                    for kb, b in enumerate(B):
+                        if open_air_only and float(b[4]) > 0.0:
                             continue
-                        err = math.hypot(d[0] - px, d[1] - py)
-                        if err <= tol:
-                            sc = err / tol - 0.002 * (a[2] + b[2] + d[2])
-                            out_s.append((sc, [(i, tier_id, ka, a), (i + 1, tier_id, kb, b), (i + 2, tier_id, kd, d)]))
+                        vx = (b[0] - a[0]) / float(db)
+                        vy = (b[1] - a[1]) / float(db)
+                        s = math.hypot(vx, vy)
+                        if s < (3.0 if open_air_only else 0.8) or s > scale_step:
+                            continue
+                        dt_bd = float(dd - db)
+                        px = b[0] + vx * dt_bd
+                        py = b[1] + vy * dt_bd
+                        base_t = (3.0 if open_air_only else (4.8 if is_30 else 3.5))
+                        slope_t = 0.24 if is_30 else 0.18
+                        tol = (base_t + slope_t * s) * (1.25 if (db > 1 or dt_bd > 1.0) else 1.0)
+                        for kd, d in enumerate(D):
+                            if open_air_only and float(d[4]) > 0.0:
+                                continue
+                            err = math.hypot(d[0] - px, d[1] - py)
+                            if err <= tol:
+                                sc = gap_bonus + err / tol - 0.002 * (a[2] + b[2] + d[2])
+                                out_s.append((sc, [(i, tier_id, ka, a), (i + db, tier_id, kb, b), (i + dd, tier_id, kd, d)]))
         out_s.sort(key=lambda x: x[0])
         return out_s
 
@@ -301,7 +317,7 @@ def link_60fps_flights(
                     _eval_poly(cx, float(last[0])) - _eval_poly(cx, float(last[0] - direction)),
                     _eval_poly(cy, float(last[0])) - _eval_poly(cy, float(last[0] - direction)),
                 )
-                tol = 5.0 + 0.18 * v + 3.0 * miss
+                tol = (6.5 + 0.24 * v + 3.8 * miss) if is_30 else (5.0 + 0.18 * v + 3.0 * miss)
                 best = None
                 for tier, pool, used_set, t_mult in ((0, strict_cands[f], used_strict, 1.0), (1, loose[f], used_loose, 0.90)):
                     for k_idx, cand in enumerate(pool):
