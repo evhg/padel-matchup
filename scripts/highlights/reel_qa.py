@@ -1084,10 +1084,11 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
     pts_doc = copy.deepcopy(json.load(open(pts_path))) if os.path.isfile(pts_path) else {}
     mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
+    trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=team_of)
     replays_rep = score_bridge.select_v8f_replays(pts_doc, match_dir, team_of) if team_of else {'kept': [], 'dropped': 0}
 
     all_failures = []
-    checks = {'clips': {}, 'replays': {}, 'select_v8f_replays': replays_rep}
+    checks = {'clips': {}, 'replays': {}, 'trimmed_tails': trimmed_tails, 'select_v8f_replays': replays_rep}
     fps = 30000.0 / 1001.0
     vw = float(view)
     point_items = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
@@ -1137,7 +1138,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
                     ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
 
         want = tallfollow.active_player_x(frames_tr, fps=fps, far=far_set)
-        b_cl = tallfollow.clean_ball_track(bx, fps=fps, min_run=2, edge_lo=20.0, edge_hi=1900.0)
+        b_cl = tallfollow.clean_ball_track(bx, fps=fps, min_run=3, edge_lo=20.0, edge_hi=1900.0)
         b_clean_dropped = int(np.sum((~np.isnan(bx)) & np.isnan(b_cl)))
         vx_arr = tallfollow.window(
             want, bx, fps=fps, view=vw, ball_first=True,
@@ -1196,6 +1197,7 @@ def main(argv=None):
             print('  FAIL:', f)
         print('PREFLIGHT_JSON', json.dumps({
             'mean_coverage': res['checks'].get('mean_coverage'),
+            'trimmed_tails': res['checks'].get('trimmed_tails'),
             'replays': res['checks'].get('select_v8f_replays'),
             'clips': {
                 cid: {
@@ -1207,6 +1209,7 @@ def main(argv=None):
                     'opp': c['containment']['opposite_dir'],
                     'srv_margin': c['server'].get('min_margin_px'),
                     'empty': c['empty_crop'].get('empty_rate'),
+                    'b_clean_dropped': c.get('b_clean_dropped'),
                 }
                 for cid, c in (res['checks'].get('clips') or {}).items()
             },

@@ -114,6 +114,34 @@ try:
         }
         _rep_sel = sb.select_v8f_replays(_pts_r, _td, {0: 0, 2: 1})
         check(len(_rep_sel.get('kept') or []) == 1, f'select_v8f_replays kept winning finishing shot: {_rep_sel}')
+
+        # AH82: trim_dead_tail_from_ball_and_tracks trims 8s post-point high-five + baseline ball bounce tail (c4 fix)
+        _fs2 = list(range(0, 600, 2))
+        _bx2_p0 = [[700, 560, 820, 880] if f < 390 else [920, 560, 1040, 880] for f in _fs2]
+        _bx2_p1 = [[1250, 560, 1370, 880] if f < 390 else [980, 560, 1100, 880] for f in _fs2]
+        with open(os.path.join(_td, 'tracks', 'c4.json'), 'w') as _fh:
+            _json.dump({
+                't0': 0.0, 'fps': 30.0, 'far': [],
+                'players': {
+                    '0': {'f': _fs2, 'box': _bx2_p0},
+                    '1': {'f': _fs2, 'box': _bx2_p1},
+                },
+            }, _fh)
+        _fl4 = [
+            {'pts': [[int(3.0 * 60) + k, 600.0 + 30.0 * k, 600.0 - 10.0 * k] for k in range(12)], 'travel': 360.0, 'body': 0.1},
+            {'pts': [[int(9.5 * 60) + k, 320.0 + 25.0 * k, 650.0 - 15.0 * k] for k in range(14)], 'travel': 380.0, 'body': 0.1},
+            # Post-point vertical ball bounce at near baseline (x_span=10 < 45, y=750 >= 650) — must be ignored!
+            {'pts': [[int(18.0 * 60) + k, 800.0 + (k % 2) * 5.0, 720.0 + 14.0 * k] for k in range(10)], 'travel': 130.0, 'body': 0.1},
+        ]
+        _np_chk.savez_compressed(os.path.join(_td, 'ball4k', 'c4.npz'), t0=0.0, fps=60.0, flights=_json.dumps(_fl4))
+        _pts_c4 = {
+            'points': [{
+                'id': 'c4', 'start_t': 0.0, 'serve_t': 1.0, 'last_t': 17.8, 'dead_t': 18.6, 'end': 21.5,
+                'hits': [1.0, 3.0, 9.5, 13.5, 16.0, 18.0],
+            }],
+        }
+        _tr_rep = sb.trim_dead_tail_from_ball_and_tracks(_pts_c4, _td, team_of={0: 0, 1: 0})
+        check(len(_tr_rep) == 1 and _pts_c4['points'][0]['dead_t'] <= 12.0, f'AH82 dead-tail trim failed: {_tr_rep} {_pts_c4}')
 except ImportError:
     pass
 

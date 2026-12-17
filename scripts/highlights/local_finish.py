@@ -396,12 +396,13 @@ def run_local_finish(
     if prep.get('score_doc') is not None:
         write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
 
-    # Step 4c: v8f winner-only decisive slow-mo replay selection (runs AFTER ball4k/ball3d + engine_won + won_confidence are ready).
+    # Step 4c: Trim overgrown post-point walking/celebration tails from 4K ball + tracks, then select v8f winning replays.
     match_json_for_rep = os.path.join(match_dir, 'match-1.json')
     if not os.path.isfile(match_json_for_rep):
         match_json_for_rep = os.path.join(match_dir, 'match.json')
     mt_rep = load_json(match_json_for_rep, {}) or {}
     team_of_rep = {int(k): int(v) for k, v in (mt_rep.get('team') or {}).items()}
+    trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts, match_dir, team_of=team_of_rep)
     v8f_replays = score_bridge.select_v8f_replays(pts, match_dir, team_of_rep) if team_of_rep else {'kept': [], 'dropped': 0}
 
     write_json_atomic(pts_path, pts)
@@ -416,6 +417,7 @@ def run_local_finish(
         'v8_refine': v8_ref,
         'ball4k': ball4k_rep,
         'ball3d': ball3d_rep,
+        'trimmed_tails': trimmed_tails,
         'v8f_replays': v8f_replays,
         'score': prep['score'],
         'card': pts.get('card'),
