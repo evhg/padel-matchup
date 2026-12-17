@@ -2785,6 +2785,46 @@ linked and four have an email address.
                                 speed (`4.40–5.16 px/f`) and reversals (`0.36–0.41/s`), not lost play; awaiting owner
                                 visual sign-off before choosing whether to tune pan calm-down or validate on a 3rd
                                 unseen 4K match locally on Mac before any Modal production transition.
+                   - **Steps AH68–AH87 — `v8f` + `v9` standards proven locally on Mac (`d53c80c`, 17–18 December 2026,
+                     `$0` extra API, zero Modal use, `108 GB` free disk):**
+                     1. **Automated QA & preflight gate (`reel_qa.py`, `test_reel_qa.py`):** Added 2-second
+                        `--preflight --strict` dry-run and full-render `--strict-qa` verifying ball coverage,
+                        containment (`in_view >= 98%`, `margin80 >= 94%`, `out_streak <= 4`), opposite-direction pan
+                        (`<= 10%`), server framing (`>= 91 px`), zero body-overlap false balls, zero empty crops,
+                        far-court glare suppression (`exposure.py`), replay merit (`select_v8f_replays`), clean audio
+                        ending (`<= -30 dBFS`), and explicit `bt709` VUI tags before showing any reel to the owner.
+                     2. **Tracking, pan, and trim fixes (`tallfollow.py`, `ball_tracknet.py`, `score_bridge.py`):**
+                        - 2-view 4K TrackNet ball tracking with zero body overlap (`53.45%` mean real-play coverage
+                          across all 6 clips), plus endpoint-aware bench-ball / `> 850 px` 2-ball teleport filtering
+                          in `ball_x()` (dropping `c2`'s stray outer-bench rolling flight).
+                        - Zero-reversal 3-frame QA chord cap + `2.5x` emergency edge catch-up in `_brake_opposite()`
+                          and sideline-striker active-gap smooth in `_offline_pan()` (`c3` `01:26` near-right hitter
+                          reaches `100%` in crop; opposite-dir pan **`0.9–6.2%`** across all 6 clips; `in_view`
+                          **`98.6–100.0%`**; longest out-of-frame streak **`<= 2` frames**; server margin
+                          **`>= 97.6 px`**).
+                        - `trim_dead_tail_from_ball_and_tracks()` trims post-point walking/celebration huddles
+                          (`c4` `164.03 -> 155.37`, `new_last 153.63`) anchored on the last substantial rally shot;
+                          `select_v8f_replays()` enforces strict winner visibility and skips half-off-screen edge
+                          cut-offs (`0` awkward replays on this match).
+                     3. **`v9` 3D physics & broadcast trail (`ball_3d.py`, `test_ball_3d.py`, `local_finish.py --v9`):**
+                        Monocular 3D trajectory solver with gravity/drag + homography/court-camera calibration
+                        (`f = 1980.3`, mean reprojection `2.68–3.47 px`), court-wide verified 3D fastest hit
+                        (`81.0 km/h` on `c1` `64.77–65.10`, `net_clear +0.40 m`, `reproj 2.62 px`, `11 obs`) rendered
+                        on the stats card (`"81 km/h · Fastest hit"`), and Approach B broadcast comet trail
+                        (`REPLAY_TRAIL=1`) wired for winning slow-mo replays.
+                     4. **Verified Mac outputs (`QA_VERDICT PASS`, `0` failures, `bt709 ×3`, eye-checked; `v8b/v8c/v8d`
+                        untouched):**
+                        - `~/kicksmash-local/unseen-7788/v8f/wide.mp4` (`154.6 MB`, `154.09 s`) and `tall.mp4`
+                          (`117.6 MB`, `154.09 s`).
+                        - `~/kicksmash-local/unseen-7788/v9/wide.mp4` (`154.6 MB`, `154.09 s`) and `tall.mp4`
+                          (`117.9 MB`, `154.09 s`).
+                     5. **Open follow-ups before Modal production transition:**
+                        - Gate verified net-crossing shots in `ball_3d.py` with `net_clear >= -0.05 m` (Mac noted one
+                          non-fastest `c0` arc verified with `net_clear = -0.255 m`).
+                        - Visually verify the `v9` Approach B broadcast comet trail (`REPLAY_TRAIL=1`) on a match
+                          that has a clean near-court winning slow-mo replay (`unseen-7788` honestly had `0` replays).
+                        - Validate the full automated `v9` pipeline on 2–3 additional unseen 4K matches locally on
+                          Mac to prove first-run reliability before any Modal production deploy.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
