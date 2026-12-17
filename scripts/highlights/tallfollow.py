@@ -141,23 +141,28 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
             trv,
         ))
 
-    # Reject stray spare balls rolling slowly by the outer side bench/fence (min_x >= 1740 or max_x <= 180,
-    # |dx| < 220) unless smoothly connected to an interior flight, and resolve impossible >850 px 2-ball
-    # teleports within <= 0.25 s (e.g. c2 99.47-99.80 bench ball at x=1785..1899 vs rally ball at x=265) (AH86).
+    # Reject/trim stray spare balls in the outer side bench/fence zone and resolve impossible >850 px 2-ball
+    # teleports within <= 0.25 s (e.g. c2 Flight 34 98.83->99.77 rolling to bench (1887, 712) 1 frame before
+    # real rally Flight 35 starts at (265, 175)) (AH86/AH87).
     if len(valid) >= 1:
         bfps_eff = float(bfps) if (bfps and float(bfps) > 0) else fps_f
-        meta = []
-        for idx_v, (_qual, fr_v, xs_v, ys_v, trv_v) in enumerate(valid):
+        meta_raw = []
+        for idx_v, (_qual, fr_v, xs_v, ys_v, _trv_v) in enumerate(valid):
             t0_v = float(fr_v[0]) / max(bfps_eff, 1.0)
             t1_v = float(fr_v[-1]) / max(bfps_eff, 1.0)
             x_min_v, x_max_v = float(xs_v.min()), float(xs_v.max())
-            x_mean_v = float(xs_v.mean())
-            y_mean_v = float(ys_v.mean())
             dx_v = abs(float(xs_v[-1]) - float(xs_v[0]))
             is_bench = (x_min_v >= 1720.0 or x_max_v <= 200.0) and dx_v < 220.0
-            meta.append((idx_v, t0_v, t1_v, float(xs_v[0]), float(xs_v[-1]), x_mean_v, y_mean_v, trv_v, is_bench))
+            meta_raw.append((
+                idx_v, t0_v, t1_v,
+                float(xs_v[0]), float(ys_v[0]),
+                float(xs_v[-1]), float(ys_v[-1]),
+                float(xs_v.mean()), float(ys_v.mean()),
+                is_bench,
+            ))
         drop_idx = set()
-        for idx_i, t0_i, t1_i, x0_i, x1_i, _xm_i, _ym_i, _trv_i, is_b_i in meta:
+        # 1. Drop unconnected slow flights staying wholly inside the outer bench margin
+        for idx_i, t0_i, t1_i, x0_i, _y0_i, x1_i, _y1_i, _xm_i, _ym_i, is_b_i in meta_raw:
             if is_b_i:
                 connected = any(
                     (idx_j != idx_i)
@@ -166,36 +171,71 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
                         (0.0 <= t0_i - t1_j <= 0.40 and abs(x0_i - x1_j) <= 280.0)
                         or (0.0 <= t0_j - t1_i <= 0.40 and abs(x0_j - x1_i) <= 280.0)
                     )
-                    for (idx_j, t0_j, t1_j, x0_j, x1_j, _xm_j, _ym_j, _trv_j, is_b_j) in meta
+                    for (idx_j, t0_j, t1_j, x0_j, _y0_j, x1_j, _y1_j, _xm_j, _ym_j, is_b_j) in meta_raw
                 )
                 if not connected:
                     drop_idx.add(idx_i)
-        # Resolve impossible >850 px 2-ball conflicts within <= 0.25 s (prefer interior flight over edge bench ball)
-        for i_m in range(len(meta)):
-            idx_i, t0_i, t1_i, x0_i, x1_i, xm_i, ym_i, _trv_i, _ = meta[i_m]
+        # 2. Resolve impossible >850 px 2-ball conflicts within <= 0.25 s on raw endpoints:
+        # a flight terminating/starting in the near outer bench zone (x >= 1700 or x <= 220, y >= 540)
+        # 1-7 frames from a ball >850 px away is a stray rolling/bench ball -> drop that flight entirely!
+        for i_m in range(len(meta_raw)):
+            idx_i, t0_i, t1_i, x0_i, y0_i, x1_i, y1_i, xm_i, ym_i, _ = meta_raw[i_m]
             if idx_i in drop_idx:
                 continue
-            for j_m in range(i_m + 1, len(meta)):
-                idx_j, t0_j, t1_j, x0_j, x1_j, xm_j, ym_j, _trv_j, _ = meta[j_m]
+            for j_m in range(i_m + 1, len(meta_raw)):
+                idx_j, t0_j, t1_j, x0_j, y0_j, x1_j, y1_j, xm_j, ym_j, _ = meta_raw[j_m]
                 if idx_j in drop_idx:
                     continue
                 if t1_i <= t0_j:
                     dt_gap = t0_j - t1_i
                     jump_x = abs(x0_j - x1_i)
+                    if dt_gap <= 0.25 and jump_x > 850.0:
+                        bench_end_i = (x1_i >= 1700.0 or x1_i <= 220.0) and y1_i >= 540.0
+                        bench_beg_j = (x0_j >= 1700.0 or x0_j <= 220.0) and y0_j >= 540.0
+                        if bench_end_i and not bench_beg_j:
+                            drop_idx.add(idx_i)
+                        elif bench_beg_j and not bench_end_i:
+                            drop_idx.add(idx_j)
                 elif t1_j <= t0_i:
                     dt_gap = t0_i - t1_j
                     jump_x = abs(x0_i - x1_j)
+                    if dt_gap <= 0.25 and jump_x > 850.0:
+                        bench_end_j = (x1_j >= 1700.0 or x1_j <= 220.0) and y1_j >= 540.0
+                        bench_beg_i = (x0_i >= 1700.0 or x0_i <= 220.0) and y0_i >= 540.0
+                        if bench_end_j and not bench_beg_i:
+                            drop_idx.add(idx_j)
+                        elif bench_beg_i and not bench_end_j:
+                            drop_idx.add(idx_i)
                 else:
-                    dt_gap = 0.0
                     jump_x = abs(xm_i - xm_j)
-                if dt_gap <= 0.25 and jump_x > 850.0:
-                    edge_i = (xm_i >= 1650.0 or xm_i <= 270.0) and ym_i >= 520.0
-                    edge_j = (xm_j >= 1650.0 or xm_j <= 270.0) and ym_j >= 520.0
-                    if edge_i and not edge_j:
-                        drop_idx.add(idx_i)
-                    elif edge_j and not edge_i:
-                        drop_idx.add(idx_j)
-        valid = [v for idx_v, v in enumerate(valid) if idx_v not in drop_idx]
+                    if jump_x > 850.0:
+                        edge_i = (xm_i >= 1650.0 or xm_i <= 270.0) and ym_i >= 540.0
+                        edge_j = (xm_j >= 1650.0 or xm_j <= 270.0) and ym_j >= 540.0
+                        if edge_i and not edge_j:
+                            drop_idx.add(idx_i)
+                        elif edge_j and not edge_i:
+                            drop_idx.add(idx_j)
+        # 3. Also trim slow dead/rolling outer-bench tails off any remaining flight
+        trimmed_valid = []
+        for idx_v, (qual, fr_v, xs_v, ys_v, trv_v) in enumerate(valid):
+            if idx_v in drop_idx:
+                continue
+            if len(fr_v) >= 6:
+                bench_mask = ((xs_v >= 1720.0) | (xs_v <= 200.0)) & (ys_v >= 540.0)
+                if bench_mask[-1]:
+                    cut = len(fr_v)
+                    while cut > 0 and bench_mask[cut - 1]:
+                        cut -= 1
+                    tail_n = len(fr_v) - cut
+                    if tail_n >= 4 and cut >= LONG:
+                        dt_tail = max(1.0 / max(bfps_eff, 1.0), float(fr_v[-1] - fr_v[cut]) / max(bfps_eff, 1.0))
+                        spd_tail = abs(float(xs_v[-1]) - float(xs_v[cut])) / dt_tail
+                        if spd_tail < 650.0:
+                            fr_v = fr_v[:cut]
+                            xs_v = xs_v[:cut]
+                            ys_v = ys_v[:cut]
+            trimmed_valid.append((qual, fr_v, xs_v, ys_v, trv_v))
+        valid = trimmed_valid
 
     # Draw lowest-quality valid flights first so the strongest winning ball flight always owns overlapping frames!
     valid.sort(key=lambda item: item[0])
@@ -744,7 +784,7 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
     cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
-    out_crop_edge = float(vw) * 0.5 - 24.0
+    out_crop_edge = float(vw) * 0.5 - 32.0
     ms = float(max_step)
     for k in range(max(1, lk), n):
         is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
@@ -766,18 +806,18 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
             step = 0.0
 
-        # Containment guard: pull ball inside safe_margin (94px -> 14px headroom inside 80px QA gate);
-        # if the ball is breaching/outside the crop edge BEFORE step (`|bk - cur| > vw*0.5 - 24`) and not
-        # returning violently inward, allow 2.2x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80!).
+        # Containment guard: pull ball inside safe_margin (92px -> 12px headroom inside 80px QA gate);
+        # if the ball is breaching/outside the crop edge BEFORE step (`|bk - cur| > vw*0.5 - 32`) and not
+        # returning violently inward, allow 2.5x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80!).
         if has_bk:
             nxt = cur + step
             if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
-                lim = (ms_k * 2.2) if ((not is_edge_srv) and (bk - cur > out_crop_edge)) else ms_k
+                lim = (ms_k * 2.5) if ((not is_edge_srv) and (bk - cur > out_crop_edge)) else ms_k
                 step = max(-lim, min(lim, need - cur))
             elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (cur - bk > out_crop_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
-                lim = (ms_k * 2.2) if ((not is_edge_srv) and (cur - bk > out_crop_edge)) else ms_k
+                lim = (ms_k * 2.5) if ((not is_edge_srv) and (cur - bk > out_crop_edge)) else ms_k
                 step = max(-lim, min(lim, need - cur))
 
         # Zero-reversal 3-frame QA chord cap (step=3): prevent single-frame +/-14px steps at k from pushing

@@ -2221,9 +2221,9 @@ def select_v8f_replays(
             in_cnt = 0
             for fi, bx in zip(fs, boxes):
                 cx_b = 0.5 * (float(bx[0]) + float(bx[2]))
-                if f_lo <= fi <= f_hi and 10.0 <= cx_b <= 1910.0:
+                if f_lo <= fi <= f_hi and 40.0 <= cx_b <= 1880.0:
                     in_cnt += 1
-            if (in_cnt / expected) < 0.45:
+            if (in_cnt / expected) < 0.55:
                 return None
             return (round(eff_bef, 2), round(eff_aft, 2))
 
