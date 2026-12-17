@@ -474,12 +474,187 @@ def load_tracknet_model(weights_path=None, device='auto', allow_download=False):
     return model, dev
 
 
-def _heatmap_to_candidates(hm_u8, design_box, strict_thr=76, loose_thr=26, max_cands=8):
+def link_neural_flights(
+    strict_cands,
+    loose_cands=None,
+    fps=30.0,
+    min_len=4,
+    max_gap=6,
+    fill_gap=5,
+    max_step_1080=210.0,
+    min_travel=55.0,
+):
+    """Bounce- and volley-aware neural ball tracker for sparse, high-precision TrackNet `p_ball` peaks.
+
+    Unlike classical single-parabola blob linkers (which discard V-shaped floor/glass bounces and
+    rapid net-volley reversals via global quadratic residual checks), this chains spatially coherent
+    neural detections continuously across bounces and volleys while:
+      - seeding ONLY from strict `p_ball` detections (loose peaks continue active chains only),
+      - dropping isolated 1–3 frame blips and stationary jitter,
+      - linearly interpolating short internal gaps (`<= fill_gap` frames) without polynomial overshoot,
+      - assigning frame ownership (`own`) so `tallfollow.ball_x` keeps the dominant ball trajectory
+        and `ball_3d._split_2d_kinks` cleanly splits bounce vertices downstream.
+    Pure.
+    """
+    n = len(strict_cands or [])
+    if n < int(min_len):
+        return []
+    loose = loose_cands if loose_cands is not None else [[] for _ in range(n)]
+    fps_scale = 30.0 / max(15.0, float(fps))
+    step1 = float(max_step_1080) * fps_scale
+    gap_lim = max(2, int(round(float(max_gap) / fps_scale)))
+    fill_lim = max(1, int(round(float(fill_gap) / fps_scale)))
+
+    active = []
+    finished = []
+
+    for f in range(n):
+        still_active = []
+        for tr in active:
+            if f - tr[-1][0] <= gap_lim:
+                still_active.append(tr)
+            else:
+                finished.append(tr)
+        active = still_active
+
+        s_pool = strict_cands[f] or []
+        l_pool = loose[f] or []
+        if not s_pool and not l_pool:
+            continue
+
+        pairs = []
+        for ti, tr in enumerate(active):
+            f_last, x_last, y_last = tr[-1][0], tr[-1][1], tr[-1][2]
+            dt = f - f_last
+            if dt <= 0 or dt > gap_lim:
+                continue
+            if len(tr) >= 2:
+                df_p = max(1, tr[-1][0] - tr[-2][0])
+                vx = (tr[-1][1] - tr[-2][1]) / float(df_p)
+                vy = (tr[-1][2] - tr[-2][2]) / float(df_p)
+                sp = math.hypot(vx, vy)
+                if sp > step1:
+                    scale_v = step1 / sp
+                    vx *= scale_v
+                    vy *= scale_v
+                    sp = step1
+                px = x_last + vx * float(dt)
+                py = y_last + vy * float(dt)
+            else:
+                px, py, sp = x_last, y_last, 0.0
+
+            for tier, pool in ((0, s_pool), (1, l_pool)):
+                for ci, c in enumerate(pool):
+                    cx, cy, sc = float(c[0]), float(c[1]), float(c[2])
+                    d_last = math.hypot(cx - x_last, cy - y_last)
+                    d_pred = math.hypot(cx - px, cy - py) if len(tr) >= 2 else d_last
+                    ok = False
+                    if dt == 1:
+                        ok = d_last <= step1
+                    elif dt <= 3:
+                        ok = (d_pred <= (55.0 + 0.35 * sp * dt + 30.0 * dt)) or (d_last <= 145.0 * dt * fps_scale)
+                    else:
+                        ok = (d_pred <= (65.0 + 0.35 * sp * dt + 32.0 * dt)) or (d_last <= 110.0 * dt * fps_scale)
+                    if ok:
+                        cost = (0.0 if tier == 0 else 45.0) + min(d_pred, d_last) + 14.0 * (dt - 1) - 0.25 * sc
+                        pairs.append((cost, ti, tier, ci, c))
+
+        pairs.sort(key=lambda r: r[0])
+        used_tr = set()
+        used_strict = set()
+        used_loose = set()
+        for _, ti, tier, ci, c in pairs:
+            if ti in used_tr:
+                continue
+            if tier == 0 and ci in used_strict:
+                continue
+            if tier == 1 and ci in used_loose:
+                continue
+            used_tr.add(ti)
+            if tier == 0:
+                used_strict.add(ci)
+            else:
+                used_loose.add(ci)
+            active[ti].append((f, float(c[0]), float(c[1]), float(c[3]), float(c[2]), tier))
+
+        # Unmatched strict detections start new candidate chains (loose detections never seed)
+        for ci, c in enumerate(s_pool):
+            if ci not in used_strict:
+                active.append([(f, float(c[0]), float(c[1]), float(c[3]), float(c[2]), 0)])
+
+    finished.extend(active)
+
+    flights = []
+    for tr in finished:
+        if len(tr) < int(min_len):
+            continue
+        xs = [p[1] for p in tr]
+        ys = [p[2] for p in tr]
+        bbox_trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+        path_trv = sum(math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]) for k in range(len(tr) - 1))
+        if max(bbox_trv, 0.7 * path_trv) < float(min_travel):
+            continue
+
+        pts_filled = []
+        for idx_i, p in enumerate(tr):
+            pts_filled.append([
+                int(p[0]),
+                round(float(p[1]), 2),
+                round(float(p[2]), 2),
+                round(math.sqrt(max(1.0, float(p[3]))), 2),
+                round(float(p[4]), 1),
+            ])
+            if idx_i + 1 < len(tr):
+                fa, fb = tr[idx_i][0], tr[idx_i + 1][0]
+                if 1 < fb - fa <= fill_lim + 1:
+                    xa, ya, sa = tr[idx_i][1], tr[idx_i][2], tr[idx_i][4]
+                    xb, yb, sb = tr[idx_i + 1][1], tr[idx_i + 1][2], tr[idx_i + 1][4]
+                    span_ab = float(fb - fa)
+                    for fk in range(fa + 1, fb):
+                        alpha = (fk - fa) / span_ab
+                        pts_filled.append([
+                            int(fk),
+                            round(xa + alpha * (xb - xa), 2),
+                            round(ya + alpha * (yb - ya), 2),
+                            4.0,
+                            round(0.8 * (sa + alpha * (sb - sa)), 1),
+                        ])
+        pts_filled.sort(key=lambda r: r[0])
+        peaks = sorted(float(p[4]) for p in tr)
+        peak_med = peaks[len(peaks) // 2]
+        f0_tr, f1_tr = int(pts_filled[0][0]), int(pts_filled[-1][0])
+        flights.append({
+            'f0': f0_tr,
+            'f1': f1_tr,
+            'pts': pts_filled,
+            'n': len(pts_filled),
+            'travel': round(bbox_trv, 1),
+            'path_travel': round(path_trv, 1),
+            'res': 1.5,
+            'peak': round(peak_med, 1),
+            'fill': round(len(tr) / max(1.0, float(f1_tr - f0_tr + 1)), 3),
+            'body': 0.0,
+        })
+
+    flights.sort(key=lambda fl: fl['f0'])
+    owner = [-1] * n
+    order = sorted(range(len(flights)), key=lambda j: -(flights[j]['n'] * max(1.0, flights[j]['peak'])))
+    for j in order:
+        for pt in flights[j]['pts']:
+            fk = int(pt[0])
+            if 0 <= fk < n and owner[fk] < 0:
+                owner[fk] = j
+    for j, fl in enumerate(flights):
+        fl['own'] = sum(1 for pt in fl['pts'] if 0 <= int(pt[0]) < n and owner[int(pt[0])] == j)
+    return flights
+
+
+def _heatmap_to_candidates(hm_u8, design_box, strict_thr=60, loose_thr=26, max_cands=8):
     """Extract `(strict, loose)` candidate lists in 1920x1080 design space from a `360x640` uint8 `p_ball` map.
 
     `hm_u8` encodes `round(p_ball * 255)` where `p_ball = 1 - P(class 0)` over all 255 ball-intensity classes.
-    - `strict_thr=76` (`p_ball >= 0.30`): confident ball peak (seeds parabolic flights).
-    - `loose_thr=26` (`p_ball >= 0.10`): softer ball peak (bridges brief occlusions without seeding noise).
+    - `strict_thr=60` (`p_ball >= 0.235`): confident ball peak (seeds neural chains).
+    - `loose_thr=26` (`p_ball >= 0.10`): softer ball peak (continues active chains across brief occlusions).
     """
     import cv2
     import numpy as np
@@ -580,7 +755,7 @@ def _run_tracknet_stream(
     def _infer_view(frames_list, design_box):
         strict_out = [[] for _ in range(n)]
         loose_out = [[] for _ in range(n)]
-        hits30 = 0
+        hits_s = 0
         hits50 = 0
         hits15 = 0
         hm_max_seen = 0
@@ -606,7 +781,6 @@ def _run_tracknet_stream(
                 with ctx:
                     logits = model(inp)
                 # Exact 256-class total ball probability in FP32: P(ball) = 1 - P(class 0).
-                # Fixes TrackNet V1 argmax blindness when ball probability is spread across classes 1..255!
                 logits_f = logits.float()
                 log_p0 = logits_f[:, 0, :] - torch.logsumexp(logits_f, dim=1)
                 p_ball = (1.0 - torch.exp(log_p0)).clamp_(0.0, 1.0)
@@ -622,17 +796,17 @@ def _run_tracknet_stream(
                         hits15 += 1
                     sc, lc = _heatmap_to_candidates(hm, design_box)
                     if sc:
-                        hits30 += 1
+                        hits_s += 1
                     strict_out[idx] = sc
                     loose_out[idx] = lc
-        return strict_out, loose_out, hits30, hits50, hits15, hm_max_seen
+        return strict_out, loose_out, hits_s, hits50, hits15, hm_max_seen
 
-    v1_s, v1_l, v1_h30, v1_h50, v1_h15, v1_max = _infer_view(v1_frames, full_box)
-    v2_s, v2_l, v2_h30, v2_h50, v2_h15, v2_max = _infer_view(v2_frames, far_box)
+    v1_s, v1_l, v1_hs, v1_h50, v1_h15, v1_max = _infer_view(v1_frames, full_box)
+    v2_s, v2_l, v2_hs, v2_h50, v2_h15, v2_max = _infer_view(v2_frames, far_box)
     return (v1_s, v1_l, v2_s, v2_l), eff_fps, {
         'n_frames': n,
-        'v1_hits': v1_h30,
-        'v2_hits': v2_h30,
+        'v1_hits': v1_hs,
+        'v2_hits': v2_hs,
         'v1_p50': v1_h50,
         'v2_p50': v2_h50,
         'v1_p15': v1_h15,
@@ -640,6 +814,13 @@ def _run_tracknet_stream(
         'hm_max': max(v1_max, v2_max),
         'fp16': autocast_ok,
     }
+
+
+def _round_cands_for_cache(cands_by_frame):
+    return [
+        [[round(float(c[0]), 2), round(float(c[1]), 2), round(float(c[2]), 1), round(float(c[3]), 1), round(float(c[4]), 1)] for c in fr]
+        for fr in cands_by_frame
+    ]
 
 
 def track_clip_tracknet(
@@ -656,8 +837,9 @@ def track_clip_tracknet(
     full_60fps=False,
     use_fp16=True,
     fuse_dir=None,
+    relink_only=False,
 ):
-    """Run 2-view native-4K TrackNet `p_ball` tracking for one clip and save `match/ball4k/<clip_id>.npz`."""
+    """Run 2-view native-4K TrackNet `p_ball` tracking (or 0.3 s relink from cached raw JSON) and save `match/ball4k/<clip_id>.npz`."""
     import numpy as np
     from closeup import track_at
 
@@ -670,52 +852,77 @@ def track_clip_tracknet(
         out_npz = os.path.join(out_dir, f'{clip_id}.npz')
     else:
         os.makedirs(os.path.dirname(os.path.abspath(out_npz)), exist_ok=True)
+    raw_cache_path = os.path.join(os.path.dirname(out_npz), f'{clip_id}_raw.json')
 
-    src = ball_4k.resolve_hires_source(work_dir, t0, t1)
-    src_w, src_h, src_fps = ball_4k._probe_video(src['file'])
-    dur = max(0.5, float(t1) - float(t0))
-    far_crop = compute_far_crop_box(court, src_w, src_h)
+    loaded_raw = False
+    if relink_only and os.path.isfile(raw_cache_path):
+        doc_r = json.load(open(raw_cache_path))
+        t0 = float(doc_r['t0'])
+        eff_fps = float(doc_r['fps'])
+        dur = float(doc_r.get('dur') or max(0.5, float(t1) - float(t0)))
+        v1_s, v1_l, v2_s, v2_l = doc_r['v1_s'], doc_r['v1_l'], doc_r['v2_s'], doc_r['v2_l']
+        stats = doc_r.get('stats') or {'n_frames': len(v1_s), 'v1_hits': 0, 'v2_hits': 0, 'v1_p50': 0, 'v2_p50': 0, 'v1_p15': 0, 'v2_p15': 0, 'hm_max': 255, 'fp16': True}
+        src_w, src_h, hires_flag, far_mag = int(doc_r.get('src_w', 3840)), int(doc_r.get('src_h', 2160)), bool(doc_r.get('hires', True)), float(doc_r.get('far_mag', 1.94))
+        loaded_raw = True
+    else:
+        src = ball_4k.resolve_hires_source(work_dir, t0, t1)
+        src_w, src_h, src_fps = ball_4k._probe_video(src['file'])
+        hires_flag = bool(src['hires'])
+        dur = max(0.5, float(t1) - float(t0))
+        far_crop = compute_far_crop_box(court, src_w, src_h)
+        far_mag = far_crop['mag']
 
-    views_out, eff_fps, stats = _run_tracknet_stream(
-        src['file'], float(t0) - src['shift'], dur,
-        src_w, src_h, src_fps, far_crop, model, device,
-        batch_size=batch_size, full_60fps=full_60fps, use_fp16=use_fp16,
-    )
-    if not views_out:
-        raise RuntimeError(f'ball_tracknet: zero frames decoded for {clip_id} from {src["file"]}')
-    v1_s, v1_l, v2_s, v2_l = views_out
+        views_out, eff_fps, stats = _run_tracknet_stream(
+            src['file'], float(t0) - src['shift'], dur,
+            src_w, src_h, src_fps, far_crop, model, device,
+            batch_size=batch_size, full_60fps=full_60fps, use_fp16=use_fp16,
+        )
+        if not views_out:
+            raise RuntimeError(f'ball_tracknet: zero frames decoded for {clip_id} from {src["file"]}')
+        v1_s, v1_l, v2_s, v2_l = views_out
+        # Cache raw 2-view p_ball detections atomically so future relinking runs in <1 s without re-running MPS
+        tmp_raw = raw_cache_path + '.tmp'
+        with open(tmp_raw, 'w', encoding='utf-8') as rfh:
+            json.dump({
+                't0': float(t0),
+                'fps': float(eff_fps),
+                'dur': float(dur),
+                'src_w': int(src_w),
+                'src_h': int(src_h),
+                'hires': hires_flag,
+                'far_mag': far_mag,
+                'stats': stats,
+                'v1_s': _round_cands_for_cache(v1_s),
+                'v1_l': _round_cands_for_cache(v1_l),
+                'v2_s': _round_cands_for_cache(v2_s),
+                'v2_l': _round_cands_for_cache(v2_l),
+            }, rfh)
+        os.replace(tmp_raw, raw_cache_path)
+
     n_frames = len(v1_s)
-
     strict_fused = [fuse_view_candidates(v1_s[i], v2_s[i], court=court) for i in range(n_frames)]
     loose_fused = [fuse_view_candidates(v1_l[i], v2_l[i], court=court) for i in range(n_frames)]
 
-    # Suppress any static false positives (e.g. a spare ball on the floor, shoe, or background logo)
-    min_f_static = 6 if eff_fps <= 35.0 else 10
-    min_span_static = 12 if eff_fps <= 35.0 else 20
+    # Suppress ONLY truly stationary spare balls on the floor / fixed lights (never active center-net volleys or lob apexes!)
+    min_f_static = 20 if eff_fps <= 35.0 else 36
+    min_span_static = 40 if eff_fps <= 35.0 else 72
     strict_clean, _ = ball_clean.suppress_static_clusters(
-        strict_fused, radius_px=8.0, min_frames=min_f_static, min_span_frames=min_span_static
+        strict_fused, radius_px=5.0, min_frames=min_f_static, min_span_frames=min_span_static
     )
     loose_clean, _ = ball_clean.suppress_static_clusters(
-        loose_fused, radius_px=8.0, min_frames=min_f_static, min_span_frames=min_span_static
+        loose_fused, radius_px=5.0, min_frames=min_f_static, min_span_frames=min_span_static
+    )
+    raw_union_hits = sum(1 for fr in strict_clean if fr)
+
+    # Bounce/volley-aware continuous neural chaining (retains V-shaped bounces & net volleys!)
+    flights = link_neural_flights(
+        strict_clean, loose_clean, fps=eff_fps,
+        min_len=4, max_gap=6, fill_gap=5, max_step_1080=210.0, min_travel=55.0,
     )
 
-    # Link parabolic flights from neural strict seeds with skip-1 gap tolerance (loose bridges only -> zero roof noise!)
-    if eff_fps <= 35.0:
-        flights = ball_4k.link_60fps_flights(
-            strict_clean, loose_clean, fps=eff_fps,
-            min_len=4, max_step_1080=145.0, max_miss=5, fill_gap=5,
-            allow_loose_seeds=False, allow_skip1_seeds=True,
-        )
-    else:
-        flights = ball_4k.link_60fps_flights(
-            strict_clean, loose_clean, fps=eff_fps,
-            min_len=5, max_step_1080=135.0, max_miss=7, fill_gap=6,
-            allow_loose_seeds=False, allow_skip1_seeds=True,
-        )
-
-    # Filter player-box-interior false flights (preserving fast real shots & clean open-air exits)
+    # Load player boxes once and filter player-box-interior false flights
     trf = track_json or os.path.join(match_dir, 'tracks', f'{clip_id}.json')
-    before_n = len(flights)
+    frames_tr, tr_fps = None, 30.0
     if os.path.isfile(trf):
         tr = json.load(open(trf))
         tr_t0 = float(tr.get('t0') or 0.0)
@@ -723,6 +930,9 @@ def track_clip_tracknet(
         nf_tr = int(math.ceil(dur * tr_fps)) + 2
         off = int(round((float(t0) - tr_t0) * tr_fps))
         frames_tr = [track_at(tr, q + off) for q in range(nf_tr)]
+
+    before_n = len(flights)
+    if frames_tr is not None:
         flights = ball_4k.filter_flights_against_boxes(
             flights, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
             min_open_air_pts=(3 if eff_fps <= 35.0 else 4),
@@ -739,11 +949,19 @@ def track_clip_tracknet(
                 sraw = sraw.item() if sraw.ndim == 0 else list(sraw)
                 s_fl = json.loads(sraw) if isinstance(sraw, str) else list(sraw)
                 n_pre = len(flights)
-                flights = merge_flight_sets(
+                merged_fl = merge_flight_sets(
                     flights, s_fl, float(t0), float(eff_fps),
                     float(sd['t0']), float(sd['fps']), n_frames,
                 )
-                fused_added = len(flights) - n_pre
+                # Always run box filter on fused output so secondary classical tracks never add body-stuck flights!
+                if frames_tr is not None:
+                    merged_fl = ball_4k.filter_flights_against_boxes(
+                        merged_fl, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
+                        min_open_air_pts=(3 if eff_fps <= 35.0 else 4),
+                        min_open_air_travel=100.0,
+                    )
+                flights = merged_fl
+                fused_added = max(0, len(flights) - n_pre)
             except Exception as exc:
                 print(f'ball_tracknet {clip_id}: fuse_dir skipped ({exc})', flush=True)
 
@@ -755,7 +973,7 @@ def track_clip_tracknet(
                 path[fk] = [float(pt[1]), float(pt[2]), float(pt[3])]
 
     tmp_npz = out_npz + '.tmp.npz'
-    src_tag = ('tracknet_4k_2view_pball' if src['hires'] else 'tracknet_proxy_2view_pball') + ('_fused' if fused_added > 0 else '')
+    src_tag = ('tracknet_4k_2view_neural' if hires_flag else 'tracknet_proxy_2view_neural') + ('_fused' if fused_added > 0 else '')
     np.savez_compressed(
         tmp_npz,
         t0=float(t0),
@@ -766,12 +984,13 @@ def track_clip_tracknet(
     )
     os.replace(tmp_npz, out_npz)
     cov = float(np.isfinite(path[:, 0]).mean()) if n_frames > 0 else 0.0
+    raw_cov = raw_union_hits / float(max(1, n_frames))
     dt_s = round(time.time() - t_start, 1)
     print(
-        f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, far_mag={far_crop['mag']}x, {device}, fp16={stats['fp16']}, {dt_s}s): "
-        f"v1_p30={stats['v1_hits']}/{n_frames}f (p50={stats['v1_p50']},p15={stats['v1_p15']}) "
-        f"v2_p30={stats['v2_hits']}/{n_frames}f (p50={stats['v2_p50']},p15={stats['v2_p15']}) "
-        f"hm_max={stats['hm_max']} flights={len(flights)}/{before_n}(+{fused_added}) cov={cov:.1%}",
+        f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, far_mag={far_mag}x, {'relink' if loaded_raw else device}, {dt_s}s): "
+        f"raw_union={raw_union_hits}/{n_frames}f ({raw_cov:.1%}) "
+        f"v1={stats['v1_hits']} v2={stats['v2_hits']} hm_max={stats['hm_max']} "
+        f"flights={len(flights)}/{before_n}(+{fused_added}) cov={cov:.1%}",
         flush=True,
     )
     return {
@@ -779,15 +998,16 @@ def track_clip_tracknet(
         'file': out_npz,
         'backend': src_tag,
         'flights': len(flights),
-        'dropped_body': before_n - (len(flights) - fused_added),
+        'dropped_body': max(0, before_n - (len(flights) - fused_added)),
         'fused_added': fused_added,
+        'raw_union_cov': round(raw_cov, 4),
         'coverage': round(cov, 4),
         'v1_hits': stats['v1_hits'],
         'v2_hits': stats['v2_hits'],
-        'v1_p50': stats['v1_p50'],
-        'v2_p50': stats['v2_p50'],
-        'v1_p15': stats['v1_p15'],
-        'v2_p15': stats['v2_p15'],
+        'v1_p50': stats.get('v1_p50', 0),
+        'v2_p50': stats.get('v2_p50', 0),
+        'v1_p15': stats.get('v1_p15', 0),
+        'v2_p15': stats.get('v2_p15', 0),
         'n_frames': n_frames,
         'hm_max': stats['hm_max'],
         'elapsed_s': dt_s,
@@ -800,7 +1020,7 @@ def _cached_is_tracknet(npz_path):
 
         d = np.load(npz_path, allow_pickle=True)
         src = str(d['source'].item() if d['source'].ndim == 0 else d['source']) if 'source' in d else ''
-        return 'pball' in src
+        return 'neural' in src
     except Exception:
         return False
 
@@ -841,8 +1061,9 @@ def ensure_tracknet_for_points(
     allow_download=False,
     use_fp16=True,
     fuse_dir=None,
+    relink_only=False,
 ):
-    """Ensure `match/ball4k/cN.npz` exists with 2-view 4K TrackNet `p_ball` tracks for every clip in `pts_doc`."""
+    """Ensure `match/ball4k/cN.npz` exists with 2-view 4K TrackNet neural tracks for every clip in `pts_doc`."""
     work_dir = os.path.abspath(work_dir)
     match_dir = os.path.join(work_dir, 'match')
     court_f = os.path.join(work_dir, 'court.json')
@@ -861,11 +1082,12 @@ def ensure_tracknet_for_points(
         out_npz = os.path.join(match_dir, 'ball4k', f'{cid}.npz')
         if (
             not force
+            and not relink_only
             and os.path.isfile(out_npz)
             and os.path.getmtime(out_npz) >= code_mtime
             and _cached_is_tracknet(out_npz)
         ):
-            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': 'tracknet_4k_2view_pball'})
+            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': 'tracknet_4k_2view_neural'})
             continue
         a, b = clip_infer_window(p, stretches=stretches)
         todo.append((cid, a, b, p.get('track'), out_npz))
@@ -873,23 +1095,29 @@ def ensure_tracknet_for_points(
     if not todo:
         return results
 
-    model, dev = load_tracknet_model(weights_path=weights_path, device=device, allow_download=allow_download)
+    need_model = any(
+        not (relink_only and os.path.isfile(os.path.join(os.path.dirname(out_npz), f'{cid}_raw.json')))
+        for cid, _, _, _, out_npz in todo
+    )
+    model, dev = load_tracknet_model(weights_path=weights_path, device=device, allow_download=allow_download) if need_model else (None, 'relink')
     for cid, a, b, trk, out_npz in todo:
         res = track_clip_tracknet(
             work_dir, cid, a, b, model, dev,
             court=court, track_json=trk, out_npz=out_npz,
             batch_size=batch_size, full_60fps=full_60fps,
             use_fp16=use_fp16, fuse_dir=fuse_dir,
+            relink_only=relink_only,
         )
         results.append(res)
     return results
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Run 2-view native-4K TrackNet p_ball tracking on MPS/CUDA/CPU.')
+    ap = argparse.ArgumentParser(description='Run 2-view native-4K TrackNet neural ball tracking on MPS/CUDA/CPU.')
     ap.add_argument('--work', required=True, help='Work directory containing clean4k.mp4, court.json, and match/')
     ap.add_argument('--clips', default='', help='Optional comma-separated clip IDs (e.g. c0,c4); default: all clips in points.json')
     ap.add_argument('--force', action='store_true', help='Recompute existing match/ball4k/cN.npz files')
+    ap.add_argument('--relink-only', action='store_true', help='Re-link flights in <1s from cached match/ball4k/cN_raw.json without re-running MPS')
     ap.add_argument('--weights', default=None, help='Path to TrackNet .pt weights (default ~/kicksmash-local/models/tracknet_tennis.pt)')
     ap.add_argument('--download-weights', action='store_true', help='Download SHA-256-pinned weights if missing (requires owner OK)')
     ap.add_argument('--device', default='auto', help='PyTorch device: auto (prefers mps), mps, cuda, or cpu')
@@ -916,6 +1144,7 @@ def main(argv=None):
         allow_download=args.download_weights,
         use_fp16=not args.no_fp16,
         fuse_dir=args.fuse_dir,
+        relink_only=args.relink_only,
     )
     print('BALL_TRACKNET_DONE', json.dumps({'elapsed_s': round(time.time() - t0_all, 1), 'clips': res}), flush=True)
     return 0
