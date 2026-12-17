@@ -67,11 +67,13 @@ def filter_flights_against_boxes(
     kept = []
     for fl in (flights or []):
         pts = fl.get('pts') or []
-        if len(pts) < 4:
+        if len(pts) < 3:
             continue
         xs_all = [float(p[1]) for p in pts if len(p) >= 3]
         ys_all = [float(p[2]) for p in pts if len(p) >= 3]
         tot_trv = math.hypot(max(xs_all) - min(xs_all), max(ys_all) - min(ys_all)) if len(xs_all) >= 2 else 0.0
+        if len(pts) == 3 and tot_trv < 100.0:
+            continue
         checked = 0
         inside = 0
         cur_open = []
@@ -112,6 +114,10 @@ def filter_flights_against_boxes(
                 if len(cur_open) > len(best_open):
                     best_open = list(cur_open)
 
+        if len(pts) == 3:
+            if inside == 0:
+                kept.append(fl)
+            continue
         if checked < 4:
             kept.append(fl)
             continue

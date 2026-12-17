@@ -162,6 +162,30 @@ fl_wg = ball_tracknet.link_neural_flights(wide_gap, fps=30.0)
 wg_frames = {int(pt[0]) for fl in fl_wg for pt in fl['pts']}
 check(4 not in wg_frames and 5 not in wg_frames, f'must NOT invent straight-line bridge over >120px gap: {wg_frames}')
 
+# 6f. AH76 Viterbi upgrades: fast 130 px/f drive survives 1-frame miss, fast 3-frame >=100 px smash survives DP + box filter, diag_out reports exact drop counts
+fast_drive = [[] for _ in range(16)]
+# 130 px/f near-court drive with 1-frame miss at f=2 (step = 260 px > old 210 px cap!)
+for fi in (0, 1, 3, 4, 5):
+    fast_drive[fi].append((200.0 + 130.0 * fi, 760.0 - 20.0 * fi, 85.0, 10.0, 0.0))
+# Fast 3-frame strict open-air smash (140 px/f, total 280 px >= 100 px) at f=9..11
+for fi in (9, 10, 11):
+    fast_drive[fi].append((600.0 + 140.0 * (fi - 9), 420.0 + 50.0 * (fi - 9), 92.0, 10.0, 0.0))
+# Isolated 2-frame noise blip at f=14..15 -> must drop into dropped_short
+fast_drive[14].append((1400.0, 600.0, 90.0, 10.0, 0.0))
+fast_drive[15].append((1450.0, 610.0, 90.0, 10.0, 0.0))
+diag_fd = {}
+fl_fd = ball_tracknet.link_neural_flights(fast_drive, fps=30.0, max_gap=4, diag_out=diag_fd)
+check(len(fl_fd) == 2, f'fast 130 px/f drive + 3-frame smash must both survive: {fl_fd} diag={diag_fd}')
+check(fl_fd[0]['f0'] == 0 and fl_fd[0]['f1'] == 5 and fl_fd[0]['raw_n'] == 5, f'fast drive broken across 1-frame miss: {fl_fd[0]}')
+check(fl_fd[1]['f0'] == 9 and fl_fd[1]['f1'] == 11 and fl_fd[1]['raw_n'] == 3, f'fast 3-frame smash dropped: {fl_fd[1]}')
+check(diag_fd['kept_raw_frames'] == 8 and diag_fd['dp_raw_frames'] >= 8, f'bad diag_out counts: {diag_fd}')
+# Box filter must also keep the clean open-air 3-frame smash (player box far away) while rejecting a body-touched 3-frame blip
+tr_boxes = [{0: [100, 700, 220, 950]} for _ in range(16)]
+fl_fd_box = ball_4k.filter_flights_against_boxes(fl_fd, tr_boxes, 0.0, 0.0, fps=30.0, bfps=30.0)
+check(len(fl_fd_box) == 2, f'open-air 3-frame smash dropped by box filter: {fl_fd_box}')
+body_3 = [{'f0': 0, 'f1': 2, 'pts': [[0, 140.0, 800.0, 4.0, 80.0], [1, 175.0, 820.0, 4.0, 80.0], [2, 245.0, 840.0, 4.0, 80.0]], 'n': 3, 'raw_n': 3}]
+check(len(ball_4k.filter_flights_against_boxes(body_3, tr_boxes, 0.0, 0.0, fps=30.0, bfps=30.0)) == 0, 'body-touched 3-frame blip must drop')
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
@@ -206,7 +230,7 @@ rep_low = reel_qa.check_replay_merit(
 )
 check(not rep_low['ok'], f'0.67 uncertain winner must still fail: {rep_low}')
 
-# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride, ws >= 0.055 striker floor, and min_winner_conf=0.70
+# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride, has_kp-guarded ws >= 0.055 striker floor, and min_winner_conf=0.70
 with open(os.path.join(HERE, 'score_bridge.py'), 'r', encoding='utf-8') as fh:
     sb_src = fh.read()
 check(
@@ -214,7 +238,7 @@ check(
     and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src
     and 'eff_aft < 0.35' in sb_src
     and '(f_hi - f_lo) / step' in sb_src
-    and 'ws_p < 0.055' in sb_src,
+    and 'has_kp and ws_p < 0.055' in sb_src,
     'score_bridge replay & striker swing fixes missing',
 )
 with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:

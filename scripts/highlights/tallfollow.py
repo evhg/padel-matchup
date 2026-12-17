@@ -46,21 +46,29 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
     valid = []
     for fl in flights or []:
         pts = fl.get('pts') or []
-        if len(pts) < LONG:
+        if len(pts) < 3:
             continue
         fr = np.array([p[0] for p in pts], float)
         xs = np.array([p[1] for p in pts], float)
         ys = np.array([p[2] for p in pts], float)
+        trv = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
+        body = float(fl.get('body', 0.0) or 0.0)
+        own = fl.get('own')
+        fast_3_clean = (
+            len(pts) == 3
+            and trv >= TRAVEL
+            and body <= 0.25
+            and (own is not None and int(own) >= 3)
+        )
+        if len(pts) < LONG and not fast_3_clean:
+            continue
         fr_out_all = (fr - f0) / scale
         in_srv = (srv_lo is not None) and (float(fr_out_all[-1]) >= srv_lo) and (float(fr_out_all[0]) <= srv_hi)
         # Reject competing secondary clutter flights that lost frame ownership in balllink.py (AH54),
         # except inside the serve window where near-body serves often have low own / high body (AH56 c4 fix).
-        own = fl.get('own')
         if not in_srv and own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))):
             continue
-        trv = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
         dx_fl = abs(float(xs[-1]) - float(xs[0]))
-        body = float(fl.get('body', 0.0) or 0.0)
         needs_srv_bypass = (
             (own is not None and int(own) < min(LONG, max(1, int(round(0.5 * len(pts))))))
             or (body > 0.65 and trv < 220.0)
@@ -79,7 +87,11 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
                 if not (in_interior or moves_inward):
                     continue
         elif trv < TRAVEL:
-            continue
+            # Far-court perspective shrinks 2-3 m volleys to 65-99 px in 1920x1080 space:
+            # keep clean single-ball far-half flights (own == len, low body overlap, y_mean < 574).
+            y_far_ok = float(np.mean(ys)) < 574.0 and body <= 0.25 and (own is not None and int(own) >= len(pts))
+            if not (y_far_ok and trv >= 65.0):
+                continue
         # Reject short body-clutter false flights (shoes/rackets/shirts) outside the serve launch window
         if not in_srv and body > 0.65 and trv < 220.0:
             continue
@@ -102,7 +114,8 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
             i for i in range(len(xs))
             if ex_lo <= float(xs[i]) <= ex_hi and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
         ]
-        if len(keep_idx) < LONG:
+        min_keep = 3 if fast_3_clean else LONG
+        if len(keep_idx) < min_keep:
             continue
         peak = float(fl.get('peak', 0.0) or 0.0)
         qual = (int(own) if own is not None else len(keep_idx), float(len(keep_idx)) * (peak if peak > 0 else 1.0), trv)
