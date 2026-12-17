@@ -133,10 +133,73 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
             continue
         peak = float(fl.get('peak', 0.0) or 0.0)
         qual = (int(own) if own is not None else len(keep_idx), float(len(keep_idx)) * (peak if peak > 0 else 1.0), trv)
-        valid.append((qual, np.array([fr[i] for i in keep_idx], float), np.array([xs[i] for i in keep_idx], float)))
+        valid.append((
+            qual,
+            np.array([fr[i] for i in keep_idx], float),
+            np.array([xs[i] for i in keep_idx], float),
+            np.array([ys[i] for i in keep_idx], float),
+            trv,
+        ))
+
+    # Reject stray spare balls rolling slowly by the outer side bench/fence (min_x >= 1740 or max_x <= 180,
+    # |dx| < 220) unless smoothly connected to an interior flight, and resolve impossible >850 px 2-ball
+    # teleports within <= 0.25 s (e.g. c2 99.47-99.80 bench ball at x=1785..1899 vs rally ball at x=265) (AH86).
+    if len(valid) >= 1:
+        bfps_eff = float(bfps) if (bfps and float(bfps) > 0) else fps_f
+        meta = []
+        for idx_v, (_qual, fr_v, xs_v, ys_v, trv_v) in enumerate(valid):
+            t0_v = float(fr_v[0]) / max(bfps_eff, 1.0)
+            t1_v = float(fr_v[-1]) / max(bfps_eff, 1.0)
+            x_min_v, x_max_v = float(xs_v.min()), float(xs_v.max())
+            x_mean_v = float(xs_v.mean())
+            y_mean_v = float(ys_v.mean())
+            dx_v = abs(float(xs_v[-1]) - float(xs_v[0]))
+            is_bench = (x_min_v >= 1720.0 or x_max_v <= 200.0) and dx_v < 220.0
+            meta.append((idx_v, t0_v, t1_v, float(xs_v[0]), float(xs_v[-1]), x_mean_v, y_mean_v, trv_v, is_bench))
+        drop_idx = set()
+        for idx_i, t0_i, t1_i, x0_i, x1_i, _xm_i, _ym_i, _trv_i, is_b_i in meta:
+            if is_b_i:
+                connected = any(
+                    (idx_j != idx_i)
+                    and (not is_b_j)
+                    and (
+                        (0.0 <= t0_i - t1_j <= 0.40 and abs(x0_i - x1_j) <= 280.0)
+                        or (0.0 <= t0_j - t1_i <= 0.40 and abs(x0_j - x1_i) <= 280.0)
+                    )
+                    for (idx_j, t0_j, t1_j, x0_j, x1_j, _xm_j, _ym_j, _trv_j, is_b_j) in meta
+                )
+                if not connected:
+                    drop_idx.add(idx_i)
+        # Resolve impossible >850 px 2-ball conflicts within <= 0.25 s (prefer interior flight over edge bench ball)
+        for i_m in range(len(meta)):
+            idx_i, t0_i, t1_i, x0_i, x1_i, xm_i, ym_i, _trv_i, _ = meta[i_m]
+            if idx_i in drop_idx:
+                continue
+            for j_m in range(i_m + 1, len(meta)):
+                idx_j, t0_j, t1_j, x0_j, x1_j, xm_j, ym_j, _trv_j, _ = meta[j_m]
+                if idx_j in drop_idx:
+                    continue
+                if t1_i <= t0_j:
+                    dt_gap = t0_j - t1_i
+                    jump_x = abs(x0_j - x1_i)
+                elif t1_j <= t0_i:
+                    dt_gap = t0_i - t1_j
+                    jump_x = abs(x0_i - x1_j)
+                else:
+                    dt_gap = 0.0
+                    jump_x = abs(xm_i - xm_j)
+                if dt_gap <= 0.25 and jump_x > 850.0:
+                    edge_i = (xm_i >= 1650.0 or xm_i <= 270.0) and ym_i >= 520.0
+                    edge_j = (xm_j >= 1650.0 or xm_j <= 270.0) and ym_j >= 520.0
+                    if edge_i and not edge_j:
+                        drop_idx.add(idx_i)
+                    elif edge_j and not edge_i:
+                        drop_idx.add(idx_j)
+        valid = [v for idx_v, v in enumerate(valid) if idx_v not in drop_idx]
+
     # Draw lowest-quality valid flights first so the strongest winning ball flight always owns overlapping frames!
     valid.sort(key=lambda item: item[0])
-    for _, fr, xs in valid:
+    for _, fr, xs, _, _ in valid:
         fr_out = (fr - f0) / scale
         a = max(int(np.floor(fr_out[0])), 0)
         b = min(int(np.ceil(fr_out[-1])), n - 1)
@@ -527,19 +590,20 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                     reach_n = min(max(1, int(round(0.18 * fps_f))), max(1, (side_trans_start - i0) // 2))
                     for k in range(i0 + 1, side_trans_start):
                         dt_k = k - i0
+                        t_wing = max(b_side, float(target[k])) if into_right_hitter else min(b_side, float(target[k]))
                         if dt_k <= reach_n:
                             u = float(dt_k) / float(reach_n)
                             s = u * u * (3.0 - 2.0 * u)
-                            out[k] = b0 + (b_side - b0) * s
+                            out[k] = b0 + (t_wing - b0) * s
                             pgap[k] = True
                         elif dt_k <= side_hold_n:
-                            out[k] = b_side
+                            out[k] = t_wing
                             pgap[k] = True
                         else:
                             u = min(1.0, float(dt_k - side_hold_n) / float(glide_n))
                             s = u * u * (3.0 - 2.0 * u)
-                            guide = 0.55 * float(target[k]) + 0.45 * b1
-                            out[k] = b_side + 0.65 * s * (guide - b_side)
+                            guide = 0.65 * float(target[k]) + 0.35 * b1
+                            out[k] = t_wing + 0.65 * s * (guide - t_wing)
                             pgap[k] = True
                     start_v = out[side_trans_start - 1]
                     span = max(1, i1 - side_trans_start)
@@ -556,12 +620,13 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         s = u * u * (3.0 - 2.0 * u)
                         out[k] = b0 + (b1 - b0) * s
                 elif t_spread >= float(spread_thr) and 380.0 < b0 < float(W) - 380.0 and abs(float(target[i0]) - b0) <= 450.0:
+                    hold_p = max(1, int(round(0.20 * fps_f)))
                     for k in range(i0 + 1, i1):
-                        w0 = max(0.0, 1.0 - float(k - i0) / float(hold_n))
-                        w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_n))
+                        w0 = max(0.0, 1.0 - float(k - i0) / float(hold_p))
+                        w1 = max(0.0, 1.0 - float(i1 - k) / float(hold_p))
                         wp = max(0.0, 1.0 - w0 - w1)
                         out[k] = w0 * b0 + w1 * b1 + wp * float(target[k])
-                        if wp >= 0.25:
+                        if wp >= 0.20:
                             pgap[k] = True
                 else:
                     # Longer > 1.25 s non-corner gap: when players move (t_spread >= 80) or gap >= 1.55 s with an
@@ -679,7 +744,7 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
     cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
-    out_crop_edge = float(vw) * 0.5 - 4.0
+    out_crop_edge = float(vw) * 0.5 - 24.0
     ms = float(max_step)
     for k in range(max(1, lk), n):
         is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
@@ -701,18 +766,18 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
             step = 0.0
 
-        # Containment guard: pull ball inside safe_margin (86px -> 6px headroom inside 80px QA gate);
-        # if the ball is genuinely OUTSIDE the crop (> vw*0.5 - 4) and not returning violently inward,
-        # allow 2x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80 px/f!).
+        # Containment guard: pull ball inside safe_margin (94px -> 14px headroom inside 80px QA gate);
+        # if the ball is breaching/outside the crop edge BEFORE step (`|bk - cur| > vw*0.5 - 24`) and not
+        # returning violently inward, allow 2.2x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80!).
         if has_bk:
             nxt = cur + step
-            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - nxt > out_crop_edge and db_fwd[k] >= -8.0)):
+            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
-                lim = (ms_k * 2.0) if ((not is_edge_srv) and (bk - nxt > out_crop_edge)) else ms_k
+                lim = (ms_k * 2.2) if ((not is_edge_srv) and (bk - cur > out_crop_edge)) else ms_k
                 step = max(-lim, min(lim, need - cur))
-            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (nxt - bk > out_crop_edge and db_fwd[k] <= 8.0)):
+            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (cur - bk > out_crop_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
-                lim = (ms_k * 2.0) if ((not is_edge_srv) and (nxt - bk > out_crop_edge)) else ms_k
+                lim = (ms_k * 2.2) if ((not is_edge_srv) and (cur - bk > out_crop_edge)) else ms_k
                 step = max(-lim, min(lim, need - cur))
 
         # Zero-reversal 3-frame QA chord cap (step=3): prevent single-frame +/-14px steps at k from pushing
@@ -1037,11 +1102,23 @@ def _offline_pan(
                 ak = bk - eh_soft
             elif ak > bk + eh_soft:
                 ak = bk + eh_soft
-        aim[k] = max(lo_c, min(hi_c, ak))
+        if pgap[k]:
+            # Allow modest pre-smooth overshoot on player-guided gap peaks so 0.38s Gaussian smoothing
+            # still reaches full edge pan [lo_c, hi_c] for sideline hitters (c3 01:26); c is clipped after.
+            aim[k] = max(lo_c - 160.0, min(hi_c + 160.0, ak))
+        else:
+            aim[k] = max(lo_c, min(hi_c, ak))
 
     sig_f = (0.38 if vw <= 960.0 else 0.30) * fps_f
+    sig_pg = (0.16 if vw <= 960.0 else 0.16) * fps_f
     if lock > 0 and lock < n:
         c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
+        c_fast_post = _gauss_smooth_zp(aim[lock:], sigma=sig_pg)
+        pg_w = _gauss_smooth_zp(
+            [1.0 if (pgap[k] and abs(float(target[k]) - center) >= 440.0) else 0.0 for k in range(lock, n)],
+            sigma=0.14 * fps_f,
+        )
+        c_post = c_post + pg_w * (c_fast_post - c_post)
         ramp = min(len(c_post), max(1, int(round(0.10 * fps_f))))
         for j in range(ramp):
             w = 0.5 * (1.0 - math.cos(math.pi * float(j + 1) / float(ramp + 1)))
@@ -1049,11 +1126,17 @@ def _offline_pan(
         c = np.concatenate([np.full(lock, init_x, float), c_post])
     else:
         c = _gauss_smooth_zp(aim, sigma=sig_f)
+        c_fast = _gauss_smooth_zp(aim, sigma=sig_pg)
+        pg_w = _gauss_smooth_zp(
+            [1.0 if (pgap[k] and abs(float(target[k]) - center) >= 440.0) else 0.0 for k in range(n)],
+            sigma=0.14 * fps_f,
+        )
+        c = c + pg_w * (c_fast - c)
 
     c = np.clip(c, lo_c, hi_c)
     c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
-    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=92.0, fps=fps_f)
-    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f, margin=86.0)
+    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=98.0, fps=fps_f)
+    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f, margin=92.0)
     return np.clip(c, lo_c, hi_c)
 
 

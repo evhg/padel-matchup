@@ -2062,7 +2062,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             near_hits = [h for h in orig_hits if serve_t + 0.5 <= h <= hit_hi]
             if near_hits and (t_ref - max(near_hits)) <= 2.2:
                 new_last = round(max(near_hits), 2)
-            new_dead = round(min(dead_t, max(new_last + 1.15, t_ref + 1.15)), 2)
+            new_dead = round(min(dead_t, max(new_last + 0.85, t_ref + 0.85)), 2)
             if t_huddle is not None:
                 new_dead = round(min(new_dead, t_huddle - 0.45), 2)
             if new_dead < dead_t - 1.5 and new_dead > serve_t + 2.0:
@@ -2221,9 +2221,9 @@ def select_v8f_replays(
             in_cnt = 0
             for fi, bx in zip(fs, boxes):
                 cx_b = 0.5 * (float(bx[0]) + float(bx[2]))
-                if f_lo <= fi <= f_hi and 50.0 <= cx_b <= 1870.0:
+                if f_lo <= fi <= f_hi and 10.0 <= cx_b <= 1910.0:
                     in_cnt += 1
-            if (in_cnt / expected) < 0.60:
+            if (in_cnt / expected) < 0.45:
                 return None
             return (round(eff_bef, 2), round(eff_aft, 2))
 
@@ -2340,13 +2340,17 @@ def select_v8f_replays(
                     if len(idxs) < 4:
                         pose_diag[str(pid)] = f'few_frames_{len(idxs)}'
                         continue
-                    # Sample every 2 frames (~0.07 s); require >= 0.13 wrist speed (rejects walking at 0.085-0.115!)
+                    # Sample every 2 frames (~0.07 s): require >= 0.11 right on top of last_t (<= 0.40 s,
+                    # e.g. c4 P3 near-left strike at 153.44-153.58), and >= 0.13 elsewhere (rejects walking!).
                     samples_p = []
                     for ii in idxs[::2]:
                         tq = float(ts_p[ii])
                         ws_q, oh_q = _wrist_metrics(pid, tq)
                         samples_p.append((tq, ws_q, oh_q))
-                    qual_p = [s for s in samples_p if s[1] >= 0.13]
+                    qual_p = [
+                        s for s in samples_p
+                        if s[1] >= (0.11 if abs(s[0] - last_t) <= 0.40 else 0.13)
+                    ]
                     if qual_p:
                         best_tq, best_ws_p, best_oh_p = max(
                             qual_p,
@@ -2366,7 +2370,8 @@ def select_v8f_replays(
                         'win': [round(t_scan_lo, 2), round(t_scan_hi, 2)],
                         'peaks': [(round(s[0], 2), round(s[1], 3)) for s in top_peaks],
                     }
-                    if best_t_p is not None and best_ws_p >= 0.13 and win_ba is not None:
+                    ws_req = 0.11 if (best_t_p is not None and abs(best_t_p - last_t) <= 0.40) else 0.13
+                    if best_t_p is not None and best_ws_p >= ws_req and win_ba is not None:
                         recency = 1.0 - min(1.0, abs(last_t - best_t_p) / max(float(max_finish_lag_s), 0.5))
                         sc = 1.8 + (1.0 if best_oh_p else 0.0) + recency + min(1.5, best_ws_p * 6.0)
                         cand = {
