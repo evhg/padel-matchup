@@ -60,9 +60,10 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
             and body <= 0.25
             and (own is not None and int(own) >= len(pts))
         )
+        fast_3_req = 45.0 if float(np.mean(ys)) < 580.0 else 65.0
         fast_3_clean = (
             len(pts) == 3
-            and trv >= 75.0
+            and trv >= fast_3_req
             and body <= 0.25
             and (own is not None and int(own) >= 3)
         )

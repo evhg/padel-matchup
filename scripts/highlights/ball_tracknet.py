@@ -587,7 +587,7 @@ def link_neural_flights(
     def _emit(c):
         sc, inb, tier = c[2], c[4], c[5]
         if tier == 0:
-            return (6.0 + 0.15 * sc) if inb > 0.5 else (28.0 + 0.45 * sc)
+            return (12.0 + 0.22 * sc) if inb > 0.5 else (28.0 + 0.45 * sc)
         return -15.0 if inb > 0.5 else (18.0 + 0.30 * sc)
 
     START_COST = 28.0
@@ -617,8 +617,8 @@ def link_neural_flights(
             cx, cy = c[0], c[1]
             for fp in range(max(0, f - gap_lim), f):
                 dt = f - fp
-                # Scale max step with dt so fast drives (>105 px/f) survive 1-4 frame occlusions
-                max_d = min(520.0, float(max_step_1080) * float(dt) * (1.0 if dt <= 2 else 0.80)) * fps_scale
+                # Scale max step with dt so fast drives (>105 px/f) survive 1-5 frame occlusions
+                max_d = min(560.0, float(max_step_1080) * float(dt) * (1.0 if dt <= 2 else 0.78)) * fps_scale
                 dp_p = dp[fp]
                 pr_p = prev_ptr[fp]
                 pf_p = pools[fp]
@@ -769,9 +769,12 @@ def link_neural_flights(
         strict_cnt = sum(1 for p in seg if p[6] == 0)
         body_mean = sum(float(p[5]) for p in seg) / float(len(seg))
         y_mean = sum(ys) / float(len(ys))
-        # Standalone clean 3-frame open-air fast shot (>= 75 px) passes directly
-        fast_3 = (len(seg) == 3 and strict_cnt == 3 and body_mean <= 0.25 and bbox_trv >= 75.0)
-        if not fast_3 and (len(seg) < int(min_len) or strict_cnt < max(2, int(min_len) - 1)):
+        # Standalone clean 3-frame open-air fast shot (>= 45 px far court, >= 65 px near court) passes directly
+        fast_3_trv = 45.0 if y_mean < 580.0 else 65.0
+        fast_3 = (len(seg) == 3 and strict_cnt == 3 and body_mean <= 0.25 and bbox_trv >= fast_3_trv)
+        # Clean open-air 4+ frame segments in glare need >= 2 strict peaks (not >= 3)
+        req_strict = 2 if (len(seg) >= int(min_len) and body_mean <= 0.25) else max(2, int(min_len) - 1)
+        if not fast_3 and (len(seg) < int(min_len) or strict_cnt < req_strict):
             # Hold clean open-air 2-3 frame bursts for neighbour-support check against validated flights
             min_nb_trv = 12.0 if y_mean < 580.0 else (18.0 if len(seg) == 3 else 24.0)
             if 2 <= len(seg) <= 3 and strict_cnt >= 2 and body_mean <= 0.25 and bbox_trv >= min_nb_trv:
@@ -780,7 +783,7 @@ def link_neural_flights(
                 dropped_short += len(seg)
             continue
         # Far-court lob apexes & soft volleys (y_mean < 580, open air) travel 28-64 px across 4-6 frames
-        far_open_air = (y_mean < 580.0 and body_mean <= 0.25 and strict_cnt >= 3)
+        far_open_air = (y_mean < 580.0 and body_mean <= 0.25 and strict_cnt >= 2)
         req_travel = 28.0 if far_open_air else float(min_travel)
         if max(bbox_trv, 0.7 * path_trv) < req_travel:
             dropped_travel += len(seg)
@@ -790,11 +793,11 @@ def link_neural_flights(
             continue
         flights.append(_build_flight(seg, neighbour_ok=False))
 
-    # Promote clean open-air 2-3 frame bursts that sit right beside a validated flight (<=10 frames, reachable speed)
-    # without inventing any synthetic bridge points across the gap!
-    nb_gap_lim = max(6, int(round(10.0 / fps_scale)))
+    # Promote clean open-air 2-3 frame bursts that sit near their immediate temporal neighbour flight
+    # (<=18 frames / 0.60 s, reachable speed) without inventing any synthetic bridge points across the gap!
+    nb_gap_lim = max(10, int(round(18.0 / fps_scale)))
     promoted_nb = 0
-    for _pass in range(2):
+    for _pass in range(3):
         if not short_pool or not flights:
             break
         remaining = []
@@ -803,23 +806,28 @@ def link_neural_flights(
             sf0, sf1 = seg[0][0], seg[-1][0]
             sx0, sy0 = seg[0][1], seg[0][2]
             sx1, sy1 = seg[-1][1], seg[-1][2]
-            ok_nb = False
+            left_fl = None
+            right_fl = None
             for fl in flights:
-                fpts = fl['pts']
-                if fl['f1'] < sf0:
-                    dt_nb = sf0 - fl['f1']
-                    if 1 <= dt_nb <= nb_gap_lim:
-                        d_nb = math.hypot(sx0 - float(fpts[-1][1]), sy0 - float(fpts[-1][2]))
-                        if d_nb <= min(420.0, 145.0 * float(dt_nb)) * fps_scale:
-                            ok_nb = True
-                            break
-                elif fl['f0'] > sf1:
-                    dt_nb = fl['f0'] - sf1
-                    if 1 <= dt_nb <= nb_gap_lim:
-                        d_nb = math.hypot(float(fpts[0][1]) - sx1, float(fpts[0][2]) - sy1)
-                        if d_nb <= min(420.0, 145.0 * float(dt_nb)) * fps_scale:
-                            ok_nb = True
-                            break
+                if fl['f1'] < sf0 and (left_fl is None or fl['f1'] > left_fl['f1']):
+                    left_fl = fl
+                elif fl['f0'] > sf1 and (right_fl is None or fl['f0'] < right_fl['f0']):
+                    right_fl = fl
+            ok_nb = False
+            if left_fl is not None:
+                dt_nb = sf0 - left_fl['f1']
+                if 1 <= dt_nb <= nb_gap_lim:
+                    lp = left_fl['pts'][-1]
+                    d_nb = math.hypot(sx0 - float(lp[1]), sy0 - float(lp[2]))
+                    if d_nb <= min(680.0, 145.0 * float(dt_nb)) * fps_scale:
+                        ok_nb = True
+            if not ok_nb and right_fl is not None:
+                dt_nb = right_fl['f0'] - sf1
+                if 1 <= dt_nb <= nb_gap_lim:
+                    rp = right_fl['pts'][0]
+                    d_nb = math.hypot(float(rp[1]) - sx1, float(rp[2]) - sy1)
+                    if d_nb <= min(680.0, 145.0 * float(dt_nb)) * fps_scale:
+                        ok_nb = True
             if ok_nb:
                 flights.append(_build_flight(seg, neighbour_ok=True))
                 promoted_nb += len(seg)
@@ -1128,7 +1136,7 @@ def track_clip_tracknet(
     dp_diag = {}
     flights = link_neural_flights(
         strict_clean, loose_clean, fps=eff_fps,
-        min_len=4, max_gap=5, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
+        min_len=4, max_gap=6, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
         diag_out=dp_diag,
     )
 

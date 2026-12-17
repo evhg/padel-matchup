@@ -75,7 +75,9 @@ def filter_flights_against_boxes(
         xs_all = [float(p[1]) for p in pts if len(p) >= 3]
         ys_all = [float(p[2]) for p in pts if len(p) >= 3]
         tot_trv = math.hypot(max(xs_all) - min(xs_all), max(ys_all) - min(ys_all)) if len(xs_all) >= 2 else 0.0
-        if len(pts) == 3 and not nb_ok and tot_trv < 75.0:
+        y_avg = (sum(ys_all) / float(len(ys_all))) if ys_all else 999.0
+        req_3_trv = 45.0 if y_avg < 580.0 else 65.0
+        if len(pts) == 3 and not nb_ok and tot_trv < req_3_trv:
             continue
         checked = 0
         inside = 0
