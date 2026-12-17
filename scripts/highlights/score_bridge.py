@@ -2117,7 +2117,8 @@ def select_v8f_replays(
             if best_p is None:
                 continue
             pid_hit, ws, is_oh = best_p
-            if not is_fin and not (is_oh and ws >= 0.14):
+            # Owner rule: replay ONLY the winning finishing shot, never a mid-rally shot
+            if not is_fin:
                 continue
             win_ba = _window_visible(pid_hit, t_launch)
             if win_ba is None:

@@ -590,7 +590,7 @@ def link_neural_flights(
             return (6.0 + 0.15 * sc) if inb > 0.5 else (28.0 + 0.45 * sc)
         return -15.0 if inb > 0.5 else (18.0 + 0.30 * sc)
 
-    START_COST = 36.0
+    START_COST = 28.0
     dp = []
     prev_ptr = []
     best_absent = [0.0] * n
@@ -617,8 +617,8 @@ def link_neural_flights(
             cx, cy = c[0], c[1]
             for fp in range(max(0, f - gap_lim), f):
                 dt = f - fp
-                # Scale max step with dt so fast drives (>105 px/f) survive 1-3 frame occlusions
-                max_d = min(480.0, float(max_step_1080) * float(dt) * (1.0 if dt <= 2 else 0.82)) * fps_scale
+                # Scale max step with dt so fast drives (>105 px/f) survive 1-4 frame occlusions
+                max_d = min(520.0, float(max_step_1080) * float(dt) * (1.0 if dt <= 2 else 0.80)) * fps_scale
                 dp_p = dp[fp]
                 pr_p = prev_ptr[fp]
                 pf_p = pools[fp]
@@ -628,9 +628,9 @@ def link_neural_flights(
                     d = math.hypot(cx - cp[0], cy - cp[1])
                     if d > max_d:
                         continue
-                    gap_pen = 10.0 * float(dt - 1)
+                    gap_pen = 9.0 * float(dt - 1)
                     pp = pr_p[kp]
-                    if pp is not None and pp[0] == 'cont' and (fp - pp[1]) <= 2:
+                    if pp is not None and pp[0] == 'cont' and (fp - pp[1]) <= 3:
                         fpp, kpp = pp[1], pp[2]
                         cpp = pools[fpp][kpp]
                         dfp = float(fp - fpp)
@@ -640,18 +640,18 @@ def link_neural_flights(
                         pred_x = cp[0] + vx * float(dt)
                         pred_y = cp[1] + vy * float(dt)
                         err = math.hypot(cx - pred_x, cy - pred_y)
-                        err_lim = (28.0 + 0.22 * min(sp, 180.0)) * float(dt) * fps_scale
+                        err_lim = (30.0 + 0.24 * min(sp, 180.0)) * float(dt) * fps_scale
                         if err <= err_lim:
-                            trans = 22.0 - 0.55 * (err / float(dt)) - gap_pen
-                        elif dt <= 2 and d <= (155.0 if dt == 1 else 210.0) * fps_scale:
+                            trans = 22.0 - 0.50 * (err / float(dt)) - gap_pen
+                        elif dt <= 2 and d <= (175.0 if dt == 1 else 235.0) * fps_scale:
                             # Genuine floor/glass bounce or rapid net-volley reversal
-                            trans = -10.0 - 0.12 * d - gap_pen
+                            trans = -6.0 - 0.08 * d - gap_pen
                         else:
                             continue
                     else:
-                        if dt > 2:
+                        if dt > 3:
                             continue
-                        trans = 8.0 - 0.14 * (d / float(dt)) - gap_pen
+                        trans = 8.0 - 0.13 * (d / float(dt)) - gap_pen
                     cand_sc = dp_p[kp] + em + trans
                     if cand_sc > best_sc:
                         best_sc = cand_sc
@@ -698,30 +698,12 @@ def link_neural_flights(
             break
     segments.reverse()
 
-    dp_raw_frames = sum(len(seg) for seg in segments)
-    dropped_short = 0
-    dropped_travel = 0
-    dropped_body = 0
-    flights = []
-    for seg in segments:
+    def _build_flight(seg, neighbour_ok=False):
         xs = [p[1] for p in seg]
         ys = [p[2] for p in seg]
         bbox_trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) if len(seg) >= 2 else 0.0
         path_trv = sum(math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]) for k in range(len(seg) - 1))
-        strict_cnt = sum(1 for p in seg if p[6] == 0)
-        # Allow fast 3-frame strict open-air smashes (>= 100 px travel); otherwise require min_len (4)
-        fast_3 = (len(seg) == 3 and strict_cnt == 3 and bbox_trv >= 100.0)
-        if not fast_3 and (len(seg) < int(min_len) or strict_cnt < max(2, int(min_len) - 1)):
-            dropped_short += len(seg)
-            continue
-        if max(bbox_trv, 0.7 * path_trv) < float(min_travel):
-            dropped_travel += len(seg)
-            continue
         body_mean = sum(float(p[5]) for p in seg) / float(len(seg))
-        if body_mean >= 0.70 and bbox_trv < 220.0:
-            dropped_body += len(seg)
-            continue
-
         pts_filled = []
         for idx_i, p in enumerate(seg):
             pts_filled.append([
@@ -755,7 +737,7 @@ def link_neural_flights(
         peaks = sorted(float(p[4]) for p in seg)
         peak_med = peaks[len(peaks) // 2]
         f0_tr, f1_tr = int(pts_filled[0][0]), int(pts_filled[-1][0])
-        flights.append({
+        fl_d = {
             'f0': f0_tr,
             'f1': f1_tr,
             'pts': pts_filled,
@@ -768,12 +750,92 @@ def link_neural_flights(
             'fill': round(len(seg) / max(1.0, float(f1_tr - f0_tr + 1)), 3),
             'body': round(body_mean, 3),
             'own': len(pts_filled),
-        })
+        }
+        if neighbour_ok:
+            fl_d['neighbour_ok'] = True
+        return fl_d
+
+    dp_raw_frames = sum(len(seg) for seg in segments)
+    dropped_short = 0
+    dropped_travel = 0
+    dropped_body = 0
+    flights = []
+    short_pool = []
+    for seg in segments:
+        xs = [p[1] for p in seg]
+        ys = [p[2] for p in seg]
+        bbox_trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) if len(seg) >= 2 else 0.0
+        path_trv = sum(math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]) for k in range(len(seg) - 1))
+        strict_cnt = sum(1 for p in seg if p[6] == 0)
+        body_mean = sum(float(p[5]) for p in seg) / float(len(seg))
+        y_mean = sum(ys) / float(len(ys))
+        # Standalone clean 3-frame open-air fast shot (>= 75 px) passes directly
+        fast_3 = (len(seg) == 3 and strict_cnt == 3 and body_mean <= 0.25 and bbox_trv >= 75.0)
+        if not fast_3 and (len(seg) < int(min_len) or strict_cnt < max(2, int(min_len) - 1)):
+            # Hold clean open-air 2-3 frame bursts for neighbour-support check against validated flights
+            min_nb_trv = 12.0 if y_mean < 580.0 else (18.0 if len(seg) == 3 else 24.0)
+            if 2 <= len(seg) <= 3 and strict_cnt >= 2 and body_mean <= 0.25 and bbox_trv >= min_nb_trv:
+                short_pool.append(seg)
+            else:
+                dropped_short += len(seg)
+            continue
+        # Far-court lob apexes & soft volleys (y_mean < 580, open air) travel 28-64 px across 4-6 frames
+        far_open_air = (y_mean < 580.0 and body_mean <= 0.25 and strict_cnt >= 3)
+        req_travel = 28.0 if far_open_air else float(min_travel)
+        if max(bbox_trv, 0.7 * path_trv) < req_travel:
+            dropped_travel += len(seg)
+            continue
+        if body_mean >= 0.70 and bbox_trv < 220.0:
+            dropped_body += len(seg)
+            continue
+        flights.append(_build_flight(seg, neighbour_ok=False))
+
+    # Promote clean open-air 2-3 frame bursts that sit right beside a validated flight (<=10 frames, reachable speed)
+    # without inventing any synthetic bridge points across the gap!
+    nb_gap_lim = max(6, int(round(10.0 / fps_scale)))
+    promoted_nb = 0
+    for _pass in range(2):
+        if not short_pool or not flights:
+            break
+        remaining = []
+        changed = False
+        for seg in short_pool:
+            sf0, sf1 = seg[0][0], seg[-1][0]
+            sx0, sy0 = seg[0][1], seg[0][2]
+            sx1, sy1 = seg[-1][1], seg[-1][2]
+            ok_nb = False
+            for fl in flights:
+                fpts = fl['pts']
+                if fl['f1'] < sf0:
+                    dt_nb = sf0 - fl['f1']
+                    if 1 <= dt_nb <= nb_gap_lim:
+                        d_nb = math.hypot(sx0 - float(fpts[-1][1]), sy0 - float(fpts[-1][2]))
+                        if d_nb <= min(420.0, 145.0 * float(dt_nb)) * fps_scale:
+                            ok_nb = True
+                            break
+                elif fl['f0'] > sf1:
+                    dt_nb = fl['f0'] - sf1
+                    if 1 <= dt_nb <= nb_gap_lim:
+                        d_nb = math.hypot(float(fpts[0][1]) - sx1, float(fpts[0][2]) - sy1)
+                        if d_nb <= min(420.0, 145.0 * float(dt_nb)) * fps_scale:
+                            ok_nb = True
+                            break
+            if ok_nb:
+                flights.append(_build_flight(seg, neighbour_ok=True))
+                promoted_nb += len(seg)
+                changed = True
+            else:
+                remaining.append(seg)
+        short_pool = remaining
+        if not changed:
+            break
+    dropped_short += sum(len(seg) for seg in short_pool)
 
     if isinstance(diag_out, dict):
         diag_out.update({
             'dp_raw_frames': dp_raw_frames,
             'kept_raw_frames': sum(fl['raw_n'] for fl in flights),
+            'promoted_short_nb': promoted_nb,
             'dropped_short': dropped_short,
             'dropped_travel': dropped_travel,
             'dropped_body_dp': dropped_body,
@@ -1036,9 +1098,9 @@ def track_clip_tracknet(
     loose_fused = [fuse_view_candidates(v1_l[i], v2_l[i], court=court) for i in range(n_frames)]
     raw_fused_hits = sum(1 for fr in strict_fused if fr)
 
-    # 1. Remove both short-run stationary spare balls (>=4 frames inside 5 px) and long-span static clusters
-    strict_clean = suppress_stationary_runs(strict_fused, radius_px=5.0, min_hits=4, window_frames=6)
-    loose_clean = suppress_stationary_runs(loose_fused, radius_px=5.0, min_hits=4, window_frames=6)
+    # 1. Remove both short-run stationary spare balls (>=5 frames inside 4.5 px) and long-span static clusters
+    strict_clean = suppress_stationary_runs(strict_fused, radius_px=4.5, min_hits=5, window_frames=7)
+    loose_clean = suppress_stationary_runs(loose_fused, radius_px=4.5, min_hits=5, window_frames=7)
     min_f_static = 12 if eff_fps <= 35.0 else 22
     min_span_static = 24 if eff_fps <= 35.0 else 44
     strict_clean, _ = ball_clean.suppress_static_clusters(
@@ -1066,7 +1128,7 @@ def track_clip_tracknet(
     dp_diag = {}
     flights = link_neural_flights(
         strict_clean, loose_clean, fps=eff_fps,
-        min_len=4, max_gap=4, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
+        min_len=4, max_gap=5, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
         diag_out=dp_diag,
     )
 
@@ -1076,7 +1138,7 @@ def track_clip_tracknet(
         flights = ball_4k.filter_flights_against_boxes(
             flights, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
             min_open_air_pts=(3 if eff_fps <= 35.0 else 4),
-            min_open_air_travel=100.0,
+            min_open_air_travel=65.0,
         )
     after_box_raw_f = sum(int(fl.get('raw_n', fl.get('n', 0))) for fl in flights)
 
@@ -1099,7 +1161,7 @@ def track_clip_tracknet(
                     merged_fl = ball_4k.filter_flights_against_boxes(
                         merged_fl, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
                         min_open_air_pts=(3 if eff_fps <= 35.0 else 4),
-                        min_open_air_travel=100.0,
+                        min_open_air_travel=65.0,
                     )
                 flights = merged_fl
                 fused_added = max(0, len(flights) - n_pre)
@@ -1129,6 +1191,7 @@ def track_clip_tracknet(
     dt_s = round(time.time() - t_start, 1)
     dp_raw_f = int(dp_diag.get('dp_raw_frames', 0))
     kept_raw_f = int(dp_diag.get('kept_raw_frames', 0))
+    prom_nb = int(dp_diag.get('promoted_short_nb', 0))
     dr_short = int(dp_diag.get('dropped_short', 0))
     dr_trv = int(dp_diag.get('dropped_travel', 0))
     dr_body_dp = int(dp_diag.get('dropped_body_dp', 0))
@@ -1136,7 +1199,7 @@ def track_clip_tracknet(
     print(
         f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, far_mag={far_mag}x, {'relink' if loaded_raw else device}, {dt_s}s): "
         f"raw_fused={raw_fused_hits} -> after_stat={raw_union_hits}/{n_frames}f ({raw_cov:.1%}) -> "
-        f"dp_raw={dp_raw_f} -> kept_raw={kept_raw_f} (short=-{dr_short} trv=-{dr_trv} body_dp=-{dr_body_dp}) -> "
+        f"dp_raw={dp_raw_f} -> kept_raw={kept_raw_f} (nb_prom=+{prom_nb} short=-{dr_short} trv=-{dr_trv} body_dp=-{dr_body_dp}) -> "
         f"after_box={after_box_raw_f} (-{dr_body_box}) "
         f"flights={len(flights)}/{before_n}(+{fused_added}) cov={cov:.1%}",
         flush=True,
@@ -1152,6 +1215,7 @@ def track_clip_tracknet(
         'after_stat_hits': raw_union_hits,
         'dp_raw_frames': dp_raw_f,
         'kept_raw_frames': kept_raw_f,
+        'promoted_short_nb': prom_nb,
         'after_box_raw_frames': after_box_raw_f,
         'dropped_short': dr_short,
         'dropped_travel': dr_trv,
