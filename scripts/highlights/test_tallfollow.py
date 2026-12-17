@@ -432,6 +432,19 @@ b_c0_left[36:60] = np.linspace(1100.0, 500.0, 24)
 w_c0_edge_ms = tf.window([960.0] * 120, b_c0_left, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c0_edge, ball_launch_xy=(1520.0, 720.0))
 min_m_edge = min((w_c0_edge_ms[0] + 810.0 - 1817.0), (w_c0_edge_ms[36] + 810.0 - 1817.0))
 check(min_m_edge >= 95.0, f'AH82 c0 edge server must keep >= 95px margin even when ball is far left at serve_frame: min={min_m_edge:.1f}')
+# AH83 regression 1: clean_ball_track preserves continuous 5-frame continuation after a long cross-court flight (endpoint dist=20px, even though median dist=610px!)
+b_cont = np.full(100, np.nan)
+b_cont[10:40] = np.linspace(400.0, 1500.0, 30)   # median=950, end=1500
+b_cont[42:47] = np.linspace(1520.0, 1600.0, 5)   # median=1560, start=1520 (endpoint dist=20px!)
+b_cont_cl = tf.clean_ball_track(b_cont, fps=30.0, min_run=3)
+check(not np.isnan(b_cont_cl[44]), f'AH83 continuous 5-frame continuation must NOT be dropped as median teleport: {b_cont_cl[42:47]}')
+# AH83 regression 2: zero-reversal 3-frame chord cap prevents single-frame opposite-dir spikes on bouncy rallies
+b_c5r = np.full(240, np.nan)
+for f0, f1, x0, x1 in [(30, 50, 920, 620), (54, 72, 660, 1280), (76, 94, 1240, 740), (98, 120, 780, 1340), (124, 150, 1300, 600), (154, 185, 650, 1220), (190, 225, 1180, 700)]:
+    b_c5r[f0:f1] = np.linspace(x0, x1, f1 - f0)
+w_c5r = tf.window([960.0] * 240, b_c5r, fps=30.0, view=810, ball_first=True, serve_frame=30)
+opp_c5r = tf.opposite_dir_rate(w_c5r, b_c5r, lock=30)
+check(opp_c5r <= 0.05, f'AH83 3f chord cap must keep opposite-dir <= 5% on bouncy rally: got {opp_c5r:.2%}')
 print('ok', CHECKS, 'checks')
 
 

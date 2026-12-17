@@ -128,10 +128,11 @@ try:
                 },
             }, _fh)
         _fl4 = [
-            {'pts': [[int(3.0 * 60) + k, 600.0 + 30.0 * k, 600.0 - 10.0 * k] for k in range(12)], 'travel': 360.0, 'body': 0.1},
-            {'pts': [[int(9.5 * 60) + k, 320.0 + 25.0 * k, 650.0 - 15.0 * k] for k in range(14)], 'travel': 380.0, 'body': 0.1},
-            # Post-point vertical ball bounce at near baseline (x_span=10 < 45, y=750 >= 650) — must be ignored!
-            {'pts': [[int(18.0 * 60) + k, 800.0 + (k % 2) * 5.0, 720.0 + 14.0 * k] for k in range(10)], 'travel': 130.0, 'body': 0.1},
+            {'pts': [[int(3.0 * 60) + k, 600.0 + 30.0 * k, 520.0 - 10.0 * k] for k in range(12)], 'travel': 360.0, 'body': 0.1},
+            {'pts': [[int(9.5 * 60) + k, 320.0 + 25.0 * k, 540.0 - 15.0 * k] for k in range(14)], 'travel': 380.0, 'body': 0.1},
+            # Post-point vertical ball bounce + horizontal near-court ball toss 5 s after huddle — both must be ignored!
+            {'pts': [[int(16.0 * 60) + k, 800.0 + (k % 2) * 5.0, 720.0 + 14.0 * k] for k in range(10)], 'travel': 130.0, 'body': 0.1},
+            {'pts': [[int(18.0 * 60) + k, 668.0 - 34.0 * k, 720.0 - 5.0 * k] for k in range(11)], 'travel': 345.0, 'body': 0.1},
         ]
         _np_chk.savez_compressed(os.path.join(_td, 'ball4k', 'c4.npz'), t0=0.0, fps=60.0, flights=_json.dumps(_fl4))
         _pts_c4 = {
@@ -141,7 +142,7 @@ try:
             }],
         }
         _tr_rep = sb.trim_dead_tail_from_ball_and_tracks(_pts_c4, _td, team_of={0: 0, 1: 0})
-        check(len(_tr_rep) == 1 and _pts_c4['points'][0]['dead_t'] <= 12.0, f'AH82 dead-tail trim failed: {_tr_rep} {_pts_c4}')
+        check(len(_tr_rep) == 1 and _pts_c4['points'][0]['dead_t'] <= 12.0, f'AH82/AH83 dead-tail trim failed: {_tr_rep} {_pts_c4}')
 except ImportError:
     pass
 
