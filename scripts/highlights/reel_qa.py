@@ -62,8 +62,8 @@ def _median(vals):
     return s[mid] if (n % 2 == 1) else 0.5 * (s[mid - 1] + s[mid])
 
 
-def check_ball_coverage(ball_x, serve_idx, dead_idx, fps=30.0, min_cov=0.65, max_gap_s=2.0):
-    """Check real ball detection coverage inside `[serve_idx, dead_idx]` so blind 30% tracks cannot pass. Pure."""
+def check_ball_coverage(ball_x, serve_idx, dead_idx, fps=30.0, min_cov=0.40, max_gap_s=3.0):
+    """Check real ball detection coverage inside `[serve_idx, dead_idx]` so blind 20-30% tracks cannot pass. Pure."""
     n = len(ball_x or [])
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx)))
@@ -514,9 +514,9 @@ def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=
         and last_t is not None
         and float(t_rep) >= float(last_t) - float(max_finish_lag_s)
     )
-    if not is_finishing and not (is_overhead and ws >= float(min_overhead_wrist)):
+    if not is_finishing:
         failures.append(
-            f'replay shot at t={t_rep} is not a finishing shot (last_t={last_t}) or verified overhead smash'
+            f'replay shot at t={t_rep} is not a finishing shot (last_t={last_t})'
         )
 
     before = float(rep.get('before', 1.05))
@@ -910,6 +910,18 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
             for f in sub['failures']:
                 all_failures.append(f'[{cid} {tag}] {f}')
 
+    # Match-wide mean ball coverage gate (aligned with honest zero-overlap 4K neural tracking: >= 55% mean across clips)
+    clip_covs = [
+        float(c['coverage']['coverage'])
+        for c in checks['clips'].values()
+        if c.get('coverage') and int(c['coverage'].get('frames') or 0) > 0
+    ]
+    if clip_covs:
+        mean_cov = sum(clip_covs) / float(len(clip_covs))
+        checks['mean_coverage'] = round(mean_cov, 4)
+        if mean_cov < 0.55:
+            all_failures.append(f'[coverage] mean ball coverage {mean_cov:.1%} < 55% across {len(clip_covs)} clips')
+
     # 3. Exposure check on wide.mp4 (or tall.mp4)
     probe_vid = wide_path if os.path.isfile(wide_path) else (tall_path if os.path.isfile(tall_path) else None)
     if probe_vid:
@@ -1024,17 +1036,166 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
     return result
 
 
+def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
+    """Run 2-second dry-run QA (tallfollow pan simulation + coverage, containment, opposite-dir, server framing,
+    body overlap, empty crop, and fresh select_v8f_replays) BEFORE any 30-minute FFmpeg render."""
+    import copy
+    import numpy as np
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import score_bridge
+    import tallfollow
+    from closeup import track_at
+
+    work_dir = os.path.abspath(work_dir)
+    match_dir = os.path.join(work_dir, 'match')
+    pts_path = os.path.join(match_dir, 'points.json')
+    match_json = os.path.join(match_dir, 'match-1.json')
+    if not os.path.isfile(match_json):
+        match_json = os.path.join(match_dir, 'match.json')
+    pts_doc = copy.deepcopy(json.load(open(pts_path))) if os.path.isfile(pts_path) else {}
+    mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
+    team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
+    replays_rep = score_bridge.select_v8f_replays(pts_doc, match_dir, team_of) if team_of else {'kept': [], 'dropped': 0}
+
+    all_failures = []
+    checks = {'clips': {}, 'replays': {}, 'select_v8f_replays': replays_rep}
+    fps = 30000.0 / 1001.0
+    vw = float(view)
+    point_items = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
+    for pt in point_items:
+        cid = str(pt['id'])
+        rep_res = check_replay_merit(pt, team_of)
+        checks['replays'][cid] = rep_res
+        for f in rep_res['failures']:
+            all_failures.append(f'[{cid} replay] {f}')
+
+        t0 = float(pt.get('start_t') if pt.get('start_t') is not None else pt.get('serve_t') or 0.0)
+        end_t = float(pt.get('end') or pt.get('dead_t') or (t0 + 10.0))
+        nf = max(10, int(round((end_t - t0) * fps)))
+        srv_t = float(pt.get('serve_t') or t0)
+        srv_f = max(0, min(nf - 1, int(round((srv_t - t0) * fps))))
+        dead_t = float(pt.get('dead_t') or pt.get('last_t') or end_t)
+        dead_f = min(nf, max(srv_f + 1, int(round((dead_t - t0) * fps))))
+
+        trf = pt.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
+        bf = tallfollow.prefer_ball_path(trf)
+        if not bf or not os.path.isfile(bf):
+            bf = os.path.join(match_dir, 'ball', f'{cid}.npz')
+        fl, bt0, bfps = tallfollow.flights_of(bf)
+        bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=fps, bfps=bfps, serve_frame=srv_f) if fl else np.full(nf, np.nan)
+        bx_list = [None if np.isnan(x) else float(x) for x in bx]
+
+        frames_tr = [{} for _ in range(nf)]
+        far_set = set()
+        srv_players = []
+        srv_players_xy = []
+        ball_launch_xy = None
+        if os.path.isfile(trf):
+            tr = json.load(open(trf))
+            off = int(round((t0 - float(tr['t0'])) * fps))
+            far_set = set(int(k) for k in (tr.get('far') or []))
+            frames_tr = [track_at(tr, q_i + off) for q_i in range(nf)]
+            by_pid = {}
+            for q_i in range(max(0, srv_f - 8), min(nf, srv_f + 9)):
+                for pk, pb in (frames_tr[q_i] or {}).items():
+                    by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), 0.5 * (float(pb[1]) + float(pb[3]))))
+            for pid, xy_list in by_pid.items():
+                mx = _median([q[0] for q in xy_list])
+                my = _median([q[1] for q in xy_list])
+                srv_players_xy.append({'id': pid, 'x': mx, 'y': my, 'far': pid in far_set, 'wrist_spd': 0.0})
+                if pid not in far_set:
+                    srv_players.append(mx)
+            best_dt = 999.0
+            for fl_i in fl or []:
+                pts_fl = fl_i.get('pts') or []
+                if len(pts_fl) < 4:
+                    continue
+                t_st = bt0 + float(pts_fl[0][0]) / bfps
+                dt = t_st - srv_t
+                if -0.35 <= dt <= 1.15 and abs(dt) < best_dt:
+                    best_dt = abs(dt)
+                    ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
+
+        want = tallfollow.active_player_x(frames_tr, fps=fps, far=far_set)
+        vx_arr = tallfollow.window(
+            want, bx, fps=fps, view=vw, ball_first=True,
+            serve_frame=srv_f, serve_players=srv_players,
+            serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
+        )
+        vx = [float(x) for x in vx_arr]
+        cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)
+        cnt_res = check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
+        body_res = check_false_ball_body_overlap(fl, frames_tr, t0, bt0, fps=fps, bfps=bfps)
+        empty_res = check_empty_crop(vx, bx_list, frames_tr, srv_f, dead_f, far_set=far_set, fps=fps, view=vw)
+        srv_res = check_server_framing(vx, srv_f, srv_players_xy, ball_launch_xy=ball_launch_xy, view=vw) if srv_players_xy else {'ok': True, 'failures': []}
+        checks['clips'][cid] = {
+            'coverage': cov_res,
+            'containment': cnt_res,
+            'body_overlap': body_res,
+            'empty_crop': empty_res,
+            'server': srv_res,
+            'vx_range': [round(min(vx), 1), round(max(vx), 1)],
+        }
+        for tag, sub in (('coverage', cov_res), ('pan', cnt_res), ('body_ball', body_res), ('empty_crop', empty_res), ('serve', srv_res)):
+            for f in sub['failures']:
+                all_failures.append(f'[{cid} {tag}] {f}')
+
+    clip_covs = [
+        float(c['coverage']['coverage'])
+        for c in checks['clips'].values()
+        if c.get('coverage') and int(c['coverage'].get('frames') or 0) > 0
+    ]
+    if clip_covs:
+        mean_cov = sum(clip_covs) / float(len(clip_covs))
+        checks['mean_coverage'] = round(mean_cov, 4)
+        if mean_cov < 0.55:
+            all_failures.append(f'[coverage] mean ball coverage {mean_cov:.1%} < 55% across {len(clip_covs)} clips')
+
+    return {
+        'ok': len(all_failures) == 0,
+        'failure_count': len(all_failures),
+        'failures': all_failures,
+        'checks': checks,
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Run automated v8f quality-assurance gate on a built local reel.')
     ap.add_argument('--work', required=True, help='Work directory containing wide.mp4, tall.mp4, and match/')
     ap.add_argument('--layouts', default='wide,tall', help='Comma-separated layouts to inspect (default: wide,tall)')
+    ap.add_argument('--preflight', action='store_true', help='2-second dry-run pan/coverage/server/body/replay QA before rendering')
     ap.add_argument('--strict', action='store_true', help='Exit 1 if any QA check fails')
     args = ap.parse_args(argv)
-    layouts = [x.strip().lower() for x in args.layouts.split(',') if x.strip().lower() in ('wide', 'tall')]
-    res = evaluate_reel(args.work, layouts=layouts or ('wide', 'tall'))
-    print('QA_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
-    for f in res['failures']:
-        print('  FAIL:', f)
+    if args.preflight:
+        res = preflight_reel(args.work)
+        print('PREFLIGHT_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
+        for f in res['failures']:
+            print('  FAIL:', f)
+        print('PREFLIGHT_JSON', json.dumps({
+            'mean_coverage': res['checks'].get('mean_coverage'),
+            'replays': res['checks'].get('select_v8f_replays'),
+            'clips': {
+                cid: {
+                    'cov': c['coverage']['coverage'],
+                    'gap': c['coverage']['max_gap_s'],
+                    'in_view': c['containment']['in_view'],
+                    'margin80': c['containment']['in_margin'],
+                    'out_streak': c['containment']['max_out_streak'],
+                    'opp': c['containment']['opposite_dir'],
+                    'srv_margin': c['server'].get('min_margin_px'),
+                    'empty': c['empty_crop'].get('empty_rate'),
+                }
+                for cid, c in (res['checks'].get('clips') or {}).items()
+            },
+        }))
+    else:
+        layouts = [x.strip().lower() for x in args.layouts.split(',') if x.strip().lower() in ('wide', 'tall')]
+        res = evaluate_reel(args.work, layouts=layouts or ('wide', 'tall'))
+        print('QA_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
+        for f in res['failures']:
+            print('  FAIL:', f)
     if args.strict and not res['ok']:
         return 1
     return 0

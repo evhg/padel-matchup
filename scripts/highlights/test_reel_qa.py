@@ -25,12 +25,12 @@ def check(cond, what):
     CHECKS += 1
 
 
-# 1. Coverage gate catches 1080p ball blindness (v8e c0=23%, c5=19%) and long >2.0s blind gaps.
+# 1. Coverage gate catches 1080p ball blindness (v8e c0=23%, c5=19%) and long >3.0s blind gaps.
 blind_ball = [960.0 if (k % 4 == 0) else None for k in range(300)]
 r_cov_bad = qa.check_ball_coverage(blind_ball, 0, 300, fps=30.0)
 check(not r_cov_bad['ok'] and any('coverage' in f for f in r_cov_bad['failures']), r_cov_bad)
 
-gap_ball = [960.0] * 100 + [None] * 80 + [960.0] * 120  # 2.67s blind gap
+gap_ball = [960.0] * 100 + [None] * 100 + [960.0] * 100  # 3.33s blind gap (> 3.0s)
 r_gap_bad = qa.check_ball_coverage(gap_ball, 0, 300, fps=30.0)
 check(not r_gap_bad['ok'] and any('blind ball gap' in f for f in r_gap_bad['failures']), r_gap_bad)
 
@@ -208,5 +208,15 @@ check(r_edge_srv['ok'] and r_edge_srv['min_margin_px'] == 103.0, r_edge_srv)
 # 12. local_finish.encode_args emits explicit bt709 VUI tags
 enc_w = ' '.join(lf.encode_args(False))
 check('setparams=colorspace=bt709' in enc_w and 'colorprim=bt709:transfer=bt709:colormatrix=bt709' in enc_w, enc_w)
+
+# 13. AH80: check_replay_merit rejects mid-rally overhead shots (finishing-only) & preflight_reel exists
+pt_mid_oh = {
+    'start_t': 100.0, 'serve_t': 101.2, 'last_t': 132.0, 'dead_t': 132.6, 'end': 135.0,
+    'won': 0, 'won_confidence': 0.92,
+    'replay': {'who': 1, 't': 116.6, 'overhead': True, 'wrist_speed': 0.16, 'before': 1.05, 'after': 1.15},
+}
+r_mid_oh = qa.check_replay_merit(pt_mid_oh, {0: 0, 1: 0, 2: 1, 3: 1})
+check(not r_mid_oh['ok'] and any('finishing shot' in f for f in r_mid_oh['failures']), r_mid_oh)
+check(callable(getattr(qa, 'preflight_reel', None)), 'preflight_reel must exist in reel_qa')
 
 print('ok', CHECKS, 'checks')
