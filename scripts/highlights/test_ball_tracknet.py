@@ -118,6 +118,26 @@ w_lo, w_hi = ball_tracknet.clip_infer_window(
 )
 check(abs(w_lo - 13.5) < 1e-3 and abs(w_hi - 33.5) < 1e-3, (w_lo, w_hi))
 
+# 6e. link_neural_flights keeps V-shaped bounces & rapid net volleys intact (where single-parabola linker dropped them!)
+v_bounce = [[] for _ in range(20)]
+# Ball drops into floor at frame 6 then bounces sharply back up + reverses at net volley frame 12 (with 2-frame gap at 8,9)
+coords_v = [
+    (0, 700, 420), (1, 740, 490), (2, 780, 560), (3, 820, 630),
+    (4, 860, 700), (5, 900, 770), (6, 940, 820),  # floor bounce vertex!
+    (7, 980, 750), (10, 1090, 580), (11, 1120, 530), (12, 1140, 490),  # net volley reversal!
+    (13, 1080, 510), (14, 1020, 540), (15, 960, 580),
+]
+for fi, bx, by in coords_v:
+    v_bounce[fi].append((float(bx), float(by), 85.0, 10.0, 0.0))
+# Add an isolated 2-frame blip and loose-only noise that must both be rejected
+v_bounce[18].append((200.0, 700.0, 90.0, 8.0, 0.0))
+v_bounce[19].append((230.0, 710.0, 90.0, 8.0, 0.0))
+loose_only_n = [[(1500.0 + 15.0 * i, 600.0, 20.0, 6.0, 0.0)] for i in range(20)]
+fl_neural = ball_tracknet.link_neural_flights(v_bounce, loose_only_n, fps=30.0)
+check(len(fl_neural) == 1, f'expected exactly 1 continuous V-bounce/volley flight, got {fl_neural}')
+check(fl_neural[0]['f0'] == 0 and fl_neural[0]['f1'] == 15 and fl_neural[0]['n'] == 16, fl_neural[0])
+check(fl_neural[0]['own'] == 16 and fl_neural[0]['travel'] >= 400.0, fl_neural[0])
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
@@ -131,7 +151,7 @@ try:
 finally:
     os.remove(tpath)
 
-# 7b. Security & algorithm invariants: pinned SHA-256, zero weights_only=False, logsumexp p_ball, no silent downloads
+# 7b. Security & algorithm invariants: pinned SHA-256, zero weights_only=False, logsumexp p_ball, neural linker, no silent downloads
 check(len(ball_tracknet.WEIGHT_MIRRORS) >= 1, 'at least one pinned mirror required')
 for url_m, sha_m in ball_tracknet.WEIGHT_MIRRORS:
     check(isinstance(sha_m, str) and len(sha_m) == 64 and all(c in '0123456789abcdef' for c in sha_m.lower()), (url_m, sha_m))
@@ -140,6 +160,7 @@ with open(os.path.join(HERE, 'ball_tracknet.py'), 'r', encoding='utf-8') as fh:
 check('weights_only=False' not in tn_src, 'weights_only=False is forbidden in ball_tracknet.py')
 check('weights_only=True' in tn_src, 'weights_only=True is required in ball_tracknet.py')
 check('torch.logsumexp' in tn_src and 'argmax(' not in tn_src, 'must use logsumexp p_ball instead of argmax')
+check('link_neural_flights' in tn_src and '--relink-only' in tn_src, 'neural linker and --relink-only required')
 missing_err = False
 try:
     ball_tracknet.ensure_weights('/tmp/nonexistent-ks-tracknet-weights-test.pt', allow_download=False)
@@ -161,10 +182,16 @@ rep_low = reel_qa.check_replay_merit(
 )
 check(not rep_low['ok'], f'0.67 uncertain winner must still fail: {rep_low}')
 
-# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, and min_winner_conf=0.70
+# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride normalization, and min_winner_conf=0.70
 with open(os.path.join(HERE, 'score_bridge.py'), 'r', encoding='utf-8') as fh:
     sb_src = fh.read()
-check('min_winner_conf=0.70' in sb_src and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src and 'eff_aft < 0.35' in sb_src, 'score_bridge replay fixes missing')
+check(
+    'min_winner_conf=0.70' in sb_src
+    and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src
+    and 'eff_aft < 0.35' in sb_src
+    and '(f_hi - f_lo) / step' in sb_src,
+    'score_bridge replay & POSE_EVERY stride fixes missing',
+)
 with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:
     b4_src = fh.read()
 check('ball_tracknet' in b4_src and 'ensure_tracknet_for_points' in b4_src, 'ball_4k TrackNet dispatch missing')

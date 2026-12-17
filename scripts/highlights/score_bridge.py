@@ -2031,15 +2031,20 @@ def select_v8f_replays(
                 return None
             fs = pl['f']
             boxes = pl['box']
+            # tracks/cN.json is sampled at POSE_EVERY (typically 2 frames, max 0.50 entries/frame):
+            # infer the actual frame stride from fs so >= 0.60 measures true time visibility, not sampling rate.
+            diffs = sorted(b - a for a, b in zip(fs, fs[1:]) if b > a)
+            step = float(diffs[len(diffs) // 2]) if diffs else 1.0
+            step = max(1.0, min(4.0, step))
             f_lo = (t_hit - eff_bef - tr_t0) * tr_fps
             f_hi = (t_hit + eff_aft - tr_t0) * tr_fps
-            tot_span = max(1.0, f_hi - f_lo)
+            expected = max(1.0, (f_hi - f_lo) / step)
             in_cnt = 0
             for fi, bx in zip(fs, boxes):
                 cx_b = 0.5 * (float(bx[0]) + float(bx[2]))
                 if f_lo <= fi <= f_hi and 50.0 <= cx_b <= 1870.0:
                     in_cnt += 1
-            if (in_cnt / tot_span) < 0.60:
+            if (in_cnt / expected) < 0.60:
                 return None
             return (round(eff_bef, 2), round(eff_aft, 2))
 
