@@ -445,11 +445,14 @@ for f0, f1, x0, x1 in [(30, 50, 920, 620), (54, 72, 660, 1280), (76, 94, 1240, 7
 w_c5r = tf.window([960.0] * 240, b_c5r, fps=30.0, view=810, ball_first=True, serve_frame=30)
 opp_c5r = tf.opposite_dir_rate(w_c5r, b_c5r, lock=30)
 check(opp_c5r <= 0.05, f'AH83 3f chord cap must keep opposite-dir <= 5% on bouncy rally: got {opp_c5r:.2%}')
-# AH86 regression 1: stray right-bench rolling ball (x=1739..1887, y=654..712) conflicting with in-court rally ball (x=265, y=175) 1 frame later is dropped!
+# AH86/AH87 regression 1: stray bench flight (both short and long 1142->1887 bench-bound roll) conflicting 1 frame before rally ball (265) is dropped!
 fl_ah86_bench = {'pts': [[int(99.47 * 60) + k * 2, 1739.0 + 16.0 * k, 654.0 + 6.0 * k] for k in range(10)], 'travel': 160.0, 'body': 0.0, 'own': 10}
 fl_ah86_rally = {'pts': [[int(99.80 * 60) + k * 2, 265.0 + 25.0 * k, 175.0 + 15.0 * k] for k in range(10)], 'travel': 300.0, 'body': 0.0, 'own': 10}
 bx_ah86 = tf.ball_x([fl_ah86_bench, fl_ah86_rally], 300, f0=int(95 * 60), fps=30.0, bfps=60.0)
 check(int(np.sum(~np.isnan(bx_ah86[132:143]))) == 0 and int(np.sum(~np.isnan(bx_ah86[144:156]))) >= 8, 'AH86 stray bench ball must be dropped while keeping rally flight')
+fl_ah87_long = {'pts': [[int(round(t * 60)), float(x), float(y)] for t, x, y in zip(np.linspace(98.83, 99.77, 29), np.linspace(1142.0, 1887.0, 29), np.linspace(588.0, 712.0, 29))], 'travel': 800.0, 'body': 0.0, 'own': 29}
+bx_ah87 = tf.ball_x([fl_ah87_long, fl_ah86_rally], 300, f0=int(95 * 60), fps=30.0, bfps=60.0)
+check(int(np.sum(~np.isnan(bx_ah87[115:143]))) == 0 and int(np.sum(~np.isnan(bx_ah87[144:156]))) >= 8, 'AH87 long bench-bound rolling flight conflicting with 1-frame-later rally flight must be dropped')
 # AH86 regression 2: sideline hitter active-player gap (c3 01:26) reaches VX >= 1080 (framing near-right striker cleanly!)
 n_w86 = 300
 b_w86 = np.full(n_w86, np.nan)
