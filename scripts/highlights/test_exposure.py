@@ -89,11 +89,17 @@ try:
         os.makedirs(os.path.join(_td, 'tracks'))
         os.makedirs(os.path.join(_td, 'ball4k'))
         _fs = list(range(0, 360))
+        _kp0 = []
+        for _fi in _fs:
+            _pts_k = [[760.0, 540.0, 0.9]] + [[760.0, 620.0, 0.9]] * 16
+            if 255 <= _fi <= 280:
+                _pts_k[10] = [760.0 + 28.0 * (_fi - 255), 510.0 - 6.0 * (_fi - 255), 0.9]
+            _kp0.append(_pts_k)
         with open(os.path.join(_td, 'tracks', 'c0.json'), 'w') as _fh:
             _json.dump({
                 't0': 0.0, 'fps': 30.0,
                 'players': {
-                    '0': {'f': _fs, 'box': [[700, 500, 820, 820]] * len(_fs), 'head': [[760, 520]] * len(_fs)},
+                    '0': {'f': _fs, 'box': [[700, 500, 820, 820]] * len(_fs), 'head': [[760, 520]] * len(_fs), 'kp': _kp0},
                     '2': {'f': _fs, 'box': [[1200, 520, 1320, 840]] * len(_fs), 'head': [[1260, 540]] * len(_fs)},
                 },
             }, _fh)

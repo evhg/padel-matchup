@@ -2105,8 +2105,10 @@ def select_v8f_replays(
                 if d_p >= 460.0:
                     continue
                 ws_p, oh_p = _wrist_metrics(pid, t_launch)
-                # Require genuine racket swing (rejects idle partner watching with ws ~ 0.025)
-                if ws_p < 0.055:
+                pl_chk = (tr.get('players') or {}).get(str(pid)) or {}
+                has_kp = bool(pl_chk.get('kp'))
+                # Require genuine racket swing when pose keypoints exist (rejects idle partner with ws ~ 0.025)
+                if has_kp and ws_p < 0.055:
                     continue
                 key_p = (ws_p * 800.0 - d_p)
                 if best_p_key is None or key_p > best_p_key:
