@@ -401,6 +401,27 @@ biv_sc2 = sum(1 for k in ok_sc2 if w_sc2[k] <= b_sc2[k] <= w_sc2[k] + 810.0) / f
 opp_sc2 = tf.opposite_dir_rate(w_sc2, b_sc2, lock=36)
 p95_sc2 = float(np.percentile(np.abs(np.diff(w_sc2)), 95))
 check(biv_sc2 >= 0.98 and opp_sc2 <= 0.05 and p95_sc2 <= 15.0, f'AH80 sparse cross-court failed: biv={biv_sc2:.2%}, opp={opp_sc2:.2%}, p95={p95_sc2:.2f}')
+# AH81 regression 1: c0 fallback edge server x=1817 (ball_launch_xy=None, wrist_spd=0) keeps >=95px margin through srv_f..srv_f+5
+p_c0_fb = [
+    {'id': 2, 'x': 1817.0, 'y': 700.0, 'far': False, 'wrist_spd': 0.0},
+    {'id': 0, 'x': 640.0, 'y': 680.0, 'far': False, 'wrist_spd': 0.0},
+]
+w_c0_fb = tf.window([960.0] * 120, b_c0_e, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c0_fb, ball_launch_xy=None)
+min_m_fb = min((w_c0_fb[k] + 810.0 - 1817.0) for k in range(0, 37))
+check(min_m_fb >= 95.0, f'AH81 c0 fallback edge server must keep >= 95px margin at start & serve_frame: min_margin={min_m_fb:.1f}')
+# AH81 regression 2: genuine 3-frame Viterbi bursts are preserved through window() (not wiped by clean_ball_track)
+b_v3 = np.full(180, np.nan)
+b_v3[30:50] = np.linspace(600.0, 950.0, 20)
+b_v3[68:72] = np.linspace(1460.0, 1540.0, 4)
+b_v3[95:125] = np.linspace(1320.0, 480.0, 30)
+w_v3 = tf.window([960.0] * 180, b_v3, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_v3[70] <= b_v3[70] <= w_v3[70] + 810.0, f'AH81 4-frame Viterbi burst at x=1500 must stay in view: crop=[{w_v3[70]:.0f},{w_v3[70]+810:.0f}]')
+# AH81 regression 3: 0.55s sideline blind gap (b0=1320 moving right) keeps near-right hitter (x=1740) inside crop
+b_side2 = np.full(160, np.nan)
+b_side2[30:55] = np.linspace(1050.0, 1340.0, 25)
+b_side2[72:105] = np.linspace(1250.0, 620.0, 33)
+w_side2 = tf.window([960.0] * 160, b_side2, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_side2[64] + 810.0 >= 1680.0, f'AH81 0.55s sideline blind gap must push crop right edge >= 1680 for near-right hitter: crop=[{w_side2[64]:.0f},{w_side2[64]+810:.0f}]')
 print('ok', CHECKS, 'checks')
 
 
