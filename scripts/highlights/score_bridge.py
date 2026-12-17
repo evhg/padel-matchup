@@ -2094,7 +2094,7 @@ def select_v8f_replays(
             if is_fin:
                 ball_fin_seen += 1
             best_p = None
-            best_d = 460.0
+            best_p_key = None
             for pid in near_winners:
                 bx_p, _ = _player_at(pid, t_launch)
                 if bx_p is None:
@@ -2102,15 +2102,22 @@ def select_v8f_replays(
                 px_c = 0.5 * (float(bx_p[0]) + float(bx_p[2]))
                 py_c = 0.5 * (float(bx_p[1]) + float(bx_p[3]))
                 d_p = math.hypot(px_c - x0, py_c - y0)
-                if d_p < best_d:
-                    best_d = d_p
-                    best_p = pid
+                if d_p >= 460.0:
+                    continue
+                ws_p, oh_p = _wrist_metrics(pid, t_launch)
+                # Require genuine racket swing (rejects idle partner watching with ws ~ 0.025)
+                if ws_p < 0.055:
+                    continue
+                key_p = (ws_p * 800.0 - d_p)
+                if best_p_key is None or key_p > best_p_key:
+                    best_p_key = key_p
+                    best_p = (pid, ws_p, oh_p)
             if best_p is None:
                 continue
-            ws, is_oh = _wrist_metrics(best_p, t_launch)
+            pid_hit, ws, is_oh = best_p
             if not is_fin and not (is_oh and ws >= 0.14):
                 continue
-            win_ba = _window_visible(best_p, t_launch)
+            win_ba = _window_visible(pid_hit, t_launch)
             if win_ba is None:
                 continue
             recency = 1.0 - min(1.0, abs(last_t - t_launch) / max(float(max_finish_lag_s), 0.5))
@@ -2118,7 +2125,7 @@ def select_v8f_replays(
             cand = {
                 'clip_id': cid,
                 'point': p,
-                'who': int(best_p),
+                'who': int(pid_hit),
                 't': round(t_launch, 2),
                 'before': win_ba[0],
                 'after': win_ba[1],
