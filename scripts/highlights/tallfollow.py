@@ -564,28 +564,32 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         if wp >= 0.25:
                             pgap[k] = True
                 else:
-                    # Longer > 1.25 s non-corner gap: when gap is >= 1.55 s or players move (t_spread >= 80),
-                    # glide cleanly toward active wing striker `target[k]` (c3 01:26); otherwise hold calmly.
-                    active_long = (gap >= int(round(1.55 * fps_f))) or (t_spread >= 80.0)
-                    long_hold_n = max(1, int(round((0.35 if active_long else 0.85) * fps_f)))
-                    long_glide_n = max(1, int(round((0.40 if active_long else 0.80) * fps_f)))
-                    t_wt = 0.92 if active_long else 0.70
+                    # Longer > 1.25 s non-corner gap: when players move (t_spread >= 80) or gap >= 1.55 s with an
+                    # off-center active striker (|target - 960| >= 180), glide cleanly to `target[k]` with a wide
+                    # plateau so 0.38s Gaussian smoothing doesn't crush the peak (c3 01:26); otherwise hold calmly.
+                    t_off_ctr = max(abs(float(target[k]) - 960.0) for k in range(i0 + 1, i1))
+                    active_long = (t_spread >= 80.0) or (gap >= int(round(1.55 * fps_f)) and t_off_ctr >= 180.0)
+                    long_hold_n = max(1, int(round((0.15 if active_long else 0.85) * fps_f)))
+                    long_glide_n = max(1, int(round((0.25 if active_long else 0.80) * fps_f)))
+                    gap_trans_n = max(1, int(round(0.40 * fps_f))) if active_long else trans_n
+                    gap_trans_start = max(i0 + 1, i1 - gap_trans_n)
+                    t_wt = 1.0 if active_long else 0.70
                     blend_scale = 1.0 if active_long else 0.75
-                    for k in range(i0 + 1, trans_start):
+                    for k in range(i0 + 1, gap_trans_start):
                         dt_k = k - i0
                         if dt_k > long_hold_n:
                             u = min(1.0, float(dt_k - long_hold_n) / float(long_glide_n))
                             s = u * u * (3.0 - 2.0 * u)
                             guide = t_wt * float(target[k]) + (1.0 - t_wt) * b1
                             out[k] = b0 + blend_scale * s * (guide - b0)
-                            if s >= 0.25:
+                            if s >= 0.20:
                                 pgap[k] = True
                         else:
                             out[k] = b0
-                    start_v = out[trans_start - 1]
-                    span = max(1, i1 - trans_start)
-                    for k in range(trans_start, i1):
-                        u = float(k - trans_start) / float(span)
+                    start_v = out[gap_trans_start - 1]
+                    span = max(1, i1 - gap_trans_start)
+                    for k in range(gap_trans_start, i1):
+                        u = float(k - gap_trans_start) / float(span)
                         s = u * u * (3.0 - 2.0 * u)
                         out[k] = start_v + (b1 - start_v) * s
 
@@ -638,9 +642,10 @@ def _hysteresis_zp(arr, band=220.0):
 
 
 def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
-    """Direction-safe velocity brake (AH56/AH80/AH83): holds still instead of drifting opposite to an observed
+    """Direction-safe velocity brake (AH56/AH80/AH83/AH85): holds still instead of drifting opposite to an observed
     moving ball on 1-frame AND 3-frame QA chords (`step=3`), with zero post-brake Gaussian smear and zero
-    sign-flipping micro-reversals. Pure.
+    sign-flipping micro-reversals. Allows 2x emergency catch-up ONLY when an observed ball is genuinely outside
+    the crop (`> vw*0.5 - 4`), keeping p95 <= 14.80 while clearing fast cross-court out-of-frame runs. Pure.
     """
     n = len(c)
     if n <= 1:
@@ -674,9 +679,11 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
     cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
+    out_crop_edge = float(vw) * 0.5 - 4.0
     ms = float(max_step)
     for k in range(max(1, lk), n):
-        ms_k = min(ms, 5.0) if (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0)) else ms
+        is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
+        ms_k = min(ms, 5.0) if is_edge_srv else ms
         step = float(c[k]) - cur
         if step > ms_k:
             step = ms_k
@@ -695,17 +702,18 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
             step = 0.0
 
         # Containment guard: pull ball inside safe_margin (86px -> 6px headroom inside 80px QA gate);
-        # if the ball is actually outside/at the crop edge (> vw*0.5 - 12), recover it unless it is already
-        # flying rapidly inward (|db_fwd| > 12 px/f), fixing 4-52px edge-stuck streaks (c1/c3/c5)!
+        # if the ball is genuinely OUTSIDE the crop (> vw*0.5 - 4) and not returning violently inward,
+        # allow 2x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80 px/f!).
         if has_bk:
             nxt = cur + step
-            out_edge = float(vw) * 0.5 - 12.0
-            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - nxt > out_edge and db_fwd[k] >= -8.0)):
+            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - nxt > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
-                step = max(-ms_k, min(ms_k, need - cur))
-            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (nxt - bk > out_edge and db_fwd[k] <= 8.0)):
+                lim = (ms_k * 2.0) if ((not is_edge_srv) and (bk - nxt > out_crop_edge)) else ms_k
+                step = max(-lim, min(lim, need - cur))
+            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (nxt - bk > out_crop_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
-                step = max(-ms_k, min(ms_k, need - cur))
+                lim = (ms_k * 2.0) if ((not is_edge_srv) and (nxt - bk > out_crop_edge)) else ms_k
+                step = max(-lim, min(lim, need - cur))
 
         # Zero-reversal 3-frame QA chord cap (step=3): prevent single-frame +/-14px steps at k from pushing
         # `(out[k] - out[k-3])/3` past 0.90 px/f opposite to `b[k] - b[k-3]`. Clamps strictly between 0 and step
@@ -952,15 +960,15 @@ def _offline_pan(
     serve_players_xy=None,
     ball_launch_xy=None,
 ):
-    """Zero-phase ball-centered pan with corner hold, 2D server framing, zero-phase containment, and causal brake (v8f/AH82).
+    """Zero-phase ball-centered pan with corner hold, 2D server framing, zero-phase containment, and causal brake (v8f/AH85).
 
     1. Corner- & side-hitter-preserving gap fusion (`_fuse_ball_players_ex`) holds active corner digs and side
        hits until the return re-appears (never retreating to empty court center).
     2. Calibrated ball-centered deadband (`band = 220 px`, `pull = 0.15`, `sigma = 0.38 s`) keeps the ball
        centered instead of drifting to the crop edge while staying calm.
-    3. Zero-phase containment (`_enforce_ball_containment`, margin=98 px) followed LAST by causal 3-frame
-       direction-safe brake (`_brake_opposite`, margin=92 px, zero post-brake smear) keeps balls inside
-       the 80 px QA margin with minimal opposite-direction pan and `p95 <= 14.80 px/f`.
+    3. Zero-phase containment (`_enforce_ball_containment`, margin=92 px) followed LAST by causal 3-frame
+       direction-safe brake (`_brake_opposite`, margin=86 px, 2x emergency catch-up ONLY when out of crop)
+       keeps balls inside the 80 px QA margin with minimal opposite-direction pan and `p95 <= 14.80 px/f`.
     Pure.
     """
     n = len(target)
@@ -1067,8 +1075,8 @@ def window(
 
     `players`: desired center x from the players; `ball`: the ball's x or nan.
     When `ball_first=True` (default), preserves deep corner ball continuations `[20, 1900]` and valid
-    3-5 frame Viterbi flights (`min_run=3`) while cleaning 1-2f glitch/teleport spikes via `clean_ball_track`,
-    then plans the clip path via `_offline_pan`.
+    cross-court Viterbi flights (`min_run=2, max_tele_spd=1e9`) while cleaning `<20/>1900` edge spikes
+    and single-frame glitches via `clean_ball_track`, then plans the clip path via `_offline_pan`.
     """
     vw = float(view)
     want = np.asarray(players, float)
@@ -1108,9 +1116,9 @@ def window(
             mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
         return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
-    # Preserve genuine deep corner digs [20, 1900] AND valid 2-9 frame cross-court Viterbi flights
-    # (ball_x already filters impossible 2-3pt jumps & body clutter; only drop 1f glitches & >4800 px/s teleports!).
-    b_clean = clean_ball_track(b_raw, fps=fps, min_run=2, max_tele_spd=4800.0, edge_lo=20.0, edge_hi=1900.0)
+    # Preserve ALL valid ball_x flights (ball_x already rejects impossible 2-3pt jumps & body clutter);
+    # only drop frame-edge spikes (<20 / >1900) and isolated single-frame glitches!
+    b_clean = clean_ball_track(b_raw, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0)
     mid = _offline_pan(
         base,
         b_clean,

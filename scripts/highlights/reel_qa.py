@@ -1138,7 +1138,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
                     ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
 
         want = tallfollow.active_player_x(frames_tr, fps=fps, far=far_set)
-        b_cl = tallfollow.clean_ball_track(bx, fps=fps, min_run=2, max_tele_spd=4800.0, edge_lo=20.0, edge_hi=1900.0)
+        b_cl = tallfollow.clean_ball_track(bx, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0)
         b_clean_dropped = int(np.sum((~np.isnan(bx)) & np.isnan(b_cl)))
         vx_arr = tallfollow.window(
             want, bx, fps=fps, view=vw, ball_first=True,
