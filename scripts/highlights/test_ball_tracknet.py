@@ -186,6 +186,29 @@ check(len(fl_fd_box) == 2, f'open-air 3-frame smash dropped by box filter: {fl_f
 body_3 = [{'f0': 0, 'f1': 2, 'pts': [[0, 140.0, 800.0, 4.0, 80.0], [1, 175.0, 820.0, 4.0, 80.0], [2, 245.0, 840.0, 4.0, 80.0]], 'n': 3, 'raw_n': 3}]
 check(len(ball_4k.filter_flights_against_boxes(body_3, tr_boxes, 0.0, 0.0, fps=30.0, bfps=30.0)) == 0, 'body-touched 3-frame blip must drop')
 
+# 6g. AH77: neighbour-supported 2-frame open-air burst promoted (zero synthetic cross-gap bridge), far-court lob apex (38 px) kept, isolated 2-frame noise still rejected
+nb_cands = [[] for _ in range(30)]
+# Main validated flight at f=0..4
+for fi in range(5):
+    nb_cands[fi].append((700.0 + 35.0 * fi, 480.0 - 25.0 * fi, 88.0, 10.0, 0.0))
+# Clean 2-frame open-air burst 6 frames later (dt=6, d=140 px, travel=36 px) -> MUST be promoted with neighbour_ok=True, zero bridge frames f=5..9!
+nb_cands[10].append((960.0, 320.0, 86.0, 9.0, 0.0))
+nb_cands[11].append((990.0, 340.0, 86.0, 9.0, 0.0))
+# Clean 4-frame far-court lob apex at f=20..23 (y~310, total travel ~38 px) -> MUST survive far-court 28 px open-air rule!
+for k_i, (lx, ly) in enumerate(((1050.0, 315.0), (1062.0, 305.0), (1075.0, 307.0), (1088.0, 319.0))):
+    nb_cands[20 + k_i].append((lx, ly, 84.0, 8.0, 0.0))
+diag_nb = {}
+fl_nb = ball_tracknet.link_neural_flights(nb_cands, fps=30.0, max_gap=5, diag_out=diag_nb)
+check(len(fl_nb) == 3, f'expected main + neighbour-promoted 2f burst + far lob apex: {fl_nb} diag={diag_nb}')
+check(fl_nb[1].get('neighbour_ok') is True and fl_nb[1]['raw_n'] == 2, f'neighbour burst not promoted cleanly: {fl_nb[1]}')
+check(diag_nb.get('promoted_short_nb') == 2, f'promoted_short_nb mismatch: {diag_nb}')
+nb_frames = {int(pt[0]) for fl in fl_nb for pt in fl['pts']}
+check(not any(f_miss in nb_frames for f_miss in range(5, 10)), f'must NOT invent cross-gap bridge frames 5..9: {nb_frames}')
+# Box filter preserves open-air neighbour_ok 2-frame burst when outside player boxes
+tr_nb_boxes = [{0: [100, 700, 220, 950]} for _ in range(30)]
+fl_nb_box = ball_4k.filter_flights_against_boxes(fl_nb, tr_nb_boxes, 0.0, 0.0, fps=30.0, bfps=30.0)
+check(len(fl_nb_box) == 3, f'open-air neighbour_ok 2f burst or lob apex dropped by box filter: {fl_nb_box}')
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
@@ -230,7 +253,7 @@ rep_low = reel_qa.check_replay_merit(
 )
 check(not rep_low['ok'], f'0.67 uncertain winner must still fail: {rep_low}')
 
-# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride, has_kp-guarded ws >= 0.055 striker floor, and min_winner_conf=0.70
+# 9. select_v8f_replays enforces finishing-only (never mid-rally overhead bypass), dead_t + 0.10, 0.35s follow-through, POSE_EVERY stride, has_kp-guarded ws >= 0.055, min_winner_conf=0.70
 with open(os.path.join(HERE, 'score_bridge.py'), 'r', encoding='utf-8') as fh:
     sb_src = fh.read()
 check(
@@ -238,8 +261,9 @@ check(
     and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src
     and 'eff_aft < 0.35' in sb_src
     and '(f_hi - f_lo) / step' in sb_src
-    and 'has_kp and ws_p < 0.055' in sb_src,
-    'score_bridge replay & striker swing fixes missing',
+    and 'has_kp and ws_p < 0.055' in sb_src
+    and 'not (is_oh and ws >= 0.14)' not in sb_src,
+    'score_bridge replay & finishing-only fixes missing',
 )
 with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:
     b4_src = fh.read()

@@ -46,7 +46,7 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
     valid = []
     for fl in flights or []:
         pts = fl.get('pts') or []
-        if len(pts) < 3:
+        if len(pts) < 2:
             continue
         fr = np.array([p[0] for p in pts], float)
         xs = np.array([p[1] for p in pts], float)
@@ -54,13 +54,20 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
         trv = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
         body = float(fl.get('body', 0.0) or 0.0)
         own = fl.get('own')
+        nb_clean = (
+            bool(fl.get('neighbour_ok'))
+            and 2 <= len(pts) <= 3
+            and body <= 0.25
+            and (own is not None and int(own) >= len(pts))
+        )
         fast_3_clean = (
             len(pts) == 3
-            and trv >= TRAVEL
+            and trv >= 75.0
             and body <= 0.25
             and (own is not None and int(own) >= 3)
         )
-        if len(pts) < LONG and not fast_3_clean:
+        short_clean = nb_clean or fast_3_clean
+        if len(pts) < LONG and not short_clean:
             continue
         fr_out_all = (fr - f0) / scale
         in_srv = (srv_lo is not None) and (float(fr_out_all[-1]) >= srv_lo) and (float(fr_out_all[0]) <= srv_hi)
@@ -86,11 +93,11 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
                 moves_inward = abs(float(xs[-1]) - center_x) < abs(float(xs[0]) - center_x) - 60.0
                 if not (in_interior or moves_inward):
                     continue
-        elif trv < TRAVEL:
-            # Far-court perspective shrinks 2-3 m volleys to 65-99 px in 1920x1080 space:
-            # keep clean single-ball far-half flights (own == len, low body overlap, y_mean < 574).
-            y_far_ok = float(np.mean(ys)) < 574.0 and body <= 0.25 and (own is not None and int(own) >= len(pts))
-            if not (y_far_ok and trv >= 65.0):
+        elif trv < TRAVEL and not short_clean:
+            # Far-court perspective shrinks lob apexes & 2-3 m volleys to 28-99 px in 1920x1080 space:
+            # keep clean single-ball far-half open-air flights (own == len, body <= 0.25, y_mean < 580).
+            y_far_ok = float(np.mean(ys)) < 580.0 and body <= 0.25 and (own is not None and int(own) >= len(pts))
+            if not (y_far_ok and trv >= 28.0):
                 continue
         # Reject short body-clutter false flights (shoes/rackets/shirts) outside the serve launch window
         if not in_srv and body > 0.65 and trv < 220.0:
@@ -114,7 +121,7 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
             i for i in range(len(xs))
             if ex_lo <= float(xs[i]) <= ex_hi and EDGE_Y_LO <= float(ys[i]) <= EDGE_Y_HI
         ]
-        min_keep = 3 if fast_3_clean else LONG
+        min_keep = len(pts) if short_clean else LONG
         if len(keep_idx) < min_keep:
             continue
         peak = float(fl.get('peak', 0.0) or 0.0)
