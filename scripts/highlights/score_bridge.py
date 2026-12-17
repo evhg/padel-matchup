@@ -2144,9 +2144,10 @@ def select_v8f_replays(
         # 2. Secondary (pose-verified finishing strike when ball was occluded right at racket contact near last_t)
         pose_diag = {}
         if best_for_clip is None:
-            t_scan_lo = max(serve_t + 1.0, last_t - float(max_finish_lag_s))
-            t_scan_hi = min(end_t - 0.35, max(last_t + 0.30, dead_t + 0.10))
+            t_scan_lo = max(serve_t + 1.0, last_t - min(float(max_finish_lag_s), 1.15))
+            t_scan_hi = min(end_t - 0.35, max(last_t + 0.85, dead_t + 0.55))
             if t_scan_hi > t_scan_lo + 0.1:
+                span_scan = max(0.5, t_scan_hi - t_scan_lo)
                 for pid in near_winners:
                     pl = (tr.get('players') or {}).get(str(pid))
                     if not pl or not pl.get('kp') or not pl.get('f'):
@@ -2159,22 +2160,32 @@ def select_v8f_replays(
                     if len(idxs) < 4:
                         pose_diag[str(pid)] = f'few_frames_{len(idxs)}'
                         continue
-                    # Sample every 3 frames (~0.1 s) for peak finishing swing
-                    best_ws_p = 0.0
-                    best_t_p = None
-                    best_oh_p = False
-                    for ii in idxs[::3]:
+                    # Sample every 2 frames (~0.07 s); prefer the LATEST genuine finishing swing (>= 0.085)
+                    # instead of an earlier pre-finish shot 1.3 s before contact!
+                    samples_p = []
+                    for ii in idxs[::2]:
                         tq = float(ts_p[ii])
                         ws_q, oh_q = _wrist_metrics(pid, tq)
-                        if ws_q > best_ws_p:
-                            best_ws_p = ws_q
-                            best_t_p = tq
-                            best_oh_p = oh_q
+                        samples_p.append((tq, ws_q, oh_q))
+                    qual_p = [s for s in samples_p if s[1] >= 0.085]
+                    if qual_p:
+                        best_tq, best_ws_p, best_oh_p = max(
+                            qual_p,
+                            key=lambda s: s[1] + 0.14 * ((s[0] - t_scan_lo) / span_scan),
+                        )
+                        best_t_p = best_tq
+                    elif samples_p:
+                        best_t_p, best_ws_p, best_oh_p = max(samples_p, key=lambda s: s[1])
+                    else:
+                        best_t_p, best_ws_p, best_oh_p = None, 0.0, False
                     win_ba = _window_visible(pid, best_t_p) if best_t_p is not None else None
+                    top_peaks = sorted(samples_p, key=lambda s: s[1], reverse=True)[:3]
                     pose_diag[str(pid)] = {
                         'ws': round(best_ws_p, 3),
                         't': round(best_t_p, 2) if best_t_p is not None else None,
                         'vis': win_ba is not None,
+                        'win': [round(t_scan_lo, 2), round(t_scan_hi, 2)],
+                        'peaks': [(round(s[0], 2), round(s[1], 3)) for s in top_peaks],
                     }
                     if best_t_p is not None and best_ws_p >= 0.085 and win_ba is not None:
                         recency = 1.0 - min(1.0, abs(last_t - best_t_p) / max(float(max_finish_lag_s), 0.5))

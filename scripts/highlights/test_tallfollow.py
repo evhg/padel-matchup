@@ -371,6 +371,36 @@ fl_racket = {'pts': [[10 + k, 448.0 - 7.0 * k, 890.0 + 5.0 * k] for k in range(1
 fl_air = {'pts': [[25 + k, 1300.0 - 40.0 * k, 650.0 - 15.0 * k] for k in range(10)]}
 fl_kept = tf.filter_body_flights([fl_racket, fl_air], tr_box, 0.0, 0.0, fps=30.0, bfps=30.0)
 check(len(fl_kept) == 1 and fl_kept[0] is fl_air, f'v8f filter_body_flights must reject racket-in-box flight: kept={len(fl_kept)}')
+# AH80 c0 edge server x=1817 with ball_launch at x=1520 must STILL keep >= 95 px right-edge margin (VX0 >= 1102)!
+p_c0_edge = [
+    {'id': 2, 'x': 1817.0, 'y': 700.0, 'far': False, 'wrist_spd': 0.15},
+    {'id': 0, 'x': 640.0, 'y': 680.0, 'far': False, 'wrist_spd': 0.02},
+]
+b_c0_e = np.full(120, np.nan)
+b_c0_e[36:60] = np.linspace(1520.0, 720.0, 24)
+w_c0_e = tf.window([960.0] * 120, b_c0_e, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c0_edge, ball_launch_xy=(1520.0, 720.0))
+check((w_c0_e[0] + 810.0 - 1817.0) >= 95.0, f'AH80 c0 edge server x=1817 must keep >= 95px margin: VX0={w_c0_e[0]:.1f}, margin={w_c0_e[0]+810-1817:.1f}')
+# AH80 c3 01:26 side-hitter blind gap: ball flying right (1280->1480) into 1.1s blind gap must keep near-right hitter (x=1760) in frame!
+b_side = np.full(180, np.nan)
+b_side[30:55] = np.linspace(1100.0, 1490.0, 25)
+b_side[92:130] = np.linspace(1320.0, 620.0, 38)
+w_side = tf.window([960.0] * 180, b_side, fps=30.0, view=810, ball_first=True, serve_frame=30)
+check(w_side[68] + 810.0 >= 1760.0, f'AH80 c3 01:26 side hitter x=1760 must stay inside crop during blind gap: VX@68={w_side[68]:.0f}..{w_side[68]+810:.0f}')
+# AH80 sparse cross-court rally: >=98% in-view, <=5% opposite-dir, p95 <= 15.0
+n_sc2 = 750
+b_sc2 = np.full(n_sc2, np.nan)
+for f0, f1, x0, x1 in [
+    (36, 75, 1650, 520), (105, 145, 420, 1580), (185, 220, 1720, 640),
+    (260, 305, 480, 1420), (345, 380, 1520, 220), (425, 470, 310, 1380),
+    (515, 560, 1480, 580), (600, 645, 500, 1620), (680, 725, 1550, 740),
+]:
+    b_sc2[f0:f1] = np.linspace(x0, x1, f1 - f0)
+w_sc2 = tf.window([960.0] * n_sc2, b_sc2, fps=30.0, view=810, ball_first=True, serve_frame=36)
+ok_sc2 = [k for k in range(36, n_sc2) if not np.isnan(b_sc2[k])]
+biv_sc2 = sum(1 for k in ok_sc2 if w_sc2[k] <= b_sc2[k] <= w_sc2[k] + 810.0) / float(len(ok_sc2))
+opp_sc2 = tf.opposite_dir_rate(w_sc2, b_sc2, lock=36)
+p95_sc2 = float(np.percentile(np.abs(np.diff(w_sc2)), 95))
+check(biv_sc2 >= 0.98 and opp_sc2 <= 0.05 and p95_sc2 <= 15.0, f'AH80 sparse cross-court failed: biv={biv_sc2:.2%}, opp={opp_sc2:.2%}, p95={p95_sc2:.2f}')
 print('ok', CHECKS, 'checks')
 
 

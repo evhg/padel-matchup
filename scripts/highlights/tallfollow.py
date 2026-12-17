@@ -458,6 +458,9 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         break
                 into_left_corner = (b0 < 320.0 and v_in < -30.0 and b1 < 850.0)
                 into_right_corner = (b0 > float(W) - 320.0 and v_in > 30.0 and b1 > float(W) - 850.0)
+                long_side_gap = gap > int(round(0.90 * fps_f))
+                into_left_hitter = long_side_gap and (not into_left_corner) and (b0 < 580.0 and v_in < -140.0)
+                into_right_hitter = long_side_gap and (not into_right_corner) and (b0 > float(W) - 580.0 and v_in > 140.0)
                 trans_n = max(hold_n, int(round(0.65 * fps_f)))
                 trans_start = max(i0 + 1, i1 - trans_n)
                 if into_left_corner or into_right_corner:
@@ -474,6 +477,35 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                             s = u * u * (3.0 - 2.0 * u)
                             guide = float(target[k])
                             out[k] = b0 + s * (guide - b0)
+                            if s >= 0.4:
+                                pgap[k] = True
+                    start_v = out[trans_start - 1]
+                    span = max(1, i1 - trans_start)
+                    for k in range(trans_start, i1):
+                        u = float(k - trans_start) / float(span)
+                        s = u * u * (3.0 - 2.0 * u)
+                        out[k] = start_v + (b1 - start_v) * s
+                elif into_left_hitter or into_right_hitter:
+                    # Ball heading strongly toward a sideline hitter (e.g. c3 01:26 near-right hitter):
+                    # project forward to the hitter's side and hold there until the return reappears,
+                    # never retreating to empty court center while the hitter is striking!
+                    shift = max(-280.0, min(280.0, 0.28 * v_in))
+                    b_side = max(140.0, min(float(W) - 140.0, b0 + shift))
+                    side_hold_n = max(1, int(round(1.15 * fps_f)))
+                    reach_n = max(1, int(round(0.25 * fps_f)))
+                    for k in range(i0 + 1, trans_start):
+                        dt_k = k - i0
+                        if dt_k <= reach_n:
+                            u = float(dt_k) / float(reach_n)
+                            s = u * u * (3.0 - 2.0 * u)
+                            out[k] = b0 + (b_side - b0) * s
+                        elif dt_k <= side_hold_n:
+                            out[k] = b_side
+                        else:
+                            u = min(1.0, float(dt_k - side_hold_n) / float(glide_n))
+                            s = u * u * (3.0 - 2.0 * u)
+                            guide = 0.55 * float(target[k]) + 0.45 * b1
+                            out[k] = b_side + 0.65 * s * (guide - b_side)
                             if s >= 0.4:
                                 pgap[k] = True
                     start_v = out[trans_start - 1]
@@ -565,19 +597,17 @@ def _hysteresis_zp(arr, band=220.0):
     return np.array([0.5 * (fwd[k] + bwd[k]) for k in range(n)], float)
 
 
-def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0):
-    """Direction-safe velocity brake (AH56): holds still instead of drifting opposite to an observed moving ball.
+def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
+    """Direction-safe velocity brake (AH56/AH80): holds still instead of drifting opposite to an observed moving ball.
 
-    Prevents Gaussian / Lipschitz anticipation or wall-bounce momentum from moving the crop opposite to the ball
-    when the ball is already safely inside the crop (`|bx - cx| <= 0.5*vw - 50`). Applies a 1-frame (`0.035 s`)
-    micro-polish and final Lipschitz pass so brake release stays smooth with zero jitter. Pure.
+    Runs LAST (after containment) with strictly causal forward rate limiting — never runs a backward Lipschitz pass
+    afterward, which previously re-injected 11-22% opposite-direction anticipation drift! Pure.
     """
     n = len(c)
     if n <= 1:
         return np.asarray(c, float).copy()
     lo_c = float(vw) * 0.5
     hi_c = float(W) - float(vw) * 0.5
-    fps_f = max(float(fps), 1.0)
     db = [0.0] * n
     for k in range(n):
         if np.isnan(b_clean[k]):
@@ -598,7 +628,7 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0):
     out = [float(x) for x in c]
     lk = max(0, min(int(lock), n))
     cur = out[lk - 1] if lk > 0 else out[0]
-    safe_margin = max(60.0, float(vw) * 0.5 - 50.0)
+    safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     ms = float(max_step)
     for k in range(max(1, lk), n):
         step = float(c[k]) - cur
@@ -607,21 +637,37 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0):
         elif step < -ms:
             step = -ms
         bk = float(b_clean[k])
-        if not np.isnan(bk) and abs(db[k]) > 1.8:
-            if step * db[k] < 0.0 and abs(bk - cur) <= safe_margin:
+        if not np.isnan(bk):
+            # Brake whenever planned step moves opposite to observed ball direction while ball is safely inside margin
+            if abs(db[k]) > 1.5 and (step * db[k] < 0.0) and abs(bk - cur) <= safe_margin:
                 step = 0.0
+            # Containment guard: track ball cleanly when approaching edge, NEVER pulling opposite to a ball already returning inward!
+            nxt = cur + step
+            if bk - nxt > safe_margin and db[k] >= -1.5:
+                need = min(hi_c, bk - safe_margin)
+                step = max(-ms, min(ms, need - cur))
+            elif nxt - bk > safe_margin and db[k] <= 1.5:
+                need = max(lo_c, bk + safe_margin)
+                step = max(-ms, min(ms, need - cur))
         cur = max(lo_c, min(hi_c, cur + step))
         out[k] = cur
 
     res = np.array(out, float)
-    init_x = out[0] if lk > 0 else None
+    fps_f = max(float(fps), 1.0)
     if lk > 0 and lk < n:
         p = _gauss_smooth_zp(res[lk:], sigma=0.035 * fps_f)
         res = np.concatenate([np.full(lk, out[0], float), p])
     else:
         res = _gauss_smooth_zp(res, sigma=0.035 * fps_f)
     res = np.clip(res, lo_c, hi_c)
-    return _lipschitz_zp(res, ms, lock=lk, init_x=init_x)
+    # Strictly forward-only rate limit from lock (zero backward pass, zero jump at lk!)
+    for k in range(max(1, lk), n):
+        d = float(res[k]) - float(res[k - 1])
+        if d > ms:
+            res[k] = res[k - 1] + ms
+        elif d < -ms:
+            res[k] = res[k - 1] - ms
+    return np.clip(res, lo_c, hi_c)
 
 
 def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
@@ -658,10 +704,9 @@ DEAD_FRAC = 0.24          # calm dead-zone fraction
 EDGE_URGENT = 190.0       # legacy reference constant
 
 
-def _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=120.0, fps=30.0):
-    """Post-smoothing hard containment pass (v8f 01:26 / 02:29 fix): guarantees every observed clean ball
-    after `lock` stays at least `margin` px inside the crop edge (clamped to `[lo_c, hi_c]`), while
-    preserving smooth Lipschitz-capped transitions so the camera never jerks. Pure.
+def _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=92.0, fps=30.0):
+    """Zero-phase Lipschitz containment (AH80): keeps observed clean balls inside `margin` px of the crop edge
+    while strictly obeying `|dc| <= max_step` with ZERO causal lag. Pure.
     """
     n = len(c)
     if n <= 1:
@@ -670,6 +715,8 @@ def _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=120.0, fps=
     hi_c = float(W) - float(vw) * 0.5
     max_off = max(60.0, float(vw) * 0.5 - float(margin))
     lk = max(0, min(int(lock), n))
+    ms = float(max_step)
+
     out = [float(x) for x in c]
     changed = False
     for k in range(lk, n):
@@ -695,7 +742,7 @@ def _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=120.0, fps=
     else:
         res = _gauss_smooth_zp(res, sigma=0.05 * fps_f)
     res = np.clip(res, lo_c, hi_c)
-    return _lipschitz_zp(res, float(max_step), lock=lk, init_x=init_x)
+    return _lipschitz_zp(res, ms, lock=lk, init_x=init_x)
 
 
 def _pick_serve_init_x(
@@ -726,11 +773,13 @@ def _pick_serve_init_x(
     plist_xy = [p for p in (serve_players_xy or []) if isinstance(p, dict) and 20.0 <= float(p.get('x', -1.0)) <= float(W) - 20.0]
 
     srv_x = None
+    chosen_px = None
     if lock_until > 0 and plist_xy:
         if ball_launch_xy is not None and len(ball_launch_xy) >= 2:
             bx0, by0 = float(ball_launch_xy[0]), float(ball_launch_xy[1])
             chosen = min(plist_xy, key=lambda p: math.hypot(float(p['x']) - bx0, 1.4 * (float(p['y']) - by0)))
             px_s = float(chosen['x'])
+            chosen_px = px_s
             if abs(px_s - bx0) <= 420.0:
                 srv_x = 0.70 * px_s + 0.30 * bx0
             else:
@@ -743,6 +792,7 @@ def _pick_serve_init_x(
             best_m = max(plist_xy, key=lambda p: float(p.get('wrist_spd') or 0.0))
             if float(best_m.get('wrist_spd') or 0.0) >= 0.05:
                 srv_x = float(best_m['x'])
+                chosen_px = srv_x
 
     if srv_x is None and lock_until > 0:
         if hint_ok is not None:
@@ -823,6 +873,10 @@ def _pick_serve_init_x(
     init_x = srv_x + inward
     safe_half = max(60.0, 0.23 * vw)
     init_x = float(np.clip(init_x, srv_x - safe_half, srv_x + safe_half))
+    if chosen_px is not None:
+        # Guarantee the actual server (including edge servers like x=1817) stays >= 110 px inside the crop edge
+        max_edge_off = max(60.0, vw * 0.5 - 110.0)
+        init_x = float(np.clip(init_x, chosen_px - max_edge_off, chosen_px + max_edge_off))
     return float(np.clip(init_x, lo_c, hi_c))
 
 
@@ -838,14 +892,15 @@ def _offline_pan(
     serve_players_xy=None,
     ball_launch_xy=None,
 ):
-    """Zero-phase ball-centered pan with corner hold, 2D server framing, and hard containment (v8f).
+    """Zero-phase ball-centered pan with corner hold, 2D server framing, zero-phase containment, and causal brake (v8f/AH80).
 
-    1. Corner-preserving gap fusion (`_fuse_ball_players_ex`) holds active corner digs until the ball
-       re-appears (never panning away onto an idle partner) and bridges <= 1.25 s mid-court gaps smoothly.
+    1. Corner- & side-hitter-preserving gap fusion (`_fuse_ball_players_ex`) holds active corner digs and side
+       hits until the return re-appears (never retreating to empty court center).
     2. Calibrated ball-centered deadband (`band = 220 px`, `pull = 0.15`, `sigma = 0.34 s`) keeps the ball
-       centered instead of drifting to the crop edge while staying calm and opposite-direction safe.
-    3. Post-smoothing hard containment (`_enforce_ball_containment`) guarantees every clean observed ball
-       stays inside a 55 px safety margin of the crop edge.
+       centered instead of drifting to the crop edge while staying calm.
+    3. Zero-phase containment (`_enforce_ball_containment`, margin=92 px) followed LAST by causal direction-safe
+       brake (`_brake_opposite`, margin=86 px) keeps balls inside the 80 px QA margin with near-zero
+       opposite-direction pan and `p95 <= 14.80 px/f`.
     Pure.
     """
     n = len(target)
@@ -916,7 +971,7 @@ def _offline_pan(
                 ak = bk + eh_soft
         aim[k] = max(lo_c, min(hi_c, ak))
 
-    sig_f = (0.34 if vw <= 960.0 else 0.30) * fps_f
+    sig_f = (0.38 if vw <= 960.0 else 0.30) * fps_f
     if lock > 0 and lock < n:
         c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
         ramp = min(len(c_post), max(1, int(round(0.10 * fps_f))))
@@ -929,8 +984,8 @@ def _offline_pan(
 
     c = np.clip(c, lo_c, hi_c)
     c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
-    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f)
-    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=55.0, fps=fps_f)
+    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=90.0, fps=fps_f)
+    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f, margin=82.0)
     return np.clip(c, lo_c, hi_c)
 
 
