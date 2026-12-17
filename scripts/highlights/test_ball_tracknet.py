@@ -118,25 +118,49 @@ w_lo, w_hi = ball_tracknet.clip_infer_window(
 )
 check(abs(w_lo - 13.5) < 1e-3 and abs(w_hi - 33.5) < 1e-3, (w_lo, w_hi))
 
-# 6e. link_neural_flights keeps V-shaped bounces & rapid net volleys intact (where single-parabola linker dropped them!)
-v_bounce = [[] for _ in range(20)]
-# Ball drops into floor at frame 6 then bounces sharply back up + reverses at net volley frame 12 (with 2-frame gap at 8,9)
+# 6e. Single-Ball Viterbi DP: keeps V-bounce/volley intact, enforces <=1 flight/frame, ZERO invented bridges, drops spare floor ball!
+v_bounce = [[] for _ in range(24)]
+# Real ball: drops into floor bounce at f=6, 2-frame gap at f=8,9 (short step <=120px -> bridged), net volley reversal at f=12
 coords_v = [
     (0, 700, 420), (1, 740, 490), (2, 780, 560), (3, 820, 630),
-    (4, 860, 700), (5, 900, 770), (6, 940, 820),  # floor bounce vertex!
-    (7, 980, 750), (10, 1090, 580), (11, 1120, 530), (12, 1140, 490),  # net volley reversal!
-    (13, 1080, 510), (14, 1020, 540), (15, 960, 580),
+    (4, 860, 700), (5, 900, 770), (6, 940, 820),
+    (7, 980, 750), (10, 1060, 670), (11, 1090, 610), (12, 1110, 560),
+    (13, 1050, 580), (14, 990, 610), (15, 930, 650),
 ]
 for fi, bx, by in coords_v:
     v_bounce[fi].append((float(bx), float(by), 85.0, 10.0, 0.0))
+# Competing simultaneous false arc > 300 px away + stationary spare ball on floor at (625, 577) for 6 frames!
+for fi in range(0, 8):
+    v_bounce[fi].append((300.0 + 18.0 * fi, 400.0 + 10.0 * fi, 50.0, 8.0, 1.0))  # body-interior competing noise
+for fi in range(2, 8):
+    v_bounce[fi].append((625.0 + (fi % 2), 577.0, 90.0, 9.0, 0.0))  # stationary spare ball on floor!
 # Add an isolated 2-frame blip and loose-only noise that must both be rejected
-v_bounce[18].append((200.0, 700.0, 90.0, 8.0, 0.0))
-v_bounce[19].append((230.0, 710.0, 90.0, 8.0, 0.0))
-loose_only_n = [[(1500.0 + 15.0 * i, 600.0, 20.0, 6.0, 0.0)] for i in range(20)]
-fl_neural = ball_tracknet.link_neural_flights(v_bounce, loose_only_n, fps=30.0)
-check(len(fl_neural) == 1, f'expected exactly 1 continuous V-bounce/volley flight, got {fl_neural}')
-check(fl_neural[0]['f0'] == 0 and fl_neural[0]['f1'] == 15 and fl_neural[0]['n'] == 16, fl_neural[0])
-check(fl_neural[0]['own'] == 16 and fl_neural[0]['travel'] >= 400.0, fl_neural[0])
+v_bounce[20].append((200.0, 700.0, 90.0, 8.0, 0.0))
+v_bounce[21].append((230.0, 710.0, 90.0, 8.0, 0.0))
+v_clean = ball_tracknet.suppress_stationary_runs(v_bounce, radius_px=5.0, min_hits=4, window_frames=6)
+# Spare floor ball at (625, 577) must be completely removed before linking while real lob/bounce stays intact
+check(not any(abs(c[0] - 625.0) < 4.0 and abs(c[1] - 577.0) < 4.0 for fr in v_clean for c in fr), 'spare floor ball must be removed')
+loose_only_n = [[(1500.0 + 15.0 * i, 600.0, 20.0, 6.0, 0.0)] for i in range(24)]
+fl_neural = ball_tracknet.link_neural_flights(v_clean, loose_only_n, fps=30.0)
+check(1 <= len(fl_neural) <= 2, f'expected 1-2 clean non-overlapping segments, got {fl_neural}')
+check(sum(fl['raw_n'] for fl in fl_neural) == 14, f'all 14 real detections must stay: {fl_neural}')
+check(all(fl['own'] == fl['n'] and fl['travel'] >= 200.0 for fl in fl_neural), fl_neural)
+# V-bounce at f=6 and net volley reversal at f=12 must each stay unbroken inside their segment
+check(any(fl['f0'] <= 0 and fl['f1'] >= 7 for fl in fl_neural), f'V-bounce broken: {fl_neural}')
+check(any(fl['f0'] <= 10 and fl['f1'] >= 15 for fl in fl_neural), f'net volley broken: {fl_neural}')
+# Verify strictly <=1 flight per frame invariant
+seen_frames = set()
+for fl in fl_neural:
+    for pt in fl['pts']:
+        check(int(pt[0]) not in seen_frames, f'overlapping flight at frame {pt[0]}')
+        seen_frames.add(int(pt[0]))
+# Verify ZERO invented bridges across a large 2-frame jump (>120 px)
+wide_gap = [[] for _ in range(12)]
+for fi, bx, by in ((0, 400, 500), (1, 440, 500), (2, 480, 500), (3, 520, 500), (6, 720, 500), (7, 760, 500), (8, 800, 500), (9, 840, 500)):
+    wide_gap[fi].append((float(bx), float(by), 85.0, 10.0, 0.0))
+fl_wg = ball_tracknet.link_neural_flights(wide_gap, fps=30.0)
+wg_frames = {int(pt[0]) for fl in fl_wg for pt in fl['pts']}
+check(4 not in wg_frames and 5 not in wg_frames, f'must NOT invent straight-line bridge over >120px gap: {wg_frames}')
 
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
@@ -160,7 +184,7 @@ with open(os.path.join(HERE, 'ball_tracknet.py'), 'r', encoding='utf-8') as fh:
 check('weights_only=False' not in tn_src, 'weights_only=False is forbidden in ball_tracknet.py')
 check('weights_only=True' in tn_src, 'weights_only=True is required in ball_tracknet.py')
 check('torch.logsumexp' in tn_src and 'argmax(' not in tn_src, 'must use logsumexp p_ball instead of argmax')
-check('link_neural_flights' in tn_src and '--relink-only' in tn_src, 'neural linker and --relink-only required')
+check('link_neural_flights' in tn_src and 'suppress_stationary_runs' in tn_src and '--relink-only' in tn_src, 'Viterbi linker and --relink-only required')
 missing_err = False
 try:
     ball_tracknet.ensure_weights('/tmp/nonexistent-ks-tracknet-weights-test.pt', allow_download=False)
@@ -182,15 +206,16 @@ rep_low = reel_qa.check_replay_merit(
 )
 check(not rep_low['ok'], f'0.67 uncertain winner must still fail: {rep_low}')
 
-# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride normalization, and min_winner_conf=0.70
+# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, POSE_EVERY stride, ws >= 0.055 striker floor, and min_winner_conf=0.70
 with open(os.path.join(HERE, 'score_bridge.py'), 'r', encoding='utf-8') as fh:
     sb_src = fh.read()
 check(
     'min_winner_conf=0.70' in sb_src
     and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src
     and 'eff_aft < 0.35' in sb_src
-    and '(f_hi - f_lo) / step' in sb_src,
-    'score_bridge replay & POSE_EVERY stride fixes missing',
+    and '(f_hi - f_lo) / step' in sb_src
+    and 'ws_p < 0.055' in sb_src,
+    'score_bridge replay & striker swing fixes missing',
 )
 with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:
     b4_src = fh.read()

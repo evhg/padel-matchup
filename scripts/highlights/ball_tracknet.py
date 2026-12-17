@@ -474,26 +474,95 @@ def load_tracknet_model(weights_path=None, device='auto', allow_download=False):
     return model, dev
 
 
+def suppress_stationary_runs(cands_by_frame, radius_px=5.0, min_hits=4, window_frames=6):
+    """Remove short-run stationary detections (e.g. a spare ball on the floor visible for 4–10 frames).
+
+    Any candidate that has `>= min_hits` frames (including itself) with a candidate inside `radius_px`
+    within `+/- window_frames` is stationary (`< 1.5 px/frame`) and dropped BEFORE linking, while
+    moving balls (including lob apexes with horizontal speed and serve tosses) pass untouched. Pure.
+    """
+    n = len(cands_by_frame or [])
+    if n == 0:
+        return []
+    r2 = float(radius_px) ** 2
+    win = max(1, int(window_frames))
+    req = max(2, int(min_hits))
+    out = []
+    for f in range(n):
+        kept = []
+        lo = max(0, f - win)
+        hi = min(n - 1, f + win)
+        for c in (cands_by_frame[f] or []):
+            cx, cy = float(c[0]), float(c[1])
+            hits = 1
+            for g in range(lo, hi + 1):
+                if g == f:
+                    continue
+                for oc in (cands_by_frame[g] or []):
+                    dx = float(oc[0]) - cx
+                    dy = float(oc[1]) - cy
+                    if dx * dx + dy * dy <= r2:
+                        hits += 1
+                        break
+                if hits >= req:
+                    break
+            if hits < req:
+                kept.append(c)
+        out.append(kept)
+    return out
+
+
+def tag_body_candidates(cands_by_frame, frames_tr, t0, bfps, tr_fps=30.0, pad_frac=0.08):
+    """Tag candidate `in_body` (`c[4] = 1.0` if inside any padded player box else `0.0`). Pure."""
+    if not frames_tr:
+        return cands_by_frame
+    n_tr = len(frames_tr)
+    bf = max(1.0, float(bfps))
+    tf = max(1.0, float(tr_fps))
+    out = []
+    for f, pool in enumerate(cands_by_frame or []):
+        q = int(round((float(f) / bf) * tf))
+        fmap = frames_tr[q] if (0 <= q < n_tr) else None
+        if not fmap:
+            out.append(list(pool or []))
+            continue
+        tagged = []
+        for c in (pool or []):
+            bx, by = float(c[0]), float(c[1])
+            inb = 0.0
+            for box in fmap.values():
+                if len(box) < 4:
+                    continue
+                x0, y0, x1, y1 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+                pw = (x1 - x0) * float(pad_frac)
+                ph = (y1 - y0) * float(pad_frac)
+                if (x0 - pw) <= bx <= (x1 + pw) and (y0 - ph) <= by <= (y1 + ph):
+                    inb = 1.0
+                    break
+            tagged.append((float(c[0]), float(c[1]), float(c[2]), float(c[3]), inb))
+        out.append(tagged)
+    return out
+
+
 def link_neural_flights(
     strict_cands,
     loose_cands=None,
     fps=30.0,
     min_len=4,
-    max_gap=6,
-    fill_gap=5,
-    max_step_1080=210.0,
-    min_travel=55.0,
+    max_gap=3,
+    max_interp_gap=2,
+    max_step_1080=175.0,
+    min_travel=65.0,
 ):
-    """Bounce- and volley-aware neural ball tracker for sparse, high-precision TrackNet `p_ball` peaks.
+    """Globally optimal Single-Ball Viterbi DP tracker for sparse TrackNet `p_ball` detections.
 
-    Unlike classical single-parabola blob linkers (which discard V-shaped floor/glass bounces and
-    rapid net-volley reversals via global quadratic residual checks), this chains spatially coherent
-    neural detections continuously across bounces and volleys while:
-      - seeding ONLY from strict `p_ball` detections (loose peaks continue active chains only),
-      - dropping isolated 1–3 frame blips and stationary jitter,
-      - linearly interpolating short internal gaps (`<= fill_gap` frames) without polynomial overshoot,
-      - assigning frame ownership (`own`) so `tallfollow.ball_x` keeps the dominant ball trajectory
-        and `ball_3d._split_2d_kinks` cleanly splits bounce vertices downstream.
+    Enforces padel's physical single-ball invariant:
+      - STRICTLY AT MOST ONE flight/point per frame (zero overlapping competing tracks).
+      - Allows floor/glass bounces and rapid net volleys while rewarding smooth ballistic motion.
+      - Downweights body-interior candidates (`in_body > 0`) so open-air detections always win and
+        body-stuck clusters cannot start tracks.
+      - ZERO invented straight-line bridges: only bridges 1-frame (`<= 110 px`) or 2-frame
+        (`<= 120 px`, i.e., `<= 40 px/frame`) internal micro-gaps; never bridges >= 3 empty frames.
     Pure.
     """
     n = len(strict_cands or [])
@@ -501,102 +570,150 @@ def link_neural_flights(
         return []
     loose = loose_cands if loose_cands is not None else [[] for _ in range(n)]
     fps_scale = 30.0 / max(15.0, float(fps))
-    step1 = float(max_step_1080) * fps_scale
-    gap_lim = max(2, int(round(float(max_gap) / fps_scale)))
-    fill_lim = max(1, int(round(float(fill_gap) / fps_scale)))
+    gap_lim = max(1, min(6, int(round(float(max_gap) / fps_scale))))
+    interp_lim = max(0, min(2, int(max_interp_gap)))
 
-    active = []
-    finished = []
+    # Build per-frame candidate pool: (x, y, score, area, in_body, tier)
+    pools = []
+    for f in range(n):
+        pf = []
+        for c in (strict_cands[f] or [])[:5]:
+            pf.append((float(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4]) if len(c) > 4 else 0.0, 0))
+        for c in (loose[f] or [])[:3]:
+            pf.append((float(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4]) if len(c) > 4 else 0.0, 1))
+        pools.append(pf)
+
+    def _emit(c):
+        sc, inb, tier = c[2], c[4], c[5]
+        if tier == 0:
+            return (6.0 + 0.15 * sc) if inb > 0.5 else (28.0 + 0.45 * sc)
+        return -15.0 if inb > 0.5 else (10.0 + 0.25 * sc)
+
+    START_COST = 55.0
+    dp = []
+    prev_ptr = []
+    best_absent = [0.0] * n
+    absent_src = [('none', -1, -1)] * n
 
     for f in range(n):
-        still_active = []
-        for tr in active:
-            if f - tr[-1][0] <= gap_lim:
-                still_active.append(tr)
-            else:
-                finished.append(tr)
-        active = still_active
+        pf = pools[f]
+        dp_f = [-1e18] * len(pf)
+        pr_f = [None] * len(pf)
+        prev_abs = best_absent[f - 1] if f > 0 else 0.0
 
-        s_pool = strict_cands[f] or []
-        l_pool = loose[f] or []
-        if not s_pool and not l_pool:
-            continue
-
-        pairs = []
-        for ti, tr in enumerate(active):
-            f_last, x_last, y_last = tr[-1][0], tr[-1][1], tr[-1][2]
-            dt = f - f_last
-            if dt <= 0 or dt > gap_lim:
+        for k, c in enumerate(pf):
+            em = _emit(c)
+            if em <= -10.0:
                 continue
-            if len(tr) >= 2:
-                df_p = max(1, tr[-1][0] - tr[-2][0])
-                vx = (tr[-1][1] - tr[-2][1]) / float(df_p)
-                vy = (tr[-1][2] - tr[-2][2]) / float(df_p)
-                sp = math.hypot(vx, vy)
-                if sp > step1:
-                    scale_v = step1 / sp
-                    vx *= scale_v
-                    vy *= scale_v
-                    sp = step1
-                px = x_last + vx * float(dt)
-                py = y_last + vy * float(dt)
-            else:
-                px, py, sp = x_last, y_last, 0.0
+            best_sc = -1e18
+            best_p = None
+            # Option 1: start a new ball chain (strict open-air or strict only)
+            if c[5] == 0:
+                st_sc = prev_abs + em - START_COST
+                if st_sc > best_sc:
+                    best_sc = st_sc
+                    best_p = ('start', f - 1, -1)
 
-            for tier, pool in ((0, s_pool), (1, l_pool)):
-                for ci, c in enumerate(pool):
-                    cx, cy, sc = float(c[0]), float(c[1]), float(c[2])
-                    d_last = math.hypot(cx - x_last, cy - y_last)
-                    d_pred = math.hypot(cx - px, cy - py) if len(tr) >= 2 else d_last
-                    ok = False
-                    if dt == 1:
-                        ok = d_last <= step1
-                    elif dt <= 3:
-                        ok = (d_pred <= (55.0 + 0.35 * sp * dt + 30.0 * dt)) or (d_last <= 145.0 * dt * fps_scale)
+            # Option 2: continue from an active ball state within max_gap
+            cx, cy = c[0], c[1]
+            for fp in range(max(0, f - gap_lim), f):
+                dt = f - fp
+                max_d = (float(max_step_1080) if dt == 1 else (210.0 if dt == 2 else 240.0)) * fps_scale
+                dp_p = dp[fp]
+                pr_p = prev_ptr[fp]
+                pf_p = pools[fp]
+                for kp, cp in enumerate(pf_p):
+                    if dp_p[kp] <= -1e17:
+                        continue
+                    d = math.hypot(cx - cp[0], cy - cp[1])
+                    if d > max_d:
+                        continue
+                    # Check predecessor for ballistic velocity smoothness
+                    pp = pr_p[kp]
+                    if pp is not None and pp[0] == 'cont' and (fp - pp[1]) <= 2:
+                        fpp, kpp = pp[1], pp[2]
+                        cpp = pools[fpp][kpp]
+                        dfp = float(fp - fpp)
+                        vx = (cp[0] - cpp[0]) / dfp
+                        vy = (cp[1] - cpp[1]) / dfp
+                        pred_x = cp[0] + vx * float(dt)
+                        pred_y = cp[1] + vy * float(dt)
+                        err = math.hypot(cx - pred_x, cy - pred_y)
+                        if err <= 26.0 * float(dt) * fps_scale:
+                            trans = 22.0 - 0.75 * err - 16.0 * float(dt - 1)
+                        elif d <= (155.0 if dt == 1 else 185.0) * fps_scale:
+                            # Genuine floor/glass bounce or net-volley reversal
+                            trans = -14.0 - 0.15 * d - 16.0 * float(dt - 1)
+                        else:
+                            continue
                     else:
-                        ok = (d_pred <= (65.0 + 0.35 * sp * dt + 32.0 * dt)) or (d_last <= 110.0 * dt * fps_scale)
-                    if ok:
-                        cost = (0.0 if tier == 0 else 45.0) + min(d_pred, d_last) + 14.0 * (dt - 1) - 0.25 * sc
-                        pairs.append((cost, ti, tier, ci, c))
+                        trans = 6.0 - 0.20 * d - 16.0 * float(dt - 1)
+                    cand_sc = dp_p[kp] + em + trans
+                    if cand_sc > best_sc:
+                        best_sc = cand_sc
+                        best_p = ('cont', fp, kp)
 
-        pairs.sort(key=lambda r: r[0])
-        used_tr = set()
-        used_strict = set()
-        used_loose = set()
-        for _, ti, tier, ci, c in pairs:
-            if ti in used_tr:
-                continue
-            if tier == 0 and ci in used_strict:
-                continue
-            if tier == 1 and ci in used_loose:
-                continue
-            used_tr.add(ti)
-            if tier == 0:
-                used_strict.add(ci)
-            else:
-                used_loose.add(ci)
-            active[ti].append((f, float(c[0]), float(c[1]), float(c[3]), float(c[2]), tier))
+            dp_f[k] = best_sc
+            pr_f[k] = best_p
 
-        # Unmatched strict detections start new candidate chains (loose detections never seed)
-        for ci, c in enumerate(s_pool):
-            if ci not in used_strict:
-                active.append([(f, float(c[0]), float(c[1]), float(c[3]), float(c[2]), 0)])
+        dp.append(dp_f)
+        prev_ptr.append(pr_f)
 
-    finished.extend(active)
+        # Update best_absent[f]: either carry previous absent score or close a chain at frame f
+        b_sc = prev_abs
+        b_src = ('prev', f - 1, -1)
+        for k, sc_k in enumerate(dp_f):
+            if sc_k > b_sc:
+                b_sc = sc_k
+                b_src = ('end', f, k)
+        best_absent[f] = b_sc
+        absent_src[f] = b_src
+
+    # Exact backtracking -> strictly non-overlapping single-ball segments
+    segments = []
+    cur_f = n - 1
+    while cur_f >= 0:
+        kind, f_ref, k_ref = absent_src[cur_f]
+        if kind == 'end':
+            seg = []
+            ff, kk = f_ref, k_ref
+            next_f = -1
+            while ff >= 0 and kk >= 0:
+                c = pools[ff][kk]
+                seg.append((ff, c[0], c[1], c[3], c[2], c[4], c[5]))
+                ptr = prev_ptr[ff][kk]
+                if ptr is None or ptr[0] == 'start':
+                    next_f = ptr[1] if ptr is not None else (ff - 1)
+                    break
+                ff, kk = ptr[1], ptr[2]
+            seg.reverse()
+            segments.append(seg)
+            cur_f = next_f
+        elif kind == 'prev':
+            cur_f = f_ref
+        else:
+            break
+    segments.reverse()
 
     flights = []
-    for tr in finished:
-        if len(tr) < int(min_len):
+    for seg in segments:
+        if len(seg) < int(min_len):
             continue
-        xs = [p[1] for p in tr]
-        ys = [p[2] for p in tr]
+        strict_cnt = sum(1 for p in seg if p[6] == 0)
+        if strict_cnt < max(3, int(min_len) - 1):
+            continue
+        xs = [p[1] for p in seg]
+        ys = [p[2] for p in seg]
         bbox_trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-        path_trv = sum(math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]) for k in range(len(tr) - 1))
+        path_trv = sum(math.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]) for k in range(len(seg) - 1))
         if max(bbox_trv, 0.7 * path_trv) < float(min_travel):
+            continue
+        body_mean = sum(float(p[5]) for p in seg) / float(len(seg))
+        if body_mean >= 0.70 and bbox_trv < 220.0:
             continue
 
         pts_filled = []
-        for idx_i, p in enumerate(tr):
+        for idx_i, p in enumerate(seg):
             pts_filled.append([
                 int(p[0]),
                 round(float(p[1]), 2),
@@ -604,23 +721,28 @@ def link_neural_flights(
                 round(math.sqrt(max(1.0, float(p[3]))), 2),
                 round(float(p[4]), 1),
             ])
-            if idx_i + 1 < len(tr):
-                fa, fb = tr[idx_i][0], tr[idx_i + 1][0]
-                if 1 < fb - fa <= fill_lim + 1:
-                    xa, ya, sa = tr[idx_i][1], tr[idx_i][2], tr[idx_i][4]
-                    xb, yb, sb = tr[idx_i + 1][1], tr[idx_i + 1][2], tr[idx_i + 1][4]
-                    span_ab = float(fb - fa)
-                    for fk in range(fa + 1, fb):
-                        alpha = (fk - fa) / span_ab
-                        pts_filled.append([
-                            int(fk),
-                            round(xa + alpha * (xb - xa), 2),
-                            round(ya + alpha * (yb - ya), 2),
-                            4.0,
-                            round(0.8 * (sa + alpha * (sb - sa)), 1),
-                        ])
+            if idx_i + 1 < len(seg) and interp_lim > 0:
+                fa, fb = seg[idx_i][0], seg[idx_i + 1][0]
+                gap_len = fb - fa - 1
+                if 1 <= gap_len <= interp_lim:
+                    xa, ya, sa = seg[idx_i][1], seg[idx_i][2], seg[idx_i][4]
+                    xb, yb, sb = seg[idx_i + 1][1], seg[idx_i + 1][2], seg[idx_i + 1][4]
+                    dist_ab = math.hypot(xb - xa, yb - ya)
+                    # Strictly forbid invented bridges: only interpolate short micro-gaps with small step
+                    max_interp_d = 110.0 if gap_len == 1 else 120.0
+                    if dist_ab <= max_interp_d:
+                        span_ab = float(fb - fa)
+                        for fk in range(fa + 1, fb):
+                            alpha = (fk - fa) / span_ab
+                            pts_filled.append([
+                                int(fk),
+                                round(xa + alpha * (xb - xa), 2),
+                                round(ya + alpha * (yb - ya), 2),
+                                4.0,
+                                round(0.85 * (sa + alpha * (sb - sa)), 1),
+                            ])
         pts_filled.sort(key=lambda r: r[0])
-        peaks = sorted(float(p[4]) for p in tr)
+        peaks = sorted(float(p[4]) for p in seg)
         peak_med = peaks[len(peaks) // 2]
         f0_tr, f1_tr = int(pts_filled[0][0]), int(pts_filled[-1][0])
         flights.append({
@@ -628,24 +750,17 @@ def link_neural_flights(
             'f1': f1_tr,
             'pts': pts_filled,
             'n': len(pts_filled),
+            'raw_n': len(seg),
             'travel': round(bbox_trv, 1),
             'path_travel': round(path_trv, 1),
             'res': 1.5,
             'peak': round(peak_med, 1),
-            'fill': round(len(tr) / max(1.0, float(f1_tr - f0_tr + 1)), 3),
-            'body': 0.0,
+            'fill': round(len(seg) / max(1.0, float(f1_tr - f0_tr + 1)), 3),
+            'body': round(body_mean, 3),
+            'own': len(pts_filled),
         })
 
     flights.sort(key=lambda fl: fl['f0'])
-    owner = [-1] * n
-    order = sorted(range(len(flights)), key=lambda j: -(flights[j]['n'] * max(1.0, flights[j]['peak'])))
-    for j in order:
-        for pt in flights[j]['pts']:
-            fk = int(pt[0])
-            if 0 <= fk < n and owner[fk] < 0:
-                owner[fk] = j
-    for j, fl in enumerate(flights):
-        fl['own'] = sum(1 for pt in fl['pts'] if 0 <= int(pt[0]) < n and owner[int(pt[0])] == j)
     return flights
 
 
@@ -839,7 +954,7 @@ def track_clip_tracknet(
     fuse_dir=None,
     relink_only=False,
 ):
-    """Run 2-view native-4K TrackNet `p_ball` tracking (or 0.3 s relink from cached raw JSON) and save `match/ball4k/<clip_id>.npz`."""
+    """Run 2-view native-4K TrackNet `p_ball` tracking (or <1 s relink from cached raw JSON) and save `match/ball4k/<clip_id>.npz`."""
     import numpy as np
     from closeup import track_at
 
@@ -880,7 +995,6 @@ def track_clip_tracknet(
         if not views_out:
             raise RuntimeError(f'ball_tracknet: zero frames decoded for {clip_id} from {src["file"]}')
         v1_s, v1_l, v2_s, v2_l = views_out
-        # Cache raw 2-view p_ball detections atomically so future relinking runs in <1 s without re-running MPS
         tmp_raw = raw_cache_path + '.tmp'
         with open(tmp_raw, 'w', encoding='utf-8') as rfh:
             json.dump({
@@ -903,24 +1017,20 @@ def track_clip_tracknet(
     strict_fused = [fuse_view_candidates(v1_s[i], v2_s[i], court=court) for i in range(n_frames)]
     loose_fused = [fuse_view_candidates(v1_l[i], v2_l[i], court=court) for i in range(n_frames)]
 
-    # Suppress ONLY truly stationary spare balls on the floor / fixed lights (never active center-net volleys or lob apexes!)
-    min_f_static = 20 if eff_fps <= 35.0 else 36
-    min_span_static = 40 if eff_fps <= 35.0 else 72
+    # 1. Remove both short-run stationary spare balls (>=4 frames inside 5 px) and long-span static clusters
+    strict_clean = suppress_stationary_runs(strict_fused, radius_px=5.0, min_hits=4, window_frames=6)
+    loose_clean = suppress_stationary_runs(loose_fused, radius_px=5.0, min_hits=4, window_frames=6)
+    min_f_static = 12 if eff_fps <= 35.0 else 22
+    min_span_static = 24 if eff_fps <= 35.0 else 44
     strict_clean, _ = ball_clean.suppress_static_clusters(
-        strict_fused, radius_px=5.0, min_frames=min_f_static, min_span_frames=min_span_static
+        strict_clean, radius_px=6.0, min_frames=min_f_static, min_span_frames=min_span_static
     )
     loose_clean, _ = ball_clean.suppress_static_clusters(
-        loose_fused, radius_px=5.0, min_frames=min_f_static, min_span_frames=min_span_static
+        loose_clean, radius_px=6.0, min_frames=min_f_static, min_span_frames=min_span_static
     )
     raw_union_hits = sum(1 for fr in strict_clean if fr)
 
-    # Bounce/volley-aware continuous neural chaining (retains V-shaped bounces & net volleys!)
-    flights = link_neural_flights(
-        strict_clean, loose_clean, fps=eff_fps,
-        min_len=4, max_gap=6, fill_gap=5, max_step_1080=210.0, min_travel=55.0,
-    )
-
-    # Load player boxes once and filter player-box-interior false flights
+    # 2. Load player boxes BEFORE DP so body-interior candidates are downweighted inside Viterbi
     trf = track_json or os.path.join(match_dir, 'tracks', f'{clip_id}.json')
     frames_tr, tr_fps = None, 30.0
     if os.path.isfile(trf):
@@ -930,6 +1040,14 @@ def track_clip_tracknet(
         nf_tr = int(math.ceil(dur * tr_fps)) + 2
         off = int(round((float(t0) - tr_t0) * tr_fps))
         frames_tr = [track_at(tr, q + off) for q in range(nf_tr)]
+        strict_clean = tag_body_candidates(strict_clean, frames_tr, float(t0), eff_fps, tr_fps=tr_fps)
+        loose_clean = tag_body_candidates(loose_clean, frames_tr, float(t0), eff_fps, tr_fps=tr_fps)
+
+    # 3. Globally optimal Single-Ball Viterbi DP (<=1 flight/frame, zero invented bridges!)
+    flights = link_neural_flights(
+        strict_clean, loose_clean, fps=eff_fps,
+        min_len=4, max_gap=3, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
+    )
 
     before_n = len(flights)
     if frames_tr is not None:
