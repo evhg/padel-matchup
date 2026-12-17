@@ -2024,7 +2024,7 @@ def select_v8f_replays(
         def _window_visible(pid, t_hit, before=1.05, after=1.15):
             eff_bef = min(float(before), max(0.0, t_hit - start_t))
             eff_aft = min(float(after), max(0.0, end_t - t_hit))
-            if eff_bef < 0.55 or eff_aft < 0.55 or (eff_bef + eff_aft) < 1.40:
+            if eff_bef < 0.50 or eff_aft < 0.35 or (eff_bef + eff_aft) < 1.25:
                 return None
             pl = (tr.get('players') or {}).get(str(pid))
             if not pl or not pl.get('f'):
@@ -2037,9 +2037,9 @@ def select_v8f_replays(
             in_cnt = 0
             for fi, bx in zip(fs, boxes):
                 cx_b = 0.5 * (float(bx[0]) + float(bx[2]))
-                if f_lo <= fi <= f_hi and 60.0 <= cx_b <= 1860.0:
+                if f_lo <= fi <= f_hi and 50.0 <= cx_b <= 1870.0:
                     in_cnt += 1
-            if (in_cnt / tot_span) < 0.65:
+            if (in_cnt / tot_span) < 0.60:
                 return None
             return (round(eff_bef, 2), round(eff_aft, 2))
 
@@ -2070,6 +2070,7 @@ def select_v8f_replays(
 
         # 1. Primary: clean open-air ball flights launched near a winning-team near player
         best_for_clip = None
+        ball_fin_seen = 0
         for fl in flights:
             pts_fl = fl.get('pts') or []
             if len(pts_fl) < 4:
@@ -2078,15 +2079,17 @@ def select_v8f_replays(
             ys_fl = [float(q[2]) for q in pts_fl]
             trv = float(fl.get('travel') or 0.0) or math.hypot(max(xs_fl) - min(xs_fl), max(ys_fl) - min(ys_fl))
             body = float(fl.get('body', 0.0) or 0.0)
-            if trv < 100.0 or body > 0.65:
+            if trv < 90.0 or body > 0.65:
                 continue
             t_launch = bt0 + float(pts_fl[0][0]) / bfps
             x0, y0 = float(pts_fl[0][1]), float(pts_fl[0][2])
             if y0 < float(net_y) - 60.0:
                 continue
             is_fin = (last_t - float(max_finish_lag_s)) <= t_launch <= fin_hi
+            if is_fin:
+                ball_fin_seen += 1
             best_p = None
-            best_d = 420.0
+            best_d = 460.0
             for pid in near_winners:
                 bx_p, _ = _player_at(pid, t_launch)
                 if bx_p is None:
@@ -2124,19 +2127,22 @@ def select_v8f_replays(
                 best_for_clip = cand
 
         # 2. Secondary (pose-verified finishing strike when ball was occluded right at racket contact near last_t)
+        pose_diag = {}
         if best_for_clip is None:
             t_scan_lo = max(serve_t + 1.0, last_t - float(max_finish_lag_s))
-            t_scan_hi = min(end_t - 0.55, max(last_t + 0.30, dead_t + 0.10))
+            t_scan_hi = min(end_t - 0.35, max(last_t + 0.30, dead_t + 0.10))
             if t_scan_hi > t_scan_lo + 0.1:
                 for pid in near_winners:
                     pl = (tr.get('players') or {}).get(str(pid))
                     if not pl or not pl.get('kp') or not pl.get('f'):
+                        pose_diag[str(pid)] = 'no_kp'
                         continue
                     fs = np.array(pl['f'], float)
                     ts_p = tr_t0 + fs / tr_fps
                     mask_t = (ts_p >= t_scan_lo) & (ts_p <= t_scan_hi)
                     idxs = np.flatnonzero(mask_t)
                     if len(idxs) < 4:
+                        pose_diag[str(pid)] = f'few_frames_{len(idxs)}'
                         continue
                     # Sample every 3 frames (~0.1 s) for peak finishing swing
                     best_ws_p = 0.0
@@ -2149,26 +2155,30 @@ def select_v8f_replays(
                             best_ws_p = ws_q
                             best_t_p = tq
                             best_oh_p = oh_q
-                    if best_t_p is not None and best_ws_p >= 0.11:
-                        win_ba = _window_visible(pid, best_t_p)
-                        if win_ba is not None:
-                            recency = 1.0 - min(1.0, abs(last_t - best_t_p) / max(float(max_finish_lag_s), 0.5))
-                            sc = 1.8 + (1.0 if best_oh_p else 0.0) + recency + min(1.5, best_ws_p * 6.0)
-                            cand = {
-                                'clip_id': cid,
-                                'point': p,
-                                'who': int(pid),
-                                't': round(best_t_p, 2),
-                                'before': win_ba[0],
-                                'after': win_ba[1],
-                                'score': round(sc, 3),
-                                'finishing': True,
-                                'overhead': bool(best_oh_p),
-                                'wrist_speed': round(best_ws_p, 3),
-                                'via': 'pose_finish',
-                            }
-                            if best_for_clip is None or cand['score'] > best_for_clip['score']:
-                                best_for_clip = cand
+                    win_ba = _window_visible(pid, best_t_p) if best_t_p is not None else None
+                    pose_diag[str(pid)] = {
+                        'ws': round(best_ws_p, 3),
+                        't': round(best_t_p, 2) if best_t_p is not None else None,
+                        'vis': win_ba is not None,
+                    }
+                    if best_t_p is not None and best_ws_p >= 0.085 and win_ba is not None:
+                        recency = 1.0 - min(1.0, abs(last_t - best_t_p) / max(float(max_finish_lag_s), 0.5))
+                        sc = 1.8 + (1.0 if best_oh_p else 0.0) + recency + min(1.5, best_ws_p * 6.0)
+                        cand = {
+                            'clip_id': cid,
+                            'point': p,
+                            'who': int(pid),
+                            't': round(best_t_p, 2),
+                            'before': win_ba[0],
+                            'after': win_ba[1],
+                            'score': round(sc, 3),
+                            'finishing': True,
+                            'overhead': bool(best_oh_p),
+                            'wrist_speed': round(best_ws_p, 3),
+                            'via': 'pose_finish',
+                        }
+                        if best_for_clip is None or cand['score'] > best_for_clip['score']:
+                            best_for_clip = cand
 
         if best_for_clip is not None:
             cands.append(best_for_clip)
@@ -2180,7 +2190,9 @@ def select_v8f_replays(
         else:
             diagnostics.append({
                 'clip': cid, 'won': int(won), 'wconf': wconf, 'near_winners': near_winners,
-                'last_t': round(last_t, 2), 'flights': len(flights), 'skip': 'no_finishing_shot_or_visibility',
+                'last_t': round(last_t, 2), 'dead_t': round(dead_t, 2), 'end_t': round(end_t, 2),
+                'flights': len(flights), 'ball_fin_seen': ball_fin_seen, 'pose': pose_diag,
+                'skip': 'no_finishing_shot_or_visibility',
             })
 
     chosen = _pick_winning_replay_candidates(cands, team_of, max_replays=max_replays)

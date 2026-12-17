@@ -42,11 +42,11 @@ check(abs(x_tl - dx0) < 1e-3 and abs(y_tl - dy0) < 1e-3, (x_tl, y_tl))
 check(abs(x_br - dx1) < 1e-3 and abs(y_br - dy1) < 1e-3, (x_br, y_br))
 check(abs(x_mid - 0.5 * (dx0 + dx1)) < 1e-3 and abs(y_mid - 0.5 * (dy0 + dy1)) < 1e-3, (x_mid, y_mid))
 
-# 3. build_2view_filtergraph uses native 4K crop + framestep + vstack
+# 3. build_2view_filtergraph uses native 4K crop + framestep + View 2 glare roll-off + vstack
 fg2 = ball_tracknet.build_2view_filtergraph((px, py, pw, ph), sample_step=2)
-check('framestep=2' in fg2 and f'crop={pw}:{ph}:{px}:{py}' in fg2 and 'vstack=inputs=2' in fg2, fg2)
-fg1 = ball_tracknet.build_2view_filtergraph((px, py, pw, ph), sample_step=1)
-check('framestep=' not in fg1 and f'crop={pw}:{ph}:{px}:{py}' in fg1, fg1)
+check('framestep=2' in fg2 and f'crop={pw}:{ph}:{px}:{py}' in fg2 and 'eq=gamma=0.78' in fg2 and 'vstack=inputs=2' in fg2, fg2)
+fg1 = ball_tracknet.build_2view_filtergraph((px, py, pw, ph), sample_step=1, far_glare_rolloff=False)
+check('framestep=' not in fg1 and 'eq=' not in fg1 and f'crop={pw}:{ph}:{px}:{py}' in fg1, fg1)
 
 # 4. in_playable_zone preserves near corners, far court, and high lobs while rejecting far upper roof trusses / side courts
 check(ball_tracknet.in_playable_zone(60.0, 820.0, court), 'near left corner must stay')
@@ -92,6 +92,32 @@ for i in range(10):
 fl_bridged = ball_4k.link_60fps_flights(strict_gap, loose_bridge, fps=30.0, min_len=4, allow_loose_seeds=False)
 check(len(fl_bridged) == 1 and fl_bridged[0]['n'] >= 10, f'loose bridge failed: {fl_bridged}')
 
+# 6b. allow_skip1_seeds=True recovers flight when single-frame occlusions break every consecutive triple
+skip1_cands = [[] for _ in range(12)]
+for i in (0, 1, 3, 4, 6, 7):
+    skip1_cands[i].append((500.0 + 25.0 * i, 650.0 - 15.0 * i, 80.0, 10.0, 0.0))
+fl_no_skip1 = ball_4k.link_60fps_flights(skip1_cands, fps=30.0, min_len=4, allow_loose_seeds=False, allow_skip1_seeds=False)
+fl_with_skip1 = ball_4k.link_60fps_flights(skip1_cands, fps=30.0, min_len=4, allow_loose_seeds=False, allow_skip1_seeds=True)
+check(len(fl_no_skip1) == 0 and len(fl_with_skip1) == 1 and fl_with_skip1[0]['n'] >= 6, (fl_no_skip1, fl_with_skip1))
+
+# 6c. merge_flight_sets fills blind gaps from secondary tracker without overwriting primary points
+pri_fl = [{'f0': 0, 'f1': 5, 'n': 6, 'pts': [[i, 600.0 + 20.0 * i, 500.0, 4.0, 90.0] for i in range(6)], 'own': 6}]
+sec_fl = [
+    # Overlaps primary -> must be ignored
+    {'f0': 0, 'f1': 10, 'n': 11, 'pts': [[i, 700.0 + 10.0 * i, 500.0, 4.0, 30.0] for i in range(11)]},
+    # Inside blind gap (t = 1.0..1.5 s at 60 fps -> frames 30..45 at 30 fps) -> must be added!
+    {'f0': 60, 'f1': 84, 'n': 13, 'pts': [[60 + 2 * i, 800.0 + 15.0 * i, 450.0, 4.0, 35.0] for i in range(13)]},
+]
+merged_fl = ball_tracknet.merge_flight_sets(pri_fl, sec_fl, 10.0, 30.0, 10.0, 60.0, 60)
+check(len(merged_fl) == 2 and merged_fl[0]['f0'] == 0 and merged_fl[1]['f0'] == 30, merged_fl)
+
+# 6d. clip_infer_window trims long stretch to active clip [start_t - 1.5, max(end, dead_t) + 1.5]
+w_lo, w_hi = ball_tracknet.clip_infer_window(
+    {'id': 'c0', 'start_t': 15.0, 'end': 32.0, 'dead_t': 31.2},
+    stretches=[[0.0, 45.0]],
+)
+check(abs(w_lo - 13.5) < 1e-3 and abs(w_hi - 33.5) < 1e-3, (w_lo, w_hi))
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
@@ -105,7 +131,7 @@ try:
 finally:
     os.remove(tpath)
 
-# 7b. Security invariants: every mirror has a 64-hex SHA-256, zero weights_only=False, no silent downloads
+# 7b. Security & algorithm invariants: pinned SHA-256, zero weights_only=False, logsumexp p_ball, no silent downloads
 check(len(ball_tracknet.WEIGHT_MIRRORS) >= 1, 'at least one pinned mirror required')
 for url_m, sha_m in ball_tracknet.WEIGHT_MIRRORS:
     check(isinstance(sha_m, str) and len(sha_m) == 64 and all(c in '0123456789abcdef' for c in sha_m.lower()), (url_m, sha_m))
@@ -113,6 +139,7 @@ with open(os.path.join(HERE, 'ball_tracknet.py'), 'r', encoding='utf-8') as fh:
     tn_src = fh.read()
 check('weights_only=False' not in tn_src, 'weights_only=False is forbidden in ball_tracknet.py')
 check('weights_only=True' in tn_src, 'weights_only=True is required in ball_tracknet.py')
+check('torch.logsumexp' in tn_src and 'argmax(' not in tn_src, 'must use logsumexp p_ball instead of argmax')
 missing_err = False
 try:
     ball_tracknet.ensure_weights('/tmp/nonexistent-ks-tracknet-weights-test.pt', allow_download=False)
@@ -134,10 +161,10 @@ rep_low = reel_qa.check_replay_merit(
 )
 check(not rep_low['ok'], f'0.67 uncertain winner must still fail: {rep_low}')
 
-# 9. select_v8f_replays uses dead_t + 0.10 upper bound and min_winner_conf=0.70
+# 9. select_v8f_replays uses dead_t + 0.10 upper bound, 0.35s follow-through, and min_winner_conf=0.70
 with open(os.path.join(HERE, 'score_bridge.py'), 'r', encoding='utf-8') as fh:
     sb_src = fh.read()
-check('min_winner_conf=0.70' in sb_src and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src, 'score_bridge replay fixes missing')
+check('min_winner_conf=0.70' in sb_src and 'max(last_t + 0.35, dead_t + 0.10)' in sb_src and 'eff_aft < 0.35' in sb_src, 'score_bridge replay fixes missing')
 with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:
     b4_src = fh.read()
 check('ball_tracknet' in b4_src and 'ensure_tracknet_for_points' in b4_src, 'ball_4k TrackNet dispatch missing')
