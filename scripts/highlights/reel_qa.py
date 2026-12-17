@@ -872,19 +872,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
             frames_tr = [track_at(tr, q_i + off) for q_i in range(len(vx))]
             body_res = check_false_ball_body_overlap(fl, frames_tr, t0, bt0, fps=fps, bfps=bfps)
             empty_res = check_empty_crop(vx, bx_list, frames_tr, srv_f, dead_f, far_set=far_set, fps=fps, view=vw)
-            by_pid = {}
-            for q_i in range(max(0, srv_f - 8), min(len(vx), srv_f + 9)):
-                for pk, pb in (frames_tr[q_i] or {}).items():
-                    by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), 0.5 * (float(pb[1]) + float(pb[3]))))
-            players_at_srv = []
-            for pid, xy_list in by_pid.items():
-                players_at_srv.append({
-                    'id': pid,
-                    'x': _median([q[0] for q in xy_list]),
-                    'y': _median([q[1] for q in xy_list]),
-                    'far': pid in far_set,
-                    'wrist_spd': 0.0,
-                })
+            players_at_srv, _ = _serve_players_from_track(tr, frames_tr, srv_f, float(pt['serve_t']), far_set, fps=fps)
             # First ball launch (x, y) from flights near serve_t
             ball_launch_xy = None
             best_dt = 999.0
@@ -1036,6 +1024,45 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall')):
     return result
 
 
+def _serve_players_from_track(tr, frames_tr, srv_f, srv_t_abs, far_set, fps=30000.0 / 1001.0):
+    """Extract near+far player serve descriptors (matching render.py, including real wrist_spd from kp)."""
+    import numpy as np
+    nf = len(frames_tr)
+    by_pid = {}
+    for q_i in range(max(0, srv_f - 8), min(nf, srv_f + 9)):
+        for pk, pb in (frames_tr[q_i] or {}).items():
+            by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
+    srv_players_xy = []
+    srv_players = []
+    tr_fps = float(tr.get('fps') or fps)
+    tr_t0 = float(tr.get('t0') or 0.0)
+    fr_srv = (float(srv_t_abs) - tr_t0) * tr_fps
+    for pid, xy_list in by_pid.items():
+        if not xy_list:
+            continue
+        mx = _median([q[0] for q in xy_list])
+        my = _median([q[1] for q in xy_list])
+        ws_p = 0.0
+        pl_rec = (tr.get('players') or {}).get(str(pid))
+        if pl_rec and pl_rec.get('kp') and pl_rec.get('f'):
+            fs_p = np.array(pl_rec['f'], float)
+            mk = np.abs(fs_p - fr_srv) <= 10.0
+            if int(mk.sum()) >= 3:
+                kp_p = np.array(pl_rec['kp'], float)[mk]
+                bx_p = np.array(pl_rec['box'], float)[mk]
+                ff_p = fs_p[mk]
+                hgt_p = float(np.median(bx_p[:, 3] - bx_p[:, 1]))
+                for w_idx in (9, 10):
+                    ok_w = kp_p[:, w_idx, 2] > 0.3
+                    if int(ok_w.sum()) >= 3:
+                        dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
+                        ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
+        srv_players_xy.append({'id': pid, 'x': mx, 'y': my, 'far': pid in far_set, 'wrist_spd': round(ws_p, 3)})
+        if pid not in far_set:
+            srv_players.append(mx)
+    return srv_players_xy, srv_players
+
+
 def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
     """Run 2-second dry-run QA (tallfollow pan simulation + coverage, containment, opposite-dir, server framing,
     body overlap, empty crop, and fresh select_v8f_replays) BEFORE any 30-minute FFmpeg render."""
@@ -1097,16 +1124,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
             off = int(round((t0 - float(tr['t0'])) * fps))
             far_set = set(int(k) for k in (tr.get('far') or []))
             frames_tr = [track_at(tr, q_i + off) for q_i in range(nf)]
-            by_pid = {}
-            for q_i in range(max(0, srv_f - 8), min(nf, srv_f + 9)):
-                for pk, pb in (frames_tr[q_i] or {}).items():
-                    by_pid.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), 0.5 * (float(pb[1]) + float(pb[3]))))
-            for pid, xy_list in by_pid.items():
-                mx = _median([q[0] for q in xy_list])
-                my = _median([q[1] for q in xy_list])
-                srv_players_xy.append({'id': pid, 'x': mx, 'y': my, 'far': pid in far_set, 'wrist_spd': 0.0})
-                if pid not in far_set:
-                    srv_players.append(mx)
+            srv_players_xy, srv_players = _serve_players_from_track(tr, frames_tr, srv_f, srv_t, far_set, fps=fps)
             best_dt = 999.0
             for fl_i in fl or []:
                 pts_fl = fl_i.get('pts') or []
@@ -1119,6 +1137,8 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
                     ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
 
         want = tallfollow.active_player_x(frames_tr, fps=fps, far=far_set)
+        b_cl = tallfollow.clean_ball_track(bx, fps=fps, min_run=2, edge_lo=20.0, edge_hi=1900.0)
+        b_clean_dropped = int(np.sum((~np.isnan(bx)) & np.isnan(b_cl)))
         vx_arr = tallfollow.window(
             want, bx, fps=fps, view=vw, ball_first=True,
             serve_frame=srv_f, serve_players=srv_players,
@@ -1136,6 +1156,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW):
             'body_overlap': body_res,
             'empty_crop': empty_res,
             'server': srv_res,
+            'b_clean_dropped': b_clean_dropped,
             'vx_range': [round(min(vx), 1), round(max(vx), 1)],
         }
         for tag, sub in (('coverage', cov_res), ('pan', cnt_res), ('body_ball', body_res), ('empty_crop', empty_res), ('serve', srv_res)):

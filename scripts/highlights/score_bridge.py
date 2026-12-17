@@ -2145,7 +2145,8 @@ def select_v8f_replays(
         pose_diag = {}
         if best_for_clip is None:
             t_scan_lo = max(serve_t + 1.0, last_t - min(float(max_finish_lag_s), 1.15))
-            t_scan_hi = min(end_t - 0.35, max(last_t + 0.85, dead_t + 0.55))
+            # Strictly <= dead_t: NEVER scan past dead_t (prevents picking post-point walking/movement!)
+            t_scan_hi = min(end_t - 0.35, dead_t)
             if t_scan_hi > t_scan_lo + 0.1:
                 span_scan = max(0.5, t_scan_hi - t_scan_lo)
                 for pid in near_winners:
@@ -2179,7 +2180,7 @@ def select_v8f_replays(
                     else:
                         best_t_p, best_ws_p, best_oh_p = None, 0.0, False
                     win_ba = _window_visible(pid, best_t_p) if best_t_p is not None else None
-                    top_peaks = sorted(samples_p, key=lambda s: s[1], reverse=True)[:3]
+                    top_peaks = sorted(samples_p, key=lambda s: s[1], reverse=True)[:5]
                     pose_diag[str(pid)] = {
                         'ws': round(best_ws_p, 3),
                         't': round(best_t_p, 2) if best_t_p is not None else None,
@@ -2210,6 +2211,8 @@ def select_v8f_replays(
             cands.append(best_for_clip)
             diagnostics.append({
                 'clip': cid, 'won': int(won), 'wconf': wconf, 'near_winners': near_winners,
+                'last_t': round(last_t, 2), 'dead_t': round(dead_t, 2), 'end_t': round(end_t, 2),
+                'pose': pose_diag,
                 'picked': {'who': best_for_clip['who'], 't': best_for_clip['t'], 'via': best_for_clip['via'],
                            'ws': best_for_clip['wrist_speed'], 'oh': best_for_clip['overhead'], 'score': best_for_clip['score']},
             })
