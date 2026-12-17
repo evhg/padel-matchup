@@ -544,6 +544,48 @@ def tag_body_candidates(cands_by_frame, frames_tr, t0, bfps, tr_fps=30.0, pad_fr
     return out
 
 
+def bridge_stationary_far_boxes(frames_tr, max_gap_frames=60, max_move_px=95.0, far_y_max=575.0):
+    """Bridge short backlit far-court player-box dropouts (<=2 s, <=95 px shift) without altering near/sprinting players. Pure."""
+    if not frames_tr:
+        return frames_tr
+    out = [dict(fm or {}) for fm in frames_tr]
+    n = len(out)
+    seen_ids = set()
+    for fm in out:
+        for pid in fm.keys():
+            seen_ids.add(pid)
+    gap_lim = max(1, int(max_gap_frames))
+    move_lim = float(max_move_px)
+    y_lim = float(far_y_max)
+    for pid in seen_ids:
+        pres = [i for i in range(n) if pid in out[i] and len(out[i][pid]) >= 4]
+        for j in range(len(pres) - 1):
+            a, b = pres[j], pres[j + 1]
+            gap = b - a - 1
+            if gap <= 0 or gap > gap_lim:
+                continue
+            ba = out[a][pid]
+            bb = out[b][pid]
+            ya = 0.5 * (float(ba[1]) + float(ba[3]))
+            yb = 0.5 * (float(bb[1]) + float(bb[3]))
+            if ya > y_lim or yb > y_lim:
+                continue
+            xa = 0.5 * (float(ba[0]) + float(ba[2]))
+            xb = 0.5 * (float(bb[0]) + float(bb[2]))
+            if math.hypot(xb - xa, yb - ya) > move_lim:
+                continue
+            span = float(b - a)
+            for k in range(a + 1, b):
+                w = (k - a) / span
+                out[k][pid] = [
+                    (1.0 - w) * float(ba[0]) + w * float(bb[0]),
+                    (1.0 - w) * float(ba[1]) + w * float(bb[1]),
+                    (1.0 - w) * float(ba[2]) + w * float(bb[2]),
+                    (1.0 - w) * float(ba[3]) + w * float(bb[3]),
+                ]
+    return out
+
+
 def link_neural_flights(
     strict_cands,
     loose_cands=None,
@@ -772,8 +814,8 @@ def link_neural_flights(
         # Standalone clean 3-frame open-air fast shot (>= 45 px far court, >= 65 px near court) passes directly
         fast_3_trv = 45.0 if y_mean < 580.0 else 65.0
         fast_3 = (len(seg) == 3 and strict_cnt == 3 and body_mean <= 0.25 and bbox_trv >= fast_3_trv)
-        # Clean open-air 4+ frame segments in glare need >= 2 strict peaks (not >= 3)
-        req_strict = 2 if (len(seg) >= int(min_len) and body_mean <= 0.25) else max(2, int(min_len) - 1)
+        # Clean open-air 4+ frame segments in glare need >= 2 strict peaks AND (>=50% strict or >=90 px travel)
+        req_strict = 2 if (len(seg) >= int(min_len) and body_mean <= 0.25 and (strict_cnt * 2 >= len(seg) or bbox_trv >= 90.0)) else max(2, int(min_len) - 1)
         if not fast_3 and (len(seg) < int(min_len) or strict_cnt < req_strict):
             # Hold clean open-air 2-3 frame bursts for neighbour-support check against validated flights
             min_nb_trv = 12.0 if y_mean < 580.0 else (18.0 if len(seg) == 3 else 24.0)
@@ -789,6 +831,20 @@ def link_neural_flights(
             dropped_travel += len(seg)
             continue
         if body_mean >= 0.70 and bbox_trv < 220.0:
+            dropped_body += len(seg)
+            continue
+        # Reject short vertical downward hand->shoes false tracks on untracked far-court players
+        x_span = (max(xs) - min(xs)) if xs else 0.0
+        y_span = (max(ys) - min(ys)) if ys else 0.0
+        dy_net = (ys[-1] - ys[0]) if len(ys) >= 2 else 0.0
+        if (
+            len(seg) < 10
+            and 380.0 <= y_mean <= 575.0
+            and x_span <= 35.0
+            and dy_net > 25.0
+            and y_span > 1.3 * max(1.0, x_span)
+            and bbox_trv < 85.0
+        ):
             dropped_body += len(seg)
             continue
         flights.append(_build_flight(seg, neighbour_ok=False))
@@ -1129,6 +1185,7 @@ def track_clip_tracknet(
         nf_tr = int(math.ceil(dur * tr_fps)) + 2
         off = int(round((float(t0) - tr_t0) * tr_fps))
         frames_tr = [track_at(tr, q + off) for q in range(nf_tr)]
+        frames_tr = bridge_stationary_far_boxes(frames_tr, max_gap_frames=60, max_move_px=95.0, far_y_max=575.0)
         strict_clean = tag_body_candidates(strict_clean, frames_tr, float(t0), eff_fps, tr_fps=tr_fps)
         loose_clean = tag_body_candidates(loose_clean, frames_tr, float(t0), eff_fps, tr_fps=tr_fps)
 

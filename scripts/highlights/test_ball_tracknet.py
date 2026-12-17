@@ -220,6 +220,23 @@ fl_gl = ball_tracknet.link_neural_flights(glare_s, glare_l, fps=30.0, max_gap=6)
 check(len(fl_gl) == 2 and fl_gl[0]['raw_n'] == 4 and fl_gl[1]['raw_n'] == 3, f'AH78 glare 2s+2l or 3f far volley dropped: {fl_gl}')
 check(len(ball_4k.filter_flights_against_boxes(fl_gl, tr_nb_boxes[:20], 0.0, 0.0, fps=30.0, bfps=30.0)) == 2, 'AH78 glare flights dropped by box filter')
 
+# 6i. AH79: far-court vertical hand->shoes shimmer on untracked player (c3 01:26 pattern) is rejected; stationary far-box dropout bridges cleanly
+shim_s = [[] for _ in range(15)]
+shim_l = [[] for _ in range(15)]
+for fi, sx, sy in ((2, 882, 449), (3, 894, 471), (4, 887, 475), (5, 878, 486), (6, 870, 497)):
+    shim_s[fi].append((float(sx), float(sy), 78.0, 8.0, 0.0))
+diag_sh = {}
+fl_sh = ball_tracknet.link_neural_flights(shim_s, shim_l, fps=30.0, max_gap=6, diag_out=diag_sh)
+check(len(fl_sh) == 0 and diag_sh.get('dropped_body_dp', 0) >= 5, f'far hand->shoes vertical shimmer must drop: {fl_sh} diag={diag_sh}')
+# Stationary far-court box dropout across 45 frames (<=60) bridges cleanly while near-court dropout is untouched
+tr_drop = [{} for _ in range(50)]
+tr_drop[0][2] = [850.0, 390.0, 910.0, 510.0]
+tr_drop[46][2] = [856.0, 392.0, 916.0, 512.0]
+tr_drop[0][0] = [1650.0, 550.0, 1850.0, 950.0]
+tr_drop[46][0] = [1660.0, 555.0, 1860.0, 955.0]
+tr_br = ball_tracknet.bridge_stationary_far_boxes(tr_drop)
+check(2 in tr_br[23] and 0 not in tr_br[23], f'expected far player 2 bridged and near player 0 untouched: {tr_br[23]}')
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
