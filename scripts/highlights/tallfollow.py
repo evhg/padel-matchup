@@ -71,7 +71,7 @@ def ball_x(flights, n, f0=0, fps=None, bfps=None, serve_frame=None):
         if short_clean:
             bfps_eff = float(bfps) if (bfps and float(bfps) > 0) else fps_f
             dt_fl = max(1.0 / max(bfps_eff, 1.0), float(fr[-1] - fr[0]) / max(bfps_eff, 1.0))
-            max_spd_fl = 2600.0 if float(np.mean(ys)) < 580.0 else 3200.0
+            max_spd_fl = 3000.0 if float(np.mean(ys)) < 580.0 else 3600.0
             if (trv / dt_fl) > max_spd_fl:
                 short_clean = False
         if len(pts) < LONG and not short_clean:
@@ -158,14 +158,15 @@ def clean_ball_track(
     edge_y_lo=EDGE_Y_LO,
     edge_y_hi=EDGE_Y_HI,
 ):
-    """Clean a per-frame ball x array before offline pan planning (AH50/AH52).
+    """Clean a per-frame ball x array before offline pan planning (AH50/AH52/AH83).
 
       1. Drops points outside `[edge_lo, edge_hi]` (`[80, 1840]`) and, when `ball_y` is provided, outside
          `[edge_y_lo, edge_y_hi]` (`[40, 1040]` — removes bottom/top edge glitches like AH52 c5 y=1075).
       2. Splits into smooth runs separated by `NaN` or 1-frame jumps `> jump_px` (250 px).
-      3. Drops short outlier runs (`< min_run` = 6 frames) that jump `> jump_px` from any nearby sustained run
-         (`>= min_run` frames within `1.0 s`), and drops shorter false clusters (`< 10` frames) separated from
-         a longer neighbor by an impossible teleport speed (`> 3000 px/s` across `<= 0.45 s`).
+      3. Drops short outlier runs (`< min_run` frames) that jump `> jump_px` (endpoint-to-endpoint) from a
+         nearby sustained run (`>= min_run` frames within `1.0 s`), and drops shorter false clusters (`< 10`
+         frames) separated from a longer neighbor by an impossible endpoint-to-endpoint teleport speed
+         (`> 3000 px/s` and `> 500 px` across `<= 0.45 s`).
     Pure.
     """
     b = np.asarray(ball, float).copy()
@@ -191,35 +192,44 @@ def clean_ball_track(
         j = i + 1
         while j < n and not np.isnan(b[j]) and abs(float(b[j]) - float(b[j - 1])) <= float(jump_px):
             j += 1
-        med = float(np.median([float(b[k]) for k in range(i, j)]))
-        runs.append((i, j, med))
+        runs.append((i, j, float(b[i]), float(b[j - 1])))
         i = j
+
+    def _edge_gap_dist(a1, e1, s1, t1, a2, e2, s2, t2):
+        if a1 >= e2:
+            return max(1, a1 - e2), abs(s1 - t2)
+        if a2 >= e1:
+            return max(1, a2 - e1), abs(s2 - t1)
+        return 1, min(abs(s1 - s2), abs(t1 - t2))
 
     fps_f = max(float(fps), 1.0)
     max_near = max(1, int(round(fps_f * 1.0)))
     max_tele = max(1, int(round(fps_f * 0.45)))
     drop = [False] * len(runs)
-    for idx, (a, e, med) in enumerate(runs):
+    for idx, (a, e, s_x, t_x) in enumerate(runs):
         rlen = e - a
         if rlen < int(min_run):
-            near_meds = [
-                med2 for idx2, (a2, e2, med2) in enumerate(runs)
-                if idx2 != idx and (e2 - a2) >= int(min_run) and min(abs(a - e2), abs(a2 - e)) <= max_near
-            ]
-            if near_meds and min(abs(med - m) for m in near_meds) > float(jump_px):
+            near_dists = []
+            for idx2, (a2, e2, s2, t2) in enumerate(runs):
+                if idx2 == idx or (e2 - a2) < int(min_run):
+                    continue
+                gf, ed = _edge_gap_dist(a, e, s_x, t_x, a2, e2, s2, t2)
+                if gf <= max_near:
+                    near_dists.append(ed)
+            if near_dists and min(near_dists) > float(jump_px):
                 drop[idx] = True
                 continue
         if rlen < 10:
-            for idx2, (a2, e2, med2) in enumerate(runs):
+            for idx2, (a2, e2, s2, t2) in enumerate(runs):
                 if idx2 == idx or (e2 - a2) <= rlen:
                     continue
-                gap_f = max(1, min(abs(a - e2), abs(a2 - e)))
+                gap_f, ed = _edge_gap_dist(a, e, s_x, t_x, a2, e2, s2, t2)
                 if gap_f <= max_tele:
-                    spd = abs(med - med2) / (gap_f / fps_f)
-                    if spd > 3000.0 and abs(med - med2) > 500.0:
+                    spd = ed / (gap_f / fps_f)
+                    if spd > 3000.0 and ed > 500.0:
                         drop[idx] = True
                         break
-    for idx, (a, e, _) in enumerate(runs):
+    for idx, (a, e, _, _) in enumerate(runs):
         if drop[idx]:
             b[a:e] = np.nan
     return b
@@ -323,12 +333,12 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
                 spd = 0.0
             if spd > max_spd:
                 max_spd = spd
-            mv_w = 1.0 + min(spd / 20.0, 7.0)
+            mv_w = 1.0 + (min(spd / 18.0, 6.5) ** 1.5)
             wt = base_w * mv_w
             num += cx * wt
             den += wt
         anchor = num / den if den > 0 else last
-        center_pull = 0.25 if max_spd < 30.0 else 0.08
+        center_pull = 0.25 if max_spd < 30.0 else (0.02 if max_spd >= 55.0 else 0.08)
         last = (1.0 - center_pull) * anchor + center_pull * (float(w) / 2.0)
         want[q] = last
     return want
@@ -545,18 +555,21 @@ def _fuse_ball_players_ex(b_clean, target, fps=30.0, short_s=0.60, max_bridge_s=
                         if wp >= 0.25:
                             pgap[k] = True
                 else:
-                    # Longer > 1.25 s non-corner gap: hold b0 for 0.55 s, then glide cleanly toward active player
-                    # `target[k]` (so wing strikers during 1.5-2.5s glare blind gaps like c3 01:26 stay framed!).
-                    long_hold_n = max(1, int(round(0.55 * fps_f)))
-                    long_glide_n = max(1, int(round(0.55 * fps_f)))
+                    # Longer > 1.25 s non-corner gap: when gap is >= 1.55 s or players move (t_spread >= 80),
+                    # glide cleanly toward active wing striker `target[k]` (c3 01:26); otherwise hold calmly.
+                    active_long = (gap >= int(round(1.55 * fps_f))) or (t_spread >= 80.0)
+                    long_hold_n = max(1, int(round((0.35 if active_long else 0.85) * fps_f)))
+                    long_glide_n = max(1, int(round((0.40 if active_long else 0.80) * fps_f)))
+                    t_wt = 0.92 if active_long else 0.70
+                    blend_scale = 1.0 if active_long else 0.75
                     for k in range(i0 + 1, trans_start):
                         dt_k = k - i0
                         if dt_k > long_hold_n:
                             u = min(1.0, float(dt_k - long_hold_n) / float(long_glide_n))
                             s = u * u * (3.0 - 2.0 * u)
-                            guide = 0.85 * float(target[k]) + 0.15 * b1
-                            out[k] = b0 + s * (guide - b0)
-                            if s >= 0.35:
+                            guide = t_wt * float(target[k]) + (1.0 - t_wt) * b1
+                            out[k] = b0 + blend_scale * s * (guide - b0)
+                            if s >= 0.25:
                                 pgap[k] = True
                         else:
                             out[k] = b0
@@ -616,8 +629,9 @@ def _hysteresis_zp(arr, band=220.0):
 
 
 def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
-    """Direction-safe velocity brake (AH56/AH80/AH81): holds still instead of drifting opposite to an observed
-    moving ball on 1-frame AND 3-frame QA chords (`step=3`), with zero post-brake Gaussian smear. Pure.
+    """Direction-safe velocity brake (AH56/AH80/AH83): holds still instead of drifting opposite to an observed
+    moving ball on 1-frame AND 3-frame QA chords (`step=3`), with zero post-brake Gaussian smear and zero
+    sign-flipping micro-reversals. Pure.
     """
     n = len(c)
     if n <= 1:
@@ -650,6 +664,7 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
     lk = max(0, min(int(lock), n))
     cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
+    in_crop_brake = float(vw) * 0.5 - 30.0
     ms = float(max_step)
     for k in range(max(1, lk), n):
         ms_k = min(ms, 5.0) if (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0)) else ms
@@ -661,9 +676,8 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         bk = float(b_clean[k])
         has_bk = not np.isnan(bk)
         # Brake whenever planned step moves opposite to observed ball velocity (or enclosing gap chord)
-        # regardless of margin — prevents edge-bouncing balls from slipping opposite-direction deceleration through!
         if has_bk:
-            if abs(bk - cur) <= float(vw) * 0.5 - 30.0:
+            if abs(bk - cur) <= in_crop_brake:
                 if abs(db_fwd[k]) > 2.0 and step * db_fwd[k] < 0.0:
                     step = 0.0
                 elif abs(db_bwd[k]) > 2.5 and (abs(db_fwd[k]) <= 2.0 or db_fwd[k] * db_bwd[k] >= 0.0) and step * db_bwd[k] < 0.0:
@@ -671,7 +685,7 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
             step = 0.0
 
-        # Containment guard: pull ball inside safe_margin (92px -> 12px headroom inside 80px QA gate),
+        # Containment guard: pull ball inside safe_margin (86px -> 6px headroom inside 80px QA gate),
         # NEVER pulling opposite to a ball already returning inward, and ALWAYS obeying ms_k on edge serve locks!
         if has_bk:
             nxt = cur + step
@@ -681,6 +695,19 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
             elif nxt - bk > safe_margin and db_fwd[k] <= 1.5:
                 need = max(lo_c, bk + safe_margin)
                 step = max(-ms_k, min(ms_k, need - cur))
+
+        # Zero-reversal 3-frame QA chord cap (step=3): prevent single-frame +/-14px steps at k from pushing
+        # `(out[k] - out[k-3])/3` past 0.90 px/f opposite to `b[k] - b[k-3]`. Clamps strictly between 0 and step
+        # (NEVER reverses sign -> zero micro-reversals!).
+        if has_bk and k >= 3 and not np.isnan(b_clean[k - 3]) and abs(bk - cur) <= in_crop_brake:
+            d3 = (bk - float(b_clean[k - 3])) / 3.0
+            if abs(d3) > 2.5:
+                dv3 = (cur + step - out[k - 3]) / 3.0
+                if dv3 * d3 < 0.0 and abs(dv3) > 0.90:
+                    if step > 0.0:
+                        step = min(step, max(0.0, (out[k - 3] + 2.7) - cur))
+                    elif step < 0.0:
+                        step = max(step, min(0.0, (out[k - 3] - 2.7) - cur))
 
         cur = max(lo_c, min(hi_c, cur + step))
         out[k] = cur

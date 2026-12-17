@@ -1949,7 +1949,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
         except Exception:
             continue
 
-        rally_fls = []  # (t_start, t_end, x_span, travel)
+        rally_fls = []  # (t_start, t_end, x_span, travel, y_min)
         for fl in flights:
             pts_fl = fl.get('pts') or []
             if len(pts_fl) < 3:
@@ -1970,7 +1970,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             t1_f = bt0 + float(pts_fl[-1][0]) / bfps
             if t1_f < serve_t + 0.5 or t0_f > dead_t + 0.5:
                 continue
-            rally_fls.append((t0_f, t1_f, x_span, trv))
+            rally_fls.append((t0_f, t1_f, x_span, trv, min(ys)))
         if len(rally_fls) < 2:
             continue
 
@@ -2002,7 +2002,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
                             if team_map and p1 in team_map and p2 in team_map and team_map[p1] != team_map[p2]:
                                 continue
                             c1, c2 = pmap[p1], pmap[p2]
-                            if abs(c1[0] - c2[0]) <= 165.0 and abs(c1[1] - c2[1]) <= 120.0:
+                            if abs(c1[0] - c2[0]) <= 185.0 and abs(c1[1] - c2[1]) <= 135.0:
                                 is_close = True
                                 break
                         if is_close:
@@ -2011,8 +2011,12 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
                         if close_start is None:
                             close_start = t_b
                         elif (t_b - close_start) >= 0.35:
-                            # Confirm no cross-court rally flight occurs after this huddle
-                            after_rally = any(t0_f >= close_start and xs_f >= 120.0 and tr_f >= 150.0 for t0_f, _, xs_f, tr_f in rally_fls)
+                            # Only reject huddle if an actual net-crossing/far-court rally flight occurs WITHIN 2.0 s
+                            # (never let a near-court ball toss/bounce 5 s later masquerade as rally play!).
+                            after_rally = any(
+                                close_start <= t0_f <= close_start + 2.0 and y_min_f < 580.0 and tr_f >= 120.0
+                                for t0_f, _, _, tr_f, y_min_f in rally_fls
+                            )
                             if not after_rally:
                                 t_huddle = close_start
                                 break
@@ -2027,20 +2031,32 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             continue
         t_last_fl = max(fl[1] for fl in valid_fls)
 
+        # Also check last net-crossing/far-court flight: post-point carrying/tossing balls between near partners
+        # stays in the near court (y_min >= 580) for >= 3.5 s after the real rally ends!
+        far_fls = [fl for fl in valid_fls if fl[4] < 580.0]
+        t_last_far = max(fl[1] for fl in far_fls) if far_fls else t_last_fl
+
         reason = None
-        if t_huddle is not None and (dead_t - t_last_fl) >= 2.0:
+        t_ref = t_last_fl
+        if t_huddle is not None and (dead_t - t_last_fl) >= 1.8:
             reason = f'huddle@{t_huddle:.2f}'
+            t_ref = t_last_fl
         elif (dead_t - t_last_fl) >= 3.5:
             reason = f'ball_free_tail_{dead_t - t_last_fl:.1f}s'
+            t_ref = t_last_fl
+        elif far_fls and (dead_t - t_last_far) >= 4.5:
+            # >= 4.5 s with ZERO net-crossing/far-court flights (only near-court ball carrying/bouncing/tossing)
+            reason = f'near_only_tail_{dead_t - t_last_far:.1f}s'
+            t_ref = t_last_far
 
         if reason is not None:
-            new_last = round(max(serve_t + 1.0, t_last_fl), 2)
-            # Snap new_last to a recorded hit right before t_last_fl if one sits within 1.5 s
+            new_last = round(max(serve_t + 1.0, t_ref), 2)
+            # Snap new_last to a recorded hit right before t_ref if one sits within 1.5 s
             orig_hits = [float(h) for h in (p.get('hits') or []) if isinstance(h, (int, float))]
-            near_hits = [h for h in orig_hits if serve_t + 0.5 <= h <= t_last_fl + 0.35]
-            if near_hits and (t_last_fl - max(near_hits)) <= 1.5:
+            near_hits = [h for h in orig_hits if serve_t + 0.5 <= h <= t_ref + 0.35]
+            if near_hits and (t_ref - max(near_hits)) <= 1.5:
                 new_last = round(max(near_hits), 2)
-            new_dead = round(min(dead_t, max(new_last + 0.75, t_last_fl + 1.15)), 2)
+            new_dead = round(min(dead_t, max(new_last + 0.75, t_ref + 1.15)), 2)
             if t_huddle is not None:
                 new_dead = round(min(new_dead, t_huddle - 0.15), 2)
             if new_dead < dead_t - 1.5 and new_dead > serve_t + 2.0:
