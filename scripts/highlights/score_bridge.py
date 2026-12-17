@@ -1949,7 +1949,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
         except Exception:
             continue
 
-        rally_fls = []  # (t_start, t_end, x_span, travel, y_min)
+        rally_fls = []  # (t_start, t_end, x_span, travel, y_min, n_pts)
         for fl in flights:
             pts_fl = fl.get('pts') or []
             if len(pts_fl) < 3:
@@ -1970,7 +1970,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             t1_f = bt0 + float(pts_fl[-1][0]) / bfps
             if t1_f < serve_t + 0.5 or t0_f > dead_t + 0.5:
                 continue
-            rally_fls.append((t0_f, t1_f, x_span, trv, min(ys)))
+            rally_fls.append((t0_f, t1_f, x_span, trv, min(ys), len(pts_fl)))
         if len(rally_fls) < 2:
             continue
 
@@ -2016,7 +2016,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
                             # starts WITHIN 2.0 s (post-point near-court ball bounces/carries have x_span < 180 or happen 5s later).
                             after_rally = any(
                                 close_start <= t0_f <= close_start + 2.0 and xs_f >= 180.0 and tr_f >= 250.0
-                                for t0_f, _, xs_f, tr_f, _ in rally_fls
+                                for t0_f, _, xs_f, tr_f, _, _ in rally_fls
                             )
                             if not after_rally:
                                 t_huddle = close_start
@@ -2030,12 +2030,20 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
         valid_fls = [fl for fl in rally_fls if fl[0] < cutoff_t]
         if not valid_fls:
             continue
-        # When trimming at a celebration huddle, exclude slow post-bounce rolling/carrying flights that overlap the huddle
+        # When trimming at a celebration huddle, anchor on the last SUBSTANTIAL rally shot
+        # (x_span>=180, travel>=250, n>=5, starting >= 1.0 s before the huddle), excluding post-point
+        # bounces/rolling balls right before the high-five (e.g. c4 155.02-157.29)!
+        shot_fl = None
         if t_huddle is not None:
-            pre_huddle_fls = [fl for fl in valid_fls if fl[1] <= t_huddle - 0.35]
-            if pre_huddle_fls:
-                valid_fls = pre_huddle_fls
-        t_last_fl = max(fl[1] for fl in valid_fls)
+            big_shots = [fl for fl in valid_fls if fl[0] <= t_huddle - 1.0 and fl[2] >= 180.0 and fl[3] >= 250.0 and fl[5] >= 5]
+            if big_shots:
+                shot_fl = max(big_shots, key=lambda fl: fl[1])
+                t_last_fl = shot_fl[1]
+            else:
+                pre_huddle_fls = [fl for fl in valid_fls if fl[1] <= t_huddle - 0.35]
+                t_last_fl = max(fl[1] for fl in (pre_huddle_fls or valid_fls))
+        else:
+            t_last_fl = max(fl[1] for fl in valid_fls)
 
         reason = None
         t_ref = t_last_fl
@@ -2047,14 +2055,14 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             t_ref = t_last_fl
 
         if reason is not None:
-            new_last = round(max(serve_t + 1.0, t_ref), 2)
-            # Snap new_last to a recorded hit before the huddle/end (ignoring post-point high-five claps at t_huddle)
+            new_last = round(max(serve_t + 1.0, shot_fl[0] if shot_fl is not None else t_ref), 2)
+            # Snap new_last to a recorded hit right at the finishing shot launch (ignoring post-point bounce/clap hits)
             orig_hits = [float(h) for h in (p.get('hits') or []) if isinstance(h, (int, float))]
-            hit_hi = (t_huddle - 1.2) if t_huddle is not None else (t_ref + 0.35)
+            hit_hi = (shot_fl[0] + 0.35) if shot_fl is not None else ((t_huddle - 1.2) if t_huddle is not None else (t_ref + 0.35))
             near_hits = [h for h in orig_hits if serve_t + 0.5 <= h <= hit_hi]
             if near_hits and (t_ref - max(near_hits)) <= 2.2:
                 new_last = round(max(near_hits), 2)
-            new_dead = round(min(dead_t, max(new_last + 0.85, t_ref + 0.85)), 2)
+            new_dead = round(min(dead_t, max(new_last + 1.15, t_ref + 1.15)), 2)
             if t_huddle is not None:
                 new_dead = round(min(new_dead, t_huddle - 0.45), 2)
             if new_dead < dead_t - 1.5 and new_dead > serve_t + 2.0:
@@ -2332,14 +2340,13 @@ def select_v8f_replays(
                     if len(idxs) < 4:
                         pose_diag[str(pid)] = f'few_frames_{len(idxs)}'
                         continue
-                    # Sample every 2 frames (~0.07 s); prefer the LATEST genuine finishing swing (>= 0.085)
-                    # instead of an earlier pre-finish shot 1.3 s before contact!
+                    # Sample every 2 frames (~0.07 s); require >= 0.13 wrist speed (rejects walking at 0.085-0.115!)
                     samples_p = []
                     for ii in idxs[::2]:
                         tq = float(ts_p[ii])
                         ws_q, oh_q = _wrist_metrics(pid, tq)
                         samples_p.append((tq, ws_q, oh_q))
-                    qual_p = [s for s in samples_p if s[1] >= 0.085]
+                    qual_p = [s for s in samples_p if s[1] >= 0.13]
                     if qual_p:
                         best_tq, best_ws_p, best_oh_p = max(
                             qual_p,
@@ -2359,7 +2366,7 @@ def select_v8f_replays(
                         'win': [round(t_scan_lo, 2), round(t_scan_hi, 2)],
                         'peaks': [(round(s[0], 2), round(s[1], 3)) for s in top_peaks],
                     }
-                    if best_t_p is not None and best_ws_p >= 0.085 and win_ba is not None:
+                    if best_t_p is not None and best_ws_p >= 0.13 and win_ba is not None:
                         recency = 1.0 - min(1.0, abs(last_t - best_t_p) / max(float(max_finish_lag_s), 0.5))
                         sc = 1.8 + (1.0 if best_oh_p else 0.0) + recency + min(1.5, best_ws_p * 6.0)
                         cand = {

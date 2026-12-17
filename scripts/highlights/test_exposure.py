@@ -130,6 +130,8 @@ try:
         _fl4 = [
             {'pts': [[int(3.0 * 60) + k, 600.0 + 30.0 * k, 520.0 - 10.0 * k] for k in range(12)], 'travel': 360.0, 'body': 0.1},
             {'pts': [[int(9.5 * 60) + k, 320.0 + 25.0 * k, 440.0 - 15.0 * k] for k in range(14)], 'travel': 380.0, 'body': 0.1},
+            # Post-point short bounce before huddle (x_span=40 < 180) must NOT hijack new_last (AH85)!
+            {'pts': [[int(11.1 * 60) + k, 820.0 + 5.0 * k, 520.0 + 20.0 * k] for k in range(8)], 'travel': 170.0, 'body': 0.1},
             # Post-huddle near-court bounces/tosses (y_min=430, x_span=98 within 1.5s; horizontal toss 5s later) — ignored!
             {'pts': [[int(14.5 * 60) + k, 800.0 + 10.0 * k, 430.0 + 18.0 * k] for k in range(10)], 'travel': 210.0, 'body': 0.1},
             {'pts': [[int(18.0 * 60) + k, 668.0 - 34.0 * k, 492.0 - 5.0 * k] for k in range(11)], 'travel': 345.0, 'body': 0.1},
@@ -138,11 +140,14 @@ try:
         _pts_c4 = {
             'points': [{
                 'id': 'c4', 'start_t': 0.0, 'serve_t': 1.0, 'last_t': 17.8, 'dead_t': 18.6, 'end': 21.5,
-                'hits': [1.0, 3.0, 9.5, 13.5, 16.0, 18.0],
+                'hits': [1.0, 3.0, 9.5, 11.4, 13.5, 16.0, 18.0],
             }],
         }
         _tr_rep = sb.trim_dead_tail_from_ball_and_tracks(_pts_c4, _td, team_of={0: 0, 1: 0})
-        check(len(_tr_rep) == 1 and _pts_c4['points'][0]['dead_t'] <= 12.6, f'AH84 dead-tail trim failed: {_tr_rep} {_pts_c4}')
+        check(
+            len(_tr_rep) == 1 and _pts_c4['points'][0]['last_t'] == 9.5 and _pts_c4['points'][0]['dead_t'] <= 12.6,
+            f'AH85 dead-tail trim failed: {_tr_rep} {_pts_c4}',
+        )
 except ImportError:
     pass
 
