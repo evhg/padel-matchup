@@ -157,8 +157,9 @@ def clean_ball_track(
     ball_y=None,
     edge_y_lo=EDGE_Y_LO,
     edge_y_hi=EDGE_Y_HI,
+    max_tele_spd=3000.0,
 ):
-    """Clean a per-frame ball x array before offline pan planning (AH50/AH52/AH83).
+    """Clean a per-frame ball x array before offline pan planning (AH50/AH52/AH83/AH84).
 
       1. Drops points outside `[edge_lo, edge_hi]` (`[80, 1840]`) and, when `ball_y` is provided, outside
          `[edge_y_lo, edge_y_hi]` (`[40, 1040]` — removes bottom/top edge glitches like AH52 c5 y=1075).
@@ -166,7 +167,7 @@ def clean_ball_track(
       3. Drops short outlier runs (`< min_run` frames) that jump `> jump_px` (endpoint-to-endpoint) from a
          nearby sustained run (`>= min_run` frames within `1.0 s`), and drops shorter false clusters (`< 10`
          frames) separated from a longer neighbor by an impossible endpoint-to-endpoint teleport speed
-         (`> 3000 px/s` and `> 500 px` across `<= 0.45 s`).
+         (`> max_tele_spd` and `> 500 px` across `<= 0.45 s`).
     Pure.
     """
     b = np.asarray(ball, float).copy()
@@ -205,6 +206,7 @@ def clean_ball_track(
     fps_f = max(float(fps), 1.0)
     max_near = max(1, int(round(fps_f * 1.0)))
     max_tele = max(1, int(round(fps_f * 0.45)))
+    tele_lim = float(max_tele_spd)
     drop = [False] * len(runs)
     for idx, (a, e, s_x, t_x) in enumerate(runs):
         rlen = e - a
@@ -226,7 +228,7 @@ def clean_ball_track(
                 gap_f, ed = _edge_gap_dist(a, e, s_x, t_x, a2, e2, s2, t2)
                 if gap_f <= max_tele:
                     spd = ed / (gap_f / fps_f)
-                    if spd > 3000.0 and ed > 500.0:
+                    if spd > tele_lim and ed > 500.0:
                         drop[idx] = True
                         break
     for idx, (a, e, _, _) in enumerate(runs):
@@ -280,10 +282,10 @@ def bridge_ball(ball, fps=30.0, max_gap_s=GAP_BRIDGE_S, hold_s=HOLD_S):
 
 
 def active_player_x(track_frames, fps=30.0, far=None, w=W):
-    """Compute a motion-weighted player anchor `x` across ALL players (near and far), never biased by box height.
+    """Compute a zero-phase centered motion-weighted player anchor `x` across ALL players (near and far, AH84).
 
-    Uses the accepted v8c calm movement weighting (`1 + min(spd / 25, 4)`) with gentle court-center gravity so
-    stationary players never pull the camera into a corner and sudden tracker noise never yanks the frame. Pure.
+    Looks both backward and forward `0.35 s` so a wing striker setting up to hit is framed with zero causal lag,
+    and reduces far-player pull when a near player is actively moving. Pure.
     """
     far_set = set(far or ())
     n = len(track_frames)
@@ -310,7 +312,7 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
                 wall_seen[k] = (q, cx, cy)
             elif k in wall_seen:
                 del wall_seen[k]
-        # Keep a player who vanished against a side wall for up to 2.5 s so losing them never teleports to partner!
+        # Keep a player who vanished against a side wall for up to 0.8 s so losing them never teleports to partner!
         for k, (fq, gx, gy) in list(wall_seen.items()):
             if k not in cur:
                 if q - fq <= ghost_max:
@@ -321,24 +323,31 @@ def active_player_x(track_frames, fps=30.0, far=None, w=W):
             want[q] = last
             continue
         prev = pos[max(0, q - win)]
-        num = 0.0
-        den = 0.0
+        nxt = pos[min(n - 1, q + win)]
+        spds = {}
         max_spd = 0.0
+        max_near_spd = 0.0
         for k, (cx, cy) in cur.items():
-            base_w = 0.65 if k in far_set else 1.0
-            if k in prev:
-                px, py = prev[k]
-                spd = abs(cx - px) + 0.5 * abs(cy - py)
-            else:
-                spd = 0.0
+            s_b = (abs(cx - prev[k][0]) + 0.5 * abs(cy - prev[k][1])) if k in prev else 0.0
+            s_f = (abs(nxt[k][0] - cx) + 0.5 * abs(nxt[k][1] - cy)) if k in nxt else 0.0
+            s_c = (0.65 * (abs(nxt[k][0] - prev[k][0]) + 0.5 * abs(nxt[k][1] - prev[k][1]))) if (k in prev and k in nxt) else 0.0
+            spd = max(s_b, s_f, s_c)
+            spds[k] = spd
             if spd > max_spd:
                 max_spd = spd
-            mv_w = 1.0 + (min(spd / 18.0, 6.5) ** 1.5)
+            if k not in far_set and spd > max_near_spd:
+                max_near_spd = spd
+        num = 0.0
+        den = 0.0
+        for k, (cx, cy) in cur.items():
+            base_w = (0.35 if max_near_spd >= 35.0 else 0.65) if k in far_set else 1.0
+            spd = spds[k]
+            mv_w = 1.0 + (min(spd / 16.0, 7.5) ** 1.6)
             wt = base_w * mv_w
             num += cx * wt
             den += wt
         anchor = num / den if den > 0 else last
-        center_pull = 0.25 if max_spd < 30.0 else (0.02 if max_spd >= 55.0 else 0.08)
+        center_pull = 0.25 if max_spd < 30.0 else (0.01 if max_spd >= 45.0 else 0.08)
         last = (1.0 - center_pull) * anchor + center_pull * (float(w) / 2.0)
         want[q] = last
     return want
@@ -685,14 +694,16 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
             step = 0.0
 
-        # Containment guard: pull ball inside safe_margin (86px -> 6px headroom inside 80px QA gate),
-        # NEVER pulling opposite to a ball already returning inward, and ALWAYS obeying ms_k on edge serve locks!
+        # Containment guard: pull ball inside safe_margin (86px -> 6px headroom inside 80px QA gate);
+        # if the ball is actually outside/at the crop edge (> vw*0.5 - 12), recover it unless it is already
+        # flying rapidly inward (|db_fwd| > 12 px/f), fixing 4-52px edge-stuck streaks (c1/c3/c5)!
         if has_bk:
             nxt = cur + step
-            if bk - nxt > safe_margin and db_fwd[k] >= -1.5:
+            out_edge = float(vw) * 0.5 - 12.0
+            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - nxt > out_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
                 step = max(-ms_k, min(ms_k, need - cur))
-            elif nxt - bk > safe_margin and db_fwd[k] <= 1.5:
+            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (nxt - bk > out_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
                 step = max(-ms_k, min(ms_k, need - cur))
 
@@ -1097,9 +1108,9 @@ def window(
             mid = _smooth(mid, max(int(round(fps * 0.20)), 1))
         return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
-    # Preserve genuine deep corner digs [20, 1900] AND valid 3-5 frame Viterbi flights (min_run=3);
-    # 1-2 frame jump spikes and >3000 px/s teleports are still dropped!
-    b_clean = clean_ball_track(b_raw, fps=fps, min_run=3, edge_lo=20.0, edge_hi=1900.0)
+    # Preserve genuine deep corner digs [20, 1900] AND valid 2-9 frame cross-court Viterbi flights
+    # (ball_x already filters impossible 2-3pt jumps & body clutter; only drop 1f glitches & >4800 px/s teleports!).
+    b_clean = clean_ball_track(b_raw, fps=fps, min_run=2, max_tele_spd=4800.0, edge_lo=20.0, edge_hi=1900.0)
     mid = _offline_pan(
         base,
         b_clean,
