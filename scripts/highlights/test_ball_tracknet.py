@@ -209,6 +209,17 @@ tr_nb_boxes = [{0: [100, 700, 220, 950]} for _ in range(30)]
 fl_nb_box = ball_4k.filter_flights_against_boxes(fl_nb, tr_nb_boxes, 0.0, 0.0, fps=30.0, bfps=30.0)
 check(len(fl_nb_box) == 3, f'open-air neighbour_ok 2f burst or lob apex dropped by box filter: {fl_nb_box}')
 
+# 6h. AH78: 4-frame open-air glare flight with 2 strict + 2 loose peaks AND standalone 3-frame far-court 52 px volley survive
+glare_s = [[] for _ in range(20)]
+glare_l = [[] for _ in range(20)]
+for fi, x_g, y_g, is_s in ((0, 820, 360, True), (1, 855, 350, False), (2, 890, 345, False), (3, 925, 355, True)):
+    (glare_s if is_s else glare_l)[fi].append((float(x_g), float(y_g), 75.0 if is_s else 36.0, 8.0, 0.0))
+for fi, x_g, y_g in ((12, 1000, 410), (13, 1026, 405), (14, 1052, 402)):
+    glare_s[fi].append((float(x_g), float(y_g), 82.0, 8.0, 0.0))
+fl_gl = ball_tracknet.link_neural_flights(glare_s, glare_l, fps=30.0, max_gap=6)
+check(len(fl_gl) == 2 and fl_gl[0]['raw_n'] == 4 and fl_gl[1]['raw_n'] == 3, f'AH78 glare 2s+2l or 3f far volley dropped: {fl_gl}')
+check(len(ball_4k.filter_flights_against_boxes(fl_gl, tr_nb_boxes[:20], 0.0, 0.0, fps=30.0, bfps=30.0)) == 2, 'AH78 glare flights dropped by box filter')
+
 # 7. verify_sha256 validates integrity strictly (rejects None / short / mismatched hashes)
 with tempfile.NamedTemporaryFile(delete=False) as tf:
     tf.write(b'kicksmash-tracknet-test')
