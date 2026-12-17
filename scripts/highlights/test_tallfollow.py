@@ -422,6 +422,16 @@ b_side2[30:55] = np.linspace(1050.0, 1340.0, 25)
 b_side2[72:105] = np.linspace(1250.0, 620.0, 33)
 w_side2 = tf.window([960.0] * 160, b_side2, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(w_side2[64] + 810.0 >= 1680.0, f'AH81 0.55s sideline blind gap must push crop right edge >= 1680 for near-right hitter: crop=[{w_side2[64]:.0f},{w_side2[64]+810:.0f}]')
+# AH82 regression: ball_x() rejects physically impossible 2-point 4567 px/s far jump even when neighbour_ok=True (c3 01:26 fix)
+fl_bad2 = {'neighbour_ok': True, 'own': 2, 'body': 0.0, 'pts': [[10, 304.0, 465.0], [12, 551.0, 346.0]]}
+bx_bad2 = tf.ball_x([fl_bad2], 40, f0=0, fps=30.0, bfps=30.0)
+check(np.all(np.isnan(bx_bad2)), f'AH82 2-point 4567 px/s jump must be rejected by ball_x(): got {bx_bad2[~np.isnan(bx_bad2)]}')
+# AH82 regression: c0 edge server x=1817 with ball already flying left at serve_frame keeps >= 98px margin (ms_k fix!)
+b_c0_left = np.full(120, np.nan)
+b_c0_left[36:60] = np.linspace(1100.0, 500.0, 24)
+w_c0_edge_ms = tf.window([960.0] * 120, b_c0_left, fps=30.0, view=810, ball_first=True, serve_frame=36, serve_players_xy=p_c0_edge, ball_launch_xy=(1520.0, 720.0))
+min_m_edge = min((w_c0_edge_ms[0] + 810.0 - 1817.0), (w_c0_edge_ms[36] + 810.0 - 1817.0))
+check(min_m_edge >= 95.0, f'AH82 c0 edge server must keep >= 95px margin even when ball is far left at serve_frame: min={min_m_edge:.1f}')
 print('ok', CHECKS, 'checks')
 
 

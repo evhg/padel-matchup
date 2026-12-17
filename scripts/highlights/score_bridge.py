@@ -1907,6 +1907,163 @@ def _pick_winning_replay_candidates(candidates, team_of, max_replays=2):
     return chosen
 
 
+def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
+    """Trim overgrown post-point walking/celebration/ball-bouncing tails using 4K ball flights and player tracks (AH82).
+
+    Fixes clips whose initial `dead_t` / `hits` ran into post-point high-fives, walking, or next-serve ball
+    bounces (e.g. c4 running 8 s past the real finishing shot). General physics + track rules:
+      1. Sustained rally flights (`>= 3` pts, `travel >= 90 px`, `body <= 0.65`, excluding stationary vertical
+         near-baseline ball bounces `x_span < 45 and y_mean >= 650`).
+      2. Near-team celebration huddle / high-five: two same-team near players within `<= 165 px` horizontally
+         and `<= 120 px` vertically for `>= 0.35 s` after `serve_t + 3.0` with no cross-court rally flight after.
+      3. Long ball-free tail: `>= 3.5 s` with zero sustained rally flights before `dead_t`.
+    Returns a summary list of trimmed clips.
+    """
+    import numpy as np
+    pts_list = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
+    trimmed = []
+    team_map = {int(k): int(v) for k, v in (team_of or {}).items()}
+    for p in pts_list:
+        cid = str(p['id'])
+        serve_t = float(p.get('serve_t') or 0.0)
+        dead_t = float(p.get('dead_t') or p.get('last_t') or 0.0)
+        end_t = float(p.get('end') or (dead_t + 2.5))
+        if dead_t <= serve_t + 4.5:
+            continue
+
+        bf = None
+        for sub_b in ('ball3d', 'ball4k', 'ball'):
+            cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
+            if os.path.isfile(cand_b):
+                bf = cand_b
+                break
+        if not bf:
+            continue
+        try:
+            d = np.load(bf, allow_pickle=True)
+            fl_raw = d['flights']
+            fl_raw = fl_raw.item() if fl_raw.ndim == 0 else list(fl_raw)
+            flights = json.loads(fl_raw) if isinstance(fl_raw, str) else list(fl_raw)
+            bt0 = float(d['t0'])
+            bfps = float(d['fps']) if float(d['fps']) > 0 else 30.0
+        except Exception:
+            continue
+
+        rally_fls = []  # (t_start, t_end, x_span, travel)
+        for fl in flights:
+            pts_fl = fl.get('pts') or []
+            if len(pts_fl) < 3:
+                continue
+            xs = [float(q[1]) for q in pts_fl]
+            ys = [float(q[2]) for q in pts_fl]
+            x_span = max(xs) - min(xs)
+            y_span = max(ys) - min(ys)
+            trv = float(fl.get('travel') or 0.0) or math.hypot(x_span, y_span)
+            body = float(fl.get('body', 0.0) or 0.0)
+            if trv < 90.0 or body > 0.65:
+                continue
+            y_mean = sum(ys) / float(len(ys))
+            # Ignore stationary vertical ball bounces at the near baseline (getting ready for next serve)
+            if x_span < 45.0 and y_mean >= 650.0:
+                continue
+            t0_f = bt0 + float(pts_fl[0][0]) / bfps
+            t1_f = bt0 + float(pts_fl[-1][0]) / bfps
+            if t1_f < serve_t + 0.5 or t0_f > dead_t + 0.5:
+                continue
+            rally_fls.append((t0_f, t1_f, x_span, trv))
+        if len(rally_fls) < 2:
+            continue
+
+        # Detect near-team high-five / celebration huddle in tracks/cN.json
+        t_huddle = None
+        trf = p.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
+        if os.path.isfile(trf):
+            try:
+                tr = json.load(open(trf))
+                tr_t0 = float(tr.get('t0') or 0.0)
+                tr_fps = float(tr.get('fps') or 30000.0 / 1001.0)
+                far_set = set(int(k) for k in (tr.get('far') or []))
+                near_pids = [int(k) for k in (tr.get('players') or {}).keys() if k.isdigit() and int(k) not in far_set]
+                by_t = {}
+                for pid in near_pids:
+                    pl = (tr.get('players') or {}).get(str(pid)) or {}
+                    for fi, bx in zip(pl.get('f') or [], pl.get('box') or []):
+                        t_b = round(tr_t0 + float(fi) / tr_fps, 2)
+                        if serve_t + 3.0 <= t_b <= dead_t + 0.5:
+                            by_t.setdefault(t_b, {})[pid] = (0.5 * (float(bx[0]) + float(bx[2])), 0.5 * (float(bx[1]) + float(bx[3])))
+                close_start = None
+                for t_b in sorted(by_t.keys()):
+                    pmap = by_t[t_b]
+                    pids_now = sorted(pmap.keys())
+                    is_close = False
+                    for i_p in range(len(pids_now)):
+                        for j_p in range(i_p + 1, len(pids_now)):
+                            p1, p2 = pids_now[i_p], pids_now[j_p]
+                            if team_map and p1 in team_map and p2 in team_map and team_map[p1] != team_map[p2]:
+                                continue
+                            c1, c2 = pmap[p1], pmap[p2]
+                            if abs(c1[0] - c2[0]) <= 165.0 and abs(c1[1] - c2[1]) <= 120.0:
+                                is_close = True
+                                break
+                        if is_close:
+                            break
+                    if is_close:
+                        if close_start is None:
+                            close_start = t_b
+                        elif (t_b - close_start) >= 0.35:
+                            # Confirm no cross-court rally flight occurs after this huddle
+                            after_rally = any(t0_f >= close_start and xs_f >= 120.0 and tr_f >= 150.0 for t0_f, _, xs_f, tr_f in rally_fls)
+                            if not after_rally:
+                                t_huddle = close_start
+                                break
+                    else:
+                        close_start = None
+            except Exception:
+                t_huddle = None
+
+        cutoff_t = t_huddle if t_huddle is not None else dead_t + 0.5
+        valid_fls = [fl for fl in rally_fls if fl[0] < cutoff_t]
+        if not valid_fls:
+            continue
+        t_last_fl = max(fl[1] for fl in valid_fls)
+
+        reason = None
+        if t_huddle is not None and (dead_t - t_last_fl) >= 2.0:
+            reason = f'huddle@{t_huddle:.2f}'
+        elif (dead_t - t_last_fl) >= 3.5:
+            reason = f'ball_free_tail_{dead_t - t_last_fl:.1f}s'
+
+        if reason is not None:
+            new_last = round(max(serve_t + 1.0, t_last_fl), 2)
+            # Snap new_last to a recorded hit right before t_last_fl if one sits within 1.5 s
+            orig_hits = [float(h) for h in (p.get('hits') or []) if isinstance(h, (int, float))]
+            near_hits = [h for h in orig_hits if serve_t + 0.5 <= h <= t_last_fl + 0.35]
+            if near_hits and (t_last_fl - max(near_hits)) <= 1.5:
+                new_last = round(max(near_hits), 2)
+            new_dead = round(min(dead_t, max(new_last + 0.75, t_last_fl + 1.15)), 2)
+            if t_huddle is not None:
+                new_dead = round(min(new_dead, t_huddle - 0.15), 2)
+            if new_dead < dead_t - 1.5 and new_dead > serve_t + 2.0:
+                old_dead = dead_t
+                new_end = round(min(end_t, max(new_dead + 2.0, (t_huddle + 1.2) if t_huddle is not None else (new_dead + 2.2))), 2)
+                p['last_t'] = new_last
+                p['dead_t'] = new_dead
+                p['end'] = new_end
+                if orig_hits:
+                    kept_h = [round(h, 2) for h in orig_hits if h <= new_dead + 0.25]
+                    if kept_h:
+                        p['hits'] = kept_h
+                trimmed.append({
+                    'clip': cid,
+                    'reason': reason,
+                    'old_dead': round(old_dead, 2),
+                    'new_last': new_last,
+                    'new_dead': new_dead,
+                    'new_end': new_end,
+                })
+    return trimmed
+
+
 def select_v8f_replays(
     pts,
     match_dir,
