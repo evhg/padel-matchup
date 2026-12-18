@@ -732,6 +732,51 @@ check(
     f'AH105 server box [1750..1870] must get >=36px arm breathing room at +0.0s: VX0={vx_arm[0]:.1f} right={vx_arm[0]+920:.1f}',
 )
 
+# 17. Pan ease (owner review, 18 Dec 2026): no stop-go jolts. Every start, stop and turn is a ramp of
+# at most EASE_MAX_ACC px/f^2, the pre-serve hold stays exactly still, no new reversal, no higher peak speed,
+# at most EASE_MAX_PXF on >= 880 px crops, and no QA v2.2 twitch at a full-speed turn.
+def _revs(path, lo, thr=1.0):
+    cnt, last = 0, 0
+    for d in np.diff(np.asarray(path, float))[lo:]:
+        cd = 1 if d > thr else (-1 if d < -thr else 0)
+        if cd:
+            if last and cd != last:
+                cnt += 1
+            last = cd
+    return cnt
+
+
+c_step = np.concatenate([np.full(30, 1200.0), 1200.0 - 14.8 * np.arange(1, 41), np.full(60, 1200.0 - 14.8 * 40)])
+e_step = tf._ease_pan(c_step, lock=30, fps=30.0, view=920.0)
+acc_step = float(np.max(np.abs(np.diff(e_step, 2)[28:])))
+check(np.all(e_step[:30] == 1200.0), f'ease must keep the pre-serve hold exactly still: {e_step[:30]}')
+check(acc_step <= tf.EASE_MAX_ACC + 0.01, f'ease still->full-speed step must ramp (<= {tf.EASE_MAX_ACC} px/f^2): got {acc_step:.2f}')
+check(float(np.max(np.abs(np.diff(e_step)))) <= 14.8 + 1e-3, 'ease must not raise the peak pan speed')
+check(_revs(e_step, 29) == 0 and abs(e_step[-1] - c_step[-1]) < 1.0,
+      f'ease step must add no reversal and arrive where the plan stops: revs={_revs(e_step, 29)}, end={e_step[-1]:.1f}')
+sm_step = rq.check_pan_smoothness(list(e_step - 460.0), [None] * len(e_step), 30, len(e_step), fps=30.0, view=920.0)
+check(sm_step['max_accel_pxf2'] <= 2.35 and sm_step['jolt_frames'] == 0,
+      f'QA v2.2 must see <= 2.35 px/f^2 including the step out of the still hold: {sm_step}')
+c_turn = np.concatenate([np.full(20, 700.0), 700.0 + 14.8 * np.arange(1, 31), 700.0 + 14.8 * 30 - 14.8 * np.arange(1, 31), np.full(40, 700.0)])
+e_turn = tf._ease_pan(c_turn, lock=0, fps=30.0, view=920.0)
+acc_turn = float(np.max(np.abs(np.diff(e_turn, 2))))
+check(acc_turn <= tf.EASE_MAX_ACC + 0.01 and _revs(e_turn, 0) == _revs(c_turn, 0) == 1,
+      f'ease of a full-speed turn must stay one smooth reversal: acc={acc_turn:.2f}, revs={_revs(e_turn, 0)}')
+sm_turn = rq.check_pan_smoothness(list(e_turn - 460.0), [None] * len(e_turn), 0, len(e_turn), fps=30.0, view=920.0)
+sm_turn_raw = rq.check_pan_smoothness(list(c_turn - 460.0), [None] * len(c_turn), 0, len(c_turn), fps=30.0, view=920.0)
+check(sm_turn['max_accel_pxf2'] <= 2.35 and not sm_turn['twitches']
+      and sm_turn_raw['max_accel_pxf2'] > 2.5 and sm_turn_raw['twitches'],
+      f'QA v2.2 must flag the raw turn (jolt + twitch) and not the eased one: raw={sm_turn_raw} eased={sm_turn}')
+c_fast = np.concatenate([np.full(20, 600.0), 600.0 + 22.4 * np.arange(1, 21), np.full(40, 600.0 + 22.4 * 20)])
+e_fast = tf._ease_pan(c_fast, lock=0, fps=30.0, view=920.0)
+check(float(np.max(np.abs(np.diff(e_fast)))) <= tf.EASE_MAX_PXF + 1e-3,
+      f'ease must cap a 22.4 px/f plan at {tf.EASE_MAX_PXF} px/f on a 920 px crop')
+# End to end through window(): the AH52 whip and the AH53 cross-court serve (810 px) now pan without jolts
+for nm_e, w_e, lk_e in (('AH52 whip', w_w, 30), ('AH53 c4 serve', w_c4, 36)):
+    jump_e = float(np.max(np.abs(np.diff(w_e, 2)[lk_e - 2:])))
+    check(jump_e <= 2.5 and float(np.ptp(w_e[:lk_e])) == 0.0,
+          f'{nm_e} window must ease every corner (<= 2.5 px/f^2) and hold still before serve: jump={jump_e:.2f}')
+
 print('ok', CHECKS, 'checks')
 
 

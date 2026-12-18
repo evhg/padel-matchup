@@ -398,5 +398,28 @@ for dv in v_silk:
 r_silk = qa.check_pan_smoothness(vx_silk, [None] * len(vx_silk), 30, len(vx_silk), fps=30.0, view=920.0)
 check(r_silk['ok'] and r_silk['max_accel_pxf2'] <= 2.5 and r_silk['jolt_frames'] == 0 and not r_silk['twitches'], f'smooth C2 ease-in/out must pass QA v2.2: {r_silk}')
 
+# 27. Owner review 18 Dec 2026 (QA v2.2 keys): still -> 14.8 px/f in one frame fails; the same move with
+# 2.25 px/f^2 ramps passes; a 6 px/f left-right flick fails as a twitch.
+vel_jolt = [0.0] * 60 + [14.8] * 40 + [0.0] * 60
+vel_ease = [0.0] * 60 + [2.25 * k for k in range(1, 7)] + [14.8] * 30 + [2.25 * k for k in range(6, 0, -1)] + [0.0] * 60
+
+
+def _integrate(vel, x0=500.0):
+    out = [x0]
+    for d in vel:
+        out.append(out[-1] + d)
+    return out
+
+
+vx_jolt27 = _integrate(vel_jolt)
+vx_ease27 = _integrate(vel_ease)
+r_jolt27 = qa.check_pan_smoothness(vx_jolt27, [x + 460.0 for x in vx_jolt27], 30, len(vx_jolt27), fps=30.0, view=920.0)
+check(not r_jolt27['ok'] and r_jolt27['max_accel_pxf2'] >= 14.0 and r_jolt27['jolt_frames'] >= 2, r_jolt27)
+r_ease27 = qa.check_pan_smoothness(vx_ease27, [x + 460.0 for x in vx_ease27], 30, len(vx_ease27), fps=30.0, view=920.0)
+check(r_ease27['ok'] and r_ease27['max_accel_pxf2'] <= 2.35 and not r_ease27['twitches'], r_ease27)
+vx_flick27 = [500.0] * 40 + [506.0, 500.0] + [500.0] * 40
+r_flick27 = qa.check_pan_smoothness(vx_flick27, [960.0] * len(vx_flick27), 30, len(vx_flick27), fps=30.0, view=920.0)
+check(not r_flick27['ok'] and len(r_flick27['twitches']) == 1, r_flick27)
+
 print('ok', CHECKS, 'checks')
 
