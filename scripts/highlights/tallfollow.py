@@ -1417,16 +1417,17 @@ def _flatten_short_reversals(
     lo_c = float(vw) * 0.5
     hi_c = float(W) - float(vw) * 0.5
     safe_r = float(vw) * 0.5 - 30.0
+    in_r = float(vw) * 0.5 - 8.0
     fps_f = max(1.0, float(fps))
     max_dip_f = max(8, int(round(0.65 * fps_f)))
 
-    def _safe_span(seg_a, seg_b, cand_vals):
+    def _safe_span(seg_a, seg_b, cand_vals, ball_r=safe_r):
         for idx_s, k in enumerate(range(seg_a, seg_b + 1)):
             v = float(cand_vals[idx_s])
             if v < lo_c - 1e-6 or v > hi_c + 1e-6:
                 return False
             bk = float(b_clean[k])
-            if not np.isnan(bk) and abs(bk - v) > safe_r and abs(bk - float(arr[k])) <= safe_r:
+            if not np.isnan(bk) and abs(bk - v) > ball_r and abs(bk - float(arr[k])) <= ball_r:
                 return False
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
@@ -1439,6 +1440,7 @@ def _flatten_short_reversals(
         return True
 
     # Pass 1: remove short V-dips / Λ-bumps (<= 0.65s, <= 85px) anywhere in the rally (e.g. c1 f332-335 30px dip!)
+    # Uses in_r (ball >= 8px inside crop) so a 2-frame edge-glancing ball like c1 f334 (23px inside) never blocks flattening.
     for _it in range(8):
         _mp, _rps, _mr3, _bs, _moff, _nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
         if len(rfs) < 2:
@@ -1462,7 +1464,7 @@ def _flatten_short_reversals(
                 if (arr[q] - arr[a_k]) * dip_sgn <= 0.0:
                     break
             cand = np.linspace(float(arr[a_k]), float(arr[best_b]), best_b - a_k + 1)
-            if _safe_span(a_k, best_b, cand):
+            if _safe_span(a_k, best_b, cand, ball_r=in_r):
                 arr[a_k:best_b + 1] = cand
                 fixed = True
                 break
@@ -1540,6 +1542,7 @@ def _corridor_taut_pan(
     vw,
     max_step,
     fps=30.0,
+    dead_frame=None,
 ):
     """Minimum-reversal corridor taut-string + monotone PCHIP panner (v9.2).
 
@@ -1604,6 +1607,14 @@ def _corridor_taut_pan(
                 if near_same <= 1:
                     b_corr[k] = np.nan
 
+    # Active rally end (matches reel_qa dead_idx to the exact frame when dead_frame is given!)
+    last_obs_k = max([k for k in range(lk, n) if not np.isnan(b_corr[k])], default=lk)
+    last_hit_k = max([int(h[0]) for h in (hitter_anchors or []) if int(h[0]) < n], default=lk)
+    if dead_frame is not None:
+        active_end = min(n, max(lk + 10, int(dead_frame)))
+    else:
+        active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + 2))
+
     # 5-frame rolling median of `b_corr` (filters +/-60px frame-to-frame TrackNet jitter while keeping real flights exact!)
     b_med = np.asarray(b_corr, float).copy()
     for k in range(lk, n):
@@ -1612,6 +1623,17 @@ def _corridor_taut_pan(
         win_v = [float(b_corr[q]) for q in range(max(lk, k - 2), min(n, k + 3)) if not np.isnan(b_corr[q])]
         if len(win_v) >= 3:
             b_med[k] = float(np.median(win_v))
+
+    # Suppress dead-end tail ball reappearances after a >= 3-frame gap in the final 3 frames before dead_idx
+    # (e.g. c2 f688-689 dead ball reappearing 530px away 1 frame before dead_idx — chasing it adds a 22.4px/f whip
+    # without even reaching the ball before dead_idx!). Keep b_corr untouched for honest containment scoring.
+    t_lo = max(lk + 3, active_end - 3)
+    t_hi = min(n, active_end + 1)
+    for k_tail in range(t_lo, t_hi):
+        if not np.isnan(b_corr[k_tail]) and k_tail > last_hit_k + 3:
+            if all(np.isnan(b_corr[q]) for q in range(k_tail - 3, k_tail)):
+                b_med[k_tail:] = np.nan
+                break
 
     sub_n = n - lk
 
@@ -1657,7 +1679,7 @@ def _corridor_taut_pan(
         c60_r = 0.30 * float(vw)
         cur_o = max_o = 0
         tot = in_cnt = c60_cnt = 0
-        for k in range(lk, n):
+        for k in range(lk, active_end):
             bk = float(b_corr[k])
             if not np.isnan(bk):
                 tot += 1
@@ -1682,7 +1704,7 @@ def _corridor_taut_pan(
         miss = 0
         blind_miss = 0
         for hf, hcx, bx0, bx1, is_bl in hitter_anchors:
-            if not (lk <= int(hf) < n):
+            if not (lk <= int(hf) < active_end):
                 continue
             vxf = float(arr_c[int(hf)]) - half_v
             bw = max(1.0, float(bx1) - float(bx0))
@@ -1726,11 +1748,6 @@ def _corridor_taut_pan(
         bool(vw <= 960.0 and (float(fused[k]) <= 400.0 or float(fused[k]) >= 1520.0))
         for k in range(n)
     ]
-
-    # Active rally end (matches reel_qa dead_idx without +0.5s flat-tail dilution!)
-    last_obs_k = max([k for k in range(lk, n) if not np.isnan(b_corr[k])], default=lk)
-    last_hit_k = max([int(h[0]) for h in (hitter_anchors or []) if int(h[0]) < n], default=lk)
-    active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + 2))
 
     def _solve_and_brake(tube_arr, lo_h, hi_h, brake_margin=82.0, ms_plan_arg=None):
         lo_s = list(lo_h)
@@ -1822,7 +1839,7 @@ def _corridor_taut_pan(
     def _score_cand(arr_c):
         mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f, end_k=active_end)
         biv, mo_str, c60 = _containment_stats(arr_c)
-        opp_r = opposite_dir_rate(arr_c - 0.5 * float(vw), b_corr, lock=lk)
+        opp_r = opposite_dir_rate((arr_c - 0.5 * float(vw))[:active_end], b_corr[:active_end], lock=lk)
         h_miss, h_bl = _hitter_misses(arr_c)
         # Tier 1: hard QA bar violations ALWAYS dominate soft polish preferences
         hard_v = (
@@ -1895,11 +1912,12 @@ def _corridor_taut_pan(
             rad_c = max(best_rad, calm_off) if (widen_rad and (mp > 3.95 or mr3 > 2 or rps > 0.42)) else min(best_rad, calm_off)
             c_calm = _solve_and_brake([rad_c] * sub_n, lo_h_c, hi_h_c, brake_margin=calm_m, ms_plan_arg=ms_try)
             key_c, _vc, st_c = _score_cand(c_calm)
-            obs_m = [k for k in range(lk, n) if not np.isnan(b_med[k])]
+            obs_m = [k for k in range(lk, active_end) if not np.isnan(b_med[k])]
             m80_c = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_calm[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
             ok_calm = (
                 m80_c >= 0.87 and st_c[7] >= 0.95 and st_c[8] <= max(2, base_mo)
                 and st_c[9] >= min(c60_floor, base_c60)
+                and st_c[11] <= base_hm and st_c[12] <= base_hbl
                 and (key_c < best_key or (vw < 880.0 and st_c[0] < mp - 0.04 and st_c[2] <= max(2, mr3) and st_c[1] <= max(0.43, rps)))
             )
             if ok_calm:
@@ -1961,7 +1979,7 @@ def _corridor_taut_pan(
                 continue
             c_loc = _solve_and_brake(tube_loc, lo_h_loc, hi_h_loc, brake_margin=26.0)
             key2, _v2, st2 = _score_cand(c_loc)
-            obs_m = [k for k in range(lk, n) if not np.isnan(b_med[k])]
+            obs_m = [k for k in range(lk, active_end) if not np.isnan(b_med[k])]
             m80_2 = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_loc[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
             if m80_2 >= 0.87 and st2[7] >= min(0.955, base_biv - 0.005) and st2[8] <= max(2, base_mo) and st2[9] >= min(c60_floor, base_c60 - 0.01) and key2 < best_key:
                 best_key = key2
@@ -2525,6 +2543,7 @@ def _offline_pan(
     serving_team=None,
     team_of=None,
     ball_x_raw=None,
+    dead_frame=None,
 ):
     """Minimum-reversal corridor taut-string + monotone PCHIP cinema panner (v9.2).
 
@@ -2625,6 +2644,7 @@ def _offline_pan(
         vw=vw,
         max_step=max_step,
         fps=fps_f,
+        dead_frame=dead_frame,
     )
     return np.clip(c, lo_c, hi_c)
 
@@ -2647,6 +2667,7 @@ def window(
     wrist_by_hit=None,
     serving_team=None,
     team_of=None,
+    dead_frame=None,
 ):
     """The left edge of the window for each frame.
 
@@ -2713,6 +2734,7 @@ def window(
         serving_team=serving_team,
         team_of=team_of,
         ball_x_raw=b_raw,
+        dead_frame=dead_frame,
     )
     return np.clip(mid - vw / 2.0, 0.0, W - vw)
 

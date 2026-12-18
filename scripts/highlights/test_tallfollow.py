@@ -667,27 +667,43 @@ srv_c0f = rq.check_server_framing(
 check(srv_c0f['ok'] and srv_c0f['min_body_frac'] >= 0.98 and vx_c0f[0] >= 999.0,
       f'AH93 c0 follow-through server lean must lock VX=1000: {srv_c0f} VX0={vx_c0f[0]:.1f}')
 
-# 13. AH94 c1+c3 repro: 4-frame 30px V-dip and shallow 50px burst turn are cleanly flattened by _flatten_short_reversals
+# 13. AH94-AH96 c1 repro: 4-frame 30px V-dip with edge-glancing balls (791, 782 = 23px inside flattened crop) + already-out glitch (643)
 c_dip = np.array(
     [1186.0] * 10 + [1195.0, 1205.0, 1210.0] + [1219.0] * 4 + [1209.0, 1200.0, 1190.0, 1200.0, 1209.0, 1219.0, 1228.0] + [1237.0] * 20,
     float,
 )
 b_dip = np.full(len(c_dip), 1200.0)
-b_dip[19] = 643.0  # AH95 c1 f335 unreachable glitch ball already outside dipped crop!
+b_dip[16] = 915.0  # f332
+b_dip[17] = 791.0  # f333 (32px inside flattened crop [759..1679])
+b_dip[18] = 782.0  # f334 (23px inside flattened crop [759..1679] — rejected by 30px safe_r before AH97!)
+b_dip[19] = 643.0  # f335 unreachable glitch ball already outside dipped crop!
+b_dip[20:24] = np.nan
 c_dip_cl = tf._flatten_short_reversals(c_dip, b_dip, 0, len(c_dip), vw=920.0, fps=30.0)
-sm_dip = rq.check_pan_smoothness(c_dip_cl - 460.0, [float(x) for x in b_dip], 0, len(c_dip), fps=30.0, view=920.0)
-check(sm_dip['max_rev_3s'] == 0, f'AH95 4-frame 30px V-dip with already-out glitch ball must flatten to 0 reversals: {sm_dip}')
+sm_dip = rq.check_pan_smoothness(c_dip_cl - 460.0, [None if np.isnan(x) else float(x) for x in b_dip], 0, len(c_dip), fps=30.0, view=920.0)
+check(sm_dip['max_rev_3s'] == 0, f'AH96 c1 4-frame 30px V-dip with 23px-inside ball + glitch must flatten to 0 reversals: {sm_dip}')
 
 # 14. AH94 c2 repro: long flat post-dead tail must NOT mask restless active-rally mean speed (> 5.0 px/f)
 n_dt = 660
 b_dt = np.full(n_dt, np.nan)
-segs_dt = [(30, 1480), (110, 480), (195, 1460), (285, 500), (375, 1420), (460, 560)]
+segs_dt = [(30, 1480), (110, 480), (195, 1460), (285, 500), (375, 1420), (454, 480)]
 for (f0, x0), (f1, x1) in zip(segs_dt[:-1], segs_dt[1:]):
     b_dt[f0:f1] = np.linspace(x0, x1, f1 - f0)
 # 200 frames (6.7s) of flat post-dead tail [460..660]
-vx_dt = tf.window([960.0] * n_dt, b_dt, fps=30.0, view=920, ball_first=True, serve_frame=30)
+vx_dt = tf.window([960.0] * n_dt, b_dt, fps=30.0, view=920, ball_first=True, serve_frame=30, dead_frame=460)
 sm_dt = rq.check_pan_smoothness(vx_dt, [None if np.isnan(x) else float(x) for x in b_dt], 30, 460, fps=30.0, view=920.0)
 check(sm_dt['mean_pxf'] <= 5.0 and sm_dt['max_rev_3s'] <= 2, f'AH94 active-rally speed must stay <=5.0 despite long dead tail: {sm_dt}')
+
+# 15. AH96 c2 repro: dead-end out-of-crop ball reappearance 1 frame before dead_frame after a >=3-frame gap must NOT whip +22.4 px/f
+b_tail = b_dt.copy()
+b_tail[454:459] = np.nan
+b_tail[459] = 1052.0  # f = dead_frame - 1 (reappears out-of-crop after 5-frame gap)
+b_tail[460] = 1047.0  # f = dead_frame
+b_tail[475:515] = 1120.0  # post-dead rolling ball after dead_frame
+vx_tail = tf.window([960.0] * n_dt, b_tail, fps=30.0, view=920, ball_first=True, serve_frame=30, dead_frame=460)
+tail_dx = abs(float(vx_tail[459]) - float(vx_tail[458]))
+sm_tail = rq.check_pan_smoothness(vx_tail, [None if np.isnan(x) else float(x) for x in b_tail], 30, 460, fps=30.0, view=920.0)
+check(tail_dx < 5.0 and sm_tail['mean_pxf'] <= 5.0,
+      f'AH96 c2 dead-end reappearance 1f before dead_frame must not whip (+22.4): tail_dx={tail_dx:.1f} sm={sm_tail}')
 
 print('ok', CHECKS, 'checks')
 
