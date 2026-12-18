@@ -983,31 +983,49 @@ def check_hitter_in_frame(
         if not f_boxes:
             continue
         # Identify the active striker independently of vx:
-        # 1) strongest wrist swing at hit_frame (>= 0.08 and >= 1.35x runner-up),
-        # 2) else closest tracked player to observed ball_x near hit_frame.
+        # 1) Check observed ball_x near hit_frame (±4f first, else ±9f). When the ball is visible,
+        #    only players physically within racket reach (box edge <= 280 px of ball_x) can be the striker!
+        # 2) Strongest wrist swing among eligible candidates, else closest tracked player to observed ball_x.
         striker_pid = None
         how = None
+        b_med = None
+        if bx_l:
+            b_near = [float(bx_l[k]) for k in range(max(lo, hf_raw - 4), min(len(bx_l), hf_raw + 5)) if _is_num(bx_l[k])]
+            if not b_near:
+                b_near = [float(bx_l[k]) for k in range(max(lo, hf_raw - 9), min(len(bx_l), hf_raw + 10)) if _is_num(bx_l[k])]
+            if b_near:
+                b_med = _median(b_near)
+
+        def _box_ball_dist(pid_k):
+            bx_k = f_boxes.get(pid_k) if pid_k in f_boxes else f_boxes.get(str(pid_k))
+            if bx_k is None or len(bx_k) < 4 or b_med is None:
+                return 0.0
+            return max(0.0, float(bx_k[0]) - b_med, b_med - float(bx_k[2]))
+
         ws_map = wbh.get(hf_raw) or {}
-        ws_items = [(int(pid), float(ws)) for pid, ws in ws_map.items() if pid in f_boxes or str(pid) in f_boxes]
+        ws_items = [
+            (int(pid), float(ws))
+            for pid, ws in ws_map.items()
+            if (pid in f_boxes or str(pid) in f_boxes) and (b_med is None or _box_ball_dist(int(pid)) <= 280.0)
+        ]
         if ws_items:
             ws_items.sort(key=lambda it: it[1], reverse=True)
             top_pid, top_ws = ws_items[0]
             sec_ws = ws_items[1][1] if len(ws_items) > 1 else 0.0
-            if top_ws >= 0.085 and (len(ws_items) == 1 or top_ws >= 1.30 * max(sec_ws, 0.01)):
+            min_ws = 0.085 if b_med is not None else 0.095
+            min_ratio = 1.30 if b_med is not None else 1.35
+            if top_ws >= min_ws and (len(ws_items) == 1 or top_ws >= min_ratio * max(sec_ws, 0.01)):
                 striker_pid = top_pid
                 how = 'wrist'
-        if striker_pid is None and bx_l:
-            b_near = [float(bx_l[k]) for k in range(max(lo, hf_raw - 3), min(len(bx_l), hf_raw + 4)) if _is_num(bx_l[k])]
-            if b_near:
-                b_med = _median(b_near)
-                best_p = min(
-                    f_boxes.items(),
-                    key=lambda kv: abs(0.5 * (float(kv[1][0]) + float(kv[1][2])) - b_med),
-                )
-                cx_p = 0.5 * (float(best_p[1][0]) + float(best_p[1][2]))
-                if abs(cx_p - b_med) <= 280.0:
-                    striker_pid = int(best_p[0])
-                    how = 'ball_near'
+        if striker_pid is None and b_med is not None:
+            best_p = min(
+                f_boxes.items(),
+                key=lambda kv: max(0.0, float(kv[1][0]) - b_med, b_med - float(kv[1][2])) + 0.1 * abs(0.5 * (float(kv[1][0]) + float(kv[1][2])) - b_med),
+            )
+            b_dist = max(0.0, float(best_p[1][0]) - b_med, b_med - float(best_p[1][2]))
+            if b_dist <= 260.0:
+                striker_pid = int(best_p[0])
+                how = 'ball_near'
         if striker_pid is None:
             continue
 
@@ -1791,7 +1809,8 @@ def _wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
                 ok_w = kp_p[:, w_idx, 2] > 0.3
                 if int(ok_w.sum()) >= 3:
                     dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
-                    ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
+                    sust = float(np.max(np.minimum(dw[:-1], dw[1:]))) if len(dw) >= 2 else float(dw[0])
+                    ws_p = max(ws_p, sust / max(hgt_p, 1.0))
             per_p[pid_i] = round(ws_p, 3)
         if per_p:
             out[hf] = per_p
