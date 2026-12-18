@@ -2019,7 +2019,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
             serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
             hits_frames=hits_f or None, track_frames=frames_tr,
             wrist_by_hit=wrist_hits, serving_team=srv_team,
-            team_of=team_of,
+            team_of=team_of, dead_frame=dead_f,
         )
         vx = [float(x) for x in vx_arr]
         cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)

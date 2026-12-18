@@ -351,13 +351,15 @@ elif seg['kind'] == 'clip':
         team_of_map = {i: int(v) for i, v in enumerate(seg_team)} if isinstance(seg_team, list) else (
             {int(k): int(v) for k, v in seg_team.items()} if isinstance(seg_team, dict) else None
         )
+        dead_t_seg = seg.get('dead') if seg.get('dead') is not None else seg.get('dead_t')
+        dead_f = min(nf, max((srv_f or 0) + 1, int(round((float(dead_t_seg) - t0) * FPS)))) if dead_t_seg is not None else None
         follow = tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
             serve_frame=srv_f, serve_players=srv_players,
             serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
             hits_frames=hits_f or None, track_frames=frames_tr,
             wrist_by_hit=wrist_hits, serving_team=seg.get('serving_team'),
-            team_of=team_of_map,
+            team_of=team_of_map, dead_frame=dead_f,
         )
         sp_str = [(int(round(p['x'])), int(round(p['y'])), 'F' if p['far'] else 'N') for p in sorted(srv_players_xy, key=lambda q: q['x'])]
         first_b = None
