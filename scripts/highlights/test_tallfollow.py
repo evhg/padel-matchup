@@ -678,9 +678,10 @@ b_dip[17] = 791.0  # f333 (32px inside flattened crop [759..1679])
 b_dip[18] = 782.0  # f334 (23px inside flattened crop [759..1679] — rejected by 30px safe_r before AH97!)
 b_dip[19] = 643.0  # f335 unreachable glitch ball already outside dipped crop!
 b_dip[20:24] = np.nan
-c_dip_cl = tf._flatten_short_reversals(c_dip, b_dip, 0, len(c_dip), vw=920.0, fps=30.0)
+hb_dip = {q: (1270.0, 1460.0) for q in range(20, 25)}  # AH97 c1 f336-340 hitter_bounds already outside input path!
+c_dip_cl = tf._flatten_short_reversals(c_dip, b_dip, 0, len(c_dip), vw=920.0, fps=30.0, hitter_bounds=hb_dip)
 sm_dip = rq.check_pan_smoothness(c_dip_cl - 460.0, [None if np.isnan(x) else float(x) for x in b_dip], 0, len(c_dip), fps=30.0, view=920.0)
-check(sm_dip['max_rev_3s'] == 0, f'AH96 c1 4-frame 30px V-dip with 23px-inside ball + glitch must flatten to 0 reversals: {sm_dip}')
+check(sm_dip['max_rev_3s'] == 0, f'AH97 c1 4-frame 30px V-dip with 23px-inside ball + glitch + already-out hitter_bounds must flatten to 0 reversals: {sm_dip}')
 
 # 14. AH94 c2 repro: long flat post-dead tail must NOT mask restless active-rally mean speed (> 5.0 px/f)
 n_dt = 660

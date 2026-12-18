@@ -1426,16 +1426,21 @@ def _flatten_short_reversals(
             v = float(cand_vals[idx_s])
             if v < lo_c - 1e-6 or v > hi_c + 1e-6:
                 return False
+            orig_k = float(arr[k])
             bk = float(b_clean[k])
-            if not np.isnan(bk) and abs(bk - v) > ball_r and abs(bk - float(arr[k])) <= ball_r:
+            if not np.isnan(bk) and abs(bk - v) > ball_r and abs(bk - orig_k) <= ball_r:
                 return False
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
-                if v < slo - 1.0 or v > shi + 1.0:
+                v_viol = max(0.0, slo - v, v - shi)
+                o_viol = max(0.0, slo - orig_k, orig_k - shi)
+                if v_viol > max(1.0, o_viol + 0.5):
                     return False
             if hitter_bounds and k in hitter_bounds:
                 hlo, hhi = hitter_bounds[k]
-                if v < hlo - 2.0 or v > hhi + 2.0:
+                v_viol = max(0.0, hlo - v, v - hhi)
+                o_viol = max(0.0, hlo - orig_k, orig_k - hhi)
+                if v_viol > max(2.0, o_viol + 0.5):
                     return False
         return True
 
