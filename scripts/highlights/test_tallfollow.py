@@ -537,6 +537,59 @@ tr_unlab = {
 fr_u = tf.track_frames_with_unlabelled(tr_unlab, off=0, nf=11)
 check(1 in fr_u[5] and -1 in fr_u[5] and abs(fr_u[5][-1][0] - 1210.0) < 1e-6, f'unlabelled tracklets merge failed: {fr_u[5]}')
 
+# 6. AH90 c0 repro: server stepping right to x1=1920 during pre-serve lock [0..lock] stays 100% unclipped (VX=1000)
+n_c0_step = 150
+b_c0_step = np.full(n_c0_step, np.nan)
+b_c0_step[42:80] = np.linspace(1000.0, 420.0, 38)
+tr_c0_step = [{2: [1750.0, 580.0, 1884.0, 940.0], 0: [590.0, 560.0, 690.0, 920.0]} for _ in range(n_c0_step)]
+for k in range(30, 46):
+    tr_c0_step[k][2] = [1800.0, 580.0, 1920.0, 940.0]  # server leans to right edge at +1.3s
+srv_xy_c0s = [
+    {'id': 2, 'x': 1817.0, 'y': 760.0, 'far': False, 'wrist_spd': 0.14, 'box': [1750.0, 580.0, 1884.0, 940.0]},
+    {'id': 0, 'x': 640.0, 'y': 740.0, 'far': False, 'wrist_spd': 0.01, 'box': [590.0, 560.0, 690.0, 920.0]},
+]
+vx_c0s = tf.window(
+    [960.0] * n_c0_step, b_c0_step, fps=30.0, view=920, ball_first=True,
+    serve_frame=39, serve_players_xy=srv_xy_c0s, track_frames=tr_c0_step, serving_team=1, team_of={0: 0, 2: 1},
+)
+srv_c0s = rq.check_server_framing(
+    vx_c0s, 39, srv_xy_c0s, serving_team=1, team_of={0: 0, 2: 1},
+    track_frames=tr_c0_step, view=920.0, fps=30.0, first_ball_x=1000.0,
+)
+check(srv_c0s['ok'] and srv_c0s['min_body_frac'] >= 0.98, f'AH90 c0 +1.3s server-step must stay unclipped: {srv_c0s}')
+
+# 7. AH90 c2/c4 repro: blind-gap right-side striker at x=[1544, 1881] framed >=88% with zero wrong-side misses
+n_c4h = 240
+b_c4h = np.full(n_c4h, np.nan)
+b_c4h[30:70] = np.linspace(620.0, 880.0, 40)
+b_c4h[160:210] = np.linspace(920.0, 680.0, 50)
+tr_c4h = [{2: [1544.0, 560.0, 1881.0, 960.0], 0: [520.0, 560.0, 680.0, 940.0]} for _ in range(n_c4h)]
+hits_c4h = [115]
+wbh_c4h = {115: {2: 0.25, 0: 0.02}}
+vx_c4h = tf.window(
+    [760.0] * n_c4h, b_c4h, fps=30.0, view=920, ball_first=True,
+    serve_frame=30, hits_frames=hits_c4h, track_frames=tr_c4h, wrist_by_hit=wbh_c4h,
+)
+hc_c4h = rq.check_hitter_in_frame(
+    vx_c4h, hits_c4h, tr_c4h, wrist_by_hit=wbh_c4h,
+    ball_x=[None if np.isnan(x) else float(x) for x in b_c4h], serve_idx=30, dead_idx=220, fps=30.0, view=920.0,
+)
+check(hc_c4h['ok'] and hc_c4h['framed_rate'] == 1.0 and not hc_c4h['blind_wrong_side'], f'AH90 c4 blind-gap hitter failed: {hc_c4h}')
+
+# 8. AH90 c1/c3 repro: 920px rapid cross-court noisy rally clears rev<=0.45/s, max_rev_3s<=2, max_pxf<24, 0 overshoots, opp<=10%
+n_c1r = 540
+b_c1r = np.full(n_c1r, np.nan)
+segs_c1 = [(30, 800), (75, 1380), (115, 620), (160, 1460), (205, 520), (255, 1320), (305, 480), (360, 1420), (420, 660), (490, 1180)]
+for (f0, x0), (f1, x1) in zip(segs_c1[:-1], segs_c1[1:]):
+    b_c1r[f0:f1] = np.linspace(x0, x1, f1 - f0)
+    for kj in range(f0, f1):
+        jit = 14.0 * np.sin(kj * 1.7) + (45.0 if kj % 19 == 0 else (-45.0 if kj % 23 == 0 else 0.0))
+        b_c1r[kj] = float(np.clip(b_c1r[kj] + jit, 80.0, 1840.0))
+vx_c1r = tf.window([960.0] * n_c1r, b_c1r, fps=30.0, view=920, ball_first=True, serve_frame=30)
+sm_c1r = rq.check_pan_smoothness(vx_c1r, [None if np.isnan(x) else float(x) for x in b_c1r], 30, 500, fps=30.0, view=920.0)
+ct_c1r = rq.check_ball_containment(vx_c1r, [None if np.isnan(x) else float(x) for x in b_c1r], 30, 500, fps=30.0, view=920.0)
+check(sm_c1r['ok'] and ct_c1r['ok'], f'AH90 c1/c3 920px corridor smoothness/containment failed: sm={sm_c1r} ct={ct_c1r}')
+
 print('ok', CHECKS, 'checks')
 
 

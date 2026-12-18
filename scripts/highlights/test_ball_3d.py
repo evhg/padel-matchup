@@ -198,4 +198,16 @@ res_ext = b3.solve_clip_3d(cam_true, [fl_single], bt0=1.0, bfps=60.0, clip_len_s
 check(res_ext['metrics']['coverage_3d'] >= res_ext['metrics']['coverage_2d'] + 0.12 and res_ext['metrics']['bridges'] >= 1,
       f'3D arc edge propagation must lift coverage_3d >= +12%: {res_ext["metrics"]}')
 
+# 16. Unlabelled far tracklets are expanded and false body-clutter 2D flights inside them are dropped
+tr_u = {
+    't0': 0.0, 'fps': 30.0,
+    'players': {'1': {'f': [0, 20], 'box': [[200, 500, 320, 900], [200, 500, 320, 900]]}},
+    'unlabelled': [{'id': -1, 'zone': 'far', 'f': [0, 20], 'box': [[760, 420, 825, 550], [760, 420, 825, 550]]}],
+}
+exp_u = b3._expand_track_frames(tr_u)
+check(len(exp_u) == 21 and -1 in exp_u[10] and abs(exp_u[10][-1][0] - 760.0) < 1e-6, f'unlabelled expand failed: {exp_u[10]}')
+fl_body_u = {'pts': [[k, 790.0 + (k % 3) * 4.0, 480.0, 4, 30] for k in range(10, 24)]}
+res_u = b3.solve_clip_3d(cam_true, [fl_body_u], bt0=0.0, bfps=60.0, track_frames=exp_u, track_t0=0.0, track_fps=30.0)
+check(len(res_u['flights_out']) == 0, f'false body flight inside unlabelled player must be dropped: {res_u["flights_out"]}')
+
 print(f'ok {CHECKS} checks')

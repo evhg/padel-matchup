@@ -123,7 +123,9 @@ def check_ball_containment(
     max_corner_drift=250.0,
 ):
     """Check ball containment, centering, opposite-direction pan, and corner-abandonment across a rally. Pure."""
-    n = min(len(vx or []), len(ball_x or []))
+    vx_l = [] if vx is None else vx
+    bx_l = [] if ball_x is None else ball_x
+    n = min(len(vx_l), len(bx_l))
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx)))
     vw = float(view)
