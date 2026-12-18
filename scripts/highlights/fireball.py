@@ -1,0 +1,355 @@
+"""The ball on fire: a broadcast "fireball" drawn over the real ball path (FIRE_BALL=1 in render.py).
+
+Two parts:
+  1. `fire_trail(...)`: which recent ball points may carry the fire at a moment. Only real observed points of a ball
+     flight (never a physics bridge `b3d_bridge`, never a gap fill), the newest at most ~2 source frames old, at most
+     `tail_s` of tail, broken at a teleport (> 250 px for one source frame), away from the frame edges, and not a
+     slow "ball" on a player or a tail that lies on one player (a hand, a wrist, a leg). A wrong fire on a head or
+     the net is worse than a missing one.
+  2. `draw_fireball(frame, trail_xy, scale, seed)`: the look. A white-yellow hot core at the ball, an orange-to-red
+     flame tail along the path that tapers and fades, a dark smoke wisp at the far end, a soft additive glow and a
+     few embers. All work happens in a small ROI around the trail (never the whole frame). The flicker comes from
+     `seed` only, so the same seed gives the same pixels (seed it with `seed_of(t)` of the frame time).
+
+Pure numpy + cv2. `draw_fireball` changes `frame` in place inside the ROI and returns it.
+"""
+import math
+
+import cv2
+import numpy as np
+
+# The same edge limits as tallfollow.clean_ball_track (frame-edge false detections on glass, benches, the bottom edge).
+EDGE_LO, EDGE_HI = 80.0, 1840.0
+EDGE_Y_LO, EDGE_Y_HI = 40.0, 1040.0
+JUMP_PX = 250.0          # a step longer than this for one source frame is a teleport: the tail breaks there
+FILL_SIZE = 4.0          # ball_4k / ball_tracknet write size 4.0 on the points they fill between detections
+MIN_OBS = 5              # a flight needs this many observed points before it can burn
+MIN_TRAVEL = 40.0        # ... and this much travel (source px)
+MAX_BODY = 0.5           # ... and at most this share of its points inside player boxes (unverified flights)
+MIN_PATH = 10.0          # the tail must move at least this far (source px): a still "ball" is a light or a head
+HEAD_SLOW = 8.0          # px per source frame: slower than this inside a player box = no fire (a hand, a head)
+BODY_SHARE = 0.75        # a tail with this share of its points inside the same player box is a body part, not a ball
+TURN_DEG = 75.0          # the tail breaks where the path turns more than this (a bounce): no V-shaped flame
+
+
+def depth_scale(v):
+    """How big the flame is for a flight whose lowest point on screen is source row `v` (1080 px). A flight that
+    stays in the far half (it bounces and is hit there) is far from the camera; a flight that comes down near the
+    camera is close. The row of the ball itself is no cue: a lob near the camera is high in the picture.
+    0.7 for a far flight (row ~350) to 1.15 for one that reaches row ~950."""
+    return float(np.clip(0.7 + 0.45 * (float(v) - 350.0) / 600.0, 0.7, 1.15))
+
+
+def seed_of(t):
+    """A deterministic seed from a frame time in seconds (a re-render gives identical flicker)."""
+    return int(round(float(t) * 1000.0)) & 0x7FFFFFFF
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# 1. The points that may burn
+# --------------------------------------------------------------------------------------------------------------------
+
+def _observed(p):
+    return len(p) < 4 or abs(float(p[3]) - FILL_SIZE) > 1e-6
+
+
+def _inside_edges(u, v):
+    return EDGE_LO <= u <= EDGE_HI and EDGE_Y_LO <= v <= EDGE_Y_HI
+
+
+def _flight_ok(fl, verified_only):
+    if fl.get('b3d_bridge'):
+        return False
+    if verified_only and not fl.get('b3d_verified'):
+        return False
+    if not fl.get('b3d_verified') and float(fl.get('body') or 0.0) > MAX_BODY:
+        return False
+    return True
+
+
+def fire_trail(flights, t, bt0, bfps, tail_s=0.22, max_age_frames=2.0, boxes=None, verified_only=False):
+    """The burning tail at match time `t`: `([(age_frac, u, v), ...] oldest -> newest in source 1920x1080 px, strength,
+    depth)`. `depth` is `depth_scale` of the flight (multiply the flame scale with it).
+
+    `([], 0.0, 1.0)` when nothing may burn. `boxes`: the player boxes `[x1, y1, x2, y2, ...]` at `t` (source px), for the
+    head guard. `verified_only`: only 3D-verified flights (replays). The head is interpolated between two observed
+    points of the same flight that bracket `t` (no extrapolation). `strength` (0..1) fades the fire in over the first
+    points of a flight and out when the newest point gets old, so it never pops on or off. Pure.
+    """
+    bfps = max(1.0, float(bfps))
+    t = float(t)
+    best, best_key = None, None
+    for fl in (flights or []):
+        if not _flight_ok(fl, verified_only):
+            continue
+        obs = [(float(bt0) + float(p[0]) / bfps, float(p[0]), float(p[1]), float(p[2]))
+               for p in (fl.get('pts') or []) if len(p) >= 3 and _observed(p) and _inside_edges(float(p[1]), float(p[2]))]
+        if len(obs) < MIN_OBS:
+            continue
+        xs = [o[2] for o in obs]; ys = [o[3] for o in obs]
+        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) < MIN_TRAVEL:
+            continue
+        obs.sort(key=lambda o: o[0])
+        # the newest observed point at or before t
+        i = -1
+        for k, o in enumerate(obs):
+            if o[0] <= t + 0.25 / bfps:
+                i = k
+            else:
+                break
+        if i < 0:
+            continue
+        age_f = (t - obs[i][0]) * bfps
+        if age_f > max_age_frames:
+            continue
+        head = (obs[i][2], obs[i][3])
+        if age_f > 0 and i + 1 < len(obs):
+            nxt = obs[i + 1]
+            gap = nxt[1] - obs[i][1]
+            if 0 < gap <= 2.5 and math.hypot(nxt[2] - obs[i][2], nxt[3] - obs[i][3]) <= JUMP_PX * gap:
+                w = min(1.0, max(0.0, (t - obs[i][0]) / (nxt[0] - obs[i][0])))
+                head = (obs[i][2] + w * (nxt[2] - obs[i][2]), obs[i][3] + w * (nxt[3] - obs[i][3]))
+                age_f = 0.0
+        # walk back from the head; stop at the tail length, a teleport or a hole of more than 3 frames
+        chain = [(t, head[0], head[1])]
+        prev_f, prev_u, prev_v = obs[i][1] + max(0.0, (t - obs[i][0]) * bfps), head[0], head[1]
+        for k in range(i, -1, -1):
+            tp, fk, u, v = obs[k]
+            if tp < t - tail_s:
+                break
+            df = max(prev_f - fk, 0.0)
+            if df > 3.0:
+                break
+            if math.hypot(u - prev_u, v - prev_v) > JUMP_PX * max(1.0, df):
+                break
+            if (u, v) != (prev_u, prev_v):
+                chain.append((tp, u, v))
+            prev_f, prev_u, prev_v = fk, u, v
+        if len(chain) < 2:
+            continue
+        chain.reverse()
+        # break at a sharp turn (the bounce on the floor or a wall): keep the part after the last turn
+        for k in range(len(chain) - 2, 0, -1):
+            ax, ay = chain[k][1] - chain[k - 1][1], chain[k][2] - chain[k - 1][2]
+            bx, by = chain[k + 1][1] - chain[k][1], chain[k + 1][2] - chain[k][2]
+            na, nb = math.hypot(ax, ay), math.hypot(bx, by)
+            if na > 1e-6 and nb > 1e-6 and (ax * bx + ay * by) / (na * nb) < math.cos(math.radians(TURN_DEG)):
+                chain = chain[k:]
+                break
+        path = sum(math.hypot(chain[k + 1][1] - chain[k][1], chain[k + 1][2] - chain[k][2]) for k in range(len(chain) - 1))
+        if path < MIN_PATH:
+            continue
+        # head speed (px per source frame) from the last observed step
+        dt_last = max(1e-3, (chain[-1][0] - chain[-2][0]) * bfps)
+        spd = math.hypot(chain[-1][1] - chain[-2][1], chain[-1][2] - chain[-2][2]) / dt_last
+        if boxes and _body_false(chain, spd, boxes):
+            continue
+        n_obs_so_far = i + 1
+        strength = min(1.0, n_obs_so_far / 3.0) * max(0.0, min(1.0, 1.0 - max(0.0, age_f - 0.5) / (max_age_frames + 0.5)))
+        trail = [(max(0.0, min(1.0, (t - tp) / max(1e-4, tail_s))), u, v) for tp, u, v in chain]
+        key = (len(trail), -age_f)
+        if best_key is None or key > best_key:
+            best, best_key = (trail, strength, depth_scale(max(ys))), key
+    return best if best is not None else ([], 0.0, 1.0)
+
+
+def _in_box(u, v, b, pad=0.08):
+    x1, y1, x2, y2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    bw, bh = x2 - x1, y2 - y1
+    return bw > 0 and bh > 0 and x1 - pad * bw <= u <= x2 + pad * bw and y1 - pad * bh <= v <= y2 + pad * bh
+
+
+def _body_false(chain, spd, boxes):
+    """True when the head sits on a player (padded box) and either moves slowly there (a hand holding the ball, a
+    wrist, a head) or the whole tail lies on the same player (a track along a leg or an arm). A real ball at a hit
+    comes in from outside the body and fast."""
+    u, v = chain[-1][1], chain[-1][2]
+    for b in boxes:
+        if not _in_box(u, v, b):
+            continue
+        if spd < HEAD_SLOW:
+            return True
+        if sum(1 for _, cu, cv in chain if _in_box(cu, cv, b)) >= BODY_SHARE * len(chain):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# 2. The look
+# --------------------------------------------------------------------------------------------------------------------
+
+def _palette():
+    """256 BGR colours (0..255 float) for heat 0..1: black -> deep red -> red-orange -> orange -> yellow -> white."""
+    stops = [(0.00, (0, 0, 0)), (0.16, (8, 14, 110)), (0.34, (6, 42, 215)), (0.52, (10, 105, 255)),
+             (0.70, (30, 175, 255)), (0.84, (110, 232, 255)), (0.94, (215, 250, 255)), (1.00, (255, 255, 255))]
+    h = np.linspace(0.0, 1.0, 256)
+    xs = [s[0] for s in stops]
+    lut = np.stack([np.interp(h, xs, [s[1][c] for s in stops]) for c in range(3)], axis=1).astype(np.float32)
+    return lut
+
+
+FIRE_LUT = _palette()
+GLOW_BGR = np.array([20, 110, 255], np.float32)      # the additive halo: hot orange
+EMBER_BGR = np.array([70, 200, 255], np.float32)
+
+
+def _resample(xy, step):
+    """Points along the polyline `xy` (head first) every `step` px: positions, s in 0..1 (head -> tail), normals."""
+    seg = np.diff(xy, axis=0)
+    ln = np.hypot(seg[:, 0], seg[:, 1])
+    cum = np.concatenate([[0.0], np.cumsum(ln)])
+    L = float(cum[-1])
+    n = int(max(8, min(420, math.ceil(L / max(step, 1e-3)) + 1)))
+    d = np.linspace(0.0, L, n)
+    x = np.interp(d, cum, xy[:, 0]); y = np.interp(d, cum, xy[:, 1])
+    tx = np.gradient(x); ty = np.gradient(y)
+    tn = np.hypot(tx, ty) + 1e-6
+    nx, ny = -ty / tn, tx / tn
+    return x, y, d / max(L, 1e-6), nx, ny, L
+
+
+def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=None):
+    """Draw the fireball. `trail_xy`: `[(age_frac, x, y), ...]` oldest -> newest in `frame_bgr` px (the newest is
+    the ball). `scale`: output px for one px of the 1920x1080 source (the ball is ~8-14 source px wide). Changes the
+    frame in place inside a small ROI and returns it; a trail of fewer than 2 points leaves it untouched."""
+    if frame_bgr is None or not trail_xy or len(trail_xy) < 2 or strength <= 0.01:
+        return frame_bgr
+    pts = [(float(a), float(x), float(y)) for a, x, y in trail_xy if np.isfinite(x) and np.isfinite(y)]
+    if len(pts) < 2:
+        return frame_bgr
+    H, W = frame_bgr.shape[:2]
+    sc = max(0.25, float(scale))
+    rng = np.random.default_rng(int(seed) & 0x7FFFFFFF)
+
+    xy = np.array([[p[1], p[2]] for p in pts[::-1]], np.float64)       # head first
+    keep = np.concatenate([[True], np.hypot(*np.diff(xy, axis=0).T) > 1e-3])
+    xy = xy[keep]
+    if len(xy) < 2:
+        xy = np.vstack([xy, xy[-1:] + [0.0, 1.0]])
+    # a flame of a sensible length: at least ~3 ball widths, at most max_len
+    max_len = float(max_len) if max_len else 150.0 * sc
+    min_len = 30.0 * sc
+    seg_l = np.hypot(*np.diff(xy, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg_l)])
+    if cum[-1] > max_len:
+        j = int(np.searchsorted(cum, max_len))
+        w = (max_len - cum[j - 1]) / max(seg_l[j - 1], 1e-6)
+        xy = np.vstack([xy[:j], xy[j - 1] + w * (xy[j] - xy[j - 1])])
+    elif cum[-1] < min_len:
+        d = xy[-1] - xy[0]
+        nd = float(np.hypot(*d))
+        d = d / nd if nd > 1e-3 else np.array([0.0, -1.0])
+        xy = np.vstack([xy, xy[0] + d * min_len])
+    hx, hy = float(xy[0, 0]), float(xy[0, 1])
+
+    r_head = 7.5 * sc
+    glow_sig = 7.0 * sc
+    x, y, s, nx, ny, L = _resample(xy, 1.1 * sc)
+    # flame licks: a sideways wobble that grows toward the tail, and a slight rise (fire goes up)
+    ph1, ph2 = rng.uniform(0, 2 * math.pi, 2)
+    k1, k2 = rng.uniform(1.4, 2.2), rng.uniform(3.0, 4.6)
+    wob = (0.55 * np.sin(2 * math.pi * k1 * s + ph1) + 0.3 * np.sin(2 * math.pi * k2 * s + ph2)) * r_head * 0.9 * s ** 1.1
+    rise = -0.10 * L * s ** 2
+    fx = x + nx * wob; fy = y + ny * wob + rise
+    flick = 0.88 + 0.12 * np.sin(2 * math.pi * rng.uniform(2.0, 5.0) * s + rng.uniform(0, 6.28))
+    rad = r_head * (1.0 + 0.25 * np.exp(-((s - 0.10) / 0.10) ** 2)) * (1.0 - s) ** 0.9 * flick + 0.6 * sc
+    heat = (0.14 + 0.86 * (1.0 - s) ** 1.7) * (0.92 + 0.08 * flick)
+
+    # the ROI around everything (the glow and the drifting embers included)
+    pad = int(math.ceil(r_head * 1.4 + 2.4 * glow_sig + 4 * sc))
+    x0 = int(math.floor(min(fx.min(), x.min()))) - pad; x1 = int(math.ceil(max(fx.max(), x.max()))) + pad
+    y0 = int(math.floor(min(fy.min(), y.min()))) - pad - int(12 * sc); y1 = int(math.ceil(max(fy.max(), y.max()))) + pad
+    X0, Y0, X1, Y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    if X1 - X0 < 2 or Y1 - Y0 < 2:
+        return frame_bgr
+    rw, rh = X1 - X0, Y1 - Y0
+    # The fire is soft, so its layers are built at a working resolution of about 1.4 px per source px and enlarged;
+    # only the final blend runs at the full resolution of the ROI.
+    ws = min(1.0, 1.4 / sc)
+    lw, lh = max(2, int(math.ceil(rw * ws))), max(2, int(math.ceil(rh * ws)))
+    wsc = sc * ws              # working px for one source px
+    SH = 4                     # sub-pixel bits for cv2 drawing
+    mul = float(1 << SH) * ws
+
+    def P(px, py):
+        return (int(round((px - X0) * mul)), int(round((py - Y0) * mul)))
+
+    def R(r):
+        return max(1, int(round(r * mul)))
+
+    # heat map (8-bit for anti-aliased discs), tail first so the hotter head overwrites
+    hm = np.zeros((lh, lw), np.uint8)
+    # two thin tongues that split from the body toward the tail
+    for side in (-1.0, 1.0):
+        ph = rng.uniform(0, 2 * math.pi)
+        tw = side * r_head * (0.5 + 0.9 * s) * s * (0.8 + 0.4 * np.sin(2 * math.pi * rng.uniform(1.5, 3.0) * s + ph))
+        tx_, ty_ = fx + nx * tw, fy + ny * tw - 0.05 * L * s ** 2
+        for k in range(len(s) - 1, -1, -2):
+            if s[k] < 0.15:
+                break
+            r = max(0.6 * sc, rad[k] * 0.42)
+            cv2.circle(hm, P(tx_[k], ty_[k]), R(r), int(255 * heat[k] * 0.72), -1, cv2.LINE_AA, SH)
+    for k in range(len(s) - 1, -1, -1):
+        cv2.circle(hm, P(fx[k], fy[k]), R(max(0.6 * sc, rad[k])), int(255 * heat[k]), -1, cv2.LINE_AA, SH)
+    # the hot core: the ball itself, white
+    cv2.circle(hm, P(hx, hy), R(r_head * 0.95), 255, -1, cv2.LINE_AA, SH)
+    h = hm.astype(np.float32) * (1.0 / 255.0)
+
+    # turbulence: coarse random noise, smoothly enlarged, bites the cooler edges and the tail (licks, not blotches)
+    cell = max(3, int(round(5.0 * wsc)))
+    gw, gh = lw // cell + 2, lh // cell + 2
+    noise = cv2.resize(rng.uniform(0.45, 1.0, (gh, gw)).astype(np.float32), (gw * cell, gh * cell), interpolation=cv2.INTER_CUBIC)[:lh, :lw]
+    yy, xx = np.ogrid[0:lh, 0:lw]
+    cxw, cyw = (hx - X0) * ws, (hy - Y0) * ws
+    keepc = np.exp(-(((xx - cxw) ** 2 + (yy - cyw) ** 2) / (2.2 * r_head * ws) ** 2)).astype(np.float32)
+    h *= keepc + (1.0 - keepc) * (1.0 - (1.0 - noise) * (1.0 - 0.6 * h))
+    h = cv2.GaussianBlur(h, (0, 0), 0.9 * wsc)
+
+    # smoke: a soft dark wisp past the far end, drifting up
+    sm = np.zeros((lh, lw), np.uint8)
+    for k in range(len(s)):
+        if s[k] < 0.55:
+            continue
+        a = (s[k] - 0.55) / 0.45
+        cv2.circle(sm, P(fx[k], fy[k] - 6 * sc * a), R(rad[k] * 1.6 + 2 * sc), int(120 * a), -1, cv2.LINE_AA, SH)
+    smoke = cv2.GaussianBlur(sm.astype(np.float32) * (1.0 / 255.0), (0, 0), 3.0 * wsc) * 0.55
+
+    # the glow, at a quarter of the working size
+    q = 4
+    g = cv2.resize(h, (max(1, lw // q), max(1, lh // q)), interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(g, (0, 0), max(0.8, glow_sig * ws / q))
+    g = cv2.resize(g, (lw, lh), interpolation=cv2.INTER_LINEAR)
+
+    # embers: a few small hot sparks peeling off the tail and drifting up
+    n_e = int(rng.integers(3, 7))
+    sp = np.zeros((lh, lw), np.uint8)
+    for _ in range(n_e):
+        se = float(rng.uniform(0.2, 1.0))
+        k = min(len(s) - 1, int(se * (len(s) - 1)))
+        off = float(rng.normal(0.0, 1.0)) * rad[k] * 1.3 + math.copysign(rad[k] * 0.8, float(rng.uniform(-1, 1)))
+        ex = fx[k] + nx[k] * off + float(rng.normal(0.0, 2.0 * sc))
+        ey = fy[k] + ny[k] * off - float(rng.uniform(3.0, 13.0)) * sc * se
+        er = float(rng.uniform(0.7, 1.5)) * sc
+        cv2.circle(sp, P(ex, ey), R(er), int(255 * rng.uniform(0.75, 1.0)), -1, cv2.LINE_AA, SH)
+    spf = sp.astype(np.float32) * (1.0 / 255.0)
+    spf = np.clip(spf + 1.6 * cv2.GaussianBlur(spf, (0, 0), 1.6 * wsc), 0.0, 1.2)
+
+    # The layers: keep (what is left of the picture) and add (the light of the fire).
+    # 1. smoke darkens, 2. the flame is laid over (saturated colour on any background), 3. glow, core and embers add.
+    st = float(max(0.0, min(1.0, strength)))
+    hi = np.clip(h * 255.0, 0, 255).astype(np.uint8)
+    alpha = np.clip(h * 2.4, 0.0, 1.0) * (0.94 * st)
+    keep = (1.0 - smoke * st) * (1.0 - alpha)
+    add = FIRE_LUT[hi] * alpha[..., None]
+    add += np.outer(np.minimum(g * 1.3, 1.0) * (0.72 * st), GLOW_BGR).reshape(lh, lw, 3)
+    add += np.outer(spf * st, EMBER_BGR).reshape(lh, lw, 3)
+    add += (np.clip(h - 0.80, 0.0, 1.0) * (1.8 * 255.0 * st))[..., None]
+    # the blend at full resolution runs on 8-bit layers (saturating cv2 arithmetic: fast)
+    keep8 = cv2.convertScaleAbs(keep, alpha=255.0)
+    add8 = cv2.convertScaleAbs(add)
+    if (lw, lh) != (rw, rh):
+        keep8 = cv2.resize(keep8, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        add8 = cv2.resize(add8, (rw, rh), interpolation=cv2.INTER_LINEAR)
+    roi = frame_bgr[Y0:Y1, X0:X1]
+    frame_bgr[Y0:Y1, X0:X1] = cv2.add(cv2.multiply(roi, cv2.cvtColor(keep8, cv2.COLOR_GRAY2BGR), scale=1.0 / 255.0), add8)
+    return frame_bgr
