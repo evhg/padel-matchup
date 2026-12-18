@@ -35,7 +35,7 @@ import subprocess
 import sys
 
 W_DESIGN = 1920.0
-DEFAULT_TALL_VIEW = 810.0
+DEFAULT_TALL_VIEW = 920.0
 
 PLACEHOLDER_TOKENS = {
     'pair a', 'pair b', 'team a', 'team b', 'white', 'black', 'blue', 'red',
@@ -290,7 +290,7 @@ def check_server_framing(
       to catch servers who are off-screen or half cut off before or right after serve contact (00:28 & 01:18).
     Pure.
     """
-    if not vx:
+    if vx is None or len(vx) == 0:
         return {'ok': False, 'failures': ['empty VX array']}
     vw = float(view)
     n_vx = len(vx)
@@ -816,7 +816,7 @@ def check_pan_smoothness(
 
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
-    vx_l = [float(x) for x in (vx or [])]
+    vx_l = [float(x) for x in ([] if vx is None else vx)]
     n = len(vx_l)
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx)))
@@ -867,7 +867,7 @@ def check_pan_smoothness(
     # Overshoot detector: flag quick snap-backs where crop swings past a known ball (or reverses by >= 120px within 0.70s)
     overshoots = []
     win_os = max(3, int(round(0.70 * fps_f)))
-    bx_l = list(ball_x or [])
+    bx_l = list([] if ball_x is None else ball_x)
     for rf in rev_frames:
         a0 = max(lo, rf - win_os)
         a1 = min(hi - 1, rf + win_os)
@@ -958,13 +958,13 @@ def check_hitter_in_frame(
     `wrist_by_hit`: optional dict `{hit_frame: {pid: wrist_spd}}` from pose keypoints.
     Catches blind-gap wrong-side pans (00:09, 01:09, 01:12, 01:22) where TrackNet had NaN and QA used to skip! Pure.
     """
-    vx_l = [float(x) for x in (vx or [])]
-    n = min(len(vx_l), len(track_frames or []))
+    vx_l = [float(x) for x in ([] if vx is None else vx)]
+    n = min(len(vx_l), len([] if track_frames is None else track_frames))
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx if dead_idx is not None else n)))
     vw = float(view)
     fps_f = max(1.0, float(fps))
-    bx_l = list(ball_x or [])
+    bx_l = list([] if ball_x is None else ball_x)
     wbh = wrist_by_hit or {}
 
     checked = 0
@@ -1102,6 +1102,8 @@ def check_midpoint_cut(
     late_flights = []
     bfps_f = max(1.0, float(bfps or 30.0))
     for fl in (flights or []):
+        if fl.get('b3d_bridge'):
+            continue
         pts_fl = fl.get('pts') or []
         if len(pts_fl) < 4:
             continue
@@ -1429,6 +1431,29 @@ def _match_score_rows(pts_doc, score_doc, work_dir, match_dir):
     return out
 
 
+def _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir):
+    """Resolve serving team (0|1) per clip from matched score-sets.json rows, falling back to score-engine.json."""
+    out = {}
+    for cid, row in (score_rows or {}).items():
+        sv = ((row or {}).get('before') or {}).get('serving')
+        if sv in (0, 1):
+            out[cid] = int(sv)
+    eng_path = os.path.join(match_dir, 'score-engine.json')
+    if os.path.isfile(eng_path):
+        try:
+            eng_doc = json.load(open(eng_path))
+            eng_rows = _match_score_rows(pts_doc, eng_doc, work_dir, match_dir)
+            for cid, row in eng_rows.items():
+                if cid in out:
+                    continue
+                sv = ((row or {}).get('before') or {}).get('serving')
+                if sv in (0, 1):
+                    out[cid] = int(sv)
+        except Exception:
+            pass
+    return out
+
+
 def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=False, write_report=True):
     """Run the full automated v8f/v9 QA gate on a built local reel work directory.
 
@@ -1461,6 +1486,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     court = json.load(open(court_path)) if os.path.isfile(court_path) else {}
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
+    serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)
 
     all_failures = []
     checks = {'clips': {}, 'replays': {}, 'exposure': None, 'ending': {}, 'integrity': None, 'titles_scorebox': None, 'v9': None}
@@ -1509,7 +1535,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         dead_t = float(pt.get('dead_t') or pt.get('last_t') or (t0 + len(vx) / fps))
         dead_f = min(len(vx), max(srv_f + 1, int(round((dead_t - t0) * fps))))
 
-        # Load ball flights for this clip (preferring native 4K 60 fps ball4k/cN.npz when present)
+        # Load ball flights for this clip (preferring native 4K 60 fps ball3d/ball4k when present)
         trf = pt.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
         bf = tallfollow.prefer_ball_path(trf)
         if not bf or not os.path.isfile(bf):
@@ -1531,13 +1557,15 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         hits_s = [float(h) for h in (pt.get('hits') or []) if isinstance(h, (int, float))]
         hits_f = [int(round((h - t0) * fps)) for h in hits_s]
         first_bx = _first_launch_ball_x(bx_list, srv_f, fps=fps)
-        srow = score_rows.get(cid) or {}
-        srv_team = (srow.get('before') or {}).get('serving')
+        srv_team = serving_by_clip.get(cid)
         if os.path.isfile(trf):
             tr = json.load(open(trf))
             off = int(round((t0 - float(tr['t0'])) * fps))
             far_set = set(int(k) for k in (tr.get('far') or []))
-            frames_tr = [track_at(tr, q_i + off) for q_i in range(len(vx))]
+            for idx_u, urec in enumerate(tr.get('unlabelled') or []):
+                if urec.get('zone') == 'far':
+                    far_set.add(int(urec.get('id', -1 - idx_u)))
+            frames_tr = tallfollow.track_frames_with_unlabelled(tr, off, len(vx), track_at_fn=track_at)
             body_res = check_false_ball_body_overlap(fl, frames_tr, t0, bt0, fps=fps, bfps=bfps)
             empty_res = check_empty_crop(vx, bx_list, frames_tr, srv_f, dead_f, far_set=far_set, fps=fps, view=vw)
             wrist_hits = _wrist_speeds_at_hits(tr, hits_f, t0, fps=fps)
@@ -1730,10 +1758,16 @@ def _first_launch_ball_x(bx_list, srv_f, fps=30.0):
 
 
 def _wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
-    """Compute per-player pose wrist speed around each clip-relative hit frame (independent of TrackNet)."""
+    """Compute per-player pose wrist speed around each clip-relative hit frame (named + unlabelled tracklets)."""
     import numpy as np
     out = {}
-    players = (tr or {}).get('players') or {}
+    records = []
+    for pid_s, pl_rec in ((tr or {}).get('players') or {}).items():
+        if str(pid_s).lstrip('-').isdigit() and isinstance(pl_rec, dict) and pl_rec.get('kp') and pl_rec.get('f'):
+            records.append((int(pid_s), pl_rec))
+    for idx_u, pl_rec in enumerate((tr or {}).get('unlabelled') or []):
+        if isinstance(pl_rec, dict) and pl_rec.get('kp') and pl_rec.get('f'):
+            records.append((int(pl_rec.get('id', -1 - idx_u)), pl_rec))
     tr_fps = float((tr or {}).get('fps') or fps)
     tr_t0 = float((tr or {}).get('t0') or 0.0)
     fps_f = max(1.0, float(fps))
@@ -1741,9 +1775,7 @@ def _wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
         t_abs = float(t0) + hf / fps_f
         fr_q = (t_abs - tr_t0) * tr_fps
         per_p = {}
-        for pid_s, pl_rec in players.items():
-            if not pid_s.isdigit() or not pl_rec or not pl_rec.get('kp') or not pl_rec.get('f'):
-                continue
+        for pid_i, pl_rec in records:
             fs_p = np.array(pl_rec['f'], float)
             mk = np.abs(fs_p - fr_q) <= 8.0
             if int(mk.sum()) < 3:
@@ -1758,7 +1790,7 @@ def _wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
                 if int(ok_w.sum()) >= 3:
                     dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
                     ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
-            per_p[int(pid_s)] = round(ws_p, 3)
+            per_p[pid_i] = round(ws_p, 3)
         if per_p:
             out[hf] = per_p
     return out
@@ -1802,7 +1834,7 @@ def _tail_wrist_peaks(tr, end_t, tail_s=1.2):
 
 
 def _serve_players_from_track(tr, frames_tr, srv_f, srv_t_abs, far_set, fps=30000.0 / 1001.0):
-    """Extract near+far player serve descriptors (matching render.py, including median box & real wrist_spd from kp)."""
+    """Extract near+far player serve descriptors (named + unlabelled tracklets, including median box & real wrist_spd)."""
     import numpy as np
     nf = len(frames_tr)
     by_pid = {}
@@ -1817,6 +1849,7 @@ def _serve_players_from_track(tr, frames_tr, srv_f, srv_t_abs, far_set, fps=3000
     tr_fps = float(tr.get('fps') or fps)
     tr_t0 = float(tr.get('t0') or 0.0)
     fr_srv = (float(srv_t_abs) - tr_t0) * tr_fps
+    unlab_by_id = {int(u.get('id', -1 - iu)): u for iu, u in enumerate((tr or {}).get('unlabelled') or [])}
     for pid, xy_list in by_pid.items():
         if not xy_list:
             continue
@@ -1830,7 +1863,7 @@ def _serve_players_from_track(tr, frames_tr, srv_f, srv_t_abs, far_set, fps=3000
             round(_median([b[3] for b in boxes_p]), 1),
         ] if boxes_p else None
         ws_p = 0.0
-        pl_rec = (tr.get('players') or {}).get(str(pid))
+        pl_rec = (tr.get('players') or {}).get(str(pid)) or unlab_by_id.get(pid)
         if pl_rec and pl_rec.get('kp') and pl_rec.get('f'):
             fs_p = np.array(pl_rec['f'], float)
             mk = np.abs(fs_p - fr_srv) <= 10.0
@@ -1876,15 +1909,21 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
     score_path = os.path.join(match_dir, 'score-sets.json')
     score_doc = json.load(open(score_path)) if os.path.isfile(score_path) else None
+    st_path = os.path.join(match_dir, 'stretches.json')
+    stretches = json.load(open(st_path)).get('stretches') or [] if os.path.isfile(st_path) else []
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
+    serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)
     trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=team_of)
+    extended_tails = score_bridge.extend_active_tail_from_ball(pts_doc, match_dir, stretches=stretches)
+    title_fixes = score_bridge.normalize_reel_titles(pts_doc)
     replays_rep = score_bridge.select_v8f_replays(pts_doc, match_dir, team_of) if team_of else {'kept': [], 'dropped': 0}
 
     all_failures = []
     checks = {
         'titles_scorebox': None, 'clips': {}, 'replays': {}, 'v9': None,
-        'trimmed_tails': trimmed_tails, 'select_v8f_replays': replays_rep,
+        'trimmed_tails': trimmed_tails, 'extended_tails': extended_tails,
+        'title_fixes': title_fixes, 'select_v8f_replays': replays_rep,
     }
     ts_res = check_titles_and_scorebox(pts_doc, score_rows_by_clip=score_rows, require_games=True)
     checks['titles_scorebox'] = ts_res
@@ -1927,13 +1966,15 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         hits_s = [float(h) for h in (pt.get('hits') or []) if isinstance(h, (int, float))]
         hits_f = [int(round((h - t0) * fps)) for h in hits_s]
         first_bx = _first_launch_ball_x(bx_list, srv_f, fps=fps)
-        srow = score_rows.get(cid) or {}
-        srv_team = (srow.get('before') or {}).get('serving')
+        srv_team = serving_by_clip.get(cid)
         if os.path.isfile(trf):
             tr = json.load(open(trf))
             off = int(round((t0 - float(tr['t0'])) * fps))
             far_set = set(int(k) for k in (tr.get('far') or []))
-            frames_tr = [track_at(tr, q_i + off) for q_i in range(nf)]
+            for idx_u, urec in enumerate(tr.get('unlabelled') or []):
+                if urec.get('zone') == 'far':
+                    far_set.add(int(urec.get('id', -1 - idx_u)))
+            frames_tr = tallfollow.track_frames_with_unlabelled(tr, off, nf, track_at_fn=track_at)
             srv_players_xy, srv_players = _serve_players_from_track(tr, frames_tr, srv_f, srv_t, far_set, fps=fps)
             wrist_hits = _wrist_speeds_at_hits(tr, hits_f, t0, fps=fps)
             tail_peaks = _tail_wrist_peaks(tr, end_t, tail_s=1.2)
@@ -1955,6 +1996,9 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
             want, bx, fps=fps, view=vw, ball_first=True,
             serve_frame=srv_f, serve_players=srv_players,
             serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
+            hits_frames=hits_f or None, track_frames=frames_tr,
+            wrist_by_hit=wrist_hits, serving_team=srv_team,
+            team_of=team_of,
         )
         vx = [float(x) for x in vx_arr]
         cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)
@@ -2038,6 +2082,8 @@ def main(argv=None):
             'titles_scorebox': res['checks'].get('titles_scorebox'),
             'v9': res['checks'].get('v9'),
             'trimmed_tails': res['checks'].get('trimmed_tails'),
+            'extended_tails': res['checks'].get('extended_tails'),
+            'title_fixes': res['checks'].get('title_fixes'),
             'replays': res['checks'].get('select_v8f_replays'),
             'clips': {
                 cid: {

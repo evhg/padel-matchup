@@ -113,6 +113,46 @@ vs = os.environ.get('VERSUS')
 if vs and os.path.exists(vs + '-wide.mp4') and os.path.exists(vs + '-tall.mp4'):
     add({'kind': 'file', 'path': vs + '-wide.mp4', 'path_tall': vs + '-tall.mp4'}, 'versus')
 
+# Resolve serving team per clip from score-sets.json (falling back to score-engine.json on sets-only games)
+def _serving_team_map():
+    out_m = {}
+    mdir = os.path.dirname(os.path.abspath(pointsf))
+    wdir = os.path.dirname(mdir)
+    try:
+        import stamp
+        str_list = json.load(open(os.path.join(mdir, 'stretches.json'))).get('stretches') or [] if os.path.isfile(os.path.join(mdir, 'stretches.json')) else []
+        film_list = []
+        for fp in (os.path.join(wdir, 'film.json'), os.path.join(mdir, 'film.json')):
+            if os.path.isfile(fp):
+                film_list = json.load(open(fp)).get('clips') or []
+                break
+        sources = []
+        for fn in ('score-sets.json', 'score-engine.json'):
+            sp = os.path.join(mdir, fn)
+            if os.path.isfile(sp):
+                sources.append(json.load(open(sp)).get('points') or [])
+        for c_i in P.get('points') or []:
+            if not isinstance(c_i, dict) or 'id' not in c_i or c_i.get('serve_t') is None:
+                continue
+            cid_i = str(c_i['id'])
+            cidx = int(cid_i[1:]) if cid_i[1:].isdigit() else None
+            for s_pts in sources:
+                if not s_pts:
+                    continue
+                row, _, _ = stamp.match_score_row(s_pts, float(c_i['serve_t']), cidx, str_list, film_list)
+                if row is None and c_i.get('engine_serve_t') is not None:
+                    row, _, _ = stamp.match_score_row(s_pts, float(c_i['engine_serve_t']), cidx, str_list, film_list)
+                st_val = ((row or {}).get('before') or {}).get('serving')
+                if st_val in (0, 1):
+                    out_m[cid_i] = int(st_val)
+                    break
+    except Exception:
+        pass
+    return out_m
+
+
+SERVING_BY_CLIP = _serving_team_map()
+
 for i, c in enumerate(P['points']):
     if c.get('file'):
         add({'kind': 'file', 'path': c['file'], 'path_tall': c.get('file_tall') or c['file']}, f'part{i}'); continue
@@ -126,6 +166,10 @@ for i, c in enumerate(P['points']):
     # the length of the rally is a fact (serve to last shot); the number of shots was wrong too often to show
     seg = {'kind': 'clip', 't0': t0, 't1': t1, 'track': trf, 'names': cn_, 'team': team, 'title': c.get('title'),
            'sub': c.get('sub') or (f"late in a {int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}" if c.get('start_t') else f"{int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}"), 'tags_until': 4.5, 'hits': []}
+    if isinstance(c.get('hits'), list) and c['hits']:
+        seg['hit_times'] = [round(float(h), 2) for h in c['hits'] if isinstance(h, (int, float))]
+    if str(c.get('id') or '') in SERVING_BY_CLIP:
+        seg['serving_team'] = SERVING_BY_CLIP[str(c['id'])]
     if BADGE_LEFT: seg['score_box'] = True        # render.py keeps a number over a head out of that corner
     if P.get('meter'):
         seg['meter'] = {'label': P['meter']['label'], 'points': [q for q in P['meter']['series'] if t0 - 90 <= q[0] <= t1 + 90]}

@@ -180,4 +180,22 @@ real_tr = {
 exp_fr = b3._expand_track_frames(real_tr)
 check(len(exp_fr) == 11 and 2 in exp_fr[7] and abs(exp_fr[7][2][0] - 130.0) < 1e-6 and 2 in exp_fr[0], f'expand real tracks: {exp_fr[7]}')
 
+# 14. Under-net net-crossing arc (net_clear < -0.05m) MUST NEVER be marked b3d_verified or emitted as a verified shot!
+p0_under = (5.0, 5.0, 0.35)
+v0_under = (0.2, 16.0, 1.4)  # crosses Y=10 at Z ~ 0.31 m (well below 0.88 m net!)
+obs_under = []
+for k in range(28):
+    tk = 5.0 + k / 60.0
+    pt, _ = b3.propagate_state(p0_under, v0_under, k / 60.0)
+    pr = cam_true.project(pt)
+    obs_under.append((tk, pr[0], pr[1]))
+arc_under = b3.fit_ballistic_arc(cam_true, obs_under)
+check(arc_under is None or (not arc_under['b3d_verified']), f'under-net shot must never verify: {arc_under}')
+
+# 15. Forward/backward 3D edge propagation lifts coverage_3d on a single partial open-air flight by >= +10%
+fl_single = {'pts': [[k, obs_lob[k][1], obs_lob[k][2], 5, 50] for k in range(15, 38)]}
+res_ext = b3.solve_clip_3d(cam_true, [fl_single], bt0=1.0, bfps=60.0, clip_len_s=1.2)
+check(res_ext['metrics']['coverage_3d'] >= res_ext['metrics']['coverage_2d'] + 0.12 and res_ext['metrics']['bridges'] >= 1,
+      f'3D arc edge propagation must lift coverage_3d >= +12%: {res_ext["metrics"]}')
+
 print(f'ok {CHECKS} checks')

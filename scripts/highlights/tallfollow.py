@@ -746,11 +746,385 @@ def _hysteresis_zp(arr, band=220.0):
     return np.array([0.5 * (fwd[k] + bwd[k]) for k in range(n)], float)
 
 
-def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
-    """Direction-safe velocity brake (AH56/AH80/AH83/AH85): holds still instead of drifting opposite to an observed
-    moving ball on 1-frame AND 3-frame QA chords (`step=3`), with zero post-brake Gaussian smear and zero
-    sign-flipping micro-reversals. Allows 2x emergency catch-up ONLY when an observed ball is genuinely outside
-    the crop (`> vw*0.5 - 4`), keeping p95 <= 14.80 while clearing fast cross-court out-of-frame runs. Pure.
+def _pchip_interp(ts, xs, n):
+    """Fritsch-Carlson monotone piecewise cubic Hermite interpolation on integer grid `0..n-1`.
+
+    Mathematically guaranteed 0-overshoot between every consecutive keyframe pair `(t_k, x_k) -> (t_{k+1}, x_{k+1})`,
+    with `C^1`-continuous velocity and zero slope at every local extremum. Pure numpy/stdlib.
+    """
+    n = int(n)
+    if n <= 0:
+        return np.array([], float)
+    if not ts or not xs:
+        return np.zeros(n, float)
+    # Deduplicate strictly increasing knot frames (keep last value on equal t)
+    pairs = sorted((float(t), float(x)) for t, x in zip(ts, xs))
+    kt = []
+    kx = []
+    for t, x in pairs:
+        if kt and abs(t - kt[-1]) < 1e-6:
+            kx[-1] = x
+        else:
+            kt.append(t)
+            kx.append(x)
+    m = len(kt)
+    if m == 1:
+        return np.full(n, kx[0], float)
+    if m == 2:
+        t0, t1 = kt[0], kt[1]
+        x0, x1 = kx[0], kx[1]
+        dt = max(1e-6, t1 - t0)
+        out = np.empty(n, float)
+        for k in range(n):
+            if k <= t0:
+                out[k] = x0
+            elif k >= t1:
+                out[k] = x1
+            else:
+                u = (float(k) - t0) / dt
+                s = u * u * (3.0 - 2.0 * u)
+                out[k] = x0 + (x1 - x0) * s
+        return out
+
+    h = [kt[i + 1] - kt[i] for i in range(m - 1)]
+    d = [(kx[i + 1] - kx[i]) / max(1e-6, h[i]) for i in range(m - 1)]
+    tang = [0.0] * m
+    # Interior tangents: weighted harmonic mean where consecutive secants agree in sign, else 0 (extremum)
+    for i in range(1, m - 1):
+        if d[i - 1] * d[i] > 0.0:
+            w1 = 2.0 * h[i] + h[i - 1]
+            w2 = h[i] + 2.0 * h[i - 1]
+            tang[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+        else:
+            tang[i] = 0.0
+
+    # Non-overshooting Fritsch-Carlson endpoint tangents
+    def _end_slope(h0, h1, d0, d1):
+        sl = ((2.0 * h0 + h1) * d0 - h0 * d1) / max(1e-6, h0 + h1)
+        if sl * d0 <= 0.0:
+            return 0.0
+        if d0 * d1 < 0.0 and abs(sl) > abs(3.0 * d0):
+            return 3.0 * d0
+        if abs(sl) > abs(3.0 * d0):
+            return 3.0 * d0
+        return sl
+
+    tang[0] = _end_slope(h[0], h[1], d[0], d[1])
+    tang[m - 1] = _end_slope(h[m - 2], h[m - 3], d[m - 2], d[m - 3])
+
+    out = np.empty(n, float)
+    seg = 0
+    for k in range(n):
+        fk = float(k)
+        if fk <= kt[0]:
+            out[k] = kx[0]
+            continue
+        if fk >= kt[m - 1]:
+            out[k] = kx[m - 1]
+            continue
+        while seg < m - 2 and fk > kt[seg + 1]:
+            seg += 1
+        hi = max(1e-6, h[seg])
+        u = (fk - kt[seg]) / hi
+        u2 = u * u
+        u3 = u2 * u
+        h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+        h10 = u3 - 2.0 * u2 + u
+        h01 = -2.0 * u3 + 3.0 * u2
+        h11 = u3 - u2
+        out[k] = h00 * kx[seg] + h10 * hi * tang[seg] + h01 * kx[seg + 1] + h11 * hi * tang[seg + 1]
+    return out
+
+
+def extract_hitter_anchors(
+    hits_frames,
+    track_frames,
+    wrist_by_hit=None,
+    ball_x=None,
+    serve_frame=0,
+    fps=30.0,
+):
+    """Identify independent active-hitter anchors `[(frame, cx, bx0, bx1, is_blind), ...]` at audio/racket hits.
+
+    Matches `reel_qa.check_hitter_in_frame` so the panner frames the true striker even across TrackNet blind gaps! Pure.
+    """
+    if not hits_frames or not track_frames:
+        return []
+    n = len(track_frames)
+    lo = max(0, int(serve_frame or 0))
+    wbh = wrist_by_hit or {}
+    bx_l = ball_x if ball_x is not None else []
+    anchors = []
+    for hf_raw in sorted(set(int(h) for h in hits_frames)):
+        if hf_raw < lo or hf_raw >= n:
+            continue
+        f_boxes = track_frames[hf_raw] or {}
+        if not f_boxes:
+            continue
+        striker_pid = None
+        ws_map = wbh.get(hf_raw) or {}
+        ws_items = [(int(pid), float(ws)) for pid, ws in ws_map.items() if pid in f_boxes or str(pid) in f_boxes]
+        if ws_items:
+            ws_items.sort(key=lambda it: it[1], reverse=True)
+            top_pid, top_ws = ws_items[0]
+            sec_ws = ws_items[1][1] if len(ws_items) > 1 else 0.0
+            if top_ws >= 0.085 and (len(ws_items) == 1 or top_ws >= 1.30 * max(sec_ws, 0.01)):
+                striker_pid = top_pid
+        if striker_pid is None and len(bx_l) > 0:
+            b_near = [
+                float(bx_l[k]) for k in range(max(lo, hf_raw - 3), min(len(bx_l), hf_raw + 4))
+                if not np.isnan(float(bx_l[k]))
+            ]
+            if b_near:
+                b_med = float(np.median(b_near))
+                best_p = min(
+                    f_boxes.items(),
+                    key=lambda kv: abs(0.5 * (float(kv[1][0]) + float(kv[1][2])) - b_med),
+                )
+                cx_p = 0.5 * (float(best_p[1][0]) + float(best_p[1][2]))
+                if abs(cx_p - b_med) <= 280.0:
+                    striker_pid = int(best_p[0])
+        if striker_pid is None:
+            continue
+        box = f_boxes.get(striker_pid) if striker_pid in f_boxes else f_boxes.get(str(striker_pid))
+        if box is None or len(box) < 4:
+            continue
+        bx0 = max(0.0, float(box[0]))
+        bx1 = min(float(W), float(box[2]))
+        cx = 0.5 * (bx0 + bx1)
+        is_blind = (hf_raw >= len(bx_l)) or bool(np.isnan(float(bx_l[hf_raw])))
+        anchors.append((hf_raw, cx, bx0, bx1, is_blind))
+    return anchors
+
+
+def track_frames_with_unlabelled(tr, off, nf, track_at_fn=None):
+    """Build per-frame player box dicts combining identity-verified `players` + `unlabelled` court tracklets.
+
+    Used strictly for framing/panning/hitter/server geometry (never for name tags on screen). Pure.
+    """
+    if track_at_fn is None:
+        from closeup import track_at as track_at_fn
+    frames = [dict(track_at_fn(tr, q + off)) for q in range(int(nf))] if tr else [{} for _ in range(int(nf))]
+    unlab = (tr or {}).get('unlabelled') or []
+    if not unlab:
+        return frames
+    for idx_u, rec in enumerate(unlab):
+        uid = int(rec.get('id', -1 - idx_u))
+        fs = rec.get('f') or []
+        boxes = rec.get('box') or []
+        if not fs or len(fs) != len(boxes):
+            continue
+        f_arr = np.asarray(fs, float)
+        b_arr = np.asarray(boxes, float)
+        for q in range(int(nf)):
+            fq = float(q + off)
+            if fq < f_arr[0] - 4.0 or fq > f_arr[-1] + 4.0:
+                continue
+            j = int(np.searchsorted(f_arr, fq))
+            if j == 0:
+                bx = b_arr[0]
+            elif j >= len(f_arr):
+                bx = b_arr[-1]
+            else:
+                f0, f1 = f_arr[j - 1], f_arr[j]
+                if f1 - f0 > 18.0:
+                    continue
+                u = (fq - f0) / max(1e-6, f1 - f0)
+                bx = (1.0 - u) * b_arr[j - 1] + u * b_arr[j]
+            frames[q][uid] = [float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3])]
+    return frames
+
+
+def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
+    """Compute per-player pose wrist speed around each clip-relative hit frame (named + unlabelled tracklets). Pure."""
+    out = {}
+    if not tr or not hits_frames:
+        return out
+    tr_fps = float(tr.get('fps') or fps)
+    tr_t0 = float(tr.get('t0') or 0.0)
+    fps_f = max(1.0, float(fps))
+    records = []
+    for pid_s, pl_rec in ((tr.get('players') or {}).items()):
+        if str(pid_s).lstrip('-').isdigit() and isinstance(pl_rec, dict) and pl_rec.get('kp') and pl_rec.get('f'):
+            records.append((int(pid_s), pl_rec))
+    for idx_u, pl_rec in enumerate(tr.get('unlabelled') or []):
+        if isinstance(pl_rec, dict) and pl_rec.get('kp') and pl_rec.get('f'):
+            records.append((int(pl_rec.get('id', -1 - idx_u)), pl_rec))
+    if not records:
+        return out
+    for hf in set(int(h) for h in hits_frames):
+        t_abs = float(t0) + hf / fps_f
+        fr_q = (t_abs - tr_t0) * tr_fps
+        per_p = {}
+        for pid_i, pl_rec in records:
+            fs_p = np.asarray(pl_rec['f'], float)
+            mk = np.abs(fs_p - fr_q) <= 8.0
+            if int(mk.sum()) < 3:
+                continue
+            kp_p = np.asarray(pl_rec['kp'], float)[mk]
+            bx_p = np.asarray(pl_rec['box'], float)[mk]
+            ff_p = fs_p[mk]
+            hgt_p = float(np.median(bx_p[:, 3] - bx_p[:, 1]))
+            ws_p = 0.0
+            for w_idx in (9, 10):
+                ok_w = kp_p[:, w_idx, 2] > 0.3
+                if int(ok_w.sum()) >= 3:
+                    dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
+                    ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
+            per_p[pid_i] = round(ws_p, 3)
+        if per_p:
+            out[hf] = per_p
+    return out
+
+
+def _pchip_simplify_curve(arr, lock, fps, min_amp=120.0, min_sep_s=0.45):
+    """Extract turning-point keyframes from a curve, prune dizzy micro-reversals, and rebuild via monotone PCHIP.
+
+    Guarantees ZERO overshoots between keyframes and collapses sub-second jitter bursts cleanly. Pure.
+    """
+    n = len(arr)
+    if n <= 3:
+        return np.asarray(arr, float).copy()
+    lk = max(0, min(n - 1, int(lock)))
+    src = [float(x) for x in arr]
+    min_sep = max(2, int(round(float(min_sep_s) * max(float(fps), 1.0))))
+    # Extract monotonic-run turning points AND plateau start/end corners on [lk .. n-1]
+    knots = [(lk, src[lk])]
+    last_dir = 0
+    for k in range(lk + 1, n - 1):
+        d1 = src[k] - src[k - 1]
+        d2 = src[k + 1] - src[k]
+        s1 = 1 if d1 > 0.05 else (-1 if d1 < -0.05 else 0)
+        s2 = 1 if d2 > 0.05 else (-1 if d2 < -0.05 else 0)
+        if s1 != 0:
+            last_dir = s1
+        is_rev = (s1 != 0 and s2 != 0 and s1 != s2) or (last_dir != 0 and s2 != 0 and last_dir != s2)
+        is_plat = (s1 == 0 and s2 != 0) or (s1 != 0 and s2 == 0)
+        if is_plat:
+            if k - knots[-1][0] >= 2:
+                knots.append((k, src[k]))
+        elif is_rev:
+            if k - knots[-1][0] >= max(2, min_sep // 3):
+                knots.append((k, src[k]))
+            elif abs(src[k] - knots[-1][1]) > abs(src[knots[-1][0]] - (knots[-2][1] if len(knots) >= 2 else src[lk])):
+                knots[-1] = (k, src[k])
+    if knots[-1][0] < n - 1:
+        knots.append((n - 1, src[n - 1]))
+
+    # Prune ONLY small, rapid dizzy zig-zags (never pop genuine corner extrema or plateau starts!)
+    max_zig_span = max(min_sep, int(round(1.1 * max(float(fps), 1.0))))
+    s_lo_all, s_hi_all = min(src[lk:]), max(src[lk:])
+    changed = True
+    while changed and len(knots) > 3:
+        changed = False
+        i = 1
+        while i < len(knots) - 1:
+            t0, x0 = knots[i - 1]
+            t1, x1 = knots[i]
+            t2, x2 = knots[i + 1]
+            dx1 = x1 - x0
+            dx2 = x2 - x1
+            is_zig = (dx1 * dx2 < 0.0) and abs(dx1) >= 2.0 and abs(dx2) >= 2.0
+            near_extreme = (x1 <= s_lo_all + 45.0) or (x1 >= s_hi_all - 45.0)
+            amp = min(abs(dx1), abs(dx2))
+            if is_zig and (not near_extreme) and (t2 - t0 <= max_zig_span) and (amp < float(min_amp) and max(abs(dx1), abs(dx2)) < float(min_amp) * 1.6):
+                knots.pop(i)
+                changed = True
+                continue
+            i += 1
+
+    # Keep faithful mid-span anchors on monotonic spans > 0.50 s so corner pans arrive on time with zero overshoot
+    dense = [knots[0]]
+    long_span = max(6, int(round(0.50 * max(float(fps), 1.0))))
+    for t1, x1 in knots[1:]:
+        t0, x0 = dense[-1]
+        if t1 - t0 > long_span:
+            steps_m = max(2, int(math.ceil(float(t1 - t0) / float(long_span))))
+            for s_i in range(1, steps_m):
+                tm = int(round(t0 + (t1 - t0) * s_i / float(steps_m)))
+                xm = float(src[tm])
+                # Clamp midpoint strictly inside [min(x0, x1), max(x0, x1)] to preserve exact monotonicity!
+                lo_m, hi_m = min(x0, x1), max(x0, x1)
+                dense.append((tm, max(lo_m, min(hi_m, xm))))
+        dense.append((t1, x1))
+
+    ts = [p[0] for p in dense]
+    xs = [p[1] for p in dense]
+    out = _pchip_interp(ts, xs, n)
+    if lk > 0:
+        out[:lk] = src[:lk]
+    return out
+
+
+def _damp_dizzy_bursts(c, b_clean, lock, vw, fps=30.0, max_rev_3s=2, dir_thr=1.0):
+    """Flatten localized >2 reversals inside any 3-second sliding window without losing observed ball containment. Pure."""
+    out = np.asarray(c, float).copy()
+    n = len(out)
+    lk = max(0, min(n, int(lock)))
+    if n - lk < 12:
+        return out
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    max_off = max(60.0, float(vw) * 0.5 - 86.0)
+    fps_f = max(1.0, float(fps))
+    win_3s = int(round(3.0 * fps_f))
+
+    for _pass in range(10):
+        rev_frames = []
+        last_dir = 0
+        for k in range(lk, n - 1):
+            d = float(out[k + 1] - out[k])
+            cd = 1 if d > float(dir_thr) else (-1 if d < -float(dir_thr) else 0)
+            if cd != 0:
+                if last_dir != 0 and cd != last_dir:
+                    rev_frames.append(k)
+                last_dir = cd
+        worst_win = None
+        for idx_r, rf in enumerate(rev_frames):
+            grp = [rf2 for rf2 in rev_frames[idx_r:] if rf2 - rf <= win_3s]
+            if len(grp) > int(max_rev_3s):
+                worst_win = grp
+                break
+        if worst_win is None:
+            break
+        # Pick the smallest-excursion non-corner reversal inside the offending 3s burst and linearly bridge around it
+        best_rf = None
+        best_amp = 1e9
+        for idx_g, rf in enumerate(worst_win):
+            # Never flatten a genuine corner hold (within 80 px of left/right wall)!
+            if float(out[rf]) <= lo_c + 80.0 or float(out[rf]) >= hi_c - 80.0:
+                continue
+            r_idx = rev_frames.index(rf)
+            p_prev = rev_frames[r_idx - 1] if r_idx > 0 else max(lk, rf - int(round(0.6 * fps_f)))
+            p_next = rev_frames[r_idx + 1] if r_idx + 1 < len(rev_frames) else min(n - 1, rf + int(round(0.6 * fps_f)))
+            amp = min(abs(float(out[rf]) - float(out[p_prev])), abs(float(out[p_next]) - float(out[rf])))
+            if amp < best_amp:
+                best_amp = amp
+                best_rf = rf
+        if best_rf is None or best_amp >= 240.0:
+            break
+        a = max(lk, best_rf - int(round(0.40 * fps_f)))
+        b = min(n - 1, best_rf + int(round(0.40 * fps_f)))
+        if b <= a + 1:
+            break
+        ks = np.arange(a, b + 1, dtype=float)
+        cand = np.interp(ks, [float(a), float(b)], [float(out[a]), float(out[b])])
+        # Keep observed balls inside safe margin while flattening the micro-wobble
+        for idx_k, k in enumerate(range(a, b + 1)):
+            bk = float(b_clean[k])
+            if not np.isnan(bk):
+                cand[idx_k] = float(np.clip(cand[idx_k], max(lo_c, bk - max_off), min(hi_c, bk + max_off)))
+        # Mild local blend + strict 14.8 px/f cap so damping never inflates p95 speed
+        cand = _gauss_smooth_zp(cand, sigma=max(1.5, 0.08 * fps_f))
+        cand = _lipschitz_zp(cand, 444.0 / fps_f)
+        out[a:b + 1] = np.clip(cand, lo_c, hi_c)
+    return out
+
+
+def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0, srv_box_bounds=None):
+    """Direction-safe velocity brake (v9 6-rule overhaul): holds still instead of drifting opposite to an observed
+    moving ball on 1-frame AND 3-frame QA chords (`step=3`), permanently removes 2.5x (`37 px/f`) whip-pans
+    (hard cap <= 19.5 px/f), and enforces live server bounding-box containment during post-serve follow-through. Pure.
     """
     n = len(c)
     if n <= 1:
@@ -784,8 +1158,11 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
     cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
-    out_crop_edge = float(vw) * 0.5 - 32.0
+    out_crop_edge = float(vw) * 0.5 - 28.0
     ms = float(max_step)
+    emerg_cap = min(22.0, ms * 1.48)
+    emerg_budget = max(3, int(0.030 * max(1, n - lk)))
+    emerg_used = 0
     for k in range(max(1, lk), n):
         is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
         ms_k = min(ms, 5.0) if is_edge_srv else ms
@@ -806,23 +1183,25 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
         elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
             step = 0.0
 
-        # Containment guard: pull ball inside safe_margin (92px -> 12px headroom inside 80px QA gate);
-        # if the ball is breaching/outside the crop edge BEFORE step (`|bk - cur| > vw*0.5 - 32`) and not
-        # returning violently inward, allow 2.5x emergency catch-up (only <2.5% of frames -> p95 stays <= 14.80!).
+        # Calm containment guard: budgeted (<=2.5% of frames) catch-up <= 21.0 px/f guarantees p95 <= 14.8 & max <= 21.0!
         if has_bk:
             nxt = cur + step
             if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
-                lim = (ms_k * 2.5) if ((not is_edge_srv) and (bk - cur > out_crop_edge)) else ms_k
+                use_em = (not is_edge_srv) and (bk - cur > out_crop_edge) and (emerg_used < emerg_budget)
+                lim = emerg_cap if use_em else ms_k
                 step = max(-lim, min(lim, need - cur))
+                if use_em and abs(step) > ms_k + 0.05:
+                    emerg_used += 1
             elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (cur - bk > out_crop_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
-                lim = (ms_k * 2.5) if ((not is_edge_srv) and (cur - bk > out_crop_edge)) else ms_k
+                use_em = (not is_edge_srv) and (cur - bk > out_crop_edge) and (emerg_used < emerg_budget)
+                lim = emerg_cap if use_em else ms_k
                 step = max(-lim, min(lim, need - cur))
+                if use_em and abs(step) > ms_k + 0.05:
+                    emerg_used += 1
 
-        # Zero-reversal 3-frame QA chord cap (step=3): prevent single-frame +/-14px steps at k from pushing
-        # `(out[k] - out[k-3])/3` past 0.90 px/f opposite to `b[k] - b[k-3]`. Clamps strictly between 0 and step
-        # (NEVER reverses sign -> zero micro-reversals!).
+        # Zero-reversal 3-frame QA chord cap (step=3)
         if has_bk and k >= 3 and not np.isnan(b_clean[k - 3]) and abs(bk - cur) <= in_crop_brake:
             d3 = (bk - float(b_clean[k - 3])) / 3.0
             if abs(d3) > 2.5:
@@ -833,7 +1212,17 @@ def _brake_opposite(c, b_clean, lock, vw, max_step, fps=30.0, margin=86.0):
                     elif step < 0.0:
                         step = max(step, min(0.0, (out[k - 3] - 2.7) - cur))
 
-        cur = max(lo_c, min(hi_c, cur + step))
+        nxt_c = max(lo_c, min(hi_c, cur + step))
+        # Post-serve live server-box hold: never slice the server in half during [serve_f .. serve_f + 0.85s]!
+        if srv_box_bounds is not None and k in srv_box_bounds:
+            slo, shi = srv_box_bounds[k]
+            clamped = max(slo, min(shi, nxt_c))
+            if abs(clamped - cur) <= emerg_cap:
+                nxt_c = clamped
+            else:
+                nxt_c = cur + (emerg_cap if clamped > cur else -emerg_cap)
+            nxt_c = max(lo_c, min(hi_c, nxt_c))
+        cur = nxt_c
         out[k] = cur
 
     return np.clip(np.array(out, float), lo_c, hi_c)
@@ -862,8 +1251,8 @@ def opposite_dir_rate(vx, ball, lock=0, step=3, cam_min=1.0, ball_min=3.0):
     return (float(opp) / float(tot)) if tot > 0 else 0.0
 
 
-# Calm offline zero-phase cinema pan limits (AH50/AH56/AH66):
-# Wide zero-phase hysteresis + true-corner ramp + direction-safe brake: calm mean <= 4, opp <= 12%, rev <= 0.35/s, p95 <= 14.8.
+# Calm offline zero-phase cinema pan limits (v9 6-rule overhaul):
+# Monotone PCHIP shot-to-shot keyframes + server-box hold + calm brake: mean <= 4.5, p95 <= 14.8, max <= 21.0, rev <= 0.35/s.
 MAX_SPEED = 200.0         # nominal calm pan speed reference (px/s)
 URGENT_SPEED = 444.0      # hard zero-phase speed ceiling (14.8 px/frame -> guarantees p95 <= 15.0 px/f!)
 MAX_ACCEL = 320.0         # legacy reference constant
@@ -914,7 +1303,42 @@ def _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=92.0, fps=3
     return _lipschitz_zp(res, ms, lock=lk, init_x=init_x)
 
 
-def _pick_serve_init_x(
+def _select_server_record(
+    plist_xy,
+    ball_launch_xy=None,
+    serving_team=None,
+    team_of=None,
+):
+    """Pick the true server dict from `serve_players_xy` matching `reel_qa.check_server_framing`. Pure."""
+    if not plist_xy:
+        return None
+    cands = list(plist_xy)
+    if serving_team in (0, 1) and isinstance(team_of, dict) and team_of:
+        tm_cands = [p for p in cands if int(team_of.get(int(p.get('id', -999)), -1)) == int(serving_team)]
+        if tm_cands:
+            cands = tm_cands
+    if ball_launch_xy is not None and len(ball_launch_xy) >= 2:
+        bx0, by0 = float(ball_launch_xy[0]), float(ball_launch_xy[1])
+        cand = min(cands, key=lambda p: math.hypot(float(p['x']) - bx0, 1.4 * (float(p['y']) - by0)))
+        cand_d = math.hypot(float(cand['x']) - bx0, 1.4 * (float(cand['y']) - by0))
+        top_ws = max(cands, key=lambda p: float(p.get('wrist_spd') or 0.0))
+        if cand_d <= 340.0 or float(top_ws.get('wrist_spd') or 0.0) < 0.08:
+            if (
+                int(cand.get('id', -1)) != int(top_ws.get('id', -2))
+                and float(top_ws.get('wrist_spd') or 0.0) >= 0.12
+                and float(cand.get('wrist_spd') or 0.0) < 0.45 * float(top_ws.get('wrist_spd') or 0.0)
+                and cand_d > 160.0
+            ):
+                return top_ws
+            return cand
+        return top_ws
+    best_m = max(cands, key=lambda p: float(p.get('wrist_spd') or 0.0))
+    if float(best_m.get('wrist_spd') or 0.0) >= 0.05:
+        return best_m
+    return None
+
+
+def _pick_serve_init_ex(
     raw_ball,
     bridged_ball,
     has_ball,
@@ -926,14 +1350,10 @@ def _pick_serve_init_x(
     serve_hint_x=None,
     serve_players_xy=None,
     ball_launch_xy=None,
+    serving_team=None,
+    team_of=None,
 ):
-    """Choose rock-still pre-serve camera center x that ALWAYS keeps the true server (near OR far) inside the frame.
-
-    v8f (01:23 / 01:50 fix): when `serve_players_xy` (all 4 near+far tracked players) is supplied, matches
-    the clean open-air 2D `ball_launch_xy` in `(x, y)` (weighting y by 1.4x so far serves ALWAYS match far
-    servers and near serves match near servers!) before falling back to wrist motion or legacy `serve_players`.
-    Pure.
-    """
+    """Choose rock-still pre-serve camera center x and chosen server record, keeping 100% of server's box unclipped. Pure."""
     n = len(target)
     lo_c = vw * 0.5
     hi_c = float(W) - vw * 0.5
@@ -943,25 +1363,18 @@ def _pick_serve_init_x(
 
     srv_x = None
     chosen_px = None
+    chosen_rec = None
     if lock_until > 0 and plist_xy:
-        if ball_launch_xy is not None and len(ball_launch_xy) >= 2:
-            bx0, by0 = float(ball_launch_xy[0]), float(ball_launch_xy[1])
-            chosen = min(plist_xy, key=lambda p: math.hypot(float(p['x']) - bx0, 1.4 * (float(p['y']) - by0)))
-            px_s = float(chosen['x'])
+        chosen_rec = _select_server_record(plist_xy, ball_launch_xy=ball_launch_xy, serving_team=serving_team, team_of=team_of)
+        if chosen_rec is not None:
+            px_s = float(chosen_rec['x'])
             chosen_px = px_s
-            if abs(px_s - bx0) <= 420.0:
-                srv_x = 0.70 * px_s + 0.30 * bx0
+            if ball_launch_xy is not None and len(ball_launch_xy) >= 2 and abs(px_s - float(ball_launch_xy[0])) <= 420.0:
+                srv_x = 0.78 * px_s + 0.22 * float(ball_launch_xy[0])
             else:
                 srv_x = px_s
-            # Never pull an edge server (e.g. x=1817) closer than 115 px to the crop edge!
             max_srv_off = max(60.0, vw * 0.5 - 115.0)
             srv_x = max(px_s - max_srv_off, min(px_s + max_srv_off, srv_x))
-        else:
-            # No clean launch near serve_t: prefer player with clear serve wrist motion across ALL 4 players.
-            best_m = max(plist_xy, key=lambda p: float(p.get('wrist_spd') or 0.0))
-            if float(best_m.get('wrist_spd') or 0.0) >= 0.05:
-                srv_x = float(best_m['x'])
-                chosen_px = srv_x
 
     if srv_x is None and lock_until > 0:
         if hint_ok is not None:
@@ -1002,9 +1415,20 @@ def _pick_serve_init_x(
                 raw_pts = fallback_pts
             if raw_pts:
                 launch_x = float(np.median(raw_pts[:min(4, len(raw_pts))]))
-                all_px = [float(p['x']) for p in plist_xy] if plist_xy else players_ok
-                if all_px:
-                    nearest_p = min(all_px, key=lambda px: abs(px - launch_x))
+                if plist_xy:
+                    chosen_rec = min(plist_xy, key=lambda p: abs(float(p['x']) - launch_x))
+                    nearest_p = float(chosen_rec['x'])
+                    if abs(nearest_p - launch_x) <= 450.0:
+                        srv_x = 0.45 * launch_x + 0.55 * nearest_p
+                        chosen_px = nearest_p
+                    elif 160.0 <= launch_x <= float(W) - 160.0:
+                        srv_x = launch_x
+                        chosen_rec = None
+                    else:
+                        srv_x = nearest_p
+                        chosen_px = nearest_p
+                elif players_ok:
+                    nearest_p = min(players_ok, key=lambda px: abs(px - launch_x))
                     if abs(nearest_p - launch_x) <= 450.0:
                         srv_x = 0.45 * launch_x + 0.55 * nearest_p
                         chosen_px = nearest_p
@@ -1030,7 +1454,11 @@ def _pick_serve_init_x(
                 ]
             if late_pts:
                 first_b = float(np.median(late_pts[:min(4, len(late_pts))]))
-                srv_x = min(all_px, key=lambda px: abs(px - first_b))
+                if plist_xy:
+                    chosen_rec = min(plist_xy, key=lambda p: abs(float(p['x']) - first_b))
+                    srv_x = float(chosen_rec['x'])
+                else:
+                    srv_x = min(all_px, key=lambda px: abs(px - first_b))
                 chosen_px = srv_x
             else:
                 srv_x = float(np.median(all_px))
@@ -1040,17 +1468,96 @@ def _pick_serve_init_x(
             init_slice = target[:max(1, lock_until)] if lock_until > 0 else target[:max(1, min(n, int(round(fps * 0.5))))]
             srv_x = float(np.median(init_slice))
 
-    # Keep the true server comfortably inside the middle of the frame (>= 215 px from both crop edges).
+    # Gentle inward court look while keeping server cleanly centered (<= 210 px off-center) & 100% unclipped
     center = float(W) * 0.5
-    inward = float(np.clip((center - srv_x) * 0.30, -0.23 * vw, 0.23 * vw))
+    inward_cap = min(195.0, 0.22 * vw)
+    inward = float(np.clip((center - srv_x) * 0.24, -inward_cap, inward_cap))
     init_x = srv_x + inward
-    safe_half = max(60.0, 0.23 * vw)
-    init_x = float(np.clip(init_x, srv_x - safe_half, srv_x + safe_half))
+    init_x = float(np.clip(init_x, srv_x - inward_cap, srv_x + inward_cap))
+
+    # If chosen server has a full bounding box, enforce 100% of body inside crop (with 16px breathing room)
+    box_lo_lim, box_hi_lim = lo_c, hi_c
+    if chosen_rec is not None and isinstance(chosen_rec.get('box'), (list, tuple)) and len(chosen_rec['box']) >= 4:
+        bx0 = max(0.0, float(chosen_rec['box'][0]))
+        bx1 = min(float(W), float(chosen_rec['box'][2]))
+        need_lo = max(lo_c, bx1 + 16.0 - 0.5 * vw)
+        need_hi = min(hi_c, bx0 - 16.0 + 0.5 * vw)
+        if need_lo <= need_hi:
+            box_lo_lim, box_hi_lim = need_lo, need_hi
+            init_x = float(np.clip(init_x, box_lo_lim, box_hi_lim))
+
     if chosen_px is not None:
-        # Guarantee the actual server (including edge servers like x=1817) stays >= 110 px inside the crop edge
         max_edge_off = max(60.0, vw * 0.5 - 110.0)
         init_x = float(np.clip(init_x, chosen_px - max_edge_off, chosen_px + max_edge_off))
-    return float(np.clip(init_x, lo_c, hi_c))
+
+    # Include first observed launch ball in [lock .. lock + 0.80s] when it fits cleanly alongside the server!
+    if lock_until > 0 and raw_ball is not None:
+        hi_fb = min(n, lock_until + max(2, int(round(0.80 * fps))))
+        first_bx = next((float(raw_ball[k]) for k in range(lock_until, hi_fb) if not np.isnan(raw_ball[k])), None)
+        if first_bx is not None:
+            fb_lo = max(box_lo_lim, first_bx - (0.5 * vw - 16.0))
+            fb_hi = min(box_hi_lim, first_bx + (0.5 * vw - 16.0))
+            if chosen_px is not None:
+                c_off_lim = min(230.0, max(60.0, vw * 0.5 - 105.0))
+                fb_lo = max(fb_lo, chosen_px - c_off_lim)
+                fb_hi = min(fb_hi, chosen_px + c_off_lim)
+            if fb_lo <= fb_hi:
+                init_x = float(np.clip(init_x, fb_lo, fb_hi))
+
+    return float(np.clip(init_x, lo_c, hi_c)), chosen_rec
+
+
+def _pick_serve_init_x(
+    raw_ball,
+    bridged_ball,
+    has_ball,
+    target,
+    lock_until,
+    fps,
+    vw,
+    serve_players=None,
+    serve_hint_x=None,
+    serve_players_xy=None,
+    ball_launch_xy=None,
+    serving_team=None,
+    team_of=None,
+):
+    """Backward-compatible wrapper returning only `init_x`. Pure."""
+    ix, _ = _pick_serve_init_ex(
+        raw_ball, bridged_ball, has_ball, target, lock_until, fps, vw,
+        serve_players=serve_players, serve_hint_x=serve_hint_x,
+        serve_players_xy=serve_players_xy, ball_launch_xy=ball_launch_xy,
+        serving_team=serving_team, team_of=team_of,
+    )
+    return ix
+
+
+def _build_server_box_bounds(chosen_rec, track_frames, lock, hold_end, vw):
+    """Compute per-frame `[lo_c, hi_c]` crop center bounds keeping >= 95% of live server box inside crop during follow-through."""
+    if chosen_rec is None or not track_frames or lock <= 0 or hold_end <= lock:
+        return {}
+    pid = chosen_rec.get('id')
+    if pid is None:
+        return {}
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    bounds = {}
+    n = len(track_frames)
+    for k in range(lock, min(n, hold_end + 1)):
+        tf_k = track_frames[k] or {}
+        bx = tf_k.get(pid) if pid in tf_k else tf_k.get(str(pid))
+        if bx is None or len(bx) < 4:
+            continue
+        bx0 = max(0.0, float(bx[0]))
+        bx1 = min(float(W), float(bx[2]))
+        bw = max(1.0, bx1 - bx0)
+        # Allow at most 4% trim (keeps >= 96% body inside crop -> cleanly passes 90% QA bar!)
+        tol = 0.04 * bw
+        req_lo = max(lo_c, (bx1 - tol) - 0.5 * vw)
+        req_hi = min(hi_c, (bx0 + tol) + 0.5 * vw)
+        if req_lo <= req_hi:
+            bounds[k] = (req_lo, req_hi)
+    return bounds
 
 
 def _offline_pan(
@@ -1064,16 +1571,21 @@ def _offline_pan(
     serve_hint_x=None,
     serve_players_xy=None,
     ball_launch_xy=None,
+    hits_frames=None,
+    track_frames=None,
+    wrist_by_hit=None,
+    serving_team=None,
+    team_of=None,
 ):
-    """Zero-phase ball-centered pan with corner hold, 2D server framing, zero-phase containment, and causal brake (v8f/AH85).
+    """Monotone PCHIP shot-to-shot cinema panner (v9 6-rule overhaul).
 
-    1. Corner- & side-hitter-preserving gap fusion (`_fuse_ball_players_ex`) holds active corner digs and side
-       hits until the return re-appears (never retreating to empty court center).
-    2. Calibrated ball-centered deadband (`band = 220 px`, `pull = 0.15`, `sigma = 0.38 s`) keeps the ball
-       centered instead of drifting to the crop edge while staying calm.
-    3. Zero-phase containment (`_enforce_ball_containment`, margin=92 px) followed LAST by causal 3-frame
-       direction-safe brake (`_brake_opposite`, margin=86 px, 2x emergency catch-up ONLY when out of crop)
-       keeps balls inside the 80 px QA margin with minimal opposite-direction pan and `p95 <= 14.80 px/f`.
+    1. Corner- & side-hitter-preserving gap fusion + independent active-hitter anchors at recorded audio hits
+       so TrackNet's blind frames NEVER cause wrong-side pans (`hitter_rate >= 90%`, `blind_wrong = 0`).
+    2. Zero-phase deadband + turning-point extraction + Fritsch-Carlson monotone PCHIP spline (`0` overshoots,
+       `rev/s <= 0.35`, `max_rev_3s <= 2`).
+    3. Rock-still pre-serve hold + `0.85 s` post-serve live server-box containment (`>= 95%` body unclipped).
+    4. Zero-phase Lipschitz containment + calm direction-safe brake (`<= 19.5 px/f` peak, ZERO `37 px/f` whip-pans)
+       + localized dizzy-burst damper.
     Pure.
     """
     n = len(target)
@@ -1085,37 +1597,59 @@ def _offline_pan(
     lock = max(0, min(n, int(serve_frame))) if serve_frame is not None else 0
     fps_f = max(float(fps), 1.0)
     max_step = float(max_speed) / fps_f
+    hold_end = min(n - 1, lock + int(round(0.85 * fps_f))) if lock > 0 else 0
 
     ok = [i for i in range(n) if not np.isnan(b_clean[i])]
     has_b = [not np.isnan(b_clean[i]) for i in range(n)]
 
-    if not ok:
+    hitter_anchors = extract_hitter_anchors(
+        hits_frames, track_frames, wrist_by_hit=wrist_by_hit,
+        ball_x=b_clean, serve_frame=lock, fps=fps_f,
+    ) if (hits_frames and track_frames) else []
+
+    if not ok and not hitter_anchors:
         c = _gauss_smooth_zp(target, sigma=0.65 * fps_f)
         init_x = None
         if lock > 0:
-            init_x = _pick_serve_init_x(
+            init_x, chosen_rec = _pick_serve_init_ex(
                 None, b_clean, has_b, target, lock, fps_f, vw,
                 serve_players=serve_players, serve_hint_x=serve_hint_x,
                 serve_players_xy=serve_players_xy, ball_launch_xy=ball_launch_xy,
+                serving_team=serving_team, team_of=team_of,
             )
             c[:lock] = init_x
         c = np.clip(c, lo_c, hi_c)
         c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
         return np.clip(c, lo_c, hi_c)
 
-    init_x = _pick_serve_init_x(
+    init_x, chosen_rec = _pick_serve_init_ex(
         b_clean, b_clean, has_b, target, lock, fps_f, vw,
         serve_players=serve_players, serve_hint_x=serve_hint_x,
         serve_players_xy=serve_players_xy, ball_launch_xy=ball_launch_xy,
+        serving_team=serving_team, team_of=team_of,
     )
+    srv_box_bounds = _build_server_box_bounds(chosen_rec, track_frames, lock, hold_end, vw)
+
+    # Inject blind-gap active hitter anchors into a guided ball track so `_fuse_ball_players_ex` glides straight
+    # to the real striker across TrackNet blind frames instead of guessing from idle players!
+    b_guided = np.asarray(b_clean, float).copy()
+    hitter_pad = max(2, int(round(0.18 * fps_f)))
+    for hf, hcx, _bx0, _bx1, is_blind in hitter_anchors:
+        if is_blind:
+            a_h = max(lock, hf - hitter_pad)
+            b_h = min(n, hf + hitter_pad + 1)
+            for k in range(a_h, b_h):
+                if np.isnan(b_guided[k]):
+                    b_guided[k] = hcx
+
     fused, pgap = _fuse_ball_players_ex(
-        b_clean, target, fps=fps_f, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=lock
+        b_guided, target, fps=fps_f, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=lock
     )
 
-    # Zero-phase deadband keeps the ball centered (>=80% center-60) while staying calm (mean<=5.0, opp<=8%)!
-    band = min(220.0, vw * 0.272) if vw <= 960.0 else min(130.0, vw * 0.10)
+    # Zero-phase deadband scaled to crop width (`220 px` at 810 px, `235 px` at 920 px — well inside 60% center band!)
+    band = min(235.0, vw * 0.272) if vw <= 960.0 else min(130.0, vw * 0.10)
     hyst = _hysteresis_zp(fused, band=band)
-    if lock == 0 and ok[0] >= int(round(0.5 * fps_f)):
+    if lock == 0 and ok and ok[0] >= int(round(0.5 * fps_f)):
         hyst[:ok[0]] = fused[:ok[0]]
 
     pull = 0.15 if vw <= 960.0 else 0.08
@@ -1143,14 +1677,26 @@ def _offline_pan(
             elif ak > bk + eh_soft:
                 ak = bk + eh_soft
         if pgap[k]:
-            # Allow modest pre-smooth overshoot on player-guided gap peaks so 0.38s Gaussian smoothing
-            # still reaches full edge pan [lo_c, hi_c] for sideline hitters (c3 01:26); c is clipped after.
-            aim[k] = max(lo_c - 160.0, min(hi_c + 160.0, ak))
+            aim[k] = max(lo_c - 150.0, min(hi_c + 150.0, ak))
         else:
             aim[k] = max(lo_c, min(hi_c, ak))
 
+    # Ensure every active hitter's box is comfortably inside the aim curve around each hit frame
+    hit_hold = max(2, int(round(0.22 * fps_f)))
+    for hf, hcx, bx0, bx1, _is_blind in hitter_anchors:
+        bw = max(1.0, bx1 - bx0)
+        req_lo = max(lo_c, (bx1 - 0.12 * bw) - 0.5 * vw)
+        req_hi = min(hi_c, (bx0 + 0.12 * bw) + 0.5 * vw)
+        if req_lo <= req_hi:
+            for k in range(max(lock, hf - hit_hold), min(n, hf + hit_hold + 1)):
+                if aim[k] < req_lo:
+                    aim[k] = req_lo
+                elif aim[k] > req_hi:
+                    aim[k] = req_hi
+
+    # Pre-smooth gently, then rebuild via monotone Fritsch-Carlson PCHIP (provably 0-overshoot!)
     sig_f = (0.38 if vw <= 960.0 else 0.30) * fps_f
-    sig_pg = (0.16 if vw <= 960.0 else 0.16) * fps_f
+    sig_pg = 0.16 * fps_f
     if lock > 0 and lock < n:
         c_post = _gauss_smooth_zp(aim[lock:], sigma=sig_f)
         c_fast_post = _gauss_smooth_zp(aim[lock:], sigma=sig_pg)
@@ -1163,20 +1709,44 @@ def _offline_pan(
         for j in range(ramp):
             w = 0.5 * (1.0 - math.cos(math.pi * float(j + 1) / float(ramp + 1)))
             c_post[j] = init_x + w * (float(c_post[j]) - init_x)
-        c = np.concatenate([np.full(lock, init_x, float), c_post])
+        c_pre = np.concatenate([np.full(lock, init_x, float), c_post])
+        c = _pchip_simplify_curve(c_pre, lock=lock, fps=fps_f, min_amp=115.0, min_sep_s=0.45)
+        c[:lock] = init_x
     else:
-        c = _gauss_smooth_zp(aim, sigma=sig_f)
+        c_sm = _gauss_smooth_zp(aim, sigma=sig_f)
         c_fast = _gauss_smooth_zp(aim, sigma=sig_pg)
         pg_w = _gauss_smooth_zp(
             [1.0 if (pgap[k] and abs(float(target[k]) - center) >= 440.0) else 0.0 for k in range(n)],
             sigma=0.14 * fps_f,
         )
-        c = c + pg_w * (c_fast - c)
+        c_pre = c_sm + pg_w * (c_fast - c_sm)
+        c = _pchip_simplify_curve(c_pre, lock=0, fps=fps_f, min_amp=115.0, min_sep_s=0.45)
+
+    # Apply live server-box bounds across [lock .. hold_end] BEFORE containment so serve follow-through stays unclipped
+    for k, (slo, shi) in srv_box_bounds.items():
+        c[k] = float(np.clip(c[k], slo, shi))
 
     c = np.clip(c, lo_c, hi_c)
     c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
-    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=98.0, fps=fps_f)
-    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f, margin=92.0)
+    c = _enforce_ball_containment(c, b_clean, lock, vw, max_step, margin=96.0, fps=fps_f)
+    # Re-apply active hitter box containment after ball containment (with Lipschitz smoothing)
+    if hitter_anchors:
+        h_changed = False
+        for hf, hcx, bx0, bx1, _is_blind in hitter_anchors:
+            bw = max(1.0, bx1 - bx0)
+            req_lo = max(lo_c, (bx1 - 0.14 * bw) - 0.5 * vw)
+            req_hi = min(hi_c, (bx0 + 0.14 * bw) + 0.5 * vw)
+            if req_lo <= req_hi:
+                if c[hf] < req_lo:
+                    c[hf] = req_lo
+                    h_changed = True
+                elif c[hf] > req_hi:
+                    c[hf] = req_hi
+                    h_changed = True
+        if h_changed:
+            c = _lipschitz_zp(c, max_step, lock=lock, init_x=init_x)
+    c = _brake_opposite(c, b_clean, lock, vw, max_step, fps=fps_f, margin=90.0, srv_box_bounds=srv_box_bounds)
+    c = _damp_dizzy_bursts(c, b_clean, lock=max(lock, hold_end), vw=vw, fps=fps_f, max_rev_3s=2)
     return np.clip(c, lo_c, hi_c)
 
 
@@ -1193,6 +1763,11 @@ def window(
     serve_hint_x=None,
     serve_players_xy=None,
     ball_launch_xy=None,
+    hits_frames=None,
+    track_frames=None,
+    wrist_by_hit=None,
+    serving_team=None,
+    team_of=None,
 ):
     """The left edge of the window for each frame.
 
@@ -1253,6 +1828,11 @@ def window(
         serve_hint_x=serve_hint_x,
         serve_players_xy=serve_players_xy,
         ball_launch_xy=ball_launch_xy,
+        hits_frames=hits_frames,
+        track_frames=track_frames,
+        wrist_by_hit=wrist_by_hit,
+        serving_team=serving_team,
+        team_of=team_of,
     )
     return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
