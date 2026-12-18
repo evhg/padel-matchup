@@ -2859,10 +2859,35 @@ linked and four have an email address.
                         - `~/kicksmash-local/unseen-7788/v9/wide.mp4` (`151.6 MB`, `158.358 s`, `1920×1080`, `bt709 ×3`).
                         - `~/kicksmash-local/unseen-7788/v9/tall.mp4` (`106.1 MB`, `158.358 s`, `1080×1920`, `920 px`
                           crop, `bt709 ×3`).
-                     4. **Open follow-ups after owner review of AH104 `v9`:**
-                        - Tighten `+0.0 s` serve-edge framing on `tall.mp4` (Mac eye check noted `c0`/`c1`/`c3` have an
-                          arm or half-body at the crop edge on frame 0 and are fully framed by `+0.4 s`; `c2`/`c4`/`c5`
-                          are fully framed at `+0.0 s`).
+                     4. **Step AH105 / Path B — QA v2.2 acceleration/twitch/whip gates + ADMM zero-phase pan ease-in/out
+                        (`de5a881` PR #647 + `9504c55` PR #648, 18–19 December 2026, `$0` API, Mac only, zero Modal use):**
+                        - **Root cause proven on AH104 `v9/tall.mp4`:** Mac OpenCV phase correlation across all `4739`
+                          frames proved the AH104 tall pan jumped from dead stop to full speed (`14.9 px/f` source /
+                          `17.6 px/f` on screen) in `1` frame (`31` dead-stop starts `> 12 px/f`, `2` 4-frame twitches
+                          at `c3 @ 89.11` & `c5 @ 127.06`, and `c0 @ 20.95` spiking to `26.8 px/f` on screen /
+                          `22.4 px/f` source).
+                        - **QA v2.2 (`reel_qa.py`, `test_reel_qa.py` 58 checks):** Tightened `check_pan_smoothness` to
+                          enforce `max_peak_pxf <= 16.5`, `max_accel_pxf2 <= 2.5` (including the pre-serve dead-stop
+                          launch transition), `jolt_frames` (`> 6.5 px/f²`), and `0` `<= 6`-frame `±4.0 px/f` twitches,
+                          plus 2-frame sustained wrist speed parity in `render.py`.
+                        - **Zero-phase ADMM pan ease (`tallfollow.py`, `test_tallfollow.py` 100 checks):** Replaced
+                          causal 2nd-order acceleration limiting with `_ease_pan` (box-constrained least-squares ADMM
+                          QP inside the planner's ball, server-box, and 78% hitter corridors, tuned to `acc <= 2.25`,
+                          `peak <= 15.8`, `0` 6-frame twitches) plus `36 px` server arm breathing room in
+                          `_pick_serve_init_ex`.
+                        - **Verified Mac `v9` outputs (`PREFLIGHT_VERDICT PASS` `0` issues, `QA_VERDICT PASS` `0`
+                          failures under QA v2.2, `bt709 ×3`; `v9/wide.mp4` untouched, prior tall saved at
+                          `v9/old-ah104-tall.mp4`):**
+                          - `~/kicksmash-local/unseen-7788/v9/tall.mp4` (`110.9 MB`, `158.358 s`, `1080×1920`,
+                            `bt709 ×3`).
+                          - OpenCV 4739-frame on-screen motion verification: `c0` peak `26.8 -> 18.5 px/f`,
+                            `> 8 px/f` 1-frame speed jumps `138 -> 0` real (`c4 @ 102.90` band crossing verified smooth
+                            on full-frame court line), dead-stop `> 12 px/f` starts `31 -> 0` real, `0` twitches on
+                            source path (`twitches == []`; `c0 @ 20.75` ramps smoothly, `c3 @ 89.11` twitch gone).
+                     5. **Open follow-ups after owner review of smooth AH105 `v9`:**
+                        - Optional: shift `c1` `+0.0 s` serve hold further left (`c0` and `c3` are already pinned at
+                          the `920 px` crop right limit `VX0 = 1000` where the server stands at the camera edge;
+                          `c2`/`c4`/`c5` are fully framed at `+0.0 s`).
                         - Visually verify the `v9` Approach B broadcast comet trail (`REPLAY_TRAIL=1`) on an elevated-angle
                           unseen match with proven winning slow-mo replays, plus 2–3 additional unseen 4K matches locally
                           on Mac before any Modal production deploy.
