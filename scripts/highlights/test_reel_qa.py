@@ -374,4 +374,27 @@ r_v9_play = qa.check_v9_deliverables(
 )
 check(r_v9_play['ok'] and r_v9_play['mean_cov_lift'] >= 0.06, f'played-window +6.5% lift must pass: {r_v9_play}')
 
+# 26. Owner review 18 Dec 2026: stop-go jolts and twitches. Still -> 14.8 px/f in one frame fails; the
+# same move with 2.5 px/f^2 ramps passes; a left-right flick within 4 frames fails as a twitch.
+vel_jolt = [0.0] * 60 + [14.8] * 40 + [0.0] * 60
+vel_ease = [0.0] * 60 + [2.5 * k for k in range(1, 6)] + [14.8] * 30 + [2.5 * k for k in range(5, 0, -1)] + [0.0] * 60
+
+
+def _integrate(vel, x0=500.0):
+    out = [x0]
+    for d in vel:
+        out.append(out[-1] + d)
+    return out
+
+
+vx_jolt = _integrate(vel_jolt)
+vx_ease = _integrate(vel_ease)
+r_jolt = qa.check_pan_smoothness(vx_jolt, [x + 460.0 for x in vx_jolt], 0, len(vx_jolt), fps=30.0, view=920.0)
+check(not r_jolt['ok'] and r_jolt['max_jump_pxf2'] >= 14.0 and any('pan jolt' in f for f in r_jolt['failures']), r_jolt)
+r_ease = qa.check_pan_smoothness(vx_ease, [x + 460.0 for x in vx_ease], 0, len(vx_ease), fps=30.0, view=920.0)
+check(r_ease['ok'] and r_ease['max_jump_pxf2'] <= 3.0 and r_ease['twitches'] == 0, r_ease)
+vx_flick = [500.0] * 40 + [506.0, 500.0] + [500.0] * 40
+r_flick = qa.check_pan_smoothness(vx_flick, [960.0] * len(vx_flick), 0, len(vx_flick), fps=30.0, view=920.0)
+check(not r_flick['ok'] and r_flick['twitches'] == 1 and any('pan twitch' in f for f in r_flick['failures']), r_flick)
+
 print('ok', CHECKS, 'checks')

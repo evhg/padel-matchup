@@ -813,8 +813,15 @@ def check_pan_smoothness(
     max_rev_in_3s=2,
     max_center_offset_px=170.0,
     dir_thr=1.0,
+    max_jump_pxf2=3.0,
+    max_twitches=0,
+    twitch_pxf=5.0,
 ):
     """Catch dizzy back-and-forth panning (01:09), whip-pan overshoots (00:52, 01:03, 01:22), and poor ball centering.
+
+    Also catches stop-go jolts (owner review, 18 Dec 2026): the largest one-frame change of pan speed
+    (`max_jump_pxf2`, px/f per frame) and twitches (left and right within 4 frames, both faster than
+    `twitch_pxf`). A pan that starts from standing still at full speed passes every speed rule but jolts.
 
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
@@ -824,7 +831,7 @@ def check_pan_smoothness(
     hi = max(lo, min(n, int(dead_idx)))
     if hi - lo < 6:
         return {
-            'ok': True, 'mean_pxf': 0.0, 'p95_pxf': 0.0, 'max_pxf': 0.0,
+            'ok': True, 'max_jump_pxf2': 0.0, 'twitches': 0, 'mean_pxf': 0.0, 'p95_pxf': 0.0, 'max_pxf': 0.0,
             'rev_per_s': 0.0, 'max_rev_3s': 0, 'overshoots': [], 'mean_center_offset_px': None,
             'failures': [],
         }
@@ -895,6 +902,20 @@ def check_pan_smoothness(
                     'overshoot_px': round(min(abs(swing_in), abs(swing_out)), 1),
                 })
 
+    # Stop-go jolts and twitches: one-frame speed jumps and left-right flicks within 4 frames
+    dv = [dx[k + 1] - dx[k] for k in range(len(dx) - 1)]
+    max_jump = max((abs(a) for a in dv), default=0.0)
+    jump_frame = (lo + 1 + max(range(len(dv)), key=lambda k: abs(dv[k]))) if dv else None
+    twitches = []
+    k_t = 0
+    while k_t + 4 <= len(dx):
+        w_t = dx[k_t:k_t + 4]
+        if max(w_t) > float(twitch_pxf) and min(w_t) < -float(twitch_pxf):
+            twitches.append(lo + k_t)
+            k_t += 4
+        else:
+            k_t += 1
+
     # Mean absolute offset of observed ball from crop center (catches edge-hugging pan at 00:52)
     offsets = []
     for k in range(lo, min(hi, len(bx_l))):
@@ -926,9 +947,21 @@ def check_pan_smoothness(
         failures.append(
             f'ball off-center mean {mean_off:.0f}px > {int(max_center_offset_px)}px (keep ball centered)'
         )
+    if max_jump > float(max_jump_pxf2):
+        failures.append(
+            f'pan jolt: speed jumps {max_jump:.1f} px/f in one frame at f={jump_frame} '
+            f'({(jump_frame or 0) / fps_f:.1f}s) > {float(max_jump_pxf2):.1f} (no ease-in/out)'
+        )
+    if len(twitches) > int(max_twitches):
+        failures.append(
+            f'pan twitch: {len(twitches)}x left-right within 4 frames (first f={twitches[0]}, '
+            f'{twitches[0] / fps_f:.1f}s) > {int(max_twitches)}'
+        )
 
     return {
         'ok': not failures,
+        'max_jump_pxf2': round(max_jump, 2),
+        'twitches': len(twitches),
         'mean_pxf': round(mean_pxf, 2),
         'p95_pxf': round(p95_pxf, 2),
         'max_pxf': round(max_pxf, 2),
@@ -2253,6 +2286,9 @@ def main(argv=None):
                     'opp': c['containment']['opposite_dir'],
                     'mean_pxf': c['smoothness']['mean_pxf'],
                     'max_pxf': c['smoothness']['max_pxf'],
+                    'p95_pxf': c['smoothness']['p95_pxf'],
+                    'max_jump_pxf2': c['smoothness'].get('max_jump_pxf2'),
+                    'twitches': c['smoothness'].get('twitches'),
                     'rev_s': c['smoothness']['rev_per_s'],
                     'rev_3s': c['smoothness']['max_rev_3s'],
                     'overshoots': len(c['smoothness']['overshoots']),

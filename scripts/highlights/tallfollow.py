@@ -478,6 +478,234 @@ def _gauss_smooth_zp(arr, sigma):
     return np.convolve(np.pad(np.asarray(arr, float), rad, mode='edge'), ker, mode='valid')
 
 
+EASE_MAX_ACC = 2.5        # ease: hard cap on the change of pan speed per frame (px/f^2); reel_qa fails above 3.0
+EASE_LEAD_S = 0.14        # ease: a planned move may start up to this much earlier (the ramp is centred on the corner)
+EASE_TRAIL_S = 0.10       # ease: ... and may end up to this much later (stop ramps are centred too)
+EASE_SERVE_S = 0.50       # ease: after the still pre-serve hold, catch up at the plan's own nearby peak speed this long
+EASE_MARGIN = 80.0        # ease: soft corridor keeps an observed ball this far inside the crop edge (where the plan did)
+
+
+def _ease_pan(
+    c,
+    lock=0,
+    fps=30.0,
+    ball=None,
+    ball_clean=None,
+    view=VIEW,
+    srv_box_bounds=None,
+    hitter_bounds=None,
+    max_acc=EASE_MAX_ACC,
+    iters=12000,
+    info=None,
+):
+    """Ease-in / ease-out of the finished pan path inside the planner's own corridor (owner review, 18 Dec 2026).
+
+    The corridor taut-string planner limits speed only, so the crop jumped from standing still to the speed
+    cap (14.8 px/f) in ONE frame and stopped just as hard. This finds the path nearest to the plan `c`
+    (least squares, plus a light second-difference term) that obeys, as HARD rules:
+
+    * the change of speed per frame is at most `max_acc` px/f^2 (every start and stop becomes a ramp);
+    * frames before `lock` (the still pre-serve hold) stay exactly still, and the first move out of the
+      hold is a ramp too;
+    * speed stays under the plan's own local speed (14.8 px/f, or the plan's nearby peak where the plan
+      went faster), so the peak speed never rises;
+    * a direction appears only where the plan moves that way within `EASE_LEAD_S` before / `EASE_TRAIL_S`
+      after, and around each planner jolt the speed changes one way only, so no new reversal or twitch;
+    * over 3 frames the crop never moves against the observed `ball` more than the plan did (reel_qa
+      opposite-direction rule);
+    * the crop stays inside the frame.
+
+    A soft (heavily weighted) corridor keeps the ball `EASE_MARGIN` px inside the crop edge, the live server
+    box and the 78% hitter box (`srv_box_bounds`, `hitter_bounds` from the planner) wherever the plan met
+    them. The ramps are centred on the plan's corners, so a full-speed start or stop costs only about
+    v^2 / (8 * max_acc) px of position (11 px at 14.8 px/f).
+
+    Solver: ADMM (alternating direction method of multipliers) with one dense SPD system, factorised once
+    (pure numpy, O(n^2) per step). Pure.
+    """
+    src = np.asarray(c, float)
+    n = len(src)
+    lk = max(0, min(int(lock or 0), n))
+    s0 = max(0, lk - 2)
+    x0 = src[s0:]
+    m = len(x0)
+    acc = float(max_acc)
+    if m < 6 or acc <= 0.0:
+        return src.copy()
+    fps_f = max(float(fps), 1.0)
+    vw = float(view)
+    lo_c, hi_c = 0.5 * vw, float(W) - 0.5 * vw
+    ms = URGENT_SPEED / fps_f
+    v = np.diff(x0)
+    av = np.abs(v)
+    nfix = lk - s0
+    hold = float(src[lk - 1]) if lk > 0 else None
+
+    # Speed cap: the plan's own local speed (never above its peak), with a short catch-up after the hold
+    cw = 3
+    cap = np.maximum(ms, np.array([av[max(0, k - cw):k + cw + 1].max() for k in range(m - 1)]))
+    if lk > 0:
+        sw_n = int(round(EASE_SERVE_S * fps_f))
+        k0 = lk - 1 - s0
+        cap[k0:k0 + sw_n] = np.maximum(cap[k0:k0 + sw_n], float(av[k0:k0 + sw_n + cw + 1].max()))
+    cap = np.minimum(cap, float(av[max(0, nfix - 1):].max()))
+
+    # Direction box: a sign may appear only where the plan moves that way shortly after / before
+    lw = max(1, int(round(EASE_LEAD_S * fps_f)))
+    bw = max(0, int(round(EASE_TRAIL_S * fps_f)))
+    vpad = np.concatenate([np.zeros(bw), v, np.zeros(lw)])
+    fmax = np.array([vpad[k:k + bw + lw + 1].max() for k in range(m - 1)])
+    fmin = np.array([vpad[k:k + bw + lw + 1].min() for k in range(m - 1)])
+    lo1 = np.maximum(-cap, np.where(fmin < -1.0, fmin - 0.5, -0.9))
+    hi1 = np.minimum(cap, np.where(fmax > 1.0, fmax + 0.5, 0.9))
+
+    # Acceleration box, one-way (monotone) around each planner jolt so a ramp never wiggles
+    lo2 = np.full(m - 2, -acc)
+    hi2 = np.full(m - 2, acc)
+    g = np.diff(v)
+    up = np.zeros(m - 2, bool)
+    dn = np.zeros(m - 2, bool)
+    for k in np.nonzero(np.abs(g) > acc)[0]:
+        h = int(np.ceil(abs(float(g[k])) / (2.0 * acc))) + 2
+        if g[k] > 0.0:
+            up[max(0, k - h):k + h + 1] = True
+        else:
+            dn[max(0, k - h):k + h + 1] = True
+    lo2[up & ~dn] = 0.0
+    hi2[dn & ~up] = 0.0
+
+    # Position box: the still hold, the frame edges
+    lo0 = np.full(m, lo_c)
+    hi0 = np.full(m, hi_c)
+    if nfix:
+        lo0[:nfix] = hold
+        hi0[:nfix] = hold
+
+    def _pad(arr):
+        a = np.asarray(arr, float)[s0:s0 + m] if arr is not None else np.full(m, np.nan)
+        return np.concatenate([a, np.full(m - len(a), np.nan)]) if len(a) < m else a
+
+    # 3-frame ball direction (reel_qa opposite-direction rule): never against the ball more than the plan
+    b_dir = _pad(ball)
+    d3 = []
+    lo3 = []
+    hi3 = []
+    for k in range(m - 3):
+        if np.isnan(b_dir[k]) or np.isnan(b_dir[k + 3]):
+            continue
+        db = (float(b_dir[k + 3]) - float(b_dir[k])) / 3.0
+        if abs(db) <= 3.0:
+            continue
+        dc = float(x0[k + 3] - x0[k])
+        d3.append(k)
+        if db > 0.0:
+            lo3.append(min(dc, -2.5))
+            hi3.append(np.inf)
+        else:
+            lo3.append(-np.inf)
+            hi3.append(max(dc, 2.5))
+    d3 = np.array(d3, int)
+    lo3 = np.array(lo3, float)
+    hi3 = np.array(hi3, float)
+
+    # Soft corridor: ball margin, live server box, 78% hitter box (each widened to hold the plan itself)
+    b_cl = _pad(ball if ball_clean is None else ball_clean)
+    off = max(60.0, 0.5 * vw - EASE_MARGIN)
+    ci = []
+    loC = []
+    hiC = []
+    for j in range(nfix, m):
+        k = s0 + j
+        lo_k, hi_k = -np.inf, np.inf
+        if not np.isnan(b_cl[j]):
+            lo_k, hi_k = float(b_cl[j]) - off, float(b_cl[j]) + off
+        for bnd in (srv_box_bounds, hitter_bounds):
+            if bnd and k in bnd:
+                blo, bhi = float(bnd[k][0]), float(bnd[k][1])
+                if max(lo_k, blo) <= min(hi_k, bhi):
+                    lo_k, hi_k = max(lo_k, blo), min(hi_k, bhi)
+                else:
+                    lo_k, hi_k = blo, bhi
+        if lo_k == -np.inf and hi_k == np.inf:
+            continue
+        ci.append(j)
+        loC.append(min(lo_k, float(x0[j])))
+        hiC.append(max(hi_k, float(x0[j])))
+    ci = np.array(ci, int)
+    loC = np.array(loC, float)
+    hiC = np.array(hiC, float)
+    w_corr = 50.0
+
+    n3 = len(d3)
+    nC = len(ci)
+
+    def _a_op(x):
+        d1 = x[1:] - x[:-1]
+        return [x, d1, d1[1:] - d1[:-1], x[d3 + 3] - x[d3], x[ci]]
+
+    def _at_op(p):
+        out = p[0].copy()
+        out[1:] += p[1]
+        out[:-1] -= p[1]
+        out[2:] += p[2]
+        out[1:-1] -= 2.0 * p[2]
+        out[:-2] += p[2]
+        if n3:
+            np.add.at(out, d3 + 3, p[3])
+            np.add.at(out, d3, -p[3])
+        if nC:
+            np.add.at(out, ci, p[4])
+        return out
+
+    def _gram(rows_idx, coefs):
+        # sum over rows r of a_r a_r^T, each row having `coefs` at columns `rows_idx + offsets`
+        out = np.zeros((m, m))
+        for (oi, ci_), (oj, cj_) in ((p, q) for p in coefs for q in coefs):
+            np.add.at(out, (rows_idx + oi, rows_idx + oj), ci_ * cj_)
+        return out
+
+    d2td2 = _gram(np.arange(m - 2), ((0, 1.0), (1, -2.0), (2, 1.0)))
+    ata = np.eye(m) + _gram(np.arange(m - 1), ((0, -1.0), (1, 1.0))) + d2td2
+    if n3:
+        ata += _gram(d3, ((0, -1.0), (3, 1.0)))
+    if nC:
+        ata[ci, ci] += 1.0
+    rho = 300.0
+    lam = 3.0
+    k_inv = np.linalg.inv(np.eye(m) + lam * d2td2 + rho * ata)
+
+    lows = [lo0, lo1, lo2, lo3, loC]
+    highs = [hi0, hi1, hi2, hi3, hiC]
+    z = [np.clip(a, l, h) for a, l, h in zip(_a_op(x0), lows, highs)]
+    u = [np.zeros_like(a) for a in z]
+    alpha = 1.6
+    x = x0.copy()
+    res = np.inf
+    it = 0
+    for it in range(int(iters)):
+        x = k_inv @ (x0 + rho * _at_op([zz - uu for zz, uu in zip(z, u)]))
+        ax = _a_op(x)
+        for j in range(5):
+            r = alpha * ax[j] + (1.0 - alpha) * z[j]
+            vj = r + u[j]
+            pj = np.clip(vj, lows[j], highs[j])
+            zj = (rho * vj + w_corr * pj) / (rho + w_corr) if j == 4 else pj
+            u[j] = u[j] + r - zj
+            z[j] = zj
+        if it % 25 == 24:
+            res = max((float(np.max(np.abs(ax[j] - z[j]))) if len(z[j]) else 0.0) for j in range(4))
+            if res < 1e-3:
+                break
+    out = src.copy()
+    out[s0:] = x
+    if lk > 0:
+        out[:lk] = hold
+    out = np.clip(out, lo_c, hi_c)
+    if info is not None:
+        info.append({'iters': it + 1, 'residual': res})
+    return out
+
+
 def _lipschitz_zp(arr, max_step, lock=0, init_x=None):
     """True zero-phase O(n) Lipschitz limiter: averages independent forward and backward passes.
 
@@ -2549,6 +2777,7 @@ def _offline_pan(
     team_of=None,
     ball_x_raw=None,
     dead_frame=None,
+    bounds_out=None,
 ):
     """Minimum-reversal corridor taut-string + monotone PCHIP cinema panner (v9.2).
 
@@ -2559,7 +2788,8 @@ def _offline_pan(
        progressive tube widening, calm speed sweep, and localized burst/reversal-pair relaxation
        (`rev/s <= 0.42`, `max_rev_3s <= 2`, `mean <= 4.65 px/f`, `moff <= 162 px`, `0` overshoots).
     4. Applies a single seam-free direction-safe velocity brake (`<= 21.5 px/f` peak, ZERO whip-pans, `opp <= 6%`).
-    Pure.
+    When `bounds_out` is a dict, it receives the live server box (`'srv_box'`) and 78% hitter box (`'hitter'`)
+    corridors `{frame: (lo, hi)}` so `_ease_pan` keeps them. Pure (apart from filling `bounds_out`).
     """
     n = len(target)
     if n == 0:
@@ -2637,7 +2867,7 @@ def _offline_pan(
         b_despiked, target, fps=fps_f, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=lock
     )
 
-    c, _hb_clean = _corridor_taut_pan(
+    c, hb_soft = _corridor_taut_pan(
         b_clean=b_despiked,
         fused=fused,
         target=target,
@@ -2651,6 +2881,9 @@ def _offline_pan(
         fps=fps_f,
         dead_frame=dead_frame,
     )
+    if bounds_out is not None:
+        bounds_out['srv_box'] = dict(srv_box_bounds or {})
+        bounds_out['hitter'] = dict(hb_soft or {})
     return np.clip(c, lo_c, hi_c)
 
 
@@ -2722,6 +2955,7 @@ def window(
     # Preserve ALL valid ball_x flights (ball_x already rejects impossible 2-3pt jumps & body clutter);
     # only drop frame-edge spikes (<20 / >1900) and isolated single-frame glitches!
     b_clean = clean_ball_track(b_raw, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0)
+    bounds = {}
     mid = _offline_pan(
         base,
         b_clean,
@@ -2740,6 +2974,12 @@ def window(
         team_of=team_of,
         ball_x_raw=b_raw,
         dead_frame=dead_frame,
+        bounds_out=bounds,
+    )
+    # Ease every start, stop and turn (no stop-go jolts) inside the planner's own corridor
+    mid = _ease_pan(
+        mid, lock=serve_frame or 0, fps=fps, ball=b_raw, ball_clean=b_clean, view=vw,
+        srv_box_bounds=bounds.get('srv_box'), hitter_bounds=bounds.get('hitter'),
     )
     return np.clip(mid - vw / 2.0, 0.0, W - vw)
 
