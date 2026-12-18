@@ -2825,6 +2825,49 @@ linked and four have an email address.
                           that has a clean near-court winning slow-mo replay (`unseen-7788` honestly had `0` replays).
                         - Validate the full automated `v9` pipeline on 2–3 additional unseen 4K matches locally on
                           Mac to prove first-run reliability before any Modal production deploy.
+                   - **Steps AH88–AH104 — 6-rule tall-crop overhaul (`920 px`), QA v2.1, honest sets-only decision, and
+                     `v9` Mac delivery (`9d97440`, 18 December 2026, `$0` API, zero Modal use, `102 GB` free disk):**
+                     1. **6-rule panner overhaul & `920 px` tall crop (`tallfollow.py`, `render.py`, `test_tallfollow.py`
+                        `ok 88`):** Exact 2-deque funnel taut-string corridor panner (`_taut_string_knots`), symmetric
+                        zero-phase Lipschitz corridor (`_propagate_lipschitz_corridor`), ball-proximity hitter physics
+                        (`<= 280 px` when ball visible + 2-frame sustained wrist swing), gap-free serve follow-through
+                        envelope, non-worsening short V-dip flattener (`_flatten_short_reversals`), and exact
+                        `dead_frame` parity + dead-end tail ball hold. Drove Mac preflight issues down from `45 -> 0`
+                        across all 6 clips: `in_view` **`99.2–100.0%`**, `m80` **`95.1–100.0%`**, `c60`
+                        **`84.5–99.0%`**, opposite-dir pan **`2.4–7.5%`**, mean speed **`3.05–4.74 px/f`**, reversals
+                        **`0.18–0.35 /s`**, 3 s burst **`1–2`**, overshoots **`0`**, server body **`0.98–1.00`**, active
+                        hitter **`0.93–1.00`** (`0` blind wrong-side).
+                     2. **`v9` 3D physics & QA v2.1 (`ball_3d.py`, `reel_qa.py`, `score_bridge.py`, `test_reel_qa.py`
+                        `ok 51`, `test_ball_3d.py` `ok 29`):**
+                        - Gated verified net-crossing shots with `net_clear >= -0.05 m` (`0` under-net shots) and
+                          measured `[v9]` 3D coverage lift over each clip's played rally window `[serve_t .. dead_t]`
+                          (**`+5.13% >= +5.0%`** without dead-tail dilution; fastest hit **`81.1 km/h`** on `c1`).
+                        - **Owner decision — Option A (18 December 2026):** Low-angle backlit footage on `unseen-7788`
+                          (`60–120 px` far court) prevented proving all 7 Set 1 games from video (`0/6` deciders `sure`
+                          on native 4K crops). Updated `reel_qa.check_titles_and_scorebox` + `_proven_games_for_clips`
+                          to fail only when a mathematically proven game (`honest.tiers`, `GAME_SURE = 2.94`) is dropped,
+                          while accepting honest sets-only boxes when games are unproven (`c2` shows proven sets + games;
+                          `c0/c1/c3/c4/c5` show honest sets-only; never display guessed game numbers).
+                        - **Mid-point stretch truncation fix (`c5`):** Bumped `pad_after` from `5.5 s -> 8.5 s` in
+                          `select_scored_stretches` / `select_best_rallies`, added a `stretch_end`-pin truncation guard
+                          in `reel_qa.check_midpoint_cut`, and extended `unseen-7788` `c5` stretch by `+3.8 s` so `c5`
+                          ends cleanly at `4437.98 s` film (`1.8 s` after the `4436.2 s` net drop, `0.000 s` drift on
+                          `c0..c4`).
+                     3. **Verified AH104 Mac outputs (`PREFLIGHT_VERDICT PASS` `0` issues, `QA_VERDICT PASS` `0`
+                        failures, `bt709 ×3`, frame-level eye check passed; `v8b/v8c/v8d` untouched, prior build saved
+                        in `v9/old-ah87/`):**
+                        - `~/kicksmash-local/unseen-7788/v9/wide.mp4` (`151.6 MB`, `158.358 s`, `1920×1080`, `bt709 ×3`).
+                        - `~/kicksmash-local/unseen-7788/v9/tall.mp4` (`106.1 MB`, `158.358 s`, `1080×1920`, `920 px`
+                          crop, `bt709 ×3`).
+                     4. **Open follow-ups after owner review of AH104 `v9`:**
+                        - Tighten `+0.0 s` serve-edge framing on `tall.mp4` (Mac eye check noted `c0`/`c1`/`c3` have an
+                          arm or half-body at the crop edge on frame 0 and are fully framed by `+0.4 s`; `c2`/`c4`/`c5`
+                          are fully framed at `+0.0 s`).
+                        - Visually verify the `v9` Approach B broadcast comet trail (`REPLAY_TRAIL=1`) on an elevated-angle
+                          unseen match with proven winning slow-mo replays, plus 2–3 additional unseen 4K matches locally
+                          on Mac before any Modal production deploy.
+                        - **Roadmap item (owner, 15 Dec 2026):** Option S1 slow-mo style (after current v9 baseline is
+                          signed off).
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
