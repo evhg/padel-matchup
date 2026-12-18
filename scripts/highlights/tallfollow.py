@@ -1426,7 +1426,7 @@ def _flatten_short_reversals(
             if v < lo_c - 1e-6 or v > hi_c + 1e-6:
                 return False
             bk = float(b_clean[k])
-            if not np.isnan(bk) and abs(bk - v) > safe_r:
+            if not np.isnan(bk) and abs(bk - v) > safe_r and abs(bk - float(arr[k])) <= safe_r:
                 return False
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
@@ -1727,10 +1727,10 @@ def _corridor_taut_pan(
         for k in range(n)
     ]
 
-    # Active rally end (matches reel_qa dead_idx so post-dead flat tail frames never dilute mean_pxf or rev/s!)
+    # Active rally end (matches reel_qa dead_idx without +0.5s flat-tail dilution!)
     last_obs_k = max([k for k in range(lk, n) if not np.isnan(b_corr[k])], default=lk)
     last_hit_k = max([int(h[0]) for h in (hitter_anchors or []) if int(h[0]) < n], default=lk)
-    active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + int(round(0.50 * fps_f))))
+    active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + 2))
 
     def _solve_and_brake(tube_arr, lo_h, hi_h, brake_margin=82.0, ms_plan_arg=None):
         lo_s = list(lo_h)
@@ -1835,7 +1835,7 @@ def _corridor_taut_pan(
             + (opp_w * max(0.0, opp_r - 0.095))
             + (110.0 * max(0, mr3 - 2))
             + (180.0 * max(0.0, rps - 0.44))
-            + (95.0 * max(0.0, mp - 4.90))
+            + (95.0 * max(0.0, mp - 4.78))
             + (moff_w * max(0.0, moff - moff_hard))
         )
         # Tier 2: soft cinema polish headroom (only breaks ties once hard QA bars are green!)

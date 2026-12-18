@@ -673,9 +673,10 @@ c_dip = np.array(
     float,
 )
 b_dip = np.full(len(c_dip), 1200.0)
+b_dip[19] = 643.0  # AH95 c1 f335 unreachable glitch ball already outside dipped crop!
 c_dip_cl = tf._flatten_short_reversals(c_dip, b_dip, 0, len(c_dip), vw=920.0, fps=30.0)
 sm_dip = rq.check_pan_smoothness(c_dip_cl - 460.0, [float(x) for x in b_dip], 0, len(c_dip), fps=30.0, view=920.0)
-check(sm_dip['max_rev_3s'] == 0, f'AH94 4-frame 30px V-dip must flatten cleanly to 0 reversals: {sm_dip}')
+check(sm_dip['max_rev_3s'] == 0, f'AH95 4-frame 30px V-dip with already-out glitch ball must flatten to 0 reversals: {sm_dip}')
 
 # 14. AH94 c2 repro: long flat post-dead tail must NOT mask restless active-rally mean speed (> 5.0 px/f)
 n_dt = 660
