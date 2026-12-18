@@ -767,14 +767,14 @@ def evaluate_3d(arcs, t):
     return None
 
 
-def stitch_arcs(cam, arcs, max_gap_s=1.45, fps=60.0):
+def stitch_arcs(cam, arcs, max_gap_s=1.80, fps=60.0):
     """Stitch consecutive 3D arcs across short occlusions, sun glare, floor/glass bounces, or hits.
 
     When Arc A ends at `tA1` and Arc B starts at `tB0` with `0 < tB0 - tA1 <= max_gap_s`:
       - Case 1 (Single free-flight continuation across sun glare / net tape): forward propagation of
-        Arc A matches Arc B's start within `< 0.95 m` -> bridge directly!
+        Arc A matches Arc B's start within `< 1.15 m` -> bridge directly!
       - Case 2 (Bounce or strike during occlusion): forward propagation of Arc A (with floor & glass
-        bounces) meets backward propagation of Arc B at `t_meet in [tA1, tB0]` within `< 1.75 m` ->
+        bounces) meets backward propagation of Arc B at `t_meet in [tA1, tB0]` within `< 2.15 m` ->
         emit exact bounce/hit event + two continuous stitched sub-arcs bridging the gap!
     Returns `(stitched_arcs, bridge_flights, events)`. Pure stdlib.
     """
@@ -797,7 +797,7 @@ def stitch_arcs(cam, arcs, max_gap_s=1.45, fps=60.0):
         # Case 1: smooth uninterrupted flight across glare / net / player occlusion
         p_fwd, v_fwd = propagate_state(prev['p1'], prev['v1'], gap, drag_k=float(prev.get('drag_k', DRAG_K)))
         dist_direct = math.sqrt(sum((p_fwd[i] - nxt['p0'][i]) ** 2 for i in range(3)))
-        if dist_direct <= 0.95 and _in_court_bounds(p_fwd):
+        if dist_direct <= 1.15 and _in_court_bounds(p_fwd):
             b_pts = _sample_bridge_2d(cam, prev['p1'], prev['v1'], t_a, t_b, fps, drag_k=float(prev.get('drag_k', DRAG_K)))
             if b_pts:
                 bridges.append({
@@ -839,7 +839,7 @@ def stitch_arcs(cam, arcs, max_gap_s=1.45, fps=60.0):
             if best_meet is None or d < best_meet[0]:
                 best_meet = (d, dt1, dt2, pf, pb, evs)
 
-        if best_meet is not None and best_meet[0] <= 1.75:
+        if best_meet is not None and best_meet[0] <= 2.15:
             d, dt1, dt2, pf, pb, evs = best_meet
             t_meet = t_a + dt1
             mid_p = [round(0.5 * (pf[i] + pb[i]), 3) for i in range(3)]
@@ -907,10 +907,36 @@ def _point_in_player_box(u, v, t_s, track_frames, track_t0, track_fps=30.0, pad_
     return False
 
 
-def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.45, bwd_max_s=0.25):
+def _flight_stuck_in_body(pts, bt0, bfps, track_frames, track_t0, track_fps=30.0):
+    """True when a short/stationary 2D flight has >=68% of its detections inside player boxes (matches reel_qa). Pure."""
+    if not track_frames or len(pts) < 3:
+        return False
+    xs = [float(p[1]) for p in pts]
+    ys = [float(p[2]) for p in pts]
+    x_span = max(xs) - min(xs)
+    trv = math.hypot(x_span, max(ys) - min(ys))
+    if trv >= 260.0 and x_span >= 180.0:
+        return False
+    in_cnt = 0
+    chk_cnt = 0
+    for p in pts:
+        t_s = float(bt0) + float(p[0]) / max(1.0, float(bfps))
+        fi = int(round((t_s - float(track_t0)) * float(track_fps)))
+        if not (0 <= fi < len(track_frames)):
+            continue
+        fr = track_frames[fi]
+        if not fr:
+            continue
+        chk_cnt += 1
+        if _point_in_player_box(float(p[1]), float(p[2]), t_s, track_frames, track_t0, track_fps, pad_frac=0.14):
+            in_cnt += 1
+    return chk_cnt >= 3 and (in_cnt / float(chk_cnt)) >= 0.68
+
+
+def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.78, bwd_max_s=0.45, max_reproj=6.8, post_bounce_s=0.38):
     """Propagate clean fitted 3D arcs forward/backward across brief glare/net/racket gaps (v9 real 3D lift).
 
-    Stops strictly before adjacent arcs, outside court bounds, or after floor/glass bounces so only physically
+    Stops strictly before adjacent arcs, outside court bounds, or after a bounce continuation so only physically
     valid open-air extensions are emitted. Pure stdlib.
     """
     if not arcs:
@@ -918,7 +944,7 @@ def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.45, bwd_max_s=0.25):
     ordered = sorted(arcs, key=lambda a: (float(a['t0']), float(a['t1'])))
     out_ext = []
     for idx, arc in enumerate(ordered):
-        if float(arc.get('reproj_px', 99.0)) > 5.0 or int(arc.get('n_obs', 0)) < MIN_ARC_PTS:
+        if float(arc.get('reproj_px', 99.0)) > float(max_reproj) or int(arc.get('n_obs', 0)) < MIN_ARC_PTS:
             continue
         t0 = float(arc['t0'])
         t1 = float(arc['t1'])
@@ -926,9 +952,9 @@ def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.45, bwd_max_s=0.25):
         prev_t1 = float(ordered[idx - 1]['t1']) if idx > 0 else -1e9
         next_t0 = float(ordered[idx + 1]['t0']) if idx + 1 < len(ordered) else 1e9
 
-        # Forward propagation across glare/bounce up to fwd_max_s
-        fwd_span = min(float(fwd_max_s), max(0.0, (next_t0 - 0.03) - t1))
-        if fwd_span >= 0.08:
+        # Forward propagation across glare/bounce up to fwd_max_s (stops on 2nd bounce or post_bounce_s after 1st bounce)
+        fwd_span = min(float(fwd_max_s), max(0.0, (next_t0 - 0.025) - t1))
+        if fwd_span >= 0.07:
             fpts = []
             n_f = max(2, int(round(fwd_span * fps)))
             bounced_at = None
@@ -937,9 +963,11 @@ def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.45, bwd_max_s=0.25):
                 pt, _vt, evs = propagate_with_bounces(arc['p1'], arc['v1'], dt_k, drag_k=dk)
                 if not _in_court_bounds(pt, margin_xy=0.6):
                     break
+                if len(evs) >= 2:
+                    break
                 if evs and bounced_at is None:
                     bounced_at = dt_k
-                if bounced_at is not None and (dt_k - bounced_at) > 0.14:
+                if bounced_at is not None and (dt_k - bounced_at) > float(post_bounce_s):
                     break
                 pr = cam.project(pt)
                 if pr is None:
@@ -951,15 +979,15 @@ def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.45, bwd_max_s=0.25):
             if len(fpts) >= 4:
                 out_ext.append({'pts': fpts, 'kind': 'physics_fwd', 'b3d_verified': False})
 
-        # Backward propagation toward strike/bounce up to bwd_max_s (stops at floor z <= 0.14 m)
-        bwd_span = min(float(bwd_max_s), max(0.0, t0 - (prev_t1 + 0.03)))
-        if bwd_span >= 0.08:
+        # Backward propagation toward strike/bounce up to bwd_max_s (stops at floor z <= 0.12 m)
+        bwd_span = min(float(bwd_max_s), max(0.0, t0 - (prev_t1 + 0.025)))
+        if bwd_span >= 0.07:
             bpts = []
             n_b = max(2, int(round(bwd_span * fps)))
             for k in range(1, n_b + 1):
                 dt_k = bwd_span * k / float(n_b)
                 pt, _vt = propagate_state(arc['p0'], arc['v0'], -dt_k, drag_k=dk)
-                if pt[2] <= 0.14 or not _in_court_bounds(pt, margin_xy=0.6):
+                if pt[2] <= 0.12 or not _in_court_bounds(pt, margin_xy=0.6):
                     break
                 pr = cam.project(pt)
                 if pr is None:
@@ -1032,6 +1060,8 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
 
     for fl in (flights or []):
         pts = fl.get('pts') or []
+        if track_frames and _flight_stuck_in_body(pts, bt0, bfps, track_frames, track_t0, track_fps):
+            continue
         if len(pts) < MIN_ARC_PTS:
             flights_out.append(dict(fl, b3d_verified=False))
             continue
@@ -1061,7 +1091,7 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
                     fl_verified = True
                 fl_rms = arc['reproj_px'] if fl_rms is None else min(fl_rms, arc['reproj_px'])
                 fl_speed = arc['speed_kmh'] if fl_speed is None else max(fl_speed, arc['speed_kmh'])
-                # Verified 3D shot for match stats (strict <= 10% honesty gate + net clearance >= -0.05m)
+                # Verified 3D shot for match stats (strict <= 10% honesty gate + net clearance >= -0.05m + named player)
                 nc_m = arc.get('net_clear_m')
                 if (
                     arc['b3d_verified']
@@ -1069,7 +1099,7 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
                     and arc['n_obs'] >= 10
                     and 25.0 <= arc['speed_kmh'] <= 165.0
                     and (nc_m is None or float(nc_m) >= -0.05)
-                    and pid is not None
+                    and isinstance(pid, int) and pid >= 0
                 ):
                     shots.append({
                         't0': arc['t0'],
@@ -1090,8 +1120,8 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
             fl_copy['speed_kmh'] = fl_speed
         flights_out.append(fl_copy)
 
-    stitched_arcs, bridges, events = stitch_arcs(cam, raw_arcs, max_gap_s=1.45, fps=bfps)
-    ext_bridges = _extrapolate_arc_edges(cam, stitched_arcs, fps=bfps, fwd_max_s=0.45, bwd_max_s=0.25)
+    stitched_arcs, bridges, events = stitch_arcs(cam, raw_arcs, max_gap_s=1.80, fps=bfps)
+    ext_bridges = _extrapolate_arc_edges(cam, stitched_arcs, fps=bfps, fwd_max_s=0.78, bwd_max_s=0.45)
     emitted_bridges = 0
     for br in (bridges + ext_bridges):
         bpts = []
@@ -1106,7 +1136,7 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
             xs_b = [p[1] for p in bpts]
             ys_b = [p[2] for p in bpts]
             trv_b = math.hypot(max(xs_b) - min(xs_b), max(ys_b) - min(ys_b))
-            if trv_b >= 30.0:
+            if trv_b >= 24.0:
                 for p in bpts:
                     all_frames_3d.add(int(p[0]))
                 flights_out.append({
@@ -1225,12 +1255,13 @@ def _expand_track_frames(tr_doc):
         return []
     if isinstance(tr_doc.get('frames'), list):
         return tr_doc['frames']
-    players = tr_doc.get('players')
-    if not isinstance(players, dict) or not players:
+    players = tr_doc.get('players') or {}
+    unlabelled = tr_doc.get('unlabelled') or []
+    if not players and not unlabelled:
         return []
     max_f = 0
     parsed = {}
-    for k, p in players.items():
+    for k, p in (players.items() if isinstance(players, dict) else []):
         if not isinstance(p, dict):
             continue
         fs = p.get('f') or []
@@ -1238,6 +1269,17 @@ def _expand_track_frames(tr_doc):
         if not fs or len(fs) != len(boxes):
             continue
         pid = int(k) if str(k).lstrip('-').isdigit() else k
+        parsed[pid] = (list(map(int, fs)), boxes)
+        if fs[-1] > max_f:
+            max_f = int(fs[-1])
+    for idx_u, p in enumerate(unlabelled if isinstance(unlabelled, list) else []):
+        if not isinstance(p, dict):
+            continue
+        fs = p.get('f') or []
+        boxes = p.get('box') or []
+        if not fs or len(fs) != len(boxes):
+            continue
+        pid = int(p.get('id', -1 - idx_u))
         parsed[pid] = (list(map(int, fs)), boxes)
         if fs[-1] > max_f:
             max_f = int(fs[-1])
