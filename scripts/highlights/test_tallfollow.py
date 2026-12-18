@@ -590,18 +590,18 @@ sm_c1r = rq.check_pan_smoothness(vx_c1r, [None if np.isnan(x) else float(x) for 
 ct_c1r = rq.check_ball_containment(vx_c1r, [None if np.isnan(x) else float(x) for x in b_c1r], 30, 500, fps=30.0, view=920.0)
 check(sm_c1r['ok'] and ct_c1r['ok'], f'AH90 c1/c3 920px corridor smoothness/containment failed: sm={sm_c1r} ct={ct_c1r}')
 
-# 9. AH91 c2/c4 repro: opposing player-centroid drift during blind-gap lead-in + ball-vs-hitter conflict
+# 9. AH92 c1+c2 repro: distant standing player with wrist jitter is ignored when ball is visible (camera stays on real ball/striker!),
+# while a genuine blind-gap striker P2 with opposing player-centroid drift IS framed 100%!
 n_a91 = 360
 b_a91 = np.full(n_a91, np.nan)
-b_a91[30:95] = np.linspace(600.0, 1220.0, 65)   # ball observed at 1220 near hit f=90 while P0 is at [220,340]
-b_a91[95:165] = np.linspace(1220.0, 640.0, 70)
-# Blind gap [165..340] where players drift LEFT from 960 -> 580 while striker P2 hits on the RIGHT at f=260!
+b_a91[30:95] = np.linspace(600.0, 740.0, 65)    # visible ball next to P1 [460, 620] while distant idle P0 [1560, 1878] has wrist jitter
+b_a91[95:165] = np.linspace(740.0, 640.0, 70)
 p_a91 = np.full(n_a91, 960.0)
 p_a91[165:270] = np.linspace(960.0, 560.0, 105)
 p_a91[270:] = 560.0
-tr_a91 = [{0: [220.0, 560.0, 340.0, 940.0], 2: [1339.0, 560.0, 1492.0, 940.0]} for _ in range(n_a91)]
+tr_a91 = [{0: [1560.0, 560.0, 1878.0, 960.0], 1: [460.0, 560.0, 620.0, 960.0], 2: [1339.0, 560.0, 1492.0, 940.0]} for _ in range(n_a91)]
 hits_a91 = [90, 260]
-wbh_a91 = {90: {0: 0.22, 2: 0.02}, 260: {2: 0.25, 0: 0.02}}
+wbh_a91 = {90: {0: 0.24, 1: 0.06, 2: 0.01}, 260: {2: 0.25, 0: 0.02, 1: 0.02}}
 vx_a91 = tf.window(
     p_a91, b_a91, fps=30.0, view=920, ball_first=True,
     serve_frame=30, hits_frames=hits_a91, track_frames=tr_a91, wrist_by_hit=wbh_a91,
@@ -611,10 +611,11 @@ hc_a91 = rq.check_hitter_in_frame(
     ball_x=[None if np.isnan(x) else float(x) for x in b_a91], serve_idx=30, dead_idx=340, fps=30.0, view=920.0,
 )
 sm_a91 = rq.check_pan_smoothness(vx_a91, [None if np.isnan(x) else float(x) for x in b_a91], 30, 340, fps=30.0, view=920.0)
+ct_a91 = rq.check_ball_containment(vx_a91, [None if np.isnan(x) else float(x) for x in b_a91], 30, 340, fps=30.0, view=920.0)
 check(hc_a91['ok'] and hc_a91['framed_rate'] == 1.0 and not hc_a91['blind_wrong_side'],
-      f'AH91 opposing-pgap & conflict hitter failed: {hc_a91}')
-check(sm_a91['mean_pxf'] <= 5.0 and sm_a91['max_pxf'] < 24.0 and not sm_a91['overshoots'],
-      f'AH91 opposing-pgap smoothness/overshoot failed: {sm_a91}')
+      f'AH92 ball-proximity + blind-gap hitter failed: {hc_a91}')
+check(ct_a91['ok'] and sm_a91['mean_pxf'] <= 5.0 and sm_a91['max_pxf'] < 24.0 and not sm_a91['overshoots'],
+      f'AH92 distant-wrist must not drop ball or overshoot: sm={sm_a91} ct={ct_a91}')
 
 # 10. AH91 c1/c3 repro: 920px rapid 3s back-and-forth burst clears rev/s<=0.45, max_rev_3s<=2, moff<=170, 0 overshoots
 n_b91 = 600
@@ -629,6 +630,23 @@ vx_b91 = tf.window([960.0] * n_b91, b_b91, fps=30.0, view=920, ball_first=True, 
 sm_b91 = rq.check_pan_smoothness(vx_b91, [None if np.isnan(x) else float(x) for x in b_b91], 30, 560, fps=30.0, view=920.0)
 ct_b91 = rq.check_ball_containment(vx_b91, [None if np.isnan(x) else float(x) for x in b_b91], 30, 560, fps=30.0, view=920.0)
 check(sm_b91['ok'] and ct_b91['ok'], f'AH91 burst+moff 920px failed: sm={sm_b91} ct={ct_b91}')
+
+# 11. AH92 c0/c3 repro: jittery +/-6px YOLO server box during [serve_f .. serve_f + 0.85s] must cause ZERO micro-reversals!
+n_sj = 180
+b_sj = np.full(n_sj, np.nan)
+b_sj[36:120] = np.linspace(1620.0, 520.0, 84)
+tr_sj = []
+for q in range(n_sj):
+    jit_s = 6.0 if (q % 2 == 0) else -6.0
+    tr_sj.append({0: [1604.0 + jit_s, 650.0, 1900.0 + jit_s, 1069.0], 1: [680.0, 600.0, 780.0, 920.0]})
+srv_xy_sj = [{'id': 0, 'x': 1752.0, 'y': 1069.0, 'far': False, 'wrist_spd': 0.14, 'box': [1604.0, 650.0, 1900.0, 1069.0]}]
+vx_sj = tf.window(
+    [1000.0] * n_sj, b_sj, fps=30.0, view=920, ball_first=True,
+    serve_frame=36, serve_players_xy=srv_xy_sj, ball_launch_xy=(1620.0, 780.0),
+    track_frames=tr_sj, serving_team=0, team_of={0: 0, 1: 0},
+)
+sm_sj = rq.check_pan_smoothness(vx_sj, [None if np.isnan(x) else float(x) for x in b_sj], 36, 120, fps=30.0, view=920.0)
+check(sm_sj['max_rev_3s'] <= 1, f'AH92 jittery server box must not cause micro-reversals: {sm_sj}')
 
 print('ok', CHECKS, 'checks')
 

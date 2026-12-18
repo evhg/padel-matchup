@@ -332,4 +332,11 @@ try:
 except ImportError:
     pass
 
+# 22. AH92 c1 frame-check repro: standing player 950 px from visible ball with wrist jitter must NOT beat real striker next to ball
+tr_c1_fc = [{0: [1560.0, 560.0, 1878.0, 960.0], 1: [450.0, 560.0, 610.0, 960.0]}] * 60
+bx_c1_fc = [690.0] * 60
+wbh_c1_fc = {25: {0: 0.24, 1: 0.06}}  # idle P0 950px away has YOLO wrist jitter; P1 is right next to ball at x=690!
+r_c1_fc_ok = qa.check_hitter_in_frame([180.0] * 60, [25], tr_c1_fc, wrist_by_hit=wbh_c1_fc, ball_x=bx_c1_fc, serve_idx=0, dead_idx=60, view=920.0)
+check(r_c1_fc_ok['ok'] and r_c1_fc_ok['hits_framed'] == 1, f'ball-proximity hitter check failed (must pick P1, not distant P0): {r_c1_fc_ok}')
+
 print('ok', CHECKS, 'checks')
