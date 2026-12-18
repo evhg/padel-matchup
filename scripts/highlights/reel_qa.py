@@ -1271,16 +1271,63 @@ def check_titles_and_scorebox(
     }
 
 
+def _played_v9_cov_lifts(pts_doc, match_dir):
+    """Compute exact played-window `[serve_t .. dead_t]` `(cov_2d, cov_3d)` per clip from `match/ball3d/<cid>.npz`
+    so pre-serve waits and post-dead walking tails never dilute the true rally 3D coverage lift.
+    """
+    out = {}
+    pts = [p for p in ((pts_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
+    if not pts:
+        return out
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import tallfollow
+    for p in pts:
+        cid = str(p['id'])
+        srv = p.get('serve_t')
+        dead = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
+        if not (_is_num(srv) and _is_num(dead)) or float(dead) <= float(srv) + 0.5:
+            continue
+        p3d = os.path.join(match_dir, 'ball3d', f'{cid}.npz')
+        if not os.path.isfile(p3d):
+            continue
+        fl, bt0, bfps = tallfollow.flights_of(p3d)
+        if not fl or bfps <= 0:
+            continue
+        f_lo = int(round((float(srv) - bt0) * bfps))
+        f_hi = int(round((float(dead) - bt0) * bfps))
+        n_play = max(1, f_hi - f_lo + 1)
+        obs_f = set()
+        all_f = set()
+        for f_rec in fl:
+            is_br = bool(f_rec.get('b3d_bridge'))
+            for q in (f_rec.get('pts') or []):
+                fi = int(round(float(q[0])))
+                if f_lo <= fi <= f_hi:
+                    all_f.add(fi)
+                    if not is_br:
+                        obs_f.add(fi)
+        out[cid] = (
+            round(min(1.0, len(obs_f) / float(n_play)), 4),
+            round(min(1.0, len(all_f) / float(n_play)), 4),
+        )
+    return out
+
+
 def check_v9_deliverables(
     ball3d_summary,
     points_doc=None,
     require_v9=False,
     min_net_clear_m=-0.05,
     min_3d_cov_lift=0.05,
+    played_cov_lifts=None,
 ):
     """Verify v9 3D physics sanity (no under-net 'verified' shots) and real visible v9 gains when require_v9=True.
 
     Scans BOTH top-level `ball3d_summary['shots']` (actual `ball_3d.py` output) and per-clip `clips[cid]['shots']`.
+    When `played_cov_lifts` (`{cid: (cov_2d, cov_3d)}`) is supplied, measures mean 3D coverage lift over each clip's
+    played rally window `[serve_t .. dead_t]` so pre-serve waits and post-dead walking tails do not dilute it.
     Pure stdlib.
     """
     failures = []
@@ -1312,11 +1359,15 @@ def check_v9_deliverables(
     _check_shot_list(ball3d_summary.get('shots'))
     clips_3d = ball3d_summary.get('clips') or {}
     cov_lifts = []
+    played_map = played_cov_lifts if isinstance(played_cov_lifts, dict) else {}
     for cid, cinfo in (clips_3d.items() if isinstance(clips_3d, dict) else []):
         if not isinstance(cinfo, dict):
             continue
-        c2 = cinfo.get('coverage_2d') if cinfo.get('coverage_2d') is not None else cinfo.get('cov_2d')
-        c3 = cinfo.get('coverage_3d') if cinfo.get('coverage_3d') is not None else cinfo.get('cov_3d')
+        if cid in played_map and len(played_map[cid]) >= 2:
+            c2, c3 = played_map[cid][0], played_map[cid][1]
+        else:
+            c2 = cinfo.get('coverage_2d') if cinfo.get('coverage_2d') is not None else cinfo.get('cov_2d')
+            c3 = cinfo.get('coverage_3d') if cinfo.get('coverage_3d') is not None else cinfo.get('cov_3d')
         if _is_num(c2) and _is_num(c3):
             cov_lifts.append(float(c3) - float(c2))
         _check_shot_list(cinfo.get('verified_shots') or cinfo.get('shots'), fallback_cid=cid)
@@ -1816,7 +1867,10 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         except Exception:
             checks['ball3d'] = None
 
-    v9_res = check_v9_deliverables(b3_summary, points_doc=pts_doc, require_v9=bool(require_v9))
+    played_v9 = _played_v9_cov_lifts(pts_doc, match_dir)
+    v9_res = check_v9_deliverables(
+        b3_summary, points_doc=pts_doc, require_v9=bool(require_v9), played_cov_lifts=played_v9 or None,
+    )
     checks['v9'] = v9_res
     for f in v9_res['failures']:
         all_failures.append(f)
@@ -2150,7 +2204,10 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
 
     b3_summary_path = os.path.join(match_dir, 'ball3d', 'summary.json')
     b3_summary = json.load(open(b3_summary_path)) if os.path.isfile(b3_summary_path) else None
-    v9_res = check_v9_deliverables(b3_summary, points_doc=pts_doc, require_v9=bool(require_v9))
+    played_v9 = _played_v9_cov_lifts(pts_doc, match_dir)
+    v9_res = check_v9_deliverables(
+        b3_summary, points_doc=pts_doc, require_v9=bool(require_v9), played_cov_lifts=played_v9 or None,
+    )
     checks['v9'] = v9_res
     for f in v9_res['failures']:
         all_failures.append(f)

@@ -362,4 +362,16 @@ check(not r_c5_pin['ok'] and any('pinned at stretch_end' in f for f in r_c5_pin[
 r_c5_ext = qa.check_midpoint_cut([], fl_c5_pin, bt0=198.20, bfps=30.0, end_t=202.40, dead_t=201.0, stretch_end=203.27)
 check(r_c5_ext['ok'], f'extended c5 stretch must pass: {r_c5_ext}')
 
+# 25. AH101 repro: dead-ball tail dilution (summary +4.8%) must not fail when played-window [serve_t..dead_t] 3D lift >= +5%
+b3_dil = {
+    'clips': {'c0': {'coverage_2d': 0.50, 'coverage_3d': 0.548}},
+    'shots': [{'clip': 'c0', 't0': 10.0, 'net_clear_m': 0.35, 'speed_kmh': 81.0}],
+    'fastest_shot': {'speed_kmh': 81.0},
+}
+check(not qa.check_v9_deliverables(b3_dil, points_doc={'points': [{'id': 'c0'}]}, require_v9=True)['ok'], 'diluted +4.8% fails without played_cov_lifts')
+r_v9_play = qa.check_v9_deliverables(
+    b3_dil, points_doc={'points': [{'id': 'c0'}]}, require_v9=True, played_cov_lifts={'c0': (0.56, 0.625)},
+)
+check(r_v9_play['ok'] and r_v9_play['mean_cov_lift'] >= 0.06, f'played-window +6.5% lift must pass: {r_v9_play}')
+
 print('ok', CHECKS, 'checks')

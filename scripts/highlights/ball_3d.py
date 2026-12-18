@@ -1038,7 +1038,18 @@ def _nearest_player_anchor(cam, t_hit, u_hit, v_hit, track_frames, track_t0, tra
     return best_pid, best_p
 
 
-def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0, track_fps=30.0, clip_len_s=None):
+def solve_clip_3d(
+    cam,
+    flights,
+    bt0,
+    bfps=60.0,
+    track_frames=None,
+    track_t0=0.0,
+    track_fps=30.0,
+    clip_len_s=None,
+    play_t0=None,
+    play_t1=None,
+):
     """Reconstruct continuous 3D ballistic trajectories for one clip from 2D flights (`ball4k`).
 
     Returns a dict with:
@@ -1149,10 +1160,19 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
                 })
                 emitted_bridges += 1
 
-    total_frames = int(round(float(clip_len_s) * bfps)) if clip_len_s and clip_len_s > 0 else (
-        (max(all_frames_3d) - min(all_frames_3d) + 1) if all_frames_3d else 1
-    )
-    total_frames = max(1, total_frames)
+    if play_t0 is not None and play_t1 is not None and float(play_t1) > float(play_t0) + 0.5:
+        f_lo = int(round((float(play_t0) - bt0) * bfps))
+        f_hi = int(round((float(play_t1) - bt0) * bfps))
+        total_frames = max(1, f_hi - f_lo + 1)
+        obs_cnt = sum(1 for fi in obs_frames if f_lo <= fi <= f_hi)
+        all_cnt = sum(1 for fi in all_frames_3d if f_lo <= fi <= f_hi)
+    else:
+        total_frames = int(round(float(clip_len_s) * bfps)) if clip_len_s and clip_len_s > 0 else (
+            (max(all_frames_3d) - min(all_frames_3d) + 1) if all_frames_3d else 1
+        )
+        total_frames = max(1, total_frames)
+        obs_cnt = len(obs_frames)
+        all_cnt = len(all_frames_3d)
     reprojs = [float(a['reproj_px']) for a in raw_arcs]
     return {
         'bt0': round(bt0, 4),
@@ -1162,8 +1182,8 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
         'shots': shots,
         'flights_out': flights_out,
         'metrics': {
-            'coverage_2d': round(min(1.0, len(obs_frames) / total_frames), 4),
-            'coverage_3d': round(min(1.0, len(all_frames_3d) / total_frames), 4),
+            'coverage_2d': round(min(1.0, obs_cnt / total_frames), 4),
+            'coverage_3d': round(min(1.0, all_cnt / total_frames), 4),
             'arcs_fitted': len(raw_arcs),
             'arcs_verified': sum(1 for a in raw_arcs if a['b3d_verified']),
             'bridges': emitted_bridges,
@@ -1366,6 +1386,9 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
                 fl = tf.filter_body_flights(fl, tr_frames, tr_t0, bt0, fps=tr_fps, bfps=bfps)
 
         clip_len = max(1.0, float(p.get('end') or (float(p['serve_t']) + 8.0)) - float(p.get('start_t') or float(p['serve_t'])))
+        play_t0 = float(p['serve_t'])
+        play_t1_raw = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
+        play_t1 = float(play_t1_raw) if (play_t1_raw is not None and float(play_t1_raw) > play_t0 + 0.5) else None
         res = solve_clip_3d(
             cam,
             fl,
@@ -1375,6 +1398,8 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             track_t0=tr_t0,
             track_fps=tr_fps,
             clip_len_s=clip_len,
+            play_t0=play_t0,
+            play_t1=play_t1,
         )
         doc_out = {
             'clip': cid,
