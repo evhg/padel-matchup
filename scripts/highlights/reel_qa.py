@@ -270,6 +270,9 @@ def check_server_framing(
     players_at_serve,
     ball_launch_xy=None,
     server_id=None,
+    serving_team=None,
+    team_of=None,
+    track_frames=None,
     view=DEFAULT_TALL_VIEW,
     margin_px=100.0,
     fps=30.0,
@@ -279,13 +282,12 @@ def check_server_framing(
 ):
     """Verify the actual server (from ALL 4 players, near or far) is cleanly framed & unclipped at serve.
 
-    Upgraded QA v2 (fixes circular ball_launch_xy server-hijacking & half cut-off humans at 00:28 / 01:18):
-    - Uses explicit `server_id` first; otherwise cross-checks `ball_launch_xy` against real serve wrist motion
-      so a distant return flight or stray ball never hijacks server identity.
-    - Checks across `[0, serve_idx, serve_idx + 0.5s]` (not just one instant).
-    - Checks full human bounding box `[x0, x1]` (when `box` is provided) and flags half cut-off servers whenever
-      unused pan room exists inside `[0, 1920 - view]`, plus server centering (`<= 260 px` when physically possible)
-      and launch-ball visibility (`first_ball_x`).
+    Upgraded QA v2.1:
+    - Uses explicit `server_id` first; when `serving_team` + `team_of` are known (from `score-sets.json`),
+      restricts candidates to the true serving team so a receiver's racket motion NEVER hijacks server identity (c1 00:28).
+    - Cross-checks `ball_launch_xy` against real serve wrist motion so distant returns/stray balls cannot hijack server ID.
+    - Checks EVERY frame across `[0 .. serve_idx + 0.8s]` (including live `track_frames[k][pid]` boxes when supplied)
+      to catch servers who are off-screen or half cut off before or right after serve contact (00:28 & 01:18).
     Pure.
     """
     if not vx:
@@ -293,23 +295,27 @@ def check_server_framing(
     vw = float(view)
     n_vx = len(vx)
     s_idx = max(0, min(n_vx - 1, int(serve_idx)))
-    plist = list(players_at_serve or [])
-    if not plist:
+    plist_all = list(players_at_serve or [])
+    if not plist_all:
         return {'ok': False, 'failures': ['no tracked players at serve_t']}
+
+    plist = plist_all
+    if serving_team in (0, 1) and isinstance(team_of, dict) and team_of:
+        team_cands = [p for p in plist_all if int(team_of.get(int(p['id']), -1)) == int(serving_team)]
+        if team_cands:
+            plist = team_cands
 
     chosen = None
     how = 'unknown'
     if server_id is not None:
-        chosen = next((p for p in plist if int(p['id']) == int(server_id)), None)
+        chosen = next((p for p in plist_all if int(p['id']) == int(server_id)), None)
         how = 'explicit'
     if chosen is None and ball_launch_xy is not None and len(ball_launch_xy) >= 2:
         bx, by = float(ball_launch_xy[0]), float(ball_launch_xy[1])
         cand = min(plist, key=lambda p: math.hypot(float(p['x']) - bx, 1.4 * (float(p['y']) - by)))
         cand_d = math.hypot(float(cand['x']) - bx, 1.4 * (float(cand['y']) - by))
         top_ws = max(plist, key=lambda p: float(p.get('wrist_spd') or 0.0))
-        # Reject distant ball_launch_xy (> 340 px) when another player clearly has active serve wrist motion
         if cand_d <= 340.0 or float(top_ws.get('wrist_spd') or 0.0) < 0.08:
-            # Also reject if launch matched a nearly static player while another player has >= 2.2x stronger serve swing
             if (
                 int(cand['id']) != int(top_ws['id'])
                 and float(top_ws.get('wrist_spd') or 0.0) >= 0.12
@@ -328,62 +334,77 @@ def check_server_framing(
         chosen = max(plist, key=lambda p: float(p.get('wrist_spd') or 0.0))
         how = 'wrist_motion'
 
+    pid_c = int(chosen['id'])
     sx = float(chosen['x'])
     vx0 = float(vx[0])
     vxs = float(vx[s_idx])
-    post_idx = min(n_vx - 1, s_idx + max(1, int(round(0.5 * max(float(fps), 1.0)))))
+    fps_f = max(float(fps), 1.0)
+    post_idx = min(n_vx - 1, s_idx + max(1, int(round(0.80 * fps_f))))
     vx_post = float(vx[post_idx])
-    check_vxs = [vx0, vxs]
     dist0 = min(sx - vx0, (vx0 + vw) - sx)
     dists = min(sx - vxs, (vxs + vw) - sx)
     min_dist = min(dist0, dists)
-    # Physical edge cap: a player at x=1817 cannot be > 103 px from the 1920 right edge of the frame!
     eff_margin = min(float(margin_px), max(40.0, sx - 12.0), max(40.0, W_DESIGN - 12.0 - sx))
     failures = []
     if min_dist < 0.0:
         failures.append(
-            f"server P{chosen['id']} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) OFF SCREEN at serve "
+            f"server P{pid_c} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) OFF SCREEN at serve "
             f"(VX={vx0:.0f}..{vxs:.0f}, crop=[{vxs:.0f},{vxs + vw:.0f}])"
         )
     elif min_dist < eff_margin:
         failures.append(
-            f"server P{chosen['id']} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) too close to edge "
+            f"server P{pid_c} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) too close to edge "
             f"({min_dist:.0f}px < {int(round(eff_margin))}px margin)"
         )
 
-    # Full human bounding-box check (catches half cut-off server when wide frame had pan room, e.g. 01:18!)
+    # Full human bounding-box check across [0 .. serve_idx + 0.80s] (catches 01:18 half cut-off human at 78.3-78.7!)
     min_body_frac = 1.0
-    box = chosen.get('box')
-    if isinstance(box, (list, tuple)) and len(box) >= 4:
-        bx0 = max(0.0, float(box[0]))
-        bx1 = min(W_DESIGN, float(box[2]))
+    worst_body_info = None
+    med_box = chosen.get('box')
+    has_med_box = (med_box is not None and len(med_box) >= 4)
+    step_k = max(1, int(round(fps_f / 10.0)))
+    sample_ks = sorted(set(list(range(0, post_idx + 1, step_k)) + [0, s_idx, post_idx]))
+    for k in sample_ks:
+        vxq = float(vx[k])
+        bx_k = None
+        if track_frames and k < len(track_frames):
+            tf_k = track_frames[k] or {}
+            cand_b = tf_k.get(pid_c) if pid_c in tf_k else tf_k.get(str(pid_c))
+            if cand_b is not None and len(cand_b) >= 4:
+                bx_k = cand_b
+        if bx_k is None and has_med_box and k <= s_idx:
+            bx_k = med_box
+        if bx_k is None:
+            continue
+        bx0 = max(0.0, float(bx_k[0]))
+        bx1 = min(W_DESIGN, float(bx_k[2]))
         bw = max(1.0, bx1 - bx0)
-        for vxq in check_vxs:
-            ov = max(0.0, min(bx1, vxq + vw) - max(bx0, vxq))
-            frac = ov / bw
-            if frac < min_body_frac:
-                min_body_frac = frac
-        if min_body_frac < float(min_body_in_frac):
-            # Check if panning closer to the server inside [0, W_DESIGN - vw] could show more of the human
+        ov = max(0.0, min(bx1, vxq + vw) - max(bx0, vxq))
+        frac = ov / bw
+        if frac < min_body_frac:
+            min_body_frac = frac
             ideal_vx = max(0.0, min(W_DESIGN - vw, 0.5 * (bx0 + bx1) - 0.5 * vw))
             ideal_ov = max(0.0, min(bx1, ideal_vx + vw) - max(bx0, ideal_vx)) / bw
-            if ideal_ov >= min_body_frac + 0.08:
-                failures.append(
-                    f"server P{chosen['id']} half cut off ({min_body_frac:.0%} in crop, could show {ideal_ov:.0%} "
-                    f"at VX={ideal_vx:.0f} vs VX={vx0:.0f}..{vxs:.0f})"
-                )
+            worst_body_info = (k, round(k / fps_f, 2), round(vxq, 1), round(ideal_vx, 1), ideal_ov)
+    if worst_body_info is not None and min_body_frac < float(min_body_in_frac):
+        wk, wt_s, wvx, wivx, wiov = worst_body_info
+        if wiov >= min_body_frac + 0.08:
+            failures.append(
+                f"server P{pid_c} half cut off at +{wt_s}s ({min_body_frac:.0%} in crop, could show {wiov:.0%} "
+                f"at VX={wivx:.0f} vs VX={wvx:.0f})"
+            )
 
     # Centering check: fail when server is pushed > max_center_offset_px off-center despite pan headroom (00:28)
     ideal_center_vx = max(0.0, min(W_DESIGN - vw, sx - 0.5 * vw))
-    worst_off_center = max(abs((vxq + 0.5 * vw) - sx) for vxq in check_vxs)
+    worst_off_center = max(abs((vxq + 0.5 * vw) - sx) for vxq in (vx0, vxs))
     min_possible_off = abs((ideal_center_vx + 0.5 * vw) - sx)
     if worst_off_center > max(float(max_center_offset_px), min_possible_off + 60.0):
         failures.append(
-            f"server P{chosen['id']} off-center by {worst_off_center:.0f}px (limit {int(max_center_offset_px)}px, "
+            f"server P{pid_c} off-center by {worst_off_center:.0f}px (limit {int(max_center_offset_px)}px, "
             f"achievable {min_possible_off:.0f}px at VX={ideal_center_vx:.0f})"
         )
 
-    # First serve ball visibility check (catches 01:18 ball off screen right at serve!)
+    # First serve ball visibility check (catches 01:18 & c0 ball off screen right at serve!)
     if _is_num(first_ball_x):
         fbx = float(first_ball_x)
         if not (min(vxs, vx_post) - 10.0 <= fbx <= max(vxs, vx_post) + vw + 10.0):
@@ -393,15 +414,24 @@ def check_server_framing(
 
     return {
         'ok': not failures,
-        'server_id': int(chosen['id']),
+        'server_id': pid_c,
         'server_far': bool(chosen.get('far')),
         'server_x': round(sx, 1),
         'how': how,
+        'serving_team': serving_team,
         'vx_start': round(vx0, 1),
         'vx_serve': round(vxs, 1),
+        'vx_post': round(vx_post, 1),
         'min_margin_px': round(min_dist, 1),
         'min_body_frac': round(min_body_frac, 3),
         'worst_off_center_px': round(worst_off_center, 1),
+        'players_at_serve': [
+            {
+                'id': int(p['id']), 'x': round(float(p['x']), 1), 'y': round(float(p['y']), 1),
+                'far': bool(p.get('far')), 'ws': float(p.get('wrist_spd') or 0.0),
+            }
+            for p in plist_all
+        ],
         'failures': failures,
     }
 
@@ -980,7 +1010,7 @@ def check_hitter_in_frame(
             continue
 
         box = f_boxes.get(striker_pid) if striker_pid in f_boxes else f_boxes.get(str(striker_pid))
-        if not box or len(box) < 4:
+        if box is None or len(box) < 4:
             continue
         bx0 = max(0.0, float(box[0]))
         bx1 = min(W_DESIGN, float(box[2]))
@@ -1052,13 +1082,15 @@ def check_midpoint_cut(
     end_t,
     dead_t=None,
     tail_wrist_peaks=None,
-    active_ball_tail_s=0.45,
+    active_ball_tail_s=0.30,
     active_hit_tail_s=0.85,
-    active_swing_tail_s=0.90,
-    min_swing_ws=0.14,
+    active_swing_tail_s=0.55,
+    min_swing_ws=0.22,
 ):
     """Catch clips that cut off in the middle of an active rally (e.g. c5 ending while near-right player is still hitting).
 
+    Requires genuine cross-court rally flight (`x_span >= 180`, `travel >= 220`, continuing within `0.30 s` of `end_t`)
+    or recorded hit / strong strike right at the cut, avoiding false positives on casual post-point ball tosses.
     Pure stdlib.
     """
     failures = []
@@ -1078,8 +1110,9 @@ def check_midpoint_cut(
             continue
         xs = [float(p[1]) for p in pts_fl]
         ys = [float(p[2]) for p in pts_fl]
-        trv = float(fl.get('travel') or 0.0) or math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-        if trv < 120.0:
+        x_span = max(xs) - min(xs)
+        trv = float(fl.get('travel') or 0.0) or math.hypot(x_span, max(ys) - min(ys))
+        if trv < 220.0 or x_span < 180.0:
             continue
         t_end_fl = float(bt0) + float(pts_fl[-1][0]) / bfps_f
         t_st_fl = float(bt0) + float(pts_fl[0][0]) / bfps_f
@@ -1087,7 +1120,7 @@ def check_midpoint_cut(
             late_flights.append((round(t_st_fl, 2), round(t_end_fl, 2), round(trv, 0)))
     if late_flights:
         failures.append(
-            f'clip ends mid-point: active open-air ball flight {late_flights[0]} still flying within '
+            f'clip ends mid-point: active cross-court ball flight {late_flights[0]} still flying within '
             f'{active_ball_tail_s:.2f}s of end={et:.2f}s'
         )
 
@@ -1113,6 +1146,7 @@ def check_midpoint_cut(
 
 def check_titles_and_scorebox(
     points_doc,
+    score_rows_by_clip=None,
     marathon_min_s=28.0,
     marathon_min_hits=18,
     long_min_s=18.0,
@@ -1122,10 +1156,12 @@ def check_titles_and_scorebox(
 ):
     """Catch inflated 'Marathon rally' titles (e.g. 11.7-21.8s clips) and score boxes missing games (sets-only at 01:25).
 
+    `score_rows_by_clip`: optional dict `{cid: score_row_from_score_sets_json}` matched via `stamp.match_score_row`.
     Pure stdlib.
     """
     failures = []
     pts = [p for p in ((points_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
+    srows = score_rows_by_clip or {}
     marathons = []
     sets_only_clips = []
     title_issues = []
@@ -1158,10 +1194,13 @@ def check_titles_and_scorebox(
                 title_issues.append(msg)
                 failures.append(msg)
 
-        # Score box games completeness check
+        # Score box games completeness check (checks matched score-sets.json row first, else inline before)
         if require_games:
-            sb = pt.get('score') or pt.get('scorebox') or {}
-            bef = sb.get('before') if isinstance(sb, dict) else None
+            srow = srows.get(cid)
+            bef = (srow.get('before') if isinstance(srow, dict) else None)
+            if bef is None:
+                sb = pt.get('score') or pt.get('scorebox') or {}
+                bef = sb.get('before') if isinstance(sb, dict) else None
             if bef is None and isinstance(pt.get('before'), dict):
                 bef = pt.get('before')
             if isinstance(bef, dict) and 'sets' in bef and 'games' not in bef:
@@ -1194,6 +1233,7 @@ def check_v9_deliverables(
 ):
     """Verify v9 3D physics sanity (no under-net 'verified' shots) and real visible v9 gains when require_v9=True.
 
+    Scans BOTH top-level `ball3d_summary['shots']` (actual `ball_3d.py` output) and per-clip `clips[cid]['shots']`.
     Pure stdlib.
     """
     failures = []
@@ -1204,6 +1244,25 @@ def check_v9_deliverables(
 
     # 1. Physics sanity: NO 'verified' net-crossing shot may pass below the net (e.g. c0 -0.255 m!)
     under_net = []
+    seen_shots = set()
+
+    def _check_shot_list(slist, fallback_cid=None):
+        for sh in (slist or []):
+            if not isinstance(sh, dict):
+                continue
+            cid_s = str(sh.get('clip') or fallback_cid or '?')
+            nc = sh.get('net_clear_m') if sh.get('net_clear_m') is not None else sh.get('net_clear')
+            if _is_num(nc) and float(nc) < float(min_net_clear_m):
+                key = (cid_s, sh.get('t0'), round(float(nc), 3))
+                if key not in seen_shots:
+                    seen_shots.add(key)
+                    under_net.append({
+                        'clip': cid_s, 't0': sh.get('t0'),
+                        'net_clear_m': round(float(nc), 3),
+                        'speed_kmh': sh.get('speed_kmh') or sh.get('kmh'),
+                    })
+
+    _check_shot_list(ball3d_summary.get('shots'))
     clips_3d = ball3d_summary.get('clips') or {}
     cov_lifts = []
     for cid, cinfo in (clips_3d.items() if isinstance(clips_3d, dict) else []):
@@ -1213,12 +1272,8 @@ def check_v9_deliverables(
         c3 = cinfo.get('cov_3d')
         if _is_num(c2) and _is_num(c3):
             cov_lifts.append(float(c3) - float(c2))
-        for sh in (cinfo.get('verified_shots') or cinfo.get('shots') or []):
-            if not isinstance(sh, dict):
-                continue
-            nc = sh.get('net_clear_m') if sh.get('net_clear_m') is not None else sh.get('net_clear')
-            if _is_num(nc) and float(nc) < float(min_net_clear_m):
-                under_net.append({'clip': cid, 'net_clear_m': round(float(nc), 3), 'kmh': sh.get('kmh') or sh.get('speed_kmh')})
+        _check_shot_list(cinfo.get('verified_shots') or cinfo.get('shots'), fallback_cid=cid)
+
     if under_net:
         failures.append(
             f"[v9 ball3d] {len(under_net)} 'verified' 3D shot(s) pass under the net "
@@ -1331,10 +1386,53 @@ def _sample_exposure_wide(video_path, sample_ts, net_y_frac=0.52):
     return far_st, near_st
 
 
-def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=False):
+def _match_score_rows(pts_doc, score_doc, work_dir, match_dir):
+    """Match each clip in `points.json` to its `score-sets.json` row via `stamp.match_score_row`."""
+    out = {}
+    if not isinstance(score_doc, dict) or not (score_doc.get('points')):
+        return out
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import stamp
+    except Exception:
+        return out
+    str_list = []
+    film_list = []
+    for base in (match_dir, work_dir):
+        if not str_list:
+            sp = os.path.join(base, 'stretches.json')
+            if os.path.isfile(sp):
+                try:
+                    str_list = json.load(open(sp)).get('stretches') or []
+                except Exception:
+                    pass
+        if not film_list:
+            fp = os.path.join(base, 'film.json')
+            if os.path.isfile(fp):
+                try:
+                    film_list = json.load(open(fp)).get('clips') or []
+                except Exception:
+                    pass
+    s_pts = score_doc.get('points') or []
+    for pt in (pts_doc.get('points') or []):
+        if not isinstance(pt, dict) or 'id' not in pt or pt.get('serve_t') is None:
+            continue
+        cid = str(pt['id'])
+        cidx = int(cid[1:]) if cid[1:].isdigit() else None
+        row, _, _ = stamp.match_score_row(s_pts, float(pt['serve_t']), cidx, str_list, film_list)
+        if row is None and pt.get('engine_serve_t') is not None:
+            row, _, _ = stamp.match_score_row(s_pts, float(pt['engine_serve_t']), cidx, str_list, film_list)
+        if row is not None:
+            out[cid] = row
+    return out
+
+
+def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=False, write_report=True):
     """Run the full automated v8f/v9 QA gate on a built local reel work directory.
 
-    Writes `<work_dir>/qa-report.json` and returns a structured dict with `'ok': bool`,
+    Writes `<work_dir>/qa-report.json` (when `write_report=True`) and returns a structured dict with `'ok': bool`,
     `'failures': [...]`, and per-check breakdown.
     """
     import numpy as np
@@ -1362,6 +1460,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     score_doc = json.load(open(score_path)) if os.path.isfile(score_path) else None
     court = json.load(open(court_path)) if os.path.isfile(court_path) else {}
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
+    score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
 
     all_failures = []
     checks = {'clips': {}, 'replays': {}, 'exposure': None, 'ending': {}, 'integrity': None, 'titles_scorebox': None, 'v9': None}
@@ -1378,7 +1477,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     for f in integ['failures']:
         all_failures.append(f'[integrity] {f}')
 
-    ts_res = check_titles_and_scorebox(pts_doc, require_games=True)
+    ts_res = check_titles_and_scorebox(pts_doc, score_rows_by_clip=score_rows, require_games=True)
     checks['titles_scorebox'] = ts_res
     for f in ts_res['failures']:
         all_failures.append(f)
@@ -1432,6 +1531,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         hits_s = [float(h) for h in (pt.get('hits') or []) if isinstance(h, (int, float))]
         hits_f = [int(round((h - t0) * fps)) for h in hits_s]
         first_bx = _first_launch_ball_x(bx_list, srv_f, fps=fps)
+        srow = score_rows.get(cid) or {}
+        srv_team = (srow.get('before') or {}).get('serving')
         if os.path.isfile(trf):
             tr = json.load(open(trf))
             off = int(round((t0 - float(tr['t0'])) * fps))
@@ -1459,7 +1560,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
                     ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
             srv_res = check_server_framing(
                 vx, srv_f, players_at_srv, ball_launch_xy=ball_launch_xy,
-                server_id=pt.get('server_id'), view=vw, fps=fps, first_ball_x=first_bx,
+                server_id=pt.get('server_id'), serving_team=srv_team, team_of=team_of,
+                track_frames=frames_tr, view=vw, fps=fps, first_ball_x=first_bx,
             )
         midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks)
 
@@ -1607,11 +1709,12 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         'failures': all_failures,
         'checks': checks,
     }
-    out_json = os.path.join(work_dir, 'qa-report.json')
-    with open(out_json + '.tmp', 'w', encoding='utf-8') as fh:
-        json.dump(result, fh, indent=2)
-        fh.write('\n')
-    os.replace(out_json + '.tmp', out_json)
+    if write_report:
+        out_json = os.path.join(work_dir, 'qa-report.json')
+        with open(out_json + '.tmp', 'w', encoding='utf-8') as fh:
+            json.dump(result, fh, indent=2)
+            fh.write('\n')
+        os.replace(out_json + '.tmp', out_json)
     return result
 
 
@@ -1771,7 +1874,10 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         match_json = os.path.join(match_dir, 'match.json')
     pts_doc = copy.deepcopy(json.load(open(pts_path))) if os.path.isfile(pts_path) else {}
     mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
+    score_path = os.path.join(match_dir, 'score-sets.json')
+    score_doc = json.load(open(score_path)) if os.path.isfile(score_path) else None
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
+    score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
     trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=team_of)
     replays_rep = score_bridge.select_v8f_replays(pts_doc, match_dir, team_of) if team_of else {'kept': [], 'dropped': 0}
 
@@ -1780,7 +1886,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         'titles_scorebox': None, 'clips': {}, 'replays': {}, 'v9': None,
         'trimmed_tails': trimmed_tails, 'select_v8f_replays': replays_rep,
     }
-    ts_res = check_titles_and_scorebox(pts_doc, require_games=True)
+    ts_res = check_titles_and_scorebox(pts_doc, score_rows_by_clip=score_rows, require_games=True)
     checks['titles_scorebox'] = ts_res
     for f in ts_res['failures']:
         all_failures.append(f)
@@ -1821,6 +1927,8 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         hits_s = [float(h) for h in (pt.get('hits') or []) if isinstance(h, (int, float))]
         hits_f = [int(round((h - t0) * fps)) for h in hits_s]
         first_bx = _first_launch_ball_x(bx_list, srv_f, fps=fps)
+        srow = score_rows.get(cid) or {}
+        srv_team = (srow.get('before') or {}).get('serving')
         if os.path.isfile(trf):
             tr = json.load(open(trf))
             off = int(round((t0 - float(tr['t0'])) * fps))
@@ -1860,7 +1968,8 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         empty_res = check_empty_crop(vx, bx_list, frames_tr, srv_f, dead_f, far_set=far_set, fps=fps, view=vw)
         srv_res = check_server_framing(
             vx, srv_f, srv_players_xy, ball_launch_xy=ball_launch_xy,
-            server_id=pt.get('server_id'), view=vw, fps=fps, first_ball_x=first_bx,
+            server_id=pt.get('server_id'), serving_team=srv_team, team_of=team_of,
+            track_frames=frames_tr, view=vw, fps=fps, first_ball_x=first_bx,
         ) if srv_players_xy else {'ok': True, 'failures': []}
         midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks)
 
@@ -1916,6 +2025,7 @@ def main(argv=None):
     ap.add_argument('--layouts', default='wide,tall', help='Comma-separated layouts to inspect (default: wide,tall)')
     ap.add_argument('--preflight', action='store_true', help='2-second dry-run QA v2 before rendering')
     ap.add_argument('--v9', action='store_true', help='Enforce v9 3D physics & visible 3D improvement deliverables')
+    ap.add_argument('--no-write', action='store_true', help='Do not overwrite <work>/qa-report.json')
     ap.add_argument('--strict', action='store_true', help='Exit 1 if any QA check fails')
     args = ap.parse_args(argv)
     if args.preflight:
@@ -1945,8 +2055,14 @@ def main(argv=None):
                     'overshoots': len(c['smoothness']['overshoots']),
                     'hitter_rate': c['hitter']['framed_rate'],
                     'blind_wrong': len(c['hitter'].get('blind_wrong_side') or []),
-                    'srv_margin': c['server'].get('min_margin_px'),
-                    'srv_body': c['server'].get('min_body_frac'),
+                    'srv': {
+                        'id': c['server'].get('server_id'),
+                        'how': c['server'].get('how'),
+                        'team': c['server'].get('serving_team'),
+                        'margin': c['server'].get('min_margin_px'),
+                        'body': c['server'].get('min_body_frac'),
+                        'players': c['server'].get('players_at_serve'),
+                    },
                     'midpoint_ok': c['midpoint_cut']['ok'],
                     'empty': c['empty_crop'].get('empty_rate'),
                     'b_clean_dropped': c.get('b_clean_dropped'),
@@ -1956,7 +2072,10 @@ def main(argv=None):
         }))
     else:
         layouts = [x.strip().lower() for x in args.layouts.split(',') if x.strip().lower() in ('wide', 'tall')]
-        res = evaluate_reel(args.work, layouts=layouts or ('wide', 'tall'), require_v9=bool(args.v9))
+        res = evaluate_reel(
+            args.work, layouts=layouts or ('wide', 'tall'),
+            require_v9=bool(args.v9), write_report=not bool(args.no_write),
+        )
         print('QA_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
         for f in res['failures']:
             print('  FAIL:', f)
