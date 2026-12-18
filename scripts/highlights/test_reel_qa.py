@@ -374,4 +374,29 @@ r_v9_play = qa.check_v9_deliverables(
 )
 check(r_v9_play['ok'] and r_v9_play['mean_cov_lift'] >= 0.06, f'played-window +6.5% lift must pass: {r_v9_play}')
 
+# 26. AH105 QA v2.2: bang-bang dead-stop jolts, <=6f twitches, and >16.5 px/f whips FAIL; smooth ease-in/out PASSES
+# 26a: dead-stop 0 -> 14.9 px/f in 1 frame (AH104 31x stop-go jolt repro)
+vx_jolt = [500.0] * 30 + [500.0 + 14.9 * (k + 1) for k in range(25)] + [872.5] * 30
+r_jolt = qa.check_pan_smoothness(vx_jolt, [None] * len(vx_jolt), 30, len(vx_jolt), fps=30.0, view=920.0)
+check(not r_jolt['ok'] and r_jolt['max_accel_pxf2'] > 10.0 and r_jolt['jolt_frames'] >= 2, f'bang-bang jolt must fail QA v2.2: {r_jolt}')
+# 26b: 4-frame twitch (-14.5 -> +10.7 within 3 frames, c3 @ 89.11 / c5 @ 127.06 repro)
+vx_tw = [500.0] * 30 + [485.5, 476.2, 486.9, 494.0] + [494.0] * 30
+r_tw = qa.check_pan_smoothness(vx_tw, [None] * len(vx_tw), 30, len(vx_tw), fps=30.0, view=920.0)
+check(not r_tw['ok'] and len(r_tw['twitches']) >= 1, f'4-frame twitch must fail QA v2.2: {r_tw}')
+# 26c: smooth 20.5 px/f peak whip (c0 @ 20.95 repro, even with gentle <=2.0 px/f^2 accel)
+v_whip = [0.0] * 30 + [2.0 * k for k in range(1, 11)] + [20.5] * 4 + [20.0 - 2.0 * k for k in range(1, 11)] + [0.0] * 20
+vx_whip = [200.0]
+for dv in v_whip:
+    vx_whip.append(vx_whip[-1] + dv)
+r_whip = qa.check_pan_smoothness(vx_whip, [None] * len(vx_whip), 30, len(vx_whip), fps=30.0, view=920.0)
+check(not r_whip['ok'] and r_whip['max_pxf'] > 16.5 and any('peak whip' in f for f in r_whip['failures']), f'20.5 px/f peak whip must fail QA v2.2: {r_whip}')
+# 26d: silky C2 ease-in/ease-out (0 -> 14.0 -> 0 at 1.75 px/f^2) PASSES QA v2.2 cleanly
+v_silk = [0.0] * 30 + [1.75 * k for k in range(1, 9)] + [14.0] * 12 + [14.0 - 1.75 * k for k in range(1, 9)] + [0.0] * 45
+vx_silk = [200.0]
+for dv in v_silk:
+    vx_silk.append(vx_silk[-1] + dv)
+r_silk = qa.check_pan_smoothness(vx_silk, [None] * len(vx_silk), 30, len(vx_silk), fps=30.0, view=920.0)
+check(r_silk['ok'] and r_silk['max_accel_pxf2'] <= 2.5 and r_silk['jolt_frames'] == 0 and not r_silk['twitches'], f'smooth C2 ease-in/out must pass QA v2.2: {r_silk}')
+
 print('ok', CHECKS, 'checks')
+

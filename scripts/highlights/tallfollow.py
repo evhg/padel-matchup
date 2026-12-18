@@ -1535,6 +1535,97 @@ def _flatten_short_reversals(
     return np.clip(arr, lo_c, hi_c)
 
 
+def _v_brake_dist(dist, amax):
+    """Max discrete-time velocity that can decelerate to 0 within `dist >= 0` at `|Δv| <= amax`. Pure."""
+    if dist <= 0.0 or amax <= 0.0:
+        return 0.0
+    return 0.5 * (-amax + math.sqrt(amax * amax + 8.0 * amax * dist))
+
+
+def _smooth_c2_cinema(
+    c,
+    b_clean,
+    lock,
+    vw,
+    max_step,
+    max_accel=2.35,
+    fps=30.0,
+    srv_box_bounds=None,
+    hitter_bounds=None,
+):
+    """Localized C2 cinema curvature smoother (AH105 / QA v2.2).
+
+    Runs after `_brake_opposite` + `_flatten_short_reversals`: leaves already-smooth spans
+    (corner holds, server locks, opposite-dir brakes) 100% untouched, and applies strictly-convex
+    localized curvature damping ONLY around any frame exceeding `|Δv| <= max_accel`, `|v| <= max_step`,
+    or forming a <=6-frame ±4 px/f twitch — with zero DC drift and zero extra reversals. Pure.
+    """
+    arr = np.asarray(c, float).copy()
+    n = len(arr)
+    lk = max(0, min(n - 1, int(lock)))
+    if n - lk < 4:
+        return arr
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    ms = min(16.0, max(2.0, float(max_step)))
+    amax = max(0.8, float(max_accel))
+    init_x = float(np.clip(arr[lk - 1] if lk > 0 else arr[0], lo_c, hi_c))
+    if lk > 0:
+        arr[:lk] = init_x
+
+    def _bad_indices(x_arr):
+        bad = set()
+        # Check from max(0, lk - 1) so the serve-start transition (v[lk-2]=0 -> v[lk-1]) is covered
+        s_i = max(0, lk - 1)
+        dv = np.diff(x_arr)
+        for i in range(max(1, lk - 1), n - 1):
+            # Acceleration at vertex i is dv[i] - dv[i - 1] = x[i+1] - 2*x[i] + x[i-1]
+            acc_i = abs(float(dv[i]) - float(dv[i - 1]))
+            if acc_i > amax:
+                bad.add(i)
+            if abs(float(dv[i])) > ms or abs(float(dv[i - 1])) > ms:
+                bad.add(i)
+        # Check <=6-frame ±4 px/f twitches over [s_i .. n-2]
+        for i in range(s_i, len(dv)):
+            vi = float(dv[i])
+            if abs(vi) <= 3.9:
+                continue
+            hi_j = min(len(dv), i + 7)
+            for j in range(i + 1, hi_j):
+                vj = float(dv[j])
+                if (vi > 3.9 and vj < -3.9) or (vi < -3.9 and vj > 3.9):
+                    for q in range(max(lk, i), min(n - 1, j + 2)):
+                        bad.add(q)
+                    break
+        return bad
+
+    min_mod = lk if lk > 0 else 1
+    for _it in range(48):
+        bad = _bad_indices(arr)
+        if not bad:
+            break
+        # Expand violating indices by +-2 frames so curvature diffuses smoothly without shifting distant holds
+        active = set()
+        for bi in bad:
+            for d in (-2, -1, 0, 1, 2):
+                q = bi + d
+                if min_mod <= q < n - 1:
+                    active.add(q)
+        if not active:
+            break
+        nxt = arr.copy()
+        for q in active:
+            # Convex 1-2-1 discrete heat step directly damps |x[q+1] - 2*x[q] + x[q-1]| with zero DC drift
+            nxt[q] = 0.25 * float(arr[q - 1]) + 0.50 * float(arr[q]) + 0.25 * float(arr[q + 1])
+        arr = np.clip(nxt, lo_c, hi_c)
+        if lk > 0:
+            arr[:lk] = init_x
+            if abs(float(arr[lk]) - init_x) > amax:
+                arr[lk] = init_x + (amax if float(arr[lk]) > init_x else -amax)
+
+    return np.clip(arr, lo_c, hi_c)
+
+
 def _corridor_taut_pan(
     b_clean,
     fused,
@@ -1829,10 +1920,16 @@ def _corridor_taut_pan(
             srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft, hitter_lead=hitter_lead,
             pgap_target=target, pgap_active=pgap_active, corner_hold=corner_hold,
         )
-        return _flatten_short_reversals(
+        flat_c = _flatten_short_reversals(
             braked, b_corr, lock, active_end, vw, fps=fps_f,
             srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft,
         )
+        if vw >= 880.0:
+            return _smooth_c2_cinema(
+                flat_c, b_corr, lock, vw, max_step=float(max_step), max_accel=2.35, fps=fps_f,
+                srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft,
+            )
+        return flat_c
 
     c60_tgt = 0.82 if vw >= 880.0 else 0.77
     c60_floor = 0.805 if vw >= 880.0 else 0.76
@@ -1846,6 +1943,10 @@ def _corridor_taut_pan(
         biv, mo_str, c60 = _containment_stats(arr_c)
         opp_r = opposite_dir_rate((arr_c - 0.5 * float(vw))[:active_end], b_corr[:active_end], lock=lk)
         h_miss, h_bl = _hitter_misses(arr_c)
+        dx_a = np.diff(arr_c[lk:active_end]) if active_end - lk >= 2 else np.array([0.0])
+        dx_ext_a = np.concatenate([[float(arr_c[lk]) - float(arr_c[lk - 1])], dx_a]) if (lk > 0 and len(dx_a)) else dx_a
+        max_v_a = float(np.max(np.abs(dx_a))) if len(dx_a) else 0.0
+        max_acc_a = float(np.max(np.abs(np.diff(dx_ext_a)))) if len(dx_ext_a) >= 2 else 0.0
         # Tier 1: hard QA bar violations ALWAYS dominate soft polish preferences
         hard_v = (
             (220.0 * max(0.0, 0.955 - biv))
@@ -1858,6 +1959,8 @@ def _corridor_taut_pan(
             + (110.0 * max(0, mr3 - 2))
             + (180.0 * max(0.0, rps - 0.44))
             + (95.0 * max(0.0, mp - 4.78))
+            + (120.0 * max(0.0, max_v_a - 16.0))
+            + (120.0 * max(0.0, max_acc_a - 2.35))
             + (moff_w * max(0.0, moff - moff_hard))
         )
         # Tier 2: soft cinema polish headroom (only breaks ties once hard QA bars are green!)
@@ -2051,11 +2154,17 @@ def _brake_opposite(
     out_crop_edge = float(vw) * 0.5 - 32.0
     fast_whip_edge = float(vw) * 0.5 - 120.0
     ms = float(max_step)
-    emerg_cap = min(22.4, ms * 1.52)
+    c2_mode = (vw >= 880.0)
+    emerg_cap = min(15.6, ms * 1.06) if c2_mode else min(22.4, ms * 1.52)
     emerg_budget = max(5, int(0.048 * max(1, n - lk)))
     emerg_used = 0
+    amax = 2.05
+    look_h = 6
     last_dir = 0
     last_dir_k = lk
+    last_fast_pos_k = -999
+    last_fast_neg_k = -999
+    prev_v = 0.0
     min_rev_gap = max(6, int(round((0.72 if vw >= 880.0 else 0.48) * max(1.0, float(fps)))))
     for k in range(max(1, lk), n):
         is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
@@ -2071,6 +2180,10 @@ def _brake_opposite(
         # Gentle catch-up on post-brake snap-backs; full ms_k on active forward glides, hitters, or edge containment
         catch_lim = min(ms_k, max(abs(dc_plan) + 3.5, 7.5)) if (is_snapback and not (near_hitter or in_hlead or near_edge_ball)) else ms_k
         step = max(-catch_lim, min(catch_lim, raw_err))
+        # Smooth ease-out when landing on a stationary/slowing target so holds never overshoot or bang-stop
+        if c2_mode and abs(dc_plan) <= 1.5 and not near_edge_ball and not near_hitter and not in_hlead:
+            v_tgt = _v_brake_dist(abs(raw_err), amax)
+            step = max(-v_tgt, min(v_tgt, step))
         in_corner = bool(corner_hold is not None and corner_hold[k])
         # Brake whenever planned step moves opposite to observed ball velocity (or enclosing gap chord / active players)
         if not near_hitter:
@@ -2094,7 +2207,8 @@ def _brake_opposite(
                 elif abs(dt_b) > thr_f + 0.3 and dt_f * dt_b >= 0.0 and step * dt_b < 0.0:
                     step = 0.0
 
-        # Calm containment guard: budgeted (<=4.5% of frames) catch-up <= 22.4 px/f guarantees p95 <= 14.8 & max <= 22.4!
+        # Calm containment guard: budgeted catch-up <= 15.6 px/f on v9 (920px) keeps peak speed under QA v2.2 bar!
+        step_lim_k = ms_k
         if has_bk:
             nxt = cur + step
             if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
@@ -2102,6 +2216,7 @@ def _brake_opposite(
                 edge_trig = (bk - cur > out_crop_edge) or (db_fwd[k] >= 25.0 and bk - cur > fast_whip_edge)
                 use_em = (not is_edge_srv) and edge_trig and (emerg_used < emerg_budget)
                 lim = emerg_cap if use_em else ms_k
+                step_lim_k = max(step_lim_k, lim)
                 step = max(-lim, min(lim, need - cur))
                 if use_em and abs(step) > ms_k + 0.05:
                     emerg_used += 1
@@ -2110,6 +2225,7 @@ def _brake_opposite(
                 edge_trig = (cur - bk > out_crop_edge) or (db_fwd[k] <= -25.0 and cur - bk > fast_whip_edge)
                 use_em = (not is_edge_srv) and edge_trig and (emerg_used < emerg_budget)
                 lim = emerg_cap if use_em else ms_k
+                step_lim_k = max(step_lim_k, lim)
                 step = max(-lim, min(lim, need - cur))
                 if use_em and abs(step) > ms_k + 0.05:
                     emerg_used += 1
@@ -2157,7 +2273,63 @@ def _brake_opposite(
                 nxt_c = cur + (ms_k if clamped > cur else -ms_k)
             nxt_c = max(lo_c, min(hi_c, nxt_c))
 
+        if c2_mode:
+            des_step = nxt_c - cur
+
+            # Offline lookahead deceleration before opposite-direction ball reversal (never stops short of fast corner shots!)
+            chasing_fast = has_bk and (des_step * db_fwd[k] > 0.0) and abs(db_fwd[k]) > 8.0 and abs(bk - cur) > safe_margin * 0.45
+            if not near_hitter and not in_hlead and not near_edge_ball and not chasing_fast and abs(des_step) > amax:
+                s_dir = 1.0 if des_step > 0.0 else -1.0
+                for m in range(1, look_h + 1):
+                    km = k + m
+                    if km >= n:
+                        break
+                    if hitter_bounds is not None and km in hitter_bounds:
+                        break
+                    bkm = float(b_clean[km])
+                    opp_hit = False
+                    if not np.isnan(bkm):
+                        if abs(bkm - (cur + 0.5 * m * des_step)) <= safe_margin * 0.85:
+                            if abs(db_fwd[km]) > 2.2 and s_dir * db_fwd[km] < 0.0:
+                                opp_hit = True
+                            elif abs(db_bwd[km]) > 2.7 and (abs(db_fwd[km]) <= 2.2 or db_fwd[km] * db_bwd[km] >= 0.0) and s_dir * db_bwd[km] < 0.0:
+                                opp_hit = True
+                    elif chord_sgn[km] != 0 and s_dir * chord_sgn[km] < 0.0:
+                        opp_hit = True
+                    if opp_hit:
+                        cap_m = m * amax
+                        if s_dir > 0.0:
+                            des_step = min(des_step, cap_m)
+                        else:
+                            des_step = max(des_step, -cap_m)
+                        break
+
+            # Anti-twitch guard: prevent <=6-frame +-4 px/f back-and-forth whips (c3 @ 89.11, c5 @ 127.06)
+            if k - last_fast_pos_k <= 7 and des_step < -3.5:
+                des_step = -3.5
+            if k - last_fast_neg_k <= 7 and des_step > 3.5:
+                des_step = 3.5
+
+            # Exact 2nd-order C2 kinematics: |v| <= min(step_lim_k, 15.6), |Δv| <= amax, smooth wall landing!
+            ms_cap = min(15.6, step_lim_k)
+            v_hi_wall = _v_brake_dist(max(0.0, hi_c - cur), amax)
+            v_lo_wall = -_v_brake_dist(max(0.0, cur - lo_c), amax)
+            v_lo = max(-ms_cap, prev_v - amax, v_lo_wall)
+            v_hi = min(ms_cap, prev_v + amax, v_hi_wall)
+            if v_lo > v_hi:
+                v_mid = 0.5 * (v_lo + v_hi)
+                actual_step = max(v_lo_wall, min(v_hi_wall, v_mid))
+            else:
+                actual_step = max(v_lo, min(v_hi, des_step))
+
+            nxt_c = max(lo_c, min(hi_c, cur + actual_step))
+
         actual_step = nxt_c - cur
+        prev_v = actual_step
+        if actual_step > 3.8:
+            last_fast_pos_k = k
+        elif actual_step < -3.8:
+            last_fast_neg_k = k
         cur_dir = 1 if actual_step > 1.0 else (-1 if actual_step < -1.0 else 0)
         if cur_dir != 0:
             if last_dir != 0 and cur_dir != last_dir:
@@ -2437,15 +2609,13 @@ def _pick_serve_init_ex(
     if bx0_list and bx1_list:
         bx0_min = min(bx0_list)
         bx1_max = max(bx1_list)
-        need_lo = max(lo_c, bx1_max + 8.0 - 0.5 * vw)
-        need_hi = min(hi_c, bx0_min - 8.0 + 0.5 * vw)
-        if need_lo > need_hi:
-            # Server moved wider than vw-16: drop 8px pad first while still keeping 100% of server body
-            need_lo = max(lo_c, bx1_max - 0.5 * vw)
-            need_hi = min(hi_c, bx0_min + 0.5 * vw)
-        if need_lo <= need_hi:
-            box_lo_lim, box_hi_lim = need_lo, need_hi
-            init_x = float(np.clip(init_x, box_lo_lim, box_hi_lim))
+        for pad_px in (36.0, 8.0, 0.0):
+            need_lo = max(lo_c, bx1_max + pad_px - 0.5 * vw)
+            need_hi = min(hi_c, bx0_min - pad_px + 0.5 * vw)
+            if need_lo <= need_hi:
+                box_lo_lim, box_hi_lim = need_lo, need_hi
+                init_x = float(np.clip(init_x, box_lo_lim, box_hi_lim))
+                break
 
     if chosen_px is not None:
         max_edge_off = max(60.0, vw * 0.5 - 110.0)
