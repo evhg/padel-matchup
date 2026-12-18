@@ -538,7 +538,9 @@ def run_local_finish(
 
     if run_qa:
         import reel_qa
-        qa_res = reel_qa.evaluate_reel(work_dir, report=report, layouts=layouts)
+        qa_res = reel_qa.evaluate_reel(
+            work_dir, report=report, layouts=layouts, require_v9=bool(replay_trail or run_ball3d)
+        )
         report['qa'] = {
             'ok': qa_res['ok'],
             'failure_count': qa_res['failure_count'],
