@@ -759,15 +759,14 @@ check(pts_titles['points'][2]['title'] == 'Long rally', f'c2 30.0s must cap to L
 check(pts_titles['points'][3]['title'] == 'Marathon rally', f'c3 35.0s keeps Marathon rally: {pts_titles["points"][3]}')
 
 # 37. v9 extend_active_tail_from_ball: extends c5 ending mid-point while cross-court flight continues past end_t!
-import numpy as np
 import reel_qa as rq
 with tempfile.TemporaryDirectory() as td_ex:
-    b4_dir = os.path.join(td_ex, 'ball4k')
-    os.makedirs(b4_dir)
     fl_c5 = [{'pts': [[int(round((197.66 - 170.0) * 60)) + k * 2, 420.0 + 40.0 * k, 540.0, 5, 50] for k in range(24)], 'body': 0.0}]
-    np.savez(os.path.join(b4_dir, 'c5.npz'), t0=170.0, fps=60.0, flights=json.dumps(fl_c5))
     pts_c5 = {'points': [{'id': 'c5', 'serve_t': 178.0, 'last_t': 194.0, 'dead_t': 194.79, 'end': 198.29, 'hits': [178.0, 193.5]}]}
-    ext_res = sb.extend_active_tail_from_ball(pts_c5, td_ex, stretches=[[0, 10]] * 5 + [[170.0, 203.0]])
+    ext_res = sb.extend_active_tail_from_ball(
+        pts_c5, td_ex, stretches=[[0, 10]] * 5 + [[170.0, 203.0]],
+        flights_by_clip={'c5': (fl_c5, 170.0, 60.0)},
+    )
     check(len(ext_res) == 1 and pts_c5['points'][0]['end'] >= 200.5, f'c5 must extend past active flight 198.43: {ext_res}, {pts_c5}')
     mc_chk = rq.check_midpoint_cut(pts_c5['points'][0]['hits'], fl_c5, 170.0, 60.0, pts_c5['points'][0]['end'])
     check(mc_chk['ok'], f'extended c5 must pass check_midpoint_cut: {mc_chk}')

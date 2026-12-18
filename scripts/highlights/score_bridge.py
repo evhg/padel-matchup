@@ -2127,7 +2127,7 @@ def normalize_reel_titles(pts_doc, max_marathons=1):
     return changes
 
 
-def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6, active_tail_s=0.55):
+def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6, active_tail_s=0.55, flights_by_clip=None):
     """Extend clips whose `end` cuts off mid-point while an active cross-court ball flight is still in play (c5 fix).
 
     Mirrors `reel_qa.check_midpoint_cut`: finds genuine non-body cross-court flights (`x_span >= 180, travel >= 220,
@@ -2135,8 +2135,6 @@ def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6,
     rally flights (`gap <= 2.2 s`) before `next_serve_t - 0.8` and the clip stretch/ball end, and extends `last_t`,
     `dead_t`, and `end` cleanly past the true end of the point. Returns summary list of extended clips.
     """
-    import numpy as np
-
     pts_list = [p for p in ((pts_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
     str_list = list(stretches or [])
     extended = []
@@ -2149,23 +2147,29 @@ def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6,
         if end_t <= serve_t + 1.0:
             continue
 
-        bf = None
-        for sub_b in ('ball3d', 'ball4k', 'ball'):
-            cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
-            if os.path.isfile(cand_b):
-                bf = cand_b
-                break
-        if not bf:
-            continue
-        try:
-            d = np.load(bf, allow_pickle=True)
-            fl_raw = d['flights']
-            fl_raw = fl_raw.item() if fl_raw.ndim == 0 else list(fl_raw)
-            flights = json.loads(fl_raw) if isinstance(fl_raw, str) else list(fl_raw)
-            bt0 = float(d['t0'])
-            bfps = float(d['fps']) if float(d['fps']) > 0 else 30.0
-        except Exception:
-            continue
+        if isinstance(flights_by_clip, dict) and cid in flights_by_clip:
+            flights, bt0, bfps = flights_by_clip[cid]
+            bt0 = float(bt0)
+            bfps = float(bfps) if float(bfps) > 0 else 30.0
+        else:
+            bf = None
+            for sub_b in ('ball3d', 'ball4k', 'ball'):
+                cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
+                if os.path.isfile(cand_b):
+                    bf = cand_b
+                    break
+            if not bf:
+                continue
+            try:
+                import numpy as np
+                d = np.load(bf, allow_pickle=True)
+                fl_raw = d['flights']
+                fl_raw = fl_raw.item() if fl_raw.ndim == 0 else list(fl_raw)
+                flights = json.loads(fl_raw) if isinstance(fl_raw, str) else list(fl_raw)
+                bt0 = float(d['t0'])
+                bfps = float(d['fps']) if float(d['fps']) > 0 else 30.0
+            except Exception:
+                continue
 
         # Determine hard upper time bound for this clip (stretch end, track end, or next serve - 0.8 s)
         hard_max = None
