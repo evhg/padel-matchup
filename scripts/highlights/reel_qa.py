@@ -808,13 +808,15 @@ def check_pan_smoothness(
     view=DEFAULT_TALL_VIEW,
     max_mean_pxf=5.0,
     max_p95_pxf=15.0,
-    max_peak_pxf=24.0,
+    max_peak_pxf=16.5,
+    max_accel_pxf2=2.5,
     max_rev_per_s=0.45,
     max_rev_in_3s=2,
     max_center_offset_px=170.0,
     dir_thr=1.0,
 ):
-    """Catch dizzy back-and-forth panning (01:09), whip-pan overshoots (00:52, 01:03, 01:22), and poor ball centering.
+    """Catch bang-bang stop-go jolts (`|Δv| > 2.5 px/f²`), 4-frame twitches, whip spikes (`> 16.5 px/f`),
+    dizzy back-and-forth panning (01:09), whip-pan overshoots (00:52, 01:03, 01:22), and poor ball centering.
 
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
@@ -825,6 +827,7 @@ def check_pan_smoothness(
     if hi - lo < 6:
         return {
             'ok': True, 'mean_pxf': 0.0, 'p95_pxf': 0.0, 'max_pxf': 0.0,
+            'max_accel_pxf2': 0.0, 'p95_accel_pxf2': 0.0, 'jolt_frames': 0, 'twitches': [],
             'rev_per_s': 0.0, 'max_rev_3s': 0, 'overshoots': [], 'mean_center_offset_px': None,
             'failures': [],
         }
@@ -838,6 +841,45 @@ def check_pan_smoothness(
     p95_idx = min(len(abs_sorted) - 1, int(0.95 * (len(abs_sorted) - 1)))
     p95_pxf = abs_sorted[p95_idx]
     max_pxf = abs_sorted[-1]
+
+    # QA v2.2 acceleration & jolt detector (includes pre-serve dead-stop -> serve_idx launch transition!)
+    pre_dx = []
+    if lo >= 2:
+        pre_dx.append(vx_l[lo - 1] - vx_l[lo - 2])
+    if lo >= 1:
+        pre_dx.append(vx_l[lo] - vx_l[lo - 1])
+    dx_ext = pre_dx + dx
+    acc_vals = [abs(dx_ext[i + 1] - dx_ext[i]) for i in range(len(dx_ext) - 1)]
+    if acc_vals:
+        acc_sorted = sorted(acc_vals)
+        max_accel = acc_sorted[-1]
+        p95_accel = acc_sorted[min(len(acc_sorted) - 1, int(0.95 * (len(acc_sorted) - 1)))]
+        worst_acc_i = max(range(len(acc_vals)), key=lambda i: acc_vals[i])
+        worst_acc_f = lo + worst_acc_i - len(pre_dx) + 1
+        jolt_frames = sum(1 for a in acc_vals if a > 6.5)
+    else:
+        max_accel = 0.0
+        p95_accel = 0.0
+        worst_acc_f = lo
+        jolt_frames = 0
+
+    # QA v2.2 twitch detector: flag any <= 6-frame window swinging both > +4.0 px/f and < -4.0 px/f
+    twitches = []
+    win_tw = 6
+    i_tw = 0
+    while i_tw < len(dx):
+        sl = dx[i_tw:min(len(dx), i_tw + win_tw)]
+        mx_s, mn_s = max(sl), min(sl)
+        if mx_s > 4.0 and mn_s < -4.0:
+            twitches.append({
+                'frame': lo + i_tw,
+                't_s': round((lo + i_tw) / fps_f, 2),
+                'min_dx': round(mn_s, 1),
+                'max_dx': round(mx_s, 1),
+            })
+            i_tw += win_tw
+        else:
+            i_tw += 1
 
     # Track significant direction reversals and their frame indices
     rev_frames = []
@@ -909,6 +951,17 @@ def check_pan_smoothness(
         failures.append(f'pan p95 speed {p95_pxf:.2f} px/f > {float(max_p95_pxf):.1f} px/f (too fast)')
     if max_pxf > float(max_peak_pxf):
         failures.append(f'pan peak whip speed {max_pxf:.1f} px/f > {float(max_peak_pxf):.1f} px/f')
+    if max_accel > float(max_accel_pxf2):
+        failures.append(
+            f'pan jolt / bang-bang accel {max_accel:.2f} px/f² > {float(max_accel_pxf2):.1f} px/f² '
+            f'at f={worst_acc_f} ({worst_acc_f / fps_f:.1f}s; {jolt_frames} jolts > 6.5 px/f²)'
+        )
+    if twitches:
+        ft = twitches[0]
+        failures.append(
+            f"pan twitch ({len(twitches)}x, e.g. f={ft['frame']} +{ft['t_s']}s: "
+            f"dx {ft['min_dx']}..+{ft['max_dx']} px/f in <=6f)"
+        )
     if rev_per_s > float(max_rev_per_s):
         failures.append(f'pan reversals {rev_per_s:.2f}/s > {float(max_rev_per_s):.2f}/s (dizzy)')
     if max_rev_3s > int(max_rev_in_3s):
@@ -932,6 +985,10 @@ def check_pan_smoothness(
         'mean_pxf': round(mean_pxf, 2),
         'p95_pxf': round(p95_pxf, 2),
         'max_pxf': round(max_pxf, 2),
+        'max_accel_pxf2': round(max_accel, 2),
+        'p95_accel_pxf2': round(p95_accel, 2),
+        'jolt_frames': jolt_frames,
+        'twitches': twitches,
         'rev_per_s': round(rev_per_s, 3),
         'max_rev_3s': max_rev_3s,
         'overshoots': overshoots,

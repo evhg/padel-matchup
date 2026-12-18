@@ -325,7 +325,8 @@ elif seg['kind'] == 'clip':
                             ok_w = kp_p[:, w_idx, 2] > 0.3
                             if int(ok_w.sum()) >= 3:
                                 dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
-                                ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
+                                sustained = float(max(min(float(dw[i]), float(dw[i + 1])) for i in range(len(dw) - 1))) if len(dw) >= 2 else float(dw.max())
+                                ws_p = max(ws_p, sustained / max(hgt_p, 1.0))
                 rec_s = {'id': pid, 'x': mx, 'y': my, 'far': pid in far, 'wrist_spd': round(ws_p, 3)}
                 if med_box is not None:
                     rec_s['box'] = med_box

@@ -706,7 +706,34 @@ sm_tail = rq.check_pan_smoothness(vx_tail, [None if np.isnan(x) else float(x) fo
 check(tail_dx < 5.0 and sm_tail['mean_pxf'] <= 5.0,
       f'AH96 c2 dead-end reappearance 1f before dead_frame must not whip (+22.4): tail_dx={tail_dx:.1f} sm={sm_tail}')
 
+# 16. AH105 QA v2.2 C2 cinema pan + 36px server arm breathing room on 920px v9 crops
+n_c2 = 420
+b_c2 = np.full(n_c2, np.nan)
+segs_c2 = [(36, 1780), (75, 160), (125, 1740), (175, 220), (230, 1520), (290, 340), (350, 1680), (400, 960)]
+for (f0, x0), (f1, x1) in zip(segs_c2[:-1], segs_c2[1:]):
+    b_c2[f0:f1] = np.linspace(x0, x1, f1 - f0)
+vx_c2 = tf.window([960.0] * n_c2, b_c2, fps=30.0, view=920, ball_first=True, serve_frame=36)
+sm_c2 = rq.check_pan_smoothness(vx_c2, [None if np.isnan(x) else float(x) for x in b_c2], 36, n_c2, fps=30.0, view=920.0)
+check(
+    sm_c2['max_accel_pxf2'] <= 2.5 and sm_c2['jolt_frames'] == 0 and not sm_c2['twitches'] and sm_c2['max_pxf'] <= 16.5,
+    f'AH105 920px C2 pan must pass QA v2.2 (accel<=2.5, 0 jolts, 0 twitches, max<=16.5): {sm_c2}',
+)
+# Server arm breathing room: server box x=[1750..1870] keeps >= 36px right-edge margin at +0.0s (VX0 + 920 >= 1906)
+tr_arm = [{2: [1750.0, 580.0, 1870.0, 940.0], 0: [590.0, 560.0, 690.0, 920.0]} for _ in range(120)]
+b_arm = np.full(120, np.nan)
+b_arm[36:90] = np.linspace(1250.0, 480.0, 54)
+srv_arm = [{'id': 2, 'x': 1810.0, 'y': 760.0, 'far': False, 'wrist_spd': 0.16, 'box': [1750.0, 580.0, 1870.0, 940.0]}]
+vx_arm = tf.window(
+    [960.0] * 120, b_arm, fps=30.0, view=920, ball_first=True,
+    serve_frame=36, serve_players_xy=srv_arm, track_frames=tr_arm, serving_team=1, team_of={0: 0, 2: 1},
+)
+check(
+    vx_arm[0] + 920.0 >= 1870.0 + 36.0 - 1e-6,
+    f'AH105 server box [1750..1870] must get >=36px arm breathing room at +0.0s: VX0={vx_arm[0]:.1f} right={vx_arm[0]+920:.1f}',
+)
+
 print('ok', CHECKS, 'checks')
+
 
 
 
