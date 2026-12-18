@@ -1661,8 +1661,9 @@ def _corridor_taut_pan(
         else:
             full_c = sub_c
         full_c = np.clip(full_c, lo_c, hi_c)
+        brake_ms = min(float(max_step), max(6.5, ms_p * 1.15)) if ms_plan_arg is not None else float(max_step)
         return _brake_opposite(
-            full_c, b_med, lock, vw, max_step, fps=fps_f, margin=float(brake_margin),
+            full_c, b_med, lock, vw, brake_ms, fps=fps_f, margin=float(brake_margin),
             srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft, hitter_lead=hitter_lead,
             pgap_target=target, pgap_active=pgap_active, corner_hold=corner_hold,
         )
@@ -1734,15 +1735,20 @@ def _corridor_taut_pan(
     # Calm-speed + corridor-margin sweep when mean speed > 4.25 (or reversals/overshoots on 920px clips)
     mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = best_stats
     if (vw >= 880.0 and (mp > 4.25 or mr3 > 2 or rps > 0.42 or n_os > 0)) or (vw < 880.0 and mp > 3.95):
-        sweep_cfgs = (
-            ((ms, 70.0), (ms, 56.0), (10.5, 82.0), (10.5, 64.0), (8.2, 74.0), (8.2, 56.0), (6.8, 68.0), (6.8, 52.0))
-            if vw >= 880.0
-            else ((ms, 74.0), (ms, 64.0), (ms, 54.0))
-        )
-        for ms_try, calm_m in sweep_cfgs:
+        if vw >= 880.0:
+            sweep_cfgs = [
+                (ms, 70.0, True), (ms, 56.0, True),
+                (10.5, 82.0, False), (8.2, 82.0, False), (7.0, 82.0, False),
+                (10.5, 64.0, True), (8.2, 64.0, True), (6.8, 68.0, True), (6.8, 52.0, True),
+            ]
+            if mr3 > 2 or rps > 0.43:
+                sweep_cfgs.extend([(ms, 40.0, True), (ms, 28.0, True), (8.2, 36.0, True)])
+        else:
+            sweep_cfgs = [(ms, 74.0, True), (ms, 64.0, True), (ms, 54.0, True)]
+        for ms_try, calm_m, widen_rad in sweep_cfgs:
             calm_off = max(hard_ball_off, float(vw) * 0.5 - calm_m)
             lo_h_c, hi_h_c = _build_hard_bounds(calm_off)
-            rad_c = max(best_rad, calm_off) if (mp > 3.95 or mr3 > 2 or rps > 0.42) else min(best_rad + 35.0, calm_off)
+            rad_c = max(best_rad, calm_off) if (widen_rad and (mp > 3.95 or mr3 > 2 or rps > 0.42)) else min(best_rad, calm_off)
             c_calm = _solve_and_brake([rad_c] * sub_n, lo_h_c, hi_h_c, brake_margin=calm_m, ms_plan_arg=ms_try)
             key_c, _vc, st_c = _score_cand(c_calm)
             obs_m = [k for k in range(lk, n) if not np.isnan(b_med[k])]
@@ -1766,17 +1772,23 @@ def _corridor_taut_pan(
         tube_loc = [best_rad] * sub_n
         lo_h_loc = list(lo_hard_base)
         hi_h_loc = list(hi_hard_base)
-        relax_off = max(hard_ball_off, float(vw) * 0.5 - 24.0)
-        pad_b = int(round(0.55 * fps_f))
-        for _step in range(6 if vw >= 880.0 else 3):
+        relax_off = max(hard_ball_off, float(vw) * 0.5 - 20.0)
+        tried_pairs = set()
+        pad_steps = (0.60, 1.05, 1.50, 0.75, 1.15, 1.60) if vw >= 880.0 else (0.55, 0.85, 1.15)
+        for step_i, pad_s in enumerate(pad_steps):
+            pad_b = int(round(pad_s * fps_f))
             spans_to_relax = list(bspans)
-            if not spans_to_relax and vw >= 880.0 and len(rframes) >= 2:
-                # Pick the shortest-duration consecutive reversal pair so we flatten micro-wiggles first
-                best_pair = min(
+            if vw >= 880.0 and len(rframes) >= 2 and (not spans_to_relax or step_i >= 2):
+                # Pick shortest untried consecutive reversal pair to collapse micro-wiggles cleanly
+                pair_cands = sorted(
                     ((rframes[i + 1] - rframes[i], rframes[i], rframes[i + 1]) for i in range(len(rframes) - 1)),
                     key=lambda t: t[0],
                 )
-                spans_to_relax.append((best_pair[1], best_pair[2]))
+                for _dt_p, pa, pb in pair_cands:
+                    if (pa, pb) not in tried_pairs:
+                        tried_pairs.add((pa, pb))
+                        spans_to_relax.append((pa, pb))
+                        break
             if not spans_to_relax:
                 break
             changed_any = False
@@ -1786,18 +1798,24 @@ def _corridor_taut_pan(
                     if tube_loc[j] < relax_off:
                         tube_loc[j] = relax_off
                         changed_any = True
-                    if k not in hitter_bounds and not (srv_box_bounds and k in srv_box_bounds):
+                    if not (srv_box_bounds and k in srv_box_bounds):
                         bk = float(b_med[k])
                         if not np.isnan(bk):
                             nlo = max(lo_c, bk - relax_off)
                             nhi = min(hi_c, bk + relax_off)
+                            # Keep active hitter framing intact while relaxing only the ball margin inside the burst!
+                            if k in hb_soft:
+                                hlo78, hhi78 = hb_soft[k]
+                                ilo_h, ihi_h = max(nlo, hlo78), min(nhi, hhi78)
+                                if ilo_h <= ihi_h:
+                                    nlo, nhi = ilo_h, ihi_h
                             if nlo < lo_h_loc[j] or nhi > hi_h_loc[j]:
                                 lo_h_loc[j] = min(lo_h_loc[j], nlo)
                                 hi_h_loc[j] = max(hi_h_loc[j], nhi)
                                 changed_any = True
             if not changed_any:
-                break
-            c_loc = _solve_and_brake(tube_loc, lo_h_loc, hi_h_loc, brake_margin=32.0)
+                continue
+            c_loc = _solve_and_brake(tube_loc, lo_h_loc, hi_h_loc, brake_margin=26.0)
             key2, _v2, st2 = _score_cand(c_loc)
             obs_m = [k for k in range(lk, n) if not np.isnan(b_med[k])]
             m80_2 = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_loc[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
@@ -1808,8 +1826,6 @@ def _corridor_taut_pan(
                 mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = st2
                 if mr3 <= 2 and rps <= 0.42 and n_os == 0 and mp <= 4.75 and moff <= moff_hard:
                     break
-            else:
-                break
 
     return best_c, hb_soft
 
@@ -1829,9 +1845,9 @@ def _brake_opposite(
     pgap_active=None,
     corner_hold=None,
 ):
-    """Direction-safe velocity brake (v9.3): holds still instead of drifting opposite to an observed
+    """Direction-safe velocity brake (v9.4): holds still instead of drifting opposite to an observed
     moving ball (or actively moving players during non-hitter blind gaps) on 1-frame AND 3-frame QA chords,
-    suppresses sub-second micro-reversal jitter (<0.48s), uses gentle catch-up, and protects hitter lead-in. Pure.
+    suppresses sub-second micro-reversal jitter (<0.72s), uses gentle catch-up, and protects hitter lead-in. Pure.
     """
     n = len(c)
     if n <= 1:
@@ -1873,7 +1889,7 @@ def _brake_opposite(
     emerg_used = 0
     last_dir = 0
     last_dir_k = lk
-    min_rev_gap = max(6, int(round(0.48 * max(1.0, float(fps)))))
+    min_rev_gap = max(6, int(round((0.72 if vw >= 880.0 else 0.48) * max(1.0, float(fps)))))
     for k in range(max(1, lk), n):
         is_edge_srv = (lk > 0 and k == lk and (cur <= lo_c + 25.0 or cur >= hi_c - 25.0))
         ms_k = min(ms, 5.0) if is_edge_srv else ms
@@ -1942,7 +1958,7 @@ def _brake_opposite(
                     elif step < 0.0:
                         step = max(step, min(0.0, (out[k - 3] - 2.7) - cur))
 
-        # Sub-second micro-reversal anti-jitter hysteresis: suppress <0.48s direction flips when ball stays safely in crop
+        # Sub-second micro-reversal anti-jitter hysteresis: suppress <0.72s direction flips when ball stays safely in crop
         if (
             last_dir != 0
             and (k - last_dir_k) < min_rev_gap
@@ -2234,7 +2250,8 @@ def _pick_serve_init_ex(
     init_x = srv_x + inward
     init_x = float(np.clip(init_x, srv_x - inward_cap, srv_x + inward_cap))
 
-    # Enforce 100% of server's bounding box across the ENTIRE locked pre-serve window [0 .. lock] (catches c0 +1.3s!)
+    # Enforce 100% of server's bounding box across the ENTIRE serve + 0.85s follow-through window [0 .. hold_end]!
+    # Prevents both +1.3s right-edge clipping (c0 VX=987 -> 1000) AND post-serve f=38 twitch reversals!
     box_lo_lim, box_hi_lim = lo_c, hi_c
     bx0_list, bx1_list = [], []
     if chosen_rec is not None and isinstance(chosen_rec.get('box'), (list, tuple)) and len(chosen_rec['box']) >= 4:
@@ -2243,7 +2260,8 @@ def _pick_serve_init_ex(
     if chosen_rec is not None and track_frames and lock_until > 0:
         pid_s = chosen_rec.get('id')
         if pid_s is not None:
-            for k_pre in range(0, min(len(track_frames), lock_until + 1)):
+            hold_scan_end = min(len(track_frames), lock_until + int(round(0.85 * max(1.0, float(fps)))) + 1)
+            for k_pre in range(0, hold_scan_end):
                 tf_k = track_frames[k_pre] or {}
                 b_pre = tf_k.get(pid_s) if pid_s in tf_k else tf_k.get(str(pid_s))
                 if b_pre is not None and len(b_pre) >= 4:
