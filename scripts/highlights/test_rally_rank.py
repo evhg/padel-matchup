@@ -48,10 +48,11 @@ ok(c_dbl['valid'] is True and c_dbl['clipped_double_point'] is True, f'double po
 ok(c_dbl['end'] <= 218.0 - rr.NEXT_GUARD_S + 0.01, f'clip ran into next serve: {c_dbl}')
 ok(c_dbl['hits'] == 5 and c_dbl['last_t'] == 207.0, f'second point hits not trimmed: {c_dbl}')
 
-# 4. Honest rally titles: 'Long rally' requires BOTH >= 8 s AND >= 6 hits!
-ok(rr.honest_rally_title(11.0, hits_count=3) == '', '3-shot slow error must NOT be called Long rally')
-ok(rr.honest_rally_title(11.0, hits_count=8) == 'Long rally', '11s 8-hit rally should be Long rally')
-ok(rr.honest_rally_title(21.0, hits_count=14) == 'Marathon rally', '21s 14-hit rally should be Marathon rally')
+# 4. Honest rally titles: 'Long rally' >= 18 s & >= 12 hits; 'Marathon rally' >= 28 s & >= 18 hits!
+ok(rr.honest_rally_title(11.0, hits_count=8) == '', '11s 8-hit medium rally must NOT be called Long rally')
+ok(rr.honest_rally_title(21.0, hits_count=14) == 'Long rally', '21s 14-hit rally should be Long rally (not Marathon)')
+ok(rr.honest_rally_title(21.0, hits_count=8) == '', '21s 8-hit rally must NOT be Long rally')
+ok(rr.honest_rally_title(29.5, hits_count=19) == 'Marathon rally', '29.5s 19-hit rally should be Marathon rally')
 ok(rr.honest_rally_title(4.0, hits_count=3, special='out_of_court') == 'Out of the court', 'special title failed')
 ok(rr.honest_rally_title(5.0, hits_count=4, special=['smash_winner', 'camera_call']) == '4K camera call', 'camera_call takes priority')
 

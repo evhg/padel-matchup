@@ -245,9 +245,27 @@ for ti in np.argsort(-margin):
         clash = any(ident[tj] == k and not (span[tj][1] < span[ti][0] or span[ti][1] < span[tj][0]) for tj in range(len(tracklets)) if tj != ti)
         if not clash: ident[ti] = int(k); break
 
-players = {}; sureness = {}
+players = {}; sureness = {}; unlabelled = []
 for ti, tr in enumerate(tracklets):
-    if ident[ti] < 0: continue
+    if ident[ti] < 0:
+        if len(tr['s']) >= 4:
+            uf, ubox, ukp, uhead = [], [], [], []
+            for (f, b, kp) in tr['s']:
+                uf.append(int(f)); ubox.append([round(float(v), 1) for v in b[:4]]); ukp.append(np.round(kp, 1).tolist())
+                hd = kp[:5][kp[:5, 2] > 0.3]
+                uhead.append([round(float(hd[:, 0].mean()), 1), round(float(hd[:, 1].min() - 0.11 * (b[3] - b[1])), 1)] if len(hd) else [round(float((b[0] + b[2]) / 2), 1), round(float(b[1]), 1)])
+            o_u = np.argsort(uf, kind='stable')
+            uf = [uf[i] for i in o_u]; ubox = [ubox[i] for i in o_u]; ukp = [ukp[i] for i in o_u]; uhead = [uhead[i] for i in o_u]
+            keep_u = [i for i in range(len(uf)) if i == 0 or uf[i] > uf[i - 1]]
+            unlabelled.append({
+                'id': -1 - len(unlabelled),
+                'zone': zone_of[ti],
+                'f': [uf[i] for i in keep_u],
+                'box': [ubox[i] for i in keep_u],
+                'kp': [ukp[i] for i in keep_u],
+                'head': [uhead[i] for i in keep_u],
+            })
+        continue
     k = ident[ti]
     p = players.setdefault(k, {'f': [], 'box': [], 'kp': [], 'head': []})
     other = max(score[ti, j] for j in range(4) if j != k and score[ti, j] > -1e8) if any(j != k and score[ti, j] > -1e8 for j in range(4)) else score[ti, k] - 50
@@ -263,6 +281,6 @@ for k, p in players.items():
     keep = [i for i in range(len(p['f'])) if i == 0 or p['f'][i] > p['f'][i - 1]]
     for key in ('f', 'box', 'kp', 'head'): p[key] = [p[key][i] for i in keep]
 far_ids = sorted({int(ident[ti]) for ti in range(len(tracklets)) if ident[ti] >= 0 and zone_of[ti] == 'far'})
-json.dump({'fps': FPS, 't0': t0, 'frames': n, 'near_pair': int(npair), 'ends_sure': bool(sure), 'far': far_ids, 'players': players, 'sure': {str(k): round(v, 1) for k, v in sureness.items()},
+json.dump({'fps': FPS, 't0': t0, 'frames': n, 'near_pair': int(npair), 'ends_sure': bool(sure), 'far': far_ids, 'players': players, 'unlabelled': unlabelled, 'sure': {str(k): round(v, 1) for k, v in sureness.items()},
            'tracklets': [{'id': ident[ti], 'from': span[ti][0], 'to': span[ti][1], 'n': len(tr['lp']), 'score': [round(float(x), 1) for x in np.maximum(score[ti], -999)], 'zone': zone_of[ti], 'rel': round(float(rel[ti]), 1)} for ti, tr in enumerate(tracklets)]}, open(out, 'w'))
-print(f'clip {t0:.1f}-{t1:.1f}: {n} frames, near pair {npair} sure {sure}, tracklets {len(tracklets)}, players ' + ' '.join(f"{k}:{len(p['f'])} (margin {sureness[k]:.0f})" for k, p in sorted(players.items())), flush=True)
+print(f'clip {t0:.1f}-{t1:.1f}: {n} frames, near pair {npair} sure {sure}, tracklets {len(tracklets)}, unlabelled {len(unlabelled)}, players ' + ' '.join(f"{k}:{len(p['f'])} (margin {sureness[k]:.0f})" for k, p in sorted(players.items())), flush=True)

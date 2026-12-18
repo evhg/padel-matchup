@@ -403,6 +403,8 @@ def run_local_finish(
     mt_rep = load_json(match_json_for_rep, {}) or {}
     team_of_rep = {int(k): int(v) for k, v in (mt_rep.get('team') or {}).items()}
     trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts, match_dir, team_of=team_of_rep)
+    extended_tails = score_bridge.extend_active_tail_from_ball(pts, match_dir, stretches=stretches)
+    title_fixes = score_bridge.normalize_reel_titles(pts)
     v8f_replays = score_bridge.select_v8f_replays(pts, match_dir, team_of_rep) if team_of_rep else {'kept': [], 'dropped': 0}
 
     write_json_atomic(pts_path, pts)
@@ -418,6 +420,8 @@ def run_local_finish(
         'ball4k': ball4k_rep,
         'ball3d': ball3d_rep,
         'trimmed_tails': trimmed_tails,
+        'extended_tails': extended_tails,
+        'title_fixes': title_fixes,
         'v8f_replays': v8f_replays,
         'score': prep['score'],
         'card': pts.get('card'),
@@ -571,7 +575,7 @@ def main(argv=None):
     ap.add_argument('--endcard', default=None, help='Optional endcard screenshot path')
     ap.add_argument('--clock-start', default=None, help='Optional ISO clock start override (defaults to request.json film_start)')
     ap.add_argument('--scale', type=int, default=None, help='Render scale override (defaults to stretches.json scale or 2)')
-    ap.add_argument('--tall-view', type=int, default=None, help='Tall crop width in 1080p cols (default 810; 608 = full-bleed 9:16 zero borders)')
+    ap.add_argument('--tall-view', type=int, default=None, help='Tall crop width in 1080p cols (default 920; 608 = full-bleed 9:16 zero borders)')
     ap.add_argument('--tall-fill', default=None, help='Tall band fill mode when VY > 0: blur (default, ambient borderless) or dark')
     ap.add_argument('--make-share', action='store_true', help='Also emit public social share.mp4 (strips music + end card; off by default locally)')
     ap.add_argument('--no-ball4k', action='store_true', help='Skip automatic native 4K 60 fps ball tracking (fallback to legacy ball/)')

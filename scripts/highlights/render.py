@@ -40,12 +40,12 @@ seg = json.load(open(segf))
 FPS_N, FPS_D = 30000, 1001
 FPS = FPS_N / FPS_D
 W, H = 1920, 1080
-# The vertical reel: default 810 of 1920 columns (1620x2160 native 4K -> 1080x1440 tall stage, 240 px bands);
-# TALL_VIEW=608 gives true full-bleed 9:16 (1215x2160 native 4K -> 1080x1920, VY=0, ZERO black borders, ZERO upscaling!);
-# TALL_FILL=blur fills top/bottom bands with a darkened blurred mirror of the live court frame (borderless 810-col look).
+# The vertical reel: default 920 of 1920 columns (1840x2160 native 4K -> 1080x1268 tall stage, 326 px ambient blur bands,
+# +13.6% wider horizontal court view than 810 with zero upscaling); TALL_VIEW=608 gives full-bleed 9:16 (VY=0);
+# TALL_FILL=blur fills top/bottom bands with a darkened blurred mirror of the live court frame.
 TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
-TALL_VIEW = int(os.environ.get('TALL_VIEW') or 810)
+TALL_VIEW = int(os.environ.get('TALL_VIEW') or 920)
 TALL_FILL = (os.environ.get('TALL_FILL') or 'blur').strip().lower()
 VS = 1080.0 / float(TALL_VIEW)
 _vh_raw = int(round(H * VS))
@@ -265,15 +265,18 @@ elif seg['kind'] == 'clip':
         import tallfollow
         nf = int(np.ceil((t1 - t0) * FPS)) + 2
         far = set(tr.get('far', []))
-        frames_tr = [track_at(tr, q + off) for q in range(nf)]
+        for idx_u, urec in enumerate(tr.get('unlabelled') or []):
+            if urec.get('zone') == 'far':
+                far.add(int(urec.get('id', -1 - idx_u)))
+        frames_tr = tallfollow.track_frames_with_unlabelled(tr, off, nf, track_at_fn=track_at)
         want = tallfollow.active_player_x(frames_tr, fps=FPS, far=far, w=W)
         los, his = [], []
         for fmap in frames_tr:
             xs = [(b[0] + b[2]) / 2 for k, b in fmap.items() if k not in far]
             los.append(min(xs) if xs else np.nan)
             his.append(max(xs) if xs else np.nan)
-        # Follow the ball first (tallfollow.py): prefer 4K 60 fps ball4k npz, drop body-interior false flights,
-        # and pass ALL 4 tracked players (near + far) + 2D ball launch so far servers stay cleanly centered (v8f).
+        # Follow the ball first (tallfollow.py): prefer 3D/4K 60 fps ball npz, drop body-interior false flights,
+        # and pass ALL 4 tracked players (named + unlabelled) + full server boxes + hit anchors (v9 6-rule overhaul).
         srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
         bf = tallfollow.prefer_ball_path(seg.get('track'))
         fl_raw, bt0, bfps = tallfollow.flights_of(bf)
@@ -287,17 +290,28 @@ elif seg['kind'] == 'clip':
             w_lo = max(0, srv_f - 10)
             w_hi = min(len(frames_tr), srv_f + 10)
             by_pid_all = {}
+            by_pid_box = {}
             for q_i in range(w_lo, w_hi):
                 for pk, pb in (frames_tr[q_i] or {}).items():
-                    by_pid_all.setdefault(int(pk), []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
+                    pid_i = int(pk)
+                    by_pid_all.setdefault(pid_i, []).append((0.5 * (float(pb[0]) + float(pb[2])), float(pb[3])))
+                    by_pid_box.setdefault(pid_i, []).append([float(pb[0]), float(pb[1]), float(pb[2]), float(pb[3])])
             srv_t_abs = float(seg['serve_t'])
+            unlab_by_id = {int(u.get('id', -1 - iu)): u for iu, u in enumerate(tr.get('unlabelled') or [])}
             for pid, pts_p in by_pid_all.items():
                 if not pts_p:
                     continue
                 mx = float(np.median([p[0] for p in pts_p]))
                 my = float(np.median([p[1] for p in pts_p]))
+                boxes_p = by_pid_box.get(pid) or []
+                med_box = [
+                    round(float(np.median([b[0] for b in boxes_p])), 1),
+                    round(float(np.median([b[1] for b in boxes_p])), 1),
+                    round(float(np.median([b[2] for b in boxes_p])), 1),
+                    round(float(np.median([b[3] for b in boxes_p])), 1),
+                ] if boxes_p else None
                 ws_p = 0.0
-                pl_rec = (tr.get('players') or {}).get(str(pid))
+                pl_rec = (tr.get('players') or {}).get(str(pid)) or unlab_by_id.get(pid)
                 if pl_rec and pl_rec.get('kp') and pl_rec.get('f'):
                     fs_p = np.array(pl_rec['f'], float)
                     fr_srv = (srv_t_abs - float(tr['t0'])) * float(tr.get('fps') or FPS)
@@ -312,7 +326,10 @@ elif seg['kind'] == 'clip':
                             if int(ok_w.sum()) >= 3:
                                 dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
                                 ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
-                srv_players_xy.append({'id': pid, 'x': mx, 'y': my, 'far': pid in far, 'wrist_spd': round(ws_p, 3)})
+                rec_s = {'id': pid, 'x': mx, 'y': my, 'far': pid in far, 'wrist_spd': round(ws_p, 3)}
+                if med_box is not None:
+                    rec_s['box'] = med_box
+                srv_players_xy.append(rec_s)
                 if pid not in far:
                     sp_xy.append((mx, my))
             srv_players = [p[0] for p in sp_xy]
@@ -327,10 +344,20 @@ elif seg['kind'] == 'clip':
                 if -0.35 <= dt <= 1.15 and abs(dt) < best_dt:
                     best_dt = abs(dt)
                     ball_launch_xy = (float(pts_fl[0][1]), float(pts_fl[0][2]))
+        raw_hits = seg.get('hit_times') or seg.get('hits') or []
+        hits_f = [int(round((float(h) - t0) * FPS)) for h in raw_hits if isinstance(h, (int, float))]
+        wrist_hits = tallfollow.wrist_speeds_at_hits(tr, hits_f, t0, fps=FPS) if hits_f else None
+        seg_team = seg.get('team')
+        team_of_map = {i: int(v) for i, v in enumerate(seg_team)} if isinstance(seg_team, list) else (
+            {int(k): int(v) for k, v in seg_team.items()} if isinstance(seg_team, dict) else None
+        )
         follow = tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
             serve_frame=srv_f, serve_players=srv_players,
             serve_players_xy=srv_players_xy, ball_launch_xy=ball_launch_xy,
+            hits_frames=hits_f or None, track_frames=frames_tr,
+            wrist_by_hit=wrist_hits, serving_team=seg.get('serving_team'),
+            team_of=team_of_map,
         )
         sp_str = [(int(round(p['x'])), int(round(p['y'])), 'F' if p['far'] else 'N') for p in sorted(srv_players_xy, key=lambda q: q['x'])]
         first_b = None
@@ -490,9 +517,9 @@ elif seg['kind'] == 'replay':
         if fl_trail:
             bx_r = tallfollow.ball_x(fl_trail, len(c), int(round((t0 - bt0_trail) * bfps_trail)), fps=FPS, bfps=bfps_trail)
             bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
-            # Visible tall stage shows 810/1920 = 42.2% (+-21.1%) of cw; lead toward the ball up to 22% of cw
-            # (~420 px at 1.0x) so contact AND outgoing shot direction remain in view while keeping the hitter framed.
-            max_shift = cw * 0.22
+            # Visible tall stage shows 920/1920 = 47.9% (+-24.0%) of cw; lead toward the ball up to 24% of cw
+            # so contact AND outgoing shot direction remain in view while keeping the hitter framed.
+            max_shift = cw * 0.24
             shifts = np.zeros(len(c), float)
             for qi in range(len(c)):
                 if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
@@ -503,10 +530,10 @@ elif seg['kind'] == 'replay':
             if len(shifts) >= 5:
                 shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
             c[:, 0] = c[:, 0] + shifts
-        # Guarantee the focus player stays inside the visible 810/1920 tall stage even during fast lunges.
+        # Guarantee the focus player stays inside the visible 920/1920 tall stage even during fast lunges.
         focus_id = seg.get('focus')
         if tr and focus_id is not None:
-            keep_r = cw * 0.18
+            keep_r = cw * 0.21
             for qi in range(len(c)):
                 bf_p = track_at(tr, qi + off).get(focus_id)
                 if bf_p is not None:
@@ -526,7 +553,7 @@ elif seg['kind'] == 'replay':
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
     key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
-    if TALL: key += ['tall-bias-v5']
+    if TALL: key += ['tall-bias-v6']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']

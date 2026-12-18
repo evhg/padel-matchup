@@ -462,6 +462,81 @@ t_w86 = np.full(n_w86, 1050.0)
 t_w86[95:135] = np.interp(np.arange(95, 135), [95, 105, 111, 115, 120, 124, 129, 135], [1150, 1450, 1604, 1656, 1578, 1526, 1437, 1150])
 vx_w86 = tf.window(t_w86, b_w86, fps=30.0, view=810, ball_first=True, serve_frame=30)
 check(float(vx_w86[111:122].max()) >= 1080.0, f'AH86 sideline hitter gap must reach VX >= 1080: got {float(vx_w86[111:122].max()):.1f}')
+
+# v9 6-rule overhaul tests (920 px crop, monotone PCHIP, 0.85 s live server-box hold, blind-gap hitters, serving-team lock)
+import reel_qa as rq
+
+# 1. Fritsch-Carlson PCHIP is provably 0-overshoot between every consecutive keyframe pair
+pc_ts = [0, 30, 60, 100, 140]
+pc_xs = [460.0, 1460.0, 500.0, 500.0, 1300.0]
+pc_out = tf._pchip_interp(pc_ts, pc_xs, 150)
+check(float(pc_out[:31].min()) >= 460.0 - 1e-6 and float(pc_out[:31].max()) <= 1460.0 + 1e-6, 'PCHIP segment 0 monotone')
+check(float(pc_out[30:61].min()) >= 500.0 - 1e-6 and float(pc_out[30:61].max()) <= 1460.0 + 1e-6, 'PCHIP segment 1 monotone')
+check(float(np.max(np.abs(pc_out[60:101] - 500.0))) < 1e-6, 'PCHIP flat plateau stays exact')
+
+# 2. c3 (01:18) with view=920: live server id 0 box [1604..1915] -> [1514..1844] stays >= 95% unclipped across [0 .. serve_f + 24]!
+n_c3_920 = 150
+b_c3_920 = np.full(n_c3_920, np.nan)
+b_c3_920[36:72] = np.linspace(1680.0, 420.0, 36)
+tr_c3_920 = []
+for q in range(n_c3_920):
+    bx0 = 1604.0 if q < 42 else (1509.0 if q < 54 else 1514.0)
+    bx1 = 1915.0 if q < 42 else (1920.0 if q < 54 else 1844.0)
+    tr_c3_920.append({0: [bx0, 650.0, bx1, 1069.0], 1: [680.0, 600.0, 780.0, 920.0]})
+srv_xy_c3 = [
+    {'id': 0, 'x': 1759.5, 'y': 1069.0, 'far': False, 'wrist_spd': 0.056, 'box': [1604.0, 650.0, 1915.0, 1069.0]},
+    {'id': 1, 'x': 730.0, 'y': 920.0, 'far': False, 'wrist_spd': 0.015, 'box': [680.0, 600.0, 780.0, 920.0]},
+]
+vx_c3_920 = tf.window(
+    [1100.0] * n_c3_920, b_c3_920, fps=30.0, view=920, ball_first=True,
+    serve_frame=36, serve_players_xy=srv_xy_c3, ball_launch_xy=(1680.0, 780.0),
+    track_frames=tr_c3_920, serving_team=0, team_of={0: 0, 1: 0},
+)
+srv_chk_c3 = rq.check_server_framing(
+    vx_c3_920, 36, srv_xy_c3, ball_launch_xy=(1680.0, 780.0),
+    serving_team=0, team_of={0: 0, 1: 0}, track_frames=tr_c3_920, view=920.0, fps=30.0, first_ball_x=1680.0,
+)
+check(srv_chk_c3['ok'] and srv_chk_c3['min_body_frac'] >= 0.94, f'c3 920px serve-box hold failed: {srv_chk_c3}')
+
+# 3. c0 edge server x=1817 + first_ball_x=1000 BOTH fit simultaneously inside 920 px crop!
+srv_xy_c0 = [
+    {'id': 2, 'x': 1817.0, 'y': 760.0, 'far': False, 'wrist_spd': 0.14, 'box': [1750.0, 580.0, 1884.0, 940.0]},
+    {'id': 0, 'x': 640.0, 'y': 740.0, 'far': False, 'wrist_spd': 0.01, 'box': [590.0, 560.0, 690.0, 920.0]},
+]
+b_c0_920 = np.full(120, np.nan)
+b_c0_920[40:65] = np.linspace(1000.0, 480.0, 25)
+vx_c0_920 = tf.window(
+    [960.0] * 120, b_c0_920, fps=30.0, view=920, ball_first=True,
+    serve_frame=36, serve_players_xy=srv_xy_c0, ball_launch_xy=(1760.0, 740.0),
+)
+check(vx_c0_920[0] <= 1000.0 <= vx_c0_920[0] + 920.0 and vx_c0_920[0] + 920.0 - 1817.0 >= 100.0,
+      f'c0 920px must fit BOTH edge server x=1817 and launch ball x=1000: VX0={vx_c0_920[0]:.1f}')
+
+# 4. Blind-gap active hitter framing (TrackNet 100% NaN across 2.5s gap, hits_frames + wrist_by_hit guide pan!)
+n_bl = 240
+b_bl = np.full(n_bl, np.nan)
+b_bl[30:55] = np.linspace(960.0, 1200.0, 25)
+b_bl[165:210] = np.linspace(400.0, 1100.0, 45)
+tr_bl = [{0: [1580.0, 580.0, 1740.0, 960.0], 1: [160.0, 580.0, 320.0, 960.0]} for _ in range(n_bl)]
+hits_bl = [85, 130]
+wbh_bl = {85: {0: 0.24, 1: 0.02}, 130: {0: 0.02, 1: 0.26}}
+vx_bl = tf.window(
+    [960.0] * n_bl, b_bl, fps=30.0, view=920, ball_first=True,
+    serve_frame=30, hits_frames=hits_bl, track_frames=tr_bl, wrist_by_hit=wbh_bl,
+)
+h_chk = rq.check_hitter_in_frame(vx_bl, hits_bl, tr_bl, wrist_by_hit=wbh_bl, ball_x=[None if np.isnan(x) else float(x) for x in b_bl], serve_idx=30, dead_idx=220, fps=30.0, view=920.0)
+sm_chk = rq.check_pan_smoothness(vx_bl, [None if np.isnan(x) else float(x) for x in b_bl], 30, 220, fps=30.0, view=920.0)
+check(h_chk['ok'] and h_chk['framed_rate'] == 1.0 and not h_chk['blind_wrong_side'], f'blind-gap hitter framing failed: {h_chk}')
+check(sm_chk['max_pxf'] <= 22.5 and sm_chk['max_rev_3s'] <= 2 and not sm_chk['overshoots'], f'blind-gap smoothness failed: {sm_chk}')
+
+# 5. Unlabelled court tracklets are merged cleanly by track_frames_with_unlabelled without naming them
+tr_unlab = {
+    't0': 0.0, 'fps': 30.0, 'players': {'1': {'f': [0, 10], 'box': [[200, 500, 320, 900], [210, 500, 330, 900]], 'head': [[260, 500], [270, 500]]}},
+    'unlabelled': [{'id': -1, 'zone': 'far', 'f': [0, 10], 'box': [[1200, 350, 1280, 520], [1220, 350, 1300, 520]], 'kp': [], 'head': [[1240, 350], [1260, 350]]}],
+}
+fr_u = tf.track_frames_with_unlabelled(tr_unlab, off=0, nf=11)
+check(1 in fr_u[5] and -1 in fr_u[5] and abs(fr_u[5][-1][0] - 1210.0) < 1e-6, f'unlabelled tracklets merge failed: {fr_u[5]}')
+
 print('ok', CHECKS, 'checks')
 
 

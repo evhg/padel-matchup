@@ -742,6 +742,35 @@ with tempfile.TemporaryDirectory() as td_h:
     H_p, src_p = sb._load_court_homography(var_m)
     check(H_p is not None and src_p == 'parent/court-H.json', (H_p, src_p))
 
+# 36. v9 normalize_reel_titles: downgrades short/medium Marathon rally labels & caps Marathon rally at max 1 per reel
+pts_titles = {
+    'points': [
+        {'id': 'c0', 'serve_t': 10.0, 'dead_t': 21.7, 'hits': list(range(10)), 'title': 'Marathon rally'},   # 11.7s -> ''
+        {'id': 'c1', 'serve_t': 40.0, 'dead_t': 61.5, 'hits': list(range(15)), 'title': 'Marathon rally'},   # 21.5s -> Long rally
+        {'id': 'c2', 'serve_t': 80.0, 'dead_t': 110.0, 'hits': list(range(20)), 'title': 'Marathon rally'},  # 30.0s -> Long rally (2nd longest)
+        {'id': 'c3', 'serve_t': 140.0, 'dead_t': 175.0, 'hits': list(range(24)), 'title': 'Marathon rally'}, # 35.0s -> Marathon rally (longest!)
+    ],
+}
+t_changes = sb.normalize_reel_titles(pts_titles)
+check(len(t_changes) == 3, f'expected 3 title fixes: {t_changes}')
+check(pts_titles['points'][0]['title'] == '', f'c0 11.7s must clear title: {pts_titles["points"][0]}')
+check(pts_titles['points'][1]['title'] == 'Long rally', f'c1 21.5s must downgrade to Long rally: {pts_titles["points"][1]}')
+check(pts_titles['points'][2]['title'] == 'Long rally', f'c2 30.0s must cap to Long rally: {pts_titles["points"][2]}')
+check(pts_titles['points'][3]['title'] == 'Marathon rally', f'c3 35.0s keeps Marathon rally: {pts_titles["points"][3]}')
+
+# 37. v9 extend_active_tail_from_ball: extends c5 ending mid-point while cross-court flight continues past end_t!
+import reel_qa as rq
+with tempfile.TemporaryDirectory() as td_ex:
+    fl_c5 = [{'pts': [[int(round((197.66 - 170.0) * 60)) + k * 2, 420.0 + 40.0 * k, 540.0, 5, 50] for k in range(24)], 'body': 0.0}]
+    pts_c5 = {'points': [{'id': 'c5', 'serve_t': 178.0, 'last_t': 194.0, 'dead_t': 194.79, 'end': 198.29, 'hits': [178.0, 193.5]}]}
+    ext_res = sb.extend_active_tail_from_ball(
+        pts_c5, td_ex, stretches=[[0, 10]] * 5 + [[170.0, 203.0]],
+        flights_by_clip={'c5': (fl_c5, 170.0, 60.0)},
+    )
+    check(len(ext_res) == 1 and pts_c5['points'][0]['end'] >= 200.5, f'c5 must extend past active flight 198.43: {ext_res}, {pts_c5}')
+    mc_chk = rq.check_midpoint_cut(pts_c5['points'][0]['hits'], fl_c5, 170.0, 60.0, pts_c5['points'][0]['end'])
+    check(mc_chk['ok'], f'extended c5 must pass check_midpoint_cut: {mc_chk}')
+
 print('ok', CHECKS, 'checks')
 
 

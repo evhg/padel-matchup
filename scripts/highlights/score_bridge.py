@@ -262,6 +262,7 @@ def build_scorebox_file(
             'final': rows_doc['final'],
             'verdict': 'agrees with the final score',
             'tier': 'sets',
+            'sure_games': list(tier.get('sure_games') or [0, 0]),
             'points': sets_rows,
         }
         return {'tier': tier, 'level': 'sets', 'score_doc': doc, 'points_shown': 0}
@@ -302,6 +303,7 @@ def build_scorebox_file(
         'final': rows_doc['final'],
         'verdict': 'agrees with the final score',
         'tier': level,
+        'sure_games': list(tier.get('sure_games') or [0, 0]),
         'points': gated_rows,
     }
     return {'tier': tier, 'level': level, 'score_doc': doc, 'points_shown': shown}
@@ -1602,6 +1604,8 @@ def refine_fastreel_points(
     combined.sort(key=lambda x: x[0])
     pts['points'] = [obj for _, obj in combined]
 
+    downgraded_titles += len(normalize_reel_titles(pts))
+
     return {
         'before': before_n,
         'after': len(working),
@@ -2084,6 +2088,168 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
                     'new_end': new_end,
                 })
     return trimmed
+
+
+def normalize_reel_titles(pts_doc, max_marathons=1):
+    """Re-verify every unkeyed rally title against final `dead_t - serve_t` and hits, capping Marathon rally at max 1.
+
+    Must run AFTER `trim_dead_tail_from_ball_and_tracks` and `extend_active_tail_from_ball` so trimmed clips
+    never keep stale `'Marathon rally'` / `'Long rally'` labels. Returns list of changed clip records. Pure.
+    """
+    import rally_rank as rr
+
+    items = [p for p in ((pts_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
+    changes = []
+    marathons = []  # (dur, hits_n, p)
+    for p in items:
+        if p.get('key'):
+            continue
+        cur = str(p.get('title') or '').strip()
+        if cur.lower() not in ('marathon rally', 'long rally'):
+            continue
+        srv = p.get('serve_t')
+        dead = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
+        dur = max(0.0, float(dead) - float(srv)) if (srv is not None and dead is not None) else 0.0
+        hits_n = len(p['hits']) if isinstance(p.get('hits'), list) else (int(p['hits']) if isinstance(p.get('hits'), (int, float)) else None)
+        want = rr.honest_rally_title(dur, hits_n, p.get('special'))
+        if want != cur:
+            p['title'] = want
+            changes.append({'clip': str(p['id']), 'old': cur, 'new': want, 'dur_s': round(dur, 1), 'hits': hits_n})
+        if str(p.get('title') or '').strip().lower() == 'marathon rally':
+            marathons.append((dur, hits_n or 0, p))
+
+    if len(marathons) > int(max_marathons):
+        marathons.sort(key=lambda x: (-x[0], -x[1]))
+        for dur, hits_n, p in marathons[int(max_marathons):]:
+            old = str(p.get('title') or '')
+            p['title'] = 'Long rally'
+            changes.append({'clip': str(p['id']), 'old': old, 'new': 'Long rally', 'reason': 'max_marathons_cap'})
+    return changes
+
+
+def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6, active_tail_s=0.55, flights_by_clip=None):
+    """Extend clips whose `end` cuts off mid-point while an active cross-court ball flight is still in play (c5 fix).
+
+    Mirrors `reel_qa.check_midpoint_cut`: finds genuine non-body cross-court flights (`x_span >= 180, travel >= 220,
+    len >= 4, body <= 0.35`) overlapping `[end_t - active_tail_s, end_t + 0.35]`, chains any immediately continuing
+    rally flights (`gap <= 2.2 s`) before `next_serve_t - 0.8` and the clip stretch/ball end, and extends `last_t`,
+    `dead_t`, and `end` cleanly past the true end of the point. Returns summary list of extended clips.
+    """
+    pts_list = [p for p in ((pts_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
+    str_list = list(stretches or [])
+    extended = []
+    for p in pts_list:
+        cid = str(p['id'])
+        idx = int(cid[1:]) if cid[1:].isdigit() else None
+        serve_t = float(p.get('serve_t') or 0.0)
+        dead_t = float(p.get('dead_t') or p.get('last_t') or 0.0)
+        end_t = float(p.get('end') or (dead_t + float(hold_s)))
+        if end_t <= serve_t + 1.0:
+            continue
+
+        if isinstance(flights_by_clip, dict) and cid in flights_by_clip:
+            flights, bt0, bfps = flights_by_clip[cid]
+            bt0 = float(bt0)
+            bfps = float(bfps) if float(bfps) > 0 else 30.0
+        else:
+            bf = None
+            for sub_b in ('ball3d', 'ball4k', 'ball'):
+                cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
+                if os.path.isfile(cand_b):
+                    bf = cand_b
+                    break
+            if not bf:
+                continue
+            try:
+                import numpy as np
+                d = np.load(bf, allow_pickle=True)
+                fl_raw = d['flights']
+                fl_raw = fl_raw.item() if fl_raw.ndim == 0 else list(fl_raw)
+                flights = json.loads(fl_raw) if isinstance(fl_raw, str) else list(fl_raw)
+                bt0 = float(d['t0'])
+                bfps = float(d['fps']) if float(d['fps']) > 0 else 30.0
+            except Exception:
+                continue
+
+        # Determine hard upper time bound for this clip (stretch end, track end, or next serve - 0.8 s)
+        hard_max = None
+        if idx is not None and 0 <= idx < len(str_list):
+            hard_max = float(str_list[idx][1]) - 0.05
+        trf = p.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
+        if os.path.isfile(trf):
+            try:
+                tr = json.load(open(trf))
+                tr_end = float(tr.get('t0') or 0.0) + float(tr.get('frames') or 0) / float(tr.get('fps') or 30000.0 / 1001.0) - 0.05
+                hard_max = tr_end if hard_max is None else min(hard_max, tr_end)
+            except Exception:
+                pass
+        if p.get('next_serve_t') is not None:
+            ns_lim = float(p['next_serve_t']) - 0.80
+            hard_max = ns_lim if hard_max is None else min(hard_max, ns_lim)
+
+        # Collect genuine non-body cross-court flights (ignoring extrapolated b3d bridges)
+        cc_fls = []
+        for fl in flights:
+            if fl.get('b3d_bridge'):
+                continue
+            pts_fl = fl.get('pts') or []
+            if len(pts_fl) < 4:
+                continue
+            body = float(fl.get('body', 0.0) or 0.0)
+            if body > 0.35:
+                continue
+            xs = [float(q[1]) for q in pts_fl]
+            ys = [float(q[2]) for q in pts_fl]
+            x_span = max(xs) - min(xs)
+            trv = float(fl.get('travel') or 0.0) or math.hypot(x_span, max(ys) - min(ys))
+            if trv < 220.0 or x_span < 180.0:
+                continue
+            t0_f = bt0 + float(pts_fl[0][0]) / bfps
+            t1_f = bt0 + float(pts_fl[-1][0]) / bfps
+            if t1_f > serve_t + 0.5:
+                cc_fls.append((t0_f, t1_f, trv))
+        if not cc_fls:
+            continue
+        cc_fls.sort(key=lambda x: x[0])
+
+        # Find any active flight crossing near end_t
+        active = [fl for fl in cc_fls if fl[0] <= end_t + 0.25 and fl[1] >= end_t - float(active_tail_s)]
+        if not active:
+            continue
+        t_active_end = max(fl[1] for fl in active)
+        # Chain consecutive cross-court flights while the rally continues (<= 2.2 s gap)
+        progressed = True
+        while progressed:
+            progressed = False
+            for t0_f, t1_f, _trv in cc_fls:
+                if t0_f > t_active_end - 0.1 and t0_f <= t_active_end + 2.2 and t1_f > t_active_end:
+                    if hard_max is not None and t0_f >= hard_max - 0.2:
+                        continue
+                    t_active_end = t1_f
+                    progressed = True
+
+        new_last = round(max(float(p.get('last_t') or serve_t), t_active_end), 2)
+        new_dead = round(max(dead_t, t_active_end + 0.75), 2)
+        new_end = round(max(end_t, new_dead + float(hold_s)), 2)
+        if hard_max is not None:
+            new_end = round(min(new_end, hard_max), 2)
+            new_dead = round(min(new_dead, max(dead_t, new_end - 0.45)), 2)
+            new_last = round(min(new_last, new_dead), 2)
+
+        if new_end > end_t + 0.15:
+            old_end = end_t
+            p['last_t'] = new_last
+            p['dead_t'] = new_dead
+            p['end'] = new_end
+            extended.append({
+                'clip': cid,
+                'old_end': round(old_end, 2),
+                'new_last': new_last,
+                'new_dead': new_dead,
+                'new_end': new_end,
+                'active_flight_end': round(t_active_end, 2),
+            })
+    return extended
 
 
 def select_v8f_replays(
