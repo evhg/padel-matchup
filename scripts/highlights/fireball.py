@@ -160,16 +160,14 @@ def _in_box(u, v, b, pad=0.08):
 
 
 def _body_false(chain, spd, boxes):
-    """True when the head sits on a player (padded box) and either moves slowly there (a hand holding the ball, a
-    wrist, a head) or the whole tail lies on the same player (a track along a leg or an arm). A real ball at a hit
-    comes in from outside the body and fast."""
+    """True when the head sits on a player (padded box), or half the tail lies on one player. A wrong flame on a leg,
+    an arm or a racket is worse than a missing one (owner review, 19 Dec 2026: a flame ran down a leg), so a ball in
+    front of a player does not burn. `spd` is kept for the call signature."""
     u, v = chain[-1][1], chain[-1][2]
     for b in boxes:
-        if not _in_box(u, v, b):
-            continue
-        if spd < HEAD_SLOW:
+        if _in_box(u, v, b):
             return True
-        if sum(1 for _, cu, cv in chain if _in_box(cu, cv, b)) >= BODY_SHARE * len(chain):
+        if sum(1 for _, cu, cv in chain if _in_box(cu, cv, b)) >= 0.5 * len(chain):
             return True
     return False
 
