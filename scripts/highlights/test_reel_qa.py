@@ -219,4 +219,80 @@ r_mid_oh = qa.check_replay_merit(pt_mid_oh, {0: 0, 1: 0, 2: 1, 3: 1})
 check(not r_mid_oh['ok'] and any('finishing shot' in f for f in r_mid_oh['failures']), r_mid_oh)
 check(callable(getattr(qa, 'preflight_reel', None)), 'preflight_reel must exist in reel_qa')
 
+# 14. QA v2: check_pan_smoothness catches dizzy back-and-forth (01:09), whip-pan (37 px/f), overshoot, and edge-hugging ball
+vx_dizzy = [555.0 + 180.0 * ((-1) ** (k // 12)) * ((k % 12) / 12.0) for k in range(180)]
+r_diz = qa.check_pan_smoothness(vx_dizzy, [960.0] * 180, 0, 180, fps=30.0, view=810.0)
+check(not r_diz['ok'] and r_diz['max_rev_3s'] >= 3, r_diz)
+
+vx_whip = [500.0] * 60 + [500.0 + 35.0 * k for k in range(1, 10)] + [815.0] * 50
+r_whip = qa.check_pan_smoothness(vx_whip, [905.0] * 60 + [1200.0] * 59, 0, len(vx_whip), fps=30.0, view=810.0)
+check(not r_whip['ok'] and any('peak whip' in f for f in r_whip['failures']), r_whip)
+
+vx_os = [400.0] * 30 + [400.0 + 12.0 * k for k in range(20)] + [640.0 - 12.0 * k for k in range(20)] + [400.0] * 30
+bx_os = [820.0] * 100  # crop swings right to center=1045 (225px past ball=820!) then snaps back left
+r_os = qa.check_pan_smoothness(vx_os, bx_os, 0, 100, fps=30.0, view=810.0)
+check(not r_os['ok'] and len(r_os['overshoots']) >= 1, r_os)
+
+vx_calm = [555.0 + 2.0 * k for k in range(60)] + [675.0] * 60
+bx_calm = [x + 405.0 for x in vx_calm]
+r_calm = qa.check_pan_smoothness(vx_calm, bx_calm, 0, 120, fps=30.0, view=810.0)
+check(r_calm['ok'] and r_calm['max_rev_3s'] == 0 and not r_calm['overshoots'], r_calm)
+
+# 15. QA v2: check_hitter_in_frame breaks 47% blind-frame circularity (catches 01:09 / 01:12 right hitter off-screen while crop sits left!)
+vx_left_stuck = [100.0] * 120  # crop=[100, 910]
+bx_blind = [None] * 120
+tr_blind = [{0: [220.0, 500.0, 360.0, 860.0], 1: [1480.0, 520.0, 1620.0, 880.0]}] * 120
+wbh_blind = {30: {0: 0.02, 1: 0.19}, 60: {0: 0.03, 1: 0.22}, 90: {0: 0.02, 1: 0.18}}
+r_hit_bad = qa.check_hitter_in_frame(vx_left_stuck, [30, 60, 90], tr_blind, wrist_by_hit=wbh_blind, ball_x=bx_blind, serve_idx=0, dead_idx=120)
+check(not r_hit_bad['ok'] and len(r_hit_bad['blind_wrong_side']) == 3, r_hit_bad)
+
+vx_right_ok = [1050.0] * 120  # crop=[1050, 1860], frames P1 [1480, 1620] 100%
+r_hit_ok = qa.check_hitter_in_frame(vx_right_ok, [30, 60, 90], tr_blind, wrist_by_hit=wbh_blind, ball_x=bx_blind, serve_idx=0, dead_idx=120)
+check(r_hit_ok['ok'] and r_hit_ok['framed_rate'] == 1.0, r_hit_ok)
+
+# 16. QA v2: upgraded check_server_framing catches half cut-off server (01:18), off-center server (00:28), and off-screen serve ball
+srv_cut_p = [{'id': 2, 'x': 1520.0, 'y': 720.0, 'far': False, 'wrist_spd': 0.22, 'box': [1440.0, 540.0, 1620.0, 900.0]}]
+r_srv_cut = qa.check_server_framing([740.0] * 60, 20, srv_cut_p, view=810.0, first_ball_x=1590.0)  # crop=[740,1550] cuts P2 box [1440,1620] & ball 1590!
+check(not r_srv_cut['ok'] and any('half cut off' in f for f in r_srv_cut['failures']) and any('launch ball' in f for f in r_srv_cut['failures']), r_srv_cut)
+r_srv_good = qa.check_server_framing([1110.0] * 60, 20, srv_cut_p, view=810.0, first_ball_x=1590.0)
+check(r_srv_good['ok'] and r_srv_good['min_body_frac'] == 1.0, r_srv_good)
+
+# 17. QA v2: check_midpoint_cut catches c5 ending while ball/player is still actively rallying
+fl_mid = [{'pts': [[int(196.6 * 60) + k, 1200.0 - 20.0 * k, 480.0] for k in range(12)], 'travel': 240.0, 'body': 0.0}]
+r_mc_bad = qa.check_midpoint_cut([190.0, 196.8], fl_mid, bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.7, 0, 0.19)])
+check(not r_mc_bad['ok'] and len(r_mc_bad['failures']) == 3, r_mc_bad)
+r_mc_ok = qa.check_midpoint_cut([190.0, 194.2], [], bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.8, 0, 0.06)])
+check(r_mc_ok['ok'], r_mc_ok)
+
+# 18. QA v2: check_titles_and_scorebox catches inflated 'Marathon rally' (11.7-21.8s) and sets-only score box (01:25)
+pts_bad_ts = {'points': [
+    {'id': 'c1', 'title': 'Marathon rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14)), 'before': {'sets': [0, 0], 'games': [2, 1]}},
+    {'id': 'c4', 'title': 'Marathon rally', 'serve_t': 140.0, 'dead_t': 151.7, 'hits': list(range(8)), 'before': {'sets': [1, 0]}},
+]}
+r_ts_bad = qa.check_titles_and_scorebox(pts_bad_ts, require_games=True)
+check(not r_ts_bad['ok'] and len(r_ts_bad['marathons']) == 2 and r_ts_bad['sets_only_clips'] == ['c4'], r_ts_bad)
+pts_ok_ts = {'points': [
+    {'id': 'c1', 'title': 'Long rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14)), 'before': {'sets': [0, 0], 'games': [2, 1]}},
+    {'id': 'c2', 'title': 'Marathon rally', 'serve_t': 90.0, 'dead_t': 121.0, 'hits': list(range(22)), 'before': {'sets': [1, 0], 'games': [3, 2]}},
+]}
+check(qa.check_titles_and_scorebox(pts_ok_ts, require_games=True)['ok'], 'honest titles + games scorebox must pass')
+
+# 19. QA v2: check_v9_deliverables rejects impossible under-net (-0.255m) 'verified' shots and v9 with zero visible 3D gain
+b3_bad = {
+    'clips': {
+        'c0': {'cov_2d': 0.35, 'cov_3d': 0.35, 'verified_shots': [{'net_clear_m': -0.255, 'speed_kmh': 43.1}]},
+        'c1': {'cov_2d': 0.73, 'cov_3d': 0.74, 'verified_shots': [{'net_clear_m': 0.40, 'speed_kmh': 81.0}]},
+    },
+    'fastest_shot': {'speed_kmh': 81.0},
+}
+r_v9_bad = qa.check_v9_deliverables(b3_bad, points_doc={'points': [{'id': 'c0'}]}, require_v9=True)
+check(not r_v9_bad['ok'] and len(r_v9_bad['under_net_shots']) == 1 and any('no visible 3D' in f for f in r_v9_bad['failures']), r_v9_bad)
+b3_ok = {
+    'clips': {
+        'c0': {'cov_2d': 0.40, 'cov_3d': 0.55, 'verified_shots': [{'net_clear_m': 0.35, 'speed_kmh': 81.0}]},
+    },
+    'fastest_shot': {'speed_kmh': 81.0},
+}
+check(qa.check_v9_deliverables(b3_ok, points_doc={'points': [{'id': 'c0'}]}, require_v9=True)['ok'], 'clean v9 with +15% 3D lift passes')
+
 print('ok', CHECKS, 'checks')
