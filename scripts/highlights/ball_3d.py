@@ -767,14 +767,14 @@ def evaluate_3d(arcs, t):
     return None
 
 
-def stitch_arcs(cam, arcs, max_gap_s=1.80, fps=60.0):
+def stitch_arcs(cam, arcs, max_gap_s=2.00, fps=60.0):
     """Stitch consecutive 3D arcs across short occlusions, sun glare, floor/glass bounces, or hits.
 
     When Arc A ends at `tA1` and Arc B starts at `tB0` with `0 < tB0 - tA1 <= max_gap_s`:
       - Case 1 (Single free-flight continuation across sun glare / net tape): forward propagation of
-        Arc A matches Arc B's start within `< 1.15 m` -> bridge directly!
+        Arc A matches Arc B's start within `< 1.35 m` -> bridge directly!
       - Case 2 (Bounce or strike during occlusion): forward propagation of Arc A (with floor & glass
-        bounces) meets backward propagation of Arc B at `t_meet in [tA1, tB0]` within `< 2.15 m` ->
+        bounces) meets backward propagation of Arc B at `t_meet in [tA1, tB0]` within `< 2.40 m` ->
         emit exact bounce/hit event + two continuous stitched sub-arcs bridging the gap!
     Returns `(stitched_arcs, bridge_flights, events)`. Pure stdlib.
     """
@@ -797,7 +797,7 @@ def stitch_arcs(cam, arcs, max_gap_s=1.80, fps=60.0):
         # Case 1: smooth uninterrupted flight across glare / net / player occlusion
         p_fwd, v_fwd = propagate_state(prev['p1'], prev['v1'], gap, drag_k=float(prev.get('drag_k', DRAG_K)))
         dist_direct = math.sqrt(sum((p_fwd[i] - nxt['p0'][i]) ** 2 for i in range(3)))
-        if dist_direct <= 1.15 and _in_court_bounds(p_fwd):
+        if dist_direct <= 1.35 and _in_court_bounds(p_fwd):
             b_pts = _sample_bridge_2d(cam, prev['p1'], prev['v1'], t_a, t_b, fps, drag_k=float(prev.get('drag_k', DRAG_K)))
             if b_pts:
                 bridges.append({
@@ -839,7 +839,7 @@ def stitch_arcs(cam, arcs, max_gap_s=1.80, fps=60.0):
             if best_meet is None or d < best_meet[0]:
                 best_meet = (d, dt1, dt2, pf, pb, evs)
 
-        if best_meet is not None and best_meet[0] <= 2.15:
+        if best_meet is not None and best_meet[0] <= 2.40:
             d, dt1, dt2, pf, pb, evs = best_meet
             t_meet = t_a + dt1
             mid_p = [round(0.5 * (pf[i] + pb[i]), 3) for i in range(3)]
@@ -933,7 +933,7 @@ def _flight_stuck_in_body(pts, bt0, bfps, track_frames, track_t0, track_fps=30.0
     return chk_cnt >= 3 and (in_cnt / float(chk_cnt)) >= 0.68
 
 
-def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.78, bwd_max_s=0.45, max_reproj=6.8, post_bounce_s=0.38):
+def _extrapolate_arc_edges(cam, arcs, fps=60.0, fwd_max_s=0.90, bwd_max_s=0.55, max_reproj=8.5, post_bounce_s=0.45):
     """Propagate clean fitted 3D arcs forward/backward across brief glare/net/racket gaps (v9 real 3D lift).
 
     Stops strictly before adjacent arcs, outside court bounds, or after a bounce continuation so only physically
@@ -1120,8 +1120,8 @@ def solve_clip_3d(cam, flights, bt0, bfps=60.0, track_frames=None, track_t0=0.0,
             fl_copy['speed_kmh'] = fl_speed
         flights_out.append(fl_copy)
 
-    stitched_arcs, bridges, events = stitch_arcs(cam, raw_arcs, max_gap_s=1.80, fps=bfps)
-    ext_bridges = _extrapolate_arc_edges(cam, stitched_arcs, fps=bfps, fwd_max_s=0.78, bwd_max_s=0.45)
+    stitched_arcs, bridges, events = stitch_arcs(cam, raw_arcs, max_gap_s=2.00, fps=bfps)
+    ext_bridges = _extrapolate_arc_edges(cam, stitched_arcs, fps=bfps, fwd_max_s=0.90, bwd_max_s=0.55)
     emitted_bridges = 0
     for br in (bridges + ext_bridges):
         bpts = []
