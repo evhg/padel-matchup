@@ -1641,7 +1641,7 @@ def has_placeholder_names(req):
     return found
 
 
-def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_after=5.5, max_rally_s=38.0):
+def select_scored_stretches(engine, score_doc, max_clips=6, pad_before=3.5, pad_after=8.5, max_rally_s=38.0):
     """Pick the best non-overlapping highlight stretches strictly from live-updating proven-game rows in `score_doc`.
 
     Avoids warm-up, unscored sets, and static score boxes (`before == after`), always prioritizes the set-winning
@@ -1746,7 +1746,7 @@ def select_best_stretches(
     score_doc,
     max_clips=6,
     pad_before=3.5,
-    pad_after=5.5,
+    pad_after=8.5,
     max_rally_s=38.0,
     min_rally_s=10.0,
     min_live_scored=1,

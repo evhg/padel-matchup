@@ -1106,11 +1106,15 @@ def check_midpoint_cut(
     active_hit_tail_s=0.85,
     active_swing_tail_s=0.55,
     min_swing_ws=0.22,
+    stretch_end=None,
+    stretch_pin_tail_s=1.25,
 ):
     """Catch clips that cut off in the middle of an active rally (e.g. c5 ending while near-right player is still hitting).
 
     Requires genuine cross-court rally flight (`x_span >= 180`, `travel >= 220`, continuing within `0.30 s` of `end_t`)
     or recorded hit / strong strike right at the cut, avoiding false positives on casual post-point ball tosses.
+    Also catches stretch-pinned clips (`stretch_end - end_t <= 0.25 s`) where an active cross-court flight ended within
+    `stretch_pin_tail_s` (`1.25 s`) of `end_t` (AH100 `c5` truncation where `extend_active_tail_from_ball` hit `stretch_end`).
     Pure stdlib.
     """
     failures = []
@@ -1120,6 +1124,8 @@ def check_midpoint_cut(
         failures.append(f'clip ends mid-point: recorded hit(s) at {late_hits} within {active_hit_tail_s:.2f}s of end={et:.2f}s')
 
     late_flights = []
+    pinned_flights = []
+    is_stretch_pinned = stretch_end is not None and (float(stretch_end) - et) <= 0.25
     bfps_f = max(1.0, float(bfps or 30.0))
     for fl in (flights or []):
         if fl.get('b3d_bridge'):
@@ -1140,10 +1146,18 @@ def check_midpoint_cut(
         t_st_fl = float(bt0) + float(pts_fl[0][0]) / bfps_f
         if t_st_fl <= et and t_end_fl >= et - float(active_ball_tail_s):
             late_flights.append((round(t_st_fl, 2), round(t_end_fl, 2), round(trv, 0)))
+        elif is_stretch_pinned and t_st_fl <= et and t_end_fl >= et - float(stretch_pin_tail_s):
+            pinned_flights.append((round(t_st_fl, 2), round(t_end_fl, 2), round(trv, 0)))
     if late_flights:
         failures.append(
             f'clip ends mid-point: active cross-court ball flight {late_flights[0]} still flying within '
             f'{active_ball_tail_s:.2f}s of end={et:.2f}s'
+        )
+    elif pinned_flights:
+        pf = max(pinned_flights, key=lambda x: x[1])
+        failures.append(
+            f'clip pinned at stretch_end={float(stretch_end):.2f}s with active ball flight {pf} ending only '
+            f'{et - pf[1]:.2f}s before cut (< {float(stretch_pin_tail_s):.2f}s; extend stretch)'
         )
 
     late_swings = [
@@ -1161,6 +1175,7 @@ def check_midpoint_cut(
         'ok': not failures,
         'late_hits': late_hits,
         'late_flights': late_flights[:4],
+        'pinned_flights': pinned_flights[:4],
         'late_swings': late_swings[:4],
         'failures': failures,
     }
@@ -1551,6 +1566,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     req = json.load(open(req_path)) if os.path.isfile(req_path) else {}
     mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
     score_doc = json.load(open(score_path)) if os.path.isfile(score_path) else None
+    st_path = os.path.join(match_dir, 'stretches.json')
+    stretches = json.load(open(st_path)).get('stretches') or [] if os.path.isfile(st_path) else []
     court = json.load(open(court_path)) if os.path.isfile(court_path) else {}
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
@@ -1662,7 +1679,9 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
                 server_id=pt.get('server_id'), serving_team=srv_team, team_of=team_of,
                 track_frames=frames_tr, view=vw, fps=fps, first_ball_x=first_bx,
             )
-        midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks)
+        c_idx_s = int(cid[1:]) if cid[1:].isdigit() else None
+        st_end = float(stretches[c_idx_s][1]) if (c_idx_s is not None and 0 <= c_idx_s < len(stretches)) else None
+        midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks, stretch_end=st_end)
 
         checks['clips'][cid] = {
             'coverage': cov_res,
@@ -2094,7 +2113,9 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
             server_id=pt.get('server_id'), serving_team=srv_team, team_of=team_of,
             track_frames=frames_tr, view=vw, fps=fps, first_ball_x=first_bx,
         ) if srv_players_xy else {'ok': True, 'failures': []}
-        midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks)
+        c_idx_s = int(cid[1:]) if cid[1:].isdigit() else None
+        st_end = float(stretches[c_idx_s][1]) if (c_idx_s is not None and 0 <= c_idx_s < len(stretches)) else None
+        midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks, stretch_end=st_end)
 
         checks['clips'][cid] = {
             'coverage': cov_res,

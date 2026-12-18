@@ -355,4 +355,11 @@ check(r_hon_ok['ok'] and r_hon_ok['unproven_sets_only_clips'] == ['c0', 'c1'], f
 r_hon_bad = qa.check_titles_and_scorebox(pts_hon, score_rows_by_clip=srows_hon, require_games=True, proven_game_clips={'c0', 'c2'})
 check(not r_hon_bad['ok'] and r_hon_bad['sets_only_clips'] == ['c0'], f'dropped proven game must fail: {r_hon_bad}')
 
+# 24. AH100 c5 repro: clip pinned at stretch_end (200.267s) with active cross-court flight ending 199.20s (1.0s before cut) FAILS until stretch is extended
+fl_c5_pin = [{'pts': [[0, 400.0, 620.0], [10, 720.0, 560.0], [20, 1080.0, 510.0], [30, 1420.0, 480.0]], 'body': 0.0}]
+r_c5_pin = qa.check_midpoint_cut([], fl_c5_pin, bt0=198.20, bfps=30.0, end_t=200.20, dead_t=199.75, stretch_end=200.267)
+check(not r_c5_pin['ok'] and any('pinned at stretch_end' in f for f in r_c5_pin['failures']), f'stretch-pinned c5 must fail: {r_c5_pin}')
+r_c5_ext = qa.check_midpoint_cut([], fl_c5_pin, bt0=198.20, bfps=30.0, end_t=202.40, dead_t=201.0, stretch_end=203.27)
+check(r_c5_ext['ok'], f'extended c5 stretch must pass: {r_c5_ext}')
+
 print('ok', CHECKS, 'checks')
