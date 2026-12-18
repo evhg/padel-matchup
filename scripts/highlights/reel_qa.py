@@ -903,15 +903,18 @@ def check_pan_smoothness(
                 })
 
     # Stop-go jolts and twitches: one-frame speed jumps and left-right flicks within 4 frames
-    dv = [dx[k + 1] - dx[k] for k in range(len(dx) - 1)]
+    # start two frames before the serve frame, so a jump out of the still hold AT the serve is seen too
+    j0 = max(0, lo - 2)
+    dx_j = [vx_l[k + 1] - vx_l[k] for k in range(j0, hi - 1)]
+    dv = [dx_j[k + 1] - dx_j[k] for k in range(len(dx_j) - 1)]
     max_jump = max((abs(a) for a in dv), default=0.0)
-    jump_frame = (lo + 1 + max(range(len(dv)), key=lambda k: abs(dv[k]))) if dv else None
+    jump_frame = (j0 + 1 + max(range(len(dv)), key=lambda k: abs(dv[k]))) if dv else None
     twitches = []
     k_t = 0
-    while k_t + 4 <= len(dx):
-        w_t = dx[k_t:k_t + 4]
+    while k_t + 4 <= len(dx_j):
+        w_t = dx_j[k_t:k_t + 4]
         if max(w_t) > float(twitch_pxf) and min(w_t) < -float(twitch_pxf):
-            twitches.append(lo + k_t)
+            twitches.append(j0 + k_t)
             k_t += 4
         else:
             k_t += 1

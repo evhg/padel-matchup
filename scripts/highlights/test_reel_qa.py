@@ -398,3 +398,7 @@ r_flick = qa.check_pan_smoothness(vx_flick, [960.0] * len(vx_flick), 0, len(vx_f
 check(not r_flick['ok'] and r_flick['twitches'] == 1 and any('pan twitch' in f for f in r_flick['failures']), r_flick)
 
 print('ok', CHECKS, 'checks')
+# review fix: a full-speed start right on the serve frame (jump out of the still hold) is a jolt
+r_srvj = qa.check_pan_smoothness([0.0] * 30 + [14.8 * (i + 1) for i in range(60)], [None] * 90, 30, 90, fps=30.0, view=810.0)
+assert r_srvj['max_jump_pxf2'] >= 14.0 and any('jolt' in f for f in r_srvj['failures']), r_srvj
+print('ok serve-frame jolt check')
