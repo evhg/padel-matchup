@@ -1270,8 +1270,8 @@ def check_v9_deliverables(
     for cid, cinfo in (clips_3d.items() if isinstance(clips_3d, dict) else []):
         if not isinstance(cinfo, dict):
             continue
-        c2 = cinfo.get('cov_2d')
-        c3 = cinfo.get('cov_3d')
+        c2 = cinfo.get('coverage_2d') if cinfo.get('coverage_2d') is not None else cinfo.get('cov_2d')
+        c3 = cinfo.get('coverage_3d') if cinfo.get('coverage_3d') is not None else cinfo.get('cov_3d')
         if _is_num(c2) and _is_num(c3):
             cov_lifts.append(float(c3) - float(c2))
         _check_shot_list(cinfo.get('verified_shots') or cinfo.get('shots'), fallback_cid=cid)
