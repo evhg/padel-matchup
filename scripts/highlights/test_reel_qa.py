@@ -257,42 +257,79 @@ check(not r_srv_cut['ok'] and any('half cut off' in f for f in r_srv_cut['failur
 r_srv_good = qa.check_server_framing([1110.0] * 60, 20, srv_cut_p, view=810.0, first_ball_x=1590.0)
 check(r_srv_good['ok'] and r_srv_good['min_body_frac'] == 1.0, r_srv_good)
 
-# 17. QA v2: check_midpoint_cut catches c5 ending while ball/player is still actively rallying
-fl_mid = [{'pts': [[int(196.6 * 60) + k, 1200.0 - 20.0 * k, 480.0] for k in range(12)], 'travel': 240.0, 'body': 0.0}]
-r_mc_bad = qa.check_midpoint_cut([190.0, 196.8], fl_mid, bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.7, 0, 0.19)])
+# 17. QA v2.1: check_midpoint_cut catches c5 ending while ball/player is still actively rallying (without post-point toss false positives)
+fl_mid = [{'pts': [[int(196.9 * 60) + k, 1200.0 - 20.0 * k, 480.0] for k in range(12)], 'travel': 240.0, 'body': 0.0}]
+r_mc_bad = qa.check_midpoint_cut([190.0, 196.8], fl_mid, bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.9, 0, 0.25)])
 check(not r_mc_bad['ok'] and len(r_mc_bad['failures']) == 3, r_mc_bad)
-r_mc_ok = qa.check_midpoint_cut([190.0, 194.2], [], bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.8, 0, 0.06)])
+fl_toss = [{'pts': [[int(74.2 * 60) + k, 800.0 + 4.0 * k, 520.0 - 10.0 * k] for k in range(10)], 'travel': 120.0, 'body': 0.0}]
+r_mc_ok = qa.check_midpoint_cut([190.0, 194.2], fl_toss, bt0=0.0, bfps=60.0, end_t=197.2, tail_wrist_peaks=[(196.8, 0, 0.16)])
 check(r_mc_ok['ok'], r_mc_ok)
 
-# 18. QA v2: check_titles_and_scorebox catches inflated 'Marathon rally' (11.7-21.8s) and sets-only score box (01:25)
+# 18. QA v2.1: check_titles_and_scorebox catches inflated 'Marathon rally' (11.7-21.8s) and score-sets.json sets-only rows (01:25)
 pts_bad_ts = {'points': [
-    {'id': 'c1', 'title': 'Marathon rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14)), 'before': {'sets': [0, 0], 'games': [2, 1]}},
-    {'id': 'c4', 'title': 'Marathon rally', 'serve_t': 140.0, 'dead_t': 151.7, 'hits': list(range(8)), 'before': {'sets': [1, 0]}},
+    {'id': 'c1', 'title': 'Marathon rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14))},
+    {'id': 'c4', 'title': 'Marathon rally', 'serve_t': 140.0, 'dead_t': 151.7, 'hits': list(range(8))},
 ]}
-r_ts_bad = qa.check_titles_and_scorebox(pts_bad_ts, require_games=True)
+srows_bad = {
+    'c1': {'before': {'serving': 0, 'sets': [0, 0], 'games': [2, 1]}},
+    'c4': {'before': {'serving': None, 'sets': [1, 0]}},
+}
+r_ts_bad = qa.check_titles_and_scorebox(pts_bad_ts, score_rows_by_clip=srows_bad, require_games=True)
 check(not r_ts_bad['ok'] and len(r_ts_bad['marathons']) == 2 and r_ts_bad['sets_only_clips'] == ['c4'], r_ts_bad)
 pts_ok_ts = {'points': [
-    {'id': 'c1', 'title': 'Long rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14)), 'before': {'sets': [0, 0], 'games': [2, 1]}},
-    {'id': 'c2', 'title': 'Marathon rally', 'serve_t': 90.0, 'dead_t': 121.0, 'hits': list(range(22)), 'before': {'sets': [1, 0], 'games': [3, 2]}},
+    {'id': 'c1', 'title': 'Long rally', 'serve_t': 50.0, 'dead_t': 70.0, 'hits': list(range(14))},
+    {'id': 'c2', 'title': 'Marathon rally', 'serve_t': 90.0, 'dead_t': 121.0, 'hits': list(range(22))},
 ]}
-check(qa.check_titles_and_scorebox(pts_ok_ts, require_games=True)['ok'], 'honest titles + games scorebox must pass')
+srows_ok = {
+    'c1': {'before': {'serving': 0, 'sets': [0, 0], 'games': [2, 1]}},
+    'c2': {'before': {'serving': 1, 'sets': [1, 0], 'games': [3, 2]}},
+}
+check(qa.check_titles_and_scorebox(pts_ok_ts, score_rows_by_clip=srows_ok, require_games=True)['ok'], 'honest titles + games scorebox must pass')
 
-# 19. QA v2: check_v9_deliverables rejects impossible under-net (-0.255m) 'verified' shots and v9 with zero visible 3D gain
+# 19. QA v2.1: check_v9_deliverables scans top-level ball3d_summary['shots'] (c0 -0.255m!) & rejects v9 with zero visible 3D gain
 b3_bad = {
     'clips': {
-        'c0': {'cov_2d': 0.35, 'cov_3d': 0.35, 'verified_shots': [{'net_clear_m': -0.255, 'speed_kmh': 43.1}]},
-        'c1': {'cov_2d': 0.73, 'cov_3d': 0.74, 'verified_shots': [{'net_clear_m': 0.40, 'speed_kmh': 81.0}]},
+        'c0': {'cov_2d': 0.35, 'cov_3d': 0.35},
+        'c1': {'cov_2d': 0.73, 'cov_3d': 0.74},
     },
+    'shots': [
+        {'clip': 'c0', 't0': 18.12, 'net_clear_m': -0.255, 'speed_kmh': 43.1},
+        {'clip': 'c1', 't0': 64.77, 'net_clear_m': 0.40, 'speed_kmh': 81.0},
+    ],
     'fastest_shot': {'speed_kmh': 81.0},
 }
 r_v9_bad = qa.check_v9_deliverables(b3_bad, points_doc={'points': [{'id': 'c0'}]}, require_v9=True)
 check(not r_v9_bad['ok'] and len(r_v9_bad['under_net_shots']) == 1 and any('no visible 3D' in f for f in r_v9_bad['failures']), r_v9_bad)
 b3_ok = {
-    'clips': {
-        'c0': {'cov_2d': 0.40, 'cov_3d': 0.55, 'verified_shots': [{'net_clear_m': 0.35, 'speed_kmh': 81.0}]},
-    },
+    'clips': {'c0': {'cov_2d': 0.40, 'cov_3d': 0.55}},
+    'shots': [{'clip': 'c0', 't0': 18.12, 'net_clear_m': 0.35, 'speed_kmh': 81.0}],
     'fastest_shot': {'speed_kmh': 81.0},
 }
 check(qa.check_v9_deliverables(b3_ok, points_doc={'points': [{'id': 'c0'}]}, require_v9=True)['ok'], 'clean v9 with +15% 3D lift passes')
+
+# 20. QA v2.1: serving_team + team_of prevents receiver wrist_motion hijacking (c1 00:28), and post-serve track_frames catches c3 cut-off at +0.5s
+p_c1 = [
+    {'id': 1, 'x': 335.0, 'y': 760.0, 'far': False, 'wrist_spd': 0.25, 'box': [270.0, 560.0, 400.0, 880.0]},
+    {'id': 2, 'x': 1540.0, 'y': 380.0, 'far': True, 'wrist_spd': 0.10, 'box': [1490.0, 290.0, 1590.0, 460.0]},
+]
+r_c1_team = qa.check_server_framing([115.0] * 60, 20, p_c1, serving_team=1, team_of={1: 0, 2: 1}, view=810.0)
+check(not r_c1_team['ok'] and r_c1_team['server_id'] == 2 and any('OFF SCREEN' in f for f in r_c1_team['failures']), r_c1_team)
+
+vx_c3_drift = [1110.0] * 25 + [1110.0 - 20.0 * k for k in range(1, 25)] + [630.0] * 11
+tf_c3_live = [{0: [1640.0, 580.0, 1820.0, 960.0]}] * 60
+r_c3_post = qa.check_server_framing(
+    vx_c3_drift, 20, [{'id': 0, 'x': 1730.0, 'y': 760.0, 'far': False, 'wrist_spd': 0.2, 'box': [1640.0, 580.0, 1820.0, 960.0]}],
+    track_frames=tf_c3_live, view=810.0, fps=30.0,
+)
+check(not r_c3_post['ok'] and any('half cut off' in f for f in r_c3_post['failures']), r_c3_post)
+
+# 21. QA v2.1: check_hitter_in_frame handles numpy array boxes (from closeup.track_at) without ValueError
+try:
+    import numpy as _np_qa
+    tr_np = [{0: _np_qa.array([220.0, 500.0, 360.0, 860.0]), 1: _np_qa.array([1480.0, 520.0, 1620.0, 880.0])}] * 60
+    r_np_hit = qa.check_hitter_in_frame([100.0] * 60, [20, 40], tr_np, wrist_by_hit={20: {1: 0.2}, 40: {1: 0.2}}, ball_x=[None] * 60)
+    check(not r_np_hit['ok'] and len(r_np_hit['blind_wrong_side']) == 2, r_np_hit)
+except ImportError:
+    pass
 
 print('ok', CHECKS, 'checks')
