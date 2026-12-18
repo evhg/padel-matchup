@@ -339,4 +339,20 @@ wbh_c1_fc = {25: {0: 0.24, 1: 0.06}}  # idle P0 950px away has YOLO wrist jitter
 r_c1_fc_ok = qa.check_hitter_in_frame([180.0] * 60, [25], tr_c1_fc, wrist_by_hit=wbh_c1_fc, ball_x=bx_c1_fc, serve_idx=0, dead_idx=60, view=920.0)
 check(r_c1_fc_ok['ok'] and r_c1_fc_ok['hits_framed'] == 1, f'ball-proximity hitter check failed (must pick P1, not distant P0): {r_c1_fc_ok}')
 
+# 23. Option A honest sets-only gate: unproven games with sets-only PASS, while dropping games on a proven clip FAILS
+pts_hon = {'points': [
+    {'id': 'c0', 'title': 'Rally', 'serve_t': 10.0, 'dead_t': 25.0},
+    {'id': 'c1', 'title': 'Rally', 'serve_t': 40.0, 'dead_t': 55.0},
+    {'id': 'c2', 'title': 'Rally', 'serve_t': 70.0, 'dead_t': 85.0},
+]}
+srows_hon = {
+    'c0': {'before': {'sets': [0, 0]}},
+    'c1': {'before': {'sets': [0, 0]}},
+    'c2': {'before': {'sets': [0, 1], 'games': [1, 1]}},
+}
+r_hon_ok = qa.check_titles_and_scorebox(pts_hon, score_rows_by_clip=srows_hon, require_games=True, proven_game_clips={'c2'})
+check(r_hon_ok['ok'] and r_hon_ok['unproven_sets_only_clips'] == ['c0', 'c1'], f'unproven sets-only must pass: {r_hon_ok}')
+r_hon_bad = qa.check_titles_and_scorebox(pts_hon, score_rows_by_clip=srows_hon, require_games=True, proven_game_clips={'c0', 'c2'})
+check(not r_hon_bad['ok'] and r_hon_bad['sets_only_clips'] == ['c0'], f'dropped proven game must fail: {r_hon_bad}')
+
 print('ok', CHECKS, 'checks')

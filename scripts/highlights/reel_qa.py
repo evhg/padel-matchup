@@ -1175,17 +1175,23 @@ def check_titles_and_scorebox(
     long_min_hits=12,
     max_marathons=1,
     require_games=True,
+    proven_game_clips=None,
 ):
-    """Catch inflated 'Marathon rally' titles (e.g. 11.7-21.8s clips) and score boxes missing games (sets-only at 01:25).
+    """Catch inflated 'Marathon rally' titles (e.g. 11.7-21.8s clips) and score boxes missing proven games.
 
     `score_rows_by_clip`: optional dict `{cid: score_row_from_score_sets_json}` matched via `stamp.match_score_row`.
-    Pure stdlib.
+    `proven_game_clips`: optional set/collection of clip IDs whose cumulative game score was mathematically proven
+    by `honest.tiers` (`game_margin >= GAME_SURE`). When provided, sets-only on unproven clips is accepted as honest
+    restraint (recorded in `unproven_sets_only_clips`), while dropping games on any proven clip still fails.
+    When `None`, any sets-only clip fails when `require_games=True`. Pure stdlib.
     """
     failures = []
     pts = [p for p in ((points_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
     srows = score_rows_by_clip or {}
+    proven_set = set(str(x) for x in proven_game_clips) if proven_game_clips is not None else None
     marathons = []
     sets_only_clips = []
+    unproven_sets_only_clips = []
     title_issues = []
 
     for pt in pts:
@@ -1226,7 +1232,10 @@ def check_titles_and_scorebox(
             if bef is None and isinstance(pt.get('before'), dict):
                 bef = pt.get('before')
             if isinstance(bef, dict) and 'sets' in bef and 'games' not in bef:
-                sets_only_clips.append(cid)
+                if proven_set is not None and cid not in proven_set:
+                    unproven_sets_only_clips.append(cid)
+                else:
+                    sets_only_clips.append(cid)
 
     if len(marathons) > int(max_marathons):
         failures.append(
@@ -1241,6 +1250,7 @@ def check_titles_and_scorebox(
         'ok': not failures,
         'marathons': marathons,
         'sets_only_clips': sets_only_clips,
+        'unproven_sets_only_clips': unproven_sets_only_clips,
         'title_issues': title_issues,
         'failures': failures,
     }
@@ -1474,6 +1484,44 @@ def _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir):
     return out
 
 
+def _proven_games_for_clips(pts_doc, work_dir, match_dir, req=None, score_doc=None):
+    """Return set of clip IDs whose cumulative game score was mathematically proven by `honest.tiers`.
+
+    Returns `None` when `score-engine.json` is absent or not `ok` (preserving strict fallback in callers).
+    """
+    eng_path = os.path.join(match_dir, 'score-engine.json')
+    if not os.path.isfile(eng_path):
+        return None
+    try:
+        eng_doc = json.load(open(eng_path))
+        if not isinstance(eng_doc, dict) or not eng_doc.get('ok'):
+            return None
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import honest
+        scores = []
+        if isinstance(req, dict):
+            scores = [str(m.get('score')).strip() for m in (req.get('matches') or []) if isinstance(m, dict) and m.get('score')]
+        if not scores and isinstance(eng_doc.get('score'), str) and eng_doc['score'].strip():
+            scores = [eng_doc['score'].strip()]
+        if not scores and isinstance(score_doc, dict) and isinstance(score_doc.get('score'), str) and score_doc['score'].strip():
+            scores = [score_doc['score'].strip()]
+        if not scores:
+            return None
+        tier = honest.tiers(scores, None, engine=eng_doc)
+        if not tier.get('sets'):
+            return None
+        proven_ts = set(tier.get('proven_games') or [])
+        eng_rows = _match_score_rows(pts_doc, eng_doc, work_dir, match_dir)
+        return {
+            cid for cid, row in eng_rows.items()
+            if row.get('serve_t') in proven_ts
+        }
+    except Exception:
+        return None
+
+
 def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=False, write_report=True):
     """Run the full automated v8f/v9 QA gate on a built local reel work directory.
 
@@ -1507,6 +1555,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
     serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)
+    proven_games = _proven_games_for_clips(pts_doc, work_dir, match_dir, req=req, score_doc=score_doc)
 
     all_failures = []
     checks = {'clips': {}, 'replays': {}, 'exposure': None, 'ending': {}, 'integrity': None, 'titles_scorebox': None, 'v9': None}
@@ -1523,7 +1572,9 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     for f in integ['failures']:
         all_failures.append(f'[integrity] {f}')
 
-    ts_res = check_titles_and_scorebox(pts_doc, score_rows_by_clip=score_rows, require_games=True)
+    ts_res = check_titles_and_scorebox(
+        pts_doc, score_rows_by_clip=score_rows, require_games=True, proven_game_clips=proven_games,
+    )
     checks['titles_scorebox'] = ts_res
     for f in ts_res['failures']:
         all_failures.append(f)
@@ -1926,6 +1977,10 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     match_json = os.path.join(match_dir, 'match-1.json')
     if not os.path.isfile(match_json):
         match_json = os.path.join(match_dir, 'match.json')
+    req_path = os.path.join(match_dir, 'request.json')
+    if not os.path.isfile(req_path):
+        req_path = os.path.join(work_dir, 'request.json')
+    req = json.load(open(req_path)) if os.path.isfile(req_path) else {}
     pts_doc = copy.deepcopy(json.load(open(pts_path))) if os.path.isfile(pts_path) else {}
     mt = json.load(open(match_json)) if os.path.isfile(match_json) else {}
     score_path = os.path.join(match_dir, 'score-sets.json')
@@ -1935,6 +1990,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
     serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)
+    proven_games = _proven_games_for_clips(pts_doc, work_dir, match_dir, req=req, score_doc=score_doc)
     trimmed_tails = score_bridge.trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=team_of)
     extended_tails = score_bridge.extend_active_tail_from_ball(pts_doc, match_dir, stretches=stretches)
     title_fixes = score_bridge.normalize_reel_titles(pts_doc)
@@ -1946,7 +2002,9 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         'trimmed_tails': trimmed_tails, 'extended_tails': extended_tails,
         'title_fixes': title_fixes, 'select_v8f_replays': replays_rep,
     }
-    ts_res = check_titles_and_scorebox(pts_doc, score_rows_by_clip=score_rows, require_games=True)
+    ts_res = check_titles_and_scorebox(
+        pts_doc, score_rows_by_clip=score_rows, require_games=True, proven_game_clips=proven_games,
+    )
     checks['titles_scorebox'] = ts_res
     for f in ts_res['failures']:
         all_failures.append(f)
