@@ -1344,14 +1344,15 @@ def _eval_taut_pchip(knots, lo_hard, hi_hard, n, max_step):
     return _pchip_interp([int(p[0]) for p in dense], [float(p[1]) for p in dense], n)
 
 
-def _measure_pan_metrics(c, b_clean, lock, fps=30.0, dir_thr=1.0):
-    """Measure `(mean_pxf, rev_per_s, max_rev_3s, burst_spans, mean_off, n_overshoots, rev_frames)` matching `reel_qa.check_pan_smoothness`. Pure."""
+def _measure_pan_metrics(c, b_clean, lock, fps=30.0, dir_thr=1.0, end_k=None):
+    """Measure `(mean_pxf, rev_per_s, max_rev_3s, burst_spans, mean_off, n_overshoots, rev_frames)` over `[lock..end_k]` matching `reel_qa.check_pan_smoothness`. Pure."""
     n = len(c)
     lk = max(0, min(n, int(lock)))
-    if n - lk < 4:
+    hi = n if end_k is None else max(lk, min(n, int(end_k)))
+    if hi - lk < 4:
         return 0.0, 0.0, 0, [], 0.0, 0, []
     fps_f = max(1.0, float(fps))
-    dx = [float(c[k + 1]) - float(c[k]) for k in range(lk, n - 1)]
+    dx = [float(c[k + 1]) - float(c[k]) for k in range(lk, hi - 1)]
     mean_pxf = sum(abs(d) for d in dx) / float(max(1, len(dx)))
     rev_frames = []
     last_dir = 0
@@ -1361,7 +1362,7 @@ def _measure_pan_metrics(c, b_clean, lock, fps=30.0, dir_thr=1.0):
             if last_dir != 0 and cd != last_dir:
                 rev_frames.append(lk + off)
             last_dir = cd
-    dur_s = max(1.0 / fps_f, float(n - lk) / fps_f)
+    dur_s = max(1.0 / fps_f, float(hi - lk) / fps_f)
     rev_per_s = len(rev_frames) / dur_s
     win_3s = int(round(3.0 * fps_f))
     max_rev_3s = 0
@@ -1376,11 +1377,11 @@ def _measure_pan_metrics(c, b_clean, lock, fps=30.0, dir_thr=1.0):
     n_os = 0
     for rf in rev_frames:
         a0 = max(lk, rf - win_os)
-        a1 = min(n - 1, rf + win_os)
+        a1 = min(hi - 1, rf + win_os)
         sw_in = float(c[rf]) - float(c[a0])
         sw_out = float(c[a1]) - float(c[rf])
         if sw_in * sw_out < 0.0 and min(abs(sw_in), abs(sw_out)) >= 120.0:
-            b_near = [float(b_clean[q]) for q in range(max(lk, rf - 4), min(n, rf + 5)) if not np.isnan(b_clean[q])]
+            b_near = [float(b_clean[q]) for q in range(max(lk, rf - 4), min(hi, rf + 5)) if not np.isnan(b_clean[q])]
             if b_near:
                 bm = float(np.median(b_near))
                 crf = float(c[rf])
@@ -1388,9 +1389,143 @@ def _measure_pan_metrics(c, b_clean, lock, fps=30.0, dir_thr=1.0):
                     n_os += 1
             elif min(abs(sw_in), abs(sw_out)) >= 170.0:
                 n_os += 1
-    offs = [abs(float(c[k]) - float(b_clean[k])) for k in range(lk, n) if not np.isnan(b_clean[k])]
+    offs = [abs(float(c[k]) - float(b_clean[k])) for k in range(lk, hi) if not np.isnan(b_clean[k])]
     mean_off = (sum(offs) / float(len(offs))) if offs else 0.0
     return mean_pxf, rev_per_s, max_rev_3s, burst_spans, mean_off, n_os, rev_frames
+
+
+def _flatten_short_reversals(
+    c,
+    b_clean,
+    lock,
+    end_k,
+    vw,
+    fps=30.0,
+    srv_box_bounds=None,
+    hitter_bounds=None,
+):
+    """Ball-safe post-filter removing short V-dips/micro-turns (e.g. 4-frame 30px dip) and, when bursts or
+    high reversal rates remain on 920px crops, shallow <=95px back-and-forth legs while preserving 100% ball
+    containment, server box framing, and active hitter framing. Pure.
+    """
+    arr = np.asarray(c, float).copy()
+    n = len(arr)
+    lk = max(0, min(n, int(lock)))
+    hi = max(lk, min(n, int(end_k)))
+    if hi - lk < 10:
+        return arr
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    safe_r = float(vw) * 0.5 - 30.0
+    fps_f = max(1.0, float(fps))
+    max_dip_f = max(8, int(round(0.65 * fps_f)))
+
+    def _safe_span(seg_a, seg_b, cand_vals):
+        for idx_s, k in enumerate(range(seg_a, seg_b + 1)):
+            v = float(cand_vals[idx_s])
+            if v < lo_c - 1e-6 or v > hi_c + 1e-6:
+                return False
+            bk = float(b_clean[k])
+            if not np.isnan(bk) and abs(bk - v) > safe_r:
+                return False
+            if srv_box_bounds and k in srv_box_bounds:
+                slo, shi = srv_box_bounds[k]
+                if v < slo - 1.0 or v > shi + 1.0:
+                    return False
+            if hitter_bounds and k in hitter_bounds:
+                hlo, hhi = hitter_bounds[k]
+                if v < hlo - 2.0 or v > hhi + 2.0:
+                    return False
+        return True
+
+    # Pass 1: remove short V-dips / Λ-bumps (<= 0.65s, <= 85px) anywhere in the rally (e.g. c1 f332-335 30px dip!)
+    for _it in range(8):
+        _mp, _rps, _mr3, _bs, _moff, _nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
+        if len(rfs) < 2:
+            break
+        fixed = False
+        for i in range(len(rfs) - 1):
+            r1, r2 = rfs[i], rfs[i + 1]
+            if r2 - r1 > max_dip_f:
+                continue
+            # Extend slightly across the dip shoulders to find where arr returns past arr[r1]
+            a_k = max(lk, r1 - 2)
+            b_k = min(hi - 1, r2 + min(max_dip_f, r2 - r1 + 6))
+            amp = abs(float(arr[r2]) - float(arr[r1]))
+            if amp > 85.0:
+                continue
+            # Find first frame in [r2..b_k] closest to arr[a_k] (or crossing back past it)
+            best_b = r2
+            dip_sgn = 1.0 if arr[r2] > arr[a_k] else -1.0
+            for q in range(r2, b_k + 1):
+                best_b = q
+                if (arr[q] - arr[a_k]) * dip_sgn <= 0.0:
+                    break
+            cand = np.linspace(float(arr[a_k]), float(arr[best_b]), best_b - a_k + 1)
+            if _safe_span(a_k, best_b, cand):
+                arr[a_k:best_b + 1] = cand
+                fixed = True
+                break
+        if not fixed:
+            break
+
+    # Pass 2 (920px only): if dizzy burst (mr3 > 2) or rev/s > 0.43 still remains, flatten the shallowest
+    # back-and-forth reversal leg (<= 135 px) by clamping its peak toward its neighbor shoulder (ball-safe!)
+    if vw >= 880.0:
+        for _it in range(6):
+            _mp, rps, mr3, bspans, _moff, _nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
+            if mr3 <= 2 and rps <= 0.43:
+                break
+            if len(rfs) < 2:
+                break
+            # Build candidate shallow legs (preferring legs inside a 3s burst, else shortest-amplitude leg)
+            legs = []
+            for idx_l in range(len(rfs)):
+                ra = rfs[idx_l - 1] if idx_l > 0 else lk
+                rb = rfs[idx_l]
+                rc = rfs[idx_l + 1] if idx_l + 1 < len(rfs) else hi - 1
+                amp_l = min(abs(float(arr[rb]) - float(arr[ra])), abs(float(arr[rc]) - float(arr[rb])))
+                in_b = any(ba <= rb <= bb for ba, bb in bspans)
+                if amp_l <= 220.0:
+                    legs.append((0 if in_b else 1, amp_l, ra, rb, rc))
+            legs.sort()
+            improved = False
+            for _pri, _amp, ra, rb, rc in legs:
+                # Flatten whichever side of the turning point rb has the smaller swing (removing rb + its mate!)
+                d_left = abs(float(arr[rb]) - float(arr[ra]))
+                d_right = abs(float(arr[rc]) - float(arr[rb]))
+                if d_left <= d_right:
+                    s_a = max(lk, ra - 2)
+                    # Extend past rb until arr crosses arr[s_a] toward arr[rc]
+                    s_b = rc
+                    for q in range(rb, rc + 1):
+                        if (arr[q] - arr[s_a]) * (arr[rc] - arr[rb]) >= 0.0:
+                            s_b = q
+                            break
+                else:
+                    s_b = min(hi - 1, rc + 2)
+                    s_a = ra
+                    for q in range(rb, ra - 1, -1):
+                        if (arr[q] - arr[s_b]) * (arr[ra] - arr[rb]) >= 0.0:
+                            s_a = q
+                            break
+                if s_b <= s_a + 1:
+                    continue
+                cand = np.linspace(float(arr[s_a]), float(arr[s_b]), s_b - s_a + 1)
+                if not _safe_span(s_a, s_b, cand):
+                    continue
+                test_arr = arr.copy()
+                test_arr[s_a:s_b + 1] = cand
+                _mp2, rps2, mr32, _bs2, moff2, nos2, _rf2 = _measure_pan_metrics(test_arr, b_clean, lk, fps=fps_f, end_k=hi)
+                opp2 = opposite_dir_rate(test_arr - 0.5 * float(vw), b_clean, lock=lk)
+                if moff2 <= 167.5 and nos2 == 0 and opp2 <= 0.095 and (mr32, round(rps2, 4)) < (mr3, round(rps, 4)):
+                    arr = test_arr
+                    improved = True
+                    break
+            if not improved:
+                break
+
+    return np.clip(arr, lo_c, hi_c)
 
 
 def _corridor_taut_pan(
@@ -1592,6 +1727,11 @@ def _corridor_taut_pan(
         for k in range(n)
     ]
 
+    # Active rally end (matches reel_qa dead_idx so post-dead flat tail frames never dilute mean_pxf or rev/s!)
+    last_obs_k = max([k for k in range(lk, n) if not np.isnan(b_corr[k])], default=lk)
+    last_hit_k = max([int(h[0]) for h in (hitter_anchors or []) if int(h[0]) < n], default=lk)
+    active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + int(round(0.50 * fps_f))))
+
     def _solve_and_brake(tube_arr, lo_h, hi_h, brake_margin=82.0, ms_plan_arg=None):
         lo_s = list(lo_h)
         hi_s = list(hi_h)
@@ -1662,21 +1802,25 @@ def _corridor_taut_pan(
             full_c = sub_c
         full_c = np.clip(full_c, lo_c, hi_c)
         brake_ms = min(float(max_step), max(6.5, ms_p * 1.15)) if ms_plan_arg is not None else float(max_step)
-        return _brake_opposite(
+        braked = _brake_opposite(
             full_c, b_med, lock, vw, brake_ms, fps=fps_f, margin=float(brake_margin),
             srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft, hitter_lead=hitter_lead,
             pgap_target=target, pgap_active=pgap_active, corner_hold=corner_hold,
         )
+        return _flatten_short_reversals(
+            braked, b_corr, lock, active_end, vw, fps=fps_f,
+            srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft,
+        )
 
     c60_tgt = 0.82 if vw >= 880.0 else 0.77
-    c60_floor = 0.805 if vw >= 880.0 else 0.755
+    c60_floor = 0.805 if vw >= 880.0 else 0.76
     moff_hard = 167.5 if vw >= 880.0 else 190.0
     moff_soft = 158.0 if vw >= 880.0 else 182.0
     moff_w = 18.0 if vw >= 880.0 else 0.08
     opp_w = 60.0 if vw >= 880.0 else 25.0
 
     def _score_cand(arr_c):
-        mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f)
+        mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f, end_k=active_end)
         biv, mo_str, c60 = _containment_stats(arr_c)
         opp_r = opposite_dir_rate(arr_c - 0.5 * float(vw), b_corr, lock=lk)
         h_miss, h_bl = _hitter_misses(arr_c)
@@ -2356,11 +2500,11 @@ def _build_server_box_bounds(chosen_rec, track_frames, lock, hold_end, vw):
             raw_b[k] = (req_lo, req_hi)
     if not raw_b:
         return {}
-    # Collapse to a constant outer union envelope when feasible -> ZERO frame-to-frame YOLO box-jitter reversals!
+    # Collapse to a constant outer union envelope across ALL frames [lock..hold_end] (no YOLO dropout holes!)
     env_lo = max(v[0] for v in raw_b.values())
     env_hi = min(v[1] for v in raw_b.values())
     if env_lo <= env_hi:
-        return {k: (env_lo, env_hi) for k in raw_b}
+        return {k: (env_lo, env_hi) for k in range(lock, min(n, hold_end + 1))}
     return raw_b
 
 
