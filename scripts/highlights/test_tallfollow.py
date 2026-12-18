@@ -648,6 +648,25 @@ vx_sj = tf.window(
 sm_sj = rq.check_pan_smoothness(vx_sj, [None if np.isnan(x) else float(x) for x in b_sj], 36, 120, fps=30.0, view=920.0)
 check(sm_sj['max_rev_3s'] <= 1, f'AH92 jittery server box must not cause micro-reversals: {sm_sj}')
 
+# 12. AH93 c0 repro: server leans right to x1=1920 at f=lock+2 (+1.3s follow-through) -> init_x must start at VX=1000!
+n_c0f = 150
+b_c0f = np.full(n_c0f, np.nan)
+b_c0f[44:95] = np.linspace(1120.0, 480.0, 51)
+tr_c0f = [{2: [1760.0, 580.0, 1895.0, 940.0], 0: [590.0, 560.0, 690.0, 920.0]} for _ in range(n_c0f)]
+for q in range(39, 52):  # leans to right glass AFTER lock=37 during follow-through!
+    tr_c0f[q][2] = [1805.0, 580.0, 1920.0, 940.0]
+srv_xy_c0f = [{'id': 2, 'x': 1827.5, 'y': 760.0, 'far': False, 'wrist_spd': 0.16, 'box': [1760.0, 580.0, 1895.0, 940.0]}]
+vx_c0f = tf.window(
+    [960.0] * n_c0f, b_c0f, fps=30.0, view=920, ball_first=True,
+    serve_frame=37, serve_players_xy=srv_xy_c0f, track_frames=tr_c0f, serving_team=1, team_of={0: 0, 2: 1},
+)
+srv_c0f = rq.check_server_framing(
+    vx_c0f, 37, srv_xy_c0f, serving_team=1, team_of={0: 0, 2: 1},
+    track_frames=tr_c0f, view=920.0, fps=30.0, first_ball_x=1120.0,
+)
+check(srv_c0f['ok'] and srv_c0f['min_body_frac'] >= 0.98 and vx_c0f[0] >= 999.0,
+      f'AH93 c0 follow-through server lean must lock VX=1000: {srv_c0f} VX0={vx_c0f[0]:.1f}')
+
 print('ok', CHECKS, 'checks')
 
 
