@@ -189,13 +189,15 @@ def _cam_from_b3d_doc(b3d_doc):
     return ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
 
 
-def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None):
+def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None, allow_blind_sim=False):
     """Continuous 3D-physics-locked fireball trail from `ball3d/<cid>.json` at exact timestamp `t`.
 
-    Drives the fireball directly from `continuous_arcs` (observed 4K + guided-4K + exact BVP 3D physics
-    simulation) so the flame NEVER drops out in sun glare, NEVER jumps onto a second false detection,
-    and scales smoothly with true 3D camera distance. Breaks only the flame tail at physical bounce/strike
-    kinks (`TURN_DEG`) while keeping the fiery ball core lit continuously through every bounce and hit.
+    Drives the fireball directly from `continuous_arcs` (observed 4K + guided-TrackNet + tight deterministic
+    BVP 3D physics bridges with `sim_confident=True`) so the flame stays locked to the ball through glare and
+    short occlusions, scales smoothly with true 3D camera distance, and fades cleanly out on `sim_blind`
+    multi-second blackouts rather than wandering empty court (unless `allow_blind_sim=True`).
+    Breaks only the flame tail at physical bounce/strike kinks (`TURN_DEG`) while keeping the fiery ball core
+    lit continuously through every bounce and hit.
     Returns `([(age_frac, u1080, v1080), ...], strength, depth_scale)`. Pure (no cv2).
     """
     if not isinstance(b3d_doc, dict):
@@ -219,15 +221,26 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
     if t < t_lo - 1e-3 or t > t_hi + 1e-3:
         return [], 0.0, 1.0
 
-    def _arc_at(tk):
-        for a in arcs:
-            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
-                return a
-        return None
+    def _is_blind(arc):
+        if arc is None:
+            return True
+        return str(arc.get('source') or '') == 'sim_blind' or (arc.get('sim_confident') is False)
 
-    head_arc = _arc_at(t)
+    def _arc_idx_at(tk):
+        for idx, a in enumerate(arcs):
+            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
+                return idx, a
+        return -1, None
+
+    head_idx, head_arc = _arc_idx_at(t)
     if head_arc is None:
         return [], 0.0, 1.0
+    src = str(head_arc.get('source') or 'observed')
+    if not allow_blind_sim and _is_blind(head_arc):
+        return [], 0.0, 1.0
+    if src.startswith('sim_') and float(head_arc.get('max_z_m') or 0.0) > 6.5:
+        return [], 0.0, 1.0
+
     head_ev = ball_3d.evaluate_arc(head_arc, t)
     head_uv = cam_obj.project(head_ev['pos'])
     if head_uv is None:
@@ -240,14 +253,15 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
     dist_m = math.sqrt(sum((float(head_ev['pos'][k]) - float(cam_obj.C[k])) ** 2 for k in range(3)))
     dp = depth_scale_3d(dist_m)
 
-    # Sample evenly backwards across [max(t_lo, t - tail_s) .. t]
+    # Sample evenly backwards across [max(t_lo, t - tail_s) .. t], skipping blind blackout segments
     n_s = max(4, int(samples))
     t_start = max(t_lo, t - float(tail_s))
     chain = []
     for k in range(n_s):
         tk = t_start + (t - t_start) * k / float(max(1, n_s - 1))
-        ak = _arc_at(tk)
-        if ak is None:
+        _, ak = _arc_idx_at(tk)
+        if ak is None or (not allow_blind_sim and _is_blind(ak)):
+            chain = []
             continue
         evk = ball_3d.evaluate_arc(ak, tk)
         uvk = cam_obj.project(evk['pos'])
@@ -279,13 +293,15 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
         else:
             chain = [(max(t_lo, t - dt_e), hu, hv + 6.0), (t, hu, hv)]
 
-    # Smooth fade-in at serve_t (0.08 s) and fade-out at dead_t (0.12 s); full glow on real/guided-TrackNet/guided-4K
+    # Smooth fade-in at serve_t (0.08 s), fade-out at dead_t (0.12 s), and soft 0.10 s dissolve at any sim_blind edge
     fade_in = min(1.0, max(0.25, (t - t_lo) / 0.08))
     fade_out = min(1.0, max(0.25, (t_hi - t) / 0.12))
-    src = str(head_arc.get('source') or 'observed')
-    if src.startswith('sim_') and float(head_arc.get('max_z_m') or 0.0) > 6.5:
-        return [], 0.0, 1.0
-    base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.90
+    if not allow_blind_sim:
+        if head_idx > 0 and _is_blind(arcs[head_idx - 1]):
+            fade_in = min(fade_in, max(0.08, (t - float(head_arc['t0'])) / 0.10))
+        if head_idx + 1 < len(arcs) and _is_blind(arcs[head_idx + 1]):
+            fade_out = min(fade_out, max(0.08, (float(head_arc['t1']) - t) / 0.10))
+    base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.92
     strength = base_st * min(fade_in, fade_out)
 
     trail = [(max(0.0, min(1.0, (t - tp) / max(1e-4, float(tail_s)))), u, v) for tp, u, v in chain]

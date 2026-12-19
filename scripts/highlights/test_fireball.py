@@ -162,6 +162,18 @@ check(lit_frames == tot_frames and max_jump_30 < 160.0, f'fire_trail_3d must be 
 check(fb.fire_trail_3d(b3_doc, 0.85, cam=cam3)[0] == [] and fb.fire_trail_3d(b3_doc, 2.95, cam=cam3)[0] == [], 'no 3D fireball before serve_t or after dead_t')
 check(fb.depth_scale_3d(20.0) < fb.depth_scale_3d(12.0) < fb.depth_scale_3d(5.0), '3D depth scale grows as ball approaches camera')
 
+# 5c. fire_trail_3d skips uncertain sim_blind blackouts by default, burns on sim_confident=True, and fades smoothly at blind edge
+a_obs_b = b3._make_sim_arc(1.0, 1.6, (2.5, 4.0, 1.1), (5.5, 12.0, 1.2), 'observed', sim_confident=True)
+a_blind = b3._make_sim_arc(1.6, 2.4, (5.5, 12.0, 1.2), (6.5, 15.0, 1.1), 'sim_blind', sim_confident=False)
+a_tight = b3._make_sim_arc(2.4, 3.0, (6.5, 15.0, 1.1), (3.0, 6.0, 1.1), 'sim_strike', sim_confident=True)
+b3_blind_doc = {'camera': cam3.to_dict(), 'play_t0': 1.0, 'play_t1': 3.0, 'continuous_arcs': [a_obs_b, a_blind, a_tight]}
+check(fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3)[0] == [], 'fire_trail_3d must NOT draw fake flame on sim_blind blackout')
+check(len(fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3, allow_blind_sim=True)[0]) >= 2, 'allow_blind_sim=True override draws')
+tr_tight, st_tight, _ = fb.fire_trail_3d(b3_blind_doc, 2.75, cam=cam3)
+check(len(tr_tight) >= 2 and st_tight >= 0.85, f'sim_confident=True tight bridge must burn cleanly: st={st_tight}')
+tr_edge, st_edge, _ = fb.fire_trail_3d(b3_blind_doc, 1.58, cam=cam3)
+check(len(tr_edge) >= 2 and st_edge < 0.5, f'edge next to sim_blind must fade smoothly: st={st_edge}')
+
 if HAS_CV2:
     # 6. the speed budget: <= ~4 ms a frame at 1080x1920 (median) with a long fast tail, at the scales of a 1080p render
     #    (wide 1.0, tall 1.17); the 4K render (SCALE=2: tall 2.35) gets a looser bound, as its frame is 4 times as large

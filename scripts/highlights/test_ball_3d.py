@@ -303,28 +303,59 @@ for k in range(8):
         obs_out.append((tk, pr[0], pr[1]))
 check(len(obs_out) < 4 or b3.fit_ballistic_arc(cam_true, obs_out, min_pts=4) is None, 'ball outside right fence must be rejected')
 
-# 23. SIM_VERSION=3: Pass-2A refine_gaps_with_tracknet_raw rescues loose neural detections inside a gap
+# 23. SIM_VERSION=4: Pass-2A refine_gaps_with_tracknet_raw rejects pure-loose shimmer, rescues >=2 strict v3_s peaks without polluting flights_out
 fl_tn1 = _mk_obs_fl((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), 1.0, 0.45, bt0=0.0, bfps=30.0)
-fl_tn2 = _mk_obs_fl(p_vis2, v_ret, 2.05, 0.45, bt0=0.0, bfps=30.0)
-# Build a raw TrackNet JSON with 5 loose v2 detections along the real flight at t=1.48..1.65 (inside the gap!)
+fl_tn2 = _mk_obs_fl(p_vis2, v_vis2, 2.05, 0.45, bt0=0.0, bfps=30.0)
 raw_v2_l = [[] for _ in range(90)]
+raw_v3_s = [[] for _ in range(90)]
 for k_f in range(44, 51):
     tk = k_f / 30.0
     pt, _ = b3.propagate_state((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), tk - 1.0)
     pr = cam_true.project(pt)
     if pr is not None:
         raw_v2_l[k_f].append([pr[0], pr[1], 18.0, 12.0, 0.0])
-tn_raw_doc = {'t0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(90)], 'v1_l': [[] for _ in range(90)], 'v2_s': [[] for _ in range(90)], 'v2_l': raw_v2_l}
-res_tn = b3.solve_clip_3d(cam_true, [fl_tn1, fl_tn2], bt0=0.0, bfps=30.0, play_t0=0.85, play_t1=2.60, tracknet_raw=tn_raw_doc)
+        if k_f in (45, 47, 49):
+            raw_v3_s[k_f].append([pr[0], pr[1], 72.0, 10.0, 0.0])
+# 23a: Pure loose detections (0 strict) must NOT be rescued (blocks loose background shimmer)
+tn_loose_only = {'t0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(90)], 'v1_l': [[] for _ in range(90)], 'v2_s': [[] for _ in range(90)], 'v2_l': raw_v2_l}
+res_tn_loose = b3.solve_clip_3d(cam_true, [fl_tn1, fl_tn2], bt0=0.0, bfps=30.0, play_t0=0.85, play_t1=2.60, tracknet_raw=tn_loose_only)
+check(res_tn_loose['metrics']['arcs_guided_tracknet'] == 0, f'pure-loose detections must be rejected: {res_tn_loose["metrics"]}')
+# 23b: >=2 strict peaks (v3_s) + loose continuation rescues cleanly AND keeps flights_out free of b3d_guided_tracknet
+tn_strict_doc = {'t0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(90)], 'v1_l': [[] for _ in range(90)], 'v2_s': [[] for _ in range(90)], 'v2_l': raw_v2_l, 'v3_s': raw_v3_s, 'v3_l': [[] for _ in range(90)]}
+res_tn = b3.solve_clip_3d(cam_true, [fl_tn1, fl_tn2], bt0=0.0, bfps=30.0, play_t0=0.85, play_t1=2.60, tracknet_raw=tn_strict_doc)
 check(res_tn['metrics']['arcs_guided_tracknet'] >= 1 and res_tn['sim_metrics']['guided_tracknet_pct'] > 0.0,
-      f'TrackNet raw tube rescue must recover loose detections inside gap: {res_tn["metrics"]}')
+      f'TrackNet raw tube rescue must recover strict v3_s detections inside gap: {res_tn["metrics"]}')
+check(not any(fl.get('b3d_guided_tracknet') or fl.get('b3d_guided_4k') for fl in res_tn['flights_out']),
+      f'guided gap arcs must never pollute flights_out for tallfollow: {res_tn["flights_out"]}')
 
-# 24. SIM_VERSION=3: Long 4.2s blind gap stays strictly under court canopy (<= 6.0m) & overlap-trim seam is <= 5mm
+# 24. SIM_VERSION=4: Long 4.2s blind gap stays strictly under court canopy (<= 6.0m), tags sim_blind, & overlap-trim seam is <= 5mm
 a_early = b3._make_sim_arc(1.0, 1.4, (2.5, 4.0, 1.1), (6.5, 14.0, 1.2), 'observed')
 a_late = b3._make_sim_arc(5.6, 6.0, (7.0, 15.0, 1.0), (3.0, 5.0, 1.1), 'observed')
 ca_long, _, sm_long = b3.simulate_rally_3d(cam_true, [a_early, a_late], play_t0=0.8, play_t1=6.2, fps=60.0)
 check(sm_long['max_sim_z_m'] <= b3.MAX_SIM_LOB_Z_M and sm_long['max_seam_m'] <= 0.005 and sm_long['continuity_pct'] >= 99.0,
       f'long blind gap must stay under canopy with <=5mm seams: {sm_long}')
+check(sm_long['sim_blind_pct'] > 50.0 and any(a.get('source') == 'sim_blind' and a.get('sim_confident') is False for a in ca_long),
+      f'4.2s blind gap must be tagged sim_blind (sim_confident=False): {sm_long}')
+# Short 0.45s physically consistent strike bridge is tagged sim_confident=True (sim_tight_pct > 20, sim_blind_pct == 0)
+a_short1 = b3._make_sim_arc(1.0, 1.5, (2.5, 5.0, 1.1), (6.0, 13.5, 1.3), 'observed')
+p_s_hit, _ = b3.propagate_state(a_short1['p1'], a_short1['v1'], 0.225)
+p_s_out, _ = b3.propagate_state((p_s_hit[0], p_s_hit[1], 1.1), (-4.0, -14.0, 3.5), 0.225)
+p_s_end, _ = b3.propagate_state((p_s_hit[0], p_s_hit[1], 1.1), (-4.0, -14.0, 3.5), 0.775)
+a_short2 = b3._make_sim_arc(1.95, 2.5, p_s_out, p_s_end, 'observed')
+ca_short, _, sm_short = b3.simulate_rally_3d(cam_true, [a_short1, a_short2], play_t0=1.0, play_t1=2.5, fps=60.0)
+check(sm_short['sim_tight_pct'] > 20.0 and sm_short['sim_blind_pct'] == 0.0 and sm_short['confident_pct'] >= 99.0,
+      f'short 0.45s bridge must be sim_confident=True: {sm_short}')
+
+# 25. SIM_VERSION=4: 2D screen-space gated DP keeps consecutive real arcs despite 3.2 m monocular far-court depth offset
+a_d1 = b3._make_sim_arc(1.0, 1.4, (3.0, 14.0, 1.4), (5.0, 16.5, 1.8), 'observed')
+# Build a_d2 starting at almost the exact same 2D pixel along the ray, but shifted +3.2m in 3D depth!
+p_ray0 = a_d1['p1']
+ray_dir = [p_ray0[k] - cam_true.C[k] for k in range(3)]
+rn = math.sqrt(sum(c * c for c in ray_dir))
+p_depth_shift = tuple(p_ray0[k] + 3.2 * ray_dir[k] / rn for k in range(3))
+a_d2 = b3._make_sim_arc(1.42, 1.85, p_depth_shift, (6.5, 11.0, 1.2), 'observed')
+sel_depth = b3.select_single_ball_arcs(cam_true, [a_d1, a_d2], play_t0=1.0, play_t1=1.85)
+check(len(sel_depth) == 2, f'2D-gated DP must keep both real arcs despite 3.2m monocular depth shift: {len(sel_depth)}')
 
 # Two adjacent arcs with 0.0s time gap and 0.16m spatial mismatch must splice cleanly to <= 5mm seam
 a_t1 = b3._make_sim_arc(1.0, 1.5, (2.5, 4.0, 1.1), (6.0, 12.0, 1.2), 'observed')

@@ -36,14 +36,14 @@ MIN_ARC_PTS = 6
 MIN_ARC_PTS_30FPS = 4
 MIN_VERIFIED_PTS = 8
 MIN_VERIFIED_SPAN_S = 0.14
-MAX_REPROJ_PX = 5.5             # 1080p px max RMS for accepted 3D observed arc (accounts for 30fps TrackNet quantization)
+MAX_REPROJ_PX = 7.0             # 1080p px max RMS for observed 3D tracking (handles spin/Magnus + TrackNet quantization)
 MAX_VERIFIED_REPROJ_PX = 3.5    # 1080p px max RMS for v9 verified trail / stats (strict honesty gate)
 MIN_SPEED_KMH = 10.0
 MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 3                 # v3: time-offset lock + constrained court-box LM + recursive bounce split + TrackNet raw tube rescue + bounded sim
+SIM_VERSION = 4                 # v4: 4-view 60fps TrackNet + 2D-gated DP + sequential depth anchor + honest sim_confident + no classical diff noise
 
 
 # ---------------------------------------------------------------------------
@@ -997,16 +997,19 @@ def _fit_flight_recursive(
     depth=0,
     max_depth=3,
     source='observed',
+    seq_anchor_p0=None,
 ):
     """Fit a 2D observation sequence into 1+ clean 3D ballistic arcs, splitting recursively at missed hits/bounces. Pure."""
     if len(obs) < min_pts:
         return []
     pid, anc_p = _nearest_player_anchor(cam, obs[0][0], obs[0][1], obs[0][2], track_frames, track_t0, track_fps)
+    use_anc = anc_p if anc_p is not None else seq_anchor_p0
+    anc_w = (0.0 if len(obs) >= 10 else 0.6) if anc_p is not None else (0.45 if seq_anchor_p0 is not None else 0.0)
     arc = fit_ballistic_arc(
-        cam, obs, anchor_p0=anc_p, anchor_weight=0.0 if len(obs) >= 10 else 0.6, min_pts=min_pts,
+        cam, obs, anchor_p0=use_anc, anchor_weight=anc_w, min_pts=min_pts,
     )
-    if arc is None and anc_p is not None:
-        arc = fit_ballistic_arc(cam, obs, anchor_p0=anc_p, anchor_weight=1.8, min_pts=min_pts)
+    if arc is None and use_anc is not None:
+        arc = fit_ballistic_arc(cam, obs, anchor_p0=use_anc, anchor_weight=1.6, min_pts=min_pts)
 
     # Accept directly when fit is tight AND doesn't span a suspicious multi-shot duration (> 0.85 s with mediocre rms)
     span = float(obs[-1][0]) - float(obs[0][0])
@@ -1020,14 +1023,16 @@ def _fit_flight_recursive(
         k_sp = _best_2d_split_index(obs, min_pts, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
         if k_sp is not None and min_pts <= k_sp <= len(obs) - min_pts:
             left = _fit_flight_recursive(
-                cam, obs[:k_sp + 1], min_pts, track_frames, track_t0, track_fps, depth=depth + 1, max_depth=max_depth, source=source,
+                cam, obs[:k_sp + 1], min_pts, track_frames, track_t0, track_fps,
+                depth=depth + 1, max_depth=max_depth, source=source, seq_anchor_p0=seq_anchor_p0,
             )
+            r_anc = tuple(left[-1]['p1']) if left else None
             right = _fit_flight_recursive(
-                cam, obs[k_sp:], min_pts, track_frames, track_t0, track_fps, depth=depth + 1, max_depth=max_depth, source=source,
+                cam, obs[k_sp:], min_pts, track_frames, track_t0, track_fps,
+                depth=depth + 1, max_depth=max_depth, source=source, seq_anchor_p0=r_anc,
             )
             both = left + right
             if both:
-                # Keep split if original failed OR split recovers >= as many obs with lower mean rms
                 if arc is None:
                     return both
                 mean_r = sum(float(a['reproj_px']) for a in both) / len(both)
@@ -1436,23 +1441,35 @@ def _arc_body_overlap_frac(cam, arc, track_frames, track_t0, track_fps=30.0):
 def _arc_transition_score(a, b, cam=None, track_frames=None, track_t0=0.0, track_fps=30.0):
     """Physics plausibility score for transitioning from arc `a` to later arc `b` on a single ball.
 
-    Returns `None` if physically impossible (e.g. teleport > 185 km/h or large overlap). Pure stdlib.
+    Gates hard impossibility in 2D projected screen space (where TrackNet detections are exact to ~3 px)
+    so consecutive real arcs with slightly different monocular 3D depth estimates are NEVER falsely dropped.
+    Returns `None` only on true overlaps or impossible screen teleports. Pure stdlib.
     """
     ta, tb = float(a['t1']), float(b['t0'])
     gap = tb - ta
-    if gap < -0.05:
+    if gap < -0.06:
         return None
     dist = math.sqrt(sum((float(a['p1'][k]) - float(b['p0'][k])) ** 2 for k in range(3)))
-    if gap <= 0.05:
-        # Essentially touching in time: must be close in 3D space (<= 2.2 m)
-        if dist > 2.2:
+    uv_a = cam.project(a['p1']) if cam is not None else None
+    uv_b = cam.project(b['p0']) if cam is not None else None
+    if uv_a is not None and uv_b is not None:
+        d2d = math.hypot(uv_b[0] - uv_a[0], uv_b[1] - uv_a[1])
+        if gap <= 0.05:
+            if d2d > 320.0:
+                return None
+            return 52.0 - 0.12 * d2d - 3.5 * min(6.0, dist)
+        if gap < 0.25 and (d2d / max(0.05, gap)) > 4800.0:
             return None
-        return 50.0 - 12.0 * dist
-    avg_sp_kmh = (dist / max(0.05, gap)) * 3.6
-    if gap < 0.35 and avg_sp_kmh > 185.0:
-        return None
-    if avg_sp_kmh > 195.0:
-        return None
+    else:
+        if gap <= 0.05:
+            if dist > 2.2:
+                return None
+            return 50.0 - 12.0 * dist
+        avg_sp_kmh = (dist / max(0.05, gap)) * 3.6
+        if gap < 0.35 and avg_sp_kmh > 185.0:
+            return None
+        if avg_sp_kmh > 195.0:
+            return None
 
     dk_a = float(a.get('drag_k', DRAG_K))
     dk_b = float(b.get('drag_k', DRAG_K))
@@ -1582,7 +1599,7 @@ def select_single_ball_arcs(
     return clean
 
 
-def _make_sim_arc(t0, t1, p0, p1, source, drag_k=DRAG_K, hitter=None):
+def _make_sim_arc(t0, t1, p0, p1, source, drag_k=DRAG_K, hitter=None, sim_confident=True):
     """Build an exact-seam simulated 3D ballistic arc from `(t0, p0)` to `(t1, p1)` via BVP shooting. Pure."""
     dt = float(t1) - float(t0)
     if dt <= 1e-4:
@@ -1604,6 +1621,7 @@ def _make_sim_arc(t0, t1, p0, p1, source, drag_k=DRAG_K, hitter=None):
         'init_src': str(source),
         'source': str(source),
         'b3d_verified': False,
+        'sim_confident': bool(sim_confident),
         'hitter': hitter,
     }
 
@@ -1637,10 +1655,11 @@ def _vec_angle_deg(v1, v2):
 
 
 def _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=None, track_t0=0.0, track_fps=30.0):
-    """Build exact-seam, canopy-safe (`max_z <= 5.8 m`) multi-leg rally bridge for long gaps (`> MAX_SIM_LEG_S`).
+    """Build exact-seam, canopy-safe (`max_z <= 5.8 m`) multi-leg rally bridge for long blind gaps.
 
-    Splits `[t_a .. t_b]` into `<= 0.85 s` legs alternating between tracked player strikes and floor bounces
-    so no simulated arc is ever forced up into the roof truss. Pure stdlib.
+    Marks legs `sim_confident=False, source='sim_blind'` because multi-shot blind blackouts cannot be
+    deterministically pinned without visual measurements, so the fireball fades gracefully instead of
+    wandering onto empty court. Pure stdlib.
     """
     gap = float(t_b) - float(t_a)
     n_legs = max(2, int(math.ceil(gap / 0.82)))
@@ -1651,10 +1670,8 @@ def _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=None, track_t0=
     for k in range(1, n_legs):
         tk = knots_t[k]
         frac = k / float(n_legs)
-        # Alternate floor bounce (odd k when n_legs >= 3) and player strike on opposite court half
         is_bounce = (n_legs >= 3 and (k % 2 == 1) and k < n_legs - 1)
         if is_bounce:
-            # Bounce on the destination side of the next strike
             x_g = (1.0 - frac) * float(p_a[0]) + frac * float(p_b[0])
             y_g = 15.5 if not cur_far else 4.5
             pk = _clamp_court_point((x_g, y_g, BALL_R), z_min=BALL_R, z_max=BALL_R)
@@ -1679,8 +1696,7 @@ def _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=None, track_t0=
 
     arcs = []
     for k in range(n_legs):
-        src = 'sim_bounce' if (k > 0 and knots_p[k][2] <= BALL_R + 0.05) else 'sim_multi_strike'
-        ak = _make_sim_arc(knots_t[k], knots_t[k + 1], knots_p[k], knots_p[k + 1], src, drag_k=dk)
+        ak = _make_sim_arc(knots_t[k], knots_t[k + 1], knots_p[k], knots_p[k + 1], 'sim_blind', drag_k=dk, sim_confident=False)
         if ak is not None:
             arcs.append(ak)
     return arcs, evs
@@ -1689,12 +1705,8 @@ def _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=None, track_t0=
 def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0, track_fps=30.0, depth=0):
     """Solve exact-seam (`0.000 m`), canopy-bounded (`max_z <= 5.8 m`) 3D physics bridge across `[prev_arc.t1 .. nxt_arc.t0]`.
 
-    Tries hierarchical padel physics models:
-      1. Direct free-flight BVP (`sim_flight`)
-      2. Single floor/glass bounce BVP (`sim_bounce`)
-      3. Player racket strike (optionally preceded by a floor/glass bounce) anchored to tracked players (`sim_strike`)
-      4. Canopy-safe multi-leg rally bridge (`_bridge_multi_legs`, every leg <= 0.85 s so apex never enters roof truss!)
-    Always returns `(bridge_arcs, bridge_events)` with exact `p0 == prev_arc.p1` and `p1 == nxt_arc.p0`. Pure stdlib.
+    Tags deterministic short bridges (`sim_confident=True`: <=0.75s free flight, <=0.95s tight bounce/strike)
+    separately from uncertain multi-shot blind blackouts (`sim_confident=False`, `source='sim_blind'`). Pure stdlib.
     """
     t_a = float(prev_arc['t1'])
     t_b = float(nxt_arc['t0'])
@@ -1708,9 +1720,9 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
     dk = float(prev_arc.get('drag_k', DRAG_K))
     z_cap = MAX_SIM_LOB_Z_M if (v_a[2] > 5.5 or v_b[2] < -5.5) else MAX_SIM_Z_M
 
-    # Very tiny gap (<= 0.06 s): direct exact BVP seam closure
-    if gap <= 0.06:
-        a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+    # Very tiny gap (<= 0.08 s): direct exact BVP seam closure (always confident!)
+    if gap <= 0.08:
+        a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk, sim_confident=True)
         return ([a_dir] if a_dir else []), []
 
     # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion)
@@ -1719,7 +1731,8 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
         d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
         ang = _vec_angle_deg(vf, v_b)
         if d_dir <= 1.85 and ang <= 42.0:
-            a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+            is_conf = (gap <= 0.75 and d_dir <= 1.45)
+            a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a_dir, max_z=z_cap) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
                 return [a_dir], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight', 'miss_m': round(d_dir, 3)}]
 
@@ -1743,7 +1756,6 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
             d_meet = math.sqrt(sum((pf[j] - pb[j]) ** 2 for j in range(3)))
             mid = (0.5 * (pf[0] + pb[0]), 0.5 * (pf[1] + pb[1]), 0.5 * (pf[2] + pb[2]))
 
-            # Candidate floor or glass bounce (only when gap <= 1.9 s)
             if gap <= 1.9 and d_meet <= 2.6:
                 kind = None
                 pm = None
@@ -1767,7 +1779,6 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
                     if best_bnc is None or cost_b < best_bnc[0]:
                         best_bnc = (cost_b, t_m, pm, kind)
 
-            # Candidate player strike (optionally with inbound floor/glass bounce)
             pls = _players_3d_at(cam, t_m, track_frames, track_t0, track_fps)
             p_hit = _clamp_court_point((mid[0], mid[1], max(0.45, min(2.35, mid[2]))), z_min=0.40, z_max=2.45)
             h_pid = None
@@ -1789,42 +1800,44 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
             if best_str is None or cost_s < best_str[0]:
                 best_str = (cost_s, d_meet, t_m, p_hit, h_pid, bnc_ev)
 
-        # Prefer bounce when physically tight (< 1.75 m) and both legs stay under canopy ceiling
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            a1 = _make_sim_arc(t_a, t_m, p_a, pm, 'sim_bounce', drag_k=dk)
-            a2 = _make_sim_arc(t_m, t_b, pm, p_b, 'sim_bounce', drag_k=dk)
+            is_conf = (gap <= 0.95 and cost_b <= 1.75)
+            src_b = 'sim_bounce' if is_conf else 'sim_blind'
+            a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
+            a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a1, max_z=z_cap) and _sim_arc_valid(a2, max_z=z_cap):
                 return [a1, a2], [{'t': round(t_m, 4), 'kind': f'sim_{kind}', 'pos': [round(x, 3) for x in pm], 'miss_m': round(cost_b, 3)}]
 
-        # Try player strike (with optional inbound floor/glass bounce) strictly under canopy ceiling
         if best_str is not None:
             _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
+            is_conf = (gap <= 0.90 and d_meet <= 1.85) or (gap <= 0.50 and d_meet <= 2.50)
+            src_s = 'sim_strike' if is_conf else 'sim_blind'
             legs = []
             evs_out = []
             if bnc_ev is not None:
                 t_bnc = t_a + float(bnc_ev['dt'])
                 p_bnc = _clamp_court_point(bnc_ev['pos'], z_min=BALL_R, z_max=4.0)
-                l1a = _make_sim_arc(t_a, t_bnc, p_a, p_bnc, 'sim_bounce', drag_k=dk)
-                l1b = _make_sim_arc(t_bnc, t_m, p_bnc, p_hit, 'sim_strike', drag_k=dk, hitter=h_pid)
+                l1a = _make_sim_arc(t_a, t_bnc, p_a, p_bnc, 'sim_bounce' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
+                l1b = _make_sim_arc(t_bnc, t_m, p_bnc, p_hit, src_s, drag_k=dk, hitter=h_pid, sim_confident=is_conf)
                 if _sim_arc_valid(l1a, max_z=z_cap) and _sim_arc_valid(l1b, max_z=z_cap):
                     legs.extend([l1a, l1b])
                     evs_out.append({'t': round(t_bnc, 4), 'kind': f"sim_{bnc_ev['kind']}", 'pos': [round(x, 3) for x in p_bnc]})
             if not legs:
-                l1 = _make_sim_arc(t_a, t_m, p_a, p_hit, 'sim_strike', drag_k=dk, hitter=h_pid)
+                l1 = _make_sim_arc(t_a, t_m, p_a, p_hit, src_s, drag_k=dk, hitter=h_pid, sim_confident=is_conf)
                 if l1 is not None:
                     legs.append(l1)
-            l2 = _make_sim_arc(t_m, t_b, p_hit, p_b, 'sim_strike', drag_k=dk, hitter=h_pid)
+            l2 = _make_sim_arc(t_m, t_b, p_hit, p_b, src_s, drag_k=dk, hitter=h_pid, sim_confident=is_conf)
             if legs and l2 is not None and all(_sim_arc_valid(lg, max_sp=168.0, max_z=z_cap) for lg in legs + [l2]):
                 evs_out.append({'t': round(t_m, 4), 'kind': 'sim_strike', 'pos': [round(x, 3) for x in p_hit], 'hitter': h_pid, 'miss_m': round(d_meet, 3)})
                 return legs + [l2], evs_out
 
-    # Hypothesis 4: Multi-leg canopy-safe bridge whenever gap > MAX_SIM_LEG_S or single leg would exceed ceiling!
     if gap > MAX_SIM_LEG_S:
         return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
 
-    # Short gap fallback (<= MAX_SIM_LEG_S): try direct BVP; if apex > z_cap, split at floor bounce
-    a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+    # Short fallback (<= MAX_SIM_LEG_S): confident only if very short (<= 0.45 s)
+    is_conf_fb = (gap <= 0.45)
+    a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf_fb else 'sim_blind', drag_k=dk, sim_confident=is_conf_fb)
     if _sim_arc_valid(a_fb, max_sp=175.0, max_z=z_cap):
         return [a_fb], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
     return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
@@ -1878,30 +1891,33 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
             nvy = -nvy * COR_GLASS
             nvx *= COR_GLASS_T
             hit = True
-        # Stop propagating if ball left the court box or exceeded canopy height
         if not _in_court_bounds((nx, ny, nz), margin_xy=0.9, z_lo=-0.1, z_hi=MAX_SIM_LOB_Z_M):
             if t_next - seg_t0 > 0.01:
                 sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+                conf_t = (bounces <= 1 and (t_next - t_cur) <= 0.55)
                 arcs_out.append({
                     't0': round(seg_t0, 4), 't1': round(t_next, 4),
                     'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
                     'p1': [round(x, 4), round(y, 4), round(z, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
                     'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
                     'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], z), 3),
-                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail' if conf_t else 'sim_blind',
+                    'b3d_verified': False, 'sim_confident': conf_t,
                 })
             break
         if hit:
             bounces += 1
             if t_next - seg_t0 > 0.005:
                 sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+                conf_t = (bounces <= 1 and (t_next - t_cur) <= 0.55)
                 arcs_out.append({
                     't0': round(seg_t0, 4), 't1': round(t_next, 4),
                     'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
                     'p1': [round(nx, 4), round(ny, 4), round(nz, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
                     'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
                     'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], nz), 3),
-                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail' if conf_t else 'sim_blind',
+                    'b3d_verified': False, 'sim_confident': conf_t,
                 })
             seg_t0 = t_next
             seg_p0 = (nx, ny, nz)
@@ -1913,13 +1929,15 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
     else:
         if t_end - seg_t0 > 0.005:
             sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+            conf_t = (bounces <= 1 and (t_end - t_cur) <= 0.55)
             arcs_out.append({
                 't0': round(seg_t0, 4), 't1': round(t_end, 4),
                 'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
                 'p1': [round(x, 4), round(y, 4), round(z, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
                 'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
                 'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], z), 3),
-                'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+                'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail' if conf_t else 'sim_blind',
+                'b3d_verified': False, 'sim_confident': conf_t,
             })
     return arcs_out
 
@@ -1936,15 +1954,15 @@ def simulate_rally_3d(
 ):
     """Build a 100% continuous, canopy-bounded, exact-seam (`0.000 m`) 3D trajectory across `[rally_t0..rally_t1]`.
 
-    Connects every real observed / guided-TrackNet / guided-4K 3D arc with exact BVP ballistic physics
-    (free flight, floor/glass bounce, player strike, serve-start anchor, and dead-ball tail) while
-    strictly enforcing canopy bounds (`max_z <= 6.2 m`) and exact seam closure (`<= 0.005 m`). Pure stdlib.
+    Distinguishes real observations (`observed`, `guided_tracknet`), deterministic short physics bridges
+    (`sim_confident=True`), and uncertain blind gaps (`sim_confident=False`, `source='sim_blind'`). Pure stdlib.
     """
     if not selected_arcs:
         return [], [], {
             'continuity_pct': 0.0, 'obs_pct': 0.0, 'guided_tracknet_pct': 0.0, 'guided_4k_pct': 0.0,
-            'real_pct': 0.0, 'sim_pct': 0.0, 'max_sim_gap_s': 0.0, 'max_step_px': 0.0,
-            'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'reproj_median_px': None,
+            'real_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0, 'confident_pct': 0.0,
+            'sim_pct': 0.0, 'max_sim_gap_s': 0.0, 'max_step_px': 0.0,
+            'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'reproj_median_px': None, 'reproj_med': None,
             'reproj_p90_px': None, 'out_of_bounds_frames': 0,
         }
 
@@ -1952,15 +1970,15 @@ def simulate_rally_3d(
     cont = []
     sim_events = []
 
-    # 1. Serve-start anchor (`play_t0 -> ordered[0].t0`) — works for any lead-in gap without roof arcs!
+    # 1. Serve-start anchor (`play_t0 -> ordered[0].t0`)
     first = ordered[0]
     if play_t0 is not None and float(play_t0) < float(first['t0']) - 0.02:
         dt_srv = float(first['t0']) - float(play_t0)
         dk0 = float(first.get('drag_k', DRAG_K))
-        if dt_srv <= 0.55:
+        if dt_srv <= 0.50:
             p_bwd, _ = propagate_state(first['p0'], first['v0'], -dt_srv, drag_k=dk0)
             if _in_court_bounds(p_bwd, margin_xy=0.5, z_lo=0.25, z_hi=4.0):
-                a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_bwd, first['p0'], 'sim_serve', drag_k=dk0)
+                a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_bwd, first['p0'], 'sim_serve', drag_k=dk0, sim_confident=True)
                 if _sim_arc_valid(a_srv):
                     cont.append(a_srv)
         if not cont:
@@ -1972,8 +1990,9 @@ def simulate_rally_3d(
             else:
                 p_srv = _clamp_court_point((float(first['p0'][0]), 1.5 if float(first['p0'][1]) < NET_Y else 18.5, 0.95), z_min=0.55, z_max=1.60)
                 pid_s = None
-            if dt_srv <= 0.95:
-                a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_srv, first['p0'], 'sim_serve', drag_k=dk0, hitter=pid_s)
+            if dt_srv <= 0.85:
+                is_c_srv = (dt_srv <= 0.50)
+                a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_srv, first['p0'], 'sim_serve' if is_c_srv else 'sim_blind', drag_k=dk0, hitter=pid_s, sim_confident=is_c_srv)
                 if _sim_arc_valid(a_srv):
                     cont.append(a_srv)
             if not cont:
@@ -1981,8 +2000,9 @@ def simulate_rally_3d(
                 fake_prev = {'t1': float(play_t0), 'p1': list(p_srv), 'v1': list(v_srv_g), 'drag_k': dk0}
                 srv_arcs, srv_evs = _bridge_gap_physics(cam, fake_prev, first, track_frames, track_t0, track_fps)
                 for sa in srv_arcs:
-                    sa['source'] = 'sim_serve'
+                    sa['source'] = 'sim_blind'
                     sa['init_src'] = 'sim_serve'
+                    sa['sim_confident'] = False
                     if sa.get('hitter') is None:
                         sa['hitter'] = pid_s
                 cont.extend(srv_arcs)
@@ -2000,7 +2020,6 @@ def simulate_rally_3d(
             cont.extend(b_arcs)
             sim_events.extend(b_evs)
         elif p_gap > 0.02:
-            # Zero-time-gap overlap trim left a spatial step (AH106 c1: 0.146 m): splice exact short BVP bridge!
             t_mid = 0.5 * (float(prev['t1']) + float(nxt['t0']))
             half_s = min(0.03, 0.30 * max(0.01, float(prev['t1']) - float(prev['t0'])), 0.30 * max(0.01, float(nxt['t1']) - float(nxt['t0'])))
             if half_s >= 0.006:
@@ -2014,7 +2033,7 @@ def simulate_rally_3d(
                 nxt['t0'] = round(t_n_new, 4)
                 nxt['p0'] = [round(c, 4) for c in p_n0]
                 nxt['v0'] = [round(c, 4) for c in v_n0]
-                a_sm = _make_sim_arc(prev['t1'], nxt['t0'], prev['p1'], nxt['p0'], 'sim_flight', drag_k=float(prev.get('drag_k', DRAG_K)))
+                a_sm = _make_sim_arc(prev['t1'], nxt['t0'], prev['p1'], nxt['p0'], 'sim_flight', drag_k=float(prev.get('drag_k', DRAG_K)), sim_confident=True)
                 if a_sm is not None:
                     cont.append(a_sm)
         cont.append(nxt)
@@ -2025,21 +2044,16 @@ def simulate_rally_3d(
         t_tail_end = float(play_t1)
         tail_arcs = _propagate_tail_arcs(last, min(t_tail_end, float(last['t1']) + 2.8), drag_k=float(last.get('drag_k', DRAG_K)))
         cont.extend(tail_arcs)
-        # If ball finished bouncing/rolling before play_t1, bridge smoothly along court to play_t1 without roof jump
         end_cur = cont[-1]
         rem_t = t_tail_end - float(end_cur['t1'])
         if rem_t > 0.02:
             if rem_t <= 1.2:
-                # Gently roll to rest at floor height Z = BALL_R
                 p_rest = _clamp_court_point((float(end_cur['p1'][0]), float(end_cur['p1'][1]), BALL_R), z_min=BALL_R, z_max=BALL_R)
-                a_rest = _make_sim_arc(float(end_cur['t1']), t_tail_end, end_cur['p1'], p_rest, 'sim_tail', drag_k=DRAG_K)
+                a_rest = _make_sim_arc(float(end_cur['t1']), t_tail_end, end_cur['p1'], p_rest, 'sim_blind', drag_k=DRAG_K, sim_confident=False)
                 if _sim_arc_valid(a_rest, max_z=MAX_SIM_Z_M):
                     cont.append(a_rest)
                 else:
                     ex_arcs, _ = _bridge_multi_legs(cam, float(end_cur['t1']), end_cur['p1'], t_tail_end, p_rest, DRAG_K, track_frames, track_t0, track_fps)
-                    for ea in ex_arcs:
-                        ea['source'] = 'sim_tail'
-                        ea['init_src'] = 'sim_tail'
                     cont.extend(ex_arcs)
             else:
                 pls_end = _players_3d_at(cam, t_tail_end, track_frames, track_t0, track_fps)
@@ -2048,13 +2062,10 @@ def simulate_rally_3d(
                 else:
                     p_e = _clamp_court_point((float(end_cur['p1'][0]), float(end_cur['p1'][1]), BALL_R), z_min=BALL_R, z_max=BALL_R)
                 ex_arcs, ex_evs = _bridge_multi_legs(cam, float(end_cur['t1']), end_cur['p1'], t_tail_end, p_e, DRAG_K, track_frames, track_t0, track_fps)
-                for ea in ex_arcs:
-                    ea['source'] = 'sim_tail'
-                    ea['init_src'] = 'sim_tail'
                 cont.extend(ex_arcs)
                 sim_events.extend(ex_evs)
 
-    # 4. Measure 3D continuity, real-vs-sim shares, seams, canopy height, max 60 fps in-frame step, and bounds
+    # 4. Measure 3D continuity, real-vs-tight-vs-blind shares, seams, canopy height, max 60 fps step, and bounds
     max_seam_m = 0.0
     for idx_s in range(len(cont) - 1):
         dm = math.sqrt(sum((float(cont[idx_s + 1]['p0'][k]) - float(cont[idx_s]['p1'][k])) ** 2 for k in range(3)))
@@ -2073,7 +2084,8 @@ def simulate_rally_3d(
     n_obs = 0
     n_gtn = 0
     n_g4k = 0
-    n_sim = 0
+    n_sim_tight = 0
+    n_sim_blind = 0
     oob = 0
     max_step_px = 0.0
     prev_uv = None
@@ -2105,7 +2117,10 @@ def simulate_rally_3d(
             n_g4k += 1
             cur_sim_run = 0
         else:
-            n_sim += 1
+            if hit_arc.get('sim_confident', src != 'sim_blind'):
+                n_sim_tight += 1
+            else:
+                n_sim_blind += 1
             cur_sim_run += 1
             if cur_sim_run > max_sim_run:
                 max_sim_run = cur_sim_run
@@ -2122,18 +2137,23 @@ def simulate_rally_3d(
     reprojs = sorted(float(a['reproj_px']) for a in ordered if a.get('reproj_px') is not None)
     med_r = reprojs[len(reprojs) // 2] if reprojs else None
     p90_r = reprojs[min(len(reprojs) - 1, int(0.9 * (len(reprojs) - 1)))] if reprojs else None
+    n_real = n_obs + n_gtn + n_g4k
     sim_metrics = {
         'continuity_pct': round(100.0 * n_cov / float(n_tot), 2),
         'obs_pct': round(100.0 * n_obs / float(n_tot), 2),
         'guided_tracknet_pct': round(100.0 * n_gtn / float(n_tot), 2),
         'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),
-        'real_pct': round(100.0 * (n_obs + n_gtn + n_g4k) / float(n_tot), 2),
-        'sim_pct': round(100.0 * n_sim / float(n_tot), 2),
+        'real_pct': round(100.0 * n_real / float(n_tot), 2),
+        'sim_tight_pct': round(100.0 * n_sim_tight / float(n_tot), 2),
+        'sim_blind_pct': round(100.0 * n_sim_blind / float(n_tot), 2),
+        'confident_pct': round(100.0 * (n_real + n_sim_tight) / float(n_tot), 2),
+        'sim_pct': round(100.0 * (n_sim_tight + n_sim_blind) / float(n_tot), 2),
         'max_sim_gap_s': round(max_sim_run / fps_f, 3),
         'max_step_px': round(max_step_px, 2),
         'max_seam_m': round(max_seam_m, 4),
         'max_sim_z_m': round(max_sim_z_m, 3),
         'reproj_median_px': round(med_r, 3) if med_r is not None else None,
+        'reproj_med': round(med_r, 3) if med_r is not None else None,
         'reproj_p90_px': round(p90_r, 3) if p90_r is not None else None,
         'out_of_bounds_frames': oob,
     }
@@ -2286,25 +2306,33 @@ def refine_gaps_with_tracknet_raw(
     track_frames=None,
     track_t0=0.0,
     track_fps=30.0,
-    search_r_px=62.0,
+    search_r_px=54.0,
     bt0=0.0,
     bfps=30.0,
 ):
     """Pass-2A Physics-Guided TrackNet Neural Tube Rescue (zero extra GPU time, pure stdlib).
 
-    Scans cached `match/ball4k/<cid>_raw.json` (`v1_s`, `v2_s`, `v1_l`, `v2_l`) inside every simulated gap
-    `source.startswith('sim_')` for real neural TrackNet peaks (including 2-3 frame bursts and loose glare
-    peaks dropped by blind 2D linking) that sit within `+-search_r_px` of the bounded 3D physics path and
-    outside padded player boxes (`pad_frac=0.14`). Fits constrained 3D arcs (`source='guided_tracknet'`).
-    Returns `(new_arcs, new_flights)`. Pure stdlib.
+    Scans cached `match/ball4k/<cid>_raw.json` (2-view or 4-view `v1..v4` strict + loose peaks) inside
+    simulated gaps for real neural TrackNet detections within `+-search_r_px` of the bounded 3D physics
+    path and outside padded player boxes (`pad_frac=0.16`). Requires `>= 2` STRICT peaks in each rescued
+    chain (eliminating loose background shimmer like AH108 `c0 17.45/21.16`), `reproj_px <= 4.0`, and
+    `travel_2d >= 35 px`. Returns `(new_arcs, new_flights)`. Pure stdlib.
     """
     if not isinstance(raw_doc, dict) or not continuous_arcs or cam is None:
         return [], []
-    v1_s = raw_doc.get('v1_s') or []
-    v1_l = raw_doc.get('v1_l') or []
-    v2_s = raw_doc.get('v2_s') or []
-    v2_l = raw_doc.get('v2_l') or []
-    n_f = max(len(v1_s), len(v1_l), len(v2_s), len(v2_l))
+    strict_lists = [
+        (raw_doc.get('v1_s') or [], 18.0),
+        (raw_doc.get('v2_s') or [], 22.0),
+        (raw_doc.get('v3_s') or [], 26.0),
+        (raw_doc.get('v4_s') or [], 26.0),
+    ]
+    loose_lists = [
+        (raw_doc.get('v1_l') or [], 4.0),
+        (raw_doc.get('v2_l') or [], 8.0),
+        (raw_doc.get('v3_l') or [], 10.0),
+        (raw_doc.get('v4_l') or [], 10.0),
+    ]
+    n_f = max((len(lst) for lst, _ in (strict_lists + loose_lists)), default=0)
     if n_f == 0:
         return [], []
     r_t0 = float(raw_doc.get('t0') or bt0) + float(time_offset_s)
@@ -2325,7 +2353,6 @@ def refine_gaps_with_tracknet_raw(
         else:
             spans.append((w0, w1))
 
-    # Also build quick flanking real-arc forward/backward propagators for high-accuracy edge predictions
     real_arcs = [a for a in continuous_arcs if not str(a.get('source') or '').startswith('sim_')]
 
     def _pred_uvs(t_q):
@@ -2358,7 +2385,7 @@ def refine_gaps_with_tracknet_raw(
     for sp0, sp1 in spans:
         f_lo = max(0, int(math.floor((sp0 - r_t0) * r_fps)))
         f_hi = min(n_f - 1, int(math.ceil((sp1 - r_t0) * r_fps)))
-        dets = []
+        dets = []  # (t_q, u_c, v_c, tot_sc, is_strict)
         for fi in range(f_lo, f_hi + 1):
             t_q = r_t0 + fi / r_fps
             if t_q < sp0 - 0.02 or t_q > sp1 + 0.02:
@@ -2367,31 +2394,35 @@ def refine_gaps_with_tracknet_raw(
             if not preds:
                 continue
             frame_cands = []
-            for src_list, bonus in ((v1_s, 18.0), (v2_s, 22.0), (v1_l, 4.0), (v2_l, 8.0)):
+            for src_list, bonus in strict_lists:
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus))
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True))
+            for src_list, bonus in loose_lists:
+                if fi < len(src_list) and src_list[fi]:
+                    for c in src_list[fi]:
+                        if len(c) >= 3:
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, False))
             if not frame_cands:
                 continue
             best_c = None
-            for u_c, v_c, sc_c in frame_cands:
+            for u_c, v_c, sc_c, is_st in frame_cands:
                 if not _point_in_court_2d(cam, u_c, v_c):
                     continue
-                if track_frames and _point_in_player_box(u_c, v_c, t_q, track_frames, track_t0, track_fps, pad_frac=0.14):
+                if track_frames and _point_in_player_box(u_c, v_c, t_q, track_frames, track_t0, track_fps, pad_frac=0.16):
                     continue
                 best_d = min(math.hypot(u_c - pu, v_c - pv) for pu, pv, _ in preds)
                 if best_d > float(search_r_px):
                     continue
-                tot_sc = sc_c - 0.75 * best_d
+                tot_sc = sc_c - 0.80 * best_d
                 if best_c is None or tot_sc > best_c[0]:
-                    best_c = (tot_sc, t_q, u_c, v_c)
+                    best_c = (tot_sc, t_q, u_c, v_c, is_st)
             if best_c is not None:
-                dets.append((best_c[1], best_c[2], best_c[3], best_c[0]))
+                dets.append((best_c[1], best_c[2], best_c[3], best_c[0], best_c[4]))
 
         if len(dets) < min_pts_tn:
             continue
-        # Link smooth temporal runs inside the neural tube
         runs = []
         run = [dets[0]]
         for di in dets[1:]:
@@ -2407,10 +2438,14 @@ def refine_gaps_with_tracknet_raw(
             runs.append(run)
 
         for r_seq in runs:
-            obs_r = [(tr, ur, vr) for tr, ur, vr, _ in r_seq]
+            # Require at least 2 STRICT neural detections in every rescued chain (never pure loose shimmer!)
+            n_strict = sum(1 for item in r_seq if item[4])
+            if n_strict < 2:
+                continue
+            obs_r = [(tr, ur, vr) for tr, ur, vr, _, _ in r_seq]
             us_r = [o[1] for o in obs_r]
             vs_r = [o[2] for o in obs_r]
-            if math.hypot(max(us_r) - min(us_r), max(vs_r) - min(vs_r)) < 26.0:
+            if math.hypot(max(us_r) - min(us_r), max(vs_r) - min(vs_r)) < 35.0:
                 continue
             fitted = _fit_flight_recursive(
                 cam, obs_r, min_pts=min_pts_tn,
@@ -2418,9 +2453,9 @@ def refine_gaps_with_tracknet_raw(
                 source='guided_tracknet',
             )
             for arc in fitted:
-                if float(arc['reproj_px']) > 5.0:
+                if float(arc['reproj_px']) > 4.0:
                     continue
-                if _arc_body_overlap_frac(cam, arc, track_frames, track_t0, track_fps) > 0.35:
+                if _arc_body_overlap_frac(cam, arc, track_frames, track_t0, track_fps) > 0.25:
                     continue
                 new_arcs.append(arc)
                 pts_fl = [[int(round((tr - bt0) * bfps)), round(ur, 2), round(vr, 2), 6.0, 55.0] for tr, ur, vr in obs_r if float(arc['t0']) - 1e-3 <= tr <= float(arc['t1']) + 1e-3]
@@ -2633,17 +2668,22 @@ def solve_clip_3d(
     video_path=None,
     video_shift=0.0,
     tracknet_raw=None,
+    use_classical_4k_refiner=False,
 ):
     """Reconstruct continuous 3D ballistic trajectories for one clip from 2D flights (`ball4k`).
 
-    v3 pipeline (Step AH107 fixes):
+    v4 pipeline (4-view 60fps TrackNet + honest `sim_confident` vs `sim_blind`):
       0. Calibrate exact per-clip `ball4k` time offset (`+-3` 60fps frames) on native 4K video.
-      1. Perspective-aware kink splitting + recursive residual-guided hit/bounce splitting + court-constrained
-         LM 3D fitting (`min_pts = 4` at 30fps, `6` at 60fps; rejects behind-far-glass foliage & outside-fence balls).
-      2. Pass 1 Global Single-Ball 3D DP + canopy-bounded (`max_z <= 5.8 m`) exact-seam (`0.000 m`) simulation.
-      3. Pass 2A TrackNet Raw Neural Tube Rescue (`cN_raw.json`, zero extra GPU) -> re-solve DP + simulation.
-      4. Pass 2B Native-4K Guided Gap Refiner (short bounded gaps only, strict `pad_frac=0.18` player exclusion).
-    Pure stdlib (4K time calibration & Pass 2B activate only when `video_path` exists and cv2 is installed).
+      1. Chronological flight sorting + sequential 3D depth anchoring (`seq_anchor_p0`) + perspective-aware
+         kink splitting + recursive residual-guided hit/bounce splitting + court-constrained LM 3D fitting
+         (`min_pts = 4` at 30fps, `6` at 60fps; rejects behind-far-glass foliage & outside-fence balls).
+      2. Pass 1 Global Single-Ball 3D DP (2D screen-space gated transitions) + canopy-bounded (`max_z <= 5.8 m`)
+         exact-seam (`0.000 m`) simulation with explicit `sim_confident` vs `sim_blind` tagging.
+      3. Pass 2A TrackNet Raw Neural Tube Rescue (strict peaks only, 4 views supported, zero extra GPU) ->
+         re-solve DP + simulation without polluting `flights_out` (preserves clean `tallfollow.py` pan).
+      4. Pass 2B Classical OpenCV 4K refiner disabled by default (`use_classical_4k_refiner=False`; AH108
+         proved classical `absdiff` creates background/arm false locks and pan regressions).
+    Pure stdlib (4K time calibration activates only when `video_path` exists and cv2 is installed).
     """
     bfps = float(bfps)
     bt0 = float(bt0)
@@ -2662,7 +2702,12 @@ def solve_clip_3d(
     all_frames_3d = set()
     shots = []
 
-    for fl in (flights or []):
+    ordered_flights = sorted(
+        (flights or []),
+        key=lambda f: float((f.get('pts') or [[1e9]])[0][0]),
+    )
+    prev_arc = None
+    for fl in ordered_flights:
         pts = fl.get('pts') or []
         if track_frames and _flight_stuck_in_body(pts, bt0, bfps, track_frames, track_t0, track_fps):
             continue
@@ -2684,13 +2729,22 @@ def solve_clip_3d(
         fl_rms = None
         fl_speed = None
         for seg in sub_segs:
+            seq_anchor = None
+            if prev_arc is not None and seg:
+                dt_seq = float(seg[0][0]) - float(prev_arc['t1'])
+                if -0.10 <= dt_seq <= 0.45:
+                    uv_prev = cam.project(prev_arc['p1'])
+                    if uv_prev is not None and math.hypot(float(seg[0][1]) - uv_prev[0], float(seg[0][2]) - uv_prev[1]) <= 240.0:
+                        seq_anchor = list(prev_arc['p1'])
             fitted_arcs = _fit_flight_recursive(
                 cam, seg, min_pts=min_pts,
                 track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
                 source='observed',
+                seq_anchor_p0=seq_anchor,
             )
             for arc in fitted_arcs:
                 raw_arcs.append(arc)
+                prev_arc = arc
                 if arc['b3d_verified']:
                     fl_verified = True
                 fl_rms = arc['reproj_px'] if fl_rms is None else min(fl_rms, arc['reproj_px'])
@@ -2734,7 +2788,7 @@ def solve_clip_3d(
         play_t0=play_t0, play_t1=play_t1, fps=max(60.0, bfps),
     )
 
-    # Pass 2A: Physics-Guided TrackNet Raw Neural Tube Rescue (zero extra GPU, rescues 2-3f & loose glare peaks!)
+    # Pass 2A: Physics-Guided TrackNet Raw Neural Tube Rescue (strict peaks only; never pollutes `flights_out`!)
     guided_tn_arcs = []
     if tracknet_raw and continuous_arcs:
         guided_tn_arcs, guided_tn_fl = refine_gaps_with_tracknet_raw(
@@ -2747,7 +2801,6 @@ def solve_clip_3d(
             for gf in guided_tn_fl:
                 for pt_g in gf['pts']:
                     all_frames_3d.add(int(pt_g[0]))
-                flights_out.append(gf)
             selected_arcs = select_single_ball_arcs(
                 cam, raw_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
                 play_t0=play_t0, play_t1=play_t1,
@@ -2757,9 +2810,9 @@ def solve_clip_3d(
                 play_t0=play_t0, play_t1=play_t1, fps=max(60.0, bfps),
             )
 
-    # Pass 2B: Physics-Guided Native-4K Gap Refinement (short bounded gaps only, strict player exclusion!)
+    # Pass 2B: Classical Native-4K Gap Refiner (opt-in only; disabled by default after AH108 audit)
     guided_arcs = []
-    if video_path and continuous_arcs:
+    if use_classical_4k_refiner and video_path and continuous_arcs:
         guided_arcs, guided_fl = refine_gaps_with_4k_video(
             cam, continuous_arcs, video_path, bt0=bt0, bfps=bfps,
             track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
@@ -2770,7 +2823,6 @@ def solve_clip_3d(
             for gf in guided_fl:
                 for pt_g in gf['pts']:
                     all_frames_3d.add(int(pt_g[0]))
-                flights_out.append(gf)
             selected_arcs = select_single_ball_arcs(
                 cam, raw_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
                 play_t0=play_t0, play_t1=play_t1,
@@ -2850,12 +2902,16 @@ def solve_clip_3d(
             'events': len(events),
             'shots_verified': len(shots),
             'mean_reproj_px': round(sum(reprojs) / len(reprojs), 3) if reprojs else None,
+            'reproj_med': sim_metrics.get('reproj_med'),
             'continuity_pct': sim_metrics['continuity_pct'],
             'obs_pct': sim_metrics['obs_pct'],
             'guided_tracknet_pct': sim_metrics['guided_tracknet_pct'],
             'guided_4k_pct': sim_metrics['guided_4k_pct'],
             'real_pct': sim_metrics['real_pct'],
             'sim_pct': sim_metrics['sim_pct'],
+            'sim_tight_pct': sim_metrics.get('sim_tight_pct', 0.0),
+            'sim_blind_pct': sim_metrics.get('sim_blind_pct', 0.0),
+            'confident_pct': sim_metrics.get('confident_pct', sim_metrics['real_pct']),
             'max_sim_gap_s': sim_metrics['max_sim_gap_s'],
             'max_step_px': sim_metrics['max_step_px'],
             'max_seam_m': sim_metrics['max_seam_m'],
