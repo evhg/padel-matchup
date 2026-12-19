@@ -445,12 +445,20 @@ _a_sim_big2 = _b3_qa._make_sim_arc(2.0, 2.8, (6.5, 14.0, 1.1), (3.0, 5.0, 1.1), 
 r_f3_low = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.8, 'continuous_arcs': [_a_obs_tiny, _a_sim_big, _a_sim_big2]})
 check(not r_f3_low['ok'] and any('real visual coverage' in f for f in r_f3_low['failures']), f'low real_pct must fail QA v2.4: {r_f3_low}')
 
-# 30. QA v2.5: check_fireball_3d_track rejects excessive sim_blind blackouts (confident_pct < 75%) and reports sim_tight_pct/sim_blind_pct
-_a_obs_half = _b3_qa._make_sim_arc(1.0, 2.0, (2.5, 4.0, 1.1), (6.5, 14.0, 1.1), 'observed', sim_confident=True)
-_a_blind_half = _b3_qa._make_sim_arc(2.0, 3.0, (6.5, 14.0, 1.1), (3.0, 5.0, 1.1), 'sim_blind', sim_confident=False)
-r_f3_blind = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 3.0, 'continuous_arcs': [_a_obs_half, _a_blind_half]})
-check(not r_f3_blind['ok'] and r_f3_blind['sim_blind_pct'] >= 45.0 and r_f3_blind['confident_pct'] <= 55.0 and any('confident coverage' in f for f in r_f3_blind['failures']),
-      f'50% sim_blind track must fail QA v2.5 confident_pct gate: {r_f3_blind}')
+# 30. QA v2.6: check_fireball_3d_track rejects excessive sim_blind blackouts (confident_pct < 38%) and reports sim_tight_pct/sim_blind_pct
+_a_obs_short = _b3_qa._make_sim_arc(1.0, 1.6, (2.5, 4.0, 1.1), (6.5, 14.0, 1.1), 'observed', sim_confident=True)
+_a_blind_long = _b3_qa._make_sim_arc(1.6, 3.0, (6.5, 14.0, 1.1), (3.0, 5.0, 1.1), 'sim_blind', sim_confident=False)
+r_f3_blind = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 3.0, 'continuous_arcs': [_a_obs_short, _a_blind_long]})
+check(not r_f3_blind['ok'] and r_f3_blind['sim_blind_pct'] >= 65.0 and r_f3_blind['confident_pct'] <= 35.0 and any('confident coverage' in f for f in r_f3_blind['failures']),
+      f'70% sim_blind track must fail QA v2.6 confident_pct gate: {r_f3_blind}')
+
+# 31. QA v2.6 (AH112/AH114 invariants): reject any sim_confident arc > 175 km/h or observed arc drifting > 12 px from obs_uv
+_a_fast_conf = dict(_a2, speed_kmh=517.0, sim_confident=True)
+r_f3_fast = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a1, _a_fast_conf]})
+check(not r_f3_fast['ok'] and any('175 km/h' in f for f in r_f3_fast['failures']), f'sim_confident > 175 km/h must fail QA v2.6: {r_f3_fast}')
+_a_drift = dict(_a1, obs_uv=[[1.0, 100.0, 100.0], [1.35, 100.0, 100.0], [1.7, 100.0, 100.0]])
+r_f3_drift = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a_drift, _a2]})
+check(not r_f3_drift['ok'] and any('obs_uv' in f for f in r_f3_drift['failures']), f'obs_uv drift > 12 px must fail QA v2.6: {r_f3_drift}')
 
 print('ok', CHECKS, 'checks')
 
