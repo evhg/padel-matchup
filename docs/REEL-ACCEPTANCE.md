@@ -15,6 +15,15 @@ A reel is accepted only when the owner has watched it and says so. An automated 
 7. The score box shows games where they are proven.
 8. The ending is clean and the music is in sync.
 
+## Four rules that make the list a test
+
+The owner added these rules on 19 December 2026.
+
+1. **Proven or left out.** A replay, a number in a title, a stat or a score shows only when it is proven. No element is better than a wrong element.
+2. **Calm wins in the rally.** When the tall picture cannot hold the hitter and stay calm, it stays calm. The serve is the exception: the server must be in the picture at the serve. A point whose server is outside the film is not used.
+3. **A number for each item.** Each item of the list gets a number and a method of measurement. The owner approves the numbers once. For "good rallies" the owner marks sample points as good or not good, and the rule comes from those marks. The table of numbers is added below when the owner has approved it.
+4. **Two films in a row.** The method is accepted when two films pass the list with no change to the code between them. One accepted reel does not prove the method.
+
 ## Order of work
 
 - The wide reel must pass first. It has no pan, so it shows the faults in items 3 to 8 on their own.
