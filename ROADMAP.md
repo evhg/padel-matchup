@@ -2893,6 +2893,43 @@ linked and four have an email address.
                           on Mac before any Modal production deploy.
                         - **Roadmap item (owner, 15 Dec 2026):** Option S1 slow-mo style (after current v9 baseline is
                           signed off).
+                   - **Steps AH106–AH129 — WASB-HRNet 2-view 4K ensemble, continuous 3D tennis-ball fireball (Option 1),
+                     far-serve framing fix, and non-circular QA v2.8 (`7d57e03`, PRs #650–#670, 19 December 2026, `$0` API,
+                     Mac only, zero Modal use, `~100 GiB` free disk; full session handoff in `docs/HANDOFF.md`):**
+                     1. **WASB-HRNet + TrackNetV1 2-view native-4K ensemble (`ball_wasb.py`, `ball_tracknet.py`,
+                        `ball_3d.py` `SIM_VERSION=12->13`):** Owner approved official Apache 2.0 `wasb_tennis.pth.tar`
+                        (SHA-256 pinned in `~/kicksmash-local/models/`). Fixed MPS device selection, 60 fps time-offset
+                        calibration, residual-verified LM depth re-anchoring, `obs_uv` spin-lock preservation, fast 4K
+                        static-arc veto, `wasb_*` cache preservation, and local-first music auto-discovery
+                        (`discover_music_file`). Passed **72-frame native-4K 3-frame-strip eye audit (Step AH125):**
+                        `34/36 (94%)` real on-ball (`<= 55 px` 4K), `32/36 (89%)` tight (`<= 24 px`), `2/36` no-ball
+                        locks, `32/36 (89%)` `sim_confident` (`66/72 = 91.7%` combined), with `PREFLIGHT_VERDICT PASS`
+                        (`0` issues) across all 6 clips (`c0 99.6%/1f`, `c1–c4 100%/0f`, `c5 99.8%/1f`).
+                     2. **Step AH128 owner watch + Mac read-only diagnostic on `fire4-ah126-qafail/tall.mp4`:** Caught
+                        three defects QA v2.7 missed: (a) `c3` (`01:17`) near-right corner server sits outside the 4K
+                        back-glass camera lens (`VX=1000` already at right edge); (b) `c4` (`01:40`) far-team serve
+                        (`serving_team=0`, `far: []` in tracks) fell back to team-1 near receiver `P2` (`VX=928`) in
+                        both `tallfollow` and circular `check_server_framing`; (c) `fire_trail_3d` hid `sim_blind` arcs,
+                        causing `106` mid-rally fireball on/off dropouts (`visible = 34.6–56.5%`) while QA checked
+                        `continuous_arcs` (`100%`) with zero rendered-dropout check.
+                     3. **Step AH129 (`7d57e03`, PR #670 — in flight on Mac via `#374` `7868910061`):**
+                        - **Owner decision (19 Dec 2026 — Option 1 + tennis-ball size):** `fireball.fire_trail_3d`
+                          defaults to `allow_blind_sim=True` (`0` mid-rally dropouts, smooth `0.72` soft strength on
+                          `sim_blind` vs `1.0` observed / `0.92` tight), and `depth_scale_3d(dist_m, focal_px)` +
+                          `draw_fireball` (`r_head=4.2*sc`, `glow_sig=3.2*sc`, `max_len=85*sc`) match true `6.54 cm`
+                          tennis-ball diameter 1:1.
+                        - **Audio-hit-anchored 3D blind bridges (`ball_3d.py` `SIM_VERSION=13`):** `_bridge_multi_legs`
+                          anchors long blind-gap strike knots to real `points.json` audio `hits_s` + tracked player 3D
+                          positions (`0.000 m` seams, `max_z <= 5.8 m`).
+                        - **Untracked far-serve framing & non-circular QA v2.8 (`tallfollow.py`, `reel_qa.py`):**
+                          Never frames a receiving-team player on serve; untracked far-team serves (`c4`) frame the
+                          full far baseline `[640, 1280]` (`VX in [360, 640]`); QA v2.8 enforces rendered fireball
+                          `visible_pct >= 98%` & `dropout_count == 0`, strict serving-team/far-baseline checks,
+                          sensor-edge pin checks (`c3`), `ball_near <= 150 px`, and `n>=8` discrete `h_allow`.
+                     4. **Next after Step AH129 verification:** Fix `far: []` in `tracks/*.json`, then prove `>= 95%`
+                        first-run reliability with zero parameter changes on 2–3 brand-new unseen 4K matches locally on
+                        Mac (including a tripod-behind-glass match with winning replays for `REPLAY_TRAIL=1`) before
+                        any Modal production deploy.
                    - **Open follow-up from Steps T–U:** `/vol/gallery/faces.json`'s template for the owner matched another
                      player at `0.615` (`0.256` on the true track), causing swapped far-pair guesses; rebuild the owner's
                      gallery template cleanly when approved by the owner.
