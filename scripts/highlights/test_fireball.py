@@ -52,7 +52,7 @@ if HAS_CV2:
     check(d[864, 532] > 0, 'the head pixel must change')
     hx = f[860:869, 528:537].astype(int)
     check(hx.mean() > 200, f'the core is hot (bright): {hx.mean():.0f}')
-    mid = f[880:888, 470:478].astype(int).reshape(-1, 3).mean(axis=0)       # along the tail: red channel above blue
+    mid = f[872:880, 470:478].astype(int).reshape(-1, 3).mean(axis=0)       # along the rising tail: red channel above blue
     check(mid[2] > mid[0] + 40, f'the tail is warm (red over blue): {mid}')
     check(xs.min() > 300 and xs.max() < 700 and ys.min() > 760 and ys.max() < 1000, f'changes stay in a small ROI: x {xs.min()}-{xs.max()} y {ys.min()}-{ys.max()}')
     check(not d[:700].any() and not d[1100:].any() and not d[:, :250].any(), 'nothing changes far from the trail')
