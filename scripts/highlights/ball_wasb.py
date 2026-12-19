@@ -659,9 +659,9 @@ def _run_wasb_2view_stream(
     }
 
 
-def filter_tracknet_blobs(cands_per_frame, max_area=320.0):
-    """Strip gigantic TrackNetV1 clutter blobs (`area > max_area`, e.g. 320-846 px rackets/shirts) while preserving
-    real near-court motion-blurred balls (120-280 px). Pure."""
+def filter_tracknet_blobs(cands_per_frame, max_area=165.0):
+    """Strip oversized TrackNetV1 clutter blobs (`area > max_area`, e.g. 172-846 px false pan targets in AH114)
+    while preserving real near-court motion-blurred balls (up to 165 px). Pure."""
     out = []
     lim = float(max_area)
     for fr in (cands_per_frame or []):
@@ -751,7 +751,7 @@ def filter_flights_by_wasb_support(
         else:
             dropped.append(fl_c)
 
-    # Pass 2 (AH115 bridging-flight rescue): keep a moving TN-only flight (len >= 5, travel >= 55 px)
+    # Pass 2 (AH115 bridging-flight rescue): keep a smooth moving TN-only flight (len >= 5, travel >= 55 px)
     # when it sits cleanly between two WASB-supported flights in time (<= 1.2 s) and space (<= 320 px).
     if dropped and len(kept) >= 2:
         kept_sorted = sorted(kept, key=lambda f: int((f.get('pts') or [[0]])[0][0]))
@@ -764,6 +764,13 @@ def filter_flights_by_wasb_support(
             ys = [float(p[2]) for p in pts]
             trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
             if trv < 55.0:
+                continue
+            max_step = max(
+                (math.hypot(float(pts[k + 1][1]) - float(pts[k][1]), float(pts[k + 1][2]) - float(pts[k][2])) / max(1, int(pts[k + 1][0]) - int(pts[k][0]))
+                 for k in range(len(pts) - 1)),
+                default=0.0,
+            )
+            if max_step > 220.0:
                 continue
             f0_d, f1_d = int(pts[0][0]), int(pts[-1][0])
             p0_d = (float(pts[0][1]), float(pts[0][2]))
@@ -894,10 +901,10 @@ def track_clip_wasb(
             try:
                 tn_doc = json.load(open(tn_raw_p))
                 t1_s, t2_s, t1_l, t2_l = align_raw_candidates_by_time(t0, eff_fps, n_frames, tn_doc)
-                t1_s = filter_tracknet_blobs(t1_s, max_area=320.0)
-                t2_s = filter_tracknet_blobs(t2_s, max_area=320.0)
-                t1_l = filter_tracknet_blobs(t1_l, max_area=320.0)
-                t2_l = filter_tracknet_blobs(t2_l, max_area=320.0)
+                t1_s = filter_tracknet_blobs(t1_s, max_area=165.0)
+                t2_s = filter_tracknet_blobs(t2_s, max_area=165.0)
+                t1_l = filter_tracknet_blobs(t1_l, max_area=165.0)
+                t2_l = filter_tracknet_blobs(t2_l, max_area=165.0)
                 tn_fused_used = True
             except Exception as exc:
                 print(f'ball_wasb {clip_id}: tracknet raw fuse skipped ({exc})', flush=True)

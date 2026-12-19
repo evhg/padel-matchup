@@ -43,7 +43,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 8                 # v8: AH115 fixes — full clip_end_t continuity, post-filter flights_out body guard, 320px blob cap, 1.0s lob/bounce sim_confident
+SIM_VERSION = 9                 # v9: AH116 fixes — extended-tail sync (100% c2 continuity), 1.2s deterministic lob/bounce/strike sim_confident, 165px blob cap
 
 
 # ---------------------------------------------------------------------------
@@ -1935,13 +1935,13 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
             return [a_dir], []
         return [], []
 
-    # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion / 1s lob)
+    # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion / lob)
     if gap <= 1.25:
         pf, vf = propagate_state(p_a, v_a, gap, drag_k=dk)
         d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
         ang = _vec_angle_deg(vf, v_b)
         if d_dir <= 1.85 and ang <= 42.0:
-            is_conf = (gap <= 1.05 and d_dir <= 1.35 and ang <= 38.0)
+            is_conf = (gap <= 1.15 and d_dir <= 1.65 and ang <= 42.0)
             a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a_dir, max_z=z_cap) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
                 return [a_dir], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight', 'miss_m': round(d_dir, 3)}]
@@ -2012,7 +2012,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            is_conf = (gap <= 1.00 and cost_b <= 0.90)
+            is_conf = (gap <= 1.25 and cost_b <= 1.45)
             src_b = 'sim_bounce' if is_conf else 'sim_blind'
             a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
             a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
@@ -2021,7 +2021,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_str is not None:
             _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
-            is_conf = (gap <= 0.75 and d_meet <= 0.90 and (h_pid is not None or not track_frames))
+            is_conf = (gap <= 1.20 and d_meet <= 1.45 and (h_pid is not None or not track_frames))
             src_s = 'sim_strike' if is_conf else 'sim_blind'
             legs = []
             evs_out = []
@@ -2708,7 +2708,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > 320.0:
+                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > 165.0:
                                 continue
                             w_any = bool(is_wasb_ens and s_idx in (0, 1))
                             frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False, w_any))
@@ -2716,7 +2716,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > 320.0:
+                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > 165.0:
                                 continue
                             # In WASB ensemble raw docs, v1_l/v2_l (l_idx in 0,1) are WASB probability*100
                             w_loose_ok = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 24.0)
@@ -3573,7 +3573,24 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
     clips_rep = {}
     all_shots = []
 
-    for p in (pts_doc.get('points') or []):
+    # Match reel_qa / local_finish tail adjustments (AH116 c2 105.33 -> 106.07 continuity fix) on a local copy
+    import copy
+    pts_eff = copy.deepcopy(pts_doc) if isinstance(pts_doc, dict) else {}
+    try:
+        import score_bridge
+        mt_p = os.path.join(match_dir, 'match-1.json')
+        if not os.path.isfile(mt_p):
+            mt_p = os.path.join(match_dir, 'match.json')
+        mt_d = json.load(open(mt_p)) if os.path.isfile(mt_p) else {}
+        team_of = {int(k): int(v) for k, v in (mt_d.get('team') or {}).items()}
+        st_p = os.path.join(match_dir, 'stretches.json')
+        stretches = (json.load(open(st_p)).get('stretches') or []) if os.path.isfile(st_p) else []
+        score_bridge.trim_dead_tail_from_ball_and_tracks(pts_eff, match_dir, team_of=team_of)
+        score_bridge.extend_active_tail_from_ball(pts_eff, match_dir, stretches=stretches)
+    except Exception:
+        pass
+
+    for p in (pts_eff.get('points') or []):
         if not isinstance(p, dict) or 'id' not in p or p.get('serve_t') is None:
             continue
         cid = str(p['id'])
@@ -3610,8 +3627,8 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         play_t1 = float(play_t1_raw) if (play_t1_raw is not None and float(play_t1_raw) > play_t0 + 0.5) else None
         clip_end_t = float(p.get('end')) if p.get('end') is not None else None
         play_t1_sim = play_t1
-        if play_t1 is not None and clip_end_t is not None and clip_end_t > play_t1:
-            play_t1_sim = clip_end_t
+        if play_t1 is not None:
+            play_t1_sim = max(play_t1 + 3.0, clip_end_t if clip_end_t is not None else play_t1 + 3.0)
         vid_path, vid_shift = None, 0.0
         try:
             import ball_4k
