@@ -1745,10 +1745,10 @@ def _flatten_short_reversals(
             break
 
     # Pass 2 (920px only): if dizzy burst (mr3 > 2) or rev/s > 0.43 still remains, flatten the shallowest
-    # back-and-forth reversal leg (<= 135 px) by clamping its peak toward its neighbor shoulder (ball-safe!)
+    # back-and-forth reversal leg by clamping its peak toward its neighbor shoulder (ball-safe!)
     if vw >= 880.0:
-        for _it in range(6):
-            _mp, rps, mr3, bspans, _moff, _nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
+        for _it in range(8):
+            _mp, rps, mr3, bspans, _moff, nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
             if mr3 <= 2 and rps <= 0.43:
                 break
             if len(rfs) < 2:
@@ -1761,17 +1761,17 @@ def _flatten_short_reversals(
                 rc = rfs[idx_l + 1] if idx_l + 1 < len(rfs) else hi - 1
                 amp_l = min(abs(float(arr[rb]) - float(arr[ra])), abs(float(arr[rc]) - float(arr[rb])))
                 in_b = any(ba <= rb <= bb for ba, bb in bspans)
-                if amp_l <= 220.0:
-                    legs.append((0 if in_b else 1, amp_l, ra, rb, rc))
+                amp_cap = 340.0 if in_b else 220.0
+                if amp_l <= amp_cap:
+                    legs.append((0 if in_b else 1, amp_l, ra, rb, rc, in_b))
             legs.sort()
             improved = False
-            for _pri, _amp, ra, rb, rc in legs:
+            for _pri, _amp, ra, rb, rc, in_b in legs:
                 # Flatten whichever side of the turning point rb has the smaller swing (removing rb + its mate!)
                 d_left = abs(float(arr[rb]) - float(arr[ra]))
                 d_right = abs(float(arr[rc]) - float(arr[rb]))
                 if d_left <= d_right:
                     s_a = max(lk, ra - 2)
-                    # Extend past rb until arr crosses arr[s_a] toward arr[rc]
                     s_b = rc
                     for q in range(rb, rc + 1):
                         if (arr[q] - arr[s_a]) * (arr[rc] - arr[rb]) >= 0.0:
@@ -1787,17 +1787,78 @@ def _flatten_short_reversals(
                 if s_b <= s_a + 1:
                     continue
                 cand = np.linspace(float(arr[s_a]), float(arr[s_b]), s_b - s_a + 1)
-                if not _safe_span(s_a, s_b, cand):
+                br_use = in_r if in_b else safe_r
+                if not _safe_span(s_a, s_b, cand, ball_r=br_use):
                     continue
                 test_arr = arr.copy()
                 test_arr[s_a:s_b + 1] = cand
                 _mp2, rps2, mr32, _bs2, moff2, nos2, _rf2 = _measure_pan_metrics(test_arr, b_clean, lk, fps=fps_f, end_k=hi)
                 opp2 = opposite_dir_rate(test_arr - 0.5 * float(vw), b_clean, lock=lk)
-                if moff2 <= 167.5 and nos2 == 0 and opp2 <= 0.095 and (mr32, round(rps2, 4)) < (mr3, round(rps, 4)):
+                if moff2 <= 167.5 and nos2 <= nos and opp2 <= 0.095 and (mr32, round(rps2, 4)) < (mr3, round(rps, 4)):
                     arr = test_arr
                     improved = True
                     break
             if not improved:
+                break
+
+        # Pass 3 (ball-safe overshoot dampener): pull back any reversal peak that overshoots the ball > 110 px
+        # (e.g. AH116 c1 f=88 in 146 px, out -190 px) while preserving 100% ball/server/hitter containment!
+        for _it_os in range(6):
+            _mp, _rps, mr3, _bs, _moff, nos, rfs = _measure_pan_metrics(arr, b_clean, lk, fps=fps_f, end_k=hi)
+            if nos == 0 or not rfs:
+                break
+            fixed_os = False
+            os_win = max(6, int(round(0.45 * fps_f)))
+            for idx_r, rf in enumerate(rfs):
+                a0 = max(lk, rf - os_win)
+                a1 = min(hi - 1, rf + os_win)
+                sw_in = float(arr[rf]) - float(arr[a0])
+                sw_out = float(arr[a1]) - float(arr[rf])
+                if not (sw_in * sw_out < 0.0 and min(abs(sw_in), abs(sw_out)) >= 120.0):
+                    continue
+                b_near = [float(b_clean[q]) for q in range(max(lk, rf - 4), min(hi, rf + 5)) if not np.isnan(b_clean[q])]
+                is_os = False
+                tgt_val = 0.5 * (float(arr[a0]) + float(arr[a1]))
+                if b_near:
+                    bm = float(np.median(b_near))
+                    crf = float(arr[rf])
+                    if sw_in > 0.0 and crf - bm > 110.0:
+                        is_os = True
+                        tgt_val = min(crf, bm + 85.0)
+                    elif sw_in < 0.0 and bm - crf > 110.0:
+                        is_os = True
+                        tgt_val = max(crf, bm - 85.0)
+                elif min(abs(sw_in), abs(sw_out)) >= 170.0:
+                    is_os = True
+                    tgt_val = float(arr[rf]) - (0.45 * sw_in)
+                if not is_os:
+                    continue
+                ra = rfs[idx_r - 1] if idx_r > 0 else max(lk, rf - int(round(0.8 * fps_f)))
+                rc = rfs[idx_r + 1] if idx_r + 1 < len(rfs) else min(hi - 1, rf + int(round(0.8 * fps_f)))
+                s_a = max(lk, max(ra, rf - int(round(0.65 * fps_f))))
+                s_b = min(hi - 1, min(rc, rf + int(round(0.65 * fps_f))))
+                if s_b <= s_a + 2:
+                    continue
+                # Try clamping peak toward tgt_val (softly first, then stronger)
+                for frac in (0.65, 0.85, 1.0):
+                    pk_new = float(arr[rf]) + frac * (tgt_val - float(arr[rf]))
+                    cand = arr[s_a:s_b + 1].copy()
+                    if sw_in > 0.0:
+                        cand = np.minimum(cand, pk_new)
+                    else:
+                        cand = np.maximum(cand, pk_new)
+                    if not _safe_span(s_a, s_b, cand, ball_r=in_r):
+                        continue
+                    test_arr = arr.copy()
+                    test_arr[s_a:s_b + 1] = cand
+                    _mp2, _rps2, mr32, _bs2, moff2, nos2, _rf2 = _measure_pan_metrics(test_arr, b_clean, lk, fps=fps_f, end_k=hi)
+                    if nos2 < nos and mr32 <= max(2, mr3) and moff2 <= 167.5:
+                        arr = test_arr
+                        fixed_os = True
+                        break
+                if fixed_os:
+                    break
+            if not fixed_os:
                 break
 
     return np.clip(arr, lo_c, hi_c)
