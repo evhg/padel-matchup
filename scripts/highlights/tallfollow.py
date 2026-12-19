@@ -601,14 +601,22 @@ def _ease_pan(
         r = (int(ka) + int(kb) + 1) // 2
         dwell.extend(range(max(nfix, r - EASE_TURN_DWELL // 2), min(m - 1, r - EASE_TURN_DWELL // 2 + EASE_TURN_DWELL)))
     t_one = t_up ^ t_dn
-    lo2[t_one] = np.where(t_up[t_one], 0.0, -acc)
-    hi2[t_one] = np.where(t_dn[t_one], 0.0, acc)
+    lo2[t_one & t_up & ~dn] = 0.0
+    hi2[t_one & t_dn & ~up] = 0.0
     lo2[t_up & t_dn] = -acc
     hi2[t_up & t_dn] = acc
+    def _pad(arr):
+        a = np.asarray(arr, float)[s0:s0 + m] if arr is not None else np.full(m, np.nan)
+        return np.concatenate([a, np.full(m - len(a), np.nan)]) if len(a) < m else a
+
+    b_cl = _pad(ball if ball_clean is None else ball_clean)
     if dwell and vw >= 880.0:
         dw = np.array(sorted(set(dwell)), int)
-        lo1[dw] = np.maximum(lo1[dw], -EASE_TURN_PXF)
-        hi1[dw] = np.minimum(hi1[dw], EASE_TURN_PXF)
+        edge_r = 0.5 * float(vw) - 40.0
+        for dj in dw:
+            lim_d = 3.6 if (not np.isnan(b_cl[dj]) and abs(float(b_cl[dj]) - float(x0[dj])) > edge_r) else EASE_TURN_PXF
+            lo1[dj] = max(lo1[dj], -lim_d)
+            hi1[dj] = min(hi1[dj], lim_d)
 
     # Position box: the still hold, the frame edges
     lo0 = np.full(m, lo_c)
@@ -616,10 +624,6 @@ def _ease_pan(
     if nfix:
         lo0[:nfix] = hold
         hi0[:nfix] = hold
-
-    def _pad(arr):
-        a = np.asarray(arr, float)[s0:s0 + m] if arr is not None else np.full(m, np.nan)
-        return np.concatenate([a, np.full(m - len(a), np.nan)]) if len(a) < m else a
 
     # 3-frame ball direction (reel_qa opposite-direction rule): never against the ball more than the plan
     b_dir = _pad(ball)
@@ -645,7 +649,6 @@ def _ease_pan(
     hi3 = np.array(hi3, float)
 
     # Soft corridor: ball margin, live server box, 78% hitter box (each widened to hold the plan itself)
-    b_cl = _pad(ball if ball_clean is None else ball_clean)
     off = max(60.0, 0.5 * vw - EASE_MARGIN)
     ci = []
     loC = []
@@ -1696,8 +1699,14 @@ def _flatten_short_reversals(
                 return False
             orig_k = float(arr[k])
             bk = float(b_clean[k])
-            if not np.isnan(bk) and abs(bk - v) > ball_r and abs(bk - orig_k) <= ball_r:
-                return False
+            if not np.isnan(bk):
+                half_v = float(vw) * 0.5
+                do_k = abs(bk - orig_k)
+                dv_k = abs(bk - v)
+                if dv_k > ball_r and do_k <= ball_r:
+                    return False
+                if dv_k > half_v and do_k <= half_v:
+                    return False
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
                 v_viol = max(0.0, slo - v, v - shi)
@@ -1913,7 +1922,7 @@ def _corridor_taut_pan(
         for q in range(max(lk, int(hf) - lead_frames), min(n, int(hf) + hit_pad + 1)):
             hitter_lead.add(q)
         for q in range(max(lk, int(hf) - hit_pad), min(n, int(hf) + hit_pad + 1)):
-            is_core = abs(q - int(hf)) <= 1
+            is_core = (q == int(hf))
             if q in hitter_bounds:
                 p_lo, p_hi, p_lo78, p_hi78, p_bl, p_co = hitter_bounds[q]
                 ilo, ihi = max(p_lo, req_lo), min(p_hi, req_hi)
@@ -1993,7 +2002,7 @@ def _corridor_taut_pan(
                     ilo2, ihi2 = max(b_lo_f, hlo78), min(b_hi_f, hhi78)
                     if ilo2 <= ihi2:
                         lo_h[j], hi_h[j] = ilo2, ihi2
-                    elif is_bl or (vw >= 880.0 and _is_co):
+                    elif _is_co and (is_bl or vw >= 880.0):
                         lo_h[j], hi_h[j] = hlo78, hhi78
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
@@ -2186,6 +2195,9 @@ def _corridor_taut_pan(
     moff_w = 18.0 if vw >= 880.0 else 0.08
     opp_w = 60.0 if vw >= 880.0 else 25.0
 
+    n_h_checked = sum(1 for hf, *_ in (hitter_anchors or []) if lk <= int(hf) < active_end)
+    h_allow = int(math.floor(n_h_checked * 0.12)) if vw >= 880.0 else 0
+
     def _score_cand(arr_c):
         mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f, end_k=active_end)
         biv, mo_str, c60 = _containment_stats(arr_c)
@@ -2195,14 +2207,15 @@ def _corridor_taut_pan(
         biv_floor = 0.982 if vw >= 880.0 else 0.955
         biv_w = 420.0 if vw >= 880.0 else 220.0
         mo_cap = 3 if vw >= 880.0 else 12
-        mo_w = 85.0 if vw >= 880.0 else 55.0
-        hm_w = 320.0 if vw >= 880.0 else 110.0
+        mo_w = 260.0 if vw >= 880.0 else 55.0
+        hm_excess = max(0, h_miss - h_allow)
+        hm_w = 360.0 if vw >= 880.0 else 110.0
         hc_w = 480.0 if vw >= 880.0 else 0.0
         hard_v = (
             (biv_w * max(0.0, biv_floor - biv))
             + (250.0 * max(0.0, c60_floor - c60))
             + (180.0 * h_bl)
-            + (hm_w * h_miss)
+            + (hm_w * hm_excess)
             + (hc_w * max(0, h_consec - 1))
             + (140.0 * n_os)
             + (mo_w * max(0, mo_str - mo_cap))
@@ -2215,6 +2228,7 @@ def _corridor_taut_pan(
         # Tier 2: soft cinema polish headroom (only breaks ties once hard QA bars are green!)
         soft_v = (
             (5.0 * max(0.0, c60_tgt - c60))
+            + (22.0 * min(h_miss, h_allow))
             + (8.0 * max(0, mo_str - 2))
             + (12.0 * max(0.0, opp_r - 0.075))
             + (12.0 * max(0.0, rps - 0.40))
@@ -2275,10 +2289,11 @@ def _corridor_taut_pan(
             m80_c = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_calm[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
             min_biv_ok = min(0.982, base_biv) if vw >= 880.0 else 0.95
             max_mo_ok = max(3, base_mo) if vw >= 880.0 else max(2, base_mo)
+            max_hm_ok = max(h_allow, base_hm) if (vw >= 880.0 and base_mo > 3 and st_c[8] <= 3) else base_hm
             ok_calm = (
                 m80_c >= 0.87 and st_c[7] >= min_biv_ok and st_c[8] <= max_mo_ok
                 and st_c[9] >= min(c60_floor, base_c60)
-                and st_c[11] <= base_hm and st_c[12] <= base_hbl
+                and st_c[11] <= max_hm_ok and st_c[12] <= base_hbl
                 and (key_c < best_key or (vw < 880.0 and st_c[0] < mp - 0.04 and st_c[2] <= max(2, mr3) and st_c[1] <= max(0.43, rps)))
             )
             if ok_calm:
@@ -2360,7 +2375,18 @@ def _corridor_taut_pan(
                 if mr3 <= 2 and rps <= 0.42 and n_os == 0 and mp <= 4.75 and moff <= moff_hard:
                     break
 
-    return best_c, hb_soft
+    hb_ease = {}
+    for k, (hlo78, hhi78) in hb_soft.items():
+        bk_e = float(b_corr[k]) if 0 <= k < n else float('nan')
+        if (k in hb_core) or np.isnan(bk_e):
+            hb_ease[k] = (hlo78, hhi78)
+        else:
+            b_lo_e = max(lo_c, bk_e - full_ball_off)
+            b_hi_e = min(hi_c, bk_e + full_ball_off)
+            if max(b_lo_e, hlo78) <= min(b_hi_e, hhi78):
+                hb_ease[k] = (hlo78, hhi78)
+
+    return best_c, hb_ease
 
 
 def _brake_opposite(
@@ -2524,7 +2550,7 @@ def _brake_opposite(
             step = 0.0
 
         nxt_c = max(lo_c, min(hi_c, cur + step))
-        # Gentle active hitter guard (full-crop ball-compatible, blind gaps, or 920px core hit frames [hf-1..hf+1])
+        # Gentle active hitter guard (full-crop ball-compatible, blind gaps, or 920px exact hit frame k==hf)
         if hitter_bounds is not None and k in hitter_bounds:
             hlo, hhi = hitter_bounds[k]
             is_core_k = bool(hitter_core is not None and k in hitter_core)
@@ -2532,7 +2558,7 @@ def _brake_opposite(
             if (
                 (not has_bk)
                 or (abs(bk - cl_h) <= 0.5 * float(vw) - 6.0)
-                or (vw >= 880.0 and (is_core_k or abs(bk - 0.5 * (hlo + hhi)) > 550.0))
+                or (vw >= 880.0 and is_core_k)
             ):
                 if abs(cl_h - cur) <= ms_k:
                     nxt_c = cl_h

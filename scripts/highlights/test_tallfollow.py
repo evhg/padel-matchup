@@ -777,6 +777,25 @@ for nm_e, w_e, lk_e in (('AH52 whip', w_w, 30), ('AH53 c4 serve', w_c4, 36)):
     check(jump_e <= 2.5 and float(np.ptp(w_e[:lk_e])) == 0.0,
           f'{nm_e} window must ease every corner (<= 2.5 px/f^2) and hold still before serve: jump={jump_e:.2f}')
 
+# 17. AH122 c5 f=384..393 repro: ball reappearing off-left 1 frame after a right-side hit must keep out_streak <= 3 with 0 jolts / 0 twitches
+n_c5r = 460
+b_c5r = np.full(n_c5r, np.nan)
+b_c5r[30:376] = 980.0
+for _i_c5, _bx_c5 in enumerate([466.1, 484.3, 503.4, 523.6, 544.8, 567.2, 591.0, 616.0, 642.2, 670.0, 700.0]):
+    b_c5r[385 + _i_c5] = _bx_c5
+b_c5r[396:450] = np.linspace(730.0, 1650.0, 54)
+ha_c5r = [(384, 1390.0, 1280.0, 1500.0, False), (401, 1500.0, 1400.0, 1600.0, False), (415, 1808.0, 1696.0, 1920.0, False)]
+want_c5r = np.full(n_c5r, 980.0)
+f_c5r, pg_c5r = tf._fuse_ball_players_ex(b_c5r, want_c5r, fps=30.0, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=36)
+m_c5r, hb_c5r = tf._corridor_taut_pan(b_c5r, f_c5r, want_c5r, pg_c5r, ha_c5r, {}, 36, 980.0, 920.0, 14.8, fps=30.0, dead_frame=445)
+e_c5r = tf._ease_pan(m_c5r, lock=36, fps=30.0, ball=b_c5r, ball_clean=b_c5r, view=920.0, srv_box_bounds={}, hitter_bounds=hb_c5r)
+vx_c5r = [float(x) - 460.0 for x in e_c5r]
+bl_c5r = [None if np.isnan(x) else float(x) for x in b_c5r]
+cnt_c5r = rq.check_ball_containment(vx_c5r, bl_c5r, 36, 445, fps=30.0, view=920.0)
+sm_c5r = rq.check_pan_smoothness(vx_c5r, bl_c5r, 36, 445, fps=30.0, view=920.0)
+check(cnt_c5r['ok'] and cnt_c5r['max_out_streak'] <= 3 and sm_c5r['ok'] and sm_c5r['jolt_frames'] == 0 and not sm_c5r['twitches'],
+      f'AH122 c5 f=384-393 must pass containment (<=3f) and smoothness: cnt={cnt_c5r} sm={sm_c5r}')
+
 print('ok', CHECKS, 'checks')
 
 
