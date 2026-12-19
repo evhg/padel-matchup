@@ -2000,7 +2000,14 @@ def _corridor_taut_pan(
                 if ilo <= ihi:
                     lo_h[j], hi_h[j] = ilo, ihi
                 else:
-                    lo_h[j], hi_h[j] = slo, shi
+                    # Try full-view ball containment (14 px edge) + server box before abandoning the ball!
+                    b_lo_f = max(lo_c, bk - full_ball_off) if not np.isnan(bk) else lo_c
+                    b_hi_f = min(hi_c, bk + full_ball_off) if not np.isnan(bk) else hi_c
+                    ilo2, ihi2 = max(b_lo_f, slo), min(b_hi_f, shi)
+                    if ilo2 <= ihi2:
+                        lo_h[j], hi_h[j] = ilo2, ihi2
+                    else:
+                        lo_h[j], hi_h[j] = slo, shi
         return lo_h, hi_h
 
     lo_hard_base, hi_hard_base = _build_hard_bounds(hard_ball_off)
@@ -2176,13 +2183,17 @@ def _corridor_taut_pan(
         opp_r = opposite_dir_rate((arr_c - 0.5 * float(vw))[:active_end], b_corr[:active_end], lock=lk)
         h_miss, h_bl = _hitter_misses(arr_c)
         # Tier 1: hard QA bar violations ALWAYS dominate soft polish preferences
+        biv_floor = 0.982 if vw >= 880.0 else 0.955
+        biv_w = 420.0 if vw >= 880.0 else 220.0
+        mo_cap = 3 if vw >= 880.0 else 12
+        mo_w = 85.0 if vw >= 880.0 else 55.0
         hard_v = (
-            (220.0 * max(0.0, 0.955 - biv))
+            (biv_w * max(0.0, biv_floor - biv))
             + (250.0 * max(0.0, c60_floor - c60))
             + (180.0 * h_bl)
             + (110.0 * h_miss)
             + (140.0 * n_os)
-            + (55.0 * max(0, mo_str - 12))
+            + (mo_w * max(0, mo_str - mo_cap))
             + (opp_w * max(0.0, opp_r - 0.095))
             + (110.0 * max(0, mr3 - 2))
             + (180.0 * max(0.0, rps - 0.44))
@@ -2221,35 +2232,39 @@ def _corridor_taut_pan(
             best_rad = rad
         mp, rps, mr3, _bs, moff, n_os, _rf, biv, mo_str, c60, opp_r, h_miss, h_bl = stats
         if (
-            biv >= 0.96 and c60 >= c60_tgt and mo_str <= 2 and opp_r <= 0.08
+            biv >= (0.985 if vw >= 880.0 else 0.96) and c60 >= c60_tgt and mo_str <= 2 and opp_r <= 0.08
             and mr3 <= 2 and rps <= 0.42 and mp <= 3.85 and moff <= moff_soft
             and n_os == 0 and h_miss == 0 and h_bl == 0
         ):
             break
 
-    # Calm-speed + corridor-margin sweep when mean speed > 4.25 (or reversals/overshoots on 920px clips)
+    # Calm-speed + corridor-margin sweep when mean speed > 4.25 (or reversals/overshoots/ball-out on 920px clips)
     mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = best_stats
-    if (vw >= 880.0 and (mp > 4.25 or mr3 > 2 or rps > 0.42 or n_os > 0)) or (vw < 880.0 and mp > 3.95):
+    if (vw >= 880.0 and (mp > 4.25 or mr3 > 2 or rps > 0.42 or n_os > 0 or base_biv < 0.98 or base_mo > 3)) or (vw < 880.0 and mp > 3.95):
         if vw >= 880.0:
             sweep_cfgs = [
                 (ms, 70.0, True), (ms, 56.0, True),
                 (10.5, 82.0, False), (8.2, 82.0, False), (7.0, 82.0, False),
                 (10.5, 64.0, True), (8.2, 64.0, True), (6.8, 68.0, True), (6.8, 52.0, True),
             ]
+            if base_biv < 0.98 or base_mo > 3:
+                sweep_cfgs = [(ms, 82.0, False), (ms, 95.0, False), (ms, 110.0, False)] + sweep_cfgs
             if mr3 > 2 or rps > 0.43:
                 sweep_cfgs.extend([(ms, 40.0, True), (ms, 28.0, True), (8.2, 36.0, True)])
         else:
             sweep_cfgs = [(ms, 74.0, True), (ms, 64.0, True), (ms, 54.0, True)]
         for ms_try, calm_m, widen_rad in sweep_cfgs:
-            calm_off = max(hard_ball_off, float(vw) * 0.5 - calm_m)
+            calm_off = max(hard_ball_off, float(vw) * 0.5 - calm_m) if calm_m <= 82.0 else max(60.0, float(vw) * 0.5 - calm_m)
             lo_h_c, hi_h_c = _build_hard_bounds(calm_off)
             rad_c = max(best_rad, calm_off) if (widen_rad and (mp > 3.95 or mr3 > 2 or rps > 0.42)) else min(best_rad, calm_off)
             c_calm = _solve_and_brake([rad_c] * sub_n, lo_h_c, hi_h_c, brake_margin=calm_m, ms_plan_arg=ms_try)
             key_c, _vc, st_c = _score_cand(c_calm)
             obs_m = [k for k in range(lk, active_end) if not np.isnan(b_med[k])]
             m80_c = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_calm[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
+            min_biv_ok = min(0.982, base_biv) if vw >= 880.0 else 0.95
+            max_mo_ok = max(3, base_mo) if vw >= 880.0 else max(2, base_mo)
             ok_calm = (
-                m80_c >= 0.87 and st_c[7] >= 0.95 and st_c[8] <= max(2, base_mo)
+                m80_c >= 0.87 and st_c[7] >= min_biv_ok and st_c[8] <= max_mo_ok
                 and st_c[9] >= min(c60_floor, base_c60)
                 and st_c[11] <= base_hm and st_c[12] <= base_hbl
                 and (key_c < best_key or (vw < 880.0 and st_c[0] < mp - 0.04 and st_c[2] <= max(2, mr3) and st_c[1] <= max(0.43, rps)))
@@ -2260,7 +2275,10 @@ def _corridor_taut_pan(
                 best_stats = st_c
                 best_rad = rad_c
                 mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = st_c
-                if mp <= (4.35 if vw >= 880.0 else 3.92) and mr3 <= 2 and rps <= 0.42 and n_os == 0 and moff <= moff_hard:
+                if (
+                    mp <= (4.35 if vw >= 880.0 else 3.92) and mr3 <= 2 and rps <= 0.42
+                    and n_os == 0 and moff <= moff_hard and (vw < 880.0 or (base_biv >= 0.982 and base_mo <= 3))
+                ):
                     break
 
     # Localized burst & tightest-reversal-pair relaxation starting from `best_rad` (keeps clip-wide moff tight!)

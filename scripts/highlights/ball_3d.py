@@ -43,7 +43,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 9                 # v9: AH116 fixes — extended-tail sync (100% c2 continuity), 1.2s deterministic lob/bounce/strike sim_confident, 165px blob cap
+SIM_VERSION = 10                # v10: AH117 fixes — fresh-ball4k tail sync (c2 100% cont/real), tight sim_bounce/sim_strike + 22 km/h speed floor
 
 
 # ---------------------------------------------------------------------------
@@ -1941,9 +1941,12 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
         d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
         ang = _vec_angle_deg(vf, v_b)
         if d_dir <= 1.85 and ang <= 42.0:
-            is_conf = (gap <= 1.15 and d_dir <= 1.65 and ang <= 42.0)
+            is_conf = (gap <= 1.00 and d_dir <= 1.25 and ang <= 38.0)
             a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a_dir, max_z=z_cap) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
+                if is_conf and float(a_dir.get('speed_kmh') or 0.0) < 18.0:
+                    a_dir['sim_confident'] = False
+                    a_dir['source'] = 'sim_blind'
                 return [a_dir], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight', 'miss_m': round(d_dir, 3)}]
 
     # Hypothesis 2 & 3: Search meeting point `t_m` for floor/glass bounce OR tracked player strike!
@@ -2012,16 +2015,27 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            is_conf = (gap <= 1.25 and cost_b <= 1.45)
+            # AH117 audit: require tight 3D bounce closure (gap <= 0.70s, cost_b <= 0.55m) AND active speed (>= 22 km/h)
+            is_conf = (gap <= 0.70 and cost_b <= 0.55)
             src_b = 'sim_bounce' if is_conf else 'sim_blind'
             a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
             a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a1, max_z=z_cap) and _sim_arc_valid(a2, max_z=z_cap):
+                if is_conf and (
+                    float(a1.get('speed_kmh') or 0.0) < 22.0
+                    or float(a2.get('speed_kmh') or 0.0) < 22.0
+                    or float(a1.get('speed_kmh') or 0.0) > 165.0
+                    or float(a2.get('speed_kmh') or 0.0) > 165.0
+                ):
+                    for ax in (a1, a2):
+                        ax['sim_confident'] = False
+                        ax['source'] = 'sim_blind'
                 return [a1, a2], [{'t': round(t_m, 4), 'kind': f'sim_{kind}', 'pos': [round(x, 3) for x in pm], 'miss_m': round(cost_b, 3)}]
 
         if best_str is not None:
             _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
-            is_conf = (gap <= 1.20 and d_meet <= 1.45 and (h_pid is not None or not track_frames))
+            # AH117 audit: tighten confident strike to <= 0.85s, d_meet <= 0.75m, active speed >= 22 km/h on all legs
+            is_conf = (gap <= 0.85 and d_meet <= 0.75 and (h_pid is not None or not track_frames))
             src_s = 'sim_strike' if is_conf else 'sim_blind'
             legs = []
             evs_out = []
@@ -2039,8 +2053,16 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
                     legs.append(l1)
             l2 = _make_sim_arc(t_m, t_b, p_hit, p_b, src_s, drag_k=dk, hitter=h_pid, sim_confident=is_conf)
             if legs and l2 is not None and all(_sim_arc_valid(lg, max_sp=168.0, max_z=z_cap) for lg in legs + [l2]):
+                all_legs = legs + [l2]
+                if is_conf and any(
+                    float(lg.get('speed_kmh') or 0.0) < 22.0 or float(lg.get('speed_kmh') or 0.0) > 165.0
+                    for lg in all_legs
+                ):
+                    for lg in all_legs:
+                        lg['sim_confident'] = False
+                        lg['source'] = 'sim_blind'
                 evs_out.append({'t': round(t_m, 4), 'kind': 'sim_strike', 'pos': [round(x, 3) for x in p_hit], 'hitter': h_pid, 'miss_m': round(d_meet, 3)})
-                return legs + [l2], evs_out
+                return all_legs, evs_out
 
     if gap > MAX_SIM_LEG_S:
         return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
@@ -2051,7 +2073,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
     d2d_fb = math.hypot(uv_b_fb[0] - uv_a_fb[0], uv_b_fb[1] - uv_a_fb[1]) if (uv_a_fb and uv_b_fb) else 999.0
     a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_blind', drag_k=dk, sim_confident=False)
     if _sim_arc_valid(a_fb, max_sp=175.0, max_z=z_cap):
-        if gap <= 0.25 and d2d_fb <= 120.0 and float(a_fb.get('speed_kmh') or 999.0) <= 145.0:
+        if gap <= 0.25 and d2d_fb <= 120.0 and 18.0 <= float(a_fb.get('speed_kmh') or 0.0) <= 145.0:
             a_fb['source'] = 'sim_flight'
             a_fb['sim_confident'] = True
         return [a_fb], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
@@ -2113,7 +2135,7 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
         if not _in_court_bounds((nx, ny, nz), margin_xy=0.9, z_lo=-0.1, z_hi=MAX_SIM_LOB_Z_M):
             if t_next - seg_t0 > 0.01:
                 sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
-                conf_t = (bounces <= 1 and (t_next - t_cur) <= 0.55)
+                conf_t = (bounces == 0 and (t_next - t_cur) <= 0.45 and 22.0 <= sp <= 165.0)
                 arcs_out.append({
                     't0': round(seg_t0, 4), 't1': round(t_next, 4),
                     'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
@@ -2128,7 +2150,7 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
             bounces += 1
             if t_next - seg_t0 > 0.005:
                 sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
-                conf_t = (bounces <= 1 and (t_next - t_cur) <= 0.55)
+                conf_t = (bounces == 1 and (t_next - t_cur) <= 0.45 and 22.0 <= sp <= 165.0)
                 arcs_out.append({
                     't0': round(seg_t0, 4), 't1': round(t_next, 4),
                     'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
@@ -2148,7 +2170,7 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
     else:
         if t_end - seg_t0 > 0.005:
             sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
-            conf_t = (bounces <= 1 and (t_end - t_cur) <= 0.55)
+            conf_t = (bounces == 0 and (t_end - t_cur) <= 0.45 and 22.0 <= sp <= 165.0)
             arcs_out.append({
                 't0': round(seg_t0, 4), 't1': round(t_end, 4),
                 'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
@@ -3573,10 +3595,13 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
     clips_rep = {}
     all_shots = []
 
-    # Match reel_qa / local_finish tail adjustments (AH116 c2 105.33 -> 106.07 continuity fix) on a local copy
+    # Match reel_qa / local_finish tail adjustments (AH117 c2 105.33 -> 106.07 fix) using fresh ball4k (never stale ball3d!)
     import copy
     pts_eff = copy.deepcopy(pts_doc) if isinstance(pts_doc, dict) else {}
     try:
+        here_dir = os.path.dirname(os.path.abspath(__file__))
+        if here_dir not in sys.path:
+            sys.path.insert(0, here_dir)
         import score_bridge
         mt_p = os.path.join(match_dir, 'match-1.json')
         if not os.path.isfile(mt_p):
@@ -3585,10 +3610,10 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         team_of = {int(k): int(v) for k, v in (mt_d.get('team') or {}).items()}
         st_p = os.path.join(match_dir, 'stretches.json')
         stretches = (json.load(open(st_p)).get('stretches') or []) if os.path.isfile(st_p) else []
-        score_bridge.trim_dead_tail_from_ball_and_tracks(pts_eff, match_dir, team_of=team_of)
-        score_bridge.extend_active_tail_from_ball(pts_eff, match_dir, stretches=stretches)
-    except Exception:
-        pass
+        score_bridge.trim_dead_tail_from_ball_and_tracks(pts_eff, match_dir, team_of=team_of, prefer_ball3d=False)
+        score_bridge.extend_active_tail_from_ball(pts_eff, match_dir, stretches=stretches, prefer_ball3d=False)
+    except Exception as _tail_exc:
+        print(f"ball_3d tail-sync warning: {_tail_exc}", flush=True)
 
     for p in (pts_eff.get('points') or []):
         if not isinstance(p, dict) or 'id' not in p or p.get('serve_t') is None:
