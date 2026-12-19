@@ -1465,24 +1465,26 @@ def check_fireball_3d_track(
     play_t1=None,
     fps=60.0,
     min_continuity_pct=98.0,
-    min_real_pct=45.0,
-    min_confident_pct=68.0,
+    min_real_pct=32.0,
+    min_confident_pct=38.0,
     max_step_px=195.0,
     max_seam_m=0.05,
     max_sim_z_m=6.2,
-    max_reproj_median_px=6.5,
+    max_reproj_median_px=5.5,
 ):
-    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & confidence for FIRE_BALL=1 (QA v2.5).
+    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & confidence for FIRE_BALL=1 (QA v2.6).
 
     Ensures the simulated + observed 3D trajectory has:
       - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
-      - >= 45% real visual observations (`observed + guided_tracknet + guided_4k`),
-      - >= 68% confident coverage (`real + tight deterministic sim_confident bridges`, never blind guessing),
+      - >= 32% per-clip real visual observations (match-wide mean >= 38%),
+      - >= 38% per-clip confident coverage (match-wide mean >= 45%, allowing 25-35% high lobs above 4K top edge),
+      - 0 `sim_confident=True` simulated arcs exceeding 175 km/h (AH114 invariant),
+      - 0 observed/guided arcs whose `obs_uv` median residual exceeds 12 px (AH112 invariant),
       - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
       - <= 6.2 m simulated apex height (zero roof-truss rainbow arcs!),
       - <= 195 px per 60 fps frame max 2D screen step (allows fast near smashes while blocking teleports),
       - 0 out-of-court frames (`z <= 7.2 m`), and
-      - <= 6.5 px median reprojection error on observed/guided arcs.
+      - <= 5.5 px median reprojection error on observed/guided arcs.
     Pure stdlib.
     """
     failures = []
@@ -1498,7 +1500,7 @@ def check_fireball_3d_track(
     sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
     cam = ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
 
-    # 1. Exact seam continuity and canopy ceiling check across all consecutive arcs
+    # 1. Exact seam continuity, canopy ceiling, sim_confident speed cap, and obs_uv integrity checks
     max_seam = 0.0
     max_t_gap = 0.0
     for i in range(len(arcs) - 1):
@@ -1520,6 +1522,23 @@ def check_fireball_3d_track(
     )
     if peak_sim_z > float(max_sim_z_m):
         failures.append(f'3D simulated apex {peak_sim_z:.2f}m > {float(max_sim_z_m):.1f}m (roof/canopy violation)')
+
+    fast_conf = [
+        float(a.get('speed_kmh') or 0.0)
+        for a in arcs
+        if str(a.get('source') or '').startswith('sim_') and bool(a.get('sim_confident')) and float(a.get('speed_kmh') or 0.0) > 175.0
+    ]
+    if fast_conf:
+        failures.append(f'{len(fast_conf)} sim_confident arc(s) exceed 175 km/h (max={max(fast_conf):.1f} km/h)')
+
+    bad_obs_arcs = 0
+    for a in arcs:
+        if not str(a.get('source') or '').startswith('sim_') and a.get('obs_uv'):
+            med_e, _ = ball_3d._arc_obs_median_err_px(cam, a)
+            if med_e is not None and med_e > 12.0:
+                bad_obs_arcs += 1
+    if bad_obs_arcs > 0:
+        failures.append(f'{bad_obs_arcs} observed 3D arc(s) drift > 12 px median from obs_uv')
 
     # 2. Sample every 60 fps frame across [t_lo .. t_hi]
     t_lo = float(play_t0) if play_t0 is not None else (
@@ -2119,6 +2138,13 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
                     all_failures.append(f'[{cid} 3d-fireball] {f}')
     if fire_3d_rep:
         checks['fireball_3d'] = fire_3d_rep
+        mean_real_3d = sum(float(r['real_pct']) for r in fire_3d_rep.values()) / float(len(fire_3d_rep))
+        mean_conf_3d = sum(float(r['confident_pct']) for r in fire_3d_rep.values()) / float(len(fire_3d_rep))
+        checks['fireball_3d_mean'] = {'real_pct': round(mean_real_3d, 2), 'confident_pct': round(mean_conf_3d, 2)}
+        if mean_real_3d < 38.0:
+            all_failures.append(f'[3d-fireball] match mean real visual coverage {mean_real_3d:.1f}% < 38.0% across {len(fire_3d_rep)} clips')
+        if mean_conf_3d < 45.0:
+            all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 45.0% across {len(fire_3d_rep)} clips')
 
     result = {
         'ok': len(all_failures) == 0,
@@ -2483,6 +2509,13 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
                     all_failures.append(f'[{cid} 3d-fireball] {f}')
     if fire_3d_rep:
         checks['fireball_3d'] = fire_3d_rep
+        mean_real_3d = sum(float(r['real_pct']) for r in fire_3d_rep.values()) / float(len(fire_3d_rep))
+        mean_conf_3d = sum(float(r['confident_pct']) for r in fire_3d_rep.values()) / float(len(fire_3d_rep))
+        checks['fireball_3d_mean'] = {'real_pct': round(mean_real_3d, 2), 'confident_pct': round(mean_conf_3d, 2)}
+        if mean_real_3d < 38.0:
+            all_failures.append(f'[3d-fireball] match mean real visual coverage {mean_real_3d:.1f}% < 38.0% across {len(fire_3d_rep)} clips')
+        if mean_conf_3d < 45.0:
+            all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 45.0% across {len(fire_3d_rep)} clips')
 
     return {
         'ok': len(all_failures) == 0,

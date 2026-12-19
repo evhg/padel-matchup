@@ -110,4 +110,16 @@ kept_fl = ball_wasb.filter_flights_by_wasb_support([fl_tn_false, fl_tn_wasb_loos
 check(len(kept_fl) == 2 and kept_fl[0]['wasb_sup'] == 1 and kept_fl[1]['wasb_sup'] == 0,
       f'WASB support filter must drop short TN-only false flight and keep WASB-loose hit + long rally: {kept_fl}')
 
+# Bridging-flight rescue keeps moving TN-only flight between two WASB-supported flights, while dropping upper-glass jitter
+w_br = [[] for _ in range(80)]
+for fk_b in (2, 3, 25, 26):
+    w_br[fk_b] = [(600.0 + 10.0 * fk_b, 400.0, 80.0, 6.0, 0.0)]
+fl_w1 = {'pts': [[f, 600.0 + 10.0 * f, 400.0, 6.0, 80.0] for f in range(1, 6)]}
+fl_mid_tn = {'pts': [[f, 600.0 + 10.0 * f, 400.0, 6.0, 90.0] for f in range(10, 17)]}  # 7 pts, 60px travel, bridges w1->w2
+fl_w2 = {'pts': [[f, 600.0 + 10.0 * f, 400.0, 6.0, 80.0] for f in range(23, 29)]}
+fl_jitter = {'pts': [[f, 268.0 + (f % 2), 170.0 + 2.0 * (f % 3), 12.0, 75.0] for f in range(10, 16)]}  # upper glass stationary jitter
+kept_br = ball_wasb.filter_flights_by_wasb_support([fl_w1, fl_mid_tn, fl_jitter, fl_w2], w_br, w_empty, w_br, w_empty, fps=30.0)
+check(len(kept_br) == 3 and any(f.get('wasb_bridge') for f in kept_br),
+      f'bridging-flight rescue must keep fl_mid_tn and drop fl_jitter: {kept_br}')
+
 print(f'ok {N} checks')

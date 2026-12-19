@@ -43,7 +43,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 7                 # v7: AH114 fixes — seam-smoother speed guard (<=175km/h), 165km/h clamp guard, WASB-confirmed Pass-2A, lower arc-fit attrition
+SIM_VERSION = 8                 # v8: AH115 fixes — full clip_end_t continuity, post-filter flights_out body guard, 320px blob cap, 1.0s lob/bounce sim_confident
 
 
 # ---------------------------------------------------------------------------
@@ -1935,13 +1935,13 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
             return [a_dir], []
         return [], []
 
-    # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion)
+    # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion / 1s lob)
     if gap <= 1.25:
         pf, vf = propagate_state(p_a, v_a, gap, drag_k=dk)
         d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
         ang = _vec_angle_deg(vf, v_b)
         if d_dir <= 1.85 and ang <= 42.0:
-            is_conf = (gap <= 0.80 and d_dir <= 1.45 and ang <= 40.0)
+            is_conf = (gap <= 1.05 and d_dir <= 1.35 and ang <= 38.0)
             a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a_dir, max_z=z_cap) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
                 return [a_dir], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight', 'miss_m': round(d_dir, 3)}]
@@ -2012,7 +2012,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            is_conf = (gap <= 0.85 and cost_b <= 0.95)
+            is_conf = (gap <= 1.00 and cost_b <= 0.90)
             src_b = 'sim_bounce' if is_conf else 'sim_blind'
             a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
             a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
@@ -2708,7 +2708,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > 120.0:
+                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > 320.0:
                                 continue
                             w_any = bool(is_wasb_ens and s_idx in (0, 1))
                             frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False, w_any))
@@ -2716,7 +2716,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > 120.0:
+                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > 320.0:
                                 continue
                             # In WASB ensemble raw docs, v1_l/v2_l (l_idx in 0,1) are WASB probability*100
                             w_loose_ok = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 24.0)
@@ -3611,7 +3611,7 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         clip_end_t = float(p.get('end')) if p.get('end') is not None else None
         play_t1_sim = play_t1
         if play_t1 is not None and clip_end_t is not None and clip_end_t > play_t1:
-            play_t1_sim = min(clip_end_t, play_t1 + 3.0)
+            play_t1_sim = clip_end_t
         vid_path, vid_shift = None, 0.0
         try:
             import ball_4k
@@ -3667,13 +3667,17 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             json.dump(doc_out, fh, indent=2)
         os.replace(tmp_j, out_json)
 
+        fl_save = res['flights_out']
+        if fl_save and tr_frames:
+            fl_save = tf.filter_body_flights(fl_save, tr_frames, tr_t0, float(res['bt0']), fps=tr_fps, bfps=float(res['bfps']))
+
         max_fi = 0
-        for fl_o in res['flights_out']:
+        for fl_o in fl_save:
             for pt_o in (fl_o.get('pts') or []):
                 if int(pt_o[0]) > max_fi:
                     max_fi = int(pt_o[0])
         path_arr = np.full((max_fi + 1, 3), np.nan, np.float32)
-        for fl_o in res['flights_out']:
+        for fl_o in fl_save:
             for pt_o in (fl_o.get('pts') or []):
                 fk = int(pt_o[0])
                 if 0 <= fk <= max_fi:
@@ -3684,7 +3688,7 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             t0=float(res['bt0']),
             fps=float(bfps),
             path=path_arr,
-            flights=json.dumps(res['flights_out']),
+            flights=json.dumps(fl_save),
             source='3d',
         )
         os.replace(tmp_npz, out_npz)

@@ -659,8 +659,9 @@ def _run_wasb_2view_stream(
     }
 
 
-def filter_tracknet_blobs(cands_per_frame, max_area=120.0):
-    """Strip oversized TrackNetV1 clutter blobs (`area > max_area`, e.g. 172-846 px false pan targets in AH114). Pure."""
+def filter_tracknet_blobs(cands_per_frame, max_area=320.0):
+    """Strip gigantic TrackNetV1 clutter blobs (`area > max_area`, e.g. 320-846 px rackets/shirts) while preserving
+    real near-court motion-blurred balls (120-280 px). Pure."""
     out = []
     lim = float(max_area)
     for fr in (cands_per_frame or []):
@@ -696,9 +697,12 @@ def filter_flights_by_wasb_support(
     w2_l,
     match_px=28.0,
     min_unconfirmed_len=12,
+    fps=30.0,
 ):
-    """Drop short TrackNetV1-only false flights (`wasb_sup == 0` and `len < min_unconfirmed_len`) while preserving
-    every WASB-confirmed rally (including TN-strict + WASB-loose hits like AH114 c5 180.55) and long unbroken rallies. Pure."""
+    """Drop short TrackNetV1-only false flights (`wasb_sup == 0` and `len < min_unconfirmed_len`) and stationary
+    upper-glass jitter while preserving every WASB-confirmed rally (including TN-strict + WASB-loose hits like
+    AH114 c5 180.55), long unbroken rallies, and TN-only flights that cleanly bridge two WASB-supported flights
+    in time (`<= 1.2 s`) and space (`<= 320 px`) (AH115 c2 continuity fix). Pure."""
     if not flights:
         return []
     n_f = max(len(w1_s or []), len(w2_s or []), len(w1_l or []), len(w2_l or []))
@@ -715,9 +719,20 @@ def filter_flights_by_wasb_support(
                         wasb_pts[fi].append((float(c[0]), float(c[1])))
 
     r_px = float(match_px)
+    fps_f = max(1.0, float(fps))
     kept = []
+    dropped = []
     for fl in flights:
         pts = fl.get('pts') or []
+        if not pts:
+            continue
+        xs = [float(p[1]) for p in pts]
+        ys = [float(p[2]) for p in pts]
+        x_span = max(xs) - min(xs)
+        y_mean = sum(ys) / float(len(ys))
+        # Reject stationary vertical jitter on upper glass/fence (AH113 c2 91.29: x 268->269, y 177->165)
+        if x_span < 12.0 and y_mean < 240.0 and len(pts) < 10:
+            continue
         matched_wasb_frames = set()
         for pt in pts:
             fk = int(pt[0])
@@ -729,10 +744,57 @@ def filter_flights_by_wasb_support(
                         matched_wasb_frames.add(fi)
                         break
         n_sup = len(matched_wasb_frames)
+        fl_c = dict(fl)
+        fl_c['wasb_sup'] = int(n_sup)
         if n_sup >= 2 or (n_sup >= 1 and len(pts) >= 6) or len(pts) >= int(min_unconfirmed_len):
-            fl_c = dict(fl)
-            fl_c['wasb_sup'] = int(n_sup)
             kept.append(fl_c)
+        else:
+            dropped.append(fl_c)
+
+    # Pass 2 (AH115 bridging-flight rescue): keep a moving TN-only flight (len >= 5, travel >= 55 px)
+    # when it sits cleanly between two WASB-supported flights in time (<= 1.2 s) and space (<= 320 px).
+    if dropped and len(kept) >= 2:
+        kept_sorted = sorted(kept, key=lambda f: int((f.get('pts') or [[0]])[0][0]))
+        rescued = []
+        for dfl in dropped:
+            pts = dfl.get('pts') or []
+            if len(pts) < 5:
+                continue
+            xs = [float(p[1]) for p in pts]
+            ys = [float(p[2]) for p in pts]
+            trv = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+            if trv < 55.0:
+                continue
+            f0_d, f1_d = int(pts[0][0]), int(pts[-1][0])
+            p0_d = (float(pts[0][1]), float(pts[0][2]))
+            p1_d = (float(pts[-1][1]), float(pts[-1][2]))
+            prev_k = None
+            nxt_k = None
+            for kf in kept_sorted:
+                kpts = kf.get('pts') or []
+                if not kpts:
+                    continue
+                if int(kpts[-1][0]) <= f0_d:
+                    prev_k = kf
+                elif int(kpts[0][0]) >= f1_d and nxt_k is None:
+                    nxt_k = kf
+                    break
+            if prev_k is None or nxt_k is None:
+                continue
+            if int(prev_k.get('wasb_sup') or 0) < 1 or int(nxt_k.get('wasb_sup') or 0) < 1:
+                continue
+            pk_end = prev_k['pts'][-1]
+            nk_beg = nxt_k['pts'][0]
+            dt_prev = (f0_d - int(pk_end[0])) / fps_f
+            dt_next = (int(nk_beg[0]) - f1_d) / fps_f
+            d_prev = math.hypot(p0_d[0] - float(pk_end[1]), p0_d[1] - float(pk_end[2]))
+            d_next = math.hypot(p1_d[0] - float(nk_beg[1]), p1_d[1] - float(nk_beg[2]))
+            if dt_prev <= 1.20 and dt_next <= 1.20 and d_prev <= 320.0 and d_next <= 320.0:
+                dfl['wasb_bridge'] = True
+                rescued.append(dfl)
+        if rescued:
+            kept.extend(rescued)
+            kept.sort(key=lambda f: int((f.get('pts') or [[0]])[0][0]))
     return kept
 
 
@@ -832,10 +894,10 @@ def track_clip_wasb(
             try:
                 tn_doc = json.load(open(tn_raw_p))
                 t1_s, t2_s, t1_l, t2_l = align_raw_candidates_by_time(t0, eff_fps, n_frames, tn_doc)
-                t1_s = filter_tracknet_blobs(t1_s, max_area=120.0)
-                t2_s = filter_tracknet_blobs(t2_s, max_area=120.0)
-                t1_l = filter_tracknet_blobs(t1_l, max_area=120.0)
-                t2_l = filter_tracknet_blobs(t2_l, max_area=120.0)
+                t1_s = filter_tracknet_blobs(t1_s, max_area=320.0)
+                t2_s = filter_tracknet_blobs(t2_s, max_area=320.0)
+                t1_l = filter_tracknet_blobs(t1_l, max_area=320.0)
+                t2_l = filter_tracknet_blobs(t2_l, max_area=320.0)
                 tn_fused_used = True
             except Exception as exc:
                 print(f'ball_wasb {clip_id}: tracknet raw fuse skipped ({exc})', flush=True)
@@ -919,10 +981,10 @@ def track_clip_wasb(
     if frames_tr is not None:
         flights = ball_4k.filter_flights_against_boxes(
             flights, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
-            min_open_air_pts=3, min_open_air_travel=65.0,
+            min_open_air_pts=4, min_open_air_travel=120.0,
         )
     if tn_fused_used:
-        flights = filter_flights_by_wasb_support(flights, w1_s, w2_s, w1_l, w2_l, match_px=28.0, min_unconfirmed_len=12)
+        flights = filter_flights_by_wasb_support(flights, w1_s, w2_s, w1_l, w2_l, match_px=28.0, min_unconfirmed_len=12, fps=eff_fps)
 
     path = np.full((n_frames, 3), np.nan, np.float32)
     for fl in sorted(flights, key=lambda f: f.get('own', 0)):
