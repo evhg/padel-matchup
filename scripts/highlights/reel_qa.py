@@ -1080,7 +1080,7 @@ def check_hitter_in_frame(
                 key=lambda kv: max(0.0, float(kv[1][0]) - b_med, b_med - float(kv[1][2])) + 0.1 * abs(0.5 * (float(kv[1][0]) + float(kv[1][2])) - b_med),
             )
             b_dist = max(0.0, float(best_p[1][0]) - b_med, b_med - float(best_p[1][2]))
-            if b_dist <= 260.0:
+            if b_dist <= 150.0:
                 striker_pid = int(best_p[0])
                 how = 'ball_near'
         if striker_pid is None:

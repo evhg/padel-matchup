@@ -460,6 +460,21 @@ _a_drift = dict(_a1, obs_uv=[[1.0, 100.0, 100.0], [1.35, 100.0, 100.0], [1.7, 10
 r_f3_drift = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a_drift, _a2]})
 check(not r_f3_drift['ok'] and any('obs_uv' in f for f in r_f3_drift['failures']), f'obs_uv drift > 12 px must fail QA v2.6: {r_f3_drift}')
 
+# 32. AH126 c5 f=384 repro: ball_near fallback requires <=150 px reach so a non-swinging walking player 258 px away is not falsely attributed, while a genuine 84 px ball_near striker is still checked
+_n32 = 30
+_vx32 = [457.0] * _n32  # crop [457, 1377]
+_tf32 = [{3: [0.0, 600.0, 226.0, 1080.0], 2: [1100.0, 500.0, 1280.0, 960.0]} for _ in range(_n32)]
+_bx32 = [None] * _n32
+_bx32[12] = 484.0   # 258 px from P3 right edge (226) near blind hit f=10 -> must NOT attribute to P3 via ball_near
+_bx32[22] = 1364.0  # 84 px from P2 right edge (1280) near blind hit f=20 -> MUST attribute to P2 via ball_near
+r_bn32 = qa.check_hitter_in_frame(_vx32, [10, 20], _tf32, wrist_by_hit={}, ball_x=_bx32, serve_idx=0, dead_idx=_n32, view=920.0)
+check(r_bn32['ok'] and r_bn32['hits_checked'] == 1 and r_bn32['hits_framed'] == 1 and not r_bn32['missed'] and not r_bn32['blind_wrong_side'],
+      f'258 px walking player must not be attributed via ball_near, 84 px striker must be checked: {r_bn32}')
+r_bn32_miss = qa.check_hitter_in_frame([0.0] * _n32, [20], _tf32, wrist_by_hit={}, ball_x=_bx32, serve_idx=0, dead_idx=_n32, view=920.0)
+check(not r_bn32_miss['ok'] and r_bn32_miss['hits_checked'] == 1 and r_bn32_miss['hits_framed'] == 0 and len(r_bn32_miss['missed']) == 1 and r_bn32_miss['missed'][0]['pid'] == 2,
+      f'84 px ball_near striker outside crop on blind frame must still fail QA: {r_bn32_miss}')
+
 print('ok', CHECKS, 'checks')
+
 
 
