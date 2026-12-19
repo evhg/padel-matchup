@@ -771,6 +771,21 @@ with tempfile.TemporaryDirectory() as td_ex:
     mc_chk = rq.check_midpoint_cut(pts_c5['points'][0]['hits'], fl_c5, 170.0, 60.0, pts_c5['points'][0]['end'])
     check(mc_chk['ok'], f'extended c5 must pass check_midpoint_cut: {mc_chk}')
 
+# 38. AH117 regression: prefer_ball3d=False ignores stale ball3d/ and reads fresh ball4k/ to extend c2 tail!
+import numpy as _np_sb
+with tempfile.TemporaryDirectory() as td_c2:
+    os.makedirs(os.path.join(td_c2, 'ball3d'), exist_ok=True)
+    os.makedirs(os.path.join(td_c2, 'ball4k'), exist_ok=True)
+    # Stale ball3d has NO flight near 105.32; fresh ball4k DOES have an active cross-court flight ending at 105.32!
+    fl_stale = [{'pts': [[30, 500.0, 500.0, 5, 50], [40, 750.0, 500.0, 5, 50], [50, 900.0, 500.0, 5, 50], [60, 1050.0, 500.0, 5, 50]], 'body': 0.0}]
+    fl_fresh = [{'pts': [[int(round((104.80 - 75.0) * 30)) + k, 420.0 + 35.0 * k, 520.0, 5, 50] for k in range(16)], 'body': 0.0}]
+    _np_sb.savez_compressed(os.path.join(td_c2, 'ball3d', 'c2.npz'), t0=75.0, fps=30.0, flights=json.dumps(fl_stale))
+    _np_sb.savez_compressed(os.path.join(td_c2, 'ball4k', 'c2.npz'), t0=75.0, fps=30.0, flights=json.dumps(fl_fresh))
+    pts_c2 = {'points': [{'id': 'c2', 'serve_t': 79.9, 'last_t': 101.83, 'dead_t': 101.83, 'end': 105.33}]}
+    ext_c2 = sb.extend_active_tail_from_ball(pts_c2, td_c2, stretches=[[0, 10], [10, 20], [75.0, 108.0]], prefer_ball3d=False)
+    check(len(ext_c2) == 1 and pts_c2['points'][0]['dead_t'] >= 106.0 and pts_c2['points'][0]['end'] >= 107.0,
+          f'prefer_ball3d=False must extend c2 from fresh ball4k even when stale ball3d exists: {ext_c2}, {pts_c2}')
+
 print('ok', CHECKS, 'checks')
 
 

@@ -1911,7 +1911,7 @@ def _pick_winning_replay_candidates(candidates, team_of, max_replays=2):
     return chosen
 
 
-def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
+def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None, prefer_ball3d=True):
     """Trim overgrown post-point walking/celebration/ball-bouncing tails using 4K ball flights and player tracks (AH82).
 
     Fixes clips whose initial `dead_t` / `hits` ran into post-point high-fives, walking, or next-serve ball
@@ -1927,6 +1927,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
     pts_list = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
     trimmed = []
     team_map = {int(k): int(v) for k, v in (team_of or {}).items()}
+    sub_dirs = ('ball3d', 'ball4k', 'ball') if prefer_ball3d else ('ball4k', 'ball')
     for p in pts_list:
         cid = str(p['id'])
         serve_t = float(p.get('serve_t') or 0.0)
@@ -1936,7 +1937,7 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
             continue
 
         bf = None
-        for sub_b in ('ball3d', 'ball4k', 'ball'):
+        for sub_b in sub_dirs:
             cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
             if os.path.isfile(cand_b):
                 bf = cand_b
@@ -1955,6 +1956,8 @@ def trim_dead_tail_from_ball_and_tracks(pts_doc, match_dir, team_of=None):
 
         rally_fls = []  # (t_start, t_end, x_span, travel, y_min, n_pts)
         for fl in flights:
+            if fl.get('b3d_bridge'):
+                continue
             pts_fl = fl.get('pts') or []
             if len(pts_fl) < 3:
                 continue
@@ -2127,7 +2130,7 @@ def normalize_reel_titles(pts_doc, max_marathons=1):
     return changes
 
 
-def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6, active_tail_s=0.55, flights_by_clip=None):
+def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6, active_tail_s=0.55, flights_by_clip=None, prefer_ball3d=True):
     """Extend clips whose `end` cuts off mid-point while an active cross-court ball flight is still in play (c5 fix).
 
     Mirrors `reel_qa.check_midpoint_cut`: finds genuine non-body cross-court flights (`x_span >= 180, travel >= 220,
@@ -2137,6 +2140,7 @@ def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6,
     """
     pts_list = [p for p in ((pts_doc or {}).get('points') or []) if isinstance(p, dict) and 'id' in p]
     str_list = list(stretches or [])
+    sub_dirs = ('ball3d', 'ball4k', 'ball') if prefer_ball3d else ('ball4k', 'ball')
     extended = []
     for p in pts_list:
         cid = str(p['id'])
@@ -2153,7 +2157,7 @@ def extend_active_tail_from_ball(pts_doc, match_dir, stretches=None, hold_s=2.6,
             bfps = float(bfps) if float(bfps) > 0 else 30.0
         else:
             bf = None
-            for sub_b in ('ball3d', 'ball4k', 'ball'):
+            for sub_b in sub_dirs:
                 cand_b = os.path.join(match_dir, sub_b, f'{cid}.npz')
                 if os.path.isfile(cand_b):
                     bf = cand_b

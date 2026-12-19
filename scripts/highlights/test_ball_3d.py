@@ -438,5 +438,16 @@ tn_only_edge = {'backend': 'wasb_tracknet_ensemble', 't0': 0.0, 'fps': 30.0, 'v1
 res_tn_only, _ = b3.refine_gaps_with_tracknet_raw(cam_true, ca_edge, tn_only_edge, bt0=0.0, bfps=30.0)
 check(len(res_tn_only) == 0, f'WASB+TN ensemble Pass-2A must reject 0/0 WASB TN-only chain: {res_tn_only}')
 
+# 33. SIM_VERSION=10 (AH117 regression): slow (<22 km/h) parked bounce & >0.70s bounce NEVER tag sim_confident=True
+a_sl1 = b3._make_sim_arc(1.0, 1.30, (4.0, 8.0, 0.25), (4.15, 8.15, 0.08), 'observed')
+a_sl2 = b3._make_sim_arc(1.85, 2.15, (4.30, 8.30, 0.08), (4.45, 8.45, 0.25), 'observed')
+b_sl_arcs, _ = b3._bridge_gap_physics(cam_true, a_sl1, a_sl2)
+check(all(not bool(x.get('sim_confident')) for x in b_sl_arcs), f'slow <22 km/h bounce must be sim_blind: {b_sl_arcs}')
+a_lg1 = b3._make_sim_arc(1.0, 1.30, (2.0, 5.0, 1.8), (4.0, 10.0, 0.6), 'observed')
+a_lg2 = b3._make_sim_arc(2.25, 2.55, (7.0, 16.0, 1.2), (8.0, 18.0, 1.5), 'observed')
+b_lg_arcs, _ = b3._bridge_gap_physics(cam_true, a_lg1, a_lg2)
+bad_lg = [x for x in b_lg_arcs if x.get('source') == 'sim_bounce' and bool(x.get('sim_confident'))]
+check(len(bad_lg) == 0, f'long >0.70s bounce must NEVER be sim_confident: {bad_lg}')
+
 print(f'ok {CHECKS} checks')
 
