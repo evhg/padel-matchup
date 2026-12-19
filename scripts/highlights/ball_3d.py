@@ -43,7 +43,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 4                 # v4: 4-view 60fps TrackNet + 2D-gated DP + sequential depth anchor + honest sim_confident + no classical diff noise
+SIM_VERSION = 5                 # v5: AH111 fixes — depth re-anchoring (0 teleports), obs_uv spin lock, 2D-anchored 3D recovery, static motion veto, WASB loose rescue
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +642,9 @@ def fit_ballistic_arc(
     us_all = [float(o[1]) for o in obs]
     vs_all = [float(o[2]) for o in obs]
     trv_2d = math.hypot(max(us_all) - min(us_all), max(vs_all) - min(vs_all))
-    if trv_2d < 24.0:
+    v_mean_2d = sum(vs_all) / float(len(vs_all))
+    min_trv = 14.0 if v_mean_2d < 580.0 else 20.0
+    if trv_2d < min_trv:
         return None
     # Reject trajectories completely outside the 2D court cage envelope (e.g., stray ball behind right fence)
     in_env = sum(1 for o in obs if _point_in_court_2d(cam, o[1], o[2]))
@@ -848,8 +850,8 @@ def fit_ballistic_arc(
             continue
         if init_src != 'gravity' and y_avg_3d >= 15.0 and trv_2d < 36.0 and abs(v_fin[1]) > 10.0:
             continue
-        # Reject court_plane monocular degeneracy inventing >85 km/h ray-aligned speed for tiny 2D screen motion
-        if init_src == 'court_plane' and sp0 > 85.0 and trv_2d < 75.0:
+        # Reject court_plane monocular degeneracy inventing >115 km/h ray-aligned speed for tiny 2D screen motion
+        if init_src == 'court_plane' and sp0 > 115.0 and trv_2d < 45.0:
             continue
 
         if rms > lim_reproj:
@@ -906,6 +908,7 @@ def fit_ballistic_arc(
             'init_src': init_src,
             'travel_2d': round(trv_2d, 1),
             'b3d_verified': bool(verified),
+            'obs_uv': [[round(float(ti), 4), round(float(u), 2), round(float(vv), 2)] for ti, u, vv in obs],
         }
         # Prefer gravity init when reproj is comparable (within 0.6 px)
         if best is None:
@@ -936,6 +939,25 @@ def fit_ballistic_arc(
     return best
 
 
+def _fit_quad_1d(ts, vals):
+    """Fit a 1D quadratic c0 + c1*t + c2*t^2 by 3x3 normal equations. Pure stdlib."""
+    n = len(ts)
+    if n < 3 or len(vals) != n:
+        return None
+    s0 = float(n)
+    s1 = sum(ts)
+    s2 = sum(x * x for x in ts)
+    s3 = sum(x * x * x for x in ts)
+    s4 = sum(x * x * x * x for x in ts)
+    A = [[s0, s1, s2], [s1, s2, s3], [s2, s3, s4]]
+    b = [
+        sum(vals),
+        sum(x * y for x, y in zip(ts, vals)),
+        sum(x * x * y for x, y in zip(ts, vals)),
+    ]
+    return _solve_linear(A, b)
+
+
 def _best_2d_split_index(obs, min_len, track_frames=None, track_t0=0.0, track_fps=30.0):
     """Find the strongest interior bounce/strike/curvature split index in `obs`. Pure stdlib."""
     n = len(obs)
@@ -944,16 +966,8 @@ def _best_2d_split_index(obs, min_len, track_frames=None, track_t0=0.0, track_fp
     # Fit a single 2D quadratic u(t), v(t) via simple normal equations (3x3) to expose bounce/hit residual peak
     t0 = obs[0][0]
     ts = [o[0] - t0 for o in obs]
-    s0 = float(n)
-    s1 = sum(ts)
-    s2 = sum(x * x for x in ts)
-    s3 = sum(x * x * x for x in ts)
-    s4 = sum(x * x * x * x for x in ts)
-    A = [[s0, s1, s2], [s1, s2, s3], [s2, s3, s4]]
-    bu = [sum(o[1] for o in obs), sum(x * o[1] for x, o in zip(ts, obs)), sum(x * x * o[1] for x, o in zip(ts, obs))]
-    bv = [sum(o[2] for o in obs), sum(x * o[2] for x, o in zip(ts, obs)), sum(x * x * o[2] for x, o in zip(ts, obs))]
-    cu = _solve_linear(A, bu)
-    cv = _solve_linear(A, bv)
+    cu = _fit_quad_1d(ts, [o[1] for o in obs])
+    cv = _fit_quad_1d(ts, [o[2] for o in obs])
 
     best_idx = None
     best_sc = -1.0
@@ -985,6 +999,99 @@ def _best_2d_split_index(obs, min_len, track_frames=None, track_t0=0.0, track_fp
             best_sc = sc
             best_idx = i
     return best_idx
+
+
+def _fit_2d_anchored_3d_arc(cam, obs, min_pts=4, anchor_p0=None, source='observed', hitter=None):
+    """Recover a genuine smooth 2D flight (`res_2d <= 4.5 px`) that failed unconstrained 6-DOF LM due to
+    Magnus spin curvature or monocular depth degeneracy. Never marks `b3d_verified=True`. Pure stdlib."""
+    if len(obs) < max(3, int(min_pts)):
+        return None
+    t0, t1 = float(obs[0][0]), float(obs[-1][0])
+    span = t1 - t0
+    if span < 0.08 or span > 1.35:
+        return None
+    us = [float(o[1]) for o in obs]
+    vs = [float(o[2]) for o in obs]
+    trv_2d = math.hypot(max(us) - min(us), max(vs) - min(vs))
+    if trv_2d < 24.0:
+        return None
+    in_env = sum(1 for o in obs if _point_in_court_2d(cam, o[1], o[2]))
+    if in_env < max(3, int(math.ceil(0.75 * len(obs)))):
+        return None
+    # Verify genuine smooth ballistic/spin curve in 2D image space (rejects jagged clutter / unsplit bounces!)
+    ts = [float(o[0]) - t0 for o in obs]
+    cu = _fit_quad_1d(ts, us)
+    cv = _fit_quad_1d(ts, vs)
+    if cu is None or cv is None:
+        return None
+    sq_2d = 0.0
+    for k_i in range(len(obs)):
+        tk = ts[k_i]
+        pu = cu[0] + cu[1] * tk + cu[2] * tk * tk
+        pv = cv[0] + cv[1] * tk + cv[2] * tk * tk
+        sq_2d += (us[k_i] - pu) ** 2 + (vs[k_i] - pv) ** 2
+    res_2d = math.sqrt(sq_2d / float(len(obs)))
+    if res_2d > 4.5:
+        return None
+
+    # Place endpoints onto an in-court depth plane (preferring sequential anchor depth when available)
+    cands_y = []
+    if anchor_p0 is not None and 0.5 <= float(anchor_p0[1]) <= COURT_L - 0.5:
+        cands_y.append(float(anchor_p0[1]))
+    cands_y.extend([6.5, 11.0, 15.0, 17.5])
+    C0, d0 = cam.ray(us[0], vs[0])
+    _, d1 = cam.ray(us[-1], vs[-1])
+
+    best_arc = None
+    best_err = 1e9
+    for y_pl in cands_y:
+        if abs(d0[1]) < 1e-4 or abs(d1[1]) < 1e-4:
+            continue
+        s0 = (y_pl - C0[1]) / d0[1]
+        s1 = (y_pl - C0[1]) / d1[1]
+        if not (2.0 <= s0 <= 26.0 and 2.0 <= s1 <= 26.0):
+            continue
+        p0_g = _clamp_court_point((C0[0] + s0 * d0[0], C0[1] + s0 * d0[1], C0[2] + s0 * d0[2]), z_min=BALL_R, z_max=5.5)
+        p1_g = _clamp_court_point((C0[0] + s1 * d1[0], C0[1] + s1 * d1[1], C0[2] + s1 * d1[2]), z_min=BALL_R, z_max=5.5)
+        v0_g, _, mz_g, sp_g, nc_g, _ = solve_bvp_ballistic(p0_g, p1_g, span, drag_k=DRAG_K)
+        if not (MIN_SPEED_KMH <= sp_g <= MAX_SPEED_KMH and mz_g <= MAX_SIM_Z_M):
+            continue
+        # Reject slow far-glass foliage
+        if y_pl >= 16.0 and sp_g < 20.0 and trv_2d < 50.0:
+            continue
+        sq_p = 0.0
+        ok_p = True
+        for ti, u, vv in obs:
+            pt, _ = propagate_state(p0_g, v0_g, float(ti) - t0, drag_k=DRAG_K, max_step=0.015)
+            pr = cam.project(pt)
+            if pr is None:
+                ok_p = False
+                break
+            sq_p += (pr[0] - u) ** 2 + (pr[1] - vv) ** 2
+        if not ok_p:
+            continue
+        err_p = math.sqrt(sq_p / float(len(obs)))
+        if err_p <= 16.0 and err_p < best_err:
+            p1_end, v1_end = propagate_state(p0_g, v0_g, span, drag_k=DRAG_K, max_step=0.01)
+            best_err = err_p
+            best_arc = {
+                't0': round(t0, 4), 't1': round(t1, 4),
+                'p0': [round(c, 4) for c in p0_g], 'v0': [round(c, 4) for c in v0_g],
+                'p1': [round(c, 4) for c in p1_end], 'v1': [round(c, 4) for c in v1_end],
+                'drag_k': round(DRAG_K, 5),
+                'n_obs': len(obs),
+                'reproj_px': round(res_2d, 3),
+                'speed_kmh': round(sp_g, 1),
+                'max_z_m': round(mz_g, 3),
+                'net_clear_m': None,
+                'init_src': 'anchored_2d',
+                'source': str(source),
+                'travel_2d': round(trv_2d, 1),
+                'b3d_verified': False,
+                'hitter': hitter,
+                'obs_uv': [[round(float(ti), 4), round(float(u), 2), round(float(vv), 2)] for ti, u, vv in obs],
+            }
+    return best_arc
 
 
 def _fit_flight_recursive(
@@ -1042,6 +1149,10 @@ def _fit_flight_recursive(
         arc['hitter'] = pid
         arc['source'] = source
         return [arc]
+    # Last-resort recovery for smooth spin-curved / depth-ambiguous real 2D flights (never marks b3d_verified)
+    fb_arc = _fit_2d_anchored_3d_arc(cam, obs, min_pts=min_pts, anchor_p0=use_anc, source=source, hitter=pid)
+    if fb_arc is not None:
+        return [fb_arc]
     return []
 
 
@@ -1059,6 +1170,67 @@ def evaluate_arc(arc, t):
         'vel': [round(x, 4) for x in v],
         'speed_kmh': round(math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) * 3.6, 1),
     }
+
+
+def evaluate_arc_2d(cam, arc, t, max_corr_px=22.0):
+    """Project `arc` at exact timestamp `t` into `1920x1080`, overlaying smoothed 2D observed residual when present.
+
+    Eliminates 15-35 px Magnus-spin / lens-distortion drift on real observed arcs while preserving exact
+    sub-frame 3D parabolic curvature between 30 fps frames and smooth continuity into adjacent physics bridges. Pure.
+    """
+    ev = evaluate_arc(arc, t)
+    uv3 = cam.project(ev['pos'])
+    if uv3 is None:
+        return None
+    obs_uv = arc.get('obs_uv')
+    if not obs_uv or len(obs_uv) < 2:
+        return uv3
+    t_f = float(t)
+    if t_f < float(obs_uv[0][0]) - 0.04 or t_f > float(obs_uv[-1][0]) + 0.04:
+        return uv3
+
+    # Compute 3D->2D residuals at observed frames and apply 3-point median smoothing to reject 1-frame detector jitter
+    n_o = len(obs_uv)
+    res_list = []
+    for ti, uo, vo in obs_uv:
+        ev_i = evaluate_arc(arc, ti)
+        pr_i = cam.project(ev_i['pos'])
+        if pr_i is None:
+            res_list.append((float(ti), 0.0, 0.0))
+        else:
+            du = max(-float(max_corr_px), min(float(max_corr_px), float(uo) - pr_i[0]))
+            dv = max(-float(max_corr_px), min(float(max_corr_px), float(vo) - pr_i[1]))
+            res_list.append((float(ti), du, dv))
+
+    def _med3(vals):
+        s = sorted(vals)
+        return s[len(s) // 2]
+
+    sm = []
+    for i in range(n_o):
+        lo = max(0, i - 1)
+        hi = min(n_o, i + 2)
+        sm.append((
+            res_list[i][0],
+            _med3([res_list[j][1] for j in range(lo, hi)]),
+            _med3([res_list[j][2] for j in range(lo, hi)]),
+        ))
+
+    # Linearly interpolate smoothed residual at exact millisecond `t`
+    if t_f <= sm[0][0]:
+        du_t, dv_t = sm[0][1], sm[0][2]
+    elif t_f >= sm[-1][0]:
+        du_t, dv_t = sm[-1][1], sm[-1][2]
+    else:
+        du_t, dv_t = 0.0, 0.0
+        for i in range(n_o - 1):
+            t_a, t_b = sm[i][0], sm[i + 1][0]
+            if t_a - 1e-6 <= t_f <= t_b + 1e-6:
+                w = (t_f - t_a) / max(1e-5, t_b - t_a)
+                du_t = (1.0 - w) * sm[i][1] + w * sm[i + 1][1]
+                dv_t = (1.0 - w) * sm[i][2] + w * sm[i + 1][2]
+                break
+    return (uv3[0] + du_t, uv3[1] + dv_t)
 
 
 def evaluate_3d(arcs, t):
@@ -1720,10 +1892,17 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
     dk = float(prev_arc.get('drag_k', DRAG_K))
     z_cap = MAX_SIM_LOB_Z_M if (v_a[2] > 5.5 or v_b[2] < -5.5) else MAX_SIM_Z_M
 
-    # Very tiny gap (<= 0.08 s): direct exact BVP seam closure (always confident!)
+    # Very tiny gap (<= 0.08 s): direct exact BVP seam closure, validated against monocular depth teleports
     if gap <= 0.08:
         a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk, sim_confident=True)
-        return ([a_dir] if a_dir else []), []
+        if _sim_arc_valid(a_dir, max_sp=175.0, max_z=z_cap):
+            return [a_dir], []
+        # Depth mismatch on tiny seam -> still never inject fake player knots; keep smooth direct seam!
+        if a_dir is not None:
+            a_dir['sim_confident'] = False
+            a_dir['source'] = 'sim_blind'
+            return [a_dir], []
+        return [], []
 
     # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion)
     if gap <= 1.25:
@@ -1835,10 +2014,14 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
     if gap > MAX_SIM_LEG_S:
         return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
 
-    # Short fallback (<= MAX_SIM_LEG_S): confident only if very short (<= 0.30 s)
+    # Short fallback (<= MAX_SIM_LEG_S): NEVER inject fake player knots into short (<0.40s) gaps (AH111 teleport fix!)
     is_conf_fb = (gap <= 0.30)
     a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf_fb else 'sim_blind', drag_k=dk, sim_confident=is_conf_fb)
     if _sim_arc_valid(a_fb, max_sp=175.0, max_z=z_cap):
+        return [a_fb], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
+    if gap < 0.40 and a_fb is not None:
+        a_fb['source'] = 'sim_blind'
+        a_fb['sim_confident'] = False
         return [a_fb], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
     return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
 
@@ -1942,6 +2125,53 @@ def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
     return arcs_out
 
 
+def _reanchor_arc_depth(cam, prev_arc, nxt_arc):
+    """When `prev_arc` and `nxt_arc` are close in time (`<= 0.40 s`) and 2D screen space (`<= 140 px`)
+    but disagree by `> 2.0 m` in monocular 3D depth, shift `nxt_arc` along its camera rays to match
+    `prev_arc`'s endpoint depth while preserving `nxt_arc['obs_uv']` verbatim. Eliminates 5-10 m depth teleports."""
+    if cam is None:
+        return nxt_arc
+    t_gap = float(nxt_arc['t0']) - float(prev_arc['t1'])
+    if t_gap < -0.02 or t_gap > 0.40:
+        return nxt_arc
+    p_gap = math.sqrt(sum((float(nxt_arc['p0'][k]) - float(prev_arc['p1'][k])) ** 2 for k in range(3)))
+    if p_gap <= 2.0:
+        return nxt_arc
+    uv_p1 = cam.project(prev_arc['p1'])
+    uv_n0 = cam.project(nxt_arc['p0'])
+    uv_n1 = cam.project(nxt_arc['p1'])
+    if uv_p1 is None or uv_n0 is None or uv_n1 is None:
+        return nxt_arc
+    if math.hypot(uv_n0[0] - uv_p1[0], uv_n0[1] - uv_p1[1]) > 140.0:
+        return nxt_arc
+    span_n = float(nxt_arc['t1']) - float(nxt_arc['t0'])
+    if span_n < 0.04:
+        return nxt_arc
+    C0 = cam.C
+    s_prev = math.sqrt(sum((float(prev_arc['p1'][k]) - C0[k]) ** 2 for k in range(3)))
+    s_n0_old = max(1.0, math.sqrt(sum((float(nxt_arc['p0'][k]) - C0[k]) ** 2 for k in range(3))))
+    s_n1_old = max(1.0, math.sqrt(sum((float(nxt_arc['p1'][k]) - C0[k]) ** 2 for k in range(3))))
+    scale = s_prev / s_n0_old
+    _, d0 = cam.ray(uv_n0[0], uv_n0[1])
+    _, d1 = cam.ray(uv_n1[0], uv_n1[1])
+    p0_new = _clamp_court_point((C0[0] + s_prev * d0[0], C0[1] + s_prev * d0[1], C0[2] + s_prev * d0[2]), z_min=BALL_R, z_max=5.5)
+    s_n1_new = max(2.0, min(26.0, s_n1_old * scale))
+    p1_new = _clamp_court_point((C0[0] + s_n1_new * d1[0], C0[1] + s_n1_new * d1[1], C0[2] + s_n1_new * d1[2]), z_min=BALL_R, z_max=5.5)
+    dk = float(nxt_arc.get('drag_k', DRAG_K))
+    v0_new, _, mz_new, sp_new, _, _ = solve_bvp_ballistic(p0_new, p1_new, span_n, drag_k=dk)
+    if sp_new > MAX_SPEED_KMH + 15.0 or mz_new > MAX_SIM_LOB_Z_M:
+        return nxt_arc
+    p1_end, v1_end = propagate_state(p0_new, v0_new, span_n, drag_k=dk, max_step=0.01)
+    out = dict(nxt_arc)
+    out['p0'] = [round(c, 4) for c in p0_new]
+    out['v0'] = [round(c, 4) for c in v0_new]
+    out['p1'] = [round(c, 4) for c in p1_end]
+    out['v1'] = [round(c, 4) for c in v1_end]
+    out['speed_kmh'] = round(sp_new, 1)
+    out['max_z_m'] = round(mz_new, 3)
+    return out
+
+
 def simulate_rally_3d(
     cam,
     selected_arcs,
@@ -1950,6 +2180,7 @@ def simulate_rally_3d(
     track_fps=30.0,
     play_t0=None,
     play_t1=None,
+    extend_tail_to=None,
     fps=60.0,
 ):
     """Build a 100% continuous, canopy-bounded, exact-seam (`0.000 m`) 3D trajectory across `[rally_t0..rally_t1]`.
@@ -2008,11 +2239,11 @@ def simulate_rally_3d(
                 cont.extend(srv_arcs)
                 sim_events.extend(srv_evs)
 
-    # 2. Stitch every consecutive pair of selected real arcs with exact-seam (`<= 0.005 m`) 3D physics
+    # 2. Stitch every consecutive pair of selected real arcs with depth re-anchoring & exact-seam (`<= 0.005 m`) 3D physics
     cont.append(first)
     for nxt_raw in ordered[1:]:
-        nxt = dict(nxt_raw)
         prev = cont[-1]
+        nxt = _reanchor_arc_depth(cam, prev, dict(nxt_raw))
         t_gap = float(nxt['t0']) - float(prev['t1'])
         p_gap = math.sqrt(sum((float(nxt['p0'][k]) - float(prev['p1'][k])) ** 2 for k in range(3)))
         if t_gap > 1e-4:
@@ -2038,10 +2269,13 @@ def simulate_rally_3d(
                     cont.append(a_sm)
         cont.append(nxt)
 
-    # 3. Rally-end tail (`ordered[-1].t1 -> play_t1`)
+    # 3. Rally-end tail (`ordered[-1].t1 -> max(play_t1, extend_tail_to)`)
     last = cont[-1]
-    if play_t1 is not None and float(play_t1) > float(last['t1']) + 0.02:
-        t_tail_end = float(play_t1)
+    tail_target = play_t1
+    if extend_tail_to is not None and (tail_target is None or float(extend_tail_to) > float(tail_target)):
+        tail_target = float(extend_tail_to)
+    if tail_target is not None and float(tail_target) > float(last['t1']) + 0.02:
+        t_tail_end = float(tail_target)
         tail_arcs = _propagate_tail_arcs(last, min(t_tail_end, float(last['t1']) + 2.8), drag_k=float(last.get('drag_k', DRAG_K)))
         cont.extend(tail_arcs)
         end_cur = cont[-1]
@@ -2065,7 +2299,7 @@ def simulate_rally_3d(
                 cont.extend(ex_arcs)
                 sim_events.extend(ex_evs)
 
-    # 4. Measure 3D continuity, real-vs-tight-vs-blind shares, seams, canopy height, max 60 fps step, and bounds
+    # 4. Measure 3D continuity, real-vs-tight-vs-blind shares, seams, canopy height, max 60 fps step, and bounds strictly over [play_t0 .. play_t1]
     max_seam_m = 0.0
     for idx_s in range(len(cont) - 1):
         dm = math.sqrt(sum((float(cont[idx_s + 1]['p0'][k]) - float(cont[idx_s]['p1'][k])) ** 2 for k in range(3)))
@@ -2124,7 +2358,7 @@ def simulate_rally_3d(
             cur_sim_run += 1
             if cur_sim_run > max_sim_run:
                 max_sim_run = cur_sim_run
-        pr = cam.project(p) if cam is not None else None
+        pr = evaluate_arc_2d(cam, hit_arc, tk) if cam is not None else None
         if pr is not None and 0.0 <= pr[0] <= W0 and 0.0 <= pr[1] <= H0:
             if prev_uv is not None:
                 st = math.hypot(pr[0] - prev_uv[0], pr[1] - prev_uv[1])
@@ -2386,10 +2620,11 @@ def refine_gaps_with_tracknet_raw(
     new_arcs = []
     new_flights = []
     min_pts_tn = 3 if r_fps <= 35.0 else 4
+    is_wasb_ens = str(raw_doc.get('backend') or '').startswith('wasb_')
     for sp0, sp1 in spans:
         f_lo = max(0, int(math.floor((sp0 - r_t0) * r_fps)))
         f_hi = min(n_f - 1, int(math.ceil((sp1 - r_t0) * r_fps)))
-        dets = []  # (t_q, u_c, v_c, tot_sc, is_strict)
+        dets = []  # (t_q, u_c, v_c, tot_sc, is_strict, is_wasb_loose)
         for fi in range(f_lo, f_hi + 1):
             t_q = r_t0 + fi / r_fps
             if t_q < sp0 - 0.02 or t_q > sp1 + 0.02:
@@ -2402,16 +2637,18 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True))
-            for src_list, bonus in loose_lists:
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False))
+            for l_idx, (src_list, bonus) in enumerate(loose_lists):
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, False))
+                            # In WASB ensemble raw docs, v1_l/v2_l (l_idx in 0,1) are WASB probability*100
+                            w_loose_ok = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 22.0)
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, False, w_loose_ok))
             if not frame_cands:
                 continue
             best_c = None
-            for u_c, v_c, sc_c, is_st in frame_cands:
+            for u_c, v_c, sc_c, is_st, is_wl in frame_cands:
                 if not _point_in_court_2d(cam, u_c, v_c):
                     continue
                 if track_frames and _point_in_player_box(u_c, v_c, t_q, track_frames, track_t0, track_fps, pad_frac=0.16):
@@ -2421,9 +2658,9 @@ def refine_gaps_with_tracknet_raw(
                     continue
                 tot_sc = sc_c - 0.80 * best_d
                 if best_c is None or tot_sc > best_c[0]:
-                    best_c = (tot_sc, t_q, u_c, v_c, is_st)
+                    best_c = (tot_sc, t_q, u_c, v_c, is_st, is_wl)
             if best_c is not None:
-                dets.append((best_c[1], best_c[2], best_c[3], best_c[0], best_c[4]))
+                dets.append((best_c[1], best_c[2], best_c[3], best_c[0], best_c[4], best_c[5]))
 
         if len(dets) < min_pts_tn:
             continue
@@ -2442,14 +2679,16 @@ def refine_gaps_with_tracknet_raw(
             runs.append(run)
 
         for r_seq in runs:
-            # Require at least 2 STRICT neural detections in every rescued chain (never pure loose shimmer!)
+            # Require >= 2 STRICT peaks OR >= 2 strong WASB loose peaks (>=0.22 prob) inside anchored short gap (AH111 c4 149.77)
             n_strict = sum(1 for item in r_seq if item[4])
-            if n_strict < 2:
+            n_wasb_l = sum(1 for item in r_seq if item[5])
+            if n_strict < 2 and n_wasb_l < 2:
                 continue
-            obs_r = [(tr, ur, vr) for tr, ur, vr, _, _ in r_seq]
+            obs_r = [(tr, ur, vr) for tr, ur, vr, _, _, _ in r_seq]
             us_r = [o[1] for o in obs_r]
             vs_r = [o[2] for o in obs_r]
-            if math.hypot(max(us_r) - min(us_r), max(vs_r) - min(vs_r)) < 35.0:
+            min_trv_r = 25.0 if n_wasb_l >= 2 else 35.0
+            if math.hypot(max(us_r) - min(us_r), max(vs_r) - min(vs_r)) < min_trv_r:
                 continue
             fitted = _fit_flight_recursive(
                 cam, obs_r, min_pts=min_pts_tn,
@@ -2658,6 +2897,112 @@ def refine_gaps_with_4k_video(
     return new_arcs, new_flights
 
 
+def _veto_static_suspect_arcs(cam, arcs, video_path, video_shift=0.0):
+    """Native-4K 3-frame motion veto (`m = min(|I(t)-I(t-1/30)|, |I(t)-I(t+1/30)|)`) on suspect arcs ONLY.
+
+    AH111 Diag 3 proved static no-ball locks (chairs behind far glass `c0 20.21`, net tape `c0 32.16`) have
+    `m p95 = 1..2, max = 7..17`, whereas moving balls have `p95 >= 10, max >= 29`. Checks only suspect arcs
+    (far-court `y_avg >= 14 m`, near net tape `|y_avg - 10| < 2 m`, `reproj_px > 4.5`, or `n_obs <= 6`) at up
+    to 3 sample timestamps `(t0, t_mid, t1)`. Returns `(kept_arcs, vetoed_spans)`. No-op without cv2/video.
+    """
+    if not arcs or not video_path or not os.path.isfile(str(video_path)):
+        return arcs, []
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return arcs, []
+
+    suspect_idxs = []
+    for idx, a in enumerate(arcs):
+        y_avg = 0.5 * (float(a['p0'][1]) + float(a['p1'][1]))
+        is_susp = (
+            y_avg >= 14.0
+            or abs(y_avg - NET_Y) < 2.0
+            or float(a.get('reproj_px') or 0.0) > 4.5
+            or int(a.get('n_obs') or 0) <= 6
+            or str(a.get('init_src') or '') == 'anchored_2d'
+        )
+        if is_susp:
+            suspect_idxs.append(idx)
+    if not suspect_idxs:
+        return arcs, []
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return arcs, []
+    vetoed = set()
+    vetoed_spans = []
+    try:
+        v_fps = float(cap.get(cv2.CAP_PROP_FPS) or 60.0)
+        vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 3840)
+        vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 2160)
+        sx = float(vw) / W0
+        sy = float(vh) / H0
+        step_f = max(1, int(round(v_fps / 30.0)))
+        patch_r = max(12, int(round(12.0 * sx)))  # +-24 px in 4K
+        frame_cache = {}
+
+        def _get_gray(f_idx):
+            if f_idx < 0:
+                return None
+            if f_idx in frame_cache:
+                return frame_cache[f_idx]
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+            ok, bgr = cap.read()
+            if not ok or bgr is None:
+                return None
+            g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            if len(frame_cache) > 90:
+                frame_cache.clear()
+            frame_cache[f_idx] = g
+            return g
+
+        for idx in suspect_idxs:
+            a = arcs[idx]
+            t0_a, t1_a = float(a['t0']), float(a['t1'])
+            sample_ts = [t0_a + 0.25 * (t1_a - t0_a), 0.5 * (t0_a + t1_a), t0_a + 0.75 * (t1_a - t0_a)]
+            best_p95 = -1.0
+            best_max = -1.0
+            checked = 0
+            for ts in sample_ts:
+                uv = evaluate_arc_2d(cam, a, ts)
+                if uv is None:
+                    continue
+                fi = int(round((ts - float(video_shift)) * v_fps))
+                gp = _get_gray(fi - step_f)
+                gc = _get_gray(fi)
+                gn = _get_gray(fi + step_f)
+                if gp is None or gc is None or gn is None:
+                    continue
+                cx = int(round(uv[0] * sx))
+                cy = int(round(uv[1] * sy))
+                x0 = max(0, cx - patch_r)
+                x1 = min(vw, cx + patch_r + 1)
+                y0 = max(0, cy - patch_r)
+                y1 = min(vh, cy + patch_r + 1)
+                if x1 - x0 < 8 or y1 - y0 < 8:
+                    continue
+                d1 = cv2.absdiff(gc[y0:y1, x0:x1], gp[y0:y1, x0:x1])
+                d2 = cv2.absdiff(gc[y0:y1, x0:x1], gn[y0:y1, x0:x1])
+                m = np.minimum(d1, d2)
+                p95 = float(np.percentile(m, 95))
+                mm = float(m.max())
+                checked += 1
+                if p95 > best_p95:
+                    best_p95 = p95
+                if mm > best_max:
+                    best_max = mm
+            if checked >= 2 and best_p95 < 7.0 and best_max < 24.0:
+                vetoed.add(idx)
+                vetoed_spans.append((t0_a, t1_a))
+    finally:
+        cap.release()
+    if not vetoed:
+        return arcs, []
+    return [a for i, a in enumerate(arcs) if i not in vetoed], vetoed_spans
+
+
 def solve_clip_3d(
     cam,
     flights,
@@ -2669,6 +3014,7 @@ def solve_clip_3d(
     clip_len_s=None,
     play_t0=None,
     play_t1=None,
+    extend_tail_to=None,
     video_path=None,
     video_shift=0.0,
     tracknet_raw=None,
@@ -2676,18 +3022,18 @@ def solve_clip_3d(
 ):
     """Reconstruct continuous 3D ballistic trajectories for one clip from 2D flights (`ball4k`).
 
-    v4 pipeline (4-view 60fps TrackNet + honest `sim_confident` vs `sim_blind`):
+    v5 pipeline (AH111 surgical fixes):
       0. Calibrate exact per-clip `ball4k` time offset (`+-3` 60fps frames) on native 4K video.
-      1. Chronological flight sorting + sequential 3D depth anchoring (`seq_anchor_p0`) + perspective-aware
-         kink splitting + recursive residual-guided hit/bounce splitting + court-constrained LM 3D fitting
-         (`min_pts = 4` at 30fps, `6` at 60fps; rejects behind-far-glass foliage & outside-fence balls).
-      2. Pass 1 Global Single-Ball 3D DP (2D screen-space gated transitions) + canopy-bounded (`max_z <= 5.8 m`)
-         exact-seam (`0.000 m`) simulation with explicit `sim_confident` vs `sim_blind` tagging.
-      3. Pass 2A TrackNet Raw Neural Tube Rescue (strict peaks only, 4 views supported, zero extra GPU) ->
-         re-solve DP + simulation without polluting `flights_out` (preserves clean `tallfollow.py` pan).
-      4. Pass 2B Classical OpenCV 4K refiner disabled by default (`use_classical_4k_refiner=False`; AH108
-         proved classical `absdiff` creates background/arm false locks and pan regressions).
-    Pure stdlib (4K time calibration activates only when `video_path` exists and cv2 is installed).
+      1. Chronological flight sorting + sequential 3D depth anchoring + recursive bounce/hit splitting +
+         court-constrained LM 3D fitting with `obs_uv` spin-lock preservation + smooth 2D-anchored 3D
+         recovery for spin-curved/depth-ambiguous real flights (never marks `b3d_verified=True`).
+      2. Native-4K 3-frame motion veto on suspect far/net/high-reproj arcs (`m p95 < 7 & max < 24`)
+         killing static chairs/lamps/net-tape false locks BEFORE DP & `flights_out`.
+      3. Pass 1 Global Single-Ball 3D DP + depth re-anchoring across `<= 0.40 s` gaps (0 teleports!) +
+         canopy-bounded exact-seam simulation (`sim_metrics` evaluated strictly on `[play_t0 .. play_t1]`).
+      4. Pass 2A TrackNet/WASB Raw Neural Tube Rescue inside short anchored gaps (`<= 1.25 s`, >=2 strict
+         OR >=2 strong WASB loose peaks >=0.22) without polluting `flights_out`.
+    Pure stdlib (4K time calibration & static motion veto activate only when `video_path` exists and cv2 is installed).
     """
     bfps = float(bfps)
     bt0 = float(bt0)
@@ -2782,17 +3128,32 @@ def solve_clip_3d(
             fl_copy['speed_kmh'] = fl_speed
         flights_out.append(fl_copy)
 
-    # Pass 1: Global Single-Ball 3D DP + Canopy-Bounded Exact-Seam Physics Simulation
+    # Native-4K 3-frame motion veto on static suspect arcs (chairs/lamp/net-tape false locks!)
+    raw_arcs, vetoed_spans = _veto_static_suspect_arcs(cam, raw_arcs, video_path, video_shift=video_shift)
+    if vetoed_spans:
+        clean_fl = []
+        for fl_o in flights_out:
+            pts_o = fl_o.get('pts') or []
+            if not pts_o:
+                continue
+            tf0 = bt0 + float(pts_o[0][0]) / bfps
+            tf1 = bt0 + float(pts_o[-1][0]) / bfps
+            is_vetoed = any(tf0 >= vs0 - 0.05 and tf1 <= vs1 + 0.05 for vs0, vs1 in vetoed_spans)
+            if not is_vetoed:
+                clean_fl.append(fl_o)
+        flights_out = clean_fl
+
+    # Pass 1: Global Single-Ball 3D DP + Depth Re-Anchored Canopy-Bounded Exact-Seam Physics Simulation
     selected_arcs = select_single_ball_arcs(
         cam, raw_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
         play_t0=play_t0, play_t1=play_t1,
     )
     continuous_arcs, sim_events, sim_metrics = simulate_rally_3d(
         cam, selected_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
-        play_t0=play_t0, play_t1=play_t1, fps=max(60.0, bfps),
+        play_t0=play_t0, play_t1=play_t1, extend_tail_to=extend_tail_to, fps=max(60.0, bfps),
     )
 
-    # Pass 2A: Physics-Guided TrackNet Raw Neural Tube Rescue (strict peaks only; never pollutes `flights_out`!)
+    # Pass 2A: Physics-Guided TrackNet/WASB Raw Neural Tube Rescue (short anchored gaps; never pollutes `flights_out`!)
     guided_tn_arcs = []
     if tracknet_raw and continuous_arcs:
         guided_tn_arcs, guided_tn_fl = refine_gaps_with_tracknet_raw(
@@ -2800,6 +3161,8 @@ def solve_clip_3d(
             track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
             bt0=bt0, bfps=bfps,
         )
+        if guided_tn_arcs and video_path:
+            guided_tn_arcs, _ = _veto_static_suspect_arcs(cam, guided_tn_arcs, video_path, video_shift=video_shift)
         if guided_tn_arcs:
             raw_arcs.extend(guided_tn_arcs)
             for gf in guided_tn_fl:
@@ -2811,7 +3174,7 @@ def solve_clip_3d(
             )
             continuous_arcs, sim_events, sim_metrics = simulate_rally_3d(
                 cam, selected_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
-                play_t0=play_t0, play_t1=play_t1, fps=max(60.0, bfps),
+                play_t0=play_t0, play_t1=play_t1, extend_tail_to=extend_tail_to, fps=max(60.0, bfps),
             )
 
     # Pass 2B: Classical Native-4K Gap Refiner (opt-in only; disabled by default after AH108 audit)
@@ -3152,7 +3515,8 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             track_fps=tr_fps,
             clip_len_s=clip_len,
             play_t0=play_t0,
-            play_t1=play_t1_sim,
+            play_t1=play_t1,
+            extend_tail_to=play_t1_sim,
             video_path=vid_path,
             video_shift=vid_shift,
             tracknet_raw=raw_tn_doc,

@@ -242,7 +242,7 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
         return [], 0.0, 1.0
 
     head_ev = ball_3d.evaluate_arc(head_arc, t)
-    head_uv = cam_obj.project(head_ev['pos'])
+    head_uv = ball_3d.evaluate_arc_2d(cam_obj, head_arc, t)
     if head_uv is None:
         return [], 0.0, 1.0
     hu, hv = float(head_uv[0]), float(head_uv[1])
@@ -263,8 +263,7 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
         if ak is None or (not allow_blind_sim and _is_blind(ak)):
             chain = []
             continue
-        evk = ball_3d.evaluate_arc(ak, tk)
-        uvk = cam_obj.project(evk['pos'])
+        uvk = ball_3d.evaluate_arc_2d(cam_obj, ak, tk)
         if uvk is None:
             continue
         uk, vk = float(uvk[0]), float(uvk[1])
