@@ -105,6 +105,23 @@ describe("the privacy page tells the truth about the code", () => {
     }
   });
 
+  // `anonymizePlayer` leaves `match_reels` and the files alone, and a reel can show a player's first name (the team
+  // announcement). With no end date for a reel (the owner, 19 December 2026), /privacy says so where it says what a
+  // deleted account leaves behind.
+  it("says that a deleted account leaves the reels of its matches, with the first name a reel shows, in every language", () => {
+    const WORDS = {
+      en: ["The reels of matches you played stay", "your first name"],
+      ru: ["Ролики матчей, в которых вы играли, остаются", "ваше имя"],
+      es: ["Los reels de los partidos que jugaste se quedan", "tu nombre"],
+    } as const;
+    for (const l of LOCALES) {
+      const del = render(l, "privacy.deleteBody");
+      for (const words of WORDS[l]) expect(del, `${l}: ${words}`).toContain(words);
+    }
+    const anonymize = readFileSync("src/lib/domain/anonymize.ts", "utf8");
+    expect(anonymize, "account deletion does not touch a reel").not.toMatch(/matchReels|match_reels/);
+  });
+
   // The owner, 14 November 2026: the Rally Finder sends still pictures of a match by itself.
   it("says what the Rally Finder sends and how long each part stays, in every language", () => {
     for (const l of LOCALES) {

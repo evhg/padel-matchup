@@ -111,5 +111,14 @@ ok(src.index("@api.get('/music/audition/{slug}')") < src.index("@api.get('/music
 
 # 10. The daily job never deletes a reel (the owner, 19 December 2026: "Stop the deletion for reels"); a match video goes after 7 days.
 ok(serve.KEEP_DAYS == {'uploads': 7}, f'only uploads/ may have days: {serve.KEEP_DAYS}')
+# 11. A folder in reels/ with no .mp4 is not a reel (faces for "who is who", a failed run): it goes after 30 days.
+ok(serve.NO_REEL_DAYS == 30, 'a folder with no reel goes after 30 days')
+ok(serve.sweep_goes('reels', 400, ['tall.mp4', 'wide.mp4', 'poster.jpg']) is False, 'a reel must stay at 400 days')
+ok(serve.sweep_goes('reels', 400, ['TALL.MP4']) is False, 'an .MP4 in capitals is a reel too')
+ok(serve.sweep_goes('reels', 31, ['names.json', 'face-1.jpg']) is True, 'a folder with no reel must go at 31 days')
+ok(serve.sweep_goes('reels', 29, ['names.json', 'face-1.jpg']) is False, 'a folder with no reel stays at 29 days')
+ok(serve.sweep_goes('uploads', 8, ['video.mov', 'meta.json']) is True, 'a match video must go at 8 days')
+ok(serve.sweep_goes('uploads', 6, ['video.mov']) is False, 'a match video stays at 6 days')
+ok(serve.sweep_goes('courts', 999, ['court.json']) is False, 'the job never deletes outside uploads/ and reels/')
 
 print(f'ok {checks} checks')

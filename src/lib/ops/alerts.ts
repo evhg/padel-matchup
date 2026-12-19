@@ -58,7 +58,7 @@ async function emailOwner(db: Db, ownerTelegram: number, subject: string, text: 
 }
 
 const whatNext: Record<string, string> = {
-  modal_store: "Past 1 TiB Modal bills $0.09 a month for each GiB over it. Each match video goes after 7 days and each reel after 30, so the store empties by itself; I look at what holds the space.",
+  modal_store: "Past 1 TiB Modal bills $0.09 a month for each GiB over it. Each match video goes after 7 days; reels stay, so I look at what holds the space.",
   vercel_analytics: "After three days of grace Vercel stops recording page views until the next billing cycle, for every project on the account, and bills nothing; our own counter keeps going and the digest uses it.",
   resend_month: "Past the ceiling Resend refuses to send; the rule is to move up only past fifty emails a day, so I will slow the non-essential mail first.",
   resend_day: "Today's remaining mail waits for tomorrow; reminders go by push and Telegram meanwhile.",

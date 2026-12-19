@@ -509,7 +509,7 @@ export async function setReelFailed(db: Db, code: string): Promise<boolean> {
   return done.length > 0;
 }
 
-/** The operator takes a reel off the match page. The files stay on the store until their days end. */
+/** The operator takes a reel off the match page. The files stay on the store. */
 export async function removeMatchReel(db: Db, code: string): Promise<boolean> {
   const [ev] = await db.select({ id: events.id }).from(events).where(eq(events.code, code)).limit(1);
   if (!ev) throw new DomainError("not_found");
