@@ -1992,7 +1992,7 @@ def _corridor_taut_pan(
                     ilo2, ihi2 = max(b_lo_f, hlo78), min(b_hi_f, hhi78)
                     if ilo2 <= ihi2:
                         lo_h[j], hi_h[j] = ilo2, ihi2
-                    elif is_bl:
+                    elif is_bl or (vw >= 880.0 and _is_co):
                         lo_h[j], hi_h[j] = hlo78, hhi78
             if srv_box_bounds and k in srv_box_bounds:
                 slo, shi = srv_box_bounds[k]
@@ -2040,10 +2040,12 @@ def _corridor_taut_pan(
 
     def _hitter_misses(arr_c):
         if not hitter_anchors:
-            return 0, 0
+            return 0, 0, 0
         half_v = 0.5 * float(vw)
         miss = 0
         blind_miss = 0
+        cur_consec = 0
+        max_consec = 0
         for hf, hcx, bx0, bx1, is_bl in hitter_anchors:
             if not (lk <= int(hf) < active_end):
                 continue
@@ -2056,9 +2058,14 @@ def _corridor_taut_pan(
             eff_req = min(0.75, max(0.50, ideal_frac - 0.05))
             if frac < eff_req:
                 miss += 1
+                cur_consec += 1
+                if cur_consec > max_consec:
+                    max_consec = cur_consec
                 if is_bl and frac <= 0.15 and abs(float(arr_c[int(hf)]) - float(hcx)) > 360.0:
                     blind_miss += 1
-        return miss, blind_miss
+            else:
+                cur_consec = 0
+        return miss, blind_miss, max_consec
 
     # Suppress `pgap` whenever hitter_anchors bridge the gap cleanly (< 2.5 s to neighbors)
     obs_idx = sorted(set([k for k in range(lk, n) if not np.isnan(b_corr[k])] + [int(h[0]) for h in (hitter_anchors or [])]))
@@ -2181,17 +2188,20 @@ def _corridor_taut_pan(
         mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f, end_k=active_end)
         biv, mo_str, c60 = _containment_stats(arr_c)
         opp_r = opposite_dir_rate((arr_c - 0.5 * float(vw))[:active_end], b_corr[:active_end], lock=lk)
-        h_miss, h_bl = _hitter_misses(arr_c)
+        h_miss, h_bl, h_consec = _hitter_misses(arr_c)
         # Tier 1: hard QA bar violations ALWAYS dominate soft polish preferences
         biv_floor = 0.982 if vw >= 880.0 else 0.955
         biv_w = 420.0 if vw >= 880.0 else 220.0
         mo_cap = 3 if vw >= 880.0 else 12
         mo_w = 85.0 if vw >= 880.0 else 55.0
+        hm_w = 320.0 if vw >= 880.0 else 110.0
+        hc_w = 480.0 if vw >= 880.0 else 0.0
         hard_v = (
             (biv_w * max(0.0, biv_floor - biv))
             + (250.0 * max(0.0, c60_floor - c60))
             + (180.0 * h_bl)
-            + (110.0 * h_miss)
+            + (hm_w * h_miss)
+            + (hc_w * max(0, h_consec - 1))
             + (140.0 * n_os)
             + (mo_w * max(0, mo_str - mo_cap))
             + (opp_w * max(0.0, opp_r - 0.095))
@@ -2238,16 +2248,16 @@ def _corridor_taut_pan(
         ):
             break
 
-    # Calm-speed + corridor-margin sweep when mean speed > 4.25 (or reversals/overshoots/ball-out on 920px clips)
+    # Calm-speed + corridor-margin sweep when mean speed > 4.25 (or reversals/overshoots/ball-out/hitter-miss on 920px clips)
     mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = best_stats
-    if (vw >= 880.0 and (mp > 4.25 or mr3 > 2 or rps > 0.42 or n_os > 0 or base_biv < 0.98 or base_mo > 3)) or (vw < 880.0 and mp > 3.95):
+    if (vw >= 880.0 and (mp > 4.25 or mr3 > 2 or rps > 0.42 or n_os > 0 or base_biv < 0.98 or base_mo > 3 or base_hm > 0)) or (vw < 880.0 and mp > 3.95):
         if vw >= 880.0:
             sweep_cfgs = [
                 (ms, 70.0, True), (ms, 56.0, True),
                 (10.5, 82.0, False), (8.2, 82.0, False), (7.0, 82.0, False),
                 (10.5, 64.0, True), (8.2, 64.0, True), (6.8, 68.0, True), (6.8, 52.0, True),
             ]
-            if base_biv < 0.98 or base_mo > 3:
+            if base_biv < 0.98 or base_mo > 3 or base_hm > 0:
                 sweep_cfgs = [(ms, 82.0, False), (ms, 95.0, False), (ms, 110.0, False)] + sweep_cfgs
             if mr3 > 2 or rps > 0.43:
                 sweep_cfgs.extend([(ms, 40.0, True), (ms, 28.0, True), (8.2, 36.0, True)])
@@ -2277,7 +2287,7 @@ def _corridor_taut_pan(
                 mp, rps, mr3, bspans, moff, n_os, rframes, base_biv, base_mo, base_c60, base_opp, base_hm, base_hbl = st_c
                 if (
                     mp <= (4.35 if vw >= 880.0 else 3.92) and mr3 <= 2 and rps <= 0.42
-                    and n_os == 0 and moff <= moff_hard and (vw < 880.0 or (base_biv >= 0.982 and base_mo <= 3))
+                    and n_os == 0 and moff <= moff_hard and (vw < 880.0 or (base_biv >= 0.982 and base_mo <= 3 and base_hm == 0))
                 ):
                     break
 
@@ -2333,7 +2343,12 @@ def _corridor_taut_pan(
             key2, _v2, st2 = _score_cand(c_loc)
             obs_m = [k for k in range(lk, active_end) if not np.isnan(b_med[k])]
             m80_2 = (sum(1 for k in obs_m if abs(float(b_med[k]) - float(c_loc[k])) <= 0.5 * float(vw) - 80.0) / float(len(obs_m))) if obs_m else 1.0
-            if m80_2 >= 0.87 and st2[7] >= min(0.955, base_biv - 0.005) and st2[8] <= max(2, base_mo) and st2[9] >= min(c60_floor, base_c60 - 0.01) and key2 < best_key:
+            if (
+                m80_2 >= 0.87 and st2[7] >= min(0.955, base_biv - 0.005) and st2[8] <= max(2, base_mo)
+                and st2[9] >= min(c60_floor, base_c60 - 0.01)
+                and st2[11] <= base_hm and st2[12] <= base_hbl
+                and key2 < best_key
+            ):
                 best_key = key2
                 best_c = c_loc
                 best_stats = st2
@@ -2507,7 +2522,7 @@ def _brake_opposite(
         # Gentle active hitter guard (only when compatible with visible ball or during blind gaps)
         if hitter_bounds is not None and k in hitter_bounds:
             hlo, hhi = hitter_bounds[k]
-            if (not has_bk) or (abs(bk - max(hlo, min(hhi, nxt_c))) <= out_crop_edge):
+            if (not has_bk) or (abs(bk - max(hlo, min(hhi, nxt_c))) <= out_crop_edge) or (vw >= 880.0 and abs(bk - 0.5 * (hlo + hhi)) > 550.0):
                 cl_h = max(hlo, min(hhi, nxt_c))
                 if abs(cl_h - cur) <= ms_k:
                     nxt_c = cl_h
