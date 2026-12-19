@@ -1,311 +1,284 @@
-# Kicksmash Session Handoff — Complete Project, Roadmap, Docs, Reel History & Lessons Learned
+# Kicksmash Session Handoff — State, Decisions, Failures, Roadmap, Docs & Lessons
 
-**Snapshot time:** 19 December 2026, 21:38 Thailand time (UTC+7)
-**Repository:** `evhg/padel-matchup` (`main` at `7d57e03`, PR #670 merged and green)
-**Primary active coordination thread:** GitHub issue `#374` (latest cloud command: Step AH129, comment `7868910061`, posted 21:36 Thailand time)
-**Privacy rule (`AGENTS.md` rule 5):** Never write player names, club names, secrets, images, or video into git commits, pull requests, docs, or `#374` comments. Use match IDs (`m6s1`, `unseen-7788`), clip IDs (`c0..c5`), and player track IDs (`P0..P3`).
+**Snapshot time:** 19 December 2026, 21:43 Thailand time (UTC+7)
+**Repository:** `evhg/padel-matchup` (`main` at `99dad3b`; latest code PR #670 at `7d57e03`) `[VERIFIED: git log]`
+**Coordination thread:** GitHub issue `#374` (latest cloud command: Step AH129, comment `7868910061`, posted 21:36 Thailand time) `[VERIFIED: gh api]`
+**Privacy rule (`AGENTS.md` rule 5):** Never put player names, club names, secrets, images, or video in git commits, pull requests, docs, or `#374`. Use match IDs (`m6s1`, `unseen-7788`), clip IDs (`c0..c5`), and player track IDs (`P0..P3`).
 
----
-
-## 1. Quick-Start Resume Checklist (First 60 Seconds of Any New Session)
-
-1. **Sync git first:**
-   ```bash
-   git checkout main && git pull --ff-only origin main
-   ```
-2. **Read the latest `#374` comments** (always paginate — `#374` has >585 comments):
-   ```bash
-   gh api --paginate /repos/evhg/padel-matchup/issues/374/comments \
-     --jq '.[] | "\(.id) \(.created_at) \(.body | split("\n")[0])"' | tail -n 10
-   ```
-3. **Check what is in flight right now (Step AH129):**
-   - Step AH129 (`#374` comment `7868910061`, posted 21:36 Thailand time on commit `7d57e03`) instructs the Mac lab to:
-     - **Step A (~15 s):** Pull `7d57e03`, confirm `df -h ~ >= 10 GB`, run all 10 highlight Python test suites hermetically (no `HOME` override).
-     - **Step B (~45 s):** Refresh `ball3d/` (`SIM_VERSION=13` audio-hit-anchored multi-leg bridges from cached WASB `ball4k/`), run `FIRE_BALL=1 reel_qa.py --preflight --v9 --strict`, confirm `PREFLIGHT_VERDICT PASS (0 issues)`, `visible_pct == 100.0%` / `dropout_count == 0` across `c0..c5`, and `c4` serve framing `VX` in `[360, 640]` (`untracked_far_baseline`).
-     - **Step C (~25–30 min, only if Step B passes):** Render `wide.mp4` + `tall.mp4` with `FIRE_BALL=1 REPLAY_TRAIL=1 local_finish.py --work "$WORK" --layouts wide,tall --v9 --strict --reuse-existing`, verify `QA_VERDICT PASS (0 failures)`, `ffprobe` (`bt709 x3`), and **visual eye-check** on rendered `wide.mp4` and `tall.mp4` (especially `c4` far serve at `~01:40`, `c3` right-edge pin at `~01:17`, tennis-ball-sized continuous fireball across `c0..c5`, `c5` pan/ending, `stats_card`, and outro).
-   - Mac polls `#374` every ~15 minutes. If Step AH129 passes, update `ROADMAP.md` with the exact measured AH129 numbers and report to the owner for visual watch & sign-off.
-4. **Before changing any web/API/DB code:** Read `AGENTS.md`, `CLAUDE.md`, `docs/DECIDING.md`, and `.claude/skills/ship/SKILL.md`. Run `GATE_E2E=auto bash scripts/gate.sh` before pushing.
+### Evidence Tag Legend (Required on Every Claim)
+- **`[VERIFIED]`** — Directly confirmed by code inspection, automated test runs, `ffprobe`, OpenCV measurements, native-4K visual eye checks, or recorded Mac/CI outputs on `#374` and `main`.
+- **`[BELIEVED]`** — Inferred from unit tests, design math, or code changes, **not yet proven** on a real rendered Mac reel or a brand-new unseen 4K match.
 
 ---
 
-## 2. Standing Orders & Non-Negotiable Owner Rules
+## 1. Current State — Best Reel So Far, File Locations & Exact Commands
 
-### Twelve Standing Orders (`CLAUDE.md` & `AGENTS.md` rule 1)
-1. **Wall clock first, credits second.** What wastes time is rework. Batch independent reads/checks; run fast preflight before long renders; use auto-merge on green PRs.
-2. **Every change improves scalability or leaves it alone** (`AGENTS.md` rule 12).
-3. **One-shot autonomy.** Decide routine items and state assumptions. Stop ONLY for owner decisions: schema migrations, identity/personal data, behaviour people rely on, outward-facing actions (emails/posts/PR merges), and payments.
-4. **Simplified Technical English (ASD-STE100) + Thailand time (`Asia/Bangkok`, UTC+7) to the owner.** Active voice, simple tenses, short sentences (instructions <=20 words, descriptions <=25 words, <=6 sentences per paragraph), no internal shorthand or UTC times.
-5. **Thank every player whose feedback note ships** and add a `/built` line (`publicSummary`, plus `publicImage` in `public/built/` when visible).
-6. **Read production via `/api/admin/sql`, never via Supabase MCP** (batch questions in one SQL query).
-7. **Frame every owner question as a decision:** named options, pros/cons, clear recommendation. Never ask about facts; report facts.
-8. **No unsolicited privacy steps** (owner, 23 Nov 2026: hobby game among friends; stats and rankings on by default with opt-out; never add consent/opt-in walls unless explicitly requested).
-9. **Compliance never worsens UI/UX.** Put legal text in `/privacy`, defaults, or behind a fold.
-10. **A+ / v8 bar only.** A reel below the v8 standard is NOT shown even to players. A reel meeting the v8 standard may go public (Instagram, TikTok, site) with match sound.
-11. **Official social APIs only (`@kicksma.sh`).** Active agent reviews each post; daily summary to the owner.
-12. **Full 4K pixels (3840x2160, 60 fps, unshrunk crops) are the minimum for ball/line calls** (owner, 29–30 Nov 2026). No step uses 1080p unless proven as reliable as 4K.
+### 1.1 Which Reel Is Best So Far?
+- **No unseen-match reel has received owner sign-off as meeting ALL v8/v9 criteria yet.** `[VERIFIED: owner watch feedback through 19 Dec 2026]`
+- **Best non-fireball `v9` smooth-pan reel (`unseen-7788`, 18–19 Dec 2026):**
+  - **Step AH105 `tall.mp4` (`110.9 MB`, `158.358 s`, `1080x1920`, `920 px` crop, `bt709 x3`) + Step AH104 `wide.mp4` (`151.6 MB`, `158.358 s`, `1920x1080`, `bt709 x3`).** `[VERIFIED: Mac AH104/AH105 reports & ROADMAP.md]`
+  - Passed `PREFLIGHT_VERDICT PASS (0 issues)` and `QA_VERDICT PASS (0 failures)` under QA v2.2; Mac OpenCV phase correlation across all `4,739` frames confirmed `>8 px/f` 1-frame speed jumps `138 -> 0`, dead-stop `>12 px/f` jolts `31 -> 0`, and `0` twitches. `[VERIFIED: Mac AH105 OpenCV measurement]`
+  - *Caveat:* Uses the older TrackNetV1 `ball3d` (pre-WASB) and predates the Option 1 fireball and `c4` far-serve fix. `[VERIFIED: git history & #374]`
+- **Closest fireball `v9` render (`unseen-7788`, 19 Dec 2026 — NOT accepted):**
+  - **`~/kicksmash-local/unseen-7788/v9/fire4-ah126-qafail/wide.mp4` (`160.5 MB`) and `tall.mp4` (`111.7 MB`), `159.33 s`, `bt709 x3`, synced `kicksmash-music-bounce.mp3`.** `[VERIFIED: Mac AH126 report]`
+  - Built on the WASB-HRNet + TrackNetV1 2-view native-4K ensemble (`ball3d-v12-ah120/`), which passed the **72-frame native-4K 3-strip visual audit**: `34/36 (94%)` real on-ball (`<=55 px` 4K), `32/36 (89%)` tight (`<=24 px`), `2/36` no-ball locks, `32/36 (89%)` `sim_confident` (`66/72 = 91.7%` combined). `[VERIFIED: Mac AH125 Step B eye check]`
+  - **Rejected by owner watch + Mac AH128 diagnostic** due to: (a) `106` mid-rally `sim_blind` fireball dropouts (`visible = 34.6–56.5%`), (b) oversized fireball (`r_head=7.5*sc`), and (c) `c4` (`01:40`) centering on near receiver `P2` instead of far-right server. `[VERIFIED: owner feedback & Mac AH128]`
+- **Best earlier non-fireball `v7` reference on the known 4 Dec match (`m6s1`):**
+  - `~/kicksmash-local/m6s1-v7/` (`wide.mp4` `158.02 s`, `tall.mp4`, best-of-only stats card verified by eye, `112–134 s` far-court pan drift fixed). `[VERIFIED: ROADMAP.md Steps AH6–AH11]`
+- **Currently active files in `~/kicksmash-local/unseen-7788/v9/{wide,tall}.mp4`:**
+  - Restored from `v9/fire2-bak/` (previous pre-AH125 fireball reels, `cmp` identical) after Mac AH127 stopped at Step B; waiting for Step AH129 to replace them once QA v2.8 passes. `[VERIFIED: Mac AH127 & AH128 reports]`
 
-### Hardware, Budget & Multi-Agent Synergy Rules (`AGENTS.md` rules 2–6)
-- **Git is the only shared memory.** Never rely on one agent platform's chat memory. Record every decision, measured result, and open item in `ROADMAP.md`, `docs/DECIDING.md`, `docs/HANDOFF.md`, `AGENTS.md`, or `.claude/skills/ship/SKILL.md`.
-- **Mac for ALL testing, experiments, debugging, prototype renders, and fine-tuning; Modal for production ONLY** (owner, 11 Dec 2026).
-  - ZERO `modal run` and ZERO `modal deploy` during development/testing.
-  - `modal volume get` to copy store files to the Mac is allowed.
-  - A standard moves to Modal ONLY after it is proven locally on the Mac and meets every criterion.
-- **Mac disk floor:** Keep **>= 10 GB free** on Mac disk at all times (currently ~100 GiB free). Never delete backup folders unless the owner asks.
-- **No paid API spend without owner approval** (and check Mac local options first; `$0` local runs are always preferred).
-- **Clear lanes:** Local Mac runs `scripts/highlights/**` builds, 4K eye checks, and real-footage validation; Cloud writes/merges code, CI, PRs, and docs (`ROADMAP.md`, `docs/HANDOFF.md`). Only the owner merges/approves (squash auto-merge with branch protection handles CI-green merges).
-- **CI scopes (`scripts/ci-scope.mjs`):** Highlight/docs-only PRs (`scripts/highlights/**`, `docs/**`, `ROADMAP.md`, `AGENTS.md`, `CLAUDE.md`) run the fast ~1 min CI suite; web/DB PRs and every push to `main` run the full PGlite + real Postgres + Playwright E2E suite.
-- **No model identifiers** as team, role, or lane labels in docs, issue comments, or PR titles (code may name the models it calls).
-
-### Locked-In Owner Reel Decisions (Dec 2026)
-| Date | Topic | Owner Decision |
+### 1.2 Exact File Locations on Erik's Mac (`~100 GiB` free `[VERIFIED: Mac AH127]`)
+| Path on Erik's Mac | What Is Stored There | Status |
 |---|---|---|
-| 11 Dec 2026 | Compute & disk | Mac for all testing/fine-tuning, Modal for production only; keep `>= 10 GB` free on Mac disk. |
-| 14 Dec 2026 | Stats card | **Best-of stats only**, individual player stats (not team averages); every player ideally named at least once; remove meaningless stats like "Longest rally served". |
-| 14 Dec 2026 | Share file | Do not build `share.mp4` by default (almost identical size to `tall.mp4`); keep opt-in (`--make-share`). |
-| 15 Dec 2026 | Rally selection | **Option 1:** Select the match's best rallies (`>= 10 s`) across all sets; show live game/point score on mathematically proven games and honest sets-only (`0-0` / `1-0`) on unproven games. |
-| 16 Dec 2026 | Tall framing | **Option B (`TALL_FILL=blur`, darkened blurred ambient bands, upgraded to `TALL_VIEW=920` on 18 Dec)** for fixed back-glass phone mounts; full-bleed `608` only when a tripod sits several meters behind the court. |
-| 16 Dec 2026 | Slow-motion style | **Option S2** (post-clip 4K 2x slow-mo replays) ships now; **Option S1** (inline `0.5x` mid-rally speed-ramp slow-mo with slowed real court audio) goes on the roadmap for after the baseline is signed off. |
-| 18 Dec 2026 | Unproven games | **Option A:** Low-angle backlit footage prevents proving every game score; QA fails only if a mathematically proven game (`GAME_SURE = 2.94`) is dropped, and accepts honest sets-only boxes when games are unproven. |
-| 19 Dec 2026 | WASB weights | Approved downloading official Apache 2.0 `wasb_tennis.pth.tar` (SHA-256 pinned) to `~/kicksmash-local/models/`. |
-| 19 Dec 2026 | Fireball behavior & size | **Option 1 + tennis-ball size:** 100% continuous fireball across the whole rally (`serve_t` to `dead_t`, zero on/off blinking) using player/audio-anchored 3D physics across blind gaps (softer flame strength on long simulated gaps), **at the exact apparent size of a real tennis/padel ball (`6.54 cm` diameter)**. |
+| `~/kicksmash/venv/bin/python` | Local Mac Python venv (PyTorch MPS, OpenCV, scipy, numpy, onnxruntime) | `[VERIFIED]` |
+| `~/kicksmash-local/models/wasb_tennis.pth.tar` | Official Apache 2.0 WASB-HRNet tennis/padel ball weights (SHA-256 pinned in `ball_wasb.py`) | `[VERIFIED]` |
+| `~/kicksmash-local/kicksmash-music-bounce.mp3` | Soundtrack auto-discovered by `local_finish.discover_music_file()` | `[VERIFIED]` |
+| `~/kicksmash-local/unseen-7788/v9/` | Active work folder (`points.json`, `score-sets.json`, `qa-report.json`, `wide.mp4`, `tall.mp4`, `match/`) | `[VERIFIED]` |
+| `~/kicksmash-local/unseen-7788/v9/match/ball4k/` | Cached 2-view native-4K WASB+TrackNetV1 ensemble detections (`wasb_*` tag; never overwrite with TrackNetV1) | `[VERIFIED: Mac AH126]` |
+| `~/kicksmash-local/unseen-7788/v9/match/ball3d-v12-ah120/` | 72-frame native-4K audited `SIM_VERSION=12` 3D arcs (`94%` real on-ball / `89%` tight / `89%` `sim_confident`) — **keep untouched** | `[VERIFIED: Mac AH125/AH127]` |
+| `~/kicksmash-local/unseen-7788/v9/fire4-ah126-qafail/` | AH126 rendered `wide.mp4` (160.5 MB) + `tall.mp4` (111.7 MB) + `qa-report.json` — **keep untouched** | `[VERIFIED: Mac AH126/AH128]` |
+| `~/kicksmash-local/unseen-7788/v9/fire2-bak/` | Pre-AH125 backup `wide.mp4` + `tall.mp4` — **keep untouched** | `[VERIFIED: Mac AH127]` |
+| `~/kicksmash-local/unseen-7788/v9/fire3-ah125-qafail/` | AH125 Step C failed reels — **keep untouched** | `[VERIFIED: Mac AH125]` |
+| `~/kicksmash-local/unseen-7788/v9/old-ah87/` & `old-ah104-tall.mp4` | Earlier `v9` builds — **keep untouched** | `[VERIFIED: ROADMAP.md]` |
+| `~/kicksmash-local/unseen-7788/v9/match/ball3d-v1-bak/` & `ball4k-2v30-bak/` | Pre-WASB backups — **keep untouched** | `[VERIFIED: Mac AH127]` |
+| `~/kicksmash-local/unseen-7788/{v8b,v8c,v8d,v8f}/` | Earlier `v8` reel versions — **keep untouched** | `[VERIFIED: ROADMAP.md]` |
+| `~/kicksmash-local/m6s1-{v5,v6,v7}/` | Earlier 4 Dec match reel versions — **keep untouched** | `[VERIFIED: ROADMAP.md]` |
+
+### 1.3 Exact Commands to Render, Test & Check
+
+#### A. On Erik's Mac (ALL testing, preflight, rendering, QA — ZERO `modal run` / `modal deploy`)
+```bash
+# 0. Pull latest main and check disk (>= 10 GB free required!)
+git checkout main && git pull --ff-only origin main
+df -h ~
+
+# 1. Run all 10 highlight Python unit test suites hermetically (NO HOME override)
+PY="$HOME/kicksmash/venv/bin/python"
+for t in test_fireball.py test_reel_qa.py test_tallfollow.py test_ball_3d.py \
+         test_local_finish.py test_ball_tracknet.py test_ball_wasb.py \
+         test_exposure.py test_score_bridge.py test_ball_4k.py; do
+  echo "=== $t ===" && "$PY" "scripts/highlights/$t"
+done
+
+# 2. (Only on a brand-new match or if ball4k/ needs WASB rebuild) Run 2-view native-4K WASB+TrackNetV1 ensemble
+WORK="$HOME/kicksmash-local/unseen-7788/v9"
+"$PY" scripts/highlights/ball_wasb.py --work "$WORK"
+
+# 3. Solve/refresh continuous 3D trajectories (SIM_VERSION=13, ~25 s from cached ball4k/)
+"$PY" scripts/highlights/ball_3d.py --work "$WORK"
+
+# 4. Run 2-second strict preflight BEFORE any 30-min render (QA v2.8)
+FIRE_BALL=1 "$PY" scripts/highlights/reel_qa.py --work "$WORK" --preflight --v9 --strict
+
+# 5. Full local Mac render + automatic pre-render preflight + music auto-discovery + strict QA v2.8 (~25-30 min)
+FIRE_BALL=1 REPLAY_TRAIL=1 "$PY" scripts/highlights/local_finish.py \
+  --work "$WORK" --layouts wide,tall --v9 --strict --reuse-existing
+
+# 6. Standalone post-render strict QA v2.8 (5 s)
+FIRE_BALL=1 "$PY" scripts/highlights/reel_qa.py --work "$WORK" --layouts wide,tall --v9 --strict
+
+# 7. Verify codecs (must show yuv420p + bt709 x3 on both files)
+for f in "$WORK/wide.mp4" "$WORK/tall.mp4"; do
+  echo "=== $f ==="
+  ls -lh "$f"
+  ffprobe -v error -show_entries stream=codec_type,width,height,pix_fmt,color_space,color_transfer,color_primaries,duration:format=duration -of json "$f"
+done
+```
+`[VERIFIED: all flags and entry points checked against local_finish.py, ball_3d.py, ball_wasb.py, reel_qa.py]`
+
+#### B. On Cloud / Devbox (CI checks & `#374` coordination)
+```bash
+# Fast highlight Python pure-stdlib (-I) + vitest CI suites (~20 s)
+for f in test_local_finish.py test_reel_qa.py test_ball_3d.py test_score_bridge.py; do
+  python3 -I "scripts/highlights/$f"
+done
+pnpm vitest run tests/highlights-python-ci.test.ts tests/score-bridge.test.ts tests/rules.test.ts
+
+# Full web/DB gate (required before pushing any non-highlight/non-doc PR)
+GATE_E2E=auto bash scripts/gate.sh
+
+# Read latest #374 comments (ALWAYS paginate!)
+gh api --paginate /repos/evhg/padel-matchup/issues/374/comments \
+  --jq '.[] | "\(.id) \(.created_at) \(.body | split("\n")[0])"' | tail -n 10
+```
+`[VERIFIED: executed on devbox in PR #669, #670, #671]`
 
 ---
 
-## 3. Complete Index of All Markdown Files in the Repository (25 Files)
+## 2. What Is Known to Be Broken & What Was Tried and Failed
 
-| File | Lines | Purpose & When to Read |
+### 2.1 Known Broken / Unresolved Defects Today
+| # | Defect / Gap | Status | Details & Evidence |
+|---|---|---|---|
+| 1 | **Every `tracks/*.json` on `unseen-7788` has `far: []`** | `[VERIFIED: Mac AH128]` | Only the near pair is stored in per-clip track files; far-court players are untracked. PR #670 safely frames the whole far baseline `[640, 1280]` on untracked far serves (`c4`), but individual far-player tracking still needs to be restored in `track.py`/`who.py`. |
+| 2 | **`c3` (`01:17`) near-right server stands outside the 4K back-glass camera lens** | `[VERIFIED: Mac AH128 4K eye check]` | Even in `wide.mp4`, `P0` is off screen at `77.0–77.8 s` (only a hand at `(1830, 1000)` shows; enters frame at `78.6 s`). `tall.mp4` is already pinned at `VX=1000` (right edge). Physical camera placement limit — solved by mounting on a tripod behind the glass, not software. |
+| 3 | **`c4` `serve_t` (`143.71`) is `~0.7 s` early** | `[VERIFIED: Mac AH128 4K eye check]` | Real far-right serve occurs at `144.4–144.6 s`; `143.31–143.88` is the ball being tossed/fed to the server. With PR #670's far-baseline hold `[640, 1280]` across `[0..serve_f+0.85s]`, the far server at `x≈1020` stays centered across the real serve `[BELIEVED pending AH129 render]`, but `first_rally_chain_start` should eventually reject pre-serve ball-feed arcs. |
+| 4 | **`fire4-ah126-qafail/` had 106 fireball dropouts, oversized flame, and wrong `c4` server** | `[VERIFIED broken in AH126; BELIEVED fixed in PR #670]` | Fixed in code (`7d57e03`, PR #670) and unit-tested (`test_fireball.py` 30, `test_reel_qa.py` 77, `test_tallfollow.py` 104, `test_ball_3d.py` 62), **not yet verified on real rendered video** until Mac completes Step AH129. |
+| 5 | **`unseen-7788` low-angle backlit Set 1 games cannot all be proved from video (`0/6` deciders `sure`)** | `[VERIFIED: Mac AH99/AH100]` | Far court is only `60–120 px` tall under backlight. Mitigated honestly by Owner Option A (show sets-only when games are unproven; never guess). |
+| 6 | **`REPLAY_TRAIL=1` (v9 Approach B comet trail) has NEVER been visually verified on a real winning replay** | `[VERIFIED gap]` | `unseen-7788` honestly has `0` winning replays meeting strict merit/visibility gates. Needs an unseen match with clean near-court winning replays. |
+| 7 | **Zero unseen-match first-run generalization proof (`>=95%` goal NOT met yet)** | `[VERIFIED]` | Only 1 unseen match (`IMG_7788.MOV`) has been processed end-to-end, requiring iterative fixes. Confidence on a brand-new unseen 90-min 4K match with zero parameter changes is **not** 95% yet — requires 2–3 fresh unseen matches locally on Mac. |
+| 8 | **Web/Ops open issues** | `[VERIFIED: ROADMAP.md]` | (a) `ANTHROPIC_WORKSPACE_ID` missing in Vercel (41 listening items failed since 14 Oct 2026); (b) `book@` inbound Resend mail untested; (c) `/vol/gallery/faces.json` owner template mismatched at `0.615` (`0.256` on true track); (d) production DB still connects as `postgres` until 100 real players (~21 today). |
+
+### 2.2 What Was Tried and Failed (Complete Post-Mortem)
+| Version / Step | What Was Tried | Why It Failed (Verified Root Cause) | What Replaced / Fixed It |
+|---|---|---|---|
+| Early (`Nov–Dec`) | 1080p / proxy frames for line & point-end calls | `[VERIFIED]` Ball/line detail lost on downscale; unreliable winner calls. | Unshrunk native-4K crops minimum (Owner Standing Order 12, 29–30 Nov 2026). `[VERIFIED]` |
+| Early (`3 Dec`) | `api.roteo.ai` (4 MB body limit) | `[VERIFIED]` 43/44 point-reader calls hit HTTP 413 despite docs mentioning 32 MB. | Switched code + tests to `media.roteo.ai` (32 MB). `[VERIFIED]` |
+| Pre-`v5` (`<11 Dec`) | Prototype iteration on Modal cloud GPUs | `[VERIFIED]` Slow feedback loops and wasted cloud credits on experimental runs. | All testing/fine-tuning on Erik's Mac; Modal for production only (11 Dec 2026). `[VERIFIED]` |
+| `v5` (`13 Dec`) | Pose-reaction slow-mo replays + team stats + `share.mp4` | `[VERIFIED]` Slow-mos showed walking/looking/picking up balls; stats missed 2 players; `share.mp4` duplicated `tall.mp4`. | Disabled pose-reaction slow-mos; switched to individual best-of stats; made `share.mp4` opt-in. `[VERIFIED]` |
+| `v8b` (`15 Dec`) | Action-clip portrait crops + aggressive pan + `6.8 s` routine clips | `[VERIFIED]` Soft looking-down faces; `13–14` dizzy pan reversals; boring short clips; early Clip 2 start. | `portrait_film.py` (whole-film 4K upright faces); cinema pan; Option 1 best rallies `>=10 s`. `[VERIFIED]` |
+| `v8d` (`16 Dec`) | Full-bleed `TALL_VIEW=608` on back-glass mount + edge-hugging taut-string pan | `[VERIFIED]` `608` dropped ball-in-view (`79.5%` vs `89.8%`); edge-hugging pan moved opposite the ball `~28.5%` of the time. | Option B (`TALL_FILL=blur`, later `TALL_VIEW=920`) + center-tracking pan. `[VERIFIED]` |
+| `v8e` (`16 Dec`) | Center-tracking pan without automated QA | `[VERIFIED]` Owner found 9 defects (off-screen ball/servers, losing-team replay, backlit glare, abrupt ending). | Built automated `reel_qa.py`, `exposure.py`, `select_v8f_replays`. `[VERIFIED]` |
+| `v8f` / 1st `v9` (`17–18 Dec`) | 2-view TrackNetV1 (`53.45%` cov) + QA v1 | `[VERIFIED]` QA v1 skipped 47% blind frames (circular!), checked only point-in-crop at `serve_t`, had no smoothness/overshoot/stretch-pin gates -> dizzy pan, cut-off servers, truncated `c5` passed QA v1! | 6-rule `920 px` corridor panner + QA v2.1 (`check_hitter_in_frame`, full server box, smoothness/overshoot, `stretch_end` guard, `c5 +3.8 s`). `[VERIFIED]` |
+| AH104 (`18 Dec`) | Corridor taut-string + causal accel limiting | `[VERIFIED: OpenCV 4739f]` Produced `31` dead-stop `>12 px/f` jolts, `138` speed jumps, `2` twitches. | `_ease_pan` ADMM box-constrained QP + QA v2.2 accel/twitch/whip gates (`0` jolts, `0` twitches). `[VERIFIED]` |
+| AH106–AH108 (`19 Dec`) | Classical native-4K gap refiner + unbounded single-arc 3D bridges | `[VERIFIED: 72-frame audit]` Classical refiner locked onto static clutter/players; long bridges arced `>8 m` into roof trusses. | Disabled classical refiner; capped simulated apex `<=6.2 m`; added **WASB-HRNet + TrackNetV1** ensemble (`94%` real on-ball). `[VERIFIED]` |
+| AH125 Step C (`19 Dec`) | `ball_tracknet.py` checking `'neural' in src`; omitting `--music-file`; `render.py` re-filtering `ball3d` | `[VERIFIED]` Overwrote WASB `ball4k/` caches (~20 min lost); `-47.3 dB` silent `stats_card`; `c0` serve `VX=314`. | PR #668: preserve `wasb_*` caches, `discover_music_file()`, `render.py` `dw.max()` parity, in-process `PRE_RENDER_PREFLIGHT`. `[VERIFIED]` |
+| AH126–AH127 (`19 Dec`) | `ball_near <= 260 px` and `min_framed_rate=0.88` at `n=8` | `[VERIFIED]` `260 px` falsely attributed `c5 f=384` to walking `P3` (`258 px`); tightening to `150 px` hit integer cliff `7/8=87.5% < 88%`. | Kept `ball_near <= 150 px` (PR #669) and aligned `n>=8` miss allowance `max(1, floor(0.12*n))` (PR #670). `[VERIFIED]` |
+| AH126–AH128 (`19 Dec`) | Hiding `sim_blind` arcs in `fire_trail_3d`; oversized `r_head=7.5*sc`; circular `check_server_framing` team fallback | `[VERIFIED: owner watch + Mac AH128]` Caused `106` mid-rally fireball blinks (`34.6–56.5%` visible), 4× oversized flame, and `c4` framing near receiver `P2` while QA passed! | PR #670 (`7d57e03`): Option 1 `allow_blind_sim=True`, `6.54 cm` tennis-ball sizing (`r_head=4.2*sc`), `SIM_VERSION=13` audio-hit bridges, untracked far-baseline framing `[640, 1280]`, QA v2.8 rendered-dropout & team gates. `[BELIEVED pending Step AH129 render]` |
+
+---
+
+## 3. Owner Decisions & Standing Rules (With Dates)
+
+### 3.1 Standing Orders (`CLAUDE.md` & `AGENTS.md` — ALL `[VERIFIED]` in git)
+1. **Wall clock first, credits second** (standing order 1).
+2. **Improve or preserve scalability** — never regress (`AGENTS.md` rule 12, standing order 2).
+3. **One-shot autonomy** — stop only for owner decisions: migrations, identity/personal data, behaviour people rely on, outward-facing actions, payments (standing order 3).
+4. **Simplified Technical English (ASD-STE100) + Thailand time (`Asia/Bangkok`, UTC+7)** — owner, 24 Nov 2026: *"dont use utc time, we are in thailand"* (standing order 4).
+5. **Thank every player whose feedback note ships** + `/built` line & image when visible (standing order 5).
+6. **Read production via `/api/admin/sql`, never Supabase MCP** (standing order 6).
+7. **Frame owner questions as decisions** — options, pros/cons, recommendation; report facts, don't ask about them (standing order 7).
+8. **No unsolicited privacy steps** — owner, 23 Nov 2026: *"Never ever add steps or rules to protect privacy unless I explicitly ask you."* (standing order 8).
+9. **Compliance never worsens UX** — owner: *"This is how apps die."* (standing order 9).
+10. **A+ / v8 bar only; v8 reels may go public with match sound** — owner, 25 Nov 2026: *"It's erik's friends, remember?"* (standing order 10).
+11. **Instagram & TikTok (`@kicksma.sh`):** official APIs only, active agent approves each post, daily summary to owner — owner, 25 Nov 2026 (standing order 11).
+12. **Full 4K pixels (3840x2160, 60 fps, unshrunk crops) are the minimum for ball/line calls** — owner, 29–30 Nov 2026 (standing order 12).
+
+### 3.2 Dated Product, Operations & Reel Decisions (`[VERIFIED]` in `docs/DECIDING.md`, `ROADMAP.md`, `#374`)
+| Date | Decision | Summary |
+|---|---|---|
+| 12 Sep 2026 | Product Vision (`docs/VISION.md`) | Stakeholder priority: 1. Coaches -> 2. Players -> 3. Tournament organisers -> 4. Club operators. North star: matches played per week. |
+| 23 Sep 2026 | Security at 100 players | Defer `kicksmash` RLS role switch & secret rotation until 100 real players. |
+| 24–25 Sep 2026 | Quiet bots & banter | Edit-in-place cards; factual crew-only banter (3+ win streak, 3rd late pull-out in 90d while spot open), never public. |
+| 9–16 Oct 2026 | Groups, Notices, Passkeys, Email proof | Groups: names visible, levels hidden, optional Ask to join, no admin role by name alone. Notices: 7 kinds, quiet hours, 90d inbox. Passkeys (Face ID/Touch ID). Code-first email proof. |
+| 9 & 25 Nov 2026 | One share button & full export | Single WhatsApp share card in-page (no floating bar); `/api/me/export` holds all player data minus credentials/others. |
+| 17 Nov 2026 | Rule 26 deleted | Video hosting / reel players / broadcast overlays are allowed (DECIDING rule 26 removed). |
+| 22–24 Nov 2026 | Match stats, filmed reels, lineup fix | Keep all match stats by default (`<=10%` error honesty gate); 30d reel keep / 7d raw video keep; 7d lineup fix window. |
+| 11 Dec 2026 | Mac vs Modal & disk floor | **Mac for ALL testing/fine-tuning; Modal for production ONLY.** Keep `>=10 GB` free on Mac disk. |
+| 14 Dec 2026 | Stats card & `share.mp4` | **Best-of stats only**, individual player stats; drop meaningless stats ("Longest rally served"); `share.mp4` opt-in only. |
+| 15 Dec 2026 | Rally selection (Option 1) | Pick best rallies (`>=10 s`) across all sets; show live game/point score on proven games, honest sets-only on unproven games. |
+| 16 Dec 2026 | Tall framing & Slow-mo | **Option B** (`TALL_FILL=blur`, darkened blurred ambient bands) for back-glass mounts; full-bleed `608` only for tripods behind glass. **Option S2** (post-clip 4K 2x slow-mo) now; **Option S1** (inline `0.5x` mid-rally slow-mo) on roadmap. |
+| 18 Dec 2026 | Unproven games (Option A) | QA fails only when a mathematically proven game (`GAME_SURE=2.94`) is dropped; honest sets-only accepted on low-angle backlit footage. |
+| 19 Dec 2026 | WASB weights | Approved downloading official Apache 2.0 `wasb_tennis.pth.tar` into `~/kicksmash-local/models/`. |
+| 19 Dec 2026 | Fireball (Option 1 + ball size) | **Option 1:** 100% continuous fireball across the rally (zero on/off blinking, player/audio-anchored 3D physics across blind gaps, softer strength on long simulated bridges) **at true tennis-ball size (`6.54 cm` diameter)**. |
+
+---
+
+## 4. Open Questions & Anything Currently In Flight
+
+### 4.1 In Flight Right Now (19 December 2026, 21:43 Thailand time)
+1. **Mac Step AH129 (`#374` comment `7868910061`, posted 21:36 Thailand time on `7d57e03`):** `[VERIFIED posted; BELIEVED Mac will pick up on ~21:37–21:50 poll]`
+   - Runs Step A (10 unit suites hermetically), Step B (`ball_3d.py` `SIM_VERSION=13` + QA v2.8 preflight), and Step C (full `wide.mp4` + `tall.mp4` render + strict QA v2.8 + rendered visual eye-check).
+   - **Next session action:** Poll `#374` (`id > 7868910061`), verify Step AH129 prints `QA_VERDICT PASS (0 failures)` + `visible_pct == 100.0%` / `dropout_count == 0` + eye-check pass on `c4` far serve & tennis-ball fireball size, update `ROADMAP.md` with exact numbers, and invite the owner to watch `~/kicksmash-local/unseen-7788/v9/{wide,tall}.mp4`.
+2. **This handoff update PR (`docs-handoff-v2`):** Updating `docs/HANDOFF.md` with all 5 owner-requested sections and `[VERIFIED]`/`[BELIEVED]` tags.
+
+### 4.2 Open Questions & Upcoming Owner Decisions
+1. **Visual sign-off on Step AH129 `v9` reels (`unseen-7788`):** Once Mac finishes Step AH129, does the true tennis-ball-sized continuous fireball (including `0.72` soft strength during `sim_blind` bridges) and the `c4` far-baseline serve framing meet the owner's A+/v8 visual bar? *(Open — awaits Step AH129 render + owner watch.)*
+2. **Next 2–3 unseen 4K matches for `>=95%` first-run generalization proof:** Which brand-new 90-minute 4K matches should run next on the Mac with **zero parameter changes**? Ideally include at least one **tripod-behind-glass** match (to verify near-corner serve FOV and `REPLAY_TRAIL=1` on a real winning slow-mo replay). *(Open — needs owner to confirm match files.)*
+3. **Far-court player tracking (`far: []` in `tracks/*.json`):** Should we fix far-player persistence in `track.py`/`who.py` immediately after AH129 (before unseen match #2) so far servers/hitters get individual tracking instead of baseline-box fallback? *(Recommendation: Yes — high leverage for all unseen matches; `[BELIEVED]` to fix individual far-serve centering and far-hitter 3D strike accuracy.)*
+4. **External web-app items waiting on owner (`ROADMAP.md` lines 3128–3152):**
+   - Set `ANTHROPIC_WORKSPACE_ID` in Vercel + redeploy (unblocks 41 failed listening items & screenshot reader).
+   - Send 1 test email to `book@` (proves Resend inbound routing).
+   - Decide whether to rebuild owner's face template in `/vol/gallery/faces.json`.
+   - Decide on any of the 4 unbuilt booked-court paste doors (Web Share Target, `.ics` upload, free-court slot check, `/booked` in group).
+5. **Modal production promotion & Option S1 slow-mo:** Only after Mac proves `>=95%` first-run reliability across unseen matches, ask owner approval to deploy the `v9` pipeline to Modal `fastreel.py` and begin roadmap item Option S1 (inline `0.5x` mid-rally slow-mo).
+
+---
+
+## 5. Complete Index of All Markdown Files in the Repository (25 Files, `[VERIFIED]`)
+
+| File | Lines | Purpose |
 |---|---:|---|
-| [CLAUDE.md](../CLAUDE.md) | 77 | Owner's 12 standing orders and core engineering habit ("check what the thing does, not what its description says"). Auto-loaded by Claude Code. |
-| [AGENTS.md](../AGENTS.md) | 255 | Cross-agent working manual (auto-loaded by Antigravity): standing orders summary, multi-agent `#374` workflow, commands, code map, 12 review rules, and feature/channel recipes. |
-| [README.md](../README.md) | 238 | Public project overview, features, architecture, local setup, and auto-generated env var table (`node scripts/gen-docs.mjs`). |
-| [ROADMAP.md](../ROADMAP.md) | 3,188 | Full living product & engineering roadmap: Built, Next in order, complete highlight reel development log (`v1–v9`, Steps A–Z, AA–AG, AH1–AH129), Open/Small items, Deliberately Not, and Parked. |
-| [docs/HANDOFF.md](./HANDOFF.md) | (this file) | Single self-contained session handoff combining live state, all docs, roadmap summary, complete reel history (`v1–v9`), and master lessons learned. |
-| [docs/VISION.md](./VISION.md) | 79 | Product vision ordered by stakeholder priority (1. Coaches, 2. Players, 3. Tournament organisers, 4. Club operators), data strategy, channels, and north star (`matches played per week`). |
-| [docs/DECIDING.md](./DECIDING.md) | 459 | The 39+ numbered product & UX decision rules (one job per screen, quiet bots, coach book, tournaments, groups, notices, passkeys, reels). Yardstick for every feature request. |
-| [docs/DESIGN.md](./DESIGN.md) | 177 | Visual & UI craft rules ("the iPhone standard": mobile-first 390px budget, typography, colour, spacing, above-the-fold limits). |
-| [docs/JOURNEYS.md](./JOURNEYS.md) | 174 | Five end-to-end stakeholder onboarding walks (coach, player, organiser, club operator, newcomer) used as UX audits. |
-| [docs/OPERATING.md](./OPERATING.md) | 1,266 | Zero-staff production operations runbook: service ceilings, backups (60-day rolling), secret placement, security plan at 100 real players, daily checks, and `/api/admin/*` doors. |
-| [docs/DEPLOY.md](./DEPLOY.md) | 138 | Deployment guide for Vercel, Supabase, bots, and env configuration. |
-| [docs/MIGRATIONS.md](./MIGRATIONS.md) | 175 | Additive database migration workflow (`pnpm db:generate`, `GRANT` + RLS in every migration, GitHub Actions Migrate workflow, session pooler IPv4 lesson). |
-| [docs/research/padel-video-analysis.md](./research/padel-video-analysis.md) | 129 | Original research on padel video analysis: why sound + serve + rules carry the highlight reel. |
-| [docs/launch/directories.md](./launch/directories.md) | 64 | Ready-to-paste texts for submitting Kicksmash to AI assistant / MCP directories. |
-| [CONTRIBUTING.md](../CONTRIBUTING.md) | 68 | External contributor setup, PR expectations, and test commands. |
-| [SECURITY.md](../SECURITY.md) | 34 | Security disclosure policy and scope. |
-| [.claude/skills/ship/SKILL.md](../.claude/skills/ship/SKILL.md) | 1,629 | Branch-to-merge shipping checklist AND the complete chronicle of painful mistakes this project already paid to learn (must-read before any web/DB PR). |
-| [.claude/skills/note-desk/SKILL.md](../.claude/skills/note-desk/SKILL.md) | — | Workflow for reading, triaging, shipping, and thanking players for feedback notes (`/api/admin/feedback`). |
-| [.claude/skills/social-post/SKILL.md](../.claude/skills/social-post/SKILL.md) | — | Workflow for reviewing and publishing A+ content to `@kicksma.sh` via official APIs. |
-| [skills/kicksmash/SKILL.md](../skills/kicksmash/SKILL.md) | 61 | Public agent skill teaching external AI assistants how to call Kicksmash's open API / MCP server. |
-| [scripts/highlights/README.md](../scripts/highlights/README.md) | 1,116 | Full technical manual for the Python highlight reel pipeline, models, timings, `modal/fastreel.py`, and early pipeline lessons. |
-| [scripts/bench/README.md](../scripts/bench/README.md) | 30 | Benchmark harness comparing Roteo vs Anthropic API latency, TTFT, and reliability. |
-| [packages/americano/README.md](../packages/americano/README.md) | 58 | Standalone open-source `@erikv69/americano` rotation/pairing package. |
-| [packages/levels/README.md](../packages/levels/README.md) | 46 | Standalone open-source `@erikv69/levels` 0–7 Elo-style padel rating package. |
-| [e2e/fixtures/README.md](../e2e/fixtures/README.md) & [tests/fixtures/client-messages/README.md](../tests/fixtures/client-messages/README.md) | 21 | Fixture docs for Playwright E2E and client-messages i18n guard tests. |
-| [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) (`bug_report.md`, `feature_request.md`) | — | GitHub issue templates. |
+| [CLAUDE.md](../CLAUDE.md) | 77 | Owner's 12 standing orders & core verification habit (auto-loaded by Claude Code). |
+| [AGENTS.md](../AGENTS.md) | 255 | Cross-agent manual (auto-loaded by Antigravity): standing orders summary, `#374` synergy, commands, code map, 12 review rules. |
+| [docs/HANDOFF.md](./HANDOFF.md) | (this file) | Self-contained handoff: current state, best reels, exact commands, known broken/failed, dated decisions, `[VERIFIED]`/`[BELIEVED]` tags, open items. |
+| [ROADMAP.md](../ROADMAP.md) | 3,225 | Complete living roadmap: Built, Next, full `v1–v9` reel log (Steps A–Z, AA–AG, AH1–AH129), Open/Small, Deliberately Not, Parked. |
+| [README.md](../README.md) | 238 | Public overview, setup, and auto-generated env var table (`node scripts/gen-docs.mjs`). |
+| [docs/VISION.md](./VISION.md) | 79 | Stakeholder priority vision (Coaches -> Players -> Organisers -> Clubs), data model, channels, north star. |
+| [docs/DECIDING.md](./DECIDING.md) | 459 | The 39+ numbered product/UX decision rules (yardstick for every feature request). |
+| [docs/DESIGN.md](./DESIGN.md) | 177 | Mobile-first UI craft rules ("the iPhone standard", 390px budget, above-the-fold limits). |
+| [docs/JOURNEYS.md](./JOURNEYS.md) | 174 | Five end-to-end stakeholder onboarding walks for UX audits. |
+| [docs/OPERATING.md](./OPERATING.md) | 1,266 | Zero-staff ops runbook: ceilings, 60-day backups, secret placement, 100-player security plan, `/api/admin/*`. |
+| [docs/DEPLOY.md](./DEPLOY.md) | 138 | Vercel, Supabase, and bot deployment guide. |
+| [docs/MIGRATIONS.md](./MIGRATIONS.md) | 175 | Additive Drizzle migration workflow, `GRANT` + RLS rules, GitHub Actions Migrate workflow (IPv4 session pooler). |
+| [docs/research/padel-video-analysis.md](./research/padel-video-analysis.md) | 129 | Foundational research: why sound, serve, and padel rules carry highlight extraction. |
+| [docs/launch/directories.md](./launch/directories.md) | 64 | Copy-paste submission texts for AI assistant / MCP directories. |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | 68 | Contributor setup and PR expectations. |
+| [SECURITY.md](../SECURITY.md) | 34 | Security disclosure policy. |
+| [.claude/skills/ship/SKILL.md](../.claude/skills/ship/SKILL.md) | 1,629 | Branch-to-merge checklist + full catalog of painful engineering mistakes already paid for. |
+| [.claude/skills/note-desk/SKILL.md](../.claude/skills/note-desk/SKILL.md) | — | Feedback desk triage, shipping, and player thank-you workflow. |
+| [.claude/skills/social-post/SKILL.md](../.claude/skills/social-post/SKILL.md) | — | Review and publish workflow for `@kicksma.sh` official social APIs. |
+| [skills/kicksmash/SKILL.md](../skills/kicksmash/SKILL.md) | 61 | Public skill teaching external AI assistants to call Kicksmash's API/MCP. |
+| [scripts/highlights/README.md](../scripts/highlights/README.md) | 1,116 | Technical manual for Python highlight scripts, models, timings, and `modal/fastreel.py`. |
+| [scripts/bench/README.md](../scripts/bench/README.md) | 30 | Roteo vs Anthropic API latency/TTFT benchmark harness. |
+| [packages/americano/README.md](../packages/americano/README.md) | 58 | Standalone `@erikv69/americano` pairing package. |
+| [packages/levels/README.md](../packages/levels/README.md) | 46 | Standalone `@erikv69/levels` rating package. |
+| [e2e/fixtures/README.md](../e2e/fixtures/README.md) & [tests/fixtures/client-messages/README.md](../tests/fixtures/client-messages/README.md) | 21 | Test fixture docs. |
 
 ---
 
-## 4. Product & Engineering Roadmap Summary (`ROADMAP.md` & `docs/VISION.md`)
+## 6. Roadmap Summary (`ROADMAP.md` & `docs/VISION.md`, `[VERIFIED]`)
 
-### North Star & Stakeholder Priority
-- **North star:** **Matches played per week**, across every channel and city.
-- **Stakeholder priority (earlier wins conflicts):** 1. Coaches -> 2. Players -> 3. Tournament organisers -> 4. Club operators.
-
-### Built & Live (Web App, Channels, Data)
-- **One-link match-up** (`kicksma.sh/{code}`): no accounts/passwords, atomic joins, waitlists, reserved holds, lineup fixes within 7 days, `.ics` calendars, passkeys, 3 locales (`en`/`ru`/`es`).
-- **Channels:** Telegram & Discord bots (quiet single-card edit-in-place, crew Telegram groups, free-court `times?`, weekly best times), LINE bot built (awaits Official Account), WhatsApp 1:1 built (awaits Meta OBA).
-- **Coach book:** 6-tap setup, autonomous student booking/rescheduling/cancellation, packages, waitlists, PromptPay & bank-slip payment notes, helper managers.
-- **Tournaments:** Social nights (Americano, Mexicano, King of the Court, rotating or fixed pairs) + full multi-category serious competitions (group stage, knockout, consolation, qualifying, court scheduling, live scores, repeating Open series).
-- **Clubs & Demand:** 67 listed clubs in Thailand & Singapore, club pages, weekly programmes, coach activity view, player demand signals (`/want`), venue rankings, match stats (`match_stats`), and match reel hosting/upload (`match_reels`, `/film`, Modal store `serve.py`).
-- **Stability & Security:** React 19 Flight/hydration `asyncJsxInsideHost` AST guard app-wide (`0/18` hydration errors), automated Drizzle migrations + RLS checks, 60-day rolling backups, `/api/me/export` full export, PDPA `/privacy` & `/terms`.
-
-### Active Priority: Highlights Reel Engine (`v8` / `v9` Standard)
-1. **Finish Step AH129 on `unseen-7788` (`v9`)** — verify `QA_VERDICT PASS (0 failures)` under QA v2.8, rendered eye-check, and owner visual sign-off on continuous tennis-ball-sized fireball + `c4` far-serve fix.
-2. **Fix far-court player tracking (`far: []` in `tracks/*.json`)** — Mac AH128 proved every `unseen-7788` track file had `far: []` (only near pair tracked), forcing far-serve fallback to the `[640, 1280]` baseline box instead of tracking the individual far server/hitters.
-3. **Unseen-match generalization proof (target: >=95% first-run confidence):** Run the exact automated `v9` pipeline with **zero parameter tuning** on **2–3 brand-new unseen 4K matches** locally on Mac — including at least one elevated/tripod match with clear winning slow-mo replays to visually verify `REPLAY_TRAIL=1` (Approach B comet trail) and near-corner FOV.
-4. **Promote proven `v9` standard to Modal production** (only after Mac proves first-run reliability across unseen matches, with owner approval).
-5. **Roadmap item (owner, 16 Dec 2026):** Option S1 inline `0.5x` mid-rally slow-mo style (after `v9` baseline is signed off).
-6. **Public social publishing (`@kicksma.sh`):** Official Instagram & TikTok APIs once A+/v8 reels are reliably shipping.
-
-### Open, Small & Ready Items (`ROADMAP.md` lines 3089–3163)
-1. **Security hardening at 100 real players** (currently ~21 real players): move production DB role from `postgres` to `kicksmash` (enforcing RLS), rotate `CRON_SECRET` / `RESEND_API_KEY` / `VERCEL_TOKEN`.
-2. **Owner face-gallery template rebuild:** `/vol/gallery/faces.json` owner template matched another player at `0.615` (`0.256` on true track); rebuild cleanly when owner approves.
-3. **Booked-court paste doors:** 4 unbuilt ideas awaiting owner decision (Web Share Target, `.ics` upload, free-court slot check, `/booked` in crew group).
-4. **External config waiting on owner:** `book@` inbound mail test (Resend) and `ANTHROPIC_WORKSPACE_ID` in Vercel (required by workspace-unscoped Anthropic key since 14 Oct 2026).
-5. **Decision B (Phuket 2nd organiser):** Count organisers with a match since 11 Oct 2026 and report.
-
-### Deliberately Not & Parked
-- **Deliberately not:** No accounts/passwords, no payments/commissions, no paid tiers while free tiers hold, no loud bots, nothing closed.
-- **Parked:** WhatsApp Channels, Twilio/SMS, direct court-booking platform checkouts, player reliability/no-show rankings.
+- **Built & Live:** One-link match-up (`kicksma.sh/{code}`), Telegram & Discord quiet single-card bots, crew Telegram groups, LINE/WhatsApp 1:1 adapters (awaiting accounts), autonomous Coach Book (6-tap setup, packages, waitlists, PromptPay/bank slips), Social & Serious Multi-Category Tournaments, 67 Thailand/Singapore clubs, demand signals (`/want`), passkeys, React 19 hydration `asyncJsxInsideHost` AST guard, PDPA `/privacy` & `/terms`, `/film` + `match_reels` + `match_stats` + Modal reel store (`serve.py`). `[VERIFIED]`
+- **Next in Order:** (1) Finish & visually verify Step AH129 (`v9` continuous tennis-ball fireball + `c4` far-serve fix + QA v2.8); (2) Fix `far: []` far-court player tracking; (3) Prove `>=95%` first-run reliability with zero tuning on 2–3 brand-new unseen 4K matches locally on Mac (including tripod-behind-glass + winning slow-mo replays for `REPLAY_TRAIL=1`); (4) Promote proven `v9` to Modal production; (5) Build Option S1 inline slow-mo; (6) Public `@kicksma.sh` social publishing. `[VERIFIED plan; >=95% outcome BELIEVED pending unseen runs]`
+- **Deliberately Not:** No accounts/passwords, no payments/commissions, no paid tiers while free tiers hold, no loud bots, nothing closed. `[VERIFIED]`
+- **Parked:** WhatsApp Channels, Twilio/SMS, direct court-booking checkouts, no-show reliability rankings. `[VERIFIED]`
 
 ---
 
-## 5. Complete History of All Reel Attempts, Failures & Successes (`v1` -> `v9`)
+## 7. Chronological Reel Attempt History (`v1` -> `v9`, `[VERIFIED]`)
 
-### Phase 1: Foundations & Early Automated Pipeline (`v1`–`v4`, 13 Nov – 10 Dec 2026)
-- **What we built:** Sound-first rally finder (`audio.js` / `fast_points.py`, reading 40 GB 4K audio in ~25 s via `-map 0:a:0 -vn`), YOLOX + RTMPose + DINOv2 player identification (`ident.py`, `who.py`), HDR-to-SDR tonemapping (`hdr.py`), intro cards (`versus.py`, Kokoro TTS), stats cards (`movement.py`, `cards.py`), and `modal/fastreel.py`.
-- **Key breakthroughs:**
-  - Owner's 4K minimum rule (29–30 Nov 2026): downscaled 1080p/proxy frames cannot make reliable line/ball calls -> unshrunk native 4K crops mandatory.
-  - Two-pass Option A / Option 2C score engine (`score_engine.py`, `pass1_score.py`, `score_bridge.py`, `escalate.py`): combines deterministic serve/side/rotation DP with targeted 4K vision reads only on ambiguous decider points, plus `honest.py` mathematical certainty tiers (`GAME_SURE = 2.94`) so a reel never displays guessed scores.
-  - Epidemic Sound live integration (`epidemic.py`, soundtrack synced to drop after intro; fixed 3 live API schema mismatches).
-- **Failures & pivots:**
-  - Roteo `api.roteo.ai` 4 MB body limit caused 43/44 HTTP 413 errors until switched to `media.roteo.ai` (32 MB).
-  - Running rapid prototype iterations on Modal wasted wall clock and credits -> **Owner Decision (11 Dec 2026): move ALL testing, debugging, and fine-tuning to Erik's Mac; reserve Modal strictly for production.**
-
-### Phase 2: Local Mac Lab `v5` & `v6` on Known 4 Dec Match (`m6s1`, Steps AC–AG, 11–14 Dec 2026)
-- **`v5` attempt (`~/kicksmash-local/m6s1-v5/`, `185.95 s`):**
-  - *What improved:* Unclipped intro cards (`NO_SCORE_SPOILER=1`), Epidemic soundtrack, animated stats card, local Mac finish runner (`local_finish.py`).
-  - *Owner watch — 7 failures caught:*
-    1. Slow-mo 1 showed a player walking forward (pose reaction, not a shot).
-    2. Slow-mo 2 showed a player looking around.
-    3. Logo placement should be top-left.
-    4. Slow-mo 3 showed a player bending over to pick up a ball; next slow-mo had ball almost off-screen.
-    5. Around `02:30` camera zoomed on right-side player while ball was played near-left.
-    6. Stats card named only one pair (missing individual/serve-win/fastest-hit stats).
-    7. `share.mp4` was nearly the same size as `tall.mp4` (redundant).
-- **`v6` attempt (`~/kicksmash-local/m6s1-v6/`, `157.46 s`):**
-  - *What improved:* Disabled pose-reaction slow-mos (`0` fake reactions, `4` real shot replays), moved logo top-left, made `share.mp4` opt-in, fixed `tallfollow.py` far-court drift (`112–134 s`).
-  - *Owner watch feedback:* Tall camera panning still lost the ball and lingered on idle players; stats should be per-player ("best-of stats only"), ideally naming every player at least once.
-
-### Phase 3: Unseen 85.1-Min 4K Match (`IMG_7788.MOV`) — `v7`, `v8a`, `v8b` (Steps AH1–AH33, 14–15 Dec 2026)
-- **Goal:** Prove end-to-end generalization on a brand-new, unseen 85.1-min 4K match (`IMG_7788.MOV`, score `6-3 4-5`, low-angle back-glass mount with strong sunlit far-court glare).
-- **Score-engine breakthrough (`AH12–AH29b`, `$18.30 / $20.00` total API spend):**
-  - Solved blind multi-set DP with drinks-break guards (`>= 90 s` gap penalty), end-swap locks, and targeted 4K reads -> `9/9` Set 1 games exact + `6` clean multi-set stretches on 100% blind split.
-- **`v8b` attempt (`~/kicksmash-local/unseen-7788/v8b/`, `137.7 s`):**
-  - *Owner watch — 5 failures caught:*
-    1. Erratic dizzy tall pan (`13–14` reversals, `1,429–1,670 px/s`, pre-serve `±127 px` swings).
-    2. Soft/upscaled intro portraits (looking down) -> built `portrait_film.py` scanning all 85 min for sharp upright 4K close-ups.
-    3. Clip 2 started `4.2 s` early (pre-serve chatter) -> added `ball_verified_serve` anchoring.
-    4. Clip 2 replay framed wrong partner (`ball_hit_player` added).
-    5. Included a dull `6.8 s` routine point -> owner chose **Option 1** (best rallies `>= 10 s` across all sets, honest sets-only box on unproven games).
-    6. Also caught on wide/tall review: soundtrack started before team announcement; black top/bottom bands too thick; marathon rally merged two points; wide lacked community end card; `Longest rally served` was meaningless.
-
-### Phase 4: `v8c`, `v8d`, `v8e` — Framing A/B, Center-Tracking Pan & 9-Defect Wake-Up (Steps AH34–AH67, 15–16 Dec 2026)
-- **`v8c` (`157.1 s`):** Passed 7/7 internal visual checklist (`4/4` sharp 4K portraits, `6/6` serves within `0.46 s`, cinema pan cut reversals `13 -> 2`, synced soundtrack, community end card on both layouts).
-- **`v8d` (`173.17 s`):**
-  - Ran borderless A/B test comparing `TALL_VIEW=810` ambient blur (`89.8%` ball-in-view) vs `TALL_VIEW=608` full-bleed (`79.5%`, ~2x more misses). Owner chose **Option B** (ambient blur for back-glass mounts) + **Option S2** (post-clip slow-mo, Option S1 to roadmap).
-  - *Owner watch failure:* Edge-hugging taut-string panner frequently panned **opposite** to ball travel (`~28.5%` opposite-dir rate) and ignored active players during ~70% ball-detector NaN gaps.
-- **`v8e` (`171.30 s`):**
-  - Replaced panner with fused ball + player zero-phase center-tracking (`effective_net_y` fixed `6/6` serves; opposite-dir pan cut `28.5% -> <=9.3%`).
-  - *Owner watch — 9 defects caught (critical turning point!):*
-    - Ball off screen / camera panning away from action (`00:19`, `01:26`, `02:29`).
-    - Slow-mo featured a non-special shot by the losing team (`00:51`).
-    - Backlit sun glare washed out the yellow ball on the far court.
-    - Server off screen (`01:23`), idle player framed at clip start (`01:50`), wrong player framed during return (`01:37`).
-    - Abrupt ending (`02:41`).
-  - **Owner mandate:** *"Why did you not pick these up before asking me to watch the reels? Make these tests part of every run so you don't have to wait for me to point them out."*
-
-### Phase 5: `v8f` & First `v9` — TrackNetV1 + Automated QA v1 + First 3D Solver (Steps AH68–AH87, 17–18 Dec 2026)
-- **What we built:**
-  - `reel_qa.py` (automated 2-second `--preflight` + `--strict` post-render QA gate), `exposure.py` (graduated ND far-court glare suppression + yellow boost), `ball_tracknet.py` (2-view native-4K TrackNetV1 on MPS, lifting real coverage from `38.8%` classical -> `53.45%`), `ball_3d.py` (monocular 3D physics + `81.0 km/h` fastest hit + `REPLAY_TRAIL=1`), `select_v8f_replays` (strict winning-team finishing-shot gate -> `0` bad replays).
-- **`v8f` & `v9` outputs (`154.09 s`, `QA_VERDICT PASS`):**
-  - *Owner watch — STILL FAILED in real viewing!*
-    - Erratic dizzy panning (`01:09`), overshoots (`00:52`, `01:03`, `01:22`), off-screen/half-cut-off servers (`00:28`, `01:18`), idle player start (`00:09`), last clip (`c5`) cut off mid-point, and medium rallies wrongly titled "Marathon rally".
-  - **Why QA v1 missed all of them:** TrackNetV1 was blind on ~47% of rally frames and QA v1 simply **skipped blind frames** (circular TrackNet-only evaluation); QA v1 checked only `serve_t` point-in-crop (not full human box across follow-through); QA v1 had no smoothness/reversal/overshoot checks and checked clip end only against a stale `dead_t` that was already too early.
-
-### Phase 6: 6-Rule Tall-Crop Overhaul (`920 px`), QA v2.1 & QA v2.2 ADMM Smooth Pan (Steps AH88–AH105, 18–19 Dec 2026)
-- **Inspired by reference highlight reel analysis (6-rule overhaul):**
-  1. Widened tall crop `810 -> 920 px` (`48%` of 4K court width; halves ambient bands and slashes needed panning).
-  2. Exact O(n) funnel taut-string + monotone PCHIP corridor panner (`tallfollow.py`).
-  3. Non-circular QA v2.1 (`reel_qa.py`): active hitter framed at every audio hit (`check_hitter_in_frame`), full server bounding-box check (`check_server_framing`), dizzy/overshoot pan gates (`check_pan_smoothness`), `stretch_end` mid-point cut guard (`check_midpoint_cut`, fixed `c5` by extending stretch `+3.8 s` to `4437.98 s`), honest titles & Option A sets-only score boxes, and `v9` 3D coverage lift over played rally window (`+5.13%`).
-- **Step AH105 (QA v2.2 — C2 cinema smoothness):**
-  - OpenCV phase correlation across all `4,739` frames of AH104 `v9/tall.mp4` revealed `31` dead-stop `>12 px/f` jolts, `138` 1-frame speed jumps `>8 px/f`, and `2` 4-frame twitches.
-  - Built `_ease_pan` (box-constrained ADMM QP inside ball/server/hitter corridors) + QA v2.2 gates (`max_accel <= 2.5 px/f²`, `max_peak <= 16.5 px/f`, `0` 6-frame twitches).
-  - Verified on `~/kicksmash-local/unseen-7788/v9/tall.mp4` (`110.9 MB`, `158.358 s`): speed jumps `138 -> 0`, dead-stop jolts `31 -> 0`, twitches `0`.
-
-### Phase 7: Continuous 3D Physics Fireball, WASB-HRNet Ensemble & QA v2.3–v2.8 (Steps AH106–AH129, 19 Dec 2026)
-- **Owner ask (19 Dec morning):** After watching the overnight `FIRE_BALL=1` re-render, the owner reported the fireball turned on/off, jumped around, and was off-ball. He asked for a 3D physics trajectory simulation overlaid with the actual flight path for continuous, accurate tracking.
-- **Step-by-step progression (`AH106–AH129`, `$0` API spend, Mac only):**
-  - **AH106–AH108 (`SIM_VERSION=2..3`, PR #650–#651):** Built continuous 3D ballistic simulation (`simulate_rally_3d`, exact `0.000 m` seams) and QA v2.3–v2.4. Mac's 72-frame native-4K visual audit exposed two root causes of off-ball flames: (a) the classical 4K refiner locked onto static background clutter/players, and (b) multi-second single arcs arced >8 m into the roof. Disabled classical refiner by default, capped simulated apex at `<= 6.2 m`, and added TrackNet raw neural tube rescue.
-  - **AH109–AH115 (`SIM_VERSION=4..8`, PR #652–#658):** Integrated **WASB-HRNet (`wasb_tennis.pth.tar`, Apache 2.0, owner-approved)** in a 2-view native-4K ensemble with TrackNetV1 (`ball_wasb.py`, MPS accelerated). Fixed MPS device selection, 60 fps time-alignment (`+-3` frame calibration), residual-verified LM depth re-anchoring, `obs_uv` spin-lock preservation, fast sequential 4K motion veto on static suspect arcs, and QA v2.6 invariants (`sim_confident <= 175 km/h`, `obs_uv drift <= 12 px`).
-  - **AH116–AH125 (`SIM_VERSION=9..12`, PR #659–#667):** Precision-first bridge calibration, perspective near-court blob cap (`300 px / y>=575`), and 920px `tallfollow` fixes (core hitter dead zone, flight-endpoint `b_med`, `_brake_opposite` safety cushion, `_ease_pan` edge-ball dwell).
-    - **MAJOR MILESTONE — Step AH125 Step B (19:20 Thailand time):**
-      - `PREFLIGHT_VERDICT PASS (0 issues)` across all 6 clips (`c0 99.6%/1f`, `c1–c4 100%/0f`, `c5 99.8%/1f`, `100%` 3D continuity, `0.000 m` seams).
-      - **72-frame native-4K 3-frame-strip visual audit (every strip inspected by eye) PASSED:**
-        - Real on-ball (`<= 55 px` 4K): **34/36 (94%)** (bar `>= 80%`)
-        - Real tight (`<= 24 px` 4K): **32/36 (89%)** (bar `>= 60%`)
-        - Real no-ball false locks: **2/36** (bar `<= 5/36`)
-        - `sim_confident` (`<= 90 px` 4K): **32/36 (89%)** (bar `>= 65%`)
-        - Combined accuracy: **66/72 (91.7%)**!
-    - **AH125 Step C bugs caught by strict QA:** (1) `ball_tracknet.py` overwrote WASB `ball4k/` caches because it only checked `'neural' in src`, (2) `render.py` re-ran `filter_body_flights` on `ball3d` and used sustained wrist speed instead of `dw.max()` (breaking `c0` serve `VX=314`), (3) `--music-file` omitted -> `-47.3 dB` silent `stats_card`.
-  - **AH126 (PR #668, `347e349`):** Fixed all 3 AH125 Step C bugs (`wasb_*` cache preservation, `render.py` parity, `discover_music_file()` auto-finding `~/kicksmash-local/kicksmash-music-bounce.mp3`, plus in-process `PRE_RENDER_PREFLIGHT`). Full render finished (`wide.mp4` 160.5 MB, `tall.mp4` 111.7 MB, `159.33 s`, `bt709 x3`, saved in `fire4-ah126-qafail/`). Passed serve, pan, audio, 3D, and `c0..c4` hitter 100%; failed ONLY on `c5 f=384` (which Mac's 4K eye check proved was a false `258 px` `ball_near` attribution to a walking non-striker `P3`).
-  - **AH127 (PR #669, `67ad4df`):** Tightened `ball_near <= 150 px` and made `discover_music_file` local-first/hermetic. Mac stopped honestly at Step B because dropping `f=384` + 2 other hits brought `c5` to `7/8 = 87.5% < 88%` (a discrete integer rounding cliff at `n=8`).
-  - **AH128 (Owner watch of `fire4-ah126-qafail/tall.mp4` + Mac read-only diagnostic, 21:21 Thailand time):**
-    - Owner spotted **3 huge issues QA missed**, and Mac proved the exact root cause of every one in 4 minutes:
-      1. **`c3` (`01:17`) server off screen:** Physically outside the 4K camera lens even in `wide.mp4` (back-glass mount FOV limit; only hand at `(1830, 1000)` visible); `tall.mp4` was already pinned at `VX=1000` (right edge limit).
-      2. **`c4` (`01:40`) server off screen (REAL BUG):** `serving_team=0` was correct and the real server was the far-right player (`x ≈ 1020`, serving at `144.4–144.6`, `serve_t` `143.71` was `0.7 s` early). Every track file had `far: []`, so `c4` tracked only near receivers `P2, P3` (team 1). Because `team_cands` was empty, **both `tallfollow._select_server_record` and `reel_qa.check_server_framing` silently fell back to team 1**, centered on near receiver `P2` (`VX=928`), and circular QA graded that wrong-team receiver as 100% PASS!
-      3. **Fireball turning on & off mid-rally (REAL BUG — 106 dropouts across 6 clips!):** Every single OFF window (`visible = 34.6–56.5%`, `47` flickers `<0.2 s`, `39` `0.2–1 s`, `20` `>=1 s`) came from `fire_trail_3d` returning `[]` on `sim_blind` arcs, while QA checked `continuity_pct` on `continuous_arcs` (`100%`) with a `28%` `confident_pct` floor and ZERO dropout check!
-  - **AH129 (PR #670, `7d57e03` — IN FLIGHT ON MAC NOW, posted 21:36 Thailand time):**
-    - Owner chose **Option 1 + true tennis-ball size**.
-    - `fireball.py`: `fire_trail_3d` defaults to `allow_blind_sim=True` (0 mid-rally dropouts, smooth `0.72` strength on `sim_blind`); `depth_scale_3d(dist_m, focal_px)` + `draw_fireball` (`r_head=4.2*sc`, `glow_sig=3.2*sc`, `max_len=85*sc`) match true `6.54 cm` tennis-ball apparent size 1:1.
-    - `ball_3d.py` (`SIM_VERSION=13`): `_bridge_multi_legs` anchors long blind-gap strike knots onto real `points.json` audio `hits_s` + tracked player 3D positions.
-    - `tallfollow.py`: Never falls back to a receiving-team player on serve; untracked far-team serves (`c4`) frame the full far baseline `[640, 1280]` (`VX` in `[360, 640]`) through serve + follow-through.
-    - `reel_qa.py` (QA v2.8): Non-circular rendered fireball dropout check (`visible_pct >= 98%`, `dropout_count == 0`, `max_off_s <= 0.05 s`), strict serving-team + untracked far-baseline check (`[640, 1280]`), sensor-edge pin check (`c3`), and `n>=8` discrete hitter miss rounding (`max(1, floor(0.12*n))`).
+1. **`v1–v4` (13 Nov – 10 Dec):** Sound-first rally finder, YOLOX+RTMPose+DINOv2 ID, HDR tonemapping, 4K minimum rule, Option A/2C two-pass score engine (`honest.py`), Epidemic Sound API integration, Modal fastreel.
+2. **Mac Lab Pivot + `v5–v6` (`m6s1`, Steps AC–AG, 11–14 Dec):** Moved all testing to Erik's Mac (`>=10 GB` free). `v5` caught 7 owner defects (fake pose slow-mos, bad zoom, team-only stats, redundant `share.mp4`). `v6` fixed slow-mos/logo/`share.mp4`, surfaced pan drift & per-player best-of stats.
+3. **Unseen 85.1-Min 4K Match `IMG_7788.MOV` — `v7, v8a, v8b` (Steps AH1–AH33, 14–15 Dec):** Blind multi-set DP breakthrough (`$18.30 / $20.00` total API, `9/9` Set 1 exact, `6` stretches). `v8b` owner review caught 5 defects (dizzy pan, soft faces, early Clip 2, wrong-partner replay, dull short clip) -> `portrait_film.py`, cinema pan, Option 1 best rallies `>=10 s`.
+4. **`v8c, v8d, v8e` (Steps AH34–AH67, 15–16 Dec):** `v8c` passed 7/7 internal checklist. `v8d` borderless A/B proved Option B (`TALL_FILL=blur`) beat full-bleed `608` (`89.8%` vs `79.5%`). `v8e` added center-tracking pan & `effective_net_y` (`6/6` serves) — owner watch still caught 9 defects -> mandate for automated QA before owner viewing.
+5. **`v8f` & 1st `v9` (Steps AH68–AH87, 17–18 Dec):** Added `reel_qa.py` v1, `exposure.py` graduated ND, 2-view TrackNetV1 (`53.45%` cov), `ball_3d.py` (`81.0 km/h` fastest hit), `select_v8f_replays` (`0` bad replays). Owner watch exposed circular QA v1 blind spots (dizzy pan, cut-off servers, truncated `c5`).
+6. **6-Rule `920 px` Overhaul & Smooth ADMM Pan (Steps AH88–AH105, 18–19 Dec):** Widened crop `810 -> 920 px`, funnel taut-string + `_ease_pan` ADMM QP, `c5` stretch `+3.8 s`, Option A honest sets-only, QA v2.1–v2.2 -> OpenCV 4739f verified `0` jolts / `0` twitches on AH105 `v9/tall.mp4`.
+7. **Continuous 3D Fireball + WASB-HRNet + QA v2.3–v2.8 (Steps AH106–AH129, 19 Dec):**
+   - AH106–AH108: Disabled false-locking classical 4K refiner; capped simulated apex `<=6.2 m`.
+   - AH109–AH125: Added official WASB-HRNet + TrackNetV1 2-view native-4K ensemble -> **72-frame native-4K eye audit PASSED (`94%` real on-ball, `89%` tight, `89%` `sim_confident`)** and `PREFLIGHT_VERDICT PASS (0 issues)`.
+   - AH126–AH127: Fixed WASB cache overwrite, music auto-discovery, `render.py` serve parity, `ball_near <= 150 px`; Mac honestly stopped at `c5 7/8=87.5%`.
+   - AH128: Owner watch + Mac 4-min diagnostic caught `c3` sensor FOV limit, `c4` wrong-team receiver framing (`far: []`), and `106` `sim_blind` fireball dropouts + oversized flame.
+   - **AH129 (`7d57e03`, PR #670, in flight on Mac now):** Option 1 continuous `6.54 cm` tennis-ball-sized fireball (`0` dropouts), `SIM_VERSION=13` audio-hit bridges, untracked far-baseline framing `[640, 1280]`, and non-circular QA v2.8.
 
 ---
 
-## 6. Master Lessons Learned (Do Not Pay Twice for These!)
+## 8. Master Lessons Learned (`[VERIFIED]` — Do Not Repeat!)
 
-### A. Highlight Reel & Computer-Vision Lessons
-1. **NEVER write circular QA.** If the QA gate uses the same heuristic as the planner (e.g. `_select_server_record` vs `check_server_framing`, or evaluating pan containment only on frames where TrackNet detected the ball), QA grades its own blind spots as 100% PASS. Every QA check must use independent ground truth (team membership from `score-sets.json`, active hitter at audio hits, rendered `fire_trail_3d` output, OpenCV optical-flow motion on rendered pixels).
-2. **A passing 3D continuity metric means nothing if the renderer hides arcs.** `check_fireball_3d_track` reported `100.0%` continuity while `fire_trail_3d` turned the fireball OFF 106 times (`34.6–56.5%` visible). Always test the **exact function `render.py` calls** inside QA.
-3. **Never ship a new visual/tracking standard without native-4K 3-frame-strip eye checks.** Numbers alone hid classical 4K false locks, roof-truss rainbow arcs, oversized cannonball flames, and wrong-team serve framing. The 72-frame native-4K eye audit caught them immediately.
-4. **Preserve stronger neural caches unconditionally.** `ball_tracknet.py` silently overwrote WASB-HRNet `ball4k/` caches because it checked `'neural' in src` instead of `startswith('wasb_')`, wasting ~20 minutes and tanking accuracy. Always guard cache precedence with a unit test.
-5. **Match real-world physical scale for overlays.** A tennis/padel ball is `6.54 cm` (`R = 0.0327 m`). Drawing a fixed `r_head = 7.5 * sc` with `glow_sig = 7.0 * sc` made a 4×–5× giant blob at the far baseline. Always derive overlay pixel size from `focal_px * R_M / dist_m`.
-6. **Camera placement imposes hard physical limits.** On a phone pressed against the back glass, near-corner servers (`c3` at `01:17`) literally stand outside the 4K lens FOV (`x > 1920`), and low-angle backlit far courts are only `60–120 px` tall. No algorithm can invent pixels outside the sensor; pin the crop to the edge, stay honest about unproven game scores, and test on tripod-behind-glass footage too.
-7. **Watch discrete integer cliffs in QA thresholds.** `min_framed_rate=0.88` allows `0` misses at `n=8` (`7/8 = 87.5%`) and `1` miss at `n=9` (`8/9 = 88.9%`). Align integer miss allowances between planner (`h_allow`) and QA (`check_hitter_in_frame`).
-8. **Run preflight in-process before every 30-minute render** (`local_finish.py` `PRE_RENDER_PREFLIGHT`) and keep `render.py` / `reel_qa.py` / `tallfollow.py` mathematically identical (`t0`, `end_t`, `dw.max()` wrist speed, `ball_near <= 150 px`, `filter_body_flights` skipped on `ball3d`).
-9. **Keep `tests/highlights-python-ci.test.ts` pure-stdlib (`python3 -I`) safe.** CI runs `test_local_finish.py`, `test_reel_qa.py`, `test_ball_3d.py`, and `test_score_bridge.py` under `python3 -I` (no venv/numpy guaranteed) — guard optional `numpy`/`fireball` imports with clean pure-stdlib fallbacks and never let tests depend on real files under `~/kicksmash-local/`.
-
-### B. Web App, Database & Infra Lessons (from `.claude/skills/ship/SKILL.md`)
-1. **Check the actual artefact, never the config.** Read `.next/server/**/*.nft.json` (`scripts/check-bundle.mjs`), `EXIT=` lines, screenshots (`SHOTS=./shots pnpm e2e`), and live SQL row counts.
-2. **Additive migrations only (`AGENTS.md` rule 7).** Run `pnpm db:generate`, include `GRANT` + RLS statements in the migration file, never `pnpm db:push`, never apply production migrations by hand (let the Migrate workflow apply them on merge via the IPv4 session pooler on port 5432).
-3. **Never put unawaited async Server Components inside host JSX elements** (React 19 Flight error #418; guarded app-wide by `asyncJsxInsideHost` in `tests/rules.test.ts`).
-4. **Never share a machine with concurrent E2E gates** (`pgrep -af "next start|e2e/run|playwright"`). Clear outward keys (`RESEND_API_KEY`) in test setup so tests never hit live external services.
-5. **Prove every new guard by breaking the code first** and watching the exact named test fail for the exact intended reason.
-6. **VM background watchers:** Keep `#374` shell loops at `<= 480 s` (`16 x 30 s`, `NotificationTimeoutSeconds: 560`) so remote VMs don't kill long loops at ~10 min, and always guard parsed `gh` comment IDs with `[[ "$LID" =~ ^[0-9]+$ ]]` plus paginated counts `| awk '{s+=$1} END{print s+0}'`.
+1. **Never write circular QA.** Planner and QA must never share the same blind heuristic (`_select_server_record` vs `check_server_framing`, or TrackNet-only pan evaluation). Always cross-check against independent ground truth (team membership, audio-hit strikers, rendered `fire_trail_3d`, OpenCV pixel motion).
+2. **Test what the renderer actually draws.** `100%` 3D arc continuity hid `106` rendered fireball dropouts because `fire_trail_3d` returned `[]` on `sim_blind`. QA v2.8 now calls `fire_trail_3d` directly at 30 fps.
+3. **Never skip native-4K eye checks on real frames.** Metrics alone missed classical 4K false locks, roof arcs, oversized flames, and wrong-team receivers.
+4. **Guard stronger neural caches unconditionally (`startswith('wasb_')`)** so weaker models never overwrite them.
+5. **Scale overlays from real 3D physics (`focal_px * 0.0327 / dist_m`),** never arbitrary constants.
+6. **Respect physical camera limits** (back-glass FOV misses near-corner servers; low-angle backlight caps far-court game proof) and test on tripod-behind-glass footage too.
+7. **Eliminate discrete integer cliffs** (`n=8` `7/8=87.5% < 88%`) consistently in both planner and QA.
+8. **Keep CI Python tests `python3 -I` pure-stdlib safe and 100% hermetic** (search local `work_dir` before `~/kicksmash-local/`).
+9. **Web/DB/Infra (`.claude/skills/ship/SKILL.md`):** Check real outputs (`.next/server/**/*.nft.json`, `EXIT=` lines, live SQL, screenshots), additive Drizzle migrations only with `GRANT`+RLS via GitHub Actions IPv4 session pooler, await async Server Components before host JSX (`asyncJsxInsideHost`), prove every new guard by breaking the code first, keep VM `#374` watcher loops `<=480 s` with numeric `LID` guards and paginated counts.
 
 ---
 
-## 7. Highlights Pipeline File Map & Exact Mac State
+## 9. Highlights Pipeline File Map (`scripts/highlights/`, `[VERIFIED]`)
 
-### Core Highlights Scripts (`scripts/highlights/`)
-| File | Responsibility | Unit Test |
+| File | Role | Unit Test |
 |---|---|---|
-| `local_finish.py` | End-to-end Mac local runner (`--v9 --strict`), music auto-discovery, `PRE_RENDER_PREFLIGHT`, renders & QA | `test_local_finish.py` (31) |
-| `ball_wasb.py` | 2-view native-4K WASB-HRNet (`wasb_tennis.pth.tar`, MPS) + TrackNetV1 ensemble tracker | `test_ball_wasb.py` (26) |
-| `ball_tracknet.py` | 2-view native-4K TrackNetV1 neural ball tracker + Single-Ball Viterbi DP linker (preserves `wasb_*`) | `test_ball_tracknet.py` (89) |
-| `ball_3d.py` | Monocular 3D aerodynamic physics solver (`SIM_VERSION=13`), depth re-anchor, audio-hit multi-leg bridges | `test_ball_3d.py` (62) |
-| `fireball.py` | 3D-locked Option 1 continuous tennis-ball-sized fireball (`fire_trail_3d`, `draw_fireball`, `depth_scale_3d`) | `test_fireball.py` (30) |
-| `tallfollow.py` | 920px 6-rule corridor taut-string + ADMM smooth ease panner + far-baseline untracked serve framing | `test_tallfollow.py` (104) |
-| `reel_qa.py` | Automated QA v2.8 (`--preflight` + `--strict`): pan, smoothness, hitter, non-circular server, fireball dropouts, exposure, audio | `test_reel_qa.py` (77) |
-| `render.py` | FFmpeg wide (`1920x1080`) & tall (`1080x1920`) compositor, `FIRE_BALL=1`, `REPLAY_TRAIL=1`, graduated ND, `bt709` | `test_exposure.py` (22) |
-| `score_bridge.py` | Connects score engine -> `points.json`, best-of stats card, dead-tail trim, active-tail extend, honest score boxes | `test_score_bridge.py` (595) |
-| `fast_points.py` | Audio hit detector, `effective_net_y`, `first_rally_chain_start`, `ball_hit_player` | `test_fast_points.py` |
-| `exposure.py` | Graduated ND far-court glare suppression + yellow ball contrast boost | `test_exposure.py` |
-| `portrait_film.py` & `versus.py` | Whole-film 4K upright close-up face extractor + intro VS cards (`NO_SCORE_SPOILER=1`, Kokoro TTS) | `test_portrait_film.py` |
-
-### Exact Local Mac Folder State (`~/kicksmash-local/`, ~100 GiB free)
-- **Active work folder:** `~/kicksmash-local/unseen-7788/v9/`
-  - Current `wide.mp4` & `tall.mp4`: restored from `fire2-bak/` (until Step AH129 promotes verified reels).
-  - Preserved backups (DO NOT DELETE): `fire2-bak/`, `fire3-ah125-qafail/`, `fire4-ah126-qafail/`, `old-ah87/`, `old-ah104-tall.mp4`, `match/ball3d-v12-ah120/` (72-frame audited 94%/89%/89%), `match/ball3d-v1-bak/`, `match/ball4k-2v30-bak/`.
-  - Earlier versions preserved: `~/kicksmash-local/unseen-7788/{v8b,v8c,v8d,v8f}/` and `~/kicksmash-local/m6s1-{v5,v6,v7}/`.
-- **Shared Mac assets:**
-  - `~/kicksmash/venv/bin/python` (PyTorch MPS, OpenCV, scipy, numpy, etc.)
-  - `~/kicksmash-local/models/wasb_tennis.pth.tar` (official Apache 2.0 WASB weights, SHA-256 pinned)
-  - `~/kicksmash-local/kicksmash-music-bounce.mp3` (auto-discovered by `local_finish.discover_music_file`)
-
----
-
-## 8. Immediate Next Steps & Path to 95% Unseen-Match Confidence
-
-1. **Collect Mac's Step AH129 report on `#374`** (expected ACK ~21:37–21:50 Thailand time, full render + eye-check ~22:15–22:25 Thailand time):
-   - Confirm `QA_VERDICT PASS (0 failures)` under QA v2.8, `visible_pct == 100.0%` / `dropout_count == 0` on all 6 clips, `c4` far-right server cleanly centered at `~01:40`, true tennis-ball fireball size confirmed by eye on `wide.mp4` and `tall.mp4`, `bt709 x3`, and `>= 10 GB` free disk.
-   - Sync the final AH129 numbers into `ROADMAP.md` and invite the owner to watch `~/kicksmash-local/unseen-7788/v9/wide.mp4` and `tall.mp4`.
-2. **Fix far-court player tracking (`far: []` in `tracks/*.json`):**
-   - Investigate why `track.py` / `who.py` output `far: []` across all 6 clips on `unseen-7788` (even though `ident.py` / `farmodel.py` detect far players). Restoring tracked far-court player boxes unlocks exact individual far-server centering, far-hitter anchors, and far-player 3D strike positions.
-3. **Zero-tuning proof on 2–3 brand-new unseen 4K matches locally on Mac:**
-   - Run the exact automated `v9` pipeline (`local_finish.py --v9 --strict`) with **zero parameter changes** on 2–3 unseen 4K matches (including at least 1 tripod-behind-glass match with elevated angle and winning slow-mo replays to prove `REPLAY_TRAIL=1` and near-corner serve FOV).
-   - Track first-run `QA_VERDICT PASS` rate and native-4K eye-check accuracy until confidence reaches `>= 95%`.
-4. **Production promotion (only after step 3 passes & owner approves):**
-   - Promote proven `v9` pipeline (`wasb_tennis.pth.tar` + `ball_3d.py` + `tallfollow.py` + `fireball.py` + QA v2.8) to Modal `fastreel.py`.
-   - Build roadmap item **Option S1** (inline `0.5x` mid-rally slow-mo style).
+| `local_finish.py` | Mac local runner (`--v9 --strict`), local-first music discovery, `PRE_RENDER_PREFLIGHT`, render + QA | `test_local_finish.py` (31) |
+| `ball_wasb.py` | 2-view native-4K WASB-HRNet (MPS) + TrackNetV1 ensemble | `test_ball_wasb.py` (26) |
+| `ball_tracknet.py` | 2-view 4K TrackNetV1 + Viterbi DP linker (preserves `wasb_*` cache) | `test_ball_tracknet.py` (89) |
+| `ball_3d.py` | Monocular 3D physics solver (`SIM_VERSION=13`), audio-hit multi-leg bridges | `test_ball_3d.py` (62) |
+| `fireball.py` | Option 1 continuous `6.54 cm` tennis-ball-sized 3D fireball (`fire_trail_3d`, `draw_fireball`) | `test_fireball.py` (30) |
+| `tallfollow.py` | `920 px` corridor taut-string + ADMM smooth ease panner + far-baseline untracked serve framing | `test_tallfollow.py` (104) |
+| `reel_qa.py` | Non-circular QA v2.8 (`--preflight` + `--strict`): pan, smoothness, hitter, server/far-baseline, rendered fireball dropouts, exposure, audio | `test_reel_qa.py` (77) |
+| `render.py` | FFmpeg wide & tall compositor (`FIRE_BALL=1`, `REPLAY_TRAIL=1`, graduated ND, `bt709`) | `test_exposure.py` (22) |
+| `score_bridge.py` | Score engine -> `points.json`, best-of stats card, dead/active tail sync, honest score boxes | `test_score_bridge.py` (595) |
+| `fast_points.py`, `exposure.py`, `portrait_film.py`, `versus.py` | Audio hits/`effective_net_y`, glare ND, whole-film 4K portraits, intro VS cards | `test_fast_points.py`, `test_exposure.py`, `test_portrait_film.py` |
