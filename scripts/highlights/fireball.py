@@ -279,11 +279,13 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
         else:
             chain = [(max(t_lo, t - dt_e), hu, hv + 6.0), (t, hu, hv)]
 
-    # Smooth fade-in at serve_t (0.08 s) and fade-out at dead_t (0.12 s); full glow on real/guided-4K, subtle 0.90 on sim bridge
+    # Smooth fade-in at serve_t (0.08 s) and fade-out at dead_t (0.12 s); full glow on real/guided-TrackNet/guided-4K
     fade_in = min(1.0, max(0.25, (t - t_lo) / 0.08))
     fade_out = min(1.0, max(0.25, (t_hi - t) / 0.12))
     src = str(head_arc.get('source') or 'observed')
-    base_st = 1.0 if src in ('observed', 'guided_4k') else 0.90
+    if src.startswith('sim_') and float(head_arc.get('max_z_m') or 0.0) > 6.5:
+        return [], 0.0, 1.0
+    base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.90
     strength = base_st * min(fade_in, fade_out)
 
     trail = [(max(0.0, min(1.0, (t - tp) / max(1e-4, float(tail_s)))), u, v) for tp, u, v in chain]

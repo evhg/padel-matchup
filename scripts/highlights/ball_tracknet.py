@@ -1127,12 +1127,16 @@ def track_clip_tracknet(
         src = ball_4k.resolve_hires_source(work_dir, t0, t1)
         src_w, src_h, src_fps = ball_4k._probe_video(src['file'])
         hires_flag = bool(src['hires'])
+        # Snap seek timestamp to the exact source frame grid (matching FFmpeg `-ss` frame selection, AH107 finding iii)
+        rel_req = max(0.0, float(t0) - float(src['shift']))
+        rel_snap = math.ceil(rel_req * float(src_fps) - 1e-6) / max(1.0, float(src_fps))
+        t0 = round(float(src['shift']) + rel_snap, 6)
         dur = max(0.5, float(t1) - float(t0))
         far_crop = compute_far_crop_box(court, src_w, src_h)
         far_mag = far_crop['mag']
 
         views_out, eff_fps, stats = _run_tracknet_stream(
-            src['file'], float(t0) - src['shift'], dur,
+            src['file'], rel_snap, dur,
             src_w, src_h, src_fps, far_crop, model, device,
             batch_size=batch_size, full_60fps=full_60fps, use_fp16=use_fp16,
         )
