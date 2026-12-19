@@ -796,6 +796,30 @@ sm_c5r = rq.check_pan_smoothness(vx_c5r, bl_c5r, 36, 445, fps=30.0, view=920.0)
 check(cnt_c5r['ok'] and cnt_c5r['max_out_streak'] <= 3 and sm_c5r['ok'] and sm_c5r['jolt_frames'] == 0 and not sm_c5r['twitches'],
       f'AH122 c5 f=384-393 must pass containment (<=3f) and smoothness: cnt={cnt_c5r} sm={sm_c5r}')
 
+# 18. AH123 c5 f=415..431 repro: slow opposing ball drift (<=3 px/f) before an unreached right-side striker must NOT freeze the pan and miss f=431
+n_c5h = 500
+b_c5h = np.full(n_c5h, np.nan)
+b_c5h[36:380] = 430.0
+b_c5h[385:391] = [466.1, 484.3, 503.4, 523.6, 544.8, 567.2]
+b_c5h[391:401] = np.linspace(591.0, 880.0, 10)
+b_c5h[401:411] = np.linspace(930.0, 1452.0, 10)
+b_c5h[411:413] = [1535.0, 1617.0]
+b_c5h[413:432] = np.linspace(1615.0, 1574.0, 19)
+b_c5h[432:490] = np.linspace(1565.0, 700.0, 58)
+ha_c5h = [(384, 390.0, 320.0, 460.0, False), (415, 1808.0, 1696.0, 1920.0, False), (431, 1755.5, 1638.0, 1873.0, False)]
+want_c5h = np.full(n_c5h, 700.0)
+f_c5h, pg_c5h = tf._fuse_ball_players_ex(b_c5h, want_c5h, fps=30.0, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=36)
+m_c5h, hb_c5h = tf._corridor_taut_pan(b_c5h, f_c5h, want_c5h, pg_c5h, ha_c5h, {}, 36, 460.0, 920.0, 14.8, fps=30.0, dead_frame=480)
+e_c5h = tf._ease_pan(m_c5h, lock=36, fps=30.0, ball=b_c5h, ball_clean=b_c5h, view=920.0, srv_box_bounds={}, hitter_bounds=hb_c5h)
+vx_c5h = [float(x) - 460.0 for x in e_c5h]
+bl_c5h = [None if np.isnan(x) else float(x) for x in b_c5h]
+cnt_c5h = rq.check_ball_containment(vx_c5h, bl_c5h, 36, 480, fps=30.0, view=920.0)
+sm_c5h = rq.check_pan_smoothness(vx_c5h, bl_c5h, 36, 480, fps=30.0, view=920.0)
+v431_h = vx_c5h[431]
+frac431_h = max(0.0, min(1873.0, v431_h + 920.0) - max(1638.0, v431_h)) / (1873.0 - 1638.0)
+check(frac431_h >= 0.75 and cnt_c5h['ok'] and sm_c5h['ok'] and sm_c5h['jolt_frames'] == 0 and not sm_c5h['twitches'],
+      f'AH123 c5 f=431 slow-drift hitter approach must frame P2 >=0.75 with green containment/smoothness: frac={frac431_h:.3f} vx={v431_h:.1f} cnt={cnt_c5h} sm={sm_c5h}')
+
 print('ok', CHECKS, 'checks')
 
 
