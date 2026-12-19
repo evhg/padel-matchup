@@ -88,11 +88,11 @@ try:
 except ImportError:
     pass
 
-# 6. AH114 ensemble safeguards: oversized TN blob filter, strict+loose union, and WASB-support flight gate
-blobs = [[(729.0, 417.0, 81.2, 220.0, 0.0), (937.0, 286.0, 95.0, 24.0, 0.0), (620.0, 740.0, 90.0, 195.0, 0.0), (640.0, 740.0, 88.0, 240.0, 0.0)]]
+# 6. AH114/AH122 ensemble safeguards: oversized TN blob filter, strict+loose union, and WASB-support flight gate
+blobs = [[(729.0, 417.0, 81.2, 220.0, 0.0), (937.0, 286.0, 95.0, 24.0, 0.0), (620.0, 740.0, 90.0, 240.0, 0.0), (640.0, 740.0, 88.0, 320.0, 0.0)]]
 cleaned_blobs = ball_wasb.filter_tracknet_blobs(blobs, max_area=120.0)
 check(len(cleaned_blobs[0]) == 2 and abs(cleaned_blobs[0][0][0] - 937.0) < 1e-3 and abs(cleaned_blobs[0][1][0] - 620.0) < 1e-3,
-      f'perspective blob filter must drop far 220px & near 240px racket clutter and keep near 195px serve ball: {cleaned_blobs}')
+      f'perspective blob filter must drop far 220px & near 320px clutter and keep near 240px serve ball: {cleaned_blobs}')
 
 m_strict = ball_wasb._merge_strict_with_loose(
     orig_s=[[(500.0, 300.0, 80.0, 6.0, 0.0)]],

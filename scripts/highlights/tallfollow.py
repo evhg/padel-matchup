@@ -1926,6 +1926,7 @@ def _corridor_taut_pan(
                 hitter_bounds[q] = (req_lo, req_hi, req_lo78, req_hi78, is_blind, is_core)
 
     hb_soft = {k: (v[2], v[3]) for k, v in hitter_bounds.items()}
+    hb_core = {k for k, v in hitter_bounds.items() if v[5]}
 
     # Precompute base hard corridor [lo_hard, hi_hard] on [lk .. n-1]
     # Ignore isolated <= 2-frame jump spikes (> 380 px away from both immediate observed neighbors)
@@ -2171,6 +2172,7 @@ def _corridor_taut_pan(
             full_c, b_med, lock, vw, brake_ms, fps=fps_f, margin=float(brake_margin),
             srv_box_bounds=srv_box_bounds, hitter_bounds=hb_soft, hitter_lead=hitter_lead,
             pgap_target=target, pgap_active=pgap_active, corner_hold=corner_hold,
+            hitter_core=hb_core,
         )
         return _flatten_short_reversals(
             braked, b_corr, lock, active_end, vw, fps=fps_f,
@@ -2333,6 +2335,8 @@ def _corridor_taut_pan(
                                 ilo_h, ihi_h = max(nlo, hlo78), min(nhi, hhi78)
                                 if ilo_h <= ihi_h:
                                     nlo, nhi = ilo_h, ihi_h
+                                elif vw >= 880.0 and k in hb_core:
+                                    nlo, nhi = hlo78, hhi78
                             if nlo < lo_h_loc[j] or nhi > hi_h_loc[j]:
                                 lo_h_loc[j] = min(lo_h_loc[j], nlo)
                                 hi_h_loc[j] = max(hi_h_loc[j], nhi)
@@ -2373,6 +2377,7 @@ def _brake_opposite(
     pgap_target=None,
     pgap_active=None,
     corner_hold=None,
+    hitter_core=None,
 ):
     """Direction-safe velocity brake (v9.4): holds still instead of drifting opposite to an observed
     moving ball (or actively moving players during non-hitter blind gaps) on 1-frame AND 3-frame QA chords,
@@ -2519,11 +2524,16 @@ def _brake_opposite(
             step = 0.0
 
         nxt_c = max(lo_c, min(hi_c, cur + step))
-        # Gentle active hitter guard (only when compatible with visible ball or during blind gaps)
+        # Gentle active hitter guard (full-crop ball-compatible, blind gaps, or 920px core hit frames [hf-1..hf+1])
         if hitter_bounds is not None and k in hitter_bounds:
             hlo, hhi = hitter_bounds[k]
-            if (not has_bk) or (abs(bk - max(hlo, min(hhi, nxt_c))) <= out_crop_edge) or (vw >= 880.0 and abs(bk - 0.5 * (hlo + hhi)) > 550.0):
-                cl_h = max(hlo, min(hhi, nxt_c))
+            is_core_k = bool(hitter_core is not None and k in hitter_core)
+            cl_h = max(hlo, min(hhi, nxt_c))
+            if (
+                (not has_bk)
+                or (abs(bk - cl_h) <= 0.5 * float(vw) - 6.0)
+                or (vw >= 880.0 and (is_core_k or abs(bk - 0.5 * (hlo + hhi)) > 550.0))
+            ):
                 if abs(cl_h - cur) <= ms_k:
                     nxt_c = cl_h
                 else:
