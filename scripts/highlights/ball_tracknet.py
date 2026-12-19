@@ -768,9 +768,11 @@ def link_neural_flights(
                     d = math.hypot(cx - cp[0], cy - cp[1])
                     if d > max_d:
                         continue
-                    gap_pen = 9.0 * float(dt - 1)
+                    gap_pen = 9.0 * float(dt - 1) * fps_scale
+                    vel_win = max(3, int(round(3.0 / fps_scale)))
+                    bnc_win = max(2, int(round(2.0 / fps_scale)))
                     pp = pr_p[kp]
-                    if pp is not None and pp[0] == 'cont' and (fp - pp[1]) <= 3:
+                    if pp is not None and pp[0] == 'cont' and (fp - pp[1]) <= vel_win:
                         fpp, kpp = pp[1], pp[2]
                         cpp = pools[fpp][kpp]
                         dfp = float(fp - fpp)
@@ -783,13 +785,13 @@ def link_neural_flights(
                         err_lim = (30.0 + 0.24 * min(sp, 180.0)) * float(dt) * fps_scale
                         if err <= err_lim:
                             trans = 22.0 - 0.50 * (err / float(dt)) - gap_pen
-                        elif dt <= 2 and d <= (175.0 if dt == 1 else 235.0) * fps_scale:
+                        elif dt <= bnc_win and d <= (175.0 if dt <= (bnc_win // 2) else 235.0) * fps_scale:
                             # Genuine floor/glass bounce or rapid net-volley reversal
                             trans = -6.0 - 0.08 * d - gap_pen
                         else:
                             continue
                     else:
-                        if dt > 3:
+                        if dt > vel_win:
                             continue
                         trans = 8.0 - 0.13 * (d / float(dt)) - gap_pen
                     cand_sc = dp_p[kp] + em + trans
@@ -1143,6 +1145,7 @@ def _run_tracknet_stream(
                 log_p0 = logits_f[:, 0, :] - torch.logsumexp(logits_f, dim=1)
                 p_ball = (1.0 - torch.exp(log_p0)).clamp_(0.0, 1.0)
                 hms = (p_ball * 255.0).round().to(torch.uint8).detach().cpu().numpy()
+                del inp, logits, logits_f, log_p0, p_ball
                 for j, idx in enumerate(range(start, end)):
                     hm = hms[j].reshape(TN_H, TN_W)
                     m_v = int(hm.max())
@@ -1157,8 +1160,13 @@ def _run_tracknet_stream(
                         hits_s += 1
                     strict_out[idx] = sc
                     loose_out[idx] = lc
+        if device.type == 'mps':
+            torch.mps.empty_cache()
+        elif device.type == 'cuda':
+            torch.cuda.empty_cache()
         return strict_out, loose_out, hits_s, hits50, hits15, hm_max_seen
 
+    import gc
     strict_all = []
     loose_all = []
     stats_out = {'n_frames': n, 'num_views': n_views, 'hm_max': 0, 'fp16': autocast_ok}
@@ -1173,6 +1181,7 @@ def _run_tracknet_stream(
             stats_out['hm_max'] = vmax
         # Release frames eagerly to keep peak RAM low on 4-view 60fps clips
         view_frames[vi] = []
+        gc.collect()
     return (strict_all, loose_all), eff_fps, stats_out
 
 
@@ -1193,7 +1202,7 @@ def track_clip_tracknet(
     court=None,
     track_json=None,
     out_npz=None,
-    batch_size=16,
+    batch_size=8,
     full_60fps=False,
     use_fp16=True,
     fuse_dir=None,
@@ -1280,9 +1289,12 @@ def track_clip_tracknet(
         loose_fused = [fuse_multi_view_candidates([lv[i] for lv in loose_views], court=court) for i in range(n_frames)]
     raw_fused_hits = sum(1 for fr in strict_fused if fr)
 
-    # 1. Remove both short-run stationary spare balls (>=5 frames inside 4.5 px) and long-span static clusters
-    strict_clean = suppress_stationary_runs(strict_fused, radius_px=4.5, min_hits=5, window_frames=7)
-    loose_clean = suppress_stationary_runs(loose_fused, radius_px=4.5, min_hits=5, window_frames=7)
+    # 1. Remove both short-run stationary spare balls (scaled for 30 vs 60 fps) and long-span static clusters
+    st_r = 4.5 if eff_fps <= 35.0 else 3.5
+    st_hits = 5 if eff_fps <= 35.0 else 9
+    st_win = 7 if eff_fps <= 35.0 else 13
+    strict_clean = suppress_stationary_runs(strict_fused, radius_px=st_r, min_hits=st_hits, window_frames=st_win)
+    loose_clean = suppress_stationary_runs(loose_fused, radius_px=st_r, min_hits=st_hits, window_frames=st_win)
     min_f_static = 12 if eff_fps <= 35.0 else 22
     min_span_static = 24 if eff_fps <= 35.0 else 44
     strict_clean, _ = ball_clean.suppress_static_clusters(
@@ -1531,7 +1543,7 @@ def main(argv=None):
     ap.add_argument('--weights', default=None, help='Path to TrackNet .pt weights (default ~/kicksmash-local/models/tracknet_tennis.pt)')
     ap.add_argument('--download-weights', action='store_true', help='Download SHA-256-pinned weights if missing (requires owner OK)')
     ap.add_argument('--device', default='auto', help='PyTorch device: auto (prefers mps), mps, cuda, or cpu')
-    ap.add_argument('--batch-size', type=int, default=16, help='Batch size for TrackNet forward pass (default 16)')
+    ap.add_argument('--batch-size', type=int, default=8, help='Batch size for TrackNet forward pass (default 8; safe under 6 GB MPS RAM)')
     ap.add_argument('--views', type=int, default=2, choices=[2, 4], help='Number of native-4K views (2=full+far, 4=full+far+far_left+far_right ultra-zoom)')
     ap.add_argument('--full-60fps', action='store_true', help='Infer all 60 fps frames (dt=2 stride) instead of native 30 fps')
     ap.add_argument('--no-fp16', action='store_true', help='Disable FP16 autocast on MPS/CUDA (force FP32 forward)')

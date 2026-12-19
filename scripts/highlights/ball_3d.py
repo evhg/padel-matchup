@@ -1802,7 +1802,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            is_conf = (gap <= 0.95 and cost_b <= 1.75)
+            is_conf = (gap <= 0.75 and cost_b <= 0.90)
             src_b = 'sim_bounce' if is_conf else 'sim_blind'
             a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
             a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
@@ -1811,7 +1811,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_str is not None:
             _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
-            is_conf = (gap <= 0.90 and d_meet <= 1.85) or (gap <= 0.50 and d_meet <= 2.50)
+            is_conf = (gap <= 0.70 and d_meet <= 0.95)
             src_s = 'sim_strike' if is_conf else 'sim_blind'
             legs = []
             evs_out = []
@@ -1835,8 +1835,8 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
     if gap > MAX_SIM_LEG_S:
         return _bridge_multi_legs(cam, t_a, p_a, t_b, p_b, dk, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps)
 
-    # Short fallback (<= MAX_SIM_LEG_S): confident only if very short (<= 0.45 s)
-    is_conf_fb = (gap <= 0.45)
+    # Short fallback (<= MAX_SIM_LEG_S): confident only if very short (<= 0.30 s)
+    is_conf_fb = (gap <= 0.30)
     a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf_fb else 'sim_blind', drag_k=dk, sim_confident=is_conf_fb)
     if _sim_arc_valid(a_fb, max_sp=175.0, max_z=z_cap):
         return [a_fb], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
@@ -2352,6 +2352,10 @@ def refine_gaps_with_tracknet_raw(
             spans[-1] = (spans[-1][0], max(spans[-1][1], w1))
         else:
             spans.append((w0, w1))
+    # Only search inside short gaps (<= 1.25 s) where the 3D physics tube is actually anchored to real flights
+    spans = [(s0, s1) for s0, s1 in spans if (s1 - s0) <= 1.25]
+    if not spans:
+        return [], []
 
     real_arcs = [a for a in continuous_arcs if not str(a.get('source') or '').startswith('sim_')]
 
@@ -3118,10 +3122,14 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         play_t0 = float(p['serve_t'])
         play_t1_raw = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
         play_t1 = float(play_t1_raw) if (play_t1_raw is not None and float(play_t1_raw) > play_t0 + 0.5) else None
+        clip_end_t = float(p.get('end')) if p.get('end') is not None else None
+        play_t1_sim = play_t1
+        if play_t1 is not None and clip_end_t is not None and clip_end_t > play_t1:
+            play_t1_sim = min(clip_end_t, play_t1 + 3.0)
         vid_path, vid_shift = None, 0.0
         try:
             import ball_4k
-            h_src = ball_4k.resolve_hires_source(work_dir, play_t0, play_t1 or (play_t0 + clip_len))
+            h_src = ball_4k.resolve_hires_source(work_dir, play_t0, play_t1_sim or (play_t0 + clip_len))
             if h_src and h_src.get('hires') and h_src.get('file') and os.path.isfile(h_src['file']):
                 vid_path = h_src['file']
                 vid_shift = float(h_src.get('shift') or 0.0)
@@ -3144,7 +3152,7 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             track_fps=tr_fps,
             clip_len_s=clip_len,
             play_t0=play_t0,
-            play_t1=play_t1,
+            play_t1=play_t1_sim,
             video_path=vid_path,
             video_shift=vid_shift,
             tracknet_raw=raw_tn_doc,
