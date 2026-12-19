@@ -660,6 +660,8 @@ def _ease_pan(
         w_k = 50.0
         if not np.isnan(b_cl[j]):
             lo_k, hi_k = float(b_cl[j]) - off, float(b_cl[j]) + off
+            if vw >= 880.0 and abs(float(b_cl[j]) - float(x0[j])) > 0.5 * vw - 45.0:
+                w_k = 180.0
         for bnd in (srv_box_bounds, hitter_bounds):
             if bnd and k in bnd:
                 w_k = 500.0
@@ -1959,10 +1961,14 @@ def _corridor_taut_pan(
     else:
         active_end = min(n, max(lk + 10, max(last_obs_k, last_hit_k) + 2))
 
-    # 5-frame rolling median of `b_corr` (filters +/-60px frame-to-frame TrackNet jitter while keeping real flights exact!)
+    # 5-frame rolling median of `b_corr` on interior frames (preserves exact post-gap flight-start positions!)
     b_med = np.asarray(b_corr, float).copy()
     for k in range(lk, n):
         if np.isnan(b_corr[k]):
+            continue
+        has_l = any(not np.isnan(b_corr[q]) for q in range(max(lk, k - 2), k))
+        has_r = any(not np.isnan(b_corr[q]) for q in range(k + 1, min(n, k + 3)))
+        if not (has_l and has_r):
             continue
         win_v = [float(b_corr[q]) for q in range(max(lk, k - 2), min(n, k + 3)) if not np.isnan(b_corr[q])]
         if len(win_v) >= 3:
@@ -2441,7 +2447,7 @@ def _brake_opposite(
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
     out_crop_edge = float(vw) * 0.5 - 32.0
-    off_screen_edge = float(vw) * 0.5 - 10.0
+    off_screen_edge = float(vw) * 0.5 - 22.0
     fast_whip_edge = float(vw) * 0.5 - 120.0
     lead_max_f = max(10, int(round(1.10 * max(1.0, float(fps)))))
     next_obs_k = [-1] * n
@@ -2526,8 +2532,8 @@ def _brake_opposite(
         # Calm containment guard: budgeted (<=4.5% of frames) catch-up <= 22.4 px/f guarantees p95 <= 14.8 & max <= 22.4!
         if has_bk:
             nxt = cur + step
-            off_r = (vw >= 880.0) and ((bk - cur) > off_screen_edge)
-            off_l = (vw >= 880.0) and ((cur - bk) > off_screen_edge)
+            off_r = (vw >= 880.0) and (max(bk - cur, bk - nxt) > off_screen_edge)
+            off_l = (vw >= 880.0) and (max(cur - bk, nxt - bk) > off_screen_edge)
             if bk - nxt > safe_margin and (off_r or db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
                 edge_trig = off_r or (bk - cur > out_crop_edge) or (db_fwd[k] >= 25.0 and bk - cur > fast_whip_edge)

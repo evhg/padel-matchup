@@ -820,6 +820,35 @@ frac431_h = max(0.0, min(1873.0, v431_h + 920.0) - max(1638.0, v431_h)) / (1873.
 check(frac431_h >= 0.75 and cnt_c5h['ok'] and sm_c5h['ok'] and sm_c5h['jolt_frames'] == 0 and not sm_c5h['twitches'],
       f'AH123 c5 f=431 slow-drift hitter approach must frame P2 >=0.75 with green containment/smoothness: frac={frac431_h:.3f} vx={v431_h:.1f} cnt={cnt_c5h} sm={sm_c5h}')
 
+# 19. AH124 combined two-window c5 repro (f=380..395 AND f=408..435 together): must keep f=385-389 out_streak <= 3 AND frame f=431 P2 >= 0.75 simultaneously
+n_c5b = 500
+b_c5b = np.full(n_c5b, np.nan)
+b_c5b[36:376] = 950.0
+b_c5b[385:391] = [466.1, 484.3, 503.4, 523.6, 544.8, 567.2]
+b_c5b[391:401] = np.linspace(591.0, 880.0, 10)
+b_c5b[401:411] = np.linspace(930.0, 1452.0, 10)
+b_c5b[411:413] = [1535.0, 1617.0]
+b_c5b[413:432] = np.linspace(1615.0, 1589.0, 19)
+b_c5b[432:490] = np.linspace(1575.0, 700.0, 58)
+ha_c5b = [
+    (384, 920.0, 840.0, 1000.0, False),
+    (401, 1320.0, 1240.0, 1400.0, False),
+    (415, 1808.0, 1696.0, 1920.0, False),
+    (431, 1755.5, 1638.0, 1873.0, False),
+]
+want_c5b = np.full(n_c5b, 950.0)
+f_c5b, pg_c5b = tf._fuse_ball_players_ex(b_c5b, want_c5b, fps=30.0, short_s=0.60, max_bridge_s=2.8, hold_s=0.45, spread_thr=220.0, lock=36)
+m_c5b, hb_c5b = tf._corridor_taut_pan(b_c5b, f_c5b, want_c5b, pg_c5b, ha_c5b, {}, 36, 950.0, 920.0, 14.8, fps=30.0, dead_frame=480)
+e_c5b = tf._ease_pan(m_c5b, lock=36, fps=30.0, ball=b_c5b, ball_clean=b_c5b, view=920.0, srv_box_bounds={}, hitter_bounds=hb_c5b)
+vx_c5b = [float(x) - 460.0 for x in e_c5b]
+bl_c5b = [None if np.isnan(x) else float(x) for x in b_c5b]
+cnt_c5b = rq.check_ball_containment(vx_c5b, bl_c5b, 36, 480, fps=30.0, view=920.0)
+sm_c5b = rq.check_pan_smoothness(vx_c5b, bl_c5b, 36, 480, fps=30.0, view=920.0)
+v431_b = vx_c5b[431]
+frac431_b = max(0.0, min(1873.0, v431_b + 920.0) - max(1638.0, v431_b)) / (1873.0 - 1638.0)
+check(cnt_c5b['ok'] and cnt_c5b['max_out_streak'] <= 3 and frac431_b >= 0.75 and sm_c5b['ok'] and sm_c5b['jolt_frames'] == 0 and not sm_c5b['twitches'],
+      f'AH124 combined c5 must pass both f=385-389 (<=3f) and f=431 P2 (>=0.75): frac={frac431_b:.3f} cnt={cnt_c5b} sm={sm_c5b}')
+
 print('ok', CHECKS, 'checks')
 
 
