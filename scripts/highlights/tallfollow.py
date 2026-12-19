@@ -2450,6 +2450,14 @@ def _brake_opposite(
         if not np.isnan(b_clean[_k]):
             _nxt = _k
         next_obs_k[_k] = _nxt
+    hit_lead_f = max(8, int(round(0.45 * max(1.0, float(fps)))))
+    next_hit_k = [-1] * n
+    if hitter_bounds and hitter_core and vw >= 880.0:
+        _nh = -1
+        for _k in range(n - 1, -1, -1):
+            if _k in hitter_core and _k in hitter_bounds:
+                _nh = _k
+            next_hit_k[_k] = _nh
     cur = out[lk - 1] if lk > 0 else out[0]
     ms = float(max_step)
     emerg_cap = min(22.4, ms * 1.52)
@@ -2476,14 +2484,25 @@ def _brake_opposite(
             and (abs(float(b_clean[nk]) - cur) > (0.5 * float(vw) - 110.0))
             and (raw_err * (float(b_clean[nk]) - cur) > 0.0)
         )
+        nhk = next_hit_k[k]
+        in_hitter_approach = False
+        if nhk > k and (nhk - k) <= hit_lead_f and hitter_bounds is not None and nhk in hitter_bounds:
+            nh_lo, nh_hi = hitter_bounds[nhk]
+            need_r = cur < nh_lo - 2.0 and raw_err > 0.0
+            need_l = cur > nh_hi + 2.0 and raw_err < 0.0
+            if (need_r or need_l) and (
+                not has_bk
+                or (abs(bk - (cur + max(-ms_k, min(ms_k, raw_err)))) <= in_crop_brake and abs(db_fwd[k]) <= 3.0)
+            ):
+                in_hitter_approach = True
         near_edge_ball = has_bk and abs(bk - cur) > safe_margin * 0.78
         is_snapback = (abs(dc_plan) <= 1.5) or (raw_err * dc_plan < 0.0)
         # Gentle catch-up on post-brake snap-backs; full ms_k on active forward glides, hitters, ball lead-in, or edge containment
-        catch_lim = min(ms_k, max(abs(dc_plan) + 3.5, 7.5)) if (is_snapback and not (near_hitter or in_hlead or near_edge_ball or in_ball_lead)) else ms_k
+        catch_lim = min(ms_k, max(abs(dc_plan) + 3.5, 7.5)) if (is_snapback and not (near_hitter or in_hlead or near_edge_ball or in_ball_lead or in_hitter_approach)) else ms_k
         step = max(-catch_lim, min(catch_lim, raw_err))
         in_corner = bool(corner_hold is not None and corner_hold[k])
         # Brake whenever planned step moves opposite to observed ball velocity (or enclosing gap chord / active players)
-        if not near_hitter:
+        if not near_hitter and not in_hitter_approach:
             if has_bk:
                 if abs(bk - cur) <= in_crop_brake:
                     if abs(db_fwd[k]) > 2.0 and step * db_fwd[k] < 0.0:
@@ -2527,7 +2546,7 @@ def _brake_opposite(
                     emerg_used += 1
 
         # Zero-reversal 3-frame QA chord cap (step=3)
-        if not near_hitter and has_bk and k >= 3 and not np.isnan(b_clean[k - 3]) and abs(bk - cur) <= in_crop_brake:
+        if not near_hitter and not in_hitter_approach and has_bk and k >= 3 and not np.isnan(b_clean[k - 3]) and abs(bk - cur) <= in_crop_brake:
             d3 = (bk - float(b_clean[k - 3])) / 3.0
             if abs(d3) > 2.5:
                 dv3 = (cur + step - out[k - 3]) / 3.0
@@ -2544,6 +2563,7 @@ def _brake_opposite(
             and step * last_dir < 0.0
             and abs(step) > 0.90
             and not near_hitter
+            and not in_hitter_approach
             and not in_ball_lead
             and (not has_bk or abs(bk - cur) <= out_crop_edge)
         ):
