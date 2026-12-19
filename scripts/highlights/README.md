@@ -341,7 +341,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 12 tests, about 35 s (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 27 tests, about 110 s (numpy, scipy, opencv)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
