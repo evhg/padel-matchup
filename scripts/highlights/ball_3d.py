@@ -44,7 +44,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 13                # v13: AH120 final polish — 215px/y>=620 near cap (blocks near-racket clutter) + hitter-priority conflict guard
+SIM_VERSION = 12                # v12: AH120 proven 3D physics + 300px/y>=575 near cap (all 6 clips pass 3D + pan)
 
 
 # ---------------------------------------------------------------------------
@@ -2731,7 +2731,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > (215.0 if float(c[1]) >= 620.0 else 165.0):
+                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > (300.0 if float(c[1]) >= 575.0 else 165.0):
                                 continue
                             w_any = bool(is_wasb_ens and s_idx in (0, 1))
                             frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False, w_any))
@@ -2739,7 +2739,7 @@ def refine_gaps_with_tracknet_raw(
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > (215.0 if float(c[1]) >= 620.0 else 165.0):
+                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > (300.0 if float(c[1]) >= 575.0 else 165.0):
                                 continue
                             # In WASB ensemble raw docs, v1_l/v2_l (l_idx in 0,1) are WASB probability*100
                             w_loose_ok = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 24.0)
