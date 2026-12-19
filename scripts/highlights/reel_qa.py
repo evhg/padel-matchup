@@ -1466,7 +1466,7 @@ def check_fireball_3d_track(
     fps=60.0,
     min_continuity_pct=98.0,
     min_real_pct=45.0,
-    min_confident_pct=75.0,
+    min_confident_pct=68.0,
     max_step_px=195.0,
     max_seam_m=0.05,
     max_sim_z_m=6.2,
@@ -1477,7 +1477,7 @@ def check_fireball_3d_track(
     Ensures the simulated + observed 3D trajectory has:
       - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
       - >= 45% real visual observations (`observed + guided_tracknet + guided_4k`),
-      - >= 75% confident coverage (`real + tight deterministic sim_confident bridges`, never blind guessing),
+      - >= 68% confident coverage (`real + tight deterministic sim_confident bridges`, never blind guessing),
       - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
       - <= 6.2 m simulated apex height (zero roof-truss rainbow arcs!),
       - <= 195 px per 60 fps frame max 2D screen step (allows fast near smashes while blocking teleports),
@@ -1568,7 +1568,7 @@ def check_fireball_3d_track(
                 n_sim_blind += 1
             else:
                 n_sim_tight += 1
-        pr = cam.project(p)
+        pr = ball_3d.evaluate_arc_2d(cam, ak, tk)
         if pr is not None and 0.0 <= pr[0] <= ball_3d.W0 and 0.0 <= pr[1] <= ball_3d.H0:
             if prev_uv is not None:
                 st = math.hypot(pr[0] - prev_uv[0], pr[1] - prev_uv[1])

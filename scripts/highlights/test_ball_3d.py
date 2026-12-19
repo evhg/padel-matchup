@@ -363,5 +363,35 @@ a_t2 = b3._make_sim_arc(1.5, 2.0, (6.16, 12.0, 1.2), (3.0, 5.0, 1.1), 'observed'
 _, _, sm_seam = b3.simulate_rally_3d(cam_true, [a_t1, a_t2], play_t0=1.0, play_t1=2.0, fps=60.0)
 check(sm_seam['max_seam_m'] <= 0.005, f'overlap-trimmed spatial step must splice to <=5mm: {sm_seam}')
 
+# 26. SIM_VERSION=5: 0.10s gap with 6m monocular depth jump (AH111 c1/c4/c5 teleport repro) re-anchors smoothly with ZERO teleport!
+a_tp1 = b3._make_sim_arc(1.0, 1.5, (4.5, 11.0, 1.4), (5.9, 14.5, 1.1), 'observed')
+# Shift a_tp2 6m closer along camera ray at almost identical 2D pixel!
+p_tp_ray = a_tp1['p1']
+r_tp = [p_tp_ray[k] - cam_true.C[k] for k in range(3)]
+rn_tp = math.sqrt(sum(c * c for c in r_tp))
+p_tp2_0 = tuple(p_tp_ray[k] - 5.5 * r_tp[k] / rn_tp for k in range(3))
+a_tp2 = b3._make_sim_arc(1.60, 2.0, p_tp2_0, (5.2, 6.0, 1.0), 'observed')
+ca_tp, _, sm_tp = b3.simulate_rally_3d(cam_true, [a_tp1, a_tp2], play_t0=1.0, play_t1=2.0, fps=60.0)
+check(sm_tp['max_step_px'] <= 120.0 and sm_tp['max_seam_m'] <= 0.005 and max(a['speed_kmh'] for a in ca_tp) <= 220.0,
+      f'0.10s gap with 5.5m depth mismatch must re-anchor with zero teleport: sm={sm_tp} speeds={[a["speed_kmh"] for a in ca_tp]}')
+
+# 27. SIM_VERSION=5: evaluate_arc_2d snaps observed arc with Magnus spin offset back within <=3 px of observed 2D ball
+arc_spin = b3._make_sim_arc(1.0, 1.5, (2.5, 5.0, 1.2), (6.5, 15.0, 1.3), 'observed')
+obs_spin = []
+for k_s in range(16):
+    tk = 1.0 + k_s / 30.0
+    pr = cam_true.project(b3.evaluate_arc(arc_spin, tk)['pos'])
+    # Inject smooth +12px lateral Magnus spin curve
+    obs_spin.append([round(tk, 4), round(pr[0] + 12.0, 2), round(pr[1] - 6.0, 2)])
+arc_spin['obs_uv'] = obs_spin
+uv_mid_3d = cam_true.project(b3.evaluate_arc(arc_spin, 1.25)['pos'])
+uv_mid_2d = b3.evaluate_arc_2d(cam_true, arc_spin, 1.25)
+check(abs((uv_mid_2d[0] - uv_mid_3d[0]) - 12.0) < 1.5 and abs((uv_mid_2d[1] - uv_mid_3d[1]) + 6.0) < 1.5,
+      f'evaluate_arc_2d must overlay smooth spin offset: 3d={uv_mid_3d} 2d={uv_mid_2d}')
+
+# 28. SIM_VERSION=5: extend_tail_to extends continuous_arcs without diluting [play_t0..play_t1] real_pct
+ca_ext, _, sm_ext = b3.simulate_rally_3d(cam_true, [a_t1, a_t2], play_t0=1.0, play_t1=2.0, extend_tail_to=3.5, fps=60.0)
+check(ca_ext[-1]['t1'] >= 3.45 and sm_ext['real_pct'] >= 90.0, f'extend_tail_to must not dilute play window real_pct: t1={ca_ext[-1]["t1"]} sm={sm_ext}')
+
 print(f'ok {CHECKS} checks')
 

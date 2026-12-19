@@ -698,8 +698,13 @@ def track_clip_wasb(
         t0 = float(doc_r['t0'])
         eff_fps = float(doc_r['fps'])
         dur = float(doc_r.get('dur') or max(0.5, float(t1) - float(t0)))
-        w1_s, w1_l = doc_r['v1_s'], doc_r['v1_l']
-        w2_s, w2_l = doc_r['v2_s'], doc_r['v2_l']
+        s_cut = float(strict_thr) * 100.0
+        l_cut = float(loose_thr) * 100.0
+        w1_l = [[c for c in fr if float(c[2]) >= l_cut] for fr in (doc_r.get('v1_l') or [])]
+        w2_l = [[c for c in fr if float(c[2]) >= l_cut] for fr in (doc_r.get('v2_l') or [])]
+        # Re-derive strict from loose when strict_thr is lowered below original 0.45 run
+        w1_s = [[c for c in fr if float(c[2]) >= s_cut] for fr in w1_l]
+        w2_s = [[c for c in fr if float(c[2]) >= s_cut] for fr in w2_l]
         stats = doc_r.get('stats') or {}
         src_w, src_h = int(doc_r.get('src_w', 3840)), int(doc_r.get('src_h', 2160))
         hires_flag, far_mag = bool(doc_r.get('hires', True)), float(doc_r.get('far_mag', 1.94))
