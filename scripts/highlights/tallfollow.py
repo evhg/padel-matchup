@@ -2392,11 +2392,19 @@ def _brake_opposite(
 
     out = [float(x) for x in c]
     lk = max(0, min(int(lock), n))
-    cur = out[lk - 1] if lk > 0 else out[0]
     safe_margin = max(60.0, float(vw) * 0.5 - float(margin))
     in_crop_brake = float(vw) * 0.5 - 30.0
     out_crop_edge = float(vw) * 0.5 - 32.0
+    off_screen_edge = float(vw) * 0.5 - 10.0
     fast_whip_edge = float(vw) * 0.5 - 120.0
+    lead_max_f = max(10, int(round(1.10 * max(1.0, float(fps)))))
+    next_obs_k = [-1] * n
+    _nxt = -1
+    for _k in range(n - 1, -1, -1):
+        if not np.isnan(b_clean[_k]):
+            _nxt = _k
+        next_obs_k[_k] = _nxt
+    cur = out[lk - 1] if lk > 0 else out[0]
     ms = float(max_step)
     emerg_cap = min(22.4, ms * 1.52)
     emerg_budget = max(5, int(0.048 * max(1, n - lk)))
@@ -2413,10 +2421,19 @@ def _brake_opposite(
         has_bk = not np.isnan(bk)
         near_hitter = (hitter_bounds is not None and k in hitter_bounds)
         in_hlead = (hitter_lead is not None and k in hitter_lead)
+        nk = next_obs_k[k]
+        in_ball_lead = (
+            (vw >= 880.0)
+            and (not has_bk)
+            and (nk > k)
+            and ((nk - k) <= lead_max_f)
+            and (abs(float(b_clean[nk]) - cur) > (0.5 * float(vw) - 110.0))
+            and (raw_err * (float(b_clean[nk]) - cur) > 0.0)
+        )
         near_edge_ball = has_bk and abs(bk - cur) > safe_margin * 0.78
         is_snapback = (abs(dc_plan) <= 1.5) or (raw_err * dc_plan < 0.0)
-        # Gentle catch-up on post-brake snap-backs; full ms_k on active forward glides, hitters, or edge containment
-        catch_lim = min(ms_k, max(abs(dc_plan) + 3.5, 7.5)) if (is_snapback and not (near_hitter or in_hlead or near_edge_ball)) else ms_k
+        # Gentle catch-up on post-brake snap-backs; full ms_k on active forward glides, hitters, ball lead-in, or edge containment
+        catch_lim = min(ms_k, max(abs(dc_plan) + 3.5, 7.5)) if (is_snapback and not (near_hitter or in_hlead or near_edge_ball or in_ball_lead)) else ms_k
         step = max(-catch_lim, min(catch_lim, raw_err))
         in_corner = bool(corner_hold is not None and corner_hold[k])
         # Brake whenever planned step moves opposite to observed ball velocity (or enclosing gap chord / active players)
@@ -2429,7 +2446,7 @@ def _brake_opposite(
                         step = 0.0
             elif chord_sgn[k] != 0 and step * chord_sgn[k] < 0.0:
                 step = 0.0
-            elif pgap_target is not None and not in_corner and not in_hlead:
+            elif pgap_target is not None and not in_corner and not in_hlead and not in_ball_lead:
                 k2 = min(n - 1, k + 3)
                 k0 = max(lk, k - 3)
                 dt_f = (float(pgap_target[k2]) - float(pgap_target[k])) / float(max(1, k2 - k))
@@ -2444,17 +2461,19 @@ def _brake_opposite(
         # Calm containment guard: budgeted (<=4.5% of frames) catch-up <= 22.4 px/f guarantees p95 <= 14.8 & max <= 22.4!
         if has_bk:
             nxt = cur + step
-            if bk - nxt > safe_margin and (db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
+            off_r = (vw >= 880.0) and ((bk - cur) > off_screen_edge)
+            off_l = (vw >= 880.0) and ((cur - bk) > off_screen_edge)
+            if bk - nxt > safe_margin and (off_r or db_fwd[k] >= -1.5 or (bk - cur > out_crop_edge and db_fwd[k] >= -8.0)):
                 need = min(hi_c, bk - safe_margin)
-                edge_trig = (bk - cur > out_crop_edge) or (db_fwd[k] >= 25.0 and bk - cur > fast_whip_edge)
+                edge_trig = off_r or (bk - cur > out_crop_edge) or (db_fwd[k] >= 25.0 and bk - cur > fast_whip_edge)
                 use_em = (not is_edge_srv) and edge_trig and (emerg_used < emerg_budget)
                 lim = emerg_cap if use_em else ms_k
                 step = max(-lim, min(lim, need - cur))
                 if use_em and abs(step) > ms_k + 0.05:
                     emerg_used += 1
-            elif nxt - bk > safe_margin and (db_fwd[k] <= 1.5 or (cur - bk > out_crop_edge and db_fwd[k] <= 8.0)):
+            elif nxt - bk > safe_margin and (off_l or db_fwd[k] <= 1.5 or (cur - bk > out_crop_edge and db_fwd[k] <= 8.0)):
                 need = max(lo_c, bk + safe_margin)
-                edge_trig = (cur - bk > out_crop_edge) or (db_fwd[k] <= -25.0 and cur - bk > fast_whip_edge)
+                edge_trig = off_l or (cur - bk > out_crop_edge) or (db_fwd[k] <= -25.0 and cur - bk > fast_whip_edge)
                 use_em = (not is_edge_srv) and edge_trig and (emerg_used < emerg_budget)
                 lim = emerg_cap if use_em else ms_k
                 step = max(-lim, min(lim, need - cur))
@@ -2479,6 +2498,7 @@ def _brake_opposite(
             and step * last_dir < 0.0
             and abs(step) > 0.90
             and not near_hitter
+            and not in_ball_lead
             and (not has_bk or abs(bk - cur) <= out_crop_edge)
         ):
             step = 0.0
