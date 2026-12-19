@@ -287,7 +287,8 @@ elif seg['kind'] == 'clip':
         srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
         bf = tallfollow.prefer_ball_path(seg.get('track'))
         fl_raw, bt0, bfps = tallfollow.flights_of(bf)
-        fl = tallfollow.filter_body_flights(fl_raw, frames_tr, t0, bt0, fps=FPS, bfps=bfps) if fl_raw else []
+        is_b3d = os.path.basename(os.path.dirname(bf or '')) == 'ball3d'
+        fl = fl_raw if is_b3d else (tallfollow.filter_body_flights(fl_raw, frames_tr, t0, bt0, fps=FPS, bfps=bfps) if fl_raw else [])
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps, serve_frame=srv_f) if fl else None
         srv_players = []
         srv_players_xy = []
@@ -332,8 +333,7 @@ elif seg['kind'] == 'clip':
                             ok_w = kp_p[:, w_idx, 2] > 0.3
                             if int(ok_w.sum()) >= 3:
                                 dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
-                                sustained = float(max(min(float(dw[i]), float(dw[i + 1])) for i in range(len(dw) - 1))) if len(dw) >= 2 else float(dw.max())
-                                ws_p = max(ws_p, sustained / max(hgt_p, 1.0))
+                                ws_p = max(ws_p, float(dw.max() / max(hgt_p, 1.0)))
                 rec_s = {'id': pid, 'x': mx, 'y': my, 'far': pid in far, 'wrist_spd': round(ws_p, 3)}
                 if med_box is not None:
                     rec_s['box'] = med_box

@@ -1434,15 +1434,19 @@ def track_clip_tracknet(
     }
 
 
-def _cached_is_tracknet(npz_path):
+def _cached_source_tag(npz_path):
     try:
         import numpy as np
 
         d = np.load(npz_path, allow_pickle=True)
-        src = str(d['source'].item() if d['source'].ndim == 0 else d['source']) if 'source' in d else ''
-        return 'neural' in src
+        return str(d['source'].item() if d['source'].ndim == 0 else d['source']) if 'source' in d else ''
     except Exception:
-        return False
+        return ''
+
+
+def _cached_is_tracknet(npz_path):
+    src = _cached_source_tag(npz_path)
+    return ('neural' in src) or src.startswith('wasb_')
 
 
 def clip_infer_window(point, stretches=None):
@@ -1501,15 +1505,14 @@ def ensure_tracknet_for_points(
             continue
         cid = str(p['id'])
         out_npz = os.path.join(match_dir, 'ball4k', f'{cid}.npz')
-        if (
-            not force
-            and not relink_only
-            and os.path.isfile(out_npz)
-            and os.path.getmtime(out_npz) >= code_mtime
-            and _cached_is_tracknet(out_npz)
-        ):
-            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': f'tracknet_4k_{int(num_views)}view_neural'})
-            continue
+        if not force and not relink_only and os.path.isfile(out_npz):
+            src_tag = _cached_source_tag(out_npz)
+            if src_tag.startswith('wasb_'):
+                results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': src_tag})
+                continue
+            if os.path.getmtime(out_npz) >= code_mtime and ('neural' in src_tag):
+                results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': f'tracknet_4k_{int(num_views)}view_neural'})
+                continue
         a, b = clip_infer_window(p, stretches=stretches)
         todo.append((cid, a, b, p.get('track'), out_npz))
 

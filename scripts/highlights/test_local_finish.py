@@ -132,4 +132,19 @@ for _fn in ('scorebox.py', 'cheers.py', 'music.py'):
 _rnd_src = open(os.path.join(_here, 'render.py')).read()
 check("'follow'" in _rnd_src and ".follow.json" in _rnd_src, 'render.py must write .follow.json into follow/ subdir')
 
+# 10. AH126 fixes: discover_music_file auto-finds rebellious/bounce soundtracks, render.py skips body-filter on ball3d & matches dw.max() serve wrist speed.
+with tempfile.TemporaryDirectory() as td_m:
+    w_m = os.path.join(td_m, 'unseen', 'v9')
+    os.makedirs(w_m)
+    os.makedirs(os.path.join(td_m, 'assets', 'music'))
+    b_mp3 = os.path.join(td_m, 'assets', 'music', 'kicksmash-music-bounce.mp3')
+    open(b_mp3, 'wb').write(b'ID3')
+    check(lf.discover_music_file(w_m) == os.path.abspath(b_mp3), 'discover_music_file must find bounce mp3')
+    r_mp3 = os.path.join(td_m, 'rebellious-way.mp3')
+    open(r_mp3, 'wb').write(b'ID3')
+    check(lf.discover_music_file(w_m) == os.path.abspath(r_mp3), 'discover_music_file must prefer rebellious-way.mp3')
+check("== 'ball3d'" in _rnd_src and "dw.max() / max(hgt_p, 1.0)" in _rnd_src, 'render.py must skip body-filter on ball3d and match reel_qa dw.max() serve wrist speed')
+_tn_src = open(os.path.join(_here, 'ball_tracknet.py')).read()
+check("startswith('wasb_')" in _tn_src, 'ball_tracknet.py must preserve cached wasb_* files instead of overwriting with TrackNetV1')
+
 print('ok', CHECKS, 'checks')
