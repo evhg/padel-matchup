@@ -39,9 +39,13 @@ def depth_scale(v):
     return float(np.clip(0.7 + 0.45 * (float(v) - 350.0) / 600.0, 0.7, 1.15))
 
 
-def depth_scale_3d(dist_m):
-    """True 3D perspective flame scale from camera-to-ball distance `dist_m` (metres). Pure."""
-    return float(np.clip(13.5 / max(4.5, float(dist_m)), 0.58, 1.32))
+def depth_scale_3d(dist_m, focal_px=1150.0):
+    """True 3D perspective flame scale matching real tennis/padel ball diameter (6.54 cm).
+
+    `draw_fireball` renders core radius `4.2 * sc`, so returning `r_ball_1080 / 4.2` keeps the burning core
+    locked 1:1 to the real tennis ball's apparent size from far wall (~4 px) to near court (~12 px). Pure."""
+    r_ball_1080 = float(focal_px) * 0.0327 / max(2.8, float(dist_m))
+    return float(np.clip(r_ball_1080 / 4.2, 0.48, 1.85))
 
 
 def seed_of(t):
@@ -189,13 +193,14 @@ def _cam_from_b3d_doc(b3d_doc):
     return ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
 
 
-def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None, allow_blind_sim=False):
+def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None, allow_blind_sim=True):
     """Continuous 3D-physics-locked fireball trail from `ball3d/<cid>.json` at exact timestamp `t`.
 
-    Drives the fireball directly from `continuous_arcs` (observed 4K + guided-TrackNet + tight deterministic
-    BVP 3D physics bridges with `sim_confident=True`) so the flame stays locked to the ball through glare and
-    short occlusions, scales smoothly with true 3D camera distance, and fades cleanly out on `sim_blind`
-    multi-second blackouts rather than wandering empty court (unless `allow_blind_sim=True`).
+    Drives the fireball directly from `continuous_arcs` (observed 4K + guided-TrackNet + 3D physics bridges)
+    so the burning tennis ball stays 100% continuous from `serve_t` to `dead_t` with zero mid-rally on/off
+    blinking (owner decision Option 1, 19 Dec 2026), scales 1:1 with true apparent tennis-ball size via 3D
+    camera distance + focal length, and renders longer `sim_blind` bridges with a slightly softer flame
+    (`0.72` vs `1.0` observed / `0.92` tight bridge). Pass `allow_blind_sim=False` only to hide `sim_blind`.
     Breaks only the flame tail at physical bounce/strike kinks (`TURN_DEG`) while keeping the fiery ball core
     lit continuously through every bounce and hit.
     Returns `([(age_frac, u1080, v1080), ...], strength, depth_scale)`. Pure (no cv2).
@@ -236,7 +241,8 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
     if head_arc is None:
         return [], 0.0, 1.0
     src = str(head_arc.get('source') or 'observed')
-    if not allow_blind_sim and _is_blind(head_arc):
+    head_blind = _is_blind(head_arc)
+    if not allow_blind_sim and head_blind:
         return [], 0.0, 1.0
     if src.startswith('sim_') and float(head_arc.get('max_z_m') or 0.0) > 6.5:
         return [], 0.0, 1.0
@@ -249,11 +255,11 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
     if not (-40.0 <= hu <= ball_3d.W0 + 40.0 and -40.0 <= hv <= ball_3d.H0 + 40.0):
         return [], 0.0, 1.0
 
-    # True 3D camera distance -> natural perspective flame size
+    # True 3D camera distance + focal length -> 1:1 apparent tennis-ball flame size
     dist_m = math.sqrt(sum((float(head_ev['pos'][k]) - float(cam_obj.C[k])) ** 2 for k in range(3)))
-    dp = depth_scale_3d(dist_m)
+    dp = depth_scale_3d(dist_m, focal_px=float(getattr(cam_obj, 'f', 1150.0)))
 
-    # Sample evenly backwards across [max(t_lo, t - tail_s) .. t], skipping blind blackout segments
+    # Sample evenly backwards across [max(t_lo, t - tail_s) .. t]
     n_s = max(4, int(samples))
     t_start = max(t_lo, t - float(tail_s))
     chain = []
@@ -292,7 +298,7 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
         else:
             chain = [(max(t_lo, t - dt_e), hu, hv + 6.0), (t, hu, hv)]
 
-    # Smooth fade-in at serve_t (0.08 s), fade-out at dead_t (0.12 s), and soft 0.10 s dissolve at any sim_blind edge
+    # Smooth fade-in at serve_t (0.08 s), fade-out at dead_t (0.12 s), and smooth soft brightness on sim_blind bridges
     fade_in = min(1.0, max(0.25, (t - t_lo) / 0.08))
     fade_out = min(1.0, max(0.25, (t_hi - t) / 0.12))
     if not allow_blind_sim:
@@ -300,7 +306,19 @@ def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=1
             fade_in = min(fade_in, max(0.08, (t - float(head_arc['t0'])) / 0.10))
         if head_idx + 1 < len(arcs) and _is_blind(arcs[head_idx + 1]):
             fade_out = min(fade_out, max(0.08, (float(head_arc['t1']) - t) / 0.10))
-    base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.92
+        base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.92
+    else:
+        if head_blind:
+            base_st = 0.72
+            # Smooth 0.10 s brightness ramp at edges touching observed/confident arcs (never a harsh pop)
+            if head_idx > 0 and not _is_blind(arcs[head_idx - 1]):
+                u_e = min(1.0, max(0.0, (t - float(head_arc['t0'])) / 0.10))
+                base_st = max(base_st, 0.95 - 0.23 * u_e)
+            if head_idx + 1 < len(arcs) and not _is_blind(arcs[head_idx + 1]):
+                u_e = min(1.0, max(0.0, (float(head_arc['t1']) - t) / 0.10))
+                base_st = max(base_st, 0.95 - 0.23 * u_e)
+        else:
+            base_st = 1.0 if src in ('observed', 'guided_tracknet', 'guided_4k') else 0.92
     strength = base_st * min(fade_in, fade_out)
 
     trail = [(max(0.0, min(1.0, (t - tp) / max(1e-4, float(tail_s)))), u, v) for tp, u, v in chain]
@@ -361,9 +379,9 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
     xy = xy[keep]
     if len(xy) < 2:
         xy = np.vstack([xy, xy[-1:] + [0.0, 1.0]])
-    # a flame of a sensible length: at least ~3 ball widths, at most max_len
-    max_len = float(max_len) if max_len else 150.0 * sc
-    min_len = 30.0 * sc
+    # a flame of a sensible length: proportional to a real burning tennis ball
+    max_len = float(max_len) if max_len else 85.0 * sc
+    min_len = 14.0 * sc
     seg_l = np.hypot(*np.diff(xy, axis=0).T)
     cum = np.concatenate([[0.0], np.cumsum(seg_l)])
     if cum[-1] > max_len:
@@ -377,23 +395,23 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
         xy = np.vstack([xy, xy[0] + d * min_len])
     hx, hy = float(xy[0, 0]), float(xy[0, 1])
 
-    r_head = 7.5 * sc
-    glow_sig = 7.0 * sc
-    x, y, s, nx, ny, L = _resample(xy, 1.1 * sc)
+    r_head = 4.2 * sc
+    glow_sig = 3.2 * sc
+    x, y, s, nx, ny, L = _resample(xy, max(0.55, 0.9 * sc))
     # flame licks: a sideways wobble that grows toward the tail, and a slight rise (fire goes up)
     ph1, ph2 = rng.uniform(0, 2 * math.pi, 2)
     k1, k2 = rng.uniform(1.4, 2.2), rng.uniform(3.0, 4.6)
-    wob = (0.55 * np.sin(2 * math.pi * k1 * s + ph1) + 0.3 * np.sin(2 * math.pi * k2 * s + ph2)) * r_head * 0.9 * s ** 1.1
-    rise = -0.10 * L * s ** 2
+    wob = (0.50 * np.sin(2 * math.pi * k1 * s + ph1) + 0.25 * np.sin(2 * math.pi * k2 * s + ph2)) * r_head * 0.75 * s ** 1.1
+    rise = -0.08 * L * s ** 2
     fx = x + nx * wob; fy = y + ny * wob + rise
     flick = 0.88 + 0.12 * np.sin(2 * math.pi * rng.uniform(2.0, 5.0) * s + rng.uniform(0, 6.28))
-    rad = r_head * (1.0 + 0.25 * np.exp(-((s - 0.10) / 0.10) ** 2)) * (1.0 - s) ** 0.9 * flick + 0.6 * sc
+    rad = r_head * (1.0 + 0.14 * np.exp(-((s - 0.10) / 0.10) ** 2)) * (1.0 - s) ** 0.95 * flick + 0.4 * sc
     heat = (0.14 + 0.86 * (1.0 - s) ** 1.7) * (0.92 + 0.08 * flick)
 
     # the ROI around everything (the glow and the drifting embers included)
     pad = int(math.ceil(r_head * 1.4 + 2.4 * glow_sig + 4 * sc))
     x0 = int(math.floor(min(fx.min(), x.min()))) - pad; x1 = int(math.ceil(max(fx.max(), x.max()))) + pad
-    y0 = int(math.floor(min(fy.min(), y.min()))) - pad - int(12 * sc); y1 = int(math.ceil(max(fy.max(), y.max()))) + pad
+    y0 = int(math.floor(min(fy.min(), y.min()))) - pad - int(8 * sc); y1 = int(math.ceil(max(fy.max(), y.max()))) + pad
     y_lo_c = max(0, int(clip_y[0])) if clip_y is not None else 0
     y_hi_c = min(H, int(clip_y[1])) if clip_y is not None else H
     X0, Y0, X1, Y1 = max(0, x0), max(y_lo_c, y0), min(W, x1), min(y_hi_c, y1)
@@ -419,28 +437,28 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
     # two thin tongues that split from the body toward the tail
     for side in (-1.0, 1.0):
         ph = rng.uniform(0, 2 * math.pi)
-        tw = side * r_head * (0.5 + 0.9 * s) * s * (0.8 + 0.4 * np.sin(2 * math.pi * rng.uniform(1.5, 3.0) * s + ph))
-        tx_, ty_ = fx + nx * tw, fy + ny * tw - 0.05 * L * s ** 2
+        tw = side * r_head * (0.45 + 0.75 * s) * s * (0.8 + 0.4 * np.sin(2 * math.pi * rng.uniform(1.5, 3.0) * s + ph))
+        tx_, ty_ = fx + nx * tw, fy + ny * tw - 0.04 * L * s ** 2
         for k in range(len(s) - 1, -1, -2):
             if s[k] < 0.15:
                 break
-            r = max(0.6 * sc, rad[k] * 0.42)
+            r = max(0.5 * sc, rad[k] * 0.40)
             cv2.circle(hm, P(tx_[k], ty_[k]), R(r), int(255 * heat[k] * 0.72), -1, cv2.LINE_AA, SH)
     for k in range(len(s) - 1, -1, -1):
-        cv2.circle(hm, P(fx[k], fy[k]), R(max(0.6 * sc, rad[k])), int(255 * heat[k]), -1, cv2.LINE_AA, SH)
+        cv2.circle(hm, P(fx[k], fy[k]), R(max(0.5 * sc, rad[k])), int(255 * heat[k]), -1, cv2.LINE_AA, SH)
     # the hot core: the ball itself, white
     cv2.circle(hm, P(hx, hy), R(r_head * 0.95), 255, -1, cv2.LINE_AA, SH)
     h = hm.astype(np.float32) * (1.0 / 255.0)
 
     # turbulence: coarse random noise, smoothly enlarged, bites the cooler edges and the tail (licks, not blotches)
-    cell = max(3, int(round(5.0 * wsc)))
+    cell = max(3, int(round(4.0 * wsc)))
     gw, gh = lw // cell + 2, lh // cell + 2
     noise = cv2.resize(rng.uniform(0.45, 1.0, (gh, gw)).astype(np.float32), (gw * cell, gh * cell), interpolation=cv2.INTER_CUBIC)[:lh, :lw]
     yy, xx = np.ogrid[0:lh, 0:lw]
     cxw, cyw = (hx - X0) * ws, (hy - Y0) * ws
-    keepc = np.exp(-(((xx - cxw) ** 2 + (yy - cyw) ** 2) / (2.2 * r_head * ws) ** 2)).astype(np.float32)
+    keepc = np.exp(-(((xx - cxw) ** 2 + (yy - cyw) ** 2) / (2.0 * r_head * ws) ** 2)).astype(np.float32)
     h *= keepc + (1.0 - keepc) * (1.0 - (1.0 - noise) * (1.0 - 0.6 * h))
-    h = cv2.GaussianBlur(h, (0, 0), 0.9 * wsc)
+    h = cv2.GaussianBlur(h, (0, 0), max(0.45, 0.7 * wsc))
 
     # smoke: a soft dark wisp past the far end, drifting up
     sm = np.zeros((lh, lw), np.uint8)
@@ -448,8 +466,8 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
         if s[k] < 0.55:
             continue
         a = (s[k] - 0.55) / 0.45
-        cv2.circle(sm, P(fx[k], fy[k] - 6 * sc * a), R(rad[k] * 1.6 + 2 * sc), int(120 * a), -1, cv2.LINE_AA, SH)
-    smoke = cv2.GaussianBlur(sm.astype(np.float32) * (1.0 / 255.0), (0, 0), 3.0 * wsc) * 0.55
+        cv2.circle(sm, P(fx[k], fy[k] - 4 * sc * a), R(rad[k] * 1.3 + 1.2 * sc), int(105 * a), -1, cv2.LINE_AA, SH)
+    smoke = cv2.GaussianBlur(sm.astype(np.float32) * (1.0 / 255.0), (0, 0), max(0.8, 2.2 * wsc)) * 0.45
 
     # the glow, at a quarter of the working size
     q = 4
@@ -458,15 +476,15 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
     g = cv2.resize(g, (lw, lh), interpolation=cv2.INTER_LINEAR)
 
     # embers: a few small hot sparks peeling off the tail and drifting up
-    n_e = int(rng.integers(3, 7))
+    n_e = int(rng.integers(2, 6))
     sp = np.zeros((lh, lw), np.uint8)
     for _ in range(n_e):
         se = float(rng.uniform(0.2, 1.0))
         k = min(len(s) - 1, int(se * (len(s) - 1)))
-        off = float(rng.normal(0.0, 1.0)) * rad[k] * 1.3 + math.copysign(rad[k] * 0.8, float(rng.uniform(-1, 1)))
-        ex = fx[k] + nx[k] * off + float(rng.normal(0.0, 2.0 * sc))
-        ey = fy[k] + ny[k] * off - float(rng.uniform(3.0, 13.0)) * sc * se
-        er = float(rng.uniform(0.7, 1.5)) * sc
+        off = float(rng.normal(0.0, 1.0)) * rad[k] * 1.2 + math.copysign(rad[k] * 0.7, float(rng.uniform(-1, 1)))
+        ex = fx[k] + nx[k] * off + float(rng.normal(0.0, 1.4 * sc))
+        ey = fy[k] + ny[k] * off - float(rng.uniform(2.0, 8.0)) * sc * se
+        er = float(rng.uniform(0.45, 0.95)) * sc
         cv2.circle(sp, P(ex, ey), R(er), int(255 * rng.uniform(0.75, 1.0)), -1, cv2.LINE_AA, SH)
     spf = sp.astype(np.float32) * (1.0 / 255.0)
     spf = np.clip(spf + 1.6 * cv2.GaussianBlur(spf, (0, 0), 1.6 * wsc), 0.0, 1.2)

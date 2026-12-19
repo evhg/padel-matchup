@@ -474,6 +474,57 @@ r_bn32_miss = qa.check_hitter_in_frame([0.0] * _n32, [20], _tf32, wrist_by_hit={
 check(not r_bn32_miss['ok'] and r_bn32_miss['hits_checked'] == 1 and r_bn32_miss['hits_framed'] == 0 and len(r_bn32_miss['missed']) == 1 and r_bn32_miss['missed'][0]['pid'] == 2,
       f'84 px ball_near striker outside crop on blind frame must still fail QA: {r_bn32_miss}')
 
+# 33. AH128 c4 01:40 repro: untracked far-team serve (only receiving near pair tracked) MUST NOT frame receiver P2 (VX=928 fails) and PASSES when covering far baseline [640,1280] (VX=500)
+_c4_pls = [
+    {'id': 2, 'x': 1584.0, 'y': 1086.0, 'far': False, 'wrist_spd': 0.076, 'box': [1470.0, 620.0, 1700.0, 1080.0]},
+    {'id': 3, 'x': 57.0, 'y': 1018.0, 'far': False, 'wrist_spd': 0.0, 'box': [0.0, 600.0, 140.0, 1080.0]},
+]
+_c4_team = {0: 0, 1: 0, 2: 1, 3: 1}
+r_c4_bad = qa.check_server_framing([928.0] * 90, 36, _c4_pls, ball_launch_xy=(900.0, 250.0), serving_team=0, team_of=_c4_team, view=920.0, fps=30.0)
+check(not r_c4_bad['ok'] and any('far baseline [640,1280]' in f for f in r_c4_bad['failures']), f'AH128 c4 receiver crop VX=928 must FAIL QA v2.8: {r_c4_bad}')
+r_c4_ok = qa.check_server_framing([500.0] * 90, 36, _c4_pls, ball_launch_xy=(900.0, 250.0), serving_team=0, team_of=_c4_team, view=920.0, fps=30.0)
+check(r_c4_ok['ok'] and r_c4_ok['how'] == 'untracked_far_baseline', f'AH128 c4 far-baseline crop VX=500 must PASS QA v2.8: {r_c4_ok}')
+
+# 34. AH128 c3 01:17 repro: sensor-clipped right-edge server must be pinned to right crop edge (VX=850 fails, VX=1000 passes & flags edge_clipped_sensor)
+_c3_pls = [
+    {'id': 0, 'x': 1850.0, 'y': 1020.0, 'far': False, 'wrist_spd': 0.14, 'box': [1780.0, 820.0, 1920.0, 1080.0]},
+    {'id': 1, 'x': 729.0, 'y': 669.0, 'far': False, 'wrist_spd': 0.015, 'box': [660.0, 560.0, 798.0, 820.0]},
+]
+r_c3_unpin = qa.check_server_framing([850.0] * 90, 36, _c3_pls, serving_team=0, team_of=_c4_team, view=920.0, fps=30.0)
+check(not r_c3_unpin['ok'] and any('not pinned to right crop edge' in f for f in r_c3_unpin['failures']), f'unpinned sensor-clipped server must FAIL QA v2.8: {r_c3_unpin}')
+r_c3_pin = qa.check_server_framing([1000.0] * 90, 36, _c3_pls, serving_team=0, team_of=_c4_team, view=920.0, fps=30.0)
+check(r_c3_pin['ok'] and r_c3_pin['edge_clipped_sensor'], f'pinned right-edge sensor-clipped server must PASS & flag edge_clipped_sensor: {r_c3_pin}')
+
+# 35. AH128 rendered fireball dropout gate: mid-rally on/off blink FAILS QA v2.8 (allow_blind_sim=False), Option 1 continuous default PASSES (100% visible, 0 dropouts)
+_a_o1 = _b3_qa._make_sim_arc(1.0, 1.8, (2.5, 4.0, 1.1), (6.0, 12.0, 1.2), 'observed', sim_confident=True)
+_a_bl = _b3_qa._make_sim_arc(1.8, 2.4, (6.0, 12.0, 1.2), (6.8, 15.0, 1.1), 'sim_blind', sim_confident=False)
+_a_o2 = _b3_qa._make_sim_arc(2.4, 3.2, (6.8, 15.0, 1.1), (3.0, 6.0, 1.1), 'observed', sim_confident=True)
+_doc35 = {'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 3.2, 'continuous_arcs': [_a_o1, _a_bl, _a_o2]}
+r_fb_blink = qa.check_fireball_3d_track(_doc35, allow_blind_sim=False)
+check(not r_fb_blink['ok'] and r_fb_blink['dropout_count'] >= 1 and r_fb_blink['visible_pct'] < 90.0, f'blinking fireball must FAIL QA v2.8: {r_fb_blink}')
+r_fb_cont = qa.check_fireball_3d_track(_doc35)
+check(r_fb_cont['ok'] and r_fb_cont['visible_pct'] >= 99.0 and r_fb_cont['dropout_count'] == 0, f'Option 1 continuous fireball must PASS QA v2.8: {r_fb_cont}')
+
+# 36. AH127 n=8 discrete hitter miss rounding: 7/8 (1 non-blind miss) PASSES; 6/8 (2 misses) and 6/7 (n<8) FAIL
+_n36 = 120
+_vx36 = [500.0] * _n36  # crop [500, 1420]
+_tf36 = [{1: [800.0, 500.0, 960.0, 920.0], 2: [1300.0, 500.0, 1600.0, 920.0]} for _ in range(_n36)]  # P2 is 40% in crop (miss, not blind)
+_bx36 = [880.0] * _n36
+for _k36 in range(46, 55):
+    _bx36[_k36] = 1400.0
+_hits8 = [10, 20, 30, 40, 50, 60, 70, 80]
+_wbh8 = {h: ({2: 0.25} if h == 50 else {1: 0.25}) for h in _hits8}
+r_h8_ok = qa.check_hitter_in_frame(_vx36, _hits8, _tf36, wrist_by_hit=_wbh8, ball_x=_bx36, serve_idx=0, dead_idx=_n36, view=920.0)
+check(r_h8_ok['ok'] and r_h8_ok['hits_checked'] == 8 and r_h8_ok['hits_framed'] == 7, f'7/8 non-blind hitter must PASS: {r_h8_ok}')
+_bx36_2 = list(_bx36)
+for _k36 in range(66, 75):
+    _bx36_2[_k36] = 1400.0
+_wbh8_bad = {**_wbh8, 70: {2: 0.25}}
+r_h8_bad = qa.check_hitter_in_frame(_vx36, _hits8, _tf36, wrist_by_hit=_wbh8_bad, ball_x=_bx36_2, serve_idx=0, dead_idx=_n36, view=920.0)
+check(not r_h8_bad['ok'] and r_h8_bad['hits_framed'] == 6, f'6/8 hitter must FAIL: {r_h8_bad}')
+r_h7_bad = qa.check_hitter_in_frame(_vx36, _hits8[:7], _tf36, wrist_by_hit={h: _wbh8[h] for h in _hits8[:7]}, ball_x=_bx36, serve_idx=0, dead_idx=_n36, view=920.0)
+check(not r_h7_bad['ok'] and r_h7_bad['hits_checked'] == 7 and r_h7_bad['hits_framed'] == 6, f'6/7 hitter (n<8) must FAIL: {r_h7_bad}')
+
 print('ok', CHECKS, 'checks')
 
 

@@ -2202,7 +2202,7 @@ def _corridor_taut_pan(
     opp_w = 60.0 if vw >= 880.0 else 25.0
 
     n_h_checked = sum(1 for hf, *_ in (hitter_anchors or []) if lk <= int(hf) < active_end)
-    h_allow = int(math.floor(n_h_checked * 0.12)) if vw >= 880.0 else 0
+    h_allow = max(1 if n_h_checked >= 8 else 0, int(math.floor(n_h_checked * 0.12 + 1e-9))) if vw >= 880.0 else 0
 
     def _score_cand(arr_c):
         mp, rps, mr3, bspans, moff, n_os, rframes = _measure_pan_metrics(arr_c, b_corr, lk, fps=fps_f, end_k=active_end)
@@ -2694,14 +2694,27 @@ def _select_server_record(
     serving_team=None,
     team_of=None,
 ):
-    """Pick the true server dict from `serve_players_xy` matching `reel_qa.check_server_framing`. Pure."""
+    """Pick the true server dict from `serve_players_xy` matching `reel_qa.check_server_framing`.
+
+    Never falls back to a known receiving-team player when `serving_team` + `team_of` are known (AH128 c4 fix):
+    if no tracked player belongs to `serving_team`, uses unlabelled far tracklets or returns an
+    `untracked_far_serve` sentinel so the tall crop frames the entire far baseline `[640, 1280]`. Pure."""
     if not plist_xy:
+        if serving_team in (0, 1):
+            return {'id': None, 'x': float(W) * 0.5, 'y': 420.0, 'far': True, 'wrist_spd': 0.0, 'untracked_far_serve': True}
         return None
     cands = list(plist_xy)
     if serving_team in (0, 1) and isinstance(team_of, dict) and team_of:
         tm_cands = [p for p in cands if int(team_of.get(int(p.get('id', -999)), -1)) == int(serving_team)]
         if tm_cands:
             cands = tm_cands
+        else:
+            # All tracked named players belong to the receiving team -> serving team is on the untracked far court!
+            far_unlab = [p for p in cands if bool(p.get('far')) and int(p.get('id', 0)) < 0]
+            if far_unlab:
+                cands = far_unlab
+            else:
+                return {'id': None, 'x': float(W) * 0.5, 'y': 420.0, 'far': True, 'wrist_spd': 0.0, 'untracked_far_serve': True}
     if ball_launch_xy is not None and len(ball_launch_xy) >= 2:
         bx0, by0 = float(ball_launch_xy[0]), float(ball_launch_xy[1])
         cand = min(cands, key=lambda p: math.hypot(float(p['x']) - bx0, 1.4 * (float(p['y']) - by0)))
@@ -2750,8 +2763,19 @@ def _pick_serve_init_ex(
     srv_x = None
     chosen_px = None
     chosen_rec = None
-    if lock_until > 0 and plist_xy:
+    if lock_until > 0 and (plist_xy or serving_team in (0, 1)):
         chosen_rec = _select_server_record(plist_xy, ball_launch_xy=ball_launch_xy, serving_team=serving_team, team_of=team_of)
+        if chosen_rec is not None and chosen_rec.get('untracked_far_serve'):
+            # Untracked far-team serve (AH128 c4): frame the entire far service baseline [640, 1280] cleanly!
+            f_lo = max(lo_c, 1280.0 - 0.5 * vw)
+            f_hi = min(hi_c, 640.0 + 0.5 * vw)
+            if f_lo > f_hi:
+                f_lo = f_hi = float(W) * 0.5
+            far_cx = float(W) * 0.5
+            if ball_launch_xy is not None and len(ball_launch_xy) >= 2 and 560.0 <= float(ball_launch_xy[0]) <= 1360.0:
+                far_cx = 0.72 * far_cx + 0.28 * float(ball_launch_xy[0])
+            init_x = float(np.clip(far_cx, f_lo, f_hi))
+            return init_x, chosen_rec
         if chosen_rec is not None:
             px_s = float(chosen_rec['x'])
             chosen_px = px_s
@@ -2940,13 +2964,22 @@ def _pick_serve_init_x(
 
 def _build_server_box_bounds(chosen_rec, track_frames, lock, hold_end, vw):
     """Compute jitter-free `[lo_c, hi_c]` crop center bounds keeping >= 98% of live server box inside crop during follow-through."""
-    if chosen_rec is None or not track_frames or lock <= 0 or hold_end <= lock:
+    if chosen_rec is None or lock <= 0 or hold_end <= lock:
+        return {}
+    lo_c = float(vw) * 0.5
+    hi_c = float(W) - float(vw) * 0.5
+    if chosen_rec.get('untracked_far_serve'):
+        f_lo = max(lo_c, 1280.0 - 0.5 * float(vw))
+        f_hi = min(hi_c, 640.0 + 0.5 * float(vw))
+        if f_lo > f_hi:
+            f_lo = f_hi = float(W) * 0.5
+        n_lim = len(track_frames) if track_frames else (hold_end + 1)
+        return {k: (f_lo, f_hi) for k in range(lock, min(n_lim, hold_end + 1))}
+    if not track_frames:
         return {}
     pid = chosen_rec.get('id')
     if pid is None:
         return {}
-    lo_c = float(vw) * 0.5
-    hi_c = float(W) - float(vw) * 0.5
     raw_b = {}
     n = len(track_frames)
     for k in range(lock, min(n, hold_end + 1)):

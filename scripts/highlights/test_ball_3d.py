@@ -476,5 +476,17 @@ if _np_b3 is not None:
         c2_doc = _json_b3.load(open(os.path.join(mdir_b3, 'ball3d', 'c2.json')))
         check(float(c2_doc.get('play_t1') or 0.0) >= 106.0, f'ensure_ball3d_for_points must sync c2 play_t1 >= 106.0 from ball4k: {c2_doc.get("play_t1")}')
 
+# 35. SIM_VERSION=13 (AH129): _bridge_multi_legs anchors strike knots onto real audio hits_s inside long blind gaps
+_ml_arcs, _ml_evs = b3._bridge_multi_legs(
+    cam_true, 1.0, (2.5, 4.0, 1.1), 3.4, (7.0, 15.0, 1.1), b3.DRAG_K,
+    hits_s=[0.5, 1.85, 2.65, 4.0],
+)
+_ml_strike_ts = [round(e['t'], 2) for e in _ml_evs if e.get('kind') == 'sim_multi_strike']
+check(_ml_strike_ts == [1.85, 2.65], f'_bridge_multi_legs must snap strike knots to audio hits_s: {_ml_strike_ts}')
+check(len(_ml_arcs) >= 3 and max(float(a['max_z_m']) for a in _ml_arcs) <= 5.8, f'hit-anchored multi-leg must stay canopy-safe: {_ml_arcs}')
+for _i in range(len(_ml_arcs) - 1):
+    _dm = math.sqrt(sum((_ml_arcs[_i + 1]['p0'][k] - _ml_arcs[_i]['p1'][k]) ** 2 for k in range(3)))
+    check(_dm < 0.005, f'hit-anchored multi-leg seam must be exact: {_dm}')
+
 print(f'ok {CHECKS} checks')
 
