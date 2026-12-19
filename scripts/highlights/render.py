@@ -11,7 +11,8 @@ usage: render.py <video> <segment.json> <out.mp4>
 Environment: TALL=1 (the vertical reel). SCALE (K: the output is K times as large; 2 gives 3840x2160). HIRES (a folder
 of 4K pieces of the match with their index.json: a segment that lies inside one piece takes its pictures from it, and
 a replay at half speed then shows only real pictures). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
-counter). Each run prints one line that says where its pictures came from.
+counter). FIRE_BALL=1 (the ball on fire, fireball.py: on the real observed ball points of a clip, and on the
+3D-verified points of a replay instead of the lime trail). Each run prints one line that says where its pictures came from.
 """
 import sys, os, json, subprocess, numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -103,6 +104,12 @@ def stage(fr, frame=False):
     if frame: cv2.rectangle(c, (0, px(VY)), (px(OW) - 1, px(VY) + px(VH) - 1), gfx.LIME[::-1], px(8))
     return c
 def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
+FIRE = os.environ.get('FIRE_BALL') == '1'
+def fire_px(u, v):
+    """A point of the 1920x1080 source -> pixels of the staged output frame (what stage() returns), at the current VX."""
+    if not TALL: return u * K, v * K
+    return (u * K - px(VX)) * px(OW) / float(px(TALL_VIEW)), v * K * px(VH) / float(PH) + px(VY)
+FIRE_SCALE = K * (px(OW) / float(px(TALL_VIEW)) if TALL else 1.0)      # output px for one source px
 # where the standing graphics go
 BUG = (48, 40) if not TALL else (40, 36)
 BADGE_L = (48, 128) if not TALL else (40, 128)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
@@ -386,6 +393,38 @@ elif seg['kind'] == 'clip':
                     }, f_out)
             except OSError:
                 pass
+    fire_fl = None
+    fire_b3d = None
+    fire_cam = None
+    fire_t0 = float(seg['serve_t']) if seg.get('serve_t') is not None else None
+    fire_t1 = float(seg['dead_t']) if seg.get('dead_t') is not None else None
+    fire_clip_y = (px(VY), px(VY) + px(VH)) if TALL else None
+    if FIRE and seg.get('track'):
+        import tallfollow, fireball
+        tr_p = str(seg['track'])
+        b3d_jp = os.path.join(os.path.dirname(os.path.dirname(tr_p)), 'ball3d', os.path.splitext(os.path.basename(tr_p))[0] + '.json')
+        if os.path.isfile(b3d_jp):
+            try:
+                _b3d = json.load(open(b3d_jp))
+                if _b3d.get('continuous_arcs') and _b3d.get('camera'):
+                    fire_b3d = _b3d
+                    fire_cam = fireball._cam_from_b3d_doc(_b3d)
+                    _sm = _b3d.get('sim_metrics') or {}
+                    print(
+                        f"fire ball (3D continuous): {len(_b3d['continuous_arcs'])} arcs, "
+                        f"cont={_sm.get('continuity_pct')}% obs={_sm.get('obs_pct')}% "
+                        f"g4k={_sm.get('guided_4k_pct')}% sim={_sm.get('sim_pct')}%"
+                    )
+            except Exception:
+                fire_b3d = None
+                fire_cam = None
+        if fire_b3d is None or fire_cam is None:
+            # Fallback to 2D observed flights only when ball3d/<cid>.json is absent
+            nf_fire = int(np.ceil((t1 - t0) * FPS)) + 2
+            frames_fire = tallfollow.track_frames_with_unlabelled(tr, off, nf_fire, track_at_fn=track_at) if tr else []
+            fl_fire_raw, bt0_fire, bfps_fire = tallfollow.flights_of(tallfollow.prefer_ball_path(seg['track']))
+            fire_fl = tallfollow.filter_body_flights(fl_fire_raw, frames_fire, t0, bt0_fire, fps=FPS, bfps=bfps_fire) if fl_fire_raw else []
+            print(f'fire ball (2D fallback): {len(fire_fl)}/{len(fl_fire_raw)} flights')
     clip_dur = max(0.1, float(t1) - float(t0))
     audio_args = ['-ss', f'{t0:.3f}', '-t', f'{clip_dur:.3f}', '-i', video]
     fd_out = float(seg.get('fade_audio_out') or 0.0)
@@ -404,6 +443,21 @@ elif seg['kind'] == 'clip':
                 img = exposure.apply_graduated_nd(img, nd_params, net_y_frac=NET_Y_FRAC)
         if follow is not None: VX = int(round(follow[min(n, len(follow) - 1)]))
         fr = stage(img.copy()); s = n / FPS
+        if fire_b3d is not None and fire_cam is not None:
+            trail_f, st_f, dp_f = fireball.fire_trail_3d(fire_b3d, t, play_t0=fire_t0, play_t1=fire_t1, cam=fire_cam)
+            if trail_f:
+                fireball.draw_fireball(
+                    fr, [(a, *fire_px(u, v)) for a, u, v in trail_f],
+                    scale=FIRE_SCALE * dp_f, seed=fireball.seed_of(t), strength=st_f, clip_y=fire_clip_y,
+                )
+        elif fire_fl:
+            boxes_f = list(frames_fire[min(n, len(frames_fire) - 1)].values()) if frames_fire else None
+            trail_f, st_f, dp_f = fireball.fire_trail(fire_fl, t, bt0_fire, bfps_fire, boxes=boxes_f)
+            if trail_f:
+                fireball.draw_fireball(
+                    fr, [(a, *fire_px(u, v)) for a, u, v in trail_f],
+                    scale=FIRE_SCALE * dp_f, seed=fireball.seed_of(t), strength=st_f, clip_y=fire_clip_y,
+                )
         put(fr, bugimg, *BUG)
         if tr and s < tag_until + 0.5:
             a = min(ease((s - 0.3) / 0.4), ease((tag_until + 0.5 - s) / 0.5))
@@ -507,7 +561,7 @@ elif seg['kind'] == 'replay':
     c, first = centres(tr, seg.get('focus'), off, int(np.ceil((t1 - t0) * FPS)) if src.hires else len(frames), (seg.get('cx', W / 2), seg.get('cy', H / 2)))
     REPLAY_TRAIL = os.environ.get('REPLAY_TRAIL') == '1'
     fl_trail, bt0_trail, bfps_trail = [], 0.0, 60.0
-    if seg.get('track') and (TALL or REPLAY_TRAIL):
+    if seg.get('track') and (TALL or REPLAY_TRAIL or FIRE):
         import tallfollow
         bf_r = tallfollow.prefer_ball_path(seg['track'])
         fl_r, bt0_r, bfps_r = tallfollow.flights_of(bf_r)
@@ -612,7 +666,24 @@ elif seg['kind'] == 'replay':
     r = src.w / W if src.hires else 1
     nd_rep = None
     b3d_mod = None
-    if REPLAY_TRAIL and fl_trail:
+    fire_rep = FIRE and bool(fl_trail or seg.get('track'))
+    rep_b3d = None
+    rep_cam = None
+    if fire_rep:
+        import fireball
+        if seg.get('track'):
+            _tr_r = str(seg['track'])
+            _b3d_r = os.path.join(os.path.dirname(os.path.dirname(_tr_r)), 'ball3d', os.path.splitext(os.path.basename(_tr_r))[0] + '.json')
+            if os.path.isfile(_b3d_r):
+                try:
+                    _doc_r = json.load(open(_b3d_r))
+                    if _doc_r.get('continuous_arcs') and _doc_r.get('camera'):
+                        rep_b3d = _doc_r
+                        rep_cam = fireball._cam_from_b3d_doc(_doc_r)
+                except Exception:
+                    rep_b3d = None
+                    rep_cam = None
+    if REPLAY_TRAIL and fl_trail and not fire_rep:
         import ball_3d as b3d_mod
     for m, pic in enumerate(slow):
         nf = m / steps; cc_m = centre(nf); x0, y0 = (v / r for v in origin(cc_m, r))
@@ -634,6 +705,18 @@ elif seg['kind'] == 'replay':
                 sy_p = pic_fit.shape[0] / float(ch)
                 trail_px = [(age, (u - x0) * sx_p, (v - y0) * sy_p) for age, u, v in raw_trail]
                 pic_fit = b3d_mod.draw_replay_trail(pic_fit, trail_px, scale=pic_fit.shape[1] / float(W))
+        if fire_rep:
+            t_cur = t0 + nf / FPS
+            if rep_b3d is not None and rep_cam is not None:
+                trail_f, st_f, dp_f = fireball.fire_trail_3d(rep_b3d, t_cur, tail_s=0.18, cam=rep_cam)
+            elif fl_trail:
+                trail_f, st_f, dp_f = fireball.fire_trail(fl_trail, t_cur, bt0_trail, bfps_trail, tail_s=0.18, verified_only=True)
+            else:
+                trail_f, st_f, dp_f = [], 0.0, 1.0
+            if trail_f:
+                sx_p = pic_fit.shape[1] / float(cw)
+                sy_p = pic_fit.shape[0] / float(ch)
+                pic_fit = fireball.draw_fireball(pic_fit, [(age, (u - x0) * sx_p, (v - y0) * sy_p) for age, u, v in trail_f], scale=sx_p * dp_f, seed=fireball.seed_of(t_cur), strength=st_f)
         fr = stage(pic_fit, frame=True)       # a thin lime frame marks the replay
         put(fr, bugimg, *BUG)
         if rb: put(fr, rb, *(BADGE_L if seg.get('badge_left') else right(rb)))      # "badge_left": the top right corner is kept free (scorebox.py)

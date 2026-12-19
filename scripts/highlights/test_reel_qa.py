@@ -421,5 +421,20 @@ vx_flick27 = [500.0] * 40 + [506.0, 500.0] + [500.0] * 40
 r_flick27 = qa.check_pan_smoothness(vx_flick27, [960.0] * len(vx_flick27), 30, len(vx_flick27), fps=30.0, view=920.0)
 check(not r_flick27['ok'] and len(r_flick27['twitches']) == 1, r_flick27)
 
+# 28. QA v2.3: check_fireball_3d_track fails on discontinuity/seam jump and passes on continuous simulated 3D arcs
+import ball_3d as _b3_qa
+_cam_qa = _b3_qa.Camera3D(1100.0, (5.0, -0.8, 2.6), (0.0, 0.18, 0.0))
+_a1 = _b3_qa._make_sim_arc(1.0, 1.7, (2.5, 4.0, 1.1), (7.0, 15.0, 1.0), 'observed')
+_a2 = _b3_qa._make_sim_arc(1.7, 2.4, (7.0, 15.0, 1.0), (3.0, 5.5, 1.1), 'sim_strike')
+_a2_gap = _b3_qa._make_sim_arc(2.0, 2.4, (7.0, 15.0, 1.0), (3.0, 5.5, 1.1), 'sim_strike')
+_a2_jump = _b3_qa._make_sim_arc(1.7, 2.4, (2.0, 15.0, 1.0), (3.0, 5.5, 1.1), 'sim_strike')
+r_f3_ok = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a1, _a2]})
+check(r_f3_ok['ok'] and r_f3_ok['continuity_pct'] >= 99.0 and r_f3_ok['max_seam_m'] <= 0.005, f'continuous 3D track must pass: {r_f3_ok}')
+r_f3_gap = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a1, _a2_gap]})
+check(not r_f3_gap['ok'] and any('continuity' in f or 'time gap' in f for f in r_f3_gap['failures']), f'gapped 3D track must fail: {r_f3_gap}')
+r_f3_jmp = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a1, _a2_jump]})
+check(not r_f3_jmp['ok'] and any('seam jump' in f for f in r_f3_jmp['failures']), f'seam-jumping 3D track must fail: {r_f3_jmp}')
+
 print('ok', CHECKS, 'checks')
+
 
