@@ -153,40 +153,54 @@ def infer_music_params(music_file, bpm=None, drop=None, bars=None, section=None)
     }
 
 
-def discover_music_file(work_dir, extra_dirs=None):
+def discover_music_file(work_dir, extra_dirs=None, search_home=True):
     """Auto-discover a local soundtrack mp3/wav when `--music-file` is omitted (fixes AH125 -47 dB stats_card silence). Pure-ish."""
-    search_files = [
+    local_files = [
         os.path.join(work_dir, 'music.mp3'),
         os.path.join(work_dir, '..', 'rebellious-way.mp3'),
         os.path.join(work_dir, '..', '..', 'rebellious-way.mp3'),
-        os.path.expanduser('~/kicksmash-local/rebellious-way.mp3'),
         os.path.join(work_dir, '..', 'kicksmash-music-bounce.mp3'),
         os.path.join(work_dir, '..', '..', 'kicksmash-music-bounce.mp3'),
-        os.path.expanduser('~/kicksmash-local/kicksmash-music-bounce.mp3'),
     ]
-    for fp in search_files:
+    for fp in local_files:
         if os.path.isfile(fp):
             return os.path.abspath(fp)
-    search_dirs = list(extra_dirs or ()) + [
+    local_dirs = list(extra_dirs or ()) + [
         os.path.join(work_dir, '..', 'assets', 'music'),
         os.path.join(work_dir, '..', '..', 'assets', 'music'),
+    ]
+    home_files = [
+        os.path.expanduser('~/kicksmash-local/rebellious-way.mp3'),
+        os.path.expanduser('~/kicksmash-local/kicksmash-music-bounce.mp3'),
+    ] if search_home else []
+    home_dirs = [
         os.path.expanduser('~/kicksmash-local/assets/music'),
         os.path.expanduser('~/kicksmash-local/music'),
-    ]
-    cands = []
-    for d in search_dirs:
-        if os.path.isdir(d):
-            for fn in sorted(os.listdir(d)):
-                low = fn.lower()
-                if low.endswith(('.mp3', '.wav', '.m4a')):
-                    fp = os.path.join(d, fn)
-                    if os.path.isfile(fp):
-                        pri = 0 if 'rebellious' in low else (1 if 'bounce' in low else 2)
-                        cands.append((pri, low, os.path.abspath(fp)))
-    if cands:
-        cands.sort()
-        return cands[0][2]
-    return None
+    ] if search_home else []
+
+    def _scan_dirs(dirs):
+        cands = []
+        for d in dirs:
+            if os.path.isdir(d):
+                for fn in sorted(os.listdir(d)):
+                    low = fn.lower()
+                    if low.endswith(('.mp3', '.wav', '.m4a')):
+                        fp = os.path.join(d, fn)
+                        if os.path.isfile(fp):
+                            pri = 0 if 'rebellious' in low else (1 if 'bounce' in low else 2)
+                            cands.append((pri, low, os.path.abspath(fp)))
+        if cands:
+            cands.sort()
+            return cands[0][2]
+        return None
+
+    found_local = _scan_dirs(local_dirs)
+    if found_local:
+        return found_local
+    for fp in home_files:
+        if os.path.isfile(fp):
+            return os.path.abspath(fp)
+    return _scan_dirs(home_dirs)
 
 
 def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall_view=None, tall_fill=None, replay_trail=False):
