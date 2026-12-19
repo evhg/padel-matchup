@@ -393,5 +393,38 @@ check(abs((uv_mid_2d[0] - uv_mid_3d[0]) - 12.0) < 1.5 and abs((uv_mid_2d[1] - uv
 ca_ext, _, sm_ext = b3.simulate_rally_3d(cam_true, [a_t1, a_t2], play_t0=1.0, play_t1=2.0, extend_tail_to=3.5, fps=60.0)
 check(ca_ext[-1]['t1'] >= 3.45 and sm_ext['real_pct'] >= 90.0, f'extend_tail_to must not dilute play window real_pct: t1={ca_ext[-1]["t1"]} sm={sm_ext}')
 
+# 29. SIM_VERSION=6 (AH112 regression): 0.60s observed arc with 5.5m depth mismatch across 0.10s gap MUST keep median obs_uv residual <= 6.0 px!
+a_ra1 = b3._make_sim_arc(1.0, 1.5, (4.5, 11.0, 1.4), (5.9, 14.5, 1.1), 'observed')
+a_ra2 = b3._make_sim_arc(1.60, 2.20, p_tp2_0, (5.2, 6.0, 1.0), 'observed')
+a_ra2['obs_uv'] = [
+    [round(1.60 + k_r / 30.0, 4), round(cam_true.project(b3.evaluate_arc(a_ra2, 1.60 + k_r / 30.0)['pos'])[0], 2),
+     round(cam_true.project(b3.evaluate_arc(a_ra2, 1.60 + k_r / 30.0)['pos'])[1], 2)]
+    for k_r in range(19)
+]
+ca_ra, _, sm_ra = b3.simulate_rally_3d(cam_true, [a_ra1, a_ra2], play_t0=1.0, play_t1=2.20, fps=60.0)
+obs_ra_arcs = [a for a in ca_ra if a.get('obs_uv')]
+check(len(obs_ra_arcs) == 1, f'expected 1 observed arc with obs_uv: {len(obs_ra_arcs)}')
+med_ra, max_ra = b3._arc_obs_median_err_px(cam_true, obs_ra_arcs[0])
+check(med_ra is not None and med_ra <= 6.0 and sm_ra['max_step_px'] <= 120.0,
+      f're-anchored observed arc MUST preserve obs_uv (med<=6px) & zero teleport: med={med_ra} max={max_ra} sm={sm_ra}')
+
+# 30. SIM_VERSION=6: refine_gaps_with_tracknet_raw rescues WASB loose peaks (>=24.0) at anchored edge of a 2.0s gap without using sim_blind
+a_e1 = b3._make_sim_arc(1.0, 1.5, (3.0, 4.0, 1.2), (5.5, 11.0, 1.6), 'observed')
+a_e2 = b3._make_sim_arc(3.5, 4.0, (4.5, 15.0, 1.3), (3.0, 6.0, 1.1), 'observed')
+ca_edge, _, _ = b3.simulate_rally_3d(cam_true, [a_e1, a_e2], play_t0=1.0, play_t1=4.0, fps=60.0)
+# Place 6 WASB loose detections (score 28.0) along forward extrapolation of a_e1 right into the 2.0s gap (t=1.53..1.70)
+n_ef = 150
+w1_l_edge = [[] for _ in range(n_ef)]
+for fi_e in range(46, 53):
+    t_e = fi_e / 30.0
+    pf_e, _, _ = b3.propagate_with_bounces(a_e1['p1'], a_e1['v1'], t_e - float(a_e1['t1']))
+    pr_e = cam_true.project(pf_e)
+    if pr_e is not None:
+        w1_l_edge[fi_e] = [[round(pr_e[0], 2), round(pr_e[1], 2), 28.0]]
+wasb_edge_doc = {'backend': 'wasb_tracknet_ensemble', 't0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(n_ef)], 'v1_l': w1_l_edge}
+res_edge_arcs, _ = b3.refine_gaps_with_tracknet_raw(cam_true, ca_edge, wasb_edge_doc, bt0=0.0, bfps=30.0)
+check(len(res_edge_arcs) >= 1 and res_edge_arcs[0]['source'] == 'guided_tracknet',
+      f'Pass-2A must rescue WASB loose >=24 peaks at edge of 2.0s gap: {res_edge_arcs}')
+
 print(f'ok {CHECKS} checks')
 
