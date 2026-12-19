@@ -24,6 +24,12 @@ The owner added these rules on 19 December 2026.
 3. **A number for each item.** Each item of the list gets a number and a method of measurement. The owner approves the numbers once. For "good rallies" the owner marks sample points as good or not good, and the rule comes from those marks. The table of numbers is added below when the owner has approved it.
 4. **Two films in a row.** The method is accepted when two films pass the list with no change to the code between them. One accepted reel does not prove the method.
 
+### Numbers approved so far
+
+| Item | Number | Source |
+|---|---|---|
+| 4, good rallies | A rally that lasts more than 20 seconds is a good rally. | The owner, 19 December 2026: "The rally's that were long, more than 20 seconds for sure, were all good." |
+
 ## Order of work
 
 - The wide reel must pass first. It has no pan, so it shows the faults in items 3 to 8 on their own.
