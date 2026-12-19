@@ -2363,12 +2363,16 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         for f in rep_res['failures']:
             all_failures.append(f'[{cid} replay] {f}')
 
-        t0 = float(pt.get('start_t') if pt.get('start_t') is not None else pt.get('serve_t') or 0.0)
-        end_t = float(pt.get('end') or pt.get('dead_t') or (t0 + 10.0))
+        raw_t0 = float(pt['start_t']) if pt.get('start_t') else (float(pt['serve_t']) - 1.2 if pt.get('serve_t') is not None else 0.0)
+        t0 = round(raw_t0, 2)
+        dead_t = float(pt.get('dead_t') or pt.get('last_t') or (t0 + 10.0))
+        end_t = max(float(pt.get('end') or 0.0), dead_t + 1.5)
+        if pt.get('next_serve_t'):
+            end_t = min(end_t, float(pt['next_serve_t']) - 1.0)
+        end_t = round(end_t, 2)
         nf = max(10, int(round((end_t - t0) * fps)))
         srv_t = float(pt.get('serve_t') or t0)
         srv_f = max(0, min(nf - 1, int(round((srv_t - t0) * fps))))
-        dead_t = float(pt.get('dead_t') or pt.get('last_t') or end_t)
         dead_f = min(nf, max(srv_f + 1, int(round((dead_t - t0) * fps))))
 
         trf = pt.get('track') or os.path.join(match_dir, 'tracks', f'{cid}.json')
@@ -2452,6 +2456,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
             'server': srv_res,
             'midpoint_cut': midcut_res,
             'b_clean_dropped': b_clean_dropped,
+            'vx0': round(vx[0], 1) if vx else None,
             'vx_range': [round(min(vx), 1), round(max(vx), 1)],
         }
         for tag, sub in (
@@ -2563,8 +2568,13 @@ def main(argv=None):
                     'rev_3s': c['smoothness']['max_rev_3s'],
                     'overshoots': len(c['smoothness']['overshoots']),
                     'hitter_rate': c['hitter']['framed_rate'],
+                    'hitter_framed': c['hitter'].get('hits_framed'),
+                    'hitter_checked': c['hitter'].get('hits_checked'),
+                    'hitter_missed': [m.get('frame') for m in (c['hitter'].get('missed') or [])],
                     'blind_wrong': len(c['hitter'].get('blind_wrong_side') or []),
                     'srv': {
+                        'ok': c['server'].get('ok'),
+                        'vx0': c.get('vx0'),
                         'id': c['server'].get('server_id'),
                         'how': c['server'].get('how'),
                         'team': c['server'].get('serving_team'),

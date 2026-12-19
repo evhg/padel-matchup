@@ -153,6 +153,42 @@ def infer_music_params(music_file, bpm=None, drop=None, bars=None, section=None)
     }
 
 
+def discover_music_file(work_dir, extra_dirs=None):
+    """Auto-discover a local soundtrack mp3/wav when `--music-file` is omitted (fixes AH125 -47 dB stats_card silence). Pure-ish."""
+    search_files = [
+        os.path.join(work_dir, 'music.mp3'),
+        os.path.join(work_dir, '..', 'rebellious-way.mp3'),
+        os.path.join(work_dir, '..', '..', 'rebellious-way.mp3'),
+        os.path.expanduser('~/kicksmash-local/rebellious-way.mp3'),
+        os.path.join(work_dir, '..', 'kicksmash-music-bounce.mp3'),
+        os.path.join(work_dir, '..', '..', 'kicksmash-music-bounce.mp3'),
+        os.path.expanduser('~/kicksmash-local/kicksmash-music-bounce.mp3'),
+    ]
+    for fp in search_files:
+        if os.path.isfile(fp):
+            return os.path.abspath(fp)
+    search_dirs = list(extra_dirs or ()) + [
+        os.path.join(work_dir, '..', 'assets', 'music'),
+        os.path.join(work_dir, '..', '..', 'assets', 'music'),
+        os.path.expanduser('~/kicksmash-local/assets/music'),
+        os.path.expanduser('~/kicksmash-local/music'),
+    ]
+    cands = []
+    for d in search_dirs:
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                low = fn.lower()
+                if low.endswith(('.mp3', '.wav', '.m4a')):
+                    fp = os.path.join(d, fn)
+                    if os.path.isfile(fp):
+                        pri = 0 if 'rebellious' in low else (1 if 'bounce' in low else 2)
+                        cands.append((pri, low, os.path.abspath(fp)))
+    if cands:
+        cands.sort()
+        return cands[0][2]
+    return None
+
+
 def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall_view=None, tall_fill=None, replay_trail=False):
     """Environment dict for reel_points.py / render.py / scorebox.py on a local machine. Pure."""
     match_dir = os.path.join(work_dir, 'match')
@@ -353,6 +389,11 @@ def run_local_finish(
                 endcard = os.path.abspath(cand_ec)
                 break
 
+    if not music_file:
+        music_file = discover_music_file(work_dir)
+        if music_file:
+            print(f'music auto-selected: {music_file}', flush=True)
+
     # Step 4a: fast_points.py
     fp_env = dict(base_env, HL_HOME=work_dir, FILM=os.path.join(work_dir, 'film.json'))
     if endcard:
@@ -409,10 +450,32 @@ def run_local_finish(
 
     write_json_atomic(pts_path, pts)
 
+    if run_qa and strict_qa:
+        import reel_qa
+        if pts.get('card') and not (music_file and os.path.isfile(music_file)):
+            raise RuntimeError(
+                'strict_qa refuses to render a stats_card without a soundtrack (causes -47 dB audio drop); '
+                'pass --music-file or place rebellious-way.mp3 / kicksmash-music-bounce.mp3 under ~/kicksmash-local/'
+            )
+        pf_res = reel_qa.preflight_reel(
+            work_dir,
+            view=tall_view if tall_view is not None else reel_qa.DEFAULT_TALL_VIEW,
+            require_v9=bool(replay_trail or run_ball3d),
+        )
+        print('PRE_RENDER_PREFLIGHT', 'PASS' if pf_res['ok'] else f"FAIL ({pf_res['failure_count']} issues)", flush=True)
+        for pf_msg in pf_res['failures']:
+            print('  PREFLIGHT_FAIL:', pf_msg, flush=True)
+        if not pf_res['ok']:
+            raise RuntimeError(
+                f"pre-render preflight failed ({pf_res['failure_count']} issues — aborted before FFmpeg render): "
+                + '; '.join(pf_res['failures'][:5])
+            )
+
     report = {
         'work': work_dir,
         'api_cost_usd': 0.0,
         'modal_compute': False,
+        'music_file': music_file,
         'snapped_serves': len(snapped),
         'points_kept': [p['id'] for p in pts.get('points') or [] if isinstance(p, dict) and 'id' in p],
         'left_out': pts.get('left_out') or [],
