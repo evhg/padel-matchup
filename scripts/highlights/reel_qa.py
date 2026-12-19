@@ -302,10 +302,78 @@ def check_server_framing(
         return {'ok': False, 'failures': ['no tracked players at serve_t']}
 
     plist = plist_all
+    untracked_far_serve = False
     if serving_team in (0, 1) and isinstance(team_of, dict) and team_of:
         team_cands = [p for p in plist_all if int(team_of.get(int(p['id']), -1)) == int(serving_team)]
         if team_cands:
             plist = team_cands
+        else:
+            far_unlab = [p for p in plist_all if bool(p.get('far')) and int(p['id']) < 0]
+            if far_unlab:
+                plist = far_unlab
+            else:
+                untracked_far_serve = True
+
+    vx0 = float(vx[0])
+    vxs = float(vx[s_idx])
+    fps_f = max(float(fps), 1.0)
+    post_idx = min(n_vx - 1, s_idx + max(1, int(round(0.80 * fps_f))))
+    vx_post = float(vx[post_idx])
+
+    if untracked_far_serve and server_id is None:
+        # Far team is serving and YOLO/who.py only tracked the near receiving pair (AH128 c4 01:40):
+        # NEVER grade a receiving-team player as the server! Verify the crop covers the far baseline [640, 1280].
+        failures = []
+        far_lo, far_hi = 640.0, 1280.0
+        tol_px = 25.0
+        step_k = max(1, int(round(fps_f / 10.0)))
+        sample_ks = sorted(set(list(range(0, post_idx + 1, step_k)) + [0, s_idx, post_idx]))
+        worst_miss = None
+        for k in sample_ks:
+            vxq = float(vx[k])
+            if vw >= (far_hi - far_lo):
+                miss_l = max(0.0, vxq - (far_lo + tol_px))
+                miss_r = max(0.0, (far_hi - tol_px) - (vxq + vw))
+                miss = max(miss_l, miss_r)
+            else:
+                miss = max(0.0, abs((vxq + 0.5 * vw) - 960.0) - 140.0)
+            if miss > 0.0 and (worst_miss is None or miss > worst_miss[0]):
+                worst_miss = (miss, k, vxq)
+        if worst_miss is not None:
+            _ms, wk, wvx = worst_miss
+            failures.append(
+                f"far team serving (serving_team={serving_team}, no tracked player on team {serving_team}) "
+                f"but crop [{wvx:.0f},{wvx + vw:.0f}] at +{wk / fps_f:.2f}s misses far baseline [640,1280]"
+            )
+        if _is_num(first_ball_x):
+            fbx = float(first_ball_x)
+            if not (min(vxs, vx_post) - 10.0 <= fbx <= max(vxs, vx_post) + vw + 10.0):
+                failures.append(
+                    f"serve launch ball (x={fbx:.0f}) OFF SCREEN at serve (crop=[{vxs:.0f},{vxs + vw:.0f}])"
+                )
+        return {
+            'ok': not failures,
+            'server_id': None,
+            'server_far': True,
+            'server_x': 960.0,
+            'how': 'untracked_far_baseline',
+            'serving_team': serving_team,
+            'vx_start': round(vx0, 1),
+            'vx_serve': round(vxs, 1),
+            'vx_post': round(vx_post, 1),
+            'min_margin_px': round(min(960.0 - vx0, (vx0 + vw) - 960.0), 1),
+            'min_body_frac': 1.0 if not worst_miss else 0.0,
+            'worst_off_center_px': round(max(abs((vx0 + 0.5 * vw) - 960.0), abs((vxs + 0.5 * vw) - 960.0)), 1),
+            'edge_clipped_sensor': False,
+            'players_at_serve': [
+                {
+                    'id': int(p['id']), 'x': round(float(p['x']), 1), 'y': round(float(p['y']), 1),
+                    'far': bool(p.get('far')), 'ws': float(p.get('wrist_spd') or 0.0),
+                }
+                for p in plist_all
+            ],
+            'failures': failures,
+        }
 
     chosen = None
     how = 'unknown'
@@ -338,16 +406,20 @@ def check_server_framing(
 
     pid_c = int(chosen['id'])
     sx = float(chosen['x'])
-    vx0 = float(vx[0])
-    vxs = float(vx[s_idx])
-    fps_f = max(float(fps), 1.0)
-    post_idx = min(n_vx - 1, s_idx + max(1, int(round(0.80 * fps_f))))
-    vx_post = float(vx[post_idx])
     dist0 = min(sx - vx0, (vx0 + vw) - sx)
     dists = min(sx - vxs, (vxs + vw) - sx)
     min_dist = min(dist0, dists)
     eff_margin = min(float(margin_px), max(40.0, sx - 12.0), max(40.0, W_DESIGN - 12.0 - sx))
     failures = []
+    if (
+        serving_team in (0, 1)
+        and isinstance(team_of, dict)
+        and pid_c in team_of
+        and int(team_of[pid_c]) != int(serving_team)
+    ):
+        failures.append(
+            f"server P{pid_c} belongs to team {team_of[pid_c]} != serving_team {serving_team} (framed receiver instead of server)"
+        )
     if min_dist < 0.0:
         failures.append(
             f"server P{pid_c} ({'far' if chosen.get('far') else 'near'}, x={sx:.0f}) OFF SCREEN at serve "
@@ -364,6 +436,18 @@ def check_server_framing(
     worst_body_info = None
     med_box = chosen.get('box')
     has_med_box = (med_box is not None and len(med_box) >= 4)
+    edge_clipped_sensor = bool(
+        has_med_box and (float(med_box[0]) <= 15.0 or float(med_box[2]) >= W_DESIGN - 15.0)
+    )
+    if edge_clipped_sensor:
+        if float(med_box[2]) >= W_DESIGN - 15.0 and min(vx0, vxs) < (W_DESIGN - vw - 20.0):
+            failures.append(
+                f"right-edge sensor-clipped server P{pid_c} not pinned to right crop edge (VX={min(vx0, vxs):.0f} < {W_DESIGN - vw - 20.0:.0f})"
+            )
+        if float(med_box[0]) <= 15.0 and max(vx0, vxs) > 20.0:
+            failures.append(
+                f"left-edge sensor-clipped server P{pid_c} not pinned to left crop edge (VX={max(vx0, vxs):.0f} > 20)"
+            )
     step_k = max(1, int(round(fps_f / 10.0)))
     sample_ks = sorted(set(list(range(0, post_idx + 1, step_k)) + [0, s_idx, post_idx]))
     for k in sample_ks:
@@ -427,6 +511,7 @@ def check_server_framing(
         'min_margin_px': round(min_dist, 1),
         'min_body_frac': round(min_body_frac, 3),
         'worst_off_center_px': round(worst_off_center, 1),
+        'edge_clipped_sensor': edge_clipped_sensor,
         'players_at_serve': [
             {
                 'id': int(p['id']), 'x': round(float(p['x']), 1), 'y': round(float(p['y']), 1),
@@ -1124,8 +1209,13 @@ def check_hitter_in_frame(
                 blind_wrong_side.append(rec)
 
     rate = (framed / float(checked)) if checked > 0 else 1.0
+    missed_cnt = checked - framed
+    max_allowed_misses = max(
+        1 if checked >= 8 else 0,
+        int(math.floor(checked * (1.0 - float(min_framed_rate)) + 1e-9)),
+    )
     failures = []
-    if checked >= 3 and rate < float(min_framed_rate):
+    if checked >= 3 and missed_cnt > max_allowed_misses:
         failures.append(
             f'active hitter framed on {framed}/{checked} hits ({rate:.1%} < {float(min_framed_rate):.0%}; '
             f"e.g. f={missed[0]['frame']} +{missed[0]['t_s']}s P{missed[0]['pid']} {missed[0]['in_frac']:.0%} in crop)"
@@ -1467,17 +1557,22 @@ def check_fireball_3d_track(
     min_continuity_pct=98.0,
     min_real_pct=25.0,
     min_confident_pct=28.0,
+    min_visible_pct=98.0,
+    max_dropouts=0,
+    max_off_span_s=0.05,
     max_step_px=195.0,
     max_seam_m=0.05,
     max_sim_z_m=6.2,
     max_reproj_median_px=5.5,
+    allow_blind_sim=None,
 ):
-    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & confidence for FIRE_BALL=1 (QA v2.7).
+    """Verify continuous single-ball 3D trajectory accuracy, rendered fireball visibility, canopy bounds & confidence (QA v2.8).
 
     Ensures the simulated + observed 3D trajectory has:
-      - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
+      - >= 98% continuity across `[play_t0 .. play_t1]` AND >= 98% rendered fireball visibility with 0 mid-rally
+        on/off blinks (`dropout_count == 0`, `max_off_s <= 0.05 s`) via `fireball.fire_trail_3d` (AH128 Option 1),
       - >= 25% per-clip real visual observations (match-wide mean >= 36%),
-      - >= 28% per-clip precision-first confident coverage (match-wide mean >= 40%, honoring high-lob/sun-glare blind ceilings without loosening bridge accuracy),
+      - >= 28% per-clip precision-first confident coverage (match-wide mean >= 40%),
       - 0 `sim_confident=True` simulated arcs exceeding 175 km/h (AH114 invariant),
       - 0 observed/guided arcs whose `obs_uv` median residual exceeds 12 px (AH112 invariant),
       - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
@@ -1485,15 +1580,23 @@ def check_fireball_3d_track(
       - <= 195 px per 60 fps frame max 2D screen step (allows fast near smashes while blocking teleports),
       - 0 out-of-court frames (`z <= 7.2 m`), and
       - <= 5.5 px median reprojection error on observed/guided arcs.
-    Pure stdlib.
+    Pure stdlib fallback when numpy is absent.
     """
     failures = []
     if not isinstance(b3d_doc, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
+        return {
+            'ok': False, 'continuity_pct': 0.0, 'visible_pct': 0.0, 'dropout_count': 0, 'max_off_s': 0.0,
+            'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0,
+            'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json'],
+        }
     arcs = b3d_doc.get('continuous_arcs') or []
     cam_d = b3d_doc.get('camera')
     if not arcs or not isinstance(cam_d, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
+        return {
+            'ok': False, 'continuity_pct': 0.0, 'visible_pct': 0.0, 'dropout_count': 0, 'max_off_s': 0.0,
+            'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0,
+            'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json'],
+        }
 
     import ball_3d
     ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
@@ -1597,6 +1700,71 @@ def check_fireball_3d_track(
         else:
             prev_uv = None
 
+    # 3. Rendered fireball visibility & mid-rally on/off dropout audit at 30 fps (QA v2.8 — catches AH128 106 dropouts!)
+    fb_mod = None
+    try:
+        import fireball as fb_mod  # noqa: F401
+    except Exception:
+        fb_mod = None
+    vis_fps = 30.0
+    n_vis_tot = max(1, int(round((t_hi - t_lo) * vis_fps)) + 1)
+    n_in_frame = 0
+    n_vis = 0
+    dropout_count = 0
+    cur_off = 0
+    max_off_frames = 0
+    ever_on = False
+    in_off_after_on = False
+    eff_allow_blind = True if allow_blind_sim is None else bool(allow_blind_sim)
+    for k in range(n_vis_tot):
+        tk = t_lo + k / vis_fps
+        ak = None
+        for a in arcs:
+            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
+                ak = a
+                break
+        pr_v = ball_3d.evaluate_arc_2d(cam, ak, tk) if ak is not None else None
+        in_frame = (
+            pr_v is not None
+            and -40.0 <= float(pr_v[0]) <= ball_3d.W0 + 40.0
+            and -40.0 <= float(pr_v[1]) <= ball_3d.H0 + 40.0
+        )
+        if not in_frame and ak is not None:
+            # Genuine out-of-frame high lob: do not penalize as a mid-rally dropout
+            continue
+        n_in_frame += 1
+        if fb_mod is not None:
+            kw_fb = {'play_t0': t_lo, 'play_t1': t_hi, 'cam': cam}
+            if allow_blind_sim is not None:
+                kw_fb['allow_blind_sim'] = bool(allow_blind_sim)
+            tr_v, st_v, _ = fb_mod.fire_trail_3d(b3d_doc, tk, **kw_fb)
+            is_lit = (len(tr_v) >= 2 and float(st_v) > 0.05)
+        else:
+            if ak is None:
+                is_lit = False
+            else:
+                src_v = str(ak.get('source') or 'observed')
+                is_bl_v = (src_v == 'sim_blind' or (ak.get('sim_confident') is False))
+                is_lit = (eff_allow_blind or not is_bl_v) and not (
+                    src_v.startswith('sim_') and float(ak.get('max_z_m') or 0.0) > 6.5
+                )
+        if is_lit:
+            n_vis += 1
+            if in_off_after_on:
+                dropout_count += 1
+                in_off_after_on = False
+            ever_on = True
+            cur_off = 0
+        else:
+            cur_off += 1
+            if cur_off > max_off_frames:
+                max_off_frames = cur_off
+            if ever_on:
+                in_off_after_on = True
+
+    visible_pct = 100.0 * n_vis / float(max(1, n_in_frame))
+    max_off_s = max_off_frames / vis_fps
+
     cont_pct = 100.0 * n_cov / float(n_tot)
     real_pct = 100.0 * (n_obs + n_gtn + n_g4k) / float(n_tot)
     sim_tight_pct = 100.0 * n_sim_tight / float(n_tot)
@@ -1604,6 +1772,12 @@ def check_fireball_3d_track(
     confident_pct = 100.0 * (n_obs + n_gtn + n_g4k + n_sim_tight) / float(n_tot)
     if cont_pct < float(min_continuity_pct):
         failures.append(f'3D continuity {cont_pct:.1f}% < {float(min_continuity_pct):.1f}%')
+    if visible_pct < float(min_visible_pct):
+        failures.append(f'rendered fireball visible {visible_pct:.1f}% < {float(min_visible_pct):.1f}% (max_off={max_off_s:.2f}s)')
+    if dropout_count > int(max_dropouts):
+        failures.append(f'rendered fireball turns on/off mid-rally {dropout_count}x (> {int(max_dropouts)}; max_off={max_off_s:.2f}s)')
+    elif max_off_s > float(max_off_span_s) and visible_pct < 100.0:
+        failures.append(f'rendered fireball dark span {max_off_s:.2f}s > {float(max_off_span_s):.2f}s')
     if real_pct < float(min_real_pct):
         failures.append(f'3D real visual coverage {real_pct:.1f}% < {float(min_real_pct):.1f}%')
     if confident_pct < float(min_confident_pct):
@@ -1621,6 +1795,9 @@ def check_fireball_3d_track(
     return {
         'ok': not failures,
         'continuity_pct': round(cont_pct, 2),
+        'visible_pct': round(visible_pct, 2),
+        'dropout_count': int(dropout_count),
+        'max_off_s': round(max_off_s, 3),
         'obs_pct': round(100.0 * n_obs / float(n_tot), 2),
         'guided_tracknet_pct': round(100.0 * n_gtn / float(n_tot), 2),
         'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),

@@ -162,17 +162,21 @@ check(lit_frames == tot_frames and max_jump_30 < 160.0, f'fire_trail_3d must be 
 check(fb.fire_trail_3d(b3_doc, 0.85, cam=cam3)[0] == [] and fb.fire_trail_3d(b3_doc, 2.95, cam=cam3)[0] == [], 'no 3D fireball before serve_t or after dead_t')
 check(fb.depth_scale_3d(20.0) < fb.depth_scale_3d(12.0) < fb.depth_scale_3d(5.0), '3D depth scale grows as ball approaches camera')
 
-# 5c. fire_trail_3d skips uncertain sim_blind blackouts by default, burns on sim_confident=True, and fades smoothly at blind edge
+# 5c. Option 1 (19 Dec 2026): fire_trail_3d stays 100% continuous across sim_blind with softer strength (zero on/off blinking);
+#     explicit allow_blind_sim=False still hides sim_blind, and depth_scale_3d tracks true 6.54 cm tennis-ball size.
 a_obs_b = b3._make_sim_arc(1.0, 1.6, (2.5, 4.0, 1.1), (5.5, 12.0, 1.2), 'observed', sim_confident=True)
 a_blind = b3._make_sim_arc(1.6, 2.4, (5.5, 12.0, 1.2), (6.5, 15.0, 1.1), 'sim_blind', sim_confident=False)
 a_tight = b3._make_sim_arc(2.4, 3.0, (6.5, 15.0, 1.1), (3.0, 6.0, 1.1), 'sim_strike', sim_confident=True)
 b3_blind_doc = {'camera': cam3.to_dict(), 'play_t0': 1.0, 'play_t1': 3.0, 'continuous_arcs': [a_obs_b, a_blind, a_tight]}
-check(fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3)[0] == [], 'fire_trail_3d must NOT draw fake flame on sim_blind blackout')
-check(len(fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3, allow_blind_sim=True)[0]) >= 2, 'allow_blind_sim=True override draws')
+tr_bl_def, st_bl_def, dp_bl = fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3)
+check(len(tr_bl_def) >= 2 and 0.65 <= st_bl_def <= 0.78, f'Option 1 default must burn continuously with softer strength across sim_blind: st={st_bl_def}')
+check(fb.fire_trail_3d(b3_blind_doc, 2.0, cam=cam3, allow_blind_sim=False)[0] == [], 'explicit allow_blind_sim=False still hides sim_blind')
 tr_tight, st_tight, _ = fb.fire_trail_3d(b3_blind_doc, 2.75, cam=cam3)
 check(len(tr_tight) >= 2 and st_tight >= 0.85, f'sim_confident=True tight bridge must burn cleanly: st={st_tight}')
-tr_edge, st_edge, _ = fb.fire_trail_3d(b3_blind_doc, 1.58, cam=cam3)
-check(len(tr_edge) >= 2 and st_edge < 0.5, f'edge next to sim_blind must fade smoothly: st={st_edge}')
+tr_edge, st_edge, _ = fb.fire_trail_3d(b3_blind_doc, 1.58, cam=cam3, allow_blind_sim=False)
+check(len(tr_edge) >= 2 and st_edge < 0.5, f'allow_blind_sim=False edge next to sim_blind must fade smoothly: st={st_edge}')
+# Tennis-ball sizing sanity: at 12 m with f=1150, apparent r_ball ~ 3.13 px -> 4.2 * dp ~ 3.13 px
+check(abs(4.2 * fb.depth_scale_3d(12.0, focal_px=1150.0) - (1150.0 * 0.0327 / 12.0)) < 0.15, 'depth_scale_3d must match 6.54 cm tennis-ball radius 1:1')
 
 if HAS_CV2:
     # 6. the speed budget: <= ~4 ms a frame at 1080x1920 (median) with a long fast tail, at the scales of a 1080p render

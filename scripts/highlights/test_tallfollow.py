@@ -849,6 +849,29 @@ frac431_b = max(0.0, min(1873.0, v431_b + 920.0) - max(1638.0, v431_b)) / (1873.
 check(cnt_c5b['ok'] and cnt_c5b['max_out_streak'] <= 3 and frac431_b >= 0.75 and sm_c5b['ok'] and sm_c5b['jolt_frames'] == 0 and not sm_c5b['twitches'],
       f'AH124 combined c5 must pass both f=385-389 (<=3f) and f=431 P2 (>=0.75): frac={frac431_b:.3f} cnt={cnt_c5b} sm={sm_c5b}')
 
+# 20. AH128 c4 01:40 repro: untracked far-team serve (serving_team=0, only team-1 near receivers P2/P3 tracked)
+#     must frame the entire far baseline [640, 1280] (VX in [360, 640]) instead of centering near receiver P2!
+n_c4f = 150
+b_c4f = np.full(n_c4f, np.nan)
+b_c4f[30:55] = np.linspace(860.0, 960.0, 25)
+b_c4f[70:120] = np.linspace(980.0, 1400.0, 50)
+tr_c4f = [{2: [1470.0, 620.0, 1700.0, 1080.0], 3: [0.0, 600.0, 140.0, 1080.0]} for _ in range(n_c4f)]
+srv_xy_c4f = [
+    {'id': 2, 'x': 1584.0, 'y': 1086.0, 'far': False, 'wrist_spd': 0.076, 'box': [1470.0, 620.0, 1700.0, 1080.0]},
+    {'id': 3, 'x': 57.0, 'y': 1018.0, 'far': False, 'wrist_spd': 0.0, 'box': [0.0, 600.0, 140.0, 1080.0]},
+]
+vx_c4f = tf.window(
+    [1200.0] * n_c4f, b_c4f, fps=30.0, view=920, ball_first=True,
+    serve_frame=36, serve_players_xy=srv_xy_c4f, ball_launch_xy=(900.0, 250.0),
+    track_frames=tr_c4f, serving_team=0, team_of={0: 0, 1: 0, 2: 1, 3: 1},
+)
+srv_c4f = rq.check_server_framing(
+    vx_c4f, 36, srv_xy_c4f, ball_launch_xy=(900.0, 250.0),
+    serving_team=0, team_of={0: 0, 1: 0, 2: 1, 3: 1}, track_frames=tr_c4f, view=920.0, fps=30.0,
+)
+check(srv_c4f['ok'] and 360.0 <= vx_c4f[0] <= 640.0 and 360.0 <= vx_c4f[36] <= 640.0,
+      f'AH128 c4 untracked far serve must frame far baseline [640,1280] (VX in [360,640]): vx0={vx_c4f[0]:.1f} vxs={vx_c4f[36]:.1f} srv={srv_c4f}')
+
 print('ok', CHECKS, 'checks')
 
 
