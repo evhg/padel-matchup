@@ -659,15 +659,22 @@ def _run_wasb_2view_stream(
     }
 
 
-def filter_tracknet_blobs(cands_per_frame, max_area=165.0):
-    """Strip oversized TrackNetV1 clutter blobs (`area > max_area`, e.g. 172-846 px false pan targets in AH114)
-    while preserving real near-court motion-blurred balls (up to 165 px). Pure."""
+def filter_tracknet_blobs(cands_per_frame, max_area=165.0, near_max_area=300.0, near_y=575.0):
+    """Strip oversized TrackNetV1 clutter blobs while respecting camera perspective.
+
+    Far-court balls (`y < near_y`) are capped at `max_area` (165 px, blocking 172-846 px clutter/glare
+    blobs in AH114/AH116), while near-court balls (`y >= near_y`, 3-5x closer to camera) allow up to
+    `near_max_area` (300 px, preserving near-court serve-launch balls like AH116 c0). Pure."""
     out = []
-    lim = float(max_area)
+    lim_far = float(max_area)
+    lim_near = max(lim_far, float(near_max_area))
+    y_cut = float(near_y)
     for fr in (cands_per_frame or []):
         kept = []
         for c in (fr or []):
+            y_v = float(c[1]) if len(c) > 1 else 0.0
             area = float(c[3]) if len(c) > 3 else 0.0
+            lim = lim_near if y_v >= y_cut else lim_far
             if area <= lim:
                 kept.append(c)
         out.append(kept)
