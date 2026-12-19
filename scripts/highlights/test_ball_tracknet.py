@@ -297,4 +297,24 @@ with open(os.path.join(HERE, 'ball_4k.py'), 'r', encoding='utf-8') as fh:
     b4_src = fh.read()
 check('ball_tracknet' in b4_src and 'ensure_tracknet_for_points' in b4_src, 'ball_4k TrackNet dispatch missing')
 
+# 10. 4-view native-4K ultra-zoom crops, filtergraph, and multi-view fusion
+boxes4 = ball_tracknet.compute_multi_crop_boxes(court, 3840, 2160, num_views=4)
+check(len(boxes4) == 3, f'expected 3 cropped views (v2, v3, v4), got {len(boxes4)}')
+check(boxes4[0]['name'] == 'far_center' and boxes4[1]['name'] == 'far_left' and boxes4[2]['name'] == 'far_right', boxes4)
+# Ultra-zoom views must have >= 2.5x magnification (narrower than far_center) and overlap across court center
+check(boxes4[1]['mag'] >= 2.5 and boxes4[2]['mag'] >= 2.5 and boxes4[1]['px'][2] < boxes4[0]['px'][2], boxes4)
+check(boxes4[1]['px'][0] < boxes4[2]['px'][0] and boxes4[1]['px'][0] + boxes4[1]['px'][2] > boxes4[2]['px'][0], 'far_left and far_right must overlap center')
+fg4 = ball_tracknet.build_multiview_filtergraph([b['px'] for b in boxes4], sample_step=1, far_glare_rolloff=True)
+check('split=4' in fg4 and '[v1]' in fg4 and '[v2]' in fg4 and '[v3]' in fg4 and '[v4]' in fg4 and 'vstack=inputs=4[out]' in fg4 and 'framestep=' not in fg4, fg4)
+# Multi-view fusion: 3 views agreeing boosts score (~1.42x) and prefers highest-mag (v3) coordinates
+fused3 = ball_tracknet.fuse_multi_view_candidates([
+    [(902.0, 382.0, 60.0, 12.0, 0.0)],  # v1 full
+    [(900.5, 380.5, 64.0, 10.0, 0.0)],  # v2 far_center
+    [(899.2, 379.8, 66.0, 9.0, 0.0)],   # v3 far_left (highest mag!)
+    [],
+], court=court, merge_dist_px=14.0)
+check(len(fused3) == 1, f'3-view agreement must fuse to 1 candidate: {fused3}')
+check(abs(fused3[0][0] - 899.2) < 1e-3 and abs(fused3[0][1] - 379.8) < 1e-3, f'must prefer highest-mag v3 coords: {fused3[0]}')
+check(fused3[0][2] > 66.0 * 1.35, f'3-view agreement must apply ~1.42x boost: {fused3[0]}')
+
 print(f'ok {N} checks')

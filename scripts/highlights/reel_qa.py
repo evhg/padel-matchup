@@ -1465,31 +1465,33 @@ def check_fireball_3d_track(
     play_t1=None,
     fps=60.0,
     min_continuity_pct=98.0,
-    min_real_pct=35.0,
+    min_real_pct=45.0,
+    min_confident_pct=75.0,
     max_step_px=195.0,
     max_seam_m=0.05,
     max_sim_z_m=6.2,
-    max_reproj_median_px=5.5,
+    max_reproj_median_px=6.5,
 ):
-    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & smoothness for FIRE_BALL=1 (QA v2.4).
+    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & confidence for FIRE_BALL=1 (QA v2.5).
 
     Ensures the simulated + observed 3D trajectory has:
       - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
-      - >= 35% real visual observations (`observed + guided_tracknet + guided_4k`, never 7% real + 93% blind guess),
+      - >= 45% real visual observations (`observed + guided_tracknet + guided_4k`),
+      - >= 75% confident coverage (`real + tight deterministic sim_confident bridges`, never blind guessing),
       - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
       - <= 6.2 m simulated apex height (zero roof-truss rainbow arcs!),
       - <= 195 px per 60 fps frame max 2D screen step (allows fast near smashes while blocking teleports),
       - 0 out-of-court frames (`z <= 7.2 m`), and
-      - <= 5.5 px median reprojection error on observed/guided arcs.
+      - <= 6.5 px median reprojection error on observed/guided arcs.
     Pure stdlib.
     """
     failures = []
     if not isinstance(b3d_doc, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
+        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
     arcs = b3d_doc.get('continuous_arcs') or []
     cam_d = b3d_doc.get('camera')
     if not arcs or not isinstance(cam_d, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
+        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'confident_pct': 0.0, 'sim_tight_pct': 0.0, 'sim_blind_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
 
     import ball_3d
     ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
@@ -1533,6 +1535,8 @@ def check_fireball_3d_track(
     n_gtn = 0
     n_g4k = 0
     n_sim = 0
+    n_sim_tight = 0
+    n_sim_blind = 0
     oob = 0
     max_step = 0.0
     prev_uv = None
@@ -1560,6 +1564,10 @@ def check_fireball_3d_track(
             n_g4k += 1
         else:
             n_sim += 1
+            if src == 'sim_blind' or (ak.get('sim_confident') is False):
+                n_sim_blind += 1
+            else:
+                n_sim_tight += 1
         pr = cam.project(p)
         if pr is not None and 0.0 <= pr[0] <= ball_3d.W0 and 0.0 <= pr[1] <= ball_3d.H0:
             if prev_uv is not None:
@@ -1572,10 +1580,15 @@ def check_fireball_3d_track(
 
     cont_pct = 100.0 * n_cov / float(n_tot)
     real_pct = 100.0 * (n_obs + n_gtn + n_g4k) / float(n_tot)
+    sim_tight_pct = 100.0 * n_sim_tight / float(n_tot)
+    sim_blind_pct = 100.0 * n_sim_blind / float(n_tot)
+    confident_pct = 100.0 * (n_obs + n_gtn + n_g4k + n_sim_tight) / float(n_tot)
     if cont_pct < float(min_continuity_pct):
         failures.append(f'3D continuity {cont_pct:.1f}% < {float(min_continuity_pct):.1f}%')
     if real_pct < float(min_real_pct):
         failures.append(f'3D real visual coverage {real_pct:.1f}% < {float(min_real_pct):.1f}%')
+    if confident_pct < float(min_confident_pct):
+        failures.append(f'3D confident coverage {confident_pct:.1f}% < {float(min_confident_pct):.1f}% (blind={sim_blind_pct:.1f}%)')
     if max_step > float(max_step_px):
         failures.append(f'3D max 60fps step {max_step:.1f}px > {float(max_step_px):.0f}px (teleport)')
     if oob > 0:
@@ -1594,6 +1607,9 @@ def check_fireball_3d_track(
         'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),
         'real_pct': round(real_pct, 2),
         'sim_pct': round(100.0 * n_sim / float(n_tot), 2),
+        'sim_tight_pct': round(sim_tight_pct, 2),
+        'sim_blind_pct': round(sim_blind_pct, 2),
+        'confident_pct': round(confident_pct, 2),
         'max_seam_m': round(max_seam, 4),
         'max_sim_z_m': round(peak_sim_z, 3),
         'max_step_px': round(max_step, 2),

@@ -269,6 +269,112 @@ def fuse_view_candidates(v1_cands, v2_cands, court=None, merge_dist_px=24.0, max
     return fused[: int(max_per_frame)]
 
 
+def compute_multi_crop_boxes(court, src_w, src_h, num_views=4):
+    """Compute native-4K 16:9 crop boxes for multi-view TrackNet inference (Standing Order 12).
+
+    Returns list of cropped view dicts (excluding View 1 full-court):
+      - View 2 (`far_center`): existing `compute_far_crop_box` (~1.95x mag)
+      - When `num_views >= 4`:
+        - View 3 (`far_left`): ~2.8x native-4K ultra-zoom on far-left court + net + lob sky
+        - View 4 (`far_right`): ~2.8x native-4K ultra-zoom on far-right court + net + lob sky
+    Pure.
+    """
+    v2 = compute_far_crop_box(court, src_w, src_h)
+    v2['name'] = 'far_center'
+    if int(num_views) <= 2:
+        return [v2]
+
+    c = court or {}
+    far_l = float(c.get('FAR_L0', 555.0))
+    far_r = float(c.get('FAR_R0', 1365.0))
+    far_top = float(c.get('FAR_TOP_Y', 310.0))
+    net_y = float(c.get('NET_FOOT_Y', 574.0))
+    cx = 0.5 * (far_l + far_r)
+
+    w_des = 680.0
+    h_des = w_des * (9.0 / 16.0)  # 382.5 design px -> ~2.82x linear (8x area) magnification over View 1!
+    y1 = min(H_DESIGN, max(net_y + 75.0, far_top + h_des - 95.0))
+    y0 = max(0.0, y1 - h_des)
+
+    sx = float(src_w) / W_DESIGN
+    sy = float(src_h) / H_DESIGN
+
+    def _box(x0_req, name):
+        x0 = max(0.0, min(W_DESIGN - w_des, float(x0_req)))
+        pw = max(64, int(round(w_des * sx)) & ~1)
+        ph = max(36, int(round(h_des * sy)) & ~1)
+        pw = min(pw, int(src_w) & ~1)
+        ph = min(ph, int(src_h) & ~1)
+        px = max(0, min(int(src_w) - pw, int(round(x0 * sx)) & ~1))
+        py = max(0, min(int(src_h) - ph, int(round(y0 * sy)) & ~1))
+        dx0, dy0 = px / sx, py / sy
+        dx1, dy1 = (px + pw) / sx, (py + ph) / sy
+        return {
+            'name': name,
+            'px': (px, py, pw, ph),
+            'design': (round(dx0, 3), round(dy0, 3), round(dx1, 3), round(dy1, 3)),
+            'mag': round(W_DESIGN / max(1.0, dx1 - dx0), 2),
+        }
+
+    # Overlap ~220 design px across court center so cross-court far shots confirm in multiple views
+    v3 = _box(min(far_l - 120.0, cx + 110.0 - w_des), 'far_left')
+    v4 = _box(max(far_r + 120.0 - w_des, cx - 110.0), 'far_right')
+    return [v2, v3, v4]
+
+
+def fuse_multi_view_candidates(views_cands, court=None, merge_dist_px=24.0, max_per_frame=12):
+    """Fuse candidates across `N >= 2` views ordered lowest-mag -> highest-mag `[v1, v2, v3, v4]`.
+
+    Merges matching candidates within `merge_dist_px`, keeping the highest-magnification view's exact
+    sub-pixel coordinate and boosting score by `1.25x` (2-view confirmation) or `1.42x` (3+ views). Pure.
+    """
+    if not views_cands:
+        return []
+    # Process highest-magnification views FIRST so merged coordinates keep sharpest native-4K precision
+    ordered = [
+        [c for c in (vc or []) if in_playable_zone(c[0], c[1], court)]
+        for vc in reversed(views_cands)
+    ]
+    clusters = []  # [x, y, max_sc, area, views_count]
+    for vc in ordered:
+        for c in vc:
+            cx, cy, sc, ar = float(c[0]), float(c[1]), float(c[2]), float(c[3])
+            best_i = None
+            best_d = float(merge_dist_px)
+            for idx, cl in enumerate(clusters):
+                d = math.hypot(cx - cl[0], cy - cl[1])
+                if d <= best_d:
+                    best_d = d
+                    best_i = idx
+            if best_i is not None:
+                cl = clusters[best_i]
+                cl[2] = max(cl[2], sc)
+                cl[4] += 1
+            else:
+                clusters.append([cx, cy, sc, ar, 1])
+    fused = []
+    for cx, cy, sc, ar, cnt in clusters:
+        boost = 1.42 if cnt >= 3 else (1.25 if cnt == 2 else 1.0)
+        fused.append((cx, cy, sc * boost, ar, 0.0))
+    fused.sort(key=lambda c: -float(c[2]))
+    return fused[: int(max_per_frame)]
+
+
+def build_multiview_filtergraph(crop_px_list, sample_step=2, far_glare_rolloff=True):
+    """Build single-pass FFmpeg `-filter_complex` emitting `640 x (360*(1+len(crop_px_list)))` stacked views. Pure."""
+    n_views = 1 + len(crop_px_list)
+    step_prefix = f'framestep={int(sample_step)},' if int(sample_step) > 1 else ''
+    far_eq = ',eq=gamma=0.78:contrast=1.18:saturation=1.22' if far_glare_rolloff else ''
+    splits = ''.join(f'[v{i}]' for i in range(1, n_views + 1))
+    parts = [f'[0:v]{step_prefix}split={n_views}{splits}']
+    parts.append(f'[v1]scale={TN_W}:{TN_H}:flags=area[s1]')
+    for idx, (px, py, pw, ph) in enumerate(crop_px_list, start=2):
+        parts.append(f'[v{idx}]crop={pw}:{ph}:{px}:{py},scale={TN_W}:{TN_H}:flags=area{far_eq}[s{idx}]')
+    stacks = ''.join(f'[s{i}]' for i in range(1, n_views + 1))
+    parts.append(f'{stacks}vstack=inputs={n_views}[out]')
+    return ';'.join(parts)
+
+
 def build_2view_filtergraph(far_crop_px, sample_step=2, far_glare_rolloff=True):
     """Build FFmpeg `-filter_complex` string emitting `640x720` (View 1 stacked above View 2).
 
@@ -276,15 +382,7 @@ def build_2view_filtergraph(far_crop_px, sample_step=2, far_glare_rolloff=True):
     to View 2 (`eq=gamma=0.78:contrast=1.18:saturation=1.22`) so sunlit far-net volleys stand out
     against bright white back glass with zero extra Python compute. Pure.
     """
-    px, py, pw, ph = far_crop_px
-    step_prefix = f'framestep={int(sample_step)},' if int(sample_step) > 1 else ''
-    far_eq = ',eq=gamma=0.78:contrast=1.18:saturation=1.22' if far_glare_rolloff else ''
-    return (
-        f'[0:v]{step_prefix}split=2[v1][v2];'
-        f'[v1]scale={TN_W}:{TN_H}:flags=area[s1];'
-        f'[v2]crop={pw}:{ph}:{px}:{py},scale={TN_W}:{TN_H}:flags=area{far_eq}[s2];'
-        f'[s1][s2]vstack=inputs=2[out]'
-    )
+    return build_multiview_filtergraph([far_crop_px], sample_step=sample_step, far_glare_rolloff=far_glare_rolloff)
 
 
 def merge_flight_sets(
@@ -960,23 +1058,27 @@ def _run_tracknet_stream(
     src_w,
     src_h,
     src_fps,
-    far_crop,
+    crop_views,
     model,
     device,
     batch_size=16,
     full_60fps=False,
     use_fp16=True,
 ):
-    """Stream 2-view 4K frames through FFmpeg and run batched TrackNet `p_ball` inference on MPS/CUDA/CPU."""
+    """Stream N-view (2 or 4) native-4K frames through FFmpeg and run batched TrackNet `p_ball` inference."""
     import contextlib
     import numpy as np
     import torch
+
+    # Accept either a single legacy far_crop dict or a list of cropped view dicts
+    crops = [crop_views] if isinstance(crop_views, dict) else list(crop_views)
+    n_views = 1 + len(crops)
 
     sample_step = 1 if (full_60fps or float(src_fps) <= 35.0) else 2
     eff_fps = float(src_fps) / float(sample_step)
     temporal_dt = 2 if (full_60fps and float(src_fps) > 45.0) else 1
 
-    fg = build_2view_filtergraph(far_crop['px'], sample_step=sample_step, far_glare_rolloff=True)
+    fg = build_multiview_filtergraph([c['px'] for c in crops], sample_step=sample_step, far_glare_rolloff=True)
     cmd = [
         'ffmpeg', '-v', 'error', '-nostdin',
         '-ss', f'{max(0.0, float(t0)):.3f}',
@@ -987,28 +1089,26 @@ def _run_tracknet_stream(
         '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-',
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-    frame_bytes = TN_W * (TN_H * 2) * 3
+    frame_bytes = TN_W * (TN_H * n_views) * 3
 
-    v1_frames = []
-    v2_frames = []
+    view_frames = [[] for _ in range(n_views)]
     try:
         while True:
             raw = proc.stdout.read(frame_bytes)
             if len(raw) < frame_bytes:
                 break
-            im = np.frombuffer(raw, np.uint8).reshape(TN_H * 2, TN_W, 3)
-            v1_frames.append(im[:TN_H].copy())
-            v2_frames.append(im[TN_H:].copy())
+            im = np.frombuffer(raw, np.uint8).reshape(TN_H * n_views, TN_W, 3)
+            for vi in range(n_views):
+                view_frames[vi].append(im[vi * TN_H:(vi + 1) * TN_H].copy())
     finally:
         proc.stdout.close()
         proc.wait()
 
-    n = len(v1_frames)
+    n = len(view_frames[0])
     if n == 0:
         return (), eff_fps, {'n_frames': 0, 'v1_hits': 0, 'v2_hits': 0, 'hm_max': 0, 'p50_hits': 0, 'p15_hits': 0}
 
-    full_box = (0.0, 0.0, W_DESIGN, H_DESIGN)
-    far_box = far_crop['design']
+    design_boxes = [(0.0, 0.0, W_DESIGN, H_DESIGN)] + [c['design'] for c in crops]
     autocast_ok = bool(use_fp16 and device.type in ('mps', 'cuda'))
 
     def _infer_view(frames_list, design_box):
@@ -1039,7 +1139,6 @@ def _run_tracknet_stream(
                 )
                 with ctx:
                     logits = model(inp)
-                # Exact 256-class total ball probability in FP32: P(ball) = 1 - P(class 0).
                 logits_f = logits.float()
                 log_p0 = logits_f[:, 0, :] - torch.logsumexp(logits_f, dim=1)
                 p_ball = (1.0 - torch.exp(log_p0)).clamp_(0.0, 1.0)
@@ -1060,19 +1159,21 @@ def _run_tracknet_stream(
                     loose_out[idx] = lc
         return strict_out, loose_out, hits_s, hits50, hits15, hm_max_seen
 
-    v1_s, v1_l, v1_hs, v1_h50, v1_h15, v1_max = _infer_view(v1_frames, full_box)
-    v2_s, v2_l, v2_hs, v2_h50, v2_h15, v2_max = _infer_view(v2_frames, far_box)
-    return (v1_s, v1_l, v2_s, v2_l), eff_fps, {
-        'n_frames': n,
-        'v1_hits': v1_hs,
-        'v2_hits': v2_hs,
-        'v1_p50': v1_h50,
-        'v2_p50': v2_h50,
-        'v1_p15': v1_h15,
-        'v2_p15': v2_h15,
-        'hm_max': max(v1_max, v2_max),
-        'fp16': autocast_ok,
-    }
+    strict_all = []
+    loose_all = []
+    stats_out = {'n_frames': n, 'num_views': n_views, 'hm_max': 0, 'fp16': autocast_ok}
+    for vi in range(n_views):
+        vs, vl, hs, h50, h15, vmax = _infer_view(view_frames[vi], design_boxes[vi])
+        strict_all.append(vs)
+        loose_all.append(vl)
+        stats_out[f'v{vi + 1}_hits'] = hs
+        stats_out[f'v{vi + 1}_p50'] = h50
+        stats_out[f'v{vi + 1}_p15'] = h15
+        if vmax > stats_out['hm_max']:
+            stats_out['hm_max'] = vmax
+        # Release frames eagerly to keep peak RAM low on 4-view 60fps clips
+        view_frames[vi] = []
+    return (strict_all, loose_all), eff_fps, stats_out
 
 
 def _round_cands_for_cache(cands_by_frame):
@@ -1097,8 +1198,9 @@ def track_clip_tracknet(
     use_fp16=True,
     fuse_dir=None,
     relink_only=False,
+    num_views=2,
 ):
-    """Run 2-view native-4K TrackNet `p_ball` tracking (or <1 s relink from cached raw JSON) and save `match/ball4k/<clip_id>.npz`."""
+    """Run N-view (2 or 4) native-4K TrackNet `p_ball` tracking (or <1 s relink) and save `match/ball4k/<clip_id>.npz`."""
     import numpy as np
     from closeup import track_at
 
@@ -1119,8 +1221,14 @@ def track_clip_tracknet(
         t0 = float(doc_r['t0'])
         eff_fps = float(doc_r['fps'])
         dur = float(doc_r.get('dur') or max(0.5, float(t1) - float(t0)))
-        v1_s, v1_l, v2_s, v2_l = doc_r['v1_s'], doc_r['v1_l'], doc_r['v2_s'], doc_r['v2_l']
-        stats = doc_r.get('stats') or {'n_frames': len(v1_s), 'v1_hits': 0, 'v2_hits': 0, 'v1_p50': 0, 'v2_p50': 0, 'v1_p15': 0, 'v2_p15': 0, 'hm_max': 255, 'fp16': True}
+        strict_views = [doc_r['v1_s'], doc_r['v2_s']]
+        loose_views = [doc_r['v1_l'], doc_r['v2_l']]
+        for k_v in (3, 4):
+            if f'v{k_v}_s' in doc_r:
+                strict_views.append(doc_r[f'v{k_v}_s'])
+                loose_views.append(doc_r.get(f'v{k_v}_l') or [[] for _ in range(len(doc_r['v1_s']))])
+        n_views_used = len(strict_views)
+        stats = doc_r.get('stats') or {'n_frames': len(strict_views[0]), 'v1_hits': 0, 'v2_hits': 0, 'v1_p50': 0, 'v2_p50': 0, 'v1_p15': 0, 'v2_p15': 0, 'hm_max': 255, 'fp16': True}
         src_w, src_h, hires_flag, far_mag = int(doc_r.get('src_w', 3840)), int(doc_r.get('src_h', 2160)), bool(doc_r.get('hires', True)), float(doc_r.get('far_mag', 1.94))
         loaded_raw = True
     else:
@@ -1132,38 +1240,44 @@ def track_clip_tracknet(
         rel_snap = math.ceil(rel_req * float(src_fps) - 1e-6) / max(1.0, float(src_fps))
         t0 = round(float(src['shift']) + rel_snap, 6)
         dur = max(0.5, float(t1) - float(t0))
-        far_crop = compute_far_crop_box(court, src_w, src_h)
-        far_mag = far_crop['mag']
+        crop_views = compute_multi_crop_boxes(court, src_w, src_h, num_views=num_views)
+        far_mag = max(c['mag'] for c in crop_views)
 
         views_out, eff_fps, stats = _run_tracknet_stream(
             src['file'], rel_snap, dur,
-            src_w, src_h, src_fps, far_crop, model, device,
+            src_w, src_h, src_fps, crop_views, model, device,
             batch_size=batch_size, full_60fps=full_60fps, use_fp16=use_fp16,
         )
         if not views_out:
             raise RuntimeError(f'ball_tracknet: zero frames decoded for {clip_id} from {src["file"]}')
-        v1_s, v1_l, v2_s, v2_l = views_out
+        strict_views, loose_views = views_out
+        n_views_used = len(strict_views)
+        raw_payload = {
+            't0': float(t0),
+            'fps': float(eff_fps),
+            'dur': float(dur),
+            'num_views': int(n_views_used),
+            'src_w': int(src_w),
+            'src_h': int(src_h),
+            'hires': hires_flag,
+            'far_mag': far_mag,
+            'stats': stats,
+        }
+        for vi in range(n_views_used):
+            raw_payload[f'v{vi + 1}_s'] = _round_cands_for_cache(strict_views[vi])
+            raw_payload[f'v{vi + 1}_l'] = _round_cands_for_cache(loose_views[vi])
         tmp_raw = raw_cache_path + '.tmp'
         with open(tmp_raw, 'w', encoding='utf-8') as rfh:
-            json.dump({
-                't0': float(t0),
-                'fps': float(eff_fps),
-                'dur': float(dur),
-                'src_w': int(src_w),
-                'src_h': int(src_h),
-                'hires': hires_flag,
-                'far_mag': far_mag,
-                'stats': stats,
-                'v1_s': _round_cands_for_cache(v1_s),
-                'v1_l': _round_cands_for_cache(v1_l),
-                'v2_s': _round_cands_for_cache(v2_s),
-                'v2_l': _round_cands_for_cache(v2_l),
-            }, rfh)
+            json.dump(raw_payload, rfh)
         os.replace(tmp_raw, raw_cache_path)
 
-    n_frames = len(v1_s)
-    strict_fused = [fuse_view_candidates(v1_s[i], v2_s[i], court=court) for i in range(n_frames)]
-    loose_fused = [fuse_view_candidates(v1_l[i], v2_l[i], court=court) for i in range(n_frames)]
+    n_frames = len(strict_views[0])
+    if n_views_used <= 2:
+        strict_fused = [fuse_view_candidates(strict_views[0][i], strict_views[1][i], court=court) for i in range(n_frames)]
+        loose_fused = [fuse_view_candidates(loose_views[0][i], loose_views[1][i], court=court) for i in range(n_frames)]
+    else:
+        strict_fused = [fuse_multi_view_candidates([sv[i] for sv in strict_views], court=court) for i in range(n_frames)]
+        loose_fused = [fuse_multi_view_candidates([lv[i] for lv in loose_views], court=court) for i in range(n_frames)]
     raw_fused_hits = sum(1 for fr in strict_fused if fr)
 
     # 1. Remove both short-run stationary spare balls (>=5 frames inside 4.5 px) and long-span static clusters
@@ -1197,7 +1311,8 @@ def track_clip_tracknet(
     dp_diag = {}
     flights = link_neural_flights(
         strict_clean, loose_clean, fps=eff_fps,
-        min_len=4, max_gap=6, max_interp_gap=2, max_step_1080=175.0, min_travel=65.0,
+        min_len=4, max_gap=(10 if eff_fps > 45.0 else 6), max_interp_gap=(3 if eff_fps > 45.0 else 2),
+        max_step_1080=175.0, min_travel=65.0,
         diag_out=dp_diag,
     )
 
@@ -1225,7 +1340,6 @@ def track_clip_tracknet(
                     flights, s_fl, float(t0), float(eff_fps),
                     float(sd['t0']), float(sd['fps']), n_frames,
                 )
-                # Always run box filter on fused output so secondary classical tracks never add body-stuck flights!
                 if frames_tr is not None:
                     merged_fl = ball_4k.filter_flights_against_boxes(
                         merged_fl, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
@@ -1245,7 +1359,8 @@ def track_clip_tracknet(
                 path[fk] = [float(pt[1]), float(pt[2]), float(pt[3])]
 
     tmp_npz = out_npz + '.tmp.npz'
-    src_tag = ('tracknet_4k_2view_neural' if hires_flag else 'tracknet_proxy_2view_neural') + ('_fused' if fused_added > 0 else '')
+    vtag = f'{n_views_used}view'
+    src_tag = (f'tracknet_4k_{vtag}_neural' if hires_flag else f'tracknet_proxy_{vtag}_neural') + ('_fused' if fused_added > 0 else '')
     np.savez_compressed(
         tmp_npz,
         t0=float(t0),
@@ -1266,7 +1381,7 @@ def track_clip_tracknet(
     dr_body_dp = int(dp_diag.get('dropped_body_dp', 0))
     dr_body_box = max(0, before_raw_f - after_box_raw_f)
     print(
-        f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, far_mag={far_mag}x, {'relink' if loaded_raw else device}, {dt_s}s): "
+        f"ball_tracknet {clip_id} ({src_w}x{src_h}->{eff_fps:.2f}fps, {vtag}, far_mag={far_mag}x, {'relink' if loaded_raw else device}, {dt_s}s): "
         f"raw_fused={raw_fused_hits} -> after_stat={raw_union_hits}/{n_frames}f ({raw_cov:.1%}) -> "
         f"dp_raw={dp_raw_f} -> kept_raw={kept_raw_f} (nb_prom=+{prom_nb} short=-{dr_short} trv=-{dr_trv} body_dp=-{dr_body_dp}) -> "
         f"after_box={after_box_raw_f} (-{dr_body_box}) "
@@ -1277,6 +1392,7 @@ def track_clip_tracknet(
         'clip_id': clip_id,
         'file': out_npz,
         'backend': src_tag,
+        'num_views': n_views_used,
         'flights': len(flights),
         'dropped_body': max(0, before_n - (len(flights) - fused_added)),
         'fused_added': fused_added,
@@ -1292,14 +1408,16 @@ def track_clip_tracknet(
         'dropped_body_box': dr_body_box,
         'raw_union_cov': round(raw_cov, 4),
         'coverage': round(cov, 4),
-        'v1_hits': stats['v1_hits'],
-        'v2_hits': stats['v2_hits'],
+        'v1_hits': stats.get('v1_hits', 0),
+        'v2_hits': stats.get('v2_hits', 0),
+        'v3_hits': stats.get('v3_hits', 0),
+        'v4_hits': stats.get('v4_hits', 0),
         'v1_p50': stats.get('v1_p50', 0),
         'v2_p50': stats.get('v2_p50', 0),
         'v1_p15': stats.get('v1_p15', 0),
         'v2_p15': stats.get('v2_p15', 0),
         'n_frames': n_frames,
-        'hm_max': stats['hm_max'],
+        'hm_max': stats.get('hm_max', 0),
         'elapsed_s': dt_s,
     }
 
@@ -1352,8 +1470,9 @@ def ensure_tracknet_for_points(
     use_fp16=True,
     fuse_dir=None,
     relink_only=False,
+    num_views=2,
 ):
-    """Ensure `match/ball4k/cN.npz` exists with 2-view 4K TrackNet neural tracks for every clip in `pts_doc`."""
+    """Ensure `match/ball4k/cN.npz` exists with native-4K TrackNet neural tracks for every clip in `pts_doc`."""
     work_dir = os.path.abspath(work_dir)
     match_dir = os.path.join(work_dir, 'match')
     court_f = os.path.join(work_dir, 'court.json')
@@ -1377,7 +1496,7 @@ def ensure_tracknet_for_points(
             and os.path.getmtime(out_npz) >= code_mtime
             and _cached_is_tracknet(out_npz)
         ):
-            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': 'tracknet_4k_2view_neural'})
+            results.append({'clip_id': cid, 'file': out_npz, 'cached': True, 'backend': f'tracknet_4k_{int(num_views)}view_neural'})
             continue
         a, b = clip_infer_window(p, stretches=stretches)
         todo.append((cid, a, b, p.get('track'), out_npz))
@@ -1397,13 +1516,14 @@ def ensure_tracknet_for_points(
             batch_size=batch_size, full_60fps=full_60fps,
             use_fp16=use_fp16, fuse_dir=fuse_dir,
             relink_only=relink_only,
+            num_views=num_views,
         )
         results.append(res)
     return results
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Run 2-view native-4K TrackNet neural ball tracking on MPS/CUDA/CPU.')
+    ap = argparse.ArgumentParser(description='Run 2-view or 4-view native-4K TrackNet neural ball tracking on MPS/CUDA/CPU.')
     ap.add_argument('--work', required=True, help='Work directory containing clean4k.mp4, court.json, and match/')
     ap.add_argument('--clips', default='', help='Optional comma-separated clip IDs (e.g. c0,c4); default: all clips in points.json')
     ap.add_argument('--force', action='store_true', help='Recompute existing match/ball4k/cN.npz files')
@@ -1412,6 +1532,7 @@ def main(argv=None):
     ap.add_argument('--download-weights', action='store_true', help='Download SHA-256-pinned weights if missing (requires owner OK)')
     ap.add_argument('--device', default='auto', help='PyTorch device: auto (prefers mps), mps, cuda, or cpu')
     ap.add_argument('--batch-size', type=int, default=16, help='Batch size for TrackNet forward pass (default 16)')
+    ap.add_argument('--views', type=int, default=2, choices=[2, 4], help='Number of native-4K views (2=full+far, 4=full+far+far_left+far_right ultra-zoom)')
     ap.add_argument('--full-60fps', action='store_true', help='Infer all 60 fps frames (dt=2 stride) instead of native 30 fps')
     ap.add_argument('--no-fp16', action='store_true', help='Disable FP16 autocast on MPS/CUDA (force FP32 forward)')
     ap.add_argument('--fuse-dir', default=None, help='Optional directory of classical ball4k cN.npz files to fill remaining blind gaps')
@@ -1435,6 +1556,7 @@ def main(argv=None):
         use_fp16=not args.no_fp16,
         fuse_dir=args.fuse_dir,
         relink_only=args.relink_only,
+        num_views=args.views,
     )
     print('BALL_TRACKNET_DONE', json.dumps({'elapsed_s': round(time.time() - t0_all, 1), 'clips': res}), flush=True)
     return 0
