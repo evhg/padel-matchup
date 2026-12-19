@@ -318,7 +318,7 @@ async function EventPage({ params, searchParams }: Props) {
   // so a shared link shows the card as its preview. The match page's og:image is the invitation.
   const resultCardUrl = taggedUrl(`${baseUrl()}/${code}/card`, "card");
   // Without a court photo the card's background is the reel's team announcement, when the match has a reel.
-  const reelStill = result && !resultPhoto ? await reelStillAt(db, ev.id, now).catch(() => null) : null;
+  const reelStill = result && !resultPhoto ? await reelStillAt(db, ev.id).catch(() => null) : null;
   const resultCard = result
     ? {
         href: `/${code}/card`,
@@ -347,7 +347,7 @@ async function EventPage({ params, searchParams }: Props) {
   // A reel that plays is for anybody with the match's link (the owner, 6 December 2026: "Anyone can see the reel if
   // they have the match page link"); it already was on the reel's own page. Its bar, its questions and the cards that
   // send a film stay with the match's own people.
-  const reelAny = started && !cancelled && ev.type === "match" ? await reelState(db, ev.id, now).catch(() => null) : null;
+  const reelAny = started && !cancelled && ev.type === "match" ? await reelState(db, ev.id).catch(() => null) : null;
   const reel = canPlayAgain || reelAny?.kind === "ready" ? reelAny : null;
   // The reel's job starts by itself for two pairs of two (`fastReelStart`), from clips or the whole film; for any other
   // line-up, or a link to a drive, a person makes it.
@@ -900,7 +900,7 @@ async function EventPage({ params, searchParams }: Props) {
   // (prevents React 19 replayBeginWork error 418, guarded by tests/rules.test.ts).
   const header = await Header({});
   const [matchReelEl, matchNumbersEl, returningEl, filmCardEl, activityFeedEl, footer] = await Promise.all([
-    reel?.kind === "ready" ? MatchReel({ reel: reel.view, code, keptUntil: formatEventDayLong(reel.view.keptUntil, ev.tz, locale) }) : Promise.resolve(null),
+    reel?.kind === "ready" ? MatchReel({ reel: reel.view, code }) : Promise.resolve(null),
     MatchNumbers({ rows: numbers }),
     !me && !joinFormHere ? ReturningPlayer({ collapsed: true }) : Promise.resolve(null),
     ev.type === "match" && !cancelled && !started && canPlayAgain ? FilmCard({ code }) : Promise.resolve(null),

@@ -41,7 +41,7 @@ async function TikTokPage({ params }: Props) {
   const detail = await getEventByCode(db, code);
   if (!detail || detail.event.type !== "match") notFound();
   const now = new Date();
-  const reel = await matchReel(db, detail.event.id, now).catch(() => null);
+  const reel = await matchReel(db, detail.event.id).catch(() => null);
   if (!reel) notFound();
   const t = await getTranslations();
   const back = (

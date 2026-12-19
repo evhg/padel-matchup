@@ -40,8 +40,8 @@ POST /u/<token>/link              a player pasted a link (`setReelLink`): {"file
 GET  /music/<track>               ten seconds of a reel's track, for the page's "tap to hear". No ticket.
 GET  /r/<token>/names.json        (on `web`) what fastreel.py asks, beside face-<n>.jpg; never cached.
 
-The daily job deletes a reel 30 days after its newest file, and a player's match video 7 days after its newest file.
-It looks in reels/ and uploads/ only, never in a match folder.
+The daily job deletes a player's match video 7 days after its newest file. It never deletes a reel: the owner, 19 December
+2026, "Stop the deletion for reels". It looks in uploads/ only, never in reels/ or a match folder.
 A machine starts when somebody asks and stops minutes after the last request, so a quiet day costs nothing.
 `up` is one machine at most: a machine sees its own writes at once and another machine's only after a reload, so
 two machines would each hold half of the parts of one upload.
@@ -60,7 +60,7 @@ vol = modal.Volume.from_name('kicksmash-matches')
 settings = modal.Secret.from_dict(SETTINGS)
 image = (modal.Image.debian_slim(python_version='3.11').pip_install('fastapi[standard]==0.115.6', 'cryptography==44.0.0')
          .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'links.py'), '/root/links.py'))
-KEEP_DAYS = {'reels': 30, 'uploads': 7}
+KEEP_DAYS = {'uploads': 7}     # the daily job deletes in these folders only; reels/ is kept with no end date
 PART = 1 << 20
 PART_MAX = 64 << 20          # one part of an upload, at most
 UPLOAD_MAX = 80 << 30        # one match video, at most (a 4K film of 97 minutes is 44 GB)

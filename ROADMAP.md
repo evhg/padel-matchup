@@ -1598,7 +1598,9 @@ Everything in this list is live. The README describes each in detail.
   match see the tall reel play in place, with "Save, for stories" and "Save, wide", for 30 days. The
   files are on the reel host: a Modal web function over the store (`scripts/highlights/modal/serve.py`)
   that answers a phone's requests for parts of the file, under a token that is the only key. Its daily
-  job deletes a reel after 30 days and a player's match video after 7. Today the operator writes the
+  job deletes a reel after 30 days and a player's match video after 7. **Replaced on 19 December 2026**
+  (DECIDING rule 41, the owner: "Stop the deletion for reels"): a reel now plays and stays on the store
+  with no end date; the daily job deletes only the match video, after 7 days. Today the operator writes the
   row (`POST /api/admin/match-reel`). Proven in `tests/match-reel.test.ts` and the browser suite viral.
   Not built yet: the engine runs with no person in the loop.
 - **A player sends the match video** (the owner, 23 November 2026: "allow players to upload to our Modal

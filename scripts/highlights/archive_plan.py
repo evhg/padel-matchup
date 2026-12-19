@@ -6,7 +6,8 @@ film is ~44 GB (~20 films fill 1 TiB). Moving completed raw films and old test f
 
 Safety rules enforced in code:
   - NEVER selects active `uploads/` younger than `MIN_UPLOAD_KEEP_DAYS` (7 days, matching `serve.py`).
-  - NEVER selects live `reels/` younger than `MIN_REEL_KEEP_DAYS` (30 days, matching `serve.py`).
+  - NEVER selects live `reels/` younger than `MIN_REEL_KEEP_DAYS` (30 days). Since 19 December 2026 `serve.py` keeps
+    every reel with no end date and the match page plays it, so a reel this plan selects is still live: copy it only.
   - NEVER selects `assets/` or `courts/` (shared models, fonts, tracks, and court calibrations).
   - Emits verify-before-delete `rclone copy` + `rclone check` commands (never destructive `move`).
 

@@ -78,7 +78,7 @@ describe("who is who", () => {
     const [row] = await db.select().from(matchReels).where(eq(matchReels.eventId, ev.id));
     expect(row.status).toBe("working");
     expect(progressOf(row.note)?.names).toEqual({ host: HOST, upload: UPLOAD });
-    const state = reelStateOf(row, NOW);
+    const state = reelStateOf(row);
     expect(state.kind === "working" && state.progress.names?.upload).toBe(UPLOAD);
 
     expect(await namesUpload(db, { eventId: ev.id, playerId: di.id })).toEqual({ upload: UPLOAD, code: m.code });
@@ -122,7 +122,7 @@ describe("the fast reel job's door", () => {
     const failed = await call(POST, { code: mine.code, failed: "IndexError: list index out of range" });
     expect(await failed.json()).toEqual({ ok: true, failed: true });
     const [ev] = await app.select().from(events).where(eq(events.code, mine.code));
-    expect(reelStateOf((await app.select().from(matchReels).where(eq(matchReels.eventId, ev.id)))[0], new Date())).toEqual({ kind: "none", failed: true });
+    expect(reelStateOf((await app.select().from(matchReels).where(eq(matchReels.eventId, ev.id)))[0])).toEqual({ kind: "none", failed: true });
     // A second word changes nothing, and a reel that already plays is never taken off by a failed new try.
     expect(await (await call(POST, { code: mine.code, failed: "again" })).json()).toEqual({ ok: true, failed: false });
   });

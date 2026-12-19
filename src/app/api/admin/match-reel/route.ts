@@ -24,7 +24,7 @@ export const dynamic = "force-dynamic";
  *
  * The fast reel's job posts the same to `/api/reel/report` with its report key instead (`postMatchReel` is the
  * one handler of both). The files are `{host}/r/{token}/tall.mp4` and `wide.mp4` (`scripts/highlights/modal/serve.py`).
- * The players of the match see the reel for 30 days. A second POST replaces the first. The first reel a match ever
+ * The players of the match see the reel with no end date (the owner, 19 December 2026). A second POST replaces the first. The first reel a match ever
  * shows goes to every player of the match, once (`notifyReelReady`, after the answer); a new cut of it is not
  * announced. The answer never repeats the token.
  */

@@ -893,7 +893,8 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   store has no public address: a file there plays for nobody until something serves it. `modal/serve.py` is
   that thing: one web function that answers `GET /r/<token>/<name>.mp4` with the part of the file a phone
   asks for (a phone will not play a film from a host that cannot give parts), and a daily job that deletes
-  a reel after 30 days and a player's video after 7. It was checked with the real file: the first megabyte
+  a reel after 30 days and a player's video after 7 (since 19 December 2026 it deletes the video only and keeps every
+  reel: the owner, "Stop the deletion for reels"). It was checked with the real file: the first megabyte
   and a part near the end equal the local file, a wrong token and a path that climbs out both answer 404,
   and the whole 65 MB file comes in 1.2 s. A reel is finished when `POST /api/admin/match-reel` has put it
   on the match page, not when `render.py` ends. Storage is not the limit: the store costs nothing for the

@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   if (!keys) return NextResponse.redirect(reelPage, 302);
   const db = await getDb();
   const now = new Date();
-  const reel = await matchReelByCode(db, code, now).catch(() => null);
+  const reel = await matchReelByCode(db, code).catch(() => null);
   if (!reel) return NextResponse.redirect(`${baseUrl()}/${code}`, 302);
   // Only "no" stops here; a reel host that does not answer now is asked again by the posting page.
   if ((await shareFileThere(reel.share)) === "no") return NextResponse.redirect(`${reelPage}/tiktok`, 302);

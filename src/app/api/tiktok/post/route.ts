@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
   const read = readPostForm(body);
   if (!isValidShareCode(code) || !read) return refuse({ code: "bad_request", message: "" });
   const db = await getDb();
-  const reel = await matchReelByCode(db, code, now).catch(() => null);
+  const reel = await matchReelByCode(db, code).catch(() => null);
   if (!reel) return refuse({ code: "no_reel", message: "" }, 404);
   // Only the reel's public version goes to TikTok; a reel without it is never posted, and TikTok hears nothing.
   const share = await shareFileThere(reel.share);

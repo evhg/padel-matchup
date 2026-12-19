@@ -109,4 +109,7 @@ ok(not serve.audition_slug_ok('../etc') and not serve.audition_slug_ok('Upper') 
 ok(src.index("@api.get('/music/audition')") < src.index("@api.get('/music/{track}')"), '/music/audition must precede /music/{track}')
 ok(src.index("@api.get('/music/audition/{slug}')") < src.index("@api.get('/music/{track}')"), '/music/audition/{slug} must precede /music/{track}')
 
+# 10. The daily job never deletes a reel (the owner, 19 December 2026: "Stop the deletion for reels"); a match video goes after 7 days.
+ok(serve.KEEP_DAYS == {'uploads': 7}, f'only uploads/ may have days: {serve.KEEP_DAYS}')
+
 print(f'ok {checks} checks')
