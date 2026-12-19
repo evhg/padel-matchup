@@ -435,6 +435,16 @@ check(not r_f3_gap['ok'] and any('continuity' in f or 'time gap' in f for f in r
 r_f3_jmp = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.4, 'continuous_arcs': [_a1, _a2_jump]})
 check(not r_f3_jmp['ok'] and any('seam jump' in f for f in r_f3_jmp['failures']), f'seam-jumping 3D track must fail: {r_f3_jmp}')
 
+# 29. QA v2.4: check_fireball_3d_track rejects simulated roof-truss arcs (>6.2m) and low real visual coverage (<35%)
+_a_roof = _b3_qa._make_sim_arc(1.7, 4.3, (7.0, 15.0, 1.0), (3.0, 5.5, 1.1), 'sim_flight')  # 2.6s single arc -> >8m roof!
+r_f3_roof = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 4.3, 'continuous_arcs': [_a1, _a_roof]})
+check(not r_f3_roof['ok'] and any('roof/canopy' in f for f in r_f3_roof['failures']), f'roof arc must fail QA v2.4: {r_f3_roof}')
+_a_obs_tiny = _b3_qa._make_sim_arc(1.0, 1.2, (2.5, 4.0, 1.1), (3.5, 7.0, 1.1), 'observed')
+_a_sim_big = _b3_qa._make_sim_arc(1.2, 2.0, (3.5, 7.0, 1.1), (6.5, 14.0, 1.1), 'sim_flight')
+_a_sim_big2 = _b3_qa._make_sim_arc(2.0, 2.8, (6.5, 14.0, 1.1), (3.0, 5.0, 1.1), 'sim_strike')
+r_f3_low = qa.check_fireball_3d_track({'camera': _cam_qa.to_dict(), 'play_t0': 1.0, 'play_t1': 2.8, 'continuous_arcs': [_a_obs_tiny, _a_sim_big, _a_sim_big2]})
+check(not r_f3_low['ok'] and any('real visual coverage' in f for f in r_f3_low['failures']), f'low real_pct must fail QA v2.4: {r_f3_low}')
+
 print('ok', CHECKS, 'checks')
 
 

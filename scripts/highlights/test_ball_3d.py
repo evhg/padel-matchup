@@ -260,5 +260,77 @@ check(sm['continuity_pct'] >= 99.0 and max_seam <= 0.005 and sm['out_of_bounds_f
 ev_gap = b3.evaluate_3d(ca, 1.80)
 check(ev_gap is not None and b3._in_court_bounds(ev_gap['pos']), f'evaluate_3d mid-gap must return valid 3D position: {ev_gap}')
 
+# 20. SIM_VERSION=3: Constrained court-box LM fits a noisy 5-frame 30fps far-court flat drive inside court bounds
+p0_far = (3.0, 17.5, 1.15)
+v0_far = (11.5, -1.2, 1.1)
+obs_far30 = []
+for k in range(5):
+    tk = 4.0 + k / 30.0
+    pt, _ = b3.propagate_state(p0_far, v0_far, k / 30.0)
+    pr = cam_true.project(pt)
+    obs_far30.append((tk, pr[0] + 0.9 * math.sin(k * 2.1), pr[1] + 0.9 * math.cos(k * 1.7)))
+arc_far = b3.fit_ballistic_arc(cam_true, obs_far30, min_pts=4)
+check(arc_far is not None and arc_far['reproj_px'] <= 3.5 and 0.0 <= arc_far['p0'][1] <= 20.6,
+      f'30fps far-court constrained fit must succeed inside court: {arc_far}')
+
+# 21. SIM_VERSION=3: Recursive splitter separates an unsplit 30fps far-court floor bounce + return into >=2 arcs
+pts_far_bnc = []
+p_fb0, v_fb0 = (2.5, 14.0, 1.25), (3.5, 5.0, -3.8)
+for k in range(18):
+    tk = 6.0 + k / 30.0
+    pt, _, _ = b3.propagate_with_bounces(p_fb0, v_fb0, k / 30.0)
+    pr = cam_true.project(pt)
+    pts_far_bnc.append((tk, pr[0], pr[1]))
+arcs_rec = b3._fit_flight_recursive(cam_true, pts_far_bnc, min_pts=4)
+check(len(arcs_rec) >= 2 and all(a['reproj_px'] <= 4.5 for a in arcs_rec),
+      f'30fps far-court bounce must recursively split into >=2 clean arcs: {arcs_rec}')
+
+# 22. SIM_VERSION=3: Rejects behind-far-glass slow foliage and outside-right-fence stray balls
+obs_fol = []
+for k in range(8):
+    tk = 8.0 + k / 30.0
+    pt = (5.0 + 0.05 * k, 20.6, 3.2 - 0.02 * k)
+    pr = cam_true.project(pt)
+    obs_fol.append((tk, pr[0], pr[1]))
+check(b3.fit_ballistic_arc(cam_true, obs_fol, min_pts=4) is None, 'slow foliage behind far glass must be rejected')
+
+obs_out = []
+for k in range(8):
+    tk = 9.0 + k / 30.0
+    pt = (13.8, 17.0, 1.2 + 0.1 * k)  # well outside X=10 right fence
+    pr = cam_true.project(pt)
+    if pr is not None:
+        obs_out.append((tk, pr[0], pr[1]))
+check(len(obs_out) < 4 or b3.fit_ballistic_arc(cam_true, obs_out, min_pts=4) is None, 'ball outside right fence must be rejected')
+
+# 23. SIM_VERSION=3: Pass-2A refine_gaps_with_tracknet_raw rescues loose neural detections inside a gap
+fl_tn1 = _mk_obs_fl((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), 1.0, 0.45, bt0=0.0, bfps=30.0)
+fl_tn2 = _mk_obs_fl(p_vis2, v_ret, 2.05, 0.45, bt0=0.0, bfps=30.0)
+# Build a raw TrackNet JSON with 5 loose v2 detections along the real flight at t=1.48..1.65 (inside the gap!)
+raw_v2_l = [[] for _ in range(90)]
+for k_f in range(44, 51):
+    tk = k_f / 30.0
+    pt, _ = b3.propagate_state((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), tk - 1.0)
+    pr = cam_true.project(pt)
+    if pr is not None:
+        raw_v2_l[k_f].append([pr[0], pr[1], 18.0, 12.0, 0.0])
+tn_raw_doc = {'t0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(90)], 'v1_l': [[] for _ in range(90)], 'v2_s': [[] for _ in range(90)], 'v2_l': raw_v2_l}
+res_tn = b3.solve_clip_3d(cam_true, [fl_tn1, fl_tn2], bt0=0.0, bfps=30.0, play_t0=0.85, play_t1=2.60, tracknet_raw=tn_raw_doc)
+check(res_tn['metrics']['arcs_guided_tracknet'] >= 1 and res_tn['sim_metrics']['guided_tracknet_pct'] > 0.0,
+      f'TrackNet raw tube rescue must recover loose detections inside gap: {res_tn["metrics"]}')
+
+# 24. SIM_VERSION=3: Long 4.2s blind gap stays strictly under court canopy (<= 6.0m) & overlap-trim seam is <= 5mm
+a_early = b3._make_sim_arc(1.0, 1.4, (2.5, 4.0, 1.1), (6.5, 14.0, 1.2), 'observed')
+a_late = b3._make_sim_arc(5.6, 6.0, (7.0, 15.0, 1.0), (3.0, 5.0, 1.1), 'observed')
+ca_long, _, sm_long = b3.simulate_rally_3d(cam_true, [a_early, a_late], play_t0=0.8, play_t1=6.2, fps=60.0)
+check(sm_long['max_sim_z_m'] <= b3.MAX_SIM_LOB_Z_M and sm_long['max_seam_m'] <= 0.005 and sm_long['continuity_pct'] >= 99.0,
+      f'long blind gap must stay under canopy with <=5mm seams: {sm_long}')
+
+# Two adjacent arcs with 0.0s time gap and 0.16m spatial mismatch must splice cleanly to <= 5mm seam
+a_t1 = b3._make_sim_arc(1.0, 1.5, (2.5, 4.0, 1.1), (6.0, 12.0, 1.2), 'observed')
+a_t2 = b3._make_sim_arc(1.5, 2.0, (6.16, 12.0, 1.2), (3.0, 5.0, 1.1), 'observed')
+_, _, sm_seam = b3.simulate_rally_3d(cam_true, [a_t1, a_t2], play_t0=1.0, play_t1=2.0, fps=60.0)
+check(sm_seam['max_seam_m'] <= 0.005, f'overlap-trimmed spatial step must splice to <=5mm: {sm_seam}')
+
 print(f'ok {CHECKS} checks')
 

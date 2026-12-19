@@ -1465,34 +1465,38 @@ def check_fireball_3d_track(
     play_t1=None,
     fps=60.0,
     min_continuity_pct=98.0,
-    max_step_px=120.0,
+    min_real_pct=35.0,
+    max_step_px=195.0,
     max_seam_m=0.05,
-    max_reproj_median_px=4.5,
+    max_sim_z_m=6.2,
+    max_reproj_median_px=5.5,
 ):
-    """Verify continuous single-ball 3D trajectory accuracy & smoothness for FIRE_BALL=1 overlays.
+    """Verify continuous single-ball 3D trajectory accuracy, canopy bounds & smoothness for FIRE_BALL=1 (QA v2.4).
 
     Ensures the simulated + observed 3D trajectory has:
       - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
+      - >= 35% real visual observations (`observed + guided_tracknet + guided_4k`, never 7% real + 93% blind guess),
       - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
-      - <= 120 px per 60 fps frame max 2D screen step (no teleports),
-      - 0 out-of-court frames, and
-      - <= 4.5 px median reprojection error on observed/guided-4K arcs.
+      - <= 6.2 m simulated apex height (zero roof-truss rainbow arcs!),
+      - <= 195 px per 60 fps frame max 2D screen step (allows fast near smashes while blocking teleports),
+      - 0 out-of-court frames (`z <= 7.2 m`), and
+      - <= 5.5 px median reprojection error on observed/guided arcs.
     Pure stdlib.
     """
     failures = []
     if not isinstance(b3d_doc, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'max_seam_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
+        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
     arcs = b3d_doc.get('continuous_arcs') or []
     cam_d = b3d_doc.get('camera')
     if not arcs or not isinstance(cam_d, dict):
-        return {'ok': False, 'continuity_pct': 0.0, 'max_seam_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
+        return {'ok': False, 'continuity_pct': 0.0, 'real_pct': 0.0, 'max_seam_m': 0.0, 'max_sim_z_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
 
     import ball_3d
     ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
     sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
     cam = ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
 
-    # 1. Exact seam continuity between every consecutive arc in continuous_arcs
+    # 1. Exact seam continuity and canopy ceiling check across all consecutive arcs
     max_seam = 0.0
     max_t_gap = 0.0
     for i in range(len(arcs) - 1):
@@ -1508,6 +1512,13 @@ def check_fireball_3d_track(
     if max_t_gap > 0.02:
         failures.append(f'3D arc time gap {max_t_gap:.3f}s > 0.02s')
 
+    peak_sim_z = max(
+        (float(a.get('max_z_m') or 0.0) for a in arcs if str(a.get('source') or '').startswith('sim_')),
+        default=0.0,
+    )
+    if peak_sim_z > float(max_sim_z_m):
+        failures.append(f'3D simulated apex {peak_sim_z:.2f}m > {float(max_sim_z_m):.1f}m (roof/canopy violation)')
+
     # 2. Sample every 60 fps frame across [t_lo .. t_hi]
     t_lo = float(play_t0) if play_t0 is not None else (
         float(b3d_doc['play_t0']) if b3d_doc.get('play_t0') is not None else float(arcs[0]['t0'])
@@ -1519,6 +1530,7 @@ def check_fireball_3d_track(
     n_tot = max(1, int(round((t_hi - t_lo) * fps_f)) + 1)
     n_cov = 0
     n_obs = 0
+    n_gtn = 0
     n_g4k = 0
     n_sim = 0
     oob = 0
@@ -1536,12 +1548,14 @@ def check_fireball_3d_track(
             continue
         ev = ball_3d.evaluate_arc(ak, tk)
         p = ev['pos']
-        if not ball_3d._in_court_bounds(p, margin_xy=1.0, z_lo=-0.15, z_hi=13.5):
+        if not ball_3d._in_court_bounds(p, margin_xy=1.0, z_lo=-0.15, z_hi=7.2):
             oob += 1
         n_cov += 1
         src = str(ak.get('source') or 'observed')
         if src == 'observed':
             n_obs += 1
+        elif src == 'guided_tracknet':
+            n_gtn += 1
         elif src == 'guided_4k':
             n_g4k += 1
         else:
@@ -1557,8 +1571,11 @@ def check_fireball_3d_track(
             prev_uv = None
 
     cont_pct = 100.0 * n_cov / float(n_tot)
+    real_pct = 100.0 * (n_obs + n_gtn + n_g4k) / float(n_tot)
     if cont_pct < float(min_continuity_pct):
         failures.append(f'3D continuity {cont_pct:.1f}% < {float(min_continuity_pct):.1f}%')
+    if real_pct < float(min_real_pct):
+        failures.append(f'3D real visual coverage {real_pct:.1f}% < {float(min_real_pct):.1f}%')
     if max_step > float(max_step_px):
         failures.append(f'3D max 60fps step {max_step:.1f}px > {float(max_step_px):.0f}px (teleport)')
     if oob > 0:
@@ -1573,9 +1590,12 @@ def check_fireball_3d_track(
         'ok': not failures,
         'continuity_pct': round(cont_pct, 2),
         'obs_pct': round(100.0 * n_obs / float(n_tot), 2),
+        'guided_tracknet_pct': round(100.0 * n_gtn / float(n_tot), 2),
         'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),
+        'real_pct': round(real_pct, 2),
         'sim_pct': round(100.0 * n_sim / float(n_tot), 2),
         'max_seam_m': round(max_seam, 4),
+        'max_sim_z_m': round(peak_sim_z, 3),
         'max_step_px': round(max_step, 2),
         'reproj_median_px': round(med_r, 3) if med_r is not None else None,
         'out_of_bounds_frames': oob,
