@@ -9,7 +9,7 @@ import { baseUrl, tiktokShareOn } from "@/lib/config";
  * The tall reel plays in place, with the browser's own player, which asks the reel host for parts of the
  * file as it plays. The two buttons save the tall and the wide file through the phone (`ReelSave`).
  */
-export async function MatchReel({ reel, keptUntil, code }: { reel: ReelView; keptUntil: string; code: string }) {
+export async function MatchReel({ reel, code }: { reel: ReelView; code: string }) {
   const t = await getTranslations("reel");
   const tt = await getTranslations("tiktok");
   const tm = await getTranslations("reelMissing");
@@ -54,7 +54,6 @@ export async function MatchReel({ reel, keptUntil, code }: { reel: ReelView; kep
           </a>
         )}
       </div>
-      <p className="mt-2 text-xs text-faint">{t("kept", { date: keptUntil })}</p>
     </section>
   );
 }

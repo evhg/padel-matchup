@@ -4,7 +4,7 @@ import { RATE_ROWS_KEEP_DAYS } from "@/lib/domain/ratelimit";
 import { INBOX_DAYS } from "@/lib/domain/noticeKinds";
 import { PARTNER_WINDOW_MS } from "@/lib/domain/refill";
 import { RENEW_EVERY_DAYS } from "@/lib/domain/browserSession";
-import { REEL_KEEP_DAYS, VIDEO_KEEP_DAYS } from "@/lib/domain/matchReel";
+import { VIDEO_KEEP_DAYS } from "@/lib/domain/matchReel";
 import { LAB_PICTURE_KEEP_DAYS, LAB_PICTURES_MAX, LAB_PICTURES_PER_RUN, LAB_RUNS_KEEP_DAYS } from "@/lib/domain/lab";
 
 /**
@@ -21,7 +21,7 @@ import { LAB_PICTURE_KEEP_DAYS, LAB_PICTURES_MAX, LAB_PICTURES_PER_RUN, LAB_RUNS
 export const LEGAL_OPERATOR = "Kicksmash, Phuket, Thailand";
 
 /** The day /privacy or /terms last changed. Move it in the same commit as the words. */
-export const LEGAL_UPDATED = "2026-11-26";
+export const LEGAL_UPDATED = "2026-12-19";
 
 /** That day in the reader's language: "9 October 2026", "9 октября 2026 г.", "9 de octubre de 2026". */
 export function legalDate(locale: string, iso: string = LEGAL_UPDATED): string {
@@ -47,9 +47,8 @@ export function legalValues(locale: string) {
     labPictureDays: LAB_PICTURE_KEEP_DAYS,
     labPictures: LAB_PICTURES_PER_RUN,
     labPicturesMax: LAB_PICTURES_MAX,
-    // A filmed match: how long the reel host keeps a player's video and a finished reel (`KEEP_DAYS` in
-    // scripts/highlights/modal/serve.py deletes to the same two figures; tests/match-reel.test.ts holds them equal).
+    // A filmed match: how long the reel host keeps a player's video (`KEEP_DAYS` in scripts/highlights/modal/serve.py
+    // deletes to the same figure; tests/match-reel.test.ts holds them equal). A finished reel is kept with no end date.
     videoDays: VIDEO_KEEP_DAYS,
-    reelDays: REEL_KEEP_DAYS,
   };
 }

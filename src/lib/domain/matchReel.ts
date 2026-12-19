@@ -8,20 +8,18 @@ import { isSeated } from "@/lib/domain/highlights";
 import { fromBase64Url, toBase64Url } from "@/lib/domain/passport";
 
 /**
- * The highlights reel of a filmed match: where it plays from, and for how long.
+ * The highlights reel of a filmed match: where it plays from.
  *
- * The owner, 23 November 2026: a player of the match sees the reel on the match page; a reel is kept
- * for 30 days on the store. The files are on the reel host (`scripts/highlights/modal/serve.py`), under
- * a token that is the only key to them, so a reel's address is made here and nowhere else.
+ * The owner, 23 November 2026: a player of the match sees the reel on the match page. The owner, 19 December
+ * 2026: "Stop the deletion for reels", so a ready reel is kept and shown with no end date. The files are on the
+ * reel host (`scripts/highlights/modal/serve.py`), under a token that is the only key to them, so a reel's
+ * address is made here and nowhere else.
  */
 
 /** The steps a reel goes through. "ready" is the only one with a reel to show. */
 export const REEL_STATUS = ["asked", "received", "working", "ready", "failed"] as const;
 export type ReelStatus = (typeof REEL_STATUS)[number];
-/** A reel is kept this long after it is ready (the reel host's daily job deletes it, to the day). */
-export const REEL_KEEP_DAYS = 30;
-
-/** A player's match video is deleted from the store this long after it arrived (the owner, 23 November 2026). */
+/** A player's match video is deleted from the store this long after it arrived (the owner, 23 November 2026). A reel is not. */
 export const VIDEO_KEEP_DAYS = 7;
 /** The match page asks "Did you film it?" for this long after the start. A film is still accepted after it. */
 export const REEL_SEND_DAYS = 14;
@@ -108,42 +106,40 @@ export function readyNoteOf(note: string | null | undefined): ReadyNote {
  * `missing`: what the reel could not do (`MISSING_CODES`), for the fold under it; empty for a reel that lacks nothing,
  * or that was made before the list.
  */
-export type ReelView = { tall: string; wide: string; share: string; saveTall: string; saveWide: string; poster: string; keptUntil: Date; noScore: NoScoreWhy | null; missing: MissingCode[] };
+export type ReelView = { tall: string; wide: string; share: string; saveTall: string; saveWide: string; poster: string; readyAt: Date; noScore: NoScoreWhy | null; missing: MissingCode[] };
 
-/** What a screen needs of a row, or null when there is no reel to show (not ready, or past its days). Pure. */
-export function reelView(row: { status: string; host: string | null; reelToken: string; readyAt: Date | null; note?: string | null } | null | undefined, now: Date): ReelView | null {
+/** What a screen needs of a row, or null when there is no reel to show (not ready). A ready reel has no end date. Pure. */
+export function reelView(row: { status: string; host: string | null; reelToken: string; readyAt: Date | null; note?: string | null } | null | undefined): ReelView | null {
   if (!row || row.status !== "ready" || !row.readyAt) return null;
   const host = reelHostOf(row.host);
   if (!host || !isReelToken(row.reelToken)) return null;
-  const keptUntil = new Date(row.readyAt.getTime() + REEL_KEEP_DAYS * 86_400_000);
-  if (keptUntil.getTime() <= now.getTime()) return null;
   const base = `${host}/r/${row.reelToken}`;
-  return { tall: `${base}/tall.mp4`, wide: `${base}/wide.mp4`, share: `${base}/share.mp4`, saveTall: `${base}/tall.mp4?dl=1`, saveWide: `${base}/wide.mp4?dl=1`, poster: `${base}/poster.jpg`, keptUntil, ...readyNoteOf(row.note) };
+  return { tall: `${base}/tall.mp4`, wide: `${base}/wide.mp4`, share: `${base}/share.mp4`, saveTall: `${base}/tall.mp4?dl=1`, saveWide: `${base}/wide.mp4?dl=1`, poster: `${base}/poster.jpg`, readyAt: row.readyAt, ...readyNoteOf(row.note) };
 }
 
 /** The reel of one match for its page. One read on the match's own unique index. */
-export async function matchReel(db: Db, eventId: string, now = new Date()): Promise<ReelView | null> {
+export async function matchReel(db: Db, eventId: string): Promise<ReelView | null> {
   const [row] = await db.select({ status: matchReels.status, host: matchReels.host, reelToken: matchReels.reelToken, readyAt: matchReels.readyAt, note: matchReels.note }).from(matchReels).where(eq(matchReels.eventId, eventId)).limit(1);
-  return reelView(row, now);
+  return reelView(row);
 }
 
 /**
  * The reel of a match found by its code, for the routes that have only the code ("Share to TikTok": the start,
  * the post and the file TikTok pulls). One statement: the match's unique code index, then the reel's own.
  */
-export async function matchReelByCode(db: Db, code: string, now = new Date()): Promise<ReelView | null> {
+export async function matchReelByCode(db: Db, code: string): Promise<ReelView | null> {
   const [row] = await db
     .select({ status: matchReels.status, host: matchReels.host, reelToken: matchReels.reelToken, readyAt: matchReels.readyAt, note: matchReels.note })
     .from(events)
     .innerJoin(matchReels, eq(matchReels.eventId, events.id))
     .where(and(eq(events.code, code), eq(events.type, "match")))
     .limit(1);
-  return reelView(row, now);
+  return reelView(row);
 }
 
 /**
  * Where a match stands with its reel, for the match page:
- *   "none"     nobody sent a video (or the reel is past its days, or the last try failed): offer to send one
+ *   "none"     nobody sent a video (or the last try failed): offer to send one
  *   "sending"  a player started an upload that is not finished: the same card, so the upload can go on
  *   "here"     the video is here (an upload that finished, or a link) and the reel is in work
  *   "ready"    the reel plays
@@ -176,9 +172,9 @@ export function progressOf(note: string | null | undefined): ReelProgress | null
 }
 
 /** Pure: a row, or no row, as what the page shows. */
-export function reelStateOf(row: { status: string; host: string | null; reelToken: string; readyAt: Date | null; source: string | null; note?: string | null } | null | undefined, now: Date): ReelState {
+export function reelStateOf(row: { status: string; host: string | null; reelToken: string; readyAt: Date | null; source: string | null; note?: string | null } | null | undefined): ReelState {
   if (!row) return { kind: "none", failed: false };
-  const view = reelView(row, now);
+  const view = reelView(row);
   if (view) return { kind: "ready", view };
   // A link the reel host fetches itself is "asked" until the film is on the store, with the fetch's own bar.
   if (row.status === "asked") {
@@ -194,9 +190,9 @@ export function reelStateOf(row: { status: string; host: string | null; reelToke
 }
 
 /** One read on the match's own unique index. */
-export async function reelState(db: Db, eventId: string, now = new Date()): Promise<ReelState> {
+export async function reelState(db: Db, eventId: string): Promise<ReelState> {
   const [row] = await db.select({ status: matchReels.status, host: matchReels.host, reelToken: matchReels.reelToken, readyAt: matchReels.readyAt, source: matchReels.source, note: matchReels.note }).from(matchReels).where(eq(matchReels.eventId, eventId)).limit(1);
-  return reelStateOf(row, now);
+  return reelStateOf(row);
 }
 
 // ---- A player sends the match video (the owner, 23 November 2026: an upload to the store, or a link) ----
@@ -368,7 +364,7 @@ async function senderOf(db: Db, eventId: string, playerId: string, now: Date, ag
   const [row] = await db.select().from(matchReels).where(eq(matchReels.eventId, ev.id)).limit(1);
   // A video that is here is not written over by a second player. A reel that plays is written over only on purpose:
   // a player of the match chose "Make a new reel" (`again`; the owner, 26 November 2026: "Erik will redo the reel").
-  if (row && (row.status === "received" || row.status === "working" || (row.status === "asked" && progressOf(row.note)) || (!again && reelView(row, now)))) throw new DomainError("locked");
+  if (row && (row.status === "received" || row.status === "working" || (row.status === "asked" && progressOf(row.note)) || (!again && reelView(row)))) throw new DomainError("locked");
   return { ev, row };
 }
 
@@ -513,7 +509,7 @@ export async function setReelFailed(db: Db, code: string): Promise<boolean> {
   return done.length > 0;
 }
 
-/** The operator takes a reel off the match page. The files stay on the store until their days end. */
+/** The operator takes a reel off the match page. The files stay on the store. */
 export async function removeMatchReel(db: Db, code: string): Promise<boolean> {
   const [ev] = await db.select({ id: events.id }).from(events).where(eq(events.code, code)).limit(1);
   if (!ev) throw new DomainError("not_found");
@@ -556,13 +552,12 @@ export async function setReelProgress(
  * the frame the reel's maker saves beside the reel as `versus.jpg`. `stillAt` is when the reel became ready,
  * for the card's version; `stillDataUrl` reads the picture, and answers null when the reel has none.
  */
-export async function reelStillAt(db: Db, eventId: string, now = new Date()): Promise<Date | null> {
-  const view = await matchReel(db, eventId, now);
-  return view ? new Date(view.keptUntil.getTime() - REEL_KEEP_DAYS * 86_400_000) : null;
+export async function reelStillAt(db: Db, eventId: string): Promise<Date | null> {
+  return (await matchReel(db, eventId))?.readyAt ?? null;
 }
 
-export async function reelStillDataUrl(db: Db, eventId: string, now = new Date(), fetchImpl: typeof fetch = fetch): Promise<string | null> {
-  const view = await matchReel(db, eventId, now);
+export async function reelStillDataUrl(db: Db, eventId: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  const view = await matchReel(db, eventId);
   if (!view) return null;
   try {
     const res = await fetchImpl(view.wide.replace(/\/wide\.mp4$/, "/versus.jpg"), { signal: AbortSignal.timeout(5000) });

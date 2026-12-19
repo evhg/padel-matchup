@@ -94,7 +94,7 @@ describe("a Drive link the reel host fetches", () => {
     const row = await rowOf(ev.id);
     expect(row).toMatchObject({ status: "asked", source: "upload", sourceUrl: LINK, reelToken: got.fetch?.token });
     // The page shows the bar and the minutes at once, never "The video is here" with nothing behind it.
-    const state = reelStateOf(row, now);
+    const state = reelStateOf(row);
     expect(state.kind).toBe("working");
     if (state.kind === "working") {
       expect(state.progress).toMatchObject({ pct: 0, step: "fetch", names: null });
@@ -128,7 +128,7 @@ describe("a Drive link the reel host fetches", () => {
     expect(await (await post({ ticket, failed: true })).json()).toEqual({ ok: true, changed: true });
     const row = await rowOf(ev.id);
     expect(row.status).toBe("failed");
-    expect(reelStateOf(row, new Date())).toEqual({ kind: "none", failed: true, linkFailed: true });
+    expect(reelStateOf(row)).toEqual({ kind: "none", failed: true, linkFailed: true });
     // The player can send the link again at once.
     const again = await setReelLink(db, { eventId: ev.id, playerId: ana.id, text: LINK, fetch: true });
     expect(again.fetch?.token).not.toBe(got.fetch!.token);
@@ -141,7 +141,7 @@ describe("a Drive link the reel host fetches", () => {
     expect(onedrive.fetch).toBeNull();
     const row = await rowOf(ev.id);
     expect(row).toMatchObject({ status: "received", source: "link", note: null });
-    expect(reelStateOf(row, new Date())).toEqual({ kind: "here", source: "link" });
+    expect(reelStateOf(row)).toEqual({ kind: "here", source: "link" });
 
     // With the reel host off, a Drive link too.
     const other = await played("link host off");

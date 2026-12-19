@@ -496,7 +496,8 @@ export type Series = typeof series.$inferSelect;
 
 /**
  * The highlights reel of a filmed match (the owner, 23 November 2026: a player sees the reel on the match
- * page, the reel is kept for 30 days on the store, a player's video for 7). One row for a match.
+ * page, a player's video is kept for 7 days on the store; the owner, 19 December 2026: the reel is kept with no
+ * end date). One row for a match.
  *
  * The files are on the reel host (`scripts/highlights/modal/serve.py`) at
  * `{host}/r/{reel_token}/tall.mp4` and `wide.mp4`. The token is the only key to them, so the operator's

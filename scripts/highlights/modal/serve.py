@@ -40,8 +40,9 @@ POST /u/<token>/link              a player pasted a link (`setReelLink`): {"file
 GET  /music/<track>               ten seconds of a reel's track, for the page's "tap to hear". No ticket.
 GET  /r/<token>/names.json        (on `web`) what fastreel.py asks, beside face-<n>.jpg; never cached.
 
-The daily job deletes a reel 30 days after its newest file, and a player's match video 7 days after its newest file.
-It looks in reels/ and uploads/ only, never in a match folder.
+The daily job deletes a player's match video 7 days after its newest file. It never deletes a reel: the owner, 19 December
+2026, "Stop the deletion for reels". A folder in reels/ with no .mp4 file in it is not a reel (the "who is who" faces, a
+failed run), and it goes 30 days after its newest file. The job looks in uploads/ and reels/ only, never in a match folder.
 A machine starts when somebody asks and stops minutes after the last request, so a quiet day costs nothing.
 `up` is one machine at most: a machine sees its own writes at once and another machine's only after a reload, so
 two machines would each hold half of the parts of one upload.
@@ -60,7 +61,8 @@ vol = modal.Volume.from_name('kicksmash-matches')
 settings = modal.Secret.from_dict(SETTINGS)
 image = (modal.Image.debian_slim(python_version='3.11').pip_install('fastapi[standard]==0.115.6', 'cryptography==44.0.0')
          .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'links.py'), '/root/links.py'))
-KEEP_DAYS = {'reels': 30, 'uploads': 7}
+KEEP_DAYS = {'uploads': 7}     # the daily job deletes in these folders only; reels/ is kept with no end date
+NO_REEL_DAYS = 30              # a folder in reels/ that holds no .mp4 is not a reel: it goes this long after its newest file
 PART = 1 << 20
 PART_MAX = 64 << 20          # one part of an upload, at most
 UPLOAD_MAX = 80 << 30        # one match video, at most (a 4K film of 97 minutes is 44 GB)
@@ -533,19 +535,27 @@ def fetch_link(token: str):
     return tell_and_start(token, ticket, got)
 
 
+def sweep_goes(top, age, names):
+    """Whether the daily job deletes a folder of `top` ('uploads' or 'reels') whose newest file is `age` days old and
+    whose tree holds the files `names`. A folder with an .mp4 in reels/ is a reel and never goes. Pure."""
+    if top in KEEP_DAYS: return age > KEEP_DAYS[top]
+    if top == 'reels': return age > NO_REEL_DAYS and not any(n.lower().endswith('.mp4') for n in names)
+    return False
+
+
 @app.function(image=image, volumes={'/vol': vol}, cpu=0.25, memory=256, timeout=900, schedule=modal.Cron('17 20 * * *'))
 def sweep(dry: bool = False):
     """Delete what is past its days. `modal run serve.py::sweep --dry` lists it and deletes nothing."""
     import json, shutil, time
     now = time.time(); gone = []
-    for top, days in KEEP_DAYS.items():
+    for top in ('uploads', 'reels'):
         root = f'/vol/{top}'
         for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
             folder = os.path.join(root, name)
             if not os.path.isdir(folder): continue
-            times = [os.path.getmtime(os.path.join(d, f)) for d, _, fs in os.walk(folder) for f in fs] or [os.path.getmtime(folder)]
-            age = (now - max(times)) / 86400
-            if age > days:
+            files = [(f, os.path.getmtime(os.path.join(d, f))) for d, _, fs in os.walk(folder) for f in fs]
+            age = (now - max([t for _, t in files] or [os.path.getmtime(folder)])) / 86400
+            if sweep_goes(top, age, [f for f, _ in files]):
                 gone.append((f'{top}/{name}', round(age, 1)))
                 if not dry: shutil.rmtree(folder)
     # The weight of the whole store, once a day, for Kicksmash's service board (GET /usage on `up`): the first

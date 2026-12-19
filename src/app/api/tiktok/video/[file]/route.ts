@@ -47,7 +47,7 @@ async function serve(req: NextRequest, ctx: Ctx, method: "GET" | "HEAD"): Promis
   if (!code || !isValidShareCode(code)) return nothing(404);
   const now = new Date();
   if (!videoTicketOk(code, req.nextUrl.searchParams.get("t"), now)) return nothing(403);
-  const reel = await matchReelByCode(await getDb(), code, now).catch(() => null);
+  const reel = await matchReelByCode(await getDb(), code).catch(() => null);
   if (!reel) return nothing(404);
   const range = req.headers.get("range");
   let upstream: Response;

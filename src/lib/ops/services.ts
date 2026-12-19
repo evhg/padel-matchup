@@ -266,12 +266,12 @@ export async function serviceBoard(db: Db, now = new Date()): Promise<ServiceBoa
   push({
     key: "modal_store",
     name: "Modal store",
-    role: "match videos (7 days) and reels (30 days)",
+    role: "match videos (7 days) and reels (no end date)",
     used: storeAt ? storeAt.value : null,
     limit: CEILINGS.modalStoreBytes,
     usage: storeAt ? `${gib(storeAt.value)} on ${storeAt.day}` : reelUploadUrl() ? "not measured yet" : "off",
     ceiling: `${gib(CEILINGS.modalStoreBytes)} free each month, then $0.09 a GiB`,
-    note: "A match video is about 44 GB. The reel host deletes a video after 7 days and a reel after 30.",
+    note: "A match video is about 44 GB. The reel host deletes a video after 7 days and keeps every reel.",
     ...(storeAt ? {} : { state: (reelUploadUrl() ? "info" : "off") as ServiceState }),
   });
   const tavilyOn = Boolean(process.env.TAVILY_API_KEY);

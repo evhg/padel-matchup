@@ -5,7 +5,6 @@ import { matchReels } from "@/db/schema";
 import { readFileSync } from "node:fs";
 import { events, slots } from "@/db/schema";
 import {
-  REEL_KEEP_DAYS,
   TICKET_PREFIX,
   TICKET_TTL_MS,
   UPLOAD_MAX_BYTES,
@@ -52,33 +51,33 @@ describe("the address of a reel", () => {
     for (const bad of ["short", "a".repeat(65), "with/slash_with/slash_with", "with.dot_with.dot_with.dot", "..%2F..%2Fmatch2%2Fvideo", null]) expect(isReelToken(bad), String(bad)).toBe(false);
   });
 
-  it("shows a reel only when it is ready, and only for its 30 days", () => {
+  // The owner, 19 December 2026: "Stop the deletion for reels". A ready reel has no end date (the old rule was 30 days).
+  it("shows a reel only when it is ready, with no end date", () => {
     const row = { status: "ready", host: HOST, reelToken: TOKEN, readyAt: NOW };
-    expect(REEL_KEEP_DAYS).toBe(30);
-    expect(reelView(row, NOW)).toEqual({
+    expect(reelView(row)).toEqual({
       tall: `${HOST}/r/${TOKEN}/tall.mp4`,
       wide: `${HOST}/r/${TOKEN}/wide.mp4`,
       share: `${HOST}/r/${TOKEN}/share.mp4`,
       saveTall: `${HOST}/r/${TOKEN}/tall.mp4?dl=1`,
       saveWide: `${HOST}/r/${TOKEN}/wide.mp4?dl=1`,
       poster: `${HOST}/r/${TOKEN}/poster.jpg`,
-      keptUntil: new Date(NOW.getTime() + 30 * DAY),
+      readyAt: NOW,
       noScore: null,
       missing: [],
     });
     // A reel from the whole film with no score keeps why in its note, and the page reads only a reason it knows. A
     // reel made before the list of what it lacks has that reason as its one row.
-    expect(reelView({ ...row, note: JSON.stringify({ noScore: "no_winners" }) }, NOW)).toMatchObject({ noScore: "no_winners", missing: ["no_winners"] });
-    for (const note of [JSON.stringify({ noScore: "anything" }), JSON.stringify({ pct: 40, readyBy: NOW.toISOString() }), "not json", "null", null]) expect(reelView({ ...row, note }, NOW), String(note)).toMatchObject({ noScore: null, missing: [] });
+    expect(reelView({ ...row, note: JSON.stringify({ noScore: "no_winners" }) })).toMatchObject({ noScore: "no_winners", missing: ["no_winners"] });
+    for (const note of [JSON.stringify({ noScore: "anything" }), JSON.stringify({ pct: 40, readyBy: NOW.toISOString() }), "not json", "null", null]) expect(reelView({ ...row, note }), String(note)).toMatchObject({ noScore: null, missing: [] });
     // What the reel could not do: the known codes, each once, in the order of the list, whatever order the job sent.
     const note = JSON.stringify({ noScore: "few_points", missing: ["no_heart_rate", "few_points", "<b>x</b>", "no_speed", "no_heart_rate", 7] });
-    expect(reelView({ ...row, note }, NOW)?.missing).toEqual(["few_points", "no_speed", "no_heart_rate"]);
-    expect(reelView(row, new Date(NOW.getTime() + 30 * DAY - 1))).not.toBeNull();
-    expect(reelView(row, new Date(NOW.getTime() + 30 * DAY))).toBeNull();
-    expect(reelView({ ...row, status: "working" }, NOW)).toBeNull();
-    expect(reelView({ ...row, readyAt: null }, NOW)).toBeNull();
-    expect(reelView({ ...row, host: "http://reels.example.test" }, NOW)).toBeNull();
-    expect(reelView(null, NOW)).toBeNull();
+    expect(reelView({ ...row, note })?.missing).toEqual(["few_points", "no_speed", "no_heart_rate"]);
+    // A reel ready more than 30 days ago, a year ago too, still shows: the view takes no clock at all.
+    for (const days of [31, 365]) expect(reelView({ ...row, readyAt: new Date(NOW.getTime() - days * DAY) }), `${days} days`).toMatchObject({ tall: `${HOST}/r/${TOKEN}/tall.mp4` });
+    expect(reelView({ ...row, status: "working" })).toBeNull();
+    expect(reelView({ ...row, readyAt: null })).toBeNull();
+    expect(reelView({ ...row, host: "http://reels.example.test" })).toBeNull();
+    expect(reelView(null)).toBeNull();
   });
 });
 
@@ -89,7 +88,7 @@ describe("the reel of a match", () => {
     const { code } = await played();
     const first = await setMatchReel(db, { code, host: `${HOST}/`, token: TOKEN, now: NOW });
     expect(first.replaced).toBe(false);
-    expect((await matchReel(db, first.eventId, NOW))?.tall).toBe(`${HOST}/r/${TOKEN}/tall.mp4`);
+    expect((await matchReel(db, first.eventId))?.tall).toBe(`${HOST}/r/${TOKEN}/tall.mp4`);
     const [row] = await db.select().from(matchReels).where(eq(matchReels.eventId, first.eventId));
     expect(row).toMatchObject({ status: "ready", host: HOST, reelToken: TOKEN, source: "operator" });
 
@@ -97,10 +96,10 @@ describe("the reel of a match", () => {
     const later = new Date(NOW.getTime() + DAY);
     expect((await setMatchReel(db, { code, host: HOST, token: other, now: later })).replaced).toBe(true);
     expect((await db.select().from(matchReels).where(eq(matchReels.eventId, first.eventId))).length).toBe(1);
-    expect((await matchReel(db, first.eventId, later))?.keptUntil).toEqual(new Date(later.getTime() + 30 * DAY));
+    expect((await matchReel(db, first.eventId))?.readyAt).toEqual(later);
 
     expect(await removeMatchReel(db, code)).toBe(true);
-    expect(await matchReel(db, first.eventId, later)).toBeNull();
+    expect(await matchReel(db, first.eventId)).toBeNull();
     expect(await removeMatchReel(db, code)).toBe(false);
   });
 
@@ -139,7 +138,8 @@ describe("the ticket of an upload", () => {
   it("is the ticket the reel host reads: the same words before the payload, the same days, the same size", () => {
     const host = readFileSync("scripts/highlights/modal/serve.py", "utf8");
     expect(host).toContain(`TICKET_PREFIX = '${TICKET_PREFIX}'`);
-    expect(host).toContain(`KEEP_DAYS = {'reels': ${REEL_KEEP_DAYS}, 'uploads': ${VIDEO_KEEP_DAYS}}`);
+    // The daily job deletes a match video after VIDEO_KEEP_DAYS and never a reel (the owner, 19 December 2026).
+    expect(host.match(/^KEEP_DAYS = \{[^}]*\}/gm), "one KEEP_DAYS, with uploads/ only").toEqual([`KEEP_DAYS = {'uploads': ${VIDEO_KEEP_DAYS}}`]);
     expect(host).toContain("UPLOAD_MAX = 80 << 30");
     expect(UPLOAD_MAX_BYTES).toBe(80 * 2 ** 30);
   });
@@ -170,12 +170,12 @@ describe("a player sends the match video", () => {
 
   it("gives one upload to a match: the same token to each of its players until the film is here, and nothing to a stranger", async () => {
     const { ev, ana, cy, stranger } = await match("up");
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "none", failed: false });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "none", failed: false });
     const first = await askReelUpload(db, { eventId: ev.id, playerId: cy.id, now: NOW });
     expect(isReelToken(first.token) && first.token.length === 32).toBe(true);
     expect(first.code).toBe(ev.code);
     expect(await row(ev.id)).toMatchObject({ status: "asked", source: "upload", requestedBy: cy.id, host: null, readyAt: null });
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "sending" });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "sending" });
     // Another player of the match goes on with the same upload.
     expect((await askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: NOW })).token).toBe(first.token);
     await expect(askReelUpload(db, { eventId: ev.id, playerId: stranger.id, now: NOW })).rejects.toMatchObject({ code: "forbidden" });
@@ -184,31 +184,34 @@ describe("a player sends the match video", () => {
     expect(await reelUploadReceived(db, "a_token_nobody_asked_for_x")).toBeNull();
     expect(await reelUploadReceived(db, first.token)).toEqual({ code: ev.code, way: "upload" });
     expect(await reelUploadReceived(db, first.token)).toBeNull();
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "here", source: "upload" });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "here", source: "upload" });
     // A film that is here is not written over by a second upload or a link.
     await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: NOW })).rejects.toMatchObject({ code: "locked" });
     await expect(setReelLink(db, { eventId: ev.id, playerId: ana.id, text: "https://www.icloud.com/iclouddrive/abc", now: NOW })).rejects.toMatchObject({ code: "locked" });
 
     // The operator's reel takes the row's place, and then nobody sends a second film while it plays.
     await setMatchReel(db, { code: ev.code, host: HOST, token: TOKEN, now: NOW });
-    expect((await reelState(db, ev.id, NOW)).kind).toBe("ready");
+    expect((await reelState(db, ev.id)).kind).toBe("ready");
     await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: NOW })).rejects.toMatchObject({ code: "locked" });
-    // Past its 30 days the page asks again, and a new upload gets a new token.
+    // Past 30 days the reel still plays (the owner, 19 December 2026: "Stop the deletion for reels"), and the page
+    // does not ask again: only "Make a new reel" replaces it.
     const later = new Date(NOW.getTime() + 31 * DAY);
-    expect(await reelState(db, ev.id, later)).toEqual({ kind: "none", failed: false });
-    expect((await askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: later })).token).not.toBe(TOKEN);
+    await db.update(matchReels).set({ readyAt: new Date(NOW.getTime() - 31 * DAY) }).where(eq(matchReels.eventId, ev.id));
+    expect((await reelState(db, ev.id)).kind).toBe("ready");
+    await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: later })).rejects.toMatchObject({ code: "locked" });
+    expect((await askReelUpload(db, { eventId: ev.id, playerId: ana.id, again: true, now: later })).token).not.toBe(TOKEN);
   });
 
   it("makes a new reel on purpose: a player of the match replaces the reel that plays, a stranger cannot, and a video that is here stays locked", async () => {
     const { ev, ana, stranger } = await match("again");
     await setMatchReel(db, { code: ev.code, host: HOST, token: TOKEN, now: NOW });
-    expect((await reelState(db, ev.id, NOW)).kind).toBe("ready");
+    expect((await reelState(db, ev.id)).kind).toBe("ready");
     // "Make a new reel" is the only door past a reel that plays, and only for the match's own people.
     await expect(askReelUpload(db, { eventId: ev.id, playerId: stranger.id, again: true, now: NOW })).rejects.toMatchObject({ code: "forbidden" });
     const again = await askReelUpload(db, { eventId: ev.id, playerId: ana.id, way: "clips", again: true, now: NOW });
     expect(again.token).not.toBe(TOKEN);
     expect(await row(ev.id)).toMatchObject({ status: "asked", source: "clips", requestedBy: ana.id, host: null, readyAt: null });
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "sending" });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "sending" });
     // Once the new film is here, nobody writes over it, not even on purpose.
     expect(await reelUploadReceived(db, again.token)).toEqual({ code: ev.code, way: "clips" });
     await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, again: true, now: NOW })).rejects.toMatchObject({ code: "locked" });
@@ -225,7 +228,7 @@ describe("a player sends the match video", () => {
     expect((await askReelUpload(db, { eventId: ev.id, playerId: ana.id, way: "clips", now: NOW })).token).toBe(clips.token);
     expect(await reelUploadReceived(db, whole.token)).toBeNull();
     expect(await reelUploadReceived(db, clips.token)).toEqual({ code: ev.code, way: "clips" });
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "here", source: "clips" });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "here", source: "clips" });
   });
 
   it("keeps a link to the film, takes the place of an upload that never finished, and refuses a link that is not one", async () => {
@@ -236,7 +239,7 @@ describe("a player sends the match video", () => {
     expect((await row(ev.id)).status).toBe("asked");
     expect(await setReelLink(db, { eventId: ev.id, playerId: bo.id, text: "The film: https://www.icloud.com/iclouddrive/abc", now: NOW })).toEqual({ code: ev.code, fetch: null });
     expect(await row(ev.id)).toMatchObject({ status: "received", source: "link", sourceUrl: "https://www.icloud.com/iclouddrive/abc", requestedBy: bo.id });
-    expect(await reelState(db, ev.id, NOW)).toEqual({ kind: "here", source: "link" });
+    expect(await reelState(db, ev.id)).toEqual({ kind: "here", source: "link" });
   });
 
   it("asks nothing of a match that has not started or was cancelled, and shows a failed reel as a new chance", async () => {
@@ -244,8 +247,8 @@ describe("a player sends the match video", () => {
     await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: new Date(ev.startsAt.getTime() - 1000) })).rejects.toMatchObject({ code: "not_started" });
     await db.update(events).set({ status: "cancelled" }).where(eq(events.id, ev.id));
     await expect(askReelUpload(db, { eventId: ev.id, playerId: ana.id, now: NOW })).rejects.toMatchObject({ code: "cancelled" });
-    expect(reelStateOf({ status: "failed", host: null, reelToken: TOKEN, readyAt: null, source: "upload" }, NOW)).toEqual({ kind: "none", failed: true });
-    expect(reelStateOf({ status: "working", host: null, reelToken: TOKEN, readyAt: null, source: "link" }, NOW)).toEqual({ kind: "here", source: "link" });
+    expect(reelStateOf({ status: "failed", host: null, reelToken: TOKEN, readyAt: null, source: "upload" })).toEqual({ kind: "none", failed: true });
+    expect(reelStateOf({ status: "working", host: null, reelToken: TOKEN, readyAt: null, source: "link" })).toEqual({ kind: "here", source: "link" });
     expect((await db.select({ id: slots.id }).from(slots).where(eq(slots.eventId, ev.id))).length).toBeGreaterThan(0);
   });
 });
