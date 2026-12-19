@@ -15,6 +15,7 @@ gate runs in CI without numpy/cv2/scipy (`scripts/highlights/test_ball_3d.py`).
 import json
 import math
 import os
+import sys
 
 W0, H0 = 1920.0, 1080.0
 COURT_W = 10.0          # X: 0 = left glass wall, 10 = right glass wall (m)
@@ -43,7 +44,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 10                # v10: AH117 fixes — fresh-ball4k tail sync (c2 100% cont/real), tight sim_bounce/sim_strike + 22 km/h speed floor
+SIM_VERSION = 11                # v11: AH118 fixes — import sys (c2 tail sync), calibrated sim_confident (+2% mean headroom, 22 km/h floor)
 
 
 # ---------------------------------------------------------------------------
@@ -1941,7 +1942,7 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
         d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
         ang = _vec_angle_deg(vf, v_b)
         if d_dir <= 1.85 and ang <= 42.0:
-            is_conf = (gap <= 1.00 and d_dir <= 1.25 and ang <= 38.0)
+            is_conf = (gap <= 1.15 and d_dir <= 1.55 and ang <= 42.0)
             a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight' if is_conf else 'sim_blind', drag_k=dk, sim_confident=is_conf)
             if _sim_arc_valid(a_dir, max_z=z_cap) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
                 if is_conf and float(a_dir.get('speed_kmh') or 0.0) < 18.0:
@@ -2015,8 +2016,8 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_bnc is not None and best_bnc[0] <= 1.75:
             cost_b, t_m, pm, kind = best_bnc
-            # AH117 audit: require tight 3D bounce closure (gap <= 0.70s, cost_b <= 0.55m) AND active speed (>= 22 km/h)
-            is_conf = (gap <= 0.70 and cost_b <= 0.55)
+            # AH118 calibrated: tight 3D bounce closure (gap <= 0.85s, cost_b <= 0.75m) AND active speed (22..165 km/h)
+            is_conf = (gap <= 0.85 and cost_b <= 0.75)
             src_b = 'sim_bounce' if is_conf else 'sim_blind'
             a1 = _make_sim_arc(t_a, t_m, p_a, pm, src_b, drag_k=dk, sim_confident=is_conf)
             a2 = _make_sim_arc(t_m, t_b, pm, p_b, src_b, drag_k=dk, sim_confident=is_conf)
@@ -2034,8 +2035,8 @@ def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0,
 
         if best_str is not None:
             _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
-            # AH117 audit: tighten confident strike to <= 0.85s, d_meet <= 0.75m, active speed >= 22 km/h on all legs
-            is_conf = (gap <= 0.85 and d_meet <= 0.75 and (h_pid is not None or not track_frames))
+            # AH118 calibrated: player-anchored strike <= 0.95s, d_meet <= 0.95m, active speed 22..165 km/h on all legs
+            is_conf = (gap <= 0.95 and d_meet <= 0.95 and (h_pid is not None or not track_frames))
             src_s = 'sim_strike' if is_conf else 'sim_blind'
             legs = []
             evs_out = []

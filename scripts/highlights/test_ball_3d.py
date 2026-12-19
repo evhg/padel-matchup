@@ -447,7 +447,34 @@ a_lg1 = b3._make_sim_arc(1.0, 1.30, (2.0, 5.0, 1.8), (4.0, 10.0, 0.6), 'observed
 a_lg2 = b3._make_sim_arc(2.25, 2.55, (7.0, 16.0, 1.2), (8.0, 18.0, 1.5), 'observed')
 b_lg_arcs, _ = b3._bridge_gap_physics(cam_true, a_lg1, a_lg2)
 bad_lg = [x for x in b_lg_arcs if x.get('source') == 'sim_bounce' and bool(x.get('sim_confident'))]
-check(len(bad_lg) == 0, f'long >0.70s bounce must NEVER be sim_confident: {bad_lg}')
+check(len(bad_lg) == 0, f'long >0.85s bounce must NEVER be sim_confident: {bad_lg}')
+
+# 34. SIM_VERSION=11 (AH118 regression): ball_3d has sys imported & ensure_ball3d_for_points syncs c2 tail from fresh ball4k!
+check(hasattr(b3, 'sys'), 'ball_3d must import sys for tail-sync')
+try:
+    import numpy as _np_b3
+except ImportError:
+    _np_b3 = None
+if _np_b3 is not None:
+    import json as _json_b3
+    import tempfile as _tmp_b3
+    with _tmp_b3.TemporaryDirectory() as td_b3:
+        mdir_b3 = os.path.join(td_b3, 'match')
+        os.makedirs(os.path.join(mdir_b3, 'ball3d'), exist_ok=True)
+        os.makedirs(os.path.join(mdir_b3, 'ball4k'), exist_ok=True)
+        with open(os.path.join(mdir_b3, 'court.json'), 'w') as _fh:
+            _json_b3.dump({'camera': cam_true.to_dict()}, _fh)
+        with open(os.path.join(mdir_b3, 'stretches.json'), 'w') as _fh:
+            _json_b3.dump({'stretches': [[0, 10], [10, 20], [75.0, 108.0]]}, _fh)
+        fl_st = [{'pts': [[30, 500.0, 500.0, 5, 50], [40, 750.0, 500.0, 5, 50], [50, 900.0, 500.0, 5, 50], [60, 1050.0, 500.0, 5, 50]], 'body': 0.0}]
+        # Fresh ball4k has a real cross-court flight ending at 105.32
+        fl_fr = [{'pts': [[int(round((104.80 - 75.0) * 30)) + k, 420.0 + 35.0 * k, 520.0, 5, 50] for k in range(16)], 'body': 0.0}]
+        _np_b3.savez_compressed(os.path.join(mdir_b3, 'ball3d', 'c2.npz'), t0=75.0, fps=30.0, flights=_json_b3.dumps(fl_st))
+        _np_b3.savez_compressed(os.path.join(mdir_b3, 'ball4k', 'c2.npz'), t0=75.0, fps=30.0, flights=_json_b3.dumps(fl_fr))
+        pts_b3 = {'points': [{'id': 'c2', 'serve_t': 79.9, 'last_t': 101.83, 'dead_t': 101.83, 'end': 105.33}]}
+        b3.ensure_ball3d_for_points(td_b3, pts_b3, force=True)
+        c2_doc = _json_b3.load(open(os.path.join(mdir_b3, 'ball3d', 'c2.json')))
+        check(float(c2_doc.get('play_t1') or 0.0) >= 106.0, f'ensure_ball3d_for_points must sync c2 play_t1 >= 106.0 from ball4k: {c2_doc.get("play_t1")}')
 
 print(f'ok {CHECKS} checks')
 
