@@ -43,7 +43,7 @@ MAX_SPEED_KMH = 175.0
 MAX_SIM_Z_M = 5.8               # hard court canopy ceiling for normal simulated bridges (never roof truss!)
 MAX_SIM_LOB_Z_M = 6.2           # ceiling when flanking real arcs show a steep high lob
 MAX_SIM_LEG_S = 1.05            # max single uninterrupted simulated ballistic leg (prevents parabolic roof arcs)
-SIM_VERSION = 6                 # v6: AH112 fixes — residual-verified LM depth re-anchor (median<=5.5px), fast sequential 4K motion veto, tighter anchored_2d, 2-pass edge gap rescue
+SIM_VERSION = 7                 # v7: AH114 fixes — seam-smoother speed guard (<=175km/h), 165km/h clamp guard, WASB-confirmed Pass-2A, lower arc-fit attrition
 
 
 # ---------------------------------------------------------------------------
@@ -892,6 +892,9 @@ def fit_ballistic_arc(
             and (net_clear is None or net_clear >= -0.05)
             and not far_roll_suspicious
         )
+        # Reject short unverified non-gravity arcs parked on the 165 km/h LM speed barrier (AH114 c2 86.54 / c4 150.90 / c5 193.07)
+        if not verified and init_src != 'gravity' and len(obs) <= 9 and sp0 >= 158.0:
+            continue
         cand = {
             't0': round(t0, 4),
             't1': round(t1, 4),
@@ -920,7 +923,7 @@ def fit_ballistic_arc(
                 best = cand
 
     # 1-2 frame outlier trim recovery when a single glitch frame spoiled an otherwise clean arc
-    if best is None and allow_outlier_trim and best_errs is not None and len(obs) >= max(req_pts + 2, 7):
+    if best is None and allow_outlier_trim and best_errs is not None and len(obs) >= max(req_pts + 1, 5):
         _, errs = best_errs
         n_drop = min(2, max(1, len(obs) // 6))
         drop_idx = set(sorted(range(len(errs)), key=lambda i: errs[i], reverse=True)[:n_drop])
@@ -1019,12 +1022,14 @@ def _fit_2d_anchored_3d_arc(
         return None
     t0, t1 = float(obs[0][0]), float(obs[-1][0])
     span = t1 - t0
-    if span < 0.08 or span > 1.35:
+    if span < 0.08 or span > 1.80:
         return None
     us = [float(o[1]) for o in obs]
     vs = [float(o[2]) for o in obs]
     trv_2d = math.hypot(max(us) - min(us), max(vs) - min(vs))
-    if trv_2d < 24.0:
+    v_mean_a = sum(vs) / float(len(vs))
+    min_trv_a = 16.0 if v_mean_a < 560.0 else 22.0
+    if trv_2d < min_trv_a:
         return None
     in_env = sum(1 for o in obs if _point_in_court_2d(cam, o[1], o[2]))
     if in_env < max(3, int(math.ceil(0.75 * len(obs)))):
@@ -1069,7 +1074,7 @@ def _fit_2d_anchored_3d_arc(
         p0_g = _clamp_court_point((C0[0] + s0 * d0[0], C0[1] + s0 * d0[1], C0[2] + s0 * d0[2]), z_min=BALL_R, z_max=5.5)
         p1_g = _clamp_court_point((C0[0] + s1 * d1[0], C0[1] + s1 * d1[1], C0[2] + s1 * d1[2]), z_min=BALL_R, z_max=5.5)
         v0_g, _, mz_g, sp_g, nc_g, _ = solve_bvp_ballistic(p0_g, p1_g, span, drag_k=DRAG_K)
-        if not (MIN_SPEED_KMH <= sp_g <= MAX_SPEED_KMH and mz_g <= MAX_SIM_Z_M):
+        if not (MIN_SPEED_KMH <= sp_g <= 158.0 and mz_g <= MAX_SIM_Z_M):
             continue
         if nc_g is not None and nc_g < -0.15:
             continue
@@ -1125,7 +1130,7 @@ def _fit_flight_recursive(
     track_t0=0.0,
     track_fps=30.0,
     depth=0,
-    max_depth=3,
+    max_depth=4,
     source='observed',
     seq_anchor_p0=None,
 ):
@@ -2319,6 +2324,9 @@ def simulate_rally_3d(
                 nxt['v0'] = [round(c, 4) for c in v_n0]
                 a_sm = _make_sim_arc(prev['t1'], nxt['t0'], prev['p1'], nxt['p0'], 'sim_flight', drag_k=float(prev.get('drag_k', DRAG_K)), sim_confident=True)
                 if a_sm is not None:
+                    if not _sim_arc_valid(a_sm, max_sp=MAX_SPEED_KMH, max_z=MAX_SIM_LOB_Z_M):
+                        a_sm['source'] = 'sim_blind'
+                        a_sm['sim_confident'] = False
                     cont.append(a_sm)
         cont.append(nxt)
 
@@ -2351,6 +2359,13 @@ def simulate_rally_3d(
                 ex_arcs, ex_evs = _bridge_multi_legs(cam, float(end_cur['t1']), end_cur['p1'], t_tail_end, p_e, DRAG_K, track_frames, track_t0, track_fps)
                 cont.extend(ex_arcs)
                 sim_events.extend(ex_evs)
+
+    # Hard invariant (AH114): NO simulated arc exceeding MAX_SPEED_KMH (175 km/h) may ever be tagged sim_confident=True!
+    for a_chk in cont:
+        if str(a_chk.get('source') or '').startswith('sim_') and bool(a_chk.get('sim_confident')):
+            if float(a_chk.get('speed_kmh') or 0.0) > MAX_SPEED_KMH:
+                a_chk['sim_confident'] = False
+                a_chk['source'] = 'sim_blind'
 
     # 4. Measure 3D continuity, real-vs-tight-vs-blind shares, seams, canopy height, max 60 fps step, and bounds strictly over [play_t0 .. play_t1]
     max_seam_m = 0.0
@@ -2680,7 +2695,7 @@ def refine_gaps_with_tracknet_raw(
     for sp0, sp1 in spans:
         f_lo = max(0, int(math.floor((sp0 - r_t0) * r_fps)))
         f_hi = min(n_f - 1, int(math.ceil((sp1 - r_t0) * r_fps)))
-        dets = []  # (t_q, u_c, v_c, tot_sc, is_strict, is_wasb_loose)
+        dets = []  # (t_q, u_c, v_c, tot_sc, is_strict, is_wasb_loose, is_wasb_any)
         for fi in range(f_lo, f_hi + 1):
             t_q = r_t0 + fi / r_fps
             if t_q < sp0 - 0.02 or t_q > sp1 + 0.02:
@@ -2689,22 +2704,28 @@ def refine_gaps_with_tracknet_raw(
             if not preds:
                 continue
             frame_cands = []
-            for src_list, bonus in strict_lists:
+            for s_idx, (src_list, bonus) in enumerate(strict_lists):
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
-                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False))
+                            if is_wasb_ens and s_idx in (2, 3) and len(c) > 3 and float(c[3]) > 120.0:
+                                continue
+                            w_any = bool(is_wasb_ens and s_idx in (0, 1))
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, True, False, w_any))
             for l_idx, (src_list, bonus) in enumerate(loose_lists):
                 if fi < len(src_list) and src_list[fi]:
                     for c in src_list[fi]:
                         if len(c) >= 3:
+                            if is_wasb_ens and l_idx in (2, 3) and len(c) > 3 and float(c[3]) > 120.0:
+                                continue
                             # In WASB ensemble raw docs, v1_l/v2_l (l_idx in 0,1) are WASB probability*100
                             w_loose_ok = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 24.0)
-                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, False, w_loose_ok))
+                            w_any = bool(is_wasb_ens and l_idx in (0, 1) and float(c[2]) >= 18.0)
+                            frame_cands.append((float(c[0]), float(c[1]), float(c[2]) + bonus, False, w_loose_ok, w_any))
             if not frame_cands:
                 continue
             best_c = None
-            for u_c, v_c, sc_c, is_st, is_wl in frame_cands:
+            for u_c, v_c, sc_c, is_st, is_wl, is_wa in frame_cands:
                 if not _point_in_court_2d(cam, u_c, v_c):
                     continue
                 if track_frames and _point_in_player_box(u_c, v_c, t_q, track_frames, track_t0, track_fps, pad_frac=0.16):
@@ -2714,9 +2735,9 @@ def refine_gaps_with_tracknet_raw(
                     continue
                 tot_sc = sc_c - 0.80 * best_d
                 if best_c is None or tot_sc > best_c[0]:
-                    best_c = (tot_sc, t_q, u_c, v_c, is_st, is_wl)
+                    best_c = (tot_sc, t_q, u_c, v_c, is_st, is_wl, is_wa)
             if best_c is not None:
-                dets.append((best_c[1], best_c[2], best_c[3], best_c[0], best_c[4], best_c[5]))
+                dets.append((best_c[1], best_c[2], best_c[3], best_c[0], best_c[4], best_c[5], best_c[6]))
 
         if len(dets) < min_pts_tn:
             continue
@@ -2738,9 +2759,13 @@ def refine_gaps_with_tracknet_raw(
             # Require >= 2 STRICT peaks OR >= 2 strong WASB loose peaks (>=0.24 prob) inside physics-anchored tube
             n_strict = sum(1 for item in r_seq if item[4])
             n_wasb_l = sum(1 for item in r_seq if item[5])
+            n_wasb_any = sum(1 for item in r_seq if item[6])
             if n_strict < 2 and n_wasb_l < 2:
                 continue
-            obs_r = [(tr, ur, vr) for tr, ur, vr, _, _, _ in r_seq]
+            # On WASB+TN ensembles, require >= 1 WASB detection in rescued gap chain (kills 0/0 TN-only AH114 c2 96.80)
+            if is_wasb_ens and n_wasb_any < 1:
+                continue
+            obs_r = [(tr, ur, vr) for tr, ur, vr, _, _, _, _ in r_seq]
             us_r = [o[1] for o in obs_r]
             vs_r = [o[2] for o in obs_r]
             min_trv_r = 24.0 if n_wasb_l >= 2 else 35.0

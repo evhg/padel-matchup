@@ -426,5 +426,17 @@ res_edge_arcs, _ = b3.refine_gaps_with_tracknet_raw(cam_true, ca_edge, wasb_edge
 check(len(res_edge_arcs) >= 1 and res_edge_arcs[0]['source'] == 'guided_tracknet',
       f'Pass-2A must rescue WASB loose >=24 peaks at edge of 2.0s gap: {res_edge_arcs}')
 
+# 31. SIM_VERSION=7 (AH114 regression): touching arcs with 6m depth step NEVER produce a sim_confident=True arc > 175 km/h!
+a_tch1 = b3._make_sim_arc(1.0, 1.50, (3.5, 6.0, 1.2), (5.5, 14.5, 1.4), 'observed')
+a_tch2 = b3._make_sim_arc(1.50, 2.0, (5.5, 8.5, 1.2), (3.0, 4.0, 1.1), 'observed')
+ca_tch, _, _ = b3.simulate_rally_3d(cam_true, [a_tch1, a_tch2], play_t0=1.0, play_t1=2.0, fps=60.0)
+bad_fast = [a for a in ca_tch if str(a.get('source') or '').startswith('sim_') and bool(a.get('sim_confident')) and float(a.get('speed_kmh') or 0.0) > b3.MAX_SPEED_KMH]
+check(len(bad_fast) == 0, f'NO sim_confident arc may ever exceed 175 km/h (AH114 25-arc seam bug): {bad_fast}')
+
+# 32. SIM_VERSION=7 (AH114 regression): WASB+TN ensemble Pass-2A rejects TN-only rescues with ZERO WASB support
+tn_only_edge = {'backend': 'wasb_tracknet_ensemble', 't0': 0.0, 'fps': 30.0, 'v1_s': [[] for _ in range(n_ef)], 'v1_l': [[] for _ in range(n_ef)], 'v3_s': w1_l_edge}
+res_tn_only, _ = b3.refine_gaps_with_tracknet_raw(cam_true, ca_edge, tn_only_edge, bt0=0.0, bfps=30.0)
+check(len(res_tn_only) == 0, f'WASB+TN ensemble Pass-2A must reject 0/0 WASB TN-only chain: {res_tn_only}')
+
 print(f'ok {CHECKS} checks')
 

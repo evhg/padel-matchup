@@ -659,6 +659,83 @@ def _run_wasb_2view_stream(
     }
 
 
+def filter_tracknet_blobs(cands_per_frame, max_area=120.0):
+    """Strip oversized TrackNetV1 clutter blobs (`area > max_area`, e.g. 172-846 px false pan targets in AH114). Pure."""
+    out = []
+    lim = float(max_area)
+    for fr in (cands_per_frame or []):
+        kept = []
+        for c in (fr or []):
+            area = float(c[3]) if len(c) > 3 else 0.0
+            if area <= lim:
+                kept.append(c)
+        out.append(kept)
+    return out
+
+
+def _merge_strict_with_loose(orig_s, orig_l, s_cut, merge_px=12.0):
+    """Preserve all original strict peaks `>= s_cut` and union any extra loose peaks `>= s_cut` (fixes AH114 subset bug). Pure."""
+    n = max(len(orig_s or []), len(orig_l or []))
+    out = []
+    for i in range(n):
+        fs = [c for c in ((orig_s[i] if i < len(orig_s or []) else []) or []) if float(c[2]) >= s_cut]
+        fl = [c for c in ((orig_l[i] if i < len(orig_l or []) else []) or []) if float(c[2]) >= s_cut]
+        merged = list(fs)
+        for cl in fl:
+            if not any(math.hypot(float(cl[0]) - float(cs[0]), float(cl[1]) - float(cs[1])) <= merge_px for cs in merged):
+                merged.append(cl)
+        out.append(merged)
+    return out
+
+
+def filter_flights_by_wasb_support(
+    flights,
+    w1_s,
+    w2_s,
+    w1_l,
+    w2_l,
+    match_px=28.0,
+    min_unconfirmed_len=12,
+):
+    """Drop short TrackNetV1-only false flights (`wasb_sup == 0` and `len < min_unconfirmed_len`) while preserving
+    every WASB-confirmed rally (including TN-strict + WASB-loose hits like AH114 c5 180.55) and long unbroken rallies. Pure."""
+    if not flights:
+        return []
+    n_f = max(len(w1_s or []), len(w2_s or []), len(w1_l or []), len(w2_l or []))
+    if n_f == 0:
+        return list(flights)
+    wasb_pts = [[] for _ in range(n_f)]
+    for lst in (w1_s, w2_s, w1_l, w2_l):
+        if not lst:
+            continue
+        for fi, fr in enumerate(lst):
+            if fi < n_f and fr:
+                for c in fr:
+                    if len(c) >= 2:
+                        wasb_pts[fi].append((float(c[0]), float(c[1])))
+
+    r_px = float(match_px)
+    kept = []
+    for fl in flights:
+        pts = fl.get('pts') or []
+        matched_wasb_frames = set()
+        for pt in pts:
+            fk = int(pt[0])
+            u, v = float(pt[1]), float(pt[2])
+            for df in (0, -1, 1):
+                fi = fk + df
+                if 0 <= fi < n_f and wasb_pts[fi]:
+                    if any(math.hypot(u - wx, v - wy) <= r_px for wx, wy in wasb_pts[fi]):
+                        matched_wasb_frames.add(fi)
+                        break
+        n_sup = len(matched_wasb_frames)
+        if n_sup >= 2 or (n_sup >= 1 and len(pts) >= 6) or len(pts) >= int(min_unconfirmed_len):
+            fl_c = dict(fl)
+            fl_c['wasb_sup'] = int(n_sup)
+            kept.append(fl_c)
+    return kept
+
+
 def track_clip_wasb(
     work_dir,
     clip_id,
@@ -700,11 +777,13 @@ def track_clip_wasb(
         dur = float(doc_r.get('dur') or max(0.5, float(t1) - float(t0)))
         s_cut = float(strict_thr) * 100.0
         l_cut = float(loose_thr) * 100.0
+        raw_v1_s = doc_r.get('v1_s') or []
+        raw_v2_s = doc_r.get('v2_s') or []
         w1_l = [[c for c in fr if float(c[2]) >= l_cut] for fr in (doc_r.get('v1_l') or [])]
         w2_l = [[c for c in fr if float(c[2]) >= l_cut] for fr in (doc_r.get('v2_l') or [])]
-        # Re-derive strict from loose when strict_thr is lowered below original 0.45 run
-        w1_s = [[c for c in fr if float(c[2]) >= s_cut] for fr in w1_l]
-        w2_s = [[c for c in fr if float(c[2]) >= s_cut] for fr in w2_l]
+        # Preserve all cached strict peaks >= s_cut AND union promoted loose peaks >= s_cut (AH114 fix!)
+        w1_s = _merge_strict_with_loose(raw_v1_s, w1_l, s_cut)
+        w2_s = _merge_strict_with_loose(raw_v2_s, w2_l, s_cut)
         stats = doc_r.get('stats') or {}
         src_w, src_h = int(doc_r.get('src_w', 3840)), int(doc_r.get('src_h', 2160))
         hires_flag, far_mag = bool(doc_r.get('hires', True)), float(doc_r.get('far_mag', 1.94))
@@ -753,6 +832,10 @@ def track_clip_wasb(
             try:
                 tn_doc = json.load(open(tn_raw_p))
                 t1_s, t2_s, t1_l, t2_l = align_raw_candidates_by_time(t0, eff_fps, n_frames, tn_doc)
+                t1_s = filter_tracknet_blobs(t1_s, max_area=120.0)
+                t2_s = filter_tracknet_blobs(t2_s, max_area=120.0)
+                t1_l = filter_tracknet_blobs(t1_l, max_area=120.0)
+                t2_l = filter_tracknet_blobs(t2_l, max_area=120.0)
                 tn_fused_used = True
             except Exception as exc:
                 print(f'ball_wasb {clip_id}: tracknet raw fuse skipped ({exc})', flush=True)
@@ -838,6 +921,8 @@ def track_clip_wasb(
             flights, frames_tr, float(t0), float(t0), fps=tr_fps, bfps=eff_fps,
             min_open_air_pts=3, min_open_air_travel=65.0,
         )
+    if tn_fused_used:
+        flights = filter_flights_by_wasb_support(flights, w1_s, w2_s, w1_l, w2_l, match_px=28.0, min_unconfirmed_len=12)
 
     path = np.full((n_frames, 3), np.nan, np.float32)
     for fl in sorted(flights, key=lambda f: f.get('own', 0)):

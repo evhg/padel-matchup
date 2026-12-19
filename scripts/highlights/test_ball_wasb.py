@@ -88,4 +88,26 @@ try:
 except ImportError:
     pass
 
+# 6. AH114 ensemble safeguards: oversized TN blob filter, strict+loose union, and WASB-support flight gate
+blobs = [[(729.0, 417.0, 81.2, 220.0, 0.0), (937.0, 286.0, 95.0, 24.0, 0.0)]]
+cleaned_blobs = ball_wasb.filter_tracknet_blobs(blobs, max_area=120.0)
+check(len(cleaned_blobs[0]) == 1 and abs(cleaned_blobs[0][0][0] - 937.0) < 1e-3, f'blob filter failed: {cleaned_blobs}')
+
+m_strict = ball_wasb._merge_strict_with_loose(
+    orig_s=[[(500.0, 300.0, 80.0, 6.0, 0.0)]],
+    orig_l=[[(800.0, 400.0, 42.0, 6.0, 0.0), (900.0, 400.0, 20.0, 6.0, 0.0)]],
+    s_cut=36.0,
+)
+check(len(m_strict[0]) == 2, f'strict+loose union must keep cached strict AND promoted loose >= 36: {m_strict}')
+
+fl_tn_false = {'pts': [[i, 720.0 + 10 * i, 410.0, 12.0, 80.0] for i in range(6)]}
+fl_tn_wasb_loose = {'pts': [[i, 980.0 + 10 * i, 260.0, 6.0, 95.0] for i in range(6)]}
+fl_tn_long = {'pts': [[i, 500.0 + 10 * i, 300.0, 6.0, 90.0] for i in range(13)]}
+w_empty = [[] for _ in range(20)]
+w_loose = [[] for _ in range(20)]
+w_loose[2] = [(1002.0, 262.0, 30.2, 5.0, 0.0)]  # AH114 c5 180.55 WASB loose confirmation
+kept_fl = ball_wasb.filter_flights_by_wasb_support([fl_tn_false, fl_tn_wasb_loose, fl_tn_long], w_empty, w_empty, w_loose, w_empty)
+check(len(kept_fl) == 2 and kept_fl[0]['wasb_sup'] == 1 and kept_fl[1]['wasb_sup'] == 0,
+      f'WASB support filter must drop short TN-only false flight and keep WASB-loose hit + long rally: {kept_fl}')
+
 print(f'ok {N} checks')
