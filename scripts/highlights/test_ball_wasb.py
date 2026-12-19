@@ -61,10 +61,14 @@ fused = ball_tracknet.fuse_multi_view_candidates([
 ], court=court)
 check(len(fused) == 1 and abs(fused[0][0] - 899.2) < 1e-3 and fused[0][2] > 86.0 * 1.35, f'ensemble fusion failed: {fused}')
 
-# 4. Security & safety invariants: weights_only=True only, no silent downloads
+# 4. Security & safety invariants: weights_only=True only, pinned SHA-256, no silent downloads, valid ball_tracknet refs
+import re
 with open(os.path.join(HERE, 'ball_wasb.py'), 'r', encoding='utf-8') as fh:
     src_w = fh.read()
 check('weights_only=False' not in src_w and 'weights_only=True' in src_w, 'weights_only=True required in ball_wasb.py')
+check(isinstance(ball_wasb.WASB_SHA256, str) and len(ball_wasb.WASB_SHA256) == 64, 'pinned 64-hex WASB_SHA256 required')
+for attr in sorted(set(re.findall(r'ball_tracknet\.([A-Za-z_][A-Za-z0-9_]*)', src_w))):
+    check(hasattr(ball_tracknet, attr), f'ball_wasb references missing ball_tracknet.{attr}')
 missing = False
 try:
     ball_wasb.ensure_wasb_weights('/tmp/nonexistent-ks-wasb-weights.pth.tar', allow_download=False)

@@ -42,6 +42,7 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 # Official MIT-licensed WASB-SBDT tennis checkpoint from nttcom/WASB-SBDT MODEL_ZOO.md
 WASB_GDRIVE_ID = '14AeyIOCQ2UaQmbZLNQJa1H_eSwxUXk7z'
+WASB_SHA256 = '9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb'
 WASB_DOWNLOAD_URLS = [
     f'https://drive.usercontent.google.com/download?id={WASB_GDRIVE_ID}&export=download&confirm=t',
     f'https://drive.google.com/uc?export=download&id={WASB_GDRIVE_ID}',
@@ -442,9 +443,11 @@ def build_wasb_hrnet():
 
 
 def ensure_wasb_weights(weights_path=DEFAULT_WEIGHTS, allow_download=False):
-    """Ensure MIT-licensed WASB tennis weights exist locally (opt-in download only)."""
+    """Ensure MIT-licensed WASB tennis weights exist locally and match pinned `WASB_SHA256` (opt-in download only)."""
     wp = os.path.expanduser(str(weights_path))
     if os.path.isfile(wp) and os.path.getsize(wp) > 1_000_000:
+        if not ball_tracknet.verify_sha256(wp, WASB_SHA256):
+            raise RuntimeError(f'WASB weights SHA-256 mismatch at {wp} (expected {WASB_SHA256})')
         return wp
     if not allow_download:
         raise FileNotFoundError(
@@ -465,14 +468,11 @@ def ensure_wasb_weights(weights_path=DEFAULT_WEIGHTS, allow_download=False):
                         break
                     out.write(chunk)
             if os.path.getsize(tmp) > 1_000_000:
-                # Verify it is not an HTML interstitial page
-                with open(tmp, 'rb') as fh:
-                    head = fh.read(32)
-                if not head.lstrip().startswith(b'<'):
-                    os.replace(tmp, wp)
-                    sha = hashlib.sha256(open(wp, 'rb').read()).hexdigest()
-                    print(f'ball_wasb: downloaded weights to {wp} ({os.path.getsize(wp):,} bytes, sha256={sha})', flush=True)
-                    return wp
+                if not ball_tracknet.verify_sha256(tmp, WASB_SHA256):
+                    raise RuntimeError(f'Downloaded WASB file failed SHA-256 check (expected {WASB_SHA256})')
+                os.replace(tmp, wp)
+                print(f'ball_wasb: verified weights at {wp} ({os.path.getsize(wp):,} bytes, sha256={WASB_SHA256})', flush=True)
+                return wp
         except Exception as exc:
             last_err = exc
     if os.path.exists(tmp):
@@ -892,7 +892,7 @@ def main(argv=None):
     model, device = None, 'relink'
     if not args.relink_only:
         wp = ensure_wasb_weights(args.weights, allow_download=bool(args.download_weights))
-        device = ball_tracknet.select_device()
+        device = ball_tracknet._select_device()
         model = load_wasb_model(wp, device)
 
     results = {}
