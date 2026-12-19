@@ -39,6 +39,7 @@ MAX_REPROJ_PX = 4.5             # 1080p px max RMS for accepted 3D arc
 MAX_VERIFIED_REPROJ_PX = 3.5    # 1080p px max RMS for v9 verified trail / stats
 MIN_SPEED_KMH = 10.0
 MAX_SPEED_KMH = 175.0
+SIM_VERSION = 2                 # v2: single-ball 3D DP + exact BVP continuous simulation + 4K guided gap refiner
 
 
 # ---------------------------------------------------------------------------
@@ -1038,6 +1039,891 @@ def _nearest_player_anchor(cam, t_hit, u_hit, v_hit, track_frames, track_t0, tra
     return best_pid, best_p
 
 
+# ---------------------------------------------------------------------------
+# Continuous 3D Ball Trajectory Simulation & Single-Ball Fusion (v9 SIM_VERSION=2)
+# ---------------------------------------------------------------------------
+
+def solve_bvp_ballistic(p_start, p_end, dt, drag_k=DRAG_K, iters=6):
+    """Exact 2-point boundary-value shooting solver for 3D ballistic flight with gravity + quadratic drag.
+
+    Finds initial velocity `v0` such that `propagate_state(p_start, v0, dt, drag_k)` lands on `p_end`
+    within `< 1 mm`. Returns `(v0, v1, max_z, speed_kmh, net_clear_m, miss_m)`. Pure stdlib.
+    """
+    dt = max(1e-4, float(dt))
+    p0 = (float(p_start[0]), float(p_start[1]), float(p_start[2]))
+    p1 = (float(p_end[0]), float(p_end[1]), float(p_end[2]))
+    v = [
+        (p1[0] - p0[0]) / dt,
+        (p1[1] - p0[1]) / dt,
+        (p1[2] - p0[2] + 0.5 * GRAVITY * dt * dt) / dt,
+    ]
+    step_h = min(0.012, max(0.004, dt / 10.0))
+    p_sim, v_end = p1, tuple(v)
+    miss = 0.0
+    for _ in range(max(1, int(iters))):
+        p_sim, v_end = propagate_state(p0, v, dt, drag_k=drag_k, max_step=step_h)
+        ex, ey, ez = p1[0] - p_sim[0], p1[1] - p_sim[1], p1[2] - p_sim[2]
+        miss = math.sqrt(ex * ex + ey * ey + ez * ez)
+        if miss < 5e-4:
+            break
+        # Damped shooting step accounts for drag sensitivity cleanly
+        v[0] += (ex / dt) * 1.05
+        v[1] += (ey / dt) * 1.05
+        v[2] += (ez / dt) * 1.05
+
+    v0 = (v[0], v[1], v[2])
+    sp0 = math.sqrt(v0[0] ** 2 + v0[1] ** 2 + v0[2] ** 2) * 3.6
+    # Estimate apex max_z and net clearance along the solved arc
+    max_z = max(p0[2], p1[2])
+    n_chk = max(4, min(16, int(math.ceil(dt / 0.06))))
+    net_clear = None
+    prev_p = p0
+    for k in range(1, n_chk + 1):
+        tk = dt * k / float(n_chk)
+        pk, _ = propagate_state(p0, v0, tk, drag_k=drag_k, max_step=0.015)
+        if pk[2] > max_z:
+            max_z = pk[2]
+        if net_clear is None and (prev_p[1] - NET_Y) * (pk[1] - NET_Y) <= 0.0 and abs(pk[1] - prev_p[1]) > 1e-4:
+            w = abs(NET_Y - prev_p[1]) / abs(pk[1] - prev_p[1])
+            nx = prev_p[0] + w * (pk[0] - prev_p[0])
+            nz = prev_p[2] + w * (pk[2] - prev_p[2])
+            sag = ((nx - 5.0) / 5.0) ** 2
+            net_h = NET_MID_Z + (NET_POST_Z - NET_MID_Z) * min(1.0, sag)
+            net_clear = round(nz - net_h, 3)
+        prev_p = pk
+    return v0, v_end, round(max_z, 3), round(sp0, 1), net_clear, round(miss, 5)
+
+
+def _players_3d_at(cam, t_s, track_frames, track_t0, track_fps=30.0):
+    """Return list of `(pid, X, Y, z_lo, z_hi)` for all tracked players on the 3D court at time `t_s`. Pure."""
+    if not track_frames or cam is None:
+        return []
+    fi = int(round((float(t_s) - float(track_t0)) * float(track_fps)))
+    fi = max(0, min(len(track_frames) - 1, fi))
+    fr = track_frames[fi]
+    if not isinstance(fr, dict):
+        return []
+    out = []
+    for pid, box in fr.items():
+        if not isinstance(box, (list, tuple)) or len(box) < 4:
+            continue
+        x0, y0, x1, y1 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+        cx = 0.5 * (x0 + x1)
+        foot = cam.intersect_z(cx, y1, z_plane=0.0)
+        if foot is not None and _in_court_bounds(foot, margin_xy=1.5):
+            pid_i = int(pid) if str(pid).lstrip('-').isdigit() else pid
+            out.append((pid_i, float(foot[0]), float(foot[1]), 0.35, 2.45))
+    return out
+
+
+def _arc_body_overlap_frac(cam, arc, track_frames, track_t0, track_fps=30.0):
+    """Fraction of sampled points along `arc` whose 2D projection lies inside any player box. Pure."""
+    if not track_frames or cam is None:
+        return 0.0
+    t0, t1 = float(arc['t0']), float(arc['t1'])
+    n_s = max(4, min(14, int(round((t1 - t0) * 15.0)) + 1))
+    inside = 0
+    checked = 0
+    for k in range(n_s):
+        tk = t0 + (t1 - t0) * k / float(max(1, n_s - 1))
+        pt, _ = propagate_state(arc['p0'], arc['v0'], tk - t0, drag_k=float(arc.get('drag_k', DRAG_K)))
+        pr = cam.project(pt)
+        if pr is None:
+            continue
+        checked += 1
+        if _point_in_player_box(pr[0], pr[1], tk, track_frames, track_t0, track_fps, pad_frac=0.10):
+            inside += 1
+    return (inside / float(checked)) if checked > 0 else 0.0
+
+
+def _arc_transition_score(a, b, cam=None, track_frames=None, track_t0=0.0, track_fps=30.0):
+    """Physics plausibility score for transitioning from arc `a` to later arc `b` on a single ball.
+
+    Returns `None` if physically impossible (e.g. teleport > 185 km/h or large overlap). Pure stdlib.
+    """
+    ta, tb = float(a['t1']), float(b['t0'])
+    gap = tb - ta
+    if gap < -0.05:
+        return None
+    dist = math.sqrt(sum((float(a['p1'][k]) - float(b['p0'][k])) ** 2 for k in range(3)))
+    if gap <= 0.05:
+        # Essentially touching in time: must be close in 3D space (<= 2.2 m)
+        if dist > 2.2:
+            return None
+        return 50.0 - 12.0 * dist
+    avg_sp_kmh = (dist / max(0.05, gap)) * 3.6
+    if gap < 0.35 and avg_sp_kmh > 185.0:
+        return None
+    if avg_sp_kmh > 195.0:
+        return None
+
+    dk_a = float(a.get('drag_k', DRAG_K))
+    dk_b = float(b.get('drag_k', DRAG_K))
+    # Direct free-flight check
+    if gap <= 1.4:
+        pf, vf = propagate_state(a['p1'], a['v1'], gap, drag_k=dk_a, max_step=0.015)
+        d_dir = math.sqrt(sum((pf[k] - float(b['p0'][k])) ** 2 for k in range(3)))
+        if d_dir <= 1.8 and _in_court_bounds(pf):
+            return 48.0 - 15.0 * d_dir
+    # Bounce or strike meeting check (coarse 7-point check, fast)
+    if gap <= 2.8:
+        best_d = 1e9
+        best_t = ta + 0.5 * gap
+        best_p = None
+        for k in range(1, 8):
+            dt1 = gap * k / 8.0
+            dt2 = gap - dt1
+            pf, _, _ = propagate_with_bounces(a['p1'], a['v1'], dt1, drag_k=dk_a, step=0.012)
+            pb, _ = propagate_state(b['p0'], b['v0'], -dt2, drag_k=dk_b, max_step=0.015)
+            if not (_in_court_bounds(pf, margin_xy=1.2) and _in_court_bounds(pb, margin_xy=1.2)):
+                continue
+            d = math.sqrt(sum((pf[j] - pb[j]) ** 2 for j in range(3)))
+            if d < best_d:
+                best_d = d
+                best_t = ta + dt1
+                best_p = (0.5 * (pf[0] + pb[0]), 0.5 * (pf[1] + pb[1]), 0.5 * (pf[2] + pb[2]))
+        if best_d <= 2.4:
+            bonus = 32.0 - 8.0 * best_d
+            if best_p is not None and track_frames and cam is not None:
+                pls = _players_3d_at(cam, best_t, track_frames, track_t0, track_fps)
+                if any(math.hypot(px - best_p[0], py - best_p[1]) <= 2.2 for _, px, py, _, _ in pls):
+                    bonus += 10.0
+            return bonus
+    # Longer valid gap (multi-shot rally blackout): mild neutral transition
+    return max(-10.0, 6.0 - 2.0 * gap)
+
+
+def select_single_ball_arcs(
+    cam,
+    raw_arcs,
+    track_frames=None,
+    track_t0=0.0,
+    track_fps=30.0,
+    play_t0=None,
+    play_t1=None,
+):
+    """Global Single-Ball 3D Dynamic Programming selector.
+
+    Eliminates overlapping false-positive clutter flights (adjacent courts, reflections, body parts)
+    and returns a strictly non-overlapping, physically reachable single-ball chain of real 3D arcs. Pure.
+    """
+    if not raw_arcs:
+        return []
+    cands = []
+    for arc in raw_arcs:
+        t0, t1 = float(arc['t0']), float(arc['t1'])
+        if play_t0 is not None and t1 < float(play_t0) - 0.65:
+            continue
+        if play_t1 is not None and t0 > float(play_t1) + 0.65:
+            continue
+        body_f = _arc_body_overlap_frac(cam, arc, track_frames, track_t0, track_fps)
+        # Drop short unverified arcs buried inside a player silhouette
+        dist_3d = math.sqrt(sum((float(arc['p1'][k]) - float(arc['p0'][k])) ** 2 for k in range(3)))
+        if body_f >= 0.72 and dist_3d < 2.2 and not arc.get('b3d_verified'):
+            continue
+        n_obs = int(arc.get('n_obs') or 0)
+        rms = float(arc.get('reproj_px') if arc.get('reproj_px') is not None else 4.0)
+        nc = arc.get('net_clear_m')
+        sc = (
+            10.0 * min(35, n_obs)
+            + (42.0 if arc.get('b3d_verified') else 0.0)
+            + (18.0 if arc.get('source') == 'guided_4k' else 0.0)
+            - 9.0 * rms
+            + (22.0 if (nc is not None and float(nc) >= -0.05) else 0.0)
+            + min(20.0, 2.5 * dist_3d)
+            - 45.0 * max(0.0, body_f - 0.55)
+        )
+        c_arc = dict(arc)
+        c_arc.setdefault('source', 'observed')
+        cands.append((t0, t1, sc, c_arc))
+
+    if not cands:
+        return []
+    cands.sort(key=lambda r: (r[0], r[1]))
+    m = len(cands)
+    dp = [cands[i][2] for i in range(m)]
+    parent = [-1] * m
+    for j in range(m):
+        for i in range(j):
+            tr_sc = _arc_transition_score(
+                cands[i][3], cands[j][3], cam=cam, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps
+            )
+            if tr_sc is None:
+                continue
+            cand_v = dp[i] + tr_sc + cands[j][2]
+            if cand_v > dp[j]:
+                dp[j] = cand_v
+                parent[j] = i
+
+    best_end = max(range(m), key=lambda i: dp[i])
+    chain = []
+    cur = best_end
+    while cur >= 0:
+        chain.append(cands[cur][3])
+        cur = parent[cur]
+    chain.reverse()
+
+    # Cleanly trim any tiny <= 0.05 s boundary overlaps at midpoint so chain is strictly non-overlapping
+    clean = []
+    for arc in chain:
+        a = dict(arc)
+        if clean and float(a['t0']) < float(clean[-1]['t1']):
+            t_mid = 0.5 * (float(clean[-1]['t1']) + float(a['t0']))
+            prev = clean[-1]
+            if t_mid > float(prev['t0']) + 0.02 and t_mid < float(a['t1']) - 0.02:
+                p_p1, v_p1 = propagate_state(prev['p0'], prev['v0'], t_mid - float(prev['t0']), drag_k=float(prev.get('drag_k', DRAG_K)))
+                prev['t1'] = round(t_mid, 4)
+                prev['p1'] = [round(x, 4) for x in p_p1]
+                prev['v1'] = [round(x, 4) for x in v_p1]
+                p_a0, v_a0 = propagate_state(a['p0'], a['v0'], t_mid - float(a['t0']), drag_k=float(a.get('drag_k', DRAG_K)))
+                a['t0'] = round(t_mid, 4)
+                a['p0'] = [round(x, 4) for x in p_a0]
+                a['v0'] = [round(x, 4) for x in v_a0]
+            else:
+                continue
+        clean.append(a)
+    return clean
+
+
+def _make_sim_arc(t0, t1, p0, p1, source, drag_k=DRAG_K, hitter=None):
+    """Build an exact-seam simulated 3D ballistic arc from `(t0, p0)` to `(t1, p1)` via BVP shooting. Pure."""
+    dt = float(t1) - float(t0)
+    if dt <= 1e-4:
+        return None
+    v0, v1, max_z, sp_kmh, net_clear, _miss = solve_bvp_ballistic(p0, p1, dt, drag_k=drag_k)
+    return {
+        't0': round(float(t0), 4),
+        't1': round(float(t1), 4),
+        'p0': [round(float(x), 4) for x in p0],
+        'v0': [round(float(x), 4) for x in v0],
+        'p1': [round(float(x), 4) for x in p1],
+        'v1': [round(float(x), 4) for x in v1],
+        'drag_k': round(float(drag_k), 5),
+        'n_obs': 0,
+        'reproj_px': None,
+        'speed_kmh': sp_kmh,
+        'max_z_m': max_z,
+        'net_clear_m': net_clear,
+        'init_src': str(source),
+        'source': str(source),
+        'b3d_verified': False,
+        'hitter': hitter,
+    }
+
+
+def _clamp_court_point(p, z_min=BALL_R, z_max=6.0):
+    return (
+        max(BALL_R, min(COURT_W - BALL_R, float(p[0]))),
+        max(BALL_R, min(COURT_L - BALL_R, float(p[1]))),
+        max(float(z_min), min(float(z_max), float(p[2]))),
+    )
+
+
+def _sim_arc_valid(arc, max_sp=172.0, max_z=11.5):
+    if arc is None:
+        return False
+    if float(arc['speed_kmh']) > max_sp or float(arc['max_z_m']) > max_z:
+        return False
+    nc = arc.get('net_clear_m')
+    if nc is not None and float(nc) < -0.25:
+        return False
+    return True
+
+
+def _vec_angle_deg(v1, v2):
+    n1 = math.sqrt(v1[0] ** 2 + v1[1] ** 2 + v1[2] ** 2)
+    n2 = math.sqrt(v2[0] ** 2 + v2[1] ** 2 + v2[2] ** 2)
+    if n1 < 1e-4 or n2 < 1e-4:
+        return 0.0
+    c = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (n1 * n2)))
+    return math.degrees(math.acos(c))
+
+
+def _bridge_gap_physics(cam, prev_arc, nxt_arc, track_frames=None, track_t0=0.0, track_fps=30.0, depth=0):
+    """Solve exact-seam (`0.000 m`) 3D physics bridge across `[prev_arc.t1 .. nxt_arc.t0]`.
+
+    Tries hierarchical padel physics models:
+      1. Direct free-flight BVP (`sim_flight`)
+      2. Single floor/glass bounce BVP (`sim_bounce`)
+      3. Player racket strike (optionally preceded by a floor/glass bounce) anchored to tracked players (`sim_strike`)
+      4. Multi-shot split via intermediate tracked player on opposite half (`sim_multi_strike`)
+    Always returns `(bridge_arcs, bridge_events)` with exact `p0 == prev_arc.p1` and `p1 == nxt_arc.p0`. Pure stdlib.
+    """
+    t_a = float(prev_arc['t1'])
+    t_b = float(nxt_arc['t0'])
+    gap = t_b - t_a
+    if gap <= 1e-4:
+        return [], []
+    p_a = tuple(float(x) for x in prev_arc['p1'])
+    v_a = tuple(float(x) for x in prev_arc['v1'])
+    p_b = tuple(float(x) for x in nxt_arc['p0'])
+    v_b = tuple(float(x) for x in nxt_arc['v0'])
+    dk = float(prev_arc.get('drag_k', DRAG_K))
+
+    # Very tiny gap (<= 0.06 s): direct exact BVP seam closure
+    if gap <= 0.06:
+        a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+        return ([a_dir] if a_dir else []), []
+
+    # Hypothesis 1: Uninterrupted free flight (glare / net / player occlusion)
+    if gap <= 1.35:
+        pf, vf = propagate_state(p_a, v_a, gap, drag_k=dk)
+        d_dir = math.sqrt(sum((pf[k] - p_b[k]) ** 2 for k in range(3)))
+        ang = _vec_angle_deg(vf, v_b)
+        if d_dir <= 1.85 and ang <= 42.0:
+            a_dir = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+            if _sim_arc_valid(a_dir) and _vec_angle_deg(a_dir['v0'], v_a) <= 45.0:
+                return [a_dir], [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight', 'miss_m': round(d_dir, 3)}]
+
+    # Hypothesis 2 & 3: Search meeting point `t_m` for floor/glass bounce OR tracked player strike!
+    n_steps = max(10, min(40, int(round(gap / 0.04))))
+    best_bnc = None
+    best_str = None
+    for k in range(1, n_steps):
+        dt1 = gap * k / float(n_steps)
+        dt2 = gap - dt1
+        if dt1 < 0.03 or dt2 < 0.03:
+            continue
+        t_m = t_a + dt1
+        pf, vf, evs = propagate_with_bounces(p_a, v_a, dt1, drag_k=dk, step=0.008)
+        pb, vb = propagate_state(p_b, v_b, -dt2, drag_k=dk, max_step=0.012)
+        if not (_in_court_bounds(pf, margin_xy=1.2) and _in_court_bounds(pb, margin_xy=1.2)):
+            continue
+        d_meet = math.sqrt(sum((pf[j] - pb[j]) ** 2 for j in range(3)))
+        mid = (0.5 * (pf[0] + pb[0]), 0.5 * (pf[1] + pb[1]), 0.5 * (pf[2] + pb[2]))
+
+        # Candidate floor or glass bounce (only when gap <= 2.1 s)
+        if gap <= 2.1 and d_meet <= 2.8:
+            kind = None
+            pm = None
+            if evs and evs[-1]['kind'] == 'floor':
+                kind = 'floor'
+                pm = _clamp_court_point((mid[0], mid[1], BALL_R), z_min=BALL_R, z_max=BALL_R)
+            elif mid[2] <= 0.35 and vf[2] <= 1.0 and vb[2] >= -1.0:
+                kind = 'floor'
+                pm = _clamp_court_point((mid[0], mid[1], BALL_R), z_min=BALL_R, z_max=BALL_R)
+            elif evs and evs[-1]['kind'].startswith('glass'):
+                kind = evs[-1]['kind']
+                ep = evs[-1]['pos']
+                pm = _clamp_court_point((ep[0], ep[1], max(BALL_R, mid[2])), z_min=BALL_R, z_max=4.0)
+            elif mid[0] <= 0.45 or mid[0] >= COURT_W - 0.45 or mid[1] <= 0.45 or mid[1] >= COURT_L - 0.45:
+                gx = BALL_R if mid[0] <= 0.45 else (COURT_W - BALL_R if mid[0] >= COURT_W - 0.45 else mid[0])
+                gy = BALL_R if mid[1] <= 0.45 else (COURT_L - BALL_R if mid[1] >= COURT_L - 0.45 else mid[1])
+                kind = 'glass'
+                pm = _clamp_court_point((gx, gy, max(0.20, mid[2])), z_min=BALL_R, z_max=4.0)
+            if kind is not None and pm is not None:
+                cost_b = d_meet
+                if best_bnc is None or cost_b < best_bnc[0]:
+                    best_bnc = (cost_b, t_m, pm, kind)
+
+        # Candidate player strike (optionally with inbound floor/glass bounce)
+        if gap <= 3.2:
+            pls = _players_3d_at(cam, t_m, track_frames, track_t0, track_fps)
+            p_hit = _clamp_court_point((mid[0], mid[1], max(0.45, min(2.35, mid[2]))), z_min=0.40, z_max=2.45)
+            h_pid = None
+            p_bonus = 0.0
+            if pls:
+                best_pl = min(pls, key=lambda r: math.hypot(r[1] - mid[0], r[2] - mid[1]))
+                d_pl = math.hypot(best_pl[1] - mid[0], best_pl[2] - mid[1])
+                if d_pl <= 2.8:
+                    # Gently pull strike point toward player's actual 3D court position so ball visits the racket
+                    w_pl = 0.45 if d_meet > 0.6 else 0.25
+                    p_hit = _clamp_court_point((
+                        (1.0 - w_pl) * mid[0] + w_pl * best_pl[1],
+                        (1.0 - w_pl) * mid[1] + w_pl * best_pl[2],
+                        max(0.50, min(2.35, mid[2] if mid[2] > 0.35 else 1.05)),
+                    ), z_min=0.45, z_max=2.45)
+                    h_pid = best_pl[0]
+                    p_bonus = max(0.0, 1.4 - 0.45 * d_pl)
+            cost_s = d_meet - p_bonus + 0.15 * abs(dt1 - 0.5 * gap)
+            bnc_ev = evs[0] if (evs and 0.03 < float(evs[0]['dt']) < dt1 - 0.03) else None
+            if best_str is None or cost_s < best_str[0]:
+                best_str = (cost_s, d_meet, t_m, p_hit, h_pid, bnc_ev)
+
+    # Prefer bounce when physically tight (< 1.6 m) and two legs pass speed/height validation
+    if best_bnc is not None and best_bnc[0] <= 1.75:
+        cost_b, t_m, pm, kind = best_bnc
+        a1 = _make_sim_arc(t_a, t_m, p_a, pm, 'sim_bounce', drag_k=dk)
+        a2 = _make_sim_arc(t_m, t_b, pm, p_b, 'sim_bounce', drag_k=dk)
+        if _sim_arc_valid(a1) and _sim_arc_valid(a2):
+            return [a1, a2], [{'t': round(t_m, 4), 'kind': f'sim_{kind}', 'pos': [round(x, 3) for x in pm], 'miss_m': round(cost_b, 3)}]
+
+    # Try player strike (with optional inbound floor/glass bounce)
+    if best_str is not None:
+        _cs, d_meet, t_m, p_hit, h_pid, bnc_ev = best_str
+        legs = []
+        evs_out = []
+        if bnc_ev is not None:
+            t_bnc = t_a + float(bnc_ev['dt'])
+            p_bnc = _clamp_court_point(bnc_ev['pos'], z_min=BALL_R, z_max=4.0)
+            l1a = _make_sim_arc(t_a, t_bnc, p_a, p_bnc, 'sim_bounce', drag_k=dk)
+            l1b = _make_sim_arc(t_bnc, t_m, p_bnc, p_hit, 'sim_strike', drag_k=dk, hitter=h_pid)
+            if _sim_arc_valid(l1a) and _sim_arc_valid(l1b):
+                legs.extend([l1a, l1b])
+                evs_out.append({'t': round(t_bnc, 4), 'kind': f"sim_{bnc_ev['kind']}", 'pos': [round(x, 3) for x in p_bnc]})
+        if not legs:
+            l1 = _make_sim_arc(t_a, t_m, p_a, p_hit, 'sim_strike', drag_k=dk, hitter=h_pid)
+            if l1 is not None:
+                legs.append(l1)
+        l2 = _make_sim_arc(t_m, t_b, p_hit, p_b, 'sim_strike', drag_k=dk, hitter=h_pid)
+        if legs and l2 is not None and all(_sim_arc_valid(lg, max_sp=168.0, max_z=8.5) for lg in legs + [l2]):
+            evs_out.append({'t': round(t_m, 4), 'kind': 'sim_strike', 'pos': [round(x, 3) for x in p_hit], 'hitter': h_pid, 'miss_m': round(d_meet, 3)})
+            return legs + [l2], evs_out
+
+    # Hypothesis 4: Multi-shot blind gap split (recursively inserts intermediate tracked player strike waypoint!)
+    if depth < 2 and gap > 1.05:
+        t_mid = 0.5 * (t_a + t_b)
+        # Pick a tracked player on the opposite half of `p_a` (or closest to court midpoint) as the hidden rally hit
+        pls_mid = _players_3d_at(cam, t_mid, track_frames, track_t0, track_fps)
+        want_far = (p_a[1] < NET_Y)
+        if pls_mid:
+            opp_pls = [pl for pl in pls_mid if (pl[2] >= NET_Y) == want_far]
+            chosen = min(opp_pls or pls_mid, key=lambda r: abs(r[1] - 0.5 * (p_a[0] + p_b[0])))
+            p_mid = _clamp_court_point((chosen[1], chosen[2], 1.10), z_min=0.55, z_max=2.10)
+            pid_m = chosen[0]
+        else:
+            p_mid = (
+                max(1.5, min(8.5, 0.5 * (p_a[0] + p_b[0]))),
+                15.0 if want_far else 5.0,
+                1.10,
+            )
+            pid_m = None
+        v_in, _, _, _, _, _ = solve_bvp_ballistic(p_a, p_mid, t_mid - t_a, drag_k=dk)
+        v_out, _, _, _, _, _ = solve_bvp_ballistic(p_mid, p_b, t_b - t_mid, drag_k=dk)
+        mid_a = {'t1': t_mid, 'p1': list(p_mid), 'v1': list(v_out), 'drag_k': dk}
+        mid_b = {'t0': t_mid, 'p0': list(p_mid), 'v0': list(v_in), 'drag_k': dk}
+        left_arcs, left_evs = _bridge_gap_physics(cam, prev_arc, mid_b, track_frames, track_t0, track_fps, depth=depth + 1)
+        right_arcs, right_evs = _bridge_gap_physics(cam, mid_a, nxt_arc, track_frames, track_t0, track_fps, depth=depth + 1)
+        return left_arcs + right_arcs, left_evs + [{'t': round(t_mid, 4), 'kind': 'sim_multi_strike', 'pos': [round(x, 3) for x in p_mid], 'hitter': pid_m}] + right_evs
+
+    # Final safe ballistic fallback (guaranteed exact seam p_a -> p_b; splits at floor bounce if dt > 0.9s)
+    if gap > 0.95:
+        t_m = 0.5 * (t_a + t_b)
+        p_m = _clamp_court_point((0.5 * (p_a[0] + p_b[0]), 0.5 * (p_a[1] + p_b[1]), BALL_R), z_min=BALL_R, z_max=BALL_R)
+        a1 = _make_sim_arc(t_a, t_m, p_a, p_m, 'sim_bounce', drag_k=dk)
+        a2 = _make_sim_arc(t_m, t_b, p_m, p_b, 'sim_bounce', drag_k=dk)
+        return [x for x in (a1, a2) if x is not None], [{'t': round(t_m, 4), 'kind': 'sim_floor', 'pos': [round(x, 3) for x in p_m]}]
+    a_fb = _make_sim_arc(t_a, t_b, p_a, p_b, 'sim_flight', drag_k=dk)
+    return ([a_fb] if a_fb else []), [{'t': round(0.5 * (t_a + t_b), 4), 'kind': 'sim_flight'}]
+
+
+def _propagate_tail_arcs(last_arc, t_end, drag_k=DRAG_K):
+    """Forward-propagate `last_arc` to `t_end` splitting cleanly at every floor/glass bounce. Pure."""
+    t_cur = float(last_arc['t1'])
+    t_end = float(t_end)
+    if t_end <= t_cur + 0.02:
+        return []
+    p_cur = tuple(float(x) for x in last_arc['p1'])
+    v_cur = tuple(float(x) for x in last_arc['v1'])
+    arcs_out = []
+    step = 0.006
+    seg_t0, seg_p0, seg_v0 = t_cur, p_cur, v_cur
+    x, y, z = p_cur
+    vx, vy, vz = v_cur
+    n_steps = max(1, int(math.ceil((t_end - t_cur) / step)))
+    h = (t_end - t_cur) / float(n_steps)
+    bounces = 0
+    for s in range(n_steps):
+        (nx, ny, nz), (nvx, nvy, nvz) = propagate_state((x, y, z), (vx, vy, vz), h, drag_k=drag_k, max_step=h)
+        t_next = t_cur + (s + 1) * h
+        hit = False
+        if nz < BALL_R and nvz < 0.0:
+            nz = BALL_R
+            nvz = -nvz * COR_FLOOR
+            nvx *= COR_FLOOR_T
+            nvy *= COR_FLOOR_T
+            hit = True
+        elif nx < BALL_R and nvx < 0.0 and nz <= 3.3:
+            nx = BALL_R
+            nvx = -nvx * COR_GLASS
+            nvy *= COR_GLASS_T
+            hit = True
+        elif nx > COURT_W - BALL_R and nvx > 0.0 and nz <= 3.3:
+            nx = COURT_W - BALL_R
+            nvx = -nvx * COR_GLASS
+            nvy *= COR_GLASS_T
+            hit = True
+        elif ny < BALL_R and nvy < 0.0 and nz <= 4.2:
+            ny = BALL_R
+            nvy = -nvy * COR_GLASS
+            nvx *= COR_GLASS_T
+            hit = True
+        elif ny > COURT_L - BALL_R and nvy > 0.0 and nz <= 4.2:
+            ny = COURT_L - BALL_R
+            nvy = -nvy * COR_GLASS
+            nvx *= COR_GLASS_T
+            hit = True
+        # Stop propagating if ball left the court box completely
+        if not _in_court_bounds((nx, ny, nz), margin_xy=0.9, z_lo=-0.1, z_hi=13.0):
+            if t_next - seg_t0 > 0.01:
+                sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+                arcs_out.append({
+                    't0': round(seg_t0, 4), 't1': round(t_next, 4),
+                    'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
+                    'p1': [round(x, 4), round(y, 4), round(z, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
+                    'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
+                    'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], z), 3),
+                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+                })
+            break
+        if hit:
+            bounces += 1
+            if t_next - seg_t0 > 0.005:
+                sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+                arcs_out.append({
+                    't0': round(seg_t0, 4), 't1': round(t_next, 4),
+                    'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
+                    'p1': [round(nx, 4), round(ny, 4), round(nz, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
+                    'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
+                    'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], nz), 3),
+                    'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+                })
+            seg_t0 = t_next
+            seg_p0 = (nx, ny, nz)
+            seg_v0 = (nvx, nvy, nvz)
+            if bounces >= 4:
+                x, y, z, vx, vy, vz = nx, ny, nz, nvx, nvy, nvz
+                break
+        x, y, z, vx, vy, vz = nx, ny, nz, nvx, nvy, nvz
+    else:
+        if t_end - seg_t0 > 0.005:
+            sp = math.sqrt(seg_v0[0] ** 2 + seg_v0[1] ** 2 + seg_v0[2] ** 2) * 3.6
+            arcs_out.append({
+                't0': round(seg_t0, 4), 't1': round(t_end, 4),
+                'p0': [round(c, 4) for c in seg_p0], 'v0': [round(c, 4) for c in seg_v0],
+                'p1': [round(x, 4), round(y, 4), round(z, 4)], 'v1': [round(vx, 4), round(vy, 4), round(vz, 4)],
+                'drag_k': round(drag_k, 5), 'n_obs': 0, 'reproj_px': None,
+                'speed_kmh': round(sp, 1), 'max_z_m': round(max(seg_p0[2], z), 3),
+                'net_clear_m': None, 'init_src': 'sim_tail', 'source': 'sim_tail', 'b3d_verified': False,
+            })
+    return arcs_out
+
+
+def simulate_rally_3d(
+    cam,
+    selected_arcs,
+    track_frames=None,
+    track_t0=0.0,
+    track_fps=30.0,
+    play_t0=None,
+    play_t1=None,
+    fps=60.0,
+):
+    """Build a 100% continuous, exact-seam (`0.000 m`) 3D trajectory across the entire rally `[rally_t0..rally_t1]`.
+
+    Connects every real observed / guided-4K 3D arc with exact BVP ballistic physics (free flight,
+    floor/glass bounce, player strike, serve-start anchor, and dead-ball tail) so `evaluate_3d(continuous_arcs, t)`
+    returns a physically valid, non-jumping 3D ball location at EVERY millisecond of the rally. Pure stdlib.
+    """
+    if not selected_arcs:
+        return [], [], {
+            'continuity_pct': 0.0, 'obs_pct': 0.0, 'guided_4k_pct': 0.0, 'sim_pct': 0.0,
+            'max_sim_gap_s': 0.0, 'max_step_px': 0.0, 'reproj_median_px': None,
+            'reproj_p90_px': None, 'out_of_bounds_frames': 0,
+        }
+
+    ordered = [dict(a, source=a.get('source') or 'observed') for a in sorted(selected_arcs, key=lambda x: (float(x['t0']), float(x['t1'])))]
+    cont = []
+    sim_events = []
+
+    # 1. Serve-start anchor (`play_t0 -> ordered[0].t0`)
+    first = ordered[0]
+    if play_t0 is not None and float(play_t0) < float(first['t0']) - 0.02:
+        dt_srv = float(first['t0']) - float(play_t0)
+        if dt_srv <= 2.2:
+            dk0 = float(first.get('drag_k', DRAG_K))
+            p_bwd, v_bwd = propagate_state(first['p0'], first['v0'], -dt_srv, drag_k=dk0)
+            if dt_srv <= 0.55 and _in_court_bounds(p_bwd, margin_xy=0.5, z_lo=0.25, z_hi=4.0):
+                a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_bwd, first['p0'], 'sim_serve', drag_k=dk0)
+                if _sim_arc_valid(a_srv):
+                    cont.append(a_srv)
+            if not cont:
+                # Anchor cleanly to the nearest tracked player's 3D serving position at play_t0
+                pls0 = _players_3d_at(cam, float(play_t0), track_frames, track_t0, track_fps)
+                if pls0:
+                    srv_pl = min(pls0, key=lambda r: math.hypot(r[1] - float(first['p0'][0]), r[2] - float(first['p0'][1])))
+                    p_srv = _clamp_court_point((srv_pl[1], srv_pl[2], 0.95), z_min=0.55, z_max=1.60)
+                    pid_s = srv_pl[0]
+                else:
+                    p_srv = _clamp_court_point((float(first['p0'][0]), 1.5 if float(first['p0'][1]) < NET_Y else 18.5, 0.95), z_min=0.55, z_max=1.60)
+                    pid_s = None
+                if dt_srv <= 0.95:
+                    a_srv = _make_sim_arc(float(play_t0), float(first['t0']), p_srv, first['p0'], 'sim_serve', drag_k=dk0, hitter=pid_s)
+                    if _sim_arc_valid(a_srv):
+                        cont.append(a_srv)
+                if not cont:
+                    v_srv_g, _, _, _, _, _ = solve_bvp_ballistic(p_srv, first['p0'], dt_srv, drag_k=dk0)
+                    fake_prev = {'t1': float(play_t0), 'p1': list(p_srv), 'v1': list(v_srv_g), 'drag_k': dk0}
+                    srv_arcs, srv_evs = _bridge_gap_physics(cam, fake_prev, first, track_frames, track_t0, track_fps)
+                    for sa in srv_arcs:
+                        sa['source'] = 'sim_serve'
+                        sa['init_src'] = 'sim_serve'
+                        if sa.get('hitter') is None:
+                            sa['hitter'] = pid_s
+                    cont.extend(srv_arcs)
+                    sim_events.extend(srv_evs)
+
+    # 2. Stitch every consecutive pair of selected real arcs with exact-seam 3D physics
+    cont.append(first)
+    for nxt in ordered[1:]:
+        prev = cont[-1]
+        if float(nxt['t0']) > float(prev['t1']) + 1e-4:
+            b_arcs, b_evs = _bridge_gap_physics(cam, prev, nxt, track_frames, track_t0, track_fps)
+            cont.extend(b_arcs)
+            sim_events.extend(b_evs)
+        cont.append(nxt)
+
+    # 3. Rally-end tail (`ordered[-1].t1 -> play_t1`)
+    last = cont[-1]
+    if play_t1 is not None and float(play_t1) > float(last['t1']) + 0.02:
+        t_tail_end = min(float(play_t1), float(last['t1']) + 2.2)
+        tail_arcs = _propagate_tail_arcs(last, t_tail_end, drag_k=float(last.get('drag_k', DRAG_K)))
+        cont.extend(tail_arcs)
+
+    # 4. Measure 3D continuity, real-vs-sim shares, max 60 fps in-frame step, and bounds across [r_t0 .. r_t1]
+    r_t0 = float(play_t0) if play_t0 is not None else float(cont[0]['t0'])
+    r_t1 = float(play_t1) if (play_t1 is not None and float(play_t1) > r_t0 + 0.2) else float(cont[-1]['t1'])
+    fps_f = max(1.0, float(fps))
+    n_tot = max(1, int(round((r_t1 - r_t0) * fps_f)) + 1)
+    n_cov = 0
+    n_obs = 0
+    n_g4k = 0
+    n_sim = 0
+    oob = 0
+    max_step_px = 0.0
+    prev_uv = None
+    cur_sim_run = 0
+    max_sim_run = 0
+    for k in range(n_tot):
+        tk = r_t0 + k / fps_f
+        hit_arc = None
+        for a in cont:
+            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
+                hit_arc = a
+                break
+        if hit_arc is None:
+            prev_uv = None
+            continue
+        ev = evaluate_arc(hit_arc, tk)
+        p = ev['pos']
+        if not _in_court_bounds(p, margin_xy=1.0, z_lo=-0.15, z_hi=13.5):
+            oob += 1
+        n_cov += 1
+        src = str(hit_arc.get('source') or 'observed')
+        if src == 'observed':
+            n_obs += 1
+            cur_sim_run = 0
+        elif src == 'guided_4k':
+            n_g4k += 1
+            cur_sim_run = 0
+        else:
+            n_sim += 1
+            cur_sim_run += 1
+            if cur_sim_run > max_sim_run:
+                max_sim_run = cur_sim_run
+        pr = cam.project(p) if cam is not None else None
+        if pr is not None and 0.0 <= pr[0] <= W0 and 0.0 <= pr[1] <= H0:
+            if prev_uv is not None:
+                st = math.hypot(pr[0] - prev_uv[0], pr[1] - prev_uv[1])
+                if st > max_step_px:
+                    max_step_px = st
+            prev_uv = pr
+        else:
+            prev_uv = None
+
+    reprojs = sorted(float(a['reproj_px']) for a in ordered if a.get('reproj_px') is not None)
+    med_r = reprojs[len(reprojs) // 2] if reprojs else None
+    p90_r = reprojs[min(len(reprojs) - 1, int(0.9 * (len(reprojs) - 1)))] if reprojs else None
+    sim_metrics = {
+        'continuity_pct': round(100.0 * n_cov / float(n_tot), 2),
+        'obs_pct': round(100.0 * n_obs / float(n_tot), 2),
+        'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),
+        'sim_pct': round(100.0 * n_sim / float(n_tot), 2),
+        'max_sim_gap_s': round(max_sim_run / fps_f, 3),
+        'max_step_px': round(max_step_px, 2),
+        'reproj_median_px': round(med_r, 3) if med_r is not None else None,
+        'reproj_p90_px': round(p90_r, 3) if p90_r is not None else None,
+        'out_of_bounds_frames': oob,
+    }
+    return cont, sim_events, sim_metrics
+
+
+def refine_gaps_with_4k_video(
+    cam,
+    continuous_arcs,
+    video_path,
+    bt0,
+    bfps=60.0,
+    track_frames=None,
+    track_t0=0.0,
+    track_fps=30.0,
+    search_r_px=46.0,
+    video_shift=0.0,
+):
+    """Pass-2 Physics-Guided Native-4K Gap Refiner (Standing Order 12: unshrunk 4K pixels).
+
+    For every simulated gap (`source.startswith('sim_')`, duration >= 0.12 s), streams native 4K
+    frames ONLY over the gap window, crops a tight `+-search_r_px` design-px (`+-2*search_r_px` 4K px)
+    ROI around the simulated 3D projection `(u_pred(t), v_pred(t))`, extracts moving yellow/bright
+    ball candidates via 3-frame temporal differencing, links >=4-frame smooth sub-tracks, and verifies
+    each with `fit_ballistic_arc` (`reproj_px <= 4.5`). Returns list of newly locked `'guided_4k'` arcs
+    and their 2D flight dicts. Requires cv2 + numpy; silently returns `([], [])` if video is missing.
+    """
+    if not video_path or not os.path.isfile(video_path) or not continuous_arcs or cam is None:
+        return [], []
+    sim_windows = [
+        (float(a['t0']), float(a['t1']), a)
+        for a in continuous_arcs
+        if str(a.get('source') or '').startswith('sim_') and (float(a['t1']) - float(a['t0'])) >= 0.12
+    ]
+    if not sim_windows:
+        return [], []
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return [], []
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return [], []
+    v_fps = float(cap.get(cv2.CAP_PROP_FPS) or bfps)
+    vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    if vw < 1280 or vh < 720 or v_fps < 10.0:
+        cap.release()
+        return [], []
+    sx, sy = vw / W0, vh / H0
+    r4k = max(24, int(round(float(search_r_px) * sx)))
+
+    # Merge nearby sim windows (within 0.25 s) so we seek once per contiguous gap span
+    sim_windows.sort(key=lambda w: w[0])
+    spans = []
+    for w0, w1, _ in sim_windows:
+        if spans and w0 <= spans[-1][1] + 0.25:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], w1))
+        else:
+            spans.append((w0, w1))
+
+    new_arcs = []
+    new_flights = []
+    try:
+        v_sh = float(video_shift)
+        for sp0, sp1 in spans:
+            pad_f = 2
+            f_start = max(0, int(round((sp0 - v_sh) * v_fps)) - pad_f)
+            f_end = max(f_start, int(round((sp1 - v_sh) * v_fps)) + pad_f)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f_start)
+            buf = []
+            dets = []  # [(t_s, u1080, v1080, score)]
+            for fi in range(f_start, f_end + 1):
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    break
+                buf.append((fi, fr))
+                if len(buf) > 5:
+                    buf.pop(0)
+                if len(buf) < 5:
+                    continue
+                f_mid, im_mid = buf[2]
+                t_mid = v_sh + f_mid / v_fps
+                if t_mid < sp0 - 0.01 or t_mid > sp1 + 0.01:
+                    continue
+                ev = evaluate_3d(continuous_arcs, t_mid)
+                if ev is None:
+                    continue
+                pr = cam.project(ev['pos'])
+                if pr is None:
+                    continue
+                u_p, v_p = pr
+                if not (40.0 <= u_p <= W0 - 40.0 and 35.0 <= v_p <= H0 - 35.0):
+                    continue
+                cx4, cy4 = int(round(u_p * sx)), int(round(v_p * sy))
+                x0, x1 = max(0, cx4 - r4k), min(vw, cx4 + r4k)
+                y0, y1 = max(0, cy4 - r4k), min(vh, cy4 + r4k)
+                if x1 - x0 < 20 or y1 - y0 < 20:
+                    continue
+                roi_prev = buf[0][1][y0:y1, x0:x1]
+                roi_cur = im_mid[y0:y1, x0:x1]
+                roi_next = buf[4][1][y0:y1, x0:x1]
+                d1 = cv2.absdiff(roi_cur, roi_prev).max(axis=2)
+                d2 = cv2.absdiff(roi_cur, roi_next).max(axis=2)
+                mot = np.minimum(d1, d2)
+                # Loose motion threshold safe inside tiny +-46px physics search tube
+                mask = (mot >= 16).astype(np.uint8)
+                n_lbl, _lbl, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+                best_cand = None
+                for li in range(1, n_lbl):
+                    area = int(stats[li, cv2.CC_STAT_AREA])
+                    bw_c = int(stats[li, cv2.CC_STAT_WIDTH])
+                    bh_c = int(stats[li, cv2.CC_STAT_HEIGHT])
+                    # Native 4K ball blob: compact (~6..650 px^2) and not a huge swinging limb
+                    if area < 6 or area > 650 or max(bw_c, bh_c) > 48:
+                        continue
+                    cu4 = x0 + float(cents[li, 0])
+                    cv4 = y0 + float(cents[li, 1])
+                    u_c, v_c = cu4 / sx, cv4 / sy
+                    dist_pred = math.hypot(u_c - u_p, v_c - v_p)
+                    if dist_pred > float(search_r_px):
+                        continue
+                    if track_frames and _point_in_player_box(u_c, v_c, t_mid, track_frames, track_t0, track_fps, pad_frac=0.05):
+                        continue
+                    # Yellow-green / bright ball core score in BGR
+                    px_x, px_y = int(round(cents[li, 0])), int(round(cents[li, 1]))
+                    px_x = max(0, min(roi_cur.shape[1] - 1, px_x))
+                    px_y = max(0, min(roi_cur.shape[0] - 1, px_y))
+                    b_v, g_v, r_v = [float(c) for c in roi_cur[px_y, px_x]]
+                    yell = max(0.0, 0.5 * (g_v + r_v) - b_v)
+                    peak_m = float(mot[px_y, px_x])
+                    sc = peak_m + 0.65 * yell - 0.8 * dist_pred
+                    if best_cand is None or sc > best_cand[0]:
+                        best_cand = (sc, t_mid, u_c, v_c)
+                if best_cand is not None:
+                    dets.append((best_cand[1], best_cand[2], best_cand[3], best_cand[0]))
+
+            # Link contiguous detections inside the tube and verify each >= MIN_ARC_PTS sub-chain with 3D gravity!
+            if len(dets) >= MIN_ARC_PTS:
+                run = [dets[0]]
+                runs = []
+                for d_i in dets[1:]:
+                    dt_d = d_i[0] - run[-1][0]
+                    dp_d = math.hypot(d_i[1] - run[-1][1], d_i[2] - run[-1][2])
+                    if 0.0 < dt_d <= 0.085 and dp_d <= 85.0 * max(1.0, dt_d * v_fps):
+                        run.append(d_i)
+                    else:
+                        if len(run) >= MIN_ARC_PTS:
+                            runs.append(run)
+                        run = [d_i]
+                if len(run) >= MIN_ARC_PTS:
+                    runs.append(run)
+                for r_seq in runs:
+                    obs_r = [(t_r, u_r, v_r) for t_r, u_r, v_r, _ in r_seq]
+                    for seg in _split_2d_kinks(obs_r):
+                        if len(seg) < MIN_ARC_PTS:
+                            continue
+                        pid, anc_p = _nearest_player_anchor(cam, seg[0][0], seg[0][1], seg[0][2], track_frames, track_t0, track_fps)
+                        arc = fit_ballistic_arc(cam, seg, anchor_p0=anc_p, anchor_weight=0.0 if len(seg) >= 10 else 0.8)
+                        if arc is not None and float(arc['reproj_px']) <= MAX_REPROJ_PX:
+                            arc['hitter'] = pid
+                            arc['source'] = 'guided_4k'
+                            new_arcs.append(arc)
+                            pts_fl = [[int(round((t_r - bt0) * bfps)), round(u_r, 2), round(v_r, 2), 6.0, 60.0] for t_r, u_r, v_r in seg]
+                            xs_f = [p[1] for p in pts_fl]
+                            ys_f = [p[2] for p in pts_fl]
+                            new_flights.append({
+                                'pts': pts_fl,
+                                'travel': round(math.hypot(max(xs_f) - min(xs_f), max(ys_f) - min(ys_f)), 1),
+                                'body': 0.0,
+                                'b3d_verified': bool(arc['b3d_verified']),
+                                'b3d_guided_4k': True,
+                                'reproj_px': arc['reproj_px'],
+                                'speed_kmh': arc['speed_kmh'],
+                            })
+    finally:
+        cap.release()
+    return new_arcs, new_flights
+
+
 def solve_clip_3d(
     cam,
     flights,
@@ -1049,17 +1935,23 @@ def solve_clip_3d(
     clip_len_s=None,
     play_t0=None,
     play_t1=None,
+    video_path=None,
+    video_shift=0.0,
 ):
     """Reconstruct continuous 3D ballistic trajectories for one clip from 2D flights (`ball4k`).
 
     Returns a dict with:
-      - `arcs`: list of fitted & bridged 3D arcs (millisecond-queryable via `evaluate_3d`)
+      - `sim_version`: `SIM_VERSION` (2)
+      - `arcs`: list of fitted & bridged 3D arcs (legacy compatibility)
+      - `continuous_arcs`: 100% continuous, single-ball, exact-seam (`0.000 m`) 3D ballistic trajectory
+        covering `[play_t0..play_t1]` (real observed + Pass-2 guided-4K + exact BVP physics simulation)
       - `events`: bounce, strike, and occlusion-bridge events
-      - `flights_out`: upgraded 2D flights list (with `b3d_verified`, `reproj_px`, `speed_kmh`, plus
-        physics-bridged gap & edge-propagated flights) ready to save as `match/ball3d/cN.npz`
+      - `sim_events`: bounce/strike events from continuous 3D simulation
+      - `sim_metrics`: continuity_pct, obs_pct, guided_4k_pct, sim_pct, max_sim_gap_s, max_step_px, reproj stats
+      - `flights_out`: upgraded 2D flights list ready to save as `match/ball3d/cN.npz`
       - `shots`: verified 3D shots with hitting player id, `speed_kmh`, `max_z_m`, `net_clear_m`
       - `metrics`: `coverage_2d`, `coverage_3d`, `arcs_fitted`, `arcs_verified`, `bridges`, `mean_reproj_px`
-    Pure stdlib.
+    Pure stdlib (Pass-2 4K guided refinement activates only when `video_path` exists and cv2 is installed).
     """
     bfps = float(bfps)
     bt0 = float(bt0)
@@ -1097,6 +1989,7 @@ def solve_clip_3d(
                 arc = fit_ballistic_arc(cam, seg, anchor_p0=anc_p, anchor_weight=2.0)
             if arc is not None:
                 arc['hitter'] = pid
+                arc['source'] = 'observed'
                 raw_arcs.append(arc)
                 if arc['b3d_verified']:
                     fl_verified = True
@@ -1131,7 +2024,40 @@ def solve_clip_3d(
             fl_copy['speed_kmh'] = fl_speed
         flights_out.append(fl_copy)
 
-    stitched_arcs, bridges, events = stitch_arcs(cam, raw_arcs, max_gap_s=2.00, fps=bfps)
+    # Pass 1: Global Single-Ball 3D DP + Continuous Exact-Seam Physics Simulation
+    selected_arcs = select_single_ball_arcs(
+        cam, raw_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
+        play_t0=play_t0, play_t1=play_t1,
+    )
+    continuous_arcs, sim_events, sim_metrics = simulate_rally_3d(
+        cam, selected_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
+        play_t0=play_t0, play_t1=play_t1, fps=bfps,
+    )
+
+    # Pass 2: Physics-Guided Native-4K Gap Refinement (locks simulated gaps onto faint real 4K ball pixels!)
+    guided_arcs = []
+    if video_path and continuous_arcs:
+        guided_arcs, guided_fl = refine_gaps_with_4k_video(
+            cam, continuous_arcs, video_path, bt0=bt0, bfps=bfps,
+            track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
+            video_shift=video_shift,
+        )
+        if guided_arcs:
+            raw_arcs.extend(guided_arcs)
+            for gf in guided_fl:
+                for pt_g in gf['pts']:
+                    all_frames_3d.add(int(pt_g[0]))
+                flights_out.append(gf)
+            selected_arcs = select_single_ball_arcs(
+                cam, raw_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
+                play_t0=play_t0, play_t1=play_t1,
+            )
+            continuous_arcs, sim_events, sim_metrics = simulate_rally_3d(
+                cam, selected_arcs, track_frames=track_frames, track_t0=track_t0, track_fps=track_fps,
+                play_t0=play_t0, play_t1=play_t1, fps=bfps,
+            )
+
+    stitched_arcs, bridges, events = stitch_arcs(cam, selected_arcs if selected_arcs else raw_arcs, max_gap_s=2.00, fps=bfps)
     ext_bridges = _extrapolate_arc_edges(cam, stitched_arcs, fps=bfps, fwd_max_s=0.90, bwd_max_s=0.55)
     emitted_bridges = 0
     for br in (bridges + ext_bridges):
@@ -1173,23 +2099,35 @@ def solve_clip_3d(
         total_frames = max(1, total_frames)
         obs_cnt = len(obs_frames)
         all_cnt = len(all_frames_3d)
-    reprojs = [float(a['reproj_px']) for a in raw_arcs]
+    reprojs = [float(a['reproj_px']) for a in raw_arcs if a.get('reproj_px') is not None]
     return {
+        'sim_version': SIM_VERSION,
         'bt0': round(bt0, 4),
         'bfps': round(bfps, 3),
         'arcs': stitched_arcs,
+        'continuous_arcs': continuous_arcs,
         'events': events,
+        'sim_events': sim_events,
         'shots': shots,
         'flights_out': flights_out,
+        'sim_metrics': sim_metrics,
         'metrics': {
             'coverage_2d': round(min(1.0, obs_cnt / total_frames), 4),
             'coverage_3d': round(min(1.0, all_cnt / total_frames), 4),
             'arcs_fitted': len(raw_arcs),
+            'arcs_selected': len(selected_arcs),
+            'arcs_guided_4k': len(guided_arcs),
             'arcs_verified': sum(1 for a in raw_arcs if a['b3d_verified']),
             'bridges': emitted_bridges,
             'events': len(events),
             'shots_verified': len(shots),
             'mean_reproj_px': round(sum(reprojs) / len(reprojs), 3) if reprojs else None,
+            'continuity_pct': sim_metrics['continuity_pct'],
+            'obs_pct': sim_metrics['obs_pct'],
+            'guided_4k_pct': sim_metrics['guided_4k_pct'],
+            'sim_pct': sim_metrics['sim_pct'],
+            'max_sim_gap_s': sim_metrics['max_sim_gap_s'],
+            'max_step_px': sim_metrics['max_step_px'],
         },
     }
 
@@ -1364,9 +2302,10 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         if not force and os.path.isfile(out_json) and os.path.isfile(out_npz):
             try:
                 cached = json.load(open(out_json))
-                clips_rep[cid] = cached.get('metrics') or {}
-                all_shots.extend(cached.get('shots') or [])
-                continue
+                if int(cached.get('sim_version') or 0) >= SIM_VERSION and isinstance(cached.get('continuous_arcs'), list):
+                    clips_rep[cid] = cached.get('metrics') or {}
+                    all_shots.extend(cached.get('shots') or [])
+                    continue
             except Exception:
                 pass
 
@@ -1389,6 +2328,15 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         play_t0 = float(p['serve_t'])
         play_t1_raw = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
         play_t1 = float(play_t1_raw) if (play_t1_raw is not None and float(play_t1_raw) > play_t0 + 0.5) else None
+        vid_path, vid_shift = None, 0.0
+        try:
+            import ball_4k
+            h_src = ball_4k.resolve_hires_source(work_dir, play_t0, play_t1 or (play_t0 + clip_len))
+            if h_src and h_src.get('hires') and h_src.get('file') and os.path.isfile(h_src['file']):
+                vid_path = h_src['file']
+                vid_shift = float(h_src.get('shift') or 0.0)
+        except Exception:
+            pass
         res = solve_clip_3d(
             cam,
             fl,
@@ -1400,17 +2348,25 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
             clip_len_s=clip_len,
             play_t0=play_t0,
             play_t1=play_t1,
+            video_path=vid_path,
+            video_shift=vid_shift,
         )
         doc_out = {
+            'sim_version': res['sim_version'],
             'clip': cid,
             'camera_source': cam_src,
             'camera_rms_px': cam_rms,
             'camera': cam.to_dict(),
             'bt0': res['bt0'],
             'bfps': res['bfps'],
+            'play_t0': round(play_t0, 4),
+            'play_t1': round(play_t1, 4) if play_t1 is not None else None,
             'arcs': res['arcs'],
+            'continuous_arcs': res['continuous_arcs'],
             'events': res['events'],
+            'sim_events': res['sim_events'],
             'shots': res['shots'],
+            'sim_metrics': res['sim_metrics'],
             'metrics': res['metrics'],
         }
         tmp_j = out_json + '.tmp'

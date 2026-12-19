@@ -210,4 +210,55 @@ fl_body_u = {'pts': [[k, 790.0 + (k % 3) * 4.0, 480.0, 4, 30] for k in range(10,
 res_u = b3.solve_clip_3d(cam_true, [fl_body_u], bt0=0.0, bfps=60.0, track_frames=exp_u, track_t0=0.0, track_fps=30.0)
 check(len(res_u['flights_out']) == 0, f'false body flight inside unlabelled player must be dropped: {res_u["flights_out"]}')
 
+# 17. SIM_VERSION=2: solve_bvp_ballistic lands on target endpoint within < 2 mm under gravity + quadratic drag
+v0_bvp, v1_bvp, mz_bvp, sp_bvp, nc_bvp, miss_bvp = b3.solve_bvp_ballistic((2.5, 4.0, 1.2), (7.2, 16.5, 0.9), 0.72)
+p_chk, _ = b3.propagate_state((2.5, 4.0, 1.2), v0_bvp, 0.72)
+err_bvp = math.sqrt(sum((p_chk[i] - (7.2, 16.5, 0.9)[i]) ** 2 for i in range(3)))
+check(err_bvp < 0.002 and miss_bvp < 0.002 and nc_bvp is not None and nc_bvp > 0.2, f'BVP shooting error={err_bvp:.5f}m nc={nc_bvp}')
+
+# 18. SIM_VERSION=2: select_single_ball_arcs rejects overlapping false clutter flight and keeps the true single-ball chain
+def _mk_obs_fl(p0, v0, t0, dur_s, bt0=0.0, bfps=60.0):
+    pts = []
+    n_f = max(8, int(round(dur_s * bfps)))
+    for k in range(n_f):
+        dt = k / bfps
+        pt, _ = b3.propagate_state(p0, v0, dt)
+        pr = cam_true.project(pt)
+        if pr is not None:
+            pts.append([int(round((t0 + dt - bt0) * bfps)), pr[0], pr[1], 10.0, 80.0])
+    return {'pts': pts, 'travel': 300.0, 'body': 0.0}
+
+# Build a real 2-shot rally: Shot 1 (t=1.0..1.55) -> gap (1.55..2.05) -> Shot 2 return (t=2.05..2.65)
+# PLUS an overlapping false clutter flight on the opposite side of the court during t=1.15..1.45!
+fl_r1 = _mk_obs_fl((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), 1.0, 0.55)
+p_end1, v_end1 = b3.propagate_state((2.2, 3.0, 1.1), (4.5, 16.0, 5.2), 0.55)
+# Ball flies forward 0.25s to far player at t=1.80, player returns it, visible again at t=2.05
+p_hit_far, _ = b3.propagate_state(p_end1, v_end1, 0.25)
+v_ret = (-4.2, -14.5, 4.8)
+p_vis2, v_vis2 = b3.propagate_state((p_hit_far[0], p_hit_far[1], 1.1), v_ret, 0.25)
+fl_r2 = _mk_obs_fl(p_vis2, v_vis2, 2.05, 0.55)
+# False clutter flight overlapping Shot 1 at wrong side (short, fewer obs)
+fl_clutter = _mk_obs_fl((8.8, 17.5, 2.0), (-0.5, -1.5, 3.0), 1.18, 0.16)
+res_sim = b3.solve_clip_3d(
+    cam_true, [fl_r1, fl_clutter, fl_r2], bt0=0.0, bfps=60.0, play_t0=0.70, play_t1=2.95,
+)
+check(res_sim['sim_version'] == b3.SIM_VERSION and len(res_sim['continuous_arcs']) >= 3, f'sim_version/arcs: {res_sim["metrics"]}')
+# Verify single-ball exclusivity: selected observed arcs never overlap in time!
+obs_sel = [a for a in res_sim['continuous_arcs'] if a.get('source') == 'observed']
+check(len(obs_sel) == 2 and obs_sel[0]['t1'] <= obs_sel[1]['t0'] + 1e-3, f'overlapping clutter must be rejected: {obs_sel}')
+
+# 19. SIM_VERSION=2: continuous_arcs achieves >=99% continuity, <=5mm exact seams, and 0 out-of-bounds across [play_t0..play_t1]
+sm = res_sim['sim_metrics']
+ca = res_sim['continuous_arcs']
+max_seam = max(
+    math.sqrt(sum((ca[i + 1]['p0'][k] - ca[i]['p1'][k]) ** 2 for k in range(3)))
+    for i in range(len(ca) - 1)
+)
+check(sm['continuity_pct'] >= 99.0 and max_seam <= 0.005 and sm['out_of_bounds_frames'] == 0 and sm['max_step_px'] <= 100.0,
+      f'continuous 3D simulation must have >=99% continuity and <=5mm seams: sm={sm} max_seam={max_seam:.5f}')
+# Querying evaluate_3d mid-gap (t=1.80, inside simulated player-strike bridge) returns a valid in-court 3D ball!
+ev_gap = b3.evaluate_3d(ca, 1.80)
+check(ev_gap is not None and b3._in_court_bounds(ev_gap['pos']), f'evaluate_3d mid-gap must return valid 3D position: {ev_gap}')
+
 print(f'ok {CHECKS} checks')
+

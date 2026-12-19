@@ -394,14 +394,37 @@ elif seg['kind'] == 'clip':
             except OSError:
                 pass
     fire_fl = None
+    fire_b3d = None
+    fire_cam = None
+    fire_t0 = float(seg['serve_t']) if seg.get('serve_t') is not None else None
+    fire_t1 = float(seg['dead_t']) if seg.get('dead_t') is not None else None
+    fire_clip_y = (px(VY), px(VY) + px(VH)) if TALL else None
     if FIRE and seg.get('track'):
-        # the same flights as the tall follow (prefer_ball_path -> flights_of -> filter_body_flights), for wide too
         import tallfollow, fireball
-        nf_fire = int(np.ceil((t1 - t0) * FPS)) + 2
-        frames_fire = tallfollow.track_frames_with_unlabelled(tr, off, nf_fire, track_at_fn=track_at) if tr else []
-        fl_fire_raw, bt0_fire, bfps_fire = tallfollow.flights_of(tallfollow.prefer_ball_path(seg['track']))
-        fire_fl = tallfollow.filter_body_flights(fl_fire_raw, frames_fire, t0, bt0_fire, fps=FPS, bfps=bfps_fire) if fl_fire_raw else []
-        print(f'fire ball: {len(fire_fl)}/{len(fl_fire_raw)} flights')
+        tr_p = str(seg['track'])
+        b3d_jp = os.path.join(os.path.dirname(os.path.dirname(tr_p)), 'ball3d', os.path.splitext(os.path.basename(tr_p))[0] + '.json')
+        if os.path.isfile(b3d_jp):
+            try:
+                _b3d = json.load(open(b3d_jp))
+                if _b3d.get('continuous_arcs') and _b3d.get('camera'):
+                    fire_b3d = _b3d
+                    fire_cam = fireball._cam_from_b3d_doc(_b3d)
+                    _sm = _b3d.get('sim_metrics') or {}
+                    print(
+                        f"fire ball (3D continuous): {len(_b3d['continuous_arcs'])} arcs, "
+                        f"cont={_sm.get('continuity_pct')}% obs={_sm.get('obs_pct')}% "
+                        f"g4k={_sm.get('guided_4k_pct')}% sim={_sm.get('sim_pct')}%"
+                    )
+            except Exception:
+                fire_b3d = None
+                fire_cam = None
+        if fire_b3d is None or fire_cam is None:
+            # Fallback to 2D observed flights only when ball3d/<cid>.json is absent
+            nf_fire = int(np.ceil((t1 - t0) * FPS)) + 2
+            frames_fire = tallfollow.track_frames_with_unlabelled(tr, off, nf_fire, track_at_fn=track_at) if tr else []
+            fl_fire_raw, bt0_fire, bfps_fire = tallfollow.flights_of(tallfollow.prefer_ball_path(seg['track']))
+            fire_fl = tallfollow.filter_body_flights(fl_fire_raw, frames_fire, t0, bt0_fire, fps=FPS, bfps=bfps_fire) if fl_fire_raw else []
+            print(f'fire ball (2D fallback): {len(fire_fl)}/{len(fl_fire_raw)} flights')
     clip_dur = max(0.1, float(t1) - float(t0))
     audio_args = ['-ss', f'{t0:.3f}', '-t', f'{clip_dur:.3f}', '-i', video]
     fd_out = float(seg.get('fade_audio_out') or 0.0)
@@ -420,11 +443,21 @@ elif seg['kind'] == 'clip':
                 img = exposure.apply_graduated_nd(img, nd_params, net_y_frac=NET_Y_FRAC)
         if follow is not None: VX = int(round(follow[min(n, len(follow) - 1)]))
         fr = stage(img.copy()); s = n / FPS
-        if fire_fl:
+        if fire_b3d is not None and fire_cam is not None:
+            trail_f, st_f, dp_f = fireball.fire_trail_3d(fire_b3d, t, play_t0=fire_t0, play_t1=fire_t1, cam=fire_cam)
+            if trail_f:
+                fireball.draw_fireball(
+                    fr, [(a, *fire_px(u, v)) for a, u, v in trail_f],
+                    scale=FIRE_SCALE * dp_f, seed=fireball.seed_of(t), strength=st_f, clip_y=fire_clip_y,
+                )
+        elif fire_fl:
             boxes_f = list(frames_fire[min(n, len(frames_fire) - 1)].values()) if frames_fire else None
             trail_f, st_f, dp_f = fireball.fire_trail(fire_fl, t, bt0_fire, bfps_fire, boxes=boxes_f)
             if trail_f:
-                fireball.draw_fireball(fr, [(a, *fire_px(u, v)) for a, u, v in trail_f], scale=FIRE_SCALE * dp_f, seed=fireball.seed_of(t), strength=st_f)
+                fireball.draw_fireball(
+                    fr, [(a, *fire_px(u, v)) for a, u, v in trail_f],
+                    scale=FIRE_SCALE * dp_f, seed=fireball.seed_of(t), strength=st_f, clip_y=fire_clip_y,
+                )
         put(fr, bugimg, *BUG)
         if tr and s < tag_until + 0.5:
             a = min(ease((s - 0.3) / 0.4), ease((tag_until + 0.5 - s) / 0.5))
@@ -633,9 +666,23 @@ elif seg['kind'] == 'replay':
     r = src.w / W if src.hires else 1
     nd_rep = None
     b3d_mod = None
-    fire_rep = FIRE and bool(fl_trail)
+    fire_rep = FIRE and bool(fl_trail or seg.get('track'))
+    rep_b3d = None
+    rep_cam = None
     if fire_rep:
         import fireball
+        if seg.get('track'):
+            _tr_r = str(seg['track'])
+            _b3d_r = os.path.join(os.path.dirname(os.path.dirname(_tr_r)), 'ball3d', os.path.splitext(os.path.basename(_tr_r))[0] + '.json')
+            if os.path.isfile(_b3d_r):
+                try:
+                    _doc_r = json.load(open(_b3d_r))
+                    if _doc_r.get('continuous_arcs') and _doc_r.get('camera'):
+                        rep_b3d = _doc_r
+                        rep_cam = fireball._cam_from_b3d_doc(_doc_r)
+                except Exception:
+                    rep_b3d = None
+                    rep_cam = None
     if REPLAY_TRAIL and fl_trail and not fire_rep:
         import ball_3d as b3d_mod
     for m, pic in enumerate(slow):
@@ -659,9 +706,13 @@ elif seg['kind'] == 'replay':
                 trail_px = [(age, (u - x0) * sx_p, (v - y0) * sy_p) for age, u, v in raw_trail]
                 pic_fit = b3d_mod.draw_replay_trail(pic_fit, trail_px, scale=pic_fit.shape[1] / float(W))
         if fire_rep:
-            # the fire in place of the lime trail: only 3D-verified flights, never a bridge (fireball.fire_trail)
             t_cur = t0 + nf / FPS
-            trail_f, st_f, dp_f = fireball.fire_trail(fl_trail, t_cur, bt0_trail, bfps_trail, tail_s=0.18, verified_only=True)
+            if rep_b3d is not None and rep_cam is not None:
+                trail_f, st_f, dp_f = fireball.fire_trail_3d(rep_b3d, t_cur, tail_s=0.18, cam=rep_cam)
+            elif fl_trail:
+                trail_f, st_f, dp_f = fireball.fire_trail(fl_trail, t_cur, bt0_trail, bfps_trail, tail_s=0.18, verified_only=True)
+            else:
+                trail_f, st_f, dp_f = [], 0.0, 1.0
             if trail_f:
                 sx_p = pic_fit.shape[1] / float(cw)
                 sy_p = pic_fit.shape[0] / float(ch)

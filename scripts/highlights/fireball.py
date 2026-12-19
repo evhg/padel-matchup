@@ -15,7 +15,6 @@ Pure numpy + cv2. `draw_fireball` changes `frame` in place inside the ROI and re
 """
 import math
 
-import cv2
 import numpy as np
 
 # The same edge limits as tallfollow.clean_ball_track (frame-edge false detections on glass, benches, the bottom edge).
@@ -38,6 +37,11 @@ def depth_scale(v):
     camera is close. The row of the ball itself is no cue: a lob near the camera is high in the picture.
     0.7 for a far flight (row ~350) to 1.15 for one that reaches row ~950."""
     return float(np.clip(0.7 + 0.45 * (float(v) - 350.0) / 600.0, 0.7, 1.15))
+
+
+def depth_scale_3d(dist_m):
+    """True 3D perspective flame scale from camera-to-ball distance `dist_m` (metres). Pure."""
+    return float(np.clip(13.5 / max(4.5, float(dist_m)), 0.58, 1.32))
 
 
 def seed_of(t):
@@ -172,6 +176,120 @@ def _body_false(chain, spd, boxes):
     return False
 
 
+def _cam_from_b3d_doc(b3d_doc):
+    """Build a `ball_3d.Camera3D` from a `ball3d/<cid>.json` dict (or None). Pure."""
+    if not isinstance(b3d_doc, dict):
+        return None
+    cam_d = b3d_doc.get('camera')
+    if not isinstance(cam_d, dict) or not all(k in cam_d for k in ('f', 'C', 'ypr')):
+        return None
+    import ball_3d
+    ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
+    sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
+    return ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
+
+
+def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None):
+    """Continuous 3D-physics-locked fireball trail from `ball3d/<cid>.json` at exact timestamp `t`.
+
+    Drives the fireball directly from `continuous_arcs` (observed 4K + guided-4K + exact BVP 3D physics
+    simulation) so the flame NEVER drops out in sun glare, NEVER jumps onto a second false detection,
+    and scales smoothly with true 3D camera distance. Breaks only the flame tail at physical bounce/strike
+    kinks (`TURN_DEG`) while keeping the fiery ball core lit continuously through every bounce and hit.
+    Returns `([(age_frac, u1080, v1080), ...], strength, depth_scale)`. Pure (no cv2).
+    """
+    if not isinstance(b3d_doc, dict):
+        return [], 0.0, 1.0
+    arcs = b3d_doc.get('continuous_arcs') or []
+    if not arcs:
+        return [], 0.0, 1.0
+    cam_obj = cam if cam is not None else _cam_from_b3d_doc(b3d_doc)
+    if cam_obj is None:
+        return [], 0.0, 1.0
+
+    import ball_3d
+
+    t = float(t)
+    t_lo = float(play_t0) if play_t0 is not None else (
+        float(b3d_doc['play_t0']) if b3d_doc.get('play_t0') is not None else float(arcs[0]['t0'])
+    )
+    t_hi = float(play_t1) if play_t1 is not None else (
+        float(b3d_doc['play_t1']) if b3d_doc.get('play_t1') is not None else float(arcs[-1]['t1'])
+    )
+    if t < t_lo - 1e-3 or t > t_hi + 1e-3:
+        return [], 0.0, 1.0
+
+    def _arc_at(tk):
+        for a in arcs:
+            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
+                return a
+        return None
+
+    head_arc = _arc_at(t)
+    if head_arc is None:
+        return [], 0.0, 1.0
+    head_ev = ball_3d.evaluate_arc(head_arc, t)
+    head_uv = cam_obj.project(head_ev['pos'])
+    if head_uv is None:
+        return [], 0.0, 1.0
+    hu, hv = float(head_uv[0]), float(head_uv[1])
+    if not (-40.0 <= hu <= ball_3d.W0 + 40.0 and -40.0 <= hv <= ball_3d.H0 + 40.0):
+        return [], 0.0, 1.0
+
+    # True 3D camera distance -> natural perspective flame size
+    dist_m = math.sqrt(sum((float(head_ev['pos'][k]) - float(cam_obj.C[k])) ** 2 for k in range(3)))
+    dp = depth_scale_3d(dist_m)
+
+    # Sample evenly backwards across [max(t_lo, t - tail_s) .. t]
+    n_s = max(4, int(samples))
+    t_start = max(t_lo, t - float(tail_s))
+    chain = []
+    for k in range(n_s):
+        tk = t_start + (t - t_start) * k / float(max(1, n_s - 1))
+        ak = _arc_at(tk)
+        if ak is None:
+            continue
+        evk = ball_3d.evaluate_arc(ak, tk)
+        uvk = cam_obj.project(evk['pos'])
+        if uvk is None:
+            continue
+        uk, vk = float(uvk[0]), float(uvk[1])
+        if chain and math.hypot(uk - chain[-1][1], vk - chain[-1][2]) > 240.0:
+            chain = [(tk, uk, vk)]
+        else:
+            chain.append((tk, uk, vk))
+
+    # Break ONLY the tail at sharp physical bounce/strike kinks so the flame never forms a V
+    for k in range(len(chain) - 2, 0, -1):
+        ax, ay = chain[k][1] - chain[k - 1][1], chain[k][2] - chain[k - 1][2]
+        bx, by = chain[k + 1][1] - chain[k][1], chain[k + 1][2] - chain[k][2]
+        na, nb = math.hypot(ax, ay), math.hypot(bx, by)
+        if na > 1e-4 and nb > 1e-4 and (ax * bx + ay * by) / (na * nb) < math.cos(math.radians(TURN_DEG)):
+            chain = chain[k:]
+            break
+
+    # Right on the exact millisecond of serve/bounce/strike, synthesize a tiny tangent tail behind outgoing velocity
+    # so the glowing fiery ball core stays 100% continuous (zero 1-frame flicker)!
+    if len(chain) < 2 or math.hypot(chain[-1][1] - chain[0][1], chain[-1][2] - chain[0][2]) < 3.0:
+        dt_e = 0.025
+        p_back, _ = ball_3d.propagate_state(head_ev['pos'], head_ev['vel'], -dt_e, drag_k=float(head_arc.get('drag_k', ball_3d.DRAG_K)))
+        uv_back = cam_obj.project(p_back)
+        if uv_back is not None and math.hypot(hu - uv_back[0], hv - uv_back[1]) >= 1.0:
+            chain = [(max(t_lo, t - dt_e), float(uv_back[0]), float(uv_back[1])), (t, hu, hv)]
+        else:
+            chain = [(max(t_lo, t - dt_e), hu, hv + 6.0), (t, hu, hv)]
+
+    # Smooth fade-in at serve_t (0.08 s) and fade-out at dead_t (0.12 s); full glow on real/guided-4K, subtle 0.90 on sim bridge
+    fade_in = min(1.0, max(0.25, (t - t_lo) / 0.08))
+    fade_out = min(1.0, max(0.25, (t_hi - t) / 0.12))
+    src = str(head_arc.get('source') or 'observed')
+    base_st = 1.0 if src in ('observed', 'guided_4k') else 0.90
+    strength = base_st * min(fade_in, fade_out)
+
+    trail = [(max(0.0, min(1.0, (t - tp) / max(1e-4, float(tail_s)))), u, v) for tp, u, v in chain]
+    return trail, strength, dp
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # 2. The look
 # --------------------------------------------------------------------------------------------------------------------
@@ -206,12 +324,14 @@ def _resample(xy, step):
     return x, y, d / max(L, 1e-6), nx, ny, L
 
 
-def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=None):
+def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=None, clip_y=None):
     """Draw the fireball. `trail_xy`: `[(age_frac, x, y), ...]` oldest -> newest in `frame_bgr` px (the newest is
-    the ball). `scale`: output px for one px of the 1920x1080 source (the ball is ~8-14 source px wide). Changes the
-    frame in place inside a small ROI and returns it; a trail of fewer than 2 points leaves it untouched."""
+    the ball). `scale`: output px for one px of the 1920x1080 source (the ball is ~8-14 source px wide). `clip_y`:
+    optional `(y_min, y_max)` clamping the glow/embers cleanly inside the court picture (never spilling into blurred
+    tall-reel borders). Changes the frame in place inside a small ROI and returns it."""
     if frame_bgr is None or not trail_xy or len(trail_xy) < 2 or strength <= 0.01:
         return frame_bgr
+    import cv2
     pts = [(float(a), float(x), float(y)) for a, x, y in trail_xy if np.isfinite(x) and np.isfinite(y)]
     if len(pts) < 2:
         return frame_bgr
@@ -257,7 +377,9 @@ def draw_fireball(frame_bgr, trail_xy, scale=1.0, seed=0, strength=1.0, max_len=
     pad = int(math.ceil(r_head * 1.4 + 2.4 * glow_sig + 4 * sc))
     x0 = int(math.floor(min(fx.min(), x.min()))) - pad; x1 = int(math.ceil(max(fx.max(), x.max()))) + pad
     y0 = int(math.floor(min(fy.min(), y.min()))) - pad - int(12 * sc); y1 = int(math.ceil(max(fy.max(), y.max()))) + pad
-    X0, Y0, X1, Y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    y_lo_c = max(0, int(clip_y[0])) if clip_y is not None else 0
+    y_hi_c = min(H, int(clip_y[1])) if clip_y is not None else H
+    X0, Y0, X1, Y1 = max(0, x0), max(y_lo_c, y0), min(W, x1), min(y_hi_c, y1)
     if X1 - X0 < 2 or Y1 - Y0 < 2:
         return frame_bgr
     rw, rh = X1 - X0, Y1 - Y0

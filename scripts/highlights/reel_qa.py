@@ -1459,6 +1459,130 @@ def check_v9_deliverables(
     }
 
 
+def check_fireball_3d_track(
+    b3d_doc,
+    play_t0=None,
+    play_t1=None,
+    fps=60.0,
+    min_continuity_pct=98.0,
+    max_step_px=120.0,
+    max_seam_m=0.05,
+    max_reproj_median_px=4.5,
+):
+    """Verify continuous single-ball 3D trajectory accuracy & smoothness for FIRE_BALL=1 overlays.
+
+    Ensures the simulated + observed 3D trajectory has:
+      - >= 98% continuity across `[play_t0 .. play_t1]` (no on/off dropouts),
+      - <= 5 cm 3D seam error between consecutive arcs (no multi-flight jumps),
+      - <= 120 px per 60 fps frame max 2D screen step (no teleports),
+      - 0 out-of-court frames, and
+      - <= 4.5 px median reprojection error on observed/guided-4K arcs.
+    Pure stdlib.
+    """
+    failures = []
+    if not isinstance(b3d_doc, dict):
+        return {'ok': False, 'continuity_pct': 0.0, 'max_seam_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing ball3d clip json']}
+    arcs = b3d_doc.get('continuous_arcs') or []
+    cam_d = b3d_doc.get('camera')
+    if not arcs or not isinstance(cam_d, dict):
+        return {'ok': False, 'continuity_pct': 0.0, 'max_seam_m': 0.0, 'max_step_px': 0.0, 'failures': ['missing continuous_arcs or camera in ball3d json']}
+
+    import ball_3d
+    ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
+    sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
+    cam = ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
+
+    # 1. Exact seam continuity between every consecutive arc in continuous_arcs
+    max_seam = 0.0
+    max_t_gap = 0.0
+    for i in range(len(arcs) - 1):
+        a0, a1 = arcs[i], arcs[i + 1]
+        tg = abs(float(a1['t0']) - float(a0['t1']))
+        if tg > max_t_gap:
+            max_t_gap = tg
+        dm = math.sqrt(sum((float(a1['p0'][k]) - float(a0['p1'][k])) ** 2 for k in range(3)))
+        if dm > max_seam:
+            max_seam = dm
+    if max_seam > float(max_seam_m):
+        failures.append(f'3D arc seam jump {max_seam:.3f}m > {float(max_seam_m):.2f}m')
+    if max_t_gap > 0.02:
+        failures.append(f'3D arc time gap {max_t_gap:.3f}s > 0.02s')
+
+    # 2. Sample every 60 fps frame across [t_lo .. t_hi]
+    t_lo = float(play_t0) if play_t0 is not None else (
+        float(b3d_doc['play_t0']) if b3d_doc.get('play_t0') is not None else float(arcs[0]['t0'])
+    )
+    t_hi = float(play_t1) if play_t1 is not None else (
+        float(b3d_doc['play_t1']) if b3d_doc.get('play_t1') is not None else float(arcs[-1]['t1'])
+    )
+    fps_f = max(1.0, float(fps))
+    n_tot = max(1, int(round((t_hi - t_lo) * fps_f)) + 1)
+    n_cov = 0
+    n_obs = 0
+    n_g4k = 0
+    n_sim = 0
+    oob = 0
+    max_step = 0.0
+    prev_uv = None
+    for k in range(n_tot):
+        tk = t_lo + k / fps_f
+        ak = None
+        for a in arcs:
+            if float(a['t0']) - 1e-3 <= tk <= float(a['t1']) + 1e-3:
+                ak = a
+                break
+        if ak is None:
+            prev_uv = None
+            continue
+        ev = ball_3d.evaluate_arc(ak, tk)
+        p = ev['pos']
+        if not ball_3d._in_court_bounds(p, margin_xy=1.0, z_lo=-0.15, z_hi=13.5):
+            oob += 1
+        n_cov += 1
+        src = str(ak.get('source') or 'observed')
+        if src == 'observed':
+            n_obs += 1
+        elif src == 'guided_4k':
+            n_g4k += 1
+        else:
+            n_sim += 1
+        pr = cam.project(p)
+        if pr is not None and 0.0 <= pr[0] <= ball_3d.W0 and 0.0 <= pr[1] <= ball_3d.H0:
+            if prev_uv is not None:
+                st = math.hypot(pr[0] - prev_uv[0], pr[1] - prev_uv[1])
+                if st > max_step:
+                    max_step = st
+            prev_uv = pr
+        else:
+            prev_uv = None
+
+    cont_pct = 100.0 * n_cov / float(n_tot)
+    if cont_pct < float(min_continuity_pct):
+        failures.append(f'3D continuity {cont_pct:.1f}% < {float(min_continuity_pct):.1f}%')
+    if max_step > float(max_step_px):
+        failures.append(f'3D max 60fps step {max_step:.1f}px > {float(max_step_px):.0f}px (teleport)')
+    if oob > 0:
+        failures.append(f'3D trajectory leaves court bounds on {oob} frame(s)')
+
+    reprojs = sorted(float(a['reproj_px']) for a in arcs if a.get('reproj_px') is not None)
+    med_r = reprojs[len(reprojs) // 2] if reprojs else None
+    if med_r is not None and med_r > float(max_reproj_median_px):
+        failures.append(f'3D median reprojection {med_r:.2f}px > {float(max_reproj_median_px):.1f}px')
+
+    return {
+        'ok': not failures,
+        'continuity_pct': round(cont_pct, 2),
+        'obs_pct': round(100.0 * n_obs / float(n_tot), 2),
+        'guided_4k_pct': round(100.0 * n_g4k / float(n_tot), 2),
+        'sim_pct': round(100.0 * n_sim / float(n_tot), 2),
+        'max_seam_m': round(max_seam, 4),
+        'max_step_px': round(max_step, 2),
+        'reproj_median_px': round(med_r, 3) if med_r is not None else None,
+        'out_of_bounds_frames': oob,
+        'failures': failures,
+    }
+
+
 def _probe_stream(video_path):
     if not video_path or not os.path.isfile(video_path):
         return None
@@ -1932,6 +2056,34 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     for f in v9_res['failures']:
         all_failures.append(f)
 
+    # QA v2.3: Continuous 3D fireball trajectory check (active on sim_version>=2 ball3d or when FIRE_BALL=1)
+    fire_3d_rep = {}
+    fire_on = os.environ.get('FIRE_BALL') == '1'
+    if require_v9 or fire_on:
+        for p in ((pts_doc or {}).get('points') or []):
+            if not isinstance(p, dict) or 'id' not in p or p.get('serve_t') is None:
+                continue
+            cid = str(p['id'])
+            b3_p = os.path.join(match_dir, 'ball3d', f'{cid}.json')
+            if not os.path.isfile(b3_p):
+                if fire_on:
+                    all_failures.append(f'[{cid} 3d-fireball] missing ball3d/{cid}.json (run ball_3d SIM_VERSION=2 first)')
+                continue
+            try:
+                b3_d = json.load(open(b3_p))
+            except Exception:
+                continue
+            if int(b3_d.get('sim_version') or 0) >= 2 or fire_on:
+                p_t0 = float(p['serve_t'])
+                p_t1_raw = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
+                p_t1 = float(p_t1_raw) if (p_t1_raw is not None and float(p_t1_raw) > p_t0 + 0.5) else None
+                f3_res = check_fireball_3d_track(b3_d, play_t0=p_t0, play_t1=p_t1)
+                fire_3d_rep[cid] = f3_res
+                for f in f3_res['failures']:
+                    all_failures.append(f'[{cid} 3d-fireball] {f}')
+    if fire_3d_rep:
+        checks['fireball_3d'] = fire_3d_rep
+
     result = {
         'ok': len(all_failures) == 0,
         'failure_count': len(all_failures),
@@ -2269,6 +2421,33 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     for f in v9_res['failures']:
         all_failures.append(f)
 
+    fire_3d_rep = {}
+    fire_on = os.environ.get('FIRE_BALL') == '1'
+    if require_v9 or fire_on:
+        for p in ((pts_doc or {}).get('points') or []):
+            if not isinstance(p, dict) or 'id' not in p or p.get('serve_t') is None:
+                continue
+            cid = str(p['id'])
+            b3_p = os.path.join(match_dir, 'ball3d', f'{cid}.json')
+            if not os.path.isfile(b3_p):
+                if fire_on:
+                    all_failures.append(f'[{cid} 3d-fireball] missing ball3d/{cid}.json (run ball_3d SIM_VERSION=2 first)')
+                continue
+            try:
+                b3_d = json.load(open(b3_p))
+            except Exception:
+                continue
+            if int(b3_d.get('sim_version') or 0) >= 2 or fire_on:
+                p_t0 = float(p['serve_t'])
+                p_t1_raw = p.get('dead_t') if p.get('dead_t') is not None else p.get('last_t')
+                p_t1 = float(p_t1_raw) if (p_t1_raw is not None and float(p_t1_raw) > p_t0 + 0.5) else None
+                f3_res = check_fireball_3d_track(b3_d, play_t0=p_t0, play_t1=p_t1)
+                fire_3d_rep[cid] = f3_res
+                for f in f3_res['failures']:
+                    all_failures.append(f'[{cid} 3d-fireball] {f}')
+    if fire_3d_rep:
+        checks['fireball_3d'] = fire_3d_rep
+
     return {
         'ok': len(all_failures) == 0,
         'failure_count': len(all_failures),
@@ -2295,6 +2474,7 @@ def main(argv=None):
             'mean_coverage': res['checks'].get('mean_coverage'),
             'titles_scorebox': res['checks'].get('titles_scorebox'),
             'v9': res['checks'].get('v9'),
+            'fireball_3d': res['checks'].get('fireball_3d'),
             'trimmed_tails': res['checks'].get('trimmed_tails'),
             'extended_tails': res['checks'].get('extended_tails'),
             'title_fixes': res['checks'].get('title_fixes'),
