@@ -100,6 +100,7 @@ What a second match added, each as its own tool until `run_all.sh` takes it in:
   "who is who" unless two or more of the four are new. The gallery is a file of the work folder.
 - `label_clips.py`, `label_page.py`, `context_page.py`: clips and a page for the people who build the
   detector. Never for a player: the score is automatic.
+- `player_tracks.py`: the box, court place, name and state (seen, partly, unsure, out, gap) of each of the four players in a wide 4K rally clip, 15 times a second, with a `measure` against a truth set (tests: `test_player_tracks.py`).
 
 `match.json` has the venue, the date, the score, the four names, the two pairs and, when the players have
 them, `team_a` and `team_b`. Look at the two contact sheets of `ident.py` to give each of the four groups
