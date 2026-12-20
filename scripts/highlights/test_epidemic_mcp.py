@@ -4,6 +4,7 @@
 - a download once (the file and its record; the second call downloads nothing), an edit whose id changes between polls
 - the key from the environment or the file, and never in an error
 - tempo, bass share and drops of made-up tracks; an edit at another tempo is refused
+- ready(): the catalogue track by name from the folder (no call), else one download; a stretched edit and an unknown name refused
 Run: ~/kicksmash/venv/bin/python test_epidemic_mcp.py"""
 import json, os, sys, tempfile, unittest
 import numpy as np
@@ -145,6 +146,85 @@ class Files(unittest.TestCase):
 
     def test_es_name(self):
         self.assertEqual(E.es_name(URL), 'ES_The Wolf - Heyson.mp3'); self.assertIsNone(E.es_name('https://x/y.mp3'))
+
+
+class Ready(unittest.TestCase):
+    """ready(): a catalogue track by its short name as an edit of a length, from the folder or with one download."""
+    WOLF = '07bc4c0e-be75-4433-a1f7-c19fe9f21c0f'
+
+    def setUp(self): self.d = tempfile.mkdtemp(); self.fetched = []
+
+    def fetch(self, url, out):
+        self.fetched.append(url)
+        with open(out, 'wb') as fh: fh.write(b'x' * 5000)
+        return out
+
+    def measure(self, bpm_preview, bpm_file=None):
+        def m(path):
+            return (bpm_file if bpm_file is not None and 'preview-' not in os.path.basename(path) else bpm_preview), 0.05
+        return m
+
+    def job(self, dur_ms=241937):
+        poll = {'structuredContent': {'data': {'recordingEditJob': {'id': 'job1', 'status': 'COMPLETED', 'edits': [
+            {'id': 'e1', 'durationMs': dur_ms, 'fullMixPreviewUrl': 'https://p/e1.mp3', 'audioRegions': [{'startMs': 62000, 'endMs': 154900}]}]}}}}
+        link = 'https://cdn.example/e?response-content-disposition=attachment%3B%20filename%3D%22ES_The%20Wolf%20(Version%20e1)%20-%20fullmix_high_quality.mp3%22'
+        return client({'EditRecording': [{'structuredContent': {'data': {'recordingEdit': {'id': 'job1', 'status': 'PENDING'}}}}],
+                       'PollEditRecordingJob': [poll], 'DownloadRecordingEdit': [{'structuredContent': {'data': {'recordingEditDownload': {'url': link}}}}]})
+
+    def test_catalogue_has_the_four_tracks_and_no_link(self):
+        cat = E.catalogue()
+        self.assertEqual(sorted(cat), ['keep-going', 'mostly-cloudy', 'the-throne', 'the-wolf'])
+        for n, t in cat.items():
+            for k in ('track_id', 'title', 'artist', 'genres', 'bpm', 'measured_bpm', 'vocals', 'seconds', 'main_drop_s', 'bass120_pct',
+                      'source', 'date', 'preview', 'edit_regions'):
+                self.assertIn(k, t, (n, k))
+            self.assertEqual(t['vocals'], 'NO_VOCALS'); self.assertEqual(t['preview'], f'preview-{n}.m4a')
+            self.assertEqual(t['edit_regions'][0]['offsetMsInEdit'], 0)
+        with open(E.CATALOGUE) as fh: self.assertNotIn('http', fh.read())
+
+    def test_cache_hit_makes_no_call(self):
+        with open(os.path.join(self.d, 'kicksmash-music-the-wolf-edit-240.mp3'), 'wb') as fh: fh.write(b'x' * 5000)
+        E._wjson(os.path.join(self.d, 'kicksmash-music-the-wolf-edit-240.json'),
+                 {'file': 'kicksmash-music-the-wolf-edit-240.mp3', 'edit_of': self.WOLF, 'seconds': 241.94, 'measured_bpm': 124.008, 'first_beat_s': 0.056})
+        c, f, _ = self.job()
+        out, rec = E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(999), fetch=self.fetch)
+        self.assertTrue(out.endswith('kicksmash-music-the-wolf-edit-240.mp3')); self.assertEqual(rec['first_beat_s'], 0.056)
+        self.assertEqual(f.seen, []); self.assertEqual(self.fetched, [])
+        out2, _ = E.ready('the-wolf', 237, self.d, client=c, measure=self.measure(999), fetch=self.fetch)   # within 5 s
+        self.assertEqual(out2, out); self.assertEqual(f.seen, [])
+
+    def test_cache_miss_makes_one_download(self):
+        c, f, _ = self.job()
+        out, rec = E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0), fetch=self.fetch)
+        self.assertEqual(len(f.calls('EditRecording')), 1); self.assertEqual(len(f.calls('DownloadRecordingEdit')), 1)
+        self.assertEqual(self.fetched, ['https://p/e1.mp3', self.fetched[1]]); self.assertTrue(self.fetched[1].startswith('https://cdn.example/'))
+        inp = f.calls('EditRecording')[0]['params']['arguments']['input']
+        self.assertFalse(inp['forceDuration']); self.assertEqual(inp['requiredRegionsAtOffsets'][0]['offsetMsInEdit'], 0)
+        self.assertTrue(out.endswith('kicksmash-music-the-wolf-edit-240.mp3'))
+        disk = E._rjson(out[:-4] + '.json')
+        for k, v in (('name', 'the-wolf'), ('edit_of', self.WOLF), ('measured_bpm', 124.0), ('same_tempo', True), ('first_beat_s', 0.05),
+                     ('licence_source', "Epidemic Sound, owner's account"), ('artists', ['Heyson'])):
+            self.assertEqual(disk[k], v, k)
+        self.assertNotIn(KEY, json.dumps(disk))
+        n = len(f.seen)
+        E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(999), fetch=self.fetch)      # now a hit
+        self.assertEqual(len(f.seen), n); self.assertEqual(len(self.fetched), 2)
+
+    def test_stretched_edit_is_refused(self):
+        c, f, _ = self.job()          # the preview of the only edit measures 125.0 BPM: the track is 124.006
+        with self.assertRaises(E.Error) as cm: E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(125.0), fetch=self.fetch)
+        self.assertIn('nothing was downloaded', str(cm.exception)); self.assertEqual(f.calls('DownloadRecordingEdit'), [])
+        self.assertEqual(os.listdir(self.d), [])
+        c, f, _ = self.job()          # the preview passes, the downloaded file is stretched: kept aside, refused, not used again
+        with self.assertRaises(E.Error): E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0, bpm_file=125.0), fetch=self.fetch)
+        self.assertEqual(sorted(os.listdir(self.d)), ['kicksmash-music-the-wolf-edit-240-refused.json', 'kicksmash-music-the-wolf-edit-240-refused.mp3'])
+        self.assertIsNone(E.cached_edit(E.entry('the-wolf'), 240, self.d))
+
+    def test_unknown_name(self):
+        c, f, _ = self.job()
+        with self.assertRaises(E.Error) as cm: E.ready('bounce', 240, self.d, client=c, fetch=self.fetch)
+        self.assertIn("unknown music name 'bounce'", str(cm.exception)); self.assertIn('the-wolf', str(cm.exception))
+        self.assertEqual(f.seen, [])
 
 
 def clicks(bpm, seconds, sr=22050, t0=0.1, bass=None):

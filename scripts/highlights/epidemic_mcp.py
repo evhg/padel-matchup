@@ -6,6 +6,8 @@ usage: epidemic_mcp.py tools                                  the tools of the s
        epidemic_mcp.py search "<words>" [bpm_min bpm_max]     one line a track: id, title, artists, BPM, length
        epidemic_mcp.py get <recordingId> <name> <dir> [MP3|WAV]   <dir>/kicksmash-music-<name>.<ext> and its .json
        epidemic_mcp.py edit <recordingId> <seconds> <name> <dir> [MP3|WAV]   the first edit of a job to that length
+       epidemic_mcp.py ready <name> <seconds> <dir>          a catalogue track (music_catalogue.json) as a ready edit:
+                                                              from <dir> when it is there, else one edit download
 
 The server: POST https://www.epidemicsound.com/a/mcp-service/mcp, JSON-RPC 2.0 (initialize, notifications/initialized,
 tools/list, tools/call), `Authorization: Bearer <key>`; the answer is an event stream of `data: {...}` lines (or plain
@@ -17,7 +19,7 @@ A RETRY_LATER answer is waited out (the time the server names, at most RETRY_MAX
 Each fetched file has a record beside it (<file>.json): track id, title, artists, BPM, length, the licence source
 "Epidemic Sound, owner's account", the date, and for an edit the length asked and the id of the original.
 The record also carries the keys that epidemic.resolve_track reads (bpm, drop, may_publish)."""
-import json, os, re, sys, time, urllib.error, urllib.request
+import glob, json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 URL = 'https://www.epidemicsound.com/a/mcp-service/mcp'
@@ -359,6 +361,117 @@ def get_edit(client, facts, job_id, edit, name, folder, seconds_asked, force=Fal
     _wjson(base + '.json', rec); return out, rec
 
 
+# ---- the house music by name: music_catalogue.json (the four tracks the owner approved, 20 Dec 2026)
+CATALOGUE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'music_catalogue.json')
+LENGTH_TOL_S = 5.0       # an edit in the folder fits a wanted length when its real length is within +-5 s of it
+TEMPO_TOL_BPM = 0.05     # an edit keeps the tempo when it measures within 0.05 BPM of the track (same_tempo)
+
+
+def catalogue(path=CATALOGUE):
+    """The house music: short name -> entry (track id, title, artist, BPM, drops, preview file, edit regions)."""
+    return {t['name']: t for t in _rjson(path)['tracks']}
+
+
+def entry(name, path=CATALOGUE):
+    cat = catalogue(path)
+    if name not in cat: raise Error(f'unknown music name {name!r}: the catalogue {os.path.basename(path)} has {", ".join(sorted(cat))}')
+    return cat[name]
+
+
+def cached_edit(e, seconds, folder, tol=LENGTH_TOL_S):
+    """(file, record) of the edit of catalogue entry e in folder whose real length is nearest to `seconds` and within
+    tol, else None. A refused edit (record 'refused') does not count. Reads only the folder."""
+    best = None
+    for p in sorted(glob.glob(os.path.join(folder, 'kicksmash-music-*.json'))):
+        try: rec = _rjson(p)
+        except (OSError, ValueError): continue
+        if not isinstance(rec, dict) or rec.get('edit_of') != e['track_id'] or rec.get('refused'): continue
+        f = os.path.join(folder, rec.get('file') or '')
+        if not rec.get('file') or not os.path.isfile(f) or not isinstance(rec.get('seconds'), (int, float)): continue
+        d = abs(rec['seconds'] - seconds)
+        if d <= tol and (best is None or d < best[0]): best = (d, f, rec)
+    return best[1:] if best else None
+
+
+def ffmpeg_bin():
+    return os.environ.get('FFMPEG') or next((p for p in ('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',) if os.path.exists(p)), 'ffmpeg')
+
+
+def read_mono(path, sr=22050):
+    """An audio file -> (mono float32 samples, sr), decoded by ffmpeg (audio only: no video frames)."""
+    import numpy as np
+    r = subprocess.run([ffmpeg_bin(), '-v', 'error', '-nostdin', '-i', path, '-vn', '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-'],
+                       capture_output=True, check=True)
+    return np.frombuffer(r.stdout, np.float32), sr
+
+
+def measure_file(path):
+    """-> (BPM, first beat s) of an audio file (tempo())."""
+    x, sr = read_mono(path); return tempo(x, sr)
+
+
+def _free_base(folder, stem):
+    base = os.path.join(folder, f'kicksmash-music-{stem}'); i = 1
+    while any(os.path.exists(f'{base}{"" if i == 1 else f"-{i}"}.{x}') for x in ('mp3', 'wav', 'json')): i += 1
+    return f'{stem}{"" if i == 1 else f"-{i}"}'
+
+
+def ready(name, seconds, folder, client=None, cat_path=CATALOGUE, tol=LENGTH_TOL_S, measure=None, fetch=fetch_file):
+    """A ready music file for a reel: the catalogue track `name` as an edit of about `seconds` s -> (file, record).
+    1. An edit of the track in `folder` within tol of `seconds`: used as it is, with no call to the service.
+    2. Else one EditRecording job (forceDuration off, the catalogue's edit regions: the drop at the start; when the
+       service fails that job, one job with the drop region only). The free preview of each edit of the job is
+       measured; an edit whose tempo is not that of the track (TEMPO_TOL_BPM) or whose length is out of tol is refused.
+       The first edit that passes is downloaded (one download) and measured again: a stretched file is renamed
+       *-refused.* (kept: it was paid) and refused. The record beside the file gets the measured tempo and first beat.
+    The client (and so the key) is made only on a miss. measure(path) -> (bpm, t0) and fetch(url, out) are for tests."""
+    e = entry(name, cat_path)
+    hit = cached_edit(e, seconds, folder, tol)
+    if hit:
+        f, rec = hit
+        if rec.get('measured_bpm') is None:       # an older record: measure the file once (local, no service)
+            b, t0 = (measure or measure_file)(f); rec.update({'name': name, 'measured_bpm': b, 'first_beat_s': t0, 'start_beat': 0})
+            _wjson(f[:f.rfind('.')] + '.json', rec)
+        return f, rec
+    if not 0 < seconds <= EDIT_MAX_S: raise Error(f'an edit is 1 to {EDIT_MAX_S} s long, not {seconds}')
+    measure = measure or measure_file; want = e['measured_bpm']
+    c = client if client is not None else Client()
+    regions = [dict(r) for r in e.get('edit_regions') or []]
+    try: jid, eds = c.edit_job(e['track_id'], seconds, 'MP3', force=False, regions=regions or None)
+    except RetryLater: raise
+    except Error:
+        if len(regions) < 2: raise
+        jid, eds = c.edit_job(e['track_id'], seconds, 'MP3', force=False, regions=regions[:1])
+    seen, pick = [], None
+    with tempfile.TemporaryDirectory() as td:
+        for i, ed in enumerate(sorted(eds, key=lambda z: abs((z.get('durationMs') or 0) / 1000.0 - seconds))):
+            ms = ed.get('durationMs')
+            if not isinstance(ms, (int, float)) or abs(ms / 1000.0 - seconds) > tol:
+                seen.append({'edit_id': ed.get('id'), 'seconds': ms and ms / 1000.0, 'refused': 'length'}); continue
+            if not ed.get('fullMixPreviewUrl'): seen.append({'edit_id': ed.get('id'), 'refused': 'no preview'}); continue
+            b, _ = measure(fetch(ed['fullMixPreviewUrl'], os.path.join(td, f'preview-{i}.mp3')))
+            ok = same_tempo(b, want, TEMPO_TOL_BPM)
+            seen.append({'edit_id': ed.get('id'), 'seconds': round(ms / 1000.0, 2), 'preview_bpm': b, **({} if ok else {'refused': 'tempo'})})
+            if ok: pick = ed; break
+    if pick is None:
+        raise Error(f'{name}: no edit of {seconds} s keeps the tempo of the track ({want} BPM) and the length (+-{tol} s): '
+                    f'{json.dumps(seen)[:500]}; nothing was downloaded')
+    facts = {'id': e['track_id'], 'title': e['title'], 'artists': [a.strip() for a in e['artist'].split(',')], 'bpm': e['bpm'],
+             'genres': e.get('genres'), 'moods': e.get('moods')}
+    stem = _free_base(folder, f'{name}-edit-{int(round(seconds))}')
+    out, rec = get_edit(c, facts, jid, pick, stem, folder, seconds, fetch=fetch)
+    b, t0 = measure(out); base = out[:out.rfind('.')]
+    if not same_tempo(b, want, TEMPO_TOL_BPM):
+        ext = out[out.rfind('.'):]; os.replace(out, base + '-refused' + ext); os.remove(base + '.json')
+        rec.update({'file': os.path.basename(base + '-refused' + ext), 'refused': f'tempo {b} BPM, the track {want} BPM', 'name': name})
+        _wjson(base + '-refused.json', rec)
+        raise Error(f'{name}: the downloaded edit measures {b} BPM, the track {want} BPM: stretched, refused (kept as {os.path.basename(base)}-refused{ext})')
+    if t0 > 0.9 * 60 / b: t0 = 0.0           # the first beat a few ms before 0 (the drop at the very start)
+    rec.update({'name': name, 'measured_bpm': b, 'original_measured_bpm': want, 'same_tempo': True, 'first_beat_s': round(t0, 4),
+                'start_beat': 0, 'length_tolerance_s': tol, 'edit_checks': seen})
+    _wjson(base + '.json', rec); return out, rec
+
+
 # ---- measure a track (numpy only; x is mono float, sr its rate). The reel job uses these to check a track and an edit.
 def onsets(x, sr, hop=256, band=None):
     """Onset strength (positive spectral flux of the log magnitude) every `hop` samples; band=(lo, hi) Hz limits it
@@ -454,6 +567,7 @@ def line(s):
 if __name__ == '__main__':
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
+    if a[0] == 'ready' and len(a) == 4: print(ready(a[1], float(a[2]), a[3])[0]); sys.exit(0)
     c = Client()
     if a[0] == 'tools': print(json.dumps(c.tools(), indent=1))
     elif a[0] == 'search':
