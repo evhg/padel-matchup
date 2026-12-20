@@ -6,6 +6,7 @@ pillow, scipy, ffmpeg; about half a minute)
 Made-up input only: players drawn as shapes on a clear sheet, no hook, a stand-in voice (VOICE=0), small pictures.
 No picture and no sound of a real place. The opening must
 - refuse a JSON without a picture of a player, with a pair that is not one or two names, or without a venue;
+- make the day line from the local start time ("SATURDAY NIGHT"), leave it out without a start time, never "tonight";
 - work for any names and any shape: wide and tall, a long name, one player in a pair; every word inside the 5 % safe
   area at rest; the times of the plan in order and every hit on the time of a frame;
 - make its sound at -14 LUFS (BS.1770 gated) with a true peak under -1 dBTP, and put the voice in front of the effects;
@@ -36,12 +37,14 @@ def person(path, w=300, h=520, colour=(40, 90, 200), touch_left=False):
     cv2.imwrite(path, cv2.cvtColor(im, cv2.COLOR_RGBA2BGRA)); return path
 
 
-def match(d, names=(('Ann', 'Bo'), ('Cy', 'Di')), venue='Test Court', **kw):
+def match(d, names=(('Ann', 'Bo'), ('Cy', 'Di')), venue='Test Court', start='2030-01-05 18:00', **kw):
+    """A made-up match JSON. start: the local start time (a Saturday evening), or None for a JSON without one."""
     players = {}
     for i, p in enumerate(names):
         for j, n in enumerate(p):
             players[n] = {'pictures': [person(os.path.join(d, f'{n}.png'), colour=(40 + 60 * i, 90, 200 - 60 * j), touch_left=(j == 0))]}
-    m = {'venue': venue, 'date': '1 January 2030', 'pairs': [list(p) for p in names], 'players': players}; m.update(kw)
+    m = {'venue': venue, 'date': '5 January 2030', 'pairs': [list(p) for p in names], 'players': players}; m.update(kw)
+    if start is not None: m['start'] = start
     f = os.path.join(d, 'm.json')
     with open(f, 'w') as fh: json.dump(m, fh)
     return f
@@ -62,11 +65,27 @@ class Inputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             m = FN.load(match(d)); self.assertTrue(all(os.path.isabs(p) and os.path.exists(p) for n in m['players'].values() for p in n['pictures']))
 
+    def test_day_line_from_the_start_time(self):
+        """A reel is watched later than the match: the day line says the weekday and the part of the day, never "tonight"."""
+        cases = {'2026-12-19 17:30': 'SATURDAY NIGHT', '2026-12-19 17:00': 'SATURDAY NIGHT', '2026-12-19 23:59': 'SATURDAY NIGHT',
+                 '2026-12-19 16:59': 'SATURDAY AFTERNOON', '2026-12-19 12:00': 'SATURDAY AFTERNOON',
+                 '2026-12-19 11:59': 'SATURDAY MORNING', '2026-12-21 00:00': 'MONDAY MORNING', '2026-12-20T09:15': 'SUNDAY MORNING',
+                 '2026-12-19T17:30:00+07:00': 'SATURDAY NIGHT'}
+        for s, want in cases.items(): self.assertEqual(FN.when_line(s), want, s)
+        for none in (None, '', '   ', '2026-12-19'): self.assertIsNone(FN.when_line(none), repr(none))    # no time: no line
+        with self.assertRaises(ValueError): FN.when_line('Saturday evening')
+
+    def test_load_gives_the_day_line_or_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(FN.load(match(d))['when'], 'SATURDAY NIGHT')
+            self.assertIsNone(FN.load(match(d, start=None))['when'])
+            with self.assertRaises(ValueError): FN.load(match(d, start='half past five'))
+
 
 class Layout(unittest.TestCase):
-    def check(self, cls, W, H, names, venue='Test Court'):
+    def check(self, cls, W, H, names, venue='Test Court', start='2030-01-05 18:00'):
         with tempfile.TemporaryDirectory() as d:
-            m = FN.load(match(d, names, venue)); c = cls(m, W, H, d)
+            m = FN.load(match(d, names, venue, start)); c = cls(m, W, H, d)
             ts = [v for k, v in c.T.items() if v is not None and not k.startswith('v_')]
             for t0, _, kind in c.L.impacts: self.assertAlmostEqual(t0 * FN.FPS, round(t0 * FN.FPS), places=6, msg=kind)
             self.assertGreater(c.dur, 3.0); self.assertLess(c.dur, 14.0)
@@ -80,16 +99,34 @@ class Layout(unittest.TestCase):
 
     def test_floodlight_wide_and_tall(self):
         c, ts = self.check(FN.Floodlight, 384, 216, (('Ann', 'Bo'), ('Cy', 'Di')))
-        T = c.T; order = ['cut', 'l1', 'venue', 'venue_out', 'p00', 'p01', 'vs', 'b_in', 'p10', 'p11', 'face', 'go', 'end_hit', 'end']
+        T = c.T; order = ['cut', 'l1', 'v_when', 'venue', 'venue_out', 'p00', 'p01', 'vs', 'b_in', 'p10', 'p11', 'face', 'go', 'end_hit', 'end']
         self.assertEqual([T[k] for k in order], sorted(T[k] for k in order))
-        self.check(FN.Floodlight, 216, 384, (('Ann', 'Bo'), ('Cy', 'Di')))
+        self.assertEqual(c.say['when'], 'Saturday night!'); self.assertIn('when', c.rec_text)        # said, and drawn at rest
+        c, _ = self.check(FN.Floodlight, 216, 384, (('Ann', 'Bo'), ('Cy', 'Di'))); self.assertIn('when', c.rec_text)
 
     def test_halftone_wide_and_tall(self):
         c, _ = self.check(FN.Halftone, 384, 216, (('Ann', 'Bo'), ('Cy', 'Di')))
-        calls = [c.T[k] for k in ('tonight', 'venue', 'p00', 'p01', 'vs', 'p10', 'p11', 'face', 'go', 'end_hit')]
+        calls = [c.T[k] for k in ('when', 'venue', 'p00', 'p01', 'vs', 'p10', 'p11', 'face', 'go', 'end_hit')]
         self.assertEqual(calls, sorted(calls))
         beats = np.diff(calls) / c.b; self.assertTrue(np.allclose(beats, np.round(beats), atol=0.15), beats)    # every call on the beat
-        self.check(FN.Halftone, 216, 384, (('Ann', 'Bo'), ('Cy', 'Di')))
+        self.assertEqual(c.say['when'], 'Saturday night!'); self.assertTrue(any(k.startswith('when') for k in c.rec_text))
+        c, _ = self.check(FN.Halftone, 216, 384, (('Ann', 'Bo'), ('Cy', 'Di'))); self.assertTrue(any(k.startswith('when') for k in c.rec_text))
+
+    def test_without_a_start_time_the_day_line_is_left_out(self):
+        for cls in (FN.Floodlight, FN.Halftone):
+            for W, H in ((384, 216), (216, 384)):
+                c, _ = self.check(cls, W, H, (('Ann', 'Bo'), ('Cy', 'Di')), start=None)
+                self.assertNotIn('when', c.say); self.assertNotIn('when', c.T); self.assertNotIn('v_when', c.T)
+                self.assertFalse(any(k.startswith('when') for k in c.rec_text), cls.__name__)
+                self.assertIn('venue', c.rec_text if cls is FN.Floodlight else {k[:5]: 1 for k in c.rec_text})
+                if cls is FN.Floodlight:
+                    T = c.T; order = ['cut', 'l2', 'venue', 'venue_out', 'p00', 'vs', 'face', 'go', 'end_hit', 'end']
+                    self.assertEqual([T[k] for k in order], sorted(T[k] for k in order))
+
+    def test_no_word_tonight(self):
+        """The opening never says or shows "tonight": a reel is watched on a later day."""
+        with open(FN.__file__) as fh: src = fh.read().lower()
+        self.assertNotIn('tonight', src)
 
     def test_long_names_and_a_single_player(self):
         self.check(FN.Floodlight, 384, 216, (('Maximiliano-Alexander', 'Bo'), ('Cy',)), 'The Very Long Padel Club Of Somewhere')

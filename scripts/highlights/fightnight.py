@@ -12,7 +12,7 @@ Two concepts, chosen by the letter:
      white edge, a hard cut on every beat of a 140 BPM pulse, type that fills the frame, a zig-zag "VS" burst, a bell.
 
 Inputs (numbers about one film live only in the JSON, never here):
-    {"venue": "Blue Tree", "date": "19 December 2026",
+    {"venue": "Blue Tree", "date": "19 December 2026", "start": "2026-12-19 17:30",
      "pairs": [["Erik", "Jamie"], ["Craig", "Maddy"]],
      "players": {"Erik": {"pictures": ["erik-a-cut.png", "erik-b-cut.png"]}, ...},
      "hook": {"file": "hook.mov", "hit_t": 1.10, "focus": [0.60, 0.50], "audio": true}}
@@ -22,6 +22,8 @@ Inputs (numbers about one film live only in the JSON, never here):
   hook (optional): a clip of the best shot, already tone-mapped to SDR; hit_t is the second of the contact in the clip,
     focus the place of the hitter (0..1 of the width and the height). Its own sound plays up to the hit when "audio".
     Without a hook the opening starts on the dark arena.
+  start (optional): the local start time of the match at the venue. It gives the day line ("SATURDAY NIGHT", see
+    when_line), because a reel is watched later than the match was played. Without it the opening leaves the line out.
   The result is never said or shown: it belongs on the end card.
 
 Environment: HL_HOME (models/ and fonts/, as gfx.py), FFMPEG, LOCK (a command put before every 4K ffmpeg, e.g. ff4k.sh),
@@ -62,7 +64,26 @@ def load(path):
     if h:
         if not os.path.isabs(h['file']): h['file'] = os.path.join(base, h['file'])
         h.setdefault('focus', [0.5, 0.5]); h.setdefault('audio', True)
+    try: m['when'] = when_line(m.get('start'))
+    except ValueError: raise ValueError(f'{path}: "start" is not a local time like "2026-12-19 17:30": {m.get("start")!r}')
     return m
+
+
+WEEKDAYS = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
+
+
+def when_line(start):
+    """The day line of the opening from the local start time of the match: '2026-12-19 17:30' -> 'SATURDAY NIGHT'.
+    A start at 17:00 or later is NIGHT, 12:00 to 16:59 AFTERNOON, before 12:00 MORNING. The time is the local time at
+    the venue as written ('2026-12-19T17:30:00+07:00' also works; an offset is not converted). No start, an empty
+    one or a date without a time -> None: the opening leaves the line out. A text that is not a time: ValueError. Pure."""
+    if start is None: return None
+    s = str(start).strip()
+    if not s or ('T' not in s and ' ' not in s): return None
+    from datetime import datetime
+    d = datetime.fromisoformat(s)
+    part = 'NIGHT' if d.hour >= 17 else 'AFTERNOON' if d.hour >= 12 else 'MORNING'
+    return f'{WEEKDAYS[d.weekday()]} {part}'
 
 
 def clamp(x, a=0.0, b=1.0): return a if x < a else b if x > b else x
@@ -648,7 +669,8 @@ class Floodlight:
         self.teams = m['pairs']; self.cols = [LIME, BLUE_LIGHT]; self.rng = np.random.default_rng(5)
         self.lines = {}; self.texts = []
         # ---- the voice first: the timeline follows the lines
-        say = {'tonight': 'Tonight!', 'venue': f"At {m['venue']}!", 'vs': 'Versus!', 'go': 'Game on!'}
+        say = {'when': f"{m['when'].capitalize()}!"} if m.get('when') else {}      # "Saturday night!"; no start: no line
+        say.update({'venue': f"At {m['venue']}!", 'vs': 'Versus!', 'go': 'Game on!'})
         for i, p in enumerate(self.teams):
             say[f'p{i}0'] = f'{p[0]}!'
             if len(p) > 1: say[f'p{i}1'] = f'and {p[1]}!'
@@ -658,8 +680,9 @@ class Floodlight:
         T['hit'] = snap(0.70) if hk else None
         T['cut'] = snap((T['hit'] or 0) + 0.50) if hk else 0.0
         T['l1'] = T['cut']; T['l2'] = snap(T['cut'] + 0.52)                    # bank one slams on with the cut, bank two half a second later
-        self.line('tonight', T['cut'] + 0.22 - sp['tonight'][0], T)
-        vs0 = T['v_tonight'] + sp['tonight'][1] + 0.12
+        if 'when' in V:
+            self.line('when', T['cut'] + 0.22 - sp['when'][0], T); vs0 = T['v_when'] + sp['when'][1] + 0.12
+        else: vs0 = T['l2'] + 0.10                                          # no day line: the venue comes after the second bank
         on = last_word_onset(V['venue'], 0.10, 0.42)                       # "At Blue Tree!": the slam on the venue's first word
         T['venue'] = snap(vs0 + on); self.line('venue', T['venue'] - on + 0.02, T)
         T['venue_out'] = snap(max(T['venue'] + 0.95, T['v_venue'] + sp['venue'][1] + 0.15))
@@ -689,7 +712,8 @@ class Floodlight:
             self.plate = np.zeros((H, W, 3), np.float32) + INK * 0.6
         # ---- type: at most 0.82 of the width, so a slam's overshoot and the slow push stay inside the safe area
         tw = W * 0.82
-        self.s_tonight = steel_text('TONIGHT', fit_size('TONIGHT', 92 * u, tw, 'SemiBold', 0.5), STEEL, INK, weight='SemiBold', track=0.5)
+        wt = m.get('when')
+        self.s_when = steel_text(wt, fit_size(wt, 92 * u, tw, 'SemiBold', 0.5), STEEL, INK, weight='SemiBold', track=0.5) if 'when' in say else None
         vt = m['venue'].upper(); self.s_venue = steel_text(vt, fit_size(vt, (260 if not self.tall else 200) * u, tw), STEEL, INK)
         dt = m['date'].upper(); self.s_date = flat_text(dt, fit_size(dt, 50 * u, tw, 'SemiBold', 0.35), LIME, 'SemiBold', 0.35)
         self.s_vs = steel_text('VS', 420 * u if not self.tall else 340 * u, np.array([1.0, 0.98, 0.9]), INK, weight='ExtraBoldItalic', track=0.0)
@@ -814,12 +838,12 @@ class Floodlight:
     def scene_venue(self, cv, t):
         T, W, H, u = self.T, self.W, self.H, self.u
         ty = H * (0.40 if not self.tall else 0.42)
-        k = e_out((t - T['v_tonight'] - 0.06) / 0.5)
         out = e_in((t - T['venue_out']) / 0.22)
-        if t >= T['v_tonight']:
-            s = (1.12 - 0.12 * k) * (1 + 2.2 * out); y = ty - 190 * u if t >= T['venue'] else ty
+        if self.s_when is not None and t >= T['v_when']:                   # the day line, then it rises over the venue
+            k = e_out((t - T['v_when'] - 0.06) / 0.5)
+            s = (1.12 - 0.12 * k) * (1 + 2.2 * out)
             yk = e_out((t - T['venue']) / 0.18) if t >= T['venue'] else 0
-            self.put_text(cv, 'tonight', self.s_tonight, W / 2, ty - (170 * u) * yk, s, k * (1 - out), rest=(k > 0.99 and yk > 0.99 and out == 0))
+            self.put_text(cv, 'when', self.s_when, W / 2, ty - (170 * u) * yk, s, k * (1 - out), rest=(k > 0.99 and yk > 0.99 and out == 0))
         if t >= T['venue'] - 0.10:
             k = (t - T['venue'] + 0.10) / 0.10
             s = 1.7 - 0.7 * e_in(k) if k < 1 else 1 + 0.035 * math.exp(-(t - T['venue']) * 8) * math.cos((t - T['venue']) * 34) + 0.03 * (t - T['venue'])
@@ -971,7 +995,7 @@ class Halftone:
         self.m = m; self.W, self.H = W, H; self.tall = H > W; L = Look(W, H, 8); self.L = L; u = L.u; self.u = u
         self.teams = m['pairs']; self.cols = [LIME, BLUE]; self.rng = np.random.default_rng(9); self.rec_text = {}
         b = 60 / self.BPM; self.b = b
-        say = [('tonight', 'Tonight!'), ('venue', f"{m['venue']}!")]
+        say = ([('when', f"{m['when'].capitalize()}!")] if m.get('when') else []) + [('venue', f"{m['venue']}!")]
         for i, p in enumerate(self.teams):
             if i == 1: say.append(('vs', 'Versus!'))
             for j, n in enumerate(p): say.append((f'p{i}{j}', f'{n}!'))
@@ -998,7 +1022,8 @@ class Halftone:
         if hk:
             self.hook_t0 = hk['hit_t'] - T['hit']; self.hook = Hook(hk, work, self.hook_t0 - 0.05, hk['hit_t'] + 0.1)
         tw = W * 0.80
-        self.s_tonight = flat_text('TONIGHT', fit_size('TONIGHT', 400 * u, W * 0.80, 'ExtraBoldItalic'), INK, 'ExtraBoldItalic', 0.0)
+        wt = m.get('when')
+        self.s_when = flat_text(wt, fit_size(wt, 400 * u, W * 0.80, 'ExtraBoldItalic'), INK, 'ExtraBoldItalic', 0.0) if 'when' in self.V else None
         vt = m['venue'].upper().split(); self.venue_words = vt
         self.s_vw = [flat_text(w_, fit_size(w_, 330 * u, tw, 'ExtraBoldItalic'), WHITE if i % 2 == 0 else LIME, 'ExtraBoldItalic', 0.0, INK, 0.05, INK, (0.05, 0.06)) for i, w_ in enumerate(vt)]
         if len(self.s_vw) > 2:
@@ -1070,7 +1095,7 @@ class Halftone:
         T, W, H, u, L, b = self.T, self.W, self.H, self.u, self.L, self.b
         dx, dy, rot, zp, flash, chroma = L.shake(t)
         if self.hook is not None and t < T['cut']: cv = self.hook_frame(t)
-        elif t < T['venue']: cv = self.sc_tonight(t)
+        elif 'when' in T and t < T['venue']: cv = self.sc_when(t)
         elif t < T['p00']: cv = self.sc_venue(t)
         elif t < T['vs']: cv = self.sc_pair(t, 0)
         elif t < T['p10']: cv = self.sc_vs(t)
@@ -1098,18 +1123,19 @@ class Halftone:
         if k >= 2: self.speed_lines(img, t, self.W * 0.5, self.H * 0.42, INK if k == 2 else WHITE, 40, 0.9)
         return img
 
-    def sc_tonight(self, t):
+    def sc_when(self, t):
+        """The day line ("SATURDAY NIGHT"), only when the match JSON has a start time."""
         T, W, H, u = self.T, self.W, self.H, self.u; inv = self.variant(t)
         cv = self.field(INK if inv else LIME, 'lime', t, 0.25)
-        sp = self.s_tonight if not inv else self.s_tonight_inv()
-        s = self.slam(t, T['tonight']) * (1.03 if inv else 1.0); x = W / 2 + (-1 if inv else 1) * 50 * u * (t - T['tonight'])
-        self.put_text(cv, 'tonight' + ('-cut' if inv else ''), sp, x, H * 0.5, s, -3 if inv else 0, rest=(t > T['tonight'] + 0.15 and (not inv or t > max(c for c in self.cuts if c <= t) + 0.1)))
-        bar_w = W * 0.9 * e_out((t - T['tonight']) / 0.12); fill_poly(cv, [(W / 2 - bar_w / 2, H * 0.70), (W / 2 + bar_w / 2, H * 0.70), (W / 2 + bar_w / 2 - 20 * u, H * 0.73), (W / 2 - bar_w / 2 - 20 * u, H * 0.73)], LIME if inv else INK)
+        sp = self.s_when if not inv else self.s_when_inv()
+        s = self.slam(t, T['when']) * (1.03 if inv else 1.0); x = W / 2 + (-1 if inv else 1) * 50 * u * (t - T['when'])
+        self.put_text(cv, 'when' + ('-cut' if inv else ''), sp, x, H * 0.5, s, -3 if inv else 0, rest=(t > T['when'] + 0.15 and (not inv or t > max(c for c in self.cuts if c <= t) + 0.1)))
+        bar_w = W * 0.9 * e_out((t - T['when']) / 0.12); fill_poly(cv, [(W / 2 - bar_w / 2, H * 0.70), (W / 2 + bar_w / 2, H * 0.70), (W / 2 + bar_w / 2 - 20 * u, H * 0.73), (W / 2 - bar_w / 2 - 20 * u, H * 0.73)], LIME if inv else INK)
         return cv
 
-    def s_tonight_inv(self):
-        if not hasattr(self, '_tinv'): self._tinv = flat_text('TONIGHT', fit_size('TONIGHT', 400 * self.u, self.W * 0.80, 'ExtraBoldItalic'), LIME, 'ExtraBoldItalic', 0.0)
-        return self._tinv
+    def s_when_inv(self):
+        if not hasattr(self, '_winv'): w_ = self.m['when']; self._winv = flat_text(w_, fit_size(w_, 400 * self.u, self.W * 0.80, 'ExtraBoldItalic'), LIME, 'ExtraBoldItalic', 0.0)
+        return self._winv
 
     def sc_venue(self, t):
         T, W, H, u = self.T, self.W, self.H, self.u; inv = self.variant(t)

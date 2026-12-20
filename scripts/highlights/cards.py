@@ -49,6 +49,29 @@ def stats_card_schedule(n_rows, lead=0.45, stagger=0.55, slide=0.42, hold_after=
     return {'dur': dur, 'lead': float(lead), 'slide': float(slide), 'hold_after': float(hold_after), 'fade_out': float(fade_out), 'tiles': tiles}
 
 
+def end_card_result(bg_bgr, result, score, line1, line2, shot_title=None, shot_sub=None, site='kicksma.sh'):
+    """The house end card with the result of the match on top: result ("Maddy & Craig beat Erik & Jamie") and score
+    ("6-4  6-2  6-2", the winner's games first) over the darkened court, then the house lines in a tighter layout.
+    Only a result that the score of the match proves belongs here. Without a result and a score it is gfx.end_card
+    itself (the same pixels), so a reel without a known result keeps the house card. Wide only (design 1920x1080).
+    Every word stays inside the 5 % safe area: a long line is fitted to W - 240."""
+    if not result and not score:
+        return gfx.end_card(bg_bgr, line1, line2, None, shot_title, shot_sub, site)
+    im, d = gfx._over(gfx.darken(bg_bgr, 22, 0.24)); m = W - 240
+    if result: gfx.centred(d, 78, result.upper(), gfx._fitw(result.upper(), 66, 4, m), WHITE, 4)
+    if score: gfx.centred(d, 160, score.upper(), gfx._fitw(score.upper(), 150, 10, m), LIME, 10)
+    d.rectangle((W / 2 - 60, 352, W / 2 + 60, 358), fill=LIME)
+    gfx.centred(d, 392, 'KICKSMASH', font(118, 'ExtraBold'), LIME, 8)
+    gfx.centred(d, 540, line1.upper(), gfx._fitw(line1.upper(), 58, 5, m), WHITE, 5)
+    gfx.centred(d, 615, line2.upper(), gfx._fitw(line2.upper(), 44, 5, m, 'SemiBold'), LIME, 5)
+    subs = [shot_sub] if isinstance(shot_sub, str) else list(shot_sub or [])
+    if shot_title: gfx.centred(d, 712, shot_title.upper(), gfx._fitw(shot_title.upper(), 46, 4, m), WHITE, 4)
+    fs = min((gfx._fitw(t.upper(), 36, 3, m, 'SemiBold') for t in subs), key=lambda f: f.size) if subs else None
+    for i, t in enumerate(subs): gfx.centred(d, 780 + 46 * i, t.upper(), fs, (200, 205, 212), 3)
+    gfx.centred(d, 910, site.upper(), font(44, 'ExtraBold'), LIME, 10)
+    return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+
+
 def _glass_tile(row, tw, th, big, mid, small):
     """One RGBA stat pill card (design size tw x th) with a team-coloured accent bar, ready to slide in."""
     val, lab, who, team = (list(row) + [None, None])[:4]
