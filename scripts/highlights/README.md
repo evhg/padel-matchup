@@ -101,6 +101,8 @@ What a second match added, each as its own tool until `run_all.sh` takes it in:
 - `label_clips.py`, `label_page.py`, `context_page.py`: clips and a page for the people who build the
   detector. Never for a player: the score is automatic.
 - `player_tracks.py`: the box, court place, name and state (seen, partly, unsure, out, gap) of each of the four players in a wide 4K rally clip, 15 times a second, with a `measure` against a truth set (tests: `test_player_tracks.py`).
+- `hits.py`: the hits of one point (an entry of `reel/points-v1.json`) from the swing of the wrists, the sound and the order of play: time, hitter (1-4), `sure` or `unsure` with `alt`, and the serve; `measure` against a truth set and `sheet` of 4K crops (tests: `test_hits.py`).
+- `tallpan.py`, `tallpan_render.py`: the tall (9:16) window for one point of `reel/points-v1.json`, frame by frame, from the player tracks and the hits file (no ball detector, no pose; presets `calm` and `follow` with hard limits on speed, acceleration and turns; `--width` 1840 for layout B, 1778 for layout C), `measure` against truth hits over the stroke, two baselines, a trade table, a plot, and the B and C previews cut by ffmpeg with a check of the finished video against the plan: motion, place and frames (tests: `test_tallpan.py`).
 
 `match.json` has the venue, the date, the score, the four names, the two pairs and, when the players have
 them, `team_a` and `team_b`. Look at the two contact sheets of `ident.py` to give each of the four groups
