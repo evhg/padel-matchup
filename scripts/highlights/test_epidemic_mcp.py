@@ -1,0 +1,193 @@
+"""Tests of epidemic_mcp.py with a fake transport: no network, no key of the owner.
+- the event stream and the plain JSON answer; the wait that a RETRY_LATER names
+- search, the summary of a recording, a refused download (FORBIDDEN) that names no key
+- a download once (the file and its record; the second call downloads nothing), an edit whose id changes between polls
+- the key from the environment or the file, and never in an error
+- tempo, bass share and drops of made-up tracks; an edit at another tempo is refused
+Run: ~/kicksmash/venv/bin/python test_epidemic_mcp.py"""
+import json, os, sys, tempfile, unittest
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import epidemic_mcp as E
+
+KEY = 'test-key-not-real-0123456789'
+REC = {'id': '07bc4c0e-be75-4433-a1f7-c19fe9f21c0f', 'title': 'The Wolf', 'bpm': 124,
+       'audioFile': {'durationInMilliseconds': 372500, 'lqmp3Url': 'https://audiocdn.example/lqmp3/a.mp3', 'waveformUrl': 'https://audiocdn.example/w.json'},
+       'credits': [{'role': 'MAIN_ARTIST', 'artist': {'name': 'Heyson'}}, {'role': 'COMPOSER', 'artist': {'name': 'Someone'}}],
+       'stems': [{'type': 'BASS'}], 'isExplicit': False, 'vocalType': 'NO_VOCALS',
+       'genres': [{'slug': 'electro-house', 'displayName': 'electro house'}], 'moods': [{'slug': 'restless'}], 'moodsAdvanced': [{'slug': 'powerful'}]}
+URL = 'https://cdn.example/x.mp3?Signature=abc&response-content-disposition=attachment%3B%20filename%3D%22ES_The%20Wolf%20-%20Heyson.mp3%22'
+
+
+def sse(msg): return 'event: message\ndata: ' + json.dumps(msg) + '\n\n'
+
+
+def tool_text(body, error=False):
+    r = {'content': [{'type': 'text', 'text': json.dumps(body)}]}
+    if error: r['isError'] = True
+    return r
+
+
+class Fake:
+    """A server: answers by tool name from a script of answers; records every request."""
+    def __init__(self, answers):
+        self.answers = {k: list(v) for k, v in answers.items()}; self.seen = []
+
+    def __call__(self, url, headers, body):
+        m = json.loads(body); self.seen.append((headers, m))
+        if 'id' not in m: return 202, ''
+        if m['method'] == 'initialize': return 200, sse({'jsonrpc': '2.0', 'id': m['id'], 'result': {'protocolVersion': '2025-03-26', 'instructions': 'be kind'}})
+        if m['method'] == 'tools/list': return 200, json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': {'tools': [{'name': 'SearchRecordings'}]}})
+        name = m['params']['name']; a = self.answers[name]; res = a.pop(0) if len(a) > 1 else a[0]
+        return 200, sse({'jsonrpc': '2.0', 'id': m['id'], 'result': res})
+
+    def calls(self, name): return [m for _, m in self.seen if m.get('method') == 'tools/call' and m['params']['name'] == name]
+
+
+def client(answers):
+    f = Fake(answers); slept = []
+    return E.Client(key=KEY, transport=f, sleep=slept.append), f, slept
+
+
+class Protocol(unittest.TestCase):
+    def test_stream_and_plain(self):
+        self.assertEqual(E.parse_stream(sse({'id': 1}) + sse({'id': 2})), [{'id': 1}, {'id': 2}])
+        self.assertEqual(E.parse_stream('{"id": 3}'), [{'id': 3}])
+        self.assertEqual(E.parse_stream(''), [])
+
+    def test_retry_seconds(self):
+        self.assertEqual(E.retry_seconds('{"extensions": {"code": "RETRY_LATER", "retryAfterSeconds": 12}}'), 12.0)
+        self.assertEqual(E.retry_seconds('retry after 1500 ms'), 1.5)
+        self.assertEqual(E.retry_seconds('no number'), 10.0)
+        self.assertEqual(E.retry_seconds('"retryAfterSeconds": 9999'), E.RETRY_MAX_S)
+
+    def test_headers_and_handshake(self):
+        c, f, _ = client({'SearchRecordings': [tool_text({'data': {'recordings': {'nodes': [{'recording': REC}], 'pageInfo': {'hasNextPage': False}}}})]})
+        rs = c.search('edm', bpm=(118, 130), seconds=(150, 400))
+        h, first = f.seen[0]
+        self.assertEqual(first['method'], 'initialize'); self.assertEqual(f.seen[1][1]['method'], 'notifications/initialized')
+        self.assertEqual(h['Authorization'], f'Bearer {KEY}'); self.assertIn('text/event-stream', h['Accept'])
+        args = f.calls('SearchRecordings')[0]['params']['arguments']
+        self.assertEqual(args['query'], {'term': 'edm'})
+        self.assertEqual(args['filter'], {'bpm': {'min': 118, 'max': 130}, 'durationMS': {'min': 150000, 'max': 400000}, 'vocalTypes': {'any': ['NO_VOCALS']}})
+        s = E.summary(rs[0])
+        self.assertEqual((s['title'], s['artists'], s['bpm'], s['seconds'], s['vocals']), ('The Wolf', ['Heyson'], 124, 372.5, 'NO_VOCALS'))
+        self.assertEqual(s['genres'], ['electro-house']); self.assertEqual(s['moods'], ['restless', 'powerful']); self.assertEqual(s['preview'], REC['audioFile']['lqmp3Url'])
+        self.assertEqual(c.notes, [{'instructions': 'be kind'}])
+
+    def test_retry_later_is_waited_out(self):
+        later = tool_text({'errors': [{'message': 'busy', 'extensions': {'code': 'RETRY_LATER', 'retryAfterSeconds': 7}}], 'data': None}, error=True)
+        c, f, slept = client({'DownloadRecording': [later, {'structuredContent': {'data': {'recordingDownload': {'url': URL}}}}]})
+        url, _ = c.download_link(REC['id'], 'MP3')
+        self.assertEqual(url, URL); self.assertEqual(slept, [7.0]); self.assertEqual(len(f.calls('DownloadRecording')), 2)
+
+    def test_forbidden_names_no_key(self):
+        no = tool_text({'errors': [{'message': "You don't have permission to download this asset", 'extensions': {'code': 'FORBIDDEN'}}], 'data': None})
+        c, f, slept = client({'DownloadRecording': [no]})
+        with self.assertRaises(E.Error) as cm: c.download_link(REC['id'])
+        self.assertIn('FORBIDDEN', str(cm.exception)); self.assertNotIn(KEY, str(cm.exception)); self.assertEqual(slept, [])
+
+    def test_http_401_names_no_key(self):
+        c = E.Client(key=KEY, transport=lambda u, h, b: (401, 'unauthorized'))
+        with self.assertRaises(E.Error) as cm: c.tools()
+        self.assertNotIn(KEY, str(cm.exception))
+
+
+class Files(unittest.TestCase):
+    def setUp(self): self.d = tempfile.mkdtemp()
+
+    def fetch(self, url, out):
+        self.fetched.append(url)
+        with open(out, 'wb') as fh: fh.write(b'x' * 5000)
+        return out
+
+    def test_get_once_with_record(self):
+        self.fetched = []
+        c, f, _ = client({'DownloadRecording': [{'structuredContent': {'data': {'recordingDownload': {'url': URL}}}}]})
+        facts = E.summary(REC)
+        out, rec = E.get(c, facts, 'The Wolf', self.d, 'MP3', fetch=self.fetch)
+        self.assertTrue(out.endswith('kicksmash-music-the-wolf.mp3'))
+        disk = E._rjson(out[:-4] + '.json')
+        for k, v in (('track_id', REC['id']), ('title', 'The Wolf'), ('artists', ['Heyson']), ('bpm', 124), ('licence_source', "Epidemic Sound, owner's account"),
+                     ('es_file', 'ES_The Wolf - Heyson.mp3'), ('may_publish', True)):
+            self.assertEqual(disk[k], v, k)
+        self.assertIn('fetched', disk); self.assertNotIn(KEY, json.dumps(disk))
+        out2, _ = E.get(c, facts, 'The Wolf', self.d, 'MP3', fetch=self.fetch)
+        self.assertEqual(out2, out); self.assertEqual(len(self.fetched), 1); self.assertEqual(len(f.calls('DownloadRecording')), 1)
+
+    def test_edit_job_and_a_changed_edit_id(self):
+        self.fetched = []
+        regions = [{'startMs': 62000, 'endMs': 154900}, {'startMs': 201352, 'endMs': 343136}]
+        e_old = {'id': 'old', 'durationMs': 241937, 'fullMixPreviewUrl': 'https://p/old.mp3', 'audioRegions': regions}
+        e_new = dict(e_old, id='new')
+        poll = lambda st, eds: {'structuredContent': {'data': {'recordingEditJob': {'id': 'job1', 'status': st, 'edits': eds}}}}
+        link = 'https://cdn.example/e?response-content-disposition=attachment%3B%20filename%3D%22ES_The%20Wolf%20(Version%20new)%20-%20fullmix_high_quality.mp3%22'
+        c, f, slept = client({'EditRecording': [{'structuredContent': {'data': {'recordingEdit': {'id': 'job1', 'status': 'PENDING'}}}}],
+                              'PollEditRecordingJob': [poll('IN_PROGRESS', []), poll('COMPLETED', [e_old]), poll('COMPLETED', [e_new])],
+                              'DownloadRecordingEdit': [{'structuredContent': {'data': {'recordingEditDownload': {'url': link}}}}]})
+        jid, eds = c.edit_job(REC['id'], 240, 'MP3', force=False, regions=[{'startMs': 62031, 'endMs': 154930, 'offsetMsInEdit': 0}], poll_s=1)
+        self.assertEqual((jid, [e['id'] for e in eds]), ('job1', ['old'])); self.assertEqual(slept, [1])
+        inp = f.calls('EditRecording')[0]['params']['arguments']['input']
+        self.assertEqual((inp['targetDurationMs'], inp['forceDuration'], inp['downloadAudioFormat']), (240000, False, 'MP3'))
+        out, rec = E.get_edit(c, E.summary(REC), jid, eds[0], 'the-wolf-edit-240', self.d, 240, fetch=self.fetch)
+        self.assertEqual(f.calls('DownloadRecordingEdit')[0]['params']['arguments'], {'jobId': 'job1', 'editId': 'new'})
+        self.assertTrue(out.endswith('.mp3')); self.assertEqual((rec['edit_of'], rec['edit_id'], rec['seconds'], rec['edit_seconds_asked']), (REC['id'], 'new', 241.94, 240))
+        self.assertEqual(rec['audio_regions'], regions)
+        with self.assertRaises(E.Error): c.edit_job(REC['id'], 301)
+
+    def test_key_from_env_or_file(self):
+        p = os.path.join(self.d, 'k.env')
+        with open(p, 'w') as fh: fh.write(f'# a comment\nexport {E.KEY_ENV}="{KEY}"\n')
+        self.assertEqual(E.read_key({}, p), KEY); self.assertEqual(E.read_key({E.KEY_ENV: 'other'}, p), 'other')
+        self.assertIsNone(E.read_key({}, os.path.join(self.d, 'none.env')))
+        with self.assertRaises(E.Error) as cm: E.Client(key='', transport=None)
+        self.assertNotIn(KEY, str(cm.exception))
+
+    def test_es_name(self):
+        self.assertEqual(E.es_name(URL), 'ES_The Wolf - Heyson.mp3'); self.assertIsNone(E.es_name('https://x/y.mp3'))
+
+
+def clicks(bpm, seconds, sr=22050, t0=0.1, bass=None):
+    """A made-up track: a kick (55 Hz, 120 ms) on each beat and a clap (noise burst) on beats 2 and 4; bass(i) -> the
+    kick's level at beat i."""
+    x = np.zeros(int(seconds * sr), np.float32); per = 60 / bpm; rng = np.random.default_rng(1)
+    k = np.sin(2 * np.pi * 55 * np.arange(int(0.12 * sr)) / sr) * np.exp(-np.arange(int(0.12 * sr)) / (0.04 * sr))
+    cl = rng.standard_normal(int(0.03 * sr)) * np.exp(-np.arange(int(0.03 * sr)) / (0.008 * sr)) * 0.3
+    i = 0
+    while t0 + i * per < seconds - 0.2:
+        a = int((t0 + i * per) * sr); g = 1.0 if bass is None else bass(i)
+        x[a:a + len(k)] += g * k + 0.02 * k
+        if i % 2 == 1: x[a:a + len(cl)] += cl
+        i += 1
+    return x
+
+
+class Measure(unittest.TestCase):
+    def test_tempo_and_phase(self):
+        x = clicks(124.0, 120)
+        b, t0 = E.tempo(x, 22050)
+        self.assertAlmostEqual(b, 124.0, delta=0.02); self.assertLess(abs(t0 - 0.1), 0.02)
+        y = clicks(125.0, 120)          # the same track 0.8 % faster: an edit that was stretched
+        b2, _ = E.tempo(y, 22050)
+        self.assertAlmostEqual(b2, 125.0, delta=0.02)
+        self.assertTrue(E.same_tempo(b, 124.01)); self.assertFalse(E.same_tempo(b, b2)); self.assertFalse(E.same_tempo(None, b))
+
+    def test_bass_share(self):
+        sr = 22050; t = np.arange(sr * 4) / sr
+        self.assertGreater(E.bass_share(np.sin(2 * np.pi * 60 * t), sr), 0.99)
+        self.assertAlmostEqual(E.bass_share(np.sin(2 * np.pi * 60 * t) + np.sin(2 * np.pi * 1000 * t), sr), 0.5, delta=0.02)
+
+    def test_drop_after_a_quiet_part_and_its_pickup(self):
+        # 32 beats with a weak kick, 16 silent beats with one pickup hit on the last, then the full bass from beat 48
+        def bass(i):
+            if i < 32: return 0.08
+            if i < 48: return 1.0 if i == 47 else 0.0
+            return 1.0
+        x = clicks(124.0, 70, bass=bass)
+        b, t0 = E.tempo(x, 22050); d = E.drops(x, 22050, b, t0)
+        self.assertTrue(d); self.assertEqual(d[0][1], 48, d)
+        self.assertAlmostEqual(d[0][0], 0.1 + 48 * 60 / 124.0, delta=0.03)
+
+
+if __name__ == '__main__':
+    unittest.main()
