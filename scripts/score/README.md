@@ -32,18 +32,27 @@ the report.
 
 `point_rules.py` sits between a 3D ball/contact finder and `decode.py`. Given one point's court ends, server metadata,
 ordered list of ball contacts (`racket`, `floor`, `glass`, `fence`, `net`, `body`, `unseen` — each with court
-coordinates, per-axis standard deviations, and existence confidence), post-contact tracking (`followed_for`,
-`played_on`, `ball_left_picture`), and optional weak evidence (`behaviour`, `change_of_ends`, `new_server`),
-`evaluate_point(point)` propagates uncertainty through the padel serve and rally rules.
+coordinates, per-axis standard deviations, existence confidence, and optional `link_p` and `exit_via`), post-contact
+tracking (`followed_for`, `played_on`, `ball_left_picture`, top-level `link_p`), and optional weak evidence
+(`behaviour`, `change_of_ends`, `new_server`), `evaluate_point(point, miss_rate=...)` propagates uncertainty through
+the official 2026 FIP serve and rally rules.
 
-It returns `ended`, `p_ended`, `reason` (`net`, `out`, `glass_or_fence_before_floor`, `two_bounces`, `not_returned`,
-`body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-only probability >= 0.99),
-`evidence`, `missing` (what prevented a sure call), and `decode_obs` (ready to pass straight into `decode.decode()`).
-Live `unseen` gaps always pull probabilities toward 0.5, weak evidence can only nudge what the ball leaves open (never
-overturn a ball call or create a sure call, and partner racket taps move nothing), and `change_of_ends` / `new_server`
-confirm that a game ended without shifting who won.
+`miss_rate` has no default (accepts one float or a dict per contact kind): if omitted, `sure` is `False` and `missing`
+says why. To keep the sure share useful when a ball finder occasionally misses contacts, each contact (and the
+post-contact stretch) may carry `link_p` — the probability from a physical trajectory fit that no contact was missed in
+that flight stretch — which replaces `miss_rate` on that stretch. Contacts are sorted by `t`, duplicate same-kind finds
+close in time/space are merged (keeping the higher `conf`), and different-kind contacts closer than 1.5 frames
+(`frame_dt`, default 1/59.94 s) branch 50/50.
+
+It returns `ended`, `p_ended`, `reason` (`net`, `out`, `own_floor`, `glass_or_fence_before_floor`, `two_bounces`,
+`not_returned`, `body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-proven
+probability >= 0.99), `evidence`, `missing`, and `decode_obs` (ready for `decode.decode()`). Live `unseen` gaps pull
+probabilities toward 0.5, weak evidence nudges only what the ball leaves open (never overturning a ball call or making
+one sure, and partner racket taps move nothing), and `change_of_ends` / `new_server` move `p_ended` only.
+
+Note: the 19 lists in `owner_verdict_cases.json` were typed by hand from the owner's words and do not test the film.
 
 ```bash
-~/kicksmash/venv/bin/python scripts/score/test_point_rules.py            # rules, uncertainty, gaps, property test, 19 points
+~/kicksmash/venv/bin/python scripts/score/test_point_rules.py            # rules, uncertainty, gaps, 20k property test, 19 cases
 ```
 
