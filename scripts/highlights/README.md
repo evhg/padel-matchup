@@ -395,9 +395,10 @@ on a coarse court stay on the stats card, and the card then claims no accuracy.
   5 px at 4K on drawn courts), so a ball within about 2 cm of a near line is not to be called on it.
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
-- IMG_7679, a film that was not used to build this, gets no exact camera: on four stretches the far right wall's foot does not
-  agree with the other lines, and the rough court lies 62 to 68 px (4K) away. The refused camera fits the paint, the net and
-  the corner posts to 0.9 px, so the checks may be too strict here, but nothing independent proves it.
+- IMG_7679, a film that was not used to build the camera (its walls were looked at for `LINE_BIAS`), gets no exact camera. Its far
+  right wall's foot is not parallel to the wall and no longer refuses it, but both rough courts lie too far from the exact one: 62 px
+  (4K) for the whole film, 43 px for the times like the stretch, limit 40. The refused camera fits the paint, the net and the
+  corner posts to 0.9 px; nothing independent proves it.
 - One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do

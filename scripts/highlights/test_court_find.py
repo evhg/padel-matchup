@@ -472,7 +472,7 @@ class Exact(unittest.TestCase):
         self.assertLess(abs(cam.C[1] - self.cam.C[1]), 0.03)
         self.assertLess(np.abs(cf.key_points(cam) - cf.key_points(self.cam)).max(), 1.5)
         self.assertTrue(ok, why)
-        self.assertLess(unc['Z_m']['sd'], 0.015); self.assertLess(unc['pitch_deg']['sd'], 0.03)   # the net's height is in it
+        self.assertLess(unc['Z_m']['sd'], 0.015); self.assertLess(unc['pitch_deg']['sd'], 0.035)   # the net's height is in it, and walls that are not parallel
 
     def test_recovers_a_high_phone(self):
         """A high phone looking down (2.2 m, pitch 12 deg, as on IMG_7788): the same tolerances."""
@@ -630,6 +630,23 @@ class Exact(unittest.TestCase):
         self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 1, why)
         ok, why = cf.exact_judge(cam, g, keep, e, unc, [far, cf.Camera(p2, self.cam.size)])
         self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 2, why)
+
+    def test_a_wall_foot_not_parallel_to_its_wall(self):
+        """The edge found at a wall's foot runs from the plate to the frame, so it is not parallel to the wall. Its inset cannot take that, and
+        a slope of 1 or 3 px is what such an edge does (LINE_BIAS): it weighs less than an error of the offset alone, the
+        camera is sure, and the true one lies within three of its stated spreads."""
+        cam = cf.Camera(CAM4K, (3840, 2160)); flat = {k: (cf.EX_BIAS, 0.0, 0.0) for k in cf.LINE_BIAS}
+        for px in (1.0, 3.0):
+            g = exact_groups(cam, seed=31); g['wall_right_far']['pts'][:, 0] += px * np.linspace(-1, 1, len(g['wall_right_far']['pts'])); c, g, keep, e = cf.fit_robust(g, off_camera(cam))
+            v = cf.spread_parts(g, keep, c)[2]['wall_right_far']
+            with unittest.mock.patch.object(cf, 'LINE_BIAS', flat): self.assertLess(v, 0.8 * cf.spread_parts(g, keep, c)[2]['wall_right_far'])
+            b = cf.bootstrap(g, keep, c, 60); self.assertLess(np.abs((c.p[:7] - cam.p[:7]) / b.std(0, ddof=1)[:7]).max(), 3.0)
+            ok, why = cf.exact_judge(c, g, keep, e, cf.uncertainty(b, c, cf.feature_points(g, keep), cf.own_draws(g, keep, c, 60))); self.assertTrue(ok, why)
+
+    def test_the_shape_of_a_line_s_error(self):
+        u = cf.line_shape(np.c_[np.linspace(100, 900, 40), np.linspace(500, 520, 40)]); self.assertTrue(np.allclose(u @ u.T, np.eye(3), atol=1e-9))
+        x = np.linspace(-1, 1, 40); e = 2 + 3 * x - x * x; self.assertLess(np.abs(e - (u @ e) @ u).max(), 1e-6)
+        self.assertEqual(np.linalg.norm(cf.line_shape(np.array([[0.0, 0.0], [9.0, 0.0]])), axis=1).round(6).tolist(), [1, 1, 0])
 
 
 def look_at(C, target, f, size=(3840, 2160), roll=0.0, k1=0.0, lift=0.0):

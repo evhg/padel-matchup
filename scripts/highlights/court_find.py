@@ -1143,7 +1143,7 @@ def video_frames(path, n=27):
 #    the book's court: its length, width, lines and net (NUISANCE) and a second bend term have a prior each, and one is
 #    freed when the film asks for it clearly (EX_FREE);
 # 5. states how sure it is (bootstrap, uncertainty): the spread always holds all those measures and the second bend
-#    term, a line measured off as a whole (EX_BIAS), and what each family of features moves when it is left out, so
+#    term, a line measured off as a whole or not parallel to itself (LINE_BIAS), and what each family of features moves when it is left out, so
 #    not only the noise of the points. floor_px and lines_px say what that means in the picture. Then it says when it
 #    failed (exact_judge): a feature group missing (no far corner included), a held-in error or a spread too large, a
 #    line off as a whole, families that do not agree, the near half against the far half (split_check: two cameras
@@ -1826,7 +1826,26 @@ EX_SIGMA = 1.0             # px at 4K: the noise of one of a group's 20 samples 
 
 EX_BIAS = 0.5              # px at 4K: a line's edge or middle measured off as a whole (a soft edge, a shadow along it): in
                            # the stated spread, and in what a freed measure must explain
+# (offset, slope, bow) of a whole line's error, px at 4K (rms along the line), beside the noise of its samples: how a class of line is weighed by the
+# judge and in the stated spread. A wall's offset is its inset's, but its foot edge runs between plate, frame and turf and is not
+# parallel to the wall: slope and bow measured on three films (IMG_7826, IMG_7705, IMG_7788; each wall foot against the camera of
+# all the other lines, less what chance gives). The other classes show about 0.3 px of each too; they stay at the offset alone, the stricter
+# side: with their own slope the near half's check (split_check) no longer sees a near court 4% too large
+LINE_BIAS = {'paint': (EX_BIAS, 0.0, 0.0), 'net': (EX_BIAS, 0.0, 0.0), 'corner': (EX_BIAS, 0.0, 0.0), 'wall': (EX_BIAS, 0.40, 0.35)}
 FIT_BIAS = 0.25            # px at 4K: the same in the fit itself, where a wall's inset (an offset too) must not be lost in it
+
+
+def line_class(name): return 'wall' if name.startswith('wall') else 'corner' if name.startswith('corner') else 'net' if name.startswith('net') else 'paint'
+
+
+def line_shape(pts):
+    """The offset, slope and bow of a line's errors as three orthonormal rows over its samples (fewer: zeros). -> 3 x N"""
+    d = pts - pts.mean(0); t = d @ np.linalg.svd(d, full_matrices=False)[2][0]; out = np.zeros((3, len(t)))
+    for i in range(min(3, len(t))):
+        v = t ** i / max(np.abs(t).max(), 1e-9) ** i
+        for _ in (0, 1): v = v - (out[:i] @ v) @ out[:i]
+        out[i] = v / max(np.linalg.norm(v), 1e-12)
+    return out
 
 
 def _dims(P3, name, nu):
@@ -1872,10 +1891,12 @@ class _Problem:
         self.planes = [n for n in self.names if n in WALL_PLANE]        # each wall group its own inset (its own edge)
         self.w = {n: math.sqrt(min(1.0, (8.0 if n in self.plumbs else 20.0) / len(self.G[n]['pts']))) for n in self.names}
         self.sig = EX_SIGMA * max(0.5, start.size[0] / 3840.0)
-        # bias: all samples of a line may be off together by EX_BIAS, so their common part weighs less (the noise
+        # bias: all samples of a line may be off together (LINE_BIAS), so their common offset, slope and bow weigh less (the noise
         # whitened). The spread and the choice of what to free use it; the fit itself counts the samples plainly
-        self.white = {n: 1 - 1 / math.sqrt(1 + len(self.G[n]['pts']) * (self.w[n] * (FIT_BIAS if bias is None else bias) / EX_SIGMA) ** 2) if n not in self.plumbs else 0.0
-                      for n in self.names}
+        self.white = {}
+        for n in self.names:
+            b = np.array((FIT_BIAS, 0.0, 0.0) if bias is None else bias[line_class(n)]) if n not in self.plumbs else np.zeros(3); u = line_shape(self.G[n]['pts'])
+            self.white[n] = (1 - 1 / np.sqrt(1 + len(self.G[n]['pts']) * (self.w[n] * b / EX_SIGMA) ** 2))[:, None] * u, u
         p0 = np.r_[start.p[:8], start.k2]; f0 = p0[0]; nn = len(NUISANCE)
         nu0 = np.array([(start.nu or {}).get(k, 0.0) for k in NUISANCE])
         nusd = np.array(list(NUISANCE.values()))
@@ -1910,7 +1931,7 @@ class _Problem:
         k = self.own(n); v = 0.0 if k is None else x[k] + d
         r = _resid1(cam, n, self.G[n], s=v, inset=v) * self.w[n]
         r = np.sign(r) * np.sqrt(2 * (np.sqrt(1 + r * r) - 1))        # soft_l1: a far sample pulls no more than a near one
-        return r - self.white[n] * r.mean()
+        a, u = self.white[n]; return r - (u @ r) @ a
 
     def prior(self, x): return np.array([self.sig * (x[k] - m) / sd for k, m, sd in self.pr])
 
@@ -1951,7 +1972,7 @@ def fit_exact(groups, start, keep=None, free=(), max_nfev=200):
 def free_gains(groups, keep, cam, free=()):
     """What each measure that is still the book's would gain when it is freed (one Gauss-Newton step): the fall of the
     fit's error, its prior paid, in units of one sample's error squared (9: three sigma). -> {name: gain}"""
-    q = _Problem(groups, cam, keep, EX_BIAS); J = q.jac(q.x0); r = q.res(q.x0); sig2 = max(q.sig ** 2, float(np.mean(r[:q.nr] ** 2)))
+    q = _Problem(groups, cam, keep, LINE_BIAS); J = q.jac(q.x0); r = q.res(q.x0); sig2 = max(q.sig ** 2, float(np.mean(r[:q.nr] ** 2)))
     on = np.ones(len(q.x0), bool); on[[k for n, k in q.open.items() if n not in free]] = False
     B = J[:, on]; B = B / np.maximum(np.linalg.norm(B, axis=0), 1e-12); U, sv, _ = np.linalg.svd(B, full_matrices=False); U = U[:, sv > 1e-9 * sv[0]]
     rp = r - U @ (U.T @ r); out = {}
@@ -1979,7 +2000,7 @@ def spread_parts(groups, keep, cam):
       through the mesh) shows here.
     -> (covariance of all shared unknowns [f, place, angles, k1, k2, NUISANCE], {name: step of the same}, {family: its
     step in sigmas of what leaving it out must give})"""
-    q = _Problem(groups, cam, keep, EX_BIAS); J = q.jac(q.x0); r = q.res(q.x0); nc = q.nc
+    q = _Problem(groups, cam, keep, LINE_BIAS); J = q.jac(q.x0); r = q.res(q.x0); nc = q.nc
     sig = max(q.sig, float(np.sqrt(np.mean(r[:q.nr] ** 2))))
     A = J.T @ J; b = J.T @ r; D = 1 / np.sqrt(np.maximum(np.diag(A), 1e-30))
     inv = lambda M: D[:, None] * np.linalg.pinv(M * D[:, None] * D[None], rcond=1e-13, hermitian=True) * D[None]
