@@ -1,72 +1,56 @@
 #!/usr/bin/env python3
-"""ball_exact.py: where is the ball in each frame, to about one pixel of the 4K film, and when does it touch something?
+"""ball_exact.py: where is the ball in each frame, to about one pixel of the film, and when does it touch something?
 
   python ball_exact.py --film IN.MOV --court court.json --spans "3324-3326,3416-3418" --out ball.json
   python ball_exact.py --film IN.MOV --court court.json --out ball.json            (the whole film)
 
-It works on the film's own unshrunk pixels (YUV as stored, 8 bit) and uses no neural net. The stages:
-  1. candidates  each frame, a map of "ball colour AND new here", round spots at seven sizes on that map, then each spot
-                 is measured in native pixels (centre of the blob, or of the streak).
+It works on the film's own unshrunk pixels (YUV as stored, 8 bit) and uses no neural net. Picture size, frame times and
+the kind of light curve come from the film, the size of the ball in the picture from the court camera, and the colour of
+the ball from the film itself. The stages:
+  0. learn       small round things that move and fall as gravity says show the colour of the ball of this film.
+  1. candidates  each frame, a map of "ball colour AND new here", round spots of every size that a ball can have, then each
+                 spot is measured in native pixels (centre of the blob, or of the streak).
   2. path        the best single way through the candidates of all frames (exact dynamic programme).
   3. snap        the ball's own shape (a disc, or a disc drawn out by its speed) is fitted at each place of the path and
                  in its gaps, with the ball's own colour in this stretch.
-  4. flights     the path is cut in flights that obey gravity and drag in the real court (camera from court.json). What
-                 does not fall (a ball in a pocket, a cap, a shoe) is taken out and the path is searched again.
+  4. flights     the path is cut in flights that obey gravity and drag in the real court (ball_flight.py). What does not
+                 fall (a ball in a pocket, a cap, a shoe) is taken out and the path is searched again.
   5. guided      where a flight says that the ball must be, a second look with a lower bar; at a lost contact each
-                 moment and surface (floor, glass) is tried and the picture chooses.
-  6. contacts    the moments between the flights: kind with its chance, time, place with an error size, and link_p, the
-                 chance that no contact hides between two contacts.
-A place that no flight explains is left out: "not seen" is better than wrong. Every number below is a size in metres or
-seconds, a share of the ball's size in the picture, or a property of 8 bit 4:2:0 film; none is a place in one film.
+                 moment and surface (floor, glass, fence) is tried and the picture chooses.
+  6. contacts    the moments between the flights: kind with its chance, time and place with their errors, and link_p, the
+                 chance that no contact hides since the one before.
+A place that no flight explains is left out: "not seen" is better than wrong.
 
-Output: {'spans': [{'t0', 't1', 'frames': [{t, u, v, d, ends, conf, how}], 'contacts': [...], 'unseen': [[t0, t1]]}]}
-u, v are pixels of the whole frame. conf >= 0.8 is a sure place. A frame that is not listed: the ball was not seen."""
-import argparse, json, math, os, re, subprocess, sys, threading, time
+Memory: pictures are kept as small tiles, and a tile is kept once for as long as nothing changes in it. ffmpeg runs once for
+each window and is gone (with the lock that stands before it) while this file computes.
+
+Output: {'film': {...}, 'ball': {...}, 'spans': [{'t0', 't1', 'frames': [{t, u, v, d, ends, conf, how}], 'contacts': [...],
+'link_after': {...}, 'unseen': [[t0, t1]]}]}. u, v are pixels of the whole frame. conf: the measured chance that the place
+is the ball (within 15 px at 3840 wide). A frame that is not listed: the ball was not seen. Tests: test_ball_exact.py"""
+import argparse, json, math, os, re, shlex, subprocess, sys, threading, time
 import numpy as np
 import cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path: sys.path.insert(0, HERE)
+import ball_flight as B
+from ball_flight import BALL_D, EDGE, V_MAX, Flight, Flights, flight_test, lens, meet, pull
 
-BALL_D = 0.066      # m: a padel ball (6.35-6.77 cm by the rules)
-V_MAX = 55.0        # m/s (200 km/h): faster than any padel stroke; it limits how far the ball can go in one frame
-RADII = (4, 6, 9, 13, 19, 28, 40)     # px, native: a ball is 8 px wide at the far glass and 80 px beside the camera of a 4K film; steps of 1.45
-K_SPOTS = 14        # spots kept in one frame: the ball is among the best 14 whenever it is on the map at all (measured)
-BG_EVERY = 0.25     # s: the still background is made again this often (light changes slowly)
+SMALL = 6           # px: a ball that is smaller loses its shape at half size, then the map is made at full size
+K_SPOTS = 14        # spots kept in one frame: the ball is among the best 14 whenever it is on the map at all (measured on dev)
+BG_EVERY = .25      # s: the still background is made again this often (light changes slowly)
+BG_KEEP = 6         # backgrounds held at a time (each up to one picture)
 BG_HALF = 1.2       # s: the background is the median of nine pictures over this time to each side; a player stands still for less
+STAY = .12          # s: a ball has left its own picture after this time; the wall that a player uncovers has not
+TILE = 64           # px: a piece of picture that is kept once for as long as it does not change
+ROOM = 700          # MB of tiles, at the most; a window that would need more is cut shorter
+WINDOW, MARGIN = 2.5, .9    # s: the film is worked in windows; each sees MARGIN more at both sides (a flight's half, the background)
+ASSUMED = {'hlg': (207., 78., 128.), 'sdr': (190., 75., 125.)}     # a yellow ball in the open air, when the film shows none to learn from (HLG: measured on dev; SDR: a guess)
 
 
-class Clip:
-    """One stretch of film: pts (n,), Y (n, H, W) native, U, V (n, H/2, W/2), all uint8; (x0, y0) = the crop's corner."""
-    def __init__(self, pts, Y, U, V, x0=0, y0=0):
-        self.pts = np.asarray(pts, float); self.Y, self.U, self.V, self.x0, self.y0 = Y, U, V, x0, y0
-        self.n = len(Y); self.H, self.W = Y.shape[1:]
-        d = np.diff(self.pts); self.dt = float(np.median(d)) if len(d) else 1 / 60
-        self.tf = (self.pts - self.pts[0]) / self.dt          # time in frames, true to the variable frame times
-        self._bg = {}; self._y2 = {}
-
-    def bg(self, i):
-        step = max(1, int(round(BG_EVERY / self.dt))); b = i // step
-        if b not in self._bg:
-            w = min(int(round(BG_HALF / self.dt)), (self.n - 1) // 2)
-            c = min(max(b * step + step // 2, w), self.n - 1 - w)
-            ix = np.linspace(c - w, c + w, 9).round().astype(int)
-            if len(self._bg) > 3: self._bg.pop(min(self._bg))
-            y = med9([self.Y[j] for j in ix])
-            self._bg[b] = (y, half(y), med9([self.U[j] for j in ix]), med9([self.V[j] for j in ix]))
-        return self._bg[b]
-
-
-    def y2(self, i):
-        if i not in self._y2:
-            if len(self._y2) > 40: self._y2.pop(min(self._y2))
-            self._y2[i] = half(self.Y[i])
-        return self._y2[i]
-
-    def refs(self, i, small=False):
-        """The pictures that a ball in frame i must differ from: the background, and STAY s before and after."""
-        by, by2, bu, bv = self.bg(i); k = max(2, int(round(STAY / self.dt)))
-        return [(by2 if small else by, bu, bv)] + [((self.y2(j) if small else self.Y[j]), self.U[j], self.V[j]) for j in (i - k, i + k) if 0 <= j < self.n]
+def half(y): return cv2.resize(y, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+def ramp(a, lo, hi): return np.clip((a - lo) * (1.0 / (hi - lo)), 0, 1)
+def frames(s, dt, lo=1): return max(lo, int(round(s / dt)))
 
 
 def med9(a):
@@ -77,94 +61,205 @@ def med9(a):
     return a[4]
 
 
-def half(y): return cv2.resize(y, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+class Clip:
+    """A stretch of film: the pictures (Y native, U and V at half size, uint8) as tiles, each tile once for as long as
+    nothing in it changes by more than the film's own noise. (x0, y0) = the crop's corner in the frame."""
+    def __init__(self, pts=None, Y=None, U=None, V=None, x0=0, y0=0, size=None, room=ROOM):
+        self.x0, self.y0 = x0, y0; self.H, self.W = size or Y.shape[1:]; self.th, self.tw = -(-self.H // TILE), -(-self.W // TILE)
+        cap = max(3 * self.th * self.tw, int(room * 1e6 / (1.5 * TILE * TILE))); self.pool = (np.empty((cap, TILE, TILE), np.uint8), np.empty((cap, TILE // 2, TILE // 2), np.uint8), np.empty((cap, TILE // 2, TILE // 2), np.uint8))
+        self.used = 0; self.ix = np.zeros((0, self.th, self.tw), np.int32); self._ix = []; self.p = []; self.last = None; self.least = None; self._bg = {}; self.grain = []
+        if Y is not None:
+            for t, y, u, v in zip(pts, Y, U, V): self.add(t, y, u, v)
+            self.close()
+
+    def tiles(self, a, t):
+        h, w = self.th * t, self.tw * t
+        if a.shape != (h, w): a = cv2.copyMakeBorder(a, 0, h - a.shape[0], 0, w - a.shape[1], cv2.BORDER_REPLICATE)
+        return a.reshape(self.th, t, self.tw, t).transpose(0, 2, 1, 3)
+
+    def full(self): return self.used + self.th * self.tw > len(self.pool[0])
+
+    def add(self, t, y, u, v):
+        """One more picture. The mean of each 8 x 8 block is held against the tile that is kept: under the noise = the same."""
+        s = lambda a, k: cv2.resize(a, (-(-a.shape[1] // k), -(-a.shape[0] // k)), interpolation=cv2.INTER_AREA).astype(np.int16)
+        q = np.stack([self.tiles(s(y, 8), TILE // 8), 2 * self.tiles(s(u, 4), TILE // 8), 2 * self.tiles(s(v, 4), TILE // 8)]); n = self.used
+        if self.last is None: new = np.ones((self.th, self.tw), bool); self.last = q.copy(); now = np.zeros((self.th, self.tw), np.int32)
+        else:
+            if len(self.grain) < 5: self.grain.append(float(np.percentile(np.abs(q[0] - self.prev[0]), 75))); self.least = max(2., 3.5 * float(np.median(self.grain)))
+            new = np.abs(q - self.last).max((0, 3, 4)) > self.least; now = self._ix[-1].copy(); self.last[:, new] = q[:, new]
+        self.prev = q; m = int(new.sum())
+        for pool, a, k in zip(self.pool, (y, u, v), (TILE, TILE // 2, TILE // 2)): pool[n:n + m] = self.tiles(a, k)[new]
+        now[new] = np.arange(n, n + m); self.used += m; self._ix.append(now); self.p.append(float(t))
+
+    def close(self):
+        """All pictures are in: the clock of the clip."""
+        self.ix = np.stack(self._ix) if self._ix else self.ix; self.pts = np.array(self.p); self.n = len(self.p); d = np.diff(self.pts); self.dt = float(np.median(d)) if len(d) else 1 / 60
+        self.T = self.pts - self.pts[0] if self.n else self.pts; self.tf = self.T / self.dt; self._bg = {}; return self         # T: seconds, tf: time in usual frames, true to the variable frame times
+
+    def drop(self, k):
+        """Forget the first k pictures and the tiles that only they used."""
+        ix = np.stack(self._ix[k:]); keep, inv = np.unique(ix, return_inverse=True); ix = inv.reshape(ix.shape).astype(np.int32); m = len(keep)
+        for pool in self.pool:
+            for a in range(0, m, 512): pool[a:min(m, a + 512)] = pool[keep[a:a + 512]]           # keep is in rising order: nothing is overwritten before it is read
+        self.used = m; self._ix = list(ix); self.p = self.p[k:]; self._bg = {}
+
+    def bg(self, i, ix):
+        """The still background round frame i at the tiles ix: three stacks. Worked out for the tiles that are asked, once."""
+        step = frames(BG_EVERY, self.dt); b = i // step; ix = np.asarray(ix)
+        if b not in self._bg:
+            if len(self._bg) >= BG_KEEP: self._bg.pop(next(iter(self._bg)))
+            w = min(frames(BG_HALF, self.dt), (self.n - 1) // 2); c = min(max(b * step + step // 2, w), self.n - 1 - w)
+            self._bg[b] = (np.linspace(c - w, c + w, 9).round().astype(int), np.zeros(self.th * self.tw, bool), [np.empty((self.th * self.tw, *p.shape[1:]), np.uint8) for p in self.pool])
+        at, done, out = self._bg[b]; new = np.unique(ix[~done[ix]])
+        if len(new):
+            a = np.sort(self.ix[at].reshape(9, -1)[:, new], 0); move = (a[0] != a[-1]) & ~((a[:5] == a[4:]).any(0))
+            for pool, o in zip(self.pool, out):
+                o[new] = pool[a[4]]
+                if move.any(): t = o.shape[1]; o[new[move]] = med9([pool[a[j][move]].reshape(-1, t) for j in range(9)]).reshape(-1, t, t)
+            done[new] = True
+        return [o[ix] for o in out]
+
+    def stays(self, i): k = frames(STAY, self.dt, 2); return [j for j in (i - k, i + k) if 0 <= j < self.n]
+
+    def cut(self, i, X0, Y0, X1, Y1, back=False):
+        """A piece of picture i (or of its background), chroma enlarged to native: (Y, U, V). All four numbers even."""
+        r, s = slice(Y0 // TILE, (Y1 - 1) // TILE + 1), slice(X0 // TILE, (X1 - 1) // TILE + 1); out = []
+        ix = np.arange(self.th * self.tw).reshape(self.th, self.tw)[r, s] if back else self.ix[i][r, s]; dy, dx = Y0 - r.start * TILE, X0 - s.start * TILE
+        for q, a in enumerate(self.bg(i, ix) if back else [p[ix] for p in self.pool]):
+            t = TILE if q == 0 else TILE // 2; a = a.transpose(0, 2, 1, 3).reshape(ix.shape[0] * t, ix.shape[1] * t)
+            if q == 0: out.append(a[dy:dy + Y1 - Y0, dx:dx + X1 - X0]); continue
+            out.append(cv2.resize(a[dy // 2:dy // 2 + (Y1 - Y0) // 2, dx // 2:dx // 2 + (X1 - X0) // 2], (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_LINEAR))
+        return out
 
 
-def ramp(a, lo, hi): return np.clip((a - lo) * (1.0 / (hi - lo)), 0, 1)
-
-
-STAY = .12          # s: a ball has left its own picture after this time; the wall that a player uncovers has not
-
-
+# ---------------------------------------------------------------- the look of the ball
 def change(p, q):
     """How much two YUV pictures differ, in grey levels (chroma counts double: its range is about half)."""
     return np.abs(p[0] - q[0]) + 2 * np.abs(p[1] - q[1]) + 2 * np.abs(p[2] - q[2])
 
 
-def likeness(now, refs, lum=(125, 170)):
-    """0..1 for each pixel: ball colour (bright, yellow side of grey, neither red nor green) AND new here: different
-    from the background and from the same place STAY seconds before and after. now, refs: (Y, U, V) pictures."""
-    y, u, v = now = [a.astype(np.float32) for a in now]
-    ch = None
+class Look:
+    """The colour of the ball: Y, U, V. col None: not known yet, then only 'new here' speaks. learned: read from this film."""
+    def __init__(self, col=None, learned=False, seen=0, floor=8.):
+        self.col, self.learned, self.seen, self.floor = None if col is None else np.asarray(col, float), learned, seen, floor
+        if col is not None: self.c = self.col[1:] - 128; self.sat = float(np.hypot(*self.c))
+
+    def hue(self, u, v, full):
+        """0..1 (or a little more): how far the colour goes from grey to the ball's own, nothing for another hue. A white
+        ball has no hue: then the distance from its colour counts."""
+        a, b = u - 128, v - 128
+        if self.sat < 9: return np.exp(-((a - self.c[0]) ** 2 + (b - self.c[1]) ** 2) / 7 ** 2)
+        x, y = self.c / self.sat; return np.clip((a * x + b * y) / (full * self.sat), 0, 1.15 if full == 1 else 1) * np.exp(-((b * x - a * y) / max(5., .25 * self.sat)) ** 2)
+
+    def fresh(self, ch, lo, hi): k = max(1., self.floor / 8); return ramp(ch, lo * k, hi * k)
+
+    def new(self, now, refs, lo, hi):
+        ch = None
+        for r in refs: c = change(now, [a.astype(np.float32) for a in r]); ch = c if ch is None else np.minimum(ch, c)
+        return self.fresh(ch, lo, hi)
+
+    def colour(self, now): return np.ones_like(now[0]) if self.col is None else self.hue(now[1], now[2], max(.2, 6 / max(9., self.sat))) * ramp(now[0], .61 * self.col[0], .83 * self.col[0])
+
+    def like(self, now, refs):
+        """0..1 for each pixel: ball colour AND new here: different from the background and from the same place STAY seconds
+        before and after."""
+        now = [a.astype(np.float32) for a in now]; return self.new(now, refs, 8, 30) * self.colour(now)
+
+
+def ballness(p, refs, look):
+    """How much each pixel looks like THIS ball: 1 = its colour, 0 = grey, another hue, dark or not new."""
+    now = [a.astype(np.float32) for a in p]; return look.hue(now[1], now[2], 1.) * ramp(now[0], .55 * look.col[0], .8 * look.col[0]) * look.new(now, refs, 6, 24)
+
+
+def matte(p, refs, look):
+    """How far each pixel went from its own background to the ball's colour (0..1). It finds the ball behind the net
+    mesh or on a pale board, where half of the colour is lost; it needs a still background, so only a guided look uses it."""
+    now = [a.astype(np.float32) for a in p]; out = None
     for r in refs:
-        c = change(now, [a.astype(np.float32) for a in r]); ch = c if ch is None else np.minimum(ch, c)
-    return ramp(128 - u, 0, 10) * ramp(y, *lum) * np.exp(-((v - 127) / 7) ** 2) * ramp(ch, 8, 30)
+        r = [a.astype(np.float32) for a in r]; w = (1, 2, 2); up = sum(k * k * (a - b) * (c - b) for k, a, b, c in zip(w, now, r, look.col)); dn = sum(k * k * (c - b) ** 2 for k, b, c in zip(w, r, look.col))
+        m = np.clip(up / np.maximum(dn, 30. ** 2), 0, 1.15); out = m if out is None else np.minimum(out, m)
+    return out
 
 
-def spots(P):
-    """Round bright places of a half-size likeness map, best first: (score, x, y, radius) in NATIVE pixels."""
-    out = []
-    for r in RADII:
-        r2 = r / 2; q = 4 if r2 >= 9 else 2 if r2 >= 6 else 1
-        A = P if q == 1 else cv2.resize(P, None, fx=1 / q, fy=1 / q, interpolation=cv2.INTER_AREA)
-        s = r2 / q / 1.41
-        G = (cv2.GaussianBlur(A, (0, 0), s) - cv2.GaussianBlur(A, (0, 0), 1.6 * s)) / .31
-        ys, xs = np.nonzero((G >= cv2.dilate(G, np.ones((3, 3)))) & (G > .12))
-        out += [(float(G[y, x]), 2 * ((x + .5) * q - .5) + .5, 2 * ((y + .5) * q - .5) + .5, r) for y, x in zip(ys, xs)]
+# ---------------------------------------------------------------- candidates
+def radii(cam):
+    """Sizes to look for (px, native radius), from the ball at the far end of the court to the ball beside the camera."""
+    L = lens(cam); a, b = .55 * (L.f * BALL_D / L.far + EDGE), .55 * (L.f * BALL_D / max(L.near, 1.3) + EDGE); n = max(1, int(math.ceil(math.log(b / a) / math.log(1.45)))); return [a * 1.45 ** i for i in range(n + 1)]
+
+
+def like_map(clip, i, look, small):
+    """The likeness of the whole picture, at half size when small. Only tiles that changed are worked, and of these only
+    the ones that hold the ball's colour: the others are 0."""
+    act = np.ones(clip.th * clip.tw, bool); st = clip.stays(i); now_ = clip.ix[i].ravel(); t = TILE // 2 if small else TILE; P = np.zeros((clip.th * clip.tw, t, t), np.float32); lo = 8 * max(1., look.floor / 8)
+    for j in st: act &= now_ != clip.ix[j].ravel()
+    k = np.flatnonzero(act)
+    def pic(j, ix):
+        y, u, v = clip.bg(i, ix) if j is None else (p[clip.ix[j].ravel()[ix]] for p in clip.pool)
+        if small: y = half(y.reshape(-1, TILE)).reshape(-1, t, t)
+        else: u, v = (cv2.resize(c.reshape(-1, TILE // 2), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST).reshape(-1, t, t) for c in (u, v))
+        return [c.astype(np.float32) for c in (y, u, v)]
+    if len(k):
+        now = pic(i, k); W = look.colour(now); ch = None
+        for q, j in enumerate([i, *st, None]):
+            if q: c = change(now, pic(j, k)); ch = c if ch is None else np.minimum(ch, c)
+            ok = (W.max((1, 2)) > .1) if q == 0 else (np.where(W > .1, ch, 0).max((1, 2)) > lo)
+            if not ok.all(): k = k[ok]; now = [c[ok] for c in now]; W = W[ok]; ch = ch if ch is None else ch[ok]
+            if not len(k): break
+        else: P[k] = W * look.fresh(ch, 8, 30)
+    P = P.reshape(clip.th, clip.tw, t, t).transpose(0, 2, 1, 3).reshape(clip.th * t, clip.tw * t); return P[:clip.H // 2, :clip.W // 2] if small else P[:clip.H, :clip.W]
+
+
+def spots(P, R, sc, K=K_SPOTS):
+    """Round bright places of a likeness map (sc native px for one of its own), best first: (score, x, y, radius), native."""
+    out = []; ys, xs = np.nonzero(P.max(1) > .1)[0], np.nonzero(P.max(0) > .1)[0]
+    if not len(ys): return []
+    for r in R:
+        r2 = r / sc; q = 8 if r2 >= 18 else 4 if r2 >= 9 else 2 if r2 >= 6 else 1; m = int(4 * r2) // 8 * 8 + 8; y0, y1, x0, x1 = max(0, ys[0] - m) // 8 * 8, min(P.shape[0], ys[-1] + m), max(0, xs[0] - m) // 8 * 8, min(P.shape[1], xs[-1] + m); A = P[y0:y1, x0:x1]
+        A = A if q == 1 else cv2.resize(A, None, fx=1 / q, fy=1 / q, interpolation=cv2.INTER_AREA); s = r2 / q / 1.41
+        D = (cv2.GaussianBlur(A, (0, 0), s) - cv2.GaussianBlur(A, (0, 0), 1.6 * s)) / .31; z = cv2.findNonZero(((D >= cv2.dilate(D, np.ones((3, 3)))) & (D > .12)).view(np.uint8)); a, b = z.reshape(-1, 2).T if z is not None else ((), ())
+        out += [(float(D[y, x]), sc * ((x + .5) * q + x0) - .5, sc * ((y + .5) * q + y0) - .5, r) for y, x in zip(b, a)]
     out.sort(reverse=True); keep = []
     for c in out:
         if all((c[1] - k[1]) ** 2 + (c[2] - k[2]) ** 2 > (.8 * max(c[3], k[3])) ** 2 for k in keep): keep.append(c)
-        if len(keep) >= K_SPOTS: break
+        if len(keep) >= K: break
     return keep
 
 
 def patch(clip, i, x, y, R):
-    """Native patch round crop position (x, y): (Y, U, V) with the chroma enlarged to native, the same for each
-    reference picture, and the patch's corner."""
+    """Native patch round crop position (x, y): (Y, U, V), the same for each picture that a ball must differ from, and the
+    patch's corner."""
     X0 = max(0, int(x) - R) & ~1; Y0 = max(0, int(y) - R) & ~1; X1 = min(clip.W, (int(x) + R + 2) & ~1); Y1 = min(clip.H, (int(y) + R + 2) & ~1)
     if X1 - X0 < 6 or Y1 - Y0 < 6: return None
-    s = np.s_[Y0:Y1, X0:X1]; h = np.s_[Y0 // 2:Y1 // 2, X0 // 2:X1 // 2]
-    up = lambda a: cv2.resize(a[h], (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_LINEAR)
-    cut = lambda q: (q[0][s], up(q[1]), up(q[2]))
-    return cut((clip.Y[i], clip.U[i], clip.V[i])), [cut(q) for q in clip.refs(i)], X0, Y0
+    return clip.cut(i, X0, Y0, X1, Y1), [clip.cut(i, X0, Y0, X1, Y1, True)] + [clip.cut(j, X0, Y0, X1, Y1) for j in clip.stays(i)], X0, Y0
 
 
-def measure(clip, i, x, y, r):
+def measure(clip, i, x, y, r, look):
     """The ball itself in unshrunk pixels near (x, y): centre, long and short axis, angle, or None. The centre is the
     likeness-weighted middle of the connected blob, so for a streak it is the middle of the ball's path in this frame."""
     p = patch(clip, i, x, y, int(max(14, 3.2 * r)))
     if p is None: return None
-    P = likeness(p[0], p[1]); X0, Y0 = p[2:]
-    cx, cy = x - X0, y - Y0; h, w = P.shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    near = (xx - cx) ** 2 + (yy - cy) ** 2 <= max(3, .8 * r) ** 2
+    P = look.like(p[0], p[1]); X0, Y0 = p[2:]; cx, cy = x - X0, y - Y0; h, w = P.shape; yy, xx = np.mgrid[0:h, 0:w]; near = (xx - cx) ** 2 + (yy - cy) ** 2 <= max(3, .8 * r) ** 2
     if not near.any(): return None
     pk = float(P[near].max())
     if pk < .12: return None
-    n, lab, st, _ = cv2.connectedComponentsWithStats((P > .4 * pk).astype(np.uint8), connectivity=4)
-    ids = np.bincount(lab[near & (lab > 0)], minlength=n); j = int(ids.argmax())
+    n, lab, st, _ = cv2.connectedComponentsWithStats((P > .4 * pk).astype(np.uint8), connectivity=4); ids = np.bincount(lab[near & (lab > 0)], minlength=n); j = int(ids.argmax())
     if ids[j] == 0: return None
-    m = lab == j; W = P * m; s = float(W.sum())
-    ux, uy = float((W * xx).sum() / s), float((W * yy).sum() / s)
-    dx, dy = xx - ux, yy - uy
-    a, b, c = float((W * dx * dx).sum() / s), float((W * dy * dy).sum() / s), float((W * dx * dy).sum() / s)
-    q = math.sqrt(max(0, (a - b) ** 2 + 4 * c * c)); l1, l2 = (a + b + q) / 2, max(.2, (a + b - q) / 2)
-    area = int(m.sum()); x0, y0, bw, bh = st[j][:4]
-    cut = (x0 <= 0 and X0 > 0) or (y0 <= 0 and Y0 > 0) or (x0 + bw >= w and X0 + w < clip.W) or (y0 + bh >= h and Y0 + h < clip.H)
-    return dict(x=ux + X0, y=uy + Y0, major=4 * math.sqrt(l1), minor=4 * math.sqrt(l2), ang=.5 * math.atan2(2 * c, a - b), area=area, peak=pk,
-                fill=area / max(1., math.pi * 4 * math.sqrt(l1 * l2)), cut=cut)
+    m = lab == j; W = P * m; s = float(W.sum()); ux, uy = float((W * xx).sum() / s), float((W * yy).sum() / s); dx, dy = xx - ux, yy - uy
+    a, b, c = float((W * dx * dx).sum() / s), float((W * dy * dy).sum() / s), float((W * dx * dy).sum() / s); q = math.sqrt(max(0, (a - b) ** 2 + 4 * c * c)); l1, l2 = (a + b + q) / 2, max(.2, (a + b - q) / 2)
+    area = int(m.sum()); x0, y0, bw, bh = st[j][:4]; cut = (x0 <= 0 and X0 > 0) or (y0 <= 0 and Y0 > 0) or (x0 + bw >= w and X0 + w < clip.W) or (y0 + bh >= h and Y0 + h < clip.H)
+    return dict(x=ux + X0, y=uy + Y0, major=4 * math.sqrt(l1), minor=4 * math.sqrt(l2), ang=.5 * math.atan2(2 * c, a - b), area=area, peak=pk, fill=area / max(1., math.pi * 4 * math.sqrt(l1 * l2)), cut=cut)
 
 
-def candidates(clip):
+def candidates(clip, look, cam, K=K_SPOTS):
     """Per frame a list of (x, y, score, minor, major, angle, snapped), best first, one per object."""
-    out = []
+    out = []; R = radii(cam); small = 1.8 * R[0] >= SMALL          
     for i in range(clip.n):
-        P = likeness((clip.y2(i), clip.U[i], clip.V[i]), clip.refs(i, True)); row = []
-        for s, x, y, r in spots(P):
+        P = like_map(clip, i, look, small); row = []
+        for s, x, y, r in spots(P, R, 2 if small else 1, K):
             m, q = None, r
-            for _ in range(4):                          # a streak can be longer than the first window: open it
-                m = measure(clip, i, x, y, q)
-                if m is None or not m['cut'] or q > 60: break
+            for _ in range(5):                          # a streak can be longer than the first window: open it
+                m = measure(clip, i, x, y, q, look)
+                if m is None or not m['cut'] or q > 1.5 * R[-1]: break
                 q *= 1.8
             ok = m is not None and not m['cut'] and m['fill'] > .55 and m['minor'] < 4 * r
             row.append((m['x'], m['y'], s, m['minor'], m['major'], m['ang'], 1) if ok else (x, y, s, 2. * r, 2. * r, 0., 0))
@@ -177,15 +272,70 @@ def candidates(clip):
 
 def inside(c, k):
     """1 = c lies on the edge of k's ellipse (with 1.5 px to spare), under 1 = inside."""
-    dx, dy = c[0] - k[0], c[1] - k[1]; ca, sa = math.cos(k[5]), math.sin(k[5])
-    return math.hypot((dx * ca + dy * sa) / (k[4] / 2 + 1.5), (dy * ca - dx * sa) / (k[3] / 2 + 1.5))
+    dx, dy = c[0] - k[0], c[1] - k[1]; ca, sa = math.cos(k[5]), math.sin(k[5]); return math.hypot((dx * ca + dy * sa) / (k[4] / 2 + 1.5), (dy * ca - dx * sa) / (k[3] / 2 + 1.5))
 
 
-# ---------------------------------------------------------------- track
-def reach(d): return V_MAX / 60 * d / BALL_D       # px a ball of picture size d can go in one frame
+def heart(clip, i, x, y):
+    """Colour (Y, U, V) of the pixels at the heart of a thing, or None at the edge of the picture."""
+    x, y = int(round(x)), int(round(y))
+    if not (3 < x < clip.W - 4 and 3 < y < clip.H - 4): return None
+    a = clip.cut(i, x - 2 & ~1, y - 2 & ~1, (x - 2 & ~1) + 6, (y - 2 & ~1) + 6); x, y = x - (x - 2 & ~1), y - (y - 2 & ~1); return [float(q[y - 1:y + 2, x - 1:x + 2].mean()) for q in a]
 
 
-MAX_SKIP = 4        # a pair of points may lie this many frames apart (a blink behind a post or a hand)
+def fallers(clip, cam):
+    """Things of any colour that are round, small, fast and fall as gravity says at the depth that their size gives:
+    [(number of frames, (Y, U, V))]. This is how the ball of a new film shows itself."""
+    look = Look(None, floor=clip_noise(clip)); C = []
+    for row in candidates(clip, look, cam, 40): C.append([c for c in row if c[6]])
+    used = [set() for _ in C]; tf, dt = clip.tf, clip.dt; out = []; least = max(6, frames(.11, dt)); v = V_MAX * dt / BALL_D
+    for i in range(clip.n - least):
+        for a, p in enumerate(C[i]):
+            if a in used[i]: continue
+            for b, q in enumerate(C[i + 1]):
+                if b in used[i + 1] or abs(math.log(p[3] / q[3])) > .35: continue
+                d = math.hypot(q[0] - p[0], q[1] - p[1]); h = tf[i + 1] - tf[i]
+                if not .25 * p[3] * min(1, dt * 60) < d < v * p[3] * h: continue
+                w = [(i, a), (i + 1, b)]; k = i + 2; miss = 0
+                while k < clip.n and miss < 2 and clip.T[k] - clip.T[i] < 1.:
+                    (k1, a1), (k2, a2) = w[-2:]; P1, P2 = C[k1][a1], C[k2][a2]; g = (tf[k] - tf[k2]) / (tf[k2] - tf[k1]); x, y = P2[0] + (P2[0] - P1[0]) * g, P2[1] + (P2[1] - P1[1]) * g; tol = 2 + .1 * P2[3] + 10 * dt * dt * P2[3] / BALL_D * 2 + 4 * dt * math.hypot(P2[0] - P1[0], P2[1] - P1[1])
+                    z = min(((math.hypot(c[0] - x, c[1] - y), j) for j, c in enumerate(C[k]) if j not in used[k] and abs(math.log(c[3] / P2[3])) < .35), default=(9e9, 0))
+                    if z[0] < tol: w.append((k, z[1])); miss = 0
+                    else: miss += 1
+                    k += 1
+                if len(w) < least: continue
+                t = clip.T[[k for k, _ in w]]; uv = np.array([C[k][j][:2] for k, j in w]) + (clip.x0, clip.y0); D = np.array([C[k][j][3] for k, j in w]) + .3
+                if np.hypot(*np.ptp(uv, 0)) < 3 * D.mean(): continue
+                try: F, why, (fall, sd) = flight_test(cam, t, uv, D)
+                except np.linalg.LinAlgError: continue
+                if why or not -16 < fall < -5 or sd > 2.5 or F.rms > 1.2 + .05 * D.mean(): continue
+                q = [c for c in (heart(clip, k, *C[k][j][:2]) for k, j in w) if c]
+                if len(q) >= least // 2 and np.std(np.array(q)[:, 1:], 0).max() < 9: out.append((len(q), np.median(np.array(q), 0)))
+                for k, j in w: used[k].add(j)
+                break
+    return out
+
+
+def clip_noise(clip):
+    """The change that the film's own noise makes (the 8 of Look.new is right for 2 grey levels): 4 sigma of one pixel."""
+    q = []
+    for i in range(0, clip.n - 1, max(1, clip.n // 6)):
+        a, b = (clip.cut(j, clip.W // 4 & ~1, clip.H // 3 & ~1, min(clip.W & ~1, (clip.W // 4 & ~1) + 512), min(clip.H & ~1, (clip.H // 3 & ~1) + 256)) for j in (i, i + 1)); d = change([c.astype(np.float32) for c in a], [c.astype(np.float32) for c in b]); q.append(float(np.median(d[d > 0])) if (d > 0).mean() > .2 else 0)
+    return max(8., 2.2 * float(np.median(q))) if q else 8.
+
+
+def choose(found, dt):
+    """The colour that most of the falling things share: Look, or None when there is too little to go by."""
+    if not found: return None
+    near = lambda a, b: abs(a[0] - b[0]) < .22 * max(a[0], b[0]) and math.hypot(a[1] - b[1], a[2] - b[2]) < 10
+    votes = [sum(n for n, c in found if near(c, d)) for _, d in found]; k = int(np.argmax(votes)); same = [(n, c) for n, c in found if near(c, found[k][1])]; n = sum(a for a, _ in same)
+    if n * dt < .3 or n < 10: return None
+    w = np.concatenate([np.tile(c, (a, 1)) for a, c in same]); return Look(np.median(w, 0), True, n)
+
+
+# ---------------------------------------------------------------- path
+def reach(d, dt): return V_MAX * dt * d / BALL_D       # px a ball of picture size d can go in one frame
+
+
 KINK = 2.5          # the price of a contact: about three clear sightings
 SKIP = .35          # the price of a frame without a sighting inside a run
 JOIN = 3.0          # the price of losing the ball and finding it again
@@ -195,62 +345,40 @@ def path(clip, C):
     """The best single-ball path through the candidates (exact dynamic programme over pairs of sightings): it earns the
     scores of its sightings and pays for bends, missed frames and restarts. Returns a list of runs {frame: candidate}.
     A flight is almost straight over two steps, so a bend costs; a contact bends a lot, so the cost of one bend has a cap."""
-    n, tf = clip.n, clip.tf; K = max(1, max((len(c) for c in C), default=1))
-    A = np.full((n, K, 5), np.nan)
+    n, tf, dt = clip.n, clip.tf, clip.dt; K = max(1, max((len(c) for c in C), default=1)); skip = int(np.clip(round(.067 / dt), 2, 5)); A = np.full((n, K, 5), np.nan)      # a pair of points may lie .067 s apart (a blink behind a post or a hand)
     for i, row in enumerate(C):
         for j, c in enumerate(row): A[i, j] = c[:5]
-    S = np.where(np.isnan(A[..., 2]), -1e9, A[..., 2] - .15)
-    NEG = -1e8
-    V = np.full((n, MAX_SKIP, K, K), NEG); back = np.full((n, MAX_SKIP, K, K), -1, np.int64); join = {}
-    E = np.full((n, K), NEG); Eg = np.zeros((n, K), int)
-    hist = int(round(1.0 / clip.dt))
+    S = np.where(np.isnan(A[..., 2]), -1e9, A[..., 2] - .15); NEG = -1e8; V = np.full((n, skip, K, K), NEG); back = np.full((n, skip, K, K), -1, np.int64); E = np.full((n, K), NEG); Eg = np.zeros((n, K), int); hist = frames(1., dt); fall = 10 * dt * dt / BALL_D; ka = np.arange(K)
     with np.errstate(invalid='ignore', divide='ignore'):
         for i in range(1, n):
-            for g in range(1, MAX_SKIP + 1):
+            for g in range(1, skip + 1):
                 a = i - g
                 if a < 0: continue
-                Pa, Pb = A[a], A[i]                                        # a: earlier point, b: this frame
-                d = .5 * (Pa[:, None, 3] + Pb[None, :, 3]); h = tf[i] - tf[a]
-                D = Pb[None, :, :2] - Pa[:, None, :2]; dist = np.hypot(D[..., 0], D[..., 1])
-                okp = (dist <= reach(d) * h) & (np.abs(np.log(Pa[:, None, 3] / Pb[None, :, 3])) < .9)
-                gain = S[i][None, :] - SKIP * (g - 1)
-                # start of a run: from nothing, or joined to an earlier run that this place can be reached from
-                st = np.zeros(K); sj = np.full(K, -1, np.int64)
-                k0 = max(0, a - hist)
-                if a - 3 > k0:
+                Pa, Pb = A[a], A[i]; d = .5 * (Pa[:, None, 3] + Pb[None, :, 3]); h = tf[i] - tf[a]; D = Pb[None, :, :2] - Pa[:, None, :2]; dist = np.hypot(D[..., 0], D[..., 1])          # a: earlier point, b: this frame
+                okp = (dist <= reach(d, dt) * h) & (np.abs(np.log(Pa[:, None, 3] / Pb[None, :, 3])) < .9); gain = S[i][None, :] - SKIP * (g - 1); st = np.zeros(K); sj = np.full(K, -1, np.int64); k0 = max(0, a - hist)
+                if a - 3 > k0:                                             # start of a run: from nothing, or joined to an earlier run that this place can be reached from
                     q = E[k0:a - 3]; pos = A[k0:a - 3, :, :2]; gg = (a - np.arange(k0, a - 3))[:, None]
                     for ja in range(K):
                         if np.isnan(Pa[ja, 0]): continue
-                        far = np.hypot(pos[..., 0] - Pa[ja, 0], pos[..., 1] - Pa[ja, 1])
-                        w = np.where(far <= .6 * reach(max(Pa[ja, 3], 6)) * gg, q - .03 * gg, NEG) - JOIN
-                        z = int(np.argmax(w))
+                        far = np.hypot(pos[..., 0] - Pa[ja, 0], pos[..., 1] - Pa[ja, 1]); w = np.where(far <= .6 * reach(max(Pa[ja, 3], 3), dt) * gg, q - 1.8 * dt * gg, NEG) - JOIN; z = int(np.argmax(w))
                         if w.flat[z] > 0: st[ja] = w.flat[z]; sj[ja] = (k0 + z // K) * K + z % K
-                val = st[:, None] - 1. + S[a][:, None] + gain; bk = -2 - np.broadcast_to(sj[:, None], (K, K)).astype(np.int64) - 1
-                # go on from a pair (z -> a) to (a -> i)
-                for g2 in range(1, MAX_SKIP + 1):
+                val = st[:, None] - 1. + S[a][:, None] + gain; bk = -3 - np.broadcast_to(sj[:, None], (K, K)).astype(np.int64)
+                for g2 in range(1, skip + 1):                              # go on from a pair (z -> a) to (a -> i)
                     z = a - g2
                     if z < 0: continue
-                    h2 = tf[a] - tf[z]
-                    pred = A[a][None, :, :2] + (A[a][None, :, :2] - A[z][:, None, :2]) * (h / h2)        # (Kz, Ka, 2)
-                    sp = np.hypot(*(np.moveaxis(A[a][None, :, :2] - A[z][:, None, :2], -1, 0))) * (h / h2)
-                    tol = (2. + .12 * A[a][None, :, 3] + .10 * sp) * (1 + .3 * (h - 1))
-                    for jb in range(K):
-                        if np.isnan(Pb[jb, 0]): continue
-                        e = np.hypot(Pb[jb, 0] - pred[..., 0], Pb[jb, 1] - pred[..., 1]) / tol
-                        w = V[a, g2 - 1] - np.minimum(.25 * e * e, KINK) ; w = np.where(np.isnan(w), NEG, w)
-                        zz = np.argmax(w, 0); v = w[zz, np.arange(K)] + gain[0, jb]
-                        better = v > val[:, jb]
-                        val[better, jb] = v[better]; bk[better, jb] = ((g2 - 1) * K + zz)[better]
-                val = np.where(okp & ~np.isnan(val), val, NEG)
-                V[i, g - 1] = val; back[i, g - 1] = bk
-            f = V[i].reshape(MAX_SKIP * K, K); z = f.argmax(0); E[i] = f[z, np.arange(K)]; Eg[i] = z
+                    st2 = (Pa[None, :, :2] - A[z][:, None, :2]) * (h / (tf[a] - tf[z])); pred = Pa[None, :, :2] + st2; sp = np.hypot(st2[..., 0], st2[..., 1])          # (Kz, Ka, 2)
+                    tol = (2. + .08 * Pa[None, :, 3] + fall * Pa[None, :, 3] * h * h + 6 * dt * sp) * (1 + .3 * (h - 1)); e = np.hypot(Pb[None, None, :, 0] - pred[..., None, 0], Pb[None, None, :, 1] - pred[..., None, 1]) / tol[..., None]
+                    w = V[a, g2 - 1][..., None] - np.minimum(.25 * e * e, KINK); w = np.where(np.isnan(w), NEG, w); zz = w.argmax(0); v = np.take_along_axis(w, zz[None], 0)[0] + gain; better = v > val
+                    val = np.where(better, v, val); bk = np.where(better, (g2 - 1) * K + zz, bk)
+                V[i, g - 1] = np.where(okp & ~np.isnan(val), val, NEG); back[i, g - 1] = bk
+            f = V[i].reshape(skip * K, K); z = f.argmax(0); E[i] = f[z, ka]; Eg[i] = z
     i, jb = np.unravel_index(np.argmax(E), E.shape); runs = []
     if E[i, jb] <= 0: return []
     run = {int(i): C[i][jb]}; g, ja = divmod(int(Eg[i, jb]), K)
     while True:
         a = i - g - 1; run[int(a)] = C[a][ja]; b = int(back[i, g, ja, jb])
         if b >= 0: i, jb = a, ja; g, ja = divmod(b, K); continue
-        runs.append(dict(sorted(run.items()))); q = -(b + 1) - 2
+        runs.append(dict(sorted(run.items()))); q = -(b + 3)
         if q < 0: break
         i, jb = divmod(q, K); run = {int(i): C[i][jb]}; g, ja = divmod(int(Eg[i, jb]), K)
     return runs[::-1]
@@ -260,65 +388,34 @@ def path(clip, C):
 def capsule(D, L, ang):
     """The picture of a ball of size D that moves L px while the shutter is open: a disc, or a disc pulled out along
     the way. Soft edge of one pixel, with a rim of empty picture round it so that the fit wants an edge on all sides."""
-    m = max(2., .3 * D); R = int(math.ceil((D + L) / 2 + m)); yy, xx = np.mgrid[-R:R + 1, -R:R + 1].astype(np.float32)
-    ca, sa = math.cos(ang), math.sin(ang); a = xx * ca + yy * sa; b = yy * ca - xx * sa
-    d = np.hypot(np.maximum(np.abs(a) - L / 2, 0), b) - D / 2
-    return np.clip(.5 - d / 1.5, 0, 1), (d <= m).astype(np.float32)
+    m = max(2., .3 * D); R = int(math.ceil((D + L) / 2 + m)); yy, xx = np.mgrid[-R:R + 1, -R:R + 1].astype(np.float32); ca, sa = math.cos(ang), math.sin(ang); a = xx * ca + yy * sa; b = yy * ca - xx * sa
+    d = np.hypot(np.maximum(np.abs(a) - L / 2, 0), b) - D / 2; return np.clip(.5 - d / 1.5, 0, 1), (d <= m).astype(np.float32)
 
 
-def own_colour(clip, run):
-    """Middle colour (Y, U, V) of the ball over a run: the pixel at the heart of each clear sighting."""
-    q = []
-    for i, c in run.items():
-        x, y = int(round(c[0])), int(round(c[1]))
-        if c[6] and 1 < x < clip.W - 2 and 1 < y < clip.H - 2:
-            q.append((float(clip.Y[i][y - 1:y + 2, x - 1:x + 2].mean()), float(clip.U[i][y // 2, x // 2]), float(clip.V[i][y // 2, x // 2])))
-    return np.median(np.array(q), 0) if len(q) >= 3 else np.array([205., 100., 127.])
+def own_look(clip, run, look):
+    """The ball's colour over a run: the pixels at the heart of each clear sighting. Few sightings: the film's ball colour."""
+    q = [c for c in (heart(clip, i, c[0], c[1]) for i, c in run.items() if c[6]) if c]; return Look(np.median(np.array(q), 0), look.learned, floor=look.floor) if len(q) >= 3 else look
 
 
-def ballness(p, refs, col):
-    """How much each pixel looks like THIS ball: 1 = its colour, 0 = grey, blue, red, dark or not new."""
-    y, u, v = now = [a.astype(np.float32) for a in p]; ch = None
-    for r in refs:
-        c = change(now, [a.astype(np.float32) for a in r]); ch = c if ch is None else np.minimum(ch, c)
-    s = max(6., 128 - col[1])
-    return np.clip((128 - u) / s, 0, 1.15) * np.exp(-((v - col[2]) / 7) ** 2) * ramp(y, .55 * col[0], .8 * col[0]) * ramp(ch, 6, 24)
-
-
-def matte(p, refs, col):
-    """How far each pixel went from its own background to the ball's colour (0..1). It finds the ball behind the net
-    mesh or on a pale board, where half of the colour is lost; it needs a still background, so only a guided look uses it."""
-    now = [a.astype(np.float32) for a in p]; out = None
-    for r in refs:
-        r = [a.astype(np.float32) for a in r]; w = (1, 2, 2); up = sum(k * k * (a - b) * (c - b) for k, a, b, c in zip(w, now, r, col)); dn = sum(k * k * (c - b) ** 2 for k, b, c in zip(w, r, col))
-        m = np.clip(up / np.maximum(dn, 30. ** 2), 0, 1.15); out = m if out is None else np.minimum(out, m)
-    return out
-
-
-def fit(clip, i, centres, rad, D, vels, col, expo, soft, look=ballness):
+def fit(clip, i, centres, rad, D, vels, look, expo, soft, how=ballness):
     """Best place of a ball of size D near one of the centres (within rad px): (x, y, match, contrast, L, ang) or None.
     match = correlation of the picture with the ball's shape, contrast = ball colour inside minus outside."""
     if not centres: return None
     cx = [c[0] for c in centres]; cy = [c[1] for c in centres]; best = None
-    Lm = max([0] + [expo * math.hypot(*v) for v in vels]); R = int(rad + (D + Lm) / 2 + max(2, .3 * D) + 3 + max(max(cx) - min(cx), max(cy) - min(cy)) / 2)
-    x, y = (max(cx) + min(cx)) / 2, (max(cy) + min(cy)) / 2
+    Lm = max([0] + [expo * math.hypot(*v) for v in vels]); R = int(rad + (D + Lm) / 2 + max(2, .3 * D) + 3 + max(max(cx) - min(cx), max(cy) - min(cy)) / 2); x, y = (max(cx) + min(cx)) / 2, (max(cy) + min(cy)) / 2
     if not (-R < x < clip.W + R and -R < y < clip.H + R): return None
     p = patch(clip, i, x, y, R)
     if p is None: return None
-    F = look(p[0], p[1], col).astype(np.float32); X0, Y0 = p[2:]
+    F = how(p[0], p[1], look).astype(np.float32); X0, Y0 = p[2:]
+    if F.max() < .1: return None
     for vx, vy in vels:
-        L = expo * math.hypot(vx, vy); T, M = capsule(D, L, math.atan2(vy, vx)); r = T.shape[0] // 2
-        G = cv2.copyMakeBorder(F, r, r, r, r, cv2.BORDER_REPLICATE)
-        N = cv2.matchTemplate(G, T, cv2.TM_CCOEFF_NORMED, mask=M); N = np.nan_to_num(N, nan=0, posinf=0, neginf=0)
-        yy, xx = np.mgrid[0:N.shape[0], 0:N.shape[1]]
-        d = np.min([np.hypot(xx + X0 - a, yy + Y0 - b) for a, b in centres], 0)
-        W = np.where(d <= rad, N - .25 * (d / soft) ** 2 / (1 + (d / soft) ** 2), -9)
-        k = int(W.argmax()); b, a = divmod(k, W.shape[1])
+        L = expo * math.hypot(vx, vy); T, M = capsule(D, L, math.atan2(vy, vx)); r = T.shape[0] // 2; G = cv2.copyMakeBorder(F, r, r, r, r, cv2.BORDER_REPLICATE)
+        N = np.nan_to_num(cv2.matchTemplate(G, T, cv2.TM_CCOEFF_NORMED, mask=M), nan=0, posinf=0, neginf=0); yy, xx = np.mgrid[0:N.shape[0], 0:N.shape[1]]; d = np.min([np.hypot(xx + X0 - a, yy + Y0 - b) for a, b in centres], 0)
+        W = np.where(d <= rad, N - .25 * (d / soft) ** 2 / (1 + (d / soft) ** 2), -9); b, a = divmod(int(W.argmax()), W.shape[1])
         if W[b, a] < -1 or (best and W[b, a] <= best[0]): continue
         sub = lambda l, c, h: float(np.clip(.5 * (l - h) / (l - 2 * c + h), -.5, .5)) if l - 2 * c + h < 0 else 0.
         fx = sub(N[b, a - 1], N[b, a], N[b, a + 1]) if 0 < a < N.shape[1] - 1 else 0; fy = sub(N[b - 1, a], N[b, a], N[b + 1, a]) if 0 < b < N.shape[0] - 1 else 0
-        w = G[b:b + 2 * r + 1, a:a + 2 * r + 1]; In = float((w * T).sum() / T.sum()); Q = M * (1 - T); Out = float((w * Q).sum() / Q.sum())
-        best = (float(W[b, a]), a + X0 + fx, b + Y0 + fy, float(N[b, a]), In - Out, L, math.atan2(vy, vx))
+        w = G[b:b + 2 * r + 1, a:a + 2 * r + 1]; In = float((w * T).sum() / T.sum()); Q = M * (1 - T); best = (float(W[b, a]), a + X0 + fx, b + Y0 + fy, float(N[b, a]), In - float((w * Q).sum() / Q.sum()), L, math.atan2(vy, vx))
     return best and best[1:]
 
 
@@ -329,333 +426,274 @@ def exposure(runs, tf):
         k = sorted(r)
         for a, b, c in zip(k, k[1:], k[2:]):
             v = math.hypot(r[c][0] - r[a][0], r[c][1] - r[a][1]) / (tf[c] - tf[a])
-            if c - a == 2 and r[b][6] and v > 1.2 * r[b][3]: q.append((r[b][4] - r[b][3]) / v)
-    return float(np.clip(np.median(q), .02, 1)) if len(q) >= 5 else .25
+            if c - a == 2 and r[b][6] and v > 1.2 * r[b][3]: q.append((v / r[b][3], (r[b][4] - r[b][3]) / v))
+    fast = [e for s, e in q if s > 2.2]; q = fast if len(fast) >= 5 else [e for _, e in q]             # a long streak tells it best
+    return float(np.clip(np.median(q), .02, 1)) if len(q) >= 5 else .4
 
 
-def snap(clip, runs):
+def snap(clip, runs, look):
     """Fit the ball's shape at every place of every run, in the gaps of a run, and past its two ends.
     Returns runs {frame: (x, y, D, match, contrast, L, ang, found)}; found: 0 from the coarse search, 1 guided."""
-    expo = exposure(runs, clip.tf); tf = clip.tf; out = []
+    expo = exposure(runs, clip.tf); tf = clip.tf; out = []; nb = frames(.05, clip.dt, 2); wide = frames(.13, clip.dt, 2)
     for run in runs:
-        col = own_colour(clip, run); ks = np.array(sorted(run)); mi = np.array([run[k][3] if run[k][6] else np.nan for k in ks])
+        own = own_look(clip, run, look); ks = np.array(sorted(run)); mi = np.array([run[k][3] if run[k][6] else np.nan for k in ks])
         def size(i):
-            w = mi[np.abs(ks - i) <= 8]; w = w[~np.isnan(w)]
+            w = mi[np.abs(ks - i) <= wide]; w = w[~np.isnan(w)]
             if not len(w): w = mi[~np.isnan(mi)]
             return float(np.median(w)) if len(w) else float(np.median([run[k][3] for k in ks]))
         P = {int(k): (run[k][0], run[k][1], size(k), .5, .5, 0, 0, 0) for k in ks}
         for turn in range(2):
             new = {}
             for i in range(min(P), max(P) + 1):
-                D = size(i); bef = [k for k in range(i - 3, i) if k in P]; aft = [k for k in range(i + 1, i + 4) if k in P]; pr, vs = [], []
+                D = size(i); bef = [k for k in range(i - nb, i) if k in P]; aft = [k for k in range(i + 1, i + nb + 1) if k in P]; pr, vs = [], []
                 for q in (bef[::-1], aft):
-                    if len(q) >= 2:
-                        h = tf[q[0]] - tf[q[1]]; v = ((P[q[0]][0] - P[q[1]][0]) / h, (P[q[0]][1] - P[q[1]][1]) / h)
-                        pr.append((P[q[0]][0] + v[0] * (tf[i] - tf[q[0]]), P[q[0]][1] + v[1] * (tf[i] - tf[q[0]]))); vs.append(v)
-                if bef and aft:
-                    a, b = bef[-1], aft[0]; h = tf[b] - tf[a]; v = ((P[b][0] - P[a][0]) / h, (P[b][1] - P[a][1]) / h)
-                    pr.append((P[a][0] + v[0] * (tf[i] - tf[a]), P[a][1] + v[1] * (tf[i] - tf[a]))); vs.append(v)
-                sp = max([math.hypot(*v) for v in vs], default=0)
-                cs = ([P[i][:2]] if i in P else []) + pr
-                m = fit(clip, i, cs, max(3., .45 * D + .08 * sp), D, vs or [(0, 0)], col, expo, max(3., .5 * D))
+                    if len(q) >= 2: h = tf[q[0]] - tf[q[1]]; v = ((P[q[0]][0] - P[q[1]][0]) / h, (P[q[0]][1] - P[q[1]][1]) / h); pr.append((P[q[0]][0] + v[0] * (tf[i] - tf[q[0]]), P[q[0]][1] + v[1] * (tf[i] - tf[q[0]]))); vs.append(v)
+                if bef and aft: a, b = bef[-1], aft[0]; h = tf[b] - tf[a]; v = ((P[b][0] - P[a][0]) / h, (P[b][1] - P[a][1]) / h); pr.append((P[a][0] + v[0] * (tf[i] - tf[a]), P[a][1] + v[1] * (tf[i] - tf[a]))); vs.append(v)
+                sp = max([math.hypot(*v) for v in vs], default=0); cs = ([P[i][:2]] if i in P else []) + pr; m = fit(clip, i, cs, max(3., .45 * D + .08 * sp), D, vs or [(0, 0)], own, expo, max(3., .5 * D))
                 if m and m[2] > .45 and m[3] > .12: new[i] = (m[0], m[1], D, m[2], m[3], m[4], m[5], 0 if i in run else 1)
             if len(new) < 2: break
             P = new
         if len(P) < 3: continue
         for way in (1, -1):                                       # past the ends, one frame at a time
             miss = 0; i = (max(P) if way > 0 else min(P))
-            while miss < 3:
+            while miss < nb:
                 i += way
                 if not 0 <= i < clip.n: break
-                q = sorted((k for k in P if 0 < (i - k) * way <= 7 + miss), key=lambda k: -k * way)[:6]
+                q = sorted((k for k in P if 0 < (i - k) * way <= frames(.12, clip.dt, 5) + miss), key=lambda k: -k * way)[:max(6, frames(.1, clip.dt))]
                 if len(q) < 3: break
-                t = np.array([tf[k] - tf[i] for k in q]); dg = 2 if len(q) >= 5 else 1
-                cx, cy = np.polyfit(t, [P[k][0] for k in q], dg), np.polyfit(t, [P[k][1] for k in q], dg); D = P[q[0]][2]
-                v = (cx[-2], cy[-2]); m = fit(clip, i, [(cx[-1], cy[-1])], max(3., .4 * D) * (1 + .4 * miss) + .05 * math.hypot(*v), D, [v], col, expo, max(3., .5 * D))
+                t = np.array([tf[k] - tf[i] for k in q]); dg = 2 if len(q) >= 5 else 1; cx, cy = np.polyfit(t, [P[k][0] for k in q], dg), np.polyfit(t, [P[k][1] for k in q], dg); D = P[q[0]][2]; v = (cx[-2], cy[-2])
+                m = fit(clip, i, [(cx[-1], cy[-1])], max(3., .4 * D) * (1 + .4 * miss) + .05 * math.hypot(*v), D, [v], own, expo, max(3., .5 * D))
                 if m and m[2] > .6 and m[3] > .18: P[i] = (m[0], m[1], D, m[2], m[3], m[4], m[5], 1); miss = 0
                 else: miss += 1
         out.append(dict(sorted(P.items())))
     return out, expo
 
 
-# ---------------------------------------------------------------- flights: gravity in the real court
-G9 = np.array([0, 0, -9.81])
-A_SIG = 5.0         # m/s2: air drag and spin may change the acceleration this much (drag is 8 m/s2 at 20 m/s)
-BREAK = 14.0        # price of one more flight, in chi-square: 9 free numbers need this much to be real (1 % level: 21.7, minus the prior's 3)
-F_MAX = 75          # frames: the longest single flight
-
-
-class Flights:
-    """Split a run in flights. In a flight the ball obeys P(t) = P0 + V t + a t2 / 2 with a close to gravity; the camera
-    turns this into linear equations, so every start and end can be tried (sums of the equations, then one solve)."""
-    def __init__(self, cam, run, tf, dt, x0=0, y0=0):
-        self.cam = cam; self.dt = dt; self.k = np.array(sorted(run)); n = len(self.k)
-        self.t = tf[self.k] * dt; self.t0 = float(self.t.mean()); self.uv = np.array([(run[k][0] + x0, run[k][1] + y0) for k in self.k]); self.D = np.array([run[k][2] for k in self.k])
-        self.Rm = np.array(cam.R); self.T = np.array(cam.t); self.sig = .8 + .03 * self.D
-        A = np.zeros((n, 3, 9)); b = np.zeros((n, 3))
-        for q in range(n):
-            nx, ny = cam.undistort_norm(*self.uv[q]); Z = cam.f * BALL_D / max(2., self.D[q] - EDGE); w = cam.f / Z / self.sig[q]; s = self.t[q] - self.t0
-            for r, (row, c, ww) in enumerate(((self.Rm[0] - nx * self.Rm[2], self.T[0] - nx * self.T[2], w), (self.Rm[1] - ny * self.Rm[2], self.T[1] - ny * self.T[2], w), (self.Rm[2], self.T[2] - Z, 1 / (.8 * Z)))):
-                A[q, r] = ww * np.concatenate([row, row * s, row * s * s / 2]); b[q, r] = -ww * c
-        z = lambda a: np.concatenate([np.zeros((1,) + a.shape[1:]), np.cumsum(a, 0)])
-        self.N = z(np.einsum('qri,qrj->qij', A, A)); self.b = z(np.einsum('qri,qr->qi', A, b)); self.c = z((b * b).sum(1))
-        self.pN = np.diag([1e-6] * 6 + [1 / A_SIG ** 2] * 3); self.pb = self.pN @ np.concatenate([np.zeros(6), G9]); self.pc = (G9 ** 2).sum() / A_SIG ** 2
-
-    def solve(self, i, j, skip=()):
-        """Best flight through points i..j-1: (chi-square, the 9 numbers). i, j may be arrays."""
-        N = self.N[j] - self.N[i] + self.pN; b = self.b[j] - self.b[i] + self.pb; c = self.c[j] - self.c[i] + self.pc
-        x = np.linalg.solve(N, b[..., None])[..., 0]
-        return c - (x * b).sum(-1), x
-
-    def at(self, x, t):
-        s = np.atleast_1d(t) - self.t0; P = x[:3] + x[3:6] * s[:, None] + x[6:] * s[:, None] ** 2 / 2
-        return P, x[3:6] + x[6:] * s[:, None]
-
-    def uv_at(self, x, t):
-        P, _ = self.at(x, t); q = P @ self.Rm.T + self.T; z = np.maximum(q[:, 2], .2); a, b = q[:, 0] / z, q[:, 1] / z; d = 1 + self.cam.k1 * (a * a + b * b)
-        return np.stack([self.cam.f * a * d + self.cam.cx, self.cam.f * b * d + self.cam.cy], 1)
-
-    def split(self):
-        n = len(self.k); I, J = np.meshgrid(np.arange(n), np.arange(n + 1), indexing='ij'); m = (J > I) & (J - I <= F_MAX)
-        C = np.full((n, n + 1), np.inf); C[m] = self.solve(I[m], J[m])[0]
-        best = np.full(n + 1, np.inf); best[0] = 0; fr = np.zeros(n + 1, int)
-        for j in range(1, n + 1):
-            v = best[:j] + C[:j, j] + BREAK; fr[j] = int(v.argmin()); best[j] = v[fr[j]]
-        out = []; j = n
-        while j > 0: out.append((int(fr[j]), j)); j = fr[j]
-        return out[::-1]
-
-
-DRAG = 0.0197       # 1/m: ball_3d.DRAG_K
-EDGE = 1.2          # px: the soft edge makes the ball look this much too big (colour is stored at half size)
-
-
-class Flight:
-    """One flight fitted in real pixels: gravity and drag are known, a small free acceleration takes the spin.
-    data: (t, u, v, D) rows. Use at(t) -> place and speed in the court, uv(t) -> picture."""
-    def __init__(self, cam, t, uv, D, x0=None, spin=2.0, size_sd=.15):
-        self.cam = cam; self.Rm = np.array(cam.R); self.T = np.array(cam.t); self.t = np.asarray(t, float); self.tm = float(self.t.mean()); self.uvs = np.asarray(uv, float); self.D = np.asarray(D, float); self.n = len(self.t)
-        sg = .7 + .03 * self.D; Z = cam.f * BALL_D / np.maximum(2., self.D - EDGE); w = np.ones(self.n)
-        if x0 is None:                                          # start: straight line at the depth that the size gives
-            q = np.array([cam.undistort_norm(*p) for p in self.uvs]); W = (np.column_stack([q * Z[:, None], Z]) - self.T) @ self.Rm; dg = 1 if self.n > 1 else 0
-            c = np.polyfit(self.t - self.tm, W, dg) if self.n > 1 else np.vstack([0 * W[0], W[0]]); x0 = np.concatenate([c[1], c[0], [0, 0, 0]])
-        x = np.array(x0, float); prior = np.concatenate([np.full(6, 1e-3), np.full(3, 1 / spin)])
-        for turn in range(12):
-            x = self._keep(x); r, J = self._res(x); s = np.hypot(r[:, 0], r[:, 1]) / sg; w = 1 / np.maximum(1, s / 3) if turn > 2 else w   # Huber: one bad point does not bend the flight
-            rz = (self._z / Z - 1) / (size_sd * math.sqrt(self.n)); Jz = self._Jz / Z[:, None] / (size_sd * math.sqrt(self.n))
-            k = np.sqrt(w) / sg; A = np.vstack([J[:, 0] * k[:, None], J[:, 1] * k[:, None], Jz, np.diag(prior)]); b = np.concatenate([r[:, 0] * k, r[:, 1] * k, rz, x * prior * np.r_[np.zeros(6), np.ones(3)]])
-            H = A.T @ A; dx = -np.linalg.solve(H + 1e-9 * np.eye(9), A.T @ b); m = max(np.abs(dx[:3]).max() / 3, np.abs(dx[3:6]).max() / 15, 1); x = x + dx / m
-            if np.abs(dx).max() < 1e-4: break
-        self.x = self._keep(x); r, _ = self._res(self.x); self.err = np.hypot(r[:, 0], r[:, 1]); self.cov = np.linalg.inv(H + 1e-9 * np.eye(9)); self.rms = float(np.sqrt((self.err ** 2).mean()))
-        self.size_ratio = float(np.median(self._z / Z))
-
-    def _keep(self, x):
-        """Drag along the flight for the numbers x, as a table of what it adds to speed and place."""
-        lo, hi = self.t.min() - self.tm - .35, self.t.max() - self.tm + .35; h = .01; g = np.array([0, 0, -9.81]); tab = {}
-        for sgn, end in ((1, hi), (-1, lo)):
-            P = np.zeros(3); dv = np.zeros(3); s = 0.; rows = [(0., *P, *dv)]
-            while abs(s) < abs(end):
-                V = x[3:6] + g * s + x[6:] * s + dv; sp = min(float(np.linalg.norm(V)), V_MAX); a = -DRAG * sp * V
-                P = P + dv * (sgn * h) + a * h * h / 2; dv = dv + a * (sgn * h); s += sgn * h; rows.append((s, *P, *dv))
-            tab[sgn] = np.array(rows)
-        self._tab = np.vstack([tab[-1][:0:-1], tab[1]]); return x
-
-    def at(self, t, x=None):
-        x = self.x if x is None else x; s = np.atleast_1d(np.asarray(t, float)) - self.tm; T = self._tab; d = np.stack([np.interp(s, T[:, 0], T[:, q]) for q in range(1, 7)], 1); a = x[6:] + np.array([0, 0, -9.81])
-        return x[:3] + x[3:6] * s[:, None] + a * s[:, None] ** 2 / 2 + d[:, :3], x[3:6] + a * s[:, None] + d[:, 3:]
-
-    def _proj(self, P):
-        q = P @ self.Rm.T + self.T; z = np.maximum(q[:, 2], .15); a, b = q[:, 0] / z, q[:, 1] / z; k = self.cam.k1; e = 1 + k * (a * a + b * b); f = self.cam.f
-        return f * a * e + self.cam.cx, f * b * e + self.cam.cy, z, a, b
-
-    def uv(self, t):
-        u, v, *_ = self._proj(self.at(t)[0]); return np.stack([u, v], 1)
-
-    def v_sd(self, t):
-        """Error (1 sd) of the three speeds at time t."""
-        s = float(t) - self.tm; J = np.concatenate([np.zeros((3, 3)), np.eye(3), s * np.eye(3)], 1); return np.sqrt(np.maximum(np.diag(J @ self.cov @ J.T), 0)) * max(1, self.rms / float(np.median(.7 + .03 * self.D)))
-
-    def depth(self, t): return self._proj(self.at(t)[0])[2]
-
-    def _res(self, x):
-        P, _ = self.at(self.t, x); u, v, z, a, b = self._proj(P); f = self.cam.f; s = self.t - self.tm; B = np.concatenate([np.ones((self.n, 1)), s[:, None], s[:, None] ** 2 / 2], 1)
-        R = self.Rm; du = (R[0] - a[:, None] * R[2]) * (f / z)[:, None]; dv = (R[1] - b[:, None] * R[2]) * (f / z)[:, None]
-        ex = lambda d: np.concatenate([d * B[:, q:q + 1] for q in range(3)], 1)
-        self._z = z; self._Jz = ex(np.tile(R[2], (self.n, 1)))
-        return np.stack([u, v], 1) - self.uvs, np.stack([ex(du), ex(dv)], 1)
-
-
-def pull(cam, t, uv, D):
-    """How hard this object falls: vertical acceleration (m/s2) at the depth that its size gives, with its error. A ball
-    in the air reads about -10 (-5..-16 with drag and spin), a ball in a pocket, a shoe or a hat reads 0."""
-    F = Flight(cam, t, uv, D, spin=30.0); return float(F.x[8] - 9.81), float(math.sqrt(F.cov[8, 8])), F
+# ---------------------------------------------------------------- flights in the pictures
+def spots_of(clip, p, ks=None):
+    """(t, uv in the frame, D) of the places p {frame: (x, y, D, ...)}, as the flight fits want them."""
+    ks = sorted(p) if ks is None else ks; return clip.T[ks], np.array([p[k][:2] for k in ks]) + (clip.x0, clip.y0), np.array([p[k][2] for k in ks])
 
 
 def flights_of(cam, clip, run):
     """Cut a run in flights and check each: list of dict(ks, F, ok, why). ok: True = a ball in the air, False = not a
     ball in play, None = too short to tell."""
     if len(run) < 3: return []
-    S = Flights(cam, run, clip.tf, clip.dt, clip.x0, clip.y0); out = []
-    for i, j in S.split():
-        ks = [int(k) for k in S.k[i:j]]
+    k = sorted(run); t, uv, D = spots_of(clip, run); out = []
+    for i, j in Flights(cam, t, uv, D, clip.dt).split():
+        ks = k[i:j]
         if j - i < 4: out.append(dict(ks=ks, F=None, ok=None, why='short')); continue
-        a, sd, _ = pull(cam, S.t[i:j], S.uv[i:j], S.D[i:j]); F = Flight(cam, S.t[i:j], S.uv[i:j], S.D[i:j])
-        P, V = F.at(F.t[[0, -1]]); sp = float(np.linalg.norm(V, axis=1).max()); D = float(S.D[i:j].mean())
-        why = ('not a flight' if F.rms > 2.5 + .06 * D else 'does not fall' if a - 2 * sd > -4 else 'too fast' if sp > V_MAX + 10 else
-               'below the floor' if P[:, 2].max() < -.4 else 'outside' if not (-4 < P[:, 0].min() and P[:, 0].max() < 14 and -4 < P[:, 1].min() and P[:, 1].max() < 26) else
-               'wrong size' if not .7 < F.size_ratio < 1.4 else '')
-        out.append(dict(ks=ks, F=F, ok=not why, why=why, pull=(a, sd)))
+        F, why, fall = flight_test(cam, t[i:j], uv[i:j], D[i:j]); cut = rescue(cam, t[i:j], uv[i:j], D[i:j]) if why and j - i >= 10 else None
+        if not cut: out.append(dict(ks=ks, F=F, ok=not why, why=why, pull=fall)); continue
+        a, b, F_, fall_, sure = cut
+        for x, y in ((0, a), (a, b), (b, j - i)):
+            if y > x: out.append(dict(ks=ks[x:y], F=F_ if x == a and sure else None, ok=(sure or None) if x == a else False, why='' if x == a else why, pull=fall_ if x == a else fall))
     return out
 
 
-def track(clip, cam, C, log=None):
-    """Coarse candidates -> flights of one ball. Objects that do not fly are taken out and the path is searched again."""
-    C = [list(c) for c in C]; bad = []
-    for turn in range(6):
-        runs, expo = snap(clip, path(clip, C)); fl = []; n = 0
+def rescue(cam, t, uv, D):
+    """A stretch that is no flight as a whole can be a flight that goes over into something else (the ball is lost and the
+    path runs on along an arm). The longest piece from one of its ends that clearly falls; or else one that may fall while the
+    rest does not, then it is left for the next search: (start, end, flight, fall, clear) or None."""
+    n = len(t); best = maybe = None; cuts = sorted({int(round(x)) for x in np.linspace(6, n - 3, 9)})
+    for a, b in [(0, m) for m in cuts] + [(n - m, n) for m in cuts]:
+        if best and b - a <= best[1] - best[0]: continue
+        F, why, (g, sd) = flight_test(cam, t[a:b], uv[a:b], D[a:b])
+        if not why and -17 < g and g + 1.5 * sd < -4 and F.rms < 1.5 + .04 * float(np.mean(D[a:b])): best = (a, b, F, (g, sd), True)
+        elif not why and g - sd > -17 and F.rms < 1.2 + .03 * float(np.mean(D[a:b])) and n - b + a >= 4 and (not maybe or b - a > maybe[1] - maybe[0]):
+            x, y = (b, n) if a == 0 else (0, a); g2, s2, _ = pull(cam, t[x:y], uv[x:y], D[x:y])
+            if g2 - 1.5 * s2 > -5: maybe = (a, b, F, (g, sd), False)
+    return best or maybe
+
+
+def threads(clip, C, least):
+    """Rows of sightings that go on smoothly, one step after the other, each as long as it goes: [{frame: candidate}]. The
+    best path is one for the whole clip and can leave the ball for an arm; a thread knows only its own ball."""
+    tf, dt = clip.tf, clip.dt; n = len(C); XY = [np.array([c[:2] for c in r]).reshape(-1, 2) for r in C]; lD = [np.log([c[3] for c in r]) for r in C]; used = set(); out = []; blink = frames(.05, dt, 2); mem = frames(.1, dt, 5)
+    for i in range(n - least):
+        for a, p in enumerate(C[i]):
+            if not len(C[i + 1]): break
+            h = tf[i + 1] - tf[i]
+            for b in np.flatnonzero((np.hypot(*(XY[i + 1] - p[:2]).T) < reach(p[3], dt) * h) & (np.abs(lD[i + 1] - lD[i][a]) < .5)):
+                if (i, a, i + 1, int(b)) in used: continue
+                w = [(i, a), (i + 1, int(b))]; k = i + 2; miss = 0
+                while k < n and miss <= blink:
+                    q = w[-mem:]; t = np.array([tf[x] for x, _ in q]) - tf[k]; xy = np.array([XY[x][y] for x, y in q]); d = float(np.exp(np.median([lD[x][y] for x, y in q]))); M = np.vander(t, 3 if len(q) >= 5 else 2); at = np.linalg.lstsq(M, xy, rcond=None)[0][-1]; v = float(np.hypot(*(xy[-1] - xy[-2]))) / (t[-1] - t[-2]); tol = 2 + .1 * d + (10 * dt * dt / BALL_D * d + 4 * dt * v) * (1 if len(q) >= 5 else 2) * (1 + miss)
+                    if len(XY[k]): e = np.hypot(*(XY[k] - at).T) + 9e9 * (np.abs(lD[k] - math.log(d)) > .6); j = int(e.argmin())
+                    if len(XY[k]) and e[j] < tol: w.append((k, j)); used.add((*w[-2], *w[-1])); miss = 0
+                    else: miss += 1
+                    k += 1
+                if len(w) >= least and np.hypot(*np.ptp([XY[x][y] for x, y in w], 0)) > np.exp(np.median([lD[x][y] for x, y in w])): out.append(w)
+    keep = []; have = {}
+    for w in sorted(out, key=lambda w: -sum(C[x][y][2] for x, y in w)):          # a thread that is mostly part of a better one says nothing new
+        if max(np.bincount([q for z in w for q in have.get(z, [])] or [0])) > .6 * len(w): continue
+        for z in w: have.setdefault(z, []).append(len(keep))
+        keep.append({x: C[x][y] for x, y in w})
+    return keep
+
+
+def pool(clip, cam, C, look, turns=6):
+    """Every flight that the candidates allow, not only those on the best path: what a path used is taken out and the next
+    best path is searched; and each thread is tried. -> (flights, share of the time that the shutter is open)."""
+    C = [list(c) for c in C]; out = []; expo = None; lone = threads(clip, C, frames(.08, clip.dt, 5))
+    for turn in range(turns):
+        runs, e = snap(clip, path(clip, C), look); expo = e if expo is None else expo; n = 0
         for r in runs:
             for f in flights_of(cam, clip, r):
-                f['run'] = r; fl.append(f)
-                if f['ok'] is False:
-                    bad.append((turn, f['why'], f['ks'][0], f['ks'][-1]))
-                    for k in f['ks']:
-                        q = len(C[k]); C[k] = [c for c in C[k] if math.hypot(c[0] - r[k][0], c[1] - r[k][1]) > max(4, r[k][2])]; n += q - len(C[k])
+                if f['F'] is not None and f['ok'] is not False: f['run'] = r; out.append(f)
+                for k in f['ks']: q = len(C[k]); C[k] = [c for c in C[k] if math.hypot(c[0] - r[k][0], c[1] - r[k][1]) > max(4, r[k][2])]; n += q - len(C[k])
         if not n: break
-    if log is not None: log += bad
-    return [f for f in fl if f['ok'] is not False], expo
+    for r in snap(clip, sorted(lone, key=min), look)[0]:
+        out += [dict(f, run=r) for f in flights_of(cam, clip, r) if f['F'] is not None and f['ok'] is not False]
+    return out, expo
 
 
-SURFACES = {            # name: (axis, place in m, how far the fitted flight may be off that surface at the contact, share of speed kept across and along)
-    'floor': (2, BALL_D / 2, .45, .75, .85), 'glass far': (1, 20., 3.0, .70, .88), 'glass near': (1, 0., 1.0, .70, .88), 'glass left': (0, 0., 1.0, .70, .88), 'glass right': (0, 10., 1.0, .70, .88)}
+def marks(clip, cam, f, look):
+    """What tells a ball from a hand, a shoe or a cap, for one flight: match with the ball's shape, left-over error in noise,
+    odds that it falls, drift of its size against its depth, way in ball sizes, time (s), and its colour against the ball's
+    colour of this film: brightness (log), share of the colour, hue off (chroma levels)."""
+    r, ks, F = f['run'], f['ks'], f['F']; D = np.array([r[k][2] for k in ks]); a, sd = f['pull'][:2]; L = lens(cam); n = len(ks); m = max(3, n // 3); q = (D - EDGE) * F.depth(clip.T[ks]) / (L.f * BALL_D)
+    own = [c for c in (heart(clip, k, r[k][0], r[k][1]) for k in ks) if c]; own = np.median(np.array(own), 0) if own else look.col; c = own[1:] - 128; s = max(look.sat, 9.); x, y = look.c / max(look.sat, 1e-6)
+    return [float(np.mean([r[k][3] for k in ks])), float(np.sqrt(np.mean((F.err / B.noise(F.D)) ** 2))), float(np.clip((a * a - (a + 9.81) ** 2) / (2 * sd * sd), -6, 6)), abs(math.log(max(.05, float(np.median(q[:m]))) / max(.05, float(np.median(q[-m:]))))),
+            float(np.hypot(*np.diff(F.uv(F.t[[0, -1]]), axis=0)[0])) / float(D.mean()), n * clip.dt, math.log(max(own[0], 1) / look.col[0]), float((c[0] * x + c[1] * y) / s), float(c[1] * x - c[0] * y), float(D.mean()) / L.size[0] * 3840]
 
 
-def field(clip, k, x, y, rad, D, vel, col, expo):
+BALL_W = (4.8, -.867, .408, -.725, 3.848, 1.675, -2.818, -4.566, -4.005, -1.407)          # log-odds "ball, not a limb" of a flight from its marks: a logistic fit on the flights of the dev set (see the report)
+
+ODDS_MIN = 0.       # a flight below these log-odds is left out
+MEETS = 1.          # log-odds more for each side at which a flight touches a sure one in the picture (a contact)
+
+
+def odds(m):
+    """Log-odds that a flight with these marks is the ball."""
+    b = [m[0], min(m[1], 5), m[2] / 6, min(m[3], 1), min(m[4], 20) / 20, min(m[5], .5) * 2, min(abs(m[6]), .8), min(abs(m[7] - 1), 1), min(abs(m[8]), 20) / 10, 1.]; return float(np.dot(BALL_W, b))
+
+
+def follows(a, b):
+    """Can one ball fly a and then b? The way between them, in the court, at V_MAX at the most; the depth of each comes from
+    the ball's size and is SIZE_SD off: three times that is allowed."""
+    ta, tb = a['F'].t.max(), b['F'].t.min(); gap = float(np.linalg.norm(a['F'].at(ta)[0][0] - b['F'].at(tb)[0][0])); return gap <= V_MAX * abs(tb - ta) + 1 + 3 * B.SIZE_SD * math.hypot(a['F'].depth(ta)[0], b['F'].depth(tb)[0])
+
+
+def track(clip, cam, C, look, log=None):
+    """Coarse candidates -> the flights of the one ball: from all flights that there are, the surest first, those that take
+    no time that is taken and that one ball can fly one after the other."""
+    fl, expo = pool(clip, cam, C, look); out = []
+    for f in fl: f['odds'] = odds(marks(clip, cam, f, look))
+    def meets(a, b): lo, hi = float(a['F'].t.max()), float(b['F'].t.min()); return hi - lo < .1 and meet(a['F'], b['F'], min(lo, hi) - clip.dt, max(lo, hi) + clip.dt)[1] < 3 + .15 * float(a['F'].D[-1])
+    for f in sorted(fl, key=lambda f: -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds']):
+        if f['odds'] < ODDS_MIN - 2 * MEETS: continue
+        ks = [k for k in f['ks'] if not any(g['ks'][0] <= k <= g['ks'][-1] for g in out)]
+        if len(ks) < 4 or len(ks) < .5 * len(f['ks']): continue
+        if len(ks) < len(f['ks']): cuts = [i for i in range(1, len(ks)) if any(ks[i - 1] < g['ks'][0] < ks[i] for g in out)]; ks = max((ks[a:b] for a, b in zip([0] + cuts, cuts + [len(ks)])), key=len)
+        if len(ks) < 4: continue
+        g = dict(f, ks=ks); g['F'] = f['F'] if ks == f['ks'] else Flight(cam, *spots_of(clip, f['run'], ks)); bef = max((h for h in out if h['ks'][-1] < ks[0]), key=lambda h: h['ks'][-1], default=None); aft = min((h for h in out if h['ks'][0] > ks[-1]), key=lambda h: h['ks'][0], default=None)
+        if (bef and not follows(bef, g)) or (aft and not follows(g, aft)): continue
+        if f['odds'] < ODDS_MIN and f['odds'] + MEETS * (bool(bef and meets(bef, g)) + bool(aft and meets(g, aft))) < ODDS_MIN: continue
+        out.append(g)
+        if log is not None: log.append((ks[0], ks[-1], len(ks), round(f['odds'], 2)))
+    return sorted(out, key=lambda f: f['ks'][0]), expo
+
+
+def field(clip, k, x, y, rad, D, vel, look, expo):
     """The match with the ball's shape at every place within rad px of (x, y): (map, x of column 0, y of row 0). A place
     without real contrast reads 0."""
     L = expo * math.hypot(*vel); T, M = capsule(D, L, math.atan2(vel[1], vel[0])); r = T.shape[0] // 2; p = patch(clip, k, x, y, int(rad) + r + 2)
     if p is None: return None
     out = None; Q = M * (1 - T)
     for how, least in ((ballness, .12), (matte, .08)):
-        F = how(p[0], p[1], col).astype(np.float32); G = cv2.copyMakeBorder(F, r, r, r, r, cv2.BORDER_REPLICATE)
-        N = np.nan_to_num(cv2.matchTemplate(G, T, cv2.TM_CCOEFF_NORMED, mask=M), nan=0, posinf=0, neginf=0)
-        con = cv2.matchTemplate(G, (T / T.sum() - Q / Q.sum()).astype(np.float32), cv2.TM_CCORR); N = np.where(con > least, N, 0); out = N if out is None else np.maximum(out, N)
+        G_ = cv2.copyMakeBorder(how(p[0], p[1], look).astype(np.float32), r, r, r, r, cv2.BORDER_REPLICATE); N = np.nan_to_num(cv2.matchTemplate(G_, T, cv2.TM_CCOEFF_NORMED, mask=M), nan=0, posinf=0, neginf=0)
+        con = cv2.matchTemplate(G_, (T / T.sum() - Q / Q.sum()).astype(np.float32), cv2.TM_CCORR); N = np.where(con > least, N, 0); out = N if out is None else np.maximum(out, N)
     return out, p[2], p[3]
 
 
-def turn(clip, cam, f, B, k1, expo):
+def ball_px(L, z, ds): return L.f * BALL_D / float(np.clip(z, L.near, 1.3 * L.far)) * ds + EDGE
+
+
+def turn(clip, cam, f, Bf, k1, expo, layout):
     """The flight f ends and the ball is lost: try every moment and surface for the contact, follow the ball that leaves
-    it, and count how many frames show a ball there. B: the next flight or None (then a plain bounce tells the way).
-    k1: first frame that is taken. Returns (surface, time, {frame: ('before'|'after', x, y)}, score) or None."""
-    A = f['F']; dt = clip.dt; k0 = max(f['p']); K = [k for k in range(k0 + 1, min(k0 + 24, k1, clip.n))]
+    it, and count how many frames show a ball there. Bf: the next flight or None (then a plain bounce tells the way).
+    k1: first frame that is taken. Returns (surface, time, {frame: ('before'|'after', x, y, match)}, score) or None."""
+    A = f['F']; L = lens(cam); dt = clip.dt; k0 = max(f['p']); K = list(range(k0 + 1, min(k0 + frames(.4, dt, 3), k1, clip.n))); T = clip.T; hyp = []
     if len(K) < 2: return None
-    T = clip.tf * dt; best = None; hyp = []; g = np.array([0, 0, -9.81])
-    for tb in np.arange(T[k0], T[K[-1]], dt / 4):
-        P, V = A.at(tb); P, V = P[0], V[0]
-        for name, (ax, at, tol, across, along) in SURFACES.items():
-            if abs(P[ax] - at) > tol or (V[ax] > 0) != (at > 5) and ax < 2 or ax == 2 and V[2] > 0: continue
-            V2 = V * along; V2[ax] = -V[ax] * across; hyp.append((name, tb, P, V2))
-        if B is not None and np.hypot(*(A.uv(tb) - B.uv(tb))[0]) < 4: hyp.append(('next', tb, None, None))
+    tbs = np.arange(T[k0], T[K[-1]], min(dt / 4, .005)); P_, V_ = A.at(tbs); sd = np.sqrt(np.diagonal(A.cov_at(tbs), axis1=1, axis2=2)); W_ = B.turns(V_)
+    for name, (ax, at, M, _) in W_.items():                    # the surface must be within three errors of the flight
+        ok = (np.abs(P_[:, ax] - at) < np.minimum(3 * sd[:, ax] + .3, 3.5)) & ((V_[:, ax] < 0) if ax == 2 or at < 5 else (V_[:, ax] > 0))
+        if ax < 2: g, m = B.panels(layout, name.split()[1], P_, np.minimum(sd[:, :3], 1.)); ok &= (g if name[0] == 'g' else m) > .2
+        hyp += [(name, float(tbs[q]), P_[q], M @ V_[q]) for q in np.flatnonzero(ok)]
+    if Bf is not None: d = np.hypot(*(A.uv(tbs) - Bf.uv(tbs)).T); hyp += [('next', float(tbs[q]), None, None) for q in np.flatnonzero(d < 4)]
     if not hyp: return None
-    way = np.full((len(hyp), len(K), 2), np.nan); D = np.zeros(len(K)); vel = np.zeros((len(K), 2)); tk = T[K]; pre = A.uv(tk)
+    way = np.full((len(hyp), len(K), 2), np.nan); tk = T[K]; pre = A.uv(tk); nxt = Bf.uv(tk) if Bf is not None else None
     for h, (name, tb, P, V) in enumerate(hyp):
         s = tk - tb; aft = s > 0; way[h] = pre
-        if name == 'next': way[h][aft] = B.uv(tk[aft])
-        elif aft.any(): q = P + V * s[aft, None] + g * s[aft, None] ** 2 / 2; u, v, *_ = A._proj(q); way[h][aft] = np.stack([u, v], 1)
-    val = np.zeros((len(hyp), len(K))); pos = np.zeros((len(hyp), len(K), 2)); z = A.depth(tk)
+        if name == 'next': way[h][aft] = nxt[aft]
+        elif aft.any(): u, v, *_ = L.xy(P + V * s[aft, None] + B.G * s[aft, None] ** 2 / 2); way[h][aft] = np.stack([u, v], 1)
+    val = np.zeros((len(hyp), len(K))); pos = np.zeros((len(hyp), len(K), 2)); z = A.depth(tk); step = A.uv(tk + dt) - pre
     for q, k in enumerate(K):
-        w = way[:, q] - (clip.x0, clip.y0); c = np.median(w, 0); D = cam.f * BALL_D / min(max(float(z[q]), 1), 26) * f['ds'] + EDGE; w = np.clip(w, c - 90, c + 90)
-        lo, hi = w.min(0), w.max(0); m = field(clip, k, *((lo + hi) / 2), float((hi - lo).max()) / 2 + 5, D, tuple((A.uv(tk[q] + dt) - A.uv(tk[q]))[0] * .7), f['col'], expo)
+        w = way[:, q] - (clip.x0, clip.y0); c = np.median(w, 0); D = ball_px(L, z[q], f['ds']); far = max(20., 8 * D); w = np.clip(w, c - far, c + far); lo, hi = w.min(0), w.max(0); m = field(clip, k, *((lo + hi) / 2), float((hi - lo).max()) / 2 + 5, D, tuple(step[q] * .7), f['look'], expo)
         if m is None: continue
-        N, X0, Y0 = m; r = 2 + (q > 3); big = cv2.dilate(N, np.ones((2 * r + 1, 2 * r + 1))); xi = np.round(w[:, 0] - X0).astype(int); yi = np.round(w[:, 1] - Y0).astype(int); ok = (xi >= 0) & (yi >= 0) & (xi < N.shape[1]) & (yi < N.shape[0])
-        val[ok, q] = big[yi[ok], xi[ok]]
-        for h in np.nonzero(ok)[0]:
-            y0, x0 = max(0, yi[h] - r), max(0, xi[h] - r); w_ = N[y0:yi[h] + r + 1, x0:xi[h] + r + 1]; b, a = divmod(int(w_.argmax()), w_.shape[1]); pos[h, q] = (x0 + a + X0, y0 + b + Y0)
-    score = np.clip(val - .5, -.06, .4); tot = np.array([max(np.cumsum(score[h])[max(0, int(np.searchsorted(tk, hyp[h][1]))):].max(initial=-9), -9) for h in range(len(hyp))])
-    h = int(tot.argmax()); name, tb = hyp[h][:2]; same = [i for i in range(len(hyp)) if tot[i] > tot[h] - .03 and hyp[i][0] == name and abs(hyp[i][1] - tb) < 2.5 * dt]; tb = float(np.mean([hyp[i][1] for i in same]))
-    seen = {k: ('before' if tk[q] <= hyp[h][1] else 'after', *pos[h, q], float(val[h, q])) for q, k in enumerate(K) if val[h, q] > .55 and q <= int(np.cumsum(score[h]).argmax())}
-    aft = [k for k in seen if seen[k][0] == 'after']
-    if not seen or name != 'next' and (not aft or len(seen) < 3): return None     # one frame after the contact is enough only when the way to it was seen too
+        N, X0, Y0 = m; r = 2 + (tk[q] - T[k0] > .06); big = cv2.dilate(N, np.ones((2 * r + 1, 2 * r + 1))); xi = np.round(w[:, 0] - X0).astype(int); yi = np.round(w[:, 1] - Y0).astype(int); ok = (xi >= 0) & (yi >= 0) & (xi < N.shape[1]) & (yi < N.shape[0]); val[ok, q] = big[yi[ok], xi[ok]]
+        for h in np.nonzero(ok)[0]: y0, x0 = max(0, yi[h] - r), max(0, xi[h] - r); w_ = N[y0:yi[h] + r + 1, x0:xi[h] + r + 1]; b, a = divmod(int(w_.argmax()), w_.shape[1]); pos[h, q] = (x0 + a + X0, y0 + b + Y0)
+    score = np.clip(val - .5, -.06, .4); tot = np.array([max(np.cumsum(score[h])[max(0, int(np.searchsorted(tk, hyp[h][1]))):].max(initial=-9), -9) for h in range(len(hyp))]); h = int(tot.argmax()); name, tb = hyp[h][:2]
+    same = [i for i in range(len(hyp)) if tot[i] > tot[h] - .03 and hyp[i][0] == name and abs(hyp[i][1] - tb) < 2.5 * dt]; tb = float(np.mean([hyp[i][1] for i in same])); seen = {k: ('before' if tk[q] <= hyp[h][1] else 'after', *pos[h, q], float(val[h, q])) for q, k in enumerate(K) if val[h, q] > .55 and q <= int(np.cumsum(score[h]).argmax())}
+    if not seen or name != 'next' and (not any(v[0] == 'after' for v in seen.values()) or len(seen) < 3): return None     # one frame after the contact is enough only when the way to it was seen too
     return name, tb, seen, float(tot[h])
 
 
-def after_floor(F, t):
-    """When and where does the flight F reach the floor after time t? (time, place) or None."""
-    s = np.arange(0, .5, .002) + t; P, V = F.at(s); z = np.nonzero((P[:, 2] < BALL_D / 2) & (V[:, 2] < 0))[0]
-    return None if not len(z) or not -1 < P[z[0], 0] < 11 or not -1 < P[z[0], 1] < 21 else (float(s[z[0]]), P[z[0]])
-
-
-def meet(A, B, ta, tb):
-    """When do two flights touch in the picture? (time, distance px) inside ta..tb."""
-    s = np.arange(ta, tb + 1e-9, .0005); d = np.hypot(*(A.uv(s) - B.uv(s)).T); k = int(d.argmin()); return float(s[k]), float(d[k])
-
-
-def guided(clip, cam, fl, expo, log=None):
+def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None):
     """Look again, in native pixels, where the flights say that the ball must be. fl: flights in time order.
-    Returns points {frame: (x, y, D, match, contrast, L, ang, found)} and the flights (with .ks filled and refitted)."""
-    tf, dt = clip.tf, clip.dt; off = np.array([clip.x0, clip.y0]); pts = {}
-    fl = sorted([dict(f) for f in fl if f['F'] is not None], key=lambda f: f['ks'][0])
+    Returns the flights with .p = {frame: (x, y, D, match, contrast, L, ang, found)} filled, and refitted."""
+    L = lens(cam); T, dt = clip.T, clip.dt; off = np.array([clip.x0, clip.y0]); lost_n = frames(.05, dt, 2); fl = sorted([dict(f) for f in fl if f['F'] is not None], key=lambda f: f['ks'][0])
     for a, b in zip(fl, fl[1:]):                              # one ball: two flights can not share frames
         both = set(a['ks']) & set(b['ks'])
-        if both:
-            w = a if len(a['ks']) < len(b['ks']) else b; w['ks'] = [k for k in w['ks'] if k not in both]
+        if both: w = a if len(a['ks']) < len(b['ks']) else b; w['ks'] = [k for k in w['ks'] if k not in both]
     fl = [f for f in fl if len(f['ks']) >= 4]
-    for f in fl: f['p'] = {k: f['run'][k] for k in f['ks']}; f['col'] = own_colour(clip, {k: (v[0], v[1], 0, 0, 0, 0, 1) for k, v in f['p'].items() if v[3] > .75})
+    for f in fl: f['p'] = {k: f['run'][k] for k in f['ks']}; f['look'] = own_look(clip, {k: (v[0], v[1], 0, 0, 0, 0, 1) for k, v in f['p'].items() if v[3] > .75}, look)
     def refit(f):
         for _ in range(2):
-            ks = sorted(f['p']); f['F'] = Flight(cam, tf[ks] * dt, [np.array(f['p'][k][:2]) + off for k in ks], [f['p'][k][2] for k in ks], x0=None)
-            out = [k for k, e in zip(ks, f['F'].err) if e > max(4, .3 * f['p'][k][2])]
+            ks = sorted(f['p']); f['F'] = Flight(cam, *spots_of(clip, f['p'])); out = [k for k, e in zip(ks, f['F'].err) if e > max(4, .3 * f['p'][k][2])]
             if not out or len(ks) - len(out) < 4: break
             for k in out: f['p'].pop(k)
-    def look(f, k, P=None, V=None, wide=0.):
-        t = tf[k] * dt; F = f['F']
-        if P is None: P, V = F.at(t); P, V = P[0], V[0]
-        u, v, z, *_ = F._proj(P[None]); u2, v2, *_ = F._proj((P + V * dt)[None]); D = cam.f * BALL_D / float(z[0]) * f['ds'] + EDGE; vel = (float(u2[0] - u[0]), float(v2[0] - v[0])); c = (float(u[0]) - clip.x0, float(v[0]) - clip.y0)
+    def see(f, k, wide=0.):
+        t = T[k]; P, V = f['F'].at(t); (u, u2), (v, v2), z, *_ = L.xy(np.stack([P[0], P[0] + V[0] * dt])); D = ball_px(L, z[0], f['ds']); vel = (float(u2 - u), float(v2 - v)); c = (float(u) - clip.x0, float(v) - clip.y0)
         for n, how in enumerate((ballness, matte)):
-            m = fit(clip, k, [c], max(2.5, .3 * D) + wide, D, [vel], f['col'], expo, max(3., .4 * D) + wide, how)
+            m = fit(clip, k, [c], max(2.5, .3 * D) + wide, D, [vel], f['look'], expo, max(3., .4 * D) + wide, how)
             if m and m[2] > (.5, .68)[n] and m[3] > (.12, .08)[n]: return (m[0], m[1], D, m[2], m[3], m[4], m[5], 1 + n)
-    for f in fl:
-        refit(f); f['ds'] = float(np.clip(np.median([(f['p'][k][2] - EDGE) * z / (cam.f * BALL_D) for k, z in zip(sorted(f['p']), f['F'].depth(tf[sorted(f['p'])] * dt))]), .85, 1.25))
+    for f in fl: refit(f); ks = sorted(f['p']); f['ds'] = float(np.clip(np.median([(f['p'][k][2] - EDGE) * z / (L.f * BALL_D) for k, z in zip(ks, f['F'].depth(T[ks]))]), .85, 1.25))
     fl = reachable(fl)
-    # inside a flight, and past its ends while the picture agrees
-    for f in fl:
-        ks = sorted(f['p'])
-        for k in range(ks[0], ks[-1] + 1):
-            if k not in f['p']:
-                m = look(f, k)
-                if m: f['p'][k] = m
+    for f in fl:                                              # inside a flight, and past its ends while the picture agrees
+        for k in range(min(f['p']), max(f['p']) + 1):
+            m = None if k in f['p'] else see(f, k)
+            if m: f['p'][k] = m
         refit(f)
     for q, f in enumerate(fl):
         for way in (1, -1):
             other = fl[q + way] if 0 <= q + way < len(fl) else None; miss = 0; k = max(f['p']) if way > 0 else min(f['p']); new = 0
-            while miss < 3:
+            while miss < lost_n:
                 k += way
                 if not 0 <= k < clip.n or (other and (k - (min(other['p']) if way > 0 else max(other['p']))) * way >= 0): break
-                m = look(f, k, wide=.5 * miss)
+                m = see(f, k, wide=.5 * miss)
                 if m: f['p'][k] = m; miss = 0; new += 1
                 else: miss += 1
             if new: refit(f)
-    # where the ball is lost at a contact: try each moment and surface of the contact
-    more = []
+    more = []                                                 # where the ball is lost at a contact: try each moment and surface of the contact
     for q, f in enumerate(fl):
         nx = fl[q + 1] if q + 1 < len(fl) else None; k0 = max(f['p']); k1 = min(nx['p']) if nx else clip.n
         if k1 - k0 < 3: continue
-        r = turn(clip, cam, f, nx and nx['F'], k1, expo)
+        r = turn(clip, cam, f, nx and nx['F'], k1, expo, layout)
         if not r: continue
-        f['turn'] = r; name, tb, seen, sc = r
-        if log is not None: log.append((name, round(tb / dt, 2), sorted(seen), round(sc, 2)))
-        p = {}
+        f['turn'] = r; name, tb, seen, sc = r; p = {}
+        if log is not None: log.append((name, round(tb, 3), sorted(seen), round(sc, 2)))
         for k, (side, x, y, m) in seen.items():
-            D = cam.f * BALL_D / float(f['F'].depth(tf[k] * dt)[0]) * f['ds'] + EDGE; ends = f['F'].uv([tf[k] * dt, (tf[k] + 1) * dt]); vel = ends[1] - ends[0]
-            z = [fit(clip, k, [(x, y)], 1.5, D, [tuple(vel * .7)], f['col'], expo, 9., how) for how in (ballness, matte)]; z = max((a for a in z if a), key=lambda a: a[2], default=None)
+            D = ball_px(L, f['F'].depth(T[k])[0], f['ds']); ends = f['F'].uv([T[k], T[k] + dt]); vel = ends[1] - ends[0]; z = [fit(clip, k, [(x, y)], 1.5, D, [tuple(vel * .7)], f['look'], expo, 9., how) for how in (ballness, matte)]; z = max((a for a in z if a), key=lambda a: a[2], default=None)
             row = (z[0], z[1], D, z[2], z[3], z[4], z[5], 3) if z and z[2] > m - .15 else (x, y, D, m, .1, 0., 0., 3)
-            if nx and name != 'next':                                  # the way after the contact may be the start of the next known flight, or still this one
-                a, b = (float(np.hypot(*(F.uv(tf[k] * dt)[0] - off - (x, y)))) for F in (f['F'], nx['F']))
-                if min(a, b) < 3: side, p_to = ('before', None) if a < b else ('next', None)
-            if side == 'next': nx['p'][k] = row; continue
-            if side == 'before': f['p'][k] = row
-            elif name == 'next': nx['p'][k] = row
+            if nx and name != 'next':                         # the way after the contact may be the start of the next known flight, or still this one
+                a, b = (float(np.hypot(*(F.uv(T[k])[0] - off - (x, y)))) for F in (f['F'], nx['F']))
+                if min(a, b) < 3: side = 'before' if a < b else 'next'
+            if side == 'next' or side == 'after' and name == 'next': nx['p'][k] = row
+            elif side == 'before': f['p'][k] = row
             else: p[k] = row
-        if p: more.append(dict(ks=sorted(p), p=p, F=None, ok=None, why='after ' + name, col=f['col'], ds=f['ds'], t_from=tb))
+        if p: more.append(dict(ks=sorted(p), p=p, F=None, ok=None, odds=f['odds'], why='after ' + name, look=f['look'], ds=f['ds'], t_from=tb))
         refit(f)
         if nx: refit(nx)
         if not p and name != 'next': f['turn'] = ('next', tb, seen, sc)
@@ -666,255 +704,382 @@ def guided(clip, cam, fl, expo, log=None):
     return apart(fl + more)
 
 
-# ---------------------------------------------------------------- contacts
 def apart(fl):
     """One ball is in one flight at a time: where two flights claim the same stretch, the one with more places keeps it."""
-    fl = sorted((f for f in fl if f['p']), key=lambda f: (min(f['p']), max(f['p']))); q = 0
+    order = lambda fl: sorted((f for f in fl if f['p']), key=lambda f: (min(f['p']), max(f['p']))); fl = order(fl); q = 0
     while q + 1 < len(fl):
         a, b = fl[q], fl[q + 1]; lo, hi = min(b['p']), max(a['p'])
         if lo > hi: q += 1; continue
         w, k = (a, b) if len(a['p']) < len(b['p']) else (b, a); x, y = min(k['p']), max(k['p']); w['p'] = {i: v for i, v in w['p'].items() if i < x or i > y}
         if any(i < x for i in w['p']) and any(i > y for i in w['p']): w['p'] = {i: v for i, v in w['p'].items() if (i < x) == (sum(j < x for j in w['p']) * 2 > len(w['p']))}
-        w['ks'] = sorted(w['p']); fl = sorted((f for f in fl if f['p']), key=lambda f: (min(f['p']), max(f['p']))); q = max(0, q - 1)
+        w['ks'] = sorted(w['p']); fl = order(fl); q = max(0, q - 1)
     return fl
 
 
 def reachable(fl):
     """The ball can not jump in the court: a flight that starts too far (in metres) from where the one before it ended is
-    another object. The one with fewer places goes. The depth comes from the size, so it is some 15 % off at each side: three
-    times that is allowed."""
+    another object. The one with fewer places goes."""
     fl = list(fl); q = 0
     while q + 1 < len(fl):
         a, b = fl[q], fl[q + 1]
         if a['F'] is None or b['F'] is None: q += 1; continue
-        ta, tb = a['F'].t[-1], b['F'].t[0]; gap = float(np.linalg.norm(a['F'].at(ta)[0][0] - b['F'].at(tb)[0][0])); da, db = float(a['F'].depth(ta)[0]), float(b['F'].depth(tb)[0])
-        if gap <= V_MAX * abs(tb - ta) + 1 + .45 * math.hypot(da, db): q += 1; continue
+        if follows(a, b): q += 1; continue
         fl.remove(a if len(a['p']) < len(b['p']) else b); q = max(0, q - 1)
     return fl
 
 
 def join(cam, clip, fl):
     """Two flights that are one flight (a gap, a window's edge) become one again: the same numbers explain both."""
-    off = np.array([clip.x0, clip.y0]); out = []
+    out = []
     for f in fl:
         g = out[-1] if out else None
-        if g and g['F'] and f['F'] and not g.get('turn') and min(f['p']) - max(g['p']) < 15:
-            p = {**g['p'], **f['p']}; ks = sorted(p); J = Flight(cam, clip.tf[ks] * clip.dt, [np.array(p[k][:2]) + off for k in ks], [p[k][2] for k in ks]); n, m = len(g['p']), len(f['p'])
-            if J.rms < 1.25 * math.sqrt((n * g['F'].rms ** 2 + m * f['F'].rms ** 2) / (n + m)) + .15: g.update(p=p, ks=ks, F=J); g['turn'] = f.get('turn'); continue
+        if g and f['F'] and (not g.get('turn') or g['turn'][0] == 'next') and clip.T[min(f['p'])] - clip.T[max(g['p'])] < (.35 if g['F'] else .05):
+            p = {**g['p'], **f['p']}; J = Flight(cam, *spots_of(clip, p))
+            if J.rms < 2.5 + .06 * J.D.mean() and B.misfit(J) - (B.misfit(g['F']) if g['F'] else 0) - B.misfit(f['F']) < SAME: g.update(p=p, ks=sorted(p), F=J, odds=max(g['odds'], f['odds'])); g['turn'] = f.get('turn'); continue
         out.append(f)
     return out
 
 
-NEAR = {'floor': .35, 'glass far': 2.0, 'glass near': .7, 'glass left': .7, 'glass right': .7}      # m: usual depth error of a fitted flight at that surface
-SPREAD = 2.2        # px: how well the contact point is known in the picture (measured on the 14 checked near bounces, see the report)
+# ---------------------------------------------------------------- contacts
+SAME = 20.          # chi-square: two flights that fit as one with less than this to pay are one (dev: 3 to 20 where nothing was touched, 36 and more at each true contact)
+ERR_T = .10         # of a frame: what the time stamps and the shutter leave open in a contact time
+ERR_K = {'racket': .008, 'glass': .008, 'fence': .012, 'net': .012}        # s: more for what is not a clean bounce (racket: measured on 8 dev contacts, the error of their labels is in it; the others follow it: a guess)
+EXISTS = {'both sides': .97, 'one side': .9, 'inferred': .7}       # chance that a contact is there at all (dev: see the report)
+KIND_TOP = .98      # no kind is surer than this: the dev set has too few contacts to say more
 
 
-def kinds(P, V1, V2, sd=0.):
-    """Chance of each kind of contact, from the place and the two speeds (court axes): each surface must be there and must
-    turn the ball the way a surface does. A racket can send the ball anywhere: it wins when no surface explains the turn.
-    sd: error of the change of speed. V2 None: the way out was not measured, only the place speaks."""
-    sc = {}; sp = float(np.linalg.norm(V1))
-    for name, (ax, at, tol, across, along) in SURFACES.items():
-        if (V1[ax] >= 0 if at < 5 else V1[ax] <= 0): continue
-        W = V1 * along; W[ax] = -V1[ax] * across; sc[name] = ((P[ax] - at) / NEAR[name]) ** 2 + (0 if V2 is None else float(((V2 - W) ** 2 / ((1.2 + .18 * sp) ** 2 + np.square(sd))).sum()))
-    if V2 is not None and V1[2] < 0 and V2[2] > 0 and P[2] < .8:          # in the corner of floor and glass the two contacts are 0-4 frames apart: one turn for the eye
-        for name, (ax, at, tol, across, along) in SURFACES.items():
-            if name != 'floor' and (V1[ax] < 0 if at < 5 else V1[ax] > 0):
-                W = V1 * along * .85; W[ax] = -V1[ax] * across * .85; W[2] = -V1[2] * .75; sc['floor+' + name] = 1.5 + ((P[ax] - at) / NEAR[name]) ** 2 + float(((V2 - W) ** 2 / ((1.2 + .18 * sp) ** 2 + np.square(sd))).sum())
-    if V2 is not None and P[2] < 1.15 and abs(P[1] - 10) < 1.0: sc['net'] = ((P[1] - 10) / .5) ** 2 + float((((V2 - np.array([V1[0] * .2, V1[1] * .1, 0])) / (1.2 + .12 * sp)) ** 2).sum())
-    sc['racket'] = (7.0 if V2 is not None else 5.0) + max(0, P[2] - 3) ** 2 + max(0, .3 - P[2]) * 8
-    w = {k: math.exp(-min(v, 60) / 2) for k, v in sc.items()}; t = sum(w.values()); return {k: v / t for k, v in w.items()}
+def after_floor(F, t):
+    """When does the flight F reach the floor after time t, and how well is that known? (time, error, place, covariance) or None."""
+    s = np.arange(0, .5, .002) + t; P, V = F.at(s); z = np.nonzero((P[:, 2] < BALL_D / 2) & (V[:, 2] < 0))[0]
+    if not len(z) or not -1 < P[z[0], 0] < 11 or not -1 < P[z[0], 1] < 21: return None
+    k = z[0]; C = F.cov_at(s[k])[0]; return float(s[k]), float(math.sqrt(C[2, 2]) / max(.5, abs(V[k, 2]))), P[k], C
 
 
-def on_surface(cam, kind, u, v):
-    """The place on the floor or glass that this picture point shows."""
-    ax, at = SURFACES[kind][:2]; C, d = cam.ray(u, v); s = (at - C[ax]) / d[ax] if abs(d[ax]) > 1e-6 else -1
-    return None if s <= 0 else np.array(C) + s * np.array(d)
+def on_surface(cam, F, t, ax, at, st):
+    """Where the flight F, known up to time t (error st), shows on a surface: (place, covariance), through the picture."""
+    L = lens(cam); P, V = F.at(t); u, v, z, a, b = L.xy(P); g = L.grad(z, a, b)[0]; S = g @ F.cov_at(t)[0, :3, :3] @ g.T + np.eye(2) * .5 + np.outer(g @ V[0], g @ V[0]) * st ** 2; w, E = np.linalg.eigh(S); uv = np.array([u[0], v[0]]); p = B.on_plane(cam, ax, at, uv)
+    if p is None: return P[0], F.cov_at(t)[0, :3, :3]
+    C = np.zeros((3, 3))
+    for k in range(2):
+        d = E[:, k] * math.sqrt(max(w[k], 0)); q = B.on_plane(cam, ax, at, uv + d); e = np.zeros(3) + 5. if q is None else q - p; C += np.outer(e, e)
+    return p, C
 
 
-def contacts(cam, clip, fl):
-    """The moments between the flights. Each has: t, u, v, kind with its chance, place X, Y, Z with an error size (1 sd),
-    err_t (s), seen ('both sides', 'one side', 'inferred') and link_p: the chance that no contact hides between the one
-    before and this one. A stretch in which the ball was lost and a contact can hide is listed as unseen."""
-    T = clip.tf * clip.dt; dt = clip.dt; out = []; lost = []
-    def add(t, uv, P, V1, V2, seen, kind=None, err_f=.3, sd=0.):
-        pr = kinds(P, V1, V2, sd)
-        if kind: pr = {k: (v + (k == kind)) / 2 for k, v in {kind: 0, **pr}.items()}      # the picture was searched for this kind and agreed
-        k = max(pr, key=pr.get); pc = pr[k]; sp = float(np.linalg.norm(V1)) * dt * err_f; pl = P; e = np.array([.15, .15, .15]) + .04 * np.linalg.norm(P - np.array(cam.C))
-        if k in SURFACES:
-            q = on_surface(cam, k, *uv)
-            if q is not None:
-                pl = q; a, b = on_surface(cam, k, uv[0] + SPREAD, uv[1]), on_surface(cam, k, uv[0], uv[1] + SPREAD)
-                if a is not None and b is not None: e = np.sqrt((a - q) ** 2 + (b - q) ** 2 + (np.abs(V1) * dt * err_f) ** 2 + .02 ** 2); e[SURFACES[k][0]] = .01
-        out.append(dict(t=float(clip.pts[0] + t), u=float(uv[0]), v=float(uv[1]), kind=k.split()[0], surface=k, kind_p=round(pc, 3), kinds={a: round(b, 3) for a, b in pr.items()}, P=[round(float(x), 3) for x in pl], err_m=[round(float(x), 3) for x in e], err_t=round(err_f * dt, 4), seen=seen, v_in=[round(float(x), 2) for x in V1], v_out=None if V2 is None else [round(float(x), 2) for x in V2]))
-        if k.startswith('floor+'):                              # two contacts, told as two; which came first is not known
-            two = out.pop(); w = k[6:]
-            for one, name in (('floor', 'floor'), ('glass', w)):
-                pp = on_surface(cam, name, *uv); out.append({**two, 'kind': one, 'surface': name, 'pair': True, 'err_t': round(max(err_f, 2.) * dt, 4), 'P': [round(float(x), 3) for x in (pl if pp is None else pp)], 'err_m': [round(float(x), 3) for x in e + .3]})
-        if k == 'racket' and V2 is not None: out[-1]['hit_by'] = 'near side' if V2[1] > 0 else 'far side'
+def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
+    """The moments between the flights: -> (contacts, unseen stretches, the stretch after the last contact). A contact has
+    t, u, v, kind (floor, glass, fence, net, racket) with its chance, place X, Y, Z with its error (1 sd), err_t (s), seen
+    ('both sides', 'one side', 'inferred'), conf (is there a contact at all) and link_p: the chance that no contact hides
+    between the one before (for the first: from the first sight of the ball) and this one. dv_min: the smallest change of
+    speed that would have shown there. players: f(film time) -> [(X, Y), ...] of the feet, or None."""
+    T = clip.T; dt = clip.dt; t0 = float(clip.pts[0]); out = []; lost = []; near = None if players is None else lambda t: players(t0 + t)
+    def tell(t, err_t, P, cov, kinds, seen, V1, V2, surface=None, sides=(None, None), **more):
+        k = surface or max(kinds, key=kinds.get); kind = k.split()[0]; w = k.split()[-1]; plane = (2, BALL_D / 2) if k == 'floor' else (B.WALLS[w][0], B.WALLS[w][1] + (BALL_D / 2 if B.WALLS[w][1] == 0 else -BALL_D / 2)) if w in B.WALLS else None
+        e = np.sqrt(np.diag(cov) + B.camera_err(cam, P, *(plane or ())) ** 2 + .01 ** 2); group = {}
+        for a, b in kinds.items():
+            for one in ([a.split()[0]] if '+' not in a else [kind]): group[one] = group.get(one, 0) + b
+        s = sum(group.values()); group = {a: b / s * KIND_TOP for a, b in group.items()}; u, v, *_ = lens(cam).xy(np.asarray(P, float))
+        c = dict(t=t0 + float(t), u=float(u), v=float(v), kind=kind, surface=k, kind_p=round(group[kind], 3), kind_probs={a: round(b, 4) for a, b in group.items() if b > 5e-4}, P=[round(float(x), 3) for x in P], err_m=[round(float(x), 3) for x in e], err_t=round(math.hypot(err_t, ERR_T * dt, ERR_K.get(kind, 0)), 5), seen=seen, conf=EXISTS[seen],
+                 v_in=[round(float(x), 2) for x in V1], v_out=None if V2 is None else [round(float(x), 2) for x in V2], **more)
+        c['pos'], c['std'], c['wall_side'] = c['P'], c['err_m'], w if w in B.WALLS else None                 # the names that the point rules use
+        if kind == 'racket': c['hit_by'], c['hit_by_p'] = (lambda q: (q[0], round(q[1], 3)))(B.side_of(P, e[1]))
+        out.append(c); c['sides'] = sides
+    def both(q, seen, bonus=None):
+        f, g = fl[q], fl[q + 1]; ks = sorted(f['p']) + sorted(g['p']); r = B.contact(cam, *spots_of(clip, {**f['p'], **g['p']}, ks), len(f['p']), dt, layout, near, bonus); K = r['kinds']; every = {**f['p'], **g['p']}
+        f['p'], g['p'] = {k: every[k] for k in ks[:r['cut']]}, {k: every[k] for k in ks[r['cut']:]}; f['F'], g['F'] = r['A'], r['B']
+        for h in (f, g): h['ks'] = sorted(h['p'])
+        if r['name'].startswith('floor+'):                        # two contacts, told as two; which came first is not known
+            for one in ('floor', r['name'][6:]): tell(r['t'], max(r['err_t'], .02), r['P'], r['cov'] + np.eye(3) * .02, K, seen, r['V1'], r['V2'], one, (q, q + 1), pair=True)
+        else: tell(r['t'], r['err_t'], r['P'], r['cov'], K, seen, r['V1'], r['V2'], r['name'], (q, q + 1))
+        out[-1]['off'] = round(r['off'], 2)
     for f in fl:
-        if f['F'] is None and len(f['p']) >= 3: ks = sorted(f['p']); f['F'] = Flight(cam, T[ks], [np.array(f['p'][k][:2]) + (clip.x0, clip.y0) for k in ks], [f['p'][k][2] for k in ks])
+        if f['F'] is None and len(f['p']) >= 3: f['F'] = Flight(cam, *spots_of(clip, f['p']))
     short = []                                              # one or two places between two flights do not show a way of their own: the flights around them tell the contact
     for a, b, c in zip(fl, fl[1:], fl[2:]):
-        if b['F'] is None and a['F'] and c['F'] and min(c['p']) - max(a['p']) < 12:
-            t, d = meet(a['F'], c['F'], T[max(a['p'])] - 1.5 * dt, T[min(c['p'])] + 1.5 * dt)
-            if d < 4 + .25 * c['p'][min(c['p'])][2]: short.append(id(b)); a['turn'] = None
+        if b['F'] is None and a['F'] and c['F'] and T[min(c['p'])] - T[max(a['p'])] < .2 and meet(a['F'], c['F'], T[max(a['p'])] - 1.5 * dt, T[min(c['p'])] + 1.5 * dt)[1] < 4 + .25 * c['p'][min(c['p'])][2]: short.append(id(b)); a['turn'] = None
     fl = [f for f in fl if id(f) not in short]
     for q, f in enumerate(fl):
-        g = fl[q + 1] if q + 1 < len(fl) else None; A, B = f['F'], g and g['F']; k0 = max(f['p']); tn = f.get('turn')
-        k1 = min(g['p']) if g else clip.n
+        g = fl[q + 1] if q + 1 < len(fl) else None; A, Bf = f['F'], g and g['F']; k0 = max(f['p']); tn = f.get('turn'); k1 = min(g['p']) if g else clip.n - 1; gap = T[k1] - T[k0]
         if A is None: lost.append((k0, k1)); continue
         if tn and tn[0] != 'next':
-            t = tn[1]; P, V = A.at(t); V2 = None
-            if B is not None and g.get('t_from') is not None: V2 = B.at(t)[1][0]
-            add(t, A.uv(t)[0], P[0], V[0], V2, 'both sides', tn[0], .6)
+            t = tn[1]
+            if Bf is not None and g.get('t_from') is not None: both(q, 'both sides', tn[0])
+            else:
+                P, V = A.at(t); ax, at = (2, BALL_D / 2) if tn[0] == 'floor' else B.WALLS[tn[0].split()[1]]; p, C = on_surface(cam, A, t, ax, at, .5 * dt); tell(t, .6 * dt, p, C, {tn[0]: .8, 'racket': .2}, 'one side', V[0], None, tn[0], (q, q + 1 if g and g.get('t_from') is not None else None))
             continue
-        if B is not None:
-            t, d = meet(A, B, T[k0] - 1.5 * dt, T[k1] + 1.5 * dt); D = .5 * (f['p'][k0][2] + g['p'][k1][2])
-            if d < 4 + .25 * D and k1 - k0 < 22 or d < 2 + .1 * D and k1 - k0 < 30:
-                P, V1 = A.at(t); P2, V2 = B.at(t); w1, w2 = len(f['p']), len(g['p']); add(t, (A.uv(t)[0] + B.uv(t)[0]) / 2, (P[0] * w1 + P2[0] * w2) / (w1 + w2), V1[0], V2[0], 'both sides' if k1 - k0 < 5 else 'one side', None, .25 if k1 - k0 < 3 else .6 if k1 - k0 < 8 else 1.5, np.hypot(A.v_sd(t), B.v_sd(t)))
-                if k1 - k0 >= 8: lost.append((k0, k1))
+        if Bf is not None:
+            lo, hi = T[k0] - 1.5 * dt, T[k1] + 1.5 * dt; t, d = meet(A, Bf, lo, hi); D = .5 * (f['p'][k0][2] + g['p'][k1][2])
+            if d < 4 + .25 * D and gap < .37 or d < 2 + .1 * D and gap < .5:
+                both(q, 'both sides' if gap < .08 else 'one side')
+                if gap >= .13: lost.append((k0, k1))
                 continue
         h = after_floor(A, T[k0]); lost.append((k0, k1))
-        if h and h[0] < T[min(k1, clip.n - 1)] and h[0] - T[k0] < 12 * dt: add(h[0], A.uv(h[0])[0], h[1], A.at(h[0])[1][0], None, 'inferred', 'floor', 1.5)
+        if h and h[0] < T[k1] and h[0] - T[k0] < .2: V = A.at(h[0])[1][0]; p, C = on_surface(cam, A, h[0], 2, BALL_D / 2, h[1]); tell(h[0], math.hypot(h[1], .003), p, C, {'floor': .8, 'racket': .2}, 'inferred', V, None, 'floor', (q, None))
     out.sort(key=lambda c: c['t']); keep = []
     for c in out:                                               # one contact is told once
-        if keep and c['t'] - keep[-1]['t'] < 2.5 * dt and not (c.get('pair') and keep[-1].get('pair') and c['kind'] != keep[-1]['kind']):
+        if keep and c['t'] - keep[-1]['t'] < .042 and not (c.get('pair') and keep[-1].get('pair') and c['kind'] != keep[-1]['kind']):
             if (c['seen'] == 'both sides', c['kind_p']) > (keep[-1]['seen'] == 'both sides', keep[-1]['kind_p']): keep[-1] = c
             continue
         keep.append(c)
-    have = sorted(k for f in fl for k in f['p']); hs = set(have); P0 = clip.pts[0]
-    for a, c in zip([None] + keep, keep):
-        c['link_p'] = None
-        if a is None: continue
-        i0, i1 = np.searchsorted(T, [a['t'] - P0, c['t'] - P0]); span = range(int(i0), int(i1)); gap = run = 0
-        for k in span: run = 0 if k in hs else run + 1; gap = max(gap, run)
-        cut = any(a['t'] - P0 - dt < T[k0] and T[min(k1, clip.n - 1)] < c['t'] - P0 + dt for k0, k1 in lost); one = sum(1 for f in fl if f['F'] is not None and any(k in f['p'] for k in span)) <= 1
-        c['link_p'] = round((.995 if one else .9) * (.5 if cut else 1) * (1 if gap <= 4 else .97 if gap <= 10 else .85) * (1 if a['seen'] == c['seen'] == 'both sides' else .9), 3)
-    return keep, [(float(clip.pts[a]), float(clip.pts[min(b, clip.n - 1)])) for a, b in lost]
+    def link(a, c, end):
+        """The chance that nothing hides between contact a (None: the first sight) and contact c (None: the last sight at end)."""
+        ta = a['t'] - t0 if a else None; tc = c['t'] - t0 if c else end; i = 0 if not a else a['sides'][1] if a['sides'][1] is not None else a['sides'][0] + 1; j = c['sides'][0] if c else len(fl) - 1
+        if a and c and a.get('pair') and c.get('pair') and abs(ta - tc) < .042: return dict(link_p=.5, dv_min=99., unseen_s=0.)      # which of the two came first is not known
+        if a is None:
+            while j > i and fl[j - 1]['F'] is not None and fl[j - 1]['F'].t.max() > fl[j]['F'].t.min() - 1.5 * dt: j -= 1                # for the first contact: back to where the ball came in sight
+            i = j if c else i
+        own = [f for f in fl[i:j + 1] if f['F'] is not None and (ta is None or f['F'].t.max() > ta) and f['F'].t.min() < tc]
+        if not own: s = tc - (ta or tc); return dict(link_p=round(math.exp(-2. * max(s, dt)), 4) * .5, dv_min=99., unseen_s=round(s, 4))
+        if ta is None: ta = float(own[0]['F'].t.min())
+        p, dv, un, by = 1., 0., 0., []; i0, i1 = fl.index(own[0]), fl.index(own[-1])
+        for q, f in enumerate(own):
+            F = f['F']; lo = ta if q == 0 else F.t.min(); hi = tc if q == len(own) - 1 else F.t.max(); bf = fl[i0 - 1]['F'] if q == 0 and a and a['seen'] == 'both sides' and i0 else None; af = fl[i1 + 1]['F'] if q == len(own) - 1 and c and c['seen'] == 'both sides' and i1 + 1 < len(fl) else None
+            r = B.hidden(F, lo, hi, bf, af, (a['surface'] if a and q == 0 else None, c['surface'] if c and q == len(own) - 1 else None), layout, near); p *= r['link_p']; dv = max(dv, r['dv_min']); un = max(un, r['unseen_s']); by.append((r['by'], round(r['link_p'], 4)))
+            if q: p *= .02; un = max(un, F.t.min() - own[q - 1]['F'].t.max())            # two flights with no named contact between them: one hides there
+        if a and a['seen'] == 'inferred': p *= .5                                        # the ball was not seen to leave that floor
+        return dict(link_p=round(p, 5), dv_min=round(dv, 2), unseen_s=round(un, 4), hides=by)
+    for a, c in zip([None] + keep, keep): c.update(link(a, c, None))
+    seen = [k for f in fl for k in f['p']]; tail = None
+    if keep and seen and T[max(seen)] > keep[-1]['t'] - t0: end = float(T[max(seen)]); tail = dict(t0=keep[-1]['t'], t1=t0 + end, **link(keep[-1], None, end))
+    for c in keep: del c['sides']
+    return keep, [(float(clip.pts[a]), float(clip.pts[b])) for a, b in lost if b > a], tail
 
 
-def sure(cam, clip, f):
-    """0..1: how sure it is that this is the ball in the air and not a shoe, a pocket ball or a ball that lies in the net.
-    Two signs. It falls like a ball rather than not at all (odds of the two, with 10 : 1 for a ball before the picture is
-    asked). And a thing that hardly moves in the picture (under 10 of its own widths) while its flight comes near or goes
-    away must grow or shrink with it: over 1.5 times off is more than twice the usual error of the size. The place is kept, not sure."""
-    if f['F'] is None: return .8
-    ks = f['ks']; F = f['F']; off = np.array([clip.x0, clip.y0]); D = np.array([f['p'][k][2] for k in ks]); a, sd, _ = pull(cam, F.t, [np.array(f['p'][k][:2]) + off for k in ks], D)
-    p = 10 / (10 + math.exp(min(20., ((a + 9.81) ** 2 - a * a) / (2 * sd * sd)))); r = (D - EDGE) * F.depth(F.t) / (cam.f * BALL_D); n = max(3, len(ks) // 3); r = float(np.median(r[:n]) / max(.05, np.median(r[-n:])))
-    way = float(np.hypot(*np.diff(F.uv(F.t[[0, -1]]), axis=0)[0])) / float(D.mean())
-    return p * (.6 if way < 10 and not 1 / 1.5 < r < 1.5 else 1.) * (1 if len(ks) >= 8 else .8)
+# ---------------------------------------------------------------- how sure
+CONF = dict(w=(-4.563, 8.298, -.084, .862, -.099), top=.995)           # chance that a place is the ball (within 15 px at 3840 wide): a logistic fit on the dev set, judged with each stretch left out (see the report); top: what 2758 places with 6 wrong ones support
 
 
-def places(cam, clip, fl):
-    """Per frame the answer: x, y (frame px), D, the streak's two ends, conf 0..1, how it was found."""
+def traits(cam, clip, f):
+    """What tells how sure each place of a flight is: the match with the ball's shape, the distance from the flight (in
+    noise), the odds of the flight that it is the ball, and whether only the second look or the contact search found it."""
+    ks = sorted(f['p']); F = f['F']; p = [f['p'][k] for k in ks]; od = f.get('odds', 0.)
+    if F is None: return {k: [q[3], 3., od, 1.] for k, q in zip(ks, p)}
+    e = np.hypot(*(F.uv(clip.T[ks]) - np.array([q[:2] for q in p]) - (clip.x0, clip.y0)).T) / B.noise(np.array([q[2] for q in p])); return {k: [q[3], float(x), od, float(q[7] >= 2)] for k, q, x in zip(ks, p, e)}
+
+
+def surety(x):
+    """The chance that this place is the ball."""
+    return float(min(CONF['top'], 1 / (1 + math.exp(-np.dot(CONF['w'], [1., min(x[0], .95), min(x[1], 6.), min(x[2], 6.), x[3]])))))
+
+
+def places(cam, clip, fl, learned=True, traits_too=False):
+    """Per frame the answer: u, v (frame px), D, the streak's two ends, conf 0..1, how it was found."""
     out = {}
     for f in fl:
-        s = min(1., sure(cam, clip, f) * 1.05)
+        tr = traits(cam, clip, f)
         for k, p in f['p'].items():
-            L, a = p[5], p[6]; dx, dy = math.cos(a) * L / 2, math.sin(a) * L / 2; e = 0.
-            if f['F'] is not None: e = float(np.hypot(*(f['F'].uv(clip.tf[k] * clip.dt)[0] - (p[0] + clip.x0, p[1] + clip.y0))))
-            conf = min(1, .35 + .75 * p[3]) * (1, .97, .85, .8)[int(p[7])] * math.exp(-.5 * (e / (3 + .15 * p[2])) ** 2) * s
-            r = dict(t=float(clip.pts[k]), u=p[0] + clip.x0, v=p[1] + clip.y0, d=p[2], ends=[[p[0] + clip.x0 - dx, p[1] + clip.y0 - dy], [p[0] + clip.x0 + dx, p[1] + clip.y0 + dy]], conf=round(conf, 3), how=('coarse', 'guided', 'guided matte', 'contact search')[int(p[7])])
+            dx, dy = math.cos(p[6]) * p[5] / 2, math.sin(p[6]) * p[5] / 2; u, v = p[0] + clip.x0, p[1] + clip.y0; conf = surety(tr[k]) * (1 if learned else .7)
+            r = dict(t=float(clip.pts[k]), u=u, v=v, d=p[2], ends=[[u - dx, v - dy], [u + dx, v + dy]], conf=round(conf, 3), how=('coarse', 'guided', 'guided matte', 'contact search')[int(p[7])])
+            if traits_too: r['traits'] = [round(float(x), 3) for x in tr[k]]
             if k not in out or r['conf'] > out[k]['conf']: out[k] = r
     return dict(sorted(out.items()))
 
 
-def find(clip, cam, C=None):
+def look_for(clip, cam):
+    """The ball's colour from this clip alone: (Look or None, what was found)."""
+    q = fallers(clip, cam); return choose(q, clip.dt), q
+
+
+def find(clip, cam, look=None, C=None, layout=B.LAYOUT, players=None):
     """All stages on one clip: (places per frame, contacts, unseen stretches, flights)."""
-    C = candidates(clip) if C is None else C; fl, expo = track(clip, cam, C); fl = join(cam, clip, guided(clip, cam, fl, expo)); c, lost = contacts(cam, clip, fl)
-    return places(cam, clip, fl), c, lost, fl
+    if look is None: look = look_for(clip, cam)[0] or Look(ASSUMED['hlg'])
+    look.floor = clip_noise(clip); C = candidates(clip, look, cam) if C is None else C; fl, expo = track(clip, cam, C, look); fl = join(cam, clip, guided(clip, cam, fl, expo, look, layout)); c, lost, tail = contacts(cam, clip, fl, layout, players)
+    return places(cam, clip, fl, look.learned), c, lost, fl
 
 
 # ---------------------------------------------------------------- film
-WINDOW, MARGIN = 4.0, 0.9             # s: the film is worked in windows of 4 s; each sees 0.9 s more at both sides (a flight's half, the background)
+def strip_of(cam, top_m=6.):
+    """The part of the frame that is worked: all of the court's space (10 x 20 m, up to top_m), from wherever the camera
+    stands, cut at the picture's edges. (x, y, w, h), even."""
+    L = lens(cam); W, H = int(L.size[0]), int(L.size[1]); g = np.array([(x, y, z) for x in np.linspace(-.5, 10.5, 23) for y in np.linspace(-.5, 20.5, 43) for z in np.linspace(0, top_m, 13)]); q = g @ L.R.T + L.T; ok = q[:, 2] > .3; ab = q[ok, :2] / q[ok, 2:]; ok2 = (ab ** 2).sum(1) < 3.5
+    if not ok2.any(): raise ValueError('the camera does not look at the court')
+    u, v, *_ = L.xy(g[ok][ok2]); x0, x1, y0, y1 = max(0., u.min() - 8), min(W, u.max() + 8), max(0., v.min() - 8), min(H, v.max() + 8)
+    if x1 - x0 < 64 or y1 - y0 < 64: raise ValueError('the camera does not look at the court')
+    x, y = int(x0) // 16 * 16, int(y0) // 16 * 16; return x, y, min(W - x, int(math.ceil((x1 - x) / 2)) * 2) // 2 * 2, min(H - y, int(math.ceil((y1 - y) / 2)) * 2) // 2 * 2
+
+
+class Film:
+    """What the film says about itself: size as shown, length, first time stamp, light curve."""
+    def __init__(self, path, ff):
+        self.path, self.ff, self.seek = path, ff, True; probe = [*ff[:-1], os.path.join(os.path.dirname(ff[-1]), 'ffprobe') if os.path.dirname(ff[-1]) else 'ffprobe']
+        r = subprocess.run([*probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,avg_frame_rate,color_transfer,pix_fmt:stream_side_data=rotation:format=duration,start_time', '-of', 'json', path], capture_output=True, text=True)
+        if r.returncode: raise RuntimeError(f'ffprobe cannot read {path}: {r.stderr.strip()[-300:]}')
+        d = json.loads(r.stdout); s = (d.get('streams') or [None])[0]
+        if not s: raise RuntimeError(f'{path} has no picture stream')
+        turn = next((int(float(x['rotation'])) for x in s.get('side_data_list', []) if 'rotation' in x), 0); self.W, self.H = (s['height'], s['width']) if turn % 180 else (s['width'], s['height']); self.start = float(d['format'].get('start_time') or 0); self.end = self.start + float(d['format'].get('duration') or 0)
+        a, b = map(float, s['avg_frame_rate'].split('/')); self.fps = a / b if b else 30.; self.transfer = s.get('color_transfer', 'unknown'); self.light = 'hlg' if self.transfer in ('arib-std-b67', 'smpte2084') else 'sdr'
+
+    def facts(self): return dict(name=os.path.basename(self.path), width=self.W, height=self.H, fps=round(self.fps, 3), transfer=self.transfer)
+
+    def read(self, clip, t0, t1, strip):
+        """Add the pictures from t0 to t1 (film seconds, both included) to the clip, until its room is used up. One ffmpeg
+        process; it is gone when this returns. A film that breaks off raises. -> True when t1 was reached."""
+        x, y, w, h = strip; fs = w * h * 3 // 2; pts = []; said = []; e = 2e-5
+        p = subprocess.Popen([*self.ff, '-nostdin', '-hide_banner', '-loglevel', 'info', '-threads', '4', *(['-seek_timestamp', '1', '-ss', f'{max(self.start, t0 - .25):.4f}', '-to', f'{t1 + .1:.4f}'] if self.seek else []), '-copyts', '-i', self.path, '-map', '0:v:0', '-an', '-vf',
+                              f"select='gte(t\\,{t0 - e:.5f})*lte(t\\,{t1 + e:.5f})',showinfo,crop={w}:{h}:{x}:{y},format=yuv420p", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        def listen():
+            for line in p.stderr:
+                m = re.search(rb'pts_time:\s*(-?[0-9.]+)', line)
+                if m: pts.append(float(m[1]))
+                elif b'showinfo' not in line: said.append(line); del said[:-20]
+        ear = threading.Thread(target=listen, daemon=True); ear.start(); buf = bytearray(fs); mv = memoryview(buf); n = 0; whole = True; why = lambda: b''.join(said[-6:]).decode(errors='replace').strip()[-500:]
+        try:
+            while True:
+                got = 0
+                while got < fs:
+                    k = p.stdout.readinto(mv[got:])
+                    if not k: break
+                    got += k
+                if got < fs:
+                    if got: raise RuntimeError(f'the film broke off inside a picture near {pts[-1] if pts else t0:.2f} s: {why()}')
+                    break
+                until = time.time() + 30
+                while len(pts) <= n:
+                    if time.time() > until: raise RuntimeError('no frame times from ffmpeg: ' + why())
+                    time.sleep(.001)
+                a = np.frombuffer(buf, np.uint8); q = w * h; clip.add(pts[n], a[:q].reshape(h, w), a[q:q * 5 // 4].reshape(h // 2, w // 2), a[q * 5 // 4:].reshape(h // 2, w // 2)); n += 1
+                if clip.full() and pts[n - 1] < t1 - 1 / self.fps: whole = False; break
+        finally:
+            if not whole or sys.exc_info()[0]: stop(p)
+            p.stdout.close(); code = p.wait(); ear.join(5)
+        if whole and code: raise RuntimeError(f'ffmpeg failed ({code}) between {t0:.2f} and {t1:.2f} s: {why()}')
+        end = min(t1, self.end) if self.end > self.start else t1
+        if whole and end - t0 > 4 / self.fps and (not n or pts[n - 1] < end - max(.25, 4 / self.fps)): raise RuntimeError(f'the film gave no pictures after {pts[n - 1] if n else t0:.2f} s, but {end:.2f} s was asked: {why()}')
+        return whole
+
+
+def stop(p):
+    """End ffmpeg and the lock script before it (they are one process group), and let the script put the lock back."""
+    import signal
+    if subprocess.run(['pkill', '-TERM', '-P', str(p.pid)], capture_output=True).returncode: p.terminate()          # no child: p is ffmpeg itself
+    try: p.wait(5)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
 
 
 class Times:
     """The clock of a whole span, for the stages that need no picture."""
-    def __init__(self, pts, x0, y0): self.pts = np.asarray(pts, float); self.n = len(pts); self.x0, self.y0 = x0, y0; self.dt = float(np.median(np.diff(self.pts))); self.tf = (self.pts - self.pts[0]) / self.dt
-
-
-def strip_of(cam, top_m=4.5):
-    """The part of the frame that is worked: full width, from a ball top_m high above the net down to the lower edge."""
-    v = cam.project((5.0, 10.0, top_m))[1]; W, H = int(cam.size[0]), int(cam.size[1]); y = max(0, int(v)) // 16 * 16; return 0, y, W, (H - y) // 2 * 2
-
-
-def windows(film, t0, t1, strip, ff):
-    """Read t0..t1 once and give (first frame, pts, Y, U, V) windows. ff: the ffmpeg command as a list (a lock can stand before it)."""
-    x, y, w, h = strip; fs = w * h * 3 // 2
-    p = subprocess.Popen([*ff, '-nostdin', '-hide_banner', '-loglevel', 'info', '-ss', f'{max(0, t0 - 1):.3f}', '-to', f'{t1 + .05:.3f}', '-copyts', '-i', film, '-an', '-vf',
-                          f"select='gte(t\\,{t0:.4f})*lte(t\\,{t1:.4f})',showinfo,crop={w}:{h}:{x}:{y},format=yuv420p", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    pts = []; said = []
-    def listen():
-        for line in p.stderr:
-            m = re.search(rb'pts_time:([0-9.]+)', line); pts.append(float(m[1])) if m else said.append(line)
-    ear = threading.Thread(target=listen, daemon=True); ear.start()
-    def clock(n):
-        until = time.time() + 20
-        while len(pts) < n:
-            if time.time() > until: raise RuntimeError('no frame times from ffmpeg: ' + b''.join(said[-5:]).decode(errors='replace'))
-            time.sleep(.002)
-    buf = []; first = 0; end = False
-    while not end:
-        b = p.stdout.read(fs)
-        if len(b) == fs: buf.append(np.frombuffer(b, np.uint8)); clock(first + len(buf))
-        else: end = True
-        if buf and (end or pts[first + len(buf) - 1] - pts[first] >= WINDOW + 2 * MARGIN):
-            n = len(buf); q = w * h; Y = np.stack([a[:q].reshape(h, w) for a in buf]); U = np.stack([a[q:q * 5 // 4].reshape(h // 2, w // 2) for a in buf]); V = np.stack([a[q * 5 // 4:].reshape(h // 2, w // 2) for a in buf])
-            yield first, np.array(pts[first:first + n]), Y, U, V, end
-            if not end: k = int(np.searchsorted(pts[first:first + n], pts[first] + WINDOW)); buf = buf[k:]; first += k
-    if p.wait() and not pts: raise RuntimeError(b''.join(said[-8:]).decode(errors='replace'))
+    def __init__(self, pts, x0, y0): self.pts = np.asarray(pts, float); self.n = len(pts); self.x0, self.y0 = x0, y0; self.dt = float(np.median(np.diff(self.pts))); self.T = self.pts - self.pts[0]; self.tf = self.T / self.dt
 
 
 def stitch(cam, clock, parts):
     """Flights of all windows -> flights of the span. parts: [(first frame, last frame + 1 of the window's own share, first frame of the window, flights)]."""
-    off = np.array([clock.x0, clock.y0]); T = clock.tf * clock.dt; out = []
+    T = clock.T; out = []
     for lo, hi, first, fl in parts:
         for f in fl:
             p = {k + first: v for k, v in f['p'].items() if lo <= k + first < hi}
             if not p: continue
-            ks = sorted(p); g = dict(p=p, ks=ks, F=None, ok=f['ok'])
-            for name in ('turn', 't_from'):
-                if f.get(name) is not None: g[name] = f[name] if name == 'turn' else f[name] + T[first]
-            if g.get('turn'):
-                r = g['turn']; tb = r[1] + T[first]; g['turn'] = (r[0], tb, {}, r[3])
-                if not lo <= np.searchsorted(T, tb) < hi: del g['turn']
-            if len(ks) >= 4: g['F'] = Flight(cam, T[ks], [np.array(p[k][:2]) + off for k in ks], [p[k][2] for k in ks])
+            g = dict(p=p, ks=sorted(p), F=None, ok=f['ok'], odds=f['odds'])
+            if f.get('t_from') is not None: g['t_from'] = f['t_from'] + T[first]
+            if f.get('turn'):
+                tb = f['turn'][1] + T[first]
+                if lo <= np.searchsorted(T, tb) < hi: g['turn'] = (f['turn'][0], tb, {}, f['turn'][3])
+            if len(p) >= 4: g['F'] = Flight(cam, *spots_of(clock, p))
             out.append(g)
     return join(cam, clock, reachable(apart(out)))
 
 
-def run_span(film, cam, t0, t1, ff, strip=None):
-    strip = strip or strip_of(cam); parts = []; pts = {}; tm = dict(decode=0., find=0.); q = time.time()
-    for first, p, Y, U, V, end in windows(film, t0, t1, strip, ff):
-        tm['decode'] += time.time() - q; q = time.time(); clip = Clip(p, Y, U, V, strip[0], strip[1]); pts.update({first + i: t for i, t in enumerate(p)})
-        fl, expo = track(clip, cam, candidates(clip)) if clip.n > 8 else ([], 0); fl = guided(clip, cam, fl, expo) if fl else []
-        lo = first if not parts else parts[-1][1]; hi = first + clip.n if end else first + int(np.searchsorted(p, p[0] + WINDOW + MARGIN)); parts.append((lo, hi, first, fl)); tm['find'] += time.time() - q; q = time.time()
-    if len(pts) < 3: return dict(t0=t0, t1=t1, frames=[], contacts=[], unseen=[[t0, t1]], seconds=tm)
-    clock = Times([pts[k] for k in sorted(pts)], strip[0], strip[1]); fl = stitch(cam, clock, parts); con, lost = contacts(cam, clock, fl); pos = places(cam, clock, fl)
-    ks = [-1, *pos, clock.n]; un = [[float(clock.pts[max(a, 0)]), float(clock.pts[min(b, clock.n - 1)])] for a, b in zip(ks, ks[1:]) if b - a > 3]
-    for a, b in lost:                                          # and where a flight ends without a known contact, even over a short gap
-        if b > a and not any(x <= a and b <= y for x, y in un): un.append([a, b])
-    un.sort()
+def learn(film, cam_at, spans, room=ROOM, tries=8):
+    """The ball's colour, from windows spread over the spans, until enough falling things agree: (Look, report)."""
+    w = [(a + s, min(b, a + s + 1.6)) for a, b in spans for s in np.arange(0, max(b - a - .5, .1), 1.6)]; order = [w[i] for i in np.unique(np.linspace(0, len(w) - 1, min(tries, len(w))).round().astype(int))]; order = order[len(order) // 2:] + order[:len(order) // 2]; found = []; look = None; tried = []; dt = 1 / film.fps
+    for a, b in order:
+        cam = cam_at(a, b)
+        if cam is None: continue
+        s = strip_of(cam); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); film.read(clip, a, b, s)
+        if len(clip.p) < 12: continue
+        clip.close(); dt = clip.dt; q = fallers(clip, cam); found += q; tried.append([round(a, 2), round(b, 2), sum(n for n, _ in q)]); look = choose(found, dt); del clip
+        if look and look.seen * dt >= .5: break
+    if look is None: look = Look(ASSUMED[film.light])
+    return look, dict(yuv=[round(float(x), 1) for x in look.col], source='learned' if look.learned else f'assumed ({film.light})', frames=look.seen, tried=tried)
+
+
+def run_span(film, cam_at, t0, t1, look, layout=B.LAYOUT, players=None, room=ROOM, traits_too=False):
+    """The ball between t0 and t1 (film seconds). cam_at(ta, tb): the court camera of that time, or None."""
+    t0 = max(t0, film.start); parts = []; pts = {}; tm = dict(decode=0., find=0.); first = 0; mid = cam_at(t0, t1) or cam_at((t0 + t1) / 2, (t0 + t1) / 2); none = dict(t0=t0, t1=t1, frames=[], contacts=[], link_after=None, unseen=[[t0, t1]], seconds=tm)
+    if mid is None: return dict(none, note='no camera')
+    s = strip_of(mid); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); at = t0; begin = t0
+    while True:
+        q = time.time(); until = min(t1, begin + WINDOW + 2 * MARGIN); whole = film.read(clip, at, until, s); tm['decode'] += time.time() - q; q = time.time()
+        if not clip.p: break
+        clip.close(); p = clip.pts; end = whole and until >= t1; pts.update({first + i: t for i, t in enumerate(p)}); m = min(MARGIN, (p[-1] - p[0]) / 4); cam = cam_at(p[0], p[-1]) or mid
+        fl = []
+        if clip.n > 8: look.floor = clip_noise(clip); fl, expo = track(clip, cam, candidates(clip, look, cam), look); fl = guided(clip, cam, fl, expo, look, layout) if fl else []
+        lo = first if not parts else parts[-1][1]; hi = first + clip.n if end else first + int(np.searchsorted(p, p[-1] - m)); parts.append((lo, hi, first, [{k: v for k, v in f.items() if k in ('p', 'ok', 'odds', 'turn', 't_from')} for f in fl])); tm['find'] += time.time() - q
+        if end: break
+        k = max(1, int(np.searchsorted(p, p[hi - first] - m))); at = float(p[-1]) + 4e-5; clip.drop(k); first += k; begin = clip.p[0]
+    if len(pts) < 3: return none
+    q = time.time(); clock = Times([pts[k] for k in sorted(pts)], s[0], s[1]); fl = stitch(mid, clock, parts); con, lost, tail = contacts(mid, clock, fl, layout, players); pos = places(mid, clock, fl, look.learned, traits_too); ks = [-1, *pos, clock.n]
+    un = [[float(clock.pts[max(a, 0)]), float(clock.pts[min(b, clock.n - 1)])] for a, b in zip(ks, ks[1:]) if b - a > 1]          # every frame without a place, also a single one
+    un += [[a, b] for a, b in lost if not any(x <= a and b <= y for x, y in un)]; un.sort()                                        # and where a flight ends without a known contact
     for r in pos.values():
         for n in ('u', 'v', 'd'): r[n] = round(float(r[n]), 2)
         r['t'] = round(r['t'], 4); r['ends'] = [[round(float(x), 1) for x in e] for e in r['ends']]
-    return dict(t0=t0, t1=t1, frames=list(pos.values()), contacts=con, unseen=un, seconds={k: round(v, 2) for k, v in tm.items()})
+    tm['find'] += time.time() - q; return dict(t0=t0, t1=t1, frames=list(pos.values()), contacts=con, link_after=tail, unseen=un, seconds={k: round(v, 2) for k, v in tm.items()})
 
 
-def main():
-    a = argparse.ArgumentParser(description=__doc__.split('\n')[0]); a.add_argument('--film', required=True); a.add_argument('--court', required=True, help='court.json with the camera (court_find.py), or a file with camera_4k')
-    a.add_argument('--out', required=True); a.add_argument('--spans', default='', help='t0-t1,t0-t1 in film seconds (the rallies); empty = the whole film'); a.add_argument('--ffmpeg', default='ffmpeg', help='the command, with a lock before it if other work reads the film')
-    a = a.parse_args(); doc = json.load(open(a.court)); c = doc.get('camera_4k') or doc['camera']; from ball_3d import Camera3D
-    k = 3840 / c['size'][0]; cam = Camera3D(c['f'] * k, c['C'], [math.radians(x) for x in c['ypr']], c.get('k1', 0), (3840, 2160)); ff = a.ffmpeg.split()
-    if a.spans: spans = [tuple(map(float, s.split('-'))) for s in a.spans.split(',')]
-    else:
-        probe = [*ff[:-1], os.path.join(os.path.dirname(ff[-1]), 'ffprobe') if os.path.dirname(ff[-1]) else 'ffprobe']; spans = [(0., float(subprocess.run([*probe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', a.film], capture_output=True, text=True, check=True).stdout))]
+def cameras(doc, film):
+    """court.json -> f(ta, tb): the Camera3D of that film time at the film's own size, or None where the court file knows none."""
+    import court_file
+    from ball_3d import Camera3D
+    court_file.need(doc)
+    if not doc.get('camera') and doc.get('camera_4k'): doc = dict(doc, camera=doc['camera_4k'])
+    def at(ta, tb):
+        try: c = court_file.camera_at(doc, ta, tb)
+        except court_file.NoCamera:
+            if not doc.get('camera'): raise
+            return None
+        k = film.W / c['size'][0]
+        if abs(c['size'][1] * k - film.H) > 2: raise ValueError(f"the court is of a {c['size'][0]} x {c['size'][1]} picture, the film shows {film.W} x {film.H}")
+        return Camera3D(c['f'] * k, c['C'], [math.radians(x) for x in c['ypr']], c.get('k1') or 0., (film.W, film.H), c.get('k2') or 0.)
+    return at
+
+
+def player_track(doc):
+    """{'t': [...], 'feet': [[[X, Y], ...], ...]} (court metres, film seconds) -> f(t), the nearest time within 0.25 s; else everybody can be anywhere."""
+    t = np.array(doc['t'], float); every = [(x, y) for x in (1.5, 3.5, 6.5, 8.5) for y in range(1, 20, 2)]
+    def at(s): k = int(np.abs(t - s).argmin()); return doc['feet'][k] if abs(t[k] - s) < .25 else every
+    return at
+
+
+def spans_of(text):
+    """'3324-3326,-0.2-1.5' -> [(3324.0, 3326.0), (-0.2, 1.5)]"""
     out = []
+    for s in text.split(','):
+        m = re.fullmatch(r'\s*(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)\s*', s)
+        if not m or float(m[2]) <= float(m[1]): raise SystemExit(f'--spans: "{s}" is not t0-t1 in seconds with t1 after t0')
+        out.append((float(m[1]), float(m[2])))
+    return out
+
+
+def save(doc, path):
+    """Whole or not at all: a reader never meets half a file."""
+    part = f'{path}.{os.getpid()}.part'
+    try:
+        with open(part, 'w') as fh: json.dump(doc, fh, default=float)
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part): os.remove(part)
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__.split('\n')[0]); a.add_argument('--film', required=True); a.add_argument('--court', required=True, help='court.json with an exact camera (court_find.py); it may hold its own wall "layout"')
+    a.add_argument('--out', required=True); a.add_argument('--spans', default='', help='t0-t1,t0-t1 in film seconds (the rallies); empty = the whole film'); a.add_argument('--ffmpeg', default='ffmpeg', help='the command, with a lock before it if other work reads the film')
+    a.add_argument('--ball', default='', help='Y,U,V of the ball as stored in the film; empty = learn it from the film'); a.add_argument('--players', help='JSON {"t": [...], "feet": [[[X, Y], ...], ...]}: where the players stand; without it link_p is careful everywhere'); a.add_argument('--room', type=int, default=ROOM, help='MB for the pictures'); a.add_argument('--traits', action='store_true', help='write what conf is made of (for its calibration)')
+    a = a.parse_args(argv); ff = shlex.split(a.ffmpeg); film = Film(a.film, ff)
+    with open(a.court) as fh: doc = json.load(fh)
+    cam_at = cameras(doc, film); layout = doc.get('layout') or B.LAYOUT; spans = spans_of(a.spans) if a.spans else [(film.start, film.end)]; players = None
+    if a.players:
+        with open(a.players) as fh: players = player_track(json.load(fh))
+    if a.spans:
+        for s in spans:
+            if s[0] > film.end or s[1] < film.start: raise SystemExit(f'--spans: {s[0]}-{s[1]} is outside the film ({film.start:.2f} to {film.end:.2f} s)')
+            if cam_at(*s) is None and cam_at(sum(s) / 2, sum(s) / 2) is None: raise SystemExit(f'no camera for {s[0]}-{s[1]} s in {a.court}: the phone moved there or was not measured')
+    q = time.time()
+    if a.ball: look = Look([float(x) for x in a.ball.split(',')], True); ball = dict(yuv=list(look.col), source='given', frames=0, tried=[])
+    else: look, ball = learn(film, cam_at, spans, a.room)
+    ball['seconds'] = round(time.time() - q, 2); print(f"ball colour {ball['yuv']}: {ball['source']}, {ball['frames']} frames, {ball['seconds']} s", flush=True); out = dict(film=film.facts(), ball=ball, spans=[]); save(out, a.out)
     for t0, t1 in spans:
-        r = run_span(a.film, cam, t0, t1, ff); out.append(r); print(f"{t0:.2f}-{t1:.2f}: {len(r['frames'])} places, {len(r['contacts'])} contacts, decode {r['seconds']['decode']} s, find {r['seconds']['find']} s", flush=True)
-        json.dump(dict(film=os.path.basename(a.film), strip=strip_of(cam), spans=out), open(a.out, 'w'))
+        r = run_span(film, cam_at, t0, t1, look, layout, players, a.room, a.traits); out['spans'].append(r); save(out, a.out); print(f"{t0:.2f}-{t1:.2f}: {len(r['frames'])} places, {len(r['contacts'])} contacts, decode {r['seconds']['decode']} s, find {r['seconds']['find']} s", flush=True)
 
 
 if __name__ == '__main__': main()
