@@ -1,3 +1,4 @@
+import { createDecipheriv, createHmac } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { NextRequest } from "next/server";
@@ -9,6 +10,7 @@ import { POST as status } from "@/app/api/tiktok/status/route";
 import { GET as video, HEAD as videoHead } from "@/app/api/tiktok/video/[file]/route";
 import { TikTokPost } from "@/components/TikTokPost";
 import { tiktokShareOn } from "@/lib/config";
+import { sessionSecret } from "@/lib/env";
 import { setMatchReel } from "@/lib/domain/matchReel";
 import { recordPlayedMatch } from "@/lib/domain/playedMatch";
 import {
@@ -260,7 +262,17 @@ describe("the token", () => {
     const value = decodeURIComponent(set.split(";")[0].slice(TOKEN_COOKIE.length + 1));
     // Encrypted: neither the token nor the refresh token is readable in the cookie, and the refresh token is not kept at all.
     expect(value).not.toContain("act.new");
-    expect(value).not.toContain("rft");
+    // The whole test token, not three of its letters: the cookie is random base64url text, and "rft" came up in it by chance about once in 1,800 runs.
+    expect(value).not.toContain("rft.never-kept");
+    // What was sealed, opened here with the token key and not through openToken (which would drop a field it does not know):
+    // the four fields of the token and nothing more, so no refresh token is inside.
+    const [, ivRaw, bodyRaw] = value.split(".");
+    const sealed = Buffer.from(bodyRaw, "base64url");
+    const opener = createDecipheriv("aes-256-gcm", createHmac("sha256", sessionSecret()).update("tiktok:token:v1").digest(), Buffer.from(ivRaw, "base64url"));
+    opener.setAuthTag(sealed.subarray(sealed.length - 16));
+    const plain = Buffer.concat([opener.update(sealed.subarray(0, sealed.length - 16)), opener.final()]).toString("utf8");
+    expect(plain).not.toContain("rft");
+    expect(Object.keys(JSON.parse(plain)).sort()).toEqual(["a", "e", "o", "s"]);
     expect(openToken(value, NOW)).toEqual({ accessToken: "act.new", openId: "open-9", scopes: ["user.info.basic", "video.publish"], expiresAt: NOW.getTime() + 7200_000 });
     // The state cookie is spent.
     expect(res.headers.getSetCookie().find((c) => c.startsWith(`${STATE_COOKIE}=`))).toMatch(/Max-Age=0/);
