@@ -176,10 +176,17 @@ def test_rules_and_reasons():
                     serve_side='R', serve_number=1, allow_out_of_court=True))
     check(r['ended'] and r['winner'] == 'A' and r['reason'] == 'net' and r['sure'], f'B1-1e: {r}')
 
-    # 2026 Rule 9.1a: net serve bounces in box and exits court -> simply let (replay)
-    r = ev(mk_point([sv(), nt(0.4), fl(0.9, 2.5, 15.0, exited_court=True, exit_via='door')],
-                    serve_side='R', serve_number=1, allow_out_of_court=False))
-    check((not r['ended']) and r['winner'] is None and r['reason'] == 'let' and r['sure'], f'Rule 9.1a net exit: {r}')
+    # 2026 Rule 9.1a: net serve bounces in box and exits court over the fence or the back wall -> let (replay)
+    for via in ('fence', 'back_wall'):
+        r = ev(mk_point([sv(), nt(0.4), fl(0.9, 2.5, 15.0, exited_court=True, exit_via=via)],
+                        serve_side='R', serve_number=1, allow_out_of_court=False))
+        check((not r['ended']) and r['winner'] is None and r['reason'] == 'let' and r['sure'], f'Rule 9.1a net exit {via}: {r}')
+    # Review round 2, R4: through the door (or exit not known) with no outside play, 7.1f (fault) and 9.1a (net)
+    # disagree -> never sure, and the reason is said
+    for via in ('door', None):
+        r = ev(mk_point([sv(), nt(0.4), fl(0.9, 2.5, 15.0, exited_court=True, exit_via=via)],
+                        serve_side='R', serve_number=1, allow_out_of_court=False))
+        check((not r['sure']) and any('7.1f' in m for m in r['missing']), f'R4 net serve out by {via}: {r}')
 
     # 2.5 (1f): smash bounces in, leaves over BACK wall with outside play allowed -> point ends at once (Rule 13.1e)
     r = ev(mk_point([h(0.0, 'A', 5.0, 7.0), fl(0.4, 5.0, 16.0, exited_court=True, exit_via='back_wall'),
@@ -334,7 +341,7 @@ def test_rules_and_reasons():
                    fl(t_cur + 1.2, 5.0, 5.0 if i % 2 == 0 else 15.0)]
         t_cur += 1.2
     r = ev(mk_point(long_c + [fl(t_cur + 0.6, 5.0, 17.0)], serve_side=0.97, serve_number=1))
-    check(r['sure'] and r['ended'] and r['winner'] == 'A' and r['p_ended'] > 0.999, f'2.1 serve_side=0.97: {r}')
+    check(r['sure'] and r['ended'] and r['winner'] == 'A' and r['p_ended'] > 0.99, f'2.1 serve_side=0.97: {r}')  # counted once (review round 2, R5): 0.997
 
     # 2.7: Let + change_of_ends -> conflict -> NOT sure
     r = ev(mk_point([sv(), nt(0.4), fl(0.7, 2.5, 14.0), fl(1.3, 2.5, 17.0)],
@@ -381,6 +388,77 @@ def test_rules_and_reasons():
 
 
 # ================================================================ 2. Uncertainty grid (4 x 3)
+def test_review_round2():
+    """The contact lists of review round 2 (R1 to R5, R7). In each, nobody could make a sure call from the list
+    (or the sure call must be the named one)."""
+    L = 0.9999
+    Q = dict(followed_for=2.0, played_on=False)
+
+    def lk(cs, *vals):
+        for c, v in zip(cs, vals):
+            if v is not None:
+                c['link_p'] = v
+        return cs
+
+    def unsure(name, r):
+        check(not r['sure'], f'{name}: {r}')
+
+    # R1: after a first-serve fault (or a let) the next serve hit may hide in a marked gap. More doubt may never
+    # give more certainty: the same list with no gap is not sure, so with the gap it is not sure either.
+    flt = [sv(0.0), fl(0.7, 2.5, 18.0)]
+    r_no = ev(mk_point(flt + [fl(9.6, 2.5, 14.0)], serve_side='R', serve_number=1, **Q))
+    r_gap = ev(mk_point(flt + [{'t': 1.5, 'kind': 'unseen', 'duration': 7.5}, fl(9.6, 2.5, 14.0)], serve_side='R', serve_number=1, **Q))
+    unsure('R1 fault, then a bounce 9 s later, no gap marked', r_no)
+    unsure('R1 fault, a marked gap, then a bounce', r_gap)
+    unsure('R1 fault, then only a marked gap of 9 s',
+           ev(mk_point(flt + [{'t': 1.5, 'kind': 'unseen', 'duration': 9.0}], serve_side='R', serve_number=1, **Q)))
+    unsure('R1 let, a marked gap, then a bounce',
+           ev(mk_point([sv(0.0), nt(0.4), fl(0.7, 2.5, 14.0), fl(1.3, 2.5, 17.0), {'t': 2.0, 'kind': 'unseen', 'duration': 7.0},
+                        fl(9.6, 2.5, 14.0)], serve_side='R', serve_number=1, **Q)))
+    # the case that made every wrong sure call at low and medium noise: the HIT of the second serve lies in a short
+    # marked gap, and a full point follows it
+    unsure('R1 the second serve hit is in a short marked gap, a point follows',
+           ev(mk_point(flt + [{'t': 9.0, 'kind': 'unseen', 'duration': 0.2}, fl(9.6, 2.5, 14.0), fl(10.2, 2.5, 18.0)],
+                       serve_side='R', serve_number=1, **Q)))
+    # ... and a second serve that IS seen after the gap restarts the point as before
+    r = ev(mk_point(flt + [{'t': 1.5, 'kind': 'unseen', 'duration': 6.5}, sv(9.0), fl(9.6, 2.5, 14.0), fl(10.2, 2.5, 18.0)],
+                    serve_side='R', serve_number=1, **Q))
+    check(r['ended'] and r['winner'] == 'A', f'R1 second serve seen after the gap: {r}')
+
+    # R2: the doubt about a missed contact is carried into the next shot. link_p on the stretch INTO a return counts.
+    rally = lambda: [h(0.0, 'A', 5.0, 3.0), fl(0.8, 5.0, 15.0), h(2.4, 'B', 5.0, 17.0), fl(3.2, 5.0, 4.0), fl(3.8, 5.0, 2.0)]
+    check(ev(mk_point(lk(rally(), L, L, L, L, L), link_p=L, **Q))['sure'], 'R2 base: every stretch linked is sure')
+    unsure('R2 link_p 0.30 into a return hit', ev(mk_point(lk(rally(), L, L, 0.30, L, L), link_p=L, **Q)))
+    unsure('R2 link_p 0.0 into a return hit', ev(mk_point(lk(rally(), L, L, 0.0, L, L), link_p=L, **Q)))
+    unsure('R2 link_p 0.30 on the bounce before a return', ev(mk_point(lk(rally(), L, 0.30, L, L, L), link_p=L, **Q)))
+    # a second serve that may hide a tape touch (then it is a replay), returned into the net
+    net_srv = lambda: [sv(), fl(0.7, 2.5, 14.0), h(1.2, 'B', 2.5, 17.0), nt(1.6, z=0.4), fl(1.8, 5.0, 10.6)]
+    unsure('R2 serve stretch link_p 0.60, receiver nets it',
+           ev(mk_point(lk(net_srv(), L, 0.60, L, L, L), link_p=L, serve_side='R', serve_number=2, **Q)))
+    k_net = dict(floor=.0005, racket=.0005, glass=.0005, fence=.0005, body=.0005, net=.20)
+    k_body = dict(floor=.0005, racket=.0005, glass=.0005, fence=.0005, body=.20, net=.0005)
+    unsure('R2 the same with miss_rate net 0.20', ev(mk_point(net_srv(), serve_side='R', serve_number=2, **Q), miss_rate=k_net))
+
+    # R3: a body touch can be the missed contact too (a graze on B before the ball goes out gives A the point)
+    unsure('R3 ball lands out, body miss 0.20', ev(mk_point([h(0.0, 'A', 5.0, 4.0), fl(1.2, 11.5, 15.0)], **Q), miss_rate=k_body))
+    unsure('R3 glass on the fly, body miss 0.20', ev(mk_point([h(0.0, 'A', 5.0, 4.0), gl(0.9, 5.0, 20.0)], **Q), miss_rate=k_body))
+    unsure('R3 second serve long, body miss 0.20',
+           ev(mk_point([sv(), fl(0.7, 2.5, 18.0)], serve_side='R', serve_number=2, **Q), miss_rate=k_body))
+    # R3: a serve that hits the server's own side: with a hidden tape touch it is a replay (9.1b), without it a fault (7.1d)
+    unsure('R3 serve hits the partner, net miss 0.20',
+           ev(mk_point([sv(), bd(0.3, 'A', 4.0, 6.0)], serve_side='R', serve_number=2, **Q), miss_rate=k_net))
+
+    # R5: "they played on" counts once. A second serve that is only 60% in does not become sure by a longer rally.
+    unsure('R5 serve 60% in, three more hits',
+           ev(mk_point([sv(), fl(0.7, 2.5, 16.925, sy=0.1), h(1.2, 'B', 2.5, 18.0), h(1.9, 'A', 5.0, 7.0), fl(2.6, 5.0, 15.0),
+                        h(3.1, 'B', 5.0, 16.0), nt(3.6, z=0.4), fl(3.8, 5.0, 10.6)], serve_side='R', serve_number=2, **Q)))
+
+    # R7: on a 30 fps film a real second bounce 0.15 s after the first is not merged away as a double find
+    r = ev(mk_point([h(0.0, 'A', 5.0, 4.0), fl(0.6, 5.0, 14.0), fl(0.75, 5.0, 14.3), h(1.0, 'B', 5.0, 14.5), fl(1.8, 5.0, 4.0),
+                     fl(2.4, 5.0, 2.0)], frame_dt=1 / 30, **Q))
+    check(not (r['sure'] and r['winner'] == 'B'), f'R7 30 fps second bounce: {r}')
+
+
 def test_line_uncertainty_grid():
     dists = [0.01, 0.05, 0.20, 0.50]
     sigmas = [0.02, 0.10, 0.40]
@@ -1077,6 +1155,7 @@ def test_19_owner_points():
 
 if __name__ == '__main__':
     test_rules_and_reasons()
+    test_review_round2()
     test_line_uncertainty_grid()
     test_gaps()
     test_property_random_rallies()

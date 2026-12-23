@@ -44,6 +44,23 @@ that flight stretch — which replaces `miss_rate` on that stretch. Contacts are
 close in time/space are merged (keeping the higher `conf`), and different-kind contacts closer than 1.5 frames
 (`frame_dt`, default 1/59.94 s) branch 50/50.
 
+What the caller (the ball finder) must give before a call can be `sure`; an independent review measured these:
+
+- **`link_p` on the first contact too.** Before the serve hit there is no flight to fit, so the finder must say by
+  other means that no earlier serve was missed (for example: the players stood still until the hit). With a
+  `miss_rate` of 1% or more and no `link_p` on the first contact, no call is ever sure.
+- **`link_p` must be true.** Where it says 0.999, at most about 1 stretch in 200 may hide a contact. With 0.999 on
+  every stretch, the wrong share of sure calls is a little under half of the real share of missed contacts
+  (2% missed: 0.88% wrong; 5% missed: 2.3% wrong). Measure it on film before a `sure` is used.
+- **`link_p` and `who_p` of about 0.999** are needed before rally calls become sure in useful numbers: two stretches
+  and one hitter at 0.995 already give 0.985, under the limit of 0.99.
+- **Error sizes must be true.** Sizes that are 1.5 times too small already break the 1% limit on close serve calls.
+- **`conf` has a silent default:** a contact with no `conf` counts as certain. `miss_rate` and `who_p` have none.
+- A net serve that lands in the box and leaves through the door of a court without outside play (or by an exit that is
+  not known) is never sure: rules 7.1f and 9.1a of the 2026 text disagree there.
+- Constants marked as guesses in the code (`FOLLOW_TAU`, `UNSEEN_LAMBDA`, `PLAY_AFTER_SERVE_FAULT_LR`, the merge window
+  of a double find) are to be measured on film.
+
 It returns `ended`, `p_ended`, `reason` (`net`, `out`, `own_floor`, `glass_or_fence_before_floor`, `two_bounces`,
 `not_returned`, `body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-proven
 probability >= 0.99), `evidence`, `missing`, and `decode_obs` (ready for `decode.decode()`). Live `unseen` gaps pull
