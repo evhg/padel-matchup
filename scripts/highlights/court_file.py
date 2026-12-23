@@ -5,8 +5,10 @@ court.json is written by court_find.py (or by hand, or by an older court_find.py
                "coarse"  the court of a 1920 px median: good enough to say which half a player stands in, 20 to 45 px
                          (at 4K) off at the near floor. No ball height, no line call and no speed may stand on it;
                absent    an older file or one drawn by hand: it is read as it always was.
-  accuracy_px  the error beside it, in px of a 3840 px wide picture: exact: one standard deviation of the painted
-               lines' place at the worst supported point; coarse: how far off the floor may be (COARSE_PX).
+  accuracy_px  the error beside it, in px of a 3840 px wide picture: how far off a line of the floor may be at its worst
+               place. exact: the worst block of the track (each says its own, err_px: see error_px); the spread of the
+               fit alone is in uncertainty.lines_px. coarse: COARSE_PX. (Exact files of before 24 December 2026 say one
+               standard deviation of the fit here, and nothing about the track.)
   drift        the turns of the phone during the film. Such a court has a camera for a film time, and none before,
                after or between the parts of the track (a phone that was knocked or slid). A block can say f_scale: the
                focal length at that time against the camera's (a lens that gets warm or refocuses: some tenths of a
@@ -16,6 +18,7 @@ court.json is written by court_find.py (or by hand, or by an older court_find.py
 A file without `accuracy` and `drift` comes back exactly as it is, whatever is asked.
 
 load_court(path or doc, t, need_exact)   the court.json, for film time t: its fields, H and camera are those of t
+error_px(doc, t, t1)                     the stated error of that time (px at 4K, as accuracy_px)
 camera_at(doc, t, t1)                    only the camera (a dict: f, C, ypr, k1(, k2), size), standard library only
 film_clock(match_dir)                    clip time -> film time, for the readers of a reel folder (points, tracks, ball)
 All raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
@@ -108,6 +111,17 @@ def camera_at(doc, t=None, t1=None):
     if B[0].get('cam'): big = doc['cameras'][B[0]['cam']]
     k = size[0] / float((big.get('size') or size)[0])
     return dict(big, f=big['f'] * k * fs, ypr=[v + x for v, x in zip(big['ypr'], d)], size=list(size))
+
+
+def error_px(doc, t=None, t1=None):
+    """The stated error at film time t (or the worst from t to t1), px of a 3840 px wide picture: that of the drift blocks
+    whose turns the camera of that time comes from. Without t, or in a file whose blocks do not say it: accuracy_px."""
+    e = doc.get('accuracy_px')
+    if t is None or not doc.get('drift'): return e
+    camera_at(doc, t, t1); a, b = sorted((float(t), float(t if t1 is None else t1)))      # NoCamera
+    B = next(B for B in _pieces(doc['drift']) if B[0]['t0'] <= a and b <= B[-1]['t1'])
+    v = [x.get('err_px') for x in B[max(0, sum(x['t'] <= a for x in B) - 1):sum(x['t'] < b for x in B) + 1]]
+    return e if None in v else max(v)
 
 
 def film_clock(match_dir):
