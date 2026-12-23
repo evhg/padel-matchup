@@ -479,7 +479,7 @@ if _np_b3 is not None:
 # 34b. The court file (court_file.py): each clip gets the camera of its own film time, a clip where the phone moved has
 #      no camera, a coarse court gives no 3D ball and no speed, and an old file is solved as before.
 if _np_b3 is not None:
-    def _run_court(court, points):
+    def _run_court(court, points, film=None, stretches=None, listing=None):
         with _tmp_b3.TemporaryDirectory() as td:
             mdir = os.path.join(td, 'match')
             os.makedirs(os.path.join(mdir, 'ball3d'))
@@ -488,10 +488,20 @@ if _np_b3 is not None:
                 _json_b3.dump(court, fh)
             with open(os.path.join(mdir, 'ball3d', 'summary.json'), 'w') as fh:
                 _json_b3.dump({'ok': True, 'shots': [{'speed_kmh': 160.0}]}, fh)
+            for path, doc in ((os.path.join(td, 'film.json'), film), (os.path.join(mdir, 'stretches.json'), stretches)):
+                if doc is not None:
+                    with open(path, 'w') as fh:
+                        _json_b3.dump(doc, fh)
+            for p in points:       # the 3D ball of an earlier run
+                for ext in ('json', 'npz'):
+                    with open(os.path.join(mdir, 'ball3d', f"{p['id']}.{ext}"), 'w') as fh:
+                        fh.write('{"sim_version": 1}')
             for p in points:
                 fl = [{'pts': [[30 + k, 420.0 + 35.0 * k, 520.0, 5, 50] for k in range(16)], 'body': 0.0}]
                 _np_b3.savez_compressed(os.path.join(mdir, 'ball4k', p['id'] + '.npz'), t0=p['serve_t'], fps=30.0, flights=_json_b3.dumps(fl))
             rep = b3.ensure_ball3d_for_points(td, {'points': points})
+            if listing is not None:
+                listing[:] = sorted(os.listdir(os.path.join(mdir, 'ball3d')))
             docs = {p['id']: _json_b3.load(open(os.path.join(mdir, 'ball3d', p['id'] + '.json'))) for p in points
                     if os.path.isfile(os.path.join(mdir, 'ball3d', p['id'] + '.json'))}
             return rep, docs, _json_b3.load(open(os.path.join(mdir, 'ball3d', 'summary.json')))
@@ -501,16 +511,35 @@ if _np_b3 is not None:
     _blk = lambda a, b, d, n: {'t0': a, 't1': b, 't': (a + b) / 2.0, 'ypr_delta': d, 'n': 9, 'piece': n}
     _drift = {'accuracy': 'exact', 'accuracy_px': 1.3, 'camera': cam_true.to_dict(), 'usable_s': [0.0, 3000.0],
               'drift': [_blk(0.0, 1499.0, [0.0, 0.0, 0.0], 0), _blk(1501.0, 3000.0, [0.5, -0.3, 0.4], 1)]}
-    _rep, _docs, _ = _run_court(_drift, _pts)
+    _ls = []
+    _rep, _docs, _ = _run_court(_drift, _pts, listing=_ls)
+    check(_ls == ['c1.json', 'c1.npz', 'c3.json', 'c3.npz', 'summary.json'], f'no 3D ball of an earlier run stays for a skipped clip: {_ls}')
     check(sorted(_docs) == ['c1', 'c3'] and sorted(_rep['no_camera']) == ['c2', 'c4'], f'no camera over a knock or past usable_s: {_rep}')
     _y0 = cam_true.to_dict()['ypr']
     check(_docs['c1']['camera']['ypr'] == _y0, _docs['c1']['camera'])
     check(max(abs(a - b - d) for a, b, d in zip(_docs['c3']['camera']['ypr'], _y0, (0.5, -0.3, 0.4))) < 1e-3, _docs['c3']['camera'])
-    _rep, _docs, _sum = _run_court({'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3, 'camera': cam_true.to_dict()}, _pts)
+    _rep, _docs, _sum = _run_court({'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3, 'camera': cam_true.to_dict()}, _pts, listing=_ls)
+    check(_ls == ['summary.json'], f'nothing of an earlier run stays beside a coarse court: {_ls}')
     check(_rep['ok'] is False and _rep['reason'] == 'coarse_court' and not _docs, f'a coarse court gives no 3D ball: {_rep}')
     check(_sum['ok'] is False and not _sum.get('shots'), f'no speed of an earlier run stays: {_sum}')
     _rep, _docs, _ = _run_court({'camera': cam_true.to_dict()}, _pts)          # a file of before 23 December 2026
     check(_rep['ok'] and len(_docs) == 4 and all(d['camera'] == cam_true.to_dict() for d in _docs.values()) and 'no_camera' not in _rep, _rep)
+
+    # 34b'. A whole-film reel folder: the points count in clip time (the clock of proxy.mp4), the court in film time.
+    #       film.json, stretches.json and points.json: the first two clips of a real folder (m6s1-v7).
+    _film = {'clips': [[2698.87, 2722.327], [2850.28, 2880.277]]}
+    _str = {'stretches': [[0.0, 23.457], [23.457, 53.453]], 'fps': 59.94005994005994, 'scale': 2}
+    _real = [{'id': 'c0', 'start_t': 2.0, 'serve_t': 3.5, 'last_t': 17.23, 'dead_t': 17.98, 'end': 22.98},
+             {'id': 'c1', 'start_t': 25.46, 'serve_t': 26.96, 'last_t': 47.23, 'dead_t': 47.98, 'end': 52.98}]
+    _late = dict(_drift, usable_s=[705.0, 4430.0], drift=[_blk(705.0, 2799.0, [0.1, 0.0, 0.0], 0), _blk(2801.0, 4430.0, [0.5, -0.3, 0.4], 1)])
+    _both = dict(_late, usable_s=[0.0, 4430.0], drift=[_blk(0.0, 700.0, [9.0, 9.0, 9.0], 0)] + [dict(b, piece=b['piece'] + 1) for b in _late['drift']])
+    for _court in (_late, _both):     # the usable time misses 0 to 53 s, or holds it with another camera
+        _rep, _docs, _ = _run_court(_court, _real, _film, _str)
+        check(sorted(_docs) == ['c0', 'c1'] and not _rep['no_camera'], f'both clips have a camera: {_rep}')
+        for _cid, _d in (('c0', (0.1, 0.0, 0.0)), ('c1', (0.5, -0.3, 0.4))):
+            check(max(abs(a - b - d) for a, b, d in zip(_docs[_cid]['camera']['ypr'], _y0, _d)) < 1e-3, f'{_cid}: the camera of its film time: {_docs[_cid]["camera"]}')
+    _rep, _docs, _ = _run_court(_both, _real, None, _str)
+    check(not _docs and sorted(_rep['no_camera']) == ['c0', 'c1'], f'clip time without film.json is not read as film time: {_rep}')
 
 # 34c. A second bend term (k2) goes the way of k1; without it nothing changes
 _ck2 = b3.Camera3D(1120.0, (5.0, -0.8, 2.55), (0.02, 0.2, 0.0), k1=-0.05, k2=0.01)

@@ -15,6 +15,7 @@ gate runs in CI without numpy/cv2/scipy (`scripts/highlights/test_ball_3d.py`).
 import json
 import math
 import os
+import re
 import sys
 
 W0, H0 = 1920.0, 1080.0
@@ -3616,6 +3617,13 @@ def _write_summary(out_dir, summary):
     return summary
 
 
+def _drop_clip(out_dir, cid):
+    """Remove the 3D ball of a clip that an earlier run made: it stands on a camera that is not accepted now."""
+    for ext in ('.json', '.npz'):
+        if os.path.isfile(os.path.join(out_dir, cid + ext)):
+            os.remove(os.path.join(out_dir, cid + ext))
+
+
 def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
     """Run 3D physics trajectory solving on every selected reel clip and write `match/ball3d/`.
 
@@ -3624,8 +3632,9 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
     `match/ball3d/summary.json`. Returns summary dict.
 
     The court is read by `court_file`: a coarse court gives no 3D ball (`need_exact`; heights and speeds stand on
-    the camera), and a court with a drift track gives each clip the camera of its own time. A clip where the court
-    has no camera (the phone moved) is left out, with the reason in `no_camera`.
+    the camera), and a court with a drift track gives each clip the camera of its own film time
+    (`court_file.film_clock`: the points count in clip time). A clip where the court has no camera (the phone moved)
+    is left out, with the reason in `no_camera`. The files of an earlier run go with it: render.py draws what it finds.
     """
     import court_file
     import numpy as np
@@ -3646,9 +3655,13 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
     except court_file.CoarseCourt as exc:
         print(f'ball_3d: no 3D ball: {exc}', flush=True)
         no = {'ok': False, 'reason': 'coarse_court', 'detail': str(exc), 'clips': {}}
-        # an earlier summary stands on a camera that is not accepted now: no speed may come from it
+        # what an earlier run made stands on a camera that is not accepted now: no speed and no drawn ball from it
+        for name in (os.listdir(out_dir) if os.path.isdir(out_dir) else []):
+            if re.fullmatch(r'c\d+\.(json|npz)', name):
+                _drop_clip(out_dir, os.path.splitext(name)[0])
         return _write_summary(out_dir, no) if os.path.isfile(os.path.join(out_dir, 'summary.json')) else no
     drift, no_camera = bool(court_doc.get('drift')), {}
+    film_t = court_file.film_clock(match_dir)
 
     os.makedirs(out_dir, exist_ok=True)
     clips_rep = {}
@@ -3680,13 +3693,14 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
         cid = str(p['id'])
         out_json = os.path.join(out_dir, f'{cid}.json')
         out_npz = os.path.join(out_dir, f'{cid}.npz')
-        if drift:   # the camera of this clip's own time; the clock of the points is the clock of the film
+        if drift:   # the camera of this clip's own film time
             t_a = float(p['serve_t'])
             t_b = max(t_a, *(float(p[k]) for k in ('last_t', 'dead_t', 'end') if p.get(k) is not None))
             try:
-                cam = camera_from_court_json({'camera': court_file.camera_at(court_doc, t_a, t_b)})[0]
+                cam = camera_from_court_json({'camera': court_file.camera_at(court_doc, film_t(cid, t_a), film_t(cid, t_b))})[0]
             except court_file.NoCamera as exc:
                 no_camera[cid] = str(exc)
+                _drop_clip(out_dir, cid)
                 print(f'ball_3d: {cid}: {exc}', flush=True)
                 continue
         if not force and os.path.isfile(out_json) and os.path.isfile(out_npz):

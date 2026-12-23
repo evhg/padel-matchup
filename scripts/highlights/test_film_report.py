@@ -298,6 +298,11 @@ class ExactVerdict(unittest.TestCase):
     def test_no_drift_warns(self):
         v, notes, _ = fr.exact_verdict(doc=self.court(drift=False)); self.assertEqual(v, fr.WARN)
 
+    def test_a_split_check_that_did_not_run_is_said(self):
+        doc = self.court(); doc['exact']['split_check'] = 'not possible: the near half has 2 of the 3 lines it needs'
+        v, notes, s = fr.exact_verdict(doc=doc); self.assertEqual(v, fr.OK); self.assertTrue(any('split check not possible' in n for n in notes), notes)
+        doc['exact']['split_check'] = dict(px=3.0, sigmas=1.1); self.assertFalse(any('split' in n for n in fr.exact_verdict(doc=doc)[1]))
+
     def test_the_fallback_court_is_marked_coarse(self):
         """Review 1, blocker 1: the exact camera is not sure and the coarse court is written: court.json says coarse, has
         no high confidence and keeps the reason; the check says WARN with the finder's report and with the file alone."""

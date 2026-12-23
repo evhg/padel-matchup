@@ -460,6 +460,17 @@ def _bin_track_samples(pts, bin_s=0.20):
 
 
 def _court_rmse_m(match_dir, default_rmse_m=0.18):
+    """The court floor's error in metres: a coarse court's own stated error (`accuracy_px`, at 3840 px), else the
+    finder's line error (`_finder_rmse_m`). 1 px of a 1920 px picture is about 0.045 m; clamped to [0.06, 0.80]."""
+    import court_file
+    doc = _court_doc(match_dir)
+    if doc is not None and court_file.accuracy(doc) == court_file.COARSE:
+        px = float(doc.get('accuracy_px') or court_file.COARSE_PX) / 2.0
+        return round(max(0.06, min(0.80, px * 0.045)), 3)
+    return _finder_rmse_m(match_dir, default_rmse_m)
+
+
+def _finder_rmse_m(match_dir, default_rmse_m=0.18):
     """Estimate court-floor homography RMSE (metres) from `court-find.json` pixel RMS when available.
 
     Checks `match_dir/court-find.json` and parent variant sibling `../match/court-find.json`.
@@ -552,10 +563,10 @@ def _court_doc(match_dir):
 
 
 def _floor_at(match_dir):
-    """-> `(f, coarse)`: `f(u, v, t)` puts a picture pixel of film time `t` on the floor (metres) or gives None.
+    """-> `(f, coarse)`: `f(u, v, t, clip)` puts a picture pixel of clip time `t` on the floor (metres) or gives None.
 
-    A court file with a drift track gives the camera of that time (None where the phone moved); every other court is
-    the one homography of `_load_court_homography`, as before. `(None, coarse)` without a court.
+    A court file with a drift track gives the camera of that film time (`court_file.film_clock`; None where the phone
+    moved or the clip has no place in the film); every other court is the one homography of `_load_court_homography`, as before. `(None, coarse)` without a court.
     """
     import court_file
     import movement as mv
@@ -563,16 +574,16 @@ def _floor_at(match_dir):
     doc = _court_doc(match_dir)
     coarse = doc is not None and court_file.accuracy(doc) == court_file.COARSE
     if doc is None or not doc.get('drift'):
-        return ((lambda u, v, t: mv.project_point(H, u, v)) if H and len(H) == 3 else None), coarse
+        return ((lambda u, v, t, clip=None: mv.project_point(H, u, v)) if H and len(H) == 3 else None), coarse
     import ball_3d
     flip = label == 'court.json'   # that fallback counts Y from the far glass
-    cams = {}
+    cams, film_t = {}, court_file.film_clock(match_dir)
 
-    def floor(u, v, t):
-        key = round(float(t), 1)
+    def floor(u, v, t, clip=None):
+        key = (clip, round(float(t), 1))
         if key not in cams:
             try:
-                cams[key] = ball_3d.camera_from_court_json({'camera': court_file.camera_at(doc, key)})[0]
+                cams[key] = ball_3d.camera_from_court_json({'camera': court_file.camera_at(doc, film_t(*key))})[0]
             except court_file.NoCamera:
                 cams[key] = None
         p = cams[key].intersect_z(u, v) if cams[key] is not None else None
@@ -585,6 +596,9 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
     Strictly returns stats ONLY for players with >= `min_active_s` tracked rally time and `within_honesty_gate`
     (margin <= 0.10 via `movement.player_movement_stats`). Pure stdlib + `movement.py`.
+
+    On a coarse court the same players stay (chosen with the finder's own line error, as before), but each says
+    `court_accuracy: coarse`, with the margin of the court's stated error and `within_honesty_gate` False.
     """
     import movement as mv
 
@@ -619,7 +633,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
                 # Bottom-center of bounding box = player's feet on the court floor (1920x1080 track coords).
                 u = 0.5 * (float(bx[0]) + float(bx[2]))
                 v = float(bx[3])
-                proj = floor_at(u, v, t0 + float(fr) / fps)
+                proj = floor_at(u, v, t0 + float(fr) / fps, os.path.splitext(fn)[0])
                 if proj is None:
                     continue
                 xm, ym = proj
@@ -634,13 +648,14 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
         name = str(names_map.get(pid) or '').strip()
         if not name or name.lower() in PLACEHOLDER_LABELS:
             continue
-        st = mv.player_movement_stats(rallies, rmse_m=rmse_m)
+        st = mv.player_movement_stats(rallies, rmse_m=_finder_rmse_m(match_dir) if coarse else rmse_m)
         if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
             continue
         st['name'] = name
         st['team'] = int(team_map[pid]) if pid in team_map else None
         if coarse:
-            st['court_accuracy'] = 'coarse'
+            true = mv.player_movement_stats(rallies, rmse_m=rmse_m)
+            st.update(court_accuracy='coarse', margin=true['margin'], within_honesty_gate=true['within_honesty_gate'])
         out[name] = st
     return out
 
@@ -657,6 +672,10 @@ def _compute_hardest_shot(match_dir, match_doc=None):
         than any teammate). Returns `None` if no shot passes the strict 10% gate (never guesses). Pure.
     """
     import math
+    import court_file
+    doc = _court_doc(match_dir)
+    if doc is not None and court_file.accuracy(doc) == court_file.COARSE:
+        return None   # a speed needs the exact court; a ball3d/summary.json beside a coarse one is of an earlier run
     # v9: Prefer true 3D gravity+drag court-wide verified shot speeds from match/ball3d/summary.json
     # (accurate across the whole court including overhead smashes and far drives, not limited to near-side flat shots).
     b3_sum = _read_json(os.path.join(match_dir, 'ball3d', 'summary.json'))
@@ -702,8 +721,8 @@ def _compute_hardest_shot(match_dir, match_doc=None):
     except ImportError:
         return None
 
-    floor_at, coarse = _floor_at(match_dir)
-    if floor_at is None or coarse:   # a speed needs the exact court
+    floor_at, _ = _floor_at(match_dir)
+    if floor_at is None:
         return None
     ball_dir = os.path.join(match_dir, 'ball')
     tracks_dir = os.path.join(match_dir, 'tracks')
@@ -768,7 +787,7 @@ def _compute_hardest_shot(match_dir, match_doc=None):
                 if v < 480.0:   # skip high aerial lobs / smashes where floor-plane parallax inflates speed
                     break
                 try:
-                    proj = floor_at(u, v, bt0 + float(p[0]) / bfps)
+                    proj = floor_at(u, v, bt0 + float(p[0]) / bfps, stem)
                 except ValueError:
                     break
                 if proj is None:
@@ -943,6 +962,9 @@ def build_proven_stats_card(
 
     Returns `{'title', 'rows', 'animate': True, 'stagger', 'hold_after', 'foot'}` with 2..6 rows, or `None`
     when fewer than 2 proven stats qualify. Pure.
+
+    Movement stats of a coarse court (`court_accuracy: coarse`) keep their tiles, but they are not verified: a card
+    with one of them has an empty `foot`.
     """
     pair_names = list(pairs or (score_doc or {}).get('pairs') or (engine or {}).get('pairs') or ['Pair A', 'Pair B'])
     roster, lookup = _resolve_player_roster(pair_names, match_doc=match_doc, players=players)
@@ -988,7 +1010,8 @@ def build_proven_stats_card(
 
     valid_mv = [
         (name, st) for name, st in (movement_stats or {}).items()
-        if isinstance(st, dict) and st.get('within_honesty_gate') and float(st.get('active_time_s') or 0.0) >= 10.0
+        if isinstance(st, dict) and (st.get('within_honesty_gate') or st.get('court_accuracy') == 'coarse')
+        and float(st.get('active_time_s') or 0.0) >= 10.0
     ]
 
     # Build prioritized relevant individual "best-of" superlatives ONLY: (val, label, player_name, team).
@@ -1128,13 +1151,15 @@ def build_proven_stats_card(
 
     if len(rows) < 2:
         return None
+    moves = ('Most distance covered', 'Top court sprint', 'Most time at net', 'Most time at back')
+    unproven = any(r[1] in moves and movement_stats[r[2]].get('court_accuracy') == 'coarse' for r in rows[:6])
     return {
         'title': title,
         'rows': rows[:6],
         'animate': True,
         'stagger': round(float(stagger), 2),
         'hold_after': round(float(hold_after), 2),
-        'foot': 'Verified 90%+ accuracy',
+        'foot': '' if unproven else 'Verified 90%+ accuracy',
     }
 
 

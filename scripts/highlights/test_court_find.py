@@ -593,12 +593,20 @@ class Exact(unittest.TestCase):
         keep = {n: np.ones(len(v['pts']), bool) for n, v in g.items()}
         self.assertGreater(cf.split_check(g, keep, self.cam, 20)['sigmas'], cf.EX_LOO_MAX)
 
+    def test_a_split_check_that_did_not_run_is_said(self):
+        """Review 2, smaller point 3: with fewer than 3 lines in a half there is no split check; the result says so."""
+        g = exact_groups(self.cam, seed=3); cam, g2, keep, e = cf.fit_robust(g, off_camera(self.cam)); info = {}
+        cf.exact_judge(cam, g2, keep, e, None, None, info); self.assertLess(info['split_check']['sigmas'], cf.EX_LOO_MAX)
+        for n in ('wall_left_near', 'wall_right_near', 'wall_near', 'net_foot'): g2.pop(n, None)
+        cf.exact_judge(cam, g2, keep, e, None, None, info)
+        self.assertEqual(info['split_check'], 'not possible: the near half has 2 of the 3 lines it needs')
+
     def test_the_seed_is_not_a_witness(self):
         """Review 1, blocker 5: exact_camera hands the judge only rough courts it did not start from. The start is in
         the list here (as a caller could do) and must not come through."""
         seen = []; judge, measure = cf.exact_judge, cf.measure_features
-        def spy(cam, groups, keep, e, unc, coarse=None):
-            seen.append(list(coarse if isinstance(coarse, (list, tuple)) else [coarse])); return judge(cam, groups, keep, e, unc, coarse)
+        def spy(cam, groups, keep, e, unc, coarse=None, info=None):
+            seen.append(list(coarse if isinstance(coarse, (list, tuple)) else [coarse])); return judge(cam, groups, keep, e, unc, coarse, info)
         start = off_camera(self.cam); other = cf.Camera(self.cam.p, self.cam.size)
         class Store: size = (3840, 2160)
         cf.exact_judge = spy; cf.measure_features = lambda *a, **k: (exact_groups(self.cam, seed=6), 20.0)
@@ -969,8 +977,27 @@ class Readers(unittest.TestCase):
             with self.assertRaises(cf.NoCamera): cf.load_camera(doc, t)
             with self.assertRaises(cf.NoCamera): court_file.load_court(doc, t)
         with self.assertRaises(cf.NoCamera): court_file.camera_at(doc, 1490.0, 1510.0)        # a rally with the knock in it
+        for a, b in ((1490.0, 1510.0), (2200.0, 700.0)):                                         # ... and the two times in the other order
+            with self.assertRaises(cf.NoCamera): court_file.camera_at(doc, b, a)
+        self.assertEqual(court_file.camera_at(doc, 900.0, 700.0), court_file.camera_at(doc, 700.0, 900.0))
         late = court_file.load_court(doc, 2200.0)                                                # for a reader that knows no drift
         self.assertNotEqual(late['NET_FOOT_Y'], doc['NET_FOOT_Y']); self.assertNotIn('drift', late)
+
+    def test_the_film_time_of_a_clip(self):
+        """Review 2, blocker A: a reel folder counts in clip time. The numbers: two clips of a real folder (m6s1-v7)."""
+        with tempfile.TemporaryDirectory() as d:
+            m = os.path.join(d, 'match'); v = os.path.join(d, 'v8d'); os.makedirs(m); os.makedirs(v)
+            self.assertEqual(court_file.film_clock(m)('c1', 26.96), 26.96)               # neither file: the film itself
+            def w(name, doc):
+                with open(os.path.join(d, name), 'w') as fh: json.dump(doc, fh)
+            w('match/stretches.json', {'stretches': [[0.0, 23.457], [23.457, 53.453]]})
+            with self.assertRaises(cf.NoCamera): court_file.film_clock(m)('c1', 26.96)   # one of the two: not known
+            w('film.json', {'clips': [[2698.87, 2722.327], [2850.28, 2880.277]]})
+            for folder in (m, v):                                                          # a variant folder has the clips of match/
+                at = court_file.film_clock(folder)
+                self.assertAlmostEqual(at('c0', 3.5), 2702.37, 6); self.assertAlmostEqual(at('c1', 26.96), 2853.783, 6)
+                for clip in ('c2', 'x', None):
+                    with self.assertRaises(cf.NoCamera): at(clip, 3.5)
 
     def test_an_old_file_is_read_as_before(self):
         self.assertIs(court_file.load_court(OLD_COURT, 1234.0, need_exact=True), OLD_COURT)

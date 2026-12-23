@@ -801,7 +801,8 @@ def court_of(req, M):
         out = {'seconds': round(time.time() - a), 'confidence': rep.get('confidence'), 'reason': rep.get('reason'), 'detail': rep.get('detail')}
         place = f"/vol/courts/{req['place']}.json" if req.get('place') else None
         if rep.get('status') == 'ok' and os.path.exists(f'{M}/court.json'):
-            out['source'] = 'found'; json.dump({'H': rep['court']['H']}, open(f'{M}/court-H.json', 'w'))
+            out['source'] = 'found'; out['confidence'] = rep['court'].get('confidence', out['confidence'])      # what court.json says
+            json.dump({'H': rep['court']['H']}, open(f'{M}/court-H.json', 'w'))
         elif place and os.path.exists(place):
             sh(['cp', place, f'{M}/court.json']); out['source'] = 'place'
         else:

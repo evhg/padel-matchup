@@ -510,6 +510,8 @@ def exact_verdict(finder=None, doc=None):
     summ = dict(status='ok', used=ce.get('used'), not_used=ce.get('not_used')); size = (court.get('camera_4k') or {}).get('size') or [3840, 2160]
     if ce.get('not_used'):
         notes.append('exact camera: court parts not used: ' + '; '.join(f'{k} ({v})' for k, v in sorted(ce['not_used'].items())))
+    if isinstance(ce.get('split_check'), str):       # absent in older files; a dict when the check ran
+        summ['split_check'] = ce['split_check']; notes.append(f"exact camera: split check {ce['split_check']}, so the near and the far lines did not check each other")
     rms = ce.get('rms_px')
     if rms is not None:
         rms = round(rms * 3840 / size[0], 3)         # the limits are of a 3840 px wide picture

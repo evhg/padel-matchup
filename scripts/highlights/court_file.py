@@ -13,7 +13,8 @@ A file without `accuracy` and `drift` comes back exactly as it is, whatever is a
 
 load_court(path or doc, t, need_exact)   the court.json, for film time t: its fields, H and camera are those of t
 camera_at(doc, t, t1)                    only the camera (a dict: f, C, ypr, k1(, k2), size), standard library only
-Both raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
+film_clock(match_dir)                    clip time -> film time, for the readers of a reel folder (points, tracks, ball)
+All raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
 court_find.load_camera() gives the same camera as a court_find.Camera. Tests: test_court_find.py (Readers)."""
 import json, os
 
@@ -88,7 +89,7 @@ def camera_at(doc, t=None, t1=None):
     c = doc.get('camera')
     if not c: raise NoCamera('the court file has no camera')
     if t is None or not doc.get('drift'): return c
-    a, b = float(t), float(t if t1 is None else t1)
+    a, b = sorted((float(t), float(t if t1 is None else t1)))
     if not any(B[0]['t0'] <= a and b <= B[-1]['t1'] for B in _pieces(doc['drift'])):
         u = doc.get('usable_s')
         raise NoCamera(f'no camera at film time {a:.1f}' + (f' to {b:.1f}' if b > a else '') + ' s: the phone moved there or was not measured'
@@ -96,6 +97,31 @@ def camera_at(doc, t=None, t1=None):
     d = turn_at(doc['drift'], (a + b) / 2); big = doc.get('camera_4k') or c; size = c.get('size') or [1920, 1080]
     k = size[0] / float((big.get('size') or size)[0])
     return dict(big, f=big['f'] * k, ypr=[v + x for v, x in zip(big['ypr'], d)], size=list(size))
+
+
+def film_clock(match_dir):
+    """-> f(clip, t): the film time of time t of a clip ("c3"), the clock of `drift` and `usable_s`.
+
+    points.json, tracks/ and ball/ of a reel folder count in CLIP time: the clock of proxy.mp4, the clips one after
+    the other. match/stretches.json has each clip's place there and film.json its place in the film (stamp.film_time).
+    A folder with neither file is the film itself: t comes back as it is. A clip without a place in the film, or a
+    folder with only one of the two files, raises NoCamera: clip time read as film time is a wrong camera."""
+    work = os.path.dirname(os.path.abspath(match_dir))      # a variant folder (v8d/) stands beside match/
+    def rows(key, *paths):
+        path = next((p for p in paths if os.path.isfile(p)), None)
+        if path is None: return None
+        try: return read(path).get(key) or []
+        except (ValueError, AttributeError): return []      # a broken file: no clip has a place
+    st = rows('stretches', os.path.join(match_dir, 'stretches.json'), os.path.join(work, 'match', 'stretches.json'))
+    film = rows('clips', os.path.join(work, 'film.json'))
+    if st is None and film is None: return lambda clip, t: float(t)
+    import stamp
+
+    def at(clip, t):
+        n = str(clip)[1:]; ft = stamp.film_time(int(n) if n.isdigit() else None, float(t), st or [], film or [])
+        if ft is None: raise NoCamera(f'clip {clip} has no place in the film (stretches.json, film.json): its film time is not known')
+        return ft
+    return at
 
 
 def load_court(src, t=None, need_exact=False):

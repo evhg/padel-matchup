@@ -2126,13 +2126,14 @@ def exact_plausible(cam):
     return bad
 
 
-def exact_judge(cam, groups, keep, e, unc, coarse=None):
+def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
     """Is the exact camera sure? -> (ok, [reasons]). Too few kinds of feature (ACROSS, ALONG, CORNERS), a held-in
     error or a stated spread over its limit, a painted line with too many outliers, errors with a pattern (one line
     off as a whole, one family of features that pulls the camera away from the others, the near and the far features
     that give two cameras), an impossible camera, or a camera far on the floor from a rough court: not sure.
     coarse: a camera or a list, each a solve that this fit did NOT start from (agreement with its own start proves
-    nothing); it must agree with every one. Nothing here assumes where the camera stands."""
+    nothing); it must agree with every one. Nothing here assumes where the camera stands.
+    info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said)."""
     sc = cam.size[0] / 3840.0; why = []
     have = {n for n in groups if keep[n].sum() >= 5}
     miss = []
@@ -2154,6 +2155,7 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None):
     for n, v in spread_parts(groups, keep, cam)[2].items():
         if v > EX_LOO_MAX: why.append(f'{n}: without it the camera is {v:.1f} sigma elsewhere, limit {EX_LOO_MAX:.0f}')
     sp = split_check(groups, keep, cam)
+    if info is not None: info['split_check'] = sp or 'not possible: ' + split_missing(groups, keep)
     if sp and sp['sigmas'] > EX_LOO_MAX: why.append(f"the near and the far features give two cameras, {sp['px'] / sc:.0f} px (4K) apart on the floor ({sp['sigmas']:.1f} sigma)")
     if unc is None: why.append('no bootstrap spread')
     else:
@@ -2186,14 +2188,23 @@ def floor_apart(a, b, feats=None):
 NEAR_HALF = ('near_service', 'centre_near', 'wall_left_near', 'wall_right_near', 'wall_near', 'net_foot', 'corner_near_left', 'corner_near_right')
 
 
+def _halves(groups, keep):
+    return [{k: dict(v) for k, v in groups.items() if (k in NEAR_HALF) == near and keep[k].sum() >= 5} for near in (True, False)]
+
+
+def split_missing(groups, keep):
+    """Why split_check gives None, in words for the report."""
+    few = [f"the {w} half has {k} of the 3 lines it needs" for w, k in zip(('near', 'far'), (sum(v['kind'] == 'line' for v in g.values()) for g in _halves(groups, keep))) if k < 3]
+    return ' and '.join(few) or 'too little of the floor lies near the samples'
+
+
 def split_check(groups, keep, cam, n=40):
     """Two solves that share no feature: the near half's lines (NEAR_HALF) and all the others. Each has its own fit
     and spread; where they give the floor further apart than chance allows, one of them is not this court.
     -> dict(px, sigmas) at the worst floor point, or None (a half has too few lines)"""
     out = []; P = court_grid(1.0); _, ok = supported(cam, P, feature_points(groups, keep))
     if ok.sum() < 3: return None
-    for near in (True, False):
-        g = {k: dict(v) for k, v in groups.items() if (k in NEAR_HALF) == near and keep[k].sum() >= 5}
+    for g in _halves(groups, keep):
         if sum(v['kind'] == 'line' for v in g.values()) < 3: return None
         kp = {k: keep[k] for k in g}; c, _ = fit_exact(g, cam, kp)
         q = c.project(P[ok]); Q = np.array([Camera(b[:9], cam.size).project(P[ok]) for b in bootstrap(g, kp, c, n)])
@@ -2218,9 +2229,9 @@ def exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=Non
     cam, groups2, keep, e = fit_robust(groups2, cam)
     bs = bootstrap(groups2, keep, cam, boot) if boot else None
     unc = uncertainty(bs, cam, feature_points(groups2, keep), own_draws(groups2, keep, cam, boot) if boot else None)
-    ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0])
+    info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info)
     return dict(camera=cam, ok=ok, why=why, stats=exact_stats(cam, groups2, keep, e), uncertainty=unc, groups=groups2, keep=keep,
-                band_px=round(bh, 1), not_used=not_used(cam, groups2, keep, store.size, measured), support=camera_support(cam))
+                band_px=round(bh, 1), not_used=not_used(cam, groups2, keep, store.size, measured), support=camera_support(cam), **info)
 
 
 def not_used(cam, groups, keep, size, measured=()):
@@ -2792,7 +2803,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if cam_s is cam_c: r['ok'] = False; r['why'].append('no rough court of the steady stretch: nothing independent to check the fit against')
     if r['camera'] is not None: ex['rough_px'] = round(floor_apart(r['camera'], cam_c, getattr(cam_c, 'feats', None)) * 3840 / size[0], 1)
     ex.update(stats=r['stats'], uncertainty=r['uncertainty'], why=r['why'], band_px=r.get('band_px'),
-              not_used=r.get('not_used'), support=r.get('support'))
+              not_used=r.get('not_used'), support=r.get('support'), split_check=r.get('split_check'))
     if r['camera'] is None: return _not_sure(rep)
     cam = r['camera']; ex['camera'] = dict(f=round(cam.f, 3), C=[round(float(v), 4) for v in cam.C],
                                            ypr=[round(math.degrees(v), 5) for v in cam.p[4:7]], k1=round(float(cam.k1), 6), size=list(size))
@@ -2814,7 +2825,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     lines = (r['uncertainty'] or {}).get('lines_px') or {}
     court.update(accuracy=court_file.EXACT, accuracy_px=round(lines['sd_max'] * 3840 / size[0], 2) if lines else None, confidence=rep['confidence'])
     court['exact'] = dict(rms_px=r['stats']['rms_px'], groups=len(r['groups']), plumb_lines=r['stats']['plumb_lines'],
-                          used=sorted(n for n in r['groups'] if not n.startswith('plumb')), not_used=r.get('not_used'))
+                          used=sorted(n for n in r['groups'] if not n.startswith('plumb')), not_used=r.get('not_used'), split_check=r.get('split_check'))
     court['support'] = r.get('support')
     rep['court'] = court; whole = dict(whole, camera=small_cam); rep['_whole'] = whole
     return rep

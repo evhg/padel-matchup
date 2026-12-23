@@ -82,6 +82,14 @@ with tempfile.TemporaryDirectory() as td_img:
     for n in names: shutil.copy(os.path.join(hl, n + '.py'), td_img)
     run = subprocess.run([sys.executable, '-c', 'import ' + ', '.join(names)], cwd=td_img, capture_output=True, text=True)
     ok('court_file' in names and run.returncode == 0, run.stderr[-400:])
+    # A court with a drift track: score_bridge takes its camera from ball_3d.py. The plan image has no numpy.
+    blk = lambda a, b, n: {'t0': a, 't1': b, 't': (a + b) / 2.0, 'ypr_delta': [0.0, 0.0, 0.0], 'piece': n}
+    os.makedirs(os.path.join(td_img, 'match'))
+    json.dump({'accuracy': 'exact', 'camera': {'f': 853.2, 'C': [5.0, 0.0, 1.75], 'ypr': [0.0, 0.0, 0.0], 'k1': 0.0, 'size': [1920, 1080]},
+               'drift': [blk(0.0, 100.0, 0)]}, open(os.path.join(td_img, 'match', 'court.json'), 'w'))
+    code = "import sys; sys.modules['numpy'] = None; import score_bridge as sb; f, _ = sb._floor_at('match'); print(f(960.0, 800.0, 50.0), f(960.0, 800.0, 150.0))"
+    run = subprocess.run([sys.executable, '-c', code], cwd=td_img, capture_output=True, text=True)
+    ok(run.returncode == 0 and run.stdout.startswith('(5.0') and run.stdout.strip().endswith('None'), run.stdout + run.stderr[-400:])
 ok('import ball_far' in src and 'scipy==1.17.1' in src and 'ball=ball_text' in src, 'ball_far 60fps tracking wiring missing')
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
 ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')
