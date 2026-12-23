@@ -3106,7 +3106,7 @@ def judge_block(es, G, near, L, sc=1.0, spread=0.0, promise=None):
     if not at: return 'no painted line to hold the camera to', facts
     b = max(at, key=lambda v: v[1]); a = max(at, key=lambda v: v[:2])
     facts.update(err_cm=round(a[2], 2), err_at=[round(float(v), 2) for v in a[5]], err_share=round(b[1], 2))
-    if b[1] > 1: return f"a slide that the lines seen cannot show may put the line {b[4]} {b[2]:.1f} cm off ({b[3]:.1f} px at 4K), more than exact allows (half its width, {EX_LINE_CM} cm, or {EX_LINE_PX:.0f} px)", facts
+    if b[1] > 1: return f"a slide that the lines seen cannot show may put the line {b[4]} {b[2]:.1f} cm off ({b[3]:.1f} px at 4K), more than exact allows (half its width, {EX_LINE_CM} cm, or {EX_LINE_PX} px)", facts
     return None, facts
 
 

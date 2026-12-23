@@ -1086,7 +1086,7 @@ class AnyPhone(unittest.TestCase):
         thin, is not, with fewer px. (Each with the spread that its own drawn 4K picture gives: 0.8 and 1.2 px.)"""
         a, b = (self.tracker(phone(n), unc=dict(lines_px=dict(sd_max=sd, lines={k: sd for k in cf.PAINT}))) for n, sd in (('1x_close', 0.8), ('low_back', 1.2)))
         (w1, f1), (w2, f2) = self.still(a), self.still(b); self.assertIsNone(w1, f1); self.assertGreater(f1['err_px'], 7.0); self.assertLess(f1['err_cm'], cf.EX_LINE_CM)
-        self.assertIn('more than exact allows', w2 or '', f2); self.assertGreater(f2['err_share'], 1.0); self.assertGreater(f1['err_px'], f2['err_px'])
+        self.assertIn('more than exact allows', w2 or '', f2); self.assertIn(f'or {cf.EX_LINE_PX} px', w2); self.assertGreater(f2['err_share'], 1.0); self.assertGreater(f1['err_px'], f2['err_px'])
 
     def test_the_stated_cm_holds(self):
         """Rows alone, slides of 2 to 16 mm with a turn, a warm lens and noise, boxes missing: a block that passes is, at every painted line
@@ -1302,6 +1302,17 @@ class Slides(unittest.TestCase):
         """The same block, with a camera whose own spread is 0 px and then 1 px: the stated number holds both."""
         _, s = self.sample([0, 0, 0, *np.radians([0.1, -0.1, 0.1])]); e = [s['e']] * 3; j = lambda sd: cf.judge_block(e, self.tr.G, self.tr.near, self.tr.L, self.tr.sc, sd)
         a, b = j(0.0), j(1.0); self.assertIsNone(a[0]); self.assertIsNone(b[0]); self.assertAlmostEqual(b[1]['err_px'], math.hypot(a[1]['err_px'], 2.0), delta=0.02)
+
+    def test_a_hidden_slide_and_the_noise_add_up(self):
+        """Review of 24 December 2026, part 4: the slide that a block can hide and two standard deviations of its noise are added, not taken in quadrature
+        (the noise can hide the rest of a longer slide). So the number grows in a straight line with the slide that is allowed."""
+        rng = np.random.default_rng(8); _, s = self.sample([0, 0, 0, *np.radians([0.1, -0.1, 0.1])]); e = [{k: v + rng.normal(0, 0.45) for k, v in s['e'].items()}] * 3
+        keys = list(self.tr.G); D = np.array([self.tr.G[k] for k in keys]); near = np.array([self.tr.near[k] for k in keys]); R = np.concatenate([v[1] for v in self.tr.promise['lines'].values()])
+        def at(k):
+            with unittest.mock.patch.object(cf, 'EX_SLIDE_ANY', k * cf.EX_SLIDE_ANY):
+                why, facts = cf.judge_block(e, self.tr.G, self.tr.near, self.tr.L, self.tr.sc); self.assertIsNone(why, facts); return np.r_[facts['err_px'], sum(cf.block_error(D, near, 0.45, self.tr.L)), cf.row_error(D, near, 0.45, R)]
+        a, b, c = at(1), at(3), at(5); self.assertLess(np.abs(a + c - 2 * b)[0], 0.02); self.assertLess(np.abs(a + c - 2 * b)[1:].max(), 1e-6)
+        self.assertGreater((a - (c - a) / 4).min(), 0.1)                     # what is left without a slide: the noise is a part worth having
 
     def test_a_ray_along_a_side_wall(self):
         """A high box that looks along a side wall from outside the court: what it shows is some metres behind the court at the most, not

@@ -7,7 +7,9 @@ court.json is written by court_find.py (or by hand, or by an older court_find.py
                absent    an older file or one drawn by hand: it is read as it always was.
   accuracy_px  the error beside it, in px of a 3840 px wide picture: how far off a line of the floor may be at its worst
                place (accuracy_cm, accuracy_at: across a painted line on the floor, in cm, and its place). exact: the worst block of the track (each says its own, err_px: see error_px); the spread of the
-               fit alone is in uncertainty.lines_px. coarse: COARSE_PX. (Exact files of before 24 December 2026 say one
+               fit alone is in uncertainty.lines_px. accuracy_cm leaves out the lines whose paint is too thin in the picture to be held to cm:
+               the far service line may be 14 to 23 cm off while accuracy_cm says 1.9. A reader gets the bound of such a line from
+               pieces[].err_lines, and that of any place from floor_error. coarse: COARSE_PX. (Exact files of before 24 December 2026 say one
                standard deviation of the fit here, and nothing about the track.)
   drift        the turns of the phone during the film. Such a court has a camera for a film time, and none before,
                after or between the parts of the track (a phone that was knocked or slid). A block can say f_scale: the

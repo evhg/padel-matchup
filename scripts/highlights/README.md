@@ -344,7 +344,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 94 tests, about 15 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about 16 minutes (numpy, scipy, opencv)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
@@ -385,7 +385,7 @@ block also says how the focal length changed (`f_scale`, a warm lens) and, after
 where the phone was, only a second one says that it stood still. `exact` is a promise on the court floor: every painted line lies, across
 itself, within 2.5 cm (half its width) of where the camera puts it, a small slide of the phone that nobody saw included. What that
 is in px follows from the film's own camera, so it holds for any lens and place. A far line is a blur of 5 to 6 px in a 4K film with
-1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (5 to 17). Each piece states its error:
+1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (14 to 23 on four films). Each piece states its error:
 `err_cm` at `err_at` (the worst painted line whose paint can be seen), `err_lines` (cm for each painted line), `err_floor` (cm along X
 and along Y at the places of `err_floor_at`), and `err_px` (the worst place of any court line, any direction, px at 4K; it has
 no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time.
