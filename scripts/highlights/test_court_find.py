@@ -1,6 +1,6 @@
 """Tests of the court finder (court_find.py).
 
-run: python -m unittest scripts/highlights/test_court_find.py      (numpy, scipy, opencv-python-headless; about 4 minutes)
+run: python -m unittest scripts/highlights/test_court_find.py      (numpy, scipy, opencv-python-headless; about 10 minutes)
 
 Two kinds of input, and no picture of a real place in the repository:
 - court_find_lines.json: the line samples court_find.py found on three stored films (numbers only), and the camera
@@ -12,8 +12,10 @@ Two kinds of input, and no picture of a real place in the repository:
   length (about 1980 px, as on a film of 14 December 2026); the net's foot does not, and the fit must use it.
 Where the picture cannot fix the court (no walls, a band found 18 px off, a black band over a dark mesh), the finder
 may say "not sure", but it must never give a confident wrong camera.
+- made-up films (DrawnFilm): drawn courts with a slide of the phone, a change of the light or a bad stretch in them, for
+  the whole of find_court_exact.
 """
-import json, math, os, sys, tempfile, unittest
+import json, math, os, sys, tempfile, unittest, unittest.mock
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -470,7 +472,7 @@ class Exact(unittest.TestCase):
         self.assertLess(abs(cam.C[1] - self.cam.C[1]), 0.03)
         self.assertLess(np.abs(cf.key_points(cam) - cf.key_points(self.cam)).max(), 1.5)
         self.assertTrue(ok, why)
-        self.assertLess(unc['Z_m']['sd'], 0.015); self.assertLess(unc['pitch_deg']['sd'], 0.03)   # the net's height is in it
+        self.assertLess(unc['Z_m']['sd'], 0.015); self.assertLess(unc['pitch_deg']['sd'], 0.035)   # the net's height is in it, and walls that are not parallel
 
     def test_recovers_a_high_phone(self):
         """A high phone looking down (2.2 m, pitch 12 deg, as on IMG_7788): the same tolerances."""
@@ -628,6 +630,23 @@ class Exact(unittest.TestCase):
         self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 1, why)
         ok, why = cf.exact_judge(cam, g, keep, e, unc, [far, cf.Camera(p2, self.cam.size)])
         self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 2, why)
+
+    def test_a_wall_foot_not_parallel_to_its_wall(self):
+        """The edge found at a wall's foot runs from the plate to the frame, so it is not parallel to the wall. Its inset cannot take that, and
+        a slope of 1 or 3 px is what such an edge does (LINE_BIAS): it weighs less than an error of the offset alone, the
+        camera is sure, and the true one lies within three of its stated spreads."""
+        cam = cf.Camera(CAM4K, (3840, 2160)); flat = {k: (cf.EX_BIAS, 0.0, 0.0) for k in cf.LINE_BIAS}
+        for px in (1.0, 3.0):
+            g = exact_groups(cam, seed=31); g['wall_right_far']['pts'][:, 0] += px * np.linspace(-1, 1, len(g['wall_right_far']['pts'])); c, g, keep, e = cf.fit_robust(g, off_camera(cam))
+            v = cf.spread_parts(g, keep, c)[2]['wall_right_far']
+            with unittest.mock.patch.object(cf, 'LINE_BIAS', flat): self.assertLess(v, 0.8 * cf.spread_parts(g, keep, c)[2]['wall_right_far'])
+            b = cf.bootstrap(g, keep, c, 60); self.assertLess(np.abs((c.p[:7] - cam.p[:7]) / b.std(0, ddof=1)[:7]).max(), 3.0)
+            ok, why = cf.exact_judge(c, g, keep, e, cf.uncertainty(b, c, cf.feature_points(g, keep), cf.own_draws(g, keep, c, 60))); self.assertTrue(ok, why)
+
+    def test_the_shape_of_a_line_s_error(self):
+        u = cf.line_shape(np.c_[np.linspace(100, 900, 40), np.linspace(500, 520, 40)]); self.assertTrue(np.allclose(u @ u.T, np.eye(3), atol=1e-9))
+        x = np.linspace(-1, 1, 40); e = 2 + 3 * x - x * x; self.assertLess(np.abs(e - (u @ e) @ u).max(), 1e-6)
+        self.assertEqual(np.linalg.norm(cf.line_shape(np.array([[0.0, 0.0], [9.0, 0.0]])), axis=1).round(6).tolist(), [1, 1, 0])
 
 
 def look_at(C, target, f, size=(3840, 2160), roll=0.0, k1=0.0, lift=0.0):
@@ -883,30 +902,6 @@ class Drift(unittest.TestCase):
         _, _, none = cf.track_pieces(self.cam, [s['t'] for s in got], [s['turn'] for s in got], [0.0, 3000.0])
         self.assertEqual([none[0][0], none[0][1]], [1485.0, 1515.0])
 
-    def test_a_slide_is_not_a_turn(self):
-        """Review 1, blocker 4: a phone that slides 2 cm sideways or sinks 2 cm. The far boxes alone agree with a turn;
-        the near floor does not, so the block has no camera. A turn of the same size keeps its camera. Without near
-        boxes a turn is not proven."""
-        boxes = [(240, 480, 480, 240), (1440, 500, 480, 240), (2640, 420, 480, 240), (3120, 480, 480, 240), (900, 1700, 480, 240), (2500, 1700, 480, 240)]
-        near = [False] * 4 + [True] * 2; P, q0 = cf.box_points(self.cam, boxes); W = []
-        for (x, y, w, h), far in zip(boxes, (1, 1, 1, 1, 0, 0)):      # the real places: the far glass, and the floor
-            d = self.cam.R.T @ np.array([*((np.array([x + w / 2, y + h / 2]) - self.cam.c) / self.cam.f), 1.0])
-            W.append(self.cam.C + d * ((20.0 - self.cam.C[1]) / d[1] if far else -self.cam.C[2] / d[2]))
-        W = np.array(W); ref = self.cam.project(W); J = cf.rotation_jacobian(self.cam, boxes); times = list(np.arange(15.0, 600.0, 30.0))
-
-        def track(move, use=slice(None)):
-            p = self.cam.p.copy(); p[1:7] += move; d = cf.Camera(p, self.cam.size).project(W) - ref
-            x, rms, n = cf.solve_turn(J, d, np.ones(len(boxes)))
-            x = cf.refine_turn(self.cam, P, q0, d, np.ones(len(boxes), bool), x)
-            if x is None: return []
-            p = self.cam.p.copy(); p[4:7] += x; res = (d - (cf.Camera(p, self.cam.size).project(P) - q0))[use]
-            return cf.track_pieces(self.cam, times, [x] * len(times), [0.0, 600.0], [res] * len(times), np.array(near)[use])[0]
-        rad = math.radians(0.15)
-        self.assertTrue(track([0, 0, 0, rad, -rad, 0]))
-        for move in ([0.02, 0, 0, 0, 0, 0], [0, 0, -0.02, 0, 0, 0], [0, 0.10, 0, 0, 0, 0]):
-            self.assertEqual(track(move), [], move)
-        self.assertEqual(track([0, 0, 0, rad, -rad, 0], slice(0, 5)), [])         # one near box only
-
     def test_old_court_json_has_no_drift(self):
         """A court.json of the old finder (no drift): camera_at gives its camera at any time."""
         doc = cf.court_fields(cf.Camera(TRUE_CAM))
@@ -923,6 +918,270 @@ class Drift(unittest.TestCase):
     def test_usable_runs(self):
         good = np.array([0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1], bool)
         self.assertEqual(cf.usable_runs(good, 3), [(1, 6), (11, 12)])
+
+
+def with_texture(cam, img, seed=5):
+    """The drawn picture with a hall behind the court: soft blotches on the plane of the far wall (Y 20 m), up to 12 m high,
+    so that the high drift boxes have something to match, and none within 0.7 m of a far corner, where an edge of one could
+    pass for the corner. They move with the camera as the world does."""
+    W, H = cam.size; f = np.random.default_rng(seed).normal(0, 1, (400, 1200)).astype(np.float32); f = cv2.GaussianBlur(f, (0, 0), 2.0); f *= 45 / f.std()
+    u, v = np.meshgrid(np.arange(W, dtype=float), np.arange(H, dtype=float)); d = np.stack([(u - W / 2) / cam.f, (v - H / 2) / cam.f, np.ones_like(u)], -1) @ cam.R
+    with np.errstate(divide='ignore', invalid='ignore'): s = (cf.FAR_Y - cam.C[1]) / d[..., 1]
+    X, Z = cam.C[0] + s * d[..., 0], cam.C[2] + s * d[..., 2]; hit = (s > 0) & (Z > 1.2) & (Z < 12) & (np.abs(X) > 0.7) & (np.abs(X - 10) > 0.7)
+    t = cv2.remap(f, ((X + 25) * 20).astype(np.float32), (Z * 20).astype(np.float32), cv2.INTER_LINEAR, borderValue=0)
+    return np.clip(img + np.where(hit, t, 0)[..., None], 0, 255).astype(np.uint8)
+
+
+class DrawnFilm:
+    """A film (Film4K's four uses of one) of drawn courts. shots: [(from this time, camera, far corners drawn?)]; light(t,
+    picture) may change a frame."""
+
+    def __init__(self, shots, dur, light=None):
+        self.shots, self.dur, self.light, self.size, self.pics, self.n = shots, dur, light, shots[0][1].size, {}, 0
+
+    def frame(self, t):
+        i = max(k for k, s in enumerate(self.shots) if s[0] <= t); key = (i, int(t) % 3)
+        if key not in self.pics: self.pics[key] = with_texture(self.shots[i][1], draw_court(self.shots[i][1], 10 * i + key[1], self.size, corners=self.shots[i][2]))
+        return self.pics[key] if self.light is None else self.light(t, self.pics[key])
+
+    def grab(self, t, boxes, keep=False):
+        im = self.frame(t); out = [im[y:y + h, x:x + w].copy() for x, y, w, h in boxes]
+        if not keep: return out
+        self.n += 1; files = [os.path.join(self.work, f'd{self.n}_{i}.png') for i in range(len(out))]
+        for f, x in zip(files, out): cv2.imwrite(f, x)
+        return files
+
+    def small(self, t): return cv2.resize(self.frame(t), (1920, 1080), interpolation=cv2.INTER_AREA)
+
+    def court(self, boot=10):
+        def opened(path, work): self.work = work; return self
+        with unittest.mock.patch.object(cf, 'Film4K', opened):
+            return cf.find_court_exact('drawn', [self.small(t) for t in np.linspace(0.03, 0.97, 27) * self.dur], None, None, boot)
+
+
+class WholeFilm(unittest.TestCase):
+    """find_court_exact on drawn films (1920 px): what a slide of the phone and a change of the light do to the track."""
+
+    def moved(self, dC, deg=(0.0, 0.0, 0.0)):
+        p = cf.Camera(TRUE_CAM).p.copy(); p[1:4] += dC; p[4:7] += np.radians(deg); return cf.Camera(p)
+
+    def off(self, doc, t, cam):
+        got = cf.camera_at(doc, t, cam.size); return None if got is None else floor_error(cam, got)
+
+    def test_a_slide_starts_a_new_camera(self):
+        """At 900 s the phone slides 2 cm sideways and 1 cm down and turns a little: not a turn. The place is fitted again:
+        two cameras, both right, each on its own side of the slide, and none in between."""
+        a, b = self.moved([0, 0, 0]), self.moved([0.02, 0.0, -0.01], (0.1, -0.05, 0.1))
+        rep = DrawnFilm([(0, a, True), (900, b, True)], 1500.0).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        self.assertEqual(len(doc['cameras']), 2, rep['exact']['refits']); self.assertEqual([p['cam'] for p in sorted(doc['pieces'], key=lambda p: p['t0'])].count(1), 1, doc['pieces'])
+        for t in (100.0, 500.0, 860.0): self.assertLess(self.off(doc, t, a), 2.0, t)
+        for t in (940.0, 1200.0, 1450.0): self.assertLess(self.off(doc, t, b), 2.0, t)
+        self.assertIsNone(cf.camera_at(doc, 900.0)); self.assertTrue(any(x[0] <= 900 <= x[1] for x in doc['no_camera_s']), doc['no_camera_s'])
+        C = [np.array(c['C']) for c in doc['cameras']]; self.assertGreater(np.linalg.norm(C[0] - C[1]), 0.005)
+        self.assertTrue(all(p['rms_px'] < 0.5 and p['near_px'] <= cf.EX_NEAR_PX for p in doc['pieces']), doc['pieces'])
+
+    def test_a_slide_with_a_bad_new_fit_has_no_camera(self):
+        """The same slide, but after it the far corners are not to be seen: the new fit does not pass exact_judge, so there
+        is no camera after the slide, and the time before it keeps its own."""
+        a, b = self.moved([0, 0, 0]), self.moved([0.02, 0.0, -0.01], (0.1, -0.05, 0.1))
+        rep = DrawnFilm([(0, a, True), (900, b, False)], 1500.0).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        self.assertNotIn('cameras', doc); self.assertTrue(rep['exact']['refits'] and not any(r['ok'] for r in rep['exact']['refits']), rep['exact']['refits'])
+        self.assertLess(self.off(doc, 500.0, a), 2.0)
+        for t in (910.0, 1200.0, 1450.0): self.assertIsNone(cf.camera_at(doc, t), t)
+
+    def test_a_zoom_is_not_a_warm_lens(self):
+        """At 1290 s the picture grows by 3% (a zoom, another crop): the place is the same, and one focal length would explain the picture. The
+        camera holds before it, and there is none after it: the first one ends there, and a new fit is not of the same lens."""
+        a = self.moved([0, 0, 0]); p = a.p.copy(); p[0] *= 1.03; b = cf.Camera(p)
+        rep = DrawnFilm([(0, a, True), (1290, b, True)], 1500.0).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        for t in (100.0, 700.0, 1250.0): self.assertLess(self.off(doc, t, a), 2.0, t)
+        for t in (1290.0, 1320.0, 1450.0): self.assertIsNone(cf.camera_at(doc, t), t)
+        self.assertTrue(any('not the same lens' in str(r['why']) for r in rep['exact']['refits']), rep['exact']['refits'])
+
+    def test_a_frame_lost_when_the_floor_is_read_again(self):
+        """The floor boxes are read a second time (the rough camera put them beside the lines), and two frames that gave a picture the first
+        time give none now: those samples are left out, and the track goes on."""
+        a = self.moved([0, 0, 0]); film = DrawnFilm([(0, a, True)], 1500.0); real, high = film.grab, []
+
+        def grab(t, boxes, keep=False):
+            if not keep and not high: high.extend(boxes[:3])                                   # the first read: high boxes, then floor boxes
+            return None if not keep and boxes[0] != high[0] and int(t) in (105, 735) else real(t, boxes, keep)
+        film.grab = grab
+        with unittest.mock.patch.object(cf, 'boxes_off', lambda *_: 1.0): rep = film.court()
+        self.assertEqual(rep['status'], 'ok', rep.get('detail')); t = [s['t'] for s in rep['exact']['drift_samples']]
+        self.assertNotIn(105.0, t); self.assertNotIn(735.0, t); self.assertEqual(len(t), 48); self.assertLess(self.off(rep['court'], 735.0, a), 2.0)
+
+    def test_the_light_is_not_a_motion(self):
+        """The hall lights come on slowly (gain and offset), and the edge of a shadow goes over the near floor on one side.
+        The phone does not move: one piece, the whole film, and the camera stays."""
+        a = self.moved([0, 0, 0]); W, H = a.size
+
+        def light(t, im):
+            k = 1.0 + 0.25 * math.sin(t / 400); out = im * k + 12 * math.cos(t / 300); x = int(W * (0.05 + 0.30 * t / 1500))
+            out[int(H * 0.72):, :x] *= 0.6; return np.clip(out, 0, 255).astype(np.uint8)
+        rep = DrawnFilm([(0, a, True)], 1500.0, light).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        self.assertEqual(len(doc['pieces']), 1, doc['pieces']); self.assertEqual(doc['usable_s'], [0.0, 1500.0]); self.assertEqual(doc['no_camera_s'], [])
+        for t in np.linspace(20, 1480, 12):
+            self.assertLess(cf.corner_move(cf.camera_of(doc['camera_4k']), np.radians(cf.turn_at(doc['drift'], t)), np.zeros(3)), 0.1, t); self.assertLess(self.off(doc, t, a), 2.0, t)
+
+    def test_a_bad_stretch_is_not_the_last_word(self):
+        """In the first half of the film the far corners are not to be seen, and it is the steadier half. Its fit is refused;
+        the next stretch gives the camera, and that camera holds for the first half too."""
+        a, b = self.moved([0, 0, 0]), self.moved([0, 0, 0], (0.02, 0.0, 0.0))
+        rep = DrawnFilm([(0, a, False)] + [(750 + 45 * k, (a, b)[k % 2], True) for k in range(17)], 1500.0).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail'))
+        tried = rep['exact']['tried']; self.assertGreater(len(tried), 1, tried); self.assertTrue(tried[0]['why'] and not tried[-1]['why'], tried)
+        self.assertEqual(rep['court']['usable_s'], [0.0, 1500.0]); self.assertLess(self.off(rep['court'], 100.0, a), 2.0)
+
+
+class Slides(unittest.TestCase):
+    """Tracker and judge_block on drawn 4K courts: a turn is a turn, a slide never is, one bad box decides nothing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cam = cf.Camera(CAM4K, (3840, 2160)); cls.high = [(240, 480, 480, 240), (1000, 420, 480, 240), (1440, 500, 480, 240), (2000, 430, 480, 240), (2640, 420, 480, 240), (3120, 480, 480, 240)]
+        cls.W = []
+        for (x, y, w, h) in cls.high:                                                # where each high box looks: the first of the glass walls
+            d = cls.cam.R.T @ np.array([*((np.array([x + w / 2, y + h / 2]) - cls.cam.c) / cls.cam.f), 1.0])
+            s = [(v - cls.cam.C[a]) / d[a] for a, v in ((0, 0.0), (0, 10.0), (1, 20.0)) if abs(d[a]) > 1e-9]; cls.W.append(cls.cam.C + min(v for v in s if v > 0) * d)
+        cls.W = np.array(cls.W); cls.floor = cf.floor_boxes(cls.cam); cls.tr = cf.Tracker(cls.cam, cls.high, cls.floor, cls.pic(cls.cam, 1))
+
+    @staticmethod
+    def pic(cam, seed):
+        im = draw_court(cam, seed, cam.size, corners=True); return cf.TileStore([[im]], cam.size)
+
+    def sample(self, move, df=0.0):
+        p = self.cam.p.copy(); p[1:7] += move; p[0] *= 1 + df; true = cf.Camera(p, self.cam.size); pic = self.pic(true, 2)
+        d = true.project(self.W) - self.cam.project(self.W) + np.random.default_rng(3).normal(0, 0.15, (len(self.high), 2))
+        return true, self.tr.sample(0.0, d, [pic.crop(*b) for b in self.floor], [np.zeros(4)])
+
+    def test_a_turn_is_a_turn(self):
+        """A turn, and a turn with 0.3% more focal length (a warm lens): accepted, the court lines right to half a pixel."""
+        for move, df in ((np.radians([0.2, -0.15, 0.3]), 0.0), (np.radians([0.5, -0.4, 0.6]), 0.003)):
+            true, s = self.sample([0, 0, 0, *move], df); why, facts = self.tr.judge([s['e']] * 3)
+            self.assertIsNone(why, facts); self.assertLess(floor_error(true, cf.turned(self.cam, s['turn'])), 0.6); self.assertAlmostEqual(s['turn'][3], df, delta=0.0003)
+
+    def test_a_warm_lens_has_a_limit(self):
+        """Review of the whole match, finding 1: 0.5% of focal length is a warm lens, and the track has it. 1.5% or more (a zoom, a
+        crop, another lens) is not: no turn, however well the whole picture fits it."""
+        for df in (0.005, -0.005, 0.008):
+            true, s = self.sample([0.0] * 6, df); self.assertAlmostEqual(s['turn'][3], df, delta=0.0003); why, facts = self.tr.judge([s['e']] * 3)
+            self.assertIsNone(why, facts); self.assertLess(floor_error(true, cf.turned(self.cam, s['turn'])), facts['err_px'])
+        for df in (0.015, 0.03, 0.05, 0.08, -0.015, -0.03, -0.05): self.assertIsNone(self.sample([0.0] * 6, df)[1], df)
+
+    def test_the_prior_of_the_focal_length_is_not_an_outlier(self):
+        """Rows that ask for 5% more focal length do not switch the prior off: with few of them it holds."""
+        A = np.c_[np.eye(4)[:, :3], np.zeros(4)]; A[3, 3] = 20.0; x, _, _ = cf._robust(A, np.array([0, 0, 0, 1.0]), 0.5, cf.EX_TURN_SD)
+        self.assertLess(abs(x[3]), 0.001); x, _, _ = cf._robust(A, np.array([0, 0, 0, 1.0]), 0.5, cf.EX_TURN_SD, [0, 0, 0, 0.02]); self.assertAlmostEqual(x[3], 0.02, delta=0.001)
+
+    def test_a_block_with_a_focal_ramp_is_cut(self):
+        """The focal length runs 0.5% up in one block of 300 s, with no turn: the block is cut, and the camera between its parts is right
+        to 1.5 px. The same ramp over 3000 s needs no cut."""
+        times = list(np.arange(5.0, 900.0, 10.0)); f = lambda t: 0.005 * float(np.clip((t - 300) / 300, 0, 1)); drift, _ = cf.track_blocks(self.cam, times, [np.array([0, 0, 0, f(t)]) for t in times], [0.0, 900.0])
+        self.assertGreaterEqual(sum(300 <= b['t'] <= 600 for b in drift), 4, drift)
+        for t in np.arange(10, 890, 20.0): self.assertLess(cf.corner_move(self.cam, np.array([0, 0, 0, f(t)]), np.array([0, 0, 0, court_file._state(drift, t)[1][3] - 1])), 1.5, t)
+        times = list(np.arange(15.0, 3000.0, 30.0)); drift, _ = cf.track_blocks(self.cam, times, [np.array([0, 0, 0, 0.005 * t / 3000]) for t in times], [0.0, 3000.0]); self.assertEqual(len(drift), 10)
+
+    def test_the_stated_error_holds(self):
+        """Review of the whole match, finding 2: the number of a block that passes is not smaller than its true error. Drawn slides of
+        3 to 20 mm in any direction with a turn and a warm lens; then many more as rows alone (noise 0.15 and 0.3 px, boxes
+        missing) for this camera and a high one farther back. The error: the worst place of the court's floor lines."""
+        rng = np.random.default_rng(4111); n = 0
+
+        def drawn(cam): return cf.Tracker(cam, self.high, cf.floor_boxes(cam), self.pic(cam, 1))
+        off = lambda tr, true, x: float(np.linalg.norm(cf.turned(tr.cam, x).project(P) - true.project(P), axis=1).max())
+        P = cf.court_lines3(); q, ok = self.cam.project(P, ok=True); P = P[ok & (q >= 0).all(1) & (q < self.cam.size).all(1)]
+        for i in range(24):
+            v = rng.normal(size=3); v *= rng.uniform(0.003, 0.012) / np.linalg.norm(v); true, s = self.sample([*v, *np.radians(rng.normal(0, 0.15, 3))], float(rng.normal(0, 0.0015)))
+            if s is None: continue
+            why, facts = self.tr.judge([s['e']] * 3)
+            if why is None: n += 1; self.assertLessEqual(off(self.tr, true, s['turn']), facts['err_px'], (v, facts))
+        self.assertGreaterEqual(n, 6)
+        q = self.cam.p.copy(); q[2:4] += [-1.5, 0.8]; q[5] -= math.radians(5)
+        for tr in (self.tr, drawn(cf.Camera(q, self.cam.size))):
+            keys = list(tr.G); D = np.array([tr.G[k] for k in keys]); n = 0
+            for i in range(400):
+                v = rng.normal(size=3); v *= rng.uniform(0.002, 0.016) / np.linalg.norm(v); f = float(rng.normal(0, 0.0015)); u = rng.random(len(keys)) >= (0, 0.25)[i % 2]
+                r = (D[:, 4:] @ v + D[:, 3] * f + rng.normal(0, (0.15, 0.3)[i // 2 % 2], len(keys)))[u]; x, _, _ = cf._robust(D[u][:, :4], r, cf.EX_ROW_PX, cf.EX_TURN_SD)
+                why, facts = tr.judge([dict(zip([k for k, w in zip(keys, u) if w], r - D[u][:, :4] @ x))])
+                if why is None: n += 1; self.assertLessEqual(float(np.linalg.norm(tr.L[:, :, 4:] @ v + tr.L[:, :, 3] * f - tr.L[:, :, :4] @ x, axis=1).max()), facts['err_px'], (i, v, facts))
+            self.assertGreaterEqual(n, 40)
+
+    def test_an_error_over_the_limit_is_not_exact(self):
+        """The same block, with a camera whose own spread is 1 px and then 4 px: the stated number holds both, and the second is over
+        what exact promises (EX_ERR_PX)."""
+        _, s = self.sample([0, 0, 0, *np.radians([0.1, -0.1, 0.1])]); e = [s['e']] * 3; j = lambda sd: cf.judge_block(e, self.tr.G, self.tr.near, self.tr.L, self.tr.sc, sd)
+        a, b, c = j(0.0), j(1.0), j(4.0); self.assertIsNone(a[0]); self.assertIsNone(b[0]); self.assertAlmostEqual(b[1]['err_px'], math.hypot(a[1]['err_px'], 2.0), delta=0.02)
+        self.assertIn('more than exact allows', c[0])
+
+    def test_a_ray_along_a_side_wall(self):
+        """A high box that looks along a side wall from outside the court: what it shows is some metres behind the court at the most, not
+        kilometres (its slide row would say that nothing moves there)."""
+        for yaw in (-0.0005, 0.0005):
+            p = self.cam.p.copy(); p[1:3] = [9.99, -1.0]; p[4:7] = [yaw, 0.0, 0.0]; cam = cf.Camera(p, self.cam.size); tr = cf.Tracker(cam, [(1680, 500, 480, 240)], cf.floor_boxes(cam), self.pic(cam, 1))
+            self.assertGreater(np.abs(tr.G[('high', 0, 0)][4]), 0.5 * cam.f / 21.0)
+
+    def test_a_slide_is_not_a_turn(self):
+        """Review 1, blocker 4: a pure slide of 1 cm sideways, up or down, or 2 cm along the court, or more, is never taken for
+        a turn. Nor is one along the line of sight to the near service line, which moves that line little."""
+        for m in ([0.01, 0, 0], [-0.01, 0, 0], [0.03, 0, 0], [0, 0, -0.01], [0, 0, 0.01], [0, 0, -0.03], [0, 0.02, 0], [0, -0.02, 0], [0, 0.06, 0],
+                  [0, -0.0125, 0.0079], [0, -0.025, 0.0158], [0, 0.025, -0.0158], [0.007, 0.01, -0.005]):
+            true, s = self.sample([*m, 0, 0, 0])
+            if s is None: continue
+            why, facts = self.tr.judge([s['e']] * 3); self.assertIsNotNone(why, (m, facts))
+
+    def test_one_bad_near_box_does_not_reject(self):
+        """One near box 6 px off (a shadow, a bag on the line): dropped, and the block keeps its turn. Two of them do not
+        agree with the rest any more: no turn. With one near box left, a slide is not ruled out."""
+        _, s = self.sample([0, 0, 0, *np.radians([0.1, -0.1, 0.1])]); e = s['e']; near = sorted({k[0] for k in e if self.tr.near[k]}); self.assertGreaterEqual(len(near), 4)
+        off = lambda bad: [{k: v + (6.0 if k[0] in bad else 0.0) for k, v in e.items()}] * 3
+        for b in near:
+            why, facts = self.tr.judge(off([b])); self.assertIsNone(why, (b, facts)); self.assertEqual(facts['dropped'], 1); self.assertLess(facts['rms_px'], 0.5)
+        why, _ = self.tr.judge(off(near[:2])); self.assertIsNotNone(why)
+        why, _ = self.tr.judge([{k: v for k, v in e.items() if k[0] not in near[1:]}] * 3); self.assertIsNotNone(why)
+
+    def test_the_light_does_not_move_a_line(self):
+        """The same frame darker, brighter, with an offset, and with a shadow's edge over one near box: the same turn to 0.3 px
+        at the picture's corners, and accepted."""
+        pic = self.pic(self.cam, 4); d = np.zeros((len(self.high), 2)); crops = [pic.crop(*b).astype(float) for b in self.floor]; near = sorted({k[0] for k, v in self.tr.near.items() if v})[0]
+
+        def shadow(i, c):
+            if i == near: c = c.copy(); c[:, : c.shape[1] // 2] *= 0.55
+            return c
+        for name, f in (('dark', lambda i, c: 0.6 * c), ('bright', lambda i, c: 1.08 * c), ('offset', lambda i, c: 0.8 * c + 30), ('shadow', shadow)):
+            s = self.tr.sample(0.0, d, [np.clip(f(i, c), 0, 255).astype(np.uint8) for i, c in enumerate(crops)], [np.zeros(4)])
+            self.assertIsNotNone(s, name); self.assertLess(np.abs(self.tr._px(s['turn'])).max(), 0.3, name); self.assertIsNone(self.tr.judge([s['e']] * 3)[0], name)
+
+    def test_a_rejected_block_claims_no_time(self):
+        """A block whose middle does not hold is halved down to what holds, and a piece ends at its last good sample: nothing
+        between it and a rejected time has a camera."""
+        times = list(np.arange(15.0, 900.0, 30.0)); ok = lambda js: ('slid' if any(400 < times[j] < 500 for j in js) else None, dict(rms_px=0.1, near_px=0.1))
+        drift, _, none = cf.track_pieces(self.cam, times, [np.zeros(4) for _ in times], [0.0, 900.0], ok)
+        at = lambda t: cf.turn_at(drift, t)
+        self.assertIsNotNone(at(100.0)); self.assertIsNotNone(at(800.0)); self.assertEqual(len({b['piece'] for b in drift}), 2)
+        for t in np.arange(406.0, 500.0, 5.0): self.assertIsNone(at(t), t)
+        for P in court_file._pieces(drift): self.assertTrue(all(any(abs(b[k] - t) < 0.1 for t in times) or b[k] in (0.0, 900.0) for b, k in ((P[0], 't0'), (P[-1], 't1'))), P)
+        self.assertTrue(any('slid' in n[2] for n in none), none)
+
+    def test_a_new_fit_has_the_same_lens(self):
+        unc = dict(f_px=dict(sd=2.0)); f = lambda k: cf.Camera([self.cam.f * k, *self.cam.p[1:]], self.cam.size)
+        self.assertIsNone(cf.same_lens(f(1.004), unc, self.cam, unc)); self.assertIn('not the same lens', cf.same_lens(f(1.03), unc, self.cam, unc))
+
+    def test_the_witness(self):
+        """The whole film's rough court is wrong (it holds the time before play). Then the finder's court of the frames like the
+        stretch decides: it agrees with the exact camera, or the camera is not sure."""
+        times = np.arange(15.0, 1500.0, 30.0); moves = np.zeros((len(times), 4, 2)); p = self.cam.p.copy(); p[0] *= 1.25; wrong = cf.Camera(p, self.cam.size); small = cf.scaled(self.cam, (1920, 1080)); asked = []
+
+        class Film:
+            size = self.cam.size
+            def small(self, t): asked.append(t); return np.zeros((2, 2, 3), np.uint8)
+        store = unittest.mock.Mock(); store.small.return_value = None
+        for k, want in ((small, True), (cf.scaled(wrong, (1920, 1080)), False)):
+            r = dict(ok=False, camera=self.cam, why=['far from the rough court'])
+            with unittest.mock.patch.object(cf, 'solve', lambda im: dict(ok=True, camera=small)), unittest.mock.patch.object(cf, 'exact_camera', lambda *a, **q: dict(r, why=list(r['why']))), \
+                 unittest.mock.patch.object(cf, 'find_court', lambda fr: dict(status='ok', _whole=dict(camera=k))):
+                got = cf.first_camera(Film(), store, wrong, {}, times, moves, np.ones(len(times), bool), (600.0, 900.0), 5, lambda *a: None)
+            self.assertEqual(got['ok'], want, got['why'])
+        self.assertTrue(asked and all(not 600 <= t <= 900 for t in asked))
 
 
 # court.json of IMG_7826 as the finder of 20 December 2026 wrote it (numbers only), and what the readers of commit
@@ -982,6 +1241,28 @@ class Readers(unittest.TestCase):
         self.assertEqual(court_file.camera_at(doc, 900.0, 700.0), court_file.camera_at(doc, 700.0, 900.0))
         late = court_file.load_court(doc, 2200.0)                                                # for a reader that knows no drift
         self.assertNotEqual(late['NET_FOOT_Y'], doc['NET_FOOT_Y']); self.assertNotIn('drift', late)
+
+    def test_a_warm_lens_and_a_second_camera(self):
+        """The two new fields of a drift block (24 December 2026): f_scale (the focal length of that time) and cam (which of
+        cameras, after a slide). A file without them is read as before; a rally with the slide in it has no camera."""
+        doc = drift_court(); a = cf.Camera(CAM4K, (3840, 2160)); p = a.p.copy(); p[1:4] += [0.05, 0.0, -0.03]; b = cf.Camera(p, a.size)
+        before = court_file.camera_at(doc, 700.0); doc['cameras'] = [doc['camera_4k'], cf._cam_doc(b)]
+        doc['drift'][0]['f_scale'] = 0.997; doc['drift'][1].update(cam=1, ypr_delta=[0.0, 0.0, 0.0])
+        g = cf.camera_at(doc, 700.0, a.size); self.assertAlmostEqual(g.f / a.f, 0.997, 5); self.assertTrue(np.allclose(g.C, a.C, atol=1e-3)); self.assertAlmostEqual(before['f'] * 0.997, court_file.camera_at(doc, 700.0)['f'], 1)
+        g = cf.camera_at(doc, 2200.0, a.size); self.assertAlmostEqual(g.f, b.f, 1); self.assertTrue(np.allclose(g.C, b.C, atol=1e-3))
+        self.assertLess(np.abs(g.project([(5.0, 3.05, 0.0)]) - b.project([(5.0, 3.05, 0.0)])).max(), 0.05)
+        with self.assertRaises(cf.NoCamera): court_file.camera_at(doc, 1490.0, 1510.0)
+
+    def test_the_stated_error_of_a_film_time(self):
+        """A block says its own error (err_px); a reader gets that of its time: of the two blocks a turn between them comes from, the
+        larger. A file that does not say it gives accuracy_px."""
+        doc = drift_court(); self.assertEqual(court_file.error_px(doc, 700.0), 1.3); self.assertEqual(court_file.load_court(doc, 700.0)['accuracy_px'], 1.3)
+        z = [0.0, 0.0, 0.0]; doc['drift'] = [dict(t0=300.0 * i, t1=300.0 * (i + 1), t=300.0 * i + 150, ypr_delta=z, err_px=e, piece=int(i == 3)) for i, e in enumerate((3.0, 5.0, 4.0, 2.0))]
+        doc['accuracy_px'] = 5.0
+        for t, e in ((10.0, 3.0), (150.0, 3.0), (200.0, 5.0), (450.0, 5.0), (700.0, 5.0), (760.0, 4.0), (890.0, 4.0), (1000.0, 2.0)): self.assertEqual(court_file.error_px(doc, t), e, t); self.assertEqual(court_file.load_court(doc, t)['accuracy_px'], e)
+        self.assertEqual(court_file.error_px(doc, 10.0, 500.0), 5.0); self.assertEqual(court_file.error_px(doc), 5.0)
+        with self.assertRaises(cf.NoCamera): court_file.error_px(doc, 1300.0)
+        self.assertEqual(court_file.error_px(dict(accuracy='coarse', accuracy_px=40.0), 5.0), 40.0)
 
     def test_the_film_time_of_a_clip(self):
         """Review 2, blocker A: a reel folder counts in clip time. The numbers: two clips of a real folder (m6s1-v7)."""
