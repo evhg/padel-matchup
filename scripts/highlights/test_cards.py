@@ -83,6 +83,26 @@ class Scripts(unittest.TestCase):
         os.environ['SCALE'] = '1'; gfx.reel_scale()
         with self.assertRaises(ValueError): cards.end_card_result(self.black, 'ERIK \U0001F525 beat Bo', '6-4', l1, l2, t, s)
 
+    def test_a_right_to_left_name_does_not_turn_the_result_around(self):
+        """'علي & Bo beat Cy & Di' must keep the winners left of BEAT. Without a left-to-right paragraph the whole
+        line is laid out from the right and reads 'BO BEAT CY & DI & علي' (review round 2)."""
+        import script_fonts as SF
+        from PIL import Image, ImageDraw, ImageFont
+        house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf'
+        def draw(s, **kw):
+            p, i = SF.pick(s, house); f = ImageFont.truetype(p, 60, index=i)
+            im = Image.new('L', (1400, 110), 0); ImageDraw.Draw(im).text((20, 10), s, font=f, fill=255, **kw); return np.asarray(im)
+        for s in ('علي & BO BEAT CY & DI', 'علي & سارة BEAT خالد & محمد'):
+            self.assertTrue(np.array_equal(draw(SF.ltr(s)), draw(s, direction='ltr')), s)      # ltr() = a forced left-to-right line
+            self.assertFalse(np.array_equal(draw(SF.ltr(s)), draw(s)), s)                      # and not the line from the right
+        self.assertEqual(SF.ltr('ERIK & BO'), 'ERIK & BO'); self.assertEqual(SF.ltr(SF.ltr('علي')), SF.ltr('علي'))
+        l1, l2, t, s = LINES; os.environ['SCALE'] = '1'; gfx.reel_scale(); res = 'علي & Bo beat Cy & Di'
+        good = cards.end_card_result(self.black, res, '6-4', l1, l2, t, s)[70:160]
+        keep = SF.ltr; SF.ltr = lambda x: x
+        try: bad = cards.end_card_result(self.black, res, '6-4', l1, l2, t, s)[70:160]
+        finally: SF.ltr = keep
+        self.assertFalse(np.array_equal(good, bad))                                            # the card goes through ltr()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

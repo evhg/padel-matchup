@@ -103,6 +103,15 @@ def shaped(text):
     return False
 
 
+def ltr(text):
+    """A shaped text with a left-to-right paragraph direction (a LEFT-TO-RIGHT MARK in front; it draws nothing).
+    Without it a line that starts with an Arabic or Hebrew name is laid out from the right as a whole, and
+    "A & B beat C & D" then reads with the winners and the losers in each other's place. The name itself still
+    runs right to left. A text that needs no shaping comes back unchanged."""
+    text = str(text)
+    return text if not shaped(text) or text.startswith('‎') else '‎' + text
+
+
 def can_shape():
     from PIL import features
     return bool(features.check('raqm'))

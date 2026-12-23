@@ -189,7 +189,7 @@ def font(size, weight='ExtraBold', text=None):
 def _width(f, text, size, track):
     """The advance of text in font f with track ems between letters; a text that needs shaping as one string."""
     import script_fonts as SF
-    if SF.shaped(text): return f.getlength(text)
+    if SF.shaped(text): return f.getlength(SF.ltr(text))
     return sum(f.getlength(ch) for ch in text) + track * size * max(0, len(text) - 1)
 
 
@@ -202,7 +202,7 @@ def text_mask(text, size, weight='ExtraBold', track=0.0, pad=None):
     f = font(size, weight, text); pad = int(size * 0.35) if pad is None else pad
     tw = _width(f, text, size, track)
     asc, desc = f.getmetrics(); im = Image.new('L', (int(tw + 2 * pad + size * 0.3), int(asc + desc + 2 * pad)), 0); d = ImageDraw.Draw(im)
-    if SF.shaped(text): d.text((pad, pad), text, font=f, fill=255)
+    if SF.shaped(text): d.text((pad, pad), SF.ltr(text), font=f, fill=255)
     else:
         x = pad
         for ch in text: d.text((x, pad), ch, font=f, fill=255); x += f.getlength(ch) + track * size

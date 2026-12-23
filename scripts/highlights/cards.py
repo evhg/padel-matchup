@@ -64,7 +64,7 @@ def _centred_any(d, y, s, size, spacing, maxw, fill, weight='ExtraBold'):
     def wid(f): return f.getlength(s) if sh else tracked_w(s, f, sp)
     f = mk(size)
     while size > 30 and wid(f) > maxw: size -= 4; f = mk(size)
-    if sh: d.text(((W - wid(f)) / 2, y), s, font=f, fill=fill); return wid(f)
+    if sh: s = SF.ltr(s); d.text(((W - wid(f)) / 2, y), s, font=f, fill=fill); return wid(f)
     return gfx.centred(d, y, s, f, fill, sp)
 
 

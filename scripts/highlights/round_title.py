@@ -59,12 +59,14 @@ class Title:
         return ImageFont.truetype(p, size, index=i) if gfx.K == 1 else SF.ScaledFont(p, i, size, gfx.K)
 
     def _words(self, text, size, fill, shadow, off):
-        f = self._font(size, text); tw = int(f.getlength(text)); h = int(size * 1.2)
+        import script_fonts as SF
+        f = self._font(size, text); text = SF.ltr(text); tw = int(f.getlength(text)); h = int(size * 1.2)
         im, d = gfx._sheet('RGBA', (tw + 40, h + 20), (0, 0, 0, 0))
         d.text((10 + off, off), text, font=f, fill=shadow + (255,)); d.text((10, 0), text, font=f, fill=fill + (255,)); return im
 
     def _plate(self, text, bg, fg, size, pad=26, skew=16):
-        f = self._font(size, text); tw = int(f.getlength(text)); h = int(size * 1.18)
+        import script_fonts as SF
+        f = self._font(size, text); text = SF.ltr(text); tw = int(f.getlength(text)); h = int(size * 1.18)
         im, d = gfx._sheet('RGBA', (tw + 2 * pad + skew, h), (0, 0, 0, 0))
         d.polygon([(skew, 0), (tw + 2 * pad + skew, 0), (tw + 2 * pad, h), (0, h)], fill=bg + (255,))
         d.text((pad + skew // 2, -int(size * 0.06)), text, font=f, fill=fg + (255,)); return im
