@@ -198,7 +198,7 @@ def like_map(clip, i, look, small):
         if small: y = half(y.reshape(-1, TILE)).reshape(-1, t, t)
         else: u, v = (cv2.resize(c.reshape(-1, TILE // 2), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST).reshape(-1, t, t) for c in (u, v))
         return [c.astype(np.float32) for c in (y, u, v)]
-    if len(k):
+    for k in np.array_split(k, len(k) // 300 + 1) if len(k) else ():           # by parts: many tiles at once need much memory
         now = pic(i, k); W = look.colour(now); ch = None
         for q, j in enumerate([i, *st, None]):
             if q: c = change(now, pic(j, k)); ch = c if ch is None else np.minimum(ch, c)
@@ -397,19 +397,22 @@ def own_look(clip, run, look):
     q = [c for c in (heart(clip, i, c[0], c[1]) for i, c in run.items() if c[6]) if c]; return Look(np.median(np.array(q), 0), look.learned, floor=look.floor) if len(q) >= 3 else look
 
 
+def streak(D, vel, expo, dt): return expo * min(math.hypot(*vel), 1.2 * reach(D, dt))         # px: no ball leaves a longer one
+
+
 def fit(clip, i, centres, rad, D, vels, look, expo, soft, how=ballness):
     """Best place of a ball of size D near one of the centres (within rad px): (x, y, match, contrast, L, ang) or None.
     match = correlation of the picture with the ball's shape, contrast = ball colour inside minus outside."""
     if not centres: return None
     cx = [c[0] for c in centres]; cy = [c[1] for c in centres]; best = None
-    Lm = max([0] + [expo * math.hypot(*v) for v in vels]); R = int(rad + (D + Lm) / 2 + max(2, .3 * D) + 3 + max(max(cx) - min(cx), max(cy) - min(cy)) / 2); x, y = (max(cx) + min(cx)) / 2, (max(cy) + min(cy)) / 2
+    Lm = max([0] + [streak(D, v, expo, clip.dt) for v in vels]); R = int(rad + (D + Lm) / 2 + max(2, .3 * D) + 3 + max(max(cx) - min(cx), max(cy) - min(cy)) / 2); x, y = (max(cx) + min(cx)) / 2, (max(cy) + min(cy)) / 2
     if not (-R < x < clip.W + R and -R < y < clip.H + R): return None
     p = patch(clip, i, x, y, R)
     if p is None: return None
     F = how(p[0], p[1], look).astype(np.float32); X0, Y0 = p[2:]
     if F.max() < .1: return None
     for vx, vy in vels:
-        L = expo * math.hypot(vx, vy); T, M = capsule(D, L, math.atan2(vy, vx)); r = T.shape[0] // 2; G = cv2.copyMakeBorder(F, r, r, r, r, cv2.BORDER_REPLICATE)
+        L = streak(D, (vx, vy), expo, clip.dt); T, M = capsule(D, L, math.atan2(vy, vx)); r = T.shape[0] // 2; G = cv2.copyMakeBorder(F, r, r, r, r, cv2.BORDER_REPLICATE)
         N = np.nan_to_num(cv2.matchTemplate(G, T, cv2.TM_CCOEFF_NORMED, mask=M), nan=0, posinf=0, neginf=0); yy, xx = np.mgrid[0:N.shape[0], 0:N.shape[1]]; d = np.min([np.hypot(xx + X0 - a, yy + Y0 - b) for a, b in centres], 0)
         W = np.where(d <= rad, N - .25 * (d / soft) ** 2 / (1 + (d / soft) ** 2), -9); b, a = divmod(int(W.argmax()), W.shape[1])
         if W[b, a] < -1 or (best and W[b, a] <= best[0]): continue
@@ -598,7 +601,7 @@ def track(clip, cam, C, look, log=None):
 def field(clip, k, x, y, rad, D, vel, look, expo):
     """The match with the ball's shape at every place within rad px of (x, y): (map, x of column 0, y of row 0). A place
     without real contrast reads 0."""
-    L = expo * math.hypot(*vel); T, M = capsule(D, L, math.atan2(vel[1], vel[0])); r = T.shape[0] // 2; p = patch(clip, k, x, y, int(rad) + r + 2)
+    L = streak(D, vel, expo, clip.dt); T, M = capsule(D, L, math.atan2(vel[1], vel[0])); r = T.shape[0] // 2; p = patch(clip, k, x, y, int(rad) + r + 2)
     if p is None: return None
     out = None; Q = M * (1 - T)
     for how, least in ((ballness, .12), (matte, .08)):
@@ -630,7 +633,7 @@ def turn(clip, cam, f, Bf, k1, expo, layout):
         elif aft.any(): u, v, *_ = L.xy(P + V * s[aft, None] + B.G * s[aft, None] ** 2 / 2); way[h][aft] = np.stack([u, v], 1)
     val = np.zeros((len(hyp), len(K))); pos = np.zeros((len(hyp), len(K), 2)); z = A.depth(tk); step = A.uv(tk + dt) - pre
     for q, k in enumerate(K):
-        w = way[:, q] - (clip.x0, clip.y0); c = np.median(w, 0); D = ball_px(L, z[q], f['ds']); far = max(20., 8 * D); w = np.clip(w, c - far, c + far); lo, hi = w.min(0), w.max(0); m = field(clip, k, *((lo + hi) / 2), float((hi - lo).max()) / 2 + 5, D, tuple(step[q] * .7), f['look'], expo)
+        w = way[:, q] - (clip.x0, clip.y0); c = np.median(w, 0); D = ball_px(L, z[q], f['ds']); far = max(20., min(8 * D, clip.W / 12)); w = np.clip(w, c - far, c + far); lo, hi = w.min(0), w.max(0); m = field(clip, k, *((lo + hi) / 2), float((hi - lo).max()) / 2 + 5, D, tuple(step[q] * .7), f['look'], expo)
         if m is None: continue
         N, X0, Y0 = m; r = 2 + (tk[q] - T[k0] > .06); big = cv2.dilate(N, np.ones((2 * r + 1, 2 * r + 1))); xi = np.round(w[:, 0] - X0).astype(int); yi = np.round(w[:, 1] - Y0).astype(int); ok = (xi >= 0) & (yi >= 0) & (xi < N.shape[1]) & (yi < N.shape[0]); val[ok, q] = big[yi[ok], xi[ok]]
         for h in np.nonzero(ok)[0]: y0, x0 = max(0, yi[h] - r), max(0, xi[h] - r); w_ = N[y0:yi[h] + r + 1, x0:xi[h] + r + 1]; b, a = divmod(int(w_.argmax()), w_.shape[1]); pos[h, q] = (x0 + a + X0, y0 + b + Y0)
@@ -743,7 +746,7 @@ def join(cam, clip, fl):
 # ---------------------------------------------------------------- contacts
 SAME = 20.          # chi-square: two flights that fit as one with less than this to pay are one (dev: 3 to 20 where nothing was touched, 36 and more at each true contact)
 ERR_T = .10         # of a frame: what the time stamps and the shutter leave open in a contact time
-ERR_K = {'racket': .008, 'glass': .008, 'fence': .012, 'net': .012}        # s: more for what is not a clean bounce (racket: measured on 8 dev contacts, the error of their labels is in it; the others follow it: a guess)
+ERR_K = {'racket': .012, 'glass': .012, 'fence': .012, 'net': .012}        # s: more for what is not a clean bounce (racket: measured on 28 dev contacts, the error of their labels is in it; the others follow it: a guess)
 EXISTS = {'both sides': .97, 'one side': .9, 'inferred': .7}       # chance that a contact is there at all (dev: see the report)
 KIND_TOP = .98      # no kind is surer than this: the dev set has too few contacts to say more
 
@@ -979,16 +982,33 @@ def stitch(cam, clock, parts):
     return join(cam, clock, reachable(apart(out)))
 
 
+def shades(clip, cam, look):
+    """The colours (Y, U, V) at the heart of the ball in the sure flights of this clip, found with a first idea of its colour."""
+    return [c for f in track(clip, cam, candidates(clip, look, cam), look)[0] if f['odds'] > 1 for c in (heart(clip, k, *f['run'][k][:2]) for k in f['ks']) if c]
+
+
+def full_colour(q, look):
+    """The ball's own colour from all its shades: a small or a fast ball looks pale, so the third with the most colour tells it."""
+    q = np.array(q, float); c = np.median(q, 0)[1:] - 128; sat = float(np.hypot(*c))
+    if sat >= 9: p = (q[:, 1:] - 128) @ c / sat; q = q[p >= np.percentile(p, 67)]
+    return Look(np.median(q, 0), True, look.seen, look.floor)
+
+
 def learn(film, cam_at, spans, room=ROOM, tries=8):
-    """The ball's colour, from windows spread over the spans, until enough falling things agree: (Look, report)."""
-    w = [(a + s, min(b, a + s + 1.6)) for a, b in spans for s in np.arange(0, max(b - a - .5, .1), 1.6)]; order = [w[i] for i in np.unique(np.linspace(0, len(w) - 1, min(tries, len(w))).round().astype(int))]; order = order[len(order) // 2:] + order[:len(order) // 2]; found = []; look = None; tried = []; dt = 1 / film.fps
+    """The ball's colour, from windows spread over the spans: first until enough falling things agree, then the full colour
+    from the sure flights of a few windows more (the light can differ): (Look, report)."""
+    w = [(a + s, min(b, a + s + 1.6)) for a, b in spans for s in np.arange(0, max(b - a - .5, .1), 1.6)]; order = [w[i] for i in np.unique(np.linspace(0, len(w) - 1, min(tries, len(w))).round().astype(int))]; order = order[len(order) // 2:] + order[:len(order) // 2]; found = []; look = None; tried = []; own = []; more = 0; dt = 1 / film.fps
     for a, b in order:
         cam = cam_at(a, b)
         if cam is None: continue
         s = strip_of(cam); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); film.read(clip, a, b, s)
         if len(clip.p) < 12: continue
-        clip.close(); dt = clip.dt; q = fallers(clip, cam); found += q; tried.append([round(a, 2), round(b, 2), sum(n for n, _ in q)]); look = choose(found, dt); del clip
-        if look and look.seen * dt >= .5: break
+        clip.close(); dt = clip.dt
+        if not look or look.seen * dt < .5: q = fallers(clip, cam); found += q; look = choose(found, dt); tried.append([round(float(a), 2), round(float(b), 2), sum(n for n, _ in q)])
+        if look and look.seen * dt >= .5: look.floor = clip_noise(clip); q = shades(clip, cam, look); own += q; more += 1; tried.append([round(float(a), 2), round(float(b), 2), len(q)])
+        del clip
+        if more >= 3 and len(own) * dt > 2: break
+    if len(own) * dt > .3: look = full_colour(own, look); look.seen = len(own)
     if look is None: look = Look(ASSUMED[film.light])
     return look, dict(yuv=[round(float(x), 1) for x in look.col], source='learned' if look.learned else f'assumed ({film.light})', frames=look.seen, tried=tried)
 
