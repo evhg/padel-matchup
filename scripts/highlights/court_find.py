@@ -1242,7 +1242,7 @@ EX_SLIDE = (0.01, 0.01, 0.01)   # m: the unit of a slide of the phone (across, a
                          # it in one of these ways has no camera. (Along the court it was 2 cm: slides of 9 to 12 mm passed, and
                          # put the near service line up to 6 px off)
 EX_SLIDE_ANY = 0.75      # ... or for this much of it in any direction (7.5 mm). Under this lies what still rows read by themselves: up to
-                         # 0.72 on two films, whose lines then lie right to 1 px. Over it a slide costs the near line 0.6 px per mm
+                         # 0.69 on the films measured, whose lines then lie right to 1 px. Over it a slide costs the near line 0.6 px per mm
 EX_ERR_PX = 7.0          # px at 4K: what "exact" promises: no line of the court lies farther off than this. Half the width of a 5 cm
                          # line where the error is largest, the near service line (3 m from a phone at the back glass, 0.5x lens: 7.0
                          # to 8.2 px across the line on four films). A block whose stated error (err_px, judge_block) is larger is not exact
