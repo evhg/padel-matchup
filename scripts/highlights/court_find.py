@@ -3254,7 +3254,7 @@ def main(argv):
     ap.add_argument('--report', help='the whole report (always written)')
     ap.add_argument('--debug', help='a picture of the fitted court over the background')
     ap.add_argument('--exact', action='store_true', help='with --video: the exact camera at the film\'s own size and its '
-                    'drift track (find_court_exact; ffmpeg crops only, about 15 minutes for a 90 minute 4K film)')
+                    'drift track (find_court_exact; ffmpeg crops only, about 6 to 10 minutes for a 90 to 120 minute 4K film)')
     ap.add_argument('--work', help='with --exact: a folder for the median tiles (default: a temporary one)')
     a = ap.parse_args(argv)
     files = sorted(sum((glob.glob(f) or [f] for f in a.frames), []))

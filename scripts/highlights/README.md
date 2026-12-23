@@ -391,6 +391,9 @@ on a coarse court stay on the stats card, and the card then claims no accuracy.
 - A slide of the phone under about 1 cm can pass for a turn (up to 3 px at 4K on the near lines, drawn courts).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
+- IMG_7679, a film that was not used to build this, gets no exact camera: on four stretches the far right wall's foot does not
+  agree with the other lines, and the rough court lies 62 to 68 px (4K) away. The refused camera fits the paint, the net and
+  the corner posts to 0.9 px, so the checks may be too strict here, but nothing independent proves it.
 - One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do
