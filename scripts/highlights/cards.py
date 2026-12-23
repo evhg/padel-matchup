@@ -4,6 +4,7 @@ stats_grid: the numbers of a match, six to a card. rows: [(big value, what it co
 Only a number that the score engine counted, or that a device measured, belongs on it (README: "A number on the
 screen is a measured number")."""
 import cv2, numpy as np
+from PIL import ImageFont
 import gfx
 from gfx import W, H, TW, TH, LIME, WHITE, font, tracked, tracked_w
 
@@ -47,6 +48,53 @@ def stats_card_schedule(n_rows, lead=0.45, stagger=0.55, slide=0.42, hold_after=
     last_land = tiles[-1][1]
     dur = round(last_land + float(hold_after) + float(fade_out), 3)
     return {'dur': dur, 'lead': float(lead), 'slide': float(slide), 'hold_after': float(hold_after), 'fade_out': float(fade_out), 'tiles': tiles}
+
+
+def _house(weight): return f'{gfx.S}/fonts/BarlowCondensed-{weight}.ttf'
+
+
+def _centred_any(d, y, s, size, spacing, maxw, fill, weight='ExtraBold'):
+    """gfx.centred of s fitted to maxw (gfx._fitw), the same pixels when Barlow Condensed has every letter of s; else
+    in the first font of script_fonts.FALLBACKS that has them (Thai, Cyrillic, Chinese, Arabic names), as one string
+    when the script needs shaping. ValueError when no font here has them: never the box of a missing glyph."""
+    import script_fonts as SF
+    if SF.has_glyphs(_house(weight), s): return gfx.centred(d, y, s, gfx._fitw(s, size, spacing, maxw, weight), fill, spacing)
+    p, i = SF.pick(s, _house(weight)); sh = SF.shaped(s); sp = 0 if sh else spacing
+    def mk(z): return ImageFont.truetype(p, z, index=i) if gfx.K == 1 else SF.ScaledFont(p, i, z, gfx.K)
+    def wid(f): return f.getlength(s) if sh else tracked_w(s, f, sp)
+    f = mk(size)
+    while size > 30 and wid(f) > maxw: size -= 4; f = mk(size)
+    if sh: s = SF.ltr(s); d.text(((W - wid(f)) / 2, y), s, font=f, fill=fill); return wid(f)
+    return gfx.centred(d, y, s, f, fill, sp)
+
+
+def end_card_result(bg_bgr, result, score, line1, line2, shot_title=None, shot_sub=None, site='kicksma.sh'):
+    """The house end card with the result of the match on top: result ("Maddy & Craig beat Erik & Jamie") and score
+    ("6-4  6-2  6-2", the winner's games first) over the darkened court, then the house lines in a tighter layout.
+    Only a result that the score of the match proves belongs here. Without a result and a score it is gfx.end_card
+    itself (the same pixels), so a reel without a known result keeps the house card. Wide only (design 1920x1080).
+    Every word stays inside the 5 % safe area: a long line is fitted to W - 240. A name in a script that Barlow
+    Condensed cannot draw is drawn in a font that can (_centred_any), or it is a ValueError."""
+    result = result.strip() if isinstance(result, str) else result; score = score.strip() if isinstance(score, str) else score
+    if not result and not score:
+        return gfx.end_card(bg_bgr, line1, line2, None, shot_title, shot_sub, site)
+    im, d = gfx._over(gfx.darken(bg_bgr, 22, 0.24)); m = W - 240
+    if result: _centred_any(d, 78, result.upper(), 66, 4, m, WHITE)
+    if score: _centred_any(d, 160, score.upper(), 150, 10, m, LIME)
+    d.rectangle((W / 2 - 60, 352, W / 2 + 60, 358), fill=LIME)
+    gfx.centred(d, 392, 'KICKSMASH', font(118, 'ExtraBold'), LIME, 8)
+    _centred_any(d, 540, line1.upper(), 58, 5, m, WHITE)
+    _centred_any(d, 615, line2.upper(), 44, 5, m, LIME, 'SemiBold')
+    subs = [shot_sub] if isinstance(shot_sub, str) else list(shot_sub or [])
+    if shot_title: _centred_any(d, 712, shot_title.upper(), 46, 4, m, WHITE)
+    import script_fonts as SF
+    if all(SF.has_glyphs(_house('SemiBold'), t.upper()) for t in subs):
+        fs = min((gfx._fitw(t.upper(), 36, 3, m, 'SemiBold') for t in subs), key=lambda f: f.size) if subs else None
+        for i, t in enumerate(subs): gfx.centred(d, 780 + 46 * i, t.upper(), fs, (200, 205, 212), 3)
+    else:
+        for i, t in enumerate(subs): _centred_any(d, 780 + 46 * i, t.upper(), 36, 3, m, (200, 205, 212), 'SemiBold')
+    gfx.centred(d, 910, site.upper(), font(44, 'ExtraBold'), LIME, 10)
+    return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 
 def _glass_tile(row, tw, th, big, mid, small):

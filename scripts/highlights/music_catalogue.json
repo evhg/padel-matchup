@@ -1,0 +1,238 @@
+{
+ "about": "The house music of the reels: four Epidemic Sound tracks that the owner approved on 20 Dec 2026 (\"all 4 tracks are fun, keep them as options in the kicksmash app\"). epidemic_mcp.ready(name, seconds, folder) gives a ready edit of a track at a length: from the folder when it has one, else one EditRecording job and one download.",
+ "measured": "measured_bpm, drops_s, full_energy_spans_s, bass120_pct (share of energy under 120 Hz) and lufs come from the low-quality preview of each whole track (epidemic_mcp.tempo / drops / bass_share, ffmpeg ebur128); bpm is the service's own number",
+ "preview": "a local 20 s preview from the drop, as a path relative to the music folder (handoff/film-reports/IMG_7826/reel/music/)",
+ "edit_regions": "the parts that an edit must keep (EditRecording requiredRegionsAtOffsets, ms): the drop at the start of the edit, then a second full part; the-wolf: the job of the v4.2 edit, the others the same pattern (not tried)",
+ "tracks": [
+  {
+   "name": "the-wolf",
+   "track_id": "07bc4c0e-be75-4433-a1f7-c19fe9f21c0f",
+   "title": "The Wolf",
+   "artist": "Heyson",
+   "genres": [
+    "electro-house"
+   ],
+   "moods": [
+    "hopeful",
+    "restless",
+    "confident",
+    "energetic",
+    "powerful",
+    "resolute",
+    "strong"
+   ],
+   "bpm": 124,
+   "measured_bpm": 124.006,
+   "vocals": "NO_VOCALS",
+   "seconds": 372.5,
+   "main_drop_s": 216.862,
+   "drops_s": [
+    15.582,
+    62.031,
+    216.862
+   ],
+   "full_energy_spans_s": [
+    [
+     15.58,
+     31.06
+    ],
+    [
+     62.03,
+     154.93
+    ],
+    [
+     216.86,
+     340.73
+    ]
+   ],
+   "bass120_pct": 82.0,
+   "lufs": -10.3,
+   "source": "Epidemic Sound, owner's account, MCP service",
+   "date": "2026-12-20",
+   "preview": "preview-the-wolf.m4a",
+   "owner_rank_2026_12_20": 1,
+   "edit_regions": [
+    {
+     "startMs": 62031,
+     "endMs": 154930,
+     "offsetMsInEdit": 0
+    },
+    {
+     "startMs": 201379,
+     "endMs": 340730,
+     "offsetMsInEdit": 92899
+    }
+   ]
+  },
+  {
+   "name": "mostly-cloudy",
+   "track_id": "06af3ae6-713d-46c2-9ea8-bc6eacf3eb99",
+   "title": "Mostly Cloudy",
+   "artist": "Heyson",
+   "genres": [
+    "1990s",
+    "techno",
+    "trance"
+   ],
+   "moods": [
+    "busy-frantic",
+    "happy",
+    "energetic",
+    "motivational",
+    "powerful",
+    "resolute",
+    "strong"
+   ],
+   "bpm": 130,
+   "measured_bpm": 129.992,
+   "vocals": "NO_VOCALS",
+   "seconds": 271.38,
+   "main_drop_s": 180.282,
+   "drops_s": [
+    61.197,
+    180.282
+   ],
+   "full_energy_spans_s": [
+    [
+     59.35,
+     147.97
+    ],
+    [
+     181.2,
+     266.13
+    ]
+   ],
+   "bass120_pct": 83.3,
+   "lufs": -11.6,
+   "source": "Epidemic Sound, owner's account, MCP service",
+   "date": "2026-12-20",
+   "preview": "preview-mostly-cloudy.m4a",
+   "owner_rank_2026_12_20": 2,
+   "edit_regions": [
+    {
+     "startMs": 61197,
+     "endMs": 147970,
+     "offsetMsInEdit": 0
+    },
+    {
+     "startMs": 181200,
+     "endMs": 266130,
+     "offsetMsInEdit": 86773
+    }
+   ]
+  },
+  {
+   "name": "keep-going",
+   "track_id": "0319e294-5298-458b-acfa-b1adbe70c734",
+   "title": "Keep Going",
+   "artist": "Catiso",
+   "genres": [
+    "big-room-house",
+    "house"
+   ],
+   "moods": [
+    "happy",
+    "restless",
+    "energetic",
+    "euphoric",
+    "motivational",
+    "powerful",
+    "strong"
+   ],
+   "bpm": 128,
+   "measured_bpm": 127.996,
+   "vocals": "NO_VOCALS",
+   "seconds": 209.88,
+   "main_drop_s": 62.36,
+   "drops_s": [
+    62.36,
+    159.863
+   ],
+   "full_energy_spans_s": [
+    [
+     60.02,
+     105.02
+    ],
+    [
+     157.52,
+     191.27
+    ]
+   ],
+   "bass120_pct": 87.2,
+   "lufs": -10.5,
+   "source": "Epidemic Sound, owner's account, MCP service",
+   "date": "2026-12-20",
+   "preview": "preview-keep-going.m4a",
+   "owner_rank_2026_12_20": 3,
+   "edit_regions": [
+    {
+     "startMs": 62360,
+     "endMs": 105020,
+     "offsetMsInEdit": 0
+    },
+    {
+     "startMs": 159863,
+     "endMs": 191270,
+     "offsetMsInEdit": 42660
+    }
+   ]
+  },
+  {
+   "name": "the-throne",
+   "track_id": "e893f9cf-19e5-42de-8333-d70c9ae97ce2",
+   "title": "The Throne",
+   "artist": "Heyson",
+   "genres": [
+    "big-room-house",
+    "techno",
+    "trance"
+   ],
+   "moods": [
+    "epic",
+    "euphoric",
+    "confident",
+    "energetic",
+    "powerful",
+    "resolute",
+    "strong"
+   ],
+   "bpm": 130,
+   "measured_bpm": 129.972,
+   "vocals": "NO_VOCALS",
+   "seconds": 248.04,
+   "main_drop_s": 88.683,
+   "drops_s": [
+    88.683,
+    199.476
+   ],
+   "full_energy_spans_s": [
+    [
+     88.68,
+     133.0
+    ],
+    [
+     199.48,
+     243.79
+    ]
+   ],
+   "bass120_pct": 70.5,
+   "lufs": -11.1,
+   "source": "Epidemic Sound, owner's account, MCP service",
+   "date": "2026-12-20",
+   "preview": "preview-the-throne.m4a",
+   "owner_rank_2026_12_20": 4,
+   "edit_regions": [
+    {
+     "startMs": 88683,
+     "endMs": 133000,
+     "offsetMsInEdit": 0
+    },
+    {
+     "startMs": 199476,
+     "endMs": 243790,
+     "offsetMsInEdit": 44317
+    }
+   ]
+  }
+ ]
+}
