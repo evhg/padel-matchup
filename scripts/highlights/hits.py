@@ -112,6 +112,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import court_file                                # noqa: E402
 
 FF = '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg'   # has drawtext and zscale; the ffmpeg on PATH when it is not there
 if not os.path.exists(FF): FF = shutil.which('ffmpeg') or 'ffmpeg'
@@ -880,7 +881,7 @@ def run(a):
         kp_src = f'{a.dets} (stored detections, every second frame)'
     else:
         sys.exit('give --pose POSE.json, --dets DETS.json or --no-pose')
-    with open(a.court) as fh: cam = json.load(fh)['camera']['C']
+    cam = court_file.load_court(a.court)['camera']['C']         # the phone's place: a turn does not change it
     if not np.isfinite(np.asarray(cam, float)).all() or len(cam) != 3: sys.exit(f'{a.court}: the camera position {cam} is not three finite numbers')
     sound = None
     if not a.no_sound:

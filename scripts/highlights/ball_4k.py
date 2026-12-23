@@ -33,6 +33,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import ball_clean
+import court_file
 
 W_DESIGN, H_DESIGN = 1920.0, 1080.0
 
@@ -656,7 +657,7 @@ def ensure_ball4k_for_points(work_dir, pts_doc, stretches=None, force=False, bac
     net_y = 574.0
     if os.path.isfile(court_f):
         try:
-            net_y = float(json.load(open(court_f)).get('NET_FOOT_Y', net_y))
+            net_y = float(court_file.load_court(court_f).get('NET_FOOT_Y', net_y))
         except Exception:
             pass
     results = []

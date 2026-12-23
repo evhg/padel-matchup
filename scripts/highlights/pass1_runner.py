@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import court_file
 import escalate_run as er
 import option2c_runner as runner
 import pass1_extract as pe
@@ -76,7 +77,7 @@ def run_pass1_folder(
 
     rallies = _load_rallies(work_dir)
     ident = runner._read_json(os.path.join(work_dir, 'ident.json'))
-    court = runner._read_json(os.path.join(work_dir, 'court.json'))
+    court = court_file.load_court(runner._read_json(os.path.join(work_dir, 'court.json')))
     flight = runner._read_json(os.path.join(work_dir, 'flight.json'))
     match = runner._read_json(os.path.join(work_dir, 'match.json'))
     start_source = 'none'

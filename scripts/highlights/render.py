@@ -20,6 +20,7 @@ import gfx
 from people import read_frames
 import hdr
 import exposure
+import court_file
 # where a player is at a frame, and where the window of a close look goes: one copy, which the plan's guard reads too
 from closeup import track_at, centres
 
@@ -30,7 +31,7 @@ def _court_net_y_frac():
         cf = os.path.join(hl, 'court.json')
         if os.path.isfile(cf):
             try:
-                return max(0.25, min(0.75, float(json.load(open(cf)).get('NET_FOOT_Y', 560.0)) / 1080.0))
+                return max(0.25, min(0.75, float(court_file.load_court(cf).get('NET_FOOT_Y', 560.0)) / 1080.0))
             except Exception:
                 pass
     return 560.0 / 1080.0

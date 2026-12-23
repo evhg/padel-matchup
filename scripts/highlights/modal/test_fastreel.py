@@ -217,4 +217,17 @@ with tempfile.TemporaryDirectory() as td_who:
     os.utime(ans_f, (newer_t, newer_t))
     ok(fastreel.who_cache_valid(td_who, m_req, ans_f) is False, 'newer names-answer must invalidate who cache')
 
+# court_of: court-source.json says the confidence that court.json has (a court of the plain finder is coarse: 0.3 at the most).
+with tempfile.TemporaryDirectory() as td_c:
+    def _finder(cmd, **k):
+        court = {'H': [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 'accuracy': 'coarse', 'confidence': 0.3}
+        json.dump(court, open(os.path.join(td_c, 'court.json'), 'w'))
+        json.dump({'status': 'ok', 'confidence': 0.85, 'court': court}, open(os.path.join(td_c, 'court-find.json'), 'w'))
+        return types.SimpleNamespace(stdout='', stderr='', returncode=0)
+    _sub = fastreel.subprocess
+    fastreel.subprocess = types.SimpleNamespace(run=_finder)
+    try: src_c = fastreel.court_of({}, td_c)
+    finally: fastreel.subprocess = _sub
+    ok(src_c['source'] == 'found' and src_c['confidence'] == 0.3 and json.load(open(os.path.join(td_c, 'court-source.json')))['confidence'] == 0.3, src_c)
+
 print(f'ok {checks} checks')

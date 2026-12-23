@@ -273,6 +273,62 @@ class Verdict(unittest.TestCase):
             self.assertEqual(fr.calibration_verdict(self.res(**e))[0], fr.STOP, k)
 
 
+class ExactVerdict(unittest.TestCase):
+    """The exact camera's own numbers in the verdict: a court that claims more than its spread is STOP, a failed
+    exact camera is said (WARN), and an old court.json without them is not touched."""
+
+    def court(self, sd_z=0.003, sd_f=0.4, sd_pitch=0.01, rms=0.7, drift=True):
+        return dict(camera_4k=dict(f=1663.8), exact=dict(rms_px=rms, groups=37),
+                    uncertainty=dict(f_px=dict(val=1663.8, sd=sd_f), Z_m=dict(val=1.75, sd=sd_z), pitch_deg=dict(val=-0.4, sd=sd_pitch)),
+                    drift=[dict(t0=0.0, t1=300.0, t=150.0, ypr_delta=[0, 0, 0], n=10)] if drift else [], usable_s=[0.0, 300.0])
+
+    def test_good_exact_camera_is_ok(self):
+        v, notes, s = fr.exact_verdict(doc=self.court()); self.assertEqual(v, fr.OK, notes); self.assertEqual(s['drift_blocks'], 1)
+
+    def test_old_court_json_is_not_judged_here(self):
+        v, notes, s = fr.exact_verdict(doc=dict(NET_FOOT_Y=600.0)); self.assertEqual(v, fr.OK); self.assertIsNone(s)
+
+    def test_spread_over_the_limit_stops(self):
+        for kw in (dict(sd_z=0.05), dict(sd_f=20.0), dict(sd_pitch=0.2)):
+            v, notes, _ = fr.exact_verdict(doc=self.court(**kw)); self.assertEqual(v, fr.STOP, (kw, notes))
+
+    def test_held_in_error_over_the_limit_stops(self):
+        v, notes, _ = fr.exact_verdict(doc=self.court(rms=2.4)); self.assertEqual(v, fr.STOP); self.assertTrue(any('held-in' in n for n in notes))
+
+    def test_no_drift_warns(self):
+        v, notes, _ = fr.exact_verdict(doc=self.court(drift=False)); self.assertEqual(v, fr.WARN)
+
+    def test_a_split_check_that_did_not_run_is_said(self):
+        doc = self.court(); doc['exact']['split_check'] = 'not possible: the near half has 2 of the 3 lines it needs'
+        v, notes, s = fr.exact_verdict(doc=doc); self.assertEqual(v, fr.OK); self.assertTrue(any('split check not possible' in n for n in notes), notes)
+        doc['exact']['split_check'] = dict(px=3.0, sigmas=1.1); self.assertFalse(any('split' in n for n in fr.exact_verdict(doc=doc)[1]))
+
+    def test_the_fallback_court_is_marked_coarse(self):
+        """Review 1, blocker 1: the exact camera is not sure and the coarse court is written: court.json says coarse, has
+        no high confidence and keeps the reason; the check says WARN with the finder's report and with the file alone."""
+        coarse = dict(cf.court_fields(cf.Camera(TRUE_CAM)), confidence=0.71)
+        rep = dict(status='not_sure', reason='exact_failed', coarse_court=coarse, exact=dict(status='failed', why=['net_top: off as a whole']))
+        with tempfile.TemporaryDirectory() as out:
+            real = cf.find_court_exact; cf.find_court_exact = lambda *a, **k: dict(rep)
+            try: fr.run_court_finder([], out, 'film.mov')
+            finally: cf.find_court_exact = real
+            with open(os.path.join(out, 'court.json')) as fh: doc = json.load(fh)
+        self.assertEqual(doc['accuracy'], 'coarse'); self.assertLessEqual(doc['confidence'], 0.3); self.assertGreaterEqual(doc['accuracy_px'], 20)
+        with self.assertRaises(cf.CoarseCourt) as e: cf.load_camera(doc, need_exact=True)
+        self.assertIn('net_top', str(e.exception)); self.assertEqual(fr.exact_verdict(doc=doc)[0], fr.WARN)
+
+    def test_line_spread_over_the_limit_stops(self):
+        c = self.court(); c['uncertainty']['lines_px'] = dict(sd_max=1.4); c['uncertainty']['floor_px'] = dict(sd_max=20.0)
+        self.assertEqual(fr.exact_verdict(doc=c)[0], fr.OK)
+        c['camera_4k']['size'] = [1920, 1080]                     # the same px in a picture of half the size are twice as much
+        v, notes, _ = fr.exact_verdict(doc=c); self.assertEqual(v, fr.STOP, notes)
+
+    def test_failed_exact_camera_is_said(self):
+        finder = dict(status='not_sure', reason='exact_failed', exact=dict(status='failed', why=['features not found: a far corner']))
+        v, notes, s = fr.exact_verdict(finder)
+        self.assertEqual(v, fr.WARN); self.assertTrue(any('far corner' in n for n in notes), notes); self.assertEqual(s['status'], 'failed')
+
+
 class Coverage(unittest.TestCase):
     def test_ultra_wide_sees_the_court(self):
         tmp = tempfile.mkdtemp(prefix='film-report-test-')

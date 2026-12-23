@@ -1087,7 +1087,8 @@ def main():
     far_top_y = None
     if os.path.exists(f'{M}/court.json'):
         try:
-            _cj = json.load(open(f'{M}/court.json'))
+            import court_file
+            _cj = court_file.load_court(f'{M}/court.json')
             net_y = float(_cj.get('NET_FOOT_Y', 570))
             far_top_y = float(_cj['FAR_TOP_Y']) if _cj.get('FAR_TOP_Y') is not None else None
         except Exception:

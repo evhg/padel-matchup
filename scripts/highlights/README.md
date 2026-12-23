@@ -344,7 +344,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 27 tests, about 110 s (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 64 tests, about 4 minutes (numpy, scipy, opencv)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
@@ -374,6 +374,22 @@ How it works (all pixels of a 1920x1080 picture):
    a phone's camera (focal length 500 to 2400 px, 0.4 to 4.5 m high, up to 4 m behind the glass, roll 8° or less);
    each part's court within 40 px of the whole film's. And the phone did not move: the three parts' pictures,
    phase-correlated, within 8 px.
+
+**Who reads a court** (`court_file.py`, 23 December 2026). Every file here reads `court.json` through `load_court` or
+`court_find.load_camera(path, t, need_exact)`. The court says `accuracy`: `exact` (`court_find.py --exact`, with the
+error `accuracy_px` and the stated spread) or `coarse` (this finder alone, or the fallback of `film_report.py`; its
+confidence is 0.3 at the most). A coarse court gives no 3D ball and no ball speed. A court with a `drift` track has a
+camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. The points,
+tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
+(`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
+on a coarse court stay on the stats card, and the card then claims no accuracy.
+
+**Open on the exact court** (review of 23 December 2026, in this order):
+
+- `near_boxes` is too brittle outdoors: one noisy box, or one on a single line, rejects a whole block. It costs
+  IMG_7826 its last 13 minutes of play (usable 705 to 4430 s, play to about 5220 s) and IMG_7705 84% of the film.
+- After a slide there is no camera: the camera's place is not fitted again.
+- One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do
 not move the phone"), `too_few_frames` (fewer than 9).

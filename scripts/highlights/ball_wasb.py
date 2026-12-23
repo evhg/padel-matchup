@@ -30,6 +30,7 @@ if HERE not in sys.path:
 
 import ball_4k
 import ball_clean
+import court_file
 import ball_tracknet
 
 WASB_W = 512
@@ -1052,7 +1053,7 @@ def main(argv=None):
     court = {}
     for cp in (os.path.join(match_dir, 'court.json'), os.path.join(work_dir, 'court.json')):
         if os.path.isfile(cp):
-            court = json.load(open(cp))
+            court = court_file.load_court(cp)
             break
 
     only = {c.strip() for c in args.clips.split(',') if c.strip()} if args.clips else None
