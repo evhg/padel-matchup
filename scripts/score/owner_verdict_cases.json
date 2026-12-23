@@ -1,0 +1,333 @@
+{
+  "note": "HAND-WRITTEN READING OF THE OWNER'S WORDS, NOT MEASURED CONTACTS. Each contact list below was transcribed by hand from the owner's verbal descriptions in /Users/erikverspui/kicksmash/handoff/film-reports/IMG_7826/truth/ball-ends/owner-verdict.json (using court ends and point 23 context from sample.json where the owner wrote 'Correct.'). Team A = Erik & Jamie, Team B = Maddy & Craig.",
+  "source_verdict": "/Users/erikverspui/kicksmash/handoff/film-reports/IMG_7826/truth/ball-ends/owner-verdict.json",
+  "measured_contacts": false,
+  "players": {
+    "Erik": "A",
+    "Jamie": "A",
+    "Maddy": "B",
+    "Craig": "B"
+  },
+  "cases": [
+    {
+      "n": 3,
+      "owner_winner": "B",
+      "owner_sure": false,
+      "owner_words": "Erik returns Craig's lob, but Erik seems to hit it out against the back glass. Very hard to see. A 3D physics engine should decide: in and then glass, or glass first.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.8,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 7.5, "y": 17.5, "sx": 0.08, "sy": 0.12},
+          {"t": 1.4, "kind": "floor", "x": 6.5, "y": 2.5, "sx": 0.08, "sy": 0.12},
+          {"t": 1.9, "kind": "racket", "who": "Erik", "x": 7.0, "y": 2.0, "sx": 0.08, "sy": 0.12},
+          {
+            "t": 3.1,
+            "kind": "glass",
+            "kind_probs": {"glass": 0.65, "floor": 0.35},
+            "x": 6.5,
+            "y": 19.85,
+            "sx": 0.10,
+            "sy": 0.45
+          },
+          {"t": 3.3, "kind": "glass", "x": 6.5, "y": 20.0, "sx": 0.10, "sy": 0.15}
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Jamie hits it in, Craig does not return it.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 2.0,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Jamie", "x": 3.0, "y": 6.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.45, "kind": "floor", "x": 6.0, "y": 16.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.75, "kind": "glass", "x": 6.2, "y": 20.0, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Craig hits it in the net.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 2.0, "y": 4.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.77, "kind": "net", "x": 4.5, "y": 10.0, "z": 0.55, "sx": 0.05, "sy": 0.05, "sz": 0.05},
+          {"t": 0.99, "kind": "floor", "x": 4.5, "y": 9.3, "sx": 0.05, "sy": 0.05}
+        ]
+      }
+    },
+    {
+      "n": 18,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Craig hits it too late, after the ball already bounced.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Jamie", "x": 4.0, "y": 14.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.51, "kind": "floor", "x": 2.0, "y": 4.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.90, "kind": "glass", "x": 0.0, "y": 2.0, "sx": 0.05, "sy": 0.08},
+          {"t": 1.61, "kind": "floor", "x": 3.0, "y": 4.5, "sx": 0.05, "sy": 0.08},
+          {"t": 1.87, "kind": "racket", "who": "Craig", "x": 3.2, "y": 4.8, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 23,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Correct. (Confirming Erik's volley bounces cleanly in on the near-left floor and is not returned by Craig.)",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 2.0,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Erik", "x": 3.0, "y": 12.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.59, "kind": "floor", "x": 1.8, "y": 5.5, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 28,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Maddy hits it out.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Maddy", "x": 6.5, "y": 4.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.95, "kind": "floor", "x": 5.0, "y": 21.0, "sx": 0.08, "sy": 0.10}
+        ]
+      }
+    },
+    {
+      "n": 33,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Erik hits it out against the cage.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Erik", "x": 6.5, "y": 5.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.85, "kind": "fence", "x": 10.0, "y": 14.5, "sx": 0.05, "sy": 0.10}
+        ]
+      }
+    },
+    {
+      "n": 38,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Maddy hits it into the net.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Maddy", "x": 3.5, "y": 15.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.65, "kind": "net", "x": 4.2, "y": 10.0, "z": 0.50, "sx": 0.05, "sy": 0.05, "sz": 0.05},
+          {"t": 0.88, "kind": "floor", "x": 4.2, "y": 10.6, "sx": 0.05, "sy": 0.05}
+        ]
+      }
+    },
+    {
+      "n": 43,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Maddy hits a winner, Erik cannot return it. The ball bounces clearly in view in the middle of the court and is not returned. Should be a very sure call.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 2.0,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Maddy", "x": 3.5, "y": 12.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.65, "kind": "floor", "x": 5.0, "y": 5.0, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 48,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Craig hits it between the legs of Erik and he cannot return it.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 2.0,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 4.0, "y": 6.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.55, "kind": "floor", "x": 3.5, "y": 15.0, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 78,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Maddy's ball would probably have gone out against the back glass, but Jamie's racket touches the ball first.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Maddy", "x": 7.0, "y": 7.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.48, "kind": "racket", "who": "Jamie", "x": 7.0, "y": 17.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.58, "kind": "floor", "x": 6.8, "y": 17.8, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 83,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Erik cannot reach the ball. (Craig smash bounces in near court, rebounds off near back glass back over the net, bounces untouched on far floor.)",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.8,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 6.5, "y": 13.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.34, "kind": "floor", "x": 6.0, "y": 3.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.70, "kind": "glass", "x": 6.0, "y": 0.0, "sx": 0.05, "sy": 0.08},
+          {"t": 2.25, "kind": "floor", "x": 6.2, "y": 12.5, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 88,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Erik hits it into the back glass. A 3D physics engine should reconstruct the most likely path into the glass and away from it.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Erik", "x": 7.5, "y": 4.0, "sx": 0.05, "sy": 0.08},
+          {"t": 1.00, "kind": "glass", "x": 3.0, "y": 20.0, "z": 0.80, "sx": 0.05, "sy": 0.08},
+          {"t": 1.23, "kind": "floor", "x": 3.0, "y": 19.6, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    },
+    {
+      "n": 93,
+      "owner_winner": "A",
+      "owner_sure": true,
+      "owner_words": "Craig hits it way out.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 4.5, "y": 14.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.84, "kind": "glass", "x": 9.5, "y": 0.5, "z": 3.0, "sx": 0.05, "sy": 0.10}
+        ]
+      }
+    },
+    {
+      "n": 98,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Craig has a good serve, Erik hits it out.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "server": {"player": "Craig", "team": "B"},
+        "serve_side": "R",
+        "serve_number": 1,
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "is_serve": true, "x": 2.5, "y": 17.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.70, "kind": "floor", "x": 7.5, "y": 6.0, "sx": 0.05, "sy": 0.08},
+          {"t": 1.35, "kind": "racket", "who": "Erik", "x": 8.2, "y": 2.8, "sx": 0.05, "sy": 0.08},
+          {"t": 2.55, "kind": "floor", "x": 11.0, "y": 15.0, "sx": 0.10, "sy": 0.15}
+        ]
+      }
+    },
+    {
+      "n": 103,
+      "owner_winner": "A",
+      "owner_sure": false,
+      "owner_words": "Jamie's serve looks like it is going out, but the point seems given to Erik and Jamie; maybe Maddy touched it with her racket.",
+      "point": {
+        "ends": {"near": "B", "far": "A"},
+        "server": {"player": "Jamie", "team": "A"},
+        "serve_side": "R",
+        "followed_for": 1.8,
+        "played_on": false,
+        "weak": {
+          "behaviour": {"winner": "A", "p": 0.65, "kind": "point_conceded"}
+        },
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Jamie", "is_serve": true, "x": 2.5, "y": 17.5, "sx": 0.05, "sy": 0.08},
+          {"t": 0.58, "kind": "racket", "who": "Maddy", "conf": 0.50, "x": 8.5, "y": 3.2, "sx": 0.10, "sy": 0.20},
+          {"t": 0.65, "kind": "floor", "x": 8.5, "y": 2.90, "sx": 0.10, "sy": 0.25}
+        ]
+      }
+    },
+    {
+      "n": 108,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Jamie hits it into the net.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Jamie", "x": 4.0, "y": 7.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.30, "kind": "net", "x": 5.0, "y": 10.0, "z": 0.50, "sx": 0.05, "sy": 0.05, "sz": 0.05},
+          {"t": 0.52, "kind": "floor", "x": 5.0, "y": 9.4, "sx": 0.05, "sy": 0.05}
+        ]
+      }
+    },
+    {
+      "n": 113,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Erik hits it out, out of the court.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Erik", "x": 8.0, "y": 2.5, "sx": 0.05, "sy": 0.08},
+          {"t": 2.47, "kind": "floor", "x": 11.5, "y": 13.0, "sx": 0.10, "sy": 0.15}
+        ]
+      }
+    },
+    {
+      "n": 118,
+      "owner_winner": "B",
+      "owner_sure": true,
+      "owner_words": "Erik fumbles the ball and does not return it.",
+      "point": {
+        "ends": {"near": "A", "far": "B"},
+        "followed_for": 1.5,
+        "played_on": false,
+        "contacts": [
+          {"t": 0.0, "kind": "racket", "who": "Craig", "x": 7.5, "y": 13.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.50, "kind": "floor", "x": 7.5, "y": 5.0, "sx": 0.05, "sy": 0.08},
+          {"t": 0.85, "kind": "racket", "who": "Erik", "x": 7.6, "y": 4.2, "sx": 0.05, "sy": 0.08},
+          {"t": 1.05, "kind": "floor", "x": 7.4, "y": 4.4, "sx": 0.05, "sy": 0.08}
+        ]
+      }
+    }
+  ]
+}

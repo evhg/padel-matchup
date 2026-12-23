@@ -27,3 +27,23 @@ the set scores.
 
 The model is described at the top of `decode.py`; what the simulation assumes is at the top of `simulate.py` and in
 the report.
+
+## Point-end rules (`point_rules.py`)
+
+`point_rules.py` sits between a 3D ball/contact finder and `decode.py`. Given one point's court ends, server metadata,
+ordered list of ball contacts (`racket`, `floor`, `glass`, `fence`, `net`, `body`, `unseen` — each with court
+coordinates, per-axis standard deviations, and existence confidence), post-contact tracking (`followed_for`,
+`played_on`, `ball_left_picture`), and optional weak evidence (`behaviour`, `change_of_ends`, `new_server`),
+`evaluate_point(point)` propagates uncertainty through the padel serve and rally rules.
+
+It returns `ended`, `p_ended`, `reason` (`net`, `out`, `glass_or_fence_before_floor`, `two_bounces`, `not_returned`,
+`body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-only probability >= 0.99),
+`evidence`, `missing` (what prevented a sure call), and `decode_obs` (ready to pass straight into `decode.decode()`).
+Live `unseen` gaps always pull probabilities toward 0.5, weak evidence can only nudge what the ball leaves open (never
+overturn a ball call or create a sure call, and partner racket taps move nothing), and `change_of_ends` / `new_server`
+confirm that a game ended without shifting who won.
+
+```bash
+~/kicksmash/venv/bin/python scripts/score/test_point_rules.py            # rules, uncertainty, gaps, property test, 19 points
+```
+
