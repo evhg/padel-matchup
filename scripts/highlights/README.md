@@ -379,16 +379,18 @@ How it works (all pixels of a 1920x1080 picture):
 `court_find.load_camera(path, t, need_exact)`. The court says `accuracy`: `exact` (`court_find.py --exact`, with the
 error `accuracy_px` and the stated spread) or `coarse` (this finder alone, or the fallback of `film_report.py`; its
 confidence is 0.3 at the most). A coarse court gives no 3D ball and no ball speed. A court with a `drift` track has a
-camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. The points,
+camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. A drift
+block also says how the focal length changed (`f_scale`, a warm lens) and, after a slide, which of `cameras` it turns
+(`cam`); `pieces` says how well each piece's lines agree. The points,
 tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
 on a coarse court stay on the stats card, and the card then claims no accuracy.
 
 **Open on the exact court** (review of 23 December 2026, in this order):
 
-- `near_boxes` is too brittle outdoors: one noisy box, or one on a single line, rejects a whole block. It costs
-  IMG_7826 its last 13 minutes of play (usable 705 to 4430 s, play to about 5220 s) and IMG_7705 84% of the film.
-- After a slide there is no camera: the camera's place is not fitted again.
+- A slide of the phone under about 1 cm can pass for a turn (up to 3 px at 4K on the near lines, drawn courts).
+- A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
+- The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
 - One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do

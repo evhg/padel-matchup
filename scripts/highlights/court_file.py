@@ -8,7 +8,11 @@ court.json is written by court_find.py (or by hand, or by an older court_find.py
   accuracy_px  the error beside it, in px of a 3840 px wide picture: exact: one standard deviation of the painted
                lines' place at the worst supported point; coarse: how far off the floor may be (COARSE_PX).
   drift        the turns of the phone during the film. Such a court has a camera for a film time, and none before,
-               after or between the parts of the track (a phone that was knocked or slid).
+               after or between the parts of the track (a phone that was knocked or slid). A block can say f_scale: the
+               focal length at that time against the camera's (a lens that gets warm or refocuses: some tenths of a
+               percent), and cam: which of `cameras` it turns (absent: 0).
+  cameras      only when the phone's place changed and the camera was fitted again: the cameras (as camera_4k; the
+               first one is camera_4k itself).
 A file without `accuracy` and `drift` comes back exactly as it is, whatever is asked.
 
 load_court(path or doc, t, need_exact)   the court.json, for film time t: its fields, H and camera are those of t
@@ -66,21 +70,27 @@ def _pieces(drift):
     return [[b for b in drift if b.get('piece', 0) == p] for p in sorted({b.get('piece', 0) for b in drift})]
 
 
+def _state(drift, t):
+    """(the piece's blocks, [yaw, pitch, roll in degrees, focal length against the camera's]) at film time t, or None."""
+    for B in _pieces(drift):
+        if not B[0]['t0'] <= t <= B[-1]['t1']: continue
+        row = lambda b, e: [*b['ypr' + (e or '_delta')], b.get('f_scale' + e, b.get('f_scale', 1.0))]
+        A = [(b['t'], row(b, '')) for b in B]
+        if 'ypr_t0' in B[0] and B[0]['t0'] < A[0][0]: A.insert(0, (B[0]['t0'], row(B[0], '_t0')))
+        if 'ypr_t1' in B[-1] and B[-1]['t1'] > A[-1][0]: A.append((B[-1]['t1'], row(B[-1], '_t1')))
+        if t <= A[0][0]: return B, [float(v) for v in A[0][1]]
+        for (ta, a), (tb, b) in zip(A[:-1], A[1:]):
+            if t <= tb: w = (t - ta) / (tb - ta); return B, [float(u + w * (v - u)) for u, v in zip(a, b)]
+        return B, [float(v) for v in A[-1][1]]
+    return None
+
+
 def turn_at(drift, t):
     """The drift turn (degrees) at film time t: linear between the blocks' times (and to the turn measured at the
     ends of a piece), never from one piece to another. None where the camera is not known: outside the blocks and
     between two pieces (a knock, a slide). Blocks without a piece (files of 23 December 2026) are one piece."""
     if not drift: return [0.0, 0.0, 0.0]
-    for B in _pieces(drift):
-        if not B[0]['t0'] <= t <= B[-1]['t1']: continue
-        A = [(b['t'], b['ypr_delta']) for b in B]
-        if 'ypr_t0' in B[0] and B[0]['t0'] < A[0][0]: A.insert(0, (B[0]['t0'], B[0]['ypr_t0']))
-        if 'ypr_t1' in B[-1] and B[-1]['t1'] > A[-1][0]: A.append((B[-1]['t1'], B[-1]['ypr_t1']))
-        if t <= A[0][0]: return [float(v) for v in A[0][1]]
-        for (ta, a), (tb, b) in zip(A[:-1], A[1:]):
-            if t <= tb: w = (t - ta) / (tb - ta); return [float(u + w * (v - u)) for u, v in zip(a, b)]
-        return [float(v) for v in A[-1][1]]
-    return None
+    s = _state(drift, t); return s and s[1][:3]
 
 
 def camera_at(doc, t=None, t1=None):
@@ -94,9 +104,10 @@ def camera_at(doc, t=None, t1=None):
         u = doc.get('usable_s')
         raise NoCamera(f'no camera at film time {a:.1f}' + (f' to {b:.1f}' if b > a else '') + ' s: the phone moved there or was not measured'
                        + (f' (usable {u[0]:.0f} to {u[1]:.0f} s)' if u else ''))
-    d = turn_at(doc['drift'], (a + b) / 2); big = doc.get('camera_4k') or c; size = c.get('size') or [1920, 1080]
+    B, (*d, fs) = _state(doc['drift'], (a + b) / 2); big = doc.get('camera_4k') or c; size = c.get('size') or [1920, 1080]
+    if B[0].get('cam'): big = doc['cameras'][B[0]['cam']]
     k = size[0] / float((big.get('size') or size)[0])
-    return dict(big, f=big['f'] * k, ypr=[v + x for v, x in zip(big['ypr'], d)], size=list(size))
+    return dict(big, f=big['f'] * k * fs, ypr=[v + x for v, x in zip(big['ypr'], d)], size=list(size))
 
 
 def film_clock(match_dir):
