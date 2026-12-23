@@ -381,18 +381,24 @@ error `accuracy_px` and the stated spread) or `coarse` (this finder alone, or th
 confidence is 0.3 at the most). A coarse court gives no 3D ball and no ball speed. A court with a `drift` track has a
 camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. A drift
 block also says how the focal length changed (`f_scale`, a warm lens) and, after a slide, which of `cameras` it turns
-(`cam`); `pieces` says how well each piece's lines agree. `accuracy_px` is how far off a floor line may be at its worst
-place (px at 4K), a small slide of the phone that nobody saw included; each block states its own (`err_px`), and
-`court_file.error_px(doc, t)` gives that of a film time. `exact` promises 7 px at the most: half the width of a 5 cm line at
-the near service line. The points,
+(`cam`); `pieces` says how well each piece's lines agree. `exact` is a promise on the court floor: every painted line lies, across
+itself, within 2.5 cm (half its width) of where the camera puts it, a small slide of the phone that nobody saw included. What that
+is in px follows from the film's own camera, so it holds for any lens and place. A far line is a blur of 5 to 6 px in a 4K film with
+1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (5 to 17). Each piece states its error:
+`err_cm` at `err_at` (the worst painted line whose paint can be seen), `err_lines` (cm for each painted line), `err_floor` (cm along X
+and along Y at the places of `err_floor_at`), and `err_px` (the worst place of any court line, any direction, px at 4K; it has
+no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time. The points,
 tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
 on a coarse court stay on the stats card, and the card then claims no accuracy.
 
 **Open on the exact court** (review of 23 December 2026, in this order):
 
-- A slide of the phone under about 1 cm can pass for a turn. The stated error (`err_px`) holds what it does to the near lines (4 to
-  5 px at 4K on drawn courts), so a ball within about 2 cm of a near line is not to be called on it.
+- A slide of the phone under about 1 cm can pass for a turn. The stated error holds what it does to the near lines (1 to 2 cm), so
+  a ball within that of a near line is not to be called on it.
+- A film under 4K is measured to half a pixel of its own. On drawn 1920 px films four of seven phones are exact, on 1280 px films one.
+- The rough finder does not find a court from the side ("no centre line"), so such a film gets no exact camera, though the exact fit
+  itself is right there (`test_court_find.AnyPhone`).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
 - IMG_7679, a film that was not used to build the camera (its walls were looked at for `LINE_BIAS`), gets no exact camera. Its far

@@ -63,14 +63,27 @@ def wrong_lens(cam, obs, f=1980.0):
     return best[1]
 
 
-def draw_court(cam, seed=0, size=(1920, 1080), band=235.0, mesh=0.85, outside=60.0, corners=False):
+def draw_court(cam, seed=0, size=(1920, 1080), band=235.0, mesh=0.85, outside=60.0, corners=False, fine=1, strand=0.3, noise=4.0):
     """A made-up picture of a padel court seen by cam (k1 = 0): every pixel's ray meets the floor or the net (a mesh
     over a cord at its foot, and a band of the brightness `band` on top). mesh: how much the net darkens what is seen
     through it (0.85: a see-through mesh as on the films; 0.55: a dark one); outside: the floor outside the walls (120,
     the court's own grey: no walls to see); corners: a far wall 3 m high (grey 150) with a dark post, 6 cm wide, just
-    outside each far corner."""
+    outside each far corner. strand: how thick the net's strands are (of the 4.5 cm between them); noise: the sensor's. fine: each pixel is the mean of
+    fine x fine rays, blurred a little, as a lens and a sensor give it; with 1 it is one ray, and a far line thinner than a pixel is there
+    or not by chance, or a strand of the net hides all of it: no camera makes such a picture."""
     W, H = size; rng = np.random.default_rng(seed)
-    u, v = np.meshgrid(np.arange(W, dtype=float), np.arange(H, dtype=float))   # pixel i at i, as cv2 samples it
+    if fine > 1:                                       # some rows at a time: the memory of one plain picture
+        img = np.concatenate([cv2.resize(_draw(cam, (W, H), np.arange(a * fine, min(H, a + H // 9) * fine), fine, band, mesh, outside, corners, strand), (W, min(H, a + H // 9) - a),
+                                         interpolation=cv2.INTER_AREA) for a in range(0, H, H // 9)]); img = cv2.GaussianBlur(img, (0, 0), 0.7)
+    else: img = _draw(cam, size, np.arange(H), 1, band, mesh, outside, corners, strand)
+    img += rng.normal(0, noise, img.shape)
+    return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
+def _draw(cam, size, rows, fine, band, mesh, outside, corners, strand):
+    """draw_court without noise: the ray of each fine pixel of these fine rows. -> grey, float"""
+    W, H = size; at = lambda i: (i - (fine - 1) / 2) / fine
+    u, v = np.meshgrid(at(np.arange(W * fine, dtype=float)), at(rows.astype(float)))   # pixel i at i, as cv2 samples it
     nx, ny = (u - W / 2) / cam.f, (v - H / 2) / cam.f
     if cam.k1:                                         # undo the lens bend: the ray of each pixel
         ux, uy = nx.copy(), ny.copy()
@@ -83,7 +96,7 @@ def draw_court(cam, seed=0, size=(1920, 1080), band=235.0, mesh=0.85, outside=60
     with np.errstate(divide='ignore', invalid='ignore'):
         s = np.where(d[..., 2] < 0, -C[2] / d[..., 2], np.inf)
     X, Y = C[0] + s * d[..., 0], C[1] + s * d[..., 1]
-    img = np.full((H, W), 175.0)                      # the hall above the floor
+    img = np.full(u.shape, 175.0)                     # the hall above the floor
     floor = np.isfinite(s)
     court = floor & (X >= 0) & (X <= 10) & (Y >= 0) & (Y <= 20)
     img[floor] = outside                              # outside the walls: dark
@@ -109,11 +122,10 @@ def draw_court(cam, seed=0, size=(1920, 1080), band=235.0, mesh=0.85, outside=60
     net = (sn > 0) & (sn < s) & (Xn >= 0) & (Xn <= 10) & (Zn >= 0) & (Zn <= top)
     img[net] *= mesh                                  # the mesh darkens what is seen through it
     with np.errstate(invalid='ignore'):               # its strands, 4.5 cm apart, and the cord along its foot
-        strand = ((Xn / 0.045) % 1 < 0.3) | ((Zn / 0.045) % 1 < 0.3) | (Zn < 0.02)
-    img[net & strand] *= 0.6
+        wire = ((Xn / 0.045) % 1 < strand) | ((Zn / 0.045) % 1 < strand) | (Zn < 0.02)
+    img[net & wire] *= 0.6
     img[net & (Zn > top - 0.05)] = band              # the band, white or black
-    img += rng.normal(0, 4, img.shape)
-    return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    return img
 
 
 class Geometry(unittest.TestCase):
@@ -739,7 +751,7 @@ class ExactPicture(unittest.TestCase):
 
     def test_measures_and_fits_a_drawn_court(self):
         cam = cf.Camera(TRUE_CAM)
-        img = draw_court(cam, seed=7, corners=True)
+        img = draw_court(cam, seed=7, corners=True, **LOOK)
         tiles = [[img[r * 270:(r + 1) * 270, c * 480:(c + 1) * 480].copy() for c in range(4)] for r in range(4)]
         store = cf.TileStore(tiles, (1920, 1080))
         p = cam.p.copy(); p[0] *= 1.02; p[3] += 0.03; p[5] += math.radians(0.2)
@@ -932,16 +944,103 @@ def with_texture(cam, img, seed=5):
     return np.clip(img + np.where(hit, t, 0)[..., None], 0, 255).astype(np.uint8)
 
 
+def phone(name, size=(3840, 2160)):
+    """Other phones and places than the three films' (a 0.5x lens on the back glass): a 1x lens near and far, a phone low on the glass,
+    one low and 1.5 m behind it, one high and steep, one at the side; 'film': the films' own place."""
+    if name == 'film': return cf.scaled(cf.Camera(TRUE_CAM), size)
+    C, at, f, k1 = {'1x_far': ((5, -3.0, 2.2), (5, 10, 0), 3100, 0.0), '1x_close': ((5, -0.5, 1.8), (5, 10, 0), 3100, 0.0), 'low': ((5, 0.0, 1.5), (5, 9, 0), 1650, -0.02),
+                    'low_back': ((5, -1.5, 1.5), (5, 9, 0), 1650, -0.02), 'high': ((5, -1.8, 3.8), (5, 10, 0), 1650, -0.02), 'side': ((8.5, -0.5, 2.3), (5, 10, 0), 1650, -0.02)}[name]
+    return cf.scaled(look_at(C, at, f, k1=k1), size)
+
+
+LOOK = dict(fine=3, strand=0.07)          # a picture as a lens and a sensor give it, and a net of 3 mm cord
+
+
+class AnyPhone(unittest.TestCase):
+    """What "exact" promises (EX_LINE_CM on the court floor) comes from the film's own camera, whatever the phone, its lens, its place and the
+    film's size. Drawn courts only."""
+
+    @staticmethod
+    def tracker(cam, seed=1, unc=None, **look):
+        """A Tracker of this camera on a drawn picture, with high boxes on the far wall."""
+        W, H = cam.size; q = cam.project([(x, 20.0, z) for x, z in ((0.5, 2.5), (2.5, 2.8), (4.5, 2.5), (5.5, 2.5), (7.5, 2.8), (9.5, 2.5))]); w, h = W // 8, W // 16
+        high = [(int(np.clip(x - w / 2, 0, W - w)), int(np.clip(y - h / 2, 0, H - h)), w, h) for x, y in q if 0 <= x < W and 0 <= y < H]
+        return cf.Tracker(cam, high, cf.floor_boxes(cam), cf.TileStore([[draw_court(cam, seed, cam.size, corners=True, **look)]], cam.size), unc=unc)
+
+    @staticmethod
+    def still(tr, noise=0.15, seed=1):
+        rng = np.random.default_rng(seed); return tr.judge([{k: float(rng.normal(0, noise * tr.sc)) for k in tr.G}])
+
+    def exact(self, cam):
+        """The camera from one drawn picture (as clean as a median of 15 frames), and the block of a still phone. -> (exact_camera's answer, Tracker, judge_block's answer)"""
+        im = with_texture(cam, draw_court(cam, 1, cam.size, corners=True, noise=1.5, **LOOK)); st = cf.TileStore([[im]], cam.size); small = st.small(1920)
+        p = cam.p.copy(); p[0] *= 1.01; p[1:4] += (0.03, -0.03, 0.03); p[4:7] += math.radians(0.1)          # a start as the rough finder gives it
+        r = cf.exact_camera(st, cf.Camera(p, cam.size), 'bright', small, 100); self.assertTrue(r['ok'], r['why']); g = r['camera']
+        tr = cf.Tracker(g, cf.drift_boxes(g, small), cf.floor_boxes(g), st, unc=r['uncertainty']); return r, tr, self.still(tr)
+
+    def test_a_clean_camera_is_exact(self):
+        """A 1x lens near and far, a phone 1.5 m high, a high steep one, one at the side, and the films' own place in 1280 px: each is exact, and
+        every floor place lies within the cm that the piece states for it. (The rough finder does not find a court from the side, so a
+        film of that one ends before this.)"""
+        for name, size in (('1x_far', (3840, 2160)), ('1x_close', (1920, 1080)), ('low', (1920, 1080)), ('high', (1920, 1080)), ('side', (3840, 2160)), ('film', (1280, 720))):
+            with self.subTest(name):
+                cam = phone(name, size); r, tr, (why, facts) = self.exact(cam); self.assertIsNone(why, facts); self.assertLessEqual(facts['err_share'], 1.0); self.assertLessEqual(facts['err_cm'], 2 * cf.EX_LINE_CM)
+                P = cf.floor_places(); q, ok = cam.project(P, ok=True); ok &= (q >= 0).all(1) & (q < size).all(1); F = np.array([[np.nan] * 2 if c is None else c for row in facts['err_floor'] for c in row])
+                off = np.abs(np.einsum('nij,nj->ni', cf.floor_scale(cam, P), r['camera'].project(P) - q)) * 100; n = ok & ~np.isnan(F[:, 0]); self.assertGreater(n.sum(), 60)
+                self.assertTrue((off[n] <= F[n]).all(), (name, (off[n] / F[n]).max()))
+
+    def test_a_whole_film_of_a_1x_lens(self):
+        """The whole way (rough court, stretch, exact camera, track) on a drawn 1920 px film of a 1x lens half a metre behind the glass."""
+        cam = phone('1x_close', (1920, 1080)); rep = DrawnFilm([(0, cam, True)], 1500.0, noises=9, **LOOK).court(100); self.assertEqual(rep['status'], 'ok', rep.get('detail')); d = rep['court']
+        self.assertEqual((d['usable_s'], d['no_camera_s'], len(d['pieces'])), ([0.0, 1500.0], [], 1)); self.assertLess(floor_error(cam, cf.camera_at(d, 700.0, cam.size)) / (1920 / 3840), d['accuracy_px'])
+        self.assertEqual((d['accuracy_cm'], d['accuracy_at']), (d['pieces'][0]['err_cm'], d['pieces'][0]['err_at'])); self.assertLessEqual(d['accuracy_cm'], cf.EX_LINE_CM)
+
+    def test_the_limit_is_the_cameras(self):
+        """The review of the merged court: a 1x lens states over 7 px although its lines are right to half of their paint, so 7 px was the
+        limit of one lens. The paint is what counts: that lens is exact, and a phone low and far behind the glass, whose near line is
+        thin, is not, with fewer px. (Each with the spread that its own drawn 4K picture gives: 0.8 and 1.2 px.)"""
+        a, b = (self.tracker(phone(n), unc=dict(lines_px=dict(sd_max=sd, lines={k: sd for k in cf.PAINT}))) for n, sd in (('1x_close', 0.8), ('low_back', 1.2)))
+        (w1, f1), (w2, f2) = self.still(a), self.still(b); self.assertIsNone(w1, f1); self.assertGreater(f1['err_px'], 7.0); self.assertLess(f1['err_cm'], cf.EX_LINE_CM)
+        self.assertIn('more than exact allows', w2 or '', f2); self.assertGreater(f2['err_share'], 1.0); self.assertGreater(f1['err_px'], f2['err_px'])
+
+    def test_the_stated_cm_holds(self):
+        """Rows alone, slides of 2 to 16 mm with a turn, a warm lens and noise, boxes missing: a block that passes is, at every painted line
+        and across it, within the cm it states, for each of these phones; and any court line within its px."""
+        rng = np.random.default_rng(4111); n = 0
+        for name in ('1x_far', 'low', 'high', 'side'):
+            tr = self.tracker(phone(name, (1920, 1080)), **LOOK); keys = list(tr.G); D = np.array([tr.G[k] for k in keys]); lines = tr.promise['lines']
+            for i in range(200):
+                v = rng.normal(size=3); v *= rng.uniform(0.002, 0.016) / np.linalg.norm(v); f = float(rng.normal(0, 0.0015)); u = rng.random(len(keys)) >= (0, 0.25)[i % 2]
+                r = (D[:, 4:] @ v + D[:, 3] * f + rng.normal(0, (0.15, 0.3)[i // 2 % 2] * tr.sc, len(keys)))[u]; x, _, _ = cf._robust(D[u][:, :4], r, cf.EX_ROW_PX * tr.sc, cf.EX_TURN_SD)
+                why, facts = tr.judge([dict(zip([k for k, w in zip(keys, u) if w], r - D[u][:, :4] @ x))])
+                if why is not None: continue
+                n += 1; m = np.r_[-x[:3], f - x[3], v]; self.assertLessEqual(float(np.linalg.norm(tr.L @ m, axis=1).max()) / tr.sc, facts['err_px'], (name, i))
+                for line, (P, R, half, sd) in lines.items(): self.assertLessEqual(float((np.abs(R @ m) / half).max()) * cf.EX_LINE_CM, facts['err_lines'][line] + 0.05, (name, i, line))
+        self.assertGreaterEqual(n, 80)
+
+    def test_the_numbers_do_not_hang_on_the_films_size(self):
+        """One phone filmed in 4K, 1920 and 1280 px: the same block states the same numbers (all px are those of a 4K picture), and the same
+        move of the phone is a jump, or cuts a block, in all three."""
+        out = []
+        for size in ((3840, 2160), (1920, 1080), (1280, 720)):
+            tr = self.tracker(phone('low', size)); keep = [k for k in tr.G if k[0] == 'high' or k[1] in ('near_service', 'net_foot', 'net_top')]; self.assertGreaterEqual(len(keep), 15)
+            G = tr.G; tr.G = {k: G[k] for k in keep}; _, f = self.still(tr, 0.0); f2 = tr.judge([{k: 0.4 * tr.sc * (-1) ** i for i, k in enumerate(sorted(keep, key=str))}])[1]
+            times = list(np.arange(15.0, 900.0, 30.0)); t = lambda px: np.array([px / 1650 if s > 450 else 0.0 for s in times])
+            cuts = [len({b['piece'] for b in cf.track_blocks(tr.cam, times, [np.array([v, 0, 0]) for v in t(px)], [0.0, 900.0])[0]}) for px in (1.2, 3.0)]
+            out.append((f['err_px'], f2['rms_px'], cuts))
+        for e, r, cuts in out: self.assertAlmostEqual(e, out[0][0], delta=0.25); self.assertAlmostEqual(r, out[0][1], delta=0.06); self.assertEqual(cuts, [1, 2])
+
+
 class DrawnFilm:
     """A film (Film4K's four uses of one) of drawn courts. shots: [(from this time, camera, far corners drawn?)]; light(t,
-    picture) may change a frame."""
+    picture) may change a frame; noises: so many frames have their own noise; look: draw_court's."""
 
-    def __init__(self, shots, dur, light=None):
-        self.shots, self.dur, self.light, self.size, self.pics, self.n = shots, dur, light, shots[0][1].size, {}, 0
+    def __init__(self, shots, dur, light=None, noises=3, **look):
+        self.shots, self.dur, self.light, self.size, self.pics, self.n, self.noises, self.look = shots, dur, light, shots[0][1].size, {}, 0, noises, look
 
     def frame(self, t):
-        i = max(k for k, s in enumerate(self.shots) if s[0] <= t); key = (i, int(t) % 3)
-        if key not in self.pics: self.pics[key] = with_texture(self.shots[i][1], draw_court(self.shots[i][1], 10 * i + key[1], self.size, corners=self.shots[i][2]))
+        i = max(k for k, s in enumerate(self.shots) if s[0] <= t); key = (i, int(t) % 3 if self.noises == 3 else int(t / 7.3) % self.noises)
+        if key not in self.pics: self.pics[key] = with_texture(self.shots[i][1], draw_court(self.shots[i][1], 10 * i + key[1], self.size, corners=self.shots[i][2], **self.look))
         return self.pics[key] if self.light is None else self.light(t, self.pics[key])
 
     def grab(self, t, boxes, keep=False):
@@ -1106,12 +1205,10 @@ class Slides(unittest.TestCase):
                 if why is None: n += 1; self.assertLessEqual(float(np.linalg.norm(tr.L[:, :, 4:] @ v + tr.L[:, :, 3] * f - tr.L[:, :, :4] @ x, axis=1).max()), facts['err_px'], (i, v, facts))
             self.assertGreaterEqual(n, 40)
 
-    def test_an_error_over_the_limit_is_not_exact(self):
-        """The same block, with a camera whose own spread is 1 px and then 4 px: the stated number holds both, and the second is over
-        what exact promises (EX_ERR_PX)."""
+    def test_the_cameras_own_spread_is_in_the_number(self):
+        """The same block, with a camera whose own spread is 0 px and then 1 px: the stated number holds both."""
         _, s = self.sample([0, 0, 0, *np.radians([0.1, -0.1, 0.1])]); e = [s['e']] * 3; j = lambda sd: cf.judge_block(e, self.tr.G, self.tr.near, self.tr.L, self.tr.sc, sd)
-        a, b, c = j(0.0), j(1.0), j(4.0); self.assertIsNone(a[0]); self.assertIsNone(b[0]); self.assertAlmostEqual(b[1]['err_px'], math.hypot(a[1]['err_px'], 2.0), delta=0.02)
-        self.assertIn('more than exact allows', c[0])
+        a, b = j(0.0), j(1.0); self.assertIsNone(a[0]); self.assertIsNone(b[0]); self.assertAlmostEqual(b[1]['err_px'], math.hypot(a[1]['err_px'], 2.0), delta=0.02)
 
     def test_a_ray_along_a_side_wall(self):
         """A high box that looks along a side wall from outside the court: what it shows is some metres behind the court at the most, not
