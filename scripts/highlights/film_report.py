@@ -39,7 +39,7 @@ import argparse, glob, json, math, os, shutil, subprocess, sys, time
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import court_find as cf
+import court_file, court_find as cf
 import hdr
 
 FFBIN = os.environ.get('FFBIN', '/opt/homebrew/opt/ffmpeg-full/bin')
@@ -407,8 +407,7 @@ def camera_from_court(doc):
     c = doc.get('camera')
     if isinstance(c, dict) and all(k in c for k in ('f', 'C', 'ypr')):
         size = tuple(c.get('size') or (1920, 1080)); s = W1 / size[0]
-        p = [c['f'] * s, *c['C'], *[math.radians(v) for v in c['ypr']], c.get('k1', 0.0)]
-        cam = cf.Camera(p, (W1, int(round(size[1] * s))))
+        cam = cf.camera_of(dict(c, f=c['f'] * s, size=(W1, int(round(size[1] * s)))))
         return cam, 'court.json camera'
     pts = []
     if all(k in doc for k in ('POST_L', 'POST_R', 'NET_FOOT_Y', 'FAR_L0', 'FAR_R0', 'FAR_TOP_Y')):
@@ -475,7 +474,7 @@ def run_court_finder(frames, out_dir, film=None):
     """The pipeline's court finder on our frames (in film order). Its report and court.json go to out_dir.
     film: the film's path for the exact camera at the film's own size (court_find.find_court_exact: a steady
     stretch, more features, a drift track). When the exact camera is not sure but the coarse court is, court.json is
-    the coarse court with an 'exact' note of why, and the calibration check says so (WARN), never silently."""
+    the coarse court ("accuracy": "coarse", a low confidence, an 'exact' note of why), and the calibration check says so (WARN), never silently."""
     if film is not None:
         rep = cf.find_court_exact(film, list(frames), os.path.join(out_dir, 'court-exact-work'), log=lambda m: log(m))
     else:
@@ -486,7 +485,7 @@ def run_court_finder(frames, out_dir, film=None):
     if rep.get('status') == 'ok':
         write_json(rep['court'], os.path.join(out_dir, 'court.json'))
     elif rep.get('reason') == 'exact_failed' and rep.get('coarse_court'):
-        doc = dict(rep['coarse_court'], exact=dict(status='failed', why=(rep.get('exact') or {}).get('why')))
+        doc = court_file.coarse(rep['coarse_court'], (rep.get('exact') or {}).get('why') or ['unknown'])
         write_json(doc, os.path.join(out_dir, 'court.json'))
     return rep, cam
 
@@ -497,7 +496,9 @@ def exact_verdict(finder=None, doc=None):
     error or a bootstrap spread over court_find's limits (the court would claim more than it has). WARN: the exact
     camera not sure (the coarse court is checked instead), or no drift track."""
     ex = (finder or {}).get('exact'); court = doc if doc is not None else ((finder or {}).get('court') or {})
-    if not ex and 'camera_4k' not in court and 'exact' not in court: return OK, [], None
+    if not ex and 'camera_4k' not in court and 'exact' not in court:
+        if court_file.accuracy(court) != court_file.COARSE: return OK, [], None
+        return OK, ['the court is coarse (the exact camera did not run): no ball height, speed or line call may stand on it'], dict(status='not_run')
     notes, verdict = [], OK
     worse = lambda v: max(verdict, v, key=RANK.get)
     ce = court.get('exact') or {}
@@ -506,11 +507,12 @@ def exact_verdict(finder=None, doc=None):
         verdict = worse(WARN)
         notes.append('the exact camera is not sure (' + '; '.join(why if isinstance(why, list) else [str(why)]) + '): the coarse court is checked instead')
         return verdict, notes, dict(status='failed', why=why)
-    summ = dict(status='ok', used=ce.get('used'), not_used=ce.get('not_used'))
+    summ = dict(status='ok', used=ce.get('used'), not_used=ce.get('not_used')); size = (court.get('camera_4k') or {}).get('size') or [3840, 2160]
     if ce.get('not_used'):
         notes.append('exact camera: court parts not used: ' + '; '.join(f'{k} ({v})' for k, v in sorted(ce['not_used'].items())))
     rms = ce.get('rms_px')
     if rms is not None:
+        rms = round(rms * 3840 / size[0], 3)         # the limits are of a 3840 px wide picture
         summ['held_in_rms_px_4k'] = rms
         if rms > cf.EX_MAX_RMS: verdict = STOP; notes.append(f'exact camera: held-in error {rms} px (limit {cf.EX_MAX_RMS})')
     unc = court.get('uncertainty')
@@ -521,10 +523,18 @@ def exact_verdict(finder=None, doc=None):
         summ['spread'] = {k: round(float(v), 5) for k, v in sd.items()}
         for k, lim in (('Z_m', cf.EX_SD['Z']), ('f_share', cf.EX_SD['f']), ('pitch_deg', cf.EX_SD['pitch'])):
             if sd[k] > lim: verdict = STOP; notes.append(f'exact camera: bootstrap spread of {k} {sd[k]:.4g} (limit {lim})')
+        for k, lim, what in (('lines_px', cf.EX_FLOOR_SD, 'the painted lines'), ('floor_px', cf.EX_COARSE_PX, 'the floor')):
+            v = (unc.get(k) or {}).get('sd_max')     # absent in files before the review of 23 December 2026
+            if v is None: continue
+            v = v * 3840 / size[0]; summ['spread'][k] = round(v, 2)
+            if v > lim: verdict = STOP; notes.append(f'exact camera: the spread of {what} {v:.1f} px at 4K (limit {lim})')
     if not court.get('drift'):
         verdict = worse(WARN); notes.append('exact camera: no drift track, so one camera stands for the whole film')
     else:
         summ['drift_blocks'] = len(court['drift']); summ['usable_s'] = court.get('usable_s')
+        if court.get('no_camera_s'):
+            summ['no_camera_s'] = court['no_camera_s']
+            notes.append('no camera at ' + '; '.join(f'{x:.0f} to {y:.0f} s ({w})' for x, y, w in court['no_camera_s']))
     return verdict, notes, summ
 
 
@@ -1405,7 +1415,7 @@ def run(a):
             doc = None
             if a.court:
                 try:
-                    doc = read_json(a.court); cam, how = camera_from_court(doc)
+                    doc = court_file.load_court(a.court); cam, how = camera_from_court(doc)
                 except (OSError, ValueError, KeyError, TypeError) as e:
                     cam, how = None, f'court.json cannot be read ({e})'
                 src = dict(court_json=os.path.abspath(a.court), camera_from=how)
@@ -1417,7 +1427,7 @@ def run(a):
                 if cam is None and finder.get('reason') == 'exact_failed' and finder.get('coarse_court'):
                     cam = camera_from_court(finder['coarse_court'])[0]
                 src = dict(court_finder=dict(status=finder.get('status'), reason=finder.get('reason'), detail=finder.get('detail'),
-                                             files=['court-find.json'] + (['court.json'] if finder.get('status') == 'ok' else [])))
+                                             files=['court-find.json'] + (['court.json'] if finder.get('status') == 'ok' or finder.get('coarse_court') else [])))
                 how = 'the court finder (court_find.py) on the background frames'
                 src['camera_from'] = how
             court_doc = doc if a.court else ((finder or {}).get('court') or (finder or {}).get('coarse_court'))
@@ -1426,6 +1436,8 @@ def run(a):
                 tc = cf.camera_at(court_doc, float(np.median(times)), (bg.shape[1], bg.shape[0]))
                 if tc is not None:
                     cam = tc; src['camera_at_s'] = round(float(np.median(times)), 1)
+                else:
+                    src['camera_at_s'] = None; src['camera_from'] += f'; the drift track has no camera at {np.median(times):.0f} s, so the reference camera is checked'
             if cam is None:
                 checks['calibration'] = dict(verdict=STOP, measured=src, notes=['no camera to check: ' + (how if a.court else f"the court finder found none ({finder.get('reason')})")])
             else:

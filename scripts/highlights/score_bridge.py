@@ -543,6 +543,43 @@ def _load_court_homography(match_dir):
     return None, None
 
 
+def _court_doc(match_dir):
+    """The film's court.json (`match_dir` or the parent variant's), read by `court_file`, or None."""
+    import court_file
+    parent_match = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(match_dir))), 'match')
+    doc = _read_json(os.path.join(match_dir, 'court.json')) or _read_json(os.path.join(parent_match, 'court.json'))
+    return court_file.load_court(doc) if isinstance(doc, dict) else None
+
+
+def _floor_at(match_dir):
+    """-> `(f, coarse)`: `f(u, v, t)` puts a picture pixel of film time `t` on the floor (metres) or gives None.
+
+    A court file with a drift track gives the camera of that time (None where the phone moved); every other court is
+    the one homography of `_load_court_homography`, as before. `(None, coarse)` without a court.
+    """
+    import court_file
+    import movement as mv
+    H, label = _load_court_homography(match_dir)
+    doc = _court_doc(match_dir)
+    coarse = doc is not None and court_file.accuracy(doc) == court_file.COARSE
+    if doc is None or not doc.get('drift'):
+        return ((lambda u, v, t: mv.project_point(H, u, v)) if H and len(H) == 3 else None), coarse
+    import ball_3d
+    flip = label == 'court.json'   # that fallback counts Y from the far glass
+    cams = {}
+
+    def floor(u, v, t):
+        key = round(float(t), 1)
+        if key not in cams:
+            try:
+                cams[key] = ball_3d.camera_from_court_json({'camera': court_file.camera_at(doc, key)})[0]
+            except court_file.NoCamera:
+                cams[key] = None
+        p = cams[key].intersect_z(u, v) if cams[key] is not None else None
+        return None if p is None else (p[0], mv.COURT_L_M - p[1] if flip else p[1])
+    return floor, coarse
+
+
 def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
     """Compute per-player active-rally net-zone %, distance, and peak burst speed from court homography + `tracks/c*.json`.
 
@@ -551,8 +588,8 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
     """
     import movement as mv
 
-    H, _ = _load_court_homography(match_dir)
-    if not H or len(H) != 3:
+    floor_at, coarse = _floor_at(match_dir)
+    if floor_at is None:
         return {}
     tracks_dir = os.path.join(match_dir, 'tracks')
     if not os.path.isdir(tracks_dir):
@@ -582,7 +619,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
                 # Bottom-center of bounding box = player's feet on the court floor (1920x1080 track coords).
                 u = 0.5 * (float(bx[0]) + float(bx[2]))
                 v = float(bx[3])
-                proj = mv.project_point(H, u, v)
+                proj = floor_at(u, v, t0 + float(fr) / fps)
                 if proj is None:
                     continue
                 xm, ym = proj
@@ -602,6 +639,8 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
             continue
         st['name'] = name
         st['team'] = int(team_map[pid]) if pid in team_map else None
+        if coarse:
+            st['court_accuracy'] = 'coarse'
         out[name] = st
     return out
 
@@ -663,8 +702,8 @@ def _compute_hardest_shot(match_dir, match_doc=None):
     except ImportError:
         return None
 
-    H, _ = _load_court_homography(match_dir)
-    if not H or len(H) != 3:
+    floor_at, coarse = _floor_at(match_dir)
+    if floor_at is None or coarse:   # a speed needs the exact court
         return None
     ball_dir = os.path.join(match_dir, 'ball')
     tracks_dir = os.path.join(match_dir, 'tracks')
@@ -693,6 +732,7 @@ def _compute_hardest_shot(match_dir, match_doc=None):
             if isinstance(fl, str):
                 fl = json.loads(fl)
             bfps = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else 60.0
+            bt0 = float(d['t0']) if 't0' in d else 0.0
         except Exception:
             continue
 
@@ -728,9 +768,12 @@ def _compute_hardest_shot(match_dir, match_doc=None):
                 if v < 480.0:   # skip high aerial lobs / smashes where floor-plane parallax inflates speed
                     break
                 try:
-                    xm, ym = mv.project_point(H, u, v)
+                    proj = floor_at(u, v, bt0 + float(p[0]) / bfps)
                 except ValueError:
                     break
+                if proj is None:
+                    break
+                xm, ym = proj
                 if not (-0.5 <= xm <= mv.COURT_W_M + 0.5 and 0.5 <= ym <= mv.COURT_L_M + 0.5):
                     break
                 win.append((dt, xm, ym, u, v, float(p[0])))
@@ -2289,7 +2332,8 @@ def select_v8f_replays(
     court_f = os.path.join(os.path.dirname(os.path.abspath(match_dir)), 'court.json')
     if os.path.isfile(court_f):
         try:
-            net_y = float(json.load(open(court_f)).get('NET_FOOT_Y', net_y))
+            import court_file
+            net_y = float(court_file.load_court(court_f).get('NET_FOOT_Y', net_y))
         except Exception:
             pass
 

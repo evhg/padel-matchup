@@ -298,6 +298,26 @@ class ExactVerdict(unittest.TestCase):
     def test_no_drift_warns(self):
         v, notes, _ = fr.exact_verdict(doc=self.court(drift=False)); self.assertEqual(v, fr.WARN)
 
+    def test_the_fallback_court_is_marked_coarse(self):
+        """Review 1, blocker 1: the exact camera is not sure and the coarse court is written: court.json says coarse, has
+        no high confidence and keeps the reason; the check says WARN with the finder's report and with the file alone."""
+        coarse = dict(cf.court_fields(cf.Camera(TRUE_CAM)), confidence=0.71)
+        rep = dict(status='not_sure', reason='exact_failed', coarse_court=coarse, exact=dict(status='failed', why=['net_top: off as a whole']))
+        with tempfile.TemporaryDirectory() as out:
+            real = cf.find_court_exact; cf.find_court_exact = lambda *a, **k: dict(rep)
+            try: fr.run_court_finder([], out, 'film.mov')
+            finally: cf.find_court_exact = real
+            with open(os.path.join(out, 'court.json')) as fh: doc = json.load(fh)
+        self.assertEqual(doc['accuracy'], 'coarse'); self.assertLessEqual(doc['confidence'], 0.3); self.assertGreaterEqual(doc['accuracy_px'], 20)
+        with self.assertRaises(cf.CoarseCourt) as e: cf.load_camera(doc, need_exact=True)
+        self.assertIn('net_top', str(e.exception)); self.assertEqual(fr.exact_verdict(doc=doc)[0], fr.WARN)
+
+    def test_line_spread_over_the_limit_stops(self):
+        c = self.court(); c['uncertainty']['lines_px'] = dict(sd_max=1.4); c['uncertainty']['floor_px'] = dict(sd_max=20.0)
+        self.assertEqual(fr.exact_verdict(doc=c)[0], fr.OK)
+        c['camera_4k']['size'] = [1920, 1080]                     # the same px in a picture of half the size are twice as much
+        v, notes, _ = fr.exact_verdict(doc=c); self.assertEqual(v, fr.STOP, notes)
+
     def test_failed_exact_camera_is_said(self):
         finder = dict(status='not_sure', reason='exact_failed', exact=dict(status='failed', why=['features not found: a far corner']))
         v, notes, s = fr.exact_verdict(finder)

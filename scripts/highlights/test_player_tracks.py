@@ -450,5 +450,47 @@ class Empty(unittest.TestCase):
         self.assertIn('player 4', str(c.exception.code))
 
 
+class CourtOfTheTime(unittest.TestCase):
+    """The court file (court_file.py): the place of a player comes from the camera of that film time."""
+
+    def drift(self):
+        zero = [0.0, 0.0, 0.0]
+        return dict({'H': CAM.H().tolist(), 'camera': {'f': 853.2, 'C': [5.0, 0.0, 1.75], 'ypr': list(YPR), 'k1': 0.0, 'size': [1920, 1080]}},
+                    accuracy='exact', usable_s=[0.0, 200.0],
+                    drift=[dict(t0=0.0, t1=99.9, t=50.0, ypr_delta=zero, n=9, piece=0), dict(t0=100.6, t1=200.0, t=150.0, ypr_delta=[0.5, -0.3, 0.4], n=9, piece=1)])
+
+    def test_the_place_of_a_film_time(self):
+        """A player at (3, 15) after a knock at 100 s: the court of that time gives the place; the first camera is off
+        by more than 0.3 m. In the knock and past the track there is no court."""
+        c = P.Court(self.drift()); turned = Camera(np.r_[CAM.p[:4], CAM.p[4:7] + np.radians([0.5, -0.3, 0.4]), 0.0], CAM.size)
+        uv = turned.project([(3.0, 15.0, 0.0)])[0] * 2
+        self.assertLess(np.abs(c.at(150.0).floor(uv)[0] - (3.0, 15.0)).max(), 0.02)
+        self.assertGreater(np.abs(c.at(50.0).floor(uv)[0] - (3.0, 15.0)).max(), 0.3)
+        self.assertIsNone(c.at(100.2)); self.assertIsNone(c.at(201.0))
+
+    def test_run_places_nobody_without_a_camera(self):
+        """`run` over the knock: the frames inside it have no person, and the file says which."""
+        d = tempfile.mkdtemp(); w = lambda n, x: (json.dump(x, open(os.path.join(d, n), 'w')), os.path.join(d, n))[1]
+        a = types.SimpleNamespace(clip='c.mp4', court=self.drift(), gallery=w('g.json', {'protos': PROTOS}), index=0, reuse=False, dets=None, out=os.path.join(d, 'o.json'),
+                                  players=w('p.json', {'players': [{'n': n, 'team': t, 'name': str(n)} for n, t in ((1, 'b'), (2, 'b'), (3, 'a'), (4, 'a'))]}),
+                                  clips=w('c.json', [{'serve_t': 101.0, 'dead_t': 103.0}]))
+        seen = []
+        eyes = types.SimpleNamespace(near=lambda img, court: (seen.append(court), [])[1], far=lambda img, court: [])
+        with unittest.mock.patch.multiple(P, count_frames=lambda c: 60, read=lambda *x: iter(range(30)), Eyes=lambda: eyes, mem_ok=lambda: None):
+            P.run(a)
+        o = json.load(open(a.out)); blind = o['no_camera_frames']
+        self.assertEqual(len(seen) + len(blind), 30); self.assertNotIn(None, seen); self.assertEqual(o['court_accuracy'], 'exact')
+        t = [f['film_t'] for f in o['frames'] if f['n'] in blind]; self.assertGreater(min(t), 99.8); self.assertLess(max(t), 100.7)
+
+    def test_an_old_file_is_as_before(self):
+        """The court.json of IMG_7826 of 20 December 2026, and the numbers that commit 7112d17 made of it."""
+        old = {'H': [[29270.47831947, 33365.53581393, -146099.09453499], [140.74560197, 18835.88501649, 50848.50359984], [-0.22372929, 34.55804352, 1.0]],
+               'camera': {'f': 853.2, 'C': [4.972, -0.006, 1.75], 'ypr': [-0.372, -0.337, 0.51], 'k1': -0.00031, 'size': [1920, 1080]}, 'confidence': 0.71}
+        c = P.Court(old); self.assertIs(c.at(99999.0), c); self.assertIsNone(c.accuracy)
+        same = lambda got, want: self.assertLess(np.abs(np.asarray(got) - want).max(), 1e-9)       # the last bits belong to the machine
+        same(c.floor([[1920, 1384], [900, 1500]]), [[4.92212021613146, 10.163146802255392], [0.6813347631935237, 7.103095770478713]])
+        same(c.net_y(1500.0), 1231.1014252318205); same(c.at_height([1700, 1400], 0.48), [4.0427027811018235, 6.943661964442676])
+
+
 if __name__ == '__main__':
     unittest.main()

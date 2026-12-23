@@ -793,6 +793,48 @@ else:
     import inspect as _insp_sb
     check('prefer_ball3d' in _insp_sb.signature(sb.extend_active_tail_from_ball).parameters, 'extend_active_tail_from_ball must accept prefer_ball3d')
     check('prefer_ball3d' in _insp_sb.signature(sb.trim_dead_tail_from_ball_and_tracks).parameters, 'trim_dead_tail_from_ball_and_tracks must accept prefer_ball3d')
+# 26. The court file (court_file.py): a player's place comes from the camera of that film time; no place where the phone
+#     moved; a coarse court marks the numbers and gives no speed; an old file is the one homography, as before.
+import court_file as _cf26
+_c26 = {'f': 853.2, 'C': [5.0, 0.0, 1.75], 'ypr': [-0.4, -0.3, 0.5], 'k1': 0.0, 'size': [1920, 1080]}
+_blk26 = lambda a, b, d, n: {'t0': a, 't1': b, 't': (a + b) / 2.0, 'ypr_delta': d, 'n': 9, 'piece': n}
+_drift26 = {'accuracy': 'exact', 'camera': _c26, 'usable_s': [0.0, 200.0],
+            'drift': [_blk26(0.0, 99.0, [0.0, 0.0, 0.0], 0), _blk26(101.0, 200.0, [0.5, -0.3, 0.4], 1)]}
+with tempfile.TemporaryDirectory() as td26:
+    import ball_3d as _b26
+    _w26 = lambda n, x: json.dump(x, open(os.path.join(td26, n), 'w'))
+    _late = _b26.camera_from_court_json({'camera': dict(_c26, ypr=[0.1, -0.6, 0.9])})[0]
+    _uv26 = _late.project((3.0, 15.0, 0.0))
+    _H26 = [[0.005, 0.0, 0.0], [0.0, 0.02, 0.0], [0.0, 0.0, 1.0]]
+    _w26('court-H.json', {'H_img_to_court': _H26})
+    _w26('court.json', _drift26)
+    _f26, _coarse26 = sb._floor_at(td26)
+    _p26 = _f26(_uv26[0], _uv26[1], 150.0)
+    check(abs(_p26[0] - 3.0) < 1e-3 and abs(_p26[1] - 15.0) < 1e-3 and not _coarse26, f'the camera of 150 s: {_p26}')
+    check(abs(_f26(_uv26[0], _uv26[1], 50.0)[1] - 15.0) > 0.3, 'the camera of 50 s is another one')
+    check(_f26(_uv26[0], _uv26[1], 100.0) is None and _f26(_uv26[0], _uv26[1], 201.0) is None, 'no camera at the knock and past usable_s')
+    # a player who stands still while the phone is knocked has not moved
+    _cam0 = _b26.camera_from_court_json({'camera': _c26})[0]
+    _box = lambda c: (lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]])(c.project((3.0, 15.0, 0.0)))
+    os.makedirs(os.path.join(td26, 'tracks'))
+    _w26('tracks/c1.json', {'t0': 85.0, 'fps': 10.0, 'players': {'1': {'f': list(range(300)), 'box': [_box(_cam0 if k < 150 else _late) for k in range(300)]}}})
+    _md26 = {'names': {'1': 'Ana'}, 'team': {'1': 0}}
+    _st = sb._compute_track_movement_stats(td26, _md26)
+    check(not _st or _st['Ana']['distance_m'] < 0.5, f'no metres from a knock: {_st}')
+    # an old file: exactly the homography, with or without the time
+    import movement as _mv26
+    _w26('court.json', {'camera': _c26, 'confidence': 0.7})
+    _f26, _coarse26 = sb._floor_at(td26)
+    check(_f26(900.0, 700.0, 12345.0) == _mv26.project_point(_H26, 900.0, 700.0) and not _coarse26, 'an old file is as before')
+    _run = {'t0': 0.0, 'fps': 10.0, 'players': {'1': {'f': list(range(300)), 'box': [[380.0 + 3 * k, 300.0, 420.0 + 3 * k, 600.0] for k in range(300)]}}}
+    _w26('tracks/c1.json', _run)
+    _old = sb._compute_track_movement_stats(td26, _md26)
+    check(_old['Ana']['within_honesty_gate'] and 'court_accuracy' not in _old['Ana'], _old)
+    _w26('court.json', _cf26.coarse({'camera': _c26, 'confidence': 0.7}))
+    _rough = sb._compute_track_movement_stats(td26, _md26)
+    check(_rough == {'Ana': dict(_old['Ana'], court_accuracy='coarse')}, _rough)
+    check(sb._compute_hardest_shot(td26, _md26) is None, 'a coarse court gives no speed')
+
 
 print('ok', CHECKS, 'checks')
 

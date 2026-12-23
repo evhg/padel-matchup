@@ -1601,7 +1601,7 @@ def check_fireball_3d_track(
     import ball_3d
     ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
     sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
-    cam = ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
+    cam = ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz, k2=float(cam_d.get('k2') or 0.0))
 
     # 1. Exact seam continuity, canopy ceiling, sim_confident speed cap, and obs_uv integrity checks
     max_seam = 0.0
@@ -2032,7 +2032,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     score_doc = json.load(open(score_path)) if os.path.isfile(score_path) else None
     st_path = os.path.join(match_dir, 'stretches.json')
     stretches = json.load(open(st_path)).get('stretches') or [] if os.path.isfile(st_path) else []
-    court = json.load(open(court_path)) if os.path.isfile(court_path) else {}
+    import court_file
+    court = court_file.load_court(court_path) if os.path.isfile(court_path) else {}
     team_of = {int(k): int(v) for k, v in (mt.get('team') or {}).items()}
     score_rows = _match_score_rows(pts_doc, score_doc, work_dir, match_dir)
     serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)

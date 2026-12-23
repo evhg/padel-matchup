@@ -55,7 +55,8 @@ if not os.environ.get('HL_HOME'):   # people.py finds its models under HL_HOME/m
     for d in sorted(glob.glob(os.path.expanduser('~/kicksmash-local/*/models/yolox_s.onnx')) + glob.glob(os.path.expanduser('~/kicksmash-local/*/*/models/yolox_s.onnx'))):
         os.environ['HL_HOME'] = os.path.dirname(os.path.dirname(d)); break
 from det import nms, detect                      # noqa: E402
-from court_find import Camera                    # noqa: E402
+from court_find import camera_of                 # noqa: E402
+import court_file                                # noqa: E402
 
 FF = '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg'  # has zscale (the HDR film); the clips are SDR and need no more
 W4, H4 = 3840, 2160
@@ -96,14 +97,24 @@ PAIRS = ((1, 2), (3, 4))
 # ---------- geometry ----------
 
 class Court:
-    """court.json of court_find.py: H (court metres -> pixels of size) and the camera."""
+    """court.json of court_find.py: H (court metres -> pixels of size) and the camera. at(t): the court of one film
+    time, for a file with a drift track; a file without one is one court for the whole film."""
     def __init__(self, src):
-        d = json.load(open(src)) if isinstance(src, str) else src
+        d = court_file.load_court(src); self.doc = d; self.accuracy = court_file.accuracy(d); self._at = {}
         self.Hm = np.array(d['H'], float); self.Hi = np.linalg.inv(self.Hm)
         c = d['camera']; size = tuple(c.get('size', (1920, 1080)))
-        self.cam = Camera([c['f'], *c['C'], *np.radians(c['ypr']), c.get('k1', 0.0)], size=size)
+        self.cam = camera_of(dict(c, size=size))
         self.k = W4 / size[0]
         xs = np.linspace(-2, 12, 29); self._net = self.to_px(np.c_[xs, np.full(29, 10.0)], NET_Z)
+
+    def at(self, t):
+        """The court of film time t (None: the phone moved there, so no place on the court is known)."""
+        if not self.doc.get('drift'): return self
+        t = round(float(t), 1)          # a phone creeps under 0.01 px in 0.1 s
+        if t not in self._at:
+            try: self._at[t] = Court(court_file.load_court(self.doc, t))
+            except court_file.NoCamera: self._at[t] = None
+        return self._at[t]
 
     def net_y(self, x):
         """4K row of the top of the net at picture column x."""
@@ -123,7 +134,7 @@ class Court:
         c = self.cam; m = np.asarray(uv, float) / self.k
         n = (m - c.c) / c.f
         for _ in range(3):   # undo the barrel term
-            den = 1 + c.k1 * (n ** 2).sum()
+            r2 = (n ** 2).sum(); den = 1 + c.k1 * r2 + c.k2 * r2 * r2
             if not np.isfinite(den) or abs(den) < 1e-6: return None
             n = ((m - c.c) / c.f) / den
         d = c.R.T @ np.array([n[0], n[1], 1.0])
@@ -710,17 +721,19 @@ def run(a):
     clips = json.load(open(a.clips)); c = clips[a.index]; off = c['serve_t'] - 2.0
     fps_in = 30000 / 1001; n_out = (n_in + STEP - 1) // STEP
     near, far = [], []; first = {}
+    at = lambda k: court.at(k * STEP / fps_in + off)      # the court of output frame k; None: nobody can be placed
+    if court.accuracy == court_file.COARSE: print(f'{a.court}: the court is coarse; the places are rough', file=sys.stderr)
     if a.reuse and os.path.exists(a.dets):   # the detections of an earlier run (to name again without detecting)
         D = json.load(open(a.dets)); first = D.get('run', {})
-        near, far = ([[r for r in (again(d, court) for d in f) if r and r['end'] == e] for f in D[e]] for e in ('near', 'far'))
+        near, far = ([[r for r in (again(d, ct) for d in f if ct) if r and r['end'] == e] for f, ct in ((f, at(k)) for k, f in enumerate(D[e]))] for e in ('near', 'far'))
     else:
         eyes = Eyes(); mem_ok()
         for img in read(a.clip, f'{every(STEP)},scale=1920:1080:flags=area', (1920, 1080)):
-            near.append(eyes.near(img, court))
+            ct = at(len(near)); near.append(eyes.near(img, ct) if ct else [])
         mem_ok()
         x, y, w, h = FAR_WIN
         for img in read(a.clip, f'{every(STEP)},crop={w}:{h}:{x}:{y}', (w, h)):
-            far.append(eyes.far(img, court))
+            ct = at(len(far)); far.append(eyes.far(img, ct) if ct else [])
     n_out = min(n_out, len(near), len(far)); near, far = near[:n_out], far[:n_out]
     if n_out == 0: sys.exit(f'{a.clip}: ffmpeg gave no frames')
     t_detect = time.time() - t0
@@ -752,6 +765,10 @@ def run(a):
            'max_rss_mb': {'self': round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2 ** 20), 'ffmpeg': round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2 ** 20)},
            'detection_run': first or None,   # with --reuse: the time and memory of the run that detected
            'frames': []}
+    if court.accuracy: out['court_accuracy'] = court.accuracy
+    if court.doc.get('drift'):
+        blind = [k * STEP for k in range(n_out) if at(k) is None]
+        if blind: out['no_camera_frames'] = blind; print(f'{a.clip}: no camera at {len(blind)} of {n_out} frames (the phone moved)', file=sys.stderr)
     for k in range(n_out):
         n = k * STEP
         out['frames'].append({'n': n, 't': round(n / fps_in, 3), 'film_t': round(n / fps_in + off, 3),
@@ -775,13 +792,15 @@ def gallery(a):
                          capture_output=True, text=True).stdout.strip().strip(',')
     x, y, w, h = FAR_WIN; items = []
     for t in ts:
+        ct = court.at(t)
+        if ct is None: continue
         mem_ok()
         fn, ff = f'{a.dir}/n-{t:.0f}.png', f'{a.dir}/f-{t:.0f}.png'
         subprocess.run([FF, '-v', 'error', '-nostdin', '-y', '-hwaccel', 'videotoolbox', '-ss', f'{t:.3f}', '-i', a.film, '-frames:v', '1',
                         '-filter_complex', f'[0:v]{hdr.vf(trc)},split=2[a][b];[a]scale=1920:1080:flags=area[n];[b]crop={w}:{h}:{x}:{y}[f]',
                         '-map', '[n]', '-frames:v', '1', fn, '-map', '[f]', '-frames:v', '1', ff], check=True)
         nimg, fimg = cv2.imread(fn), cv2.imread(ff)
-        for r in eyes.near(nimg, court) + eyes.far(fimg, court):
+        for r in eyes.near(nimg, ct) + eyes.far(fimg, ct):
             r['t'] = float(t); r['id'] = len(items); items.append(r)
     with open(f'{a.dir}/items.json', 'w') as fh: json.dump(items, fh, allow_nan=False)
     sheets(a.dir, items)

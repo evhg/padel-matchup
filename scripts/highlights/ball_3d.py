@@ -116,11 +116,12 @@ def _rot_matrix(yaw, pitch, roll):
 class Camera3D:
     """Calibrated pinhole + radial distortion camera in `court_find.py`'s world frame."""
 
-    def __init__(self, f, C, ypr_rad, k1=0.0, size=(W0, H0)):
+    def __init__(self, f, C, ypr_rad, k1=0.0, size=(W0, H0), k2=0.0):
         self.f = float(f)
         self.C = (float(C[0]), float(C[1]), float(C[2]))
         self.ypr = (float(ypr_rad[0]), float(ypr_rad[1]), float(ypr_rad[2]))
         self.k1 = float(k1)
+        self.k2 = float(k2)
         self.size = (float(size[0]), float(size[1]))
         self.cx = self.size[0] * 0.5
         self.cy = self.size[1] * 0.5
@@ -146,22 +147,22 @@ class Camera3D:
         r2 = nx * nx + ny * ny
         if r2 > 3.5:
             return None
-        d = 1.0 + self.k1 * r2
+        d = 1.0 + self.k1 * r2 + self.k2 * r2 * r2
         return (self.f * nx * d + self.cx, self.f * ny * d + self.cy)
 
     def undistort_norm(self, u, v):
         """1080p pixel (u, v) -> undistorted normalized camera coordinates (nx, ny)."""
         xd = (float(u) - self.cx) / self.f
         yd = (float(v) - self.cy) / self.f
-        if abs(self.k1) < 1e-9:
+        if abs(self.k1) < 1e-9 and self.k2 == 0.0:
             return (xd, yd)
         rd = math.hypot(xd, yd)
         if rd < 1e-9:
             return (0.0, 0.0)
         r = rd
         for _ in range(6):
-            f_val = r * (1.0 + self.k1 * r * r) - rd
-            df = 1.0 + 3.0 * self.k1 * r * r
+            f_val = r * (1.0 + self.k1 * r * r + self.k2 * r ** 4) - rd
+            df = 1.0 + 3.0 * self.k1 * r * r + 5.0 * self.k2 * r ** 4
             if abs(df) < 1e-9:
                 break
             step = f_val / df
@@ -194,6 +195,7 @@ class Camera3D:
             'C': [round(v, 4) for v in self.C],
             'ypr': [round(math.degrees(v), 4) for v in self.ypr],
             'k1': round(self.k1, 6),
+            **({'k2': round(self.k2, 7)} if self.k2 else {}),
             'size': [int(round(self.size[0])), int(round(self.size[1]))],
         }
 
@@ -215,7 +217,7 @@ def camera_from_court_json(court_doc):
         ypr_deg = cam_d['ypr']
         ypr_rad = [math.radians(float(a)) for a in ypr_deg]
         sz = cam_d.get('size') or [W0, H0]
-        cam = Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
+        cam = Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz, k2=float(cam_d.get('k2') or 0.0))
         return cam, 'court.json:camera', 0.0
 
     need = ('FAR_L0', 'FAR_R0', 'FAR_TOP_Y', 'POST_L', 'POST_R', 'NET_FOOT_Y')
@@ -3604,13 +3606,28 @@ def _expand_track_frames(tr_doc):
     return out
 
 
-def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
+def _write_summary(out_dir, summary):
+    os.makedirs(out_dir, exist_ok=True)
+    sum_path = os.path.join(out_dir, 'summary.json')
+    tmp_s = sum_path + '.tmp'
+    with open(tmp_s, 'w') as fh:
+        json.dump(summary, fh, indent=2)
+    os.replace(tmp_s, sum_path)
+    return summary
+
+
+def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
     """Run 3D physics trajectory solving on every selected reel clip and write `match/ball3d/`.
 
     Reads `court.json`, `match/ball4k/cN.npz` (falling back to `match/ball/cN.npz`), and
     `match/tracks/cN.json`. Writes `match/ball3d/cN.json`, `match/ball3d/cN.npz`, and
     `match/ball3d/summary.json`. Returns summary dict.
+
+    The court is read by `court_file`: a coarse court gives no 3D ball (`need_exact`; heights and speeds stand on
+    the camera), and a court with a drift track gives each clip the camera of its own time. A clip where the court
+    has no camera (the phone moved) is left out, with the reason in `no_camera`.
     """
+    import court_file
     import numpy as np
     import tallfollow as tf
 
@@ -3618,14 +3635,21 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
     court_doc = None
     for cf in (os.path.join(match_dir, 'court.json'), os.path.join(work_dir, 'court.json')):
         if os.path.isfile(cf):
-            with open(cf) as fh:
-                court_doc = json.load(fh)
+            court_doc = court_file.load_court(cf)
             break
+    out_dir = os.path.join(match_dir, 'ball3d')
     cam, cam_src, cam_rms = camera_from_court_json(court_doc)
     if cam is None:
         return {'ok': False, 'reason': 'no_calibrated_court', 'clips': {}}
+    try:
+        court_file.need(court_doc, need_exact)
+    except court_file.CoarseCourt as exc:
+        print(f'ball_3d: no 3D ball: {exc}', flush=True)
+        no = {'ok': False, 'reason': 'coarse_court', 'detail': str(exc), 'clips': {}}
+        # an earlier summary stands on a camera that is not accepted now: no speed may come from it
+        return _write_summary(out_dir, no) if os.path.isfile(os.path.join(out_dir, 'summary.json')) else no
+    drift, no_camera = bool(court_doc.get('drift')), {}
 
-    out_dir = os.path.join(match_dir, 'ball3d')
     os.makedirs(out_dir, exist_ok=True)
     clips_rep = {}
     all_shots = []
@@ -3656,9 +3680,20 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         cid = str(p['id'])
         out_json = os.path.join(out_dir, f'{cid}.json')
         out_npz = os.path.join(out_dir, f'{cid}.npz')
+        if drift:   # the camera of this clip's own time; the clock of the points is the clock of the film
+            t_a = float(p['serve_t'])
+            t_b = max(t_a, *(float(p[k]) for k in ('last_t', 'dead_t', 'end') if p.get(k) is not None))
+            try:
+                cam = camera_from_court_json({'camera': court_file.camera_at(court_doc, t_a, t_b)})[0]
+            except court_file.NoCamera as exc:
+                no_camera[cid] = str(exc)
+                print(f'ball_3d: {cid}: {exc}', flush=True)
+                continue
         if not force and os.path.isfile(out_json) and os.path.isfile(out_npz):
             try:
                 cached = json.load(open(out_json))
+                if drift and cached.get('camera') != cam.to_dict():
+                    raise ValueError('solved with another camera')
                 if int(cached.get('sim_version') or 0) >= SIM_VERSION and isinstance(cached.get('continuous_arcs'), list):
                     clips_rep[cid] = cached.get('metrics') or {}
                     all_shots.extend(cached.get('shots') or [])
@@ -3779,14 +3814,11 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False):
         'ok': True,
         'camera_source': cam_src,
         'camera_rms_px': cam_rms,
-        'camera': cam.to_dict(),
+        'camera': camera_from_court_json(court_doc)[0].to_dict(),
         'clips': clips_rep,
         'shots': all_shots,
         'fastest_shot': max(all_shots, key=lambda s: float(s['speed_kmh'])) if all_shots else None,
     }
-    sum_path = os.path.join(out_dir, 'summary.json')
-    tmp_s = sum_path + '.tmp'
-    with open(tmp_s, 'w') as fh:
-        json.dump(summary, fh, indent=2)
-    os.replace(tmp_s, sum_path)
-    return summary
+    if drift:
+        summary['no_camera'] = no_camera
+    return _write_summary(out_dir, summary)

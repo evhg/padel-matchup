@@ -41,6 +41,7 @@ if HERE not in sys.path:
 
 import ball_4k
 import ball_clean
+import court_file
 
 W_DESIGN, H_DESIGN = 1920.0, 1080.0
 TN_W, TN_H = 640, 360
@@ -1492,7 +1493,7 @@ def ensure_tracknet_for_points(
     work_dir = os.path.abspath(work_dir)
     match_dir = os.path.join(work_dir, 'match')
     court_f = os.path.join(work_dir, 'court.json')
-    court = json.load(open(court_f)) if os.path.isfile(court_f) else {}
+    court = court_file.load_court(court_f) if os.path.isfile(court_f) else {}
     code_mtime = max(
         os.path.getmtime(os.path.abspath(__file__)),
         os.path.getmtime(os.path.abspath(ball_4k.__file__)),

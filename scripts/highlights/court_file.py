@@ -1,0 +1,110 @@
+"""The one way to read a court.json: every file of this folder that needs the court of a film reads it here.
+
+court.json is written by court_find.py (or by hand, or by an older court_find.py). It can say:
+  accuracy     "exact"   the camera measured at the film's own size, with its stated spread ("uncertainty");
+               "coarse"  the court of a 1920 px median: good enough to say which half a player stands in, 20 to 45 px
+                         (at 4K) off at the near floor. No ball height, no line call and no speed may stand on it;
+               absent    an older file or one drawn by hand: it is read as it always was.
+  accuracy_px  the error beside it, in px of a 3840 px wide picture: exact: one standard deviation of the painted
+               lines' place at the worst supported point; coarse: how far off the floor may be (COARSE_PX).
+  drift        the turns of the phone during the film. Such a court has a camera for a film time, and none before,
+               after or between the parts of the track (a phone that was knocked or slid).
+A file without `accuracy` and `drift` comes back exactly as it is, whatever is asked.
+
+load_court(path or doc, t, need_exact)   the court.json, for film time t: its fields, H and camera are those of t
+camera_at(doc, t, t1)                    only the camera (a dict: f, C, ypr, k1(, k2), size), standard library only
+Both raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
+court_find.load_camera() gives the same camera as a court_find.Camera. Tests: test_court_find.py (Readers)."""
+import json, os
+
+EXACT, COARSE = 'exact', 'coarse'
+COARSE_PX = 40.0           # px at 4K: what a coarse court may be off on the floor (20 to 45 px at the near floor on three films)
+COARSE_CONFIDENCE = 0.3    # the confidence of a coarse court at the most. No file of this folder calls a value under 0.5 good
+
+
+class CourtError(ValueError):
+    """This court file cannot give what was asked."""
+
+
+class CoarseCourt(CourtError):
+    """The court is coarse and the reader needs the exact camera."""
+
+
+class NoCamera(CourtError):
+    """The court file has no camera at this film time."""
+
+
+def read(src):
+    if src is None or isinstance(src, dict): return src
+    with open(os.fspath(src)) as fh: return json.load(fh)
+
+
+def accuracy(doc):
+    """'exact', 'coarse' or None (an older file, a court drawn by hand)."""
+    a = doc.get('accuracy')
+    if a is not None: return EXACT if a == EXACT else COARSE            # a word nobody knows is not exact
+    e = doc.get('exact')
+    return COARSE if isinstance(e, dict) and e.get('status') == 'failed' else None
+
+
+def coarse(doc, why=None):
+    """The same court marked coarse (a copy): the error stated, the confidence never high."""
+    out = dict(doc, accuracy=COARSE, accuracy_px=COARSE_PX)
+    out['confidence'] = min(COARSE_CONFIDENCE, float(doc.get('confidence') or 0.0))
+    if why is not None: out['exact'] = dict(status='failed', why=why)
+    return out
+
+
+def need(doc, need_exact=True):
+    if need_exact and accuracy(doc) == COARSE:
+        why = (doc.get('exact') or {}).get('why'); why = '; '.join(why) if isinstance(why, list) else why
+        raise CoarseCourt(f"the court is coarse (up to {doc.get('accuracy_px', COARSE_PX)} px off at 4K), not exact" + (f': {why}' if why else ''))
+
+
+def _pieces(drift):
+    return [[b for b in drift if b.get('piece', 0) == p] for p in sorted({b.get('piece', 0) for b in drift})]
+
+
+def turn_at(drift, t):
+    """The drift turn (degrees) at film time t: linear between the blocks' times (and to the turn measured at the
+    ends of a piece), never from one piece to another. None where the camera is not known: outside the blocks and
+    between two pieces (a knock, a slide). Blocks without a piece (files of 23 December 2026) are one piece."""
+    if not drift: return [0.0, 0.0, 0.0]
+    for B in _pieces(drift):
+        if not B[0]['t0'] <= t <= B[-1]['t1']: continue
+        A = [(b['t'], b['ypr_delta']) for b in B]
+        if 'ypr_t0' in B[0] and B[0]['t0'] < A[0][0]: A.insert(0, (B[0]['t0'], B[0]['ypr_t0']))
+        if 'ypr_t1' in B[-1] and B[-1]['t1'] > A[-1][0]: A.append((B[-1]['t1'], B[-1]['ypr_t1']))
+        if t <= A[0][0]: return [float(v) for v in A[0][1]]
+        for (ta, a), (tb, b) in zip(A[:-1], A[1:]):
+            if t <= tb: w = (t - ta) / (tb - ta); return [float(u + w * (v - u)) for u, v in zip(a, b)]
+        return [float(v) for v in A[-1][1]]
+    return None
+
+
+def camera_at(doc, t=None, t1=None):
+    """The camera of the film time t (a dict as doc['camera'], with its size). t1: the camera must hold from t to t1
+    (one piece of the track; the turn is that of the middle). Without a drift track, or with t None: doc['camera']."""
+    c = doc.get('camera')
+    if not c: raise NoCamera('the court file has no camera')
+    if t is None or not doc.get('drift'): return c
+    a, b = float(t), float(t if t1 is None else t1)
+    if not any(B[0]['t0'] <= a and b <= B[-1]['t1'] for B in _pieces(doc['drift'])):
+        u = doc.get('usable_s')
+        raise NoCamera(f'no camera at film time {a:.1f}' + (f' to {b:.1f}' if b > a else '') + ' s: the phone moved there or was not measured'
+                       + (f' (usable {u[0]:.0f} to {u[1]:.0f} s)' if u else ''))
+    d = turn_at(doc['drift'], (a + b) / 2); big = doc.get('camera_4k') or c; size = c.get('size') or [1920, 1080]
+    k = size[0] / float((big.get('size') or size)[0])
+    return dict(big, f=big['f'] * k, ypr=[v + x for v, x in zip(big['ypr'], d)], size=list(size))
+
+
+def load_court(src, t=None, need_exact=False):
+    """court.json (a path or the doc). t: the film time; then the pixel fields, H and the camera are those of t, for a
+    reader that knows no drift. need_exact: a coarse court raises CoarseCourt."""
+    doc = read(src)
+    if not isinstance(doc, dict): return doc
+    need(doc, need_exact)
+    if t is None or not doc.get('drift'): return doc
+    camera_at(doc, t)                  # NoCamera, with the reason
+    import court_find
+    return court_find.court_at(doc, t)

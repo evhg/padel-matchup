@@ -44,6 +44,7 @@ img = (
     .add_local_file(f'{HL_LOCAL}/pass1_extract.py', '/root/hl/pass1_extract.py')
     .add_local_file(f'{HL_LOCAL}/ball_clean.py', '/root/hl/ball_clean.py')
     .add_local_file(f'{HL_LOCAL}/score_pipeline.py', '/root/hl/score_pipeline.py')
+    .add_local_file(f'{HL_LOCAL}/court_file.py', '/root/hl/court_file.py')
     .add_local_file(f'{HL_LOCAL}/option2c.py', '/root/hl/option2c.py')
     .add_local_file(f'{HL_LOCAL}/option2c_runner.py', '/root/hl/option2c_runner.py')
     .add_local_file(f'{HL_LOCAL}/archive_plan.py', '/root/hl/archive_plan.py')

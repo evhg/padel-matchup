@@ -74,6 +74,14 @@ ok("'score-sets.json'" in src and 'score_bridge.py' in src, 'score-sets.json or 
 ok("last_hit_t=job.get('last_hit_t')" in src and "max_sheets=int(job.get('max_sheets') or 12)" in src, 'read_point_remote cost controls missing')
 ok('max_sheets: int = 12' in src and 'def run_inspect_remote' in src and "mode == 'inspect'" in src, 'inspect mode or max_sheets arg missing')
 ok('score_pipeline.py' in src and 'serve_filter.py' in src and 'ball_clean.py' in src, 'score_pipeline, serve_filter, or ball_clean mount missing')
+# The plan image carries only the files it names: each of them must import with nothing else of the folder beside it.
+import re, shutil, subprocess
+with tempfile.TemporaryDirectory() as td_img:
+    hl = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    names = re.findall(r"add_local_file\(f'\{HL_LOCAL\}/(\w+)\.py'", src)
+    for n in names: shutil.copy(os.path.join(hl, n + '.py'), td_img)
+    run = subprocess.run([sys.executable, '-c', 'import ' + ', '.join(names)], cwd=td_img, capture_output=True, text=True)
+    ok('court_file' in names and run.returncode == 0, run.stderr[-400:])
 ok('import ball_far' in src and 'scipy==1.17.1' in src and 'ball=ball_text' in src, 'ball_far 60fps tracking wiring missing')
 ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8' in src, 'adaptive wave wiring missing')
 ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')

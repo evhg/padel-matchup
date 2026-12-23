@@ -190,7 +190,7 @@ def _cam_from_b3d_doc(b3d_doc):
     import ball_3d
     ypr_rad = [math.radians(float(a)) for a in cam_d['ypr']]
     sz = cam_d.get('size') or [ball_3d.W0, ball_3d.H0]
-    return ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz)
+    return ball_3d.Camera3D(float(cam_d['f']), cam_d['C'], ypr_rad, k1=float(cam_d.get('k1', 0.0)), size=sz, k2=float(cam_d.get('k2') or 0.0))
 
 
 def fire_trail_3d(b3d_doc, t, tail_s=0.20, play_t0=None, play_t1=None, samples=14, cam=None, allow_blind_sim=True):

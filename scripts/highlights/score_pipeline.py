@@ -23,6 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ball_clean
+import court_file
 import escalate
 import escalate_run as er
 import option2c_runner as runner
@@ -294,7 +295,7 @@ def run_two_wave_escalation(
         return {'error': 'no_video', 'work_dir': work_dir}
 
     req = runner._read_json(os.path.join(work_dir, 'request.json'), {}) or {}
-    court_doc = runner._read_json(os.path.join(work_dir, 'court.json')) or req.get('court')
+    court_doc = court_file.load_court(runner._read_json(os.path.join(work_dir, 'court.json'))) or req.get('court')
     far_geo = ball_clean.far_crop_from_court(court_doc)
     typed = (score or '').strip() or (((req.get('matches') or [{}])[0].get('score') or '').strip())
     engine_doc = runner._read_json(os.path.join(work_dir, 'score-engine.json'))
