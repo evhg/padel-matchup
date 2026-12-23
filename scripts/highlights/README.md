@@ -381,7 +381,8 @@ error `accuracy_px` and the stated spread) or `coarse` (this finder alone, or th
 confidence is 0.3 at the most). A coarse court gives no 3D ball and no ball speed. A court with a `drift` track has a
 camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. A drift
 block also says how the focal length changed (`f_scale`, a warm lens) and, after a slide, which of `cameras` it turns
-(`cam`); `pieces` says how well each piece's lines agree. `exact` is a promise on the court floor: every painted line lies, across
+(`cam`); `pieces` says how well each piece's lines agree. A piece is 90 s at the least (four samples of 30 s, two blocks of two): one block says
+where the phone was, only a second one says that it stood still. `exact` is a promise on the court floor: every painted line lies, across
 itself, within 2.5 cm (half its width) of where the camera puts it, a small slide of the phone that nobody saw included. What that
 is in px follows from the film's own camera, so it holds for any lens and place. A far line is a blur of 5 to 6 px in a 4K film with
 1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (5 to 17). Each piece states its error:

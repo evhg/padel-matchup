@@ -1169,7 +1169,8 @@ def video_frames(path, n=27):
 #    pass, the noise of its rows, and the spread of the camera. It is exact only when that keeps every painted line, across itself, within half
 #    its width of where the camera puts it (EX_LINE_CM, 2.5 cm; what that is in px follows from this film's camera: promise_rows). A block that
 #    does not pass is halved, and what is left has no camera. A knock is a step: more frames are read until it is known to EX_JUMP_S (locate_jumps), the track
-#    is cut there (track_pieces) and nothing is interpolated across it;
+#    is cut there (track_pieces) and nothing is interpolated across it. A piece with fewer than four samples of the regular step is no camera
+#    (EX_PIECE_BLOCKS): it does not show that the phone was at rest;
 # 8. where the first camera does not hold for longer (a slide), fits the camera again from step 2 on a steady stretch of
 #    that time, with the place free (refit): the same exact_judge, and the same lens (same_lens). A fit that does not pass
 #    leaves that time without a camera. "cameras" and a block's "cam" say which camera a time has, "pieces" how well each
@@ -1285,6 +1286,10 @@ EX_JUMP_PX = 2.0         # px at 4K: neighbour samples whose turns differ by mor
 EX_JUMP_S = 1.0          # s: a jump is known to this; the film time inside has no camera
 EX_JUMP_FRAMES = 80      # frames at the most that locate_jumps reads
 EX_JUMP_KEEP = 3         # samples: a last piece after a jump that is shorter is left out of the track
+EX_PIECE_BLOCKS = 2      # blocks: a piece of the track holds this many at the least, each of 2 samples of the regular step (the fewest that judge_block takes:
+                         # one can hold a person before the lines). A block says where the phone was in the middle of it, not that it stood still; only a
+                         # second one shows the same place again. So 4 samples, 90 s from the first to the last at 30 s a step. The samples that locate_jumps
+                         # adds do not count: they are there because the phone moved, and they let a phone that slides look like many short rests
 EX_DRIFT_FIT = 1.0       # px (of the film in solve_turn and refine_turn, at 4K in Tracker.sample): a drift sample whose boxes do not agree with one rotation within this is not used
 EX_PLUMB_RMS = 1.0       # px: a plumb line that fits worse is set aside (it is optional)
 TOP_SAG = NET_POST_Z - NET_MID_Z
@@ -2796,7 +2801,7 @@ def locate_jumps(cam, samples, measure):
     return out
 
 
-def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
+def track_pieces(cam, times, turns, usable, judge=None, max_gap=None, step=None):
     """The drift blocks of the samples' turns (radians, None where not measured; turns is changed in place).
     A jump (neighbour samples whose turns differ by more than EX_JUMP_PX at the picture's corners: the phone knocked,
     or falling) cuts the track into pieces: no block and no interpolation crosses it, and the time between the two
@@ -2804,6 +2809,7 @@ def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
     EX_JUMP_KEEP samples is not a camera that holds still, so the track ends before it.
     judge(indices of samples) -> (why, {numbers for the block}): a block that is not a proven turn (why: see
     judge_block) is cut in two and each half judged again, down to 2 samples, and is then taken out.
+    step: s between the regular samples; a piece with too few of them (EX_PIECE_BLOCKS) is taken out. None: not asked.
     -> (blocks, usable [t0, t1], [[t0, t1, why]]: times taken out)"""
     good = [j for j in range(len(times)) if turns[j] is not None]; u0, u1 = usable; none = []; sc = cam.size[0] / 3840.0
     if not good: return [], list(usable), none
@@ -2843,6 +2849,10 @@ def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
         for i, r in enumerate(runs):
             if not r: continue
             js = [j for j in pc if r[0]['t0'] <= times[j] <= r[-1]['t1']]
+            apart = [times[js[0]]]
+            for j in js[1:]: apart += [times[j]] if step and times[j] - apart[-1] >= 0.9 * step else []
+            if step and len(apart) < 2 * EX_PIECE_BLOCKS:
+                none.append([round(float(times[js[0]]), 1), round(float(times[js[-1]]), 1), f'too short to tell a phone at rest from one that still moves: {len(apart)} of {2 * EX_PIECE_BLOCKS} samples {step:.0f} s apart']); continue
             # next to a time without a camera the piece reaches to its last sample, not to the block's edge
             if i: r[0]['t0'] = round(float(times[js[0]]), 1)
             if i < len(runs) - 1: r[-1]['t1'] = round(float(times[js[-1]]), 1)
@@ -3176,7 +3186,7 @@ def drift_track(tr, times, crops, lines, shifts, span, dur, film=None, log=None)
     # the track reaches the film's own ends when the sample next to them was measured; anywhere else it ends at a sample
     # (between two cameras lies the slide)
     u = [0.0 if ts[0] <= step else ts[0], float(dur) if dur - ts[-1] <= step else ts[-1]]
-    drift, usable, none = track_pieces(tr.cam, ts, turns, u, lambda js: tr.judge([good[j]['e'] for j in js]), (EX_GAP + 1.5) * step)
+    drift, usable, none = track_pieces(tr.cam, ts, turns, u, lambda js: tr.judge([good[j]['e'] for j in js]), (EX_GAP + 1.5) * step, step)
     at = {t: x for t, x in zip(ts, turns) if x is not None}
     return drift, [dict(t=round(t, 1), **_turn_fields(x)) for t, x in sorted(at.items())], usable, none
 

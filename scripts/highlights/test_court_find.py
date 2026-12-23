@@ -1173,6 +1173,14 @@ class WholeFilm(unittest.TestCase):
         self.assertLess(self.off(doc, 500.0, a), 2.0)
         for t in (910.0, 1200.0, 1450.0): self.assertIsNone(cf.camera_at(doc, t), t)
 
+    def test_the_last_seconds_after_a_knock_have_no_camera(self):
+        """A knock 90 s before the end: three samples of the regular step are left, and the ones read to find the knock. That does not show a phone at
+        rest (EX_PIECE_BLOCKS), so the camera ends at the knock."""
+        a, b = self.moved([0, 0, 0]), self.moved([0, 0, 0], (0.3, -0.1, 0.1))
+        rep = DrawnFilm([(0, a, True), (1410, b, True)], 1500.0).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        self.assertEqual(len(doc['pieces']), 1, doc['pieces']); self.assertLess(self.off(doc, 1380.0, a), 2.0); self.assertLessEqual(doc['usable_s'][1], 1410.0)
+        for t in (1415.0, 1450.0, 1490.0): self.assertIsNone(cf.camera_at(doc, t), t)
+
     def test_a_zoom_is_not_a_warm_lens(self):
         """At 1290 s the picture grows by 3% (a zoom, another crop): the place is the same, and one focal length would explain the picture. The
         camera holds before it, and there is none after it: the first one ends there, and a new fit is not of the same lens."""
@@ -1343,6 +1351,19 @@ class Slides(unittest.TestCase):
         for t in np.arange(406.0, 500.0, 5.0): self.assertIsNone(at(t), t)
         for P in court_file._pieces(drift): self.assertTrue(all(any(abs(b[k] - t) < 0.1 for t in times) or b[k] in (0.0, 900.0) for b, k in ((P[0], 't0'), (P[-1], 't1'))), P)
         self.assertTrue(any('slid' in n[2] for n in none), none)
+
+    def test_a_short_piece_is_no_camera(self):
+        """Review of 24 December 2026, part 3: on IMG_7826 the last 7.5 s before the phone fell passed as three blocks of two or three samples, all
+        of them read because the phone moved. A piece needs four samples of the regular step (two blocks of two), and extra ones between
+        them are no evidence. Before a rejected time, after it, or at the end of the film."""
+        def track(times, bad, dur, step=30.0, knock=600.0):
+            ok = lambda js: ('slid' if any(bad[0] <= times[j] <= bad[1] for j in js) else None, dict(rms_px=0.1, near_px=0.1)); return cf.track_pieces(self.cam, times, [np.array([0, 0, 0.01 * (t > knock), 0]) for t in times], [0.0, dur], ok, None, step)
+        every = list(np.arange(15.0, 600.0, 30.0)); end = [*every, 603.75, 605.6, 607.5, 609.4, 611.25]                                       # the tail: dense samples after a slide
+        drift, usable, none = track(end, (550.0, 600.0), 615.0); self.assertEqual(len({b['piece'] for b in drift}), 1, drift); self.assertLess(usable[1], 550.0); self.assertTrue(any('too short' in n[2] for n in none), none)
+        drift, _, _ = track(end, (550.0, 600.0), 615.0, None); self.assertEqual(len({b['piece'] for b in drift}), 2)                             # what it was before
+        for n in (2, 3, 4, 5):                                             # n samples of the step after a knock
+            drift, _, _ = track(every, (-2.0, -1.0), 600.0, knock=every[-n] - 1.0); self.assertEqual(len({b['piece'] for b in drift}), 2 if n >= 2 * cf.EX_PIECE_BLOCKS else 1, (n, drift))
+        drift, _, none = track(every, (100.0, 300.0), 600.0); self.assertGreater(drift[0]['t0'], 300.0); self.assertTrue(any(n[0] == 15.0 and 'too short' in n[2] for n in none), none)
 
     def test_a_new_fit_has_the_same_lens(self):
         unc = dict(f_px=dict(sd=2.0)); f = lambda k: cf.Camera([self.cam.f * k, *self.cam.p[1:]], self.cam.size)
