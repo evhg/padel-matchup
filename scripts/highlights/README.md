@@ -392,7 +392,8 @@ no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(
 **A line call uses the bound, never the measured agreement.** The bound is `err_px`, `err_cm`, `err_lines`, `err_floor`: how far off the court may be.
 `rms_px` and `near_px` (0.2 to 1 px) only say how well the tracked points lie on the camera, and a slide of the phone can hide behind them. A call of a ball in
 or out asks `floor_error` for the ball's place and film time: the second number (Y) at a service line, the first (X) at the centre line. That is the
-court's part only; the ball's own error comes on top. When `floor_error` raises, there is no call. The report (`film_report.py`) gives both
+court's part only; the ball's own error comes on top. When `floor_error` raises, there is no call: no camera
+at that time, a place outside the court, or one that the picture does not show (`null` in `err_floor`). The report (`film_report.py`) gives both
 numbers with their meaning; the margin of a stats tile on an exact court stands on the bound (`score_bridge._court_rmse_m`).
 
 The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time

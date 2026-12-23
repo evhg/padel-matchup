@@ -1070,7 +1070,7 @@ class AnyPhone(unittest.TestCase):
         for name, size in (('1x_far', (3840, 2160)), ('1x_close', (1920, 1080)), ('low', (1920, 1080)), ('high', (1920, 1080)), ('side', (3840, 2160)), ('film', (1280, 720))):
             with self.subTest(name):
                 cam = phone(name, size); r, tr, (why, facts) = self.exact(cam); self.assertIsNone(why, facts); self.assertLessEqual(facts['err_share'], 1.0); self.assertLessEqual(facts['err_cm'], 2 * cf.EX_LINE_CM)
-                P = cf.floor_places(); q, ok = cam.project(P, ok=True); ok &= (q >= 0).all(1) & (q < size).all(1); F = np.array([[np.nan] * 2 if c is None else c for row in facts['err_floor'] for c in row])
+                P = cf.floor_places(); q, ok = cam.project(P, ok=True); ok &= (q >= 0).all(1) & (q < size).all(1); F = np.array([[np.nan] * 2 if c is None else c for row in facts['err_floor'] for c in row]); self.assertTrue(np.isnan(F[~ok]).all(), name)
                 off = np.abs(np.einsum('nij,nj->ni', cf.floor_scale(cam, P), r['camera'].project(P) - q)) * 100; n = ok & ~np.isnan(F[:, 0]); self.assertGreater(n.sum(), 60)
                 self.assertTrue((off[n] <= F[n]).all(), (name, (off[n] / F[n]).max()))
 
@@ -1455,11 +1455,29 @@ class Readers(unittest.TestCase):
         doc['err_floor_at'] = [[0.0, 5.0, 10.0], [0.0, 3.0, 17.0]]; row = lambda k: [[None] * 3, [[4.0 * k, 1.0 * k], [1.0 * k, 1.0 * k], [4.0 * k, 1.0 * k]], [[6.0 * k, 15.0 * k]] * 3]
         doc['pieces'] = [dict(t0=0.0, t1=1499.0, err_floor=row(1)), dict(t0=1501.0, t1=3000.0, err_floor=row(2))]
         self.assertEqual(fe(doc, 5.0, 3.0, 700.0), (1.0, 1.0)); self.assertEqual(fe(doc, 2.5, 3.0, 700.0), (2.5, 1.0)); self.assertEqual(fe(doc, 10.0, 10.0, 700.0), (5.0, 8.0))
-        self.assertEqual(fe(doc, 5.0, 3.0, 2200.0), (2.0, 2.0)); self.assertEqual(fe(doc, 5.0, 3.0), (2.0, 2.0)); self.assertEqual(fe(doc, 10.0, 19.0, 700.0), (6.0, 15.0))
+        self.assertEqual(fe(doc, 5.0, 3.0, 2200.0), (2.0, 2.0)); self.assertEqual(fe(doc, 5.0, 3.0), (2.0, 2.0)); self.assertEqual(fe(doc, 10.0, 17.0, 700.0), (6.0, 15.0))
         for t, t1 in ((1500.0, None), (1490.0, 1510.0), (3001.0, None)):
             with self.assertRaises(cf.NoCamera): fe(doc, 5.0, 3.0, t, t1)
         with self.assertRaises(cf.CourtError): fe(doc, 5.0, 2.0, 700.0)                           # one of the places around it is not seen
         with self.assertRaises(cf.CoarseCourt): fe(court_file.coarse(doc), 5.0, 3.0, 700.0)
+        for x, y in ((-5.0, 10.0), (-0.01, 10.0), (10.01, 10.0), (5.0, 17.01), (5.0, -1.0), (float('nan'), 10.0)):      # outside the court: not the number of its edge
+            with self.assertRaises(cf.CourtError): fe(doc, x, y, 700.0)
+        alone = {k: v for k, v in doc.items() if k != 'drift'}                                     # pieces without a track: each piece still says its own time
+        self.assertEqual(fe(alone, 5.0, 3.0, 700.0), (1.0, 1.0))
+        for t, t1 in ((1500.0, None), (1400.0, 1600.0), (9999.0, None)):
+            with self.assertRaises(cf.NoCamera): fe(alone, 5.0, 3.0, t, t1)
+
+    def test_a_place_that_the_camera_does_not_see_has_no_bound(self):
+        """Review of 24 December 2026, blocker 2: a phone low on the glass sees no floor in front of it, and a table that gives cm there reads as if it
+        did. Each place of the table is a number where the picture has it and None elsewhere, for any phone; floor_error then raises."""
+        for name in ('film', 'low', '1x_close', 'high', 'side'):
+            cam = phone(name); P = cf.floor_places(); q, ok = cam.project(P, ok=True); seen = ok & (q >= 0).all(1) & (q < cam.size).all(1); self.assertTrue(0 < (~seen).sum() < len(P), name)
+            B = cf.floor_scale(cam, P); self.assertTrue(np.isnan(B[~seen]).all(), name); self.assertTrue(np.isfinite(B[seen]).all(), name)
+            D = drift_court()['drift'][0]; block = dict(D, **{k: 1.0 for k in ('rms_px', 'near_px', 'err_px', 'err_cm', 'err_share')}, err_at=[5.0, 3.05], err_lines={}, err_floor=cf._grid(np.abs(B).sum(2) * 1000))
+            doc = dict(accuracy='exact', drift=[block], pieces=[cf.piece_doc([dict(block)])], err_floor_at=[list(v) for v in cf.FLOOR_AT], camera=cf._cam_doc(cam))
+            for (x, y, _), s in zip(P, seen):
+                if s: self.assertGreater(min(court_file.floor_error(doc, x, y, 5.0)), 0, (name, x, y))
+                else: self.assertRaises(cf.CourtError, court_file.floor_error, doc, x, y, 5.0)
 
     def test_the_film_time_of_a_clip(self):
         """Review 2, blocker A: a reel folder counts in clip time. The numbers: two clips of a real folder (m6s1-v7)."""

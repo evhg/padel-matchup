@@ -2189,17 +2189,17 @@ def floor_places():
 
 
 def floor_scale(cam, P):
-    """At each floor point P (N x 3): how far the floor (m, X and Y) goes for one px of the picture. NaN behind the camera and where its
-    lens bend turns back. -> N x 2 x 2"""
+    """At each floor point P (N x 3): how far the floor (m, X and Y) goes for one px of the picture. NaN where the camera does not see it:
+    outside its picture, behind it, and where its lens bend turns back. -> N x 2 x 2"""
     P = np.asarray(P, float); h = 1e-3; q = [cam.project(P + s * h * np.eye(3)[a], ok=True) for a in (0, 1) for s in (1, -1)]
     B = np.stack([(q[0][0] - q[1][0]) / (2 * h), (q[2][0] - q[3][0]) / (2 * h)], 2); r2 = ((q[0][0] - cam.c) ** 2).sum(1) / cam.f ** 2
-    ok = np.all([o for _, o in q], 0) & (1 + 3 * cam.k1 * r2 + 5 * cam.k2 * r2 ** 2 > 0.1) & (np.abs(np.linalg.det(B)) > 1e-6); out = np.full(B.shape, np.nan)
+    p = np.stack([v for v, _ in q]).mean(0); ok = np.all([o for _, o in q], 0) & (p >= 0).all(1) & (p < cam.size).all(1) & (1 + 3 * cam.k1 * r2 + 5 * cam.k2 * r2 ** 2 > 0.1) & (np.abs(np.linalg.det(B)) > 1e-6); out = np.full(B.shape, np.nan)
     out[ok] = np.linalg.inv(B[ok]); return out
 
 
 def place_spread(boot, cam):
     """The spread (one standard deviation, cm along X and along Y) of a place of the floor against the court's own lines: each drawn camera
-    with its own court, whose lines carry the floor between them. The places: FLOOR_AT. -> [Y][X][x, y], None where the camera cannot say"""
+    with its own court, whose lines carry the floor between them. The places: FLOOR_AT. -> [Y][X][x, y], None where the camera does not see it"""
     P = floor_places(); nu0 = cam.nu or {}; Q = []
 
     def carried(nu):
