@@ -3653,7 +3653,7 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
     try:
         court_file.need(court_doc, need_exact)
     except court_file.CoarseCourt as exc:
-        print(f'ball_3d: no 3D ball: {exc}', flush=True)
+        print(f'ball_3d: no 3D ball: {exc}', file=sys.stderr, flush=True)
         no = {'ok': False, 'reason': 'coarse_court', 'detail': str(exc), 'clips': {}}
         # what an earlier run made stands on a camera that is not accepted now: no speed and no drawn ball from it
         for name in (os.listdir(out_dir) if os.path.isdir(out_dir) else []):
@@ -3701,7 +3701,7 @@ def ensure_ball3d_for_points(work_dir, pts_doc, force=False, need_exact=True):
             except court_file.NoCamera as exc:
                 no_camera[cid] = str(exc)
                 _drop_clip(out_dir, cid)
-                print(f'ball_3d: {cid}: {exc}', flush=True)
+                print(f'ball_3d: {cid}: {exc}', file=sys.stderr, flush=True)
                 continue
         if not force and os.path.isfile(out_json) and os.path.isfile(out_npz):
             try:
