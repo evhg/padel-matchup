@@ -344,7 +344,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 64 tests, about 4 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 94 tests, about 15 minutes (numpy, scipy, opencv)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
@@ -387,7 +387,15 @@ is in px follows from the film's own camera, so it holds for any lens and place.
 1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (5 to 17). Each piece states its error:
 `err_cm` at `err_at` (the worst painted line whose paint can be seen), `err_lines` (cm for each painted line), `err_floor` (cm along X
 and along Y at the places of `err_floor_at`), and `err_px` (the worst place of any court line, any direction, px at 4K; it has
-no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time. The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
+no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time.
+
+**A line call uses the bound, never the measured agreement.** The bound is `err_px`, `err_cm`, `err_lines`, `err_floor`: how far off the court may be.
+`rms_px` and `near_px` (0.2 to 1 px) only say how well the tracked points lie on the camera, and a slide of the phone can hide behind them. A call of a ball in
+or out asks `floor_error` for the ball's place and film time: the second number (Y) at a service line, the first (X) at the centre line. That is the
+court's part only; the ball's own error comes on top. When `floor_error` raises, there is no call. The report (`film_report.py`) gives both
+numbers with their meaning; the margin of a stats tile on an exact court stands on the bound (`score_bridge._court_rmse_m`).
+
+The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
 on a coarse court stay on the stats card, and the card then claims no accuracy.
 

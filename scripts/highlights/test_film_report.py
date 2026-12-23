@@ -323,6 +323,17 @@ class ExactVerdict(unittest.TestCase):
         c['camera_4k']['size'] = [1920, 1080]                     # the same px in a picture of half the size are twice as much
         v, notes, _ = fr.exact_verdict(doc=c); self.assertEqual(v, fr.STOP, notes)
 
+    def test_the_bound_and_the_measured_agreement_are_two_numbers(self):
+        """The report says how far off a line can be (px and cm: for a line call) apart from how well the tracked points agree (not for one)."""
+        P = [dict(t0=0.0, t1=150.0, rms_px=0.3, near_px=0.2, err_px=6.5, err_cm=1.2, err_at=[5.0, 10.5], err_share=0.6, err_lines=dict(near_service=1.2, far_service=14.0)),
+             dict(t0=151.0, t1=300.0, rms_px=0.2, near_px=0.9, err_px=7.5, err_cm=1.1, err_at=[5.0, 10.5], err_share=0.7, err_lines=dict(near_service=1.3, far_service=13.0))]
+        c = dict(self.court(), accuracy='exact', accuracy_px=7.5, accuracy_cm=1.2, accuracy_at=[5.0, 10.5], pieces=P); v, notes, s = fr.exact_verdict(doc=c); self.assertEqual(v, fr.OK, notes)
+        b, m = s['bound'], s['measured']; self.assertEqual((b['err_px'], b['err_cm'], b['at'], b['lines_cm']), (7.5, 1.2, [5.0, 10.5], dict(near_service=1.3, far_service=14.0))); self.assertEqual((m['rms_px'], m['near_px']), (0.3, 0.9))
+        a = [n for n in notes if 'the bound' in n]; o = [n for n in notes if 'measured agreement' in n]; self.assertEqual((len(a), len(o)), (1, 1), notes)
+        self.assertIn('7.5 px', a[0]); self.assertIn('far service 14.0 cm', a[0]); self.assertIn('not for a line call', o[0]); self.assertNotIn('0.30', a[0]); self.assertNotIn('7.5', o[0])
+        P[1]['err_share'] = 1.2; v, notes, _ = fr.exact_verdict(doc=c); self.assertEqual(v, fr.STOP, notes)      # it claims more than exact allows
+        v, notes, s = fr.exact_verdict(doc=dict(self.court(), accuracy='exact', accuracy_px=1.3)); self.assertEqual(v, fr.OK); self.assertIn('does not say it in cm', ' '.join(notes)); self.assertIsNone(s['bound']['err_cm'])
+
     def test_failed_exact_camera_is_said(self):
         finder = dict(status='not_sure', reason='exact_failed', exact=dict(status='failed', why=['features not found: a far corner']))
         v, notes, s = fr.exact_verdict(finder)

@@ -459,15 +459,37 @@ def _bin_track_samples(pts, bin_s=0.20):
     return out
 
 
-def _court_rmse_m(match_dir, default_rmse_m=0.18):
-    """The court floor's error in metres: a coarse court's own stated error (`accuracy_px`, at 3840 px), else the
-    finder's line error (`_finder_rmse_m`). 1 px of a 1920 px picture is about 0.045 m; clamped to [0.06, 0.80]."""
+def _court_rmse_m(match_dir, default_rmse_m=0.18, places=None):
+    """The court floor's error in metres, clamped to [0.06, 0.80].
+
+    exact court: the error its file states for the film times and places that are used (`court_file.floor_error`), the worst of
+    `places` [(clip, clip time, x, y)], x and y as `_floor_at` gives them; places the file cannot speak for are left out. Without places
+    (or with none known): the worst place of the floor. An exact file without that table: `accuracy_px`. Never the finder's own line error: that is
+    how well the rough court fits, not how far off the floor can be.
+    coarse court: its stated error (`accuracy_px`, at 3840 px). Every other court: the finder's line error (`_finder_rmse_m`).
+    1 px of a 1920 px picture is about 0.045 m."""
+    import math
     import court_file
     doc = _court_doc(match_dir)
-    if doc is not None and court_file.accuracy(doc) == court_file.COARSE:
-        px = float(doc.get('accuracy_px') or court_file.COARSE_PX) / 2.0
-        return round(max(0.06, min(0.80, px * 0.045)), 3)
-    return _finder_rmse_m(match_dir, default_rmse_m)
+    acc = court_file.accuracy(doc) if doc is not None else None
+    if acc is None:
+        return _finder_rmse_m(match_dir, default_rmse_m)
+    clamp = lambda m: round(max(0.06, min(0.80, m)), 3)
+    if acc == court_file.EXACT:
+        flip = _load_court_homography(match_dir)[1] == 'court.json'      # as in _floor_at: that one counts Y from the far glass
+        film_t = court_file.film_clock(match_dir) if places and doc.get('drift') else (lambda clip, t: None)
+        at = doc.get('err_floor_at') or [[], []]
+        worst = None
+        for own, P in ((True, places or []), (False, [(None, None, x, y) for y in at[1] for x in at[0]])):
+            for clip, t, x, y in P:
+                try:
+                    ex, ey = court_file.floor_error(doc, x, 20.0 - y if own and flip else y, film_t(clip, t) if own else None)
+                except court_file.CourtError:
+                    continue
+                worst = max(worst or 0.0, math.hypot(ex, ey) / 100.0)
+            if worst is not None:
+                return clamp(worst)
+    return clamp(float(doc.get('accuracy_px') or court_file.COARSE_PX) / 2.0 * 0.045)
 
 
 def _finder_rmse_m(match_dir, default_rmse_m=0.18):
@@ -609,10 +631,9 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
     if not os.path.isdir(tracks_dir):
         return {}
 
-    rmse_m = _court_rmse_m(match_dir)
     names_map = (match_doc or {}).get('names') or {}
     team_map = (match_doc or {}).get('team') or {}
-    by_player = {}
+    by_player, places = {}, {}
     for fn in sorted(os.listdir(tracks_dir)):
         if not fn.endswith('.json'):
             continue
@@ -642,12 +663,14 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
             binned = _bin_track_samples(rally_pts, bin_s=0.25)
             if len(binned) >= 4:
                 by_player.setdefault(str(pid), []).append(binned)
+                places.setdefault(str(pid), []).extend((os.path.splitext(fn)[0], *p) for p in binned)
 
     out = {}
     for pid, rallies in by_player.items():
         name = str(names_map.get(pid) or '').strip()
         if not name or name.lower() in PLACEHOLDER_LABELS:
             continue
+        rmse_m = _court_rmse_m(match_dir, places=places[pid])
         st = mv.player_movement_stats(rallies, rmse_m=_finder_rmse_m(match_dir) if coarse else rmse_m)
         if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
             continue
@@ -729,9 +752,6 @@ def _compute_hardest_shot(match_dir, match_doc=None):
     if not os.path.isdir(ball_dir) or not os.path.isdir(tracks_dir):
         return None
 
-    rmse_m = _court_rmse_m(match_dir)
-    # Include conservative floor-projection height tolerance (+0.08 m) in spatial error so margin <= 0.10 stays honest.
-    pos_err_m = max(0.16, rmse_m + 0.08)
     names_map = (match_doc or {}).get('names') or {}
     team_map = (match_doc or {}).get('team') or {}
     best = None
@@ -806,6 +826,9 @@ def _compute_hardest_shot(match_dir, match_doc=None):
             poly = sum(math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(win, win[1:]))
             if chord < 2.2 or poly <= 0.0 or (chord / poly) < 0.97:
                 continue
+            # The court's error where this ball flew. Include conservative floor-projection height tolerance (+0.08 m) in spatial
+            # error so margin <= 0.10 stays honest.
+            pos_err_m = max(0.16, _court_rmse_m(match_dir, places=[(stem, bt0 + p[5] / bfps, p[1], p[2]) for p in win]) + 0.08)
             est = mv.estimate_shot_speed_kmh([(t, xm, ym) for t, xm, ym, _, _, _ in win], fps=bfps, pos_err_m=pos_err_m)
             if not est.get('ok'):
                 continue

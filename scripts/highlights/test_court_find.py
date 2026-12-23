@@ -1416,6 +1416,20 @@ class Readers(unittest.TestCase):
         with self.assertRaises(cf.NoCamera): court_file.error_px(doc, 1300.0)
         self.assertEqual(court_file.error_px(dict(accuracy='coarse', accuracy_px=40.0), 5.0), 40.0)
 
+    def test_the_error_on_the_floor_at_a_place_and_a_film_time(self):
+        """What a call of a ball in or out asks: cm along X and Y at that place, of the piece of that time, between the places of the table.
+        Never a guess: a coarse or an older file, a time without a camera and a place that no camera sees raise."""
+        doc = drift_court(); fe = court_file.floor_error
+        with self.assertRaises(cf.CourtError): fe(doc, 5.0, 3.05, 700.0)                          # an older file: it does not say it
+        doc['err_floor_at'] = [[0.0, 5.0, 10.0], [0.0, 3.0, 17.0]]; row = lambda k: [[None] * 3, [[4.0 * k, 1.0 * k], [1.0 * k, 1.0 * k], [4.0 * k, 1.0 * k]], [[6.0 * k, 15.0 * k]] * 3]
+        doc['pieces'] = [dict(t0=0.0, t1=1499.0, err_floor=row(1)), dict(t0=1501.0, t1=3000.0, err_floor=row(2))]
+        self.assertEqual(fe(doc, 5.0, 3.0, 700.0), (1.0, 1.0)); self.assertEqual(fe(doc, 2.5, 3.0, 700.0), (2.5, 1.0)); self.assertEqual(fe(doc, 10.0, 10.0, 700.0), (5.0, 8.0))
+        self.assertEqual(fe(doc, 5.0, 3.0, 2200.0), (2.0, 2.0)); self.assertEqual(fe(doc, 5.0, 3.0), (2.0, 2.0)); self.assertEqual(fe(doc, 10.0, 19.0, 700.0), (6.0, 15.0))
+        for t, t1 in ((1500.0, None), (1490.0, 1510.0), (3001.0, None)):
+            with self.assertRaises(cf.NoCamera): fe(doc, 5.0, 3.0, t, t1)
+        with self.assertRaises(cf.CourtError): fe(doc, 5.0, 2.0, 700.0)                           # one of the places around it is not seen
+        with self.assertRaises(cf.CoarseCourt): fe(court_file.coarse(doc), 5.0, 3.0, 700.0)
+
     def test_the_film_time_of_a_clip(self):
         """Review 2, blocker A: a reel folder counts in clip time. The numbers: two clips of a real folder (m6s1-v7)."""
         with tempfile.TemporaryDirectory() as d:
