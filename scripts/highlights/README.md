@@ -410,7 +410,11 @@ on a coarse court stay on the stats card, and the card then claims no accuracy.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
 - The rough court is a witness only as far as it is good (`rough_fit`): the exact camera may lie three times as far off the lines that the
   rough court saw as that court itself does. Right cameras lie 1.0 to 2.5 times as far, the nearest wrong one that every other check
-  accepts 4.3 times. A mistake that both courts share is not seen: a painted court that is not 10 by 20 m (35 cm too narrow, 50 cm too
+  accepts 4.3 times. A rough court with much noise would let a wrong camera pass that way (its walls 50 cm off, 150 px at 4K), so each line on
+  the floor is a witness by itself (`rough_lines`): the mean of its samples may lie 15 cm across the line at the most (or 3 px at 1920, where the
+  picture cannot show 15 cm). Right cameras: walls 3 to 11 cm, the net's foot up to 14 cm (2 px) on four films. A court up to 30 cm
+  off in its width, 15 cm at each wall, still passes a rough court with 1 px of noise or more (up to 45 px at 4K off, drawn phones).
+  A mistake that both courts share is not seen: a painted court that is not 10 by 20 m (35 cm too narrow, 50 cm too
   short) gives one consistent wrong camera. Its lines are still where the picture has them; its metres are 2 to 4% off.
 - IMG_7679 is exact since that check (it was refused for a distance on the floor far from any line that the rough court saw). No real film
   is left that this finder has not been built or checked on: the next film is the first true test.

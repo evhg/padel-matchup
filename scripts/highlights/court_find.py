@@ -197,6 +197,9 @@ MODEL = {
 }
 
 
+ROUGH_NAMES = dict(service='near service line', centre='centre line', left='left wall foot', right='right wall foot', far_service='far service line', foot="net's foot")
+
+
 def poly_dist(Q, S):
     """Signed distance of the points S to the polyline Q (both in pixels)."""
     a, b = Q[:-1], Q[1:]; d = b - a; L2 = np.maximum((d ** 2).sum(1), 1e-9)
@@ -1148,7 +1151,7 @@ def video_frames(path, n=27):
 #    failed (exact_judge): a feature group missing (no far corner included), a held-in error or a spread too large, a
 #    line off as a whole, families that do not agree, the near half against the far half (split_check: two cameras
 #    from no common feature), or a camera off the lines that the whole film's rough court saw, by more than three times what
-#    that court is itself (rough_fit). The rough court of the stretch starts
+#    that court is itself (rough_fit), or by more than 15 cm on the floor at one of them (rough_lines). The rough court of the stretch starts
 #    the fit, so it proves nothing and is not asked. The whole film's can be wrong itself (it holds the time before play):
 #    then a second one, of the times whose picture lies like the stretch's, is the witness (first_camera). A failure is
 #    "not sure", never a confident wrong camera;
@@ -1237,6 +1240,11 @@ EX_ROUGH = 3.0           # a rough court that did not start the fit: the exact c
                          # court itself does, or they are not one court (rough_fit). Right cameras: 1.0 to 1.7 on drawn courts, 1.4 to 2.5 on four
                          # films. Wrong ones that pass every other check: a court 35 cm too narrow 4.3, side walls taken half a metre too wide 4.7
 EX_ROUGH_PX = 0.5        # px at 1920: ... whose own distance counts as this at the least: its lines are measured no better
+EX_ROUGH_CM = 15.0       # cm on the floor: ... and no line on the floor that court saw may lie farther than this from the camera's, across the line, in the
+                         # mean of its samples: a wall's foot is the edge of a plate or a frame up to INSET_MAX off the wall, the other lines less. A rough
+                         # court with a lot of noise is no excuse: the noise of 20 to 60 samples leaves their mean alone
+EX_ROUGH_LINE_PX = 3.0   # px at 1920: ... where that many cm are less than this, this: an edge of the rough finder's (the net's foot, 0.1 to 0.25 px for a
+                         # cm) lies up to 2 px off on four films
 EX_GROUP_BIAS = 1.5      # px at 4K: the even part (offset, slope, bow) of one line's error at the most: three times EX_BIAS
 EX_LOO_MAX = 3.0         # sigmas: one feature family left out moves the camera more than this: the features do not agree
 EX_BLOCK_PX = 1.0        # px at 4K: a drift block whose samples turn more than this from its median is cut in two
@@ -2285,9 +2293,8 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
     bad = exact_plausible(cam)
     if bad: why.append('camera not possible: ' + '; '.join(bad))
     for c in (coarse if isinstance(coarse, (list, tuple)) else [coarse] if coarse is not None else []):
-        d, own = rough_fit(cam, c)
-        if rough_off(d, own):
-            why.append(f"{d:.1f} px (1920) off the lines that a coarse court saw, which lie {own:.1f} px off that court itself: more than {EX_ROUGH:.0f} times as far, so not the same court")
+        w = rough_off(cam, c)
+        if w: why.append(f'not the same court as a coarse court saw: {w}')
     return not why, why
 
 
@@ -2307,9 +2314,28 @@ def rough_fit(cam, rough):
     return tuple(rms_of(line_errors(scaled(c, (W0, H0)), S)) for c in (cam, rough))
 
 
-def rough_off(d, own):
-    """Do the two numbers of rough_fit say that it is not the same court?"""
-    return d > EX_ROUGH * max(own, EX_ROUGH_PX)
+def rough_lines(cam, rough):
+    """How far each line on the floor (the painted ones, the net's foot, the side walls' feet) that a rough court saw lies from this camera's,
+    across the line: the mean of its samples, so the noise of the single ones counts little. -> {line: (px at 1920, cm on the floor)}"""
+    c = scaled(cam, (W0, H0)); out = {}
+    for k, S in (getattr(rough, 'samples', None) or {}).items():
+        if k == 'tape' or k not in MODEL: continue               # the net's band is not on the floor
+        Q, ok = c.project(MODEL[k], ok=True)
+        if ok.sum() < 2: out[k] = (np.inf, np.inf); continue
+        Q, P, S = Q[ok], MODEL[k][ok], np.asarray(S, float); h = np.zeros(3); h[int(np.ptp(P[:, 0]) > np.ptp(P[:, 1]))] = 0.01
+        cm = np.abs(poly_dist(Q, c.project(P + h)))[((S[:, None] - Q[None]) ** 2).sum(2).argmin(1)]          # px for a cm across the line, at each sample
+        px = abs(float(poly_dist(Q, S).mean())); out[k] = (px, px / max(float(cm.mean()), 1e-9))
+    return out
+
+
+def rough_off(cam, rough):
+    """Why this camera's court is not the one that a rough court saw, or None. Two limits, because each has a blind side: the distance from all its lines
+    against the rough court's own (EX_ROUGH), which a rough court with much noise makes wide; and each line on the floor by itself (EX_ROUGH_CM)."""
+    d, own = rough_fit(cam, rough)
+    if d > EX_ROUGH * max(own, EX_ROUGH_PX): return f'{d:.1f} px (1920) off the lines that it saw, which lie {own:.1f} px off that court itself: more than {EX_ROUGH:.0f} times as far'
+    far = {k: v for k, v in rough_lines(cam, rough).items() if v[0] > EX_ROUGH_LINE_PX and v[1] > EX_ROUGH_CM}
+    if not far: return None
+    k = max(far, key=lambda k: far[k][1]); return f'its {ROUGH_NAMES[k]} lies {far[k][1]:.0f} cm ({far[k][0]:.1f} px at 1920) away, limit {EX_ROUGH_CM:.0f} cm'
 
 
 def floor_apart(a, b, feats=None):
@@ -3234,23 +3260,25 @@ def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, l
     about it. When the two do not agree, one of them is wrong, and the film's may be: it holds the time before play and
     after a knock. Then the finder runs again, by all its own checks, on frames outside the stretch that show the picture
     where the stretch has it (moves: each sample's, in px); it is the witness instead.
-    -> the dict of exact_camera, with 'colour', 'rough_px' (how far apart on the floor: a fact, not a limit), 'rough_fit', 'witness'"""
+    -> the dict of exact_camera, with 'colour', 'rough_px' (how far apart on the floor: a fact, not a limit), 'rough_fit', 'rough_cm' (rough_lines), 'witness'"""
     size = film.size; small = store.small(W0); sol = solve(small); own = bool(sol.get('ok'))
-    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch; far = lambda c, k: dict(rough_px=round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1), rough_fit=[round(float(v), 2) for v in rough_fit(c, k)])
+    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch
+    far = lambda c, k: dict(rough_px=round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1), rough_fit=[round(float(v), 2) for v in rough_fit(c, k)],
+                            rough_cm={n: round(v[1], 1) for n, v in rough_lines(c, k).items()})
     r = exact_camera(store, rough_court(sol, size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
     r.update(colour=colour, coarse_on_stretch=dict(ok=own, reason=sol.get('reason')))
     if r['camera'] is not None: r.update(far(r['camera'], cam_c))
     if not own: r['ok'] = False; r['why'].append('no rough court of the steady stretch: nothing independent to check the fit against')
-    elif r['camera'] is not None and len(r['why']) == 1 and rough_off(*r['rough_fit']):
-        log(f"exact: not the whole film's rough court ({r['rough_fit']} px off its lines); a second rough court, of the times like the stretch")
+    elif r['camera'] is not None and len(r['why']) == 1 and rough_off(r['camera'], cam_c):
+        log(f"exact: not the whole film's rough court ({rough_off(r['camera'], cam_c)}); a second rough court, of the times like the stretch")
         T = np.asarray(times); on = good & (T >= a) & (T <= b); ref = np.nanmedian(moves[on], 0)
         near = good & ~on & (np.abs(moves - ref).max((1, 2)) <= EX_JUMP_PX * size[0] / 3840.0); ts = list(T[near]); ts = [ts[i] for i in np.unique(np.linspace(0, len(ts) - 1, min(27, len(ts))).astype(int))] if ts else []
         w = find_court([f for f in (film.small(t) for t in ts) if f is not None]); k = (w.get('_whole') or {}).get('camera') if w['status'] == 'ok' else None
         if k is None: r['witness'] = dict(status=w['status'], reason=w.get('reason'))
         else:
-            k = rough_court(w['_whole'], size); r['witness'] = dict(status='ok', **far(r['camera'], k)); d, o = rough_fit(r['camera'], k)
-            if not rough_off(d, o): r['ok'] = True; r['why'] = []
-            else: r['why'].append(f'{d:.1f} px (1920) off the lines of the rough court of the times like the stretch, which lie {o:.1f} px off that court itself')
+            k = rough_court(w['_whole'], size); r['witness'] = dict(status='ok', **far(r['camera'], k)); w = rough_off(r['camera'], k)
+            if not w: r['ok'] = True; r['why'] = []
+            else: r['why'].append(f'nor as the rough court of the times like the stretch: {w}')
     return r
 
 
@@ -3292,7 +3320,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
         if v['ok']: break
     if r is None: ex['why'] = ['the stretch gives no median']; return _not_sure(rep)
     ex.update(stats=r['stats'], uncertainty=r['uncertainty'], why=r['why'], band_px=r.get('band_px'), not_used=r.get('not_used'),
-              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'), rough_fit=r.get('rough_fit'))
+              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'), rough_fit=r.get('rough_fit'), rough_cm=r.get('rough_cm'))
     if r['camera'] is None: return _not_sure(rep)
     cam = r['camera']; ex['camera'] = _cam_doc(cam); a, b = first; p2p = ex['stretch_p2p_px']; colour = r['colour']
     ex['features'] = {n: dict(kind=g['kind'], pts=np.round(g['pts'][r['keep'][n]], 2).tolist(), **({'wall': g['wall'], 's': round(float(g['s']), 4)} if g['kind'] == 'plumb' else {}),

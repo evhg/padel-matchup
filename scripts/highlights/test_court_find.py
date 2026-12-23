@@ -649,6 +649,37 @@ class Exact(unittest.TestCase):
         free, held = (cf.exact_camera(st, wrong, 'bright', im, 40, None, c) for c in (None, [cf.rough_court(sol, true.size)]))
         self.assertTrue(free['ok'], free['why']); self.assertGreater(cf.floor_apart(free['camera'], true) * 2, 50); self.assertFalse(held['ok']); self.assertEqual(len(held['why']), 1); self.assertIn('not the same court', held['why'][0])
         r = cf.exact_camera(st, true, 'bright', im, 40, None, [cf.rough_court(sol, true.size)]); self.assertFalse(any('coarse' in w for w in r['why']), r['why'])
+        self.assertNoFreePass(true, free['camera'], 150)
+
+    def assertNoFreePass(self, true, wrong, px):
+        """A rough court with so much noise (RMS near MAX_RMS) that this wrong camera lies less than three times as far off its lines as
+        it does itself is still a witness: each of its lines says, in cm on the floor, that the camera is wrong. The true camera agrees with it."""
+        self.assertAlmostEqual(cf.floor_apart(wrong, true) * 3840 / true.size[0], px, delta=0.12 * px); passed = 0
+        for noise in (2.6, 3.7, 3.9):
+            for seed in range(6):
+                k = saw(true, noise, seed); d, own = cf.rough_fit(wrong, k); passed += own <= cf.MAX_RMS and d <= cf.EX_ROUGH * own
+                self.assertIsNotNone(cf.rough_off(wrong, k), (noise, seed, d, own)); self.assertIsNone(cf.rough_off(true, k), (noise, seed))
+                if d <= cf.EX_ROUGH * own: self.assertIn('wall foot', cf.rough_off(wrong, k))
+        self.assertGreater(passed, 0)               # the first limit alone lets it through
+
+    def test_a_court_too_narrow_and_a_rough_court_with_much_noise(self):
+        """Review of 24 December 2026, blocker 1: a court painted 35 or 50 cm too narrow, 68 and 96 px (4K) off on the floor of the films' own place."""
+        for name, w, px in (('film', 9.65, 68), ('film', 9.5, 96)):
+            with self.subTest(w):
+                self.cam = phone(name); wrong = self.run_fit(self.warped(lambda n, P: (P - [5, 0, 0]) * [w / 10.0, 1, 1] + [5, 0, 0]))[0]; self.assertNoFreePass(self.cam, wrong, px)
+
+    def test_a_poor_rough_court_does_not_refuse_the_right_camera(self):
+        """Five phones, rough courts of every quality the finder lets through (MAX_RMS), half of them with one wall taken 3 to 6 px (1920) aside: the
+        right camera is their court. What the rough finder takes for the net's foot lies 12 to 14 cm (2 px) off on three films: that is no other court."""
+        for name in ('film', 'low', '1x_close', 'high', 'side'):
+            true = phone(name); rng = np.random.default_rng(5)
+            for k in range(30):
+                c = saw(true, rng.uniform(0.5, 3.6), k)
+                if k % 2: c.samples['right'] = c.samples['right'] + [rng.uniform(3.0, 6.0), 0.0]
+                fit = cf.fit_camera(c.samples, cf.scaled(true, (1920, 1080))); q = cf.rough_court(dict(camera=fit, samples=c.samples), true.size)
+                if cf.rough_fit(true, q)[1] <= cf.MAX_RMS: self.assertIsNone(cf.rough_off(true, q), (name, k, cf.rough_lines(true, q)))
+        true = phone('film'); c = saw(true, 1.0); c.samples['foot'] = c.samples['foot'] + [0.0, 2.0]; self.assertIsNone(cf.rough_off(true, c)); self.assertGreater(cf.rough_lines(true, c)['foot'][1], 9)
+        c.samples['foot'] = c.samples['foot'] + [0.0, 2.0]; self.assertIn("net's foot", cf.rough_off(true, c))
 
     def test_a_fit_on_a_wrong_line_is_not_exact(self):
         """The fit starts from a court whose lines are taken for others (as a rough court that is itself wrong would start it), beside a second
