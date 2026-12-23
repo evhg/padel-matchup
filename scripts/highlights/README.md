@@ -387,8 +387,7 @@ is in px follows from the film's own camera, so it holds for any lens and place.
 1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (5 to 17). Each piece states its error:
 `err_cm` at `err_at` (the worst painted line whose paint can be seen), `err_lines` (cm for each painted line), `err_floor` (cm along X
 and along Y at the places of `err_floor_at`), and `err_px` (the worst place of any court line, any direction, px at 4K; it has
-no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time. The points,
-tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
+no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time. The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
 on a coarse court stay on the stats card, and the card then claims no accuracy.
 
@@ -401,10 +400,12 @@ on a coarse court stay on the stats card, and the card then claims no accuracy.
   itself is right there (`test_court_find.AnyPhone`).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
-- IMG_7679, a film that was not used to build the camera (its walls were looked at for `LINE_BIAS`), gets no exact camera. Its far
-  right wall's foot is not parallel to the wall and no longer refuses it, but both rough courts lie too far from the exact one: 62 px
-  (4K) for the whole film, 43 px for the times like the stretch, limit 40. The refused camera fits the paint, the net and the
-  corner posts to 0.9 px; nothing independent proves it.
+- The rough court is a witness only as far as it is good (`rough_fit`): the exact camera may lie three times as far off the lines that the
+  rough court saw as that court itself does. Right cameras lie 1.0 to 2.5 times as far, the nearest wrong one that every other check
+  accepts 4.3 times. A mistake that both courts share is not seen: a painted court that is not 10 by 20 m (35 cm too narrow, 50 cm too
+  short) gives one consistent wrong camera. Its lines are still where the picture has them; its metres are 2 to 4% off.
+- IMG_7679 is exact since that check (it was refused for a distance on the floor far from any line that the rough court saw). No real film
+  is left that this finder has not been built or checked on: the next film is the first true test.
 - One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do

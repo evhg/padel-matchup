@@ -471,7 +471,7 @@ class Exact(unittest.TestCase):
     def run_fit(self, groups, boot=30):
         cam, g, keep, e = cf.fit_robust(groups, off_camera(self.cam))
         unc = cf.uncertainty(cf.bootstrap(g, keep, cam, boot), cam)
-        ok, why = cf.exact_judge(cam, g, keep, e, unc, off_camera(self.cam))
+        ok, why = cf.exact_judge(cam, g, keep, e, unc, saw(self.cam, 1.0))
         return cam, unc, ok, why
 
     def test_recovers_f_height_pitch(self):
@@ -628,20 +628,41 @@ class Exact(unittest.TestCase):
         finally: cf.exact_judge, cf.measure_features = judge, measure
         self.assertEqual(len(seen), 1); self.assertFalse(any(c is start for c in seen[0])); self.assertTrue(any(c is other for c in seen[0]))
 
-    def test_coarse_far_off_is_failed(self):
-        """A coarse court 60 px off at a key point and an exact camera that disagrees with it: not sure."""
-        g = exact_groups(self.cam, seed=6)
-        cam, g, keep, e = cf.fit_robust(g, off_camera(self.cam))
-        p = self.cam.p.copy(); p[4] += math.radians(2.0)
-        ok, why = cf.exact_judge(cam, g, keep, e, cf.uncertainty(cf.bootstrap(g, keep, cam, 10), cam), cf.Camera(p, self.cam.size))
-        self.assertFalse(ok); self.assertTrue(any('coarse' in w for w in why), why)
-        # two coarse tries: it must agree with both (one of them may be the fit's own start, which proves nothing)
-        unc = cf.uncertainty(cf.bootstrap(g, keep, cam, 10), cam)
-        far = cf.Camera(p, self.cam.size); p2 = self.cam.p.copy(); p2[4] -= math.radians(2.0)
-        ok, why = cf.exact_judge(cam, g, keep, e, unc, [far, off_camera(self.cam)])
-        self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 1, why)
-        ok, why = cf.exact_judge(cam, g, keep, e, unc, [far, cf.Camera(p2, self.cam.size)])
-        self.assertFalse(ok); self.assertEqual(sum('coarse' in w for w in why), 2, why)
+    def test_a_rough_court_vetoes_as_far_as_it_is_good(self):
+        """A rough court that is itself far off the lines it saw, and over 40 px (4K) off on the floor, says nothing against an exact camera that
+        lies on those lines. One that saw other lines does. Two of them: the camera must agree with both. One that says nothing of its
+        lines proves nothing."""
+        g = exact_groups(self.cam, seed=6); cam, g, keep, e = cf.fit_robust(g, off_camera(self.cam)); unc = cf.uncertainty(cf.bootstrap(g, keep, cam, 10), cam)
+        judge = lambda *c: cf.exact_judge(cam, g, keep, e, unc, list(c)); n = lambda why: sum('coarse court' in w for w in why)
+        own = saw(self.cam, 1.0); poor = turned_by(self.cam, 0.0, 1.5); poor.samples = own.samples; self.assertGreater(cf.floor_apart(cam, poor), cf.EX_COARSE_PX); d, o = cf.rough_fit(cam, poor); self.assertGreater(o, 2 * d)
+        self.assertEqual(judge(own, poor), (True, []))
+        far, other = saw(turned_by(self.cam, 2.0), 1.0), saw(turned_by(self.cam, -2.0), 1.0); ok, why = judge(far, own); self.assertFalse(ok); self.assertEqual(n(why), 1, why)
+        ok, why = judge(far, other); self.assertFalse(ok); self.assertEqual(n(why), 2, why)
+        ok, why = judge(cf.Camera(self.cam.p, self.cam.size)); self.assertFalse(ok); self.assertEqual(n(why), 1, why)
+
+    def test_side_walls_taken_too_wide(self):
+        """A bright strip half a metre outside each side wall, taken for the wall's foot by a phone low on the glass: every other check
+        passes, because the paint says nothing about the court's width, and the walls would lie 150 px (4K) off. Only the court that the rough finder
+        saw refuses it."""
+        true = phone('low', (1920, 1080)); im = beside(true, 0.5); st = cf.TileStore([[im]], true.size); sol = cf.solve(im); self.assertTrue(sol['ok'], sol)
+        wide = lambda x: -0.5 + 1.1 * x; wrong = locked_on(true, [((x, y, 0.0), (wide(x), y, 0.0)) for x in (0, 2.5, 5, 7.5, 10) for y in (3.05, 6.5, 10, 13.5, 16.95, 20)])
+        free, held = (cf.exact_camera(st, wrong, 'bright', im, 40, None, c) for c in (None, [cf.rough_court(sol, true.size)]))
+        self.assertTrue(free['ok'], free['why']); self.assertGreater(cf.floor_apart(free['camera'], true) * 2, 50); self.assertFalse(held['ok']); self.assertEqual(len(held['why']), 1); self.assertIn('not the same court', held['why'][0])
+        r = cf.exact_camera(st, true, 'bright', im, 40, None, [cf.rough_court(sol, true.size)]); self.assertFalse(any('coarse' in w for w in r['why']), r['why'])
+
+    def test_a_fit_on_a_wrong_line_is_not_exact(self):
+        """The fit starts from a court whose lines are taken for others (as a rough court that is itself wrong would start it), beside a second
+        court: it finds the true one, or it is not sure. (All cases and six phones: court-repair/run7-report.md.)"""
+        true = phone('film', (1920, 1080)); im = beside(true, 1.0, 12.0); st = cf.TileStore([[im]], true.size); sol = cf.solve(im); self.assertTrue(sol['ok'], sol); rough = cf.rough_court(sol, true.size)
+        X = np.linspace(0, 10, 9); row = lambda y, Y, fx=lambda x: x: [((x, y, 0.0), (fx(x), Y, 0.0)) for x in X]; lines = lambda fx=lambda x: x, **o: sum([row(y, o.get(n, y), fx) for n, y in dict(near=3.05, net=10.0, far=16.95, wall=20.0).items() if o.get(n, y)], [])
+        cases = {'far service line on the far wall foot': lines(far=20.0, wall=None), 'far wall foot on the far service line': lines(far=None, wall=16.95), 'net on the far service line': lines(net=16.95, far=None),
+                 'near service line on the near wall foot': lines(near=0.01), 'all one line farther': row(3.05, 10.0) + row(10.0, 16.95) + row(16.95, 20.0), 'the next court': lines(lambda x: x + 12), 'one side wall of the next court': lines(lambda x: 1.2 * x)}
+        starts = {k: locked_on(true, v) for k, v in cases.items()}; p = true.p.copy(); p[1], p[2], p[4] = 10 - p[1], 20 - p[2], p[4] + math.pi; starts['turned round'] = cf.Camera(p, true.size); right = 0
+        for name, c in starts.items():
+            r = cf.exact_camera(st, c, 'bright', im, 40, None, [rough])
+            if r['ok']: right += 1; self.assertLess(cf.floor_apart(true, r['camera']) * 2, 5.0, name)
+            else: self.assertTrue(r['why'], name)
+        self.assertGreaterEqual(right, 2)
 
     def test_a_wall_foot_not_parallel_to_its_wall(self):
         """The edge found at a wall's foot runs from the plate to the frame, so it is not parallel to the wall. Its inset cannot take that, and
@@ -691,6 +712,39 @@ def far_cameras():
         'portrait': look_at((5.0, -0.3, 2.2), (5.0, 9.0, 0.0), hf(70, 2160), size=(2160, 3840)),
         'inside_high': look_at((8.0, 2.0, 4.0), (4.0, 12.0, 0.0), hf(90)),
     }
+
+
+def turned_by(cam, yaw, pitch=0.0):
+    p = cam.p.copy(); p[4:6] += np.radians([yaw, pitch]); return cf.Camera(p, cam.size)
+
+
+def saw(cam, noise, seed=0):
+    """A rough court with this camera and the samples of the lines it saw (px at 1920, with noise)."""
+    rng = np.random.default_rng(seed); c = cf.scaled(cam, (1920, 1080)); S = {}
+    for k in ('service', 'centre', 'tape', 'foot', 'left', 'right'):
+        q, ok = c.project(cf.model_of(k, c), ok=True); ok &= (q >= 0).all(1) & (q < c.size).all(1); S[k] = q[ok] + rng.normal(0, noise, (ok.sum(), 2))
+    return cf.rough_court(dict(camera=c, samples=S), cam.size)
+
+
+def beside(cam, strip, next_court=None):
+    """A drawn picture with a bright strip on the floor `strip` m outside each side wall, and, when asked, a second court on both sides."""
+    L = dict(fine=3, strand=0.07, noise=1.5); im = with_texture(cam, draw_court(cam, 1, cam.size, corners=True, **L)).copy(); W, H = cam.size; u, v = np.meshgrid(np.arange(W, dtype=float), np.arange(H, dtype=float)); nx, ny = (u - W / 2) / cam.f, (v - H / 2) / cam.f; ux, uy = nx, ny
+    for _ in range(30): k = 1 + cam.k1 * (ux ** 2 + uy ** 2); ux, uy = nx / k, ny / k
+    d = np.stack([ux, uy, np.ones_like(u)], -1) @ cam.R
+    with np.errstate(all='ignore'): s = np.where(d[..., 2] < 0, -cam.C[2] / d[..., 2], np.nan); X, Y = cam.C[0] + s * d[..., 0], cam.C[1] + s * d[..., 1]
+    out = (Y > 0) & (Y < 20) & ~((X > -0.1) & (X < 10.1))
+    for dx in (-next_court, next_court) if next_court else ():
+        p = cam.p.copy(); p[1] -= dx; m = out & (X > dx - 0.05) & (X < dx + 10.05); im[m] = draw_court(cf.Camera(p, cam.size), 4, cam.size, **L)[m]
+    im[out & ((np.abs(X + strip) < 0.05) | (np.abs(X - 10 - strip) < 0.05))] = 200; return im
+
+
+def locked_on(true, pairs):
+    """The camera that puts each court point of the pairs where the true camera has the other: a fit whose lines were taken for others."""
+    from scipy.optimize import least_squares
+    A, B = (np.array([p[i] for p in pairs], float) for i in (0, 1)); q, ok = true.project(B, ok=True); ok &= (q > -200).all(1) & (q < np.array(true.size) + 200).all(1)
+    lo, hi = np.r_[0.3 * true.f, -25, -25, 0.2, -9, -0.8, -0.8, -0.3], np.r_[3 * true.f, 35, 45, 25, 9, 1.5, 0.8, 0.3]
+    r = least_squares(lambda x: (cf.Camera(x, true.size).project(A[ok]) - q[ok]).ravel() / 50, np.clip(true.p[:8], lo + 1e-6, hi - 1e-6), bounds=(lo, hi), x_scale=np.r_[100, 1, 1, 1, .1, .1, .1, .05], loss='soft_l1', max_nfev=400)
+    return cf.Camera(r.x, true.size)
 
 
 def off_by(cam):
@@ -1273,9 +1327,10 @@ class Slides(unittest.TestCase):
             def small(self, t): asked.append(t); return np.zeros((2, 2, 3), np.uint8)
         store = unittest.mock.Mock(); store.small.return_value = None
         for k, want in ((small, True), (cf.scaled(wrong, (1920, 1080)), False)):
+            seen = saw(k, 1.0).samples
             r = dict(ok=False, camera=self.cam, why=['far from the rough court'])
             with unittest.mock.patch.object(cf, 'solve', lambda im: dict(ok=True, camera=small)), unittest.mock.patch.object(cf, 'exact_camera', lambda *a, **q: dict(r, why=list(r['why']))), \
-                 unittest.mock.patch.object(cf, 'find_court', lambda fr: dict(status='ok', _whole=dict(camera=k))):
+                 unittest.mock.patch.object(cf, 'find_court', lambda fr: dict(status='ok', _whole=dict(camera=k, samples=seen))):
                 got = cf.first_camera(Film(), store, wrong, {}, times, moves, np.ones(len(times), bool), (600.0, 900.0), 5, lambda *a: None)
             self.assertEqual(got['ok'], want, got['why'])
         self.assertTrue(asked and all(not 600 <= t <= 900 for t in asked))

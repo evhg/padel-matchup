@@ -1147,7 +1147,8 @@ def video_frames(path, n=27):
 #    not only the noise of the points. floor_px and lines_px say what that means in the picture. Then it says when it
 #    failed (exact_judge): a feature group missing (no far corner included), a held-in error or a spread too large, a
 #    line off as a whole, families that do not agree, the near half against the far half (split_check: two cameras
-#    from no common feature), or a camera far from the whole film's rough court. The rough court of the stretch starts
+#    from no common feature), or a camera off the lines that the whole film's rough court saw, by more than three times what
+#    that court is itself (rough_fit). The rough court of the stretch starts
 #    the fit, so it proves nothing and is not asked. The whole film's can be wrong itself (it holds the time before play):
 #    then a second one, of the times whose picture lies like the stretch's, is the witness (first_camera). A failure is
 #    "not sure", never a confident wrong camera;
@@ -1231,7 +1232,11 @@ EX_BOOT = 100            # bootstrap fits
 EX_MAX_HFOV = 110.0       # deg across the picture: a wider lens is "not sure" (one distortion term, see exact_plausible)
 EX_FLOOR_SD = 2.0        # px at 4K: the spread of the painted lines' picture, across the line, at its worst supported
                          # place: half the width of a 5 cm line 15 m away (lines_px of uncertainty)
-EX_COARSE_PX = 40.0      # px: the exact camera this far on the floor from a rough one that did not start it: not the same court
+EX_COARSE_PX = 40.0      # px at 4K: a floor that spreads more than this in the picture is known no better than by a rough court
+EX_ROUGH = 3.0           # a rough court that did not start the fit: the exact camera may lie this many times farther off the lines that court saw than the
+                         # court itself does, or they are not one court (rough_fit). Right cameras: 1.0 to 1.7 on drawn courts, 1.4 to 2.5 on four
+                         # films. Wrong ones that pass every other check: a court 35 cm too narrow 4.3, side walls taken half a metre too wide 4.7
+EX_ROUGH_PX = 0.5        # px at 1920: ... whose own distance counts as this at the least: its lines are measured no better
 EX_GROUP_BIAS = 1.5      # px at 4K: the even part (offset, slope, bow) of one line's error at the most: three times EX_BIAS
 EX_LOO_MAX = 3.0         # sigmas: one feature family left out moves the camera more than this: the features do not agree
 EX_BLOCK_PX = 1.0        # px at 4K: a drift block whose samples turn more than this from its median is cut in two
@@ -2239,9 +2244,9 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
     """Is the exact camera sure? -> (ok, [reasons]). Too few kinds of feature (ACROSS, ALONG, CORNERS), a held-in
     error or a stated spread over its limit, a painted line with too many outliers, errors with a pattern (one line
     off as a whole, one family of features that pulls the camera away from the others, the near and the far features
-    that give two cameras), an impossible camera, or a camera far on the floor from a rough court: not sure.
-    coarse: a camera or a list, each a solve that this fit did NOT start from (agreement with its own start proves
-    nothing); it must agree with every one. Nothing here assumes where the camera stands.
+    that give two cameras), an impossible camera, or a camera that is off the lines a rough court saw: not sure.
+    coarse: a camera or a list, each a rough court with its samples (rough_court) that this fit did NOT start from (agreement with its
+    own start proves nothing); it must agree with every one (rough_fit). Nothing here assumes where the camera stands.
     info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said)."""
     sc = cam.size[0] / 3840.0; why = []
     have = {n for n in groups if keep[n].sum() >= 5}
@@ -2279,11 +2284,32 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
         elif ln['sd_max'] > EX_FLOOR_SD * sc: why.append(f"the court lines' picture spreads {ln['sd_max'] / sc:.2f} px (4K), limit {EX_FLOOR_SD}")
     bad = exact_plausible(cam)
     if bad: why.append('camera not possible: ' + '; '.join(bad))
-    # a rough court is good to 20-45 px where it saw lines and worse where it did not (its samples: feats)
     for c in (coarse if isinstance(coarse, (list, tuple)) else [coarse] if coarse is not None else []):
-        d = floor_apart(cam, scaled(c, cam.size), getattr(c, 'feats', None)) / sc
-        if d > EX_COARSE_PX: why.append(f'{d:.0f} px (4K) from the coarse court on the floor, limit {EX_COARSE_PX:.0f}')
+        d, own = rough_fit(cam, c)
+        if rough_off(d, own):
+            why.append(f"{d:.1f} px (1920) off the lines that a coarse court saw, which lie {own:.1f} px off that court itself: more than {EX_ROUGH:.0f} times as far, so not the same court")
     return not why, why
+
+
+def rough_court(sol, size):
+    """The camera of a rough court (solve(), or find_court()'s '_whole') for a film of this size, with the samples of the lines it was found by."""
+    c = scaled(sol['camera'], size); c.samples = {k: v for k, v in (sol.get('samples') or {}).items() if v is not None and len(v)}
+    if c.samples: c.feats = np.concatenate([np.asarray(v, float).reshape(-1, 2) for v in c.samples.values()]) * size[0] / W0
+    return c
+
+
+def rough_fit(cam, rough):
+    """Is the exact camera the court that a rough one saw? The RMS distance of the rough court's line samples (px at 1920) from this camera's lines, and
+    from the rough court's own: how good that court is. A place on the floor far from its samples says nothing: there a rough court is only
+    a guess (20 to 60 px at 4K off on four films, however well its lines fit). -> (this camera's, the rough court's own); no samples: inf"""
+    S = getattr(rough, 'samples', None)
+    if not S: return np.inf, 0.0
+    return tuple(rms_of(line_errors(scaled(c, (W0, H0)), S)) for c in (cam, rough))
+
+
+def rough_off(d, own):
+    """Do the two numbers of rough_fit say that it is not the same court?"""
+    return d > EX_ROUGH * max(own, EX_ROUGH_PX)
 
 
 def floor_apart(a, b, feats=None):
@@ -3159,7 +3185,7 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot):
     if store is None: return dict(ok=False, why=['the stretch gives no median'], stretch_s=[a, b]), None
     small = store.small(W0); sol = solve(small); colour = sol.get('band_colour') or tr0.colour
     if not sol.get('ok'): return dict(ok=False, why=[f"no rough court of the stretch ({sol.get('reason')}): nothing independent to check the fit against"], stretch_s=[a, b]), None
-    rough = scaled(sol['camera'], film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
+    rough = rough_court(sol, film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
     known = [j for j, t in enumerate(times) if tr0.stretch[0] <= t <= tr0.stretch[1]]; why = []
     d = mid - np.nanmedian(np.array([shifts[j] for j in known]), 0) if known else np.full_like(mid, np.nan); ok = ~np.isnan(d[:, 0])
     x, _, _ = solve_turn(tr0.J, np.nan_to_num(d), ok.astype(float)); start = tr0.cam if x is None else turned(tr0.cam, x)
@@ -3194,10 +3220,6 @@ def find_court_exact(path, frames=None, work=None, log=None, boot=EX_BOOT, step=
         else: shutil.rmtree(os.path.join(work, 'median'), ignore_errors=True)
 
 
-def _rough_points(whole, size):
-    return np.concatenate([np.asarray(v, float).reshape(-1, 2) for v in whole['samples'].values() if v is not None and len(v)]) * size[0] / W0
-
-
 def boxes_off(cam, floor):
     """How far the places of FLOOR_PLACES lie from the middle of their boxes (the box is 1 wide and 1 high), the worst one
     that a box should hold; 9 when the camera asks for more boxes than there are."""
@@ -3212,25 +3234,23 @@ def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, l
     about it. When the two do not agree, one of them is wrong, and the film's may be: it holds the time before play and
     after a knock. Then the finder runs again, by all its own checks, on frames outside the stretch that show the picture
     where the stretch has it (moves: each sample's, in px); it is the witness instead.
-    -> the dict of exact_camera, with 'colour', 'rough_px', 'witness'"""
+    -> the dict of exact_camera, with 'colour', 'rough_px' (how far apart on the floor: a fact, not a limit), 'rough_fit', 'witness'"""
     size = film.size; small = store.small(W0); sol = solve(small); own = bool(sol.get('ok'))
-    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch; px = lambda c, k: round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1)
-    r = exact_camera(store, scaled(sol['camera'], size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
+    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch; far = lambda c, k: dict(rough_px=round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1), rough_fit=[round(float(v), 2) for v in rough_fit(c, k)])
+    r = exact_camera(store, rough_court(sol, size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
     r.update(colour=colour, coarse_on_stretch=dict(ok=own, reason=sol.get('reason')))
-    if r['camera'] is not None: r['rough_px'] = px(r['camera'], cam_c)
+    if r['camera'] is not None: r.update(far(r['camera'], cam_c))
     if not own: r['ok'] = False; r['why'].append('no rough court of the steady stretch: nothing independent to check the fit against')
-    elif r['camera'] is not None and len(r['why']) == 1 and r['rough_px'] > EX_COARSE_PX:
-        log(f"exact: {r['rough_px']:.0f} px from the whole film's rough court; a second rough court, of the times like the stretch")
+    elif r['camera'] is not None and len(r['why']) == 1 and rough_off(*r['rough_fit']):
+        log(f"exact: not the whole film's rough court ({r['rough_fit']} px off its lines); a second rough court, of the times like the stretch")
         T = np.asarray(times); on = good & (T >= a) & (T <= b); ref = np.nanmedian(moves[on], 0)
         near = good & ~on & (np.abs(moves - ref).max((1, 2)) <= EX_JUMP_PX * size[0] / 3840.0); ts = list(T[near]); ts = [ts[i] for i in np.unique(np.linspace(0, len(ts) - 1, min(27, len(ts))).astype(int))] if ts else []
         w = find_court([f for f in (film.small(t) for t in ts) if f is not None]); k = (w.get('_whole') or {}).get('camera') if w['status'] == 'ok' else None
         if k is None: r['witness'] = dict(status=w['status'], reason=w.get('reason'))
         else:
-            k = scaled(k, size)
-            if w['_whole'].get('samples'): k.feats = _rough_points(w['_whole'], size)
-            d = px(r['camera'], k); r['witness'] = dict(status='ok', rough_px=d)
-            if d <= EX_COARSE_PX: r['ok'] = True; r['why'] = []
-            else: r['why'].append(f'{d:.0f} px (4K) from the rough court of the times like the stretch')
+            k = rough_court(w['_whole'], size); r['witness'] = dict(status='ok', **far(r['camera'], k)); d, o = rough_fit(r['camera'], k)
+            if not rough_off(d, o): r['ok'] = True; r['why'] = []
+            else: r['why'].append(f'{d:.1f} px (1920) off the lines of the rough court of the times like the stretch, which lie {o:.1f} px off that court itself')
     return r
 
 
@@ -3243,7 +3263,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if rep['status'] != 'ok' or whole.get('camera') is None:
         rep['exact'] = dict(status='not_run', why='the coarse court is not sure'); return rep
     film = Film4K(path, work); size = film.size
-    cam_c = scaled(whole['camera'], size)
+    cam_c = rough_court(whole, size)
     small0 = background([_load(f) for f in frames[:: max(1, len(frames) // 15)]])
     high, floor = drift_boxes(cam_c, small0), floor_boxes(cam_c)
     ex = dict(status='failed', why=[], boxes=high, floor_boxes=floor, size=list(size))
@@ -3258,7 +3278,6 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if tl.get('why'): ex['why'] = [tl['why']]; return _not_sure(rep)
     # 2-5. the median of the stretch, features, fit, bootstrap, judge. A stretch whose picture does not give a sure camera
     #      (low sun on the lines, a wall in shadow) says nothing about the others: the next steadiest is tried
-    if whole.get('samples'): cam_c.feats = _rough_points(whole, size)
     left = tl['good'].copy(); ex['tried'] = []; r = None; moves = motion_of(cam_c, turns_of(rotation_jacobian(cam_c, high), tl['reg']['shifts'], tl['reg']['member']))
     while len(ex['tried']) < EX_TRIES:
         st = steady_stretch(times, moves, left)
@@ -3273,7 +3292,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
         if v['ok']: break
     if r is None: ex['why'] = ['the stretch gives no median']; return _not_sure(rep)
     ex.update(stats=r['stats'], uncertainty=r['uncertainty'], why=r['why'], band_px=r.get('band_px'), not_used=r.get('not_used'),
-              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'))
+              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'), rough_fit=r.get('rough_fit'))
     if r['camera'] is None: return _not_sure(rep)
     cam = r['camera']; ex['camera'] = _cam_doc(cam); a, b = first; p2p = ex['stretch_p2p_px']; colour = r['colour']
     ex['features'] = {n: dict(kind=g['kind'], pts=np.round(g['pts'][r['keep'][n]], 2).tolist(), **({'wall': g['wall'], 's': round(float(g['s']), 4)} if g['kind'] == 'plumb' else {}),
