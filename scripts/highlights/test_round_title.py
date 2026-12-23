@@ -8,7 +8,9 @@ Made-up titles only. The title must
 - be clear before it starts and after it leaves (the last frame), and never reach the band's lower edge;
 - stand whole and centred inside the picture while it is full, and be off to the right when it has gone;
 - show the words large before the hit and at their size after it; show the facts only after TIMES['sub0'];
-- write one picture for each frame, and not make them again for the same title.
+- write one picture for each frame, and not make them again for the same title; make them again for another frame
+  rate, and leave no frame of a longer title behind;
+- draw facts with a Thai or Cyrillic name in a font that has its letters, and refuse a name no font here can draw.
 """
 import os, sys, tempfile, unittest
 import numpy as np
@@ -67,6 +69,23 @@ class Title(unittest.TestCase):
             self.assertEqual(len([f for f in os.listdir(td) if f.endswith('.png')]), n)
             m = os.path.getmtime(os.path.join(td, '000.png')); RT.write_pngs(HEAD, SUB, td)
             self.assertEqual(os.path.getmtime(os.path.join(td, '000.png')), m)
+
+    def test_pngs_per_frame_rate_and_no_stale_frames(self):
+        with tempfile.TemporaryDirectory() as td:
+            n = RT.write_pngs(HEAD, SUB, td, fps=30000 / 1001); m = os.path.getmtime(os.path.join(td, '000.png'))
+            open(os.path.join(td, f'{n + 3:03d}.png'), 'wb').close(); open(os.path.join(td, f'{n:03d}.png'), 'wb').close()
+            RT.write_pngs(HEAD, SUB, td, fps=30.0)                     # the same count of frames, another rate: made again
+            self.assertNotEqual(os.path.getmtime(os.path.join(td, '000.png')), m)
+            self.assertFalse(os.path.exists(os.path.join(td, f'{n:03d}.png')))
+
+    def test_names_in_other_scripts(self):
+        import script_fonts as SF
+        house = f'{RT.gfx.S}/fonts/BarlowCondensed-ExtraBoldItalic.ttf'
+        for sub in ('21 SECONDS  ·  สมศักดิ์ SERVES', '21 SECONDS  ·  АННА SERVES'):
+            self.assertFalse(SF.has_glyphs(house, sub))
+            g = RT.Title(HEAD, sub); self.assertNotEqual(g._font(44, sub).getlength(sub), RT.gfx.font(44, 'ExtraBoldItalic').getlength(sub))
+            self.assertGreater((np.array(g.frame(0.9))[:, :, 3] > 8).sum(), 1000)
+        with self.assertRaises(ValueError): RT.Title(HEAD, 'ERIK \U0001F525 SERVES')
 
 
 if __name__ == '__main__':

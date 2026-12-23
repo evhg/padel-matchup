@@ -8,7 +8,8 @@ still_picture: every frame of the reel, scaled to 240x135 grey by ffmpeg; the me
 from the one before it (0-255). A frame under `threshold` (0.15) is a frame that does not move: a camera picture of a
 court has more noise than that even when the players stand still (0.23 or more measured on 4K film of a court), and a
 card or a frozen frame has less (under 0.05). The answer: the longest run of such frames between start and end, in
-frames and seconds, and pass when it is at most max_s (0.4 s). The owner, 20 December 2026: "each clip starting with
+frames and seconds (from the frame times of the file: the films are variable-rate), and pass when it is at
+most max_s (0.4 s). A span with no pair of frames, or no frame times, is not measured: a fail, never a pass. The owner, 20 December 2026: "each clip starting with
 a static card is boring and breaks the flow".
 
 slowed_sound: the owner, 20 December 2026: "sounds or music played at 0.5x speed I think is always bad for a reel."
@@ -27,20 +28,48 @@ FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
 SPEED_WORDS = ['a' + 'tempo', 'a' + 'setrate', 'rubber' + 'band', 'time_' + 'stretch', 'pitch_' + 'shift']
 
 
+def ffprobe_bin():
+    """ffprobe beside FFMPEG when it is there, else the one on the path."""
+    d, b = os.path.split(FFMPEG)
+    p = os.path.join(d, b.replace('ffmpeg', 'ffprobe')) if 'ffmpeg' in b else ''
+    return p if p and os.path.exists(p) else 'ffprobe'
+
+
 def frame_diffs(video, size=(240, 135)):
-    """-> (diffs, means): diffs[i] is frame i against frame i-1 (diffs[0] = 0), means[i] the mean grey of frame i."""
+    """-> (diffs, means): diffs[i] is frame i against frame i-1 (diffs[0] = 0), means[i] the mean grey of frame i.
+    Every frame of the file once (passthrough: no frame is added or dropped to make a constant rate)."""
     w, h = size
     p = subprocess.Popen([FFMPEG, '-v', 'error', '-nostdin', '-i', video, '-map', '0:v:0', '-vf', f'scale={w}:{h}:flags=area,format=gray',
-                          '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+                          '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
     sz = w * h; prev = None; diffs = []; means = []
-    while True:
-        b = p.stdout.read(sz)
-        if len(b) < sz: break
-        fr = np.frombuffer(b, np.uint8).astype(np.int16); means.append(float(fr.mean()))
-        diffs.append(0.0 if prev is None else float(np.abs(fr - prev).mean())); prev = fr
-    p.wait()
+    try:
+        while True:
+            b = p.stdout.read(sz)
+            if len(b) < sz: break
+            fr = np.frombuffer(b, np.uint8).astype(np.int16); means.append(float(fr.mean()))
+            diffs.append(0.0 if prev is None else float(np.abs(fr - prev).mean())); prev = fr
+    finally:
+        p.stdout.close(); p.wait()
     if p.returncode: raise RuntimeError(f'ffmpeg could not read {video}')
     return np.array(diffs), np.array(means)
+
+
+def frame_times(video):
+    """-> (start time of each frame in s, in the order shown; the end time of the last frame) from the packets of the
+    first video stream (ffprobe; no decode). The films are variable-rate: a frame lasts until the next one starts."""
+    r = subprocess.run([ffprobe_bin(), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,duration_time',
+                        '-of', 'csv=p=0', video], capture_output=True, text=True)
+    if r.returncode: raise RuntimeError(f'ffprobe could not read {video}')
+    rows = []
+    for ln in r.stdout.splitlines():
+        f = [x for x in ln.strip().split(',') if x]
+        try: rows.append((float(f[0]), float(f[1]) if len(f) > 1 else 0.0))
+        except (ValueError, IndexError): continue
+    rows.sort()
+    t = np.array([a for a, _ in rows], np.float64)
+    end = rows[-1][0] + rows[-1][1] if rows else 0.0
+    if len(t) > 1 and end <= t[-1]: end = t[-1] + float(np.median(np.diff(t)))
+    return t, end
 
 
 def longest_still(diffs, start, end, threshold=0.15):
@@ -57,28 +86,67 @@ def longest_still(diffs, start, end, threshold=0.15):
     return best
 
 
-def still_picture(video, start_frame=1, end_frame=None, threshold=0.15, max_s=0.4, fps=30000 / 1001, diffs=None):
+def longest_held(diffs, times, t_end, start, end, threshold=0.15):
+    """The longest time that one picture stands on the screen between frame start - 1 and frame end - 1: a picture
+    starts at a frame that moves (or at start - 1) and stands until the next frame that moves. With frame times this
+    also finds one frame that the file shows for a long time. -> (seconds, first frame, last frame)."""
+    best = (-1.0, start - 1, start - 1); a = start - 1
+    for f in range(start, end + 1):
+        if f == end or diffs[f] >= threshold:
+            stop = times[f] if f < len(times) else t_end
+            if stop - times[a] > best[0]: best = (float(stop - times[a]), a, f - 1)
+            a = f
+    return best
+
+
+def _fail(out, reason): out.update({'pass': False, 'reason': reason}); return out
+
+
+def still_picture(video, start_frame=1, end_frame=None, threshold=0.15, max_s=0.4, fps=None, diffs=None, times=None):
+    """The longest time that the picture stands still in frames [start_frame, end_frame) of the reel, in seconds from
+    the frame times of the file (fps=<n> instead: a constant rate; times=(start times, end time): given). Not measured
+    (no pair of frames in the span, no frame times, or frame times that do not match the frames) is a fail."""
     if diffs is None: diffs, _ = frame_diffs(video)
+    diffs = np.asarray(diffs, np.float64)
     end = len(diffs) if end_frame is None else min(end_frame, len(diffs))
     start = max(1, start_frame)
+    out = {'from_frame': start, 'to_frame': end, 'threshold': threshold, 'min_diff': None, 'longest_still_frames': 0,
+           'picture_held_s': None, 'at_frame': None, 'at_s': None, 'max_s': max_s, 'pass': False}
+    if end <= start: return _fail(out, f'not measured: no pair of frames between frame {start} and frame {end} ({len(diffs)} frames)')
+    if times is not None: t, t_end = np.asarray(times[0], np.float64), float(times[1])
+    elif fps: t = np.arange(len(diffs)) / float(fps); t_end = len(diffs) / float(fps)
+    else:
+        try: t, t_end = frame_times(video)
+        except (OSError, RuntimeError) as e: return _fail(out, f'not measured: no frame times ({e})')
+    if len(t) != len(diffs) or not np.all(np.isfinite(t)) or (len(t) > 1 and np.any(np.diff(t) <= 0)) or t_end <= t[-1]:
+        return _fail(out, f'not measured: {len(t)} frame times for {len(diffs)} frames')
     f0, n = longest_still(diffs, start, end, threshold)
-    held = (n + 1) / fps if n else 0.0                    # the picture stands from the frame before the run to its end
-    return {'from_frame': start, 'to_frame': end, 'threshold': threshold, 'min_diff': round(float(diffs[start:end].min()), 3) if end > start else None,
-            'longest_still_frames': int(n), 'picture_held_s': round(held, 3), 'at_frame': int(f0), 'at_s': round(f0 / fps, 3),
-            'max_s': max_s, 'pass': held <= max_s}
+    held, a, b = longest_held(diffs, t, t_end, start, end, threshold)
+    at = a + 1 if b > a else a                       # as longest_still: the first frame that does not move
+    out.update({'min_diff': round(float(diffs[start:end].min()), 3), 'longest_still_frames': int(n), 'picture_held_s': round(held, 3),
+                'at_frame': int(at), 'at_s': round(float(t[at] - t[0]), 3), 'picture_from_s': round(float(t[a] - t[0]), 3), 'fps': round((len(t) - 1) / float(t[-1] - t[0]), 3) if len(t) > 1 else None,
+                'pass': held <= max_s})
+    if not out['pass']: out['reason'] = f'the picture stands still for {held:.2f} s from {out["at_s"]:.2f} s (at most {max_s} s)'
+    return out
 
 
 def slowed_sound(sources, scripts=()):
+    """Pass only when there is at least one source, each says speed 1.0 (a number, not True), and at least one script
+    was read and holds no speed filter. Nothing to look at is not a pass."""
     speeds = [s.get('speed') for s in sources]
-    bad = [s for s in sources if s.get('speed') != 1.0]
+    bad = [s for s in sources if isinstance(s.get('speed'), bool) or not isinstance(s.get('speed'), (int, float)) or s.get('speed') != 1.0]
     found = []
     for path in scripts:
         with open(path) as f: text = f.read()
         for w in SPEED_WORDS:
             for m in re.finditer(re.escape(w), text):
                 found.append({'script': path, 'word': w, 'line': text.count('\n', 0, m.start()) + 1})
-    return {'n_sources': len(sources), 'speeds': sorted({str(s) for s in speeds}), 'not_1': bad, 'speed_words_in_scripts': found,
-            'pass': bool(sources) and not bad and not found}
+    out = {'n_sources': len(sources), 'speeds': sorted({str(s) for s in speeds}), 'not_1': bad, 'speed_words_in_scripts': found,
+           'n_scripts': len(scripts), 'pass': bool(sources) and bool(scripts) and not bad and not found}
+    if not sources: out['reason'] = 'not measured: no sound source'
+    elif not scripts: out['reason'] = 'not measured: no script read'
+    elif bad or found: out['reason'] = 'a sound source not at speed 1.0' if bad else 'a speed filter in a script'
+    return out
 
 
 if __name__ == '__main__':

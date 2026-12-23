@@ -5,7 +5,9 @@ run: HL_HOME=<folder with fonts/> ~/kicksmash/venv/bin/python scripts/highlights
 Made-up input only: a plain picture as the court, made-up names. The end card with a result must
 - be the house end card itself (the same pixels) when there is no result and no score;
 - draw the result and the score, and keep every word inside the 5 % safe area, also with long names;
-- work at SCALE=2 (3840x2160) as at the design size.
+- work at SCALE=2 (3840x2160) as at the design size;
+- draw a result with Thai, Cyrillic, Chinese or Arabic names in a font that has their letters (never the box of a
+  missing glyph), at SCALE 1 and 2, and refuse a result that no font here can draw.
 """
 import os, sys, unittest
 import numpy as np
@@ -59,6 +61,27 @@ class EndCardResult(unittest.TestCase):
             self.assertTrue(x0 >= 0.05 * 3840 and y0 >= 0.05 * 2160 and x1 <= 0.95 * 3840 and y1 <= 0.95 * 2160, (x0, y0, x1, y1))
         finally:
             os.environ['SCALE'] = '1'; gfx.reel_scale()
+
+
+class Scripts(unittest.TestCase):
+    def setUp(self): os.environ['SCALE'] = '1'; gfx.reel_scale(); self.black = np.zeros((1080, 1920, 3), np.uint8)
+
+    def tearDown(self): os.environ['SCALE'] = '1'; gfx.reel_scale()
+
+    def test_names_in_other_scripts(self):
+        import script_fonts as SF
+        l1, l2, t, s = LINES
+        house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf'
+        for k in ('1', '2'):
+            os.environ['SCALE'] = k; gfx.reel_scale(); K = gfx.K
+            for res in ('สมศักดิ์ & Erik beat Анна & 田中', 'علي & Bo beat Cy & Di'):
+                self.assertFalse(SF.has_glyphs(house, res.upper()))
+                c = cards.end_card_result(np.zeros((1080, 1920, 3), np.uint8), res, '6-4  6-2', l1, l2, t, s)
+                band = c[int(70 * K):int(160 * K)]
+                self.assertGreater((band.max(2) > 200).sum(), 1500 * K * K, res)
+                p, i = SF.pick(res.upper(), house); self.assertNotEqual(p, house); self.assertTrue(SF.has_glyphs(p, res.upper(), i))
+        os.environ['SCALE'] = '1'; gfx.reel_scale()
+        with self.assertRaises(ValueError): cards.end_card_result(self.black, 'ERIK \U0001F525 beat Bo', '6-4', l1, l2, t, s)
 
 
 if __name__ == '__main__':

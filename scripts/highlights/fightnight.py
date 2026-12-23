@@ -22,8 +22,12 @@ Inputs (numbers about one film live only in the JSON, never here):
   hook (optional): a clip of the best shot, already tone-mapped to SDR; hit_t is the second of the contact in the clip,
     focus the place of the hitter (0..1 of the width and the height). Its own sound plays up to the hit when "audio".
     Without a hook the opening starts on the dark arena.
-  start (optional): the local start time of the match at the venue. It gives the day line ("SATURDAY NIGHT", see
-    when_line), because a reel is watched later than the match was played. Without it the opening leaves the line out.
+  start (optional): the start time of the match. It gives the day line ("SATURDAY NIGHT", see when_line), because a
+    reel is watched later than the match was played. Without it the opening leaves the line out. A start with a zone
+    ("Z", "+07:00") needs start_tz, the venue's time zone ("Asia/Bangkok"); a start without one is the venue's time.
+  Names and the venue in a script that Barlow Condensed has no letters for (Thai, Cyrillic, Chinese, Arabic) are drawn
+    in the first font of script_fonts.FALLBACKS that has every letter; with none: ValueError, never empty boxes.
+  A line or a hook that cannot sit on its picture (check_placed) is a ValueError at sound(), never a moved sound.
   The result is never said or shown: it belongs on the end card.
 
 Environment: HL_HOME (models/ and fonts/, as gfx.py), FFMPEG, LOCK (a command put before every 4K ffmpeg, e.g. ff4k.sh),
@@ -54,6 +58,10 @@ def load(path):
         if k not in m: raise ValueError(f'{path}: no "{k}"')
     if len(m['pairs']) != 2 or any(len(p) not in (1, 2) for p in m['pairs']):
         raise ValueError(f'{path}: "pairs" must be two lists of one or two names')
+    for k in ('venue', 'date'):
+        if not isinstance(m[k], str) or not m[k].strip(): raise ValueError(f'{path}: an empty "{k}"')
+    names = [str(n).strip() for p in m['pairs'] for n in p]
+    if len(set(names)) != len(names): raise ValueError(f'{path}: a name twice in "pairs": {names}')
     for p in m['pairs']:
         for n in p:
             if not str(n).strip(): raise ValueError(f'{path}: an empty name in "pairs"')
@@ -64,24 +72,36 @@ def load(path):
     if h:
         if not os.path.isabs(h['file']): h['file'] = os.path.join(base, h['file'])
         h.setdefault('focus', [0.5, 0.5]); h.setdefault('audio', True)
-    try: m['when'] = when_line(m.get('start'))
-    except ValueError: raise ValueError(f'{path}: "start" is not a local time like "2026-12-19 17:30": {m.get("start")!r}')
+    try: m['when'] = when_line(m.get('start'), m.get('start_tz'))
+    except ValueError as e: raise ValueError(f'{path}: "start" {m.get("start")!r} (start_tz {m.get("start_tz")!r}): {e}')
     return m
 
 
 WEEKDAYS = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
 
 
-def when_line(start):
-    """The day line of the opening from the local start time of the match: '2026-12-19 17:30' -> 'SATURDAY NIGHT'.
-    A start at 17:00 or later is NIGHT, 12:00 to 16:59 AFTERNOON, before 12:00 MORNING. The time is the local time at
-    the venue as written ('2026-12-19T17:30:00+07:00' also works; an offset is not converted). No start, an empty
-    one or a date without a time -> None: the opening leaves the line out. A text that is not a time: ValueError. Pure."""
+def when_line(start, tz=None):
+    """The day line of the opening from the start time of the match: '2026-12-19 17:30' -> 'SATURDAY NIGHT'.
+    A start at 17:00 or later is NIGHT, 12:00 to 16:59 AFTERNOON, before 12:00 MORNING, read in the venue's time.
+    A start with no zone ('2026-12-19 17:30') is the local time at the venue as written. A start with a zone ('Z' or
+    an offset such as '+07:00') is first converted to tz, the venue's time zone (an IANA name, 'Asia/Bangkok': the
+    match JSON's "start_tz"); with a zone and no tz: ValueError (a UTC time is not the venue's time).
+    No start (None or empty) -> None: the opening leaves the line out. Anything else that is not a date with a time
+    (a date alone, 'yesterday', '17:30', '2026-13-45') or an unknown tz: ValueError. Pure."""
     if start is None: return None
     s = str(start).strip()
-    if not s or ('T' not in s and ' ' not in s): return None
+    if not s: return None
     from datetime import datetime
-    d = datetime.fromisoformat(s)
+    if not any(ch.isdigit() for ch in s[:4]) or len(s) < 16 or s[10] not in 'T ':
+        raise ValueError(f'not a date with a time like "2026-12-19 17:30": {start!r}')
+    try: d = datetime.fromisoformat(s)
+    except ValueError: raise ValueError(f'not a date with a time like "2026-12-19 17:30": {start!r}') from None
+    if d.tzinfo is not None:
+        if not tz: raise ValueError(f'{start!r} has a time zone: the venue\'s time zone (start_tz) is needed to read its day')
+        from zoneinfo import ZoneInfo
+        try: z = ZoneInfo(str(tz))
+        except Exception: raise ValueError(f'unknown time zone {tz!r}') from None
+        d = d.astimezone(z)
     part = 'NIGHT' if d.hour >= 17 else 'AFTERNOON' if d.hour >= 12 else 'MORNING'
     return f'{WEEKDAYS[d.weekday()]} {part}'
 
@@ -156,19 +176,36 @@ def fill_poly(cv, pts, colour, alpha=1.0):
     a = m[..., None].astype(np.float32) / 255 * alpha; cv *= (1 - a); cv += a * np.asarray(colour, np.float32)
 
 
-def font(size, weight='ExtraBold'):
+def font(size, weight='ExtraBold', text=None):
+    """Barlow Condensed of this weight; with text: the first font that has every glyph of it (script_fonts: Thai,
+    Cyrillic, Chinese, Arabic names), ValueError when none has. Never the empty boxes of a missing glyph."""
     from PIL import ImageFont
-    return ImageFont.truetype(f'{HL}/fonts/BarlowCondensed-{weight}.ttf', max(4, int(round(size))))
+    house = f'{HL}/fonts/BarlowCondensed-{weight}.ttf'
+    if text is None: return ImageFont.truetype(house, max(4, int(round(size))))
+    import script_fonts as SF
+    return SF.truetype(text, house, max(4, int(round(size))))
+
+
+def _width(f, text, size, track):
+    """The advance of text in font f with track ems between letters; a text that needs shaping as one string."""
+    import script_fonts as SF
+    if SF.shaped(text): return f.getlength(text)
+    return sum(f.getlength(ch) for ch in text) + track * size * max(0, len(text) - 1)
 
 
 def text_mask(text, size, weight='ExtraBold', track=0.0, pad=None):
-    """The text as a float mask (h, w) in 0..1, size = font size in pixels, track = letter spacing in ems."""
+    """The text as a float mask (h, w) in 0..1, size = font size in pixels, track = letter spacing in ems. A text
+    that needs shaping (Thai, Arabic) is drawn as one string, without letter spacing. An empty text: ValueError."""
     from PIL import Image, ImageDraw
-    f = font(size, weight); pad = int(size * 0.35) if pad is None else pad
-    widths = [f.getlength(ch) for ch in text]; tw = sum(widths) + track * size * max(0, len(text) - 1)
+    import script_fonts as SF
+    if not str(text).strip(): raise ValueError('an empty text cannot be drawn')
+    f = font(size, weight, text); pad = int(size * 0.35) if pad is None else pad
+    tw = _width(f, text, size, track)
     asc, desc = f.getmetrics(); im = Image.new('L', (int(tw + 2 * pad + size * 0.3), int(asc + desc + 2 * pad)), 0); d = ImageDraw.Draw(im)
-    x = pad
-    for ch, w in zip(text, widths): d.text((x, pad), ch, font=f, fill=255); x += w + track * size
+    if SF.shaped(text): d.text((pad, pad), text, font=f, fill=255)
+    else:
+        x = pad
+        for ch in text: d.text((x, pad), ch, font=f, fill=255); x += f.getlength(ch) + track * size
     m = np.asarray(im, np.float32) / 255
     ys, xs = np.where(m > 0.02); m = m[max(0, ys.min() - pad):ys.max() + pad, max(0, xs.min() - pad):xs.max() + pad]
     return m
@@ -176,7 +213,7 @@ def text_mask(text, size, weight='ExtraBold', track=0.0, pad=None):
 
 def fit_size(text, size, maxw, weight='ExtraBold', track=0.0):
     """The largest font size up to size at which text is at most maxw pixels wide (its ink)."""
-    f = font(100, weight); w100 = sum(f.getlength(ch) for ch in text) + track * 100 * max(0, len(text) - 1)
+    f = font(100, weight, text); w100 = _width(f, text, 100, track)
     return min(size, size * maxw / max(1.0, w100 * size / 100) * 0.98)
 
 
@@ -584,6 +621,7 @@ def master(mx, target=-14.0, ceiling=-2.0, duck_db=-9.0, front_db=9.0):
     act = uniform_filter1d(act, int(0.04 * SR)); gain = 1 - (1 - 10 ** (duck_db / 20)) * act
     fx = mx.fx * gain[:, None]; vox = mx.vox.copy()
     for key, t0, t1, (s0, s1), sig in mx.lines:
+        if t0 < 0: raise ValueError(f'the line {key!r} starts at {t0:.3f} s, before the opening: it cannot be placed')
         a, b = int((t0 + s0) * SR), int((t0 + s1) * SR); i = int(round(t0 * SR)); seg = sig[:max(0, mx.n - i)]
         lv = short_lufs(seg[int(s0 * SR):int(s1 * SR)]); lf = short_lufs(fx[a:b])
         g = 10 ** (np.clip(lf + front_db - lv, -12, 30) / 20); vox[i:i + len(seg)] += seg * g
@@ -625,6 +663,31 @@ def last_word_onset(v, lo=0.15, hi=0.7):
     a, b = int((s0 + lo) / 0.01), int(max(s0 + lo + 0.05, min(s1 - 0.15, s0 + hi)) / 0.01)
     if b <= a: return s0
     return (a + int(np.argmax(d[a:b]))) * 0.01
+
+
+def check_placed(c):
+    """Raise ValueError, naming the input, when a sound of concept c cannot sit with its picture: a line that would
+    have to start before the opening (its words start too late in the file for the call on its frame; without a hook
+    the first call of Halftone is on the first frame), or a hook whose hit comes earlier in the clip than the opening
+    shows the clip before the hit. Nothing is moved to make it fit: that would put a sound away from its picture."""
+    for key, t0 in sorted(c.lines.items(), key=lambda kv: kv[1]):
+        if t0 < 0:
+            why = ' (without a hook the first call is on the first frame: give the opening a hook)' if c.hook is None and c.name == 'B' else ''
+            raise ValueError(f'{type(c).__name__}: the line "{c.say[key]}" ({key}) would have to start {-t0:.3f} s before the '
+                             f'opening for its words to fall on their picture{why}')
+    hk = c.m.get('hook')
+    if hk and c.T.get('hit') is not None and float(hk['hit_t']) < c.T['hit']:
+        raise ValueError(f'the hook {os.path.basename(hk["file"])}: its hit at {float(hk["hit_t"]):.2f} s is earlier than the '
+                         f'{c.T["hit"]:.2f} s of the clip that the opening shows before the hit')
+
+
+def hook_sound(c, tail, fade):
+    """The hook's own sound from the picture's first frame to tail s after the hit, faded out over fade s."""
+    a = c.hook.audio; i0 = int(round(c.hook_t0 * SR)); need = int((c.T['hit'] + tail) * SR)
+    if i0 < 0: raise ValueError(f'the hook {os.path.basename(c.m["hook"]["file"])}: its sound would start before the clip')
+    seg = a[i0:i0 + need].copy()
+    if len(seg) < need: raise ValueError(f'the hook {os.path.basename(c.m["hook"]["file"])}: its sound ends {(need - len(seg)) / SR:.2f} s before the cut')
+    return seg, min(len(seg), int(fade * SR))
 
 
 # ---------------------------------------------------------------- shared look: camera, grain, impacts
@@ -946,10 +1009,10 @@ class Floodlight:
 
     # ---- the sound of A
     def sound(self):
-        T = self.T; mx = Mix(self.dur); r = mx.rng
+        check_placed(self); T = self.T; mx = Mix(self.dur); r = mx.rng
         if self.hook is not None and self.hook.audio is not None:
-            a = self.hook.audio; i0 = int(self.hook_t0 * SR); seg = a[i0:i0 + int((T['hit'] + 0.12) * SR)].copy()
-            seg[-int(0.10 * SR):] *= np.linspace(1, 0, int(0.10 * SR))[:, None] ** 2
+            seg, nf = hook_sound(self, 0.12, 0.10)
+            seg[-nf:] *= np.linspace(1, 0, nf)[:, None] ** 2
             pk = np.abs(seg).max() + 1e-9; mx.add(seg / pk * 0.5, 0.0)
         if T['hit'] is not None:
             mx.add(impact(r, 1.4, 1.0, 0.0, 1.0), T['hit'], 0.9); mx.add(reverse_swell(r, T['cut'] - T['hit'] - 0.06), T['hit'] + 0.02, 0.35)   # it stops 40 ms before the cut: a gap, so the cut hits
@@ -1232,10 +1295,10 @@ class Halftone:
         return self._bink
 
     def sound(self):
-        T, b = self.T, self.b; mx = Mix(self.dur); r = mx.rng
+        check_placed(self); T, b = self.T, self.b; mx = Mix(self.dur); r = mx.rng
         if self.hook is not None and self.hook.audio is not None:
-            a = self.hook.audio; i0 = int(self.hook_t0 * SR); seg = a[i0:i0 + int((T['hit'] + 0.08) * SR)].copy()
-            seg[-int(0.06 * SR):] *= np.linspace(1, 0, int(0.06 * SR))[:, None]; mx.add(seg / (np.abs(seg).max() + 1e-9) * 0.5, 0.0)
+            seg, nf = hook_sound(self, 0.08, 0.06)
+            seg[-nf:] *= np.linspace(1, 0, nf)[:, None]; mx.add(seg / (np.abs(seg).max() + 1e-9) * 0.5, 0.0)
         if T['hit'] is not None:
             for i in range(3): mx.add(stamp(r, 0.35, 2200 - 400 * i, 200) * (1.0 - 0.2 * i), T['hit'] + i * b / 4, 0.9)
             mx.add(impact(r, 1.0, 0.9, 0, 1.0), T['hit'], 0.8); mx.add(riser(r, T['cut'] - T['hit'], 300, 2400), T['hit'], 0.4)
@@ -1274,40 +1337,78 @@ def to_u8(img):
     return np.ascontiguousarray((np.clip(img[..., ::-1], 0, 1) * 255 + 0.5).astype(np.uint8))
 
 
+def _part(path):
+    """A temporary name beside path, with the same extension (so ffmpeg and OpenCV know the format)."""
+    root, ext = os.path.splitext(path); return f'{root}.part-{os.getpid()}{ext}'
+
+
+def _probe_counts(path):
+    """(video frames, has audio) of a finished file, from its container (ffprobe)."""
+    probe = os.path.join(os.path.dirname(FFMPEG), 'ffprobe') if os.path.dirname(FFMPEG) else 'ffprobe'
+    r = subprocess.run([probe, '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames', '-of', 'json', path], capture_output=True, text=True)
+    if r.returncode: return 0, False
+    st = json.loads(r.stdout or '{}').get('streams', [])
+    v = next((x for x in st if x.get('codec_type') == 'video'), {}); a = any(x.get('codec_type') == 'audio' for x in st)
+    try: return int(v.get('nb_frames') or 0), a
+    except ValueError: return 0, a
+
+
 def render(c, out, sheet=None, cover=None, cover_t=None, report=None, enc_extra=()):
-    """Draw every frame of concept c and pipe it to ffmpeg with its sound. -> a report dict."""
+    """Draw every frame of concept c and pipe it to ffmpeg with its sound. -> a report dict.
+    Every file is written under a temporary name beside its final one and renamed only when the whole render, its
+    checks and a count of the finished file (every frame, and a sound track) have succeeded. On any failure ffmpeg is
+    stopped and the temporary files are removed: no half opening is ever at `out` (an older file there stays)."""
     t_start = time.time(); W, H = c.W, c.H; n = int(round(c.dur * FPS))
     mx = c.sound(); mix, fx, vox, duck = master(mx)
     mix = mix[:int(round(n / FPS * SR))]; mix[-int(0.004 * SR):] *= np.linspace(1, 0, int(0.004 * SR))[:, None]
-    wav = out + '.f32'; mix.astype(np.float32).tofile(wav)
-    sheet_t = list(np.linspace(0.25, c.dur - 1 / FPS, 12)) if sheet else []
-    keys = sorted(c.T.items(), key=lambda kv: kv[1] if kv[1] is not None else -1)
-    sheet_f = [int(round(t * FPS)) for t in sheet_t]; sheet_imgs = {}
-    cover_f = int(round(cover_t * FPS)) if cover_t is not None else None
-    enc = subprocess.Popen(lock() + [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', '30000/1001', '-i', '-',
-                           '-f', 'f32le', '-ar', str(SR), '-ac', '2', '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'medium', '-crf', '16',
-                           '-pix_fmt', 'yuv420p', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'aac', '-b:a', '256k',
-                           '-shortest', '-movflags', '+faststart', *enc_extra, out], stdin=subprocess.PIPE)
-    small = []; last = None
-    for i in range(n):
-        f = to_u8(c.frame(i / FPS)); enc.stdin.write(f.tobytes())
-        sm = cv2.resize(f, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32); small.append(sm)
-        if i in sheet_f: sheet_imgs[i] = cv2.resize(f, (1280, 720), interpolation=cv2.INTER_AREA)
-        if i == cover_f and cover: cv2.imwrite(cover, cv2.resize(f, (1920, 1080), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 92])
-        if i == n - 1: last = f
-    enc.stdin.close(); enc.wait(); os.remove(wav)
-    if enc.returncode: raise RuntimeError('ffmpeg failed')
-    secs = time.time() - t_start
-    if sheet:
-        tiles = []
-        for i in sheet_f:
-            im = sheet_imgs[i].copy(); lab = f'{i / FPS:5.2f} s'
-            cv2.rectangle(im, (0, 0), (190, 52), (0, 0, 0), -1); cv2.putText(im, lab, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 2, cv2.LINE_AA); tiles.append(im)
-        cv2.imwrite(sheet, np.vstack([np.hstack(tiles[r * 4:r * 4 + 4]) for r in range(3)]), [cv2.IMWRITE_JPEG_QUALITY, 88])
-    rep = checks(c, mx, mix, fx, vox, small, last, secs)
-    if report:
-        with open(report, 'w') as f: json.dump(rep, f, indent=1, default=float)
-    return rep
+    tmp = {k: _part(v) for k, v in (('out', out), ('sheet', sheet), ('cover', cover), ('report', report)) if v}
+    wav = tmp['out'] + '.f32'; enc = None
+    try:
+        mix.astype(np.float32).tofile(wav)
+        sheet_t = list(np.linspace(0.25, c.dur - 1 / FPS, 12)) if sheet else []
+        sheet_f = [int(round(t * FPS)) for t in sheet_t]; sheet_imgs = {}
+        cover_f = int(round(cover_t * FPS)) if cover_t is not None else None
+        enc = subprocess.Popen(lock() + [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', '30000/1001', '-i', '-',
+                               '-f', 'f32le', '-ar', str(SR), '-ac', '2', '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'medium', '-crf', '16',
+                               '-pix_fmt', 'yuv420p', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'aac', '-b:a', '256k',
+                               '-shortest', '-movflags', '+faststart', *enc_extra, tmp['out']], stdin=subprocess.PIPE)
+        small = []; last = None
+        for i in range(n):
+            f = to_u8(c.frame(i / FPS)); enc.stdin.write(f.tobytes())
+            sm = cv2.resize(f, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32); small.append(sm)
+            if i in sheet_f: sheet_imgs[i] = cv2.resize(f, (1280, 720), interpolation=cv2.INTER_AREA)
+            if i == cover_f and cover: cv2.imwrite(tmp['cover'], cv2.resize(f, (1920, 1080), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 92])
+            if i == n - 1: last = f
+        enc.stdin.close(); enc.wait()
+        if enc.returncode: raise RuntimeError(f'ffmpeg failed (exit {enc.returncode})')
+        frames, audio = _probe_counts(tmp['out'])
+        if not n - 1 <= frames <= n or not audio:          # -shortest can end the picture one frame early, on the sound's last AAC frame
+            raise RuntimeError(f'the finished file has {frames} of {n} frames{"" if audio else " and no sound"}')
+        if cover and cover_f is not None and not os.path.exists(tmp['cover']): raise RuntimeError(f'no frame at the cover time {cover_t} s')
+        secs = time.time() - t_start
+        if sheet:
+            tiles = []
+            for i in sheet_f:
+                im = sheet_imgs[i].copy(); lab = f'{i / FPS:5.2f} s'
+                cv2.rectangle(im, (0, 0), (190, 52), (0, 0, 0), -1); cv2.putText(im, lab, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 2, cv2.LINE_AA); tiles.append(im)
+            cv2.imwrite(tmp['sheet'], np.vstack([np.hstack(tiles[r * 4:r * 4 + 4]) for r in range(3)]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        rep = checks(c, mx, mix, fx, vox, small, last, secs)
+        if report:
+            with open(tmp['report'], 'w') as f: json.dump(rep, f, indent=1, default=float)
+        for k in ('sheet', 'cover', 'report', 'out'):                  # the opening itself last
+            if k in tmp and os.path.exists(tmp[k]): os.replace(tmp[k], {'out': out, 'sheet': sheet, 'cover': cover, 'report': report}[k])
+        return rep
+    except BaseException:
+        if enc is not None and enc.poll() is None:
+            enc.kill(); enc.wait()
+        for v in tmp.values():
+            if os.path.exists(v): os.remove(v)
+        raise
+    finally:
+        if enc is not None and enc.stdin and not enc.stdin.closed:
+            try: enc.stdin.close()
+            except OSError: pass
+        if os.path.exists(wav): os.remove(wav)
 
 
 def still_spans(small, fps=FPS, thr=0.6, longest=0.7):

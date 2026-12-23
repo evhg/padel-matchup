@@ -13,7 +13,14 @@ No picture and no sound of a real place. The opening must
 - find a picture that stands still for more than 0.7 s, and not call a moving picture still;
 - find the start of a click to 5 ms, and the second word of a line;
 - know where the camera's frame cut a person, and fade the picture out there;
-- render a short opening to an mp4 with sound, whose last frame is not black.
+- render a short opening to an mp4 with sound, whose last frame is not black; Halftone with a hook too;
+- leave nothing playable at the output when the render fails halfway (and no temporary file);
+- read the day of a start with a zone ("Z", "+07:00") in the venue's time zone; refuse a text that is not a date
+  with a time, and a zone without the venue's time zone;
+- refuse a line or a hook that cannot sit on its picture (a clear error that names it), never a negative index;
+- draw a name in Thai, Cyrillic, Chinese or Arabic in a font that has its letters (never the box of a missing glyph),
+  and refuse a name that no font here can draw;
+- refuse an empty venue or date and a name twice.
 """
 import json, math, os, subprocess, sys, tempfile, unittest
 import numpy as np, cv2
@@ -70,10 +77,33 @@ class Inputs(unittest.TestCase):
         cases = {'2026-12-19 17:30': 'SATURDAY NIGHT', '2026-12-19 17:00': 'SATURDAY NIGHT', '2026-12-19 23:59': 'SATURDAY NIGHT',
                  '2026-12-19 16:59': 'SATURDAY AFTERNOON', '2026-12-19 12:00': 'SATURDAY AFTERNOON',
                  '2026-12-19 11:59': 'SATURDAY MORNING', '2026-12-21 00:00': 'MONDAY MORNING', '2026-12-20T09:15': 'SUNDAY MORNING',
-                 '2026-12-19T17:30:00+07:00': 'SATURDAY NIGHT'}
+                 }
         for s, want in cases.items(): self.assertEqual(FN.when_line(s), want, s)
-        for none in (None, '', '   ', '2026-12-19'): self.assertIsNone(FN.when_line(none), repr(none))    # no time: no line
-        with self.assertRaises(ValueError): FN.when_line('Saturday evening')
+        for none in (None, '', '   '): self.assertIsNone(FN.when_line(none), repr(none))    # no start: no line
+        for bad in ('Saturday evening', 'yesterday', '17:30', '2026-13-45', '2026-12-19', '2026-12-19 25:00'):
+            with self.assertRaises(ValueError, msg=bad): FN.when_line(bad)
+
+    def test_day_line_in_the_venue_time_zone(self):
+        """A start with a zone is read in the venue's time zone: 10:30 UTC is 17:30 in Bangkok."""
+        cases = {('2026-12-19T10:30:00Z', 'Asia/Bangkok'): 'SATURDAY NIGHT', ('2026-12-19T23:30:00Z', 'Asia/Bangkok'): 'SUNDAY MORNING',
+                 ('2026-12-20T01:00:00Z', 'America/New_York'): 'SATURDAY NIGHT', ('2026-12-19T17:30:00+07:00', 'Asia/Bangkok'): 'SATURDAY NIGHT',
+                 ('2026-12-19T17:30:00+07:00', 'Europe/Amsterdam'): 'SATURDAY MORNING', ('2026-12-19 17:30', 'Asia/Bangkok'): 'SATURDAY NIGHT'}
+        for (s, tz), want in cases.items(): self.assertEqual(FN.when_line(s, tz), want, (s, tz))
+        for s, tz in (('2026-12-19T10:30:00Z', None), ('2026-12-19T17:30:00+07:00', None), ('2026-12-19T10:30:00Z', 'Mars/Base')):
+            with self.assertRaises(ValueError, msg=(s, tz)): FN.when_line(s, tz)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(FN.load(match(d, start='2026-12-19T10:30:00Z', start_tz='Asia/Bangkok'))['when'], 'SATURDAY NIGHT')
+            with self.assertRaises(ValueError): FN.load(match(d, start='2026-12-19T10:30:00Z'))
+
+    def test_refuses_empty_venue_date_and_a_name_twice(self):
+        with tempfile.TemporaryDirectory() as d:
+            for kw in ({'venue': ''}, {'venue': '   '}, {'date': ''}):
+                f = match(d)
+                with open(f) as fh: m = json.load(fh)
+                m.update(kw)
+                with open(f, 'w') as fh: json.dump(m, fh)
+                with self.assertRaises(ValueError, msg=kw): FN.load(f)
+            with self.assertRaises(ValueError): FN.load(match(d, names=(('Alex', 'Bo'), ('Alex', 'Di'))))
 
     def test_load_gives_the_day_line_or_none(self):
         with tempfile.TemporaryDirectory() as d:
@@ -178,7 +208,108 @@ class Pictures(unittest.TestCase):
         ys, xs = np.where(m > 0.5); self.assertLessEqual(xs.max() - xs.min(), 1000)
 
 
+def hook_clip(path, seconds=2.0):
+    """A made-up hook: a moving test pattern with a tone, 320x180, with sound."""
+    subprocess.run([FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=size=320x180:rate=30000/1001:duration={seconds}',
+                    '-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate=48000:duration={seconds}', '-c:v', 'libx264', '-crf', '20',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', path], check=True)
+    return path
+
+
+class Placing(unittest.TestCase):
+    """A sound that cannot sit on its picture is a clear error that names it, at sound(), not a crash in master()."""
+    def test_halftone_without_a_hook(self):
+        with tempfile.TemporaryDirectory() as d:
+            for start in ('2030-01-05 18:00', None):
+                c = FN.Halftone(FN.load(match(d, start=start)), 320, 180, d)
+                with self.assertRaises(ValueError) as cm: c.sound()
+                self.assertIn('give the opening a hook', str(cm.exception)); self.assertIn('!"', str(cm.exception))
+
+    def test_a_line_with_silence_in_front(self):
+        orig = FN.announcer
+        FN.announcer = lambda text, cache_dir=None: np.concatenate([np.zeros(int(0.30 * FN.SR)), orig(text, cache_dir)])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                c = FN.Floodlight(FN.load(match(d)), 320, 180, d)
+                with self.assertRaises(ValueError) as cm: c.sound()
+                self.assertIn('Saturday night!', str(cm.exception))
+        finally: FN.announcer = orig
+
+    def test_master_refuses_a_line_before_the_start(self):
+        mx = FN.Mix(2.0); v = np.ones((4800, 2)) * 0.1; mx.line('venue', v, -0.02, (0.0, 0.1))
+        with self.assertRaises(ValueError) as cm: FN.master(mx)
+        self.assertIn('venue', str(cm.exception))
+
+    def test_a_hook_hit_too_early(self):
+        with tempfile.TemporaryDirectory() as d:
+            hk = hook_clip(os.path.join(d, 'hook.mp4'))
+            for cls in (FN.Floodlight, FN.Halftone):
+                c = cls(FN.load(match(d, hook={'file': hk, 'hit_t': 0.30})), 320, 180, d)
+                try:
+                    with self.assertRaises(ValueError) as cm: c.sound()
+                    self.assertIn('hook.mp4', str(cm.exception)); self.assertIn('0.30', str(cm.exception))
+                finally: c.hook.close()
+            c = FN.Floodlight(FN.load(match(d, hook={'file': hk, 'hit_t': 1.0})), 320, 180, d)       # in time: it plays
+            try: self.assertGreater(np.abs(c.sound().fx[:int(0.5 * FN.SR)]).max(), 0.01)
+            finally: c.hook.close()
+
+
+class Scripts(unittest.TestCase):
+    """Names in a script that Barlow Condensed cannot draw: a font that can, never the box of a missing glyph."""
+    NAMES = {'thai': 'สมศักดิ์', 'cyrillic': 'АЛЕКСАНДР', 'cjk': '田中太郎', 'arabic': 'علي'}
+
+    def test_house_font_lacks_them_and_the_mask_is_not_a_box(self):
+        import script_fonts as SF
+        house = f'{FN.HL}/fonts/BarlowCondensed-ExtraBold.ttf'
+        from PIL import ImageFont
+        hf = ImageFont.truetype(house, 80); box = np.asarray(hf.getmask('\u0378'))          # an unassigned code point: the .notdef box
+        for k, n in self.NAMES.items():
+            self.assertFalse(SF.has_glyphs(house, n), k)
+            self.assertTrue(np.array_equal(np.asarray(hf.getmask(n[0])), box), k)          # the house font would draw the box
+            p, i = SF.pick(n, house); self.assertNotEqual(p, house); self.assertTrue(SF.has_glyphs(p, n, i), k)
+            f = FN.font(80, 'ExtraBold', n)
+            for ch in n:
+                if not SF.shaped(ch): self.assertFalse(np.array_equal(np.asarray(f.getmask(ch)), box), (k, ch))
+            m = FN.text_mask(n, 80); self.assertGreater((m > 0.5).sum(), 200, k)
+        self.assertTrue(SF.has_glyphs(house, 'JOSÉ ŁUKASZ SØREN')); self.assertEqual(SF.pick('JOSÉ', house)[0], house)
+        with self.assertRaises(ValueError): FN.text_mask('ERIK \U0001F525', 80)       # no font here has it: an error, no box
+
+    def test_cmap_reader_matches_fonttools(self):
+        import script_fonts as SF
+        try: from fontTools.ttLib import TTFont
+        except ImportError: self.skipTest('no fontTools')
+        for p, i in [(f'{FN.HL}/fonts/BarlowCondensed-ExtraBold.ttf', 0)] + [f for f in SF.FALLBACKS if os.path.exists(f[0])]:
+            self.assertEqual(set(SF.cmap(p, i)), set(TTFont(p, fontNumber=i, lazy=True).getBestCmap()), p)
+
+    def test_thai_names_in_an_opening(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = FN.load(match(d, names=(('สมชาย', 'Erik'), ('АННА', '田中')), venue='บลูทรี Court'))
+            for cls in (FN.Floodlight, FN.Halftone):
+                c = cls(m, 384, 216, d)
+                for t in (c.T['venue'] + 0.3, c.T['p00'] + 0.3, c.T['p10'] + 0.3): self.assertTrue(np.isfinite(c.frame(t)).all())
+
+
 class Render(unittest.TestCase):
+    def test_a_failure_halfway_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = FN.Floodlight(FN.load(match(d)), 320, 180, d); out = os.path.join(d, 'half.mp4'); orig = c.frame; k = [0]
+            def boom(t):
+                k[0] += 1
+                if k[0] == 45: raise RuntimeError('a crash on frame 45')
+                return orig(t)
+            c.frame = boom
+            with self.assertRaises(RuntimeError): FN.render(c, out, os.path.join(d, 'half-s.jpg'), os.path.join(d, 'half-c.jpg'), 0.5, os.path.join(d, 'half.json'))
+            self.assertEqual([f for f in os.listdir(d) if f.startswith('half')], [])
+
+    def test_halftone_with_a_hook(self):
+        with tempfile.TemporaryDirectory() as d:
+            hk = hook_clip(os.path.join(d, 'hook.mp4'))
+            c = FN.Halftone(FN.load(match(d, hook={'file': hk, 'hit_t': 1.0})), 320, 180, d); out = os.path.join(d, 'b.mp4')
+            try: rep = FN.render(c, out)
+            finally: c.hook.close()
+            self.assertTrue(os.path.exists(out)); self.assertEqual(rep['frames'], int(round(c.dur * FN.FPS)))
+            self.assertAlmostEqual(rep['lufs'], -14, delta=0.6); self.assertEqual([f for f in os.listdir(d) if '.part-' in f], [])
+
     def test_small_render_with_sound(self):
         with tempfile.TemporaryDirectory() as d:
             m = FN.load(match(d)); c = FN.Floodlight(m, 320, 180, d); out = os.path.join(d, 'o.mp4')

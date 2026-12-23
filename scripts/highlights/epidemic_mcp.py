@@ -34,6 +34,10 @@ class Error(RuntimeError):
     """An answer of the server that is an error (its text, never the key)."""
 
 
+class AuthError(Error):
+    """The key is not accepted (HTTP 401 or 403): no retry helps."""
+
+
 class RetryLater(Error):
     def __init__(self, msg, seconds):
         super().__init__(msg); self.seconds = seconds
@@ -49,7 +53,7 @@ def _rjson(path):
 
 def read_key(env=os.environ, path=KEY_FILE):
     """The key: the environment first, else the line KEY=... of the file. None when neither has it."""
-    if env.get(KEY_ENV): return env[KEY_ENV].strip()
+    if (env.get(KEY_ENV) or '').strip(): return env[KEY_ENV].strip()
     try:
         with open(path) as fh: lines = fh.read().splitlines()
         for ln in lines:
@@ -125,9 +129,10 @@ class Client:
     def _post(self, msg):
         h = {'Authorization': f'Bearer {self._key}', 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
         st, text = self.transport(self.url, h, json.dumps(msg).encode())
-        if st == 401 or st == 403: raise Error(f'HTTP {st}: the key is not accepted ({(text or "")[:200]})')
-        if st == 429: raise RetryLater(f'HTTP 429 {(text or "")[:200]}', retry_seconds(text))
-        if st >= 400: raise Error(f'HTTP {st}: {(text or "")[:400]}')
+        text = (text or '').replace(self._key, '<key>')          # a server or proxy that echoes the header
+        if st == 401 or st == 403: raise AuthError(f'HTTP {st}: the key is not accepted ({text[:200]})')
+        if st == 429: raise RetryLater(f'HTTP 429 {text[:200]}', retry_seconds(text))
+        if st >= 400: raise Error(f'HTTP {st}: {text[:400]}')
         return parse_stream(text)
 
     def rpc(self, method, params=None):
@@ -387,7 +392,7 @@ def cached_edit(e, seconds, folder, tol=LENGTH_TOL_S):
         except (OSError, ValueError): continue
         if not isinstance(rec, dict) or rec.get('edit_of') != e['track_id'] or rec.get('refused'): continue
         f = os.path.join(folder, rec.get('file') or '')
-        if not rec.get('file') or not os.path.isfile(f) or not isinstance(rec.get('seconds'), (int, float)): continue
+        if not rec.get('file') or not os.path.isfile(f) or isinstance(rec.get('seconds'), bool) or not isinstance(rec.get('seconds'), (int, float)): continue
         d = abs(rec['seconds'] - seconds)
         if d <= tol and (best is None or d < best[0]): best = (d, f, rec)
     return best[1:] if best else None
@@ -411,34 +416,66 @@ def measure_file(path):
 
 
 def _free_base(folder, stem):
+    """A stem whose file, record and refused file are all free in folder."""
     base = os.path.join(folder, f'kicksmash-music-{stem}'); i = 1
-    while any(os.path.exists(f'{base}{"" if i == 1 else f"-{i}"}.{x}') for x in ('mp3', 'wav', 'json')): i += 1
+    def taken(j):
+        b = f'{base}{"" if j == 1 else f"-{j}"}'
+        return any(os.path.exists(f'{b}{r}.{x}') for x in ('mp3', 'wav', 'json') for r in ('', '-refused'))
+    while taken(i): i += 1
     return f'{stem}{"" if i == 1 else f"-{i}"}'
 
 
-def ready(name, seconds, folder, client=None, cat_path=CATALOGUE, tol=LENGTH_TOL_S, measure=None, fetch=fetch_file):
+def refuse(f, rec, why):
+    """A music file that fails a check: renamed to *-refused[-n].* with its record beside it (kept: it was paid; never
+    deleted) -> the new path. cached_edit and ready never use a refused file."""
+    base, ext = f[:f.rfind('.')], f[f.rfind('.'):]; k = 1
+    while any(os.path.exists(f'{base}-refused{"" if k == 1 else f"-{k}"}{x}') for x in (ext, '.json')): k += 1
+    nb = f'{base}-refused{"" if k == 1 else f"-{k}"}'
+    os.replace(f, nb + ext)
+    if os.path.exists(base + '.json'): os.remove(base + '.json')
+    rec.update({'file': os.path.basename(nb + ext), 'refused': why}); _wjson(nb + '.json', rec)
+    return nb + ext
+
+
+def ready(name, seconds, folder, client=None, cat_path=CATALOGUE, tol=LENGTH_TOL_S, measure=None, fetch=fetch_file, verify=None):
     """A ready music file for a reel: the catalogue track `name` as an edit of about `seconds` s -> (file, record).
-    1. An edit of the track in `folder` within tol of `seconds`: used as it is, with no call to the service.
+    Every file is checked with keeps_tempo (check_file) against the track's measured BPM before it is used: the whole
+    piece and each window of it at the track's own speed (not half, not double, no part stretched).
+    1. An edit of the track in `folder` within tol of `seconds`: checked, and used with no call to the service. An edit
+       in the folder that fails is not used: it is renamed *-refused.* (kept) and ready raises Error that names it.
     2. Else one EditRecording job (forceDuration off, the catalogue's edit regions: the drop at the start; when the
        service fails that job, one job with the drop region only). The free preview of each edit of the job is
-       measured; an edit whose tempo is not that of the track (TEMPO_TOL_BPM) or whose length is out of tol is refused.
-       The first edit that passes is downloaded (one download) and measured again: a stretched file is renamed
-       *-refused.* (kept: it was paid) and refused. The record beside the file gets the measured tempo and first beat.
-    The client (and so the key) is made only on a miss. measure(path) -> (bpm, t0) and fetch(url, out) are for tests."""
-    e = entry(name, cat_path)
+       checked; an edit that fails or whose length is out of tol is refused. The first edit that passes is downloaded
+       (one download) and checked again: a file that fails is renamed *-refused.* (kept: it was paid) and refused.
+       The record beside the file gets the measured tempo, the first beat and the windows of the check.
+    The client (and so the key) is made only on a miss. For tests: fetch(url, out); verify(path, want_bpm) -> dict
+    with 'pass', 'bpm', 'first_beat_s' (as check_file); or measure(path) -> (bpm, first beat), which checks that
+    number only (same_tempo)."""
+    e = entry(name, cat_path); want = e['measured_bpm']
+    if verify is None and measure is not None:
+        def verify(path, w):
+            b, t0 = measure(path); ok = same_tempo(b, w, TEMPO_TOL_BPM)
+            return {'pass': ok, 'bpm': b, 'first_beat_s': t0, 'windows': [], **({} if ok else {'reason': f'tempo {b} BPM, the track {w} BPM'})}
+    verify = verify or check_file
     hit = cached_edit(e, seconds, folder, tol)
     if hit:
-        f, rec = hit
-        if rec.get('measured_bpm') is None:       # an older record: measure the file once (local, no service)
-            b, t0 = (measure or measure_file)(f); rec.update({'name': name, 'measured_bpm': b, 'first_beat_s': t0, 'start_beat': 0})
-            _wjson(f[:f.rfind('.')] + '.json', rec)
+        f, rec = hit; v = verify(f, want)
+        if not v.get('pass'):
+            rec['name'] = name; kept = refuse(f, rec, f"tempo check: {v.get('reason')}")
+            raise Error(f'{name}: the edit in the folder {os.path.basename(f)} fails the tempo check ({v.get("reason")}): '
+                        f'not used, kept as {os.path.basename(kept)}')
+        t0 = v.get('first_beat_s') or 0.0
+        if v.get('bpm') and t0 > 0.9 * 60 / v['bpm']: t0 = 0.0
+        new = {'name': name, 'measured_bpm': v.get('bpm'), 'original_measured_bpm': want, 'same_tempo': True,
+               'tempo_windows': len(v.get('windows') or []), 'start_beat': rec.get('start_beat', 0)}
+        if rec.get('first_beat_s') is None: new['first_beat_s'] = round(t0, 4)     # a first beat set by hand stays
+        if any(rec.get(k) != x for k, x in new.items()): rec.update(new); _wjson(f[:f.rfind('.')] + '.json', rec)
         return f, rec
-    if not 0 < seconds <= EDIT_MAX_S: raise Error(f'an edit is 1 to {EDIT_MAX_S} s long, not {seconds}')
-    measure = measure or measure_file; want = e['measured_bpm']
+    if isinstance(seconds, bool) or not 0 < seconds <= EDIT_MAX_S: raise Error(f'an edit is 1 to {EDIT_MAX_S} s long, not {seconds}')
     c = client if client is not None else Client()
     regions = [dict(r) for r in e.get('edit_regions') or []]
     try: jid, eds = c.edit_job(e['track_id'], seconds, 'MP3', force=False, regions=regions or None)
-    except RetryLater: raise
+    except (RetryLater, AuthError): raise
     except Error:
         if len(regions) < 2: raise
         jid, eds = c.edit_job(e['track_id'], seconds, 'MP3', force=False, regions=regions[:1])
@@ -449,9 +486,9 @@ def ready(name, seconds, folder, client=None, cat_path=CATALOGUE, tol=LENGTH_TOL
             if not isinstance(ms, (int, float)) or abs(ms / 1000.0 - seconds) > tol:
                 seen.append({'edit_id': ed.get('id'), 'seconds': ms and ms / 1000.0, 'refused': 'length'}); continue
             if not ed.get('fullMixPreviewUrl'): seen.append({'edit_id': ed.get('id'), 'refused': 'no preview'}); continue
-            b, _ = measure(fetch(ed['fullMixPreviewUrl'], os.path.join(td, f'preview-{i}.mp3')))
-            ok = same_tempo(b, want, TEMPO_TOL_BPM)
-            seen.append({'edit_id': ed.get('id'), 'seconds': round(ms / 1000.0, 2), 'preview_bpm': b, **({} if ok else {'refused': 'tempo'})})
+            v = verify(fetch(ed['fullMixPreviewUrl'], os.path.join(td, f'preview-{i}.mp3')), want)
+            ok = bool(v.get('pass'))
+            seen.append({'edit_id': ed.get('id'), 'seconds': round(ms / 1000.0, 2), 'preview_bpm': v.get('bpm'), **({} if ok else {'refused': f"tempo: {v.get('reason')}"[:200]})})
             if ok: pick = ed; break
     if pick is None:
         raise Error(f'{name}: no edit of {seconds} s keeps the tempo of the track ({want} BPM) and the length (+-{tol} s): '
@@ -460,15 +497,15 @@ def ready(name, seconds, folder, client=None, cat_path=CATALOGUE, tol=LENGTH_TOL
              'genres': e.get('genres'), 'moods': e.get('moods')}
     stem = _free_base(folder, f'{name}-edit-{int(round(seconds))}')
     out, rec = get_edit(c, facts, jid, pick, stem, folder, seconds, fetch=fetch)
-    b, t0 = measure(out); base = out[:out.rfind('.')]
-    if not same_tempo(b, want, TEMPO_TOL_BPM):
-        ext = out[out.rfind('.'):]; os.replace(out, base + '-refused' + ext); os.remove(base + '.json')
-        rec.update({'file': os.path.basename(base + '-refused' + ext), 'refused': f'tempo {b} BPM, the track {want} BPM', 'name': name})
-        _wjson(base + '-refused.json', rec)
-        raise Error(f'{name}: the downloaded edit measures {b} BPM, the track {want} BPM: stretched, refused (kept as {os.path.basename(base)}-refused{ext})')
+    v = verify(out, want); base = out[:out.rfind('.')]
+    if not v.get('pass'):
+        rec['name'] = name; kept = refuse(out, rec, f"tempo check: {v.get('reason')}")
+        raise Error(f'{name}: the downloaded edit fails the tempo check ({v.get("reason")}; the track {want} BPM): stretched, refused '
+                    f'(kept as {os.path.basename(kept)})')
+    b, t0 = v['bpm'], v.get('first_beat_s') or 0.0
     if t0 > 0.9 * 60 / b: t0 = 0.0           # the first beat a few ms before 0 (the drop at the very start)
     rec.update({'name': name, 'measured_bpm': b, 'original_measured_bpm': want, 'same_tempo': True, 'first_beat_s': round(t0, 4),
-                'start_beat': 0, 'length_tolerance_s': tol, 'edit_checks': seen})
+                'start_beat': 0, 'length_tolerance_s': tol, 'edit_checks': seen, 'tempo_windows': len(v.get('windows') or [])})
     _wjson(base + '.json', rec); return out, rec
 
 
@@ -477,9 +514,10 @@ def onsets(x, sr, hop=256, band=None):
     """Onset strength (positive spectral flux of the log magnitude) every `hop` samples; band=(lo, hi) Hz limits it
     (the kick: (30, 150)). Pure."""
     import numpy as np
-    x = np.asarray(x, np.float32); n = 2048; w = np.hanning(n).astype(np.float32)
-    m = 1 + max(0, (len(x) - n) // hop)
-    fr = np.lib.stride_tricks.as_strided(x, (m, n), (x.strides[0] * hop, x.strides[0]))
+    x = np.ascontiguousarray(x, np.float32); n = 2048; w = np.hanning(n).astype(np.float32)
+    if x.ndim != 1 or len(x) < n: raise ValueError(f'not measured: {x.size} samples, an onset curve needs at least {n}')
+    m = 1 + (len(x) - n) // hop
+    fr = np.lib.stride_tricks.sliding_window_view(x, n)[::hop][:m]
     S = np.log1p(np.abs(np.fft.rfft(fr * w, axis=1)) * 10)
     if band:
         f = np.fft.rfftfreq(n, 1 / sr); S = S[:, (f >= band[0]) & (f < band[1])]
@@ -487,19 +525,93 @@ def onsets(x, sr, hop=256, band=None):
     return np.concatenate([[0], d]).astype(np.float64)
 
 
-def tempo(x, sr, lo=100.0, hi=160.0, hop=256):
-    """-> (BPM, the time of the first beat in s). The BPM is the peak of the spectrum of the kick band's onset curve
-    (30-150 Hz: the full band is ruled by the hi-hats, whose off-beats cancel the beat) between lo and hi, found to
-    0.002 BPM over the whole piece, so a grid that drifts shows as a wrong BPM; the phase is that of the same curve. Pure."""
+WINDOW_S, WINDOW_STEP_S = 20.0, 10.0
+WINDOW_TOL = 0.006       # the tempo of each window with a beat within 0.6 % (the windows of a real edit: 0.4 % at most)
+HALF_MAX = 0.5           # the beat at half the tempo at most half as strong as the beat: else the piece is at half speed
+BEAT_MIN = 4.0           # a window has a beat when its strongest beat (40-280 BPM) is 4 times the median of the spectrum
+BEAT_SHARE = 0.5         # the beat at the tempo at least half as strong as the strongest beat of the window (else: 2x)
+MIN_S = 8.0              # less sound than this is not measured
+
+
+def _spectrum(o, t, bpms):
     import numpy as np
-    o = onsets(x, sr, hop, (30, 150)); o = o - o.mean(); t = np.arange(len(o)) * hop / sr
+    return np.abs(np.exp(-2j * np.pi * np.outer(np.asarray(bpms, np.float64), t) / 60) @ o)
+
+
+def tempo_windows(o_all, sr, hop, ref, win_s=WINDOW_S, step_s=WINDOW_STEP_S):
+    """The onset curve in windows of win_s every step_s (and one at the end), each against the tempo ref -> list of
+    dicts. A window has a beat when the strongest beat between 40 and 280 BPM stands out (BEAT_MIN). A window with a
+    beat is 'refused' when its beat is not within WINDOW_TOL of ref ('tempo'), when the beat near ref is under
+    BEAT_SHARE of its strongest beat ('not the beat': e.g. double speed), or when the beat at ref / 2 is over HALF_MAX
+    of the beat ('half speed': at 0.5x the old beat is a harmonic of the new one). Pure."""
+    import numpy as np
+    n = max(1, int(min(win_s, len(o_all) * hop / sr) * sr / hop)); st = max(1, int(step_s * sr / hop))
+    grid = np.arange(40.0, 280.0, 0.25); out = []
+    starts = list(range(0, len(o_all) - n + 1, st)) or [0]
+    if starts[-1] + n < len(o_all) - st // 2: starts.append(len(o_all) - n)
+    for i in starts:
+        o = o_all[i:i + n]; o = o - o.mean(); t = np.arange(len(o)) * hop / sr; w = {'from_s': round(i * hop / sr, 2)}
+        p = _spectrum(o, t, grid); med = float(np.median(p))
+        if med <= 1e-9 or p.max() / med < BEAT_MIN: w['beat'] = False; out.append(w); continue
+        near = (grid > ref * (1 - 3 * WINDOW_TOL)) & (grid < ref * (1 + 3 * WINDOW_TOL))
+        g0 = grid[near][int(p[near].argmax())] if near.any() else ref
+        fine = np.arange(g0 - 0.5, g0 + 0.5, 0.01); pf = _spectrum(o, t, fine); wb = float(fine[int(pf.argmax())]); pb = float(pf.max())
+        half = float(_spectrum(o, t, [wb / 2])[0]) / max(pb, 1e-12)
+        w.update({'beat': True, 'bpm': round(wb, 2), 'ratio': round(wb / ref, 4), 'share': round(pb / p.max(), 2), 'half': round(half, 2),
+                  'strongest_bpm': float(grid[int(p.argmax())])})
+        why = [k for k, bad in (('tempo', abs(wb / ref - 1) > WINDOW_TOL), ('not the beat', pb < BEAT_SHARE * p.max()), ('half speed', half > HALF_MAX)) if bad]
+        if why: w['refused'] = ', '.join(why)
+        out.append(w)
+    return out
+
+
+def measure_tempo(x, sr, ref=None, lo=100.0, hi=160.0, hop=256):
+    """-> dict: 'bpm' and 'first_beat_s' (None when not measured), 'windows' (tempo_windows against ref, else
+    against the measured BPM), 'reason' when the piece has no one tempo. Pure.
+    The BPM is the peak of the spectrum of the kick band's onset curve (30-150 Hz: the full band is ruled by the
+    hi-hats, whose off-beats cancel the beat) between lo and hi, found to 0.002 BPM over the whole piece, so a grid that
+    drifts shows as a wrong BPM; the phase is that of the same curve. Not measured: under MIN_S of sound, silence, a
+    beat in fewer than half of the windows. No one tempo: a window refused (a part at another speed, the whole piece at
+    half or double speed)."""
+    import numpy as np
+    out = {'bpm': None, 'first_beat_s': None, 'windows': []}
+    x = np.asarray(x, np.float32)
+    if x.ndim != 1 or len(x) < MIN_S * sr: out['reason'] = f'not measured: {x.size / sr:.1f} s of sound, at least {MIN_S:.0f} s needed'; return out
+    o_all = onsets(x, sr, hop, (30, 150)); o = o_all - o_all.mean(); t = np.arange(len(o)) * hop / sr
+    if not np.any(np.abs(o) > 1e-9): out['reason'] = 'not measured: no onset in the kick band (silence)'; return out
     def power(b): return abs((o * np.exp(-2j * np.pi * t * b / 60)).sum())
     grid = np.arange(lo, hi, 0.25); p = np.array([power(b) for b in grid])
-    # a beat at half the rate is weaker in this curve; prefer the strongest, then refine
     b0 = grid[int(p.argmax())]; fine = np.arange(b0 - 0.5, b0 + 0.5, 0.002); pf = np.array([power(b) for b in fine]); b = float(fine[int(pf.argmax())])
     ph = np.angle((o * np.exp(-2j * np.pi * t * b / 60)).sum())
     period = 60 / b; t0 = ((-ph / (2 * np.pi)) * period + 1024 / sr) % period      # + half the 2048 window: the frame time is its start
-    return round(b, 3), round(float(t0), 4)
+    ws = tempo_windows(o_all, sr, hop, ref if ref else b); out['windows'] = ws
+    nb = sum(1 for w in ws if w['beat'])
+    if nb * 2 < len(ws): out['reason'] = f'not measured: a beat in {nb} of {len(ws)} windows'; return out
+    out.update({'bpm': round(b, 3), 'first_beat_s': round(float(t0), 4)})
+    bad = [w for w in ws if w.get('refused')]
+    if bad:
+        out['reason'] = 'no one tempo: ' + '; '.join(f"{w['from_s']} s: {w['refused']} ({w['bpm']} BPM, half {w['half']}, share {w['share']})" for w in bad[:4])
+    return out
+
+
+def tempo(x, sr, lo=100.0, hi=160.0, hop=256):
+    """-> (BPM, the time of the first beat in s), or (None, None) when the piece is not measured or has no one tempo
+    (measure_tempo: silence, too short, half or double speed, a part at another speed). Pure."""
+    r = measure_tempo(x, sr, None, lo, hi, hop)
+    return (None, None) if r.get('reason') else (r['bpm'], r['first_beat_s'])
+
+
+def keeps_tempo(x, sr, want, tol=TEMPO_TOL_BPM, hop=256):
+    """Is x (mono) the track at its own speed (want BPM, as tempo() measured the original)? -> dict with 'pass'.
+    The tempo of the whole piece within tol of want (a stretch of the whole piece shows here), and each window with
+    a beat at want (tempo_windows against want: not half, not double, no part at another speed). An edit made by
+    cutting keeps the beat grid in each window; a part that was stretched does not. Not measured is a fail. Pure."""
+    r = measure_tempo(x, sr, want, hop=hop); r['want_bpm'] = want; r['pass'] = False
+    if r.get('reason'): return r
+    if not same_tempo(r['bpm'], want, tol): r['reason'] = f"tempo {r['bpm']} BPM, the track {want} BPM (+-{tol})"; return r
+    r['pass'] = True; return r
+
+
 
 
 def bass_share(x, sr, cut=120.0):
@@ -556,8 +668,19 @@ def drops(x, sr, bpm, t0, after=16, before=8):
 
 
 def same_tempo(bpm_a, bpm_b, tol=0.05):
-    """True when two measured tempi are the same (an edit that keeps the speed of the original). Pure."""
-    return bpm_a is not None and bpm_b is not None and abs(float(bpm_a) - float(bpm_b)) <= tol
+    """True when two measured tempi are the same (an edit that keeps the speed of the original). Pure. Two numbers
+    only: a track at half or double speed, or stretched in one part, can give the same number. keeps_tempo looks at
+    the whole piece."""
+    if isinstance(bpm_a, bool) or isinstance(bpm_b, bool) or bpm_a is None or bpm_b is None: return False
+    return abs(float(bpm_a) - float(bpm_b)) <= tol
+
+
+def check_file(path, want):
+    """keeps_tempo() of an audio file (decoded by ffmpeg). A file that cannot be read is not measured: a fail."""
+    try: x, sr = read_mono(path)
+    except (OSError, subprocess.CalledProcessError) as e:
+        return {'want_bpm': want, 'bpm': None, 'first_beat_s': None, 'windows': [], 'pass': False, 'reason': f'not measured: cannot read {os.path.basename(path)} ({type(e).__name__})'}
+    return keeps_tempo(x, sr, want)
 
 
 def line(s):

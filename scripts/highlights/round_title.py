@@ -47,15 +47,24 @@ class Title:
         self.sw = max(self.head.width, self.sub.width if self.sub else 0) / self.K + 240
 
     @staticmethod
-    def _font(size): return gfx.font(size, 'ExtraBoldItalic')
+    def _font(size, text=None):
+        """Barlow Condensed ExtraBold Italic; with text that it has no letters for (a Thai or Cyrillic name in the
+        facts), the first font of script_fonts.FALLBACKS that has them, else ValueError: never a missing-glyph box."""
+        if text is None: return gfx.font(size, 'ExtraBoldItalic')
+        import script_fonts as SF
+        house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBoldItalic.ttf'
+        if SF.has_glyphs(house, text): return gfx.font(size, 'ExtraBoldItalic')
+        p, i = SF.pick(text, house)
+        from PIL import ImageFont
+        return ImageFont.truetype(p, size, index=i) if gfx.K == 1 else SF.ScaledFont(p, i, size, gfx.K)
 
     def _words(self, text, size, fill, shadow, off):
-        f = self._font(size); tw = int(f.getlength(text)); h = int(size * 1.2)
+        f = self._font(size, text); tw = int(f.getlength(text)); h = int(size * 1.2)
         im, d = gfx._sheet('RGBA', (tw + 40, h + 20), (0, 0, 0, 0))
         d.text((10 + off, off), text, font=f, fill=shadow + (255,)); d.text((10, 0), text, font=f, fill=fill + (255,)); return im
 
     def _plate(self, text, bg, fg, size, pad=26, skew=16):
-        f = self._font(size); tw = int(f.getlength(text)); h = int(size * 1.18)
+        f = self._font(size, text); tw = int(f.getlength(text)); h = int(size * 1.18)
         im, d = gfx._sheet('RGBA', (tw + 2 * pad + skew, h), (0, 0, 0, 0))
         d.polygon([(skew, 0), (tw + 2 * pad + skew, 0), (tw + 2 * pad, h), (0, h)], fill=bg + (255,))
         d.text((pad + skew // 2, -int(size * 0.06)), text, font=f, fill=fg + (255,)); return im
@@ -106,14 +115,17 @@ class Title:
 def write_pngs(head, sub, d, final=False, fps=FPS):
     """The band of each frame as d/000.png ...; kept when d/key.json says the same title was made. -> frames."""
     os.makedirs(d, exist_ok=True); n = n_frames(fps)
-    want = {'head': head, 'sub': sub, 'final': bool(final), 'n': n, 'K': float(os.environ.get('SCALE') or 1), 'times': TIMES}
+    want = {'head': head, 'sub': sub, 'final': bool(final), 'n': n, 'fps': float(fps), 'K': float(os.environ.get('SCALE') or 1), 'times': TIMES}
     key = os.path.join(d, 'key.json')
     old = None
     if os.path.exists(key):
         with open(key) as f: old = json.load(f)
     if old == want and os.path.exists(os.path.join(d, f'{n - 1:03d}.png')): return n
     T = Title(head, sub, final)
+    if os.path.exists(key): os.remove(key)          # a write that stops halfway leaves no key: the next call writes again
     for j in range(n): T.frame(j / fps).save(os.path.join(d, f'{j:03d}.png'), compress_level=1)
+    j = n
+    while os.path.exists(os.path.join(d, f'{j:03d}.png')): os.remove(os.path.join(d, f'{j:03d}.png')); j += 1   # frames of a longer title
     with open(key, 'w') as f: json.dump(want, f)
     return n
 

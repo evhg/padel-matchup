@@ -5,6 +5,11 @@
 - the key from the environment or the file, and never in an error
 - tempo, bass share and drops of made-up tracks; an edit at another tempo is refused
 - ready(): the catalogue track by name from the folder (no call), else one download; a stretched edit and an unknown name refused
+- the edit in the folder is checked like a download: a stretched one is not used, kept as *-refused.* and named in the error
+- tempo of the whole piece and of each window: half speed, double speed, a part at another speed fail; an edit cut on
+  the beat passes; silence, short sound and an onset curve of under 2048 samples are not measured (a fail)
+- a second refused download keeps the first; a key that a server echoes never reaches an error; an empty key in the
+  environment falls back to the file; a refused key (HTTP 401) is not tried again with fewer regions
 Run: ~/kicksmash/venv/bin/python test_epidemic_mcp.py"""
 import json, os, sys, tempfile, unittest
 import numpy as np
@@ -141,6 +146,7 @@ class Files(unittest.TestCase):
         with open(p, 'w') as fh: fh.write(f'# a comment\nexport {E.KEY_ENV}="{KEY}"\n')
         self.assertEqual(E.read_key({}, p), KEY); self.assertEqual(E.read_key({E.KEY_ENV: 'other'}, p), 'other')
         self.assertIsNone(E.read_key({}, os.path.join(self.d, 'none.env')))
+        self.assertEqual(E.read_key({E.KEY_ENV: '   '}, p), KEY)                     # an empty key in the environment: the file
         with self.assertRaises(E.Error) as cm: E.Client(key='', transport=None)
         self.assertNotIn(KEY, str(cm.exception))
 
@@ -187,10 +193,10 @@ class Ready(unittest.TestCase):
         E._wjson(os.path.join(self.d, 'kicksmash-music-the-wolf-edit-240.json'),
                  {'file': 'kicksmash-music-the-wolf-edit-240.mp3', 'edit_of': self.WOLF, 'seconds': 241.94, 'measured_bpm': 124.008, 'first_beat_s': 0.056})
         c, f, _ = self.job()
-        out, rec = E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(999), fetch=self.fetch)
+        out, rec = E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0), fetch=self.fetch)
         self.assertTrue(out.endswith('kicksmash-music-the-wolf-edit-240.mp3')); self.assertEqual(rec['first_beat_s'], 0.056)
         self.assertEqual(f.seen, []); self.assertEqual(self.fetched, [])
-        out2, _ = E.ready('the-wolf', 237, self.d, client=c, measure=self.measure(999), fetch=self.fetch)   # within 5 s
+        out2, _ = E.ready('the-wolf', 237, self.d, client=c, measure=self.measure(124.0), fetch=self.fetch)   # within 5 s
         self.assertEqual(out2, out); self.assertEqual(f.seen, [])
 
     def test_cache_miss_makes_one_download(self):
@@ -207,7 +213,7 @@ class Ready(unittest.TestCase):
             self.assertEqual(disk[k], v, k)
         self.assertNotIn(KEY, json.dumps(disk))
         n = len(f.seen)
-        E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(999), fetch=self.fetch)      # now a hit
+        E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0), fetch=self.fetch)      # now a hit
         self.assertEqual(len(f.seen), n); self.assertEqual(len(self.fetched), 2)
 
     def test_stretched_edit_is_refused(self):
@@ -219,6 +225,48 @@ class Ready(unittest.TestCase):
         with self.assertRaises(E.Error): E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0, bpm_file=125.0), fetch=self.fetch)
         self.assertEqual(sorted(os.listdir(self.d)), ['kicksmash-music-the-wolf-edit-240-refused.json', 'kicksmash-music-the-wolf-edit-240-refused.mp3'])
         self.assertIsNone(E.cached_edit(E.entry('the-wolf'), 240, self.d))
+
+    def test_cache_hit_is_checked(self):
+        # an edit in the folder (an older record without a measured tempo, or with one) that is stretched: not used
+        for extra in ({}, {'measured_bpm': 124.008}):
+            d = tempfile.mkdtemp()
+            with open(os.path.join(d, 'kicksmash-music-the-wolf-edit-240.mp3'), 'wb') as fh: fh.write(b'x' * 5000)
+            E._wjson(os.path.join(d, 'kicksmash-music-the-wolf-edit-240.json'),
+                     dict({'file': 'kicksmash-music-the-wolf-edit-240.mp3', 'edit_of': self.WOLF, 'seconds': 241.94}, **extra))
+            c, f, _ = self.job()
+            with self.assertRaises(E.Error) as cm: E.ready('the-wolf', 240, d, client=c, measure=self.measure(127.0), fetch=self.fetch)
+            self.assertIn('kicksmash-music-the-wolf-edit-240.mp3', str(cm.exception)); self.assertIn('refused', str(cm.exception))
+            self.assertEqual(sorted(os.listdir(d)), ['kicksmash-music-the-wolf-edit-240-refused.json', 'kicksmash-music-the-wolf-edit-240-refused.mp3'])
+            self.assertIn('tempo check', E._rjson(os.path.join(d, 'kicksmash-music-the-wolf-edit-240-refused.json'))['refused'])
+            self.assertEqual(f.seen, []); self.assertIsNone(E.cached_edit(E.entry('the-wolf'), 240, d))
+
+    def test_cache_hit_real_audio_at_half_speed(self):
+        # the real check (check_file, ffmpeg) on a file in the folder: the track at its speed passes, at half speed fails
+        for bpm, ok in ((124.006, True), (62.003, False)):
+            d = tempfile.mkdtemp(); f = os.path.join(d, 'kicksmash-music-the-wolf-edit-60.wav'); wav(f, clicks(bpm, 60))
+            E._wjson(f[:-4] + '.json', {'file': os.path.basename(f), 'edit_of': self.WOLF, 'seconds': 60.0})
+            if ok:
+                out, rec = E.ready('the-wolf', 60, d, client=None); self.assertAlmostEqual(rec['measured_bpm'], 124.006, delta=0.05)
+            else:
+                with self.assertRaises(E.Error) as cm: E.ready('the-wolf', 60, d, client=None)
+                self.assertIn('half speed', str(cm.exception)); self.assertTrue(os.path.exists(f[:-4] + '-refused.wav'))
+
+    def test_second_refused_download_keeps_the_first(self):
+        n = [0]
+        def fetch(url, out):
+            n[0] += 1
+            with open(out, 'wb') as fh: fh.write(f'run{n[0]}'.encode() * 1000)
+            return out
+        for _ in range(2):
+            c, f, _ = self.job()
+            with self.assertRaises(E.Error): E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0, bpm_file=126.0), fetch=fetch)
+        files = sorted(os.listdir(self.d)); self.assertEqual(len([x for x in files if x.endswith('.mp3')]), 2, files)
+        with open(os.path.join(self.d, 'kicksmash-music-the-wolf-edit-240-refused.mp3'), 'rb') as fh: self.assertTrue(fh.read().startswith(b'run2'))
+
+    def test_refused_key_is_not_tried_again(self):
+        c = E.Client(key=KEY, transport=lambda u, h, b: (401, f'bad header {h["Authorization"]}'))
+        with self.assertRaises(E.AuthError) as cm: E.ready('the-wolf', 240, self.d, client=c, measure=self.measure(124.0), fetch=self.fetch)
+        self.assertNotIn(KEY, str(cm.exception)); self.assertEqual(self.fetched, [])
 
     def test_unknown_name(self):
         c, f, _ = self.job()
@@ -240,6 +288,49 @@ def clicks(bpm, seconds, sr=22050, t0=0.1, bass=None):
         if i % 2 == 1: x[a:a + len(cl)] += cl
         i += 1
     return x
+
+
+def wav(path, x, sr=22050):
+    import wave
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes((np.clip(x, -1, 1) * 32000).astype('<i2').tobytes())
+
+
+class Stretch(unittest.TestCase):
+    """keeps_tempo and tempo: a piece at another speed, in whole or in part, never passes."""
+    SR = 22050; WANT = 124.0
+
+    def keeps(self, x): return E.keeps_tempo(x, self.SR, self.WANT)
+
+    def test_the_track_and_a_cut_on_the_beat_pass(self):
+        x = clicks(124.0, 120); self.assertTrue(self.keeps(x)['pass'], self.keeps(x).get('reason'))
+        y = np.concatenate([x[:int(50 * 60 / 124.0 * self.SR)], x[int(120 * 60 / 124.0 * self.SR):]])
+        r = self.keeps(y); self.assertTrue(r['pass'], r.get('reason'))
+
+    def test_half_and_double_speed_fail(self):
+        for bpm in (62.0, 248.0):
+            x = clicks(bpm, 120); r = self.keeps(x); self.assertFalse(r['pass'], (bpm, r)); self.assertEqual(E.tempo(x, self.SR), (None, None))
+            self.assertFalse(E.same_tempo(E.tempo(x, self.SR)[0], self.WANT))
+
+    def test_a_part_at_another_speed_fails(self):
+        for other in (132.0, 125.0, 62.0):
+            x = np.concatenate([clicks(124.0, 140), clicks(other, 60)]); r = self.keeps(x)
+            self.assertFalse(r['pass'], (other, r)); self.assertIn('no one tempo', r['reason'])
+            self.assertEqual(E.tempo(x, self.SR), (None, None))
+
+    def test_not_measured(self):
+        for x in (np.zeros(self.SR * 30, np.float32), clicks(124.0, 5), np.zeros(500, np.float32)):
+            r = self.keeps(x); self.assertFalse(r['pass']); self.assertIn('not measured', r['reason'])
+            self.assertEqual(E.tempo(x, self.SR), (None, None))
+        with self.assertRaises(ValueError): E.onsets(np.zeros(500, np.float32), self.SR)
+        r = E.check_file(os.path.join(tempfile.mkdtemp(), 'none.mp3'), 124.0); self.assertFalse(r['pass']); self.assertIn('not measured', r['reason'])
+        self.assertFalse(E.same_tempo(True, 1.0))
+
+    def test_echoed_key_never_in_an_error(self):
+        for st in (401, 500):
+            c = E.Client(key=KEY, transport=lambda u, h, b, st=st: (st, f'echo {h["Authorization"]}'))
+            with self.assertRaises(E.Error) as cm: c.tools()
+            self.assertNotIn(KEY, str(cm.exception))
 
 
 class Measure(unittest.TestCase):
