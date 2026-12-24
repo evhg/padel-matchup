@@ -328,7 +328,7 @@ def boxes(*match_sure):
         cmds = []; run = lambda c, **k: (cmds.append(c), types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0'))[1]
         keep = subprocess.run, gfx.score_box, sys.argv; subprocess.run, gfx.score_box, sys.argv = run, lambda *a: np.zeros((9, 9, 4), np.uint8), ['scorebox.py', 'reel.mp4', D, f'{D}/points.json', f'{D}/s.json', 'out.mp4']
         try:
-            with contextlib.redirect_stdout(io.StringIO()): runpy.run_path(f'{HERE}/scorebox.py')
+            with contextlib.redirect_stdout(io.StringIO()): runpy.run_path(f'{HERE}/scorebox.py', run_name='__main__')
         except SystemExit: return []
         finally: subprocess.run, gfx.score_box, sys.argv = keep
         return [(float(a), float(b)) for a, b in re.findall(r'between\(t,([\d.]+),([\d.]+)\)', ' '.join(next(c for c in cmds if '-filter_complex' in c)))]
@@ -397,7 +397,7 @@ def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, k
             keep = subprocess.run, gfx.score_box, sys.argv, dict(os.environ); subprocess.run, gfx.score_box, sys.argv = run_, box, ['scorebox.py', 'reel.mp4', f'{td}/work', f'{M}/points.json', f'{M}/score-sets.json', 'out.mp4']
             os.environ.update(FILM=f'{td}/film.json', STRETCHES=f'{M}/stretches.json', MISSING='skip')
             try:
-                with contextlib.redirect_stdout(out): runpy.run_path(f'{HERE}/scorebox.py')
+                with contextlib.redirect_stdout(out): runpy.run_path(f'{HERE}/scorebox.py', run_name='__main__')
                 parts = {int(float(a) // 10) for a in re.findall(r'^ *([\d.]+) - ', out.getvalue(), re.M)}; drawn = {k // 2: seen for k in parts}      # each part is 10 s: a point, then its replay
                 assert parts == {k for i in drawn for k in (2 * i, 2 * i + 1)}, f'a replay has the box of its point, or none: {parts}'
             except SystemExit: pass

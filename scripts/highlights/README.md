@@ -272,7 +272,9 @@ picture encoded twice:
 
 1. `share.body` counts the pictures of the parts before the end card (`list.txt` of `reel_points.py`; the end card is
    the last part, `NN-outro.mp4`).
-2. The 1080p encode of `tall.mp4` takes `share.key_args`: each picture once, at its own time, and the first picture
+2. The parts are the delivered 1080p picture already ("The drawing step makes the final part" below), and each part starts with
+   a key frame, so the end card does too. Where the finish still makes the 1080p picture (a 4K master is asked for, or the
+   parts are older), its encode of `tall.mp4` takes `share.key_args`: each picture once, at its own time, and the first picture
    of the end card as a key frame. Without `-fps_mode passthrough`, ffmpeg copies a picture at a small gap between
    two parts (the sound of a part is a little longer than its picture), and picture n of the encode is then not
    picture n of the join. So `tall.mp4` now has no such copied pictures.
@@ -288,6 +290,31 @@ Checked on 26 November 2026 here, with no Modal run: `finish_layout` itself (a s
 parts, music and crowd on) gave a `share.mp4` whose pictures are the first 421 of `tall.mp4`, picture for picture
 (frame checksums), whose last picture is the last of the clip and not the end card, with the opening's 440 Hz and
 the match's 660 Hz in its sound and the 200 Hz "music" 57 dB down, and `instagram.py check` passed.
+
+### The drawing step makes the final part (25 December 2026)
+
+A picture of the fast reel was encoded three times: the drawn part, the pass of `scorebox.py` over the whole reel, and the
+1080p copy. On a film of 188 seconds of clips the last two took 400 of the 445 seconds of the finish. Now `render.py` with
+`FINAL=<points.json>` makes each part as it goes out, in one encode:
+
+1. The picture is drawn at `SCALE` as before.
+2. ffmpeg puts the corner on it at that size: the mark, the clock and the score box. The numbers come from
+   `scorebox.part_corner`, which is the code of `scorebox.py`, with the time counted from the start of the part.
+3. ffmpeg makes it 1080p with the filter that made the whole reel 1080p, and encodes it once (`FINAL_X264`).
+
+`final_env` in `modal/fastreel.py` gives `render_part` and `finish_layout` the same words. The finish then copies pictures only:
+the join, the level, the music. A final part has the comment "corner drawn" in its file:
+
+- `scorebox.py` never draws a second corner on such a part. When every part has the comment, it copies the reel. It refuses a
+  reel with parts of both kinds.
+- `finish_layout` leaves its 1080p encode out only when every part has the comment.
+- With `"master4k"` in the request (and a 4K scale) nothing of this is used: the parts stay at full size, as before.
+
+`local_finish.py` does not set `FINAL`. Its chain is as it was.
+
+The bands of the vertical reel are blurred on a picture of a quarter of the design size (`band` in `render.py`), for every
+caller. At `SCALE=1.5` one tall picture took 257 ms on its stage, 245 of them in the blur; now it takes 12 ms. The light of
+`exposure.py` is changed only on the columns that the vertical window shows (33 ms, now 19). Checks: `test_finalpart.py`.
 
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 
