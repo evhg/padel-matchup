@@ -347,12 +347,20 @@ python court_find.py --video film.mp4 --report r.json        # 27 frames read fr
 python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about 16 minutes (numpy, scipy, opencv)
 ```
 
-**In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
-the start request wins (a person drew it). Otherwise the finder runs, about 20 s on the job's own machine. When it is
-sure, its court is the film's, and its floor map also goes to `match/court-H.json`. When it is not sure, the job takes
-`courts/<place>.json` from the store and the reel says so (`court_not_found`, or `phone_moved` for the reason `moved`).
-With neither, the job stops with the finder's reason. `match/court-source.json` keeps the choice, and a second run
-keeps it too; `match/court-find.json` and `match/court-find.jpg` show what the finder saw.
+**In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:
+
+1. **`request`**: a court in the start request wins (a person drew it). No tool runs.
+2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
+   starts beside the step "clips", and `court_of` waits for it for 20 minutes at the most (`EXACT_WAIT`). `match/court.json` is then the exact file, with its
+   drift track and its stated error. `match/court-exact.json` keeps the report.
+3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
+   frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
+   drift track counts in film time.
+4. **`place`**: the finder is not sure, so `courts/<place>.json` from the store, and the reel says so (`court_not_found`, or `phone_moved` for the
+   reason `moved`). A store's court that is exact is exact for another film, so it counts as coarse here.
+
+With none of them, the job stops with the finder's reason. A second run keeps the choice of the first. A found court also gives its floor map to
+`match/court-H.json`; `match/court-find.json` and `match/court-find.jpg` show what the finder saw.
 
 How it works (all pixels of a 1920x1080 picture):
 
@@ -399,7 +407,14 @@ numbers with their meaning; the margin of a stats tile on an exact court stands 
 
 The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
-on a coarse court stay on the stats card, and the card then claims no accuracy.
+on a coarse court stay on the stats card, and the card then claims no accuracy. On an exact court, metres and sprints come only from the times and places
+that the court file covers, so they are a lower bound; the share of time in each zone uses every place.
+
+**The "Fastest hit" tile** (`score_bridge._compute_hardest_shot`) needs all of this: an exact court, a shot of the 3D ball (`ball3d/summary.json`), a camera
+at the film time of that shot, a stated error at the two places where the flight starts and ends, and a 3D ball that was solved with that same camera. Its
+margin is the ball's own part plus the court's part, 10% at the most. No other court and no other ball gives a speed. The 2D ball on the floor plane is out: with the
+exact cameras of four films, a drive of 100 km/h that flies 1 m over the floor reads 184 to 234 km/h there. **The Modal job has no 3D ball step yet, so
+its card shows no "Fastest hit" today, also on an exact court** (`missing.py` says `no_speed`). `local_finish.py` has that step.
 
 **Open on the exact court** (review of 23 December 2026, in this order):
 
@@ -473,25 +488,6 @@ The hand courts are not the truth, and where the two disagree the picture sides 
 - The films that did not move: 0.3 to 1.2 px between the parts' pictures. Film 3's picture sank 3.7 px over its 3
   minutes of clips (the phone sagging), under the limit of 8 px.
 
-### How the job should call it (not wired yet)
-
-In `modal/fastreel.py`, `make`: after step 1 ("clips", which writes `match/kf/`) and before step 2 ("players", whose
-detector reads `TILES`), and only when the request has no `court` (a person's court still wins):
-
-```python
-r = subprocess.run(['python', '/root/hl/court_find.py', f'{M}/kf/*.jpg', '--out', f'{M}/court.json',
-                    '--report', f'{M}/court-find.json', '--debug', f'{M}/court-find.jpg'], env=home(W))
-rep = json.load(open(f'{M}/court-find.json'))
-if rep['status'] == 'ok':
-    json.dump({'H': rep['court']['H']}, open(f'{M}/court-H.json', 'w'))          # court_map.py's floor map
-    # court_map.py's HCAM (the lens's height) is rep['court']['camera']['C'][2]; its Y0 (the horizon) follows too
-elif req.get('place') and os.path.exists(f"/vol/courts/{req['place']}.json"):           # the place's court, drawn once
-    json.dump(json.load(open(f"/vol/courts/{req['place']}.json")), open(f'{M}/court.json', 'w'))
-else:
-    raise RuntimeError(f"court not sure: {rep['reason']}: {rep['detail']}")       # the reason picks the tip
-```
-
-The base image already has numpy, scipy and opencv. The check "no court lines" before step 1 then moves after it.
 The report's `reason` picks the player's tip: `moved` "do not move the phone"; `lines_not_found` and
 `walls_not_found` "the near service line, the net and both side walls in the picture"; the others "a person draws
 the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's band) on the job's sheet.
@@ -502,8 +498,9 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   chosen (the lesson above); `fast_points.py` drops a clip that shows its near pair too little, and no step checks for
   four players and a serve yet. No step reads the winner of a point, so a whole film's reel never has a score today.
 
-- `court_find.py` finds the court lines of a film (above), but the job does not call it yet: the fast reel reads
-  them from `courts/<place>.json` on the store and stops with "no court lines" for a camera place that has none.
+- The Modal job has no 3D ball step, so its reel shows no speed of a hit. The exact court is there for it; what is missing is a ball read at 4K, the
+  step `ball_3d.py` after it, and a measured error of the speed. With one film's exact court, the fastest hit was 81 km/h of one player on the 1080p ball and
+  86 km/h of another player on the 4K ball.
 - The fast reel names the far players clip by clip, where its voices agree (`who.py`): on the clips of 25 November
   in 7 of 8 clips, all right by eye. A clip with two women or two men at the far end in like colours keeps no far
   names: the man/woman voice is silent there, and the look alone is too weak (on these clips it never passed 0.08).
