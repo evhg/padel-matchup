@@ -191,6 +191,11 @@ if not only or only in 'other courts':
     n = 30; tr, _ = fly((4.2, 5., 1.6), (2.4, -.3, 2.), n, f60); uv = np.array([LOW.project(tuple(p)) for p in tr]); D = LOW.f * B.BALL_D / 5; arm = lambda i: [(uv[i][0] + .9 * D, uv[i][1] + .9 * D, 1.3 * D, 3 * D, math.pi / 4, SKIN), (uv[i][0] - .2 * D, uv[i][1], 1.5 * D, 1.5 * D, .3, (60, 128, 128))]
     (pos, *_), *_ = places_of(LOW, tr, f60, YELLOW, under=arm); sure = [i for i in pos if pos[i]['conf'] >= .6]; check(not sure, f'other courts: a yellow grip that moves with the hand and the racket round it is no ball, even when it falls like one ({len(sure)} sure places)')
 
+if not only or only in 'held':
+    n0 = 14; n = 60; tr, _ = fly((4.2, 5., .8), (.4, .1, 4.4), n, f60); uv = np.array([LOW.project(tuple(p)) for p in tr]); D = LOW.f * B.BALL_D / 5; hand = lambda i: [] if i > n0 + 8 else [(uv[min(i, n0)][0] + 4, uv[min(i, n0)][1] + .62 * D, 1.1 * D, 1.6 * D, .2, SKIN), (uv[min(i, n0)][0] + .75 * D, uv[min(i, n0)][1] + 1.8 * D, 1.1 * D, 3 * D, 1.2, SKIN)]
+    (pos, *_), *_ = places_of(LOW, tr, f60, YELLOW, under=hand); hold = [i for i in pos if i < n0 - 2]; free = [i for i in pos if i > n0 + 3]; check(len(free) > 24 and all(pos[i]['how'] != 'held' for i in free) and len(hold) > 5 and all(pos[i]['how'] == 'held' and pos[i]['conf'] <= X.HELD_CONF for i in hold), f"held: {len(hold)} places in the hand, marked {sorted({pos[i]['how'] for i in hold})}; {len(free)} in the air")
+    clip, uv_ = clip_of(LOW, [tr[:9]], f60, YELLOW, under=hand); p = {i: (uv_[0][i][0] - clip.x0, uv_[0][i][1] - clip.y0, D, .9, .4, 0., 0., 0) for i in range(9)}; q = X.in_hand(clip, p, X.Look(YELLOW, True, floor=2.)); check(len(q) == len(set(q)), 'held: a short piece that is in the hand from both ends gives each frame once')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film

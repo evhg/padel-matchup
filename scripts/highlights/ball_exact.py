@@ -698,7 +698,24 @@ def turn(clip, cam, f, Bf, k1, expo, layout):
     return name, tb, seen, float(tot[h])
 
 
-def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None):
+HELD_RIDE, HELD_V = .3, 5.      # at the end of a flight: surroundings that go along this much, at under this speed (m/s in the picture's plane), for .1 s
+
+
+def in_hand(clip, p, look):
+    """The places of p at its start and its end where the ball is still, or already, in a hand: it goes slowly, and the
+    picture round it goes along. (A racket that has just hit goes along too: that is over in less than .1 s.)"""
+    ks = sorted(p); out = []; least = frames(.1, clip.dt, 4)
+    for way in (1, -1):
+        q = ks[::way]; n = 0
+        while n + 3 < len(q):
+            w = sorted(q[max(0, n - 3):n + 4]); r = rides(clip, {k: p[k] for k in w}, look); v = math.hypot(p[w[-1]][0] - p[w[0]][0], p[w[-1]][1] - p[w[0]][1]) / (clip.T[w[-1]] - clip.T[w[0]]) * BALL_D / p[q[n]][2]
+            if v > HELD_V or r is None or r < HELD_RIDE: break
+            n += 1
+        if n >= least: out += q[:n]
+    return sorted(set(out))                                    # a short flight can be in the hand from both ends
+
+
+def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
     """Look again, in native pixels, where the flights say that the ball must be. fl: flights in time order.
     Returns the flights with .p = {frame: (x, y, D, match, contrast, L, ang, found)} filled, and refitted."""
     L = lens(cam); T, dt = clip.T, clip.dt; off = np.array([clip.x0, clip.y0]); lost_n = frames(.05, dt, 2); fl = sorted([dict(f) for f in fl if f['F'] is not None], key=lambda f: f['ks'][0])
@@ -758,6 +775,12 @@ def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None):
         if len(p) >= 4:
             g = more[-1]; refit(g)
             if g['F'].rms > 2.5 or len(g['p']) < 4: g['F'] = None
+    for f in fl if held is not None else ():                  # held: a dict that takes the places in a hand; they are no part of the flight
+        hand = in_hand(clip, f['p'], look)
+        if not hand: continue
+        held.update({k: (*f['p'].pop(k)[:7], 4) for k in hand}); f['turn'] = None if max(hand) > max(f['p'], default=-1) else f.get('turn')
+        if len(f['p']) >= 4: refit(f)
+        else: held.update({k: (*v[:7], 4) for k, v in f['p'].items()}); f['p'] = {}
     for f in fl + more: f['ks'] = sorted(f['p'])
     return apart(fl + more)
 
@@ -950,7 +973,7 @@ def look_for(clip, cam):
 def find(clip, cam, look=None, C=None, layout=B.LAYOUT, players=None):
     """All stages on one clip: (places per frame, contacts, unseen stretches, flights)."""
     if look is None: look = look_for(clip, cam)[0] or Look(ASSUMED['hlg'])
-    look.floor = clip_noise(clip); C = candidates(clip, look, cam) if C is None else C; hands = {}; fl, expo = track(clip, cam, C, look, held=hands); fl = join(cam, clip, guided(clip, cam, fl, expo, look, layout)); c, lost, tail = contacts(cam, clip, fl, layout, players)
+    look.floor = clip_noise(clip); C = candidates(clip, look, cam) if C is None else C; hands = {}; fl, expo = track(clip, cam, C, look, held=hands); fl = join(cam, clip, guided(clip, cam, fl, expo, look, layout, held=hands)); c, lost, tail = contacts(cam, clip, fl, layout, players)
     return add_held(places(cam, clip, fl, look.learned), clip, hands), c, lost, fl
 
 
@@ -1088,7 +1111,7 @@ def run_span(film, cam_at, t0, t1, look, layout=B.LAYOUT, players=None, room=ROO
         if not clip.p: break
         clip.close(); p = clip.pts; end = whole and until >= t1; pts.update({first + i: t for i, t in enumerate(p)}); m = min(MARGIN, (p[-1] - p[0]) / 4); cam = cam_at(p[0], p[-1]) or mid
         fl = []; held = {}
-        if clip.n > 8: look.floor = clip_noise(clip); fl, expo = track(clip, cam, candidates(clip, look, cam), look, held=held); fl = guided(clip, cam, fl, expo, look, layout) if fl else []
+        if clip.n > 8: look.floor = clip_noise(clip); fl, expo = track(clip, cam, candidates(clip, look, cam), look, held=held); fl = guided(clip, cam, fl, expo, look, layout, held=held) if fl else []
         lo = first if not parts else parts[-1][1]; hi = first + clip.n if end else first + int(np.searchsorted(p, p[-1] - m)); parts.append((lo, hi, first, [{k: v for k, v in f.items() if k in ('p', 'ok', 'odds', 'turn', 't_from')} for f in fl])); hands.update({k + first: v for k, v in held.items() if lo <= k + first < hi}); tm['find'] += time.time() - q
         if end: break
         k = max(1, int(np.searchsorted(p, p[hi - first] - m))); at = float(p[-1]) + 4e-5; clip.drop(k); first += k; begin = clip.p[0]
