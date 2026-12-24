@@ -7,6 +7,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import decode as D
 import simulate as S
+import slow_reference as R
 
 CHECKS = 0
 PAUSE = {'in_game': 20.0, 'new_game': 35.0, 'ends': 85.0, 'set': 160.0, 'start': 5.0}
@@ -274,7 +275,171 @@ res3 = D.decode(evidence(truth3, q=0.95), '6-2 6-3 6-4', 'golden')
 check(scores(res3) == [tp['state'] for tp in truth3] and res3['end_state'] == ('over',), '3-set after 2-0 decoded')
 check(res3['gate']['pass'] and not res3['anchor_conflict'], '3-set after 2-0 passes gate')
 
-# 14. speed: a 200-point match in a few seconds
+# ---------------------------------------------------------------- the film alone, and the matches of friends
+def friends(ws, mode='golden', n_sets=5, skipped=(), **cfg):
+    """Play the winners with no rule that ends the match at two sets. skipped: the numbers of games (counted from 0 over the
+    match) after which the players do not do what the rule says about the ends. -> truth rows, Match."""
+    m = S.Match(mode, n_sets=n_sets, **cfg); out = []; g = 0
+    for w in ws:
+        bf = m.before(); bf['winner'] = w; out.append(bf)
+        if m.point(w) is not None:
+            if g in skipped: m.near ^= 1
+            g += 1
+        if m.over: break
+    return out, m
+
+
+def games(text):
+    """'ABB' -> the point winners of three games won to love by A, B and B."""
+    return [w for g in text for w in [0 if g == 'A' else 1] * 4]
+
+
+def near_a(tp):
+    return bool(tp['near']) == (tp['steam'] == 0)
+
+
+# 14. from the film alone: four sets (the score of a real match, 3-6 2-6 1-6 0-6) and five sets, with no typed score. The
+#     old decoder ended every match after three sets.
+four = games('ABABABBBB' + 'ABABBBBB' + 'ABBBBBB' + 'BBBBBB')
+tr4, m4 = friends(four, n_sets=4)
+check(m4.sets == [(3, 6), (2, 6), (1, 6), (0, 6)], m4.sets)
+ob4 = evidence(tr4, q=0.95)
+for var in ('golden', None):
+    r4 = D.decode(ob4, None, var)
+    check(scores(r4) == [tp['state'] for tp in tr4], f'four sets from the film alone, rule {var}')
+    check([(g['set'], g['winner']) for g in r4['games']] == [(tp['state'][0] + 1, 'AB'[tp['winner']]) for tp in tr4[::4]], 'the list of games')
+check(r4['gate']['games_pass'] and r4['games_expected'] > 0.99, f'the gate of the game score passes: {r4["games_expected"]}')
+check('anchor_agrees' not in r4, 'no final score, no anchor')
+five = games('AAAAAA' + 'BBBBBB' + 'AAAAAA' + 'BBBBBB' + 'ABAABAAA')
+tr5, m5 = friends(five)
+check(m5.sets == [(6, 0), (0, 6), (6, 0), (0, 6), (6, 2)] and m5.over, m5.sets)
+r5 = D.decode(evidence(tr5, q=0.95), None, 'golden')
+check(scores(r5) == [tp['state'] for tp in tr5], 'five sets from the film alone')
+check(r5['end_state'] == ('over',), f'after five sets nothing follows: {r5["end_state"]}')
+check(D.decode(ob4, None, 'golden', dict(max_sets=3))['points'][-1]['state'][0] < 3, 'max_sets holds the film to three sets')
+
+# 15. an unfinished last set, from the film alone and with the typed score 6-3 4-5 (the film stops in game 10 of set 2)
+un = games('ABAABAABA' + 'ABBABBABA') + [0, 1, 1]
+tru, mu = friends(un)
+check(mu.sets == [(6, 3)] and (mu.ga, mu.gb) == (4, 5), (mu.sets, mu.ga, mu.gb))
+obu = evidence(tru, q=0.95)
+for fin in (None, '6-3 4-5'):
+    ru = D.decode(obu, fin, 'golden')
+    check(scores(ru) == [tp['state'] for tp in tru], f'an unfinished last set, final {fin}')
+    check(ru['end_state'] == (1, 4, 5, 'g', 1, 2) and ru['games'][-1]['winner'] is None, f'the last game has no winner: {ru["games"][-1]}')
+    check(ru['gate']['games_pass'], f'the gate passes, final {fin}: {ru["games_expected"]}')
+check(ru['anchor_agrees'] > 0.99 and not ru['anchor_conflict'], f'6-3 4-5 agrees: {ru["anchor_agrees"]}')
+rw = D.decode(obu, '3-6 5-4', 'golden')
+check(rw['anchor_conflict'] and not rw['gate']['games_pass'] and not rw['gate']['pass'], 'the turned score 3-6 5-4 is a conflict')
+r4t = D.decode(ob4, '3-6 2-6 1-6 0-6', 'golden')
+check(scores(r4t) == [tp['state'] for tp in tr4] and r4t['end_state'] == ('over',) and not r4t['anchor_conflict'], 'four typed sets')
+check(D.parse_final('6-3 4-5') == [(6, 3), (4, 5)] and D.parse_final('3-6 2-6 1-6 0-6 6-6')[-1] == (6, 6), 'typed scores')
+for bad in ('4-5 6-3', '6-0 6-0 6-0 6-0 6-0 6-0', '8-6', '7-4', '6-3 9-0'):
+    try: D.parse_final(bad); ok = False
+    except ValueError: ok = True
+    check(ok, f'{bad} is refused')
+
+# 16. near_team: which team is near needs no server. Only near_team, sides and winners: the change of ends shows the games.
+trn, _ = friends(games('ABAABAAA') + games('BABA') + [0, 1, 1], t=1, near=1)
+def only_near(truth, q=0.9, key='near_team'):
+    out = []
+    for tp in evidence(truth, q=q):
+        out.append({k: tp[k] for k in ('start', 'end', 'side', 'win')})
+    for o, tp in zip(out, truth): o[key] = 0.97 if (near_a(tp) if key == 'near_team' else tp['near']) else 0.03
+    return out
+rn = D.decode(only_near(trn), None, 'golden')
+check(scores(rn) == [tp['state'] for tp in trn], 'near_team without a server')
+turned = [dict(o, near_team=1 - o['near_team']) for o in only_near(trn)]
+check(scores(D.decode(turned, None, 'golden')) == [tp['state'] for tp in trn], 'which team starts near is free')
+spn = D.get_space('golden', None, dict(D.DEFAULTS))
+for (st, c), want in {((0, 0, 0, 'g', 0, 0), 0): True, ((0, 0, 0, 'g', 0, 0), 8): False, ((0, 1, 0, 'g', 1, 1), 0): False,
+                      ((0, 1, 1, 'g', 0, 0), 0): False, ((0, 2, 1, 'g', 0, 0), 0): True}.items():
+    e = spn.lik(dict(near_team=0.9))[0][spn.index[st], c]
+    check(abs(e - (1.8 if want else 0.2)) < 1e-12, f'near_team at {st}, configuration {c}: {e}')
+
+# 17. the habit of skipping: the players skip 4 of 9 changes that are due. The evidence chooses the habit, and a change
+#     that is not seen does not move a game border. One habit of 0.02 is less sure of the same match.
+trh, _ = friends(games('ABABAABA' + 'BABAABBABB' + 'ABA'), skipped=(0, 4, 8, 12))
+obh = evidence(trh, q=0.8)
+rh = D.decode(obh, None, 'golden')
+check(rh['end_skip'] == 0.4, f'the habit from the evidence: {rh["end_skip"]}')
+check([p['state'][:3] for p in rh['points']] == [tp['state'][:3] for tp in trh], 'every game score right with skipped changes')
+clean = D.decode(evidence(friends(games('ABABAABA' + 'BABAABBABB' + 'ABA'))[0], q=0.8), None, 'golden')
+check(clean['end_skip'] == 0.02, f'the habit when no change is skipped: {clean["end_skip"]}')
+fix = D.decode(obh, None, 'golden', dict(p_end_skip=0.02))
+check(rh['log_evidence'] > fix['log_evidence'] + 1, 'the habit explains the match better than 0.02')
+sp_h = D.get_space('golden', None, dict(D.DEFAULTS, p_end_skip=0.4))
+check(np.allclose(sp_h.M.sum(axis=2), 1) and sp_h.M[4, 0, 8] == 0.4 and sp_h.M[5, 0, 8] == 0.02,
+      'a due change is skipped with the habit, one that is not due is rare')
+check(D.get_space('golden', None, dict(D.DEFAULTS, p_end_skip=0.0)).M[5, 0, 8] == 0.0, 'habit 0: the ends are a hard rule')
+
+# 18. the numbers against a slow second version of the model (slow_reference.py): p_games, the winner and the borders of each
+#     game, with near_team and ends_changed, for two rules, with a set end.
+def soft(ws, mode, q, sharp, seed, changed):
+    r = np.random.default_rng(seed); m = S.Match(mode); out = []; last = None
+    say = lambda yes: sharp if yes == (r.random() < sharp) else 1 - sharp
+    for w in ws:
+        b = m.before(); o = dict(server_team=say(b['steam'] == 0), side=say(b['side'] == 0), near_team=say(near_a(b)), win=q if w == 0 else 1 - q)
+        if changed and last is not None: o['ends_changed'] = say(near_a(b) != last)
+        last = near_a(b); out.append(o); m.point(w)
+    return out
+for mode, ws, q, sharp, changed, prune in (('golden', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, False, 0.0),
+                                           ('adv', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, True, 0.0),
+                                           ('golden', games('AAAAAA') + [1, 1, 0, 1, 1, 0, 0], 0.9, 0.93, True, 1e-9)):
+    ob = soft(ws, mode, q, sharp, 3, changed); rs = D.decode(ob, None, mode, dict(p_end_skip=0.15, prune=1e-15))
+    for i in range(0, len(ob), 5):
+        key = rs['points'][i]['state'][:3]
+        if rs['points'][i]['false']: continue
+        x = R.chance(ob, mode, 0.15, 0.02, lambda j, st, real: j != i or (real and st[:3] == key), prune=prune)
+        check(abs(x - rs['points'][i]['p_games']) < 1e-6, f'p_games of point {i}: {rs["points"][i]["p_games"]} and {x}')
+    check(len(rs['games']) >= 3, 'games in the list')
+    for g in rs['games']:
+        a, b, key = g['first'], g['last'], g['key']
+        x = R.chance(ob, mode, 0.15, 0.02, lambda i, st, real: (real and st[:3] == key) if i in (a, b)
+                     else a < i < b or not (real and st[:3] == key), prune=prune)
+        check(abs(x - g['p_borders']) < 1e-5, f'the borders of game {key}: {g["p_borders"]} and {x}')
+        if g['winner'] is None: continue
+        x = R.chance(ob, mode, 0.15, 0.02, lambda *_: True, won=(key, 'AB'.index(g['winner'])), prune=prune)
+        check(abs(x - g['p_winner']) < 1e-6, f'the winner of game {key}: {g["p_winner"]} and {x}')
+
+# 19. ends_changed: a change that is seen, with no name for the teams, shows where the games end
+def with_changes(truth, q):
+    out = []; last = None
+    for o, tp in zip(evidence(truth, q=q), truth):
+        o = {k: o[k] for k in ('win',)}
+        if last is not None: o['ends_changed'] = 0.98 if near_a(tp) != last else 0.02
+        last = near_a(tp); out.append(o)
+    return out
+trc, _ = friends([0, 1, 0, 0, 0] + games('B') + [1, 0, 0, 1, 0, 0] + games('ABAB'))
+oc = with_changes(trc, 0.85); rc = D.decode(oc, None, 'golden')
+plain = D.decode([{k: v for k, v in o.items() if k != 'ends_changed'} for o in oc], None, 'golden')
+check(rc['games_expected'] > plain['games_expected'] + 0.05, f'ends_changed helps: {plain["games_expected"]} to {rc["games_expected"]}')
+half = D.decode([dict(o, ends_changed=0.5) for o in oc], None, 'golden')
+check(max(abs(a['p_games'] - b['p_games']) for a, b in zip(half['points'], plain['points'])) < 1e-9, 'ends_changed 0.5 says nothing')
+
+# 20. both gates of the game score
+weak = D.decode(evidence(tru, q=0.6), None, 'golden')
+for r_ in (weak, r4, rh):
+    check(all(p['games_sure'] == (not p['false'] and p['p_games'] >= 0.99) for p in r_['points']), 'games_sure is p_games at 0.99')
+    check(abs(r_['games_expected'] - np.mean([p['p_games'] for p in r_['points']])) < 1e-12, 'games_expected is the mean p_games')
+    check(r_['gate']['games_pass'] == (r_['games_expected'] >= 0.99), 'the gate of the game score')
+blind = D.decode([dict(start=o['start'], end=o['end']) for o in obu], None, 'golden')
+check(not blind['gate']['games_pass'] and not any(p['games_sure'] for p in blind['points'][12:]), 'no evidence, no sure game score')
+strict = D.decode(obu, None, 'golden', dict(gate_games_point=1.1, gate_games_share=1.1))
+check(not strict['gate']['games_pass'] and not any(p['games_sure'] for p in strict['points']), 'the limits are parameters')
+lets = D.decode(evidence(truth, q=0.9, false_before={15}), None, 'golden')
+check(D.decode([], None)['points'] == [] and D.decode([], None)['games'] == [], 'an empty film')
+
+# 21. a typed score of 2 or 3 finished sets with one habit of 0.02 gives the numbers of the decoder of 23 December 2026
+rng = np.random.default_rng(21); truth, final = S.play(rng, 'golden')
+old_obs, _ = S.observe(rng, truth, dict(S.BASE, win=0.8))
+res = D.decode(old_obs, final, None, dict(p_end_skip=0.02))
+OLD = (-234.90214886762945, 0.564953925040659, 0.9989504353365696, 84.35524107969835)     # made with that version
+for got, want in ((res['log_evidence'], OLD[0]), (res['expected_right'], OLD[1]), (res['anchor_agrees'], OLD[2]),
+                  (sum(p['p_games'] for p in res['points']), OLD[3])):
+    check(abs(got - want) < 1e-9 * max(1, abs(want)), f'the same as before: {got} and {want}')
+
+# 22. speed: a 200-point match in a few seconds
 rng = np.random.default_rng(11)
 truth, final = S.play(rng, 'adv')
 while len(truth) < 200: truth, final = S.play(rng, 'adv')
@@ -283,4 +448,7 @@ obs, lab = S.observe(np.random.default_rng(12), truth[:200], C)
 t0 = time.time(); res = D.decode(obs, final, None); dt = time.time() - t0
 check(dt < 5.0, f'{len(obs)} points took {dt:.1f} s')
 print(f'200-point match with final score and unknown rule: {dt:.2f} s')
+t0 = time.time(); D.decode(obs, None, None); dt = time.time() - t0
+check(dt < 10.0, f'from the film alone {len(obs)} points took {dt:.1f} s')
+print(f'200-point match from the film alone: {dt:.2f} s')
 print('ok', CHECKS, 'checks')
