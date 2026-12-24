@@ -17,6 +17,15 @@ def check(cond, msg=''):
     assert cond, msg
 
 
+COURT_TILES = ('Fastest hit', 'Most distance covered', 'Top court sprint', 'Most time at net', 'Most time at back')
+
+
+def exact_stats(stats):
+    """Hand-made movement numbers with the fields that `_compute_track_movement_stats` gives on an exact court that covers everything."""
+    return {n: {'margin': 0.03, 'left_out': 0.0, 'tracked': 1.0, 'distance_m': 0.0, 'path_m': st.get('distance_m', 0.0), 'zones_unsure': {'Most time at net': 0.0, 'Most time at back': 0.0}, **st}
+            for n, st in stats.items()}
+
+
 def _brute_ways(n, fixed, winner):
     out = []
     for ws in itertools.product((0, 1), repeat=n):
@@ -163,7 +172,7 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'stretches': stretches}, open(os.path.join(match_dir, 'stretches.json'), 'w'))
     json.dump({'rallies': 26}, open(os.path.join(match_dir, 'film-plan.json'), 'w'))
     json.dump(eng_ok, open(os.path.join(match_dir, 'score-engine.json'), 'w'))
-    json.dump({'reel_card': [{'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
+    json.dump({'reel_card': [{'value': '112 km/h', 'label': 'Fastest shot', 'who': 'Ana', 'team': 0}, {'value': '412 m', 'label': 'Distance run', 'who': 'Ana', 'team': 0}, {'value': '61%', 'label': 'Time at net', 'who': 'Ana', 'team': 0}, {'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
               open(os.path.join(match_dir, 'option2c-final.json'), 'w'))
 
     pts_doc = {
@@ -179,6 +188,12 @@ with tempfile.TemporaryDirectory() as td:
     check(pts_doc.get('score_box') is True and pts_doc.get('score_names') == ['Aces', 'Lobs'], pts_doc)
     check(pts_doc['points'][0]['won'] == 0 and pts_doc['points'][1]['won'] == 0, pts_doc['points'])
     check('card' in pts_doc and pts_doc['card']['rows'][0][0] == '6', pts_doc.get('card'))
+    check(len(pts_doc['card']['rows']) == 1, f'a speed, metres and a time at the net with no film time and no place are not on the card: {pts_doc["card"]}')
+    check(prep['score']['tiles_absent'] == dict.fromkeys(COURT_TILES, 'court not exact'), prep['score'])
+    json.dump({'accuracy': 'exact', 'camera': {'size': [1920, 1080]}}, open(os.path.join(match_dir, 'court.json'), 'w'))
+    prep = sb.prepare_fastreel_score(match_dir, req, {'points': [dict(p) for p in pts_doc['points']]}, include_numbers=True)
+    check(prep['score']['tiles_absent']['Fastest hit'].startswith('no 3D ball: ') and all(prep['score']['tiles_absent'][k].startswith('place not covered: ') for k in ('Most distance covered', 'Most time at net')), prep['score'])
+    os.remove(os.path.join(match_dir, 'court.json'))
     check(prep['score_doc']['pairs'] == ['Aces', 'Lobs'], prep['score_doc']['pairs'])
 
     # Without score-engine.json, falls back cleanly to legacy honest.verdict -> no_winners and strips claims.
@@ -333,13 +348,14 @@ sc_card = {
         for i in range(16)
     ],
 }
-card = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_mix)
+card = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats(mv_mix))
 check(card is not None and card.get('animate') is True and card.get('stagger') == 0.55 and card.get('hold_after') == 2.0, card)
 check(2 <= len(card['rows']) <= 6, card)
 row_labels = [r[1] for r in card['rows']]
 row_whos = [r[2] for r in card['rows']]
-check('Longest rally' in row_labels and 'Most time at net' in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
-check('Noisy' not in row_whos and 'Short' not in row_whos and 'Ana' in row_whos and 'Bo' in row_whos, card)
+check('Longest rally' in row_labels and 'Most time at net' not in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
+check('Most time at net' in [r[1] for r in sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats({k: v for k, v in mv_mix.items() if k != 'Noisy'}))['rows']], 'without the noisy player, who was more at the net, Ana has the tile')
+check('Noisy' not in row_whos and 'Short' not in row_whos and 'Bo' in row_whos, card)
 
 # prepare_fastreel_score keeps the animated proven stats card even when only a closing suffix of games is proven.
 with tempfile.TemporaryDirectory() as td_suf:
@@ -400,21 +416,6 @@ check(all(r[1] != 'Fastest hit' for r in bal_bad_shot['rows']), bal_bad_shot)
 ranked = sb.rank_best_rallies(bal_eng, score_doc={'points': bal_pts}, top_n=3)
 check(len(ranked) == 3 and ranked[0]['serve_t'] == 10.0 and ranked[0]['dur_s'] == 28.0, ranked)
 
-# 20. _ensure_img_to_court_H auto-inverts court->image matrices (as written by court_find.py) into image->court.
-import movement as _mv
-H_court_to_img = [
-    [100.0, 0.0, 460.0],   # court x=5m -> u=960
-    [0.0, 50.0, 200.0],    # court y=10m -> v=700
-    [0.0, 0.0, 1.0],
-]
-H_resolved = sb._ensure_img_to_court_H({'H': H_court_to_img})
-pt_m = _mv.project_point(H_resolved, 960.0, 700.0)
-check(pt_m is not None and abs(pt_m[0] - 5.0) < 1e-6 and abs(pt_m[1] - 10.0) < 1e-6, pt_m)
-# Already image->court H stays un-inverted.
-H_same = sb._ensure_img_to_court_H({'H': H_resolved})
-pt_m2 = _mv.project_point(H_same, 960.0, 700.0)
-check(pt_m2 is not None and abs(pt_m2[0] - 5.0) < 1e-6 and abs(pt_m2[1] - 10.0) < 1e-6, pt_m2)
-
 # 22. Relevant individual best-of stats ONLY (owner feedback 15 Dec 2026):
 #     Serve pts won is strictly individual (never a team); Longest rally served is NEVER emitted;
 #     Fastest hit, Most distance covered, Top court sprint, Most time at net, Most time at back, and individual
@@ -454,7 +455,7 @@ mv_4 = {
     'Cy':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 45.0, 'no_mans_land': 30.0, 'back': 25.0}, 'peak_speed_ms': 5.2, 'distance_m': 510.0, 'team': 1},
     'Di':  {'within_honesty_gate': True, 'active_time_s': 60.0, 'zones_pct': {'net': 25.0, 'no_mans_land': 45.0, 'back': 30.0}, 'peak_speed_ms': 6.0, 'distance_m': 240.0, 'team': 1},
 }
-card_mv4 = sb.build_proven_stats_card({'ok': True, 'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_4)
+card_mv4 = sb.build_proven_stats_card({'ok': True, 'points': []}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats(mv_4))
 check(card_mv4 is not None, card_mv4)
 whos_mv4 = [r[2] for r in card_mv4['rows']]
 labs_mv4 = [r[1] for r in card_mv4['rows']]
@@ -478,21 +479,15 @@ check(st_bin['within_honesty_gate'] is True and st_bin['margin'] <= 0.08, f'5Hz 
 check(18.5 <= st_bin['distance_m'] <= 21.5, f'5Hz binned distance should match true 20 m: {st_bin}')
 check(st_bad_h['within_honesty_gate'] is False, f'noisy homography must still fail honesty gate: {st_bad_h}')
 
-# 24. _court_rmse_m reads court_find.py's checks.rms, and 6-clip movement stats produce positive best-of player tiles
+# 24. 6-clip movement stats produce positive best-of player tiles
 #     (including Most distance covered, Top court sprint, Most time at net, Most time at back) + match highlights up to 6.
-with tempfile.TemporaryDirectory() as td_rms:
-    json.dump({'status': 'ok', 'checks': {'rms': 1.25}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
-    check(sb._court_rmse_m(td_rms) == 0.06, sb._court_rmse_m(td_rms))
-    json.dump({'status': 'ok', 'checks': {'rms': 2.0}}, open(os.path.join(td_rms, 'court-find.json'), 'w'))
-    check(sb._court_rmse_m(td_rms) == 0.09, sb._court_rmse_m(td_rms))
-
 mv_6clip = {
     'Ana': {'within_honesty_gate': True, 'active_time_s': 65.0, 'zones_pct': {'net': 2.0, 'no_mans_land': 30.0, 'back': 68.0}, 'peak_speed_ms': 5.97, 'distance_m': 55.0, 'team': 0},
     'Bo':  {'within_honesty_gate': True, 'active_time_s': 49.0, 'zones_pct': {'net': 3.0, 'no_mans_land': 42.0, 'back': 55.0}, 'peak_speed_ms': 2.81, 'distance_m': 38.0, 'team': 0},
     'Cy':  {'within_honesty_gate': True, 'active_time_s': 63.0, 'zones_pct': {'net': 28.0, 'no_mans_land': 40.0, 'back': 32.0}, 'peak_speed_ms': 4.11, 'distance_m': 58.0, 'team': 1},
     'Di':  {'within_honesty_gate': True, 'active_time_s': 55.0, 'zones_pct': {'net': 4.0, 'no_mans_land': 50.0, 'back': 46.0}, 'peak_speed_ms': 3.94, 'distance_m': 60.0, 'team': 1},
 }
-card_v7 = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_6clip)
+card_v7 = sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats(mv_6clip))
 check(card_v7 is not None and len(card_v7['rows']) == 6, card_v7)
 v7_labs = [r[1] for r in card_v7['rows']]
 check(len(set(v7_labs)) == 6, f'all 6 stat labels distinct: {card_v7["rows"]}')
@@ -516,7 +511,7 @@ eng_notb = {
         for i in range(22)
     ],
 }
-card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': bal_pts}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=mv_ah7c)
+card_aplus = sb.build_proven_stats_card(eng_notb, score_doc={'points': bal_pts}, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats(mv_ah7c))
 check(card_aplus is not None and len(card_aplus['rows']) == 6, card_aplus)
 ap_labs = [r[1] for r in card_aplus['rows']]
 ap_whos = [r[2] for r in card_aplus['rows']]
@@ -725,23 +720,6 @@ tier_anc = _hon.tiers(['4-2'], None, engine=eng_anc, rows=sb.build_score_rows(en
 check(400.0 in tier_anc['proven_games'], f'spoken game_call anchor must prove G4 cumulative games: {tier_anc}')
 check(200.0 not in tier_anc['proven_games'] and 500.0 not in tier_anc['proven_games'], f'unsure games stay excluded: {tier_anc}')
 
-# 35. AH47 _load_court_homography: finds parent sibling ../match/court-H.json on variant dirs (v8d/) and falls back to court.json 4-corner fit!
-with tempfile.TemporaryDirectory() as td_h:
-    var_m = os.path.join(td_h, 'v8d', 'match')
-    par_m = os.path.join(td_h, 'match')
-    os.makedirs(var_m)
-    os.makedirs(par_m)
-    # 35a. court.json 4-corner fallback works when no court-H.json exists anywhere
-    with open(os.path.join(var_m, 'court.json'), 'w') as fh:
-        json.dump({'FAR_L0': 735, 'FAR_R0': 1180, 'FAR_TOP_Y': 500, 'POST_L': 510, 'POST_R': 1404, 'NET_FOOT_Y': 570}, fh)
-    H_c, src_c = sb._load_court_homography(var_m)
-    check(H_c is not None and src_c == 'court.json', (H_c, src_c))
-    # 35b. parent sibling ../match/court-H.json takes precedence over court.json fallback
-    with open(os.path.join(par_m, 'court-H.json'), 'w') as fh:
-        json.dump({'H_img_to_court': H_c}, fh)
-    H_p, src_p = sb._load_court_homography(var_m)
-    check(H_p is not None and src_p == 'parent/court-H.json', (H_p, src_p))
-
 # 36. v9 normalize_reel_titles: downgrades short/medium Marathon rally labels & caps Marathon rally at max 1 per reel
 pts_titles = {
     'points': [
@@ -793,85 +771,87 @@ else:
     import inspect as _insp_sb
     check('prefer_ball3d' in _insp_sb.signature(sb.extend_active_tail_from_ball).parameters, 'extend_active_tail_from_ball must accept prefer_ball3d')
     check('prefer_ball3d' in _insp_sb.signature(sb.trim_dead_tail_from_ball_and_tracks).parameters, 'trim_dead_tail_from_ball_and_tracks must accept prefer_ball3d')
-# 26. The court file (court_file.py): a player's place comes from the camera of that film time; no place where the phone
-#     moved; a coarse court marks the numbers and gives no speed; an old file is the one homography, as before.
+# 26. The court file (court_file.py): a player's place comes from the camera of that film time; no place where the phone moved. Only an exact
+#     court gives a tile that stands on the court.
 import court_file as _cf26
+import math
 _c26 = {'f': 853.2, 'C': [5.0, 0.0, 1.75], 'ypr': [-0.4, -0.3, 0.5], 'k1': 0.0, 'size': [1920, 1080]}
 _blk26 = lambda a, b, d, n: {'t0': a, 't1': b, 't': (a + b) / 2.0, 'ypr_delta': d, 'n': 9, 'piece': n}
-_drift26 = {'accuracy': 'exact', 'camera': _c26, 'usable_s': [0.0, 200.0],
-            'drift': [_blk26(0.0, 99.0, [0.0, 0.0, 0.0], 0), _blk26(101.0, 200.0, [0.5, -0.3, 0.4], 1)]}
+_cover26 = lambda drift: {'err_floor_at': [[0.0, 10.0], [0.0, 20.0]], 'pieces': [{'t0': b['t0'], 't1': b['t1'], 'err_floor': [[[3.0, 4.0]] * 2] * 2} for b in drift]}
+_two26 = [_blk26(0.0, 99.0, [0.0, 0.0, 0.0], 0), _blk26(101.0, 200.0, [0.5, -0.3, 0.4], 1)]
+_drift26 = {'accuracy': 'exact', 'camera': _c26, 'usable_s': [0.0, 200.0], 'drift': _two26, **_cover26(_two26)}
+_eng26 = {'points': [{'serve_t': 100.0 + 30 * k, 'dead_t': 110.0 + 30 * k, 'won': 0} for k in range(3)]}
+_md26 = {'names': {'1': 'Ana'}, 'team': {'1': 0}}
+def _all26(mdir, md):
+    """-> (movement numbers, dropped players, the card's rows by label, tiles_absent) of a match folder."""
+    gone, no = {}, []
+    st = sb._compute_track_movement_stats(mdir, md, dropped=gone); hit = sb._compute_hardest_shot(mdir, md, refused=no)
+    card = sb.build_proven_stats_card(_eng26, movement_stats=st, hardest_shot=hit, match_doc=md, movement_dropped=gone)
+    return st, gone, {r[1]: r for r in (card or {}).get('rows', [])}, sb.tiles_absent(card, [] if hit else no, st, gone)
 with tempfile.TemporaryDirectory() as td26:
     import ball_3d as _b26
     _w26 = lambda n, x: json.dump(x, open(os.path.join(td26, n), 'w'))
     _late = _b26.camera_from_court_json({'camera': dict(_c26, ypr=[0.1, -0.6, 0.9])})[0]
     _uv26 = _late.project((3.0, 15.0, 0.0))
-    _H26 = [[0.005, 0.0, 0.0], [0.0, 0.02, 0.0], [0.0, 0.0, 1.0]]
-    _w26('court-H.json', {'H_img_to_court': _H26})
     _w26('court.json', _drift26)
-    _f26, _coarse26 = sb._floor_at(td26)
+    _f26, _why26 = sb._floor_at(td26)
     _p26 = _f26(_uv26[0], _uv26[1], 150.0)
-    check(abs(_p26[0] - 3.0) < 1e-3 and abs(_p26[1] - 15.0) < 1e-3 and not _coarse26, f'the camera of 150 s: {_p26}')
+    check(abs(_p26[0] - 3.0) < 1e-3 and abs(_p26[1] - 15.0) < 1e-3 and _why26 is None, f'the camera of 150 s: {_p26}')
     check(abs(_f26(_uv26[0], _uv26[1], 50.0)[1] - 15.0) > 0.3, 'the camera of 50 s is another one')
     check(_f26(_uv26[0], _uv26[1], 100.0) is None and _f26(_uv26[0], _uv26[1], 201.0) is None, 'no camera at the knock and past usable_s')
     # a player who stands still while the phone is knocked has not moved
     _cam0 = _b26.camera_from_court_json({'camera': _c26})[0]
     _box = lambda c: (lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]])(c.project((3.0, 15.0, 0.0)))
     os.makedirs(os.path.join(td26, 'tracks'))
-    _w26('tracks/c1.json', {'t0': 85.0, 'fps': 10.0, 'players': {'1': {'f': list(range(300)), 'box': [_box(_cam0 if k < 150 else _late) for k in range(300)]}}})
-    _md26 = {'names': {'1': 'Ana'}, 'team': {'1': 0}}
+    _w26('tracks/c1.json', {'t0': 85.0, 'fps': 10.0, 'frames': 300, 'players': {'1': {'f': list(range(300)), 'box': [_box(_cam0 if k < 150 else _late) for k in range(300)]}}})
     _st = sb._compute_track_movement_stats(td26, _md26)
-    check(not _st or _st['Ana']['distance_m'] < 0.5, f'no metres from a knock: {_st}')
-    # an old file: exactly the homography, with or without the time
-    import movement as _mv26
-    _w26('court.json', {'camera': _c26, 'confidence': 0.7})
-    _f26, _coarse26 = sb._floor_at(td26)
-    check(_f26(900.0, 700.0, 12345.0) == _mv26.project_point(_H26, 900.0, 700.0) and not _coarse26, 'an old file is as before')
-    _run = {'t0': 0.0, 'fps': 10.0, 'players': {'1': {'f': list(range(300)), 'box': [[380.0 + 3 * k, 300.0, 420.0 + 3 * k, 600.0] for k in range(300)]}}}
-    _w26('tracks/c1.json', _run)
-    _old = sb._compute_track_movement_stats(td26, _md26)
-    check(_old['Ana']['within_honesty_gate'] and 'court_accuracy' not in _old['Ana'], _old)
-    _w26('court.json', _cf26.coarse({'camera': _c26, 'confidence': 0.7}))
-    _rough = sb._compute_track_movement_stats(td26, _md26)
-    check(_rough == {'Ana': dict(_old['Ana'], court_accuracy='coarse', within_honesty_gate=False, margin=_rough['Ana']['margin'])}
-          and _rough['Ana']['margin'] > 0.10, f'the same numbers, with the margin of the coarse court: {_rough}')
-    check(sb._compute_hardest_shot(td26, _md26) is None, 'a coarse court gives no speed')
-    # ... not from the 3D ball of an earlier run either; the same summary beside a court that is not coarse still counts
+    check(_st['Ana']['distance_m'] < 0.5, f'no metres from a knock: {_st}')
+    # the same run on every kind of court: 2 m/s, then 6 m/s across the court. Only the exact court gives a tile
+    _at26 = lambda k: (1.0 + abs((0.2 * k) % 16.0 - 8.0) if k < 200 else 1.0 + abs((0.6 * k) % 16.0 - 8.0), 12.0 if k < 200 else 15.0)
+    _q26 = [_cam0.project((*_at26(k), 0.0)) for k in range(300)]
+    _w26('tracks/c1.json', {'t0': 0.0, 'fps': 10.0, 'frames': 300, 'players': {'1': {'f': list(range(300)), 'box': [[q[0] - 20, q[1] - 150, q[0] + 20, q[1]] for q in _q26]}}})
     os.makedirs(os.path.join(td26, 'ball3d'))
-    _w26('ball3d/summary.json', {'ok': True, 'shots': [{'speed_kmh': 112.0, 'reproj_px': 1.2, 'n_obs': 15, 'hitter': '1', 'clip': 'c0'}]})
-    check(sb._compute_hardest_shot(td26, _md26) is None, 'an old ball3d/summary.json beside a coarse court gives no speed')
-    # the floor's error is the coarse court's own, not the finder's line error
-    _w26('court-find.json', {'checks': {'rms': 2.0}})
-    check(sb._court_rmse_m(td26) == 0.80, sb._court_rmse_m(td26))
-    _w26('court.json', {'camera': _c26, 'confidence': 0.7})
-    check(sb._court_rmse_m(td26) == 0.09 and sb._compute_hardest_shot(td26, _md26)['kmh'] == 112.0, 'a court that is not coarse is as before')
-    # the card keeps the movement tiles of a coarse court and then claims no accuracy
-    _eng26 = {'points': [{'serve_t': 100.0 + 30 * k, 'dead_t': 110.0 + 30 * k, 'won': 0} for k in range(3)]}
-    _tiles = lambda st: sb.build_proven_stats_card(_eng26, movement_stats=st, match_doc=_md26)
-    _good, _bad = (_tiles({'Ana': dict(s['Ana'], distance_m=48.0)}) for s in (_old, _rough))
-    check(_good['foot'] == 'Verified 90%+ accuracy' and any(r[1] == 'Most distance covered' for r in _good['rows']), _good)
-    check(_bad['rows'] == _good['rows'] and not _bad['foot'], f'the same tiles, no claim: {_bad}')
-    _none = sb.build_proven_stats_card(_eng26, movement_stats={'Ana': dict(_rough['Ana'], active_time_s=5.0)}, match_doc=_md26,
-                                       hardest_shot={'kmh': 118.4, 'who': 'Ana', 'team': 0, 'within_honesty_gate': True})
-    check(_none['foot'] == 'Verified 90%+ accuracy', f'no coarse tile on the card: the claim stays: {_none}')
+    _w26('ball3d/summary.json', {'ok': True, 'shots': [{'speed_kmh': 112.0, 'reproj_px': 1.2, 'n_obs': 15, 'hitter': '1', 'clip': 'c0', 't0': 5.0, 't1': 5.4}]})
+    _w26('ball3d/c0.json', {'camera': _c26, 'arcs': [{'t0': 5.0, 't1': 5.4, 'p0': [5.0, 14.0, 1.0], 'p1': [5.0, 6.0, 1.0]}]})
+    _hand26 = {'FAR_L0': 735, 'FAR_R0': 1180, 'FAR_TOP_Y': 500, 'POST_L': 510, 'POST_R': 1404, 'NET_FOOT_Y': 570, 'H': [[100.0, 0.0, 460.0], [0.0, 50.0, 200.0], [0.0, 0.0, 1.0]]}
+    _still26 = {**_drift26, 'drift': [_blk26(0.0, 200.0, [0.0, 0.0, 0.0], 0)]}
+    _still26.update(_cover26(_still26['drift']))
+    _w26('court.json', _still26)
+    _st, _, _tl, _ab = _all26(td26, _md26)
+    check(set(_tl) >= set(COURT_TILES) - {'Most time at back'} and set(_ab) == {'Most time at back'}, f'an exact court: {_st} {_tl} {_ab}')
+    for _name, _court in (('coarse', _cf26.coarse(_still26)), ('an old file', {'camera': _c26, 'confidence': 0.7}), ('drawn by hand', _hand26), ('no file', None)):
+        _w26('court.json', _court); _w26('court-H.json', {'H': _hand26['H']}); _w26('court-find.json', {'checks': {'rms': 2.0}})
+        _st, _, _tl, _ab = _all26(td26, _md26)
+        check(_st == {} and not set(_tl) & set(COURT_TILES) and _ab == dict.fromkeys(COURT_TILES, 'court not exact'), f'{_name}: {_st} {_tl} {_ab}')
+    _w26('court.json', dict(_still26, camera={k: v for k, v in _c26.items() if k != 'size'}))
+    check(set(_all26(td26, _md26)[2]) & {'Most distance covered'}, 'an old file that does not say its size is for 1920x1080')
+    for _size in ([3840, 2160], [1280, 720], [], [1920], [1920, 1080, 1], [1920, None], [1920, float('nan')]):      # the boxes of tracks/ are in a 1920x1080 picture
+        _w26('court.json', dict(_still26, camera=dict(_c26, size=_size)))
+        _st, _, _tl, _ab = _all26(td26, _md26)
+        check(sb._floor_at(td26) == (None, 'the court is for another picture size') and _st == {} and _ab == dict.fromkeys(COURT_TILES, 'the court is for another picture size'), (_size, _st, _ab))
+    # a match in a variant folder (v8d/) reads the court of the match/ beside it
+    _v26 = os.path.join(td26, 'film', 'v8d', 'match'); os.makedirs(_v26); os.makedirs(os.path.join(td26, 'film', 'match'))
+    json.dump(_still26, open(os.path.join(td26, 'film', 'match', 'court.json'), 'w'))
+    check(sb._floor_at(_v26)[1] is None, 'the court of the match folder beside it')
 
 # 27. A whole-film reel folder: tracks/ and ball/ count in clip time (the clock of proxy.mp4), the court in film time.
 #     film.json and stretches.json: the first two clips of a real folder (m6s1-v7).
 _film27 = {'clips': [[2698.87, 2722.327], [2850.28, 2880.277]]}
 _str27 = {'stretches': [[0.0, 23.457], [23.457, 53.453]], 'fps': 59.94005994005994, 'scale': 2}
 _turn27 = [0.5, -0.3, 0.4]
-def _folder27(td, drift, usable):
+def _folder27(td, drift, usable, c0=False):
+    """A reel folder with a track of clip c1: the tracker holds Ana in each picture of 23 s. c0: with a clip before it, which has no track file."""
     mdir = os.path.join(td, 'match')
     os.makedirs(os.path.join(mdir, 'tracks'))
     json.dump(_film27, open(os.path.join(td, 'film.json'), 'w'))
-    json.dump(_str27, open(os.path.join(mdir, 'stretches.json'), 'w'))
-    json.dump({'accuracy': 'exact', 'accuracy_px': 1.3, 'camera': _c26, 'usable_s': usable, 'drift': drift}, open(os.path.join(mdir, 'court.json'), 'w'))
-    json.dump({'H_img_to_court': _H26}, open(os.path.join(mdir, 'court-H.json'), 'w'))
+    json.dump({**_str27, 'stretches': [[0.0 if c0 else 23.457, 23.457], _str27['stretches'][1]]}, open(os.path.join(mdir, 'stretches.json'), 'w'))
+    json.dump({'accuracy': 'exact', 'accuracy_px': 1.3, 'camera': _c26, 'usable_s': usable, 'drift': drift, **_cover26(drift)}, open(os.path.join(mdir, 'court.json'), 'w'))
     cam = _b26.camera_from_court_json({'camera': dict(_c26, ypr=[a + b for a, b in zip(_c26['ypr'], _turn27)])})[0]
     run = []
     for k in range(230):       # 2 m/s across the court and back, 23 s
         q = cam.project((3.0 + abs((0.2 * k) % 8.0 - 4.0), 15.0, 0.0))
         run.append([q[0] - 20, q[1] - 150, q[0] + 20, q[1]])
-    json.dump({'t0': 23.51, 'fps': 10.0, 'players': {'1': {'f': list(range(230)), 'box': run}}}, open(os.path.join(mdir, 'tracks', 'c1.json'), 'w'))
+    json.dump({'t0': 23.51, 'fps': 10.0, 'frames': 230, 'players': {'1': {'f': list(range(230)), 'box': run}}}, open(os.path.join(mdir, 'tracks', 'c1.json'), 'w'))
     return mdir, cam
 for _name, _drift, _use in (('usable late in the film', [_blk26(705.0, 4430.0, _turn27, 0)], [705.0, 4430.0]),
                             ('usable from the start', [_blk26(0.0, 700.0, [9.0, 9.0, 9.0], 0), _blk26(701.0, 4430.0, _turn27, 1)], [0.0, 4430.0])):
@@ -884,46 +864,434 @@ for _name, _drift, _use in (('usable late in the film', [_blk26(705.0, 4430.0, _
         _p27 = _f27(_q[0], _q[1], 30.0, 'c1')
         check(_p27 and abs(_p27[0] - 3.0) < 1e-3 and abs(_p27[1] - 15.0) < 1e-3, f'{_name}: {_p27}')
         check(_f27(_q[0], _q[1], 30.0, 'c7') is None, 'a clip without a place in the film has no camera')
-        # the floor's error is the one that the exact file states for the film time and the place, never the finder's line error
-        json.dump({'checks': {'rms': 1.25}}, open(os.path.join(_m27, 'court-find.json'), 'w'))
-        check(sb._court_rmse_m(_m27) == 0.06, 'an exact file without the table: its accuracy_px (1.3 px)')
+        # the floor's error is the one that the exact file states for the film time and the place
         _doc27 = json.load(open(os.path.join(_m27, 'court.json')))
         _tab27 = lambda k: [[[3.0 * k, 4.0 * k]] * 2, [[6.0 * k, 8.0 * k]] * 2]
         _doc27.update(err_floor_at=[[0.0, 10.0], [10.0, 20.0]],
                       pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': _tab27(5 if len(_drift) == 2 and i == 0 else 2)} for i, b in enumerate(_drift)])
         json.dump(_doc27, open(os.path.join(_m27, 'court.json'), 'w'))
-        check(sb._court_rmse_m(_m27, places=[('c1', 30.0, 5.0, 10.0)]) == 0.10, f'{_name}: the place and the film time: {sb._court_rmse_m(_m27, places=[("c1", 30.0, 5.0, 10.0)])}')
-        check(sb._court_rmse_m(_m27, places=[('c1', 30.0, 5.0, 10.0), ('c1', 31.0, 5.0, 20.0)]) == 0.20, 'the worst place counts')
-        check(sb._court_rmse_m(_m27) == (0.50 if len(_drift) == 2 else 0.20), 'without places: the worst of the whole track')
+        _e27 = sb._floor_error(_m27)
+        check(_e27('c1', 30.0, 5.0, 10.0) == (0.06, 0.08) and _e27('c1', 30.0, 5.0, 20.0) == (0.12, 0.16) and _e27('c1', 30.0, 5.0, 9.9) is None and _e27('c7', 30.0, 5.0, 10.0) is None, _name)
         _st2 = sb._compute_track_movement_stats(_m27, _md26)
-        check(_st2 and {k: v for k, v in _st2['Ana'].items() if k != 'margin'} == {k: v for k, v in _st['Ana'].items() if k != 'margin'}
+        check(_st2 and {k: v for k, v in _st2['Ana'].items() if k not in ('margin', 'path_most')} == {k: v for k, v in _st['Ana'].items() if k not in ('margin', 'path_most')}
               and abs(_st2['Ana']['margin'] - _st['Ana']['margin'] - (0.15 - 0.06) / 5) < 0.0011, f'the same numbers, the margin of the stated error: {_st} {_st2}')
+        _doc27.update(err_floor_at=None); json.dump(_doc27, open(os.path.join(_m27, 'court.json'), 'w')); _g27 = {}
+        check(sb._compute_track_movement_stats(_m27, _md26, dropped=_g27) == {} and _g27['Ana']['why'] == 'place not covered', f'an exact file that states no error on the floor gives no metres: {_g27}')
+        json.dump({**_doc27, **_cover26(_drift)}, open(os.path.join(_m27, 'court.json'), 'w'))
         os.remove(os.path.join(td27, 'film.json'))
         check(sb._compute_track_movement_stats(_m27, _md26) == {}, 'clip time whose film time is not known is not read as film time')
-try:
-    import numpy as _np27
-except ImportError:
-    _np27 = None
-if _np27 is not None:
-    with tempfile.TemporaryDirectory() as td27:     # the fastest hit of the 2D ball: the same clock
-        _m27, _cam27 = _folder27(td27, [_blk26(705.0, 4430.0, _turn27, 0)], [705.0, 4430.0])
-        _seen27 = []
-        _real27 = _cf26.camera_at
-        _cf26.camera_at = lambda doc, t=None, t1=None: _seen27.append(t) or _real27(doc, t, t1)
-        try:
-            os.makedirs(os.path.join(_m27, 'ball'))
-            _fl27 = [{'pts': [[60 + k, 900.0 - 5 * k, 700.0 - 8 * k, 5, 50] for k in range(12)], 'body': 0.0}]
-            _np27.savez_compressed(os.path.join(_m27, 'ball', 'c1.npz'), t0=23.457, fps=59.94, flights=json.dumps(_fl27))
-            sb._compute_hardest_shot(_m27, _md26)
-        finally:
-            _cf26.camera_at = _real27
-        check(_seen27 and all(2850.0 < t < 2853.0 for t in _seen27), f'the ball of c1 asks for the camera of its film time: {_seen27}')
+# 28. The fastest hit: only from the 3D ball, on an exact court, for a film time and for places which that court covers.
+_shot28 = lambda clip, t, kmh: {'clip': clip, 't0': t, 't1': t + 0.4, 'speed_kmh': kmh, 'reproj_px': 0.9, 'n_obs': 15, 'hitter': '1'}
+def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True, refused=None, big=False, p1=None, names=None):
+    """The fastest hit of a reel folder with those 3D shots, each from p0 to 8 m nearer (or to p1). The phone was knocked at 2858 to 2862 s of the film.
+    The 3D ball of a clip has the camera of its last shot (cam: changes to it), rounded as ball_3d.py writes it."""
+    with tempfile.TemporaryDirectory() as td:
+        drift = [_blk26(0.0, 2858.0, [0.0, 0.0, 0.0], 0), _blk26(2862.0, 4430.0, _turn27, 1)]
+        mdir, _ = _folder27(td, drift, [0.0, 4430.0], c0=True)
+        doc = json.load(open(os.path.join(mdir, 'court.json')))
+        row = lambda e: [e, e, e]
+        doc.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 3.0, 10.0, 20.0]],        # cm; the camera does not see the floor before Y 3 m
+                   pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row(None), *[row([30.0, 40.0] if big else e) for e in ([3.0, 4.0], [3.0, 4.0], [9.0, 12.0])]]} for b in drift])
+        json.dump({**doc, **(court or {})}, open(os.path.join(mdir, 'court.json'), 'w'))
+        if not film: os.remove(os.path.join(td, 'film.json'))
+        os.makedirs(os.path.join(mdir, 'ball3d'))
+        json.dump({'ok': True, 'shots': shots}, open(os.path.join(mdir, 'ball3d', 'summary.json'), 'w'))
+        for c in {s['clip'] for s in shots}:
+            late = [s for s in shots if s['clip'] == c][-1]['t0'] + (2698.87 if c == 'c0' else 2850.28 - 23.457)
+            of = _b26.camera_from_court_json({'camera': _cf26.camera_at({**doc, 'accuracy': 'exact'}, late if not 2858.0 <= late <= 2862.0 else 0.0)})[0].to_dict()
+            json.dump({'camera': {**of, **(cam or {})}, 'arcs': [{'t0': s['t0'], 't1': s['t1'], 'p0': list(p0), 'p1': list(p1 or [p0[0], p0[1] - 8.0, 1.0])} for s in shots if s['clip'] == c]},
+                      open(os.path.join(mdir, 'ball3d', c + '.json'), 'w'))
+        return sb._compute_hardest_shot(mdir, names or _md26, **({} if refused is None else {'refused': refused}))
+# c1 counts from 23.457 s in the clean file and from 2850.28 s in the film: 25 s is 2851.8 s, 33 s is 2859.8 s (the knock), 40 s is 2866.8 s
+_h28 = _hit28([_shot28('c1', 25.0, 112.0)])
+check(_h28 and _h28['kmh'] == 112.0 and _h28['who'] == 'Ana' and _h28['clip'] == 'c1' and 0.03 < _h28['margin'] < 0.05, f'an exact court that covers the hit: {_h28}')
+_rows28 = sb.build_proven_stats_card(_eng26, hardest_shot=_h28, match_doc=_md26)['rows']
+check(['112 km/h', 'Fastest hit', 'Ana', 0] in [list(r) for r in _rows28], f'the tile: {_rows28}')
+check(_hit28([_shot28('c1', 33.0, 140.0)]) is None, 'no speed at a film time without a camera')
+check(_hit28([_shot28('c1', 30.9, 140.0)]) is None, 'nor when the phone is knocked during the flight')
+check(_hit28([_shot28('c1', 33.0, 140.0), _shot28('c0', 5.0, 90.0), _shot28('c1', 40.0, 101.0)])['kmh'] == 101.0, 'the fastest of the hits that have a camera')
+check(_hit28([_shot28('c1', 25.0, 112.0)], p0=(5.0, 10.0, 1.0)) is None, 'the ball ends where the camera does not see the floor')
+check(_hit28([_shot28('c1', 25.0, 112.0)], p0=(5.0, 20.3, 1.5)) is None, 'a ball that starts behind the far glass is not a hit')
+check(_hit28([_shot28('c1', 25.0, 112.0)], cam={'C': [5.0, 0.0, 1.95]}) is None, 'a 3D ball solved with the camera of an earlier court')
+check(_hit28([_shot28('c1', 25.0, 112.0)], film=False) is None, 'clip time without a place in the film')
+check(_hit28([_shot28('c1', 25.0, 112.0)], court={'accuracy': 'coarse'}) is None and _hit28([_shot28('c1', 25.0, 112.0)], court={'accuracy': None}) is None, 'a court that is not exact')
+for _size in ([], [1920], [1920, 1080, 1], [1920, None], [1920, float('nan')], [3840, 2160], None, 1920):
+    _no28 = []
+    check(_hit28([_shot28('c1', 25.0, 112.0)], cam={'size': _size}, refused=_no28) is None and _no28[0][1].startswith('no 3D ball: '), f'a 3D ball for a picture of {_size}')
+check([sb._same_camera(dict(_c26, size=_a), dict(_c26, size=_b)) for _a, _b in (([1920, 1080], [1920, 1080]), ([], []), ([1920], [1920]), ([1920, 1080, 1], [1920, 1080, 1]), ([], [1920, 1080]))]
+      == [True, False, False, False, False], 'a size is two numbers, on both sides')
+check(_hit28([_shot28('c1', 25.0, 112.0)], court={'err_floor_at': None}) is None, 'an exact file that states no error on the floor')
 
+# the camera of the 3D ball is that of the court at that film time, in every field, but for the rounding of the file
+_of28 = {k: _c26[k] for k in ('f', 'C', 'ypr', 'k1', 'size')}
+check(_hit28([_shot28('c1', 25.0, 112.0)], cam=dict(_of28, f=853.3, C=[5.0, 0.0005, 1.75], ypr=[-0.395, -0.3, 0.5])) is not None, 'the camera of the middle of the clip is the same one')
+for _k, _bad in (('f', 855.0), ('f', 1500.0), ('ypr', [-0.4, -0.25, 0.5]), ('ypr', [0.1, -0.6, 0.9]), ('ypr', [-0.4, -0.3]), ('C', [5.0, 0.0, 1.752]), ('k1', 0.001), ('k2', 0.001), ('size', [3840, 2160]), ('size', None),
+                 *((k, float('nan')) for k in ('f', 'k1')), *((k, [_of28[k][0], float('nan'), _of28[k][2]]) for k in ('C', 'ypr'))):
+    _no28 = []
+    check(_hit28([_shot28('c1', 25.0, 112.0)], cam={_k: _bad}, refused=_no28) is None and _no28[0][1].startswith('no 3D ball: '), f'another camera: {_k} {_bad}')
+check(_hit28([_shot28('c1', 40.0, 112.0), _shot28('c1', 25.0, 90.0)]) ['kmh'] == 90.0, 'a 3D ball with the camera of before the knock gives no hit after it')
+# every number that is checked is a finite one
+for _bad in (float('nan'), float('inf'), None, 'x'):
+    for _k in range(3):
+        _p28 = [5.0, 14.0, 1.0]; _p28[_k] = _bad
+        check(_hit28([_shot28('c1', 25.0, 112.0)], p0=_p28, p1=[5.0, 6.0, 1.0]) is None and _hit28([_shot28('c1', 25.0, 112.0)], p1=_p28) is None, f'a place with {_bad}')
+    for _k in ('speed_kmh', 'reproj_px', 'n_obs', 't0', 't1'):
+        _no28 = []
+        _s28 = dict(_shot28('c1', 25.0, 112.0)); _good28 = _hit28([_s28])
+        with tempfile.TemporaryDirectory() as td28:
+            _m28, _ = _folder27(td28, [_blk26(0.0, 4430.0, [0.0, 0.0, 0.0], 0)], [0.0, 4430.0]); os.makedirs(os.path.join(_m28, 'ball3d'))
+            json.dump({'ok': True, 'shots': [{**_s28, _k: _bad}]}, open(os.path.join(_m28, 'ball3d', 'summary.json'), 'w'))
+            json.dump({'camera': _c26, 'arcs': [{'t0': 25.0, 't1': 25.4, 'p0': [5.0, 14.0, 1.0], 'p1': [5.0, 6.0, 1.0], **({_k: _bad} if _k in ('t0', 't1') else {})}]}, open(os.path.join(_m28, 'ball3d', 'c1.json'), 'w'))
+            check(_good28 and sb._compute_hardest_shot(_m28, _md26, refused=_no28) is None and _no28 and _no28[0][1], f'{_k} = {_bad}: {_no28}')
+check(_hit28([_shot28('c1', 25.0, 112.0)], p0=[5.0, 14.0], p1=[5.0, 6.0, 1.0]) is None and _hit28([_shot28('c1', 25.0, 112.0)], p0=[5.0, 14.0], p1=[5.0, 6.0]) is None, 'a place without a height')
+
+# 28b. Never from the 2D ball: a ball in the air is not on the floor, so its speed on the floor plane is wrong with any camera.
+try:
+    import numpy as _np28
+except ImportError:
+    _np28 = None
+if _np28 is not None:
+    with tempfile.TemporaryDirectory() as td28:
+        _m28, _cam28 = _folder27(td28, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+        os.makedirs(os.path.join(_m28, 'ball'))
+        _uv28 = [_cam28.project((5.0, 15.5 - 0.46 * k, 0.0)) for k in range(10)]
+        _np28.savez_compressed(os.path.join(_m28, 'ball', 'c1.npz'), t0=23.51, fps=59.94, flights=json.dumps([{'pts': [[k, u, v, 5, 50] for k, (u, v) in enumerate(_uv28)], 'body': 0.0}]))
+        json.dump({'t0': 23.51, 'fps': 30.0, 'frames': 30, 'players': {'1': {'f': list(range(30)), 'box': [[_uv28[0][0] - 30, _uv28[0][1] - 80, _uv28[0][0] + 30, _uv28[0][1] + 60]] * 30}}},
+                  open(os.path.join(_m28, 'tracks', 'c1.json'), 'w'))
+        check(sb._compute_hardest_shot(_m28, _md26) is None, f'no speed from the floor plane: {sb._compute_hardest_shot(_m28, _md26)}')
+
+# 29. A player at a place that the exact court does not cover: no metres and no sprint from it; the zone (near the back glass) still counts.
+with tempfile.TemporaryDirectory() as td29:
+    _m29, _cam29 = _folder27(td29, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+    _doc29 = json.load(open(os.path.join(_m29, 'court.json')))
+    _seen29 = [[[3.0, 4.0]] * 3] * 3
+    _doc29.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 15.9, 16.0, 20.0]], pieces=[{'t0': 0.0, 't1': 4430.0, 'err_floor': [*_seen29, [None] * 3]}])
+    json.dump(_doc29, open(os.path.join(_m29, 'court.json'), 'w'))
+    _at29 = lambda k: (3.0 + 0.1 * abs((k + 40) % 80 - 40), 15.0) if k < 150 else (1.0 + 0.6 * abs((k - 138) % 24 - 12), 18.0)      # 1 m/s at Y 15; then 6 m/s at Y 18, not covered
+    _box29 = lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]]
+    json.dump({'t0': 23.51, 'fps': 10.0, 'frames': 230, 'players': {'1': {'f': list(range(230)), 'box': [_box29(_cam29.project((*_at29(k), 0.0))) for k in range(230)]}}},
+              open(os.path.join(_m29, 'tracks', 'c1.json'), 'w'))
+    _st29 = sb._compute_track_movement_stats(_m29, _md26)['Ana']
+    check(_st29['peak_speed_ms'] < 1.5 and _st29['active_time_s'] < 15.5, f'no sprint from a place that is not covered: {_st29}')
+    check(_st29['zones_pct']['back'] > 25.0, f'the zone still counts: {_st29}')
+
+
+# 30. The metres, the sprint and the zones: what a place or a time that the court does not cover does to each tile.
+def _walk30(at, players=('1',), knock=None, far=None, names=None, step=1, change=None, c0=False):
+    """`_all26` of a reel folder with a clip of 23 s. at(k) or {player: at(k)}: the place at 0.1 s times k. The court file covers Y 0 to 15.9 m with 4 cm along Y; behind Y 16 it
+    says far, or nothing. knock: (from, to) in seconds of the clip, when the phone has no camera. step: the tracker reads every step-th picture. change: a function that
+    changes the track file. c0: a clip without a track file before it. Every player has a name, also one whom the tracker never held (at: None)."""
+    with tempfile.TemporaryDirectory() as td:
+        film = lambda s: 2850.28 + 0.053 + s      # the film time of second s of the track
+        m, cam = _folder27(td, [_blk26(0.0, film(knock[0]) if knock else 4430.0, _turn27, 0)] + ([_blk26(film(knock[1]), 4430.0, _turn27, 1)] if knock else []), [0.0, 4430.0], c0)
+        doc = json.load(open(os.path.join(m, 'court.json'))); row = [[3.0, 4.0]] * 3
+        doc.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 15.9, 16.0, 20.0]], pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row, row, [far] * 3, [far] * 3]} for b in doc['drift']])
+        json.dump(doc, open(os.path.join(m, 'court.json'), 'w'))
+        box = lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]]
+        at = at if isinstance(at, dict) else {p: at for p in players}
+        n = list(range(0, 230 * step, step)) if step > 1 else list(range(230))
+        doc = {'t0': 23.51, 'fps': 10.0 * step, 'frames': 230 * step, 'players': {p: {'f': n, 'box': [box(cam.project((*f(k), 0.0))) for k in range(230)]} for p, f in at.items() if f}}
+        if change: change(doc)
+        json.dump(doc, open(os.path.join(m, 'tracks', 'c1.json'), 'w'))
+        return _all26(m, names or {'names': {p: {'1': 'Ana', '2': 'Bo'}[p] for p in at}, 'team': {'1': 0, '2': 1}})
+_tri30 = lambda d: 1.0 + abs((d + 8.0) % 16.0 - 8.0)      # across 8 m and back
+def _gap30(gap_s, v=0.2, v_off=None, y=15.0):
+    """2 m/s across the court at Y 15; from 10 s on, for gap_s, at Y 16, which the file does not cover, with v_off for each 0.1 s."""
+    off = lambda k: 100 <= k < 100 + round(10 * gap_s)
+    return lambda k: (_tri30((v_off if v_off and off(k) else v) * k), 16.0 if off(k) else y)
+_D30, _S30, _N30, _B30 = 'Most distance covered', 'Top court sprint', 'Most time at net', 'Most time at back'
+_st30, _, _t30, _a30 = _walk30(_gap30(0.0))
+check(_st30['Ana']['left_out'] == 0.0 and _D30 in _t30 and _D30 not in _a30 and _st30['Ana']['path_m'] == _st30['Ana']['distance_m'], (_st30, _t30, _a30))
+_st30, _, _t30, _a30 = _walk30(_gap30(0.7))
+check(0.03 < _st30['Ana']['left_out'] < 0.06 and _D30 in _t30 and _D30 not in _a30, f'5% is not covered: the tile shows: {_st30} {_t30} {_a30}')
+_st30, _, _t30, _a30 = _walk30(_gap30(3.4))
+check(0.13 < _st30['Ana']['left_out'] < 0.19 and _st30['Ana']['within_honesty_gate'] and _D30 not in _t30, f'15%: no tile: {_st30} {_t30}')
+check(_a30[_D30].startswith('margin over the limit: 1') and 'Ana' in _a30[_D30], f'and score.json says why: {_a30}')
+# time without a camera is left out too, whatever the picture rate of the tracker
+for _step in (1, 2, 3):
+    _st30, _, _t30, _a30 = _walk30(_gap30(0.0), knock=(10.0, 13.4), step=_step)
+    check(0.13 < _st30['Ana']['left_out'] < 0.19 and 3.0 < _st30['Ana']['no_camera_s'] < 4.1 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'{_step}: {_st30} {_a30}')
+_st30, _, _t30, _a30 = _walk30(_gap30(1.2), knock=(5.0, 6.0))
+check(_st30['Ana']['left_out'] > 0.10 and _D30 not in _t30, f'the time without a camera and the time at a place that is not covered go together: {_st30}')
+_st30, _g30, _t30, _a30 = _walk30(_gap30(0.0), knock=(8.0, 23.5))
+check(_g30['Ana']['why'] == 'no camera at that time' and set(_a30) == set(COURT_TILES) and all(_a30[k].startswith('no camera at that time') for k in (_D30, _S30)), (_g30, _a30))
+# a player who walks where the court covers and runs where it does not: the share of the path says more than the share of the time
+_st30, _, _t30, _a30 = _walk30(_gap30(1.5, v=0.12, v_off=0.7))
+check(1.0 - _st30['Ana']['active_time_s'] / 22.9 < 0.09 and _st30['Ana']['left_out'] > 0.2 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'walks and runs: {_st30} {_a30}')
+check(_a30[_S30] == 'place not covered' and _st30['Ana']['peak_speed_ms'] < 3.0 < _st30['Ana']['peak_all_ms'], f'the fast part is not covered: {_st30} {_a30}')
+# and the other way round: runs where the court covers and stands still where it does not
+_st30 = _walk30(lambda k: (_tri30(0.2 * min(k, 190)), 15.0 if k <= 190 else 16.0))[0]
+check(1.0 - _st30['Ana']['distance_m'] / _st30['Ana']['path_m'] < 0.05 and _st30['Ana']['left_out'] > 0.15, f'stands still: {_st30}')
+# another place after 0.2 s without a camera: no metres and no speed across that time
+_st30 = _walk30(lambda k: (3.0 if k < 101 else 5.0, 15.0), knock=(9.95, 10.15))[0]
+check(_st30['Ana']['distance_m'] < 0.5 and _st30['Ana']['peak_all_ms'] < 1.0 and 0.1 < _st30['Ana']['no_camera_s'] < 0.4, f'across a knock: {_st30}')
+# every third 0.25 s at a place that is not covered: the metres and the speeds do not go across it
+_hop30 = lambda k: (_tri30(0.3 * k), 18.0 if int((23.51 + k / 10.0) / 0.25) % 4 == 1 else 15.0)
+_st30, _g30, _t30, _a30 = _walk30(_hop30)
+_n30 = {**_st30, **_g30}['Ana']
+check(_D30 not in _t30 and _S30 not in _t30 and (_n30.get('left_out', 1.0) > 0.4), f'the holes are holes: {_st30} {_g30} {_t30}')
+_bin30 = lambda k: int((23.51 + k / 10.0) / 0.25)
+_jump30 = lambda k: (4.2, 16.0) if _bin30(k) % 8 == 0 else (3.0 + 2.4 * (_bin30(k) // 8 % 2), 15.0)      # stands still at two places; goes from one to the other in the 0.25 s that nobody sees
+_st30 = _walk30(_jump30)[0]
+check(_st30['Ana']['distance_m'] < 1.0 and _st30['Ana']['peak_speed_ms'] < 1.0 and _st30['Ana']['peak_all_ms'] > 2.0, f'no metres and no speed across a hole: {_st30}')
+# a dropped player keeps the whole path, whatever the reason: no player with a shorter one takes the tile
+_run30, _slow30 = (lambda k: (_tri30(0.35 * k), 18.0)), _gap30(0.0)
+for _why, _kw in (('margin over the limit', dict(far=[60.0, 60.0])), ('place not covered', {}), ('no name for the player', dict(names={'names': {'2': 'Bo'}}))):
+    for _at in ({'1': _run30, '2': _slow30}, {'2': _slow30, '1': _run30}):
+        _st30, _g30, _t30, _a30 = _walk30(_at, **_kw)
+        _n30 = 'player 1' if 'names' in _kw else 'Ana'
+        check(set(_st30) == {'Bo'} and _g30[_n30]['why'] == _why and _g30[_n30]['path_most'] > _st30['Bo']['path_m'] > 25.0 and _D30 not in _t30 and _a30[_D30] == f'{_why}: {_n30}', (_st30, _g30, _t30, _a30))
+        check(_B30 not in _t30 and _a30[_B30] == f'{_why}: {_n30}', f'nor the time at the back: {_t30} {_a30}')
+check(_D30 in _walk30({'2': _slow30})[2], 'alone, Bo has the tile')
+# the reason of a player with too little covered time: holes, or a clip that is too short
+for _at, _n, _why in ((lambda k: (_tri30(0.2 * k), 17.0 if _bin30(k) % 3 == 1 else 15.0), 230, 'place not covered'), (_gap30(0.0), 101, 'under 10 s of play on the clips'), (_gap30(0.0), 90, 'under 10 s of play on the clips')):
+    _g30 = _walk30(_at, change=lambda doc: (doc.update(frames=_n), doc['players']['1'].update({k: v[:_n] for k, v in doc['players']['1'].items()})))[1]
+    check(_g30['Ana']['why'] == _why and _g30['Ana']['tracked'] > 0.99, f'{_n}: {_g30}')
+# the order of the players, ties, and numbers that are not finite
+_one30 = lambda **k: {'distance_m': 40.0, 'path_m': 40.0, 'path_most': 40.0, 'tracked': 1.0, 'active_time_s': 30.0, 'margin': 0.04, 'left_out': 0.0, 'within_honesty_gate': True, 'peak_speed_ms': 5.0,
+                      'zones_pct': {'net': 30.0, 'back': 50.0}, 'zones_unsure': {_N30: 0.0, _B30: 0.0}, 'zones_most': {_N30: 30.0, _B30: 50.0}, 'team': 0, **k}
+_every30 = lambda st, gone, f: {f(dict(a), dict(b)) for a in itertools.permutations(st.items()) for b in itertools.permutations(gone.items())}
+for _st, _g, _says in (
+        ({'Ana': _one30(), 'Bo': _one30(distance_m=32.0, left_out=0.2)}, {}, (None, 'margin over the limit: 20% of the path is at places or times that the court file or the tracker does not cover: Bo')),
+        ({'Ana': _one30(), 'Bo': _one30(distance_m=30.0, path_m=36.0, path_most=39.9, left_out=0.2)}, {}, ('Ana', None)),
+        ({'Ana': _one30(distance_m=38.0), 'Bo': _one30(distance_m=30.0, path_m=36.0, path_most=39.0, left_out=0.2)}, {}, (None, 'margin over the limit: 20% of the path is at places or times that the court file or the tracker does not cover: Bo')),      # 39 m are more than the 38 m on the tile
+        ({'Ana': _one30(), 'Bo': _one30()}, {}, ('Ana', None)),
+        ({'Ana': _one30(), 'Bo': _one30(path_m=39.9)}, {'Cy': {'why': 'place not covered', 'path_most': 40.0}}, (None, 'place not covered: Cy')),
+        ({'Ana': _one30()}, {'Cy': {'why': 'place not covered', 'path_most': 39.9}, 'Di': {'why': 'no camera at that time', 'path_most': 12.0}}, ('Ana', None)),
+        ({'Ana': _one30()}, {'Cy': {'why': 'place not covered', 'path_most': None}}, (None, 'place not covered: Cy')),
+        *(({'Ana': _one30(), 'Bo': _one30(path_most=float('nan'), **{k: v})}, {}, (None, 'a number is missing or not finite: Bo')) for k in ('distance_m', 'margin', 'left_out') for v in (float('nan'), float('inf'), None)),
+        *(({'Ana': _one30(**{k: float('nan')})}, {}, (None, 'a number is missing or not finite: Ana')) for k in ('distance_m', 'path_m', 'margin', 'left_out')),
+        ({'Ana': _one30(tracked=0.9, left_out=0.06)}, {}, ('Ana', None)), ({'Ana': _one30(tracked=0.899)}, {}, (None, 'tracker held the player for 90% of the time: Ana')),
+        ({'Ana': _one30(tracked=None)}, {}, (None, 'the length of a clip is not known: Ana')),
+        ({'Ana': _one30(distance_m=24.0, path_m=24.0)}, {}, (None, 'under 25 m: Ana')), ({}, {}, (None, 'no player on the clips'))):
+    check(_every30(_st, _g, sb._most_distance) == {_says}, (_every30(_st, _g, sb._most_distance), _says))
+for _out, _shows in ((0.06, True), (0.061, False)):      # with the margin of 4%: the limit is 10% for both together
+    check((sb._most_distance({'Ana': _one30(left_out=_out)})[1] is None) == _shows, f'{_out} of the path and 0.04')
+_t30 = {r[1] for r in sb.build_proven_stats_card(_eng26, movement_stats={'Ana': _one30(left_out=0.3)}, match_doc=_md26)['rows']}
+check(_S30 in _t30 and _D30 not in _t30, f'30% left out: the sprint stays, the metres go: {_t30}')
+
+# 30b. The zone tiles: the time that can belong to the other side of the zone line is 10% of the player's time at the most.
+def _line30(y, s, home, **k):
+    """At home (Y), but for s seconds at Y y and 3 s at Y 14.7, between the zones."""
+    return _walk30(lambda i: (_tri30(0.1 * i), y if 100 <= i < 100 + round(10 * s) else 14.7 if i < 30 else home), **k)
+for _y, _s, _home, _tile, _unsure, _shows, _k in (
+        (13.17, 5.0, 11.0, _N30, 0.22, False, {}),       # 3 cm from the line of the net zone (Y 13.2), and the court is 4 cm off there
+        (13.10, 5.0, 11.0, _N30, 0.0, True, {}),         # 10 cm
+        (13.17, 1.5, 11.0, _N30, 0.07, True, {}),        # 7% of the time
+        (16.22, 5.0, 19.0, _B30, 0.22, False, dict(far=[3.0, 4.0])),
+        (16.30, 5.0, 19.0, _B30, 0.0, True, dict(far=[3.0, 4.0])),
+        (16.30, 5.0, 19.0, _B30, 0.22, False, dict(far=[3.0, 12.0])),      # the error along Y, of that place
+        (17.10, 5.0, 19.0, _B30, None, None, {}),        # not covered: 0.9 m from the line of the back zone (Y 16.2)
+        (15.0, 0.0, 11.0, _N30, 0.13, False, dict(knock=(10.0, 13.0)))):      # nobody knows the zone without a camera
+    _st30, _g30, _t30, _a30 = _line30(_y, _s, _home, **_k)
+    if _shows is None: continue
+    check('Ana' in _st30, (_y, _g30))
+    check(abs(_st30['Ana']['zones_unsure'][_tile] - _unsure) < 0.03 and (_tile in _t30) == _shows, f'{_y} {_tile}: {_st30} {_t30} {_a30}')
+    check(_shows or (_a30[_tile].startswith('zone not sure: ') and '%' in _a30[_tile] and _a30[_tile].endswith(': Ana')), _a30)
+# without a stated error: 1 m from the line. 12 s at Y 15.8 (covered, 40 cm from the line), the rest at the back
+for _y, _unsure in ((17.1, 0.4), (17.3, 0.0)):
+    _st30 = _walk30(lambda i: (_tri30(0.02 * i), 15.8 if i < 125 else _y))[0]
+    check(abs(_st30['Ana']['zones_unsure'][_B30] - (0.45 if _unsure else 0.0)) < 0.05 and _st30['Ana']['zones_unsure'][_N30] == 0.0, f'{_y}: {_st30}')
+for _st, _g, _says in (
+        ({'Ana': _one30(), 'Bo': _one30(zones_pct={'back': 60.0}, zones_unsure={_B30: 0.101}, zones_most={_B30: 70.1})}, {}, (None, 'zone not sure: 10% of the time is too near the zone line or without a place: Bo')),
+        ({'Ana': _one30(zones_unsure={_B30: 0.10}), 'Bo': _one30(zones_pct={'back': 29.0}, zones_unsure={_B30: 0.2}, zones_most={_B30: 49.0})}, {}, ('Ana', None)),
+        ({'Ana': _one30(), 'Bo': _one30(zones_pct={'back': 29.0}, zones_unsure={_B30: 0.21}, zones_most={_B30: 50.0})}, {}, (None, 'zone not sure: 21% of the time is too near the zone line or without a place: Bo')),
+        ({'Ana': _one30(tracked=0.899)}, {}, (None, 'tracker held the player for 90% of the time: Ana')), ({'Ana': _one30(tracked=None, zones_most=None)}, {}, (None, 'the length of a clip is not known: Ana')),
+        ({'Ana': _one30(zones_pct=None, zones_most=None)}, {}, (None, 'a number is missing or not finite: Ana')),
+        ({'Ana': _one30()}, {'Cy': {'why': 'place not covered', 'zones_most': {_B30: 50.0}}}, (None, 'place not covered: Cy')),
+        ({'Ana': _one30()}, {'Cy': {'why': 'no camera at that time', 'zones_most': None}}, (None, 'no camera at that time: Cy')),
+        ({'Ana': _one30()}, {'Cy': {'why': 'under 10 s of play on the clips', 'zones_most': {_B30: 49.9}}}, ('Ana', None)),
+        ({'Ana': _one30(zones_unsure={_B30: float('nan')})}, {}, (None, 'a number is missing or not finite: Ana')), ({'Ana': _one30(zones_unsure=None)}, {}, (None, 'a number is missing or not finite: Ana')),
+        ({'Ana': _one30(zones_pct={'back': 98.5})}, {}, (None, 'over 98% of the time: Ana')), ({'Ana': _one30(zones_pct={'back': 39.0})}, {}, (None, 'no player with 40% of the time there'))):
+    check(_every30(_st, _g, lambda a, b: sb._most_zone(_B30, a, b)) == {_says}, (_every30(_st, _g, lambda a, b: sb._most_zone(_B30, a, b)), _says))
+
+# 30c. The time in which the tracker does not hold a player counts: the shares are of the whole time of the clips.
+def _held30(n, p='1'):
+    """The tracker holds player p in the first n of the 230 pictures of the clip."""
+    return lambda doc: doc['players'][p].update({k: v[:n] for k, v in doc['players'][p].items()})
+_near30, _back30 = (lambda k: (_tri30(0.2 * k), 14.7 if k % 230 < 30 else 11.0)), (lambda k: (_tri30(0.2 * k), 14.7 if k % 230 < 30 else 19.0))      # 2 m/s; the first 3 s between the zones
+_run30c = lambda k: (_tri30(0.2 * k), 15.0)
+for _at, _tile, _far in ((_run30c, _D30, None), (_near30, _N30, None), (_back30, _B30, [3.0, 4.0])):
+    # 95% of the time: the tile stays. The share on it is of the sure time
+    _st30, _g30, _t30, _a30 = _walk30(_at, change=_held30(218), far=_far)
+    check(_tile in _t30 and _tile not in _a30 and 0.94 <= _st30['Ana']['tracked'] <= 0.965 and 0.03 < _st30['Ana']['left_out'] < 0.07, f'95%: {_st30} {_t30} {_a30}')
+    if _tile != _D30: check(0.03 < _st30['Ana']['zones_unsure'][_tile] < 0.07 and _t30[_tile][0] == f"{round(_st30['Ana']['zones_pct'][{_N30: 'net', _B30: 'back'}[_tile]])}%" in ('85%', '86%', '87%'), (_st30, _t30))
+    # 60%: no distance and no zone tile, with the reason. Not for the next player either, whom the tracker holds all the time
+    for _two in ({'1': _at}, {'1': _at, '2': _at}, {'2': _at, '1': _at}):
+        _st30, _g30, _t30, _a30 = _walk30(_two, change=_held30(138), far=_far)
+        _says = 'tracker held the player for 60% of the time: Ana'
+        check(_tile not in _t30 and _a30[_tile] == _says and 0.59 < _st30['Ana']['tracked'] < 0.605, f'60%, {sorted(_two)}: {_st30} {_t30} {_a30}')
+        check(not {_D30, _N30, _B30} & set(_t30), f'none of the three: {_t30}')
+        if '2' in _two: check(_st30['Bo']['tracked'] == 1.0 and _tile in _walk30({'2': _at}, far=_far)[2], 'alone, Bo has the tile')
+    # a player whom the tracker holds for a few seconds, or never
+    for _change, _who, _pct in ((_held30(46), lambda k: _at(k + 30), 21), (_held30(5), _at, 0), (None, None, 0)):
+        _st30, _g30, _t30, _a30 = _walk30({'1': _who, '2': _at}, change=_change, far=_far)
+        check(set(_st30) == {'Bo'} and _g30['Ana']['why'] == f'tracker held the player for {_pct}% of the time' and _tile not in _t30 and _a30[_tile] == _g30['Ana']['why'] + ': Ana', f'{_pct}%: {_g30} {_t30} {_a30}')
+# when it can be ruled out, the next player has the tile: Ana stands between the zones for 60% of the time, so 41% at the net is the most for Ana, and Bo has 88%. The path of Ana can still be the longest
+_st30, _, _t30, _a30 = _walk30({'1': lambda k: (5.0, 14.7), '2': _near30}, change=_held30(138))
+check(_t30[_N30][2] == 'Bo' and 39.0 < _st30['Ana']['zones_most'][_N30] < 42.0 and _a30[_D30] == 'tracker held the player for 60% of the time: Ana', (_st30, _t30, _a30))
+# a gap in the middle counts as one at the end; so do many short gaps
+def _drop30(keep):
+    def change(doc):
+        q = doc['players']['1']; at = [i for i in range(230) if keep(i)]
+        q.update({k: [v[i] for i in at] for k, v in q.items()})
+    return change
+_bin30c = lambda i: math.floor((23.51 + i / 10.0) / 0.25)
+for _keep, _least, _most in ((lambda i: not 50 <= i < 142, 0.58, 0.62), (lambda i: i % 20 < 10, 0.4, 0.6), (lambda i: _bin30c(i) % 2 == 0, 0.49, 0.51), (lambda i: _bin30c(i) % 3, 0.65, 0.68)):
+    _st30, _g30, _t30, _a30 = _walk30(_run30c, change=_drop30(_keep))
+    _n30 = {**_st30, **_g30}['Ana']
+    check(_least <= _n30['tracked'] <= _most and _D30 not in _t30 and _a30[_D30].startswith('tracker held the player for '), f'gaps: {_st30} {_g30} {_a30}')
+# both estimates have the time: the path at the player's mean speed, and the longest path at 9.5 m/s
+_st30 = _walk30(_run30c, change=_held30(138))[0]['Ana']
+check(41.0 < _st30['path_m'] < 43.0 and 0.39 < _st30['left_out'] < 0.43 and 105.0 < _st30['path_most'] < 120.0, _st30)
+_st30, _, _t30, _a30 = _walk30(lambda k: (_tri30(0.05 * k), 11.0), change=_held30(138))
+check(_st30['Ana']['zones_pct']['net'] == 100.0 and _st30['Ana']['zones_most'][_N30] == 100.0 and 39.0 < _st30['Ana']['zones_most'][_B30] < 42.0, _st30)
+# with the time without a camera, under the limit each and over it together
+_st30, _, _t30, _a30 = _walk30(_run30c, change=_held30(216), knock=(5.0, 6.3))
+check(_st30['Ana']['tracked'] > 0.9 and _st30['Ana']['left_out'] > 0.1 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'6% and 6%: {_st30} {_a30}')
+_st30, _, _t30, _a30 = _walk30(_near30, change=_held30(216), knock=(5.0, 6.3))
+check(_st30['Ana']['zones_unsure'][_N30] > 0.1 and _N30 not in _t30 and _a30[_N30].startswith('zone not sure'), f'6% and 6%: {_st30} {_a30}')
+# a sprint is an event: a measured one is true for a player whom the tracker holds for 60% of the time
+_st30, _, _t30, _a30 = _walk30(lambda k: (_tri30(0.5 * k), 15.0), change=_held30(138))
+check(_S30 in _t30 and _D30 not in _t30 and _a30[_D30].startswith('tracker held the player for 60%'), f'the sprint stays: {_t30} {_a30}')
+_a30 = _walk30(_run30c, change=_held30(46))[3]
+check(_a30[_S30] == 'tracker held the player for 21% of the time', _a30)
+# a clip without a track file: nobody was held there
+_st30, _, _t30, _a30 = _walk30(_run30c, c0=True)
+check(0.48 < _st30['Ana']['tracked'] < 0.52 and _a30[_D30] == f"tracker held the player for {_st30['Ana']['tracked']:.0%} of the time: Ana", f'{_st30} {_a30}')
+# the length of a clip is not known: no share, but the sprint stays
+for _bad in (dict(frames=None), dict(frames=0), dict(frames=-230), dict(frames=200), dict(frames='x'), dict(frames=float('nan'))):
+    _st30, _, _t30, _a30 = _walk30(lambda k: (_tri30(0.5 * k), 11.0), change=lambda doc: doc.update(_bad))
+    check(_st30['Ana']['tracked'] is None and not {_D30, _N30, _B30} & set(_t30) and _a30[_D30] == _a30[_N30] == 'the length of a clip is not known: Ana', f'{_bad}: {_st30} {_t30} {_a30}')
+    check(_S30 in _t30, f'{_bad}: {_t30} {_a30}')
+# ... nor when the frame numbers do not fit the pictures of the clip: outside them, not rising, twice the same, or no number
+def _frames30(f, frames=230):
+    """f: (i, the frame number) -> another one."""
+    def change(doc):
+        doc.update(frames=frames); q = doc['players']['1']; q['f'] = [f(i, n) for i, n in enumerate(q['f'])]
+    return change
+for _name, _f, _n in (('past the end', lambda i, n: 230 if i == 100 else n, 230), ('the last one past the end', lambda i, n: n + 1, 230), ('before the start', lambda i, n: n - 1, 230), ('all negative', lambda i, n: n - 240, -10),
+                      ('not in order', lambda i, n: {50: 51, 51: 50}.get(i, n), 230), ('twice', lambda i, n: 50 if i == 51 else n, 230)):
+    _st30, _, _t30, _a30 = _walk30(_run30c, change=_frames30(_f, _n))
+    check(_st30['Ana']['tracked'] is None and not {_D30, _N30, _B30} & set(_t30) and _a30[_D30] == 'the length of a clip is not known: Ana', f'{_name}: {_st30} {_t30} {_a30}')
+for _bad in (float('nan'), None, 'x', True):
+    _st30, _g30, _t30, _a30 = _walk30(_run30c, change=_frames30(lambda i, n: _bad if i == 100 else n))
+    check(not {_D30, _N30, _B30} & set(_t30) and _a30[_D30], f'{_bad}: {_st30} {_t30} {_a30}')
+check(_walk30(_run30c, change=_frames30(lambda i, n: n))[0]['Ana']['tracked'] == 1.0, 'the same change without a fault')
+for _n in (-100, 0):      # also a clip in which the tracker holds nobody
+    _g30 = _walk30({'1': None}, change=lambda doc: doc.update(frames=_n))[1]
+    check(_g30['Ana']['why'] == 'the length of a clip is not known' and _g30['Ana']['path_most'] is None, f'{_n} pictures and nobody: {_g30}')
+# more than all of the time is no share
+for _held, _on in ((1.0, True), (1.001, False), (2.0, False), (-0.1, False), (True, False)):
+    check((sb._most_distance({'Ana': _one30(tracked=_held)}) == ('Ana', None)) == _on and (sb._most_zone(_B30, {'Ana': _one30(tracked=_held)}) == ('Ana', None)) == _on, f'tracked {_held}')
+# no value is guessed for the clock: no tile that needs time, and the reason. Only a missing t0 is 0
+_fast30 = lambda k: (_tri30(0.5 * k), 11.0)
+for _key in ('fps', 't0'):
+    for _bad in ('missing', None, 0, 0.0, -30.0, float('nan'), float('inf'), 'x', True, []):
+        if _key == 't0' and _bad in ('missing', 0, -30.0): continue
+        _st30, _g30, _t30, _a30 = _walk30(_fast30, change=lambda doc: doc.pop(_key) if _bad == 'missing' else doc.update({_key: _bad}))
+        check(_st30 == {} and not set(COURT_TILES) & set(_t30) and all(_a30[k] == 'a file is broken: ValueError: c1.json: no clock' for k in (_D30, _S30, _N30, _B30)), f'{_key} {_bad}: {_st30} {_t30} {_a30}')
+check({_D30, _S30} <= set(_walk30(_fast30, change=lambda doc: doc.pop('t0'))[2]), 'a missing t0 is 0')
+
+# 30d. The longest path that a player can have who is not good enough: the covered metres with their margin, and all other time at 9.5 m/s.
+_bo30 = lambda k: (2.0 + 0.22 * abs(k % 40 - 20), 8.0)      # 42 m
+for _name, _ana, _kw in (('feet under the picture: 23 m on paper', lambda k: (3.0 + 0.12 * abs(k % 40 - 20), 18.0), {}),
+                         ('38 m with a margin of 15%', lambda k: (2.0 + 0.20 * abs(k % 40 - 20), 19.5), dict(far=[53.0, 53.0]))):
+    for _two in ({'1': _ana, '2': _bo30}, {'2': _bo30, '1': _ana}):
+        _st30, _g30, _t30, _a30 = _walk30(_two, **_kw)
+        check(set(_st30) == {'Bo'} and _D30 not in _t30 and _a30[_D30] == _g30['Ana']['why'] + ': Ana' and _g30['Ana']['path_most'] > _st30['Bo']['distance_m'], f'{_name}: {_st30} {_g30} {_t30} {_a30}')
+check(_D30 in _walk30({'2': _bo30})[2], 'alone, Bo has the tile')
+_g30 = _walk30({'1': lambda k: (3.0 + 0.12 * abs(k % 40 - 20), 18.0)})[1]['Ana']
+check(_g30['why'] == 'place not covered' and abs(_g30['path_most'] - 23.0 * 9.5) < 1.0, f'all the time at a place that is not covered: {_g30}')
+_st30 = _walk30(lambda k: (_tri30(0.2 * k), 15.0 if k < 115 else 17.0))[0]['Ana']      # 11.5 s covered: 23 m; then 11.5 s that nobody measured
+check(_st30['path_most'] > _st30['distance_m'] / (1.0 - _st30['margin']) + 11.4 * 9.5, _st30)
+_st30 = _walk30(_run30c, change=_drop30(lambda i: _bin30c(i) % 2 == 0))[0]['Ana']      # every second step: the metres go across the holes, the time does not
+check(_st30['path_most'] > _st30['distance_m'] / (1.0 - _st30['margin']) + 11.2 * 9.5 and _st30['left_out'] > 0.45, _st30)
+
+# 31. Why the fastest hit is not on the card: one short reason.
+def _why31(*a, **k):
+    no = []; _hit28(*a, refused=no, **k); return sb.tiles_absent(None, no, {}, {})['Fastest hit']
+check(_why31([]) == 'no 3D ball', _why31([]))
+check(_why31([_shot28('c1', 25.0, 112.0)], court={'accuracy': 'coarse'}) == 'court not exact', 'coarse')
+check(_why31([_shot28('c1', 33.0, 140.0)]) == 'no camera at that time', 'the phone was knocked')
+check(_why31([_shot28('c1', 25.0, 112.0)], p0=(5.0, 20.3, 1.5)) == 'place not covered', 'behind the far glass')
+check(_why31([dict(_shot28('c1', 25.0, 112.0), reproj_px=2.9), dict(_shot28('c0', 5.0, 80.0), reproj_px=2.9)], big=True) == 'margin over the limit', 'the error of the court is too large')
+check(_why31([_shot28('c1', 25.0, 112.0)], cam={'C': [5.0, 0.0, 1.95]}).startswith('no 3D ball: '), 'solved with another camera')
+check(_why31([_shot28('c1', 25.0, 112.0)], names={'names': {'2': 'Bo'}}) == 'no name for the player who hit it', 'nobody knows who hit it')
+check(_why31([_shot28('c1', 33.0, 140.0), _shot28('c1', 25.0, 90.0)], p0=(5.0, 20.3, 1.5)) == 'no camera at that time', 'the reason of the fastest one')
+# the job's own files: score.json has the reason, and the card in points.json has no new field
+with tempfile.TemporaryDirectory() as td31:
+    _m31, _ = _folder27(td31, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+    json.dump(eng_ok, open(os.path.join(_m31, 'score-engine.json'), 'w'))
+    json.dump(_md26, open(os.path.join(_m31, 'match-1.json'), 'w'))
+    for _on, _says in ((True, 'no 3D ball'), (False, 'no card: the player turned the numbers off')):
+        _p31 = {'points': [{'id': 'c0', 'start_t': 1.0, 'serve_t': 2.0, 'dead_t': 12.0}]}
+        _s31 = sb.prepare_fastreel_score(_m31, {'matches': [{'score': '6-0', 'title_a': 'A', 'title_b': 'B'}]}, _p31, include_numbers=_on)['score']
+        check(_s31['tiles_absent']['Fastest hit'] == _says, _s31)
+        check(('card' in _p31) == _on and set(_p31.get('card') or {}) <= {'title', 'rows', 'animate', 'stagger', 'hold_after', 'foot'}, _p31)
+    # a malformed match-1.json: the reason, and the card of the score stays
+    def _prep31(text):
+        open(os.path.join(_m31, 'match-1.json'), 'w').write(text); p = {'points': [{'id': 'c0', 'start_t': 1.0, 'serve_t': 2.0, 'dead_t': 12.0}]}
+        return sb.prepare_fastreel_score(_m31, {'matches': [{'score': '6-0', 'title_a': 'A', 'title_b': 'B'}]}, p)['score']['tiles_absent'], {r[1] for r in p['card']['rows']}
+    _was31 = _prep31(json.dumps(_md26))
+    check(_D30 in _was31[1] and _D30 not in _was31[0], _was31)
+    for _text in ('', '{', '[1, 2', 'null', '[]', '[1]', '3', '"x"', 'true', *(json.dumps({**_md26, k: v}) for k in ('names', 'team') for v in (None, [], ['Ana'], 'Ana', 3, True)), json.dumps({'names': {'1': [[]]}}), json.dumps({'names': {'1': 7}})):
+        _ab31, _on31 = _prep31(_text)
+        check(set(_ab31) == set(COURT_TILES) and all(v.startswith('a file is broken: match-1.json: ') for v in _ab31.values()) and _on31 == _was31[1] - set(COURT_TILES), f'{_text}: {_ab31} {_on31}')
+        try: _doc31 = json.loads(_text)
+        except ValueError: continue
+        if _doc31 is None: continue
+        _g31, _no31 = {}, []      # the two readers alone
+        check(sb._compute_track_movement_stats(_m31, _doc31, dropped=_g31) == {} and _g31['']['why'].startswith('a file is broken'), f'{_text}: {_g31}')
+        check(_hit28([_shot28('c1', 25.0, 112.0)], names=_doc31, refused=_no31) is None and 'a file is broken' in _no31[0][1] if _doc31 else True, f'{_text}: {_no31}')
+    for _text in ('{}', '{"names": {}}', '{"names": {"1": null}}'):      # well formed, and no name
+        check(_D30 not in _prep31(_text)[1], _text)
+    os.remove(os.path.join(_m31, 'score-engine.json'))
+    check(sb.prepare_fastreel_score(_m31, {}, {'points': []})['score']['tiles_absent']['Fastest hit'].startswith('no card: the score'), 'no score: no card at all')
+# ... a sprint that nobody believes, and no numbers at all
+_a31 = sb.tiles_absent(None, [], {'Ana': _one30(peak_speed_ms=9.4)}, {})
+check(_a31['Top court sprint'] == 'a sprint of 34 km/h is over the limit of 32 km/h', _a31)
+check(set(sb.tiles_absent(None, [], None, None)) == set(COURT_TILES) and set(sb.tiles_absent({'rows': None}, [], {}, None)) == set(COURT_TILES), 'None is no numbers')
+
+# 32. A malformed file never stops the card: each field of the court, of the 3D ball and of a track, with junk in its place.
+def _paths32(x, at=()):
+    yield at
+    for k, v in (x.items() if isinstance(x, dict) else enumerate(x[:2]) if isinstance(x, list) else ()):
+        yield from _paths32(v, (*at, k))
+with tempfile.TemporaryDirectory() as td32:
+    _m32, _ = _folder27(td32, [_blk26(0.0, 4430.0, [0.0, 0.0, 0.0], 0)], [0.0, 4430.0])
+    os.makedirs(os.path.join(_m32, 'ball3d'))
+    json.dump({'ok': True, 'shots': [_shot28('c1', 25.0, 112.0)]}, open(os.path.join(_m32, 'ball3d', 'summary.json'), 'w'))
+    json.dump({'camera': _c26, 'arcs': [{'t0': 25.0, 't1': 25.4, 'p0': [5.0, 14.0, 1.0], 'p1': [5.0, 6.0, 1.0]}]}, open(os.path.join(_m32, 'ball3d', 'c1.json'), 'w'))
+    _tl32 = _all26(_m32, _md26)[2]
+    check('Fastest hit' in _tl32 and _D30 in _tl32, _tl32)
+    _seen32, _err32 = 0, sys.stderr
+    sys.stderr = open(os.devnull, 'w')      # it says each broken file there
+    for _file in ('court.json', 'ball3d/summary.json', 'ball3d/c1.json', 'tracks/c1.json', 'stretches.json', '../film.json'):
+        _text = open(os.path.join(_m32, _file)).read()
+        for _at in _paths32(json.loads(_text)):
+            for _junk in (None, 'x', float('nan'), float('inf'), -1, [], {}, [[]], True):
+                _doc = json.loads(_text)
+                if _at:
+                    _in = _doc
+                    for _k in _at[:-1]: _in = _in[_k]
+                    _in[_at[-1]] = _junk
+                else:
+                    _doc = _junk
+                json.dump(_doc, open(os.path.join(_m32, _file), 'w'))
+                try:
+                    _st, _g, _tl, _ab = _all26(_m32, _md26)
+                except Exception as _exc:
+                    raise AssertionError(f'{_file} {_at} = {_junk}: {type(_exc).__name__}: {_exc}')
+                assert set(_tl) & set(COURT_TILES) | set(_ab) == set(COURT_TILES) and all(_ab.values()), (_file, _at, _junk, _tl, _ab)
+                assert not any(isinstance(v, float) and not math.isfinite(v) for st in _st.values() for v in st.values()), (_file, _at, _junk, _st)
+                _seen32 += 1
+        for _raw in ('', '{', '[1, 2'):
+            open(os.path.join(_m32, _file), 'w').write(_raw)
+            _ab = _all26(_m32, _md26)[3]
+            assert _ab, (_file, _raw)
+        open(os.path.join(_m32, _file), 'w').write(_text)
+    sys.stderr = _err32
+    check(_seen32 > 500, f'{_seen32} broken files')
 
 print('ok', CHECKS, 'checks')
-
-
-
-
-
-

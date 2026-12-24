@@ -230,4 +230,139 @@ with tempfile.TemporaryDirectory() as td_c:
     finally: fastreel.subprocess = _sub
     ok(src_c['source'] == 'found' and src_c['confidence'] == 0.3 and json.load(open(os.path.join(td_c, 'court-source.json')))['confidence'] == 0.3, src_c)
 
+# court_of with the exact court of the film (a whole film): exact passes, exact refused, no answer, a drawn court, a cut, a second run, the store's court.
+_COARSE = {'H': [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3}
+_EXACT = {'H': [[2, 0, 0], [0, 2, 0], [0, 0, 1]], 'accuracy': 'exact', 'accuracy_px': 6.0, 'confidence': 0.9, 'usable_s': [0.0, 5400.0], 'no_camera_s': [[2858.0, 2862.0]],
+          'camera': {'C': [5.0, 0.0, 2.0]}, 'camera_4k': {'C': [5.0, 0.0, 2.0]}, 'accuracy_cm': 1.2, 'accuracy_at': [8.8, 3.05], 'uncertainty': {'n_boot': 100}, 'exact': {'rms_px': 0.7}, 'drift': [{'t0': 0.0, 't1': 5400.0}], 'pieces': [{'t0': 0.0, 't1': 5400.0}], 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]]}
+
+
+def court_run(req, exact, finder='ok', again=None, place=None):
+    """court_of in a new match folder: what it returned, the files it left, and how many times each tool ran. again: `exact` of a second run."""
+    calls = {'finder': 0, 'exact': 0}
+    with tempfile.TemporaryDirectory() as td:
+        def find(cmd, **k):
+            calls['finder'] += 1
+            if finder != 'ok': json.dump({'status': 'not_sure', 'reason': 'few_lines', 'detail': 'x'}, open(os.path.join(td, 'court-find.json'), 'w'))
+            else:
+                json.dump(_COARSE, open(os.path.join(td, 'court.json'), 'w'))
+                json.dump({'status': 'ok', 'confidence': 0.85, 'court': _COARSE}, open(os.path.join(td, 'court-find.json'), 'w'))
+            return types.SimpleNamespace(stdout='', stderr='', returncode=0)
+
+        def call(x):
+            def f():
+                calls['exact'] += 1
+                if isinstance(x, Exception): raise x
+                return json.loads(json.dumps(x))
+            return f if x is not None else None
+        keep = fastreel.subprocess, fastreel.os.path.exists, getattr(fastreel, 'open', None)
+        fastreel.subprocess = types.SimpleNamespace(run=find)
+        if place:      # /vol/courts/<place>.json is on the store: here it is a file in the folder
+            json.dump(place, open(os.path.join(td, 'store.json'), 'w')); at = lambda q: os.path.join(td, 'store.json') if str(q).startswith('/vol/courts/') else q
+            fastreel.os.path.exists = lambda q, _e=keep[1]: _e(at(q)); fastreel.open = lambda q, *a, **k: open(at(q), *a, **k)
+        try:
+            out = fastreel.court_of(req, td, call(exact)); first = dict(calls)
+            out2 = fastreel.court_of(req, td, call(again)) if again is not None else None
+        finally:
+            fastreel.subprocess, fastreel.os.path.exists = keep[:2]
+            if place: del fastreel.open
+        doc = lambda n: json.load(open(os.path.join(td, n))) if os.path.exists(os.path.join(td, n)) else None
+        return types.SimpleNamespace(out=out, out2=out2, calls=first, calls2=calls, court=doc('court.json'), source=doc('court-source.json'), H=doc('court-H.json'), report=doc('court-exact.json'))
+
+
+_PASS = {'status': 'ok', 'court': _EXACT, 'exact': {'status': 'ok'}, 'seconds': 400}
+_REFUSED = {'status': 'ok', 'court': _COARSE, 'exact': {'status': 'failed', 'why': ['the phone moved at 40 places']}, 'seconds': 400}
+r = court_run({}, _PASS)
+ok(r.court == _EXACT and r.H == {'H': _EXACT['H']} and r.calls == {'finder': 0, 'exact': 1}, f'exact passes: court.json is the exact file with its drift track, and the finder does not run: {r}')
+ok(r.source == r.out and r.out['source'] == 'found' and r.out['accuracy'] == 'exact' and r.out['no_camera_s'] == [[2858.0, 2862.0]] and r.report['status'] == 'ok', f'exact passes: court-source.json: {r.source}')
+r = court_run({}, _REFUSED)
+ok(r.court == _COARSE and r.calls == {'finder': 1, 'exact': 1} and r.H == {'H': _COARSE['H']}, f'exact refused: the coarse court of the finder: {r}')
+ok(r.source['source'] == 'found' and r.source['accuracy'] == 'coarse' and r.source['confidence'] == 0.3 and r.source['exact']['status'] == 'failed' and r.source['exact']['why'] == ['the phone moved at 40 places'], f'exact refused: court-source.json says why: {r.source}')
+r = court_run({}, {'status': 'not_sure', 'reason': 'few_lines', 'detail': 'the back glass is not in the picture', 'seconds': 3})
+ok(r.court == _COARSE and r.source['exact']['why'] == ['few_lines: the back glass is not in the picture'], f'the exact tool found no court: {r.source}')
+r = court_run({}, TimeoutError('no answer in 1200 s'))
+ok(r.court == _COARSE and r.source['exact']['status'] == 'failed' and 'TimeoutError: no answer in 1200 s' in r.source['exact']['why'][0], f'no answer in time: coarse, with the reason: {r.source}')
+drawn = {'H': [[3, 0, 0], [0, 3, 0], [0, 0, 1]], 'lines': {'net': 1}}
+r = court_run({'court': drawn}, _PASS)
+ok(r.court == drawn and r.source['source'] == 'request' and r.calls == {'finder': 0, 'exact': 0}, f'a court that a person drew stays: {r}')
+# an exact court that is not measured on this film, in the request or in the store: coarse, with the confidence of a coarse court and without the fields of its fit
+_OTHER = {'H': _EXACT['H'], 'camera': _EXACT['camera'], 'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3}
+r = court_run({'court': _EXACT}, _PASS)
+ok({k: v for k, v in r.court.items() if k != 'exact'} == _OTHER and r.court['exact']['status'] == 'failed' and 'request' in r.court['exact']['why'] and r.source == {'source': 'request', 'accuracy': 'coarse'}, f'an exact court in the request: {r}')
+r = court_run({}, None)
+ok(r.court == _COARSE and r.source['exact']['status'] == 'not_run' and 'film time' in r.source['exact']['why'][0], f"a phone's cut: {r.source}")
+r = court_run({}, _PASS, again=_REFUSED)
+ok(r.court == _EXACT and r.out2 == r.source and r.out2['accuracy'] == 'exact' and r.calls2 == {'finder': 0, 'exact': 1}, f'a second run keeps the exact court: {r}')
+r = court_run({}, _REFUSED, again=_PASS)
+ok(r.court == _COARSE and r.out2 == r.source and r.out2['accuracy'] == 'coarse' and r.calls2 == {'finder': 1, 'exact': 1}, f'a second run keeps the coarse court: {r}')
+r = court_run({'place': 'club'}, _REFUSED, finder='not_sure', place=_EXACT)
+ok(r.source['source'] == 'place' and r.source['reason'] == 'few_lines' and r.source['exact']['status'] == 'failed', f"the store's court: {r.source}")
+ok({k: v for k, v in r.court.items() if k != 'exact'} == _OTHER and r.court['exact']['status'] == 'failed' and r.source['accuracy'] == 'coarse', f'a court that is exact for another film is coarse for this one: {r.court}')
+try: court_run({}, _REFUSED, finder='not_sure'); stop = ''
+except RuntimeError as e: stop = str(e)
+ok('few_lines' in stop and 'no court lines' in stop, f'no court at all stops the job: {stop!r}')
+
+
+# run_make starts the exact court of a whole film beside the step "clips", and `court_of` gets its answer with a limit in time.
+class _Stop(Exception): pass
+
+
+def make_run(req, chosen=False, answer=_PASS, stuck=False):
+    """answer: what the wait gives (an exception is raised). stuck: cancel fails too."""
+    seen = {'spawn': [], 'timeout': None, 'cancel': 0}
+    with tempfile.TemporaryDirectory() as td:
+        film = os.path.join(td, 'film.mov'); open(film, 'w').close(); os.makedirs(os.path.join(td, 'work', 'match'))
+        open(os.path.join(td, 'work', 'clean4k.mp4'), 'w').close(); json.dump({'stretches': [[0, 5]]}, open(os.path.join(td, 'work', 'match', 'stretches.json'), 'w'))
+        if chosen: json.dump({'source': 'found'}, open(os.path.join(td, 'work', 'match', 'court-source.json'), 'w'))
+        def get(timeout=None):
+            seen['timeout'] = timeout
+            if isinstance(answer, Exception): raise answer
+            return answer
+        def cancel():
+            seen['cancel'] += 1
+            if stuck: raise RuntimeError('no such call')
+        def spawn(v): seen['spawn'].append(v == film); return types.SimpleNamespace(get=get, cancel=cancel)
+        def court_of(req, M, exact=None):
+            try: seen['exact'] = exact and exact()
+            except Exception as e: seen['exact'] = e
+            raise _Stop()
+        new = {'court_exact': types.SimpleNamespace(spawn=spawn), 'court_of': court_of, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
+               'paths': lambda req: {'W': os.path.join(td, 'work'), 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': td, 'up': None}}
+        keep = {k: getattr(fastreel, k, None) for k in new}
+        for k, v in new.items(): setattr(fastreel, k, v)
+        try: fastreel.run_make(dict({'dry': True, 'matches': [{'code': 'M1', 'players': []}]}, **req))
+        except _Stop: pass
+        finally:
+            for k, v in keep.items(): setattr(fastreel, k, v)
+    return seen
+
+
+m = make_run({'whole': True})
+ok(m['spawn'] == [True] and m['timeout'] == fastreel.EXACT_WAIT and m['exact'] == _PASS and m['cancel'] == 0, f'a whole film: {m}')
+for stuck in (False, True):
+    m = make_run({'whole': True}, answer=TimeoutError('no answer'), stuck=stuck)
+    ok(m['cancel'] == 1 and isinstance(m['exact'], TimeoutError), f'no answer in time: the call is cancelled, and court_of gets the reason: {m}')
+ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
+
+# court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
+def exact_run(frames, why):
+    seen = {'film_report': None, 'tool': None}
+    def pick(path, out): seen['film_report'] = path; return frames, why
+    def tool(path, fr=None, work=None, log=None): seen['tool'] = (path, fr); return dict(_PASS, _whole={'camera': object()})
+    new = {'film_report': types.SimpleNamespace(exact_frames=pick), 'court_find': types.SimpleNamespace(find_court_exact=tool)}
+    keep = {k: sys.modules.get(k) for k in new}; sys.modules.update(new); v = fastreel.vol; fastreel.vol = types.SimpleNamespace(reload=lambda: None)
+    try: return fastreel.court_exact('film.mov'), seen
+    finally:
+        fastreel.vol = v
+        for k, m in keep.items():
+            if m is None: del sys.modules[k]
+            else: sys.modules[k] = m
+
+
+rep, seen = exact_run(['f1', 'f2'], None)
+ok(seen == {'film_report': 'film.mov', 'tool': ('film.mov', ['f1', 'f2'])} and rep['court'] == _EXACT and '_whole' not in rep and 'frames_seconds' in rep, f'the frames of the film report: {seen} {rep}')
+rep, seen = exact_run([], 'the film is 1920 px wide')
+ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool does not run: {seen}')
+r = court_run({}, rep)
+ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
+
 print(f'ok {checks} checks')

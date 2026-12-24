@@ -35,15 +35,14 @@ A film that cannot be read (no video, no duration, not 16:9 landscape, less than
 All pixel numbers are for a 1920 px wide picture. Court frame as court_find.py: X 0..10 m across, Y 0 at the near
 back glass .. 10 at the net .. 20 at the far glass, Z up. Tests: test_film_report.py (synthetic pictures only).
 """
-import argparse, glob, json, math, os, shutil, subprocess, sys, time
+import argparse, functools, glob, json, math, os, shutil, subprocess, sys, time
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import court_file, court_find as cf
 import hdr
 
-FFBIN = os.environ.get('FFBIN', '/opt/homebrew/opt/ffmpeg-full/bin')
-FFMPEG, FFPROBE = os.path.join(FFBIN, 'ffmpeg'), os.path.join(FFBIN, 'ffprobe')
+FFMPEG, FFPROBE = cf._ffbin('ffmpeg'), cf._ffbin('ffprobe')      # FFBIN, else the Mac's ffmpeg-full, else the PATH (the reel job on Modal)
 W1, W_STEADY = 1920, 480
 STEADY_EVERY = 30.0          # seconds between steadiness samples
 N_BG = 27                    # frames for the background (and the court finder, and the players)
@@ -170,13 +169,28 @@ class Film:
         return ','.join(f)
 
     def frame(self, t, width=W1):
-        """One frame at t seconds (fast seek, -ss before -i), width px wide, BGR uint8; None if it does not decode."""
+        """One frame at t seconds (fast seek, -ss before -i), width px wide, BGR uint8; None if it does not decode.
+        Fatal for an HDR film when this ffmpeg cannot make the tone curve: no frame of it would decode."""
+        if self.trc and not has_zscale():
+            raise Fatal(f'the film is HDR ({self.trc}) and {FFMPEG} has no zscale for the tone curve; '
+                        'set FFBIN to an ffmpeg that has it (on the Mac: /opt/homebrew/opt/ffmpeg-full/bin)')
         W, H = self.size_for(width)
-        cmd = [FFMPEG, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
+        cmd = cf._ffwrap() + [FFMPEG, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
                '-map', '0:v:0', '-frames:v', '1', '-vf', self.vf(width), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-']
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode or len(r.stdout) < W * H * 3: return None
         return np.frombuffer(r.stdout[:W * H * 3], np.uint8).reshape(H, W, 3).copy()
+
+
+@functools.lru_cache(maxsize=None)
+def has_zscale():
+    """Whether FFMPEG has the filter zscale (the tone curve of an HDR film)."""
+    return ' zscale ' in subprocess.run([FFMPEG, '-hide_banner', '-filters'], capture_output=True, text=True).stdout
+
+
+def landscape(film):
+    """The court model and court_find work on a 1920x1080 landscape picture."""
+    return film.h <= film.w and abs(film.w / film.h - 16 / 9) <= 0.02
 
 
 def frame_times(film, t0, t1, every=None, n=None):
@@ -228,7 +242,7 @@ def check_container(film):
     worse = lambda v: max(verdict, v, key=RANK.get)
     # the court model and court_find work on a 1920x1080 landscape picture: anything else is not measured here
     portrait = film.h > film.w
-    if portrait or abs(film.w / film.h - 16 / 9) > 0.02:
+    if not landscape(film):
         verdict = STOP; m['not_landscape_16_9'] = True
         notes.append(f"the picture is {film.w}x{film.h} as shown ({'portrait' if portrait else 'not 16:9'}): the court model needs a 16:9 landscape film")
     if not tail: verdict = STOP; notes.append('the last seconds do not decode: the file may be cut short')
@@ -396,6 +410,31 @@ def median_frames(frames):
     for y in range(0, H, 120):
         out[y:y + 120] = np.median(np.stack([f[y:y + 120] for f in frames]), 0).astype(np.uint8)
     return out
+
+
+def court_frames(film, out_dir, every=STEADY_EVERY):
+    """Checks 2 and 3 up to the median: the frames of the longest steady run, which the court finder gets too.
+    -> (the steady check, times or None when the film has no steady run, frames)"""
+    steady, rng = check_steady(film, out_dir, every)
+    if rng is None: return steady, None, []
+    wait_for_memory('background')
+    t0, t1 = rng; pad = 0.02 * (t1 - t0)
+    times = frame_times(film, t0 + pad, t1 - pad, n=N_BG)
+    frames = [f for f in (film.frame(t, W1) for t in times) if f is not None]
+    log(f'background: {len(frames)} frames')
+    return steady, times, frames
+
+
+def exact_frames(path, out_dir):
+    """The frames that this report gives the exact court tool for this film, for the reel job (modal/fastreel.py `court_exact`): the
+    tool's usable times change with its frames, so both must give it the same ones. -> (frames, None), or ([], why there is no exact court)"""
+    try:
+        film = Film(path)
+        if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
+        if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
+        steady, times, frames = court_frames(film, out_dir)
+    except Fatal as e: return [], str(e)
+    return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1419,16 +1458,9 @@ def run(a):
     if checks['container']['measured'].get('not_landscape_16_9'):
         checks['steady'] = dict(verdict=SKIP, measured={}, notes=['not measured: the picture is not 16:9 landscape'])
         return finish(a, checks)
-    checks['steady'], rng = check_steady(film, a.out, a.every)
-    frames, bg, cam, finder, found = [], None, None, None, {}
-    if rng is not None:
-        wait_for_memory('background')
-        t0, t1 = rng; pad = 0.02 * (t1 - t0)
-        times = frame_times(film, t0 + pad, t1 - pad, n=N_BG)
-        for i, t in enumerate(times):
-            f = film.frame(t, W1)
-            if f is not None: frames.append(f)
-        log(f'background: {len(frames)} frames')
+    checks['steady'], times, frames = court_frames(film, a.out, a.every)
+    bg, cam, finder, found = None, None, None, {}
+    if times is not None:
         if not frames:
             checks['background'] = dict(verdict=STOP, measured=dict(frames=0), notes=['no frame of the steady range decodes'])
             checks['calibration'] = dict(verdict=STOP, measured={}, notes=['not measured: no background picture'])
