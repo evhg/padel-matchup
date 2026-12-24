@@ -41,7 +41,9 @@ GRAZE = .03         # share of racket contacts that only graze the ball, change 
 REACH = 1.5         # m: from the middle of a player to the ball at a racket contact (arm and racket)
 NEAR_UP = 6.        # the ball is within reach of a player about 1/6 of the time (four circles of REACH on 10 x 20 m)
 REACH_SD = .35      # m: how sharp this limit is
-LINK_TOP = .999    # no link_p above this: the injection trials do not support more (see the report)
+LINK_W = (.286, 1.027, 1.087, .5)      # what hidden() finds, held against 80,000 trials with a known answer (no void ones; racket, graze, floor, glass and net; real and drawn flights): log-odds of a hidden contact = w0 + w1 * found + w2 when .1 s and more is unseen + w3 when the stretch is shorter than .25 s. GRAZE is a guess and most misses are grazes: with 1 % grazes the top is .999, with 10 % it is .993
+LINK_TOP = .9974    # the best link_p there is: contacts that the trials show and hidden() never sees
+LINK_OUT = .98      # no link_p above this where no trial was: under 8 places, over 2 s, more than .2 s unseen (a guess, on the safe side)
 
 
 def noise(D): return PX0 + PX1 * np.asarray(D, float)
@@ -389,5 +391,6 @@ def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT
     s = np.maximum(sd[:, 1], .05); flux = np.exp(-.5 * ((P[:, 1] - 10) / s) ** 2) / s / 2.507 * np.abs(V[:, 1]); low = cdf((NET_Z + .035 - P[:, 2]) / np.maximum(.03, sd[:, 2]))
     if flux.max() * low.max() > 1e-9:
         sp = np.linalg.norm(V, axis=1)[:, None, None]; over_ = cdf((P[:, 2] - .8) / np.maximum(.03, sd[:, 2])); odds['net'] = float((flux * low * ((1 - .5 * over_) * lr(-.85 * V, (1. + .15 * sp) ** 2 * I) + .5 * over_ * (lr(-.2 * V, (.4 + .1 * sp) ** 2 * I) + small) / 2)).sum() * dtau)
-    tot = sum(v for k_, v in odds.items() if k_ != 'graze'); mid = (tau > ta + .1 * (tc - ta)) & (tau < tc - .1 * (tc - ta)); weak = np.linalg.eigvalsh(M)[:, 0]; dv = 3.3 / np.sqrt(np.maximum(weak[mid].min() if mid.any() else 0, 1e-6)); e = np.concatenate([[ta], t[(t > ta) & (t < tc)], [tc]])
-    return dict(link_p=min(LINK_TOP, 1 / (1 + tot)), dv_min=float(min(dv, 99.)), unseen_s=float(np.diff(e).max()), by=max((k_ for k_ in odds if k_ != 'graze'), key=odds.get), odds=odds)
+    tot = max(1e-9, float(sum(v for k_, v in odds.items() if k_ != 'graze'))); mid = (tau > ta + .1 * (tc - ta)) & (tau < tc - .1 * (tc - ta)); weak = np.linalg.eigvalsh(M)[:, 0]; dv = 3.3 / np.sqrt(np.maximum(weak[mid].min() if mid.any() else 0, 1e-6)); e = np.concatenate([[ta], t[(t > ta) & (t < tc)], [tc]])
+    gap = float(np.diff(e).max()); w = LINK_W; h = math.exp(w[0] + w[1] * math.log(tot) + w[2] * (gap > .1) + w[3] * (tc - ta < .25)); p = float(1 / (h + 1 / LINK_TOP))
+    return dict(link_p=p if F.n >= 8 and tc - ta < 2 and gap < .2 else min(p, LINK_OUT), dv_min=float(min(dv, 99.)), unseen_s=gap, by=max((k_ for k_ in odds if k_ != 'graze'), key=odds.get), odds=odds)

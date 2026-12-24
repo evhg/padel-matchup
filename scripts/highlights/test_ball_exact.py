@@ -256,6 +256,13 @@ if not only or only in 'late cut':
     # the cut near the end of the places: none of the cuts that are tried is near enough in time
     k = np.r_[np.arange(10), 22, 23]; tr, _ = fly((4.2, 9., 1.6), (.8, -5., 2.2), 24, f60); uv = np.array([LOW.project(tuple(p)) for p in tr])[k]; D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr])[k] + B.EDGE; c = B.contact(LOW, k * f60, uv, D, 10, f60); check(c['cut'] == 10, 'late cut: two places after a gap of .2 s: a contact between them does not stop the program')
 
+if not only or only in 'trials':          # link_p says what trials with a known answer support, and no more
+    def flight(P, V, n, cam=HIGH, skip=()): k = [i for i in range(n) if i not in skip]; tr, _ = fly(P, V, n, f60); return B.Flight(cam, np.array(k) * f60, np.array([cam.project(tuple(tr[i])) for i in k]), np.array([cam.f * B.BALL_D / cam.to_cam(tuple(tr[i]))[2] for i in k]) + B.EDGE)
+    F = flight((4., 6., 3.4), (.5, 5., 5.), 50); r = B.hidden(F, 0, 49 * f60); check(.996 < r['link_p'] <= B.LINK_TOP < .998, f"trials: the best stretch there is gets {r['link_p']:.4f}: under what the trials support ({B.LINK_TOP}) and near it")
+    for what, F, tc in (('6 places', flight((4., 6., 3.4), (.5, 5., 5.), 6), 5 * f60), ('.25 s without the ball', flight((4., 6., 3.4), (.5, 5., 5.), 50, skip=range(20, 34)), 49 * f60)): p = B.hidden(F, 0, tc)['link_p']; check(p <= B.LINK_OUT, f'trials: {what}: no trial was there, so link_p stays low: {p:.4f}')
+    # which way does the ball go at the wall? only a ball that flies at it can hit it
+    at, off = flight((4., 17.6, 1.2), (.2, 9., 1.), 16), flight((4., 19.8, 1.2), (.2, -9., 1.), 16); a, b = (B.hidden(F, 0, 15 * f60)['odds'].get('glass far', 0.) for F in (at, off)); check(a > 100 * b, f'trials: a hidden contact with the far glass: {a:.5f} when the ball flies at it, {b:.7f} when it flies away')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film
