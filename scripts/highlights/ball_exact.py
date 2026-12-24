@@ -543,23 +543,30 @@ def flights_of(cam, clip, run):
         if not cut: out.append(dict(ks=ks, F=F, ok=not why, why=why, pull=fall)); continue
         a, b, F_, fall_, sure = cut
         for x, y in ((0, a), (a, b), (b, j - i)):
-            if y > x: out.append(dict(ks=ks[x:y], F=F_ if x == a and sure else None, ok=(sure or None) if x == a else False, why='' if x == a else why, pull=fall_ if x == a else fall))
+            if y > x: out.append(dict(ks=ks[x:y], F=F_ if x == a and sure else None, ok=(bool(sure) or None) if x == a else False, why='' if x == a else why, pull=fall_ if x == a else fall, few=x == a and sure == 'few'))
     return out
+
+
+FEW_ODDS = 1.       # log-odds that such a piece needs to be the ball (balls: 2.3 and more; a yellow grip, a ball in a hand: .2 to .6)
+FEW_WAY = 3.        # ball sizes: the way of a piece that is cut from a few places at its end (the far ball that falls out of a hand: 5; a shoe, a ball on the floor: 0 to 1.3)
 
 
 def rescue(cam, t, uv, D):
     """A stretch that is no flight as a whole can be a flight that goes over into something else (the ball is lost and the
     path runs on along an arm). The longest piece from one of its ends that clearly falls; or else one that may fall while the
-    rest does not, then it is left for the next search: (start, end, flight, fall, clear) or None."""
-    n = len(t); best = maybe = None; cuts = sorted({int(round(x)) for x in np.linspace(6, n - 3, 9)})
+    rest does not, then it is left for the next search: (start, end, flight, fall, clear) or None. When the rest is
+    only a few places (the hand that the ball came out of), it can not show if it falls: then the piece needs no more than
+    a whole stretch does, to be a flight, but it must go somewhere (a shoe or a ball that lies there does not): clear = 'few'."""
+    n = len(t); best = maybe = few = None; cuts = sorted({int(round(x)) for x in np.linspace(6, n - 3, 9)})
     for a, b in [(0, m) for m in cuts] + [(n - m, n) for m in cuts]:
         if best and b - a <= best[1] - best[0]: continue
         F, why, (g, sd) = flight_test(cam, t[a:b], uv[a:b], D[a:b])
         if not why and -17 < g and g + 1.5 * sd < -4 and F.rms < 1.5 + .04 * float(np.mean(D[a:b])): best = (a, b, F, (g, sd), True)
+        elif not why and n - b + a < 6 and F.rms < 1.2 + .03 * float(np.mean(D[a:b])) and np.hypot(*(uv[b - 1] - uv[a])) > FEW_WAY * float(np.mean(D[a:b])): few = few if few and b - a <= few[1] - few[0] else (a, b, F, (g, sd), 'few')
         elif not why and g - sd > -17 and F.rms < 1.2 + .03 * float(np.mean(D[a:b])) and n - b + a >= 4 and (not maybe or b - a > maybe[1] - maybe[0]):
             x, y = (b, n) if a == 0 else (0, a); g2, s2, _ = pull(cam, t[x:y], uv[x:y], D[x:y])
             if g2 - 1.5 * s2 > -5: maybe = (a, b, F, (g, sd), False)
-    return best or maybe
+    return best or few or maybe
 
 
 def threads(clip, C, least):
@@ -740,7 +747,7 @@ def track(clip, cam, C, look, log=None, held=None):
     """Coarse candidates -> the flights of the one ball: from all flights that there are, the surest first, those that take
     no time that is taken and that one ball can fly one after the other. held: a dict that takes the places in a hand."""
     fl, expo = pool(clip, cam, C, look); out = []
-    for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0., *m[10:]]) if inside and (m[9] or 0) > HELD else -99.; f['odds'] = f['odds'] if not f.get('faint') or clearly(f, m, clip.dt) else -99.
+    for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0., *m[10:]]) if inside and (m[9] or 0) > HELD and not f.get('few') else -99.; f['odds'] = f['odds'] if (not f.get('faint') or clearly(f, m, clip.dt)) and (not f.get('few') or f['odds'] > FEW_ODDS) else -99.
     def meets(a, b): lo, hi = float(a['F'].t.max()), float(b['F'].t.min()); return hi - lo < .1 and meet(a['F'], b['F'], min(lo, hi) - clip.dt, max(lo, hi) + clip.dt)[1] < 3 + .15 * float(a['F'].D[-1])
     for f in fl: f['idle'] = f['odds'] > -99. and idle(f)
     for f in sorted(fl, key=lambda f: (f['idle'], -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds'])):
@@ -954,7 +961,7 @@ def join(cam, clip, fl):
     out = []
     for f in fl:
         g = out[-1] if out else None
-        if g and f['F'] and (not g.get('turn') or g['turn'][0] == 'next') and clip.T[min(f['p'])] - clip.T[max(g['p'])] < (.35 if g['F'] else .05):
+        if g and f['F'] and (not g.get('turn') or g['turn'][0] == 'next') and clip.T[min(f['p'])] - clip.T[max(g['p'])] < (.35 if g['F'] else .1 if g.get('t_from') is not None else .05):          # the few places after a contact have no flight of their own yet: the next flight may start some frames later
             p = {**g['p'], **f['p']}; J = Flight(g.get('cam', cam), *spots_of(clip, p))
             if J.rms < 2.5 + .06 * J.D.mean() and B.misfit(J) - (B.misfit(g['F']) if g['F'] else 0) - B.misfit(f['F']) < SAME: g.update(p=p, ks=sorted(p), F=J, odds=max(g['odds'], f['odds'])); g['turn'] = f.get('turn'); continue
         out.append(f)
@@ -973,6 +980,7 @@ WEAK_DV = 3.        # m/s: a 'racket' or 'net' that changes the speed by less is
 WEAK = .25, .5      # ... so its conf is multiplied by this: usually, and for a racket when a player is known to be near
 SURE_DV = 3.        # the change of speed of a 'racket' or 'net' must be this many of its own errors from no change (dv_sigma): less is weak too, however large the number is
 REACH_OK = .3       # a chance of reach from here on does not speak against a racket contact: the depth of its place is known to a metre only
+MISS_D, MISS_OFF = 3., 2.      # two flights that miss each other by more than some px can still meet: up to this many ball sizes, when it is less than this many of their own errors (eight true contacts of four films: .7 to 1.6; a ball that a hand let go: 2.3)
 PAIR_MIN = .9       # floor and wall at once are told as two contacts from this chance on; under it only the floor, with 'maybe': {wall: chance}
 KIND_TOP = .98      # no kind is surer than this: the dev set has too few contacts to say more
 
@@ -982,6 +990,14 @@ def exists(seen, P, err, gain=None, off=0., inside=True):
     (gain), do the two flights meet (off), and is its place P (error err) and the ball's way inside this court?"""
     out = float(np.max(np.concatenate([-np.asarray(P)[:2], np.asarray(P)[:2] - (10., 20.)]) / np.hypot(np.tile(np.asarray(err)[:2], 2), B.COURT_SD))); s = lambda x: 1 / (1 + math.exp(-max(-60., min(60., x))))
     return EXISTS[seen] * (1. if gain is None else s((math.log(max(gain, 1e-3)) - GAIN0) / GAIN_W)) * s((OFF0 - off) / OFF_W) * (.05 if out > 3 or not inside else 1.)
+
+
+def near_miss(A, B, t):
+    """How far do two flights miss each other in the picture at time t, in their own errors? A few places before a gap do not
+    say where the ball is .3 s later: there tens of px are nothing."""
+    S = np.eye(2); e = (A.uv(t) - B.uv(t))[0]
+    for F in (A, B): g = F.L.grad(*F.L.xy(F.at(t)[0])[2:])[0]; S = S + g @ F.cov_at(t)[0, :3, :3] @ g.T
+    return float(math.sqrt(e @ np.linalg.solve(S, e)))
 
 
 def after_floor(F, t):
@@ -1064,7 +1080,7 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
             continue
         if Bf is not None:
             lo, hi = T[k0] - 1.5 * dt, T[k1] + 1.5 * dt; t, d = meet(A, Bf, lo, hi); D = .5 * (f['p'][k0][2] + g['p'][k1][2])
-            if d < 4 + .25 * D and gap < .37 or d < 2 + .1 * D and gap < .5:
+            if d < 4 + .25 * D and gap < .37 or d < 2 + .1 * D and gap < .5 or d < MISS_D * D and gap < .37 and near_miss(A, Bf, t) < MISS_OFF:
                 both(q, 'both sides' if gap < .08 else 'one side')
                 if gap >= .13: lost.append((k0, k1))
                 continue

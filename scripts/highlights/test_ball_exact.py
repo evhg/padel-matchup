@@ -292,6 +292,32 @@ if not only or only in 'the tape of the net':
         x = 2.5 + q * .45; T = 3.6 / (7 + q % 4 * 2); V = (.4 * (q % 3 - 1), 3.6 / T, (.9 - .8) / T + 4.905 * T); tr, told = fly((x, 6.4, .8), V, int((T + .3) / f60), f60, [(T, lambda P, V: (V[0], .6 * V[1], V[2] * .5 + 2.))]); con, *_ = tell(LOW, tr, f60, px=.4, seed=q); c = near(con, T, .05); found += c is not None and c['kind'] == 'net' and c['conf'] >= .8
     check(found >= 10, f'the tape of the net: a ball that clips it is still told as a net contact ({found} of 12)')
 
+if not only or only in 'a bounce that must not be lost':
+    # six places behind the net, then a player stands before the ball for .28 s: the six do not say to some px where the ball is at the bounce
+    got = 0
+    for q in range(24):
+        tr, told = fly((1.9 + .2 * (q % 5), 10.1, .95), (-3.5 + .4 * (q % 4), -12.2 + .3 * (q % 3), -1.6), 36, f60); con, *_ = tell(LOW, tr, f60, px=.5, seed=q, hide=range(6, 23)); c = near(con, told[0][0], .05); got += c is not None and c['kind'] == 'floor'
+    check(got >= 20, f'a bounce that must not be lost: six places before it and a long gap ({got} of 24)')
+    # three places after the bounce, four frames without the ball, then the rest of the same flight; and three places that are not of that flight
+    for off in (0., 25.):
+        tr, told = fly((7., 11.5, .7), (2.5, 9., 1.6), 60, f60); b = told[0][0]; k = int(b / f60) + 1; rng = np.random.default_rng(3); uv = np.array([LOW.project(tuple(p)) for p in tr]) + rng.normal(0, .4, (60, 2)); uv[k:k + 3, 1] -= off; D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr]) + B.EDGE; clock = X.Times(3000 + np.arange(60) * f60, 0, 0); end = next((int(t / f60) for t, *_ in told[1:]), 60); fl = []
+        for ks, more in ((range(k), dict(turn=('floor', b, {}, 1.))), (range(k, k + 3), dict(t_from=b)), (range(k + 6, end), {})): r = {i: (*uv[i], D[i], .9, .5, 0., 0., 3 if 't_from' in more else 0) for i in ks}; fl.append(dict(p=r, ks=sorted(r), F=B.Flight(LOW, *X.spots_of(clock, r)) if len(r) > 3 else None, ok=True, odds=5., **more))
+        con, *_ = X.contacts(LOW, clock, X.join(LOW, clock, [dict(f) for f in fl])); c = near(con, b); one = len(X.join(LOW, clock, [dict(f) for f in fl])) == 2
+        if off: check(not one, 'a bounce that must not be lost: places that are not on the next flight stay out of it')
+        else: check(one and c is not None and c['kind'] == 'floor' and c['conf'] > .9, f"a bounce that must not be lost: three places after it, four frames without the ball, then the same flight: {c and (c['kind'], c['conf'])}")
+    # the ball falls out of a player's hand, far away: the run of places starts on the hand
+    got = 0
+    for q in range(12):
+        n = 6 + q % 2; tr, _ = fly((4. + .1 * q, 17.5, 1.05 + .02 * (q % 3)), (-.3, .8, -1.9), n, f60); ball = np.array([LOW.project(tuple(p)) for p in tr]); hand = ball[0] + np.array([(12., -27.), (7., -18.), (8., -17.), (0., -3.), (1., -2.)]); rng = np.random.default_rng(q); uv = np.concatenate([hand, ball]) + rng.normal(0, .5, (n + 5, 2)); clock = X.Times(3000 + np.arange(n + 5) * f60, 0, 0)
+        run = {i: (*uv[i], 6.4, .8, .4, 0., 0., 0) for i in range(n + 5)}; got += any(f['F'] is not None and f['ok'] and sum(k >= 5 for k in f['ks']) >= 6 and sum(k < 3 for k in f['ks']) == 0 for f in X.flights_of(LOW, clock, run))
+    check(got >= 10, f'a bounce that must not be lost: the ball falls out of a far hand, and the places on the hand are cut off ({got} of 12)')
+    # a hit far away: one single flight through both sides can run off to the camera, with a small chi-square. That explains nothing
+    low = []
+    for P0, V0, V1, T, n in (((4.22, 14.13, .32), (-.77, 10.7, 3.4), (1.57, -10.64, 4.88), .19, 38), ((7.21, 12.75, .69), (.75, 6.82, 1.4), (-1.11, -13.33, 3.09), .382, 41), ((8.06, 12.27, .29), (-.94, 9.7, 2.63), (-2.49, -5.52, 4.1), .248, 43), ((2.8, 13.21, .36), (-.95, 7.81, 1.76), (.17, -5.67, 3.76), .347, 43), ((4.16, 12.81, .44), (-1.19, 6.39, 1.17), (-2.38, -9.35, 2.36), .215, 33), ((6.24, 14.72, .4), (1.45, 8.59, 2.64), (-1.09, -10.21, 4.63), .196, 36)):
+        tr, _ = fly(P0, V0, n, f60, [(T, lambda P, V: V1)])
+        for q in range(6): c = next((c for c in tell(LOW, tr, f60, px=.5, seed=q)[0] if abs(c['t'] - 3000 - T) < .04), None); low += [] if c and c['kind'] == 'racket' and c['conf'] > .9 else [(T, q, c and (c['kind'], c['conf'], c['gain']))]
+    check(len(low) <= 6, f'a bounce that must not be lost: the hit after it is told too, also when a fit runs off ({36 - len(low)} of 36) {low[:3]}')
+
 if not only or only in 'all the way before the tape':
     # the same for every frame in which the ball stands before the tape: a pull that long looks like a change of speed far over its error
     bad = []; tape = LOW.project((5., 10., .87))[1]

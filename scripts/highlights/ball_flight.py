@@ -359,7 +359,8 @@ def bend(cam, A, B, t, pulled=None):
     q = [np.concatenate([getattr(A, k), getattr(B, k)]) for k in ('t', 'uvs', 'D')]; one = []; d = (B.at(t)[1] - A.at(t)[1])[0]; S = A.cov_at(t)[0, 3:, 3:] + B.cov_at(t)[0, 3:, 3:]
     for size in (SIZE_SD, .5, 3.):                                       # without the size a fit can run away into the camera: that is no flight, then the fit with more of the size counts
         J = Flight(cam, *q, size=size)
-        if size == SIZE_SD or J.depth(J.t).min() > .6: one.append(misfit(J))
+        if size == SIZE_SD or J.depth(J.t).min() > .6: one.append((J.rms, misfit(J)))
+    one = [m for rms, m in one if rms < 3 * min(one)[0] + 3]              # a fit that ran off misses the places by hundreds of px and has a small chi-square all the same (far places have next to no weight): it explains nothing
     if pulled is not None:
         m = pulled(cam, q[1], q[2])
         for by in np.linspace(-.5, .5, 11): J = Flight(cam, q[0], q[1] + (m * by * q[2])[:, None] * (0., 1.), q[2]); one.append(misfit(J))
