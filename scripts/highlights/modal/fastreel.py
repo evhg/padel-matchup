@@ -14,7 +14,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "music": "bounce"?,                                 the track when the player wrote no choices.json
    "place": "<camera place>"?, "court": {court.json}?, "venue": ""?, "grade": "glass"?,     the court lines: court_of
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
-   "ask_names": true?}                                 stop and ask the players when a name is not sure (see "Names")
+   "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
+   "plan": "points"?}                                  a whole film: the rallies come from the point finder (see "Plan")
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -24,6 +25,12 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   the finished reel carries "noScore": "<code>". Every reel, fast and whole, also says what it could not do, as codes
   (missing.py): reel.json and the post of the finished reel carry "missing": ["<code>", ...], and the match page shows
   each code as a row of "What this reel could not do": the thing, the reason and a tip for the next film.
+
+  Plan (24 December 2026). With "plan": "points" the rallies of a whole film come from point_finder.py, which reads the
+  picture and the sound, not from the sound alone. It needs the exact court, so the step "clips" waits for that. The reel
+  gets the 8 best rallies (POINT_CLIPS) in the order of the film. No exact court, a "strange" film, no sure rally, or an
+  error of the finder: the job uses the sound plan as before, and "plan" in its result and in reel.json says why. Without
+  the switch nothing changes: the point finder is not accepted for production yet.
 
   An upload may hold more than one match of the same four players (24 November 2026: two matches, other pairs). The
   job finds the match of each clip from its near pair. "sex" is optional: with it the man/woman split is evidence.
@@ -407,6 +414,17 @@ def film_sound(video):
     return plan
 
 
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=3600)
+def film_points(video, court, M):
+    """Every point of a whole film (point_finder.py) with the exact court: what it writes, and its seconds. What the pictures show is kept in
+    match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court."""
+    vol.reload(); write_json(court, '/tmp/points-court.json')
+    t, log = sh(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
+                 '--threads', os.environ.get('POINT_THREADS', '4'), '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')])
+    print(log.strip()[-600:], flush=True); vol.commit()
+    return dict(json.load(open(f'{M}/point-finder.json')), seconds=t)
+
+
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=12288, timeout=1800, max_containers=16)
 def film_stretch(job):
     """One stretch of a whole film, decoded from the camera file: a 4K piece, a 1080p piece, its sound (film_clips.py)."""
@@ -761,9 +779,48 @@ def make(req):
         raise
 
 
-def whole_film(P, W, M, R, req=None):
+POINT_CLIPS, POINT_SECONDS = 8, 200.0      # the reel's rallies from the point finder: as many as refine_fastreel_points keeps, and no longer
+POINT_END = 3.0                            # s: the finder's end is "the players stop", this long after the ball is dead (median of the ends checked in 4K)
+
+
+def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
+    """The film's plan from the output of point_finder.py: its best rallies (score: length times sureness), at most `clips` and `seconds`, in the
+    order of the film. Each stretch goes from 2 s before the serve to 2.5 s after the found end, and never into the point beside it (the finder's
+    "clip" sees to that) or over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. Pure."""
+    kept, total = [], 0.0
+    for r in sorted(found.get('reel') or [], key=lambda r: -r['score']):
+        a, b = float(r['clip'][0]), min(float(r['clip'][1]), float(r['end_t']) + 2.5)
+        if len(kept) >= clips: break
+        if kept and total + b - a > seconds: continue
+        kept.append((a, b, float(r['serve_t']), float(r['end_t']) - POINT_END, r['confidence'])); total += b - a
+    kept.sort(); S = [[a, min(b, kept[i + 1][0]) if i + 1 < len(kept) else b] for i, (a, b, *_) in enumerate(kept)]
+    return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': [[round(a, 2), round(b, 2)] for a, b in S],
+            'serves': [[round(s, 2), round(d, 2)] for _, _, s, d, _ in kept], 'sure': [c for *_, c in kept]}
+
+
+def points_plan(video, M, exact):
+    """(the plan of the point finder, None), or (None, why the job uses the sound plan). It never stops the job."""
+    try:
+        if os.path.exists(f'{M}/court.json'): court = json.load(open(f'{M}/court.json'))
+        else: court = ((exact() if exact else None) or {}).get('court') or {}
+        if court.get('accuracy') != 'exact': return None, 'no_exact_court'
+        found = film_points.remote(video, court, M); vol.reload()
+        if found.get('strange_film'): return None, f"strange_film: {found['strange_film']}"
+        plan = stretches_of_points(found)
+        return (dict(plan, points_s=found.get('seconds')), None) if plan['stretches'] else (None, 'no_sure_rally')
+    except Exception as e: return None, f'failed: {type(e).__name__}: {str(e)[-300:]}'
+
+
+def clip_points(plan, stretches, film):
+    """match/plan-points.json for fast_points.py: the serve and the dead ball of each clip on the clock of the clean file. Pure."""
+    return {f'c{n}': {'serve_t': round(a + s - f, 2), 'dead_t': round(a + d - f, 2), 'sure': c}
+            for n, ((s, d), c, (a, _), (f, _)) in enumerate(zip(plan['serves'], plan['sure'], stretches, film))}
+
+
+def whole_film(P, W, M, R, req=None, exact=None):
     """The step "clips" for a whole film: scored stretches when `prefer_scored_clips` + solved score files exist
-    (eliminating warm-up and guaranteeing 100% live running score boxes), explicit `req['stretches']`, or `film_sound`."""
+    (eliminating warm-up and guaranteeing 100% live running score boxes), explicit `req['stretches']`, the point finder's
+    rallies ("plan": "points"; `exact` gives the report of court_exact), or `film_sound`."""
     import sys; sys.path.insert(0, '/root/hl'); import film_clips, score_bridge
     a = time.time(); fp = f'{M}/film-plan.json'
     plan = json.load(open(fp)) if os.path.exists(fp) else None
@@ -777,7 +834,11 @@ def whole_film(P, W, M, R, req=None):
         st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 6))
         if st_scored:
             plan = {'plan': 'scored', 'rallies': max(len(eng_d.get('points') or []), len(sc_d.get('points') or [])), 'stretches': st_scored}
-    if not plan or plan.get('plan') not in ('longest', 'scored', 'request'):
+    asked = req.get('plan') == 'points' and (plan or {}).get('plan') not in ('scored', 'request')
+    if asked and (plan or {}).get('plan') != 'points':
+        R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact)
+        if not plan: print('point finder not used, the sound plan instead:', why, flush=True); plan = dict(film_sound.remote(P['video']), points_why=why)
+    if not plan or plan.get('plan') not in ('longest', 'scored', 'request', *(['points'] if asked else [])):
         plan = film_sound.remote(P['video'])      # an older plan was the phone's
     json.dump(plan, open(fp, 'w')); vol.commit()
     try: S = film_clips.checked(plan['stretches'])
@@ -787,8 +848,10 @@ def whole_film(P, W, M, R, req=None):
     info = probe(P['video']); sound = round(time.time() - a)
     parts = sorted(film_stretch.map([(P['video'], i, s, e, info, W) for i, (s, e) in enumerate(S)]), key=lambda p: p['i'])
     j = film_join.remote(W, S, info, parts)
-    vol.reload()
-    return {'plan': plan.get('plan'), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
+    vol.reload(); pp = f'{M}/plan-points.json'
+    if plan.get('plan') == 'points': write_json(clip_points(plan, json.load(open(f'{M}/stretches.json'))['stretches'], j['film']), pp)
+    elif os.path.exists(pp): os.remove(pp)      # of an earlier run
+    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure') if k in plan}, 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
 # How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 8 to
@@ -834,6 +897,18 @@ def not_exact_here(court, why):
     own = ('drift', 'pieces', 'cameras', 'camera_4k', 'usable_s', 'no_camera_s', 'err_floor_at', 'accuracy_cm', 'accuracy_at', 'uncertainty',
            'drift_ref_s', 'support')
     return court_file.coarse({k: v for k, v in court.items() if k not in own}, why)
+
+
+def once(call):
+    """`call` with its answer, or its error, kept: the point finder and `court_of` both ask for the exact court."""
+    kept = []
+    def ask():
+        if not kept:
+            try: kept.append((call(), None))
+            except Exception as e: kept.append((None, e))
+        if kept[0][1]: raise kept[0][1]
+        return kept[0][0]
+    return ask
 
 
 def court_of(req, M, exact=None):
@@ -885,6 +960,14 @@ def court_of(req, M, exact=None):
     return out
 
 
+def plan_used(req, M):
+    """What became of "plan": "points": {"asked", "used", "why" (only when the sound plan took its place)}, or None when nobody asked."""
+    if req.get('plan') != 'points': return None
+    try: p = json.load(open(f'{M}/film-plan.json'))
+    except (OSError, ValueError): p = {}
+    return {'asked': 'points', 'used': p.get('plan'), **({'why': p['points_why']} if p.get('points_why') else {})}
+
+
 def run_make(req):
     """The whole fast reel. Each step skips what is already on the store, so `resume` goes on where it stopped."""
     t0 = time.time(); vol.reload(); P = paths(req); W = P['W']; M = f'{W}/match'; os.makedirs(M, exist_ok=True)
@@ -905,11 +988,12 @@ def run_make(req):
 
     # the exact court of a whole film starts now, beside the step "clips": only `court_of` waits for it
     exact = court_exact.spawn(P['video']) if whole and not req.get('court') and not os.path.exists(f'{M}/court-source.json') else None
+    exact_rep = once(lambda: exact_answer(exact)) if exact else None
 
     # 1. clips
     a = time.time()
     if whole and not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
-        clock['film'] = whole_film(P, W, M, R, req=req)
+        clock['film'] = whole_film(P, W, M, R, req=req, exact=exact_rep)
     elif not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
         info = probe(P['video']); c = cuts.remote(P['video']); fps = c['fps']
         drop = c['flashes']; n = c['frames']; joins = c['joins']
@@ -932,7 +1016,7 @@ def run_make(req):
         vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
     # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place
-    clock['court'] = court_of(req, M, exact and (lambda: exact_answer(exact))); vol.commit(); print('court', clock['court'], flush=True)
+    clock['court'] = court_of(req, M, exact_rep); vol.commit(); print('court', clock['court'], flush=True)
 
     # 2. players
     a = time.time(); ans = P['answer'] if os.path.exists(P['answer']) else ''
@@ -1069,9 +1153,10 @@ def run_make(req):
     # only .mp4, .jpg and names.json, so this file stays on the store.
     # A whole film's reel says whether it has a score, and why not (honest.py); every reel says what it could not do
     # (missing.py), and the match page says it in the fold "What this reel could not do".
+    used = plan_used(req, M) if whole else None      # "plan": "points" was asked: which plan it was, and why not the point finder's
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}),
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()
@@ -1082,7 +1167,7 @@ def run_make(req):
         with open(f'{W}/clock.json.tmp', 'w') as fh: json.dump({'clock': clock, 'reel': d}, fh, indent=1)
         os.replace(f'{W}/clock.json.tmp', f'{W}/clock.json')
         vol.commit()
-    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock}
+    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock, **({'plan': used} if used else {})}
 
 
 @app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=3600)

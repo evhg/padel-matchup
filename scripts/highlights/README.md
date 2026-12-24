@@ -684,7 +684,7 @@ with no labels. Make new counts before a rule trusts these numbers on another fi
 The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
 It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
 
-**It is not in the reel job yet.** It was taught on one film (IMG_7826). On a second film with another phone place (IMG_7788: 2.19 m high, 9.5 degrees down) 7 of its 8 best
+**It is in the reel job behind a switch, and the switch is off.** `"plan": "points"` in the start request turns it on (below). It was taught on one film (IMG_7826). On a second film with another phone place (IMG_7788: 2.19 m high, 9.5 degrees down) 7 of its 8 best
 rallies are one whole rally by eye, and the eighth probably is. Nobody has counted the points that it misses there. Test it on a third film before a customer sees its choice.
 
 **A strange film.** When the usual serve or the usual play of a film has low odds (`guard` in the model file), `strange_film` holds the reason and `reel` is empty.
@@ -697,6 +697,16 @@ The limits come from virtual phones. The guard sees a wrong court file and a det
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
+
+**In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
+
+- The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
+  200 s at most, in the order of the film. A clip opens 2 s before the found serve and ends 2 s after the found end.
+- `match/plan-points.json` gives `fast_points.py` the serve and the dead ball (the found end less 3 s) of each clip. No check of the sound or of the picture drops such a clip.
+- No exact court, a strange film, no sure rally, or an error of the finder: the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the
+  job's result and in `reel.json` says so.
+- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K
+  pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2).
 
 **Measured on IMG_7826, 942 to 3781 s** (98 labelled points). The model was taught on 942 to 2362 s. Only the right column is film that it was not taught on,
 but its results were seen while the method was made.

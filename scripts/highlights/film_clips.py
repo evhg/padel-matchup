@@ -21,6 +21,9 @@ TONE = {'arib-std-b67': ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv
         'smpte2084': ("zscale=tin=smpte2084:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                       "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")}
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+# The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
+# disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
+CLEAN_W = int(os.environ.get('CLEAN_WIDTH') or 3840)
 
 
 def sh(cmd):
@@ -52,11 +55,17 @@ def checked(stretches):
     return S
 
 
+def clip_scale(info):
+    """How many times 1920x1080 the parts of the reel are drawn: 2 for a 4K film, less when CLEAN_W is smaller. Pure."""
+    s = 2 if info['h'] >= 2000 or info['w'] >= 3000 else 1
+    return s if CLEAN_W >= 1920 * s else CLEAN_W / 1920
+
+
 def clean_stretch(video, i, start, end, info, W):
     """One stretch of the film as a 4K piece and a 1080p piece at half the frame rate, and its sound, in W/parts/."""
     import time
     a = time.time(); n = even_frames(start, end, info['fps'])
-    tone = TONE.get(info['trc'], 'format=yuv420p'); big = 'scale=3840:-2:flags=lanczos,' if info['w'] > 3840 else ''
+    tone = TONE.get(info['trc'], 'format=yuv420p'); big = f'scale={CLEAN_W}:-2:flags=lanczos,' if info['w'] > CLEAN_W else ''
     r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r
     half = (f"select='not(mod(n,2))'," if halve else '') + f'setpts=N/({r2.numerator}/{r2.denominator})/TB'
     graph = f"[0:v]select='lt(n,{n})',setpts=N/({info['rate']})/TB,{big}{tone},split=2[a][b];[b]scale=1920:-2:flags=lanczos,{half}[p]"
@@ -95,7 +104,7 @@ def join(W, stretches, info, parts):
     edges = [0]
     for p in parts: edges.append(edges[-1] + p['frames'])
     json.dump({'stretches': [[round(edges[i] / fps, 3), round(edges[i + 1] / fps, 3)] for i in range(n)], 'joins_raw': edges[1:-1], 'flashes_raw': [], 'fps': fps,
-               'scale': 2 if info['h'] >= 2000 or info['w'] >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
+               'scale': clip_scale(info)}, open(f'{M}/stretches.json', 'w'))
     film = [[round(s, 3), round(s + p['frames'] / fps, 3)] for (s, _), p in zip(stretches, parts)]
     json.dump({'clips': film}, open(f'{W}/film.json', 'w'))
     return {'clean4k': round(d4, 2), 'proxy': round(dp, 2), 'frames3': k, 'film': film}

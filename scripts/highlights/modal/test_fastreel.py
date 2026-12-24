@@ -420,4 +420,77 @@ ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool d
 r = court_run({}, rep)
 ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
 
+# "plan": "points": the rallies of the point finder. The best by score, at most 8 and 200 s, in the order of the film; a stretch never runs over the next.
+def rally(s, e, sure, a=None, b=None): return {'serve_t': s, 'end_t': e, 'clip': [s - 2 if a is None else a, e + 5 if b is None else b], 'confidence': sure, 'score': round((e - s) * sure, 2)}
+
+
+p2 = fastreel.stretches_of_points({'points': [0] * 30, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8), rally(500, 512, 0.7)]})
+ok(p2 == {'plan': 'points', 'rallies': 30, 'stretches': [[98, 117.5], [298, 322.5], [498, 514.5]], 'serves': [[100, 112], [300, 317], [500, 509]], 'sure': [0.8, 0.9, 0.7]}, f'the plan of the points: {p2}')
+many = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 12 + 0.1 * k, 0.9) for k in range(1, 13)]})
+ok(len(many['stretches']) == 8 and many['serves'][0][0] == 500, f'the 8 best: {many}')
+long_ = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 40, 0.9) for k in range(1, 7)] + [rally(900, 912, 0.6)]})
+ok(sum(b - a for a, b in long_['stretches']) <= 200 and long_['serves'][-1][0] == 900, f'200 s at most, and a shorter rally still fits: {long_}')
+beside = fastreel.stretches_of_points({'points': [], 'reel': [rally(100, 114, 0.9, b=114.6), rally(115.5, 130, 0.9, a=114.5)]})
+ok(beside['stretches'] == [[98, 114.5], [114.5, 132.5]], f'the next rally begins at once: no overlap: {beside}')
+ok(fastreel.stretches_of_points({'reel': []})['stretches'] == [], 'no sure rally: no stretch')
+cp = fastreel.clip_points(p2, [[0.0, 19.5], [19.5, 44.0], [44.0, 60.5]], [[98.0, 117.5], [298.0, 322.5], [498.0, 514.5]])
+ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 14.0, 'sure': 0.8}, 'c1': {'serve_t': 21.5, 'dead_t': 38.5, 'sure': 0.9}, 'c2': {'serve_t': 46.0, 'dead_t': 55.0, 'sure': 0.7}}, f'film time to clip time: {cp}')
+
+
+def film_run(req, rep=None, found=None, before=None):
+    """whole_film with made-up steps -> what it did. rep: the report of court_exact (an exception is raised); found: the point finder's output."""
+    did = {'sound': 0, 'finder': [], 'cut': None}
+    def exact():
+        if isinstance(rep, Exception): raise rep
+        return rep
+    def points(video, court, M):
+        did['finder'].append(court)
+        if isinstance(found, Exception): raise found
+        return found
+    def sound(video): did['sound'] += 1; return {'plan': 'longest', 'rallies': 9, 'stretches': [[10, 20]]}
+    def join(W, S, info, parts):
+        did['cut'] = [list(x) for x in S]; at = 0.0; st = []
+        for a, b in S: st.append([at, at + b - a]); at += b - a
+        json.dump({'stretches': st}, open(f'{W}/match/stretches.json', 'w')); return {'clean4k': 1, 'proxy': 1, 'frames3': 1, 'film': did['cut']}
+    new = {'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'film_points': types.SimpleNamespace(remote=points), 'film_sound': types.SimpleNamespace(remote=sound),
+           'film_stretch': types.SimpleNamespace(map=lambda jobs: [{'i': j[1], 'seconds': 1} for j in jobs]), 'film_join': types.SimpleNamespace(remote=join), 'probe': lambda v: {}}
+    keep = {k: getattr(fastreel, k) for k in new}
+    with tempfile.TemporaryDirectory() as td:
+        M = f'{td}/match'; os.makedirs(M)
+        for f, d in (before or {}).items(): json.dump(d, open(f'{M}/{f}', 'w'))
+        for k, v in new.items(): setattr(fastreel, k, v)
+        try: did['out'] = fastreel.whole_film({'video': 'film.mov'}, td, M, fastreel.Report({'dry': True, 'matches': []}, 30), req=req, exact=fastreel.once(exact))
+        finally:
+            for k, v in keep.items(): setattr(fastreel, k, v)
+        did['clips'] = json.load(open(f'{M}/plan-points.json')) if os.path.exists(f'{M}/plan-points.json') else None; did['used'] = fastreel.plan_used(req, M)
+    return did
+
+
+EXACT_REP = {'status': 'ok', 'court': {'accuracy': 'exact'}}; FOUND = {'points': [0] * 5, 'strange_film': None, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8)], 'seconds': 7}
+f = film_run({}, EXACT_REP, FOUND)
+ok(f['sound'] == 1 and not f['finder'] and f['clips'] is None and f['used'] is None and f['out']['plan'] == 'longest', f'without the switch nothing changes: {f}')
+f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
+ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 117.5], [298, 322.5]] and f['clips']['c1']['serve_t'] == 21.5 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
+for why, rep_, found_ in (('no_exact_court', {'status': 'not_sure'}, FOUND), ('no_exact_court', {'court': {'accuracy': 'coarse'}}, FOUND), ('strange_film: odd', EXACT_REP, dict(FOUND, strange_film='odd', reel=[])),
+                          ('no_sure_rally', EXACT_REP, dict(FOUND, reel=[])), ('failed: RuntimeError: broke', EXACT_REP, RuntimeError('broke')), ('failed: TimeoutError: late', TimeoutError('late'), FOUND)):
+    f = film_run({'plan': 'points'}, rep_, found_, before={'plan-points.json': {'c0': {}}})
+    ok(f['sound'] == 1 and f['cut'] == [[10, 20]] and f['clips'] is None and f['used'] == {'asked': 'points', 'used': 'longest', 'why': why} and f['out']['points_why'] == why, f'the sound plan takes over and the result says why: {why}: {f}')
+f = film_run({}, EXACT_REP, FOUND, before={'film-plan.json': dict(p2)})
+ok(f['out']['plan'] == 'longest' and f['clips'] is None, f'a kept plan of the point finder is not used without the switch: {f}')
+f = film_run({'plan': 'points'}, EXACT_REP, RuntimeError('not again'), before={'film-plan.json': dict(p2)})
+ok(f['out']['plan'] == 'points' and not f['finder'] and len(f['clips']) == 3, f'a second run keeps the plan: {f}')
+f = film_run({'plan': 'points', 'stretches': [[1, 9]]}, EXACT_REP, FOUND)
+ok(f['out']['plan'] == 'request' and not f['finder'], f'stretches in the request come first: {f}')
+calls = []; one = fastreel.once(lambda: calls.append(1) or 'x'); ok(one() == 'x' and one() == 'x' and calls == [1], 'the exact court is asked for once')
+bad = fastreel.once(lambda: calls.append(1) or 1 / 0); got = []
+for _ in range(2):
+    try: bad()
+    except ZeroDivisionError: got.append(1)
+ok(got == [1, 1] and len(calls) == 2, 'and its error is kept too: nobody waits twice')
+
+# the width of the clean file: the job's own is 4K and the parts are drawn at 2; a smaller one on the Mac lowers the scale with it
+import film_clips
+ok(film_clips.clip_scale({'w': 3840, 'h': 2160}) == 2 and film_clips.clip_scale({'w': 1920, 'h': 1080}) == 1, 'the scale of a 4K and of a 1080p film')
+film_clips.CLEAN_W = 2880; ok(film_clips.clip_scale({'w': 3840, 'h': 2160}) == 1.5 and film_clips.clip_scale({'w': 1920, 'h': 1080}) == 1, 'a clean file 2880 wide'); film_clips.CLEAN_W = 3840
+
 print(f'ok {checks} checks', file=_out)

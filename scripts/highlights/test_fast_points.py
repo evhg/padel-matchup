@@ -145,4 +145,24 @@ with tempfile.TemporaryDirectory() as _td:
     check(_recs_c5[0][4] is True and _recs_c5[1][4] is True and _recs_c5[2][2] is True, f'AH64 c5 flags wrong: {_recs_c5[:3]}')
     _c5_srv = fp.first_rally_chain_start(_recs_c5, 170.0, 195.0, base_serve=173.0)
     check(abs(_c5_srv - 173.31) <= 0.05, f'AH64 c5 at net_y=574.6 must pick 173.31 (not 175.01): got {_c5_srv}')
+# The point finder's rally ("plan": "points"): its serve and dead ball hold, inside the clip
+check(fp.planned_times({'serve_t': 12.0, 'dead_t': 25.0}, 10.0, 30.0, [(11.0, 9.0), (12.1, 9.0), (24.0, 7.0), (26.0, 9.0)]) == (12.0, 24.25, 25.0, [(12.1, 9.0), (24.0, 7.0)]), 'the plan holds, and the hits are those of the rally')
+check(fp.planned_times({'serve_t': 9.0, 'dead_t': 31.0}, 10.0, 30.0, []) == (10.05, 28.95, 29.7, []), 'never outside the clip')
+# and the whole script, on seven clips with no sound at all: each planned rally stays (the sound, the empty court and the 6 longest drop none); without the plan each is dropped
+import subprocess, sys
+with tempfile.TemporaryDirectory() as _td:
+    _M = f'{_td}/match'; os.makedirs(_M); np.zeros(16000 * 140, np.int16).tofile(f'{_M}/sound16k.raw')
+    json.dump({'clips': [{'a': 20.0 * k, 'b': 20.0 * k + 20, 'match': 1, 'near': [0, 1]} for k in range(7)]}, open(f'{_M}/clips.json', 'w'))
+    json.dump({'names': {str(k): '' for k in range(4)}, 'team': {}}, open(f'{_M}/match-1.json', 'w')); json.dump({'matches': [{}], 'whole': True}, open(f'{_td}/r.json', 'w'))
+    json.dump({'NET_FOOT_Y': 570}, open(f'{_M}/court.json', 'w'))
+    json.dump({f'c{k}': {'serve_t': 20.0 * k + 2, 'dead_t': 20.0 * k + 14, 'sure': 0.9} for k in range(7)}, open(f'{_M}/plan-points.json', 'w'))
+    def _run():
+        q = subprocess.run([sys.executable, fp.__file__, 'none.mp4', f'{_td}/r.json', f'{_td}/p.json'], env={k: v for k, v in dict(os.environ, HL_HOME=_td).items() if k not in ('FILM', 'CHEERS')}, capture_output=True, text=True)
+        check(q.returncode == 0, q.stderr[-600:]); return json.load(open(f'{_td}/p.json'))
+    _p = _run(); check([p['id'] for p in _p['points']] == [f'c{k}' for k in range(7)] and _p['left_out'] == [], _p)
+    _c = _p['points'][1]; check((_c['start_t'], _c['serve_t'], _c['dead_t'], _c['end'], _c['planned'], _c['title']) == (20.05, 22.0, 34.0, 39.0, True, ''), _c)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(fp.__file__))); import score_bridge as _sb
+    _sb.refine_fastreel_points(_p, stretches=[[20.0 * k, 20.0 * k + 20] for k in range(7)], film=[[100.0 * k, 100.0 * k + 20] for k in range(7)])
+    _c = _p['points'][1]; check(len(_p['points']) == 7 and (_c['start_t'], _c['serve_t'], _c['end']) == (20.05, 22.0, 39.0), ('the refine step keeps the lead of 2 s', _c))
+    os.remove(f'{_M}/plan-points.json'); _p = _run(); check(_p['points'] == [] and len(_p['left_out']) == 7, 'without the plan the sound decides, as before')
 print('ok', CHECKS, 'checks')

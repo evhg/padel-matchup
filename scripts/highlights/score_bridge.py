@@ -1830,6 +1830,8 @@ def refine_fastreel_points(
             new_start = round(max(clip_a + 0.05, float(enforced['start_t'])), 2)
             if p.get('ball_verified_serve'):
                 new_start = round(max(new_start, float(enforced['serve_t']) - 1.2), 2)
+            if p.get('planned'):      # the point finder's serve is good to about half a second: keep its longer lead
+                new_start = min(new_start, float(p['start_t']))
             new_end = round(min(clip_b - 0.05, float(enforced['end'])), 2)
             if new_end > float(enforced['serve_t']) + 0.5:
                 p['serve_t'] = enforced['serve_t']
