@@ -1116,7 +1116,325 @@ def test_property_random_rallies():
         check(isinstance(r, dict) and r['reason'] in PR.REASONS and not r['sure'], f'fuzz case failed: {wc} -> {r}')
 
 
-# ================================================================ 5. The 19 hand-typed owner cases
+# ================================================================ 5. Verified-return forgetting, t_stop, the net, long flights
+def rally_list(n, end, conf=0.97, link=0.98, first='A', serve=False):
+    """n hits, each after one bounce, then `end` (contacts with times from the last hit). A stated doubt on every contact."""
+    cs, t, tm = [], 0.0, first
+    y = {'A': (3.0, 4.0), 'B': (17.0, 16.0)}
+    for i in range(n):
+        cs.append(sv(t) if serve and i == 0 else h(t, tm, 5.0, y[tm][0]))
+        tm = PR.other_team(tm)
+        if i < n - 1:
+            cs.append(fl(t + 0.7, 2.5 if serve and i == 0 else 5.0, 14.0 if serve and i == 0 else y[tm][1]))
+            t += 1.4
+    cs += [dict(c, t=t + c['t']) for c in end]
+    for c in cs:
+        c.update(conf=conf, link_p=link)
+    return cs
+
+
+def test_forgetting():
+    into_net = lambda y: [nt(0.4, z=0.4), fl(0.7, 5.0, y)]
+    long_ = {'link_p': 0.98, 'followed_for': 2.0, 'played_on': False}
+
+    def p_b(n, eps=None, **kw):
+        """A hits last (n odd) into the net: B wins."""
+        return ev(mk_point(rally_list(n, into_net(9.0), **kw), **long_), eps=eps)
+
+    # the length of the rally hardly matters once a hit was answered twice; without eps it does, and `missing` says so
+    with_eps = [p_b(n, 0.005)['p_win']['B'] for n in (5, 9, 15, 25)]
+    check(max(with_eps) - min(with_eps) < 1e-3, f'a long rally costs next to nothing: {with_eps}')
+    sure_ = [p_b(n, 0.005, conf=1.0, link=1.0)['p_win']['B'] for n in (5, 9, 15, 25)]
+    check(max(sure_) - min(sure_) < 1e-9, f'and nothing where both answers are certain: {sure_}')
+    without = [p_b(n)['p_win']['B'] for n in (5, 9, 15, 25)]
+    check(all(a > b for a, b in zip(without, without[1:])) and without[-1] < with_eps[-1] - 0.02, f'and without eps it does: {without}')
+    check(any('eps not provided' in m for m in p_b(9)['missing']) and not any('eps' in m for m in p_b(9, 0.005)['missing']), 'missing names eps')
+    check(p_b(9)['p_win'] == PR.evaluate_point(mk_point(rally_list(9, into_net(9.0)), **long_), miss_rate=0.0, eps=None)['p_win'], 'no eps: nothing forgotten')
+    r = PR.evaluate_point(mk_point(rally_list(9, into_net(9.0)), **long_), miss_rate=0.0)
+    check(r['p_win'] == p_b(9)['p_win'] and any('eps not provided' in m for m in r['missing']), 'eps has no default')
+    check(p_b(9, 0.005) == ev(mk_point(rally_list(9, into_net(9.0)), eps=0.005, **long_)), 'eps as an argument or on the point')
+    for bad in ('x', -0.1, 1.5, float('nan')):
+        r = p_b(9, bad)
+        check(r['p_win'] == p_b(9)['p_win'] and any('invalid eps' in m for m in r['missing']), f'eps {bad!r} is not used')
+    # the price is what eps says, once
+    p0, p5 = p_b(15, 0.0, conf=1.0)['ball_p_win']['B'], p_b(15, 0.05, conf=1.0)['ball_p_win']['B']
+    check(approx(p5 - 0.5, (p0 - 0.5) * 0.95, 1e-9), f'the price of eps: {p0} {p5}')
+
+    # the start was answered twice: neither the last hit (nobody answered it) nor the one before it (its answer may be a knock too)
+    g_hits = lambda cs: PR._last_verified_hit(cs, _setup(cs))
+    cs = rally_list(6, into_net(11.0))
+    check(approx(cs[g_hits(cs)]['t'], 1.4 * 3), 'the start is the second hit before the last one')
+    # what makes an answer: the other team, the other side, a time that a rally allows, a hit that may be one
+    for name, i, new in (('the same team', 8, dict(who='B', y=16.0)), ('the wrong side of the net', 8, dict(y=11.5)), ('too late', 10, dict(t=1.4 * 4 + 3.6)),
+                         ('hardly a hit', 10, dict(conf=0.4)), ('nobody answers the answer', 10, dict(kind='floor', who=None)), ('no place', 10, dict(y=None))):
+        q = [dict(c) for c in rally_list(6, [])]
+        q[i].update(new)
+        k = g_hits(q)
+        check(k is None or q[k]['t'] < 1.4 * 3 - 1e-9, f'{name}: hit 4 is not answered twice ({k})')
+    # a flight that ended the point is no answer: straight into the glass, then a hit
+    q = [dict(c) for c in rally_list(6, [])]
+    q[9] = dict(gl(q[9]['t'], 5.0, 20.0), conf=0.97, link_p=0.98)
+    k = g_hits(q)
+    check(k is None or q[k]['t'] < 1.4 * 3 - 1e-9, 'the glass before the floor between the two hits')
+
+    # the serve and the return keep their state
+    for n, start in ((3, None), (4, None), (5, 2.8), (6, 4.2)):
+        cs = rally_list(n, into_net(9.0 if n % 2 else 11.0), serve=True)
+        k = g_hits(cs)
+        check((None if k is None else round(cs[k]['t'], 6)) == start, f'{n} hits with a serve: from {start}, got {k}')
+    doubt = rally_list(4, into_net(11.0), serve=True, conf=1.0, link=1.0)
+    doubt[1]['y'], doubt[1]['sy'] = 16.95, 0.2               # the serve lands on the line
+    m = dict(serve_side='R', serve_number=2, followed_for=2.0, played_on=False, link_p=1.0)
+    check(ev(mk_point(doubt, **m), eps=0.001)['p_win'] == ev(mk_point(doubt, **m))['p_win'], 'the doubt about the serve stays while the third hit was answered once')
+    # no serve in the list: it may begin anywhere, so two answers must come first
+    check(g_hits(rally_list(4, into_net(11.0))) is None and g_hits(rally_list(5, into_net(9.0))) is not None, 'no marked serve')
+
+    # an end that was seen before the answered hit is not forgotten: play that went on makes it less probable, no more
+    seen = rally_list(6, into_net(11.0), conf=0.999, link=0.999)
+    seen.insert(8, dict(fl(5.3, 5.0, 3.0), conf=0.999, link_p=0.999))          # a second bounce before hit 5
+    seen = [dict(c, t=c['t'] + (0.0 if c['t'] < 5.35 else 0.2)) for c in seen]
+    r = ev(mk_point(seen, **long_), eps=0.005)
+    check(not r['sure'] and r['p_win']['A'] < 0.95, f'a second bounce that was seen: {r["p_win"]}')
+
+
+def test_forget_weight():
+    """The forget counts as far as both answers are certain (critique B1, B5: cases 2a to 2e). A gap before hit k makes the
+    list worth nothing without it, so what is won is the weight."""
+    m = dict(server={'team': 'A'}, serve_side='R', serve_number=1, followed_for=2.0, played_on=False, link_p=0.9995)
+
+    def lst(k1=None, k2=None, **kw):
+        cs = rally_list(5, into_9(), serve=True, conf=0.9999, link=0.9995)
+        cs[4].update(kw)                                     # hit 3, the start
+        cs[6].update(k1 or {})
+        cs[8].update(k2 or {})
+        return cs[:2] + [{'t': 0.75, 'kind': 'unseen', 'duration': 0.6}] + cs[2:]
+
+    def won(**kw):
+        cs = lst(**kw)
+        w0, w1 = (abs(ev(mk_point(cs, unseen_lambda=8.0, **m), eps=e)['ball_p_win']['A'] - 0.5) * 2 for e in (None, 0.002))
+        return w0, w1
+
+    base = won()
+    check(base[0] < 0.05 and base[1] > 0.9, f'a gap before hit 3, forgotten for eps: {base}')
+    for name, kw, most in (('answer that is hardly there', dict(k1=dict(conf=0.55)), 0.56), ('second answer hardly there', dict(k2=dict(conf=0.55)), 0.56),
+                           ('answer that may be a floor', dict(k1=dict(kind_probs={'racket': 0.6, 'floor': 0.4})), 0.61),
+                           ('hit k near the net', dict(y=9.9, sy=1.0), 0.6), ('answer near the net', dict(k1=dict(y=10.1, sy=1.0)), 0.6),
+                           ('all three near the net', dict(y=9.9, sy=1.0, k1=dict(y=10.1, sy=1.0), k2=dict(y=9.9, sy=1.0)), 0.25)):
+        w = won(**kw)
+        check(w[1] <= most + 0.05, f'{name}: at most {most} of the doubt is dropped: {w}')
+    a, b = won(k1=dict(conf=0.49))[1], won(k1=dict(conf=0.51))[1]
+    check(won(k1=dict(conf=0.7))[1] > won(k1=dict(conf=0.6))[1] > b and a < 0.1, f'more certain, more dropped: {a} {b}')
+
+    # an end that was seen before hit k reaches the sum: (2a) alone, (2b) with a gap before it, and eps 0
+    dead = [sv(0.0), fl(0.6, 2.5, 14.0), h(1.2, 'B', 2.5, 16.0), fl(1.8, 5.0, 5.0), fl(2.4, 5.0, 3.0), h(3.0, 'A', 5.0, 3.0), fl(3.6, 5.0, 15.0), h(4.2, 'B', 5.0, 16.0),
+            fl(4.8, 5.0, 5.0), h(5.4, 'A', 5.0, 4.0), fl(6.0, 5.0, 15.0), h(6.6, 'B', 5.0, 16.0), nt(7.0, z=0.4), fl(7.3, 5.0, 11.0)]      # two bounces: B won. Then four knocks
+    for early in (0.9995, 0.2):
+        for e in (None, 0.0, 0.002, 0.05):
+            cs = [dict(c, conf=0.999, link_p=0.9995) for c in dead]
+            cs[1]['link_p'] = early
+            r = ev(mk_point(cs, **m), eps=e)
+            check(not r['sure'] and r['p_win']['A'] < (0.8 if e != 0.0 else 0.99), f'an end before four knocks, link_p {early}, eps {e}: {r["p_win"]}')
+    # more doubt before k never makes a call surer
+    for i in (1, 2, 3):                                       # before the serve bounce, before the end that was perhaps seen, after it
+        p = []
+        for early in (0.9995, 0.9, 0.5, 0.2, 0.05):
+            cs = [dict(c, link_p=0.9995) for c in rally_list(7, into_9(), serve=True, conf=1.0)]
+            cs.insert(2, dict(fl(1.36, 2.5, 16.0), conf=0.9, link_p=0.9995))      # most probably a second bounce
+            cs[i]['link_p'] = early
+            p.append(ev(mk_point(cs, **m), eps=0.005)['p_win']['B'])
+        check(p[0] < 0.985 and all(x >= y - 1e-9 for x, y in zip(p, p[1:])), f'more doubt before the hit (contact {i}): {p}')
+    cs = [dict(c) for c in rally_list(7, into_9(), serve=True, conf=1.0, link=1.0)]
+    clean = ev(mk_point(cs, **dict(m, link_p=1.0)), eps=0.0)
+    cs.insert(3, dict(fl(1.38, 5.0, 14.5), conf=0.01, link_p=1.0))
+    r = ev(mk_point(cs, **dict(m, link_p=1.0)), eps=0.0)
+    check(clean['sure'] and not r['sure'] and any('eps 0 says' in x for x in r['missing']), f'eps 0 against an end that was seen: {r["p_win"]} {r["missing"]}')
+
+    # nor does a gap, of any length, or a contact that nobody can read (then all that was known before k is gone, and the end with it)
+    for conf, link in ((1.0, 1.0), (0.999, 0.9995)):
+        for e in (0.0, 1e-7, 0.002, 0.05):
+            p = []
+            for tenths in (*range(0, 201, 5), 600, 4000):
+                cs = [dict(c, conf=conf, link_p=link) for c in dead]
+                cs.insert(1, {'t': 0.3, 'kind': 'unseen', 'duration': tenths / 10})
+                r = ev(mk_point(cs, **dict(m, link_p=link)), eps=e)
+                check(not r['sure'], f'a gap of {tenths / 10} s before an end that was seen, conf {conf}, eps {e}: {r["p_win"]}')
+                p.append(max(r['p_win'].values()))
+            check(all(x >= y - 1e-9 for x, y in zip(p, p[1:])), f'a longer gap raises a call, conf {conf}, eps {e}: {p}')
+    for i, new in ((2, dict(who={'A': 0.0, 'B': 0.0}, who_p=None)), (1, dict(y=None))):
+        cs = [dict(c) for c in dead]
+        cs[i].update(new)
+        r = ev(mk_point(cs, **dict(m, link_p=1.0)), eps=0.002)
+        check(not r['sure'] and r['p_win']['A'] < 0.6, f'contact {i} cannot be read: {r["p_win"]}')
+
+    # (2e) a second serve that nobody marked: the first one was a fault
+    cs = [sv(0.0), fl(0.6, 2.5, 18.0), h(6.0, 'A', 7.5, 1.5), fl(6.6, 2.5, 14.0), h(7.2, 'B', 2.5, 16.0), fl(7.8, 5.0, 5.0), h(8.4, 'A', 5.0, 4.0), fl(9.0, 5.0, 15.0),
+          h(9.6, 'B', 5.0, 16.0), nt(10.0, z=0.4), fl(10.3, 5.0, 11.0)]
+    check(not ev(mk_point([dict(c, conf=0.999, link_p=0.9995) for c in cs], **m), eps=0.002)['sure'], 'a second serve with no mark')
+
+
+def into_9():
+    return [nt(0.4, z=0.4), fl(0.7, 5.0, 9.0)]
+
+
+def _setup(contacts):
+    ends = {'near': 'A', 'far': 'B'}
+    for c in contacts:
+        c['_t'] = c['t']
+    return PR._Setup({}, ends, None, {'A': 'near', 'B': 'far'}, {k: 0.0 for k in PR.NON_UNSEEN_KINDS}, None, False, PR.UNSEEN_LAMBDA,
+                     PR.DEFAULT_FRAME_DT, PR.FOLLOW_TAU, {('before_first_hit', 1): 1.0}, 0.005)
+
+
+def test_t_stop():
+    end = [h(0.0, 'A', 5.0, 4.0), fl(0.7, 5.0, 15.0), fl(1.4, 5.0, 17.0)]
+    knock = [h(2.0, 'B', 5.0, 16.0), fl(2.7, 5.0, 5.0), fl(3.4, 5.0, 3.0)]
+    q = dict(followed_for=2.0)
+    base = ev(mk_point(end, **q))
+    check(base['sure'] and base['winner'] == 'A', f'two bounces: {base}')
+    r = ev(mk_point(end + knock, t_stop=1.7, t_stop_s=0.05, **q))
+    check(r['sure'] and r['winner'] == 'A' and r['p_win']['A'] >= base['p_win']['A'] - 1e-6, f'the knock after play stopped is left out: {r}')
+    # a live hit before t_stop stays; a stop in the middle of the doubt is a mixture of the two
+    live = [h(0.0, 'A', 5.0, 4.0), fl(0.7, 5.0, 15.0), h(1.2, 'B', 5.0, 16.0), fl(1.9, 5.0, 5.0), fl(2.6, 5.0, 3.0)]
+    r = ev(mk_point(live, t_stop=3.0, t_stop_s=0.1, **q))
+    check(r['sure'] and r['winner'] == 'B', f'play went on until 3.0 s: {r}')
+    r = ev(mk_point(live, t_stop=1.2, t_stop_s=0.1, **q))
+    check(not r['sure'] and 0.3 < r['p_win']['B'] < 0.7, f'the stop is as probable before the hit as after it: {r["p_win"]}')
+    # not usable values say so and never make a call sure
+    r = ev(mk_point(end, t_stop=1.7, **q))
+    check(r['p_win'] == base['p_win'] and any('t_stop is not used' in m for m in r['missing']), f'no error of t_stop: as if not given, and it says so: {r}')
+    for bad in (0.0, -0.1, 'x', float('nan')):
+        r = ev(mk_point(end + knock, t_stop=1.7, t_stop_s=bad, **q))
+        check(r['p_win'] == ev(mk_point(end + knock, **q))['p_win'] and any('t_stop is not used' in m for m in r['missing']), f't_stop_s {bad!r}: {r}')
+    r = ev(mk_point(end, t_stop='x', **q))
+    check(any('invalid t_stop' in m for m in r['missing']) or r['sure'], 'not a number: as if not given')
+    # t_stop says that nobody played on: the finder cannot. One bounce, then nothing
+    one = end[:2]
+    r0, r1 = ev(mk_point(one, **q)), ev(mk_point(one, t_stop=2.6, t_stop_s=0.1, **q))
+    check(not r0['sure'] and r1['p_win']['A'] > r0['p_win']['A'] and r1['sure'], f'a ball that nobody returned: {r0["p_win"]} {r1["p_win"]}')
+    # the last hit after one bounce, stated with a doubt: a second bounce may be missing before it, whatever t_stop says
+    for c in live:
+        c.update(conf=0.9999, link_p=0.9999, kind_probs={c['kind']: 0.9999, 'body': 0.0001}, untouched_p=0.9999)
+    for kw in ({}, dict(t_stop=3.0, t_stop_s=0.1)):
+        r = ev(mk_point(live, link_p=0.9999, played_on=False, **q, **kw))
+        check(not r['sure'] and r['winner'] == 'B' and any('second bounce that was not seen' in m for m in r['missing']), f'open, {kw}: {r}')
+    # too early: the lob comes back after it. The contacts after it go on as a rally, or answer a ball that was live
+    lob = [h(0.0, 'A', 5.0, 4.0), fl(1.6, 5.0, 14.0), h(2.8, 'B', 5.0, 16.0), fl(3.5, 5.0, 5.0), fl(4.2, 5.0, 3.0)]
+    longer = lob[:4] + [h(4.2, 'A', 5.0, 4.0), fl(4.9, 5.0, 15.0), fl(5.6, 5.0, 17.0)]
+    for name, cs in (('one more hit', lob), ('a rally', longer)):
+        r = ev(mk_point(cs, t_stop=2.0, t_stop_s=0.05, **q))
+        check(not r['sure'] and max(r['p_win'].values()) < 0.6 and r['missing'], f't_stop before the return of a lob, {name}: {r["p_win"]} {r["missing"]}')
+    # what is kept has a clean end, and what is cut is a rally: only the look at the cut contacts shows that t_stop is too early
+    cut = [h(3.4, 'B', 5.0, 16.0), fl(4.1, 5.0, 5.0), h(4.8, 'A', 5.0, 4.0), fl(5.5, 5.0, 15.0), fl(6.2, 5.0, 17.0)]
+    check(ev(mk_point(end + cut[:2], t_stop=1.7, t_stop_s=0.05, **q))['sure'], 'one knock after the end is no rally')
+    r = ev(mk_point(end + cut, t_stop=1.7, t_stop_s=0.05, **q))
+    check(not r['sure'] and max(r['p_win'].values()) < 0.6 and any('go on as a rally' in m for m in r['missing']), f'a clean end, then a rally across the net: {r["p_win"]}')
+    # a contact with no time: every chance is told once, and nothing is sure
+    for i in range(3):
+        cs = [dict(c) for c in end + knock]
+        cs[i + 3]['t'] = None
+        r = ev(mk_point(cs, t_stop=1.7, t_stop_s=0.05, **q))
+        check(approx(sum(r['reason_probs'].values()), 1.0) and not r['sure'], f'contact {i + 3} has no time: {r["reason_probs"]}')
+        r = ev(mk_point(cs, t_stop=-1.0, t_stop_s=0.05, **q))
+        check(approx(sum(r['reason_probs'].values()), 1.0) and not r['sure'], f'and t_stop lies before all of them: {r["reason_probs"]}')
+
+
+def test_net_side_and_long_flight():
+    # points 13 and 108 of the development film: the first bounce after the net is 0.1 m from the net plane, the later ones are clear
+    q = dict(followed_for=1.5, played_on=False)
+    first = [h(0.0, 'B', 2.0, 4.0), nt(0.77, x=4.5, z=0.6), fl(0.99, 4.5, 9.86, sy=0.12)]
+    more = [fl(1.35, 4.5, 9.45, sy=0.12), fl(1.6, 4.5, 9.13, sy=0.12)]
+    ends = {'near': 'B', 'far': 'A'}
+    a, b = ev(mk_point(first, ends, **q)), ev(mk_point(first + more, ends, **q))
+    check(not a['sure'] and 0.8 < a['p_win']['A'] < 0.95, f'one bounce leaves the side open: {a["p_win"]}')
+    check(b['sure'] and b['winner'] == 'A' and b['reason'] == 'net', f'the later bounces prove it: {b}')
+    for c in more:
+        c['link_p'] = 0.5
+    check(ev(mk_point(first + more, ends, **q))['p_win']['A'] < 0.97, 'but not over a stretch that may hide a hit')
+    far = [fl(1.35, 4.5, 10.5, sy=0.12), fl(1.6, 4.5, 10.9, sy=0.12)]
+    r = ev(mk_point(first + far, ends, **q))
+    check(not r['sure'] and approx(r['p_win']['A'], 0.5) and any('spun back' in m for m in r['missing']), f'later bounces on the other side: it may have spun back: {r["p_win"]}')
+    # (critique S3, 6A) rules 14.1e and 14.1g, no error at all: over the cord, one bounce there, back over the net: the hitter wins
+    cord = [h(0.0, 'A', 5.0, 4.0), nt(0.5, z=0.89), fl(0.8, 5.0, 10.12, sy=0.12), fl(1.3, 5.0, 9.4, sy=0.12), fl(1.7, 5.0, 8.9, sy=0.12)]
+    r = ev(mk_point(cord, **q))
+    check(not r['sure'] and r['p_win']['B'] < 0.6, f'a net cord that spins back: {r["p_win"]}')
+    # (6B) the later bounces count as far as the net contact is real
+    cs = [dict(c) for c in cord]
+    cs[1]['conf'] = 0.05                                     # hardly a net contact: a bounce over there, and a second one that is back
+    g = _setup(cs)
+    PR._side_from_later_bounces(cs, g)
+    check('_near_p' not in cs[2] and ev(mk_point(cord[:1] + cs[1:], **q))['p_win']['B'] < 0.6, 'a first bounce on the other side is never rewritten')
+    p = []
+    for conf in (0.05, 0.5, 0.95):
+        cs = [dict(c) for c in first + [fl(1.35, 4.5, 9.45, sy=0.12), fl(1.6, 4.5, 9.13, sy=0.12)]]
+        cs[1]['conf'] = conf
+        g = _setup(cs)
+        g.team_end, g.ends = {'B': 'near', 'A': 'far'}, ends
+        PR._side_from_later_bounces(cs, g)
+        p.append(cs[2].get('_near_p'))
+    check(p[0] is not None and p[0] < 0.9 and p[0] < p[1] < p[2], f'the side from the later bounces, by the chance of the net contact: {p}')
+    # rules 14.1e and 14.1g again, over the whole width: the first bounce was at `true`, and it is measured at `y`, up to 2.3 of its
+    # errors away. The later bounces may be on either side. At the tape no list may be sure of the wrong team; low on
+    # the net the ball cannot have crossed, so then only the hitter's own side is true. (At 0.8 the height itself says 0.75.) The same with the ends the other way
+    for turn in (False, True):
+        for z in (0.6, 0.8, 0.89):
+            for later in ((9.4, 8.9), (10.6, 11.1)):
+                for step in range(17):
+                    y = 9.6 + 0.05 * step
+                    for true in (9.9, 9.95) if z == 0.6 else (9.8, 9.9, 9.95, 10.05, 10.1, 10.2):
+                        if abs(true - y) > 2.3 * 0.12:
+                            continue
+                        cs = [h(0.0, 'A', 5.0, 4.0), nt(0.5, z=z), fl(0.8, 5.0, y, sy=0.12)] + [fl(t, 5.0, v, sy=0.12) for t, v in zip((1.3, 1.7), later)]
+                        if turn:
+                            cs = [dict(c, y=20.0 - c['y'], **({'who': 'B'} if c['kind'] == 'racket' else {})) for c in cs]
+                        r = ev(mk_point(cs, **q))
+                        win = ('A' if true > 10.0 else 'B') if not turn else ('B' if true > 10.0 else 'A')
+                        check(not (r['sure'] and r['winner'] != win) and (z == 0.8 or r['p_win'][PR.other_team(win)] < 0.99), f'net at {z}, first bounce at {true} measured at {y:.2f}, then {later}, ends turned {turn}: {r["p_win"]}')
+                        if z > 0.8 and abs(y - 10.0) <= 0.12:
+                            check(max(r['p_win'].values()) < 0.6, f'within its error of the net: open {y:.2f} {r["p_win"]}')
+    low = [h(0.0, 'A', 5.0, 4.0), nt(0.5, z=0.6), fl(0.8, 5.0, 9.95, sy=0.12), fl(1.3, 5.0, 9.4, sy=0.12), fl(1.7, 5.0, 8.9, sy=0.12)]
+    r = ev(mk_point(low, **q))
+    check(r['sure'] and r['winner'] == 'B' and r['reason'] == 'net', f'low on the net, the later bounces prove the side: {r["p_win"]}')
+    late = [fl(3.5, 4.5, 9.13, sy=0.12)]
+    check(not ev(mk_point(first + late, ends, **q))['sure'], 'a bounce 2.5 s later is not the same drop')
+    # a serve that clips the net: the side decides between a let and a fault
+    s = [sv(), nt(0.45, z=0.9, sz=0.02), fl(0.8, 2.5, 10.1, sy=0.12)]
+    over = [fl(1.15, 2.5, 10.7, sy=0.12), fl(1.4, 2.5, 11.2, sy=0.12)]
+    r = ev(mk_point(s + over, serve_side='R', serve_number=1, **q))
+    check(not r['sure'] and r['reason'] == 'unknown', f'the first bounce is within its error of the net: {r["reason_probs"]}')
+    s[2]['y'] = 10.3
+    r = ev(mk_point(s + over, serve_side='R', serve_number=1, **q))
+    check(r['reason'] == 'let' and r['reason_probs']['let'] > 0.97, f'a net serve that is over by its first bounce: {r["reason_probs"]}')
+
+    # (S1) a serve too low on the net never reached the receiver; at the tape it did
+    for z, reason in ((0.45, 'serve_fault'), (0.9, 'let')):
+        for n in (1, 2):
+            for kind in (h(0.6, 'B', 2.5, 16.0), dict(bd(0.6, 'B', 2.5, 12.0), who_p=1.0)):
+                r = ev(mk_point([sv(), nt(0.4, z=z), kind], serve_side='R', serve_number=n))
+                check(r['reason'] == reason and (n == 1 or reason == 'let' or r['winner'] == 'B'), f'net at {z} m, serve {n}, {kind["kind"]}: {r["reason_probs"]}')
+
+    # (6C) a body after one bounce: the stretch before it may hide a hit
+    for link, sure in ((1.0, True), (0.5, False), (0.0, False)):
+        r = ev(mk_point([h(0.0, 'A', 5.0, 4.0), fl(0.6, 5.0, 15.0), bd(1.5, 'B', 5.0, 16.0, link_p=link)], **q))
+        check(r['sure'] is sure, f'body after one bounce, link_p {link}: {r["p_win"]}')
+    # (6D) rule 8.5: the receiver hits the serve before it bounces: the server wins. (6E) a ball that leaves the court
+    r = ev(mk_point([sv(), h(0.5, 'B', 2.5, 14.0), fl(1.1, 5.0, 4.0), fl(1.7, 5.0, 2.0)], serve_side='R', serve_number=1, **q))
+    check(r['winner'] == 'A', f'a serve that the receiver volleys: {r["p_win"]}')
+    for allow, via, sure in ((False, 'door', True), (False, 'fence', True), (False, 'back_wall', True), (True, 'door', False), (True, 'fence', False), (True, 'back_wall', True)):
+        r = ev(mk_point([h(0.0, 'A', 5.0, 4.0), fl(0.6, 8.0, 14.0, exited_court=True, exit_via=via)], allow_out_of_court=allow, followed_for=0.5))
+        check(r['winner'] == 'A' and r['sure'] is sure, f'out through {via}, play outside {allow}: {r["p_win"]}')
+
+    # rules 13.1g and 13.1l: over the fence without a bounce, whichever side it comes down on: the hitter loses. A hit of the
+    # other team that nobody saw would turn it, so it is never sure; without link_p on the stretch nothing prices that hit
+    out = [h(0.0, 'A', 8.0, 2.5), fl(2.3, 12.5, 9.0)]
+    r = ev(mk_point(out, **q))
+    check(r['reason'] == 'unknown' and not r['sure'], f'no link_p: open {r}')
+    out[1]['link_p'] = 0.9999
+    r = ev(mk_point(out, **q))
+    check(r['winner'] == 'B' and r['reason'] == 'out' and 0.95 < r['p_win']['B'] < 0.99 and not r['sure'], f'with link_p it leans: {r}')
+    out[1]['link_p'] = 0.3
+    check(ev(mk_point(out, **q))['p_win']['B'] < 0.7, 'as far as link_p says')
+
+
+# ================================================================ 6. The 19 hand-typed owner cases
 def test_19_owner_points():
     path = os.path.join(HERE, 'owner_verdict_cases.json')
     data = json.load(open(path))
@@ -1158,6 +1476,10 @@ if __name__ == '__main__':
     test_review_round2()
     test_line_uncertainty_grid()
     test_gaps()
+    test_forgetting()
+    test_forget_weight()
+    test_t_stop()
+    test_net_side_and_long_flight()
     test_property_random_rallies()
     test_19_owner_points()
     print(f'\nok {CHECKS} checks')
