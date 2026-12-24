@@ -1,0 +1,594 @@
+"""A reel on this computer, from the film alone, with the steps of the reel job.
+
+    python local_reel.py <film> --out <folder> --assets <folder> [--plan points] [--fast] [--cores 10] [--memory 6] [--wrap "<lock command>"]
+
+It runs `run_make` of modal/fastreel.py, the same code as on Modal. Only what Modal gives is made here: the store is a folder in --out, and each step
+runs in a process of its own with its own /tmp. The reel comes in <folder>/reel/. README: "The reel on this computer".
+
+--fast     "reel": "fast": no names, no faces, no score box, and much sooner.
+--plan     points: the point finder chooses the rallies, not the sound.
+--cores    the cores that all steps together may use. --memory: the same for memory, in GB. A step starts only when both are free (COST).
+--wrap     a command put before each read of the film, for example a lock that other jobs use too. One read of the film at a time, always.
+--assets   models/, fonts/, endcard/feedback.png, kicksmash-music-<name>.mp3, cheers/. Or the environment variable REEL_ASSETS.
+--request  a JSON file with the start request of the job (the matches and their players). Without it: one match, Team A against Team B.
+
+A step that fails stops the run, with the name of the step and its log. The same command again goes on where the run stopped.
+
+The overlap (`Ahead`): the clock of the clips is known before they are cut (film_clips.even_frames). So each clip gets its ball, its tracks and its
+drawing as soon as it is cut, in a work folder of its own that ends with that clip, while the next one is cut. `run_make` then finds them done. A part drawn
+ahead is taken only when its plan is the same as in the job's own plan; else it is drawn again.
+
+times.jsonl: one line for each step ("step", "clip", "start", "end", "seconds", "lock_wait_s", "core_wait_s", "cores", "cores_used", "gb", "reads"), and one
+for each command inside a step ("part", "of"). For the court also what its own Python did ("part": "python")."""
+import json, os, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LAST = 0.1      # a part of a command or of the Python work shorter than this gets no line
+
+
+def now(t): return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(t)) + f'{t % 1:.3f}'[1:]
+
+
+def note(path, line):
+    """One line in times.jsonl. One write: lines of two processes never mix."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try: os.write(fd, (json.dumps(line) + '\n').encode())
+    finally: os.close(fd)
+
+
+def span(a, b, ru=None):
+    """What a line says of a piece of work from a to b; ru: the resources of its process and the ones it waited for."""
+    s = b - a; cpu = ru and ru.ru_utime + ru.ru_stime
+    return {'start': now(a), 'end': now(b), 'seconds': round(s, 1), **({'cores_used': round(cpu / max(s, 0.01), 1), 'gb': round(ru.ru_maxrss / (2 ** 30 if sys.platform == 'darwin' else 2 ** 20), 2)} if ru else {})}
+
+
+def short(cmd):
+    """A command in a few words: the program, the script, and for ffmpeg where it reads and what it writes. Pure."""
+    c = [str(x) for x in cmd]; name = os.path.basename(c[0])
+    if name.startswith('ff'):
+        at = [f'{k} {c[i + 1]}' for k in ('-ss', '-t') for i in [c.index(k) if k in c else -1] if 0 <= i < len(c) - 1]
+        return ' '.join([name, *at, '->', os.path.basename(c[-1])])
+    return ' '.join([name, *[os.path.basename(x) for x in c[1:4] if not x.startswith('-')]])
+
+
+# ---------------------------------------------------------------- the tools: ffmpeg and ffprobe of every step (python local_reel.py --tool <name> ...)
+
+def tool_args(name, args, env):
+    """The real command of a call: few threads for the filters, the reader and each x264. "-threads 0" is every core on Modal. Pure."""
+    out, last = [], None
+    for x in args:
+        if last == '-threads' and x == '0': x = env.get('REEL_READ', '2')
+        out.append(x); last = x
+        if x == 'libx264': out += ['-threads', env.get('REEL_X264', '2')]
+    n = env.get('REEL_READ', '2')
+    lead = ['-filter_threads', n, '-filter_complex_threads', n] + ([] if '-threads' in out[:out.index('-i') if '-i' in out else 0] else ['-threads', n])
+    return [os.path.join(env['REEL_FF'], name), *(lead if name == 'ffmpeg' else []), *out]
+
+
+def reads_film(args, film): return any(x.startswith('/') and os.path.realpath(x) == film for x in args)
+
+
+def tool(name, args):
+    """ffmpeg and ffprobe run as they are, but a read of the film waits for the lock. name "lock": the command after it runs under the lock (COURT_FF_WRAP)."""
+    env = os.environ
+    cmd = args if name == 'lock' else tool_args(name, args, env)
+    if env.get('REEL_HELD') or (name != 'lock' and not reads_film(args, env.get('REEL_FILM'))): os.execv(cmd[0], cmd)
+    import fcntl, shlex, signal, subprocess
+    asked = time.time(); lock = open(env['REEL_LOCK'], 'w'); fcntl.flock(lock, fcntl.LOCK_EX)
+    got = f"{env['REEL_LOCK']}.{os.getpid()}"
+    p = subprocess.Popen([*shlex.split(env.get('REEL_WRAP', '')), sys.executable, '-ES', os.path.abspath(__file__), '--held', got, *cmd], env=dict(env, REEL_HELD='1'))
+    for s in (signal.SIGTERM, signal.SIGINT): signal.signal(s, lambda *_: p.terminate())
+    _, status, ru = os.wait4(p.pid, 0); end = time.time(); code = os.waitstatus_to_exitcode(status)
+    try: start = float(open(got).read()); os.remove(got)
+    except (OSError, ValueError): start = end      # the lock command failed: the read never began
+    note(env['REEL_TIMES'], {'part': short(cmd), 'of': env.get('REEL_STEP'), 'reads': 'the film', 'lock_wait_s': round(start - asked, 2), **span(start, end, ru)})
+    return code if code >= 0 else 128 - code
+
+
+def held(path, cmd):
+    """Under the lock now: say when, then the command."""
+    with open(path, 'w') as f: f.write(repr(time.time()))
+    os.execv(cmd[0], cmd)
+
+
+# ---------------------------------------------------------------- the job's module, with the folders of this run
+
+def here(src, vol, home, tmp):
+    """The source of a module of the job with its fixed folders in this run. In one pass: a folder of this run can have "/tmp/" in its own name. Pure."""
+    import re
+    to = {"'/work'": repr(home), "f'/work/": f"f'{home}/", '/root/hl/rf-core.js': os.path.join(os.path.dirname(os.path.dirname(HERE)), 'public/lab/rf-core.js'), '/root/hl': HERE, '/tmp/': tmp + '/', '/vol': vol}
+    return re.sub('|'.join(map(re.escape, to)), lambda m: to[m[0]], src)
+
+
+def job_module(root, name, stand_in):
+    """modal/fastreel.py with the store, /work and /tmp of this run. stand_in(function): what `@app.function` gives back."""
+    import types
+    vol, box = f'{root}/vol', f'{root}/box/{name}'; os.makedirs(f'{box}/tmp', exist_ok=True)
+    any_ = type('Any', (), {'__getattr__': lambda s, n: lambda *a, **k: s})()
+    quiet = types.SimpleNamespace(reload=lambda: None, commit=lambda: None)
+    sys.modules['modal'] = types.SimpleNamespace(App=lambda *a, **k: types.SimpleNamespace(function=lambda *a, **k: stand_in, local_entrypoint=lambda *a, **k: (lambda f: f)),
+        Volume=types.SimpleNamespace(from_name=lambda *a, **k: quiet), Secret=types.SimpleNamespace(from_dict=lambda *a, **k: 0, from_name=lambda *a, **k: 0), Image=any_)
+    sys.modules['modal'].Image = types.SimpleNamespace(from_registry=lambda *a, **k: any_, debian_slim=lambda *a, **k: any_)
+    if HERE not in sys.path: sys.path.insert(0, HERE)
+    got = []
+    for mod, path in (('film_clips', f'{HERE}/film_clips.py'), ('fastreel', f'{HERE}/modal/fastreel.py')):
+        m = types.ModuleType(mod); m.__file__ = path; exec(compile(here(open(path).read(), vol, f'{box}/home', f'{box}/tmp'), path, 'exec'), m.__dict__); got.append(m)
+        if mod == 'film_clips': sys.modules[mod] = m
+    return got[1]
+
+
+# ---------------------------------------------------------------- one step, in a process of its own (python local_reel.py --step <spec.json>)
+
+class Direct:
+    """A function of the job inside a step's own process: called here, one after the other."""
+    def __init__(self, f): self.f = f; self.remote = f
+    def __call__(self, *a): return self.f(*a)
+    def map(self, jobs): return [self.f(j) for j in jobs]
+
+
+def trace_commands(times, step):
+    """Each command that this process runs gets a line. A read of the film has one already (`tool`)."""
+    import subprocess
+    P = subprocess.Popen; first = P.__init__; film = os.environ.get('REEL_FILM')
+    def start(self, args, *a, **k): self.began = time.time(); first(self, args, *a, **k)
+    def wait(self, flags):
+        try: pid, status, ru = os.wait4(self.pid, flags)
+        except ChildProcessError: return self.pid, 0
+        end = time.time(); c = self.args if isinstance(self.args, (list, tuple)) else [str(self.args)]; c = [str(x) for x in c]
+        if pid == self.pid and end - self.began >= LAST and not (reads_film(c[1:], film) and (os.path.basename(c[0]) in ('ffmpeg', 'ffprobe', 'film-lock'))):
+            note(times, {'part': short(c), 'of': step, **span(self.began, end, ru)})
+        return pid, status
+    P.__init__, P._try_wait = start, wait
+
+
+def trace_python(times, step, every=1.0):
+    """What the step's own Python does, looked at once a second: the two outermost functions of the engine's files. A line for each stay in one place."""
+    import threading
+    me = threading.main_thread().ident; stop = threading.Event(); at = [None, time.time(), time.process_time()]
+    def place():
+        f = sys._current_frames().get(me); names = []
+        while f:
+            c = f.f_code
+            if c.co_filename.startswith(HERE) and os.path.basename(c.co_filename) not in ('local_reel.py', 'fastreel.py'): names.append(f"{os.path.basename(c.co_filename)[:-3]}.{c.co_name}")
+            f = f.f_back
+        return ' > '.join(names[::-1][:3]) or None
+    def turn(p):
+        t, cpu = time.time(), time.process_time()
+        if at[0] and t - at[1] >= LAST: note(times, {'part': 'python', 'does': at[0], 'of': step, **span(at[1], t), 'cores_used': round((cpu - at[2]) / max(t - at[1], 0.01), 1)})
+        at[:] = [p, t, cpu]
+    def run():
+        while not stop.wait(every):
+            p = place()
+            if p != at[0]: turn(p)
+    th = threading.Thread(target=run, daemon=True); th.start()
+    def end(): stop.set(); th.join(); turn(None)
+    return end
+
+
+def clip_ready(m, n, jobs, parts, report, req, plan, V):
+    """A work folder that ends with clip n, made with the job's own functions: the working copy and the sound of the clips so far, on the clock that the whole reel
+    will have; the court, the clips and the plan of the finder; and the 4K piece of clip n, which render.py finds in index.json. Answers whether the tracks and the
+    drawing can start: the tracks need the court of this film and a file for each person, and a plan from the sound looks at all clips together."""
+    import film_clips; info, W = jobs[0][4], jobs[0][5]; M = f'{V}/match'; S = [[j[2], j[3]] for j in jobs]
+    os.makedirs(f'{V}/parts', exist_ok=True); os.makedirs(M, exist_ok=True)
+    for i in range(n + 1):
+        for name, src in ((f'v4k-{i:02d}.mp4', f'vp-{i:02d}.mp4'), (f'vp-{i:02d}.mp4',) * 2, (f'a-{i:02d}.wav',) * 2):      # the 4K pieces are not joined here: the working copy stands in
+            d = f'{V}/parts/{name}'
+            if not os.path.lexists(d): os.symlink(f'{W}/parts/{src}', d)
+    film = film_clips.join(V, S[:n + 1], info, parts[:n + 1])['film']
+    start = json.load(open(f'{M}/stretches.json'))['stretches'][n][0]; piece = f'{W}/parts/v4k-{n:02d}.mp4'
+    # the piece, and its first second once more: render.py leaves a file that ends less than 0.1 s after the part, and a part can end 0.05 s before its clip
+    with open(f'{V}/piece.txt', 'w') as f: f.write(f"file '{piece}'\nfile '{piece}'\noutpoint 1.0\n")
+    m.sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{V}/piece.txt', '-map', '0:v', '-c', 'copy', f'{V}/piece.mp4'])
+    m.write_json({'piece.mp4': {'start': start}}, f'{V}/index.json')
+    m.write_json(plan, f'{M}/film-plan.json')
+    if not req.get('court') and not (report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'): return {'tracks': False, 'draw': False}
+    m.court_of(req, M, lambda: report); m.points_file(req, V, M, film)
+    if not m.is_fast(req): return {'tracks': False, 'draw': False}
+    m.nobody_known(req, M); m.nobody_in_clips(req, M)
+    return {'tracks': True, 'draw': os.path.exists(f'{M}/plan-points.json')}
+
+
+def clip_plan(m, n, last, scale, V):
+    """The two parts of clip n, planned with the job's own functions. The end of the reel goes with its last clip only (the sound fades there)."""
+    M = f'{V}/match'; env = m.plan_env(V); m.points_of(V, env); P = json.load(open(f'{M}/points.json'))
+    P['points'] = [p for p in P['points'] if p.get('id') == f'c{n}']
+    if not last: P.pop('outro', None)
+    m.write_json(P, f'{M}/points.json')
+    return [list(x) for x in m.parts_of(V, scale, env) if '-point' in os.path.basename(x[1])]
+
+
+OWN = {'clip_ready': clip_ready, 'clip_plan': clip_plan}
+
+
+def step(spec):
+    """One step in this process. Its answer goes to spec["answer"]."""
+    s = json.load(open(spec)); trace_commands(os.environ['REEL_TIMES'], s['id'])
+    m = job_module(s['root'], s['id'], Direct)
+    end = trace_python(os.environ['REEL_TIMES'], s['id']) if s['name'] == 'court_exact' else None
+    r = OWN[s['name']](m, *s['args']) if s['name'] in OWN else getattr(m, s['name']).f(*s['args'])
+    if end: end()
+    with open(s['answer'] + '.tmp', 'w') as f: json.dump(r, f)
+    os.replace(s['answer'] + '.tmp', s['answer'])
+
+
+# ---------------------------------------------------------------- the runner
+
+class StepFailed(BaseException):
+    """A step failed, so the run stops. Not an Exception: the job answers some errors with a second way (the sound plan, the coarse court), and here a step that
+    broke is told, not gone round."""
+
+
+def cost(name, cores):
+    """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
+    width of 2880, one step alone, and rounded up. Pure."""
+    half = max(1, cores // 2)
+    T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
+         'film_stretch': (min(6, max(1, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
+         'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
+         'opening': (2, 1.5, 5, 'the match file'), 'render_part': (1, 1.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
+         'finish_layout': (half, 2.0, 1, 'the parts')}
+    c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder')); return min(c, cores), gb, turn, reads
+
+
+class Budget:
+    """The cores and the memory of the run. `take` waits until both are free. The steps that wait go in the order of their place in the queue; a small one may
+    go before a big one that does not fit yet."""
+    def __init__(self, cores, gb):
+        import threading
+        self.cores, self.gb, self.used, self.used_gb, self.most, self.most_gb = cores, gb, 0, 0.0, 0, 0.0; self.free = threading.Condition(); self.queue = []; self.stop = None
+
+    def fits(self, c, gb): return self.used + c <= self.cores and (self.used_gb + gb <= self.gb + 1e-9 or self.used == 0)      # a step alone always goes
+
+    def take(self, c, gb, turn=5):
+        import itertools
+        self.count = getattr(self, 'count', None) or itertools.count(); a = time.time()
+        with self.free:
+            me = (turn, next(self.count), c, gb); self.queue.append(me); self.queue.sort()
+            try:
+                while True:
+                    if self.stop: raise self.stop
+                    if next((q for q in self.queue if self.fits(q[2], q[3])), None) == me: break
+                    self.free.wait(5)
+            finally: self.queue.remove(me); self.free.notify_all()
+            self.used += c; self.used_gb += gb; self.most = max(self.most, self.used); self.most_gb = max(self.most_gb, self.used_gb)
+        return time.time() - a
+
+    def give(self, c, gb):
+        with self.free: self.used -= c; self.used_gb -= gb; self.free.notify_all()
+
+    def end(self, why):
+        with self.free: self.stop = self.stop or why; self.free.notify_all()
+
+
+class Later:
+    """An answer that comes from a thread. `get` waits without a limit: here a step can wait an hour for the lock of the film, and that is no fault."""
+    def __init__(self, f, *a):
+        import threading
+        self.out = None; self.t = threading.Thread(target=self.run, args=(f, a), daemon=True); self.t.start()
+    def run(self, f, a):
+        try: self.out = (f(*a), None)
+        except BaseException as e: self.out = (None, e)
+    def get(self, timeout=None):
+        self.t.join()
+        if self.out[1]: raise self.out[1]
+        return self.out[0]
+    def cancel(self): pass
+
+
+def key_of(args, files=()):
+    """What an answer that is kept belongs to: the arguments, and the content of the files that the step reads."""
+    import hashlib; h = hashlib.sha1(json.dumps(args, sort_keys=True, default=str).encode())
+    for f in files: h.update(open(f, 'rb').read() if os.path.exists(f) else b'none')
+    return h.hexdigest()
+
+
+def clone(a, b):
+    """A copy with a new time, whole or not there; no disk where the file system can."""
+    import shutil, subprocess
+    os.makedirs(os.path.dirname(b), exist_ok=True)
+    if sys.platform != 'darwin' or subprocess.run(['/bin/cp', '-c', a, b + '.tmp'], capture_output=True).returncode: shutil.copyfile(a, b + '.tmp')
+    os.utime(b + '.tmp'); os.replace(b + '.tmp', b)
+
+
+class Run:
+    """The steps of one run: each in its own process, inside the budget, with a line in times.jsonl."""
+    def __init__(self, root, film, cores, gb, wrap='', ff='', run_id=None):
+        self.root, self.film, self.budget, self.failed, self.live = root, os.path.realpath(film), Budget(cores, gb), None, set(); self.id = run_id or now(time.time())
+        self.times, self.bin = f'{root}/times.jsonl', f'{root}/bin'
+        for d in ('bin', 'answers', 'logs', 'box', 'vol'): os.makedirs(f'{root}/{d}', exist_ok=True)
+        for name in ('ffmpeg', 'ffprobe', 'film-lock'): self.script(name, f'exec {sys.executable} -ES {os.path.abspath(__file__)} --tool {"lock" if name == "film-lock" else name} "$@"')
+        self.script('python', f'exec {sys.executable} "$@"'); self.script('cp', '/bin/cp -c "$@" 2>/dev/null || exec /bin/cp "$@"')      # a copy that takes no disk, where there is one
+        self.env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', PYTHONPATH=f'{HERE}/local_site', PYTHONDONTWRITEBYTECODE='1', REEL_BIN=self.bin, REEL_FF=ff, FFBIN=self.bin,
+                        REEL_FILM=self.film, REEL_LOCK=f'{root}/film.lock', REEL_WRAP=wrap, REEL_TIMES=self.times, COURT_FF_WRAP=f'{self.bin}/film-lock', REELS_HOST='https://reels.invalid', KICKSMASH_URL='https://kicksmash.invalid')
+
+    def script(self, name, line):
+        with open(f'{self.bin}/{name}.tmp', 'w') as f: f.write(f'#!/bin/sh\n{line}\n')
+        os.chmod(f'{self.bin}/{name}.tmp', 0o755); os.replace(f'{self.bin}/{name}.tmp', f'{self.bin}/{name}')
+
+    def step_env(self, ident, cores, writes=1):
+        """The threads of a step. writes: how many files one ffmpeg of it encodes at once; they share the cores."""
+        n = str(cores); each = str(max(1, cores // writes))
+        return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, POINT_THREADS=n, **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
+
+    def fail(self, ident, why, log=None):
+        """The first step that fails names the error. The others stop."""
+        import signal
+        if not self.failed:
+            self.failed = StepFailed(f'step {ident} failed: {why}' + (f'\nits log: {log}' if log else '') + '\nThe same command goes on from here.'); self.budget.end(self.failed)
+            for p in list(self.live):
+                try: os.killpg(p.pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError): pass
+        return self.failed
+
+    def step(self, name, args, clip=None, ident=None, keep=None, taken=None):
+        """The answer of a step of the job. ident: its name in the log. keep: (files it reads, files it makes): the answer of an earlier start is good when it was for the same
+        arguments and the same files, and what it made is there. taken: the cores that the caller holds for it already."""
+        import subprocess
+        ident = ident or name + (f'-{clip}' if clip is not None else ''); ans = f'{self.root}/answers/{ident}.json'; key = keep is not None and key_of([name, args], keep[0])
+        if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):
+            note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, 'kept': True, **span(time.time(), time.time())}); return json.load(open(ans))
+        if self.failed: raise self.failed
+        c, gb, turn, reads = cost(name, self.budget.cores); waited = 0.0
+        if taken is None: waited = self.budget.take(c, gb, turn)
+        try:
+            ready_to_start(); a = time.time(); log = f'{self.root}/logs/{ident}.log'; spec = f'{self.root}/answers/{ident}.spec.json'
+            for f in (ans, ans + '.key'):
+                if os.path.exists(f): os.remove(f)
+            with open(spec, 'w') as f: json.dump({'id': ident, 'name': name, 'args': args, 'root': self.root, 'answer': ans}, f)
+            tmp = f'{self.root}/box/{ident}/tmp'; os.makedirs(tmp, exist_ok=True)
+            with open(log, 'w') as out:
+                p = subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__), '--step', spec], env=dict(self.step_env(ident, taken or c, 2 if name == 'film_stretch' else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            self.live.add(p)
+            if self.failed: self.fail(ident, 'stopped')
+            _, status, ru = os.wait4(p.pid, 0); p.returncode = os.waitstatus_to_exitcode(status); self.live.discard(p); b = time.time()
+            wait_s = round(sum(x.get('lock_wait_s', 0) for x in lines_of(self.times) if x.get('of') == ident and x['start'] >= now(a - 1)), 1)
+            note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, **span(a, b, ru), 'lock_wait_s': wait_s, 'core_wait_s': round(waited, 1), 'cores': taken or c, 'reads': reads, 'ok': p.returncode == 0})
+            if self.failed: raise self.failed
+            if p.returncode or not os.path.exists(ans): raise self.fail(ident, tail(log) or f'exit {p.returncode}', log)
+            clean(tmp)
+            if keep is not None:
+                with open(ans + '.key', 'w') as f: f.write(key)
+            return json.load(open(ans))
+        finally:
+            if taken is None: self.budget.give(c, gb)
+
+    def remember(self, name, args, clip, files, answer):
+        """The answer of a step that was made in another way: the next start finds it as if the step had run."""
+        ans = f'{self.root}/answers/{name}-{clip}.json'
+        for f, t in ((ans, json.dumps(answer)), (ans + '.key', key_of([name, args], files))):
+            with open(f, 'w') as h: h.write(t)
+
+
+def tail(path, n=600):
+    t = open(path, errors='replace').read().strip(); return t[-n:]
+
+
+def clean(folder):
+    """The /tmp of a step that is done. It is of this run only."""
+    import shutil; shutil.rmtree(folder, ignore_errors=True)
+
+
+def lines_of(path):
+    out = []
+    for l in open(path) if os.path.exists(path) else []:
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+
+
+def ready_to_start(least=40, tries=120):
+    """On a Mac: no step starts while less than 40% of the memory is free. After 30 minutes it goes on: the other jobs may never give it back."""
+    import shutil, subprocess
+    if not shutil.which('memory_pressure'): return
+    for _ in range(tries):
+        got = subprocess.run(['memory_pressure'], capture_output=True, text=True).stdout.strip().split()
+        if not got or not got[-1].rstrip('%').isdigit() or int(got[-1].rstrip('%')) >= least: return
+        time.sleep(15)
+
+
+def clip_of(name, job):
+    """The clip and the layout of a job, for the log. Pure."""
+    if name in ('follow', 'ball', 'film_stretch'): return job[1]
+    if name == 'opening': return f"{job[1]}-{'tall' if job[2] else 'wide'}"
+    if name == 'finish_layout': return 'tall' if job[1] else 'wide'
+    if name == 'render_part': return f"{'tall' if job[2] else 'wide'}-{os.path.basename(job[1])[:-5]}"
+    return None
+
+
+class Stand:
+    """What stands in for a Modal function: `remote`, `spawn` and `map` call `one` with the same arguments; without it, the function runs as a step of this run."""
+    def __init__(self, run, f, one=None, all_=None):
+        self.f, self.name = f, getattr(f, '__name__', None); self.remote = one or (lambda *a: run.step(self.name, list(a), clip_of(self.name, a[0]) if a else None)); self.all = all_
+    def __call__(self, *a): return self.f(*a)
+    def spawn(self, *a): return Later(self.remote, *a)
+    def map(self, jobs): return self.all(jobs) if self.all else [x.get() for x in [Later(self.remote, j) for j in jobs]]
+
+
+class Ahead:
+    """The work on each clip as soon as it is cut. What it makes goes to the job's own folder; the job then finds it, or waits for it here."""
+    def __init__(self, run, m, req): self.run, self.m, self.req = run, m, req; self.ball, self.follow, self.draw, self.drawn = {}, {}, {}, {}; self.court = lambda: None
+
+    def folder(self, n): return f'{self.run.root}/clips/{n:02d}'
+
+    def begin(self, n, jobs, parts):
+        """Clip n is cut (parts: the answers of the clips so far)."""
+        W = jobs[0][5]; M = f'{W}/match'; V = self.folder(n); plan = json.load(open(f'{M}/film-plan.json')); R = self.run
+        ready = Later(lambda: R.step('clip_ready', [n, jobs, parts, self.court(), self.req, plan, V], n, keep=([], [f'{V}/proxy.mp4', f'{V}/piece.mp4'])))
+        edge = lambda: json.load(open(f'{V}/match/stretches.json'))['stretches'][n]
+        def one(name, out, job):
+            r = R.step(name, [job], n, keep=([f'{V}/match/court.json'] if name == 'follow' else [], [f'{V}/match/{out}'])); clone(f'{V}/match/{out}', f'{M}/{out}'); return r
+        def ball(): ready.get(); return one('ball', f'ball/c{n}.npz', [V, n, *edge()])
+        def follow(): return one('follow', f'tracks/c{n}.json', [V, n, *edge(), 1]) if ready.get()['tracks'] else None
+        self.ball[n], self.follow[n] = Later(ball), Later(follow)
+        def draw(tall):
+            if not ready.get()['draw']: return None
+            seg = next((x for x in planned.get() if x[2] == tall), None)
+            return seg and (seg, R.step('render_part', [seg], f"{'tall' if tall else 'wide'}-c{n}", ident=f"draw-{n}-{'tall' if tall else 'wide'}", keep=(seen(seg[1]), [seg[1][:-5] + '.mp4'])))
+        def plan_it():
+            if not ready.get()['draw']: return []
+            self.ball[n].get(); self.follow[n].get(); return R.step('clip_plan', [n, n == len(jobs) - 1, json.load(open(f'{V}/match/stretches.json'))['scale'], V], n)
+        planned = Later(plan_it)
+        for tall in (False, True): self.draw[n, tall] = Later(draw, tall)
+
+    def part(self, job):
+        """(the file of this part drawn ahead, the answer of its step), or None: there is none, or its plan is not the plan of the job."""
+        W, seg, tall, _ = job; name = os.path.basename(seg)[:-5].split('-', 1)[-1]
+        if not name.startswith('point'): return None
+        point = json.load(open(f'{W}/match/points.json'))['points'][int(name[5:])]; n = int(str(point.get('id', 'c-1'))[1:]); got = self.draw.get((n, tall)) and self.draw[n, tall].get()
+        return (got[0][1][:-5] + '.mp4', got[1]) if got and same_plan(open(seg).read(), open(got[0][1]).read()) and seen(seg)[1:] and [open(x, 'rb').read() for x in seen(seg)[1:]] == [open(x, 'rb').read() for x in seen(got[0][1])[1:]] else None
+
+
+def same_plan(a, b):
+    """Whether two part files draw the same: the only difference is the folder in front of the track. Pure."""
+    a, b = json.loads(a), json.loads(b)
+    for x in (a, b):
+        if x.get('track'): x['track'] = 'match/' + x['track'].split('/match/')[-1]
+    return a == b
+
+
+def seen(seg):
+    """The files that a part is drawn from: its plan, and the tracks and the ball that it names."""
+    t = json.load(open(seg)).get('track'); return [seg] + ([t, t.replace('/tracks/', '/ball/')[:-5] + '.npz'] if t else [])
+
+
+def hook(run, m, ahead):
+    """The stand-ins that do more than run the step: the clips go on alone, an answer of an earlier start is kept, and no paid reader is asked."""
+    R = run; own = lambda name, one, all_=None: setattr(m, name, Stand(R, getattr(m, name), one, all_))
+    own('court_exact', lambda v: R.step('court_exact', [v], keep=([], []))); start = m.court_exact.spawn
+    def court(v): ahead.court = (x := start(v)).get; return x
+    m.court_exact.spawn = court
+    own('film_points', lambda *a: R.step('film_points', list(a), keep=([], [f'{a[2]}/point-finder.json'])))
+    def cut(jobs):
+        c, gb, turn, _ = cost('film_stretch', R.budget.cores); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
+        R.budget.take(c, gb, turn)      # held for all clips: the reading of the film is the long way, and no other step may push in between two clips
+        try:
+            for i, j in enumerate(jobs):
+                parts.append(R.step('film_stretch', [j], i, keep=([], [f'{W}/parts/{k}' for k in (f'v4k-{i:02d}.mp4', f'vp-{i:02d}.mp4', f'a-{i:02d}.wav')]), taken=c)); ahead.begin(i, jobs, list(parts))
+        finally: R.budget.give(c, gb)
+        return parts
+    own('film_stretch', None, cut)
+    def first(kind, name): return lambda job: (kind.get(job[1]) and kind[job[1]].get()) or R.step(name, [list(job)], job[1])      # done ahead, or on its way; else the step
+    own('follow', first(ahead.follow, 'follow')); own('ball', first(ahead.ball, 'ball'))
+    def part(job):
+        W, seg, tall, _ = job; out = seg[:-5] + '.mp4'; clip = clip_of('render_part', job); got = ahead.part(job); ahead.drawn[clip] = bool(got)
+        if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r); return r
+        return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out]))
+    own('render_part', part)
+    own('read_serve', lambda job: (job[0], {'result': None, 'sheets': 0, 'usage': None, 'cost': 0.0, 'provider': None, 'failures': []}))
+    sh = m.sh
+    def here_too(cmd, env=None, check=True):
+        """A command that the job runs itself, between two steps."""
+        if R.failed: raise R.failed
+        a = time.time()
+        try: r = sh(cmd, env=env, check=check)
+        except Exception as x: raise R.fail(short(cmd), str(x)[-600:]) from None
+        if time.time() - a >= LAST: note(R.times, {'step': 'job', 'clip': None, 'id': short(cmd), 'run': R.id, **span(a, time.time()), 'lock_wait_s': 0, 'core_wait_s': 0, 'cores': 1, 'reads': 'files of the work folder', 'ok': True})
+        return r
+    m.sh = here_too
+
+
+def table(lines):
+    """The steps of a run as text, in the order of their start, and the sums. Pure."""
+    S = sorted((x for x in lines if 'step' in x), key=lambda x: x['start']); head = f"{'step':<34}{'start':>9}{'end':>9}{'seconds':>9}{'lock':>7}{'work':>7}{'cores':>7}{'used':>6}{'GB':>6}  reads"
+    row = lambda x: (f"{x['id'][:33]:<34}{x['start'][11:19]:>9}{x['end'][11:19]:>9}{x['seconds']:>9.0f}{x.get('lock_wait_s') or 0:>7.0f}{x['seconds'] - (x.get('lock_wait_s') or 0):>7.0f}"
+                     f"{x.get('cores', ''):>7}{x.get('cores_used', ''):>6}{x.get('gb', ''):>6}  {'kept from an earlier start' if x.get('kept') else x.get('reads', '')}")
+    return '\n'.join([head, *map(row, S)])
+
+
+def watch(run, every=10):
+    """load.jsonl: the load of the computer, and the cores and the memory of this run, every 10 s."""
+    import shutil, subprocess, threading
+    path = f'{run.root}/load.jsonl'
+    def look():
+        got = subprocess.run(['ps', '-Ao', 'pid=,ppid=,rss=,%cpu='], capture_output=True, text=True).stdout.split('\n'); P = [l.split() for l in got if len(l.split()) == 4]
+        mine = {str(os.getpid())}
+        for _ in range(12): mine |= {p[0] for p in P if p[1] in mine}
+        me = [p for p in P if p[0] in mine]
+        note(path, {'at': now(time.time()), 'run': run.id, 'load': round(os.getloadavg()[0], 1), 'cores': round(sum(float(p[3]) for p in me) / 100, 1), 'gb': round(sum(int(p[2]) for p in me) / 2 ** 20, 2),
+                    'budget': run.budget.used, 'disk_free_gb': round(shutil.disk_usage(run.root).free / 2 ** 30, 1)})
+    def go():
+        while not run.over.wait(every):
+            try: look()
+            except (OSError, ValueError): pass
+            free = shutil.disk_usage(run.root).free / 2 ** 30
+            if free < run.disk: run.fail('disk', f'{free:.1f} GB free, and the run keeps {run.disk} GB free'); return
+    run.over = threading.Event(); threading.Thread(target=go, daemon=True).start()
+
+
+def find_ffmpeg():
+    """The folder of an ffmpeg that has zscale: an HDR film needs it."""
+    import shutil, subprocess
+    for d in (os.environ.get('FFBIN'), os.path.dirname(shutil.which('ffmpeg') or ''), '/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin'):
+        if d and os.path.exists(f'{d}/ffmpeg') and ' zscale ' in subprocess.run([f'{d}/ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True).stdout: return d
+    raise SystemExit('no ffmpeg with zscale: set FFBIN to its folder (macOS: brew install ffmpeg-full)')
+
+
+def request_of(z, root):
+    """The start request of the job for this film."""
+    req = json.load(open(z.request)) if z.request else {'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B',
+        'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}
+    music = [f for f in os.listdir(z.assets) if f.startswith('kicksmash-music-')]
+    req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(os.path.isdir(f'{z.assets}/cheers') and any(f.endswith('.mp3') for f in os.listdir(f'{z.assets}/cheers'))))
+    if not music: req['music'] = 'none'
+    for k, v in (('plan', z.plan), ('reel', 'fast' if z.fast else None)):
+        if v: req[k] = v
+        else: req.pop(k, None)
+    return req
+
+
+def options(argv):
+    import argparse
+    p = argparse.ArgumentParser(prog='local_reel.py', description='A reel on this computer, from the film alone, with the steps of the reel job.')
+    p.add_argument('film'); p.add_argument('--out', required=True, help='the work folder; the reel comes in <out>/reel'); p.add_argument('--assets', default=os.environ.get('REEL_ASSETS'))
+    p.add_argument('--plan', choices=['points']); p.add_argument('--fast', action='store_true'); p.add_argument('--cores', type=int, default=10); p.add_argument('--memory', type=float, default=6.0, help='GB for all steps together')
+    p.add_argument('--wrap', default='', help='a command before each read of the film (a lock)'); p.add_argument('--request'); p.add_argument('--width', type=int, default=2880, help='the width of the clean file')
+    p.add_argument('--disk', type=float, default=10.0, help='the GB of disk that stay free')
+    z = p.parse_args(argv); z.film, z.out = os.path.abspath(z.film), os.path.abspath(z.out)
+    if not os.path.isfile(z.film): p.error(f'no film: {z.film}')
+    if not z.assets or not os.path.isdir(f'{z.assets}/models'): p.error('--assets: a folder with models/ and fonts/ is needed')
+    if z.cores < 1 or z.memory <= 0: p.error('--cores and --memory must be more than 0')
+    if any(c in z.out for c in ' \'"\\{}$`'): p.error('--out: a path without spaces, quotes and {}$')      # it goes into the job's source and into shell lines
+    z.assets = os.path.abspath(z.assets); return z
+
+
+def main(argv):
+    import fcntl, shutil, signal
+    z = options(argv); root = z.out; os.makedirs(f'{root}/vol', exist_ok=True)
+    lock = open(f'{root}/run.lock', 'w')
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: raise SystemExit(f'a run works in {root} now')
+    st = os.stat(z.film); film = {'film': os.path.realpath(z.film), 'bytes': st.st_size, 'changed': int(st.st_mtime), 'width': z.width}; f = f'{root}/film.json'
+    if os.path.exists(f) and json.load(open(f)) != film: raise SystemExit(f'{root} is the work folder of another film or width: {open(f).read()}')
+    with open(f, 'w') as h: json.dump(film, h)
+    os.environ['CLEAN_WIDTH'] = str(z.width); run = Run(root, z.film, z.cores, z.memory, z.wrap, find_ffmpeg()); run.disk = z.disk
+    os.makedirs(f'{root}/vol/assets', exist_ok=True)
+    for a, b in [(z.film, f'{root}/vol/film{os.path.splitext(z.film)[1]}')] + [(f'{z.assets}/{x}', f'{root}/vol/assets/{x}') for x in os.listdir(z.assets)]:
+        if os.path.islink(b): os.remove(b)
+        os.path.lexists(b) or os.symlink(a, b)
+    os.makedirs(f'{root}/vol/assets/cheers', exist_ok=True)      # no crowd sounds is fine, but the plan lists the folder
+    os.environ.update(run.step_env('job', 2)); a = time.time(); watch(run)
+    def stop(*_): raise run.fail('run', 'stopped by a signal')
+    signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+    try:
+        m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
+        note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'plan': z.plan})
+        res = m.run_make(req)
+        for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')
+        m.write_json(res, f'{root}/result.json'); code = 0
+    except StepFailed as e: print(f'\n{e}', file=sys.stderr, flush=True); code = 1
+    finally: run.over.set()
+    mine = [x for x in lines_of(run.times) if x.get('run') == run.id and 'step' in x]; total = time.time() - a
+    wait_s = sum(x.get('lock_wait_s') or 0 for x in mine)
+    note(run.times, {'run': run.id, 'ended': now(time.time()), 'seconds': round(total, 1), 'lock_wait_s': round(wait_s, 1), 'most_cores': run.budget.most, 'most_gb': round(run.budget.most_gb, 1), 'ok': code == 0, 'drawn_ahead': ahead.drawn})
+    print('\n' + table(mine)); print(f'\n{"the reel: " + root + "/reel" if not code else "no reel"}. {total / 60:.1f} minutes, {wait_s / 60:.1f} of them a step waited for the lock of the film. '
+          f'{sum(ahead.drawn.values())} parts drawn ahead, {sum(not v for v in ahead.drawn.values())} after the plan.', flush=True)
+    return code
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if a[:1] == ['--tool']: sys.exit(tool(a[1], a[2:]))
+    if a[:1] == ['--held']: held(a[1], a[2:])
+    if a[:1] == ['--step']: sys.exit(step(a[1]))
+    sys.exit(main(a))
