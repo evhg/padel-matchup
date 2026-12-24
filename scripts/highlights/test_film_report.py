@@ -474,13 +474,11 @@ class Steady(unittest.TestCase):
 class ExactFrames(unittest.TestCase):
     """The reel job (modal/fastreel.py `court_exact`) gives the exact court tool the same frames as this report."""
 
-    landscape = staticmethod(fr.Film.landscape)
-
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='film-report-test-'); self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def film(self, w=3840, h=2160, **k):
-        f = FakeFilm(**k); f.w, f.h, f.trc, f.path = w, h, None, 'film.mov'; f.landscape = lambda: self.landscape(f); return f
+        f = FakeFilm(**k); f.w, f.h, f.trc, f.path = w, h, None, 'film.mov'; return f
 
     def test_the_report_and_the_job_give_the_same_frames(self):
         class Stop(Exception): pass

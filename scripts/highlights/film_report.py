@@ -158,10 +158,6 @@ class Film:
         self.w, self.h = (h, w) if abs(self.rot) % 180 == 90 else (w, h)       # as ffmpeg shows it (autorotate)
         t = vs.get('color_transfer'); self.trc = t if t in ('arib-std-b67', 'smpte2084') else None
 
-    def landscape(self):
-        """The court model and court_find work on a 1920x1080 landscape picture."""
-        return self.h <= self.w and abs(self.w / self.h - 16 / 9) <= 0.02
-
     def size_for(self, width):
         return width, int(round(width * self.h / self.w / 2)) * 2
 
@@ -180,6 +176,11 @@ class Film:
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode or len(r.stdout) < W * H * 3: return None
         return np.frombuffer(r.stdout[:W * H * 3], np.uint8).reshape(H, W, 3).copy()
+
+
+def landscape(film):
+    """The court model and court_find work on a 1920x1080 landscape picture."""
+    return film.h <= film.w and abs(film.w / film.h - 16 / 9) <= 0.02
 
 
 def frame_times(film, t0, t1, every=None, n=None):
@@ -231,7 +232,7 @@ def check_container(film):
     worse = lambda v: max(verdict, v, key=RANK.get)
     # the court model and court_find work on a 1920x1080 landscape picture: anything else is not measured here
     portrait = film.h > film.w
-    if not film.landscape():
+    if not landscape(film):
         verdict = STOP; m['not_landscape_16_9'] = True
         notes.append(f"the picture is {film.w}x{film.h} as shown ({'portrait' if portrait else 'not 16:9'}): the court model needs a 16:9 landscape film")
     if not tail: verdict = STOP; notes.append('the last seconds do not decode: the file may be cut short')
@@ -419,7 +420,7 @@ def exact_frames(path, out_dir):
     tool's usable times change with its frames, so both must give it the same ones. -> (frames, None), or ([], why there is no exact court)"""
     try: film = Film(path)
     except Fatal as e: return [], str(e)
-    if not film.landscape(): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
+    if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
     if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
     steady, times, frames = court_frames(film, out_dir)
     return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
