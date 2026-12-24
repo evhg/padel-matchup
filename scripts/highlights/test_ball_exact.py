@@ -147,12 +147,12 @@ if not only:
     check(c['link_p'] <= B.LINK_TOP and tail and 0 < tail['link_p'] <= B.LINK_TOP, f"the stretch after the last contact has one too: {tail['link_p']}")
     mid = (two[0] + two[1]) / 2
     for name, dv in (('a racket that takes 2 m/s of depth', (0, -2., 0)), ('a graze of 0.25 m/s', (.2, 0, .15))):
-        q, _ = fly((4.2, 11., 1.2), (.8, -5., 1.8), n, f60, [(mid, lambda P, V: V + np.array(dv))]); con, *_ = tell(LOW, q, f60); k = [c for c in con if c['t'] - 3000 > mid - .05]; check(near(con, mid, .06) is not None or k[0]['link_p'] < .998, f"{name} is seen, or not called clean: {[(c['kind'], round(c['t'] - 3000, 2), c['link_p']) for c in con]} (hit at {mid:.2f})")
+        q, _ = fly((4.2, 11., 1.2), (.8, -5., 1.8), n, f60, [(mid, lambda P, V: V + np.array(dv))]); con, *_ = tell(LOW, q, f60); k = [c for c in con if c['t'] - 3000 > mid - .05]; check(near(con, mid, .06) is not None or (k[0]['link_p'] or 0) < .99, f"{name} is seen, or not called clean: {[(c['kind'], round(c['t'] - 3000, 2), c['link_p']) for c in con]} (hit at {mid:.2f})")
     last = clean
     for g in (1, 2, 3, 4, 5, 8, 12):
-        a = int(mid / f60); con, un, _ = tell(LOW, tr, f60, range(a, a + g)); c = near(con, two[1]); s = c['unseen_s']; check(c['link_p'] <= clean + .002 and abs(s - (g + 1) * f60) < .002, f"{g} frames without the ball: longest blind time {s:.3f} s, link_p {c['link_p']}")
+        a = int(mid / f60); con, un, _ = tell(LOW, tr, f60, range(a, a + g)); c = near(con, two[1]); s = c['unseen_s']; check((c['link_p'] or 0) <= clean + .002 and abs(s - (g + 1) * f60) < .002, f"{g} frames without the ball: longest blind time {s:.3f} s, link_p {c['link_p']}")
     for g in (2, 4, 7):
-        a = int(two[1] / f60); con, un, _ = tell(LOW, tr, f60, range(a - g + 1, a + g)); c = near(con, two[1], .08); check(c is None or c['unseen_s'] >= 0 and c['link_p'] <= clean + .002, f"a bounce that is hidden for {2 * g - 1} frames: {c and (c['kind'], c['seen'], c['link_p'])}")
+        a = int(two[1] / f60); con, un, _ = tell(LOW, tr, f60, range(a - g + 1, a + g)); c = near(con, two[1], .08); check(c is None or c['unseen_s'] >= 0 and (c['link_p'] or 0) <= clean + .002, f"a bounce that is hidden for {2 * g - 1} frames: {c and (c['kind'], c['seen'], c['link_p'])}")
     P = lambda s: [(4., 1.), (6., 2.), (3., 18.), (7., 18.)]; con, *_ = tell(LOW, tr, f60, players=P); c = near(con, two[1]); check(c['link_p'] >= clean, f"nobody near the ball: link_p goes up ({clean} -> {c['link_p']})")
     F = B.Flight(LOW, np.arange(30) * f60, np.array([LOW.project(tuple(p)) for p in tr[:30]]), np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr[:30]]) + B.EDGE); r0 = B.hidden(F, 0, 29 * f60)['link_p']; uv = np.array([LOW.project(tuple(p)) for p in tr[:30]]); uv[15:, 0] += np.arange(15) * 3.; F2 = B.Flight(LOW, np.arange(30) * f60, uv, F.D); r1 = B.hidden(F2, 0, 29 * f60)['link_p']; check(r1 < .1 < .9 < r0, f'a flight with a kink in it is not clean: {r1:.4f} against {r0:.4f}')
     q = np.array([LOW.project(tuple(p)) for p in tr[:30]]); D = F.D; a, sd, _ = B.pull(LOW, np.arange(30) * f60, q, D); check(-16 < a < -5, f'a flight falls: {a:.1f} m/s2'); q = np.array([LOW.project((7. - .02 * i, 6., .8)) for i in range(30)]); a, sd, _ = B.pull(LOW, np.arange(30) * f60, q, np.full(30, LOW.f * B.BALL_D / 5.9 + B.EDGE)); check(abs(a) < 3, f'a carried ball does not: {a:.1f} m/s2')
@@ -176,7 +176,7 @@ if not only:
     r = np.array([4., 19.967, .033]); c = one(LOW, r, (1, 10, -6), (.75, -6.5, 4.)); con = None
     m = 22; back = [r.copy()]; v = np.array([1., 10., -6.]); h = f60 / 40
     for _ in range(m * 40 - 20): v = v - h * (B.G - B.DRAG * np.linalg.norm(v) * v); back.append(back[-1] - h * v)
-    ahead, _ = fly(r + np.array([.75, -6.5, 4.]) * f60 / 2, (.75, -6.5, 4.), m, f60); con, *_ = tell(LOW, np.concatenate([np.array(back[::-1])[::40][:m], ahead]), f60); check(sorted(c['kind'] for c in con) == ['floor', 'glass'] and min(c['link_p'] for c in con) <= .5, f"the corner of floor and glass: {[(c['kind'], c['link_p']) for c in con]}")
+    ahead, _ = fly(r + np.array([.75, -6.5, 4.]) * f60 / 2, (.75, -6.5, 4.), m, f60); con, *_ = tell(LOW, np.concatenate([np.array(back[::-1])[::40][:m], ahead]), f60); check([c['kind'] for c in con][:1] == ['floor'] and (len(con) == 2 and con[1]['kind'] == 'glass' and None in [c['link_p'] for c in con] or 'glass far' in con[0].get('maybe', {}) and con[0]['link_p'] < .9), f"the corner of floor and glass: two contacts, or the floor and what the wall may be: {[(c['kind'], c['link_p'], c.get('maybe')) for c in con]}")
 
     # windows: the same flight in two windows is one flight; the frame numbers and times of the second are its own
     n = 80; tr, told = fly((4.2, 11., 1.2), (.8, -5., 1.8), n, f60); clip, uv = clip_of(LOW, [tr], f60, YELLOW); look = X.Look(YELLOW, True); parts = []
@@ -236,6 +236,21 @@ if not only or only in 'long lob and corner':
     r = np.array([4., 19.967, .033]); back = [r.copy()]; v = np.array([.5, 10., -5.]); h = f60 / 40
     for _ in range(40 * 40 - 20): v = v - h * (B.G - B.DRAG * np.linalg.norm(v) * v); back.append(back[-1] - h * v)
     ahead, _ = fly(r + np.array([.4, -6.5, 3.5]) * f60 / 2, (.4, -6.5, 3.5), 30, f60); con, *_ = tell(LOW, np.concatenate([np.array(back[::-1])[::40][:40], ahead]), f60, px=.4); check(con[0]['kind'] == 'floor' and con[0].get('pair') and all('glass far' != a for a, _ in con[0]['hides']), f"the glass of a contact with floor and glass does not hide once more in the stretch before it {con[0].get('hides')}")
+
+if not only or only in 'free flight':
+    say = lambda con: [(c['kind'], round(c['t'] - 3000, 2), c['conf'], c['link_p']) for c in con]
+    tr, told = fly((4.2, 4., 1.5), (.6, 9., 9.), 100, f60); top = float(tr[:, 2].max()); q, _ = fly((4.2, 4., 1.5), (.6, 9., 9.), 100, f60, [(.8, lambda P, V: V + (.7, 1.6, .9))]); con, un, _ = tell(HIGH, q, f60); up = [c for c in con if abs(c['t'] - 3000.8) < .1]
+    check(q[48, 2] > 3.5 and not any(c['conf'] >= .5 for c in up), f'free flight: a bend of 2 m/s {q[48, 2]:.1f} m high is no racket contact {say(up)}')
+    q = np.array(tr); con, *_ = tell(HIGH, q[:90], f60, warp=lambda uv, D: (uv + np.where((np.arange(len(uv)) >= 40)[:, None], (5., 3.), 0.), np.where(np.arange(len(uv)) >= 40, .37 * D, D))); up = [c for c in con if abs(c['t'] - 3000 - 40 * f60) < .1]
+    check(all(c['conf'] < .5 and (c['link_p'] or 0) < .9 for c in up), f'free flight: a size that jumps from 100 to 37 % in one frame, with a small step, is no sure contact {say(up)}')
+    for vz in (1.8, 2.4):
+        tr, told = fly((4., 7., 1.), (.4, 9., vz), 45, f60); k = int(np.argmin(abs(tr[:, 1] - 10))); con, *_ = tell(LOW, tr, f60, warp=lambda uv, D: (uv + np.where(abs(np.arange(len(uv)) - k)[:, None] < 4, (0., 3.5), 0.), D)); up = [c for c in con if abs(c['t'] - 3000 - k * f60) < .15]; check(tr[k, 2] > 1. and not any(c['conf'] >= .5 for c in up), f'free flight: the ball passes over the net, the band behind it pulls its places 3.5 px down for .12 s: nothing was touched {say(up)}')
+    m = [(.7, lambda P, V: (-.5, -13., 4.))]; tr, _ = fly((3., 4., 1.), (1.5, 9., 3.), 75, f60, m); there_ = lambda s: [(4., 10.5), (1., 1.)]; away = lambda s: [(9., 1.), (1., 1.)]; a, b, c = (near(tell(HIGH, tr, f60, players=P)[0], .7) for P in (there_, away, None)); check(a and a['conf'] > .9 and a['reach_from'] == 'height and players' and (b is None or b['conf'] < .5) and c['conf'] > .9 and c['reach_from'] == 'height only' and c['gain'] > 100 and c['dv'] > 5 * c['dv_err'], f"free flight: a racket contact asks for a player's reach: {a and a['conf']} beside a player, {b and b['conf']} with nobody near, {c['conf']} when nobody told")
+
+if not only or only in 'links':
+    given = lambda c: c['link_p'] is not None
+    # a flight that comes before the first contact and does not join on: it may not be dropped in silence
+    a, _ = fly((4., 4., 1.5), (.5, 8., 2.5), 24, f60); b, _ = fly((5.5, 9.5, 2.4), (-1., -3., -1.), 24, f60, [(.2, lambda P, V: (5., 12., 4.))]); con, *_ = tell(LOW, np.concatenate([a, b]), f60); c = near(con, (24 + 12) * f60, .05); check(c is not None and not given(c) and 'no contact was found' in c['link_why'], f"links: two flights before the first contact, nothing found between them: not given, with the reason ({c and (c['link_p'], c.get('link_why'))})")
 
 # (next case)
 

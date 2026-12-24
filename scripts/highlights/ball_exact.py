@@ -915,7 +915,21 @@ SAME = 20.          # chi-square: two flights that fit as one with less than thi
 ERR_T = .10         # of a frame: what the time stamps and the shutter leave open in a contact time
 ERR_K = {'racket': .012, 'glass': .012, 'fence': .012, 'net': .012}        # s: more for what is not a clean bounce (racket: measured on 28 dev contacts, the error of their labels is in it; the others follow it: a guess)
 EXISTS = {'both sides': .97, 'one side': .9, 'inferred': .7}       # chance that a contact is there at all (dev: see the report)
+GAIN0, GAIN_W = 3.33, .15      # log of the gain (B.bend) at which a change of the way is as likely noise as a contact, and how sharp this is (59 true contacts of three films: 35 and more; two flights with nothing between them: 22 and less)
+OFF0, OFF_W = 2.4, .2          # the same for how far the two flights miss each other, in their own errors: two flights that do not meet are not one ball before and after a contact
+CONTACT_MIN = .3    # a contact that is less sure is not told: its moment goes to 'unseen', and the link over it is low
+WEAK_DV = 3.        # m/s: a 'racket' or 'net' that changes the speed by less is mostly a bend that spin, wind, the lens or the net band behind the ball put in a free flight (45 true racket contacts of three films: 4.4 and more) ...
+WEAK = .25, .5      # ... so its conf is multiplied by this: usually, and for a racket when a player is known to be near
+REACH_OK = .3       # a chance of reach from here on does not speak against a racket contact: the depth of its place is known to a metre only
+PAIR_MIN = .9       # floor and wall at once are told as two contacts from this chance on; under it only the floor, with 'maybe': {wall: chance}
 KIND_TOP = .98      # no kind is surer than this: the dev set has too few contacts to say more
+
+
+def exists(seen, P, err, gain=None, off=0., inside=True):
+    """The chance that a contact is there at all: how it was seen, does the way change more than the noise can explain
+    (gain), do the two flights meet (off), and is its place P (error err) and the ball's way inside this court?"""
+    out = float(np.max(np.concatenate([-np.asarray(P)[:2], np.asarray(P)[:2] - (10., 20.)]) / np.hypot(np.tile(np.asarray(err)[:2], 2), B.COURT_SD))); s = lambda x: 1 / (1 + math.exp(-max(-60., min(60., x))))
+    return EXISTS[seen] * (1. if gain is None else s((math.log(max(gain, 1e-3)) - GAIN0) / GAIN_W)) * s((OFF0 - off) / OFF_W) * (.05 if out > 3 or not inside else 1.)
 
 
 def after_floor(F, t):
@@ -953,8 +967,12 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
         for a, b in kinds.items():
             for one in ([a.split()[0]] if '+' not in a else [kind]): group[one] = group.get(one, 0) + b
         s = sum(group.values()); group = {a: b / s * KIND_TOP for a, b in group.items()}; u, v, *_ = lens(cam).xy(np.asarray(P, float))
-        c = dict(t=t0 + float(t), u=float(u), v=float(v), kind=kind, surface=k, kind_p=round(group[kind], 3), kind_probs={a: round(b, 4) for a, b in group.items() if b > 5e-4}, P=[round(float(x), 3) for x in P], err_m=[round(float(x), 3) for x in e], err_t=round(math.hypot(err_t, ERR_T * dt, ERR_K.get(kind, 0)), 5), seen=seen, conf=EXISTS[seen],
+        c = dict(t=t0 + float(t), u=float(u), v=float(v), kind=kind, surface=k, kind_p=round(group[kind], 3), kind_probs={a: round(b, 4) for a, b in group.items() if b > 5e-4}, P=[round(float(x), 3) for x in P], err_m=[round(float(x), 3) for x in e], err_t=round(math.hypot(err_t, ERR_T * dt, ERR_K.get(kind, 0)), 5), seen=seen, conf=round(exists(seen, P, e, more.get('gain'), more.get('off') or 0., all(B.beyond(fl[q]['F'], cam) < OUT_SD for q in sides if q is not None and fl[q]['F'] is not None)) * min((chance(fl[q].get('odds', 9.)) for q in sides if q is not None), default=1.), 3),
                  v_in=[round(float(x), 2) for x in V1], v_out=None if V2 is None else [round(float(x), 2) for x in V2], **more)
+        dv = more.get('dv'); weak = dv is not None and dv < WEAK_DV
+        if kind == 'net' and weak: c['conf'] = round(c['conf'] * WEAK[0], 3)
+        if kind == 'racket':
+            r = B.in_reach(P, e, t, near); c['reach'] = round(r, 3); c['reach_from'] = 'height only' if near is None else 'height and players'; c['conf'] = round(c['conf'] * min(1., r / REACH_OK) * (WEAK[near is not None] if weak else 1), 3)
         c['pos'], c['std'], c['wall_side'] = c['P'], c['err_m'], w if w in B.WALLS else None                 # the names that the point rules use
         if kind == 'racket': c['hit_by'], c['hit_by_p'] = (lambda q: (q[0], round(q[1], 3)))(B.side_of(P, e[1]))
         out.append(c); c['sides'] = sides; c['touch'] = touch or k; return c
@@ -965,9 +983,12 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
             h['ks'] = sorted(h['p'])
             if h['F'].n < len(h['ks']): h['F'] = Flight(cam, *spots_of(clip, h['p']))                  # the contact looks at F_MAX to each side only; the flight stays whole
         e = B.bend(cam, r['A'], r['B'], r['t']); e = dict(off=round(r['off'], 2), gain=round(e['gain'], 1), dv=round(e['dv'], 2), dv_err=round(e['dv_err'], 2))
-        if r['name'].startswith('floor+'):                        # two contacts, told as two; which came first is not known
+        if r['name'].startswith('floor+') and K[r['name']] < PAIR_MIN: tell(cam, r['t'], max(r['err_t'], .02), r['P'], r['cov'] + np.eye(3) * .02, K, seen, r['V1'], r['V2'], 'floor', (q, q + 1), r['name'], maybe={r['name'][6:]: round(K[r['name']], 3)}, **e)
+        elif r['name'].startswith('floor+'):                      # two contacts, told as two; which came first is not known
             for one in ('floor', r['name'][6:]): tell(cam, r['t'], max(r['err_t'], .02), r['P'], r['cov'] + np.eye(3) * .02, K, seen, r['V1'], r['V2'], one, (q, q + 1), r['name'], pair=True, **e)
-        else: tell(cam, r['t'], r['err_t'], r['P'], r['cov'], K, seen, r['V1'], r['V2'], r['name'], (q, q + 1), **e)
+        else:
+            wall = max((k for k in K if k.startswith('floor+')), key=K.get, default=None) if r['name'] == 'floor' else None        # did a wall touch it at the same moment? Said, when the numbers leave it open
+            tell(cam, r['t'], r['err_t'], r['P'], r['cov'], K, seen, r['V1'], r['V2'], r['name'], (q, q + 1), **(dict(maybe={wall[6:]: round(K[wall], 3)}) if wall and K[wall] > .02 else {}), **e)
     for f in fl:
         if f['F'] is None and len(f['p']) >= 3: f['F'] = Flight(eye(f), *spots_of(clip, f['p']))
     short = []                                              # one or two places between two flights do not show a way of their own: the flights around them tell the contact
@@ -991,29 +1012,38 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
                 continue
         h = after_floor(A, T[k0]); lost.append((k0, k1))
         if h and h[0] < T[k1] and h[0] - T[k0] < .2: V = A.at(h[0])[1][0]; p, C = on_surface(eye(f), A, h[0], 2, BALL_D / 2, h[1]); tell(eye(f), h[0], math.hypot(h[1], .003), p, C, {'floor': .8, 'racket': .2}, 'inferred', V, None, 'floor', (q, None))
-    out.sort(key=lambda c: c['t']); keep = []
+    passed = {c['sides'][0]: 1 - c['conf'] for c in out if c['conf'] < CONTACT_MIN and c['sides'][1] is not None and (c.get('off') or 0.) < OFF0 and c.get('reach', 1.) < .05}          # the two flights meet where no racket can be: the ball went on, and this is the chance of it
+    for c in out:
+        if c['conf'] < CONTACT_MIN: k = int(np.searchsorted(T, c['t'] - t0)); lost.append((max(0, k - 1), min(clip.n - 1, k + 1)))
+    out = sorted((c for c in out if c['conf'] >= CONTACT_MIN), key=lambda c: c['t']); keep = []
     for c in out:                                               # one contact is told once
         if keep and c['t'] - keep[-1]['t'] < .042 and not (c.get('pair') and keep[-1].get('pair') and c['kind'] != keep[-1]['kind']):
             if (c['seen'] == 'both sides', c['kind_p']) > (keep[-1]['seen'] == 'both sides', keep[-1]['kind_p']): keep[-1] = c
             continue
         keep.append(c)
     def link(a, c, end):
-        """The chance that nothing hides between contact a (None: the first sight) and contact c (None: the last sight at end)."""
+        """The chance that nothing hides between contact a (None: the first sight) and contact c (None: the last sight at end).
+        link_p None: not known, and link_why says why. A number is always a chance that was worked out."""
         ta = a['t'] - t0 if a else None; tc = c['t'] - t0 if c else end; i = 0 if not a else a['sides'][1] if a['sides'][1] is not None else a['sides'][0] + 1; j = c['sides'][0] if c else len(fl) - 1
-        if a and c and a.get('pair') and c.get('pair') and abs(ta - tc) < .042: return dict(link_p=.5, dv_min=99., unseen_s=0.)      # which of the two came first is not known
+        if a and c and a.get('pair') and c.get('pair') and abs(ta - tc) < .042: return dict(link_p=None, link_why='two contacts at one moment: which came first is not known', dv_min=99., unseen_s=0.)
         if a is None:                                                                    # for the first contact: back to where the ball came in sight
             i = j
             while i > 0 and fl[i]['F'] is not None and fl[i - 1]['F'] is not None and fl[i - 1]['F'].t.max() > fl[i]['F'].t.min() - 1.5 * dt: i -= 1
         own = [f for f in fl[i:j + 1] if f['F'] is not None and (ta is None or f['F'].t.max() > ta) and f['F'].t.min() < tc]
-        if not own: s = tc - (ta or tc); return dict(link_p=round(math.exp(-2. * max(s, dt)), 4) * .5, dv_min=99., unseen_s=round(s, 4))
+        if not own: s = tc - (ta or tc); return dict(link_p=None, link_why='no flight was found between the two', dv_min=99., unseen_s=round(s, 4))
         if ta is None: ta = float(own[0]['F'].t.min())
-        p, dv, un, by = 1., 0., 0., []; i0, i1 = fl.index(own[0]), fl.index(own[-1])
+        p, dv, un, by, why = 1., 0., 0., [], []; i0, i1 = fl.index(own[0]), fl.index(own[-1])
         for q, f in enumerate(own):
             F = f['F']; lo = ta if q == 0 else F.t.min(); hi = tc if q == len(own) - 1 else F.t.max(); bf = fl[i0 - 1]['F'] if q == 0 and a and a['seen'] == 'both sides' and i0 else None; af = fl[i1 + 1]['F'] if q == len(own) - 1 and c and c['seen'] == 'both sides' and i1 + 1 < len(fl) else None
-            r = B.hidden(F, lo, hi, bf, af, (a['touch'] if a and q == 0 else None, c['touch'] if c and q == len(own) - 1 else None), layout, near); p *= r['link_p']; dv = max(dv, r['dv_min']); un = max(un, r['unseen_s']); by.append((r['by'], round(r['link_p'], 4)))
-            if q: p *= .02; un = max(un, F.t.min() - own[q - 1]['F'].t.max())            # two flights with no named contact between them: one hides there
-        if a and a['seen'] == 'inferred': p *= .5                                        # the ball was not seen to leave that floor
-        return dict(link_p=round(p, 5), dv_min=round(dv, 2), unseen_s=round(un, 4), hides=by)
+            r = B.hidden(F, lo, hi, bf, af, (a['touch'] if a and q == 0 else None, c['touch'] if c and q == len(own) - 1 else None), layout, near, (a['conf'] if a else 1., c['conf'] if c else 1.)); p *= r['link_p']; dv = max(dv, r['dv_min']); un = max(un, r['unseen_s']); by.append((r['by'], round(r['link_p'], 4)))
+            if q:
+                un = max(un, F.t.min() - own[q - 1]['F'].t.max()); n = fl.index(own[q - 1])
+                if n in passed: p *= passed[n]
+                else: why.append('two flights that are not one, and no contact was found between them')
+        if a and a['seen'] == 'inferred': why.append('the ball was not seen to leave that floor')
+        for e in (a, c): p *= min(1., e['conf'] / EXISTS[e['seen']]) if e else 1.           # when an end of the stretch may be no contact at all, the stretch is not what it says
+        for e in (a, c): p *= 1 - (max(e['maybe'].values()) / 2 if e and 'maybe' in e else 0)     # the wall beside that floor contact was just before it or just after it
+        return dict(link_p=None if why else round(float(p), 5), **(dict(link_why='; '.join(dict.fromkeys(why))) if why else {}), dv_min=round(float(dv), 2), unseen_s=round(un, 4), hides=by)
     for a, c in zip([None] + keep, keep): c.update(link(a, c, None))
     seen = [k for f in fl for k in f['p']]; tail = None
     if keep and seen and T[max(seen)] > keep[-1]['t'] - t0: end = float(T[max(seen)]); tail = dict(t0=keep[-1]['t'], t1=t0 + end, **link(keep[-1], None, end))

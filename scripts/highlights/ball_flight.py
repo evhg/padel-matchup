@@ -226,6 +226,13 @@ def near_player(P, sd, t, players):
     return low * np.maximum(NEAR_UP * out, .06)
 
 
+def in_reach(P, sd, t, players):
+    """The chance (0..1) that somebody can have a racket at the place P (errors sd) at time t: low enough, and, when the
+    players are known, near enough to one of them."""
+    low = float(cdf((3.2 - P[2]) / max(.1, sd[2])))
+    return low if players is None else low * max([float(cdf((REACH - math.hypot(P[0] - x, P[1] - y)) / math.hypot(REACH_SD, .5 * (sd[0] + sd[1])))) for x, y in players(float(t))] + [0.])
+
+
 def touch(A, B, t0, t1, layout=LAYOUT, players=None):
     """The flights A and B meet between t0 and t1 (seconds): every kind of contact at every time, by its likelihood.
     For each time the two flights give place and speed with their errors; a surface asks: the same place, on the surface,
@@ -334,8 +341,11 @@ def bend(cam, A, B, t):
     gain: how much worse (chi-square) one single flight fits the places of both. The ball's picture size has no say in it:
     a ball that is partly hidden looks smaller and has touched nothing. dv: the change of speed that the two flights give
     (m/s), dv_err: the error of this change along its own direction, so dv / dv_err is its size against the noise."""
-    J = Flight(cam, np.concatenate([A.t, B.t]), np.concatenate([A.uvs, B.uvs]), np.concatenate([A.D, B.D]), size=3.); d = (B.at(t)[1] - A.at(t)[1])[0]; S = A.cov_at(t)[0, 3:, 3:] + B.cov_at(t)[0, 3:, 3:]
-    return dict(gain=max(0., misfit(J) - misfit(A) - misfit(B)), dv=float(np.linalg.norm(d)), dv_err=float(np.linalg.norm(d) / max(1e-6, math.sqrt(d @ np.linalg.solve(S, d)))))
+    q = [np.concatenate([getattr(A, k), getattr(B, k)]) for k in ('t', 'uvs', 'D')]; one = []; d = (B.at(t)[1] - A.at(t)[1])[0]; S = A.cov_at(t)[0, 3:, 3:] + B.cov_at(t)[0, 3:, 3:]
+    for size in (SIZE_SD, .5, 3.):                                       # without the size a fit can run away into the camera: that is no flight, then the fit with more of the size counts
+        J = Flight(cam, *q, size=size)
+        if size == SIZE_SD or J.depth(J.t).min() > .6: one.append(misfit(J))
+    return dict(gain=max(0., min(one) - misfit(A) - misfit(B)), dv=float(np.linalg.norm(d)), dv_err=float(np.linalg.norm(d) / max(1e-6, math.sqrt(d @ np.linalg.solve(S, d)))))
 
 
 def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT, players=None, sure=(1., 1.)):
