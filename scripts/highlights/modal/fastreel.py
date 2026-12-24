@@ -1006,7 +1006,7 @@ def run_make(req):
         flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
         o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
                    else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
-        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc)
+        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req)
         print('v8_refine', clock['v8_refine'], flush=True)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')

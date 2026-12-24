@@ -65,8 +65,9 @@ def players(*teams): return [{'id': f'p{k}', 'name': f'P{k}', 'team': t} for k, 
 
 
 def number(p, k=0):
-    """The numbers of a face of person p: pictures of one person are alike, of two people not."""
-    v = np.full(8, .2); v[p] = 1; v[4 + k % 4] += .2; return v / np.linalg.norm(v)
+    """The numbers of a face of person p: pictures of one person are alike, of two people not. Person 4 is between person 0 and person 1: one person with both by SFace, and still nearer to its own faces."""
+    if p == 4: v = number(0, k) + 1.2 * number(1, k); return v / np.linalg.norm(v)
+    v = np.full(8, .05); v[p] = 1; v[4 + k % 4] += .2; return v / np.linalg.norm(v)
 
 
 def find_faces(cmd, **k):
@@ -78,7 +79,7 @@ def find_faces(cmd, **k):
 
 
 def run(answer=None, matches=None, mixed=(), faces=None, before=None, **more):
-    """who.py's main: its files. faces.py needs a model: here there is no face to find, or `faces` says whose face each picture shows ({} : the person's own)."""
+    """who.py's main: its files. faces.py needs a model: here there is no face to find, or `faces` says whose face each picture, or each person, shows ({} : the person's own)."""
     td = tempfile.mkdtemp(dir=TMP); M = f'{td}/match'; os.makedirs(M); sightings(M, mixed)
     for f in before or (): open(f'{M}/{f}', 'w').write('{}')
     json.dump({'matches': matches or [{'code': 'M1', 'score': '6-4', 'players': players(0, 0, 1, 1)}], **more}, open(f'{M}/request.json', 'w'))
@@ -86,7 +87,8 @@ def run(answer=None, matches=None, mixed=(), faces=None, before=None, **more):
     if answer: json.dump({'names': answer}, open(f'{td}/answer.json', 'w')); argv.append(f'{td}/answer.json')
     keep = sys.argv, who.subprocess, dict(os.environ)
     sys.argv, who.subprocess = argv, types.SimpleNamespace(run=lambda cmd, **k: json.dump({}, open(cmd[-1], 'w')) if faces is None else find_faces(cmd)); os.environ['HL_HOME'] = td
-    sys.modules['gallery'] = types.SimpleNamespace(templates=lambda kf, os_: [number((faces or {}).get(o['f'], SEEN[o['f'], round(o['box'][0], 1)]), int(o['f'][:6])) for o in os_])
+    def whose(o): p = SEEN[o['f'], round(o['box'][0], 1)]; return (faces or {}).get(p, (faces or {}).get(o['f'], p))
+    sys.modules['gallery'] = types.SimpleNamespace(templates=lambda kf, os_: [number(whose(o), int(o['f'][:6])) for o in os_])
     for k in ('GALLERY', 'CLEAN'): os.environ.pop(k, None)
     out = io.StringIO()
     try:
@@ -216,6 +218,8 @@ with tempfile.TemporaryDirectory() as TMP:
     one_face = {'000001.jpg': 2}      # the clothes say player 1 or 2 of the near pair, the face says player 3
     x = run(a, faces=one_face); check('000001.jpg' in str(json.load(open(f'{x.M}/faces-tracks.json'))) and '000001.jpg' not in face(x).values() and set(face(x)) == {'0', '1', '2', '3'}, face(x))
     x = run(a, faces={f'{n:06d}.jpg': 2 for n in list(range(1, 31)) + list(range(51, 61))}); check(set(face(x)) == {'1'}, f'every face of three tracks is of one person: nothing proves whose it is; the fourth has its own: {face(x)}')
+    got = [set(face(run(ans, faces={3: 4}))) for ans in (a, {'0': 'p2'})]      # the track of player 1 shows a face that is one person with players 2 and 3 by SFace
+    check(got == [{'0'}, {'0', '2', '3'}], f'all names sure: no face for the three; players 2 and 3 sure, player 1 not: only player 1 has none: {got}')
 
     # the switch: stop and ask, and write nothing that the next steps read
     rs = run(ask_names=True, before=('match-1.json', 'clips.json', 'ident-m1.json', 'ident-m1-model.pkl', 'faces-chosen.json'))
@@ -242,6 +246,12 @@ with tempfile.TemporaryDirectory() as TMP:
     doc = json.load(open(f'{r2s.M}/clips.json')); doc['clips'][0].update(match_sure=False); doc['clips'][1].update(match=1); json.dump(doc, open(f'{r2s.M}/clips.json', 'w')); r2s.clips = doc['clips']
     pts = rallies(r2s)
     check([p.get('sub') or os.path.basename(p['file']) for p in pts] == ['Point 1', 'Match one', 'versus-m2-wide.mp4'] + ['Match two'] * 4, f'an opening of match two only before the first clip that is surely of it: {pts}')
+    # a set point is only for a clip of the match that the score is of: clip 0 is not sure, clip 1 is of match one, the others are of match two
+    json.dump({'clips': [[a, a + 20] for a in range(0, 120, 20)]}, open(f'{os.path.dirname(r2s.M)}/film.json', 'w')); got = {}
+    for pairs, final in ((['P0 & P1', 'P2 & P3'], '6-4'), (['P0 & P2', 'P1 & P3'], '6-1'), (['P0 & P1', 'P2 & P3'], '6-1')):
+        json.dump({'pairs': pairs, 'final': final, 'points': [{'serve_t': a + 3.0, 'dead_t': a + 16.0, 'sure': True, 'before': {'sets': [0, 0]}, 'after': {'sets': [1, 0]}} for a in range(0, 120, 20)]}, open(f'{r2s.M}/score-sets.json', 'w'))
+        got[pairs[0], final] = [p['id'] for p in rallies(r2s) if p.get('set_point')]
+    check(got == {('P0 & P1', '6-4'): ['c1'], ('P0 & P2', '6-1'): ['c2', 'c3', 'c4', 'c5'], ('P0 & P1', '6-1'): []}, f'the set points: {got}')
 
 # render.py: the teams of a clip, from its own line
 line = next(l for l in open(f'{HERE}/render.py').read().split('\n') if l.strip().startswith('team_of_map = {')).strip().rstrip('(').rsplit(' else', 1)[0].split(' = ', 1)[1]
@@ -261,19 +271,20 @@ for what, draw in (('tag', lambda t: gfx.name_tag('P0', t)), ('bubble', lambda t
 
 
 # portrait.py on made-up pictures: player 1 has five moments, and the best picture of all is of player 0. A sure sighting is not enough: the face must be the player's.
-def portraits(faces, conf={}, chosen=None):
-    """faces: {player: [whose face each of its moments shows]}, the first with the best score. -> ({player: the picture chosen}, the lines it printed)"""
+def portraits(faces, conf={}, chosen=None, own=True, frames={}, match=None):
+    """faces: {player: [whose face each of its moments shows]}, the first with the best score (None: the 4K film shows no face). frames: how many pictures a moment has. -> ({player: the picture chosen}, the lines it printed)"""
     with tempfile.TemporaryDirectory() as M:
         os.makedirs(f'{M}/kf'); rows = [(k, n, p) for k, v in faces.items() for n, p in enumerate(v)]; F = [f'{3 * i + 1:06d}.jpg' for i in range(len(rows))]
         for f in F: cv2.imwrite(f'{M}/kf/{f}', np.full((108, 192, 3), 90, np.uint8))
         open(f'{M}/kf_times.txt', 'w').write(''.join(f'{i:.3f}\n' for i in range(3 * len(rows)))); open(f'{M}/dets.jsonl', 'w').close(); box = [60., 20., 120., 100.]
         kp = np.tile(np.array([90., 40., .9]), (len(rows), 17, 1)); kp[:, 3, 0], kp[:, 4, 0] = 100, 60; np.savez(f'{M}/feat2.npz', box=np.array([box + [.9]] * len(rows), np.float32), kp=kp.astype(np.float32), frame=np.arange(len(rows)), names=np.array(F))
         json.dump({'sightings': [{'id': k, 'f': f, 't': 3. * i, 'box': box, 'zone': 'near', 'conf': conf.get((k, n), .99), 'margin': 4.0} for i, (f, (k, n, p)) in enumerate(zip(F, rows))]}, open(f'{M}/ident.json', 'w'))
-        json.dump({str(k): [{'f': F[i]}] for k, i in (chosen or {}).items()}, open(f'{M}/chosen.json', 'w'))
+        json.dump({str(k): [{'f': F[i], **({'own': True} if own else {})}] for k, i in (chosen or {}).items()}, open(f'{M}/chosen.json', 'w'))
+        if match: json.dump(match, open(f'{M}/match-1.json', 'w'))
         face = np.array([75, 25, 30, 30, 84, 36, 96, 36, 90, 42, 85, 48, 95, 48, 0, .95], np.float32)[[*range(14), 15]]
-        def video(cmd, **k): i = round((float(cmd[cmd.index('-ss') + 1]) + portrait.HALF) / 3 if cmd[cmd.index('-ss') + 1] != '0.000' else 0); return types.SimpleNamespace(stdout=io.BytesIO(np.full((2, 108, 192, 3), i, np.uint8).tobytes()), wait=lambda: 0)
+        def video(cmd, **k): i = round((float(cmd[cmd.index('-ss') + 1]) + portrait.HALF) / 3 if cmd[cmd.index('-ss') + 1] != '0.000' else 0); return types.SimpleNamespace(stdout=io.BytesIO(np.full((frames.get(rows[i][:2], 2), 108, 192, 3), i, np.uint8).tobytes()), wait=lambda: 0)
         rec = types.SimpleNamespace(alignCrop=lambda cr, g: cr, feature=lambda cr: [number(rows[int(cr[0, 0, 0])][2], rows[int(cr[0, 0, 0])][1])])
-        new = {'models': lambda: (None, rec), 'detect_near': lambda *a: face.copy(), 'looks': lambda img, f: {'sharp': 100., 'aniso': 1., 'eyes_dark': 1., 'mouth_dark': 0., 'smile': 1., 'light': 135. - 12 * rows[int(img[0, 0, 0])][1] - 40 * (rows[int(img[0, 0, 0])][1] > 0), 'burnt': 0., 'half': 0., 'skin': 1., 'w': 150.},
+        new = {'models': lambda: (None, rec), 'detect_near': lambda det, img, *a: None if img[0, 0, 0] < 90 and rows[int(img[0, 0, 0])][2] is None else face.copy(), 'looks': lambda img, f: {'sharp': 100., 'aniso': 1., 'eyes_dark': 1., 'mouth_dark': 0., 'smile': 1., 'light': 135. - 12 * rows[int(img[0, 0, 0])][1] - 40 * (rows[int(img[0, 0, 0])][1] > 0), 'burnt': 0., 'half': 0., 'skin': 1., 'w': 150.},
                'subprocess': types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout='{"streams": [{"width": 192, "height": 108, "r_frame_rate": "30/1"}]}'), Popen=video, PIPE=-1)}
         keep = {k: getattr(portrait, k) for k in new}, sys.argv, dict(os.environ); [setattr(portrait, k, v) for k, v in new.items()]; sys.argv = ['portrait.py', M, 'film.mp4', f'{M}/out.json', f'{M}/ident.json']
         os.environ['PORTRAIT_FALLBACK'] = f'{M}/chosen.json'; out = io.StringIO()
@@ -309,4 +320,96 @@ got, said = portraits({0: [0] * 5, 1: [0, 1, 1, 1, 1]}); check(got == {'0': (0, 
 check(portraits(own, conf={(1, 0): .33})[0]['1'] == (1, 1), 'a sighting that is not sure is not looked at')
 got, _ = portraits({0: [0] * 5, 1: [0] * 5}, chosen={1: 5}); check('1' not in got, f'all the pictures of player 1 are of player 0: no portrait, and the choice of who.py does not bring one back: {got}')
 check(portraits({0: [0] * 5, 1: [1]}, conf={(1, 0): .33}, chosen={1: 5})[0] == {'0': (0, 0)}, 'the choice of who.py, when its sighting is not sure: no portrait')
+got, said = portraits({0: [0] * 5, 1: [0, 1, 1, 1]}, frames={(1, 0): 12}); check(got == {'0': (0, 0), '1': (1, 1)} and '1 of 4 moments left out' in said, f'one wrong moment of twelve pictures against three true ones of two: a moment counts once: {got} {said}')
+one = portraits({0: [0] * 5, 1: [1, None]}, conf={(1, 0): .33}, chosen={1: 6}); check(one[0] == {'0': (0, 0), '1': (1, 1)}, f'no face in the 4K film: the choice of who.py, which passed the same checks: {one}')
+check(portraits({0: [0] * 5, 1: [1, None]}, conf={(1, 0): .33}, chosen={1: 6}, own=False)[0] == {'0': (0, 0)}, 'a choice of an older run says nothing about those checks: no face')
+# one person in two tracks: the two means are one person by SFace, and each face is still nearer to its own track
+twin = {0: [0] * 5, 1: [4] * 5, 2: [2] * 5}; full = {str(k): f'P{k}' for k in range(3)}; ros = {'names': full, 'team': {}}
+check(portraits(twin)[0] == {'2': (2, 0)} and portraits(twin, chosen={0: 0, 1: 5})[0] == {'2': (2, 0)}, f'all names sure: neither has a face, also not the choice of who.py: {portraits(twin)}')
+check([set(portraits(twin, match={'names': {**full, **{str(k): '' for k in no}}, 'roster': ros})[0]) for no in ((0,), (1,), (0, 1), (2,))] == [{'1', '2'}, {'0', '2'}, {'2'}, {'2'}], 'just one of the two names is sure: that one keeps the face')
+
+
+# An upload with more than one match, and one count that is proven: the box, the winner lines and the names are only for the clips of the match that the count is of.
+import honest, score_bridge
+PAIRS = {1: ((0, 1), (2, 3)), 2: ((0, 2), (1, 3)), 3: ((0, 3), (1, 2))}
+def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, key=True, own=None):
+    """scores: the score of each match; plays: which pairs of PAIRS each match has; final: the sets of the count; pairs: the players of its two pairs; clips: [(match, set)]: a clip of that match, at the first
+    point of that set of the count. -> ({clip: the names in its boxes}, points.json, score.json, the score file, {clip: the team that serves in the plan})"""
+    with tempfile.TemporaryDirectory() as td:
+        M = f'{td}/match'; os.makedirs(M); eng, t, at = [], 0.0, {}; won = [0, 0]
+        for s, one_set in enumerate(final.split(), 1):
+            a, b = map(int, one_set.split('-')); g = [0, 0]; at[s] = t + 10
+            for k in range(a + b):
+                w = 0 if k % 2 == 0 and g[0] < a or g[1] >= b else 1
+                for q in range(4):
+                    t += 10.0; eng.append({'set': s, 'serve_t': t, 'dead_t': t + 5, 'won': w, 'confidence': 1.0, 'game_margin': None, 'before': {'serving': k % 2, 'sets': list(won), 'games': list(g)}})
+                g[w] += 1
+            won[0 if a > b else 1] += 1
+        P = lambda k: f'P{k}'; J = lambda d, f: json.dump(d, open(f, 'w'))
+        side = [' & '.join(map(P, x)) for x in (pairs[:2], pairs[2:])]
+        J({'ok': True, 'final': final, 'pairs': side, 'points': eng}, f'{M}/score-engine.json')
+        req = {'matches': []}
+        for n, sc in enumerate(scores, 1):
+            A, B = PAIRS[plays[n - 1]]; ta, tb = (' & '.join(map(P, x)) for x in (A, B)); req['matches'].append({'code': f'M{n}', 'score': sc, 'title_a': ta, 'title_b': tb, 'players': [{'id': f'p{k}', 'name': P(k), 'team': int(k in B)} for k in range(4)]})
+            J({'names': {str(k): P(k) for k in range(4)}, 'team': {str(k): int(k in B) for k in range(4)}, 'pair_a': ta, 'pair_b': tb, 'title_a': ta, 'title_b': tb, 'score': sc, 'date': 'today'}, f'{M}/match-{n}.json')
+        J({'stretches': [[1000.0 + 20 * i, 1020.0 + 20 * i] for i in range(len(clips))]}, f'{M}/stretches.json'); J({'clips': [[at[s] - 5, at[s] + 15] for _, s in clips]}, f'{td}/film.json')
+        J({'fps': 30.0, 't0': 1000.0, 'players': {}}, f'{M}/t.json')
+        pts = {'points': [{'id': f'c{i}', 'match': f'{M}/match-{m}.json', 'start_t': 1003.0 + 20 * i, 'serve_t': 1005.0 + 20 * i, 'last_t': 1009.0 + 20 * i, 'dead_t': 1010.0 + 20 * i, 'end': 1013.0 + 20 * i, 'track': f'{M}/t.json', 'title': '', 'hits': [],
+                           **({} if sure is None or sure[i] else {'match_sure': False})} for i, (m, _) in enumerate(clips)]}
+        score_bridge.refine_fastreel_points(pts, engine=json.load(open(f'{M}/score-engine.json')), stretches=json.load(open(f'{M}/stretches.json'))['stretches'], film=json.load(open(f'{td}/film.json'))['clips'], req=req)
+        res = score_bridge.prepare_fastreel_score(M, req, pts, include_numbers=True); doc = res['score_doc']; J(pts, f'{M}/points.json')
+        if own: doc = own(doc)      # the score file of an older run
+        if doc: J(doc, f'{M}/score-sets.json')
+        p = subprocess.run([sys.executable, f'{HERE}/reel_points.py', 'none.mp4', f'{M}/points.json', f'{M}/match-1.json', f'{td}/work', 'none.mp4', 'plan'], capture_output=True, text=True, env={**os.environ, 'HL_HOME': td})
+        drawn, serves = {}, {}
+        for f in sorted(os.listdir(f'{td}/work')) if p.returncode == 0 else ():
+            d = json.load(open(f'{td}/work/{f}'))
+            if d['kind'] == 'clip': serves[int(re.search(r'point(\d+)', f)[1])] = (d.get('serving_team'), d.get('won', {}).get('name'))
+        assert p.returncode == 0 or pts.get('card'), p.stderr[-1500:]
+        for f in os.listdir(f'{td}/work'): os.remove(f'{td}/work/{f}')
+        for i in range(len(clips)): json.dump({'kind': 'clip', 't0': 1003.0 + 20 * i, 'dead': 1010.0 + 20 * i}, open(f'{td}/work/{i:02d}-point{i}.json', 'w'))
+        if doc:
+            seen, out = set(), io.StringIO(); box = lambda names, *a: (seen.add(tuple(names)), np.zeros((9, 9, 4), np.uint8))[1]
+            run_ = lambda c, **k: types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0')
+            keep = subprocess.run, gfx.score_box, sys.argv, dict(os.environ); subprocess.run, gfx.score_box, sys.argv = run_, box, ['scorebox.py', 'reel.mp4', f'{td}/work', f'{M}/points.json', f'{M}/score-sets.json', 'out.mp4']
+            os.environ.update(FILM=f'{td}/film.json', STRETCHES=f'{M}/stretches.json', MISSING='skip')
+            try:
+                with contextlib.redirect_stdout(out): runpy.run_path(f'{HERE}/scorebox.py')
+                drawn = {int(float(a) // 10): seen for a in re.findall(r'^ *([\d.]+) - ', out.getvalue(), re.M)}      # each part is 10 s
+            except SystemExit: pass
+            finally: subprocess.run, gfx.score_box, sys.argv = keep[:3]; os.environ.clear(); os.environ.update(keep[3])
+        return drawn, pts, res['score'], doc, serves
+
+
+A1, A2, A3 = {('P0 & P1', 'P2 & P3')}, {('P0 & P2', 'P1 & P3')}, {('P0 & P3', 'P1 & P2')}
+one1 = film(['6-4'], '6-4', [(1, 1), (1, 1)]); check(one1[0] == {0: A1, 1: A1} and 'match' not in one1[2] and 'match' not in one1[3] and 'card' in one1[1], f'one match: as it was: {one1[0]} {one1[2]}')
+r = film(['6-4', '6-2'], '6-4 6-2', [(1, 1), (2, 2)]); check(r[0] == {0: A1} and r[3]['match'] == 1 and r[3]['final'] == '6-4' and r[2]['match'] == 1 and r[4] == {0: (0, r[4][0][1]), 1: (None, None)}, f'the count of two matches: the box of match one stays on its clip: {r[0]} {r[2]} {r[4]}')
+check('card' not in r[1] and 'more than one match' in str(r[2]['tiles_absent']) and [('engine_won' in p, 'won' in p) for p in r[1]['points']][1] == (False, False), f'no card, and no winner on the clip of match two: {r[1]["points"][1]}')
+three = ['6-4', '6-2', '6-3']; two_by_two = [(1, 1), (2, 2), (3, 3), (1, 1)]
+r = film(three, '6-4 6-2 6-3', two_by_two); check(r[0] == {0: A1, 3: A1}, f'three matches, the count of all: {r[0]}')
+r = film(three, '6-2', [(1, 1), (2, 1), (3, 1)], pairs=(0, 2, 1, 3)); check(r[0] == {} and r[2]['shown'] is False, f'the count of match two holds points of match one and three: it is not of that match alone: {r[0]} {r[2]}')
+r = film(three, '6-2', [(2, 1), (2, 1)], pairs=(0, 2, 1, 3)); check(r[0] == {0: A2, 1: A2} and r[1]['score_names'] == ['P0 & P2', 'P1 & P3'] and r[3]['match'] == 2 and 'card' in r[1], f'the count of match two, on its own clips, with its own pairs: {r[0]} {r[2]}')
+tiles = {t for row in r[1]['card']['rows'] for t in row if isinstance(t, str) and '&' in t}; check(tiles <= {'P0 & P2', 'P1 & P3'}, f'a card with the pairs of match two only: {tiles}')
+r = film(three, '6-3', [(3, 1)], pairs=(0, 3, 1, 2)); check(r[0] == {0: A3}, f'the count of match three: {r[0]}')
+NONE = {'the pairs are of match two, the score is of match one': dict(final='6-4', pairs=(0, 2, 1, 3), clips=[(1, 1)]), 'the pairs are of no match': dict(final='6-4', pairs=(0, 1, 2, 4), clips=[(1, 1)]),
+        'the two sides are the other way round': dict(final='6-4', pairs=(2, 3, 0, 1), clips=[(1, 1)]), 'a match and its rematch': dict(final='6-4', plays=(1, 2, 1), clips=[(1, 1)]),
+        'the count of all has the pairs of match two': dict(final='6-4 6-2 6-3', pairs=(0, 2, 1, 3), clips=two_by_two), 'no clip of the match is in the reel': dict(final='6-4 6-2 6-3', clips=[(2, 2), (3, 3)]),
+        'its only clip is not surely of it': dict(final='6-4 6-2 6-3', clips=[(1, 1), (2, 2)], sure=[False, True])}
+for what, k in NONE.items():
+    r = film(three, **k); check(r[0] == {} and r[2]['shown'] is False and r[2]['why'] == 'no_winners' and r[2]['match'] is None and r[3] is None and not {'score_box', 'score_names', 'card'} & set(r[1]) and all('won' not in p for p in r[1]['points']), f'{what}: {r[0]} {r[2]}')
+# a score file of an older run does not say its match: only for a reel with no point of a second match
+old = lambda doc: {k: v for k, v in doc.items() if k != 'match'}
+check(film(['6-4', '6-2'], '6-4 6-2', [(1, 1), (2, 2)], own=old)[0] == {} and film(['6-4', '6-2'], '6-4 6-2', [(1, 1), (1, 1)], own=old)[0] == {0: A1, 1: A1}, 'a score file with no match in it')
+# a set point is a claim of the score too
+row = lambda t, a, b: {'serve_t': t, 'dead_t': t + 5, 'sure': True, 'before': {'sets': a}, 'after': {'sets': b}}
+def set_points(req, n=2):
+    pts = {'points': [{'id': f'c{i}', 'match': f'x/match-{i + 1}.json', 'serve_t': 5.0 + 20 * i, 'last_t': 9.0 + 20 * i, 'dead_t': 10.0 + 20 * i, 'end': 13.0 + 20 * i, 'hits': [6.0 + 20 * i, 7.0 + 20 * i, 8.0 + 20 * i, 9.0 + 20 * i], 'title': ''} for i in range(n)]}
+    score_bridge.refine_fastreel_points(pts, stretches=[[0, 20], [20, 40]], film=[[0, 20], [500, 520]], score_doc={'pairs': ['P0 & P1', 'P2 & P3'], 'final': '6-4 6-2', 'points': [row(5.0, [0, 0], [1, 0]), row(505.0, [1, 0], [2, 0])]}, req=req)
+    return [bool(p.get('set_point')) for p in pts['points']]
+check(all('score_doc=sc_doc, req=req' in open(f'{HERE}/{f}').read() for f in ('modal/fastreel.py', 'local_finish.py')), 'both callers say which matches the upload has')
+two_m = {'matches': [{'score': s, 'title_a': a, 'title_b': b} for s, a, b in (('6-4', 'P0 & P1', 'P2 & P3'), ('6-2', 'P0 & P2', 'P1 & P3'))]}
+check([set_points(q) for q in (None, {'matches': two_m['matches'][:1]}, two_m)] == [[True, True], [True, True], [True, False]], f'the set point of match two is not known: {set_points(two_m)}')
+# a file of an older run, or with an empty key, is read
+import teams
+w = teams.whole({'names': {'0': 'P0', '1': None}, 'team': None, 'roster': {'names': None}}); check(w['names'] == {'0': 'P0', '1': '', '2': '', '3': ''} == w['roster']['names'] and w['team'] == {} == w['roster']['team'] and 'roster' not in teams.whole({'names': None}), w)
 print('ok', CHECKS, 'checks')

@@ -48,10 +48,10 @@ What the owner saw in the fifth reel (19 November 2026), and the rules that came
 """
 import sys, os, json, subprocess, numpy as np, cv2, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx, hdr, teams, closeup
+import gfx, hdr, honest, teams, closeup
 
 video, pointsf, matchf, work, out = sys.argv[1:6]
-P = json.load(open(pointsf)); MT = teams.fill(json.load(open(matchf)))
+P = json.load(open(pointsf)); MT = teams.fill(teams.whole(json.load(open(matchf))))
 names = [MT['names'][str(i)] for i in range(4)]; team = [MT['team'].get(str(i)) for i in range(4)]      # who.py: '' and None where it is not sure
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.makedirs(work, exist_ok=True); os.environ['COUNTER'] = '0'
@@ -64,7 +64,7 @@ TEAMS = titles(MT)
 MTS = {}
 def match_of(c):
     if not c.get('match'): return MT, TEAMS
-    if c['match'] not in MTS: m = teams.fill(json.load(open(c['match']))); MTS[c['match']] = (m, titles(m))
+    if c['match'] not in MTS: m = teams.fill(teams.whole(json.load(open(c['match'])))); MTS[c['match']] = (m, titles(m))
     return MTS[c['match']]
 LEAD, HOLD = 1.5, 2.6                              # before the serve hit; after the moment the ball is dead
 segs = []
@@ -130,14 +130,16 @@ def _serving_team_map():
         for fn in ('score-sets.json', 'score-engine.json'):
             sp = os.path.join(mdir, fn)
             if os.path.isfile(sp):
-                sources.append(json.load(open(sp)).get('points') or [])
+                sources.append(json.load(open(sp)))
+        of = next((d['match'] for d in sources if d.get('match') is not None), None)      # an upload with more matches: which one the count is of
         for c_i in P.get('points') or []:
             if not isinstance(c_i, dict) or 'id' not in c_i or c_i.get('serve_t') is None:
                 continue
             cid_i = str(c_i['id'])
             cidx = int(cid_i[1:]) if cid_i[1:].isdigit() else None
-            for s_pts in sources:
-                if not s_pts:
+            for doc in sources:
+                s_pts = doc.get('points') or []
+                if not s_pts or not honest.own_score(c_i, dict(doc, match=of), P['points']):
                     continue
                 row, _, _ = stamp.match_score_row(s_pts, float(c_i['serve_t']), cidx, str_list, film_list)
                 if row is None and c_i.get('engine_serve_t') is not None:

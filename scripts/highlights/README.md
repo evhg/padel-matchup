@@ -207,6 +207,7 @@ What each reader does with it:
 | the two teams and the score under the picture, "wins the point", the score box, the end card | they stay: they come from the match and the score, not from a face | they stay |
 | the tall picture that keeps the server in view (`"serving_team"`) | no change | left out: the window follows play without it |
 | tiles of one player: fastest hit, serve points won, distance, sprint, time at a place (`score_bridge.py`) | no tile for this player, also when another file has the full name and the match only the first name (of two players with one first name, both are out). A "most" tile, or the fastest hit, also goes when this player can have it or shows the same number | as with the name: a sure name has a sure team |
+| how two names are compared (`honest.name_words`) | no accent, small letters, and a new word at each sign that is not a letter or a digit: "José-Luis" is "jose luis" | the same |
 | tiles of a pair or of the match | they stay | they stay: they come from the score |
 | a key's shot or reaction by name (`key-points.json`) | left out when that name is not sure | no change |
 | pulse of the watch | stays: the upload says whose watch it is | stays |
@@ -216,11 +217,21 @@ When the match of a clip is not sure (`"match_sure": false`), the clip has no pa
 (`scorebox.py`; nor has its replay), no "wins the point", "Point 3" and not "Match two", and no opening of a later match comes before it. A sure name stays over its player, in
 grey: the colour of a pair (`gfx.of_team`) is only for a pair that is known.
 
+**An upload with more than one match.** The score engine counts one score, for one pair of pairs. So a score box, "wins the point"
+and a set point are only for the clips of the match that this count is of (`score_bridge.own_match_score`): the pairs of the
+count are the pairs of just one match, and its final score is the score of that match. A count of the whole film (the scores of
+all matches, one after the other) is used for the first match only, up to its last set. `score-sets.json` says the match
+(`"match"`), and `honest.own_score` asks each clip. The card of numbers is there only when every point of the reel is of that
+match. When nobody can say which match the count is of (also a match and its rematch), the reel has no score at all.
+
 **No face is better than a wrong face.** One track can hold pictures of two people (the test film of 24 December 2026: the
 largest face of one sure player was the partner). So a sure name is not enough for a face in the opening. The sighting must be
 sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `who.py` now works them out before it looks for
-faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's
-(`portrait_checks.own_face`). `portrait.py` checks this on the 4K faces, and `who.py` on its own choice (`faces-chosen.json`).
+faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's, by
+more than 0.10 (`portrait_checks.own_face`; just 0.10 is not enough). One person can also be in two tracks. When the means of
+two players' faces are one person by SFace, neither has a face; when just one of the two names is sure, that player keeps it
+(`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
+marked `"own"`: `portrait.py` takes no choice without the mark).
 A player with no such face has the name plate alone.
 
 `"ask_names": true` in the start request is the way before this day: with a name that is not sure, the job stops at

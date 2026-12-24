@@ -354,12 +354,15 @@ def main():
                'far_named': bool(far_clips)}, open(f'{M}/clips.json', 'w'), indent=1)
     ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP)
     # the face of each player when portrait.py finds none: the first that is surely the player's own (own_face)
-    chosen = {}; E = face_numbers(f'{M}/kf', {k: FT.get(str(k), []) for k in range(K)})
+    chosen, proved = {}, {}; E = face_numbers(f'{M}/kf', {k: FT.get(str(k), []) for k in range(K)})
     for k in range(K):
         good = [o for n, (o, e) in enumerate(E[k]) if portrait_checks.own_face(e, [x for q, (_, x) in enumerate(E[k]) if q != n], [[x for _, x in E[j]] for j in range(K) if j != k])]
-        if good: chosen[str(best[k])] = good[:1]
+        if good: chosen[str(best[k])] = [dict(good[0], own=True)]
         elif FT.get(str(k)): print(f'track {k}: no face that is surely its own')
-    json.dump(chosen, open(f'{M}/faces-chosen.json', 'w'))
+        proved[k] = [e for o, e in E[k] if o in good or not good]
+    for k in portrait_checks.two_of_one(proved, {k for k in range(K) if k not in ask}):
+        if chosen.pop(str(best[k]), None): print(f'track {k}: no face, another track has the face of the same person')
+    json.dump(chosen, open(f'{M}/faces-chosen.json', 'w'))      # "own": the face passed both checks; portrait.py takes no other one
     print('WHO_GOES_ON' if ask else 'WHO_SURE')
 
 

@@ -462,26 +462,37 @@ PAIR_SEPS = (' & ', ' / ', ' + ', ' and ')      # between the two names of a pai
 
 
 def _hidden_names(match_doc):
-    """The players whom who.py was not sure of: {full name and first name, small letters}. match-1.json has no name for them, only its
-    "roster" has. A tile of one player is not for them, also when another file (the score) gives that name. Pure."""
-    full = ((match_doc or {}).get('roster') or {}).get('names') or {}
-    gone = {str(v).strip().lower() for k, v in full.items() if v and not (match_doc.get('names') or {}).get(k)}
+    """The players whom who.py was not sure of: {full name and first name, in the normal form of honest.name_words}. match-1.json has no name
+    for them, only its "roster" has. A tile of one player is not for them, also when another file (the score) gives that name. '' is in it
+    when the roster does not say who they are: then no tile of one player can stand. Pure."""
+    doc = match_doc or {}
+    names, full = doc.get('names') or {}, (doc.get('roster') or {}).get('names') or {}
+    gone = {f for k, v in full.items() if v and not names.get(k) for f in _forms(v)}
+    if 'roster' in doc and not full and not (names and all(names.values())): gone.add('')
     return gone | {v.split()[0] for v in gone if v}
+
+
+def _forms(name):
+    """How one name can be written: its words in the normal form, and its first two, three... words as one ("Jo-Ann Lee": "jo ann lee",
+    "joann", "joannlee"). A name with no letter and no digit stays as it is. Pure."""
+    words = honest.name_words(name) or [str(name or '').strip().lower()]
+    return {' '.join(words)} | {''.join(words[:n]) for n in range(2, len(words) + 1)}
 
 
 def _is_hidden(who, hidden):
     """True when a tile's name can be a player of `_hidden_names`: the whole name or its first word is there. One file can have the first
-    name and another file the full name, so of two players with one first name, both are hidden when one is. A pair's name is not a
-    player's. Pure."""
+    name and another file the full name, so of two players with one first name, both are hidden when one is. An accent, a hyphen, a dot or a
+    capital letter makes no other name, and neither does a space ("Jo-Ann" is "Joann"). A pair's name is not a player's. Pure."""
     name = str(who or '').strip().lower()
     if not name or any(sep in name for sep in PAIR_SEPS):
         return False
-    return name in hidden or name.split()[0] in hidden
+    forms = _forms(name)
+    return '' in hidden or bool((forms | {f.split()[0] for f in forms}) & hidden)
 
 
-def _read_match(match_dir):
-    """-> (match-1.json or match.json, None), (None, None) without one, or (None, why): the file is malformed."""
-    for fn in ('match-1.json', 'match.json'):
+def _read_match(match_dir, number=1):
+    """-> (match-1.json or match.json, None), (None, None) without one, or (None, why): the file is malformed. `number`: another match of the upload."""
+    for fn in ('match-1.json', 'match.json') if number == 1 else (f'match-{number}.json',):
         path = os.path.join(match_dir, fn)
         if not os.path.isfile(path):
             continue
@@ -986,7 +997,7 @@ def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
             refused.append((0.0, NO_3D_BALL + ': no flight that it measures well enough'))
             continue
         who = names.get(str(hid))
-        if not who and str(hid) not in ((match_doc or {}).get('roster') or {}).get('names', {}):
+        if not who and str(hid) not in (((match_doc or {}).get('roster') or {}).get('names') or {}):
             refused.append((kmh, f'{NO_NAME} who hit it'))
             continue
         if kmh <= top.get(bool(who), 0.0):
@@ -1484,6 +1495,44 @@ def rank_best_rallies(engine, score_doc=None, top_n=8, min_dur_s=6.0):
     return ranked[: max(1, int(top_n))]
 
 
+def own_match_score(req, engine):
+    """Which match is the score of? One upload can hold more matches, and the engine counts one score for one pair of pairs. -> (the number of
+    the match, the engine's file with only that match), or (None, None): nobody can say it. The pairs of the file must be the pairs of one
+    match only, so not of a match and its rematch, and its final score must be the score of that match. The count of the whole film (the scores
+    of all matches, one after the other) is for the first match only, up to its last set: later sets are counted on top of it. Pure."""
+    matches = (req or {}).get('matches') or []
+    if len(matches) < 2:
+        return 1, engine
+
+    def key(pairs):
+        sides = [tuple(sorted(w for w in honest.name_words(p) if w not in ('and', 'team'))) for p in pairs or []]
+        return sides if len(sides) == 2 and all(sides) else None
+
+    def keys(m):
+        side = lambda t: ' '.join(str(p.get('name') or '') for p in m.get('players') or [] if p.get('team') == t)
+        return [k for k in (key([m.get('title_a'), m.get('title_b')]), key([m.get('team_a'), m.get('team_b')]), key([side(0), side(1)])) if k]
+
+    said = key((engine or {}).get('pairs'))
+    fits = [n for n, m in enumerate(matches, 1) if said and any(sorted(k) == sorted(said) for k in keys(m))]
+    if len(fits) != 1 or said not in keys(matches[fits[0] - 1]):
+        return None, None
+    n = fits[0]
+    sets = [honest.sets_of(m.get('score')) or [] for m in matches]
+    final = honest.sets_of(engine.get('final')) or []
+    if sets[n - 1] and final == sets[n - 1]:
+        return n, engine
+    if n == 1 and all(sets) and final == sum(sets, []):
+        last = len(sets[0])
+        mine = lambda rows: [r for r in rows or [] if isinstance(r, dict) and r.get('set') is not None and r['set'] <= last]
+        return n, dict(engine, final=' '.join(f'{a}-{b}' for a, b in final[:last]), points=mine(engine.get('points')), locks=mine(engine.get('locks')))
+    return None, None
+
+
+def _is_of(point, number):
+    """Is the point surely of this match of the upload? Pure."""
+    return isinstance(point, dict) and bool(point.get('match_sure', True)) and honest.match_no(point) == number
+
+
 def prepare_fastreel_score(
     match_dir,
     req,
@@ -1501,6 +1550,9 @@ def prepare_fastreel_score(
       - attaches an animated `card` containing ONLY >90% verified stats (full-match `option2c` card when
         `tier['games']` is True, or `build_proven_stats_card` from proven closing games + verified player movement
         when `score_doc` has proven games and `include_numbers` is True).
+    An upload with more than one match: the score is of one of them (`own_match_score`). `score_doc['match']` says which one, the box, the
+    winner lines and the names are for its points only, and the card is there only when every point of the reel is of it. When nobody can say
+    which match the score is of, there is no score.
     When `score-engine.json` is absent, falls back to `honest.verdict(..., found)` + `honest.strip(pts)` identically
     to the legacy whole-film path.
     """
@@ -1520,9 +1572,10 @@ def prepare_fastreel_score(
 
     # Prefer display names from request match titles when present, else engine pairs.
     matches = (req or {}).get('matches') or []
-    pairs_override = None
-    if matches and matches[0].get('title_a') and matches[0].get('title_b'):
-        pairs_override = [matches[0]['title_a'], matches[0]['title_b']]
+    more = len(matches) > 1
+    own = matches[0] if matches else {}
+    titles = lambda m: [m['title_a'], m['title_b']] if m.get('title_a') and m.get('title_b') else None
+    pairs_override = titles(own)
 
     built = build_scorebox_file(
         engine=engine,
@@ -1531,6 +1584,40 @@ def prepare_fastreel_score(
         pairs_override=pairs_override,
         fixed_min_conf=fixed_min_conf,
     )
+    need = built['tier'].get('need')
+    # Load stretches + film clip offsets so film-time winners align with clip-time points.json entries.
+    stretches_doc = _read_json(os.path.join(match_dir, 'stretches.json'), {})
+    stretches = stretches_doc.get('stretches') if isinstance(stretches_doc, dict) else []
+    film_doc = _read_json(os.path.join(os.path.dirname(match_dir), 'film.json'), {})
+    film = film_doc.get('clips') if isinstance(film_doc, dict) else []
+
+    number, mixed = 1, False
+    if more and built['score_doc']:
+        number, engine = own_match_score(req, engine)
+        reel = [p for p in pts.get('points') or [] if isinstance(p, dict) and p.get('serve_t') is not None]
+        if number:
+            own = matches[number - 1]
+            pairs_override = titles(own)
+            built = build_scorebox_file(engine=engine, scores=[own.get('score')], found_points=found, pairs_override=pairs_override, fixed_min_conf=fixed_min_conf)
+
+            def held(p):      # the count holds this point at its place in the film
+                cid = str(p.get('id', ''))
+                return stamp.match_score_row(built['score_doc']['points'], p['serve_t'], int(cid[1:]) if cid[1:].isdigit() else None, stretches, film)[1] == 'film'
+            # a count that holds a point of another match is not the count of this one alone
+            if not built['score_doc'] or not any(_is_of(p, number) for p in reel) or any(
+                    p.get('match_sure', True) and not _is_of(p, number) and held(p) for p in reel):
+                number = None
+        if number:
+            built['score_doc']['match'] = number
+            mixed = include_numbers and not all(_is_of(p, number) for p in reel)
+            if mixed:
+                include_numbers = False
+                no_card = {k: 'no card: the reel has points of more than one match' for k in no_card}
+                pts.pop('card', None)
+        else:
+            built = dict(built, score_doc=None)
+            pts.pop('score_names', None)
+    said = {'match': number if built['score_doc'] else None} if more else {}
     tier = built['tier']
     level = built['level']
     score_doc = built['score_doc']
@@ -1542,21 +1629,16 @@ def prepare_fastreel_score(
                 'shown': False,
                 'why': tier.get('why') or 'no_winners',
                 'found': found,
-                'need': tier.get('need'),
+                'need': need,
                 'tier': 'none',
                 'sure_games': tier.get('sure_games'),
                 'points_shown': 0,
                 'stripped': stripped,
                 'tiles_absent': no_card,
+                **said,
             },
             'score_doc': None,
         }
-
-    # Load stretches + film clip offsets so film-time winners align with clip-time points.json entries.
-    stretches_doc = _read_json(os.path.join(match_dir, 'stretches.json'), {})
-    stretches = stretches_doc.get('stretches') if isinstance(stretches_doc, dict) else []
-    film_doc = _read_json(os.path.join(os.path.dirname(match_dir), 'film.json'), {})
-    film = film_doc.get('clips') if isinstance(film_doc, dict) else []
 
     pts['score_box'] = True
     if pairs_override:
@@ -1566,7 +1648,7 @@ def prepare_fastreel_score(
     film_winners = tier.get('winners') or {}
     clip_winners = {}
     for p in pts.get('points') or []:
-        if not isinstance(p, dict) or p.get('serve_t') is None:
+        if not isinstance(p, dict) or p.get('serve_t') is None or (more and not _is_of(p, number)):
             continue
         cid = str(p.get('id', ''))
         clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
@@ -1581,9 +1663,9 @@ def prepare_fastreel_score(
 
     # Attach honest animated stats card when player enabled numbers.
     proven_card = None
-    absent = {} if include_numbers else {k: 'no card: the player turned the numbers off' for k in no_card}
+    absent = {} if include_numbers else no_card if mixed else {k: 'no card: the player turned the numbers off' for k in no_card}
     if include_numbers and 'card' not in pts:
-        if tier.get('games'):
+        if tier.get('games') and not more:      # its numbers are of the whole film, so of no one match
             o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
             # its fastest shot, its metres and its time at the net come from movement.json, which names no film time and no place, so no
             # court can speak for them
@@ -1603,14 +1685,14 @@ def prepare_fastreel_score(
                 absent = {k: court_why or v for k, v in ((HIT, NO_3D_BALL + o2c_why), (DISTANCE, NOT_COVERED + o2c_why), (SPRINT, 'not measured by option2c'),
                                                          (NET, NOT_COVERED + o2c_why), (BACK, 'not measured by option2c'))}
         if proven_card is None:
-            match_doc, no_names = _read_match(match_dir)
+            match_doc, no_names = _read_match(match_dir, number)
             refused, mv_dropped = [], {}
             mv_stats = _compute_track_movement_stats(match_dir, match_doc=match_doc, dropped=mv_dropped)
             hs_stat = _compute_hardest_shot(match_dir, match_doc=match_doc, refused=refused)
             if no_names:      # nobody knows whose number it is
                 why = _exact_court(match_dir)[1] or no_names
                 mv_stats, mv_dropped, hs_stat, refused = {}, {'': {'why': why, 'path_most': None, 'zones_most': None}}, None, [(0.0, why)]
-            req_players = matches[0].get('players') if matches and isinstance(matches[0], dict) else None
+            req_players = own.get('players')
             proven_card = build_proven_stats_card(
                 engine=engine,
                 score_doc=score_doc,
@@ -1641,12 +1723,13 @@ def prepare_fastreel_score(
             'shown': True,
             'why': None,
             'found': found,
-            'need': tier.get('need'),
+            'need': need,
             'tier': level,
             'sure_games': tier.get('sure_games'),
             'points_shown': built['points_shown'],
             'stripped': stripped,
             'tiles_absent': absent,
+            **said,
         },
         'score_doc': score_doc,
     }
@@ -1722,6 +1805,7 @@ def refine_fastreel_points(
     max_clips=8,
     max_seconds=200.0,
     score_doc=None,
+    req=None,
 ):
     """Apply v8 rally_rank + slowmo guards onto `pts['points']` in place (zero API spend, pure stdlib).
 
@@ -1735,6 +1819,7 @@ def refine_fastreel_points(
        interleaved opening cards and set-winning points intact.
     4. Clamps every `replay` window inside its trimmed one-point clip via `slowmo.plan_slowmo_window` and
        attaches matching unshrunk 4K `camera_call` crops from `option2c-final.json` when present.
+    `req`: with more than one match in it, a winner and a set point are only for the points of the match that the score is of.
     """
     import rally_rank as rr
     import slowmo
@@ -1753,6 +1838,8 @@ def refine_fastreel_points(
     cam_calls = list((option2c_doc or {}).get('camera_calls') or [])
     str_list = list(stretches or [])
     film_list = list(film or [])
+    more = len((req or {}).get('matches') or []) > 1
+    number = own_match_score(req, engine or score_doc)[0] if more else 1
 
     trimmed_double = 0
     downgraded_titles = 0
@@ -1767,6 +1854,7 @@ def refine_fastreel_points(
             continue
 
         p = dict(item)
+        mine = not more or bool(number and _is_of(p, number))
         cid = str(p['id'])
         idx = int(cid[1:]) if cid[1:].isdigit() else None
         clip_a = float(str_list[idx][0]) if (idx is not None and 0 <= idx < len(str_list)) else max(0.0, float(p.get('start_t') or 0.0))
@@ -1787,7 +1875,7 @@ def refine_fastreel_points(
                 best = min(eng_pts, key=lambda r: abs(float(r['serve_t']) - ft_srv))
                 if abs(float(best['serve_t']) - ft_srv) <= 4.0:
                     matched_eng = best
-                    if best.get('won') in (0, 1):
+                    if best.get('won') in (0, 1) and mine:
                         p['engine_won'] = int(best['won'])
                     if best.get('confidence') is not None:
                         p['won_confidence'] = round(float(best['confidence']), 3)
@@ -1806,7 +1894,7 @@ def refine_fastreel_points(
                                 tail_max = 4.5 if p.get('react') else 3.5
                                 p['end'] = round(min(clip_b - 0.05, dt_clip + tail_max), 2)
 
-        if not p.get('set_point') and score_pts and idx is not None and str_list and film_list:
+        if not p.get('set_point') and mine and score_pts and idx is not None and str_list and film_list:
             srow, _, _ = stamp.match_score_row(score_pts, lookup_st, idx, str_list, film_list)
             if srow is not None:
                 bef_s = (srow.get('before') or {}).get('sets')

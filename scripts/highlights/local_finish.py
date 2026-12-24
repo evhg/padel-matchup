@@ -430,7 +430,7 @@ def run_local_finish(
         snapped, _ = score_bridge.snap_serves_from_engine(pts['points'], eng_doc, stretches, film)
 
     v8_ref = score_bridge.refine_fastreel_points(
-        pts, engine=eng_doc, stretches=stretches, film=film, option2c_doc=o2c_doc, score_doc=sc_doc,
+        pts, engine=eng_doc, stretches=stretches, film=film, option2c_doc=o2c_doc, score_doc=sc_doc, req=req,
     )
     if not include_numbers:
         pts.pop('card', None)
@@ -509,6 +509,8 @@ def run_local_finish(
     # Step 5: render & finish each requested layout locally
     import share as share_mod
     sets_arg = os.path.join(match_dir, 'score-sets.json') if os.path.isfile(os.path.join(match_dir, 'score-sets.json')) else '-'
+    if len(req.get('matches') or []) > 1 and prep.get('score_doc') is None:      # an older score file, and nobody can say which match it is of
+        sets_arg = '-'
     mparams = infer_music_params(music_file, bpm=bpm, drop=drop, bars=bars, section=section)
 
     cleanup_stale_tempdirs()
