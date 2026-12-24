@@ -129,7 +129,9 @@ that leaves the court with no bounce in the other half loses the point for the h
 **The soft calls say too little, not too much.** On made-up points with known error rates, no group of calls from 0.5 to 1.0
 is right less often than it says (`test_point_attacks.py`), also when 20% or 40% of the points have a knock of the dead ball
 after the end. Many say too little: what the rules leave open counts as a coin, and many a missed contact does not change
-the winner. `p_win` goes to `decode.py` as it is.
+the winner. `p_win` goes to `decode.py` as it is. One corner is the other way: with a finder that misses 6% of the contacts,
+invents 5% and swaps 2%, calls of 0.90 to 0.95 for "own floor" say 0.92 and are right in 0.87 (448 calls). A winner whose last
+hit was missed looks the same, and the rules do not weigh how often each ending happens.
 
 It returns `ended`, `p_ended`, `reason` (`net`, `out`, `own_floor`, `glass_or_fence_before_floor`, `two_bounces`,
 `not_returned`, `body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-proven
@@ -149,6 +151,11 @@ one sure, and partner racket taps move nothing), and `change_of_ends` / `new_ser
 - A racket contact so late after `serve_t` that a serve and its return fit before it can be the serve or the third hit.
   `from_finder.py` takes it for the serve when its place fits and no hit lies before it, with a gap before it, so the call is open.
 - A knock of the dead ball that bounces twice, after an end that was not seen, looks the same as a winner.
+- Weak contacts in a row, with no bounce or hit between them, each double the number of states when their `link_p` differ.
+  14 of them give 32,768 states (0.1 s); 60 filled 20 GB. Keep such a list short, or join all live states that differ only in
+  their miss risk (`_join_dust` does that under `DUST` only).
+- When later contacts contradict an end, the call opens. For that, a reason counts however little of the list it holds, so
+  a very small part can open a call. It never closes one.
 
 Note: the 19 lists in `owner_verdict_cases.json` were typed by hand from the owner's words and do not test the film.
 
