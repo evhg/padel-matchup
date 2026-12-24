@@ -312,7 +312,8 @@ note desk made it by hand the night before (below). How it flows:
      - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
        3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
        machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts with the same command as before. When the chip fails or
-       loses a picture, the step prints why, and software cuts that stretch. The two ways give the same pictures at the same times.
+       loses a picture, the step prints why, and software cuts that stretch. A PQ film always goes through software: no
+       real one has proved the table. The two ways give the same pictures at the same times.
      - **`"clean_half": true` in the start request** (off by default): `clean4k.mp4` keeps every second picture of a film with more than 40 a
        second. The times, the sound and the 1080p copy stay the same. Use it only for a fast reel **without replays**. `render.py`
        takes a replay from the clean file only at 59.4 pictures a second or more. With less, it takes the 1080p copy, and the replay is softer.

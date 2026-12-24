@@ -20,7 +20,7 @@ TONE = {'arib-std-b67': ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv
                          "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,eq=contrast=1.13:brightness=-0.02:saturation=1.22"),
         'smpte2084': ("zscale=tin=smpte2084:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                       "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")}
-CHIP_Q = (70, 70)         # the quality of the chip's encoder, 1 to 100: the clean file, the 1080p copy
+CHIP_Q = (80, 80)         # the quality of the chip's encoder, 1 to 100: the clean file, the 1080p copy
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
 # The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
 # disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
@@ -169,7 +169,7 @@ def clean_stretch(video, i, start, end, info, W):
     def cut(cube):
         sh(cut_command(video, start, end, n, info, big, prox, cube)); got = frames_of(big), frames_of(prox)
         if got != want: raise RuntimeError(f'stretch {i}: {got[0]} pictures and {got[1]} in the working copy, {want[0]} and {want[1]} wanted')
-    how = 'chip' if chip_asked(os.environ.get('CLEAN_CHIP')) and has_chip() else 'software'
+    how = 'chip' if chip_asked(os.environ.get('CLEAN_CHIP')) and info['trc'] != 'smpte2084' and has_chip() else 'software'      # PQ: the table is up to 7 levels off in bright strong colours
     if how == 'chip':
         try: cut(tone_table(info['trc'], f'{tmp}/tone.cube') if info['trc'] in TONE else '')
         except (RuntimeError, ValueError) as e: how = 'software'; print(f'stretch {i}: the video chip did not do it, software does: {str(e)[-300:]}', flush=True)

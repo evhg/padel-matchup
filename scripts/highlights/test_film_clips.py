@@ -112,6 +112,7 @@ r, ran, sound = stretch(HLG); ok(ran == ['chip'] and r['by'] == 'chip' and r['fr
 one = sound[0]; ok(len(sound) == 1 and one[one.index('-ss') + 1] == '5.000' and one[one.index('-t') + 1] == f'{358 / HLG["fps"]:.4f}', f'the sound of the whole stretch: {one}')
 r, ran, _ = stretch(HLG, chip=False); ok(ran == ['software'] and r['by'] == 'software', f'no chip: {ran}')
 r, ran, _ = stretch(HLG, env='0'); ok(ran == ['software'], f'CLEAN_CHIP=0: {ran}')
+r, ran, _ = stretch(dict(HLG, trc='smpte2084')); ok(ran == ['software'], f'a PQ film: software: {ran}')
 r, ran, _ = stretch(HLG, bad='no such surface'); ok(ran == ['chip', 'software'] and r['by'] == 'software' and r['frames'] == 358, f'the chip cannot: software does: {ran}')
 for piece in ('p4k.mp4', 'pp.mp4'): r, ran, _ = stretch(HLG, lose=piece); ok(ran == ['chip', 'software'], f'the chip loses a picture of {piece}: software does: {ran}')
 r, ran, s2 = stretch(dict(HLG, half=True)); ok(r['frames'] == 179 and s2 == sound, f'half the pictures, the same sound: {r}')
@@ -188,14 +189,14 @@ def real():
         for t0 in (0.0, 0.31, 1.2):
             a, b = [[float(im[40:200, 40:-40].mean()) for t, im in people.read_frames(f'{td}/software{h}/clean4k.mp4', t0, 0.5, fps=30000 / 1001, size=(640, 360))] for h in (False, True)]
             d = [abs(x - y) for x, y in zip(a, b)]; ok(len(a) == len(b) and max(d) < 3.6 and sum(d) / len(d) < 2.2, f'from {t0}: about one film picture (1.8 greys) apart at most: {a} {b}')
-        for trc in fc.TONE:        # the table against the curve itself, on flat colours: the table holds it
+        for trc in ('arib-std-b67',):        # the table against the curve itself, on flat colours: the table holds it (a PQ film does not use it)
             rng = np.random.default_rng(2); px = [np.kron(rng.integers(lo, hi, (12, 20)), np.ones((8, 8), int)).astype('<u2') for lo, hi in ((100, 900), (440, 584), (440, 584))]
             tags = f'setparams=range=tv:color_primaries=bt2020:color_trc={trc}:colorspace=bt2020nc,'
             def through(vf):
                 r = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'yuv444p10le', '-s', '160x96', '-i', '-', '-vf', tags + vf + ',format=yuv444p', '-f', 'rawvideo', '-'], input=np.stack(px).tobytes(), capture_output=True)
                 return np.frombuffer(r.stdout, np.uint8).reshape(3, 12, 8, 20, 8).astype(float)[:, :, 3:5, :, 3:5].mean((2, 4))
             d = through(fc.table_filters(fc.tone_table(trc, f'{td}/{trc}.cube'))) - through(fc.TONE[trc])
-            ok(np.abs(d.mean((1, 2))).max() < 0.6 and np.percentile(np.abs(d), 95) < 3.5, f'{trc}: mean {d.mean((1, 2)).round(2)}, 95% {np.percentile(np.abs(d), 95):.2f}')
+            ok(np.abs(d.mean((1, 2))).max() < 0.6 and np.percentile(np.abs(d), 95) < 2.5, f'{trc}: mean {d.mean((1, 2)).round(2)}, 95% {np.percentile(np.abs(d), 95):.2f}')
         hlg = fc.TONE['arib-std-b67']; new = f'{td}/new.cube'
         for more in (hlg.partition('eq=')[0] + 'hue=h=20', hlg + ',hue=h=20'):
             with put(fc, TONE={'arib-std-b67': more}): ok(raised(fc.tone_table, 'arib-std-b67', new) == 'this curve does not fit into the table' and not os.path.exists(new), 'a curve with a step that the table does not know is an error: software then')
