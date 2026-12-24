@@ -44,9 +44,17 @@ PLACEHOLDER_TOKENS = {
 }
 
 
+def _each_view(view):
+    """Whether `view` has a width for each frame (a list or an array, also an empty one), and is not one number."""
+    return hasattr(view, '__len__') and getattr(view, 'ndim', 1) > 0
+
+
 def _view_at(view, k):
-    """The width of the window at frame `k`: `view` is one number, or one number for each frame (`tallfollow.plan_play`)."""
-    return float(view[min(max(int(k), 0), len(view) - 1)]) if isinstance(view, (list, tuple)) else float(view)
+    """The width of the window at frame `k`: `view` is one number, or one number for each frame (`tallfollow.plan_play`).
+    Before the first and after the last frame the first and the last width count; an empty list gives the usual width."""
+    if not _each_view(view):
+        return float(view)
+    return float(view[min(max(int(k), 0), len(view) - 1)]) if len(view) else float(DEFAULT_TALL_VIEW)
 
 
 def _is_num(v):
@@ -177,7 +185,8 @@ def check_ball_containment(
         if not (_is_num(b0) and _is_num(b1)):
             continue
         db = (float(b1) - float(b0)) / float(step)
-        dv = (float(vx[k + step]) - float(vx[k])) / float(step)
+        # the way of the middle: a window that only widens moves its left edge, but it does not pan
+        dv = (float(vx[k + step]) - float(vx[k]) + 0.5 * (_view_at(view, k + step) - _view_at(view, k))) / float(step)
         if abs(dv) > 1.0 and abs(db) > 3.0:
             opp_tot += 1
             if dv * db < 0.0:
@@ -221,9 +230,11 @@ def check_ball_containment(
                     'drift_px': round(drift, 1),
                 })
         elif b0 > (W_DESIGN - float(corner_px)) and v_in > 30.0 and b1 > (W_DESIGN - 750.0):
-            min_vx = min(float(vx[k]) for k in range(i0, check_end))
-            drift = float(vx[i0]) - min_vx
-            if drift > float(max_corner_drift) and min_vx < (W_DESIGN - _view_at(view, i0) - 320.0):
+            # the right edge is the one that leaves this corner
+            k_min = min(range(i0, check_end), key=lambda k: float(vx[k]) + _view_at(view, k))
+            min_vx = float(vx[k_min])
+            drift = (float(vx[i0]) - min_vx) + (_view_at(view, i0) - _view_at(view, k_min))
+            if drift > float(max_corner_drift) and min_vx < (W_DESIGN - _view_at(view, k_min) - 320.0):
                 corner_abandons.append({
                     'side': 'right',
                     'frame0': i0,
@@ -446,9 +457,10 @@ def check_server_framing(
         has_med_box and (float(med_box[0]) <= 15.0 or float(med_box[2]) >= W_DESIGN - 15.0)
     )
     if edge_clipped_sensor:
-        if float(med_box[2]) >= W_DESIGN - 15.0 and min(vx0 + vw0, vxs + vw) < W_DESIGN - 20.0:
+        vx_r, vw_r = min(((vx0, vw0), (vxs, vw)), key=lambda e: e[0] + e[1])
+        if float(med_box[2]) >= W_DESIGN - 15.0 and vx_r < (W_DESIGN - vw_r - 20.0):
             failures.append(
-                f"right-edge sensor-clipped server P{pid_c} not pinned to right crop edge (right edge {min(vx0 + vw0, vxs + vw):.0f} < {W_DESIGN - 20.0:.0f})"
+                f"right-edge sensor-clipped server P{pid_c} not pinned to right crop edge (VX={vx_r:.0f} < {W_DESIGN - vw_r - 20.0:.0f})"
             )
         if float(med_box[0]) <= 15.0 and max(vx0, vxs) > 20.0:
             failures.append(
@@ -487,12 +499,17 @@ def check_server_framing(
             )
 
     # Centering check: fail when server is pushed > max_center_offset_px off-center despite pan headroom (00:28)
-    ideal_center_vx = max(0.0, min(W_DESIGN - vw, sx - 0.5 * vw))
-    worst_off_center = max(abs((vx0 + 0.5 * vw0) - sx), abs((vxs + 0.5 * vw) - sx))
-    min_possible_off = abs((ideal_center_vx + 0.5 * vw) - sx)
-    if worst_off_center > max(float(max_center_offset_px), min_possible_off + 60.0):
+    # at the first frame and at the serve, each with its own width: how far off the middle, and how near the middle could be
+    offs = []
+    for vxq, vwq in ((vx0, vw0), (vxs, vw)):
+        ideal_center_vx = max(0.0, min(W_DESIGN - vwq, sx - 0.5 * vwq))
+        offs.append((abs((vxq + 0.5 * vwq) - sx), abs((ideal_center_vx + 0.5 * vwq) - sx), ideal_center_vx))
+    worst_off_center = max(o[0] for o in offs)
+    too_far = [o for o in offs if o[0] > max(float(max_center_offset_px), o[1] + 60.0)]
+    if too_far:
+        off, min_possible_off, ideal_center_vx = max(too_far)
         failures.append(
-            f"server P{pid_c} off-center by {worst_off_center:.0f}px (limit {int(max_center_offset_px)}px, "
+            f"server P{pid_c} off-center by {off:.0f}px (limit {int(max_center_offset_px)}px, "
             f"achievable {min_possible_off:.0f}px at VX={ideal_center_vx:.0f})"
         )
 
@@ -912,7 +929,7 @@ def check_pan_smoothness(
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
     vx_l = [float(x) for x in ([] if vx is None else vx)]
-    if isinstance(view, (list, tuple)):      # a window that widens has two edges: judge the way of its middle
+    if _each_view(view):      # a window that widens has two edges: judge the way of its middle
         vx_l, view = [x + 0.5 * _view_at(view, k) for k, x in enumerate(vx_l)], 0.0
     n = len(vx_l)
     lo = max(0, min(n, int(serve_idx)))

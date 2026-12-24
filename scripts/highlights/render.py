@@ -14,7 +14,7 @@ a replay at half speed then shows only real pictures). SRMIX and CACHE (replays)
 counter). FIRE_BALL=1 (the ball on fire, fireball.py: on the real observed ball points of a clip, and on the
 3D-verified points of a replay instead of the lime trail). Each run prints one line that says where its pictures came from.
 """
-import sys, os, json, subprocess, numpy as np, cv2
+import sys, os, json, itertools, subprocess, numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
@@ -49,10 +49,17 @@ TALL = os.environ.get('TALL') == '1'
 OW, OH = (1080, 1920) if TALL else (W, H)
 TALL_VIEW = int(os.environ.get('TALL_VIEW') or 920)
 TALL_FILL = (os.environ.get('TALL_FILL') or 'blur').strip().lower()
+def check_view(w):
+    """Refuse a width of the window that cannot be drawn right: a wider one than the picture has nothing at its sides, and a
+    narrower one than 9:16 needs more height than the picture has (up to 6 lines too many are only a snap, see VH)."""
+    if not 0 < w <= W or H * 1080.0 / w > OH + 6:
+        raise SystemExit(f'TALL_VIEW: a window of {w:g} columns cannot be drawn: from {int(np.ceil(H * 1080.0 / (OH + 6)))} to {W} only')
+if TALL: check_view(TALL_VIEW)
 VS = 1080.0 / float(TALL_VIEW)
 _vh_raw = int(round(H * VS))
 VH = OH if _vh_raw >= OH - 6 else min(OH, _vh_raw)
 VY = max(0, (OH - VH) // 2)
+YS = VH / float(H) if VY <= 0 else VS    # down the picture: as VS, but a picture that nearly fills the height is stretched to fill it (0.1 to 0.3%)
 VX = (W - TALL_VIEW) // 2
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the
 # vertical reel: 1080x1920), and the boxes of a track file do too. SCALE=K makes the output K times as large. Only
@@ -76,10 +83,11 @@ PLAY = None                              # TALL_FOLLOW=1: (left edge, width) of 
 def set_window(x, w):
     """The window of the vertical reel for one frame: any place, any width. The picture is 1080 wide, so a wider window is a
     lower picture with higher bands. Everything that stands on a place of the match (pt, fire_px) follows."""
-    global PLAY, VX, VS, VH, VY
+    global PLAY, VX, VS, VH, VY, YS
+    check_view(w)
     PLAY = (float(x), float(w)); VX = float(x); VS = 1080.0 / float(w)
     VH = OH if H * VS >= OH - 6 else H * VS
-    VY = 0.5 * (OH - VH)
+    VY = 0.5 * (OH - VH); YS = VH / float(H)
 BASE = gfx.tall_base(seg.get('venue', ''), *seg.get('foot', ['', '', ''])) if TALL else None
 def stage(fr, frame=False):
     """The picture (PW x PH) on its stage: itself (wide), or cropped and set into the vertical frame."""
@@ -91,8 +99,8 @@ def stage(fr, frame=False):
         crop = cv2.resize(fr[:, px(VX):px(VX) + px(TALL_VIEW)], (px(OW), px(VH)), interpolation=cv2.INTER_AREA)
     else:
         # the window moves and widens by parts of a pixel: whole pixels would make a slow move shake
-        crop_h = px(VY + VH) - top_h; sy = crop_h / float(PH) if VY <= 0 else VS
-        crop = cv2.warpAffine(fr, np.float64([[VS, 0, -VX * K * VS + 0.5 * (VS - 1)], [0, sy, VY * K - top_h + 0.5 * (sy - 1)]]), (px(OW), crop_h),
+        crop_h = px(VY + VH) - top_h
+        crop = cv2.warpAffine(fr, np.float64([[VS, 0, -VX * K * VS + 0.5 * (VS - 1)], [0, YS, VY * K - top_h + 0.5 * (YS - 1)]]), (px(OW), crop_h),
                               flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     if VY <= 0 and VH >= OH:
         c = crop
@@ -116,14 +124,14 @@ def stage(fr, frame=False):
     else:
         c = BASE.copy()
         c[top_h:top_h + crop_h] = crop
-    if frame: cv2.rectangle(c, (0, px(VY)), (px(OW) - 1, px(VY) + px(VH) - 1), gfx.LIME[::-1], px(8))
+    if frame: cv2.rectangle(c, (0, top_h), (px(OW) - 1, top_h + crop_h - 1), gfx.LIME[::-1], px(8))
     return c
-def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * VS + VY)
+def pt(x, y): return (x, y) if not TALL else ((x - VX) * VS, y * YS + VY)
 FIRE = os.environ.get('FIRE_BALL') == '1'
 def fire_px(u, v):
     """A point of the 1920x1080 source -> pixels of the staged output frame (what stage() returns), at the current VX."""
     if not TALL: return u * K, v * K
-    if PLAY is not None: return (u - VX) * VS * K, (v * VS + VY) * K
+    if PLAY is not None: return (u - VX) * VS * K, (v * YS + VY) * K
     return (u * K - px(VX)) * px(OW) / float(px(TALL_VIEW)), v * K * px(VH) / float(PH) + px(VY)
 FIRE_SCALE = K * (px(OW) / float(px(TALL_VIEW)) if TALL else 1.0)      # output px for one source px
 # where the standing graphics go
@@ -283,8 +291,9 @@ elif seg['kind'] == 'clip':
     # TALL_FOLLOW=1: the window of the vertical reel follows the play instead of standing in the middle: its place and its
     # width for each frame come from tallfollow.plan_play (the near player who hits, and the ball). When that plan cannot
     # be made, or with TALL_PLAN=ball (local_finish.py, whose check before the drawing knows only that planner),
-    # tallfollow.window gives the place and the width stays TALL_VIEW.
+    # tallfollow.window gives the place and the width stays TALL_VIEW. The log and the follow file say which one it was, and why.
     follow = follow_w = None
+    pics = pictures(src, t0, t1 - t0)
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
         import tallfollow
         nf = int(np.ceil((t1 - t0) * FPS)) + 2
@@ -378,10 +387,14 @@ elif seg['kind'] == 'clip':
         )
         dead_t_seg = seg.get('dead') if seg.get('dead') is not None else seg.get('dead_t')
         dead_f = min(nf, max((srv_f or 0) + 1, int(round((float(dead_t_seg) - t0) * FPS)))) if dead_t_seg is not None else None
+        # the boxes and the ball are in the columns of the picture that is drawn: ask the first picture how many it has
+        head = next(pics, None)
+        pics = itertools.chain([] if head is None else [head], pics)
+        note = {'why': 'TALL_PLAN=ball'}
         played = tallfollow.plan_play(
             bx, frames_tr, fl, fl_raw, heard=wrist_hits, fps=FPS, view=TALL_VIEW, far=far, t0=t0, bt0=bt0, bfps=bfps,
             serve_frame=srv_f, dead_frame=dead_f, players=srv_players_xy, launch=ball_launch_xy,
-            serving_team=seg.get('serving_team'), team_of=team_of_map,
+            serving_team=seg.get('serving_team'), team_of=team_of_map, width=W if head is None else head[1].shape[1] / K, note=note,
         ) if os.environ.get('TALL_PLAN') != 'ball' else None
         follow, follow_w = played if played is not None else (tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
@@ -391,6 +404,7 @@ elif seg['kind'] == 'clip':
             wrist_by_hit=wrist_hits, serving_team=seg.get('serving_team'),
             team_of=team_of_map, dead_frame=dead_f,
         ), None)
+        planner, planner_why = ('play', None) if played is not None else ('ball', note['why'])
         sp_str = [(int(round(p['x'])), int(round(p['y'])), 'F' if p['far'] else 'N') for p in sorted(srv_players_xy, key=lambda q: q['x'])]
         first_b = None
         if bx is not None and srv_f is not None:
@@ -399,7 +413,8 @@ elif seg['kind'] == 'clip':
                     first_b = (round((qi - srv_f) / FPS, 2), int(round(float(bx[qi]))))
                     break
         wide_s = '' if follow_w is None else f', width {follow_w.min():.0f}-{follow_w.max():.0f}'
-        print(f'tall window follows ball-first ({os.path.basename(os.path.dirname(bf))}/{os.path.basename(bf)}, {len(fl)}/{len(fl_raw)} flights' + (f', {int((~np.isnan(bx)).sum())} of {nf} ball frames' if bx is not None else '') + f'): VX {follow.min():.0f}-{follow.max():.0f}{wide_s} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, launch={ball_launch_xy}, first_b={first_b})')
+        by_s = 'plan_play: the near player who hits, and the ball' if planner == 'play' else f'window: ball-first, because {planner_why}'
+        print(f'tall window by tallfollow.{by_s} ({os.path.basename(os.path.dirname(bf))}/{os.path.basename(bf)}, {len(fl)}/{len(fl_raw)} flights' + (f', {int((~np.isnan(bx)).sum())} of {nf} ball frames' if bx is not None else '') + f'): VX {follow.min():.0f}-{follow.max():.0f}{wide_s} (start VX={follow[0]:.0f}, srv_f={srv_f}, players={sp_str}, launch={ball_launch_xy}, first_b={first_b})')
         if segf.endswith('.json'):
             try:
                 f_dir = os.path.join(os.path.dirname(os.path.abspath(segf)), 'follow')
@@ -412,8 +427,11 @@ elif seg['kind'] == 'clip':
                         'fps': round(float(FPS), 4),
                         'view': int(TALL_VIEW),
                         'serve_frame': srv_f,
-                        'vx': [round(float(x), 1 if follow_w is None else 2) for x in follow],
-                        **({} if follow_w is None else {'views': [round(float(x), 2) for x in follow_w]}),
+                        'planner': planner,
+                        'planner_why': planner_why,
+                        # six decimals: with two, the file would break the limits of the plan (tallfollow.plan_faults)
+                        'vx': [round(float(x), 1 if follow_w is None else 6) for x in follow],
+                        **({} if follow_w is None else {'views': [round(float(x), 6) for x in follow_w]}),
                     }, f_out)
             except OSError:
                 pass
@@ -457,7 +475,7 @@ elif seg['kind'] == 'clip':
     enc = encoder(out, audio_args)
     nd_params = None
     n = 0
-    for t, img in pictures(src, t0, t1 - t0):
+    for t, img in pics:
         if GRAD_ND:
             if nd_params is None:
                 nd_params = exposure.plan_exposure_from_frames([img], net_y_frac=NET_Y_FRAC)

@@ -577,7 +577,53 @@ check(_p37['ok'] and _p37['mean_pxf'] < 0.01, _p37)
 _q37 = qa.check_pan_smoothness([500.0] * _n37, [960.0] * _n37, 0, _n37, view=_open37)
 check(abs(_q37['mean_pxf'] - 1.5) < 0.05, _q37)
 check(qa._view_at([1.0, 2.0], 9) == 2.0 and qa._view_at([1.0, 2.0], -3) == 1.0 and qa._view_at(7, 3) == 7.0, 'beyond the ends the end counts')
-check("fdoc.get('views')" in open(qa.__file__).read(), 'evaluate_reel reads the width of each frame')
+check(qa._view_at([], 3) == qa.DEFAULT_TALL_VIEW, 'an empty list gives the usual width')
+import json
+import tempfile
+try:
+    import numpy as _np37
+except ImportError:      # as in 21: the file also runs where there is no numpy
+    _np37 = None
+if _np37:
+    check(_five37(_np37.array(_wide37)) == _five37(_wide37) and qa._view_at(_np37.float64(7.0), 3) == 7.0 and qa._view_at(_np37.array(7.0), 3) == 7.0, 'an array is as good as a list')
+    check(qa.check_pan_smoothness([500.0] * _n37, [960.0] * _n37, 0, _n37, view=_np37.array(_open37)) == _q37, 'for the way of the middle too')
+# a corner is left when the RIGHT edge goes away from it: not when the left edge alone moves, and also when only the width shrinks
+_bc37 = [1660.0 + 30.0 * k for k in range(5)] + [None] * 55 + [1780.0] * 20
+_ab37 = lambda x, v: [a['drift_px'] for a in qa.check_ball_containment(x, _bc37, 0, 80, view=v)['corner_abandons']]
+check(_ab37([1000.0] * 5 + [670.0] * 55 + [1000.0] * 20, [920.0] * 5 + [1200.0] * 55 + [920.0] * 20) == [], 'wider, 50 columns from the wall: not left')
+check(_ab37([720.0] * 80, [1200.0] * 5 + [850.0] * 55 + [1200.0] * 20) == [350.0], 'narrower, 350 columns from the wall: left')
+check(_ab37([1000.0] * 5 + [650.0] * 55 + [1000.0] * 20, 920.0) == [350.0] and _ab37([1000.0] * 5 + [720.0] * 55 + [1000.0] * 20, 920.0) == [], 'one width: as before')
+# the way of the window is the way of its middle, also against the way of the ball
+_op37 = lambda x, v: qa.check_ball_containment(x, [960.0 + 6.0 * k for k in range(60)], 0, 60, view=v)['opposite_dir']
+check(_op37([500.0 - 2.0 * k for k in range(60)], [920.0 + 5.0 * k for k in range(60)]) == 0.0, 'it widens round a middle that goes with the ball')
+check(_op37([500.0 - 2.0 * k for k in range(60)], [920.0 + 1.0 * k for k in range(60)]) == 1.0 and _op37([500.0 - 2.0 * k for k in range(60)], 920.0) == 1.0, 'and against it')
+# a server at the side: as near to the middle as each width allows, at the first frame and at the serve
+_sd37 = [{'id': 1, 'x': 1800.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [1700.0, 500.0, 1900.0, 1000.0]}]
+check(qa.check_server_framing([720.0] * 10 + [1000.0] * 50, 20, _sd37, view=[1200.0] * 10 + [920.0] * 50)['ok'], 'pinned to the side with both widths')
+_so37 = [qa.check_server_framing(x, 20, _mid37, view=v)['failures'] for x, v in (([100.0] * 10 + [400.0] * 80, [1200.0] * _n37), ([400.0] * 15 + [100.0] * 75, [1200.0] * _n37))]
+check(all(any('off-center by 300px' in f for f in q) for q in _so37), _so37)
+check(any('(VX=950 < 980)' in f for f in qa.check_server_framing([950.0] * _n37, 20, _edge37, view=920.0)['failures']), 'the words of the failure are as before')
+# a far serve that nobody tracks: the distance at the first frame and at the serve, each with its own width
+_uf37 = [qa.check_server_framing([500.0] * _n37, 20, _far37, serving_team=0, team_of=_t37, view=v)['worst_off_center_px'] for v in ([920.0] * 10 + [1200.0] * 80, [1200.0] * 10 + [920.0] * 80, [920.0] * _n37)]
+check(_uf37 == [140.0, 140.0, 0.0], _uf37)
+
+
+# evaluate_reel itself, on a small work folder: the widths of the follow file count
+def _eval37(follow):
+    with tempfile.TemporaryDirectory() as d:
+        for sub in ('tracks', 'ball', 'reel-tall/follow'):
+            os.makedirs(os.path.join(d, 'match', sub))
+        put = lambda name, doc: json.dump(doc, open(os.path.join(d, 'match', name), 'w'))
+        put('points.json', {'points': [{'id': 'c0', 'start_t': 0.0, 'end': 3.0, 'serve_t': 0.5, 'dead_t': 2.8, 'hits': []}]})
+        put('tracks/c0.json', {'fps': 30.0, 't0': 0.0, 'far': [], 'players': {'1': {'f': list(range(90)), 'box': [[1450.0, 500.0, 1650.0, 1000.0]] * 90, 'head': [[1550.0, 520.0]] * 90}}})
+        _np37.savez(os.path.join(d, 'match', 'ball', 'c0.npz'), flights=json.dumps([{'pts': [[q * 30 + k, 1440.0 + 8.0 * k, 300.0 + 3.0 * k] for k in range(30)], 'body': 0.0} for q in range(3)]), t0=0.0, fps=30.0)
+        put('reel-tall/follow/01-point0.follow.json', {'t0': 0.0, 't1': 3.0, 'fps': 30.0, 'view': 920, 'serve_frame': 15, 'vx': [500.0] * 90, **follow})
+        return qa.evaluate_reel(d, layouts=('tall',), write_report=False)['checks']['clips']['c0']
+
+
+if _np37:
+    _e920, _e1200 = _eval37({}), _eval37({'views': [1200.0] * 90})
+    check([(e['containment']['in_view'], e['server']['min_body_frac'], e['empty_crop']['empty_rate']) for e in (_e920, _e1200)] == [(0.0, 0.0, 1.0), (1.0, 1.0, 0.0)], (_e920, _e1200))
 
 print('ok', CHECKS, 'checks')
 
