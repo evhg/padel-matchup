@@ -726,6 +726,11 @@ The labels of the ends are the moment when the ball is dead.
 The model in this folder was taught on all three. On its own films it finds 250 of 253 points, joins none, and puts 26 of the 27 rallies of 15 s or more in the reel. That flatters.
 A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all points): more labelled films help more than any new rule.
 
+**The clean test** (three parts of 25 minutes that no builder saw, labels made blind, scored by somebody else: two parts of a fourth film, IMG_7705, and the late part of IMG_7679;
+144 points): 139 found (the version before: 131), 2 are in a pair (10), 3 missed (all under 2 s), 29 finds that are no whole point (36). 26 of the 28 reel clips hold one whole
+rally. The end is at most 2.4 to 5.9 s late for 90% of the points (before: 6.9 to 8.0 s). Of the 5 rallies of 20 s or more, 4 are whole in the reel. The fifth (28.5 s) has a
+faulted first serve 9 s before its own serve: the tool still joins the two, calls the point not whole, and keeps it out of the reel.
+
 - **The end is the dead ball**, found from the players and the sound. The players stop about 2 s later. It is late when the players stay in place, or play the ball on, after the point:
   about one reel clip in five then runs 6 to 13 s after the end (26 s by the one join). Do not use it to say when a point was decided.
 - **A clear serve inside a point cuts it** (`w_inside`, `inside_from` in the model file), so a long rally starts at its own serve and the short point before it stands alone. A weak
