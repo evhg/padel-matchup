@@ -23,6 +23,7 @@ import collections
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -2556,6 +2557,9 @@ def normalize_reel_titles(pts_doc, max_marathons=1):
         if p.get('key'):
             continue
         cur = str(p.get('title') or '').strip()
+        said = re.fullmatch(r'(\d+)-second rally', cur) if p.get('planned') else None      # the point finder's seconds: gone when a later step moved the serve or the end
+        if said and p.get('dead_t') is not None and abs(int(said[1]) - (float(p['dead_t']) - float(p['serve_t']))) > 1.0:
+            p['title'] = ''; changes.append({'clip': str(p['id']), 'old': cur, 'new': '', 'reason': 'the times moved'})
         if cur.lower() not in ('marathon rally', 'long rally'):
             continue
         srv = p.get('serve_t')

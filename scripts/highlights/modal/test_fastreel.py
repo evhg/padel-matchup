@@ -421,20 +421,23 @@ r = court_run({}, rep)
 ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
 
 # "plan": "points": the rallies of the point finder. The best by score, at most 8 and 200 s, in the order of the film; a stretch never runs over the next.
-def rally(s, e, sure, a=None, b=None): return {'serve_t': s, 'end_t': e, 'clip': [s - 2 if a is None else a, e + 5 if b is None else b], 'confidence': sure, 'score': round((e - s) * sure, 2)}
+def rally(s, e, sure, a=None, b=None): return {'serve_t': s, 'end_t': e, 'clip': [s - 2 if a is None else a, e + 3 if b is None else b], 'confidence': sure, 'score': round((e - s) * sure, 2)}
 
 
-p2 = fastreel.stretches_of_points({'points': [0] * 30, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8), rally(500, 512, 0.7)]})
-ok(p2 == {'plan': 'points', 'rallies': 30, 'stretches': [[98, 117.5], [298, 322.5], [498, 514.5]], 'serves': [[100, 112], [300, 317], [500, 509]], 'sure': [0.8, 0.9, 0.7]}, f'the plan of the points: {p2}')
+p2 = fastreel.stretches_of_points({'points': [{'serve_t': k} for k in range(28)] + [{'serve_t': 100, 'confidence_serve': 0.9, 'confidence_end': 0.8}, {'serve_t': 300, 'confidence_serve': 0.6, 'confidence_end': 0.7}],
+                                    'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8), rally(500, 512, 0.7)]})
+ok(p2 == {'plan': 'points', 'rallies': 30, 'stretches': [[98, 118], [298, 323], [498, 515]], 'serves': [[100, 115], [300, 320], [500, 512]], 'sure': [0.8, 0.9, 0.7], 'times_sure': [0.8, 0.6, 0]},
+   f"the plan of the points: the finder's own clips, the end is the dead ball: {p2}")
 many = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 12 + 0.1 * k, 0.9) for k in range(1, 13)]})
 ok(len(many['stretches']) == 8 and many['serves'][0][0] == 500, f'the 8 best: {many}')
 long_ = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 40, 0.9) for k in range(1, 7)] + [rally(900, 912, 0.6)]})
 ok(sum(b - a for a, b in long_['stretches']) <= 200 and long_['serves'][-1][0] == 900, f'200 s at most, and a shorter rally still fits: {long_}')
 beside = fastreel.stretches_of_points({'points': [], 'reel': [rally(100, 114, 0.9, b=114.6), rally(115.5, 130, 0.9, a=114.5)]})
-ok(beside['stretches'] == [[98, 114.5], [114.5, 132.5]], f'the next rally begins at once: no overlap: {beside}')
+ok(beside['stretches'] == [[98, 114.5], [114.5, 133]], f'the next rally begins at once: no overlap: {beside}')
 ok(fastreel.stretches_of_points({'reel': []})['stretches'] == [], 'no sure rally: no stretch')
-cp = fastreel.clip_points(p2, [[0.0, 19.5], [19.5, 44.0], [44.0, 60.5]], [[98.0, 117.5], [298.0, 322.5], [498.0, 514.5]])
-ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 14.0, 'sure': 0.8}, 'c1': {'serve_t': 21.5, 'dead_t': 38.5, 'sure': 0.9}, 'c2': {'serve_t': 46.0, 'dead_t': 55.0, 'sure': 0.7}}, f'film time to clip time: {cp}')
+cp = fastreel.clip_points(p2, [[0.0, 20.0], [20.0, 45.0], [45.0, 62.0]], [[98.0, 118.0], [298.0, 323.0], [498.0, 515.0]])
+ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 17.0, 'sure': 0.8, 'times_sure': 0.8}, 'c1': {'serve_t': 22.0, 'dead_t': 42.0, 'sure': 0.9, 'times_sure': 0.6},
+          'c2': {'serve_t': 47.0, 'dead_t': 59.0, 'sure': 0.7, 'times_sure': 0}}, f'film time to clip time: {cp}')
 
 
 def film_run(req, rep=None, found=None, before=None):
@@ -466,11 +469,11 @@ def film_run(req, rep=None, found=None, before=None):
     return did
 
 
-EXACT_REP = {'status': 'ok', 'court': {'accuracy': 'exact'}}; FOUND = {'points': [0] * 5, 'strange_film': None, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8)], 'seconds': 7}
+EXACT_REP = {'status': 'ok', 'court': {'accuracy': 'exact'}}; FOUND = {'points': [{'serve_t': k} for k in range(5)], 'strange_film': None, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8)], 'seconds': 7}
 f = film_run({}, EXACT_REP, FOUND)
 ok(f['sound'] == 1 and not f['finder'] and f['clips'] is None and f['used'] is None and f['out']['plan'] == 'longest', f'without the switch nothing changes: {f}')
 f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
-ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 117.5], [298, 322.5]] and f['clips']['c1']['serve_t'] == 21.5 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
+ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 118], [298, 323]] and f['clips']['c1']['serve_t'] == 22.0 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
 for why, rep_, found_ in (('no_exact_court', {'status': 'not_sure'}, FOUND), ('no_exact_court', {'court': {'accuracy': 'coarse'}}, FOUND), ('strange_film: odd', EXACT_REP, dict(FOUND, strange_film='odd', reel=[])),
                           ('no_sure_rally', EXACT_REP, dict(FOUND, reel=[])), ('failed: RuntimeError: broke', EXACT_REP, RuntimeError('broke')), ('failed: TimeoutError: late', TimeoutError('late'), FOUND)):
     f = film_run({'plan': 'points'}, rep_, found_, before={'plan-points.json': {'c0': {}}})

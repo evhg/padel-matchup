@@ -753,6 +753,10 @@ check(pts_titles['points'][1]['title'] == 'Long rally', f'c1 21.5s must downgrad
 check(pts_titles['points'][2]['title'] == 'Long rally', f'c2 30.0s must cap to Long rally: {pts_titles["points"][2]}')
 check(pts_titles['points'][3]['title'] == 'Marathon rally', f'c3 35.0s keeps Marathon rally: {pts_titles["points"][3]}')
 
+# the seconds of the point finder in a title go when a later step moved the serve or the end; other titles with seconds are not touched
+_pl = {'points': [dict(id=f'c{k}', serve_t=10.0, dead_t=d, title='20-second rally', planned=k < 2) for k, d in enumerate((30.4, 27.0, 27.0))]}
+check([c['clip'] for c in sb.normalize_reel_titles(_pl)] == ['c1'] and [p['title'] for p in _pl['points']] == ['20-second rally', '', '20-second rally'], _pl)
+
 # 37. v9 extend_active_tail_from_ball: extends c5 ending mid-point while cross-court flight continues past end_t!
 import reel_qa as rq
 with tempfile.TemporaryDirectory() as td_ex:

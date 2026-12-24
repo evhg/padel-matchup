@@ -155,6 +155,8 @@ with tempfile.TemporaryDirectory() as _td:
 # The point finder's rally ("plan": "points"): its serve and dead ball hold, inside the clip
 check(fp.planned_times({'serve_t': 12.0, 'dead_t': 25.0}, 10.0, 30.0, [(11.0, 9.0), (12.1, 9.0), (24.0, 7.0), (26.0, 9.0)]) == (12.0, 24.25, 25.0, [(12.1, 9.0), (24.0, 7.0)]), 'the plan holds, and the hits are those of the rally')
 check(fp.planned_times({'serve_t': 9.0, 'dead_t': 31.0}, 10.0, 30.0, []) == (10.05, 28.95, 29.7, []), 'never outside the clip')
+# its title: the seconds only from 15 s on and when both times are sure; never the seconds of the sound
+check([fp.planned_title(*a) for a in ((25.4, 0.7), (25.4, 0.69), (15.0, 0.9), (14.9, 0.9), (25.4, None))] == ['25-second rally', 'Long rally', '15-second rally', '', 'Long rally'], 'the title of a planned rally')
 # and the whole script, on seven clips with no sound at all: each planned rally stays (the sound, the empty court and the 6 longest drop none); without the plan each is dropped
 import subprocess, sys
 with tempfile.TemporaryDirectory() as _td:
@@ -167,7 +169,7 @@ with tempfile.TemporaryDirectory() as _td:
         q = subprocess.run([sys.executable, fp.__file__, 'none.mp4', f'{_td}/r.json', f'{_td}/p.json'], env={k: v for k, v in dict(os.environ, HL_HOME=_td).items() if k not in ('FILM', 'CHEERS')}, capture_output=True, text=True)
         check(q.returncode == 0, q.stderr[-600:]); return json.load(open(f'{_td}/p.json'))
     _p = _run(); check([p['id'] for p in _p['points']] == [f'c{k}' for k in range(7)] and _p['left_out'] == [], _p)
-    _c = _p['points'][1]; check((_c['start_t'], _c['serve_t'], _c['dead_t'], _c['end'], _c['planned'], _c['title']) == (20.05, 22.0, 34.0, 39.0, True, ''), _c)
+    _c = _p['points'][1]; check((_c['start_t'], _c['serve_t'], _c['dead_t'], _c['end'], _c['planned'], _c['title']) == (20.05, 22.0, 34.0, 39.0, True, ''), _c); check(all(p['sub'] == '' for p in _p['points']), 'no "Point 2": the number of a clip is not the number of the point in the match')
     sys.path.insert(0, os.path.dirname(os.path.abspath(fp.__file__))); import score_bridge as _sb
     _sb.refine_fastreel_points(_p, stretches=[[20.0 * k, 20.0 * k + 20] for k in range(7)], film=[[100.0 * k, 100.0 * k + 20] for k in range(7)])
     _c = _p['points'][1]; check(len(_p['points']) == 7 and (_c['start_t'], _c['serve_t'], _c['end']) == (20.05, 22.0, 39.0), ('the refine step keeps the lead of 2 s', _c))
