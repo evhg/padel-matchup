@@ -17,6 +17,7 @@ its mesh, white band and bottom cord, dark posts). The report must
 - give exit 2 (STOP) on a file it cannot read, never a crash or exit 1.
 """
 import json, math, os, shutil, subprocess, sys, tempfile, types, unittest, warnings
+from unittest import mock
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -468,6 +469,39 @@ class Steady(unittest.TestCase):
         c, rng = fr.check_steady(FakeFilm(dur=40.0), self.tmp)
         self.assertEqual(c['verdict'], fr.OK, c['notes'])
         self.assertGreaterEqual(c['measured']['samples'], 5)
+
+
+class ExactFrames(unittest.TestCase):
+    """The reel job (modal/fastreel.py `court_exact`) gives the exact court tool the same frames as this report."""
+
+    landscape = staticmethod(fr.Film.landscape)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='film-report-test-'); self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def film(self, w=3840, h=2160, **k):
+        f = FakeFilm(**k); f.w, f.h, f.trc, f.path = w, h, None, 'film.mov'; f.landscape = lambda: self.landscape(f); return f
+
+    def test_the_report_and_the_job_give_the_same_frames(self):
+        class Stop(Exception): pass
+        got = {}
+        def finder(frames, out, film=None): got['report'] = (list(frames), film); raise Stop()
+        film = self.film(change=2400.0, fallen=True); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False)
+        with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
+            with self.assertRaises(Stop): fr.run(a)
+            frames, why = fr.exact_frames('film.mov', self.tmp)
+        self.assertIsNone(why); self.assertEqual(got['report'][1], 'film.mov')
+        self.assertEqual([len(frames), len(got['report'][0])], [fr.N_BG] * 2)
+        for x, y in zip(frames, got['report'][0]): self.assertTrue((x == y).all())
+        self.assertTrue(all(abs(int(f[:200].mean()) - int(film.base[:200].mean())) < 3 for f in frames), 'a frame after the fall')
+
+    def test_why_there_are_no_frames(self):
+        def fatal(p): raise fr.Fatal('no video stream')
+        for film, word in ((lambda p: self.film(w=1920, h=1080), '1920 px wide'), (lambda p: self.film(w=2160, h=3840), 'landscape'), (fatal, 'no video stream')):
+            with mock.patch.object(fr, 'Film', film): frames, why = fr.exact_frames('film.mov', self.tmp)
+            self.assertEqual(frames, []); self.assertIn(word, why)
+        with mock.patch.object(fr, 'Film', lambda p: self.film()), mock.patch.object(fr, 'check_steady', lambda *a: (dict(notes=['no steady stretch']), None)):
+            self.assertEqual(fr.exact_frames('film.mov', self.tmp), ([], 'no steady stretch'))
 
 
 class FakeContainer:

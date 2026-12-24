@@ -326,4 +326,26 @@ m = make_run({'whole': True})
 ok(m['spawn'] == [True] and m['timeout'] == fastreel.EXACT_WAIT and m['exact'] == _PASS, f'a whole film: {m}')
 ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
 
+# court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
+def exact_run(frames, why):
+    seen = {'film_report': None, 'tool': None}
+    def pick(path, out): seen['film_report'] = path; return frames, why
+    def tool(path, fr=None, work=None, log=None): seen['tool'] = (path, fr); return dict(_PASS, _whole={'camera': object()})
+    new = {'film_report': types.SimpleNamespace(exact_frames=pick), 'court_find': types.SimpleNamespace(find_court_exact=tool)}
+    keep = {k: sys.modules.get(k) for k in new}; sys.modules.update(new); v = fastreel.vol; fastreel.vol = types.SimpleNamespace(reload=lambda: None)
+    try: return fastreel.court_exact('film.mov'), seen
+    finally:
+        fastreel.vol = v
+        for k, m in keep.items():
+            if m is None: del sys.modules[k]
+            else: sys.modules[k] = m
+
+
+rep, seen = exact_run(['f1', 'f2'], None)
+ok(seen == {'film_report': 'film.mov', 'tool': ('film.mov', ['f1', 'f2'])} and rep['court'] == _EXACT and '_whole' not in rep and 'frames_seconds' in rep, f'the frames of the film report: {seen} {rep}')
+rep, seen = exact_run([], 'the film is 1920 px wide')
+ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool does not run: {seen}')
+r = court_run({}, rep)
+ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
+
 print(f'ok {checks} checks')

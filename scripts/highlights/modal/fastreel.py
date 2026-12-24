@@ -781,22 +781,25 @@ def whole_film(P, W, M, R, req=None):
     return {'plan': plan.get('plan'), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
-# How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 6 to
-# 10 minutes for a film of 85 to 120 minutes on the Mac, the step "clips" 4 on Modal. No answer by then: the coarse court.
+# How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 8 to
+# 12 minutes for a film of 85 to 120 minutes on the Mac, the step "clips" 4 on Modal. No answer by then: the coarse court.
 EXACT_WAIT = 1200
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=2400)
 def court_exact(video):
-    """The exact court of a whole film (court_find.find_court_exact): its report. It reads crops of the film by seeking, one
-    ffmpeg with 4 threads at a time, and no whole 4K picture comes into Python. The clock of its drift track is the film's."""
-    import sys
+    """The exact court of a whole film (court_find.find_court_exact): its report. The frames for its rough court are those of the film
+    report on the Mac (film_report.exact_frames): with other frames the same tool leaves out other times. It reads the film by seeking,
+    one ffmpeg with 4 threads at a time, and no whole 4K picture comes into Python. The clock of its drift track is the film's."""
+    import sys, tempfile
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
-    sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find
-    vol.reload(); a = time.time()
-    rep = court_find.find_court_exact(video, log=lambda m: print(f'court {time.time() - a:4.0f} s {m}', flush=True))
+    sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find, film_report
+    vol.reload(); a = time.time(); log = lambda m: print(f'court {time.time() - a:4.0f} s {m}', flush=True)
+    with tempfile.TemporaryDirectory() as td: frames, why = film_report.exact_frames(video, td)
+    log(f'{len(frames)} frames of the steady range'); f = round(time.time() - a)
+    rep = court_find.find_court_exact(video, frames, log=log) if frames else {'status': 'not_sure', 'reason': 'no_frames', 'detail': why}
     rep.pop('_whole', None)
-    return json.loads(json.dumps(dict(rep, seconds=round(time.time() - a)), default=float))
+    return json.loads(json.dumps(dict(rep, seconds=round(time.time() - a), frames_seconds=f), default=float))
 
 
 def write_json(doc, path):
