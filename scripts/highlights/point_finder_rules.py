@@ -36,8 +36,9 @@ def not_play(points, dark, t0, t1, warm, empty):
 
 # ---------------------------------------------------------------- the reel
 
-LEAD, TAIL = 2.0, 5.0     # s: a clip starts this long before the serve and runs this long after the dead ball
-REEL_MIN, REEL_SURE = 12.0, 0.6   # s, and the least confidence that the clip holds one whole rally
+LEAD, TAIL = 2.0, 3.0     # s: a clip starts this long before the serve and runs this long after the found end of the play
+REEL_MIN, REEL_SURE = 10.5, 0.6   # s from the serve to the dead ball (the players stop about 1.5 s later), and the least confidence that the clip holds one whole rally
+LONG, LONG_LESS = 15.0, 0.1       # s: a rally this long is what the reel is for, and may be this much less sure: of those between 0.45 and 0.6, 2 in 3 are whole on a film that the model does not know
 REEL_QUIET = 0.8          # the same for a film without a sound: the pictures alone are wrong more often at 0.6 (one clip in five on the second film)
 SOON, NEW_SERVE = 6.0, 1.5        # a "point" that starts within this many s of the one before, with odds of a serve under this, may be the second half of one rally
 
@@ -49,7 +50,7 @@ def reel(points, length=REEL_MIN, sure=REEL_SURE, spans=((0.0, 1e9),)):
     out = []
     for k, p in enumerate(points):
         n = p['end_t'] - p['serve_t']
-        if n < length or p['confidence_whole'] < sure or p.get('warm_up') or p.get('cut_off'): continue
+        if n < length or p['confidence_whole'] < sure - LONG_LESS * (n >= LONG) - 1e-9 or p.get('warm_up') or p.get('cut_off'): continue
         if k and p['serve_t'] - points[k - 1]['end_t'] < SOON and p['evidence']['serve'] < NEW_SERVE: continue
         a, b = p['serve_t'] - LEAD, p['end_t'] + TAIL; lo, hi = next((q for q in spans if q[0] <= p['serve_t'] <= q[1]), (p['serve_t'], p['end_t'])); a, b = max(a, lo), min(b, hi)
         if k: a = max(a, min(points[k - 1]['end_t'] + 0.5, p['serve_t'] - 0.5))

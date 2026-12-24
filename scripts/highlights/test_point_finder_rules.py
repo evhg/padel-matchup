@@ -33,14 +33,17 @@ check([(k['from_s'], k['to_s'], k['kind']) for k in q] == [(0.0, 600.0, 'warm_up
 # ---- the reel
 P = [pt(100, 130), pt(133.5, 160), pt(200, 220, w=0.3), pt(300, 308), pt(400, 440, w=0.7)]; q = pr.reel(P)
 check([r['serve_t'] for r in q] == [400, 100, 133.5], f'the longest sure ones, best first; no doubtful one, no short one: {q}')
-r = {k['serve_t']: k['clip'] for k in q}; check(r[400] == [398.0, 445.0] and r[100][0] == 98.0 and 130 < r[100][1] <= 132.5 and r[133.5][0] >= 130.5 and r[133.5][0] < 133.5, f'before the serve, after the end, never into the point beside it: {r}')
+r = {k['serve_t']: k['clip'] for k in q}; check(r[400] == [398.0, 443.0] and r[100][0] == 98.0 and 130 < r[100][1] <= 132.5 and r[133.5][0] >= 130.5 and r[133.5][0] < 133.5, f'before the serve, after the end, never into the point beside it: {r}')
 q = pr.reel([pt(100, 130, w=0.1), pt(131, 160)]); check(130 < q[0]['clip'][0] < 131, f'not into the point before it: {q}')
 
-check(pr.reel([pt(1.0, 21)])[0]['clip'] == [0, 26.0], 'no clip begins before the film')
-q = pr.reel([pt(100, 130)], spans=[(99.5, 131.0)]); check(q[0]['clip'] == [99.5, 131.0], f'a clip stays in the stretch that has a camera: {q}'); q = pr.reel([pt(100, 130), pt(200, 230)], spans=[(0, 150), (199, 233)]); check({k['serve_t']: k['clip'] for k in q} == {100: [98, 135], 200: [199, 233]}, f'each in its own: {q}')
+check(pr.reel([pt(1.0, 21)])[0]['clip'] == [0, 24.0], 'no clip begins before the film')
+q = pr.reel([pt(100, 130)], spans=[(99.5, 131.0)]); check(q[0]['clip'] == [99.5, 131.0], f'a clip stays in the stretch that has a camera: {q}'); q = pr.reel([pt(100, 130), pt(200, 230)], spans=[(0, 150), (199, 233)]); check({k['serve_t']: k['clip'] for k in q} == {100: [98, 133], 200: [199, 233]}, f'each in its own: {q}')
 check(pr.reel([dict(pt(100, 130), cut_off=['end'])]) == [] and pr.reel([dict(pt(100, 130), warm_up=True)]) == [], 'not a rally that the film cuts, nor one of the knock-up')
 half = [pt(100, 106), pt(110, 140, s=1.0)]; check(pr.reel(half) == [] and len(pr.reel([half[0], pt(110, 140, s=2.0)])) == 1 and len(pr.reel([half[0], pt(113, 143, s=1.0)])) == 1 and len(pr.reel(half[1:])) == 1, 'a long point just after another one, that no clear serve opens, may be the second half of one rally')
-check(pr.reel([pt(100, 130, w=.7)], sure=pr.REEL_QUIET) == [] and pr.REEL_QUIET > pr.REEL_SURE, 'a film without a sound needs surer clips')
+check(pr.reel([pt(100, 114, w=.7)], sure=pr.REEL_QUIET) == [] and len(pr.reel([pt(100, 114, w=.7)])) == 1 and pr.REEL_QUIET > pr.REEL_SURE, 'a film without a sound needs surer clips')
+at = lambda n, w, **k: len(pr.reel([pt(100, 100 + n, w=w)], **k)); check([at(20, .5), at(20, .49), at(15, .5), at(14.5, .5), at(14.5, .59), at(14.5, .6)] == [1, 0, 1, 0, 0, 1], 'a long rally may be a little less sure, a shorter one may not')
+check([at(20, .7, sure=pr.REEL_QUIET), at(20, .69, sure=pr.REEL_QUIET), at(14, .79, sure=pr.REEL_QUIET)] == [1, 0, 0], 'the same without a sound, from its own limit'); check([at(10.5, .9), at(10, .9)] == [1, 0], 'the shortest rally of the reel')
+q = pr.reel([pt(4343, 4346), pt(4358, 4381, w=.53)]); check(len(q) == 1 and q[0]['clip'] == [4356, 4384], f'a long rally after a short point: its clip starts at its own serve and ends just after it: {q}')
 q = pr.not_play([pt(10, 20), pt(90, 100)], [(55.0, 55.0)], 0.0, 110.0, 0.0, lambda a, b: 0.5); check([(k['from_s'], k['to_s']) for k in q if k['kind'] == 'break'] == [(20, 90)], f'one dark picture does not part a break: {q}')
 q = pr.not_play([pt(10, 20), pt(90, 100)], [], 0.0, 110.0, 0.0, lambda a, b: a / 100); check(q[0]['court_empty'] == .2, 'a break says how empty the court was')
 

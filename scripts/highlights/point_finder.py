@@ -4,7 +4,7 @@ usage: python point_finder.py film.MOV court.json out.json --detector yolox_s.on
        a copy that begins later:  python point_finder.py copy.mp4 court.json out.json --t0 920 [--sound film.MOV] --detector ...      (without --sound: the sound of the copy, which begins at --t0 too)
 
 What it writes (all times are film seconds):
-  points     serve_t, end_t (the players stop: about 3 s after the ball is dead), a confidence for the point, its serve, its end and "one whole rally", and the evidence.
+  points     serve_t, end_t (the ball is dead; the players stop about 2 s later), a confidence for the point, its serve, its end and "one whole rally", and the evidence.
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
@@ -21,11 +21,11 @@ How it works
   4. The sound gives clicks (each against its own half second) and level (against its own half minute), scaled against its own film. It is a weak witness, but it parts points.
      A sound that does not fit the pictures (another film, another start) is not used: the pictures alone decide, and a clip must then be surer.
   5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
-  6. One exact pass picks the set of points that earns the most. Small logistic models say how sure each one is.
+  6. One exact pass picks the set of points that earns the most. A point pays for each clear serve that it runs over, so a long rally starts at its own serve. Small logistic models say how sure each one is.
   7. The guard (point_finder_rules.strange) looks for a wrong camera, a detector that misses players, and points that are not like a match. Each has its own reason.
 The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, which must be beside this file.
-The model file (point_finder_model.json) was taught on two films (IMG_7826, 942 to 3781 s, and IMG_7788, 600 to 2100 s), as their own phones saw them and as virtual phones see them
-(point_finder_views.py). What that is worth is in README.md, "The point finder".
+The model file (point_finder_model.json) was taught on three films (IMG_7826, 942 to 5200 s, IMG_7788, 600 to 2100 s, and IMG_7679, 1500 to 3000 s), as their own phones saw them and as
+virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, det.py.
 """
 import argparse, json, math, os, re, resource, subprocess, sys, tempfile, threading, time
@@ -417,18 +417,21 @@ def names():
 # ---------------------------------------------------------------- moments -> points
 
 MIN_POINT, MAX_POINT, MIN_GAP = 1.5, 80.0, 3.0       # s: a point is this long at least and at most, and this far from the next serve
+AGAIN = 4.0              # s after its start from which the odds of a serve inside a point speak of another serve, not of its own
 
 
-def segments(play, serve, end, step=STEP, open_=3.0, w_serve=1.0, w_end=1.0, bias=0.0):
+def segments(play, serve, end, step=STEP, open_=3.0, w_serve=1.0, w_end=1.0, bias=0.0, w_inside=0.0, inside_from=0.0):
     """The best set of points for the three answers of each moment (play, serve, end: log odds; nan: no camera, no point there). A point from i to j earns the play odds of its
-    moments, the serve odds of its first one and the end odds of j, and pays for being a point (open_). -> [(i, j)], j the first moment after it. One pass, exact."""
+    moments, the serve odds of its first one and the end odds of j, and pays for being a point (open_). It pays for each serve that it runs over, too: w_inside for each unit of the odds over inside_from, of every moment from
+    AGAIN s after its start (a weak serve costs little, a clear one more than the pause before it would). -> [(i, j)], j the first moment after it. One pass, exact."""
     n = len(play); bad = ~np.isfinite(play); s = np.r_[0, np.cumsum(np.where(bad, 0, play + bias))]; nb = np.r_[0, np.cumsum(bad)]; lo, hi, gap = (int(round(v / step)) for v in (MIN_POINT, MAX_POINT, MIN_GAP))
     first = np.where(np.isfinite(serve), serve, -9) * w_serve - open_; last = np.r_[np.where(np.isfinite(end), end, 0) * w_end, 0.0]
+    over = np.r_[0, np.cumsum(np.maximum(0, np.where(np.isfinite(serve), serve, -9) - inside_from) * w_inside)]; own = int(AGAIN / step)
     best = np.zeros(n + 1); back = np.full(n + 1, -1)          # best[k]: the most that points over before k can earn
     for j in range(1, n + 1):
         best[j] = best[j - 1]; i = np.arange(max(0, j - hi), j - lo + 1)
         if not len(i): continue
-        v = best[np.maximum(i - gap, 0)] + first[i] + s[j] - s[i] + last[j]; v[nb[j] - nb[i] > 0] = -np.inf; k = int(v.argmax())
+        v = best[np.maximum(i - gap, 0)] + first[i] + s[j] - s[i] + last[j] - (over[j] - over[np.minimum(i + own, j)]); v[nb[j] - nb[i] > 0] = -np.inf; k = int(v.argmax())
         if v[k] > best[j]: best[j], back[j] = v[k], i[k]
     out, j = [], n
     while j > 0:
@@ -463,7 +466,7 @@ def evidence(t, play, serve, seg, T=None, end=None):
     end of what is known), the best serve INSIDE it (two points in one?), the share of its time with a picture, and the odds of its end. What is not known counts as 0: even odds."""
     out = []; k3 = int(3 / STEP); n = len(t); mean = lambda a: float(np.mean(a[np.isfinite(a)])) if np.isfinite(a).any() else 0.0; dark = np.r_[-1, np.flatnonzero(~np.isfinite(play)), n]
     for q, (i, j) in enumerate(seg):
-        p = play[i:j]; w = max(1, int(4 / STEP)); low = min(p[k:k + w].mean() for k in range(0, max(1, len(p) - w + 1))); inside = serve[i + int(4 / STEP):j]; inside = inside[np.isfinite(inside)]
+        p = play[i:j]; w = max(1, int(4 / STEP)); low = min(p[k:k + w].mean() for k in range(0, max(1, len(p) - w + 1))); inside = serve[i + int(AGAIN / STEP):j]; inside = inside[np.isfinite(inside)]
         g0 = i - max(seg[q - 1][1] if q else 0, dark[dark < i].max() + 1); g1 = min(seg[q + 1][0] if q + 1 < len(seg) else n, dark[dark >= j].min()) - j
         kn = 1.0 if T is None else min(1.0, float(((T >= t[i]) & (T < t[i] + (j - i) * STEP)).sum()) / max(1.0, (j - i) * STEP))
         out.append([mean(p), float(low), float(np.nanmax(serve[max(0, i - 1):i + 2])), mean(play[max(0, i - k3):i]), mean(play[j:j + k3]), (j - i) * STEP, min(g0 * STEP, 60), min(g1 * STEP, 60), float(inside.max()) if len(inside) else -5.0, kn,
@@ -579,7 +582,7 @@ def find(looked, court, sound, model, s0=0.0):
     T, M = measure(seen); rows = sound_rows(sound) if sound is not None and len(sound) >= SR * 8 else None; t, X = moments(T, M, rows, a, b, s0); X = own_scale(X); heard = 'none' if rows is None else 'used'
     play, serve, end = trees_answer(model['play'], X), trees_answer(model['serve'], X) + model['shift'], trees_answer(model['end'], X) + model['shift']
     K = T[known]; i = np.searchsorted(K, t); far = np.minimum(np.abs(K[np.minimum(i, len(K) - 1)] - t), np.abs(K[np.maximum(i - 1, 0)] - t)); gone = far > HOLE; play[gone] = serve[gone] = end[gone] = np.nan
-    seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'])
+    seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'], w_inside=model['w_inside'], inside_from=model['inside_from'])
     E = evidence(t, play, serve, seg, K, end); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []; edge = np.r_[True, gone, True]
     for q, (i, j) in enumerate(seg):
         if E[q][EVID.index('known')] * max(gap, 1.0) < 0.5: continue      # most of it lies where no picture is: the edge of a gap, not a point
