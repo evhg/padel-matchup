@@ -344,7 +344,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 64 tests, about 4 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about 16 minutes (numpy, scipy, opencv)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips", on the frames in `match/kf/`): a court in
@@ -381,24 +381,48 @@ error `accuracy_px` and the stated spread) or `coarse` (this finder alone, or th
 confidence is 0.3 at the most). A coarse court gives no 3D ball and no ball speed. A court with a `drift` track has a
 camera for a film time and none where the phone was knocked or slid (`no_camera_s`) or outside `usable_s`. A drift
 block also says how the focal length changed (`f_scale`, a warm lens) and, after a slide, which of `cameras` it turns
-(`cam`); `pieces` says how well each piece's lines agree. `accuracy_px` is how far off a floor line may be at its worst
-place (px at 4K), a small slide of the phone that nobody saw included; each block states its own (`err_px`), and
-`court_file.error_px(doc, t)` gives that of a film time. `exact` promises 7 px at the most: half the width of a 5 cm line at
-the near service line. The points,
-tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
+(`cam`); `pieces` says how well each piece's lines agree. A piece is 90 s at the least (four samples of 30 s, two blocks of two): one block says
+where the phone was, only a second one says that it stood still. `exact` is a promise on the court floor: every painted line lies, across
+itself, within 2.5 cm (half its width) of where the camera puts it, a small slide of the phone that nobody saw included. What that
+is in px follows from the film's own camera, so it holds for any lens and place. A far line is a blur of 5 to 6 px in a 4K film with
+1 px of paint in it: there the promise is 2.6 px, half of that blur, and the cm are more (14 to 23 on four films). Each piece states its error:
+`err_cm` at `err_at` (the worst painted line whose paint can be seen), `err_lines` (cm for each painted line), `err_floor` (cm along X
+and along Y at the places of `err_floor_at`), and `err_px` (the worst place of any court line, any direction, px at 4K; it has
+no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(doc, x, y, t)` read them for a film time.
+
+**A line call uses the bound, never the measured agreement.** The bound is `err_px`, `err_cm`, `err_lines`, `err_floor`: how far off the court may be.
+`rms_px` and `near_px` (0.2 to 1 px) only say how well the tracked points lie on the camera, and a slide of the phone can hide behind them. A call of a ball in
+or out asks `floor_error` for the ball's place and film time: the second number (Y) at a service line, the first (X) at the centre line. That is the
+court's part only; the ball's own error comes on top. When `floor_error` raises, there is no call: no camera
+at that time, a place outside the court, or one that the picture does not show (`null` in `err_floor`). The report (`film_report.py`) gives both
+numbers with their meaning; the margin of a stats tile on an exact court stands on the bound (`score_bridge._court_rmse_m`).
+
+The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
 (`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
 on a coarse court stay on the stats card, and the card then claims no accuracy.
 
 **Open on the exact court** (review of 23 December 2026, in this order):
 
-- A slide of the phone under about 1 cm can pass for a turn. The stated error (`err_px`) holds what it does to the near lines (4 to
-  5 px at 4K on drawn courts), so a ball within about 2 cm of a near line is not to be called on it.
+- A slide of the phone under about 1 cm can pass for a turn. The stated error holds what it does to the near lines (1 to 2 cm), so
+  a ball within that of a near line is not to be called on it.
+- A film under 4K is measured to half a pixel of its own. On drawn 1920 px films four of seven phones are exact, on 1280 px films one.
+- The rough finder does not find a court from the side ("no centre line"), so such a film gets no exact camera, though the exact fit
+  itself is right there (`test_court_find.AnyPhone`).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
 - The new fit after a slide has been tested on drawn films only: no real film with a slide has shown it yet.
-- IMG_7679, a film that was not used to build the camera (its walls were looked at for `LINE_BIAS`), gets no exact camera. Its far
-  right wall's foot is not parallel to the wall and no longer refuses it, but both rough courts lie too far from the exact one: 62 px
-  (4K) for the whole film, 43 px for the times like the stretch, limit 40. The refused camera fits the paint, the net and the
-  corner posts to 0.9 px; nothing independent proves it.
+- The rough court is a witness only as far as it is good (`rough_fit`): the exact camera may lie three times as far off the lines that the
+  rough court saw as that court itself does. Right cameras lie 1.0 to 2.5 times as far, the nearest wrong one that every other check
+  accepts 4.3 times. A rough court with much noise would let a wrong camera pass that way (its walls 50 cm off, 150 px at 4K), so each line on
+  the floor is a witness by itself (`rough_lines`): the mean of its samples may lie 15 cm across the line at the most (or 3 px at 1920, where the
+  picture cannot show 15 cm). Right cameras: walls 3 to 11 cm, the net's foot up to 14 cm (2 px) on four films. A court up to 30 cm
+  off in its width, 15 cm at each wall, still passes a rough court with 1 px of noise or more (up to 54 px at 4K off, drawn phones). So does
+  a court 50 cm too short (the net's foot lies 23 cm off, but under 3 px), and a court that tapers 10 cm with opposite signs along a wall
+  (the mean of the samples cancels): up to 82 px at 4K or 53 cm on the floor, on drawn features only. On rendered pictures with an edge
+  beside the wall the fit came back to 2 to 6 cm, and 50 cm was refused.
+  A mistake that both courts share is not seen: a painted court that is not 10 by 20 m (35 cm too narrow, 50 cm too
+  short) gives one consistent wrong camera. Its lines are still where the picture has them; its metres are 2 to 4% off.
+- IMG_7679 is exact since that check (it was refused for a distance on the floor far from any line that the rough court saw). No real film
+  is left that this finder has not been built or checked on: the next film is the first true test.
 - One corner is enough for the court's width (`exact_judge`).
 
 Reason codes: `lines_not_found`, `walls_not_found`, `fit_poor`, `camera_implausible`, `moved` (the player tip "do

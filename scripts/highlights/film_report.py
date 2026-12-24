@@ -490,10 +490,31 @@ def run_court_finder(frames, out_dir, film=None):
     return rep, cam
 
 
+def stated_error(court):
+    """The two errors that an exact court.json holds, which are not the same thing -> ((bound, measured) or None, notes, is the bound
+    over what `exact` allows). The bound is what a line call must use; the measured agreement never is."""
+    P = court.get('pieces') or []; most = lambda k: max((p[k] for p in P if p.get(k) is not None), default=None)
+    px = court.get('accuracy_px')
+    if court_file.accuracy(court) != court_file.EXACT or (px is None and not P): return None, [], False
+    lines = {k: max((p.get('err_lines') or {}).get(k, 0.0) for p in P) for k in sorted({k for p in P for k in p.get('err_lines') or {}})}; share = most('err_share')
+    bound = dict(err_px=px, err_cm=court.get('accuracy_cm'), at=court.get('accuracy_at'), lines_cm=lines or None, share_of_limit=share,
+                 pieces=[{k: p.get(k) for k in ('t0', 't1', 'err_px', 'err_cm', 'err_at')} for p in P] or None,
+                 meaning='how far off a court line can be, a small slide of the phone that nobody saw included; a line call uses this')
+    measured = dict(rms_px=most('rms_px'), near_px=most('near_px'), meaning='how well the tracked points of the film and the near lines agree with the camera; it does not say how far off a line can be')
+    notes = ['exact camera, the bound (a line call uses this): ' + (f"a court line can be up to {px:.1f} px (4K) off" if px is not None else 'not stated in px')
+             + ('; across the line, on the floor: ' + ', '.join(f"{k.replace('_', ' ')} {v:.1f} cm" for k, v in lines.items()) if lines else '; the file does not say it in cm')]
+    if measured['rms_px'] is not None or measured['near_px'] is not None:
+        notes.append('exact camera, the measured agreement (not for a line call): the tracked points lie ' + ' and '.join(f'{v:.2f} px (4K) {w}' for v, w in (
+            (measured['rms_px'], 'off the camera over the whole picture'), (measured['near_px'], 'off it at the near lines')) if v is not None) + '. A slide of the phone can hide behind it')
+    over = share is not None and share > 1
+    if over: notes.append(f'exact camera: the bound is {share:.2f} times what exact allows ({cf.EX_LINE_CM} cm, or {cf.EX_LINE_PX} px where the paint is thinner)')
+    return (bound, measured), notes, over
+
+
 def exact_verdict(finder=None, doc=None):
     """The exact camera's own numbers (court_find.find_court_exact) -> (verdict, notes, summary). A court.json
     without them (an old finder, a hand calibration) gives OK and no notes: nothing to check here. STOP: a held-in
-    error or a bootstrap spread over court_find's limits (the court would claim more than it has). WARN: the exact
+    error, a bootstrap spread or a stated error over court_find's limits (the court would claim more than it has). WARN: the exact
     camera not sure (the coarse court is checked instead), or no drift track."""
     ex = (finder or {}).get('exact'); court = doc if doc is not None else ((finder or {}).get('court') or {})
     if not ex and 'camera_4k' not in court and 'exact' not in court:
@@ -530,6 +551,9 @@ def exact_verdict(finder=None, doc=None):
             if v is None: continue
             v = v * 3840 / size[0]; summ['spread'][k] = round(v, 2)
             if v > lim: verdict = STOP; notes.append(f'exact camera: the spread of {what} {v:.1f} px at 4K (limit {lim})')
+    b, n, over = stated_error(court)
+    if b: summ['bound'], summ['measured'] = b; notes += n
+    if over: verdict = STOP
     if not court.get('drift'):
         verdict = worse(WARN); notes.append('exact camera: no drift track, so one camera stands for the whole film')
     else:

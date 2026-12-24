@@ -6,19 +6,26 @@ court.json is written by court_find.py (or by hand, or by an older court_find.py
                          (at 4K) off at the near floor. No ball height, no line call and no speed may stand on it;
                absent    an older file or one drawn by hand: it is read as it always was.
   accuracy_px  the error beside it, in px of a 3840 px wide picture: how far off a line of the floor may be at its worst
-               place. exact: the worst block of the track (each says its own, err_px: see error_px); the spread of the
-               fit alone is in uncertainty.lines_px. coarse: COARSE_PX. (Exact files of before 24 December 2026 say one
+               place (accuracy_cm, accuracy_at: across a painted line on the floor, in cm, and its place). exact: the worst block of the track (each says its own, err_px: see error_px); the spread of the
+               fit alone is in uncertainty.lines_px. accuracy_cm leaves out the lines whose paint is too thin in the picture to be held to cm:
+               the far service line may be 14 to 23 cm off while accuracy_cm says 1.9. A reader gets the bound of such a line from
+               pieces[].err_lines, and that of any place from floor_error. coarse: COARSE_PX. (Exact files of before 24 December 2026 say one
                standard deviation of the fit here, and nothing about the track.)
   drift        the turns of the phone during the film. Such a court has a camera for a film time, and none before,
                after or between the parts of the track (a phone that was knocked or slid). A block can say f_scale: the
                focal length at that time against the camera's (a lens that gets warm or refocuses: some tenths of a
                percent), and cam: which of `cameras` it turns (absent: 0).
+  pieces       the parts of the track, each with two kinds of number. The BOUND, how far off the court may be: err_px, err_cm, err_lines, and
+               err_floor (cm along X and Y at the places of err_floor_at; null: the camera does not see that place). The MEASURED agreement: rms_px, near_px, how well the tracked
+               points lie on the camera. A slide of the phone can hide behind a small rms_px. So a line call uses the bound (floor_error)
+               and never rms_px or near_px.
   cameras      only when the phone's place changed and the camera was fitted again: the cameras (as camera_4k; the
                first one is camera_4k itself).
 A file without `accuracy` and `drift` comes back exactly as it is, whatever is asked.
 
 load_court(path or doc, t, need_exact)   the court.json, for film time t: its fields, H and camera are those of t
 error_px(doc, t, t1)                     the stated error of that time (px at 4K, as accuracy_px)
+floor_error(doc, x, y, t, t1)            the bound for a ball at the court place (x, y) at that time: cm along X, cm along Y
 camera_at(doc, t, t1)                    only the camera (a dict: f, C, ypr, k1(, k2), size), standard library only
 film_clock(match_dir)                    clip time -> film time, for the readers of a reel folder (points, tracks, ball)
 All raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
@@ -122,6 +129,30 @@ def error_px(doc, t=None, t1=None):
     B = next(B for B in _pieces(doc['drift']) if B[0]['t0'] <= a and b <= B[-1]['t1'])
     v = [x.get('err_px') for x in B[max(0, sum(x['t'] <= a for x in B) - 1):sum(x['t'] < b for x in B) + 1]]
     return e if None in v else max(v)
+
+
+def floor_error(doc, x, y, t=None, t1=None):
+    """How far off a place of the floor may be (cm along X, cm along Y) when it is read from the picture with the camera of film time t (or of t
+    to t1; without t: of the whole track), against the court's own lines. (x, y): the court place in m. This is the bound a call of a
+    ball in or out needs: across the service lines the second number, across the centre line and the side walls the first. It is that of
+    the worst block of the piece. doc: the whole file (not load_court(..., t), which is one camera without its track). Never a number that nobody
+    measured: NoCamera when no piece of the track holds the time; CourtError when the file does not say it (coarse, an older file), when the
+    place is outside the court, or when the camera does not see all the places of the table around it (outside the picture or at its edge). Then no call."""
+    need(doc); P = doc.get('pieces') or []; at = doc.get('err_floor_at')
+    if not at or not P or not all(p.get('err_floor') for p in P): raise CourtError('the court file does not state its error on the floor')
+    if t is not None:
+        camera_at(doc, t, t1); a, b = sorted((float(t), float(t if t1 is None else t1))); P = [p for p in P if p['t0'] <= a and b <= p['t1']]
+        if not P: raise NoCamera(f'no piece of the track holds film time {a:.1f}' + (f' to {b:.1f}' if b > a else '') + ' s')
+    if not (at[0][0] <= x <= at[0][-1] and at[1][0] <= y <= at[1][-1]): raise CourtError(f'({x:.2f}, {y:.2f}) m is outside the court')
+
+    def cell(v, g):
+        i = min(len(g) - 2, sum(u <= v for u in g) - 1); return i, (v - g[i]) / (g[i + 1] - g[i])
+    (i, u), (j, v) = cell(x, at[0]), cell(y, at[1]); out = [0.0, 0.0]
+    for p in P:
+        c = [(p['err_floor'][j + n][i + m], (u if m else 1 - u) * (v if n else 1 - v)) for n in (0, 1) for m in (0, 1)]; c = [(e, w) for e, w in c if w > 0]
+        if any(e is None for e, _ in c): raise CourtError(f'the error at ({x:.1f}, {y:.1f}) m is not known: the camera does not see all around it')
+        out = [max(o, sum(e[k] * w for e, w in c)) for k, o in enumerate(out)]
+    return tuple(round(o, 2) for o in out)
 
 
 def film_clock(match_dir):

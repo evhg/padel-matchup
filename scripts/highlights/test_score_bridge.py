@@ -884,6 +884,20 @@ for _name, _drift, _use in (('usable late in the film', [_blk26(705.0, 4430.0, _
         _p27 = _f27(_q[0], _q[1], 30.0, 'c1')
         check(_p27 and abs(_p27[0] - 3.0) < 1e-3 and abs(_p27[1] - 15.0) < 1e-3, f'{_name}: {_p27}')
         check(_f27(_q[0], _q[1], 30.0, 'c7') is None, 'a clip without a place in the film has no camera')
+        # the floor's error is the one that the exact file states for the film time and the place, never the finder's line error
+        json.dump({'checks': {'rms': 1.25}}, open(os.path.join(_m27, 'court-find.json'), 'w'))
+        check(sb._court_rmse_m(_m27) == 0.06, 'an exact file without the table: its accuracy_px (1.3 px)')
+        _doc27 = json.load(open(os.path.join(_m27, 'court.json')))
+        _tab27 = lambda k: [[[3.0 * k, 4.0 * k]] * 2, [[6.0 * k, 8.0 * k]] * 2]
+        _doc27.update(err_floor_at=[[0.0, 10.0], [10.0, 20.0]],
+                      pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': _tab27(5 if len(_drift) == 2 and i == 0 else 2)} for i, b in enumerate(_drift)])
+        json.dump(_doc27, open(os.path.join(_m27, 'court.json'), 'w'))
+        check(sb._court_rmse_m(_m27, places=[('c1', 30.0, 5.0, 10.0)]) == 0.10, f'{_name}: the place and the film time: {sb._court_rmse_m(_m27, places=[("c1", 30.0, 5.0, 10.0)])}')
+        check(sb._court_rmse_m(_m27, places=[('c1', 30.0, 5.0, 10.0), ('c1', 31.0, 5.0, 20.0)]) == 0.20, 'the worst place counts')
+        check(sb._court_rmse_m(_m27) == (0.50 if len(_drift) == 2 else 0.20), 'without places: the worst of the whole track')
+        _st2 = sb._compute_track_movement_stats(_m27, _md26)
+        check(_st2 and {k: v for k, v in _st2['Ana'].items() if k != 'margin'} == {k: v for k, v in _st['Ana'].items() if k != 'margin'}
+              and abs(_st2['Ana']['margin'] - _st['Ana']['margin'] - (0.15 - 0.06) / 5) < 0.0011, f'the same numbers, the margin of the stated error: {_st} {_st2}')
         os.remove(os.path.join(td27, 'film.json'))
         check(sb._compute_track_movement_stats(_m27, _md26) == {}, 'clip time whose film time is not known is not read as film time')
 try:

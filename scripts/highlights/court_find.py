@@ -197,6 +197,9 @@ MODEL = {
 }
 
 
+ROUGH_NAMES = dict(service='near service line', centre='centre line', left='left wall foot', right='right wall foot', far_service='far service line', foot="net's foot")
+
+
 def poly_dist(Q, S):
     """Signed distance of the points S to the polyline Q (both in pixels)."""
     a, b = Q[:-1], Q[1:]; d = b - a; L2 = np.maximum((d ** 2).sum(1), 1e-9)
@@ -1147,7 +1150,8 @@ def video_frames(path, n=27):
 #    not only the noise of the points. floor_px and lines_px say what that means in the picture. Then it says when it
 #    failed (exact_judge): a feature group missing (no far corner included), a held-in error or a spread too large, a
 #    line off as a whole, families that do not agree, the near half against the far half (split_check: two cameras
-#    from no common feature), or a camera far from the whole film's rough court. The rough court of the stretch starts
+#    from no common feature), or a camera off the lines that the whole film's rough court saw, by more than three times what
+#    that court is itself (rough_fit), or by more than 15 cm on the floor at one of them (rough_lines). The rough court of the stretch starts
 #    the fit, so it proves nothing and is not asked. The whole film's can be wrong itself (it holds the time before play):
 #    then a second one, of the times whose picture lies like the stretch's, is the witness (first_camera). A failure is
 #    "not sure", never a confident wrong camera;
@@ -1162,20 +1166,24 @@ def video_frames(path, n=27):
 #    judges the block by agreement (judge_block): one bad near box, or a quarter of them, is dropped; fewer than
 #    EX_NEAR_MIN good ones cannot tell a turn from a slide; and the best slide (each way alone, and any direction) that the
 #    lines ask for must be small. The block then states its error (err_px): the line error of the largest slide that would still
-#    pass, the noise of its rows, and the spread of the camera; it is exact only when that is within EX_ERR_PX. A block that
+#    pass, the noise of its rows, and the spread of the camera. It is exact only when that keeps every painted line, across itself, within half
+#    its width of where the camera puts it (EX_LINE_CM, 2.5 cm; what that is in px follows from this film's camera: promise_rows). A block that
 #    does not pass is halved, and what is left has no camera. A knock is a step: more frames are read until it is known to EX_JUMP_S (locate_jumps), the track
-#    is cut there (track_pieces) and nothing is interpolated across it;
+#    is cut there (track_pieces) and nothing is interpolated across it. A piece with fewer than four samples of the regular step is no camera
+#    (EX_PIECE_BLOCKS): it does not show that the phone was at rest;
 # 8. where the first camera does not hold for longer (a slide), fits the camera again from step 2 on a steady stretch of
 #    that time, with the place free (refit): the same exact_judge, and the same lens (same_lens). A fit that does not pass
 #    leaves that time without a camera. "cameras" and a block's "cam" say which camera a time has, "pieces" how well each
-#    piece's lines agree (rms_px, near_px) and its stated error (err_px, the worst block's), "no_camera_s" the times without one and why.
+#    piece's lines agree (rms_px, near_px) and its stated error (the worst block's: err_px, any court line; err_cm at err_at, the worst
+#    painted line across itself; err_floor, cm at the places of err_floor_at), "no_camera_s" the times without one and why.
 #    camera_at(doc, t) gives the camera of any film time (linear inside a piece, None elsewhere), load_camera and
 #    court_file.load_court the same for the readers.
-# court.json says "accuracy": "exact" with accuracy_px beside it (the worst err_px; court_file.error_px gives that of a time), or "coarse" (find_court alone, or the fallback of
+# court.json says "accuracy": "exact" with accuracy_px beside it (the worst err_px; court_file.error_px gives that of a time) and accuracy_cm at
+# accuracy_at (the worst err_cm; court_file.floor_error gives the cm at any place and time: what a call of a ball in or out needs), or "coarse" (find_court alone, or the fallback of
 # film_report.py), whose confidence is never high. court_file.py is the one reader.
 #
 # Measured on three films (no hand marks used; points.json of the hand calibration of IMG_7826 for the score only): see
-# handoff/film-reports/court-repair/run6-report.md. The far wall's foot is usually set aside (seen through
+# handoff/film-reports/court-repair/run7-report.md. The far wall's foot is usually set aside (seen through
 # the mesh, its edge is not the foot).
 #
 # Any camera (the owner, 23 December 2026: every match is filmed by another player, phone and place). This part
@@ -1198,7 +1206,7 @@ def video_frames(path, n=27):
 #   size is used);
 # - the net's band is taken as its top 5 cm in camera_support (the band's height is not measured);
 # - inside a piece the phone holds its place. A slide under about 1 cm can pass for a turn, and the stated error (err_px) holds
-#   what it does to the lines: 4 to 5 px (4K) on the near ones. A slide so large that the rough court of the film's parts moves
+#   what it does to the lines: 5 to 9 px (4K) on the near ones, 1 to 2 cm. A slide so large that the rough court of the film's parts moves
 #   (find_court: "moved") stops the exact camera before it starts;
 # - a far corner is found by one dark edge above the floor (corner posts): another edge there can pass for it;
 # - the court looks the same from both ends and in a mirror: X 0 is the picture's left and Y 0 the near end, by
@@ -1228,10 +1236,19 @@ EX_BOOT = 100            # bootstrap fits
 EX_MAX_HFOV = 110.0       # deg across the picture: a wider lens is "not sure" (one distortion term, see exact_plausible)
 EX_FLOOR_SD = 2.0        # px at 4K: the spread of the painted lines' picture, across the line, at its worst supported
                          # place: half the width of a 5 cm line 15 m away (lines_px of uncertainty)
-EX_COARSE_PX = 40.0      # px: the exact camera this far on the floor from a rough one that did not start it: not the same court
+EX_COARSE_PX = 40.0      # px at 4K: a floor that spreads more than this in the picture is known no better than by a rough court
+EX_ROUGH = 3.0           # a rough court that did not start the fit: the exact camera may lie this many times farther off the lines that court saw than the
+                         # court itself does, or they are not one court (rough_fit). Right cameras: 1.0 to 1.7 on drawn courts, 1.4 to 2.5 on four
+                         # films. Wrong ones that pass every other check: a court 35 cm too narrow 4.3, side walls taken half a metre too wide 4.7
+EX_ROUGH_PX = 0.5        # px at 1920: ... whose own distance counts as this at the least: its lines are measured no better
+EX_ROUGH_CM = 15.0       # cm on the floor: ... and no line on the floor that court saw may lie farther than this from the camera's, across the line, in the
+                         # mean of its samples: a wall's foot is the edge of a plate or a frame up to INSET_MAX off the wall, the other lines less. A rough
+                         # court with a lot of noise is no excuse: the noise of 20 to 60 samples leaves their mean alone
+EX_ROUGH_LINE_PX = 3.0   # px at 1920: ... where that many cm are less than this, this: an edge of the rough finder's (the net's foot, 0.1 to 0.25 px for a
+                         # cm) lies up to 2 px off on four films
 EX_GROUP_BIAS = 1.5      # px at 4K: the even part (offset, slope, bow) of one line's error at the most: three times EX_BIAS
 EX_LOO_MAX = 3.0         # sigmas: one feature family left out moves the camera more than this: the features do not agree
-EX_BLOCK_PX = 1.0        # px: a drift block whose samples turn more than this from its median is cut in two
+EX_BLOCK_PX = 1.0        # px at 4K: a drift block whose samples turn more than this from its median is cut in two
 EX_BOX_DEPTH = 6.0       # m: the high drift boxes are this far away or more: a slide of the phone moves them little
 EX_NEAR_MIN = 2          # near boxes at the least that a drift block must have measured and that agree, or it is not sure
 EX_NEAR_CM = 2.0         # px at 4K: a court line is near when a slide of 1 cm moves its picture this much or more (a 4K
@@ -1241,11 +1258,15 @@ EX_NEAR_PX = 1.5         # px at 4K: a near line that stays this far from the bl
 EX_SLIDE = (0.01, 0.01, 0.01)   # m: the unit of a slide of the phone (across, along, down). A block whose lines ask for half of
                          # it in one of these ways has no camera. (Along the court it was 2 cm: slides of 9 to 12 mm passed, and
                          # put the near service line up to 6 px off)
+EX_UNIT = np.array([1.0, 1.0, 1.0, 1.0, *EX_SLIDE])      # a turn (radians), the share of f, and a slide in its units
 EX_SLIDE_ANY = 0.75      # ... or for this much of it in any direction (7.5 mm). Under this lies what still rows read by themselves: up to
                          # 0.69 on the films measured, whose lines then lie right to 1 px. Over it a slide costs the near line 0.6 px per mm
-EX_ERR_PX = 7.0          # px at 4K: what "exact" promises: no line of the court lies farther off than this. Half the width of a 5 cm
-                         # line where the error is largest, the near service line (3 m from a phone at the back glass, 0.5x lens: 7.0
-                         # to 8.2 px across the line on four films). A block whose stated error (err_px, judge_block) is larger is not exact
+EX_LINE_CM = 2.5         # cm: what "exact" promises: every painted line lies, across itself, within half its width (5 cm) of where the
+                         # camera puts it: the drawn line is inside the paint. What that is in px follows from the film's own camera
+EX_LINE_PX = 2.6         # px at 4K: ... or within this, where half the paint is less than this in the picture: a far line is a blur, not paint. On two
+                         # films whose far service line stands free of the net's band it is 0.9 px of paint and 5.3 to 6.2 px of picture (at half its height)
+FLOOR_AT = (tuple(float(x) for x in range(11)), (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 2.8, SVC_Y, 3.5, 4.5, 6.0, 8.0, NET_Y, 13.5, FAR_SVC_Y, FAR_Y))
+                         # X and Y (m) of the floor places where a piece of the track states its error in cm (court_file.floor_error reads between them)
 EX_NOISE_PX = 0.15       # px at 4K: the noise of a row of a block at the least, however well few rows agree (a line's place in a median of
                          # still samples)
 EX_F_SD = 0.003          # the focal length grows by about this share while a phone warms up (0.30 to 0.51% in the first 10 minutes on
@@ -1260,12 +1281,16 @@ EX_AGREE = 0.65          # share of them within 1.5 EX_DRIFT_FIT of the sample's
 EX_TRIES = 4             # steady stretches at the most that the first camera is tried on, the steadiest first
 EX_REFITS = 4            # new fits at the most for the times where the first camera does not hold (a slide)
 EX_LENS = 0.004          # a new fit is of the same phone: its focal length within 3 spreads and this share of the first one's
-EX_JUMP_PX = 2.0         # px: neighbour samples whose turns differ by more (at the picture's corners) hold a jump; more
+EX_JUMP_PX = 2.0         # px at 4K: neighbour samples whose turns differ by more (at the picture's corners) hold a jump; more
                          # frames are read between them until the step is found (locate_jumps). A creep is under 1 px
 EX_JUMP_S = 1.0          # s: a jump is known to this; the film time inside has no camera
 EX_JUMP_FRAMES = 80      # frames at the most that locate_jumps reads
 EX_JUMP_KEEP = 3         # samples: a last piece after a jump that is shorter is left out of the track
-EX_DRIFT_FIT = 1.0       # px: a drift sample whose boxes do not agree with one rotation within this is not used
+EX_PIECE_BLOCKS = 2      # blocks: a piece of the track holds this many at the least, each of 2 samples of the regular step (the fewest that judge_block takes:
+                         # one can hold a person before the lines). A block says where the phone was in the middle of it, not that it stood still; only a
+                         # second one shows the same place again. So 4 samples, 90 s from the first to the last at 30 s a step. The samples that locate_jumps
+                         # adds do not count: they are there because the phone moved, and they let a phone that slides look like many short rests
+EX_DRIFT_FIT = 1.0       # px (of the film in solve_turn and refine_turn, at 4K in Tracker.sample): a drift sample whose boxes do not agree with one rotation within this is not used
 EX_PLUMB_RMS = 1.0       # px: a plumb line that fits worse is set aside (it is optional)
 TOP_SAG = NET_POST_Z - NET_MID_Z
 # what the groups give, whatever the camera's place: lines across the court at known Y (the length's scale), lines
@@ -1333,6 +1358,7 @@ class TileStore:
     def __init__(self, paths, size, keep=4):
         self.paths = paths; self.size = size; self.rows = len(paths); self.cols = len(paths[0])
         self.tw, self.th = size[0] // self.cols, size[1] // self.rows; self.cache = OrderedDict(); self.keep = keep
+        self.margin = max(8, round(40 * size[0] / 3840.0))          # px: a sample nearer to the picture's edge is not used (_inside)
 
     def tile(self, r, c):
         k = (r, c)
@@ -1470,7 +1496,7 @@ def _dir(cam, P, dP):
 
 
 def _inside(store, q):
-    m = getattr(store, 'margin', 40); return m <= q[0] < store.size[0] - m and m <= q[1] < store.size[1] - m
+    m = store.margin; return m <= q[0] < store.size[0] - m and m <= q[1] < store.size[1] - m
 
 
 def _band_rows(cam, x, band_h):
@@ -1892,10 +1918,11 @@ class _Problem:
         self.w = {n: math.sqrt(min(1.0, (8.0 if n in self.plumbs else 20.0) / len(self.G[n]['pts']))) for n in self.names}
         self.sig = EX_SIGMA * max(0.5, start.size[0] / 3840.0)
         # bias: all samples of a line may be off together (LINE_BIAS), so their common offset, slope and bow weigh less (the noise
-        # whitened). The spread and the choice of what to free use it; the fit itself counts the samples plainly
+        # whitened). The spread and the choice of what to free use it, never under half a pixel of the film itself (drawn 1280 and 1920 px
+        # films: a far line thinner than a pixel is measured 0.3 to 0.6 px off as a whole); the fit itself counts the samples plainly
         self.white = {}
         for n in self.names:
-            b = np.array((FIT_BIAS, 0.0, 0.0) if bias is None else bias[line_class(n)]) if n not in self.plumbs else np.zeros(3); u = line_shape(self.G[n]['pts'])
+            b = np.array((FIT_BIAS, 0.0, 0.0) if bias is None else np.array(bias[line_class(n)]) * EX_SIGMA / self.sig) if n not in self.plumbs else np.zeros(3); u = line_shape(self.G[n]['pts'])
             self.white[n] = (1 - 1 / np.sqrt(1 + len(self.G[n]['pts']) * (self.w[n] * b / EX_SIGMA) ** 2))[:, None] * u, u
         p0 = np.r_[start.p[:8], start.k2]; f0 = p0[0]; nn = len(NUISANCE)
         nu0 = np.array([(start.nu or {}).get(k, 0.0) for k in NUISANCE])
@@ -2124,7 +2151,7 @@ def uncertainty(boot, cam, feats=None, own=None):
                pitch_deg=dict(val=round(float(d(cam.p[5])), 4), sd=round(float(d(sd[5])), 4)),
                roll_deg=dict(val=round(float(d(cam.p[6])), 4), sd=round(float(d(sd[6])), 4)),
                k1=dict(val=round(float(cam.k1), 6), sd=round(float(sd[7]), 6)), size=list(cam.size),
-               floor_px=floor_spread(boot, cam, feats), lines_px=lines_spread(boot, cam, feats, own))
+               floor_px=floor_spread(boot, cam, feats), lines_px=lines_spread(boot, cam, feats, own), floor_cm=place_spread(boot, cam))
     if boot.shape[1] > 8: out['k2'] = dict(val=round(float(cam.k2), 6), sd=round(float(sd[8]), 6))
     if boot.shape[1] >= 9 + len(NUISANCE):
         out['court_m'] = {k: dict(val=round(float(nu.get(k, 0.0)), 4), sd=round(float(sd[9 + i]), 4)) for i, k in enumerate(NUISANCE)}
@@ -2146,8 +2173,8 @@ def floor_spread(boot, cam, feats=None):
 
 def lines_spread(boot, cam, feats=None, own=None):
     """The spread of the painted lines' picture across the line (px, the picture's own size), each drawn camera with
-    its own court: how well the film says where its own lines lie. That decides a ball in or out. own: own_draws(). -> dict or None"""
-    sd = []
+    its own court: how well the film says where its own lines lie. That decides a ball in or out. own: own_draws(). -> dict (lines: the largest of each line) or None"""
+    sd, per = [], {}
     for n in PAINT:
         P = LINES3[n]; q, ok = supported(cam, _dims(P, n, cam.nu), feats)
         if ok.sum() < 2: continue
@@ -2156,9 +2183,41 @@ def lines_spread(boot, cam, feats=None, own=None):
         for b in (own or {}).get(n, boot):
             nu = dict(zip(NUISANCE, b[9:])) if len(b) >= 9 + len(NUISANCE) else None
             S, on = Camera(b[:9], cam.size).project(_dims(L, n, nu), ok=True); D.append(poly_dist(S[on], q[ok]) if on.sum() > 1 else np.full(ok.sum(), 500.0))
-        sd.append(np.sqrt(np.mean(np.square(D), 0)))
+        sd.append(np.sqrt(np.mean(np.square(D), 0))); per[n] = round(float(sd[-1].max()), 3)
     if not sd: return None
-    v = np.concatenate(sd); return dict(sd_max=round(float(v.max()), 3), sd_median=round(float(np.median(v)), 3))
+    v = np.concatenate(sd); return dict(sd_max=round(float(v.max()), 3), sd_median=round(float(np.median(v)), 3), lines=per)
+
+
+def floor_places():
+    """The places of FLOOR_AT. -> (len(Y) x len(X)) x 3"""
+    X, Y = np.meshgrid(*FLOOR_AT); return np.c_[X.ravel(), Y.ravel(), np.zeros(X.size)]
+
+
+def floor_scale(cam, P):
+    """At each floor point P (N x 3): how far the floor (m, X and Y) goes for one px of the picture. NaN where the camera does not see it:
+    outside its picture, behind it, and where its lens bend turns back. -> N x 2 x 2"""
+    P = np.asarray(P, float); h = 1e-3; q = [cam.project(P + s * h * np.eye(3)[a], ok=True) for a in (0, 1) for s in (1, -1)]
+    B = np.stack([(q[0][0] - q[1][0]) / (2 * h), (q[2][0] - q[3][0]) / (2 * h)], 2); r2 = ((q[0][0] - cam.c) ** 2).sum(1) / cam.f ** 2
+    p = np.stack([v for v, _ in q]).mean(0); ok = np.all([o for _, o in q], 0) & (p >= 0).all(1) & (p < cam.size).all(1) & (1 + 3 * cam.k1 * r2 + 5 * cam.k2 * r2 ** 2 > 0.1) & (np.abs(np.linalg.det(B)) > 1e-6); out = np.full(B.shape, np.nan)
+    out[ok] = np.linalg.inv(B[ok]); return out
+
+
+def place_spread(boot, cam):
+    """The spread (one standard deviation, cm along X and along Y) of a place of the floor against the court's own lines: each drawn camera
+    with its own court, whose lines carry the floor between them. The places: FLOOR_AT. -> [Y][X][x, y], None where the camera does not see it"""
+    P = floor_places(); nu0 = cam.nu or {}; Q = []
+
+    def carried(nu):
+        L = nu.get('length', 0.0); y = np.interp(P[:, 1], (0.0, SVC_Y, NET_Y, FAR_SVC_Y, FAR_Y), (0.0, nu.get('near_line', 0.0), L / 2, L - nu.get('far_line', 0.0), L))
+        x = np.interp(P[:, 0], (0.0, 5.0, 10.0), (-nu.get('width', 0.0) / 2, nu.get('centre_line', 0.0), nu.get('width', 0.0) / 2)); return P + np.c_[x, y, 0 * x]
+    for b in boot: Q.append(Camera(b[:9], cam.size).project(carried(dict(zip(NUISANCE, b[9:])) if len(b) >= 9 + len(NUISANCE) else nu0)))
+    d = np.einsum('nij,bnj->bni', floor_scale(cam, P), np.array(Q) - np.mean(Q, 0)); return _grid(np.sqrt((d ** 2).mean(0)) * 100)
+
+
+def _grid(v):
+    """Numbers at the places of FLOOR_AT (N x 2) as nested lists, None where they are not known."""
+    v = np.round(np.asarray(v, float), 2).reshape(len(FLOOR_AT[1]), len(FLOOR_AT[0]), 2)
+    return [[None if np.isnan(c).any() else [float(x) for x in c] for c in row] for row in v]
 
 
 def court_lines3(step=0.25):
@@ -2198,9 +2257,9 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
     """Is the exact camera sure? -> (ok, [reasons]). Too few kinds of feature (ACROSS, ALONG, CORNERS), a held-in
     error or a stated spread over its limit, a painted line with too many outliers, errors with a pattern (one line
     off as a whole, one family of features that pulls the camera away from the others, the near and the far features
-    that give two cameras), an impossible camera, or a camera far on the floor from a rough court: not sure.
-    coarse: a camera or a list, each a solve that this fit did NOT start from (agreement with its own start proves
-    nothing); it must agree with every one. Nothing here assumes where the camera stands.
+    that give two cameras), an impossible camera, or a camera that is off the lines a rough court saw: not sure.
+    coarse: a camera or a list, each a rough court with its samples (rough_court) that this fit did NOT start from (agreement with its
+    own start proves nothing); it must agree with every one (rough_fit). Nothing here assumes where the camera stands.
     info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said)."""
     sc = cam.size[0] / 3840.0; why = []
     have = {n for n in groups if keep[n].sum() >= 5}
@@ -2238,11 +2297,50 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
         elif ln['sd_max'] > EX_FLOOR_SD * sc: why.append(f"the court lines' picture spreads {ln['sd_max'] / sc:.2f} px (4K), limit {EX_FLOOR_SD}")
     bad = exact_plausible(cam)
     if bad: why.append('camera not possible: ' + '; '.join(bad))
-    # a rough court is good to 20-45 px where it saw lines and worse where it did not (its samples: feats)
     for c in (coarse if isinstance(coarse, (list, tuple)) else [coarse] if coarse is not None else []):
-        d = floor_apart(cam, scaled(c, cam.size), getattr(c, 'feats', None)) / sc
-        if d > EX_COARSE_PX: why.append(f'{d:.0f} px (4K) from the coarse court on the floor, limit {EX_COARSE_PX:.0f}')
+        w = rough_off(cam, c)
+        if w: why.append(f'not the same court as a coarse court saw: {w}')
     return not why, why
+
+
+def rough_court(sol, size):
+    """The camera of a rough court (solve(), or find_court()'s '_whole') for a film of this size, with the samples of the lines it was found by."""
+    c = scaled(sol['camera'], size); c.samples = {k: v for k, v in (sol.get('samples') or {}).items() if v is not None and len(v)}
+    if c.samples: c.feats = np.concatenate([np.asarray(v, float).reshape(-1, 2) for v in c.samples.values()]) * size[0] / W0
+    return c
+
+
+def rough_fit(cam, rough):
+    """Is the exact camera the court that a rough one saw? The RMS distance of the rough court's line samples (px at 1920) from this camera's lines, and
+    from the rough court's own: how good that court is. A place on the floor far from its samples says nothing: there a rough court is only
+    a guess (20 to 60 px at 4K off on four films, however well its lines fit). -> (this camera's, the rough court's own); no samples: inf"""
+    S = getattr(rough, 'samples', None)
+    if not S: return np.inf, 0.0
+    return tuple(rms_of(line_errors(scaled(c, (W0, H0)), S)) for c in (cam, rough))
+
+
+def rough_lines(cam, rough):
+    """How far each line on the floor (the painted ones, the net's foot, the side walls' feet) that a rough court saw lies from this camera's,
+    across the line: the mean of its samples, so the noise of the single ones counts little. -> {line: (px at 1920, cm on the floor)}"""
+    c = scaled(cam, (W0, H0)); out = {}
+    for k, S in (getattr(rough, 'samples', None) or {}).items():
+        if k == 'tape' or k not in MODEL: continue               # the net's band is not on the floor
+        Q, ok = c.project(MODEL[k], ok=True)
+        if ok.sum() < 2: out[k] = (np.inf, np.inf); continue
+        Q, P, S = Q[ok], MODEL[k][ok], np.asarray(S, float); h = np.zeros(3); h[int(np.ptp(P[:, 0]) > np.ptp(P[:, 1]))] = 0.01
+        cm = np.abs(poly_dist(Q, c.project(P + h)))[((S[:, None] - Q[None]) ** 2).sum(2).argmin(1)]          # px for a cm across the line, at each sample
+        px = abs(float(poly_dist(Q, S).mean())); out[k] = (px, px / max(float(cm.mean()), 1e-9))
+    return out
+
+
+def rough_off(cam, rough):
+    """Why this camera's court is not the one that a rough court saw, or None. Two limits, because each has a blind side: the distance from all its lines
+    against the rough court's own (EX_ROUGH), which a rough court with much noise makes wide; and each line on the floor by itself (EX_ROUGH_CM)."""
+    d, own = rough_fit(cam, rough)
+    if d > EX_ROUGH * max(own, EX_ROUGH_PX): return f'{d:.1f} px (1920) off the lines that it saw, which lie {own:.1f} px off that court itself: more than {EX_ROUGH:.0f} times as far'
+    far = {k: v for k, v in rough_lines(cam, rough).items() if v[0] > EX_ROUGH_LINE_PX and v[1] > EX_ROUGH_CM}
+    if not far: return None
+    k = max(far, key=lambda k: far[k][1]); return f'its {ROUGH_NAMES[k]} lies {far[k][1]:.0f} cm ({far[k][0]:.1f} px at 1920) away, limit {EX_ROUGH_CM:.0f} cm'
 
 
 def floor_apart(a, b, feats=None):
@@ -2688,7 +2786,7 @@ def locate_jumps(cam, samples, measure):
     measure(a, b, t): the sample of film time t, from its neighbours a and b, or None (no picture, no turn). Two
     neighbours more than EX_JUMP_PX apart get one between them, again and again, until they agree (a creep) or the
     step lies within EX_JUMP_S. A single sample that both its neighbours contradict goes. -> the longer list"""
-    far = lambda a, b: corner_move(cam, a['turn'], b['turn']) > EX_JUMP_PX; left = [EX_JUMP_FRAMES]; v = list(samples)
+    far = lambda a, b: corner_move(cam, a['turn'], b['turn']) > EX_JUMP_PX * cam.size[0] / 3840.0; left = [EX_JUMP_FRAMES]; v = list(samples)
     v = [s for i, s in enumerate(v) if not (0 < i < len(v) - 1 and far(v[i - 1], s) and far(s, v[i + 1]) and not far(v[i - 1], v[i + 1]))]
 
     def between(a, b):
@@ -2703,7 +2801,7 @@ def locate_jumps(cam, samples, measure):
     return out
 
 
-def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
+def track_pieces(cam, times, turns, usable, judge=None, max_gap=None, step=None):
     """The drift blocks of the samples' turns (radians, None where not measured; turns is changed in place).
     A jump (neighbour samples whose turns differ by more than EX_JUMP_PX at the picture's corners: the phone knocked,
     or falling) cuts the track into pieces: no block and no interpolation crosses it, and the time between the two
@@ -2711,13 +2809,14 @@ def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
     EX_JUMP_KEEP samples is not a camera that holds still, so the track ends before it.
     judge(indices of samples) -> (why, {numbers for the block}): a block that is not a proven turn (why: see
     judge_block) is cut in two and each half judged again, down to 2 samples, and is then taken out.
+    step: s between the regular samples; a piece with too few of them (EX_PIECE_BLOCKS) is taken out. None: not asked.
     -> (blocks, usable [t0, t1], [[t0, t1, why]]: times taken out)"""
-    good = [j for j in range(len(times)) if turns[j] is not None]; u0, u1 = usable; none = []
+    good = [j for j in range(len(times)) if turns[j] is not None]; u0, u1 = usable; none = []; sc = cam.size[0] / 3840.0
     if not good: return [], list(usable), none
     pieces, cur, cuts = [], [good[0]], []
     for a, b in zip(good[:-1], good[1:]):
         gap = max_gap is not None and times[b] - times[a] > max_gap
-        if gap or corner_move(cam, turns[a], turns[b]) > EX_JUMP_PX:
+        if gap or corner_move(cam, turns[a], turns[b]) > EX_JUMP_PX * sc:
             pieces.append(cur); cur = []; cuts.append('not measured' if gap else 'the phone was knocked')
         cur.append(b)
     pieces.append(cur); cut_end = False
@@ -2742,7 +2841,7 @@ def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
     for k, pc in enumerate(pieces):
         t0 = u0 if k == 0 else round(float(times[pc[0]]), 1); t1 = u1 if k == len(pieces) - 1 else round(float(times[pc[-1]]), 1)
         if k: none.append([round(float(times[pieces[k - 1][-1]]), 1), t0, cuts[k - 1]])
-        blocks = drift_blocks([times[j] for j in pc], [turns[j] for j in pc], t0, t1, far=lambda m, x: corner_move(cam, m, x) > EX_BLOCK_PX); runs = [[]]
+        blocks = drift_blocks([times[j] for j in pc], [turns[j] for j in pc], t0, t1, far=lambda m, x: corner_move(cam, m, x) > EX_BLOCK_PX * sc); runs = [[]]
         for i, b in enumerate(blocks):
             for v, why in ([(b, None)] if judge is None else judged(b, pc, i == len(blocks) - 1)):
                 if why: none.append([v[0], v[1], why]); runs.append([])
@@ -2750,6 +2849,10 @@ def track_pieces(cam, times, turns, usable, judge=None, max_gap=None):
         for i, r in enumerate(runs):
             if not r: continue
             js = [j for j in pc if r[0]['t0'] <= times[j] <= r[-1]['t1']]
+            apart = [times[js[0]]]
+            for j in js[1:]: apart += [times[j]] if step and times[j] - apart[-1] >= 0.9 * step else []
+            if step and len(apart) < 2 * EX_PIECE_BLOCKS:
+                none.append([round(float(times[js[0]]), 1), round(float(times[js[-1]]), 1), f'too short to tell a phone at rest from one that still moves: {len(apart)} of {2 * EX_PIECE_BLOCKS} samples {step:.0f} s apart']); continue
             # next to a time without a camera the piece reaches to its last sample, not to the block's edge
             if i: r[0]['t0'] = round(float(times[js[0]]), 1)
             if i < len(runs) - 1: r[-1]['t1'] = round(float(times[js[-1]]), 1)
@@ -2809,11 +2912,11 @@ def turned(cam, x):
 
 
 def _move_jac(cam, P):
-    """d(picture of P) / d(yaw, pitch, roll, share of f, X, Y, Z of the phone). -> 2 x 7"""
-    out = np.zeros((2, 7))
+    """d(picture of P) / d(yaw, pitch, roll, share of f, X, Y, Z of the phone). P: one point (-> 2 x 7) or N (-> N x 2 x 7)"""
+    P = np.asarray(P, float); out = np.zeros((*np.atleast_2d(P).shape[:-1], 2, 7))
     for k, (i, e) in enumerate(((4, 1e-5), (5, 1e-5), (6, 1e-5), (0, cam.f * 1e-5), (1, 1e-5), (2, 1e-5), (3, 1e-5))):
-        for s in (1, -1): p = cam.p.copy(); p[i] += s * e; out[:, k] += s * Camera(p, cam.size).project([P])[0] / 2e-5
-    return out
+        for s in (1, -1): p = cam.p.copy(); p[i] += s * e; out[:, :, k] += s * Camera(p, cam.size).project(np.atleast_2d(P)) / 2e-5
+    return out if P.ndim > 1 else out[0]
 
 
 def _robust(A, b, soft, prior=None, mean=0.0, it=30):
@@ -2831,10 +2934,11 @@ class Tracker:
     high: boxes that are matched as pictures (drift_boxes), floor: boxes whose court lines are measured (floor_boxes).
     A sample's turn (and the small change of the focal length of a warm or refocused lens) must explain both."""
 
-    def __init__(self, cam, high, floor, median, colour='bright', stretch=(0.0, 0.0), spread=0.0):
-        """spread: the stated spread of the camera itself (lines_px of uncertainty, one standard deviation, px)."""
+    def __init__(self, cam, high, floor, median, colour='bright', stretch=(0.0, 0.0), spread=0.0, unc=None):
+        """unc: the camera's own spread (uncertainty()); spread: that of its painted lines (one standard deviation, px), when there is no unc."""
+        if unc: spread = (unc.get('lines_px') or {}).get('sd_max', EX_FLOOR_SD * cam.size[0] / 3840.0)
         self.cam, self.high, self.floor, self.colour, self.stretch = cam, high, floor, colour, stretch; self.sc = cam.size[0] / 3840.0; self.spread = spread
-        L = court_lines3(); q, ok = cam.project(L, ok=True); self.L = np.array([_move_jac(cam, P) for P in L[ok & (q >= 0).all(1) & (q < cam.size).all(1)]])
+        L = court_lines3(); q, ok = cam.project(L, ok=True); self.L = _move_jac(cam, L[ok & (q >= 0).all(1) & (q < cam.size).all(1)]); self.promise = promise_rows(cam, unc)
         self.med = [cv2.cvtColor(median.crop(*b), cv2.COLOR_BGR2GRAY) for b in high]
         self.J = rotation_jacobian(cam, high); self.P, self.q0 = box_points(cam, high); self.zero, self.G, self.near = {}, {}, {}
         for k, b in enumerate(floor):
@@ -2896,7 +3000,7 @@ class Tracker:
         return None if best is None else dict(t=float(t), turn=best[1], e=best[2], rows=best[3], d=d, g=g)
 
     def judge(self, es):
-        return judge_block(es, self.G, self.near, self.L, self.sc, self.spread)
+        return judge_block(es, self.G, self.near, self.L, self.sc, self.spread, self.promise)
 
 
 def _slide_fit(B, r, soft, prior):
@@ -2914,19 +3018,47 @@ def _slide_fit(B, r, soft, prior):
     return max((x for v, x in fits if v <= min(f[0] for f in fits) + 2.0), key=np.linalg.norm)
 
 
+def _hidden(D, near, noise):
+    """What a block that passes judge_block can still hide, for block_error and row_error: how the turn follows a unit slide (all rows, or only the
+    far ones when it sets the near ones aside), and the covariance of a turn and a slide that rows of this noise leave."""
+    D = D * EX_UNIT; P = np.array(EX_TURN_SD); K = []
+    for A in (D, D[~near]): K.append(np.linalg.solve(A[:, :4].T @ A[:, :4] + np.diag((noise / P) ** 2), A[:, :4].T @ A[:, 4:]))
+    return K, np.linalg.inv(D.T @ D + np.diag((noise / np.r_[P, 9, 9, 9]) ** 2)) * noise ** 2
+
+
 def block_error(D, near, noise, L):
-    """How far off a line of the court (px, its worst place in the picture) a block may be that passes judge_block: a slide
+    """How far off a line of the court (px, its worst place in the picture, any direction) a block may be that passes judge_block: a slide
     of EX_SLIDE_ANY in the worst direction, taken for a turn, and two standard deviations of the rows' noise beside it.
-    A slid block's turn follows all rows, or only the far ones when it sets the near ones aside: the worse of the two.
+    A slid block's turn follows all rows, or only the far ones when it sets the near ones aside: the worse of the two. The two add up (not in
+    quadrature): the limit holds for the slide that the rows show, so a larger one passes when their noise hides the rest.
     D: the derivatives of the rows that agree; L: those of the court's lines (places x 2 x 7). -> (slide px, noise px)"""
-    U = np.array([1, 1, 1, 1, *EX_SLIDE]); D, L = D * U, L * U; P = np.array(EX_TURN_SD); slide = []
-    for A in (D, D[~near]):
-        K = np.linalg.solve(A[:, :4].T @ A[:, :4] + np.diag((noise / P) ** 2), A[:, :4].T @ A[:, 4:]); slide.append(np.linalg.norm(L[:, :, 4:] - L[:, :, :4] @ K, 2, (1, 2)).max())
-    C = np.linalg.inv(D.T @ D + np.diag((noise / np.r_[P, 9, 9, 9]) ** 2)) * noise ** 2
+    K, C = _hidden(D, near, noise); L = L * EX_UNIT; slide = [np.linalg.norm(L[:, :, 4:] - L[:, :, :4] @ k, 2, (1, 2)).max() for k in K]
     return EX_SLIDE_ANY * float(max(slide)), 2 * float(np.sqrt(np.linalg.eigvalsh(L @ C @ L.transpose(0, 2, 1))[:, -1].max()))
 
 
-def judge_block(es, G, near, L, sc=1.0, spread=0.0):
+def row_error(D, near, noise, R):
+    """block_error for numbers (px across a line, m on the floor) instead of picture points. R: their derivatives (... x 7). -> the two together"""
+    K, C = _hidden(D, near, noise); R = R * EX_UNIT; slide = np.max([np.linalg.norm(R[..., 4:] - R[..., :4] @ k, axis=-1) for k in K], 0)
+    return EX_SLIDE_ANY * slide + 2 * np.sqrt(np.maximum(((R @ C) * R).sum(-1), 0))
+
+
+def promise_rows(cam, unc=None):
+    """What judge_block needs to hold a block to the promise of "exact" (EX_LINE_CM), from the film's own camera.
+    -> dict(lines={painted line: (places (N x 2, m), derivatives of the px across the line (N x 7), px that EX_LINE_CM is there, the
+    camera's own spread (px, one sd))}, floor=(derivatives of m on the floor (places of FLOOR_AT x 2 x 7), the camera's own spread there (m)))
+    A line that the camera does not use (no spread stated) is not in it."""
+    own = ((unc or {}).get('lines_px') or {}).get('lines') or {}; every = ((unc or {}).get('lines_px') or {}).get('sd_max', 0.0); lines = {}
+    for n in PAINT:
+        P = np.clip(_seg(LINES3[n][0], LINES3[n][-1], 60), (0, SVC_Y, 0), (10, FAR_SVC_Y, 0)); q, ok = cam.project(P, ok=True); P = P[ok & (q >= 0).all(1) & (q < cam.size).all(1)]
+        if len(P) < 2 or (own and n not in own): continue
+        d = (P[-1] - P[0])[:2]; d = d / np.linalg.norm(d); side = np.array([-d[1], d[0]]); B = floor_scale(cam, P); P, B = P[~np.isnan(B[:, 0, 0])], B[~np.isnan(B[:, 0, 0])]
+        m = side @ B; k = np.linalg.norm(m, axis=1)          # m of floor across the line for a px straight across its picture
+        lines[n] = P[:, :2], np.einsum('ni,nij->nj', m / k[:, None], _move_jac(cam, P)), EX_LINE_CM / 100 / k, own.get(n, every)
+    P = floor_places(); sd = (unc or {}).get('floor_cm'); sd = np.zeros((len(P), 2)) if sd is None else np.array([[np.nan] * 2 if c is None else c for row in sd for c in row]) / 100
+    return dict(lines=lines, floor=(floor_scale(cam, P) @ _move_jac(cam, P), sd))
+
+
+def judge_block(es, G, near, L, sc=1.0, spread=0.0, promise=None):
     """Is a block of samples a turn of the phone? es: each sample's errors {key: px} at its own turn; G: {key: its
     derivative by (yaw, pitch, roll, share of f, X, Y, Z)}; near: {key: bool}. The block's errors are the medians of its
     samples (a player does not stand still). It is judged by agreement:
@@ -2936,10 +3068,14 @@ def judge_block(es, G, near, L, sc=1.0, spread=0.0):
       too: a block that asks for half of it slid;
     - the best slide in any direction (_slide_fit), as long as EX_SLIDE_ANY units, slid too: back and up along the line of
       sight to a near line moves that line little, and no single way shows it;
-    - the stated error (err_px, px at 4K): what a passing block can still hide (block_error; L: the derivatives of the court's
-      lines), and two standard deviations of the camera itself (spread), in quadrature. The fewer lines, or the more they
-      disagree, the larger. Over EX_ERR_PX the block is not exact.
-    -> (why or None, dict(rms_px, near_px, slide_mm, slide_any, err_px, dropped))"""
+    - the stated error: what a passing block can still hide (block_error; L: the derivatives of the court's lines), and with it, in quadrature, two
+      standard deviations of the camera itself (spread). The fewer lines, or the more they disagree, the larger;
+    - the promise (promise_rows): the same error across each painted line, against half the line's width there (EX_LINE_CM, EX_LINE_PX).
+      A block that may put one of them farther off is not exact.
+    -> (why or None, dict(rms_px, near_px: what the lines measured show; err_px: how far off a line of the court may be; all px at 4K.
+    err_share: how much of what exact allows the worst painted line takes; err_cm, err_at: how far off that line may be, across itself, and its place
+    (m), where half the paint is EX_LINE_PX or more (thinner lines, the far ones: err_lines, {painted line: cm}); err_floor: cm along X and Y
+    at the places of FLOOR_AT; slide_mm, slide_any, dropped))"""
     n = {}; [n.__setitem__(k, n.get(k, 0) + 1) for e in es for k in e]
     keys = [k for k in n if n[k] >= max(1, len(es) / 3)]; soft = EX_ROW_PX * sc
     if len(keys) < EX_ROWS: return 'too little of the court was seen', {}
@@ -2948,7 +3084,7 @@ def judge_block(es, G, near, L, sc=1.0, spread=0.0):
     for k, v in zip(keys, e):
         if near[k]: off[k[0]] = max(off.get(k[0], 0.0), abs(float(v)))
     bad = [b for b, v in off.items() if v > EX_NEAR_PX * sc]; good = len(off) - len(bad); kept = np.abs(e) <= 3 * soft
-    facts = dict(rms_px=round(float(np.sqrt(np.mean(e[kept] ** 2))) if kept.any() else 99.0, 2), near_px=round(max([v for b, v in off.items() if b not in bad], default=0.0), 2))
+    facts = dict(rms_px=round(float(np.sqrt(np.mean(e[kept] ** 2))) / sc if kept.any() else 99.0, 2), near_px=round(max([v for b, v in off.items() if b not in bad], default=0.0) / sc, 2))
     if bad: facts['dropped'] = len(bad)
     if len(off) < EX_NEAR_MIN: return 'the near floor was not seen, so a slide is not ruled out', facts
     T = []
@@ -2960,8 +3096,17 @@ def judge_block(es, G, near, L, sc=1.0, spread=0.0):
     if facts['slide_any'] >= EX_SLIDE_ANY: return f'near and far do not turn together: the phone slid ({np.linalg.norm(v * np.array(EX_SLIDE)) * 1000:.0f} mm)', facts
     if good < EX_NEAR_MIN or len(bad) > max(1, len(off) // 4): return f'near and far do not turn together ({max(off.values()) / sc:.1f} px): the phone slid', facts
     noise = max(EX_NOISE_PX * sc, math.sqrt(float(np.sum(e[kept] ** 2)) / max(1, kept.sum() - 7)))         # 7: a turn, f, a slide
-    facts['err_px'] = round(math.hypot(*block_error(D[kept], np.array([near[k] for k in keys])[kept], noise, L), 2 * spread) / sc, 2)
-    if facts['err_px'] > EX_ERR_PX: return f"a slide that the lines seen cannot show may put them {facts['err_px']:.1f} px off (4K), more than exact allows ({EX_ERR_PX:.0f})", facts
+    A = D[kept], np.array([near[k] for k in keys])[kept], noise; facts['err_px'] = round(math.hypot(sum(block_error(*A, L)), 2 * spread) / sc, 2)
+    if promise is None: return None, facts
+    at = []; facts['err_lines'] = {}
+    for n, (P, R, half, sd) in promise['lines'].items():
+        v = np.hypot(row_error(*A, R), 2 * sd); cm = v / half * EX_LINE_CM; share = v / np.maximum(half, EX_LINE_PX * sc); facts['err_lines'][n] = round(float(cm.max()), 1)
+        at += [(h >= EX_LINE_PX * sc, float(q), float(c), float(x) / sc, n, xy) for h, q, c, x, xy in zip(half, share, cm, v, P)]
+    R, sd = promise['floor']; facts['err_floor'] = _grid(np.hypot(row_error(*A, np.nan_to_num(R)), 2 * sd) * 100 + 0 * R[:, :, 0])
+    if not at: return 'no painted line to hold the camera to', facts
+    b = max(at, key=lambda v: v[1]); a = max(at, key=lambda v: v[:2])
+    facts.update(err_cm=round(a[2], 2), err_at=[round(float(v), 2) for v in a[5]], err_share=round(b[1], 2))
+    if b[1] > 1: return f"a slide that the lines seen cannot show may put the line {b[4]} {b[2]:.1f} cm off ({b[3]:.1f} px at 4K), more than exact allows (half its width, {EX_LINE_CM} cm, or {EX_LINE_PX} px)", facts
     return None, facts
 
 
@@ -3041,7 +3186,7 @@ def drift_track(tr, times, crops, lines, shifts, span, dur, film=None, log=None)
     # the track reaches the film's own ends when the sample next to them was measured; anywhere else it ends at a sample
     # (between two cameras lies the slide)
     u = [0.0 if ts[0] <= step else ts[0], float(dur) if dur - ts[-1] <= step else ts[-1]]
-    drift, usable, none = track_pieces(tr.cam, ts, turns, u, lambda js: tr.judge([good[j]['e'] for j in js]), (EX_GAP + 1.5) * step)
+    drift, usable, none = track_pieces(tr.cam, ts, turns, u, lambda js: tr.judge([good[j]['e'] for j in js]), (EX_GAP + 1.5) * step, step)
     at = {t: x for t, x in zip(ts, turns) if x is not None}
     return drift, [dict(t=round(t, 1), **_turn_fields(x)) for t, x in sorted(at.items())], usable, none
 
@@ -3076,7 +3221,7 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot):
     if store is None: return dict(ok=False, why=['the stretch gives no median'], stretch_s=[a, b]), None
     small = store.small(W0); sol = solve(small); colour = sol.get('band_colour') or tr0.colour
     if not sol.get('ok'): return dict(ok=False, why=[f"no rough court of the stretch ({sol.get('reason')}): nothing independent to check the fit against"], stretch_s=[a, b]), None
-    rough = scaled(sol['camera'], film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
+    rough = rough_court(sol, film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
     known = [j for j, t in enumerate(times) if tr0.stretch[0] <= t <= tr0.stretch[1]]; why = []
     d = mid - np.nanmedian(np.array([shifts[j] for j in known]), 0) if known else np.full_like(mid, np.nan); ok = ~np.isnan(d[:, 0])
     x, _, _ = solve_turn(tr0.J, np.nan_to_num(d), ok.astype(float)); start = tr0.cam if x is None else turned(tr0.cam, x)
@@ -3084,14 +3229,9 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot):
         r = exact_camera(store, cam0, colour, small, boot, None, coarse=check); lens = same_lens(r['camera'], r['uncertainty'], tr0.cam, unc0) if r['camera'] is not None else None
         if lens: r['ok'] = False; r['why'].append(lens)
         if r['ok']:
-            r.update(stretch_s=[a, b], stretch_p2p_px=p2p); return r, Tracker(r['camera'], tr0.high, tr0.floor, store, colour, (a, b), _spread(r))
+            r.update(stretch_s=[a, b], stretch_p2p_px=p2p); return r, Tracker(r['camera'], tr0.high, tr0.floor, store, colour, (a, b), unc=r['uncertainty'])
         why.append('; '.join(r['why']))
     return dict(ok=False, why=why, stretch_s=[a, b]), None
-
-
-def _spread(r):
-    """The stated spread of the painted lines (px) of a fit that passed exact_judge."""
-    return ((r['uncertainty'] or {}).get('lines_px') or {}).get('sd_max', EX_FLOOR_SD * r['camera'].size[0] / 3840.0)
 
 
 def _cam_doc(cam):
@@ -3116,10 +3256,6 @@ def find_court_exact(path, frames=None, work=None, log=None, boot=EX_BOOT, step=
         else: shutil.rmtree(os.path.join(work, 'median'), ignore_errors=True)
 
 
-def _rough_points(whole, size):
-    return np.concatenate([np.asarray(v, float).reshape(-1, 2) for v in whole['samples'].values() if v is not None and len(v)]) * size[0] / W0
-
-
 def boxes_off(cam, floor):
     """How far the places of FLOOR_PLACES lie from the middle of their boxes (the box is 1 wide and 1 high), the worst one
     that a box should hold; 9 when the camera asks for more boxes than there are."""
@@ -3134,25 +3270,25 @@ def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, l
     about it. When the two do not agree, one of them is wrong, and the film's may be: it holds the time before play and
     after a knock. Then the finder runs again, by all its own checks, on frames outside the stretch that show the picture
     where the stretch has it (moves: each sample's, in px); it is the witness instead.
-    -> the dict of exact_camera, with 'colour', 'rough_px', 'witness'"""
+    -> the dict of exact_camera, with 'colour', 'rough_px' (how far apart on the floor: a fact, not a limit), 'rough_fit', 'rough_cm' (rough_lines), 'witness'"""
     size = film.size; small = store.small(W0); sol = solve(small); own = bool(sol.get('ok'))
-    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch; px = lambda c, k: round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1)
-    r = exact_camera(store, scaled(sol['camera'], size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
+    colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch
+    far = lambda c, k: dict(rough_px=round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1), rough_fit=[round(float(v), 2) for v in rough_fit(c, k)],
+                            rough_cm={n: round(v[1], 1) for n, v in rough_lines(c, k).items()})
+    r = exact_camera(store, rough_court(sol, size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
     r.update(colour=colour, coarse_on_stretch=dict(ok=own, reason=sol.get('reason')))
-    if r['camera'] is not None: r['rough_px'] = px(r['camera'], cam_c)
+    if r['camera'] is not None: r.update(far(r['camera'], cam_c))
     if not own: r['ok'] = False; r['why'].append('no rough court of the steady stretch: nothing independent to check the fit against')
-    elif r['camera'] is not None and len(r['why']) == 1 and r['rough_px'] > EX_COARSE_PX:
-        log(f"exact: {r['rough_px']:.0f} px from the whole film's rough court; a second rough court, of the times like the stretch")
+    elif r['camera'] is not None and len(r['why']) == 1 and rough_off(r['camera'], cam_c):
+        log(f"exact: not the whole film's rough court ({rough_off(r['camera'], cam_c)}); a second rough court, of the times like the stretch")
         T = np.asarray(times); on = good & (T >= a) & (T <= b); ref = np.nanmedian(moves[on], 0)
         near = good & ~on & (np.abs(moves - ref).max((1, 2)) <= EX_JUMP_PX * size[0] / 3840.0); ts = list(T[near]); ts = [ts[i] for i in np.unique(np.linspace(0, len(ts) - 1, min(27, len(ts))).astype(int))] if ts else []
         w = find_court([f for f in (film.small(t) for t in ts) if f is not None]); k = (w.get('_whole') or {}).get('camera') if w['status'] == 'ok' else None
         if k is None: r['witness'] = dict(status=w['status'], reason=w.get('reason'))
         else:
-            k = scaled(k, size)
-            if w['_whole'].get('samples'): k.feats = _rough_points(w['_whole'], size)
-            d = px(r['camera'], k); r['witness'] = dict(status='ok', rough_px=d)
-            if d <= EX_COARSE_PX: r['ok'] = True; r['why'] = []
-            else: r['why'].append(f'{d:.0f} px (4K) from the rough court of the times like the stretch')
+            k = rough_court(w['_whole'], size); r['witness'] = dict(status='ok', **far(r['camera'], k)); w = rough_off(r['camera'], k)
+            if not w: r['ok'] = True; r['why'] = []
+            else: r['why'].append(f'nor as the rough court of the times like the stretch: {w}')
     return r
 
 
@@ -3165,7 +3301,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if rep['status'] != 'ok' or whole.get('camera') is None:
         rep['exact'] = dict(status='not_run', why='the coarse court is not sure'); return rep
     film = Film4K(path, work); size = film.size
-    cam_c = scaled(whole['camera'], size)
+    cam_c = rough_court(whole, size)
     small0 = background([_load(f) for f in frames[:: max(1, len(frames) // 15)]])
     high, floor = drift_boxes(cam_c, small0), floor_boxes(cam_c)
     ex = dict(status='failed', why=[], boxes=high, floor_boxes=floor, size=list(size))
@@ -3180,7 +3316,6 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if tl.get('why'): ex['why'] = [tl['why']]; return _not_sure(rep)
     # 2-5. the median of the stretch, features, fit, bootstrap, judge. A stretch whose picture does not give a sure camera
     #      (low sun on the lines, a wall in shadow) says nothing about the others: the next steadiest is tried
-    if whole.get('samples'): cam_c.feats = _rough_points(whole, size)
     left = tl['good'].copy(); ex['tried'] = []; r = None; moves = motion_of(cam_c, turns_of(rotation_jacobian(cam_c, high), tl['reg']['shifts'], tl['reg']['member']))
     while len(ex['tried']) < EX_TRIES:
         st = steady_stretch(times, moves, left)
@@ -3195,7 +3330,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
         if v['ok']: break
     if r is None: ex['why'] = ['the stretch gives no median']; return _not_sure(rep)
     ex.update(stats=r['stats'], uncertainty=r['uncertainty'], why=r['why'], band_px=r.get('band_px'), not_used=r.get('not_used'),
-              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'))
+              support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'), rough_fit=r.get('rough_fit'), rough_cm=r.get('rough_cm'))
     if r['camera'] is None: return _not_sure(rep)
     cam = r['camera']; ex['camera'] = _cam_doc(cam); a, b = first; p2p = ex['stretch_p2p_px']; colour = r['colour']
     ex['features'] = {n: dict(kind=g['kind'], pts=np.round(g['pts'][r['keep'][n]], 2).tolist(), **({'wall': g['wall'], 's': round(float(g['s']), 4)} if g['kind'] == 'plumb' else {}),
@@ -3207,7 +3342,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     #    phone changed, the exact fit again (refit) and its own track
     drift, cams, none = [], [ex['camera']], []; samples = []; ex['refits'] = []
     if r['ok']:
-        tr = Tracker(cam, high, floor, store, colour, (a, b), _spread(r))
+        tr = Tracker(cam, high, floor, store, colour, (a, b), unc=r['uncertainty'])
         drift, samples, _, none = drift_track(tr, times, crops, lines, tl['reg']['shifts'], (0.0, float(film.dur)), film.dur, film, log)
         failed = []
         while drift and len(ex['refits']) < EX_REFITS:
@@ -3226,7 +3361,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
         if drift: tl['usable_s'] = [drift[0]['t0'], drift[-1]['t1']]
     ex['no_camera_s'] = none; ex['drift_samples'] = samples; ex['usable_s'] = tl['usable_s']
     if not drift and r['ok']: r['why'].append('no drift block measured'); r['ok'] = False
-    if p2p > EX_STEADY_PX: ex.setdefault('notes', []).append(f'the steadiest stretch moves {p2p} px peak to peak (more than {EX_STEADY_PX})')
+    if p2p > EX_STEADY_PX * size[0] / 3840.0: ex.setdefault('notes', []).append(f'the steadiest stretch moves {p2p} px peak to peak (more than {EX_STEADY_PX})')
     ex['status'] = 'ok' if r['ok'] else 'failed'; ex['why'] = r['why']
     if not r['ok']: return _not_sure(rep)
     small_cam = scaled(cam, (W0, H0))
@@ -3234,14 +3369,22 @@ def _find_court_exact(path, frames, work, log, boot, step):
     court['camera_4k'] = ex['camera']; court['uncertainty'] = r['uncertainty']; court['drift'] = drift
     court['drift_ref_s'] = [a, b]; court['usable_s'] = tl['usable_s']; court['no_camera_s'] = none
     if len(cams) > 1: court['cameras'] = cams
-    court['pieces'] = [dict(piece=B[0]['piece'], t0=B[0]['t0'], t1=B[-1]['t1'], cam=B[0].get('cam', 0), rms_px=max(b['rms_px'] for b in B),
-                            near_px=max(b['near_px'] for b in B), err_px=max(b['err_px'] for b in B)) for B in court_file._pieces(drift)]
-    court.update(accuracy=court_file.EXACT, accuracy_px=max(p['err_px'] for p in court['pieces']), confidence=rep['confidence'])
+    court['pieces'] = [piece_doc(B) for B in court_file._pieces(drift)]; court['err_floor_at'] = [list(v) for v in FLOOR_AT]
+    worst = max(court['pieces'], key=lambda p: p['err_cm'])
+    court.update(accuracy=court_file.EXACT, accuracy_px=max(p['err_px'] for p in court['pieces']), accuracy_cm=worst['err_cm'], accuracy_at=worst['err_at'], confidence=rep['confidence'])
     court['exact'] = dict(rms_px=r['stats']['rms_px'], groups=len(r['groups']), plumb_lines=r['stats']['plumb_lines'],
                           used=sorted(n for n in r['groups'] if not n.startswith('plumb')), not_used=r.get('not_used'), split_check=r.get('split_check'))
     court['support'] = r.get('support')
     rep['court'] = court; whole = dict(whole, camera=small_cam); rep['_whole'] = whole
     return rep
+
+
+def piece_doc(B):
+    """What one piece of the track (its blocks) says of itself: the time, the camera, and the worst of its blocks' numbers (judge_block)."""
+    w = max(B, key=lambda b: b['err_cm']); most = lambda k: max(b[k] for b in B)
+    F = np.array([[[np.nan] * 2 if c is None else c for c in row] for b in B for row in b.pop('err_floor')], float).reshape(len(B), len(FLOOR_AT[1]), len(FLOOR_AT[0]), 2)
+    return dict(piece=B[0]['piece'], t0=B[0]['t0'], t1=B[-1]['t1'], cam=B[0].get('cam', 0), rms_px=most('rms_px'), near_px=most('near_px'), err_px=most('err_px'),
+                err_cm=w['err_cm'], err_at=w['err_at'], err_share=most('err_share'), err_lines={n: max(b['err_lines'][n] for b in B) for n in B[0]['err_lines']}, err_floor=_grid(F.max(0)))
 
 
 def join_track(drift, none):
