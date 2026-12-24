@@ -129,7 +129,7 @@ tr, told = fly((3., 4., 1.), (1.5, 9., 3.), 90, f60, [(.55, lambda P, V: (-.5, -
 if not only:
     n = 80; tr, told = fly((4.2, 11., 1.2), (.8, -5., 1.8), n, f60); pocket = np.stack([7. - .02 * np.arange(n), np.full(n, 6.), np.full(n, .8)], 1); clip, uv = clip_of(LOW, [tr, pocket], f60, YELLOW); pos, con, *_ = X.find(clip, LOW, X.Look(YELLOW, True))
     check(len(pos) > 70 and all(math.hypot(p['u'] - uv[1][i][0], p['v'] - uv[1][i][1]) > 20 for i, p in pos.items()), 'the ball in the pocket is never the answer')
-    hide = range(20, 32); clip, uv = clip_of(LOW, [tr], f60, YELLOW, hide=hide); pos, con, *_ = X.find(clip, LOW, X.Look(YELLOW, True)); check(not any(i in pos for i in hide) and all(math.hypot(pos[i]['u'] - uv[0][i][0], pos[i]['v'] - uv[0][i][1]) < 3 for i in pos), 'a hidden ball gives no place')
+    hide = range(20, 32); clip, uv = clip_of(LOW, [tr], f60, YELLOW, hide=hide); guess, told, *_ = X.find(clip, LOW, X.Look(YELLOW, False)); check(guess and told and max([p['conf'] for p in guess.values()] + [c['conf'] for c in told] + [c['link_p'] or 0. for c in told]) <= X.GUESS_CONF, 'a ball colour that is only a guess: the places, the contacts and link_p are all low'); pos, con, *_ = X.find(clip, LOW, X.Look(YELLOW, True)); check(not any(i in pos for i in hide) and all(math.hypot(pos[i]['u'] - uv[0][i][0], pos[i]['v'] - uv[0][i][1]) < 3 for i in pos), 'a hidden ball gives no place')
     clip, _ = clip_of(LOW, [], f60, YELLOW, box=(1300, 900, 2300, 1600)); pos, con, *_ = X.find(clip, LOW, X.Look(YELLOW, True)); check(not pos and not con, 'an empty court gives nothing'); check(X.look_for(clip, LOW)[0] is None, 'and no ball colour is made up')
 
 
@@ -217,13 +217,19 @@ if not only or only in 'one-frame gap':
     tr, _ = fly((4.2, 11., 1.6), (.8, -5., 2.2), 40, f60); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, YELLOW, hide=(12, 20, 21, 28, 29, 30)); how = [pos[i]['how'] if i in pos else None for i in (12, 20, 21, 28, 29, 30)]
     check(how == ['bridged'] * 3 + [None] * 3 and all(off_by(pos[i], uv[i]) < 3 and pos[i]['conf'] < min(pos[11]['conf'], pos[22]['conf']) for i in (12, 20, 21)), f'one-frame gap: carried over by the flight, marked and less sure; a longer gap stays open {how}')
 
+if not only or only in 'room':          # when the memory is full, and when the camera is not known
+    rng = np.random.default_rng(0); new = lambda: (rng.integers(0, 255, (512, 512), np.uint8), rng.integers(0, 255, (256, 256), np.uint8), rng.integers(0, 255, (256, 256), np.uint8)); c = X.Clip(size=(512, 512), room=1); n = 0
+    while c.add(n / 60, *new()): n += 1
+    c.drop(1); check(c.add(9., *new()) and not c.add(9.1, *new()) and len(c.p) == n, f'room: {n} pictures fill it; one goes, one comes in, the next has no room and says so'); c.drop(len(c.p)); check(c.used == 0 and c.add(9.2, *new()), 'room: all pictures can be let go, and a new one comes in'); c.drop(1); check(not c.p, 'room: also when it was the only one')
+    hole = lambda a, b: None if b > 1. and a < 1.5 else LOW; check([(round(a, 1), round(b, 1)) for a, b in X.stretches(hole, 0., 3.)] in ([(0., 1.), (1.5, 3.)], [(0., 1.), (1.6, 3.)]), f'room: a time without a camera is left out: {X.stretches(hole, 0., 3.)}')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film
 if not only or only in 'program':
     ff = next((p for p in ('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/bin/ffmpeg') if os.path.exists(p)), 'ffmpeg'); small = cam_at(553., (5., .1, 1.75), 0., -.5, (1280, 720)); n = 60; tr, told = fly((4.2, 9., 1.2), (.8, -5., 1.8), n, f30); W, H = map(int, small.size)
     with tempfile.TemporaryDirectory() as d:
-        d = os.path.join(d, 'a folder'); os.mkdir(d); Y, U, V, _, uv = pictures(small, [tr], f30, SDR, back=(90, 160, 110), box=(0, 0, W, H)); mov, court, out = (os.path.join(d, x) for x in ('film one.mp4', 'court.json', 'ball.json'))
+        d = os.path.join(d, 'a folder'); os.mkdir(d); hide = (8, 12, 13, 14, 15); Y, U, V, _, uv = pictures(small, [tr], f30, SDR, back=(90, 160, 110), box=(0, 0, W, H), hide=hide); mov, court, out = (os.path.join(d, x) for x in ('film one.mp4', 'court.json', 'ball.json'))
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{W}x{H}', '-r', '30000/1001', '-i', '-', '-c:v', 'libx264', '-crf', '12', '-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709', mov], input=b''.join(a.tobytes() + b.tobytes() + c.tobytes() for a, b, c in zip(Y, U, V)), check=True)
         with open(court, 'w') as fh: json.dump(dict(accuracy='exact', camera=dict(f=small.f, C=[5., .1, 1.75], ypr=[0., -.5, 0.], k1=0., size=[W, H])), fh)
         lock = os.path.join(d, 'lock one.sh'); held = os.path.join(d, 'held')
@@ -232,7 +238,10 @@ if not only or only in 'program':
         with contextlib.redirect_stdout(say): X.main(['--film', mov, '--court', court, '--out', out, '--spans=-0.2-2.5', '--ffmpeg', f'"{lock}" "{ff}"'])
         with open(out) as fh: r = json.load(fh)
         s = r['spans'][0]; e = [math.hypot(p['u'] - uv[0][int(round(p['t'] / f30))][0], p['v'] - uv[0][int(round(p['t'] / f30))][1]) for p in s['frames']]; seen = sum(0 < q[0] < W and 0 < q[1] < H for q in uv[0])
-        check(r['film']['width'] == W and r['film']['transfer'] == 'bt709' and r['ball']['source'] == 'learned', f"the program reads the film ({r['film']}) and learns the ball {r['ball']['yuv']}"); check(len(e) > .85 * seen and max(e) < 4, f"the program: {len(e)} of {seen} places, worst {max(e or [99]):.1f} px"); k = [c['kind'] for c in s['contacts']]; check(k == ['floor'] * len(told), f'the program: contacts {k} (true: {len(told)} times the floor)'); check(os.path.exists(held), 'ffmpeg and ffprobe went through the lock, with spaces in every path')
+        check(r['film']['width'] == W and r['film']['transfer'] == 'bt709' and r['ball']['source'] == 'learned', f"the program reads the film ({r['film']}) and learns the ball {r['ball']['yuv']}"); check(len(e) > .8 * seen and max(e) < 4, f"the program: {len(e)} of {seen} places, worst {max(e or [99]):.1f} px"); k = [c['kind'] for c in s['contacts']]; check(k == ['floor'] * len(told), f'the program: contacts {k} (true: {len(told)} times the floor)'); check(os.path.exists(held), 'ffmpeg and ffprobe went through the lock, with spaces in every path')
+        got = {int(round(p['t'] / f30)): p for p in s['frames']}; blind = lambda i: any(a < i * f30 - .001 and i * f30 + .001 < b for a, b in s['unseen']); check(got.get(8, {}).get('how') == 'bridged' and not blind(8) and all(i not in got and blind(i) for i in (13, 14)), f"the program: one hidden frame is bridged, a longer gap is in 'unseen' {[[round(x, 2) for x in q] for q in s['unseen']]}"); check(all(blind(i) for i in range(60) if i not in got and 0 < i < 59 and not any(i * f30 > b for b in [2.])), 'the program: every frame without a place is in unseen')
+        film = X.Film(mov, [ff]); r = X.run_span(film, lambda a, b: None if b > .5 and a < .8 else small, 0., 1.9, X.Look(SDR, True)); check(r['no_camera'] and all(any(a - 1e-6 <= x and y <= b + 1e-6 for a, b in r['unseen']) for x, y in r['no_camera']) and not any(.55 < p['t'] < .75 for p in r['frames']) and any(p['t'] < .45 for p in r["frames"]) and any(p["t"] > .95 for p in r['frames']), f"the program: a time without a camera is told and never bridged {r['no_camera']}")
+        bare = os.path.join(d, 'bare.mp4'); subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=c=gray:s={W}x{H}:r=30000/1001:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', bare], check=True); film = X.Film(bare, [ff]); look, said = X.learn(film, lambda a, b: small, [(0., 1.8)]); check(not look.learned and said['source'].startswith('assumed') and 'guess' in said['warning'], f"the program: no ball to learn from: {said['source']}, with a warning")
         def broken(text):
             p = os.path.join(d, 'bad ffmpeg');
             with open(p, 'w') as fh: fh.write(text)
