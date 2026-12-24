@@ -633,6 +633,7 @@ PALE_RIDE = -.1     # pale colour speaks for a ball only when its surroundings d
 PALE_ODDS = 1.      # log-odds that a flight of pale spots needs (white shoes of the next court: up to .9)
 OFF_MIX = .6        # a colour this far off the way from background to ball (as a share of that way) is no mix of the two
 RIDE_NO = .5        # a thing whose surroundings go along this much is carried: never a ball in the air
+OPEN_ODDS = 1.      # no flight is surer than this (a chance of .73) when rides cannot tell whether it is carried: the gate was not applied
 RIDE_ASK = .2       # what is taken where rides cannot be told: more than a free ball has
 ODDS_MIN = 0.       # a flight below these log-odds is left out
 MEETS = 1.          # log-odds more for each side at which a flight touches a sure one in the picture (a contact)
@@ -696,7 +697,7 @@ def track(clip, cam, C, look, log=None, held=None):
         if len(ks) < 4 or len(ks) < .5 * len(f['ks']): continue
         if len(ks) < len(f['ks']): cuts = [i for i in range(1, len(ks)) if any(ks[i - 1] < g['ks'][0] < ks[i] for g in out)]; ks = max((ks[a:b] for a, b in zip([0] + cuts, cuts + [len(ks)])), key=len)
         if len(ks) < 4: continue
-        g = dict(f, ks=ks); g['F'] = f['F'] if ks == f['ks'] else Flight(cam, *spots_of(clip, f['run'], ks)); bef = max((h for h in out if h['ks'][-1] < ks[0]), key=lambda h: h['ks'][-1], default=None); aft = min((h for h in out if h['ks'][0] > ks[-1]), key=lambda h: h['ks'][0], default=None)
+        g = dict(f, ks=ks, odds=f['odds'] if f['ride'] is not None else min(f['odds'], OPEN_ODDS)); g['F'] = f['F'] if ks == f['ks'] else Flight(cam, *spots_of(clip, f['run'], ks)); bef = max((h for h in out if h['ks'][-1] < ks[0]), key=lambda h: h['ks'][-1], default=None); aft = min((h for h in out if h['ks'][0] > ks[-1]), key=lambda h: h['ks'][0], default=None)
         if (bef and not follows(bef, g)) or (aft and not follows(g, aft)): continue
         if f['odds'] < ODDS_MIN and f['odds'] + MEETS * (bool(bef and meets(bef, g)) + bool(aft and meets(g, aft))) < ODDS_MIN: continue
         out.append(g)
@@ -978,20 +979,24 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
 
 
 # ---------------------------------------------------------------- how sure
-CONF = dict(w=(-4.563, 8.298, -.084, .862, -.099), top=.995)           # chance that a place is the ball (within 15 px at 3840 wide): a logistic fit on the dev set, judged with each stretch left out (see the report); top: what 2758 places with 6 wrong ones support
+CONF = dict(w=(6.481, 1.272, -.988, -.773, -1.134, -.089, -2.954), top=.995)       # chance that a place of a flight of the ball is right (within 15 px at 3840 wide): a logistic fit on places of three films, judged with each stretch and with each film left out (see the report); top: what the count of labelled places supports
+
+
+def chance(x): return 1 / (1 + math.exp(-max(-60., min(60., x))))
 
 
 def traits(cam, clip, f):
     """What tells how sure each place of a flight is: the match with the ball's shape, the distance from the flight (in
-    noise), the odds of the flight that it is the ball, and whether only the second look or the contact search found it."""
-    ks = sorted(f['p']); F = f['F']; p = [f['p'][k] for k in ks]; od = f.get('odds', 0.)
-    if F is None: return {k: [q[3], 3., od, 1.] for k, q in zip(ks, p)}
-    e = np.hypot(*(F.uv(clip.T[ks]) - np.array([q[:2] for q in p]) - (clip.x0, clip.y0)).T) / B.noise(np.array([q[2] for q in p])); return {k: [q[3], float(x), od, float(q[7] >= 2)] for k, q, x in zip(ks, p, e)}
+    noise), the odds of the flight that it is the ball, which search found it (0 the first, 1 to 3 the later ones: see
+    places), and how many places lie between it and the nearer end of the flight."""
+    ks = sorted(f['p']); F = f['F']; p = [f['p'][k] for k in ks]; od = f.get('odds', 0.); end = lambda i: float(min(i, len(ks) - 1 - i))
+    if F is None: return {k: [q[3], 3., od, float(q[7]), end(i)] for i, (k, q) in enumerate(zip(ks, p))}
+    e = np.hypot(*(F.uv(clip.T[ks]) - np.array([q[:2] for q in p]) - (clip.x0, clip.y0)).T) / B.noise(np.array([q[2] for q in p])); return {k: [q[3], float(x), od, float(q[7]), end(i)] for i, (k, q, x) in enumerate(zip(ks, p, e))}
 
 
 def surety(x):
-    """The chance that this place is the ball."""
-    return float(min(CONF['top'], 1 / (1 + math.exp(-np.dot(CONF['w'], [1., min(x[0], .95), min(x[1], 6.), min(x[2], 6.), x[3]])))))
+    """The chance that this place is the ball: that its flight is one of the ball, times that the place is on it."""
+    return float(min(CONF['top'], chance(x[2]) * chance(np.dot(CONF['w'], [1., min(x[0], .95), min(x[1], 6.) / 2, x[3] >= 1, x[3] >= 2, x[3] == 3, x[3] >= 1 and x[4] < 2]))))
 
 
 def places(cam, clip, fl, learned=True, traits_too=False):
