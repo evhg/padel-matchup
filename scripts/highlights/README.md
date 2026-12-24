@@ -499,8 +499,8 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   four players and a serve yet. No step reads the winner of a point, so a whole film's reel never has a score today.
 
 - The Modal job has no 3D ball step, so its reel shows no speed of a hit. The exact court is there for it; what is missing is a ball read at 4K, the
-  step `ball_3d.py` after it, and a measured error of the speed. With one film's exact court, the fastest hit was 81 km/h of one player on the 1080p ball and
-  86 km/h of another player on the 4K ball.
+  step `ball_3d.py` after it, and a measured error of the speed. With the exact court of one film, the fastest hit was 73 km/h of one player on the 1080p ball
+  and 86 km/h of another player on the 4K ball.
 - The fast reel names the far players clip by clip, where its voices agree (`who.py`): on the clips of 25 November
   in 7 of 8 clips, all right by eye. A clip with two women or two men at the far end in like colours keeps no far
   names: the man/woman voice is silent there, and the look alone is too weak (on these clips it never passed 0.08).
