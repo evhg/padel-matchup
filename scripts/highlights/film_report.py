@@ -35,7 +35,7 @@ A film that cannot be read (no video, no duration, not 16:9 landscape, less than
 All pixel numbers are for a 1920 px wide picture. Court frame as court_find.py: X 0..10 m across, Y 0 at the near
 back glass .. 10 at the net .. 20 at the far glass, Z up. Tests: test_film_report.py (synthetic pictures only).
 """
-import argparse, glob, json, math, os, shutil, subprocess, sys, time
+import argparse, functools, glob, json, math, os, shutil, subprocess, sys, time
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -169,13 +169,23 @@ class Film:
         return ','.join(f)
 
     def frame(self, t, width=W1):
-        """One frame at t seconds (fast seek, -ss before -i), width px wide, BGR uint8; None if it does not decode."""
+        """One frame at t seconds (fast seek, -ss before -i), width px wide, BGR uint8; None if it does not decode.
+        Fatal for an HDR film when this ffmpeg cannot make the tone curve: no frame of it would decode."""
+        if self.trc and not has_zscale():
+            raise Fatal(f'the film is HDR ({self.trc}) and {FFMPEG} has no zscale for the tone curve; '
+                        'set FFBIN to an ffmpeg that has it (on the Mac: /opt/homebrew/opt/ffmpeg-full/bin)')
         W, H = self.size_for(width)
         cmd = cf._ffwrap() + [FFMPEG, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
                '-map', '0:v:0', '-frames:v', '1', '-vf', self.vf(width), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-']
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode or len(r.stdout) < W * H * 3: return None
         return np.frombuffer(r.stdout[:W * H * 3], np.uint8).reshape(H, W, 3).copy()
+
+
+@functools.lru_cache(maxsize=None)
+def has_zscale():
+    """Whether FFMPEG has the filter zscale (the tone curve of an HDR film)."""
+    return ' zscale ' in subprocess.run([FFMPEG, '-hide_banner', '-filters'], capture_output=True, text=True).stdout
 
 
 def landscape(film):
@@ -418,11 +428,12 @@ def court_frames(film, out_dir, every=STEADY_EVERY):
 def exact_frames(path, out_dir):
     """The frames that this report gives the exact court tool for this film, for the reel job (modal/fastreel.py `court_exact`): the
     tool's usable times change with its frames, so both must give it the same ones. -> (frames, None), or ([], why there is no exact court)"""
-    try: film = Film(path)
+    try:
+        film = Film(path)
+        if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
+        if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
+        steady, times, frames = court_frames(film, out_dir)
     except Fatal as e: return [], str(e)
-    if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
-    if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
-    steady, times, frames = court_frames(film, out_dir)
     return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
 
 

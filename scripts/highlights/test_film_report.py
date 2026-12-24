@@ -501,6 +501,25 @@ class ExactFrames(unittest.TestCase):
         with mock.patch.object(fr, 'Film', lambda p: self.film()), mock.patch.object(fr, 'check_steady', lambda *a: (dict(notes=['no steady stretch']), None)):
             self.assertEqual(fr.exact_frames('film.mov', self.tmp), ([], 'no steady stretch'))
 
+    def test_an_hdr_film_and_an_ffmpeg_without_zscale(self):
+        """No frame of it would decode: a stated reason, in the job and in the report, and not a film without a steady range."""
+        info = dict(streams=[dict(codec_type='video', width=3840, height=2160, color_transfer='arib-std-b67')], format=dict(duration='600'))
+        ran = []
+        def run(cmd, **k):
+            ran.append(cmd); out = '... scale V->V ...' if '-filters' in cmd else json.dumps(info)
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+        fr.has_zscale.cache_clear(); self.addCleanup(fr.has_zscale.cache_clear)
+        with mock.patch.object(fr.subprocess, 'run', run):
+            frames, why = fr.exact_frames('film.mov', self.tmp)
+            self.assertEqual(frames, []); self.assertIn('no zscale', why); self.assertIn('arib-std-b67', why)
+            with self.assertRaises(fr.Fatal): fr.Film('film.mov').frame(1.0)
+            info['streams'][0]['color_transfer'] = 'bt709'; self.assertIsNone(fr.Film('film.mov').frame(1.0))      # an SDR film needs no tone curve
+        self.assertTrue(any('-filters' in c for c in ran))
+
+    def test_an_ffmpeg_with_zscale(self):
+        fr.has_zscale.cache_clear(); self.addCleanup(fr.has_zscale.cache_clear)
+        with mock.patch.object(fr.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(stdout=' .S. zscale            V->V       Apply resizing.\n')): self.assertTrue(fr.has_zscale())
+
 
 class FakeContainer:
     """What check_container reads of a film, made up: ffprobe's answer, the duration, the size and the last frame."""
