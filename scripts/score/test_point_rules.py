@@ -1371,12 +1371,38 @@ def test_net_side_and_long_flight():
         PR._side_from_later_bounces(cs, g)
         p.append(cs[2].get('_near_p'))
     check(p[0] is not None and p[0] < 0.9 and p[0] < p[1] < p[2], f'the side from the later bounces, by the chance of the net contact: {p}')
+    # rules 14.1e and 14.1g again, over the whole width: the first bounce was at `true`, and it is measured at `y`, up to 2.3 of its
+    # errors away. The later bounces may be on either side. At the tape no list may be sure of the wrong team; low on
+    # the net the ball cannot have crossed, so then only the hitter's own side is true. (At 0.8 the height itself says 0.75.) The same with the ends the other way
+    for turn in (False, True):
+        for z in (0.6, 0.8, 0.89):
+            for later in ((9.4, 8.9), (10.6, 11.1)):
+                for step in range(17):
+                    y = 9.6 + 0.05 * step
+                    for true in (9.9, 9.95) if z == 0.6 else (9.8, 9.9, 9.95, 10.05, 10.1, 10.2):
+                        if abs(true - y) > 2.3 * 0.12:
+                            continue
+                        cs = [h(0.0, 'A', 5.0, 4.0), nt(0.5, z=z), fl(0.8, 5.0, y, sy=0.12)] + [fl(t, 5.0, v, sy=0.12) for t, v in zip((1.3, 1.7), later)]
+                        if turn:
+                            cs = [dict(c, y=20.0 - c['y'], **({'who': 'B'} if c['kind'] == 'racket' else {})) for c in cs]
+                        r = ev(mk_point(cs, **q))
+                        win = ('A' if true > 10.0 else 'B') if not turn else ('B' if true > 10.0 else 'A')
+                        check(not (r['sure'] and r['winner'] != win) and (z == 0.8 or r['p_win'][PR.other_team(win)] < 0.99), f'net at {z}, first bounce at {true} measured at {y:.2f}, then {later}, ends turned {turn}: {r["p_win"]}')
+                        if z > 0.8 and abs(y - 10.0) <= 0.12:
+                            check(max(r['p_win'].values()) < 0.6, f'within its error of the net: open {y:.2f} {r["p_win"]}')
+    low = [h(0.0, 'A', 5.0, 4.0), nt(0.5, z=0.6), fl(0.8, 5.0, 9.95, sy=0.12), fl(1.3, 5.0, 9.4, sy=0.12), fl(1.7, 5.0, 8.9, sy=0.12)]
+    r = ev(mk_point(low, **q))
+    check(r['sure'] and r['winner'] == 'B' and r['reason'] == 'net', f'low on the net, the later bounces prove the side: {r["p_win"]}')
     late = [fl(3.5, 4.5, 9.13, sy=0.12)]
     check(not ev(mk_point(first + late, ends, **q))['sure'], 'a bounce 2.5 s later is not the same drop')
     # a serve that clips the net: the side decides between a let and a fault
     s = [sv(), nt(0.45, z=0.9, sz=0.02), fl(0.8, 2.5, 10.1, sy=0.12)]
-    r = ev(mk_point(s + [fl(1.15, 2.5, 10.7, sy=0.12), fl(1.4, 2.5, 11.2, sy=0.12)], serve_side='R', serve_number=1, **q))
-    check(r['reason'] == 'let' and r['reason_probs']['let'] > 0.97, f'a net serve proven to be over: {r["reason_probs"]}')
+    over = [fl(1.15, 2.5, 10.7, sy=0.12), fl(1.4, 2.5, 11.2, sy=0.12)]
+    r = ev(mk_point(s + over, serve_side='R', serve_number=1, **q))
+    check(not r['sure'] and r['reason'] == 'unknown', f'the first bounce is within its error of the net: {r["reason_probs"]}')
+    s[2]['y'] = 10.3
+    r = ev(mk_point(s + over, serve_side='R', serve_number=1, **q))
+    check(r['reason'] == 'let' and r['reason_probs']['let'] > 0.97, f'a net serve that is over by its first bounce: {r["reason_probs"]}')
 
     # (S1) a serve too low on the net never reached the receiver; at the tape it did
     for z, reason in ((0.45, 'serve_fault'), (0.9, 'let')):

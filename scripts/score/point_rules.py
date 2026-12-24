@@ -972,6 +972,16 @@ def _stays_though_played(net_touched, c, kind):
     return stays * (1.0 - real) / (stays * (1.0 - real) + (1.0 - stays) * max(real, 1e-9))
 
 
+def _stays_p(c):
+    """(the chance that a ball that touched the net at this height did not cross it, False when the error of the height is
+    missing). 0 when the height or its error is not given."""
+    x, _, z, _, _, sz, bad = _pos_std(c)
+    if z is None or sz is None or 'z' in bad or 'sz' in bad:
+        return 0.0, z is None or not (sz is None or 'sz' in bad)
+    top = net_height_at(x) - NET_CLEAR_MARGIN
+    return ((1.0 if z < top else 0.0) if sz == 0.0 else norm_cdf((top - z) / sz)), True
+
+
 def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dict, expected_srv_team,
                       is_first_racket, prev_hit_t, prev_any_t, seen_prior_in_court_bounce, allow_out_of_court,
                       unseen_lambda, evidence, missing):
@@ -1265,17 +1275,10 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
         return nxt
 
     if kind == 'net':
-        h_net = net_height_at(x)
-        z_thresh = h_net - NET_CLEAR_MARGIN
         # B6: if z is provided without a valid sz, do NOT treat sz as 0 (cannot be sure from z alone)
-        if z is None or sz is None or 'z' in bad_pos or 'sz' in bad_pos:
-            p_stays = 0.0
-            if z is not None and (sz is None or 'sz' in bad_pos):
-                missing.append(f'net height std (sz) missing or invalid at contact {idx}')
-        elif sz == 0.0:
-            p_stays = 1.0 if z < z_thresh else 0.0
-        else:
-            p_stays = norm_cdf((z_thresh - z) / sz)
+        p_stays, sz_known = _stays_p(c)
+        if not sz_known:
+            missing.append(f'net height std (sz) missing or invalid at contact {idx}')
         net_tag = round(p_stays, 6)
         mr_net, mk_net = _stretch_miss_risk(c, ('racket',), mr_dict, missing)
         for st, w in dist.items():
@@ -1938,6 +1941,12 @@ def _side_from_later_bounces(contacts, g):
     """A ball that touched the net and bounced close to it: the later bounces say more clearly on which side it fell.
     Sets `_near_p` on the first bounce after a net contact.
 
+    How high the ball touched the net says what the later bounces can prove. Too low to cross: they prove the hitter's own
+    half. At the tape the ball can fall on either side, and a first bounce that lets it cross the net once more is as good
+    in one direction as in the other. So the later bounces count for the hitter's own half, as far as the ball stayed there
+    (`_stays_p`), and never for the other one. And at the tape a first bounce within its own stated error of the net stays
+    open (rules 14.1e, 14.1g).
+
     The one bounce that is clearest about the side counts, not the product of all: their errors come from the
     same camera. It counts as far as the net contact is real and no hit is hidden before it (`link_p`, else the miss
     rate of a racket). When the first bounce itself leans to the other side than a later one, they prove nothing about it:
@@ -1955,6 +1964,10 @@ def _side_from_later_bounces(contacts, g):
         if own is None or c.get('_t') is None:
             continue
         net, best, held, prev, back = _kind_p(contacts[i - 1], 'net'), own, 1.0, c, 0.0
+        tie, stays = 0.0, _stays_p(contacts[i - 1])[0]
+        by = next((_resolve_who(q, g.ends, g.players)[0] for q in reversed(contacts[:i - 1]) if _kind_p(q, 'racket') >= 0.5), {})
+        _, y0, _, _, sy0, _, _ = _pos_std(c)
+        at_net = 1.0 - stays if abs(y0 - NET_Y) <= sy0 else 0.0
         for q in contacts[i + 1:]:
             if q.get('kind') != 'floor' or q['_t'] is None or q['_t'] - prev['_t'] > NET_DROP_S:
                 break
@@ -1963,15 +1976,17 @@ def _side_from_later_bounces(contacts, g):
             if not known or p is None:
                 break
             held *= (1.0 - risk) * _kind_p(q, 'floor')
+            tie = max(tie, held * at_net)
             if (p - 0.5) * (own - 0.5) < 0.0:
                 back = max(back, held)
-            cand = held * net * p + (1.0 - held * net) * own
+            pull = held * net * stays * by.get(g.ends['near' if p > 0.5 else 'far'], 0.0)
+            cand = pull * p + (1.0 - pull) * own
             if abs(cand - 0.5) > abs(best - 0.5):
                 best = cand
             prev = q
-        if back > 0.0:
-            c['_side_open'] = back
-        elif best != own:
+        if max(back, tie) > 0.0:
+            c['_side_open'] = max(back, tie)
+        if back <= 0.0 and best != own:
             c['_near_p'] = best
 
 
