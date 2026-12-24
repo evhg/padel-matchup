@@ -320,6 +320,50 @@ note desk made it by hand the night before (below). How it flows:
    reel carries `"noScore"`, and the match page shows the reason as a row of the fold under the reel (below).
    `share.mp4` is made as for every fast reel (`finish_layout`).
 
+### A fast reel without names (`"reel": "fast"`, 25 December 2026)
+
+`"reel": "fast"` in the start request leaves out the step "people and names" (315 seconds on the film of 25 December). The reel is then the one that the job
+makes today when no name is sure: no names on the players, no faces, no score box. The opening keeps the team titles of the request: they point at nobody in the picture.
+
+- `reel.json` and the answer of the job say it: `"names": {"shown": false, "why": "fast_reel"}`. `clock` has `"names_left_out": "fast_reel"`.
+- The openings start beside the court step, because they need nothing from the film.
+- The texts of the app do not know this reason yet. The app shows its text for "not sure who was who".
+- Without `"reel": "fast"` nothing changes.
+
+### The reel on this computer (`local_reel.py`, 25 December 2026)
+
+One command makes the reel from the film alone, with no Modal machine:
+
+```bash
+python local_reel.py FILM.MOV --out WORK --assets ASSETS --plan points --fast --cores 10 --wrap "/path/to/lock.sh"
+```
+
+It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
+to other machines). Each step is a process of its own.
+
+- `--out` is the work folder, with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
+- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`.
+- **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. The second ways of the job
+  (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
+- **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. A step can use a little more or less than
+  its number: `cores_used` in the log says what it used.
+- **The memory limit** (`--memory`, 6 GB by default) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
+  does not stop a step that takes more. A step that needs more than the limit runs alone.
+- **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too.
+- `--disk` (10 GB by default) stays free: the run looks every 10 seconds and stops when there is less.
+
+**What runs beside what.** The openings run beside the court step. Each clip gets its ball, its tracks and its drawing as soon as it is cut, while the next clip is cut.
+This is possible because the clock of the reel is known before the first cut. A part that was drawn ahead is used only when its plan, its tracks and its ball
+are the same as those of the job. Else the job draws it again.
+
+**The time log**, `WORK/times.jsonl`: one line for each step, with `step`, `clip`, `start`, `end`, `seconds`, `lock_wait_s` (waiting for the film), `core_wait_s` (waiting for the
+budget), `cores` (given), `cores_used`, `gb` and `reads`. A line with `part` is one command inside the step `of`. The court step does much of its work in
+Python: those lines have `"part": "python"` and the function. `WORK/load.jsonl` has the load of the computer every 10 seconds. The runner prints the table at the end.
+
+```bash
+python test_local_reel.py      # a made-up film of 20 seconds and stand-ins for the slow steps: about a minute
+```
+
 ### What a reel could not do (`missing.py`, 27 November 2026)
 
 The owner: under every reel, fast and full, the match page says what the reel could not do, why, and what the player

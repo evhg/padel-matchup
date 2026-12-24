@@ -1,5 +1,5 @@
 """Read by each Python step of local_reel.py (it puts this folder on PYTHONPATH), and by nothing else. It keeps a step inside its cores:
-OpenCV on one thread, an onnxruntime model on REEL_THREADS threads, a thread pool of a script with REEL_THREADS workers at most. A script that names
+OpenCV on one thread (0: on a Mac it then also says 1), an onnxruntime model on REEL_THREADS threads, a thread pool of a script with REEL_THREADS workers at most. A script that names
 ffmpeg by its whole path gets the runner's ffmpeg instead: that one knows the threads and the lock of the film."""
 import concurrent.futures as cf, importlib.abc, importlib.util, os, subprocess, sys
 N = int(os.environ.get('REEL_THREADS') or 0); BIN = os.environ.get('REEL_BIN')
@@ -28,7 +28,7 @@ def few_threads(ort):
 
 
 if N and BIN:
-    sys.meta_path[:0] = [After('onnxruntime', few_threads), After('cv2', lambda m: m.setNumThreads(1))]
+    sys.meta_path[:0] = [After('onnxruntime', few_threads), After('cv2', lambda m: m.setNumThreads(0))]
     Pool = cf.ThreadPoolExecutor
     class Few(Pool):
         def __init__(self, max_workers=None, *a, **k): Pool.__init__(self, min(max_workers or N, N), *a, **k)

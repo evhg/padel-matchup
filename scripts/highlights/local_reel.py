@@ -508,11 +508,12 @@ def watch(run, every=10):
         note(path, {'at': now(time.time()), 'run': run.id, 'load': round(os.getloadavg()[0], 1), 'cores': round(sum(float(p[3]) for p in me) / 100, 1), 'gb': round(sum(int(p[2]) for p in me) / 2 ** 20, 2),
                     'budget': run.budget.used, 'disk_free_gb': round(shutil.disk_usage(run.root).free / 2 ** 30, 1)})
     def go():
-        while not run.over.wait(every):
-            try: look()
-            except (OSError, ValueError): pass
+        while True:
             free = shutil.disk_usage(run.root).free / 2 ** 30
             if free < run.disk: run.fail('disk', f'{free:.1f} GB free, and the run keeps {run.disk} GB free'); return
+            try: look()
+            except (OSError, ValueError): pass
+            if run.over.wait(every): return
     run.over = threading.Event(); threading.Thread(target=go, daemon=True).start()
 
 

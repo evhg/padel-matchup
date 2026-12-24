@@ -603,6 +603,9 @@ def cut_width(clean, film):
 ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 5312))] == [['scale=1920'], ['scale=2880', 'scale=1920'], ['scale=1920'], ['scale=3840', 'scale=1920']], 'only a film that is wider than the clean file is made smaller')
 
 
+COMMITS = []      # of the last runs: (the steps so far, the files of the match) at each commit of the volume
+
+
 # The whole job from the start to reel.json, with every step and every command written down instead of run.
 def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
     """-> (every step, command and post in its order, the answer, reel.json, the files that later steps read). The folder of the run reads as <T>."""
@@ -627,7 +630,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
         new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
                'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, []]), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
                'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
-               'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
+               'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
                'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
         os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(job, k) for k in new}; post = job.Report.post; job.Report.post = lambda self, body, **k: say('post', {k: v if k != 'progress' else v['step'] for k, v in body.items()})
         was = sys.modules.get('film_clips'); sys.modules['film_clips'] = clipmod
@@ -657,16 +660,22 @@ ok([x[1:] for x in run_of(N_, 'reel_points.py')] == [[C_ + ['<T>/work/match/reel
 ok([x[1] for x in run_of(N_, 'render_part')] == [['<T>/work', f'<T>/work/match/{d}/{s}', d == 'reel-tall', 2] for d in ('reel', 'reel-tall') for s in ('00-versus.json', '01-point0.json')] and run_of(N_, 'openings starts')[0][1:] == ['<T>/work', '1', 2, 'glass'], 'the jobs of the drawing and of the openings')
 
 # "reel": "fast"
-Q, answer, reel, files = full_run(reel='fast')
+COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
 ok(names_of(Q) == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', 'court', 'court_exact is waited for', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', *parts_steps],
    f'a fast reel: no step for the people, the openings beside the court: {names_of(Q)}')
 ok(reel['names'] == {'shown': False, 'why': 'fast_reel'} == answer['names'] and 'far_names_unsure' in reel['missing'], f'it says that the names are left out, and why: {reel}')
 ok([x[1] for x in run_of(Q, 'opening starts')] == [['<T>/work', 1, t, 2, 'glass'] for t in (False, True)] and [x[1] for x in run_of(Q, 'follow')] == [['<T>/work', 0, 0, 5, 1], ['<T>/work', 1, 5, 9, 1]], 'the jobs of the openings and of the tracks')
 ok(run_of(Q, 'post') and [x[1].get('progress') for x in run_of(Q, 'post') if 'progress' in x[1]] == [x[1].get('progress') for x in run_of(N_, 'post') if 'progress' in x[1]], 'the page hears the same steps')
+ok(any('match-1.json' in f and 'opening starts' not in n for n, f in COMMITS), f'the match file is on the volume before another machine makes an opening from it: {COMMITS}')
 mt = files['match-1.json']; ok(set(mt['names'].values()) == {''} and mt['team'] == {} and mt['roster'] == {'names': {str(k): f'N{k}' for k in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}} and mt['title_a'] == 'N0 & N1' and mt['pair_b'] == 'N2 & N3', f'the match file of a match in which nobody is known: {mt}')
 ok(files['clips.json']['clips'][1] == {'a': 5, 'b': 9, 'match': 1, 'near': [], 'far_named': False, 'names_sure': False, 'no_name': [0, 1, 2, 3], 'people': False} and files['portraits.json'] == {} and files['request.json']['reel'] == 'fast', f"the clips: {files['clips.json']}")
 two = {'matches': [{'code': f'M{m}', 'title_a': 'X', 'players': [{'id': f'p{m}{k}', 'name': f'N{m}{k}', 'team': k // 2} for k in range(4)]} for m in (1, 2)]}
 _, _, _, files = full_run(reel='fast', **two); c = files['clips.json']['clips'][0]; ok(c['match_sure'] is False and c['no_name'] == list(range(8)) and files['match-2.json']['roster']['team']['4'] == 0 and files['match-2.json']['title_a'] == 'X' and set(files) >= {'ident-m1.json', 'ident-m2.json'}, f'two matches: nobody knows which match a clip is of: {c}')
+ok(names_of(full_run(reel='full')[0]) == names_of(N_), 'only "fast" is the fast reel')
+with tempfile.TemporaryDirectory() as td:
+    json.dump({'points': []}, open(f'{td}/score-engine.json', 'w')); ok('score-engine.json' in full_run(score_dir=td)[3] and 'score-engine.json' not in full_run(reel='fast', score_dir=td)[3], 'a fast reel takes no score from the store')
+real_score = fastreel.apply_whole_film_score; fastreel.apply_whole_film_score = lambda M, req, include_numbers=False: {'shown': True, 'why': 'ok'}
+ok(full_run(files={'score-sets.json': {}})[2]['score']['shown'] is True and full_run(files={'score-sets.json': {}}, reel='fast')[2]['score'] == {'shown': False, 'why': 'no_score'}, 'a score that a normal run would show is not in a fast reel'); fastreel.apply_whole_film_score = real_score
 for doc in ('score-engine.json', 'score-sets.json'):
     _, answer, reel, _ = full_run(files={doc: {'points': [], 'sets': []}}, reel='fast'); ok(reel['score']['shown'] is False and reel['score']['why'] == 'no_score', f'a score of an earlier run in the folder is not in a fast reel: {reel}')
 

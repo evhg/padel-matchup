@@ -92,6 +92,8 @@ def test_whole_run():
     ok(json.load(open(root + '/result.json'))['names'] == J['names'] and json.load(open(root + '/result.json'))['clock']['names_left_out'] == 'fast_reel', 'the answer of the job says it too')
     ok(steps(T, 'players') == [] and not os.path.exists(M + '/dets.jsonl'), 'the step "people and names" does not run')
     P = json.load(open(M + '/points.json'))['points']; ok([p['serve_t'] for p in P] == [1.0, 5.5, 10.0], f'the three rallies: {P}')
+    long = lambda f: float(subprocess.run([f'{L.find_ffmpeg()}/ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout)
+    for n in range(3): ok(long(f'{root}/clips/{n:02d}/piece.mp4') > long(f'{root}/vol/job/work/parts/v4k-{n:02d}.mp4') + 0.9, 'the piece of a clip is a second longer than the clip: render.py leaves a file that ends with the part')
     # the order: no step starts before what it reads is there
     pairs = [('court_exact', 'film_points'), ('film_points', 'film_stretch-0'), ('film_stretch-0', 'film_stretch-1'), ('film_stretch-1', 'film_stretch-2'), ('film_stretch-2', 'film_join')]
     for n in range(3): pairs += [(f'film_stretch-{n}', f'clip_ready-{n}'), (f'clip_ready-{n}', f'ball-{n}'), (f'clip_ready-{n}', f'follow-{n}'), (f'ball-{n}', f'clip_plan-{n}'), (f'follow-{n}', f'clip_plan-{n}'), (f'clip_plan-{n}', f'draw-{n}-wide'),
@@ -143,8 +145,35 @@ def test_failures():
     ok(steps(T, 'finish_layout') == [] and not os.path.exists(root + '/reel') and not os.path.exists(root + '/result.json'), 'nothing after it, and no reel')
     bad = next(x for x in steps(T) if not x['ok']); ok(all(x['start'] <= bad['end'] for x in steps(T)), f'no step starts after the failure: {bad}')
     ok('no reel' in said and [x for x in T if 'ended' in x][0]['ok'] is False, 'the log says that the run failed')
-    done = {x['id'] for x in steps(T) if x['ok'] and x['step'] != 'job'}; code, said, T2, _ = go('broken'); again = {x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job'}
-    ok(code == 0 and os.path.exists(root + '/reel/tall.mp4') and {'court_exact', 'film_points', 'film_stretch-0'} <= done and not (done & again & {'court_exact', 'film_points', 'film_stretch-0', 'follow-0', 'ball-0'}), f'the second start goes on: {again & done} {said[-800:]}')
+    done = {x['id'] for x in steps(T) if x['ok'] and x['step'] != 'job'}; ok('film_stretch-1' in done, f'the clips were cut: {done}'); os.remove(f'{root}/vol/job/work/parts/a-01.wav')      # a file that a step made is gone: that step runs again
+    code, said, T2, _ = go('broken'); again = {x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job'}
+    ok(not issubclass(L.StepFailed, Exception), 'no "except Exception" of the job answers a broken step with its second way')
+    ok(code == 0 and 'film_stretch-1' in again and 'film_stretch-2' not in again - ({'film_stretch-2'} - done) and os.path.exists(root + '/reel/tall.mp4') and {'court_exact', 'film_points', 'film_stretch-0'} <= done and not (done & again & {'court_exact', 'film_points', 'film_stretch-0', 'follow-0', 'ball-0'}), f'the second start goes on: {again & done} {said[-800:]}')
+
+
+def test_full_disk():
+    """Less free disk than --disk: the run stops, with the reason."""
+    code, said, T, root = go('disk', '--disk', '1000000'); ok(code == 1 and 'step disk failed' in said and 'GB free' in said and not os.path.exists(root + '/reel') and steps(T, 'film_points') == [], said[-900:])
+
+
+def test_threads_of_a_step():
+    """local_site/sitecustomize.py: every Python of a step has few threads, and an ffmpeg with its whole path is the runner's."""
+    d = tempfile.mkdtemp(); os.makedirs(f'{d}/bin'); open(f'{d}/bin/ffmpeg', 'w').write('#!/bin/sh\necho ours\n'); os.chmod(f'{d}/bin/ffmpeg', 0o755)
+    open(f'{d}/onnxruntime.py', 'w').write('class SessionOptions: intra_op_num_threads = 0; inter_op_num_threads = 0\nclass InferenceSession:\n    def __init__(self, model, sess_options=None, providers=None): self.o, self.p = sess_options, providers\n')
+    code = ('import cv2, json, subprocess, onnxruntime as o, concurrent.futures as cf\nbig = o.SessionOptions(); big.intra_op_num_threads = 16\nS = [o.InferenceSession("m"), o.InferenceSession("m", big)]\n'
+            'print(json.dumps([cv2.getNumThreads(), cf.ThreadPoolExecutor(64)._max_workers, cf.ThreadPoolExecutor()._max_workers, [s.o.intra_op_num_threads for s in S], S[0].p, subprocess.run(["/x/ffmpeg", "-version"], capture_output=True, text=True).stdout.strip()]))')
+    run = lambda code=code, **e: subprocess.run([sys.executable, '-c', code], env=dict(os.environ, PYTHONPATH=f'{HERE}/local_site:{d}', **e), capture_output=True, text=True)
+    r = run(REEL_THREADS='3', REEL_BIN=f'{d}/bin'); ok(r.returncode == 0 and json.loads(r.stdout) == [1, 3, 3, [3, 3], ['CPUExecutionProvider'], 'ours'], r.stdout + r.stderr[-600:])
+    r = run('import cv2, concurrent.futures as cf; print(cv2.getNumThreads() == 1 != __import__("os").cpu_count(), cf.ThreadPoolExecutor(64)._max_workers)'); ok(r.stdout.split() == ['False', '64'], f'without the runner nothing changes: {r.stdout}{r.stderr[-300:]}'); shutil.rmtree(d)
+
+
+def test_one_run_in_a_folder():
+    """Two runs never share a work folder, and a folder belongs to one film."""
+    import fcntl
+    root = f"{engine()['d']}/one"; os.makedirs(root); held = open(f'{root}/run.lock', 'w'); fcntl.flock(held, fcntl.LOCK_EX)
+    code, said, T, _ = go('one'); ok(code == 1 and f'a run works in {root} now' in said and T == [], said[-600:]); held.close()
+    json.dump({'film': '/another.mov', 'bytes': 1, 'changed': 1, 'width': 1280}, open(f'{root}/film.json', 'w'))
+    code, said, T, _ = go('one'); ok(code == 1 and 'is the work folder of another film or width' in said and T == [], said[-600:])
 
 
 def test_failures_with_a_second_way():
@@ -167,6 +196,7 @@ def test_drawn_again():
     for f, t in ((f'{W}/tracks/c4.json', '{"a": 1}'), (f'{W}/ball/c4.npz', 'c'), (f'{W}/reel/03-point2.json', json.dumps({'t0': 2, 'track': f'{W}/tracks/c4.json'}))):
         old = open(f).read(); open(f, 'w').write(t); ok(A.part(job) is None, f'{f} is not the same: drawn again'); open(f, 'w').write(old)
     ok(A.part(job), 'and taken again'); shutil.rmtree(d)
+    three = threading.Barrier(3, timeout=20); ok(L.Stand(None, None, lambda j: (three.wait(), j)[1]).map([1, 2, 3]) == [1, 2, 3], 'the jobs of a map run beside each other, and their answers keep the order')
     ok(not L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/match/tracks/c2.json"}') and L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/x/match/tracks/c1.json"}'), 'another clip is another plan')
 
 
