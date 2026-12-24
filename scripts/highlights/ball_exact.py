@@ -793,6 +793,9 @@ def ends_right(clip, f):
             f['p'].pop(k)
 
 
+BLINK = ((.35, .5), (.06, .05))        # match and contrast that are enough (ball's shape, moving matte) in a gap of one or two frames: the places on both sides leave no doubt where to look
+
+
 def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
     """Look again, in native pixels, where the flights say that the ball must be. fl: flights in time order.
     Returns the flights with .p = {frame: (x, y, D, match, contrast, L, ang, found)} filled, and refitted."""
@@ -807,16 +810,16 @@ def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
             ks = sorted(f['p']); f['F'] = Flight(cam, *spots_of(clip, f['p'])); out = [k for k, e in zip(ks, f['F'].err) if e > max(4, .3 * f['p'][k][2])]
             if not out or len(ks) - len(out) < 4: break
             for k in out: f['p'].pop(k)
-    def see(f, k, wide=0.):
+    def see(f, k, wide=0., bars=((.5, .68), (.12, .08))):
         t = T[k]; P, V = f['F'].at(t); (u, u2), (v, v2), z, *_ = L.xy(np.stack([P[0], P[0] + V[0] * dt])); D = ball_px(L, z[0], f['ds']); vel = (float(u2 - u), float(v2 - v)); c = (float(u) - clip.x0, float(v) - clip.y0)
         for n, how in enumerate((ballness, matte)):
             m = fit(clip, k, [c], max(2.5, .3 * D) + wide, D, [vel], f['look'], expo, max(3., .4 * D) + wide, how)
-            if m and m[2] > (.5, .68)[n] and m[3] > (.12, .08)[n]: return (m[0], m[1], D, m[2], m[3], m[4], m[5], 1 + n)
+            if m and m[2] > bars[0][n] and m[3] > bars[1][n]: return (m[0], m[1], D, m[2], m[3], m[4], m[5], 1 + n)
     for f in fl: refit(f); ks = sorted(f['p']); f['ds'] = float(np.clip(np.median([(f['p'][k][2] - EDGE) * z / (L.f * BALL_D) for k, z in zip(ks, f['F'].depth(T[ks]))]), .85, 1.25))
     fl = reachable(fl)
     for f in fl:                                              # inside a flight, and past its ends while the picture agrees
         for k in range(min(f['p']), max(f['p']) + 1):
-            m = None if k in f['p'] else see(f, k)
+            m = None if k in f['p'] else see(f, k) or (see(f, k, bars=BLINK) if min(k - max((i for i in f['p'] if i < k), default=-9), min((i for i in f['p'] if i > k), default=k + 9) - k) <= 1 and all(any(k + s * i in f['p'] for i in (1, 2)) for s in (1, -1)) else None)
             if m: f['p'][k] = m
         refit(f)
     for q, f in enumerate(fl):
@@ -1027,8 +1030,14 @@ def surety(x):
     return float(min(CONF['top'], chance(x[2]) * chance(np.dot(CONF['w'], [1., min(x[0], .95), min(x[1], 6.) / 2, x[3] >= 1, x[3] >= 2, x[3] == 3, x[3] >= 1 and x[4] < 2]))))
 
 
+BRIDGE_SURE = .8    # a single bridged frame with this conf is not listed as unseen
+BRIDGE = .9         # conf of a bridged place, as a share of the lower conf beside it
+
+
 def places(cam, clip, fl, learned=True, traits_too=False):
-    """Per frame the answer: u, v (frame px), D, the streak's two ends, conf 0..1, how it was found."""
+    """Per frame the answer: u, v (frame px), D, the streak's two ends, conf 0..1, how it was found. A gap of one or two
+    frames inside a flight, where the picture does not show the ball, takes its place from the flight: how = 'bridged'. No
+    bridged place was measured; a gap of one frame with a sure place on both sides is not listed in 'unseen', a longer one is."""
     out = {}
     for f in fl:
         tr = traits(cam, clip, f)
@@ -1037,6 +1046,14 @@ def places(cam, clip, fl, learned=True, traits_too=False):
             r = dict(t=float(clip.pts[k]), u=u, v=v, d=p[2], ends=[[u - dx, v - dy], [u + dx, v + dy]], conf=round(conf, 3), how=('coarse', 'guided', 'guided matte', 'contact search')[int(p[7])])
             if traits_too: r['traits'] = [round(float(x), 3) for x in tr[k]]
             if k not in out or r['conf'] > out[k]['conf']: out[k] = r
+    for f in fl:
+        ks = sorted(f['p'])
+        for a, b in zip(ks, ks[1:]) if f['F'] is not None else ():
+            for k in range(a + 1, b) if b - a <= 3 else ():
+                if k in out: continue
+                (u, v), z = f['F'].uv(clip.T[k])[0], f['F'].depth(clip.T[k])[0]; r = [out[q] for q in (a, b)]; w = (k - a) / (b - a); near = [(1 - w) * r[0][x] + w * r[1][x] for x in ('u', 'v')]
+                if math.hypot(u - near[0], v - near[1]) > max(6., r[0]['d']): u, v = near                         # the flight does not go past its own places here
+                e = (np.array(r[0]['ends']) - (r[0]['u'], r[0]['v'])) * (1 - w) + (np.array(r[1]['ends']) - (r[1]['u'], r[1]['v'])) * w; out[k] = dict(t=float(clip.pts[k]), u=float(u), v=float(v), d=r[0]['d'] * (1 - w) + r[1]['d'] * w, ends=(e + (u, v)).tolist(), conf=round(min(q['conf'] for q in r) * BRIDGE, 3), how='bridged')
     return dict(sorted(out.items()))
 
 
@@ -1201,7 +1218,7 @@ def run_span(film, cam_at, t0, t1, look, layout=B.LAYOUT, players=None, room=ROO
         if end: break
         k = max(1, int(np.searchsorted(p, p[hi - first] - m))); at = float(p[-1]) + 4e-5; clip.drop(k); first += k; begin = clip.p[0]
     if len(pts) < 3: return none
-    q = time.time(); clock = Times([pts[k] for k in sorted(pts)], s[0], s[1]); fl = stitch(mid, clock, parts); con, lost, tail = contacts(mid, clock, fl, layout, players); pos = places(mid, clock, fl, look.learned, traits_too); ks = [-1, *pos, clock.n]
+    q = time.time(); clock = Times([pts[k] for k in sorted(pts)], s[0], s[1]); fl = stitch(mid, clock, parts); con, lost, tail = contacts(mid, clock, fl, layout, players); pos = places(mid, clock, fl, look.learned, traits_too); ks = [-1, *(k for k, r in pos.items() if r['how'] != 'bridged' or r['conf'] >= BRIDGE_SURE and pos.get(k - 1, r)['how'] != 'bridged' and pos.get(k + 1, r)['how'] != 'bridged'), clock.n]
     un = [[float(clock.pts[max(a, 0)]), float(clock.pts[min(b, clock.n - 1)])] for a, b in zip(ks, ks[1:]) if b - a > 1]          # every frame without a place, also a single one
     un += [[a, b] for a, b in lost if not any(x <= a and b <= y for x, y in un)]; un.sort()                                        # and where a flight ends without a known contact
     pos = add_held(pos, clock, hands)                                                                                              # a frame with the ball in a hand stays in unseen: no flight is seen there
