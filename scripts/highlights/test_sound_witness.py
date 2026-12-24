@@ -283,6 +283,12 @@ o = [ons(2., 20., like_glass=True, tail=-6.)]; s, u = judge([], o)['onsets'][0],
 # ---------------------------------------------------------------- every number of every output
 for path in sys.argv[1:]: WRONG += [f'{os.path.basename(path)}{w}' for w in walk(json.load(open(path)))]
 check(walk(dict(a=dict(p=1.), b=dict(miss_p=0.), base=3, base_small=False, c=float('nan'), factor=0.)) and len(walk(dict(a=dict(p=1.), b=dict(miss_p=0.), base=3, base_small=False, c=float('nan'), factor=0.))) == 5, 'the walk finds what is wrong')
+# -------- review round 2
+x = np.zeros((2, 6 * SR)); r = run(x, [contact(0., NEAR), contact(2., NEAR), contact(2., NEAR), contact(6., NEAR)]); check(len(r['stretches']) >= 5 and all(q['sound'] is None and q['miss_p'] is None and q.get('why') for q in r['stretches']), f"a mute film says nothing, also in a stretch of no length: {[(q['t0'], q['t1'], q['sound'], q['miss_p']) for q in r['stretches']]}")
+x = room(6); x[:, 2 * SR:4 * SR] = 0; r = run(x, [contact(3., NEAR), contact(3., NEAR), contact(5., NEAR), contact(5., NEAR)]); z = [q for q in r['stretches'] if q['t0'] == q['t1']]; check(len(z) == 2 and z[0]['sound'] is None and z[0]['miss_p'] is None and z[0].get('why') and z[1]['sound'] == 'silent' and z[1]['miss_p'] is not None, f'two contacts at one time: nothing is said in a hole, and beside it all is said as ever: {z}')
+d = ask(knock(room(6), 1. + flies(FAR), .1), court(), finder([contact(1., FAR)])); h = d['spans'][0]['contacts'][0]['half_by_delay']; check(h and h['independent'] is False and 'no witness of its own' in d['half_by_delay_means'], f'the half from the delay says that it is no witness of its own: {h}')
+none = copy.deepcopy(W.CAL); none['racket']['far']['echo'] = [0] * 4; check(sum(W.CAL['racket']['far']['echo']) > 0 and W.contact_factor(W.CAL, 'far', None, 0, .072)[0] < W.contact_factor(none, 'far', None, 0, .072)[0], 'a far hit that was heard only as an echo does not count as silent')
+d = judge([contact(.2 + .3 * i, NEAR) for i in range(15)], [ons(4.8 + .1 * i, 5.) for i in range(12)]); check(near(d['rates']['onsets_per_s'], 12 / 1.5, .4), f"the rate of lone sounds counts only the time away from the hits: {d['rates']}")
 check(not WRONG, f'{len(WRONG)} wrong numbers: {WRONG[:5]}')
 if sys.argv[1:]: print(f'{len(sys.argv) - 1} files walked')
 

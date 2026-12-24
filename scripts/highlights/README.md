@@ -577,7 +577,7 @@ the late window were chosen with both halves known, so only the near row is a he
 - **A stretch with a sound that nothing explains is never empty** (`heard`). One with only possible echoes says `echoes`.
 - **The near glass sounds as loud as a racket.** 13 of 13 balls on it were heard. `like_glass` is a weak hint: its limits were chosen with these 13 in sight.
 - **A far hit is often heard by its echo.** The roof and the far glass send the sound back up to 60 ms late (`path`: `late`).
-- **`half_by_delay` repeats the place of the finder.** It uses the sound that was matched by that place, so it cannot correct a wrong half.
+- **`half_by_delay` repeats the place of the finder.** It uses the sound that was matched by that place, so it cannot correct a wrong half. The output says so itself: `independent: false` in each `half_by_delay`, and `half_by_delay_means` at the top.
 - **Near and far are seen from the camera**, on either back wall. For a camera that is not at a back wall the numbers of the table are `None`.
 - **The end of play cannot be read from the sound.** The file does not try.
 

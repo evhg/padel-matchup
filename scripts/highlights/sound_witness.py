@@ -92,6 +92,7 @@ BLOCK, MARGIN = 30.0, 1.0                           # s of sound worked at a tim
 SMALL = 30                                          # a base under this is small
 LOUDNESS_BINS = 3.0, 5.0, 8.0, 12.0                 # dB, lower edges
 MEANS = 'a sudden sound came from about this distance within the window of the time of the contact: a contact happened there. Not which kind: racket, glass, fence and floor can all make it'
+HALF_MEANS = 'half_by_delay repeats the place of the finder: that place chose the sound. It is no witness of its own (independent: false). Do not count it as new evidence for the half'
 # THE TABLE. Counts, all of ONE film (IMG_7826: stereo, 48 kHz, phone on the near back glass, camera 1.75 m high), 28 rallies. Truth: the ball
 # finder's racket contacts of confidence 0.95 or more in play, and hits labelled from pictures alone. No count uses a label whose maker heard the
 # sound. Loudness bins: 3 to 5, 5 to 8, 8 to 12, 12 dB and more.
@@ -382,7 +383,7 @@ def judge(cal, court, contacts, unseen, onsets, holes, t0, t1):
         else:
             kind, named = side_of_net(camera(court, r['t']), o['t'] - r['t']); p = chance(*cal['half'][kind])
             if p['p'] < .5: r['half_by_delay_why'] = 'at the net the delay does not tell the half'
-            else: r['half_by_delay'] = dict(half=named, by=kind, delay_ms=r['delay_ms'], **p); base = min(base, p['base'])
+            else: r['half_by_delay'] = dict(half=named, by=kind, delay_ms=r['delay_ms'], independent=False, **p); base = min(base, p['base'])
         r['base'], r['base_small'] = base, base < SMALL
     for o in onsets:
         C = camera(court, o['t']); near, far = reach(C); o['hit_t0'], o['hit_t1'] = round(o['t'] - far - LATE, 4), round(o['t'] - near - DIRECT_NEAR[0], 4)
@@ -397,7 +398,7 @@ def judge(cal, court, contacts, unseen, onsets, holes, t0, t1):
         here = camera(court, (a + b) / 2); fits_here = back_wall(here) is not None; lost = merged([(p - reach(camera(court, p))[1] - DIRECT_FAR[1], q) for p, q in blind], a, b); cuts = [a, *(v for iv in lost for v in iv), b]
         for k, (p, q) in enumerate(zip(cuts[:-1], cuts[1:])):                                         # a part whose sound is missing stands apart: only that part has no statement
             if q <= p and not (a == b and k == 0): continue
-            held = lambda role: [o['id'] for o in onsets if o['role'] == role and o['hit_t0'] < q and o['hit_t1'] > p]; ids, echoes = held('unexplained'), held('echo'); gone = bool(k % 2); say = not gone and fits_here; top = lambda v: max((by_id[x]['loudness'] for x in v), default=None)
+            held = lambda role: [o['id'] for o in onsets if o['role'] == role and o['hit_t0'] < q and o['hit_t1'] > p]; ids, echoes = held('unexplained'), held('echo'); gone = bool(k % 2) or (a == b and any(u - reach(camera(court, u))[1] - DIRECT_FAR[1] <= a <= v for u, v in blind)); say = not gone and fits_here; top = lambda v: max((by_id[x]['loudness'] for x in v), default=None)
             stretches.append(dict(after=i, before=j, t0=p, t1=q, unexplained=ids, echoes=echoes, sound='heard' if ids else None if gone else 'echoes' if echoes else 'silent', loudest=top(ids), loudest_echo=top(echoes), miss_p=m['p'] if say else None, base=m['base'], base_small=m['base_small'], **({} if say else dict(why='no sound to judge, for all of the court or a part of it' if gone else NO_CAMERA if here is None else NO_WALL))))
     seconds = t1 - t0 - gone_s; tidy = lambda iv: [[round(p, 4), round(q, 4)] for p, q in merged(iv, t0, t1)]
     return dict(t0=t0, t1=t1, sound='none' if seconds < 1e-3 else 'part' if gone_s else 'ok', no_sound=tidy(holes), not_judged=tidy(blind), rates=dict(onsets_per_s=round(own, 2), table_per_s=round(usual, 2), used_times=round(times, 2)), onsets=onsets, contacts=out, stretches=stretches)
@@ -439,7 +440,7 @@ def witness(film, court, finder, spans=None, ff=('ffmpeg',), cal=None):
         r = judge(cal, court, [c for *_, c in rows], dark, onsets, holes, t0, t1)
         for c, (_, i, k, _c) in zip(r['contacts'], rows): c['finder_span'], c['finder_index'] = i, k
         out.append(r)
-    return dict(film=os.path.basename(film), sound=dict(stream, read_at=SR, read_channels=min(2, stream['channels'])) if stream else None, heard_means=MEANS, speed_of_sound=SOUND, cal=cal, spans=out)
+    return dict(film=os.path.basename(film), sound=dict(stream, read_at=SR, read_channels=min(2, stream['channels'])) if stream else None, heard_means=MEANS, half_by_delay_means=HALF_MEANS, speed_of_sound=SOUND, cal=cal, spans=out)
 
 
 def spans_of(text):
