@@ -1080,16 +1080,14 @@ def planned_times(plan, a, b, hs):
     return serve, last, dead, [h for h in (hs or []) if serve - 0.3 <= h[0] <= dead + 0.01]
 
 
-TITLE_FROM, TITLE_SURE = 15.0, 0.7      # s, and how sure the finder must be of both times before a title says the seconds
+TITLE_FROM = 20.0      # s between the found serve and the found dead ball
 
 
-def planned_title(length, sure):
-    """The title of a clip that the point finder planned, from its own serve and dead ball (length: the seconds between them; sure: the weaker of
-    "the serve is right within 1 s" and "the end is right within 2.5 s"). The seconds only when both are sure: on IMG_7826, by trees that did not see
-    it, the 4 such rallies were at most 3 s wrong, and one with an unsure serve was 11 s wrong. Else "Long rally", which the honest rule of
-    rally_rank.py checks once more. A shorter rally has no title. Pure."""
-    if length < TITLE_FROM: return ''
-    return f'{int(round(length))}-second rally' if (sure or 0) >= TITLE_SURE else 'Long rally'
+def planned_title(length):
+    """The title of a clip that the point finder planned, from the seconds between its serve and its dead ball. It never says a number: on a film
+    that the finder did not know, an end that it called 0.79 sure was about 5 s late, so "16-second rally" was a rally of about 11 s. From 20 s on it is
+    "Long rally": that is a rally of about 15 s or more even then. The honest rule of rally_rank.py checks it once more. Pure."""
+    return 'Long rally' if length >= TITLE_FROM else ''
 
 
 def main():
@@ -1280,7 +1278,7 @@ def main():
         start = round(max(a + 0.05, min(start, dead - 4.0)), 2)
         end = round(min(b - 0.05, dead + (2.5 if ball_verified_dead else 5.0)), 2)
         p = {'id': f'c{n}', 'match': f'{M}/match-{c["match"]}.json', 'start_t': start, 'serve_t': round(serve, 2), 'last_t': round(last, 2), 'dead_t': dead,
-             'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': planned_title(dead - serve, plan.get('times_sure')) if plan else rally_title([h[0] for h in r]),
+             'end': end, 'next_serve_t': round(b + 1.05, 2), 'track': trf, 'title': planned_title(dead - serve) if plan else rally_title([h[0] for h in r]),
              'sub': (f"Match {WORDS[c['match'] - 1] if c['match'] <= len(WORDS) else c['match']}" if multi and c.get('match_sure', True) else '' if plan else f'Point {n + 1}'), 'hits': [h[0] for h in r],
              'names_sure': c.get('names_sure', True), **({} if c.get('match_sure', True) else {'match_sure': False})}      # who.py: which match it is, is not sure
         if plan: p['planned'] = True      # its "sub" is empty: n counts the clips of the reel, and a viewer reads "Point 6" as the sixth point of the match

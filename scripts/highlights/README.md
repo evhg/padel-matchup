@@ -715,12 +715,12 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
 
 - The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
-  200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late,
+  200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late on the films it knows,
   so the clip ends about 3.5 s after the ball is dead. Do not add seconds to it.
 - `match/plan-points.json` gives `fast_points.py` the serve and the dead ball of each clip. No check of the sound or of the picture drops such a clip.
 - A planned clip never shows "Point 6": the job knows the number of the clip in the reel, not the number of the point in the match.
-- Its title says the seconds ("25-second rally") from 15 s on, and only when the finder is at least 0.7 sure of the serve and of the end. Else it says "Long rally", and
-  the rule of `rally_rank.py` checks that. A shorter rally has no title.
+- Its title is "Long rally" from 20 s on, and the rule of `rally_rank.py` checks that. It never says a number of seconds, because the found end can be 5 s late
+  on a film that the finder does not know, also when it is 0.79 sure of it. A shorter rally has no title.
 - No exact court, a strange film, no sure rally, or an error of the finder: the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the
   job's result and in `reel.json` says so.
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K

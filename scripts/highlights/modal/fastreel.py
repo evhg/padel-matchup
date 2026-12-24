@@ -785,17 +785,16 @@ POINT_CLIPS, POINT_SECONDS = 8, 200.0      # the reel's rallies from the point f
 def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
     """The film's plan from the output of point_finder.py: its best rallies (score: length times sureness), at most `clips` and `seconds`, in the
     order of the film. A stretch is the finder's own clip (2 s before the serve to 3 s after the dead ball, never into the point beside it), and it
-    never runs over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. "times_sure": how sure the finder is of
-    both times, the weaker of the two (fast_points.planned_title). Pure."""
-    kept, total = [], 0.0; at = {p['serve_t']: p for p in found.get('points') or []}
+    never runs over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. Pure."""
+    kept, total = [], 0.0
     for r in sorted(found.get('reel') or [], key=lambda r: -r['score']):
-        a, b = float(r['clip'][0]), float(r['clip'][1]); p = at.get(r['serve_t']) or {}
+        a, b = float(r['clip'][0]), float(r['clip'][1])
         if len(kept) >= clips: break
         if kept and total + b - a > seconds: continue
-        kept.append((a, b, float(r['serve_t']), float(r['end_t']), r['confidence'], min(p.get('confidence_serve') or 0, p.get('confidence_end') or 0))); total += b - a
+        kept.append((a, b, float(r['serve_t']), float(r['end_t']), r['confidence'])); total += b - a
     kept.sort(); S = [[a, min(b, kept[i + 1][0]) if i + 1 < len(kept) else b] for i, (a, b, *_) in enumerate(kept)]
     return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': [[round(a, 2), round(b, 2)] for a, b in S],
-            'serves': [[round(k[2], 2), round(k[3], 2)] for k in kept], 'sure': [k[4] for k in kept], 'times_sure': [k[5] for k in kept]}
+            'serves': [[round(k[2], 2), round(k[3], 2)] for k in kept], 'sure': [k[4] for k in kept]}
 
 
 def points_plan(video, M, exact):
@@ -813,8 +812,8 @@ def points_plan(video, M, exact):
 
 def clip_points(plan, stretches, film):
     """match/plan-points.json for fast_points.py: the serve and the dead ball of each clip on the clock of the clean file. Pure."""
-    return {f'c{n}': {'serve_t': round(a + s - f, 2), 'dead_t': round(a + d - f, 2), 'sure': c, 'times_sure': t}
-            for n, ((s, d), c, t, (a, _), (f, _)) in enumerate(zip(plan['serves'], plan['sure'], plan['times_sure'], stretches, film))}
+    return {f'c{n}': {'serve_t': round(a + s - f, 2), 'dead_t': round(a + d - f, 2), 'sure': c}
+            for n, ((s, d), c, (a, _), (f, _)) in enumerate(zip(plan['serves'], plan['sure'], stretches, film))}
 
 
 def whole_film(P, W, M, R, req=None, exact=None):

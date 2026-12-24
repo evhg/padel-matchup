@@ -424,9 +424,8 @@ ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1
 def rally(s, e, sure, a=None, b=None): return {'serve_t': s, 'end_t': e, 'clip': [s - 2 if a is None else a, e + 3 if b is None else b], 'confidence': sure, 'score': round((e - s) * sure, 2)}
 
 
-p2 = fastreel.stretches_of_points({'points': [{'serve_t': k} for k in range(28)] + [{'serve_t': 100, 'confidence_serve': 0.9, 'confidence_end': 0.8}, {'serve_t': 300, 'confidence_serve': 0.6, 'confidence_end': 0.7}],
-                                    'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8), rally(500, 512, 0.7)]})
-ok(p2 == {'plan': 'points', 'rallies': 30, 'stretches': [[98, 118], [298, 323], [498, 515]], 'serves': [[100, 115], [300, 320], [500, 512]], 'sure': [0.8, 0.9, 0.7], 'times_sure': [0.8, 0.6, 0]},
+p2 = fastreel.stretches_of_points({'points': [{}] * 30, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8), rally(500, 512, 0.7)]})
+ok(p2 == {'plan': 'points', 'rallies': 30, 'stretches': [[98, 118], [298, 323], [498, 515]], 'serves': [[100, 115], [300, 320], [500, 512]], 'sure': [0.8, 0.9, 0.7]},
    f"the plan of the points: the finder's own clips, the end is the dead ball: {p2}")
 many = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 12 + 0.1 * k, 0.9) for k in range(1, 13)]})
 ok(len(many['stretches']) == 8 and many['serves'][0][0] == 500, f'the 8 best: {many}')
@@ -436,8 +435,8 @@ beside = fastreel.stretches_of_points({'points': [], 'reel': [rally(100, 114, 0.
 ok(beside['stretches'] == [[98, 114.5], [114.5, 133]], f'the next rally begins at once: no overlap: {beside}')
 ok(fastreel.stretches_of_points({'reel': []})['stretches'] == [], 'no sure rally: no stretch')
 cp = fastreel.clip_points(p2, [[0.0, 20.0], [20.0, 45.0], [45.0, 62.0]], [[98.0, 118.0], [298.0, 323.0], [498.0, 515.0]])
-ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 17.0, 'sure': 0.8, 'times_sure': 0.8}, 'c1': {'serve_t': 22.0, 'dead_t': 42.0, 'sure': 0.9, 'times_sure': 0.6},
-          'c2': {'serve_t': 47.0, 'dead_t': 59.0, 'sure': 0.7, 'times_sure': 0}}, f'film time to clip time: {cp}')
+ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 17.0, 'sure': 0.8}, 'c1': {'serve_t': 22.0, 'dead_t': 42.0, 'sure': 0.9},
+          'c2': {'serve_t': 47.0, 'dead_t': 59.0, 'sure': 0.7}}, f'film time to clip time: {cp}')
 
 
 def film_run(req, rep=None, found=None, before=None):

@@ -155,8 +155,8 @@ with tempfile.TemporaryDirectory() as _td:
 # The point finder's rally ("plan": "points"): its serve and dead ball hold, inside the clip
 check(fp.planned_times({'serve_t': 12.0, 'dead_t': 25.0}, 10.0, 30.0, [(11.0, 9.0), (12.1, 9.0), (24.0, 7.0), (26.0, 9.0)]) == (12.0, 24.25, 25.0, [(12.1, 9.0), (24.0, 7.0)]), 'the plan holds, and the hits are those of the rally')
 check(fp.planned_times({'serve_t': 9.0, 'dead_t': 31.0}, 10.0, 30.0, []) == (10.05, 28.95, 29.7, []), 'never outside the clip')
-# its title: the seconds only from 15 s on and when both times are sure; never the seconds of the sound
-check([fp.planned_title(*a) for a in ((25.4, 0.7), (25.4, 0.69), (15.0, 0.9), (14.9, 0.9), (25.4, None))] == ['25-second rally', 'Long rally', '15-second rally', '', 'Long rally'], 'the title of a planned rally')
+# its title: never a number of seconds, and "Long rally" only from 20 s on
+check([fp.planned_title(s) for s in (31.0, 20.0, 19.9, 8.0)] == ['Long rally', 'Long rally', '', ''], 'the title of a planned rally')
 # and the whole script, on seven clips with no sound at all: each planned rally stays (the sound, the empty court and the 6 longest drop none); without the plan each is dropped
 import subprocess, sys
 with tempfile.TemporaryDirectory() as _td:
