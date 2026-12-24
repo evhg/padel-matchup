@@ -910,7 +910,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
     S = cut_list(plan)
     print('film:', plan.get('plan'), plan.get('rallies'), 'points,', len(S), 'stretches,', round(sum(b - a_ for a_, b in S)), 's', flush=True)
     R.step('clips', pct=6)
-    info = probe(P['video']); sound = round(time.time() - a)
+    info = dict(probe(P['video']), half=bool(req.get('clean_half'))); sound = round(time.time() - a)      # clean_half: film_clips.half_rate
     parts = sorted(film_stretch.map([(P['video'], i, s, e, info, W) for i, (s, e) in enumerate(S)]), key=lambda p: p['i'])
     j = film_join.remote(W, S, info, parts)
     vol.reload(); points_file(req, W, M, j['film'])
@@ -931,9 +931,10 @@ def court_exact(video):
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
     sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find, film_report
     vol.reload(); a = time.time(); log = lambda m: print(f'court {time.time() - a:4.0f} s {m}', flush=True)
-    with tempfile.TemporaryDirectory() as td: frames, why = film_report.exact_frames(video, td)
-    log(f'{len(frames)} frames of the steady range'); f = round(time.time() - a)
-    rep = court_find.find_court_exact(video, frames, log=log) if frames else {'status': 'not_sure', 'reason': 'no_frames', 'detail': why}
+    with tempfile.TemporaryDirectory() as td:      # it holds the whole frames of the steady check too: the drift track takes the same ones
+        frames, why = film_report.exact_frames(video, td, keep=td)
+        log(f'{len(frames)} frames of the steady range'); f = round(time.time() - a)
+        rep = court_find.find_court_exact(video, frames, log=log, kept=td) if frames else {'status': 'not_sure', 'reason': 'no_frames', 'detail': why}
     rep.pop('_whole', None)
     return json.loads(json.dumps(dict(rep, seconds=round(time.time() - a), frames_seconds=f), default=float))
 

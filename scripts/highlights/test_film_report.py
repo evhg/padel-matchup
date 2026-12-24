@@ -373,7 +373,7 @@ class FakeFilm:
 
     def __init__(self, dur=3000.0, change=None, shift=(0, 0), fallen=False, blocked=None, drift=0.0):
         self.dur = dur; self.change = change; self.shift = shift; self.fallen = fallen
-        self.blocked = blocked; self.drift = drift          # blocked: (t0, t1) of something in front of the lens; drift: px a second
+        self.kept = []; self.blocked = blocked; self.drift = drift          # blocked: (t0, t1) of something in front of the lens; drift: px a second
         big = draw_court(cf.Camera(TRUE_CAM))
         self.base = big
         M = np.float32([[1, 0, shift[0]], [0, 1, shift[1]]])
@@ -381,7 +381,8 @@ class FakeFilm:
         rng = np.random.default_rng(5)
         self.other = cv2.GaussianBlur(rng.integers(0, 255, (1080, 1920, 3)).astype(np.uint8), (0, 0), 6)
 
-    def frame(self, t, width=1920):
+    def frame(self, t, width=1920, keep=None):
+        if keep: self.kept.append((t, keep))
         img = self.base if self.change is None or t < self.change else (self.other if self.fallen else self.moved)
         if self.blocked and self.blocked[0] <= t < self.blocked[1]: img = self.other
         if self.drift:
@@ -483,7 +484,7 @@ class ExactFrames(unittest.TestCase):
     def test_the_report_and_the_job_give_the_same_frames(self):
         class Stop(Exception): pass
         got = {}
-        def finder(frames, out, film=None): got['report'] = (list(frames), film); raise Stop()
+        def finder(frames, out, film=None, kept=None): got['report'] = (list(frames), film); raise Stop()
         film = self.film(change=2400.0, fallen=True); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False)
         with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
             with self.assertRaises(Stop): fr.run(a)
@@ -500,6 +501,26 @@ class ExactFrames(unittest.TestCase):
             self.assertEqual(frames, []); self.assertIn(word, why)
         with mock.patch.object(fr, 'Film', lambda p: self.film()), mock.patch.object(fr, 'check_steady', lambda *a: (dict(notes=['no steady stretch']), None)):
             self.assertEqual(fr.exact_frames('film.mov', self.tmp), ([], 'no steady stretch'))
+
+    def test_the_whole_frames_of_the_steady_check_are_kept_for_the_exact_court(self):
+        """Every steady sample, nothing else; not on a full disk; the report's folder is there during the exact court and gone after it."""
+        film = self.film(dur=300.0); times = fr.frame_times(film, 0.0, 299.0, every=30.0)
+        with mock.patch.object(fr, 'Film', lambda p: film):
+            with mock.patch.object(fr, 'disk_free_gb', lambda p: fr.KEEP_FREE_GB + 1): fr.exact_frames('film.mov', self.tmp, keep='folder')
+            self.assertEqual(film.kept, [(t, 'folder') for t in times]); film.kept = []
+            with mock.patch.object(fr, 'disk_free_gb', lambda p: fr.KEEP_FREE_GB - 1): fr.exact_frames('film.mov', self.tmp, keep='folder')
+            fr.exact_frames('film.mov', self.tmp); self.assertEqual(film.kept, [])
+        class Stop(Exception): pass
+        got = {}
+        def finder(frames, out, film=None, kept=None): got['kept'], got['there'] = kept, bool(kept) and os.path.isdir(kept); raise Stop()
+        for no_exact in (False, True):
+            a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=no_exact); film.kept = []
+            with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, disk_free_gb=lambda p: 99.0, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
+                with self.assertRaises(Stop): fr.run(a)
+            if no_exact: self.assertEqual((got['kept'], film.kept), (None, []))
+            else: self.assertTrue(got['there']); self.assertEqual({k for _, k in film.kept}, {got['kept']}); self.assertFalse(os.path.exists(got['kept']))
+        with mock.patch.object(cf, 'find_court_exact', lambda *a, kept=None, **k: got.update(kept=kept) or dict(status='not_sure')): fr.run_court_finder([], self.tmp, 'film.mov', 'here')
+        self.assertEqual(got['kept'], 'here')
 
     def test_an_hdr_film_and_an_ffmpeg_without_zscale(self):
         """No frame of it would decode: a stated reason, in the job and in the report, and not a film without a steady range."""

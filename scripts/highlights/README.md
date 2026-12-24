@@ -309,6 +309,14 @@ note desk made it by hand the night before (below). How it flows:
      phone's own plan (`planOf`) is unchanged and still held line for line to the phone's.
    - `film_stretch` decodes each stretch from the camera file on its own machine, and `film_join` writes what the
      step writes for clips (`film_clips.py`, the work that `fullclips.py` does by hand).
+     - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
+       3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
+       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts with the same command as before. When the chip fails or
+       loses a picture, the step prints why, and software cuts that stretch. The two ways give the same pictures at the same times.
+     - **`"clean_half": true` in the start request** (off by default): `clean4k.mp4` keeps every second picture of a film with more than 40 a
+       second. The times, the sound and the 1080p copy stay the same. Use it only for a fast reel **without replays**. `render.py`
+       takes a replay from the clean file only at 59.4 pictures a second or more. With less, it takes the 1080p copy, and the replay is softer.
+       `serve_reader.py`, `ball_4k.py`, `ball_wasb.py` and `ball_tracknet.py` also want all the pictures. Nothing in the job checks this.
    The steps after it are the fast reel's, with the same progress on the match page (a first report at 6% once the
    sound is read).
 4. `honest.py` decides what the reel may claim. A score box, the winner of each point and the numbers go in only
@@ -420,7 +428,8 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about 16 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 104 tests, about 16 minutes (numpy, scipy, opencv)
+python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 20 s (numpy and an ffmpeg with zscale; without them, only the first part)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:
@@ -430,7 +439,8 @@ The step `court_exact` is built into `fastreel.py` and tested on the Mac, with t
 1. **`request`**: a court in the start request wins (a person drew it). No tool runs. It never counts as exact.
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
-   frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
+   frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The film's single frames are read once: the steady check keeps each whole
+   frame (`court_find.kept_frame`, about 10 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
    most (`EXACT_WAIT`), then cancels it. `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a

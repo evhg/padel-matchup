@@ -35,7 +35,7 @@ A film that cannot be read (no video, no duration, not 16:9 landscape, less than
 All pixel numbers are for a 1920 px wide picture. Court frame as court_find.py: X 0..10 m across, Y 0 at the near
 back glass .. 10 at the net .. 20 at the far glass, Z up. Tests: test_film_report.py (synthetic pictures only).
 """
-import argparse, functools, glob, json, math, os, shutil, subprocess, sys, time
+import argparse, functools, glob, json, math, os, shutil, subprocess, sys, tempfile, time
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,6 +45,7 @@ import hdr
 FFMPEG, FFPROBE = cf._ffbin('ffmpeg'), cf._ffbin('ffprobe')      # FFBIN, else the Mac's ffmpeg-full, else the PATH (the reel job on Modal)
 W1, W_STEADY = 1920, 480
 STEADY_EVERY = 30.0          # seconds between steadiness samples
+KEEP_FREE_GB = 15.0          # a whole frame (25 MB for 4K) is kept for the exact court only while this much of the disk is free
 N_BG = 27                    # frames for the background (and the court finder, and the players)
 PLAYER_H = 1.80              # metres: the player of the coverage map
 SVC_Y, NET_Y, FAR_SVC_Y, FAR_Y = cf.SVC_Y, cf.NET_Y, cf.FAR_SVC_Y, cf.FAR_Y
@@ -114,7 +115,7 @@ class Fatal(Exception):
 
 def probe(film):
     r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
-                        'format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,r_frame_rate,'
+                        'format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,pix_fmt,color_range,r_frame_rate,'
                         'avg_frame_rate,nb_frames,duration,color_transfer,color_primaries,channels,channel_layout,bit_rate:'
                         'stream_side_data=rotation:stream_tags=rotate', '-of', 'json', film],
                        capture_output=True, text=True)
@@ -157,6 +158,7 @@ class Film:
         if w <= 0 or h <= 0: raise Fatal(f'the video stream gives a picture size of {w}x{h}')
         self.w, self.h = (h, w) if abs(self.rot) % 180 == 90 else (w, h)       # as ffmpeg shows it (autorotate)
         t = vs.get('color_transfer'); self.trc = t if t in ('arib-std-b67', 'smpte2084') else None
+        self.full = vs.get('color_range') == 'pc' or 'yuvj' in str(vs.get('pix_fmt'))      # full range: a kept frame would lose it
 
     def size_for(self, width):
         return width, int(round(width * self.h / self.w / 2)) * 2
@@ -168,8 +170,9 @@ class Film:
         if self.trc: f.append(f'zscale=tin={self.trc}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{hdr._TAIL},format=yuv420p')
         return ','.join(f)
 
-    def frame(self, t, width=W1):
+    def frame(self, t, width=W1, keep=None):
         """One frame at t seconds (fast seek, -ss before -i), width px wide, BGR uint8; None if it does not decode.
+        keep: a folder; the whole decoded frame, as the film has it, goes there too (court_find.kept_frame; not for a full-range film), and never into Python.
         Fatal for an HDR film when this ffmpeg cannot make the tone curve: no frame of it would decode."""
         if self.trc and not has_zscale():
             raise Fatal(f'the film is HDR ({self.trc}) and {FFMPEG} has no zscale for the tone curve; '
@@ -177,7 +180,10 @@ class Film:
         W, H = self.size_for(width)
         cmd = cf._ffwrap() + [FFMPEG, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
                '-map', '0:v:0', '-frames:v', '1', '-vf', self.vf(width), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-']
+        if self.full: keep = None
+        if keep: k = cf.kept_frame(keep, t); cmd += ['-map', '0:v:0', '-frames:v', '1', '-c:v', 'ffvhuff', '-threads', '4', '-f', 'matroska', '-y', k + '.part']
         r = subprocess.run(cmd, capture_output=True)
+        if keep and os.path.isfile(k + '.part'): os.replace(k + '.part', k) if r.returncode == 0 else os.remove(k + '.part')
         if r.returncode or len(r.stdout) < W * H * 3: return None
         return np.frombuffer(r.stdout[:W * H * 3], np.uint8).reshape(H, W, 3).copy()
 
@@ -322,12 +328,13 @@ def pick_reference(grays, ok, win, move_px=MOVE_PX, n_anchor=25, window=5):
     return ref, dict(medoid_sample=int(m), window_samples=[int(i) for i in keep], anchors=n, anchors_with_the_same_picture=int(cnt.max()))
 
 
-def check_steady(film, out_dir, every=STEADY_EVERY):
+def check_steady(film, out_dir, every=STEADY_EVERY, keep=None):
+    """keep: a folder for the whole frames of the samples (Film.frame), which the exact court then does not read from the film again."""
     every = min(every, max(1.0, (film.dur - 1.0) / 5.0))       # a short film still gets five samples
     times = frame_times(film, 0.0, film.dur - 1.0, every=every)
     grays = []
     for k, t in enumerate(times):
-        f = film.frame(t, W_STEADY)
+        f = film.frame(t, W_STEADY, keep) if keep and disk_free_gb(keep) >= KEEP_FREE_GB else film.frame(t, W_STEADY)
         grays.append(None if f is None else cv2.cvtColor(f, cv2.COLOR_BGR2GRAY))
         if k % 20 == 0: log(f'steady: sample {k + 1}/{len(times)} at {hms(t)}')
     ok = [i for i, g in enumerate(grays) if g is not None]
@@ -412,10 +419,10 @@ def median_frames(frames):
     return out
 
 
-def court_frames(film, out_dir, every=STEADY_EVERY):
+def court_frames(film, out_dir, every=STEADY_EVERY, keep=None):
     """Checks 2 and 3 up to the median: the frames of the longest steady run, which the court finder gets too.
     -> (the steady check, times or None when the film has no steady run, frames)"""
-    steady, rng = check_steady(film, out_dir, every)
+    steady, rng = check_steady(film, out_dir, every, keep)
     if rng is None: return steady, None, []
     wait_for_memory('background')
     t0, t1 = rng; pad = 0.02 * (t1 - t0)
@@ -425,14 +432,15 @@ def court_frames(film, out_dir, every=STEADY_EVERY):
     return steady, times, frames
 
 
-def exact_frames(path, out_dir):
+def exact_frames(path, out_dir, keep=None):
     """The frames that this report gives the exact court tool for this film, for the reel job (modal/fastreel.py `court_exact`): the
-    tool's usable times change with its frames, so both must give it the same ones. -> (frames, None), or ([], why there is no exact court)"""
+    tool's usable times change with its frames, so both must give it the same ones. keep: a folder for the
+    whole frames of the steady check, for find_court_exact(kept=...). -> (frames, None), or ([], why there is no exact court)"""
     try:
         film = Film(path)
         if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
         if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
-        steady, times, frames = court_frames(film, out_dir)
+        steady, times, frames = court_frames(film, out_dir, keep=keep)
     except Fatal as e: return [], str(e)
     return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
 
@@ -509,13 +517,14 @@ def support_notes(sup, width):
     return out
 
 
-def run_court_finder(frames, out_dir, film=None):
+def run_court_finder(frames, out_dir, film=None, kept=None):
     """The pipeline's court finder on our frames (in film order). Its report and court.json go to out_dir.
+    kept: a folder with whole frames of the film (check_steady).
     film: the film's path for the exact camera at the film's own size (court_find.find_court_exact: a steady
     stretch, more features, a drift track). When the exact camera is not sure but the coarse court is, court.json is
     the coarse court ("accuracy": "coarse", a low confidence, an 'exact' note of why), and the calibration check says so (WARN), never silently."""
     if film is not None:
-        rep = cf.find_court_exact(film, list(frames), os.path.join(out_dir, 'court-exact-work'), log=lambda m: log(m))
+        rep = cf.find_court_exact(film, list(frames), os.path.join(out_dir, 'court-exact-work'), log=lambda m: log(m), kept=kept)
     else:
         rep = cf.find_court(list(frames))
     whole = rep.pop('_whole', {}) or {}
@@ -1458,7 +1467,14 @@ def run(a):
     if checks['container']['measured'].get('not_landscape_16_9'):
         checks['steady'] = dict(verdict=SKIP, measured={}, notes=['not measured: the picture is not 16:9 landscape'])
         return finish(a, checks)
-    checks['steady'], times, frames = court_frames(film, a.out, a.every)
+    exact = film.w > W1 and not a.court and not getattr(a, 'no_exact', False); keep = tempfile.mkdtemp(prefix='frames-', dir=a.out) if exact else None
+    try: return run_checks(a, film, checks, exact, keep)
+    finally: keep and shutil.rmtree(keep, ignore_errors=True)
+
+
+def run_checks(a, film, checks, exact, keep):
+    """The checks after the container. exact: the exact court runs; keep: the folder for the frames that it and the steady check share."""
+    checks['steady'], times, frames = court_frames(film, a.out, a.every, keep)
     bg, cam, finder, found = None, None, None, {}
     if times is not None:
         if not frames:
@@ -1479,9 +1495,8 @@ def run(a):
                 src = dict(court_json=os.path.abspath(a.court), camera_from=how)
             else:
                 wait_for_memory('court finder'); log('court finder: running')
-                exact = film.w > W1 and not getattr(a, 'no_exact', False)
                 if exact: log('court finder: the exact camera at the film\'s own size (several minutes)')
-                finder, cam = run_court_finder(frames, a.out, a.film if exact else None)
+                finder, cam = run_court_finder(frames, a.out, a.film if exact else None, keep)
                 if cam is None and finder.get('reason') == 'exact_failed' and finder.get('coarse_court'):
                     cam = camera_from_court(finder['coarse_court'])[0]
                 src = dict(court_finder=dict(status=finder.get('status'), reason=finder.get('reason'), detail=finder.get('detail'),

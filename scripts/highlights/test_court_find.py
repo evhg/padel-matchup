@@ -15,7 +15,7 @@ may say "not sure", but it must never give a confident wrong camera.
 - made-up films (DrawnFilm): drawn courts with a slide of the phone, a change of the light or a bad stretch in them, for
   the whole of find_court_exact.
 """
-import json, math, os, sys, tempfile, unittest, unittest.mock
+import json, math, os, shutil, subprocess, sys, tempfile, unittest, unittest.mock, warnings
 import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1121,7 +1121,7 @@ class DrawnFilm:
     picture) may change a frame; noises: so many frames have their own noise; look: draw_court's."""
 
     def __init__(self, shots, dur, light=None, noises=3, **look):
-        self.shots, self.dur, self.light, self.size, self.pics, self.n, self.noises, self.look = shots, dur, light, shots[0][1].size, {}, 0, noises, look
+        self.shots, self.dur, self.light, self.size, self.pics, self.n, self.noises, self.look = shots, dur, light, shots[0][1].size, {}, 0, noises, look; self.reads = 0
 
     def frame(self, t):
         i = max(k for k, s in enumerate(self.shots) if s[0] <= t); key = (i, int(t) % 3 if self.noises == 3 else int(t / 7.3) % self.noises)
@@ -1138,7 +1138,7 @@ class DrawnFilm:
     def small(self, t): return cv2.resize(self.frame(t), (1920, 1080), interpolation=cv2.INTER_AREA)
 
     def court(self, boot=10):
-        def opened(path, work): self.work = work; return self
+        def opened(path, work, kept=None): self.work = work; return self
         with unittest.mock.patch.object(cf, 'Film4K', opened):
             return cf.find_court_exact('drawn', [self.small(t) for t in np.linspace(0.03, 0.97, 27) * self.dur], None, None, boot)
 
@@ -1536,6 +1536,86 @@ class Readers(unittest.TestCase):
     def test_a_second_bend_term_is_kept(self):
         cam = cf.Camera([853.0, 5.0, 0.0, 1.75, 0.0, 0.0, 0.0, -0.02, 0.008]); doc = cf.court_fields(cam)
         self.assertTrue(np.allclose(cf.load_camera(doc).project([(1.0, 4.0, 0.0)]), cam.project([(1.0, 4.0, 0.0)]), atol=0.1))
+
+
+class PickTrack(unittest.TestCase):
+    """pick_track tries only the tracks that can win (_may_win). Its answer is the answer of all of them."""
+
+    def cases(self, n=250, seed=3):
+        rng = np.random.default_rng(seed)
+        for _ in range(n):
+            kind, tol = int(rng.integers(5)), float(rng.choice([0.5, 2, 6, 15])); s = np.sort(rng.uniform(0, rng.choice([1, 10, 500, 3000]), int(rng.integers(1, 60)))) + rng.choice([0, 1000])
+            if kind == 1: s = np.round(s)                 # places that are equal
+            if kind == 2: s = s[::-1].copy()
+            u = (s - s.mean()) / (np.ptp(s) + 1e-9); track = np.stack([np.ones(len(s)), u, u * u], 1) @ rng.normal(0, [3 * tol, 2 * tol, tol]); C = []
+            for i in range(len(s)):
+                o = rng.uniform(-10 * tol, 10 * tol, int(rng.integers(0, 7)))
+                if len(o) and rng.random() < 0.7: o[0] = track[i] + rng.normal(0, tol / 3)
+                if kind == 3: o = np.round(o)             # many equal scores
+                if kind == 4: o = np.round(o / tol) * tol / 2      # offsets on the limit
+                C.append([(float(v), 1.0) for v in o])
+            yield s, C, tol
+
+    def test_the_same_answer_as_with_every_track(self):
+        tried = [0, 0, 0]; may = cf._may_win; found = 0
+        def count(s, O, hyps, *a): r = may(s, O, hyps, *a); tried[0] += len(r); tried[1] += len(hyps); return r
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')               # polyfit through equal places
+            for s, C, tol in self.cases():
+                with unittest.mock.patch.object(cf, '_may_win', count): a = cf.pick_track(s, C, tol)
+                with unittest.mock.patch.object(cf, '_may_win', lambda s, O, hyps, *a: hyps): b = cf.pick_track(s, C, tol)
+                self.assertTrue(np.array_equal(a, b), (s, C, tol, a, b)); found += int((b >= 0).sum() > 5)
+        self.assertGreater(found, 60); self.assertLess(tried[0], 0.3 * tried[1])
+
+
+    def test_a_track_through_two_places_close_together_is_always_tried(self):
+        """The quick score is not good enough there, so pick_track itself decides."""
+        s = np.r_[np.linspace(0, 400, 9), 499.9, 500.0]; O = [np.zeros(1) for _ in s]; close, wide = ((0, 0), (9, 0), (10, 0)), ((0, 0), (5, 0), (10, 0)); O[0] = np.array([0.0, 3.0])
+        self.assertEqual(cf._may_win(s, O, [((1, 0),), ((0, 1),), close, wide], 2.0, 500.0), [((1, 0),), close, wide])
+        O[9] = np.array([8.0]); self.assertIn(close, cf._may_win(s, O, [((1, 0),), close], 2.0, 500.0))
+
+
+class KeptFrames(unittest.TestCase):
+    """A frame that the steady check kept gives the same crops as the film, and the film is not read again."""
+
+    @classmethod
+    def setUpClass(cls):
+        said = subprocess.run([cf._ffbin('ffmpeg'), '-hide_banner', '-filters'], capture_output=True, text=True).stdout if shutil.which(cf._ffbin('ffmpeg')) else ''
+        if 'zscale' not in said: raise unittest.SkipTest('no ffmpeg with zscale')
+        cls.tmp = tempfile.mkdtemp(prefix='court-find-test-'); cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
+
+    def film(self, name, pix, *enc, rot=0):
+        f = os.path.join(self.tmp, name + '.mov')
+        subprocess.run([cf._ffbin('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=2048x1152:r=30:d=1.2,noise=alls=8:allf=t', '-pix_fmt', pix, *enc, '-threads', '2', f], check=True)
+        if rot: subprocess.run([cf._ffbin('ffmpeg'), '-v', 'error', '-y', '-display_rotation', str(rot), '-i', f, '-c', 'copy', f + '.mov'], check=True); f += '.mov'
+        return f
+
+    def test_the_same_crops_and_no_read_of_the_film(self):
+        import film_report as fr
+        hlg = ('-c:v', 'libx265', '-x265-params', 'log-level=error:pools=2:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-color_range', 'tv')
+        films = [('hlg', self.film('hlg', 'yuv420p10le', *hlg)), ('sdr', self.film('sdr', 'yuv420p', '-c:v', 'libx264', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv')), ('turned', self.film('turned', 'yuv420p', '-c:v', 'libx264', rot=180)),
+                 ('full', self.film('full', 'yuvj420p', '-c:v', 'libx264', '-color_range', 'pc'))]
+        boxes = [(0, 0, 256, 128), (1002, 502, 256, 128), (1700, 900, 300, 200)]
+        for name, f in films:
+            k, w = (os.path.join(self.tmp, name + x) for x in ('-kept', '-work')); os.makedirs(k); os.makedirs(w)
+            film = fr.Film(f); a, b = film.frame(0.7, 480), film.frame(0.7, 480, k); self.assertTrue((a == b).all(), name)
+            self.assertEqual(os.listdir(k), [] if name == 'full' else ['0.700.mkv'], name)
+            old, new = cf.Film4K(f, w), cf.Film4K(f, w, k); A, B = old.grab(0.7, boxes), new.grab(0.7, boxes)
+            self.assertEqual((old.reads, new.reads), (1, int(name == 'full')), name)
+            for x, y in zip(A, B): self.assertTrue((x == y).all(), name)
+            C, D = old.grab(0.2, boxes), new.grab(0.2, boxes)          # a time that was not kept comes from the film
+            self.assertEqual(new.reads, 1 + int(name == 'full')); self.assertTrue(all((x == y).all() for x, y in zip(C, D)) and not (A[1] == C[1]).all(), name)
+            open(cf.kept_frame(k, 0.7), 'w').write('broken'); r = new.reads; E = new.grab(0.7, boxes)
+            self.assertEqual(new.reads, r + 1, name); self.assertTrue(all((x == y).all() for x, y in zip(A, E)), 'a kept frame that does not decode: the film')
+            self.assertIsNone(new.grab(9.0, boxes))
+
+    def test_the_folder_goes_to_the_drift_track(self):
+        got = {}
+        class Seen(Exception): pass
+        def opened(path, work, kept=None): got['kept'] = kept; raise Seen()
+        with unittest.mock.patch.object(cf, 'Film4K', opened), unittest.mock.patch.object(cf, 'find_court', lambda f: dict(status='ok', _whole=dict(camera=1))):
+            with self.assertRaises(Seen): cf.find_court_exact('film.mov', [np.zeros((4, 4, 3), np.uint8)], None, kept='folder')
+        self.assertEqual(got['kept'], 'folder')
 
 
 if __name__ == '__main__':
