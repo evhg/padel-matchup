@@ -155,6 +155,11 @@ with tempfile.TemporaryDirectory() as _td:
 # The point finder's rally ("plan": "points"): its serve and dead ball hold, inside the clip
 check(fp.planned_times({'serve_t': 12.0, 'dead_t': 25.0}, 10.0, 30.0, [(11.0, 9.0), (12.1, 9.0), (24.0, 7.0), (26.0, 9.0)]) == (12.0, 24.25, 25.0, [(12.1, 9.0), (24.0, 7.0)]), 'the plan holds, and the hits are those of the rally')
 check(fp.planned_times({'serve_t': 9.0, 'dead_t': 31.0}, 10.0, 30.0, []) == (10.05, 28.95, 29.7, []), 'never outside the clip')
+for _b in (0.1, 0.3, 0.6, 0.8, 1.0, 5.0, 20.0):      # whatever the plan says: the serve, the last hit and the dead ball are in order and in the clip
+    for _s in (-3.0, 0.0, 0.4, 2.0, 4.9, 10.0, 30.0):
+        for _d in (-1.0, 0.2, 1.0, 2.1, 4.95, 15.0, 40.0):
+            _sv, _l, _dd, _h = fp.planned_times({'serve_t': 100 + _s, 'dead_t': 100 + _d}, 100.0, 100.0 + _b, [(100 + .1 * k, 9.0) for k in range(300)])
+            check(100.0 <= _sv < _l <= _dd <= 100.0 + _b and _dd - _sv >= min(_b, 0.5) - 0.01 and all(_sv - 0.3 <= h[0] <= _dd + 0.01 for h in _h), ('out of order', _b, _s, _d, (_sv, _l, _dd)))
 # its title: never a number of seconds, and "Long rally" only from 20 s on
 check([fp.planned_title(s) for s in (31.0, 20.0, 19.9, 8.0)] == ['Long rally', 'Long rally', '', ''], 'the title of a planned rally')
 # and the whole script, on seven clips with no sound at all: each planned rally stays (the sound, the empty court and the 6 longest drop none); without the plan each is dropped
@@ -173,5 +178,10 @@ with tempfile.TemporaryDirectory() as _td:
     sys.path.insert(0, os.path.dirname(os.path.abspath(fp.__file__))); import score_bridge as _sb
     _sb.refine_fastreel_points(_p, stretches=[[20.0 * k, 20.0 * k + 20] for k in range(7)], film=[[100.0 * k, 100.0 * k + 20] for k in range(7)])
     _c = _p['points'][1]; check(len(_p['points']) == 7 and (_c['start_t'], _c['serve_t'], _c['end']) == (20.05, 22.0, 39.0), ('the refine step keeps the lead of 2 s', _c))
+    # the pictures say "no point" three times about clip 1: no flight of the ball, a near player for one second only, and that second is after the serve. The plan holds.
+    os.makedirs(f'{_M}/ball'); os.makedirs(f'{_M}/tracks'); np.savez(f'{_M}/ball/c1.npz', flights=np.array('[]'), fps=np.array(30.0), t0=np.array(20.0))
+    json.dump({'fps': 30.0, 't0': 20.0, 'players': {'0': {'f': list(range(180, 210)), 'box': [[800, 300, 1000, 800]] * 30, 'head': [[900, 300]] * 30, 'kp': np.tile(np.array([900., 550., .9]), (30, 17, 1)).tolist()}}}, open(f'{_M}/tracks/c1.json', 'w'))
+    _tr = json.load(open(f'{_M}/tracks/c1.json')); check(fp.not_a_point(None, [], 22.0, 34.0) == 'few_flights' and fp.held_share(_tr, [0, 1], 22.0, 34.0) < 0.25 and fp.first_seen(_tr, [0, 1], 20.0, 34.0) == 26.0, 'each of the three rules would change clip 1')
+    _p = _run(); _c = _p['points'][1]; check(len(_p['points']) == 7 and _p['left_out'] == [] and (_c['id'], _c['start_t'], _c['serve_t'], _c['dead_t'], _c['end']) == ('c1', 20.05, 22.0, 34.0, 39.0), ('a planned clip stays as it is planned', _p))
     os.remove(f'{_M}/plan-points.json'); _p = _run(); check(_p['points'] == [] and len(_p['left_out']) == 7, 'without the plan the sound decides, as before')
 print('ok', CHECKS, 'checks')

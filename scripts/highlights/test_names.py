@@ -145,6 +145,15 @@ def opening(r, found=(0, 1, 2, 3)):
     return {k for k in g['P'] if g['P'][k]}, {k for k in g['PLATE'] if g['PLATE'][k]}, (g['title_a'], g['title_b']), (g['A'], g['B']), g['SC']
 
 
+def drawn(r):
+    """versus.py with no portraits, up to the announcer: (the picture at 4.9 s, when the score is there, its sound, samples a second)."""
+    src = open(f'{HERE}/versus.py').read(); src = src[:src.index('# the announcer\n')].replace('P = {k: portrait(k, PH)', 'P = {k: None')
+    json.dump({}, open(f'{r.M}/none.json', 'w')); keep = sys.argv; sys.argv = ['versus.py', f'{r.M}/match-1.json', f'{r.M}/none.json', 'kf', 'x.mp4']; g = {'__file__': f'{HERE}/versus.py', '__name__': 'versus'}
+    try: exec(compile(src, 'versus.py', 'exec'), g)
+    finally: sys.argv = keep
+    return g['frame'](4.9), g['mix'], g['SR']
+
+
 def no_score(r):
     """The folder of the run with a match that has no score."""
     M = f'{r.M}/no-score'; os.makedirs(M, exist_ok=True); json.dump(dict(json.load(open(f'{r.M}/match-1.json')), score=''), open(f'{M}/match-1.json', 'w')); return M
@@ -194,6 +203,9 @@ with tempfile.TemporaryDirectory() as TMP:
     check(all(s['names'] == ['P0', 'P1', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips) and [s['title'] for s in looks] == ['P0', 'P1', 'P2', 'P3'], 'all names')
     check(opening(r4)[:2] == ({0, 1, 2, 3}, {0, 1, 2, 3}), 'four faces and four plates')
     check(opening(r4)[4] and not opening(types.SimpleNamespace(M=no_score(r4)))[4], 'a plate for the score, and none when there is no score')
+    # and it is drawn: the plate and its swish (0.1 s with no other sound in it) with a score, none of the two without one
+    (im, x, sr), (im0, x0, _) = drawn(r4), drawn(types.SimpleNamespace(M=no_score(r4))); quiet = slice(int(4.42 * sr), int(4.56 * sr))
+    check(im.shape == im0.shape and np.abs(im.astype(int) - im0).max() > 100 and np.abs(x[quiet]).max() > 0.01 and np.abs(x0[quiet]).max() == 0, ('the opening with no score', np.abs(x0[quiet]).max(), np.abs(x[quiet]).max()))
     # a clip of the point finder has no line under its title; and a second run writes no plan again, so no part is drawn again (the last clip was: its fade came later)
     check([s['sub'] for s in plan(r4, sub='', planned=True)[0]] == [None] * 4 and plan(r4)[0][0]['sub'] == 'Point 1', 'no line under the title')
     again = f'{r4.M}/again'; at = lambda: [(f, os.stat(f'{again}/{f}').st_mtime_ns) for f in sorted(os.listdir(again)) if f.endswith('.json')]; end = dict(work=again, doc={'card': {'title': 'T', 'rows': [[1, 'a'], [2, 'b'], [3, 'c']]}})

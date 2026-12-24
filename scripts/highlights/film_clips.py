@@ -12,7 +12,7 @@ A copy of the stretches made with `ffmpeg -c copy` and joined does not work as t
 a stretch cut inside a group of pictures gives "Invalid data found" at each join, each machine then counts other
 pictures, and the job stops with "clean file 196.20 s, working copy 196.06 s".
 """
-import os, json, subprocess
+import os, json, math, subprocess
 from fractions import Fraction
 
 # The curves of an HDR film into normal video, and the colour tags of every file the job writes (fastreel.py too)
@@ -23,7 +23,15 @@ TONE = {'arib-std-b67': ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
 # The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
 # disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
-CLEAN_W = int(os.environ.get('CLEAN_WIDTH') or 3840)
+def clean_width(text):
+    """The width of clean4k.mp4 from CLEAN_WIDTH: a multiple of 32, or the next one below. Then 9/16 of it is even too, and x264 takes both
+    the wide and the tall picture (2000 would be 1125 high). Pure."""
+    w = int(text or 3840) // 32 * 32
+    if w <= 0: raise ValueError(f'CLEAN_WIDTH={text} is not a width')
+    return w
+
+
+CLEAN_W = clean_width(os.environ.get('CLEAN_WIDTH'))
 
 
 def sh(cmd):
@@ -48,8 +56,9 @@ def even_frames(start, end, fps):
 
 
 def checked(stretches):
-    """The stretches in the order of the film, or ValueError: none empty, none over the next. Pure."""
+    """The stretches in the order of the film, or ValueError: each number is a number, none empty, none over the next. Pure."""
     S = sorted([float(a), float(b)] for a, b in stretches)
+    if not all(math.isfinite(x) for s in S for x in s): raise ValueError('a stretch has a time that is not a number')
     if not S or any(b <= a for a, b in S) or any(S[i][1] > S[i + 1][0] for i in range(len(S) - 1)):
         raise ValueError('the stretches must not be empty and must not overlap')
     return S

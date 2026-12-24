@@ -1074,9 +1074,11 @@ def engine_timing_fallback(a, b, hs, eng_pt):
 
 def planned_times(plan, a, b, hs):
     """Clip-time `(serve, last, dead, hits)` of a clip whose rally the point finder found (match/plan-points.json). The
-    sound does not move them: it hears half of the hits, and the finder read the picture too. Pure."""
-    serve = round(max(a + 0.05, float(plan['serve_t'])), 2); dead = round(min(b - 0.3, float(plan['dead_t'])), 2)
-    last = round(max(serve + 0.5, dead - 0.75), 2)
+    sound does not move them: it hears half of the hits, and the finder read the picture too. Whatever the plan
+    says, they are in order and in the clip: the serve, 0.5 s or more to the dead ball (a shorter clip: its end), and the last hit between them. Pure."""
+    serve = round(max(a, min(max(a + 0.05, float(plan['serve_t'])), b - 0.8)), 2)
+    dead = round(max(min(b - 0.3, float(plan['dead_t'])), min(serve + 0.5, b)), 2)
+    last = round(min(max(serve + 0.5, dead - 0.75), dead), 2)
     return serve, last, dead, [h for h in (hs or []) if serve - 0.3 <= h[0] <= dead + 0.01]
 
 
