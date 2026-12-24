@@ -21,7 +21,7 @@ Without an exact court everything is as it was.
 """
 import os
 import court_file
-from court_file import cut_off      # which picture edge cuts a box
+from court_file import cut_off, FEET_CUT      # which picture edge cuts a box, and the edges past which a person can leave the picture
 
 C = dict(
     NET_FOOT_Y=570,

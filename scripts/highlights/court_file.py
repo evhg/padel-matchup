@@ -35,6 +35,7 @@ import json, os
 
 EXACT, COARSE = 'exact', 'coarse'
 EDGE_PX = 8                # a box this near a picture edge is cut off by it (the number of fast_points.py EDGE)
+FEET_CUT = ('bottom', 'corner', 'side')      # the edges of `cut_off` past which a person can leave the picture. Not 'top': the feet of that box are in the picture
 NEAR_GLASS_M = 0.5         # a camera this near a back glass, or behind it, stands at that end. IMG_7788: 3 cm behind it, IMG_7705: 7 cm before it
 COARSE_PX = 40.0           # px at 4K: what a coarse court may be off on the floor (20 to 45 px at the near floor on three films)
 COARSE_CONFIDENCE = 0.3    # the confidence of a coarse court at the most. No file of this folder calls a value under 0.5 good

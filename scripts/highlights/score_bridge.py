@@ -731,8 +731,10 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
                         runs.append((clip, []))
                 now, k = b[0], step(b[0])
                 err, shaky = error_at(clip, *b), jump[k] > FEET_AGREE_M      # shaky: the feet can be further off than the metres and the speeds allow
-                # the mean of two readings is at the most half their distance from each; nobody knows it of a reading that stands alone
-                wide = max(err[1] if err else ZONE_GUESS_M, jump[k] / 2 if jump[k] < math.inf else ZONE_GUESS_M)
+                # the place of a step is the mean of its readings, and it can be as far from the true one as the readings are from each other (not half of that: a
+                # step can hold three readings of one kind and one of the other). Readings further apart than FEET_AGREE_M, or one that stands alone: the zone is
+                # not sure at all (below)
+                wide = max(err[1] if err else ZONE_GUESS_M, jump[k] if jump[k] < math.inf else ZONE_GUESS_M)
                 near = {z: abs(abs(b[2] - mv.NET_Y_M) - line) < wide
                         for z, line in ((NET, mv.NET_ZONE_MAX_M), (BACK, mv.NO_MANS_LAND_MAX_M))}
                 sec = in_clip[k] * placed_n[k] / every_n[k] / in_step[k] if k in in_clip else 0.0
@@ -740,7 +742,7 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
                 covered_s += sec if err else 0.0
                 steady_s += sec if err and not shaky else 0.0
                 for z in near:
-                    unsure[z] += sec * near[z]
+                    unsure[z] += sec * (shaky or near[z])      # feet readings that do not agree: the zone of this time is not sure, however far from a line
                 worst = max(worst, math.hypot(*err) if err else 0.0)
                 for runs, good in ((whole, True), (covered, err), (steady, err and not shaky)):
                     if good:
@@ -755,9 +757,10 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
         st['within_honesty_gate'] = st['within_honesty_gate'] and loose['within_honesty_gate']
         tops = [_top_speed(runs) for runs in (steady, covered, whole)]
         st['peak_speed_ms'] = round(min(tops[0][0], tops[1][0]), 2)
-        st['peak_all_ms'] = round(max(tops[1][0], tops[2][0]), 2)
-        st['sprint_feet'] = [_two_readings(dict(tracks), {c: kinds.get((pid, c)) for c, _ in tracks}, top) for top in tops[:2]]
         every, held_s = mv.player_movement_stats([r for _, r in whole]), sum(held.values())
+        # the fastest that this player can have been: also a run too short to smooth and the ends of a run, which `_top_speed` leaves out
+        st['peak_all_ms'] = round(max(tops[1][0], tops[2][0], every['peak_speed_ms']), 2)
+        st['sprint_feet'] = [_two_readings(dict(tracks), {c: kinds.get((pid, c)) for c, _ in tracks}, top) for top in tops[:2]]
         lost_s = sum(s - held.get(clip, 0.0) for clip, s in lengths.items()) if clips_s is not None else 0.0      # the tracker does not hold the player
         total_s = held_s + lost_s
         st['tracked'] = None if clips_s is None else round(held_s / clips_s, 3) if clips_s else 0.0
@@ -862,10 +865,11 @@ def _gone_back_s(tr, clip, times, edge, start, end, hidden_back):
     """The seconds of one clip in which a near player is out of the picture and so at the back (`_hidden_is_back`). times, edge: the player's
     samples and the edge that cuts each box. A hole counts when the box before it and the one after it touch the side or the lower edge
     of the picture (at the start and the end of a clip there is only one). Steps in which the tracker has a near person without a name do not count: that can be the player."""
+    import court_file
     step = lambda t: math.floor(t / HELD_BIN_S)
     fps, seen = float(tr['fps']), {step(t) for t in times}
     others = {step(float(tr.get('t0', 0.0)) + float(f) / fps) for u in tr.get('unlabelled') or [] if u.get('zone') != 'far' for f in u.get('f') or []}
-    ends = [(None, True)] + [(t, e is not None) for t, e in zip(times, edge)] + [(None, True)]
+    ends = [(None, True)] + [(t, e in court_file.FEET_CUT) for t, e in zip(times, edge)] + [(None, True)]      # a box cut by the top edge alone keeps its feet in the picture: no way out
     out = 0.0
     for (a, cut_a), (b, cut_b) in zip(ends, ends[1:]):
         if not (cut_a and cut_b):

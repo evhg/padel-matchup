@@ -96,7 +96,7 @@ class Finder:
         kps = self.poses(img, [c[0] for c in cand])
         out = []
         for (b, zn), kp in zip(cand, kps):
-            edge = loose and ct.exact and zn == 'near' and court.cut_off(b) is not None
+            edge = loose and ct.exact and zn == 'near' and court.cut_off(b) in court.FEET_CUT
             if kp[:, 2].mean() < (LOOSE_POSE if edge else 0.4): continue
             col, ok = colours(img, kp, b)
             i, c = self.name(col, ok, zn, t) if self.m else (-1, 0.0)

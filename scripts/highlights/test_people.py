@@ -14,6 +14,7 @@ def check(ok, what):
 
 
 MID, SIDE, LOW, FAR = [800, 400, 1000, 900], [2, 400, 180, 900], [800, 500, 1000, 1078], [2, 300, 60, 420]
+TOP = [800, 2, 1000, 900]
 
 
 def frame(box, pose, shirt=1.0, exact=True, **k):
@@ -35,4 +36,5 @@ for b in (SIDE, LOW):
     check(frame(b, 0.25) == [] and frame(b, 0.25, exact=False, loose=True) == [], 'only for the tracker, and only with the exact court')
 check(frame(MID, 0.25, loose=True) == [] and frame(MID, 0.6, shirt=0.0, loose=True) == [False], 'in the middle of the picture the full rule stays')
 check(frame(FAR, 0.25, loose=True) == [], 'a far box at the edge too')
+check(frame(TOP, 0.25, loose=True) == [] and frame(TOP, 0.6, shirt=0.0, loose=True) == [False], 'a box that only the top edge cuts has its feet in the picture: the full rule stays')
 print('ok', CHECKS, 'checks')

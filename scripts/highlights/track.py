@@ -145,7 +145,7 @@ for t, img in read_frames(video, t0, t1 - t0):
             ct = court.at(t)
             for tr, kp, bb in zip(live, kps, boxes):
                 # a near player whom a picture edge cuts (exact court only): as people.Finder.frame
-                edge = ct.exact and tr['zn'][-1] == 'near' and court.cut_off(tr['s'][-1][1]) is not None
+                edge = ct.exact and tr['zn'][-1] == 'near' and court.cut_off(tr['s'][-1][1]) in court.FEET_CUT
                 if kp[:, 2].mean() < (LOOSE_POSE if edge else 0.35): continue
                 nb = kp_box(kp, tr['s'][-1][1]); d = tr['dbox']; dh = d[3] - d[1]
                 # the pose must stay on the detected person: a bigger person who walks in front must not take the tracklet over
@@ -200,7 +200,7 @@ def on_court(tr, zone):
     whose feet the picture does not show say nothing: a tracklet with no other box is on the court, for only the camera's own glass is there. True
     without an exact court (nothing can be said)."""
     if not court.EXACT: return True
-    on = [court.at(t0 + f / FPS).proven(b) for f, b, _ in tr['s'] if zone == 'far' or court.cut_off(b) in (None, 'top')]
+    on = [court.at(t0 + f / FPS).proven(b) for f, b, _ in tr['s'] if zone == 'far' or court.cut_off(b) not in ('bottom', 'corner')]
     if zone == 'near': on = [x for x in on if x is not None] or [True]
     return sum(map(bool, on)) >= 0.5 * len(on)
 def far_name(tr):

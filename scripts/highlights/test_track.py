@@ -137,6 +137,8 @@ check(count(d) == {1: 60} and len(d['unlabelled']) == 1, count(d))
 d = run(edge, pose=0.25)
 check(len(d['players']['0']['f']) > 80 and len(d['players']['1']['f']) == 60 and 102 in d['players']['0']['zone_only'], count(d))
 check(count(run(edge, pose=0.25, exact=False)) == {0: 60, 1: 60}, 'without the exact court no weak pose')
+top = lambda f: [person(0, 5, [0.95, 0.5, 0.5], box=(lambda b: [b[0], 2, b[2], b[3]])(near(f)[0]['box'])), near(f)[1]]      # only the top edge cuts this box: the feet are in the picture, and the full rule stays
+check(count(run(top, pose=0.25)) == {0: 60, 1: 60}, 'no weak pose for a box at the top edge')
 
 # --- who counts as "on the court" ---
 # the camera is lost after 3 s, and later a spectator at Y 22.5 m stands where player 2 was: no camera, no far name
@@ -159,6 +161,11 @@ for where in (CAM, TURNED):
     check(2 not in count(run(lambda f: near(f) + [glass(f), person(*R(f), BLACK)], {2: lambda f: glass(f)['box'], 3: says[3]}, where=where)), 'no name behind the far glass')
 d = run(lambda f: [side(f), near(f)[1]])      # and no player there to take the name: still nobody
 check(count(d) == {1: 60} and len(d['unlabelled']) == 1, ('beside the near half', count(d)))
+def cut(f):      # ... and when the side edge of the picture cuts the box: its lower edge is in the picture, so the feet say where the person is (1 m outside the side wall)
+    q, t = (cam.project((-1.0, 5.8 + 1.7 * f / N, z)) for z in (0.0, 1.75))
+    return person(0, 0, [0.95, 0.5, 0.5], box=[2.0, t[1], 70.0, q[1]], zone='near')
+d = run(lambda f: [cut(f), near(f)[1]])
+check(count(d) == {1: 60} and len(d['unlabelled']) == 1, ('beside the near half, cut by the side edge of the picture', count(d)))
 check(run(mix, says, where=TURNED)['players'] == plain['players'], 'the other back glass gives the same names')
 # a track whose feet are proven on the floor for less than half of its pictures is nobody's: a spectator whose box reaches onto the court for some time
 reach = lambda n: lambda f: person(walk(f, 3.0), 22.0 if f < n else max(17.0, 22.0 - (f - n) / 8), WHITE)

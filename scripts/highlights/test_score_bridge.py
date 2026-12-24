@@ -1123,9 +1123,17 @@ _t30 = {r[1] for r in sb.build_proven_stats_card(_eng26, movement_stats={'Ana': 
 check(_S30 in _t30 and _D30 not in _t30, f'30% left out: the sprint stays, the metres go: {_t30}')
 
 # 30b. The zone tiles: the time that can belong to the other side of the zone line is 10% of the player's time at the most.
+def _ramp30(to):
+    """The Y of each 0.1 s for a player who walks to the place to(i) at 4.5 m/s at the most. Feet that jump from one place to the next are not sure of their
+    zone, and that is a check of its own (30b2)."""
+    ys = [to(0)]
+    for i in range(1, 230):
+        ys.append(ys[-1] + max(-0.45, min(0.45, to(min(i + 2, 229)) - ys[-1])))
+    return ys
 def _line30(y, s, home, **k):
     """At home (Y), but for s seconds at Y y and 3 s at Y 14.7, between the zones."""
-    return _walk30(lambda i: (_tri30(0.1 * i), y if 100 <= i < 100 + round(10 * s) else 14.7 if i < 30 else home), **k)
+    ys = _ramp30(lambda i: y if 100 <= i < 100 + round(10 * s) else 14.7 if i < 30 else home)
+    return _walk30(lambda i: (_tri30(0.1 * i), ys[i]), **k)
 for _y, _s, _home, _tile, _unsure, _shows, _k in (
         (13.17, 5.0, 11.0, _N30, 0.22, False, {}),       # 3 cm from the line of the net zone (Y 13.2), and the court is 4 cm off there
         (13.10, 5.0, 11.0, _N30, 0.0, True, {}),         # 10 cm
@@ -1142,7 +1150,8 @@ for _y, _s, _home, _tile, _unsure, _shows, _k in (
     check(_shows or (_a30[_tile].startswith('zone not sure: ') and '%' in _a30[_tile] and _a30[_tile].endswith(': Ana')), _a30)
 # without a stated error: 1 m from the line. 12 s at Y 15.8 (covered, 40 cm from the line), the rest at the back
 for _y, _unsure in ((17.1, 0.4), (17.3, 0.0)):
-    _st30 = _walk30(lambda i: (_tri30(0.02 * i), 15.8 if i < 125 else _y))[0]
+    _ys30 = _ramp30(lambda i: 15.8 if i < 125 else _y)
+    _st30 = _walk30(lambda i: (_tri30(0.02 * i), _ys30[i]))[0]
     check(abs(_st30['Ana']['zones_unsure'][_B30] - (0.45 if _unsure else 0.0)) < 0.05 and _st30['Ana']['zones_unsure'][_N30] == 0.0, f'{_y}: {_st30}')
 for _st, _g, _says in (
         ({'Ana': _one30(), 'Bo': _one30(zones_pct={'back': 60.0}, zones_unsure={_B30: 0.101}, zones_most={_B30: 70.1})}, {}, (None, 'zone not sure: 10% of the time is too near the zone line or without a place: Bo')),
@@ -1434,14 +1443,49 @@ _st33, _g33, _t33, _a33 = _shake33(0.0, 8.5, move=0.45)
 check(_S30 in _t33 and 15.0 < float(_t33[_S30][0].split()[0]) < 19.0, f'a run of 4.5 m/s with steady readings has its tile: {_st33} {_t33}')
 _st33, _g33, _t33, _a33 = _shake33(45.0, 8.5)
 check(_S30 not in _t33 and _D30 not in _t33 and _a33[_S30] == 'place not covered', f'a player who strolls behind the net with an edge that jumps: no sprint and no metres: {_st33} {_g33} {_a33}')
-check((_st33 or _g33)['Ana'].get('peak_speed_ms', 0.0) == 0.0 and (_g33 or _st33)['Ana']['zones_most'][_B30] < 5.0, f'no speed, and still never "at back": {_st33} {_g33}')
-# at the far end, 6 px: no metres; the zone stays (Y 14.8 is between the lines 13.2 and 16.2)
+# feet that jump more than FEET_AGREE_M are in no zone for sure, however far from a zone line (the reviewer of 24 December 2026 made a wrong "46% Most time at net" from a
+# band of half the jump: a step of the clock can hold three readings of one kind and one of the other)
+check((_st33 or _g33)['Ana'].get('peak_speed_ms', 0.0) == 0.0 and (_g33 or _st33)['Ana']['zones_most'][_B30] > 90.0 and _N30 not in _t33 and _B30 not in _t33, f'no speed, and no zone: {_st33} {_g33}')
+# at the far end, 6 px: no metres and no zone
 _st33, _g33, _t33, _a33 = _shake33(6.0, 14.8)
-check(_S30 not in _t33 and _D30 not in _t33 and _g33['Ana']['why'] == 'place not covered' and _g33['Ana']['zones_most'][_B30] < 5.0, f'far: {_st33} {_g33} {_a33}')
-# the mean of two readings is at the most half their distance from each: that is how near the line of the zone (Y 16.2) a place is not sure
+check(_S30 not in _t33 and _D30 not in _t33 and _g33['Ana']['why'] == 'place not covered' and _g33['Ana']['zones_most'][_B30] > 80.0, f'far: {_st33} {_g33} {_a33}')
+# readings that agree within FEET_AGREE_M: the place is at the most their distance from the true one, and that is how near the line of the zone (Y 16.2) it is not sure
 for _px33, _low, _high in ((0.0, 0.0, 5.0), (-2.0, 0.0, 5.0), (-9.0, 60.0, 100.0)):
     _n33 = {**(_r33 := _shake33(_px33, 15.5))[0], **_r33[1]}['Ana']['zones_most'][_B30]
     check(_low <= _n33 <= _high, f'far, 0.7 m from the line of the zone, {_px33} px: {_n33}')
+# 33b. Review of 24 December 2026, second round.
+# A player who is truly never at the net (Y 6.6), with three readings of four at Y 9.5 for 8 s; the other player is truly 30% of the time at the net: no tile for the wrong one
+_false33 = lambda k: (_tri30(0.1 * k), 9.5 if 100 <= k < 180 and k % 4 else 6.6)
+_ys33 = _ramp30(lambda i: 8.0 if 60 <= i < 129 else 4.0)
+_st33, _g33, _t33, _a33 = _walk30({'1': _false33, '2': lambda k: (_tri30(0.1 * k + 4.0), _ys33[k])}, step=3)
+_n33 = {**_st33, **_g33}
+check(_N30 not in _t33 and _n33['Ana']['zones_most'][_N30] > 60.0 and _a33[_N30].endswith(': Ana'), f'feet that jump across the zone line: {_n33} {_t33} {_a33}')
+check(25.0 < _n33['Bo']['zones_pct']['net'] < 35.0 and _n33['Bo']['zones_unsure'][_N30] < 0.05, f'and the other player is as before: {_n33["Bo"]}')
+# Readings that agree within FEET_AGREE_M, two of three of them 0.45 m on the wrong side of the zone line (Y 6.8) and the true one 5 cm before it: the step with two false
+# readings has its place 0.25 m past the line. Half the distance of the readings (0.225 m) would call that sure
+_near33 = lambda k: (_tri30(0.1 * k), 6.75 + 0.45 * (k % 3 > 0) if 100 <= k < 180 else 4.0 if k < 90 or k >= 190 else 6.75)
+_ys33 = [_near33(k)[1] for k in range(230)]; _ys33 = _ramp30(lambda i: 4.0 if i < 90 or i >= 190 else 6.75)[:100] + _ys33[100:180] + _ramp30(lambda i: 4.0 if i < 90 or i >= 190 else 6.75)[180:]
+_n33 = (lambda r: {**r[0], **r[1]})(_walk30(lambda k: (_tri30(0.1 * k), _ys33[k])))['Ana']
+check('zones_unsure' in _n33 and _n33['zones_unsure'][_N30] > 0.30 and _n33['zones_pct']['net'] < 40.0, f'the whole 8 s are not sure: {_n33}')
+# The fastest that another player can have been counts also a run that is too short to smooth, between two holes: no sprint tile for the slower player
+_bo33 = lambda k: (2.0 + 0.65 * min(max(k - 100, 0), 7), 6.5)      # stands, runs 6.5 m/s (23.4 km/h) for 0.7 s, stands
+def _hole33(a, b):
+    def change(doc):       # the tracker does not hold Bo for 0.6 s before the run and after it
+        p = doc['players']['2']; keep = [i for i, f in enumerate(p['f']) if not (a <= f < 100 or 108 <= f < b)]
+        p.update(f=[p['f'][i] for i in keep], box=[p['box'][i] for i in keep])
+    return change
+_run33 = lambda k: (_tri30(0.45 * k), 8.5)      # 4.5 m/s (16.2 km/h): alone, this player has the tile (above)
+for _a, _b, _tile in ((94, 114, False), (100, 108, None)):
+    _st33, _g33, _t33, _a33 = _walk30({'1': _run33, '2': _bo33}, far=[3.0, 4.0], change=_hole33(_a, _b))
+    _n33 = {**_st33, **_g33}['Bo']
+    check(_n33['peak_all_ms'] * 3.6 > 19.0, f'a run of 23.4 km/h for 0.7 s, holes {_a} to {_b}: {_n33}')
+    check(_S30 not in _t33 or _t33[_S30][2] != 'Ana', f'the slower player has no sprint tile: {_t33} {_a33}')
+check(_a33.get(_S30, '').startswith(sb.SPRINT_TIE) or _t33.get(_S30, [None] * 3)[2] == 'Bo', f'{_t33} {_a33}')
+# A box that the top edge of the picture cuts has its feet in the picture: a hole between two of them is a plain hole, and no time "at back"
+_top30 = lambda cam: (lambda b: [b[0], 2.0, b[2], b[3]])(_stand30(97, cam))
+_n33 = _edge30(lambda k, cam: None if 100 <= k < 180 else _top30(cam) if 97 <= k < 100 or 180 <= k < 183 else _stand30(k, cam))[0]['Ana']
+check(_cf30.cut_off(_top30(_b26.camera_from_court_json({'camera': {'f': 600.0, 'C': [5.0, 0.0, 1.75], 'ypr': [0.1, 0.0, 0.1], 'k1': 0.0, 'size': [1920, 1080]}})[0])) == 'top', 'the box is cut by the top edge only')
+check(_n33['zone_held'] == _n33['tracked'] < 0.68 and _n33['zones_pct']['back'] == 0.0, f'top edge: {_n33}')
 
 # 34. The edge rule asks the court file for everything that it needs: at which end the camera stands, which camera and which errors that time has.
 # A camera that is not at a back glass: an edge of the picture says nothing. (The other back glass: `_turned26` reads each folder of this file that way too.)
