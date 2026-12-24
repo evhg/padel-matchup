@@ -91,4 +91,14 @@ tm4 = [{0: 0, 1: 0, 2: 1, 3: 1}]
 check(who.validate_answer_pairs({'0': 'p0', '1': 'p1', '2': 'p2', '3': 'p3'}, pl4, tm4, [(0, 1), (2, 3)], 4) is None, 'valid pair answer')
 check(who.validate_answer_pairs({'0': 'p0', '1': 'p2', '2': 'p1', '3': 'p3'}, pl4, tm4, [(0, 1), (2, 3)], 4) is not None, 'stale swapped answer refused')
 check(who.validate_answer_pairs({'0': 'p0', '1': 'p0'}, pl4, tm4, [(0, 1)], 4) is not None, 'duplicate player id refused')
+# The far names of one clip from its voices (look, colour, man/woman).
+FV = who.far_verdict
+check(FV((0.02, 0.3)) == (False, 0) and FV((0.02, 0.3), alone=False) == (False, 0), 'without the exact court one voice names nobody')
+check(FV((0.02, 0.3), alone=True) == (True, 1) and FV((0.02, -0.3), alone=True) == (True, -1), 'on the exact court one clear voice does')
+check(FV((0.02, 0.114), alone=True) == (False, 0), 'two players in black: 0.114 is the most that their colour voice said')
+check(FV((0.02, 0.238), alone=True)[0], 'a light and a dark shirt: 0.238 is the least')
+check(FV((-0.06, 0.8), alone=True) == (False, 0) and FV((0.02, 0.8, -0.4), alone=True) == (False, 0), 'a voice that disagrees takes the names away')
+check(FV((0.06, 0.08), alone=True) == (True, 1) and FV((0.06, 0.08)) == (True, 1), 'two voices that agree, as before')
+check(FV((0.0, 0.02, 0.7), alone=True) == (True, 1) and FV((0.0, 0.02, 0.5), alone=True) == (False, 0), 'man/woman alone')
+check(FV((0.0, 0.0), alone=True) == (False, 0), 'silence')
 print('ok', CHECKS, 'checks')

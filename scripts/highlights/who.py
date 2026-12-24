@@ -39,6 +39,7 @@ SEX_W = 3.0              # the man/woman split: this many times the log of the m
 LOOK_0, COLOUR_0 = 0.05, 0.05   # a far voice inside this dead zone says nothing (the look, the colour of the shirt)
 SEX_GAP = 0.5            # the man/woman voice speaks for a far pair only when its two tracks differ this much at the near end
 SEX_0 = 0.3              # ... and inside this dead zone it says nothing
+CLEAR = (0.15, 0.15, 0.6)   # the look, the colour, man/woman: how far a voice must go to name a far pair alone (far_verdict, exact court only)
 FAR_W = 1.0              # pair first: the weight of the far pairs' looks against the near pairs'
 LOOK_W = 0.1             # the weight of the look (DINO) beside the clothes' colours, when people are grouped. The look
                          # follows the side of the court more than the person: on the film of 3 December 2026 the near
@@ -109,7 +110,7 @@ def pair_first(persons, pm, far=None, groups=None):
 def main():
     Z = os.environ['HL_HOME']; M = f'{Z}/match'
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from court import zone
+    import court
     REQ = json.load(open(sys.argv[1])); ANS = json.load(open(sys.argv[2])) if len(sys.argv) > 2 and os.path.exists(sys.argv[2]) else {}
     # the players: one list for all the matches of the upload, in the order the request names them
     players, team_of = [], []
@@ -130,10 +131,12 @@ def main():
     cuts = [a for a, b in STR] + [STR[-1][1]]
     t = np.array([T[int(str(n)[:6]) - 1] for n in names])[fr]
     st = np.searchsorted(cuts, t, side='right') - 1; st[(t >= cuts[-1])] = -1
-    zn = np.array([zone(b) or '' for b in box]); h = box[:, 3] - box[:, 1]; cx = (box[:, 0] + box[:, 2]) / 2; fy = box[:, 3]
+    CT = [court.at(x) for x in t]                          # the court of the film at each sighting's time (court.py)
+    zn = np.array([c.zone(b) or '' for c, b in zip(CT, box)]); h = box[:, 3] - box[:, 1]; cx = (box[:, 0] + box[:, 2]) / 2; fy = box[:, 3]
     # not people: a weak pose, a box in the same place in many frames, two boxes on one person (as ident3.py)
     cell = np.stack([cx // 10, fy // 10, h // 10], 1).astype(int); _, inv, cnt = np.unique(cell, axis=0, return_inverse=True, return_counts=True)
-    static = cnt[inv] > 25
+    # ... but on the exact court's floor nothing but people stands: a player who waits for eight seconds is no thing
+    static = (cnt[inv] > 25) & ~np.array([c.on_floor(b) for c, b in zip(CT, box)], bool)
     dup = np.zeros(N, bool)
     for f in np.unique(fr):
         g = sorted(np.where(fr == f)[0], key=lambda i: -box[i, 4])
@@ -240,7 +243,8 @@ def main():
             if woman and woman.ok and a in sexn and b in sexn and abs(sexn[a] - sexn[b]) >= SEX_GAP:
                 w0, w1 = (woman.share(f'{M}/kf', names, fr, box, far_crops(x, h)) for x in (s0, s1))
                 if w0 is not None and w1 is not None: w = (w0 - w1) * np.sign(sexn[a] - sexn[b]); v.append(w)
-            named, side = far_verdict(v)
+            alone = bool(CT[s0[0]].exact)
+            named, side = far_verdict(v, alone)
             print(f'far c{s}: tracks {a},{b} look {v[0]:+.3f} colour {v[1]:+.3f} man/woman ' + (f'{w:+.2f}' if w is not None else 'silent') + f' -> {"names" if named else "no names"}')
             if named:
                 o = (a, b) if side > 0 else (b, a)
@@ -448,13 +452,16 @@ def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid,
         print('wrote', pre, 'pairs', pairs, 'clips', S0)
 
 
-def far_verdict(v):
+def far_verdict(v, alone=False):
     """One clip's far names from its voices, as (named, side): side > 0 keeps the split's order, < 0 swaps it. v holds the
     look and the colour, and the man/woman voice when it speaks. A voice inside its dead zone says nothing; the clip gets
-    names only when two voices or more speak and every one that speaks says the same. Pure."""
+    names only when two voices or more speak and every one that speaks says the same.
+    alone (the clip has the exact court, so its far boxes are people on the floor): one voice is enough when it speaks clearly
+    (CLEAR) and the others say nothing. A voice that disagrees still takes the names away. Pure."""
     zones = [LOOK_0, COLOUR_0, SEX_0][:len(v)]
     said = [np.sign(x) for x, z in zip(v, zones) if abs(x) > z]
-    if len(said) < 2 or len(set(said)) != 1: return False, 0
+    clear = alone and len(said) == 1 and any(abs(x) > c for x, c in zip(v, CLEAR))
+    if len(set(said)) != 1 or not (len(said) >= 2 or clear): return False, 0
     return True, int(said[0])
 
 

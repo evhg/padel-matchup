@@ -709,7 +709,7 @@ def court_counts(M):
     times = [float(x) for x in open(f'{M}/kf_times.txt') if x.strip()]
     out = []
     for line, t in zip(open(f'{M}/dets.jsonl'), times):
-        bs = [b for b in json.loads(line)['d'] if b[4] >= 0.45]; z = [zone(b) for b in bs]
+        bs = [b for b in json.loads(line)['d'] if b[4] >= 0.45]; z = [zone(b, t=t) for b in bs]
         whole = sum(1 for b, k in zip(bs, z) if k == 'near' and b[0] > EDGE and b[2] < 1920 - EDGE and b[3] < 1080 - EDGE)
         out.append((t, z.count('far'), z.count('near'), whole))
     return out

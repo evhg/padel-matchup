@@ -100,6 +100,7 @@ What a second match added, each as its own tool until `run_all.sh` takes it in:
   "who is who" unless two or more of the four are new. The gallery is a file of the work folder.
 - `label_clips.py`, `label_page.py`, `context_page.py`: clips and a page for the people who build the
   detector. Never for a player: the score is automatic.
+- `look_guard.py`: takes a name away from a stretch of a track that looks like the partner (pure; `track.py` uses it on an exact court).
 - `player_tracks.py`: the box, court place, name and state (seen, partly, unsure, out, gap) of each of the four players in a wide 4K rally clip, 15 times a second, with a `measure` against a truth set (tests: `test_player_tracks.py`).
 - `hits.py`: the hits of one point (an entry of `reel/points-v1.json`) from the swing of the wrists, the sound and the order of play: time, hitter (1-4), `sure` or `unsure` with `alt`, and the serve; `measure` against a truth set and `sheet` of 4K crops (tests: `test_hits.py`).
 - `tallpan.py`, `tallpan_render.py`: the tall (9:16) window for one point of `reel/points-v1.json`, frame by frame, from the player tracks and the hits file (no ball detector, no pose; presets `calm` and `follow` with hard limits on speed, acceleration and turns; `--width` 1840 for layout B, 1778 for layout C), `measure` against truth hits over the stroke, two baselines, a trade table, a plot, and the B and C previews cut by ffmpeg with a check of the finished video against the plan: motion, place and frames (tests: `test_tallpan.py`).
@@ -432,8 +433,19 @@ average rally, tie-break) read no court. The time at the net, the metres and the
   (`score_bridge._clip_seconds`), not the time that the tracker holds the player. The time that it misses is left-out time for the metres and "not sure" time for the zones.
   The clip time is `frames / fps` in `tracks/cN.json`; a clip of `stretches.json` without a track file counts in full. Held time is counted in steps of 0.25 s: a step with a
   sighting of the player is held, a step without one is not, however short the gap. When a length is not known, or a frame number does not fit it (outside the pictures, not rising,
-  twice the same), there is no distance tile and no zone tile. On IMG_7788 the tracker holds a player for 25 to 59% of the time and on IMG_7705 for 37 to 48%:
-  in each clip it names only the pair at the camera's end. **So neither film gets a distance or a zone tile.**
+  twice the same), there is no distance tile and no zone tile. With the far names (below) the tracker holds a player of IMG_7788 for 84 to 98% of the time (25 to 59% before), and of
+  IMG_7705 for 43 to 99% (two players wear black there and get no name at the far end). **Neither film gets a distance or a zone tile yet**: `tiles_absent` says why.
+- **A near player whom the picture does not show is "at back" only when the film proves it** (`score_bridge._hidden_is_back`, `court_file.hidden_depth`). The camera of that film time says
+  how far the near floor goes that the picture does not show. When all of it, plus the largest error that the court states there, is behind the line of the back zone (Y 3.8 m), the time
+  counts as "at back". This is so for a box that the lower edge cuts (only the floor under the lower edge counts then), and for a hole between two boxes that touch the side or the lower edge of the
+  picture, when no near person without a name is there. That time gives a zone and nothing else: it stays left out for the metres, and has no speed. On both films the floor under the lower edge ends at Y 2.55
+  and 2.65 m, so a cut box counts. The floor beside the picture goes to Y 4.20 and 4.50 m at the side walls, so **a hole at the side of the picture is not proven on these two films** and stays "not sure".
+- **The readings of the feet must agree** (`score_bridge._feet_jump`). The court file states the error of the camera, not the error of a box. The tracker reads a box from the detector and from the pose in turn. On a far
+  player the two lower edges are 4 to 5 px apart, which is 0.6 m of floor. When the net or a partner hides the feet, the edge jumps by 1 to 2 m: that gave a sprint of 16.2 km/h on the card of IMG_7788
+  for a player who stood still. So each reading is compared with the ones before and after it. More than 0.5 m (`FEET_AGREE_M`) in a step of 0.25 s: that step gives no metres and no speed. 0.5 m is the error at which
+  `player_movement_stats` reaches its limit of 10%. For the zones, half the distance between the readings is an error of the place, next to the one that the court states. The near end keeps about 90% of its
+  places, the far end 18 to 25%: **a far player gives a zone, and hardly any metres or sprint.**
+- **A box with a weak pose or no clear shirt at the edge of the picture** (`zone_only` of a player in `tracks/cN.json`) gives no place. It is "at back" only when its lower edge is behind the line by 1.0 m or more.
 - **No clock is guessed.** A track file whose `fps` is missing, 0, negative or no number, or whose `t0` is no number, gives no sprint, no distance and no zone tile. Only a missing `t0` is 0.
 - **The metres that are left out count as error**, one for one, with the margin of the metres, in the same limit of 10% (`score_bridge._most_distance`). They are the
   larger of two estimates: the share of the player's time at places that are not covered, without a camera or without the tracker, and the share of the player's path there.
@@ -451,18 +463,18 @@ average rally, tie-break) read no court. The time at the net, the metres and the
 
 Known limits of these tiles:
 
-- **Boxes that the lower edge of the picture cuts.** The feet are then under the picture, and the place reads too near the net. On IMG_7788 that is 74% of one player's uncovered
-  places; the place reads as Y 2.4 m, which is 1.4 m from the line of the back zone. The 1.0 m guess does not catch it. There is no rule for it.
+- **Feet that stay hidden.** `_feet_jump` sees an edge that jumps. It does not see feet that the net or a partner hides in every picture in the same way: the place is then steady and wrong.
+- **The sprint tile has no rule for a near tie.** On IMG_7788 the first three players are at 14.7, 14.6 and 14.6 km/h, and the name on the tile is the first one's. Two ways to read the same near path (detector only, pose
+  only) differ by 16% in their fastest step (the middle of 24 tracks), so that lead proves nothing.
 - **`court.json` does not name its film.** A court that somebody copies by hand from another film into a match folder can give a wrong tile. The job itself marks a court from the
   request or the store as coarse, so it gives no tile.
 - **A player who runs much faster in the time that the tracker misses than in the time that it sees** can still pass the 10% limit, because that time counts at the player's mean speed.
-  Example: 1 m/s for 27.6 s that it sees and 8.5 m/s for 2.4 s that it misses is 48 m, and the tile says 26 m. The distance tile is off on the two real films until the tracker names
-  all four players.
+  Example: 1 m/s for 27.6 s that it sees and 8.5 m/s for 2.4 s that it misses is 48 m, and the tile says 26 m. The distance tile is off on the two real films.
 - **`_most_zone` trusts `zones_pct`** of a caller that does not take it from `_compute_track_movement_stats`: it does not check that the three zones add up to 100%.
 - **A stray track without a name** (an id that `match-1.json` does not have) blocks the distance tile and can block the zone tiles. That is the safe side.
 
 **Why a tile is not there:** `match/score.json` has `"tiles_absent"` with one short reason for each of those five tiles: `no 3D ball`, `court not exact`,
-`no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, `tracker held the player for 25% of the time: Ana`, `the length of a clip is not known`, a broken file (`match-1.json` too) or number, or why there is no card or no such number. A malformed
+`no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, `tracker held the player for 25% of the time: Ana`, `the zone of the player is known for 84% of the time: Ana`, `the length of a clip is not known`, a broken file (`match-1.json` too) or number, or why there is no card or no such number. A malformed
 file never stops the card. `court-source.json` then says why the court is not exact.
 
 **The "Fastest hit" tile** (`score_bridge._compute_hardest_shot`) needs all of this: an exact court, a shot of the 3D ball (`ball3d/summary.json`), a camera
@@ -1204,6 +1216,20 @@ with no labels. Make new counts before a rule trusts these numbers on another fi
   apart) got none. One pair at the far end wore the same green, and the colour still split them (0.61 to 0.80): the
   shirt is not the whole outfit. Single sightings can still be wrong (3 of 16 on the sheet of the weakest clip), so
   `track.py` names a far tracklet only from three in four of the labelled sightings it passes through.
+  **On an exact court one clear voice is enough when no other voice speaks against it** (`who.far_verdict`, 24 December 2026): the shirts 0.15 or more to one side, where 0.08 is enough beside a second voice.
+  In nine clips of two films the shirts gave 0.24 or more; for two players in black they gave 0.06, 0.07 and 0.11, and there the clip gets no far names. There the guard of the names (below) is the second check.
+- **The names on the film's own court, and the guard of the names** (`court.py`, `look_guard.py`, 24 December 2026). `court.py` reads the exact court of the film for each time (`court.at(t)`), so a small turn of the phone does
+  not move a player out of the court. The first film's coarse numbers called most far players "outside". Its detector tiles go down to the lower edge of the picture; before, boxes piled up at the lower edge of a tile (Y 949 px).
+  A far tracklet gets a name only when half of its samples or more stand on the floor of the exact court (1 m of margin). With no exact court everything is as it was.
+  **The guard** asks of each track, in windows of 0.4 s to each side (7 detector pictures), whether the shirt looks like the one of the player whose name it has, or like the partner's. Where it looks like the
+  partner's, that stretch loses its name and stays in the file as a track without one (`guard` in `tracks/cN.json`: `id`, `from`, `to`, `why`). It never gives a name. The limits, with what they rest on (12 clips with names that were checked by eye):
+  - `SEEN` 0.17: two partners whose shirts are nearer than this look the same to it. The pairs in black are 0.06 to 0.12 apart, all others 0.24 to 0.86.
+  - `PAIR_0` 0.0: both partners are in the picture, and the difference between them is compared. Right names gave +0.32 or more in 6,811 windows; an exchanged pair gives the same with a minus.
+  - `ONE_0` -0.5: only one of them is in the picture, and the light can change a shirt. Right names gave -0.47 or more in 610 windows.
+  - `VOTE_1` 3.9: at the near end the votes of the near model count too, for partners in like shirts.
+  - A far pair whose shirts look the same to the guard ("blind") gets no names on the exact court, whatever `who.py` says. No name is better than a name that nothing can check.
+  What it cannot do: an exchange under 0.4 s goes through (the median of the window does not see it); at each end of an exchange up to about a second of the wrong name can stay (seldom: 0.01 to 0.04 s in the middle of all cases); and two near
+  partners in like shirts are checked only by the model that also named them.
 - **The pictures at 3 a second must carry their true time** (24 November 2026). With the fps filter they were 0.17 to
   0.25 s after their listed time, and a portrait cut from the 4K file at the listed time showed the fence where the
   player had stood. They are now every 10th picture of the working copy. The working copy itself drifted 0.12 s from

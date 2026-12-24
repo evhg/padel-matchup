@@ -423,12 +423,14 @@ NO_3D_BALL, NOT_EXACT, NO_CAMERA = 'no 3D ball', 'court not exact', 'no camera a
 NOT_COVERED, OVER_LIMIT, ZONE_UNSURE = 'place not covered', 'margin over the limit', 'zone not sure'
 OTHER_SIZE, BROKEN, NOT_FINITE = 'the court is for another picture size', 'a file is broken', 'a number is missing or not finite'
 NO_NAME = 'no name for the player'
-NOT_HELD, NO_LENGTH = 'tracker held the player for', 'the length of a clip is not known'
+NOT_HELD, NO_LENGTH, NOT_KNOWN = 'tracker held the player for', 'the length of a clip is not known', 'the zone of the player is known for'
 MIN_SPRINT_KMH, MAX_SPRINT_KMH, MIN_TILE_M = 14.0, 32.0, 25.0
 ZONE_KEY = {NET: 'net', BACK: 'back'}      # the tile -> the zone of movement.court_zone
 ZONE_PCT = {NET: (25.0, 95.0), BACK: (40.0, 98.0)}      # the least and the most that a tile believes
 TRACK_SIZE = (1920, 1080)      # the picture size of the boxes in tracks/ and of the ball files, whatever the size of the film
 HELD_BIN_S = 0.25              # the steps in which the time with a player is counted, and in which the places are averaged
+FEET_AGREE_M = 0.5             # how far a reading of the feet may be from the readings next to it (`_feet_jump`): the error at which player_movement_stats reaches its 10%
+FEET_NEXT_S = 0.35             # what is next to it. The tracker reads each 2nd frame, 0.07 s, and a run is a straight line in that time; the rest is for a short hole
 ZONE_GUESS_M = 1.0             # how near the zone line a place without a stated error is not sure. A guess: nobody measured it
 BAD_FILE = (ArithmeticError, AttributeError, LookupError, StopIteration, TypeError, ValueError)      # what a malformed file raises in its reader
 
@@ -523,6 +525,41 @@ def _floor_error(match_dir):
     return error
 
 
+def _hidden_is_back(match_dir):
+    """-> f(clip, t): (under, any), whether the film proves that a near player is in the zone "back" at that clip time when only an edge of the
+    picture says where they are: `under`, the feet are under the lower edge; `any`, the player is out of the picture. True only when
+    all of the near floor that this camera does not show there (`court_file.hidden_depth`), widened by the largest error along Y that the court states
+    within 1 m of where that part ends, lies behind the line of the zone. No camera, or no stated error there: (False, False)."""
+    import ball_3d
+    import court_file
+    import movement as mv
+    doc, _ = _exact_court(match_dir)
+    film_t, deep, line = court_file.film_clock(match_dir), {}, mv.NET_Y_M - mv.NO_MANS_LAND_MAX_M
+
+    def inside(depth, t):
+        errors = []
+        for x in range(11):
+            for k in range(-4, 5):
+                try:
+                    errors.append(court_file.floor_error(doc, x, depth + k / 4, t)[1] / 100.0)
+                except court_file.CourtError:
+                    continue
+        return bool(errors) and depth + max(errors) < line
+
+    def proof(clip, t):
+        try:
+            ft = film_t(clip, round(float(t), 1))
+            cam = court_file.camera_at(doc, ft)
+        except court_file.CourtError:
+            return False, False
+        # the same camera to 0.1 degrees (1.5 px, under 1 cm of floor there; the depth has 5 cm to spare): the same answer
+        key = (clip, round(cam['f']), *(round(v, 2) for v in cam['C']), *(round(v, 1) for v in cam['ypr']))
+        if key not in deep:
+            deep[key] = tuple(inside(d, ft) for d in court_file.hidden_depth(ball_3d.camera_from_court_json({'camera': cam})[0].project, *TRACK_SIZE))
+        return deep[key]
+    return proof
+
+
 def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0, dropped=None):
     """Compute per-player active-rally zones, distance, and peak burst speed from the exact court + `tracks/c*.json`.
 
@@ -540,6 +577,12 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0, 
     knows. It is the covered metres, raised by their margin, and all other time at the fastest run (`MAX_SPRINT_MS`): a place that is not
     covered is not measured, so its metres can be far too short.
     All seconds are counted in steps of `HELD_BIN_S` that have a sighting of the player; a step without one is not held, however short.
+    A near player whom the picture does not show is "at back" only where the film proves it (`_hidden_is_back`): the box is cut by the lower edge, or the
+    tracker lost the player at an edge of the picture and found them again at one (in between no near person without a name). `zone_held` is the share
+    of the time with the tracker or with that proof. This time gives no metres and no speed: for the distance it stays left out.
+    Readings of the feet that do not agree (`_feet_jump`) give no metres and no speed, and make a place near a zone line not sure.
+    A box with a weak pose or no clear shirt at the picture's edge (`zone_only` of the track file) gives a zone only when even its lower edge is behind the
+    line by `ZONE_GUESS_M`: feet that it does not show are nearer to the glass than that. It gives no metres.
     `zones_unsure`: the share of the time in which the player can stand on the other side of the line of that zone (`_most_zone`).
     `zones_most`: the largest share of the time (%) that the player can have in that zone, with all the time that is not sure in it.
     `no_camera_s`: the time without a camera (or with a place far outside the court). `peak_all_ms`: the fastest at any place, only to say why there is no sprint.
@@ -581,11 +624,14 @@ def _clip_seconds(match_dir, tracks):
 
 def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
     """`_compute_track_movement_stats` on an exact court. A malformed file raises (BAD_FILE)."""
+    import court_file
     import movement as mv
-    floor_at, error_at = _floor_at(match_dir)[0], _floor_error(match_dir)
+    floor_at, error_at, hidden_back = _floor_at(match_dir)[0], _floor_error(match_dir), _hidden_is_back(match_dir)
+    back_line = mv.NET_Y_M - mv.NO_MANS_LAND_MAX_M
     tracks_dir = os.path.join(match_dir, 'tracks')
     names_map, team_map = _names_of(match_doc)
-    files, starts, clips = {}, {}, {}       # clip -> its track file, its first time; player -> [(clip, its samples [(t, x, y) or (t, None, None)])]
+    # clip -> its track file, its first time; player -> [(clip, its samples [(t, x, y) or (t, None, None)])]; (player, clip) -> {time of a box that an edge cuts: whether it is "at back" for certain}, and the edge of each box
+    files, starts, clips, backs, edges = {}, {}, {}, {}, {}
     for fn in sorted(os.listdir(tracks_dir)) if os.path.isdir(tracks_dir) else []:
         if not fn.endswith('.json'):
             continue
@@ -600,14 +646,21 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
                 raise ValueError(f'{fn}: {len(frames)} frames and {len(boxes)} boxes')
             if len(frames) < 10:
                 continue
-            rows = []
+            rows, back, edge = [], {}, []
+            near, weak = 'far' in tr and str(pid) not in {str(k) for k in tr['far']}, set(pdata.get('zone_only') or [])
             for fr, bx in zip(frames, boxes):
                 t = t0 + float(fr) / fps
+                cut = court_file.cut_off(bx, *TRACK_SIZE) if near else None
+                edge.append(cut)
                 # Bottom-center of bounding box = player's feet on the court floor.
                 u, v = _num(0.5 * (float(bx[0]) + float(bx[2]))), _num(bx[3])
                 p = floor_at(u, v, t, clip) if u is not None and v is not None else None
                 on = p is not None and -1.0 <= p[0] <= mv.COURT_W_M + 1.0 and -1.0 <= p[1] <= mv.COURT_L_M + 1.0
+                if cut == 'bottom' or fr in weak:      # the feet are not in the picture, or nobody knows: a zone at the most, and no place
+                    back[t] = hidden_back(clip, t)[0] if cut == 'bottom' else on and p[1] < back_line - ZONE_GUESS_M
+                    on = False
                 rows.append((t, p[0], p[1]) if on else (t, None, None))
+            backs[str(pid), clip], edges[str(pid), clip] = back, edge
             clips.setdefault(str(pid), []).append((clip, rows))
 
     lengths, out = _clip_seconds(match_dir, files), {}
@@ -617,6 +670,7 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
     for pid, tracks in clips.items():
         whole, covered, held, worst = [], [], {}, 0.0      # runs without a hole: at any place, and at covered places; clip -> the seconds with the player
         placed_s, covered_s, unsure = 0.0, 0.0, {NET: 0.0, BACK: 0.0}
+        edge_s = cut_s = gone_s = 0.0      # the time with a box that an edge cuts; the part of it that is "at back" for certain; the time "at back" out of the picture
         for clip, rows in tracks:
             step = lambda t: math.floor(t / HELD_BIN_S)
             start, end = (starts[clip], starts[clip] + lengths[clip]) if lengths[clip] is not None else (-math.inf, math.inf)
@@ -624,14 +678,23 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
             placed_n = collections.Counter(step(t) for t, x, _ in rows if x is not None)
             in_clip = {k: max(0.0, min(end, (k + 1) * HELD_BIN_S) - max(start, k * HELD_BIN_S)) for k in every_n}      # the seconds of each step in the clip
             held[clip] = sum(in_clip.values())
+            for t, sure in backs[pid, clip].items():
+                sec = in_clip[step(t)] / every_n[step(t)]
+                edge_s += sec; cut_s += sec * sure
+            if lengths[clip] is not None and edges[pid, clip]:
+                gone_s += _gone_back_s(files[clip], clip, [r[0] for r in rows], edges[pid, clip], start, end, hidden_back)
             bins = _bin_track_samples([r for r in rows if r[1] is not None], bin_s=HELD_BIN_S)
-            in_step = collections.Counter(step(b[0]) for b in bins)
+            in_step, jump = collections.Counter(step(b[0]) for b in bins), _feet_jump(rows)
             holes, run, seen = [t for t, x, _ in rows if x is None], [], []
             for b in bins:
                 if run and any(run[-1][0] <= h <= b[0] for h in holes):
                     whole.append(run); covered.append(seen); run, seen = [], []
-                err, k = error_at(clip, *b), step(b[0])
-                near = {z: abs(abs(b[2] - mv.NET_Y_M) - line) < (ZONE_GUESS_M if err is None else err[1])
+                k = step(b[0])
+                err = error_at(clip, *b)
+                wide = ZONE_GUESS_M if err is None or jump[k] == math.inf else max(err[1], jump[k] / 2)      # the mean of two readings is at the most half their distance from each
+                if jump[k] > FEET_AGREE_M:      # the feet can be further off than the metres and the speeds allow
+                    err = None
+                near = {z: abs(abs(b[2] - mv.NET_Y_M) - line) < wide
                         for z, line in ((NET, mv.NET_ZONE_MAX_M), (BACK, mv.NO_MANS_LAND_MAX_M))}
                 sec = in_clip[k] * placed_n[k] / every_n[k] / in_step[k] if k in in_clip else 0.0
                 placed_s += sec
@@ -649,6 +712,7 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
         lost_s = sum(s - held.get(clip, 0.0) for clip, s in lengths.items()) if clips_s is not None else 0.0      # the tracker does not hold the player
         total_s = held_s + lost_s
         st['tracked'] = None if clips_s is None else round(held_s / clips_s, 3) if clips_s else 0.0
+        st['zone_held'] = None if clips_s is None else round((held_s + gone_s) / clips_s, 3) if clips_s else 0.0
         # no place at all: nobody knows the path. It is at the most the fastest run for all that time
         path_m = every['distance_m'] * (1.0 + max(0.0, total_s - placed_s) / every['active_time_s']) if every['active_time_s'] else mv.MAX_SPRINT_MS * total_s
         st['path_m'] = round(max(path_m, every['distance_m']), 1)
@@ -657,17 +721,22 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
             st['path_m'], st['distance_m'] / (1.0 - st['margin']) + max(0.0, total_s - measured_s) * mv.MAX_SPRINT_MS), 1)
         st['left_out'] = round(max(0.0, 1.0 - covered_s / total_s if total_s else 0.0,
                                    1.0 - st['distance_m'] / st['path_m'] if st['path_m'] else 0.0), 3)
-        st['zones_pct'] = every['zones_pct'] if placed_s else None
-        st['zones_unsure'] = {z: round((s + max(0.0, total_s - placed_s)) / total_s, 3) if total_s else 0.0 for z, s in unsure.items()}
+        known_s, back_s = placed_s + cut_s + gone_s, cut_s + gone_s
+        if back_s and not placed_s:
+            every['zones_pct'] = {k: 0.0 for k in ('net', 'no_mans_land', 'back')}
+        if back_s:      # the shares are of the time with a known zone
+            every['zones_pct'] = {k: round((v * placed_s + (100.0 * back_s if k == 'back' else 0.0)) / known_s, 1) for k, v in every['zones_pct'].items()}
+        st['zones_pct'] = every['zones_pct'] if known_s else None
+        st['zones_unsure'] = {z: round((s + max(0.0, total_s - known_s)) / total_s, 3) if total_s else 0.0 for z, s in unsure.items()}
         st['zones_most'] = None if clips_s is None or not total_s else {
-            z: round(min(100.0, every['zones_pct'][key] * placed_s / total_s + 100.0 * st['zones_unsure'][z]), 1) for z, key in ZONE_KEY.items()}
+            z: round(min(100.0, every['zones_pct'][key] * known_s / total_s + 100.0 * st['zones_unsure'][z]), 1) for z, key in ZONE_KEY.items()}
         st['peak_all_ms'] = every['peak_speed_ms']
-        no_camera = any(x is None for _, rows in tracks for _, x, _ in rows)
+        no_camera = any(x is None and t not in backs[pid, clip] for clip, rows in tracks for t, x, _ in rows)
         if no_camera:
-            st['no_camera_s'] = round(held_s - placed_s, 1)
+            st['no_camera_s'] = round(held_s - placed_s - edge_s, 1)
         name, too_short = str(names_map.get(pid) or '').strip(), _not_held(st) or f'under {min_active_s:.0f} s of play on the clips'
         why = (NO_NAME if not name or name.lower() in PLACEHOLDER_LABELS
-               else (too_short if held_s < min_active_s else NOT_COVERED if every['active_time_s'] >= min_active_s
+               else (too_short if held_s < min_active_s else NOT_COVERED if every['active_time_s'] >= min_active_s or edge_s and not no_camera
                      else NO_CAMERA if no_camera else too_short) if st['active_time_s'] < min_active_s
                else OVER_LIMIT if not st['within_honesty_gate'] else None)
         if why:
@@ -676,6 +745,40 @@ def _movement_on_court(match_dir, match_doc, min_active_s, dropped):
         st['name'] = name
         st['team'] = int(team_map[pid]) if pid in team_map else None
         out[name] = st
+    return out
+
+
+def _feet_jump(rows):
+    """-> {step of HELD_BIN_S: the most metres that a reading of the feet in it is away from where the readings before and after it put
+    them}; inf: a reading that stands alone. The court file states the error of the camera, and not that of the lower edge of a box. The
+    detector and the pose, which the tracker reads in turn, put that edge 4 to 5 px apart on a far player: 0.6 m of floor; and it jumps a metre when
+    the net or a partner hides the feet. That made a sprint of 19.6 km/h of a player who stood still."""
+    seen, out = [r for r in rows if r[1] is not None], {}
+    for i, (t, x, y) in enumerate(seen):
+        by = [r for r in seen[max(0, i - 1):i] + seen[i + 1:i + 2] if abs(r[0] - t) <= FEET_NEXT_S]
+        k = (t - by[0][0]) / (by[1][0] - by[0][0]) if len(by) == 2 and by[1][0] > by[0][0] else 0.0
+        jump = math.hypot(x - by[0][1] - k * (by[-1][1] - by[0][1]), y - by[0][2] - k * (by[-1][2] - by[0][2])) if by else math.inf
+        n = math.floor(t / HELD_BIN_S)
+        out[n] = max(out.get(n, 0.0), jump)
+    return out
+
+
+def _gone_back_s(tr, clip, times, edge, start, end, hidden_back):
+    """The seconds of one clip in which a near player is out of the picture and so at the back (`_hidden_is_back`). times, edge: the player's
+    samples and the edge that cuts each box. A hole counts when the box before it and the one after it touch the side or the lower edge
+    of the picture (at the start and the end of a clip there is only one). Steps in which the tracker has a near person without a name do not count: that can be the player."""
+    step = lambda t: math.floor(t / HELD_BIN_S)
+    fps, seen = float(tr['fps']), {step(t) for t in times}
+    others = {step(float(tr.get('t0', 0.0)) + float(f) / fps) for u in tr.get('unlabelled') or [] if u.get('zone') != 'far' for f in u.get('f') or []}
+    ends = [(None, True)] + [(t, e is not None) for t, e in zip(times, edge)] + [(None, True)]
+    out = 0.0
+    for (a, cut_a), (b, cut_b) in zip(ends, ends[1:]):
+        if not (cut_a and cut_b):
+            continue
+        for k in range(step(start if a is None else a), step(end if b is None else b) + 1):
+            s = min(end, (k + 1) * HELD_BIN_S) - max(start, k * HELD_BIN_S)
+            if s > 0 and k not in seen and k not in others and hidden_back(clip, max(start, k * HELD_BIN_S))[1]:
+                out += s
     return out
 
 
@@ -892,11 +995,13 @@ def _not_good(st):
             else 'under 10 s of play on the clips' if float(st['active_time_s']) < 10.0 else None if st.get('within_honesty_gate') else OVER_LIMIT)
 
 
-def _not_held(st):
-    """Why the tracker does not hold a player for enough of the time for a tile that is a sum or a share of it, or None."""
+def _not_held(st, known=None):
+    """Why the tracker does not hold a player for enough of the time for a tile that is a sum or a share of it, or None. known: for a zone tile, the
+    share of the time with the tracker or with a proof of the zone (`zone_held`)."""
     import movement as mv
-    held = _num(st.get('tracked'))
-    return NO_LENGTH if held is None or not 0.0 <= held <= 1.0 else f'{NOT_HELD} {held:.0%} of the time' if round(1.0 - held, 3) > mv.MAX_MARGIN else None
+    held = _num(st.get('tracked')) if known is None else _num(known)
+    words = NOT_HELD if known is None or known == st.get('tracked') else NOT_KNOWN
+    return NO_LENGTH if held is None or not 0.0 <= held <= 1.0 else f'{words} {held:.0%} of the time' if round(1.0 - held, 3) > mv.MAX_MARGIN else None
 
 
 def _the_most(good, bad, tile_why):
@@ -940,7 +1045,7 @@ def _most_zone(tile, movement_stats, dropped=None):
         if active_s is not None and active_s < 10.0:
             continue
         pct, unsure = _num((st.get('zones_pct') or {}).get(ZONE_KEY[tile])), _num((st.get('zones_unsure') or {}).get(tile))
-        why = _not_good(st) or _not_held(st) or (NOT_FINITE if None in (pct, unsure) else None)
+        why = _not_good(st) or _not_held(st, st.get('zone_held')) or (NOT_FINITE if None in (pct, unsure) else None)
         if why is None and unsure > mv.MAX_MARGIN:
             why = f'{ZONE_UNSURE}: {unsure:.0%} of the time is too near the zone line or without a place'
         if why:

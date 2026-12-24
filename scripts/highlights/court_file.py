@@ -27,12 +27,14 @@ load_court(path or doc, t, need_exact)   the court.json, for film time t: its fi
 error_px(doc, t, t1)                     the stated error of that time (px at 4K, as accuracy_px)
 floor_error(doc, x, y, t, t1)            the bound for a ball at the court place (x, y) at that time: cm along X, cm along Y
 camera_at(doc, t, t1)                    only the camera (a dict: f, C, ypr, k1(, k2), size), standard library only
+cut_off(box), hidden_depth(project)      which picture edge cuts a box; how much of the near floor the picture does not show
 film_clock(match_dir)                    clip time -> film time, for the readers of a reel folder (points, tracks, ball)
 All raise CoarseCourt (need_exact on a coarse court) or NoCamera (no camera at t): never the last camera.
 court_find.load_camera() gives the same camera as a court_find.Camera. Tests: test_court_find.py (Readers)."""
 import json, os
 
 EXACT, COARSE = 'exact', 'coarse'
+EDGE_PX = 8                # a box this near a picture edge is cut off by it (the number of fast_points.py EDGE)
 COARSE_PX = 40.0           # px at 4K: what a coarse court may be off on the floor (20 to 45 px at the near floor on three films)
 COARSE_CONFIDENCE = 0.3    # the confidence of a coarse court at the most. No file of this folder calls a value under 0.5 good
 
@@ -153,6 +155,27 @@ def floor_error(doc, x, y, t=None, t1=None):
         if any(e is None for e, _ in c): raise CourtError(f'the error at ({x:.1f}, {y:.1f}) m is not known: the camera does not see all around it')
         out = [max(o, sum(e[k] * w for e, w in c)) for k, o in enumerate(out)]
     return tuple(round(o, 2) for o in out)
+
+
+def cut_off(b, W=1920, H=1080):
+    """Which edge of the picture cuts this box [x0, y0, x1, y1, ...]: 'bottom' (the feet are under the picture), 'side', or None."""
+    return 'bottom' if b[3] >= H - EDGE_PX else 'side' if b[0] <= EDGE_PX or b[2] >= W - EDGE_PX else None
+
+
+def hidden_depth(project, W=1920, H=1080):
+    """How deep into the near half (metres from the near back glass) the floor goes that the picture does not show, as (under the lower edge, at any
+    edge). A player whose feet are under the lower edge stands no deeper than the first number; one who is out of the picture no deeper
+    than the second. project: (X, Y, Z) in metres -> the pixel, or None: behind the camera. The floor is read every 5 cm along Y and 25 cm along X;
+    the step along Y is in the number. The first number counts the whole lower edge, not only the columns of one box."""
+    under = every = 0.0; n = 200
+    for i in range(n + 1):
+        y = 10.0 * i / n
+        for j in range(41):
+            p = project((j / 4, y, 0.0))
+            low = p is None or p[1] >= H - EDGE_PX
+            if low and (p is None or -EDGE_PX <= p[0] <= W + EDGE_PX): under = y + 10.0 / n
+            if low or not EDGE_PX < p[0] < W - EDGE_PX: every = y + 10.0 / n
+    return under, every
 
 
 def film_clock(match_dir):
