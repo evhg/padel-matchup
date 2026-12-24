@@ -189,6 +189,11 @@ VERIFIED_MAX_SPEED = 45.0
 # at most 1 - ONE_CONTACT_DOUBT, and the call stays open. A guess at the size of the finder's present doubt
 # (its `conf` stops at 0.97). The size does not matter to `sure`, as long as it is over 1 - SURE_THRESHOLD.
 ONE_CONTACT_DOUBT = 0.03
+# One bounce after the last hit, no second one, and nobody says whether they played on: the last hit is a winner, or it is
+# the knock of a ball that was dead because the hit BEFORE it was the winner. The two lists are the same, and the winners
+# are opposite. If 40% of the points have such a knock, half of them by the team that lost, the call is right in 0.6 of
+# 0.8 = 0.75, and 0.75 = 0.5 + 0.5 / 2 (what is open counts as a coin). The share is a guess. `played_on` or `t_stop` settles it.
+NOBODY_KNOWS_IF_PLAYED_ON = 0.5
 KIND_CONFUSIONS = {'floor': ('racket',), 'racket': ('floor',), 'net': ('fence',), 'fence': ('net', 'glass'), 'glass': ('fence',),
                    'body': ('racket',)}
 DUST = 1e-12              # live states that hold less than this are joined when only their miss risk differs (`_join_dust`; only for speed)
@@ -1742,7 +1747,7 @@ def _resolve_end_of_contacts(dist, point, allow_out_of_court, mr_dict, follow_ta
                     missing.append('no second bounce, return, follow duration, or play-stop status after the bounce')
                     noted_b1_open = True
             else:
-                p_nr = 0.85 * (1.0 - math.exp(-((followed_for / follow_tau) ** 2)))
+                p_nr = NOBODY_KNOWS_IF_PLAYED_ON * (1.0 - math.exp(-((followed_for / follow_tau) ** 2)))
                 if not noted_b1_open:
                     missing.append('second bounce not seen and whether play stopped is unknown')
                     noted_b1_open = True

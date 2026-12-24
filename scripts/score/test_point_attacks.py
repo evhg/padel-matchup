@@ -493,12 +493,14 @@ def random_point(rng, tap, again=0.0):
             t += rng.uniform(0.5, 1.0)
         by = opp
     opp, x = PR.other_team(by), rng.uniform(1, 9)
-    end = rng.choice(('winner', 'winner', 'glass winner', 'net', 'out', 'glass', 'own floor'))
+    end = rng.choice(('winner', 'winner', 'glass winner', 'not returned', 'net', 'out', 'glass', 'own floor'))
     if end == 'winner':
         d = rng.uniform(3, 8)
         cs += [con(t + 0.7, 'floor', x, half_y(p, opp, d)), con(t + 1.4, 'floor', x, half_y(p, opp, d - 1.5))]
     elif end == 'glass winner':
         cs += [con(t + 0.7, 'floor', x, half_y(p, opp, 2.0)), con(t + 0.9, 'glass', x, half_y(p, opp, 0.0)), con(t + 1.6, 'floor', x, half_y(p, opp, 3.0))]
+    elif end == 'not returned':                              # one bounce, and then a player stops the dead ball
+        cs += [con(t + 0.7, 'floor', x, half_y(p, opp, rng.uniform(3, 8)))]
     elif end == 'net':
         cs += [con(t + 0.4, 'net', x, 10.0, z=0.5, sz=0.05), con(t + 0.7, 'floor', x, half_y(p, by, 9.0)), con(t + 1.0, 'floor', x, half_y(p, by, 8.5))]
     elif end == 'out':
@@ -507,8 +509,8 @@ def random_point(rng, tap, again=0.0):
         cs += [con(t + 0.8, 'glass', x, half_y(p, opp, 0.0)), con(t + 1.1, 'floor', x, half_y(p, opp, 1.5))]
     else:
         cs += [con(t + 0.3, 'floor', x, half_y(p, by, 8.0)), con(t + 0.8, 'floor', x, half_y(p, by, 8.5))]
-    win = by if end in ('winner', 'glass winner') else opp
-    stop = cs[-1]['t']
+    win = by if end in ('winner', 'glass winner', 'not returned') else opp
+    stop = cs[-1]['t'] + (0.6 if end == 'not returned' else 0.0)
     if rng.random() < tap:
         who, t = rng.choice(PR.TEAMS), stop + rng.uniform(0.4, 1.5)
         cs += [con(t, 'racket', x, half_y(p, who, 3.0), who), con(t + 0.7, 'floor', x, half_y(p, PR.other_team(who), 5.0))]
@@ -545,11 +547,11 @@ BINS = ((0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 0.95), (0.95, 0.99
 RATES = ((0.01, 0.01, 0.005), (0.03, 0.03, 0.01), (0.06, 0.05, 0.02))
 
 
-def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, rules=PR, bins=BINS):
+def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, tap=0.4, rules=PR, bins=BINS):
     """{bin: [points, right, sum of the stated chance]}"""
     rng, out = random.Random(seed), {b: [0, 0, 0.0] for b in bins}
     for _ in range(n):
-        win, cs, end = random_point(rng, 0.37, again)
+        win, cs, end = random_point(rng, tap, again)
         p = bare(with_errors(rng, cs, *rates), link_p=1.0 - rates[0], miss_rate=1.0)
         p.pop('played_on')
         if say:
@@ -574,32 +576,33 @@ def too_sure(n, right, tot):
 
 
 def soft_settings():
-    """Every setting of the soft-call test: (rates, eps, t_stop known, statements, chance of a second knock after a first).
-    37% of the points have a knock of the dead ball (7 of 19 on the development film); 0.3 of these makes 11% of all."""
-    return [(rates, eps, stop, say, again) for rates in RATES for eps in (None, 0.005) for stop in (False, True) for say in (False, True) for again in (0.0, 0.3)]
+    """Every setting of the soft-call test: (rates, eps, t_stop known, statements, share of points with a knock of the dead ball
+    after the end, chance of a second knock after a first)."""
+    return [(rates, eps, stop, say, tap, again) for rates in RATES for eps in (None, 0.005) for stop in (False, True) for say in (False, True)
+            for tap, again in ((0.0, 0.0), (0.2, 0.0), (0.2, 0.3), (0.4, 0.0), (0.4, 0.3))]
 
 
 def _soft(job):
-    rates, eps, stop, say, again, n, seed = job
-    return calibration(rates, eps, stop, n, seed, again, say)
+    rates, eps, stop, say, tap, again, n, seed = job
+    return calibration(rates, eps, stop, n, seed, again, say, tap)
 
 
 def test_soft_calls():
     """No group of calls, from 0.5 to 1.0, is right less often than it says, for a finder that is honest about its errors.
     The rules may say too little (what they leave open counts as a coin, and many a missed contact does not change the
     winner). For the calls at about 0.9 that has a bound too, which pins it."""
-    print('  dropped/invented/swapped  eps    t_stop statements second knock | stated, right, count from 0.5 to 1.0')
+    print('  dropped/invented/swapped  eps    t_stop statements knock second knock | stated, right, count from 0.5 to 1.0')
     # half of the settings, in which each pair of values meets
-    jobs = [(*x, 700, 5100 + i) for i, x in enumerate(soft_settings()) if (x[2] + x[3] + (x[4] > 0.0) + (x[1] is None)) % 2 == 0]
+    jobs = [(*x, 700, 5100 + i) for i, x in enumerate(soft_settings()) if (x[2] + x[3] + (x[5] > 0.0) + (x[1] is None)) % 2 == 0]
     with concurrent.futures.ProcessPoolExecutor(4) as pool:
         results = list(pool.map(_soft, jobs))
-    for (rates, eps, stop, say, again, _, _), c in zip(jobs, results):
-        print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {again} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))
+    for (rates, eps, stop, say, tap, again, _, _), c in zip(jobs, results):
+        print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {tap} {again} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))
         for b, (n, right, tot) in c.items():
             if n >= 30:
-                check(too_sure(n, right, tot) <= 2.5, f'{rates} eps {eps} t_stop {stop} statements {say} second knock {again}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
+                check(too_sure(n, right, tot) <= 2.5, f'{rates} eps {eps} t_stop {stop} statements {say} knock {tap} second knock {again}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
         n, right, tot = [sum(v) for v in zip(c[(0.8, 0.9)], c[(0.9, 0.95)])]
-        check(n >= 50 and right / n <= tot / n + 0.13 + 2 * math.sqrt(0.09 / n), f'{rates} eps {eps} t_stop {stop}: at about 0.9 it says too little by more than it did: {n} {right / n:.3f} {tot / n:.3f}')
+        check(n >= 50 and right / n <= tot / n + 0.13 + 2 * math.sqrt(0.09 / n), f'{rates} eps {eps} t_stop {stop} knock {tap}: at about 0.9 it says too little by more than it did: {n} {right / n:.3f} {tot / n:.3f}')
 
 
 def main_table():

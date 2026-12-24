@@ -76,8 +76,9 @@ answered by the other team on 2 of 18 points. So `k` is at most the second hit b
   team, from the right side of the net. On that weight the call starts from "the ball is live, team X hit it at `k`". On the
   rest the whole list counts, with nothing forgotten.
 - **An end, a let or a serve fault that was seen before `k` stays in the sum.** Play that went on makes it less probable
-  against the live part of the list, by the factor `eps`. What the list leaves unknown before `k` helps neither. `eps` 0
-  with an end that was seen is a contradiction: the call is not `sure`, and `missing` says so.
+  against the live part of the list, by the factor `eps`. What the list leaves unknown before `k` helps neither, however
+  much that is: a long gap before the end that was seen does not remove it. When nothing before `k` can be read, nothing is
+  forgotten. `eps` 0 with an end that was seen is a contradiction: the call is not `sure`, and `missing` says so.
 - **The serve is never forgotten** near the start: with a marked serve, `k` is at least the third turn after it, so the
   serve number, the box, a let and a fault stay. In a list with no marked serve, the two hits before `k` must be answered.
 
@@ -112,25 +113,42 @@ second witness for the last hit, which the input has no key for. The doubts are:
 | a ball that comes back over the net off the glass (a missing hit of the other team looks the same) | never |
 | a ball that comes down outside the court on the side of the hitter after 0.9 s | never |
 | a ball that touched the net, with the first bounce on one side and the later ones on the other (it may have spun back, rules 14.1e and 14.1g) | never |
+| a ball that touched the tape, with the first bounce within its own stated error of the net | the net contact is too low for the ball to cross |
+| one bounce after the last hit and then nothing: the last hit is a winner, or the knock of a ball that was dead before it | `played_on` or `t_stop` is given |
 
 `untouched_p` is as good as the finder that states it. If it is false, the call is wrong: the same contacts are a right list
 of another point, and no rule can see the difference.
 
-Three more rules on the ball. After a contact with the net, the clearest of the bounces that follow within 1.2 s of each
-other says on which side the ball fell, as far as the net contact is real and the first bounce leans to the same side. A
+Three more rules on the ball. After a contact with the net that is too low for the ball to cross, the clearest of the
+bounces that follow within 1.2 s of each other can prove that it fell on the side of the hitter, as far as the net contact is
+real and the first bounce does not lean to the other side. After a contact at the tape only the first bounce counts. A
 serve that touches the net too low to cross it is a fault, also when the list then shows a hit by the receiver. And a ball
 that leaves the court with no bounce in the other half loses the point for the hitter, on whichever side it comes down
 (rules 13.1g and 13.1l).
 
 **The soft calls say too little, not too much.** On made-up points with known error rates, no group of calls from 0.5 to 1.0
-is right less often than it says (`test_point_attacks.py`). Many say too little: what the rules leave open counts as a coin,
-and many a missed contact does not change the winner. `p_win` goes to `decode.py` as it is.
+is right less often than it says (`test_point_attacks.py`), also when 20% or 40% of the points have a knock of the dead ball
+after the end. Many say too little: what the rules leave open counts as a coin, and many a missed contact does not change
+the winner. `p_win` goes to `decode.py` as it is.
 
 It returns `ended`, `p_ended`, `reason` (`net`, `out`, `own_floor`, `glass_or_fence_before_floor`, `two_bounces`,
 `not_returned`, `body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-proven
 probability >= 0.99), `evidence`, `missing`, and `decode_obs` (ready for `decode.decode()`). Live `unseen` gaps pull
 probabilities toward 0.5, weak evidence nudges only what the ball leaves open (never overturning a ball call or making
 one sure, and partner racket taps move nothing), and `change_of_ends` / `new_server` move `p_ended` only.
+
+### Known limits
+
+- Four places choose with a cut-off at 0.5: which contacts are looked at as hits (`_hits`), who hit (`_hitter`), the two
+  answers before `k` in a list with no marked serve, and whether the ball can live between `k` and `k+2`
+  (`_forget_start`). More certain input never lowers a call there, but a call can jump at 0.5.
+- When one wrong contact would turn the outcome into a let or a first-serve fault, the 3% goes to "unknown" and not to
+  that outcome.
+- A `t_stop` that is too early, just before one slow return (over 3.5 s after the hit), is not contradicted by the list.
+- The serve of the next point, when it is in the list and not marked as a serve, can count as an answer.
+- A racket contact so late after `serve_t` that a serve and its return fit before it can be the serve or the third hit.
+  `from_finder.py` takes it for the serve when its place fits and no hit lies before it, with a gap before it, so the call is open.
+- A knock of the dead ball that bounces twice, after an end that was not seen, looks the same as a winner.
 
 Note: the 19 lists in `owner_verdict_cases.json` were typed by hand from the owner's words and do not test the film.
 
