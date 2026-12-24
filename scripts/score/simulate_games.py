@@ -317,6 +317,7 @@ def last_cells():
             for q in {'last': (0.99, 1.0, 0.97, 0.95, 0.90), 'asked': (0.99, 1.0, 0.95), 'seen': (0.99,)}[on]:
                 for w in (0.59, None) if on == 'last' else (0.59,):
                     c.append((f'{on}, rest {r}', f'{on} {q}, others {w or "none"}, rest {r}', dict(ch, win=q, win_on=on, weak=w)))
+    for r, ch in rests: c.append((f'last, rest {r}', f'last 0.995, others 0.59, rest {r}', dict(ch, win=0.995, win_on='last', weak=0.59)))
     for on in ('last2', 'last+long', 'last+last game of the set'):
         for r, ch in rests: c.append(('a little more', f'{on} 0.99, others 0.59, rest {r}', dict(ch, win=0.99, win_on=on, weak=0.59)))
     for n, ch in (('no server', dict(server=None)), ('server 0.7', dict(server=('player', 0.7))), ('server 0.95', dict(server=('player', 0.95))),

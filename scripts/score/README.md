@@ -26,7 +26,9 @@ end; it needs no server), `ends_changed` (the chance that the teams changed ends
 change that is seen without knowing which team is which; it makes the run about 1.5 times as long), `win` (the chance that
 team A won), `call` (a heard score, server first: `30-15`, `AD-40`, `3-2` in a tie-break), `pause`, `real`. The rule at
 40-40 is `adv`, `golden` or `star` (the names of `scripts/highlights/score_engine.py`), or `None` to choose from the
-evidence. A chance of 0.5 says nothing. Do not give the same observation in two keys: the decoder counts it twice.
+evidence. `win_measured: True` says that this `win` comes from a reader that was measured on labelled points: the doubt that the
+match gives to the other winner evidence (the ball votes) does not touch it. Give it only with a chance that was really
+measured, because the decoder believes it. A chance of 0.5 says nothing. Do not give the same observation in two keys: the decoder counts it twice.
 
 `final` is `None` (the film alone) or 1 to 5 typed sets, of which the last may be unfinished. From the film alone the film
 is a row of up to 5 sets that may stop at any point.
@@ -39,8 +41,12 @@ is a row of up to 5 sets that may stop at any point.
 - `gate.pass` is the gate of the point score. It did not change.
 
 What the evidence must be, and how safe `games_sure` is, stands in `handoff/analysis/game-score-reader/report.md` on the Mac.
-In short: a new server or a change of ends shows that a game ended, and never who won it. The game score needs the
-winners of nearly all points.
+In short: a new server or a change of ends shows that a game ended, and never who won it. The team that wins the last point of
+a game wins the game, so the game score needs the winner of the last point of each game (about 25 points of a match).
+`simulate_games.py run out.json set=last` measures how good that reader must be.
+
+- From the film alone, a change of ends that players skip has the pause of an ordinary new game (`pause_skip`). On the film of
+  18 November each pause with a change of ends was 52 to 100 seconds, and 18 of the 19 others were 14 to 23 seconds.
 
 ### Known limits of the decoder
 
