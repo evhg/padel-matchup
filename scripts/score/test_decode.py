@@ -432,7 +432,28 @@ check(not strict['gate']['games_pass'] and not any(p['games_sure'] for p in stri
 lets = D.decode(evidence(truth, q=0.9, false_before={15}), None, 'golden')
 check(D.decode([], None)['points'] == [] and D.decode([], None)['games'] == [], 'an empty film')
 
-# 21. a typed score of 2 or 3 finished sets with one habit of 0.02 gives the numbers of the decoder of 23 December 2026
+# 21. servers out of turn: after game 5 team A turns its order for the rest of the set, as on a real film. With a hard order
+#     the decoder was sure of a wrong score there.
+tro, _ = friends(games('ABBABBABB'), n_sets=1)
+oo = evidence(tro, q=0.9)
+for o, tp in zip(oo, tro):
+    if tp['state'][1] + tp['state'][2] >= 5 and tp['steam'] == 0: o['server'] = [o['server'][1], o['server'][0]] + o['server'][2:]
+ro = D.decode(oo, None, 'golden')
+check(scores(ro) == [tp['state'] for tp in tro], 'servers out of turn do not move the score')
+hard = D.decode(oo, None, 'golden', dict(p_order=0.0))
+check(ro['log_evidence'] > hard['log_evidence'] + 2, 'a turn of the servers explains the match better')
+
+# 22. an over-confident reader of the winner: the match itself lowers the trust, and p_games with it
+rng = np.random.default_rng(5); trt, _ = friends([int(x) for x in rng.integers(0, 2, 150)], n_sets=3)
+lies = evidence(trt, q=0.97)
+for o in lies: o['win'] = o['win'] if rng.random() < 0.62 else 1 - o['win']          # says 0.97, is right 0.62
+trust, plain = D.decode(lies, None, 'golden'), D.decode(lies, None, 'golden', dict(calibrate=False))
+check(trust['temper'] < 0.6 and plain['temper'] == 1.0, f'the trust from the evidence: {trust["temper"]}')
+wrong = lambda r: sum(p['games_sure'] and p['state'][:3] != tp['state'][:3] for p, tp in zip(r['points'], trt))
+check(wrong(trust) == 0 and wrong(plain) > 0, f'sure and wrong: {wrong(trust)}, and {wrong(plain)} with full trust')
+check(D.decode(obu, '6-3 6-4', 'golden')['temper'] == 1.0, 'with a typed score the trust stays 1')
+
+# 23. a typed score of 2 or 3 finished sets with one habit of 0.02 gives the numbers of the decoder of 23 December 2026
 rng = np.random.default_rng(21); truth, final = S.play(rng, 'golden')
 old_obs, _ = S.observe(rng, truth, dict(S.BASE, win=0.8))
 res = D.decode(old_obs, final, None, dict(p_end_skip=0.02))
@@ -441,7 +462,7 @@ for got, want in ((res['log_evidence'], OLD[0]), (res['expected_right'], OLD[1])
                   (sum(p['p_games'] for p in res['points']), OLD[3])):
     check(abs(got - want) < 1e-9 * max(1, abs(want)), f'the same as before: {got} and {want}')
 
-# 22. speed: a 200-point match in a few seconds
+# 24. speed: a 200-point match in a few seconds
 rng = np.random.default_rng(11)
 truth, final = S.play(rng, 'adv')
 while len(truth) < 200: truth, final = S.play(rng, 'adv')

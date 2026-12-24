@@ -9,24 +9,46 @@ No film, no network, numpy only.
 
 ```bash
 ~/kicksmash/venv/bin/python scripts/score/test_decode.py                 # the tests (plain Python)
-~/kicksmash/venv/bin/python scripts/score/decode.py points.json "6-3 4-6 7-6" golden
-~/kicksmash/venv/bin/python scripts/score/simulate.py quick              # 60 matches a cell, ~2 minutes
+~/kicksmash/venv/bin/python scripts/score/decode.py points.json          # the film alone: the main way
+~/kicksmash/venv/bin/python scripts/score/decode.py points.json "6-3 4-5" golden   # with a typed score, an option
+~/kicksmash/venv/bin/python scripts/score/simulate_games.py run out.json # the game score from the film alone (goes on where it stopped)
+~/kicksmash/venv/bin/python scripts/score/simulate_games.py table out.json
+~/kicksmash/venv/bin/python scripts/score/simulate.py quick              # the point score: 60 matches a cell, ~2 minutes
 ~/kicksmash/venv/bin/python scripts/score/simulate.py 2000 workers=15    # the full tables (2000/cell core, 1000/cell ablations)
 ```
 
+`slow_reference.py` is a slow second version of the same model, written in another way. Only the tests use it.
+
 The input of `decode.decode(points, final, variant)` is one dict for each detected point. Every key is optional:
 `start`, `end`, `server` (four chances: A1 A2 B1 B2) or `server_team`, `side` (the chance of a serve from the
-right), `near` (the chance that the server is at the near end), `win` (the chance that team A won), `call` (a heard
-score, server first: `30-15`, `AD-40`, `3-2` in a tie-break), `pause`, `real`. The rule at 40-40 is `adv`,
-`golden` or `star` (the names of `scripts/highlights/score_engine.py`), or `None` to choose from the evidence.
+right), `near` (the chance that the **server** is at the near end), `near_team` (the chance that **team A** is at the near
+end; it needs no server), `ends_changed` (the chance that the teams changed ends since the last detected point, for a
+change that is seen without knowing which team is which; it makes the run about 1.5 times as long), `win` (the chance that
+team A won), `call` (a heard score, server first: `30-15`, `AD-40`, `3-2` in a tie-break), `pause`, `real`. The rule at
+40-40 is `adv`, `golden` or `star` (the names of `scripts/highlights/score_engine.py`), or `None` to choose from the
+evidence. A chance of 0.5 says nothing. Do not give the same observation in two keys: the decoder counts it twice.
 
-The output gives, for each point, the score before it, its winner, false points, missed points, and `p_right`
-(the chance that its winner and its score are both right). The match gate passes when the expected share of right
-points is 0.99 or more and the typed final score agrees with the evidence. When the gate fails, the app shows only
-the set scores.
+`final` is `None` (the film alone) or 1 to 5 typed sets, of which the last may be unfinished. From the film alone the film
+is a row of up to 5 sets that may stop at any point.
 
-The model is described at the top of `decode.py`; what the simulation assumes is at the top of `simulate.py` and in
-the report.
+### The game score and its gate
+
+- `p_games` of a point is the chance that its set and games score is right. `games_sure` is true from 0.99.
+- `games` lists the games of the decoded sequence, with the chance that the winner is right and that the borders are.
+- `games_expected` is the mean `p_games`. `gate.games_pass` is true from 0.99.
+- `gate.pass` is the gate of the point score. It did not change.
+
+What the evidence must be, and how safe `games_sure` is, stands in `handoff/analysis/game-score-reader/report.md` on the Mac.
+In short: a new server or a change of ends shows that a game ended, and never who won it. The game score needs the
+winners of nearly all points.
+
+### Known limits of the decoder
+
+- A "super tie-break" to 10 points in place of a third set is not in the model. The decoder reads it as an ordinary set.
+- A set always has a tie-break at 6-6. Players who stop a set at another score (5-5, or a set to 4) do not fit.
+- The errors of a reader are taken as independent from point to point. A reader that is wrong in long runs, or that favours
+  one team, is worse than its numbers say.
+- `p_games` counts a detected point that is false as "not right". At a false point no score is shown.
 
 ## Point-end rules (`point_rules.py`)
 

@@ -4,7 +4,7 @@ usage: simulate_games.py run <out.json> [before] [n=300] [workers=2] [seconds=54
        simulate_games.py table <out.json> [<after.json>]        (prints Markdown; with two files: before and after)
 
 `before`: for the decoder of 23 December (it has no `near_team`, so it gets `near`, and it is told the habit in two more cells).
-A run saves each finished cell and goes on where it stopped, so it can be made in parts (`seconds`).
+A run saves its matches (<out.json>.part) and each finished cell, and goes on where it stopped, so it can be made in parts (`seconds`).
 
 It differs from simulate.py in four ways:
   - one base cell and one change at a time, then a few combined profiles (no grid);
@@ -198,6 +198,7 @@ def cells(before=False):
     c.append(('serve side', 'no side', dict(side=None)))
     for on, q in ((0.5, 0.99), (1.0, 0.9), (1.0, 0.99)): c.append(('serve side', f'side {q} on {on:.0%}', dict(side=q, side_on=on)))
     c.append(('near end', 'near end not read', dict(near=None))); c.append(('near end', 'near end 0.99', dict(near=0.99)))
+    if not before: c.append(('near end', 'near end not read, a change of ends is seen 0.95', dict(near=None, changed=0.95)))
     for r in (0.0, 0.08): c.append(('missed and false', f'missed {r:.0%}', dict(miss=r)))
     for r in (0.0, 0.08): c.append(('missed and false', f'false {r:.0%}', dict(false=r)))
     for r in (0.0, 0.08): c.append(('missed and false', f'missed and false {r:.0%}', dict(miss=r, false=r)))
@@ -209,6 +210,9 @@ def cells(before=False):
     for q in (None, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99):
         c.append(('all other evidence near perfect', f'rest near perfect, winner {q or "none"}', dict(good, win=q)))
     for q in (0.8, 0.9, 0.97): c.append(('all other evidence near perfect', f'rest near perfect, winner {q} on half', dict(good, win=q, win_on='half')))
+    for q in (0.99, 1.0): c.append(('winner, all points', f'winner {q}, rest as the base', dict(win=q)))
+    c.append(('winner, all points', 'winner 0.99, rest as "good"', dict(PROFILES[2][2], win=0.99)))
+    c.append(('winner, all points', 'winner 1.0 on half, rest near perfect', dict(good, win=1.0, win_on='half')))
     c += PROFILES
     c.append(('friends', 'friends: base', dict(world='friends')))
     c.append(('friends', 'friends: likely soon', dict(PROFILES[1][2], world='friends')))
@@ -271,17 +275,21 @@ def run(out, n=300, workers=2, seconds=540, dec=None, which='sweep', only=None, 
     todo = cells(before) if which != 'safety' else safety_cells()
     if which == 'all': todo += safety_cells()
     todo = [c for c in todo if (not only or any(x in c[1] or x in c[0] for x in only.split(';'))) and c[1] not in done]
-    t0 = time.time(); last = 0.0
+    t0 = time.time(); part_file = out + '.part'; step = 20 * workers; left = len(todo)
     with Pool(workers) as pool:
         for g, name, ch in todo:
-            if time.time() - t0 + last > seconds: break
-            t1 = time.time(); C = dict(BASE, **ch); C['P'] = dict(C['P'], **json.loads(params or '{}'))
-            s = summary(pool.map(run_match, [(k, C, dec, near_key) for k in range(n)], chunksize=max(1, n // (8 * workers))))
+            C = dict(BASE, **ch); C['P'] = dict(C['P'], **json.loads(params or '{}')); tag = [name, n, repr(C), dec]
+            part = json.load(open(part_file)) if os.path.exists(part_file) else {}
+            ms = part['rows'] if part.get('tag') == tag else []
+            while len(ms) < n and time.time() - t0 < seconds:
+                ms += json.loads(json.dumps(pool.map(run_match, [(k, C, dec, near_key) for k in range(len(ms), min(n, len(ms) + step))], chunksize=5)))
+                json.dump(dict(tag=tag, rows=ms), open(part_file, 'w'))
+            if len(ms) < n: print(f'{name}: {len(ms)} of {n} matches'); break
+            s = summary(ms); left -= 1
             done[name] = dict(s, group=g, cell={k: v for k, v in ch.items()}); json.dump(done, open(out, 'w'), indent=0)
-            last = time.time() - t1; todo = todo[1:]
             print(f'{name:58s} right {pct(s["right"])} mean p {pct(s["mean_pg"])} sure {pct(s["sure"])}/{pct(s["sure_right"], 2)} '
-                  f'winners {pct(s["winners"])} sets {pct(s["sets"])} {s["secs"]:.2f}s [{last:.0f}s]', flush=True)
-    print('left:', len(todo))
+                  f'winners {pct(s["winners"])} sets {pct(s["sets"])} {s["secs"]:.2f}s', flush=True)
+    print('left:', left)
 
 
 def pct(x, d=1): return '-' if x is None else f'{100 * x:.{d}f}'
@@ -289,6 +297,7 @@ def pct(x, d=1): return '-' if x is None else f'{100 * x:.{d}f}'
 
 def table(a, b=None):
     A = json.load(open(a)); B = json.load(open(b)) if b else None
+    glist = [(n, s) for n, s in A.items() if 'gw' in s and s['gb'][1] > 0]
     names = list(A) + [n for n in (B or {}) if n not in A]; group = None; L = []
     for n in names:
         s = A.get(n); t = (B or {}).get(n); g = (s or t)['group']
@@ -302,6 +311,9 @@ def table(a, b=None):
         else:
             f = lambda k: f'{pct(s[k]) if s else "-"} → {pct(t[k]) if t else "-"}'
             L.append(f'| {n} | {f("right")} | {f("mean_pg")} | {f("sure")} | {sr(s)} → {sr(t)} | {f("winners")} | {f("sets")} |')
+    if glist and B is None:
+        L += ['', '### The list of games: is each stated chance true?', '', '| cell | games | winner: mean p_winner / right | of p_winner >= 0.99: right | borders: mean p_borders / right | of p_borders >= 0.99: right |', '|---|---|---|---|---|---|']
+        L += [f'| {n} | {s["gw"][0]} | {pct(s["gw"][1])} / {pct(s["gw"][2])} | {pct(s["gw"][4], 2)} of {s["gw"][3]} | {pct(s["gb"][1])} / {pct(s["gb"][2])} | {pct(s["gb"][4], 2)} of {s["gb"][3]} |' for n, s in glist]
     print('\n'.join(L))
 
 

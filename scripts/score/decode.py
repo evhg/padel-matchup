@@ -3,6 +3,8 @@
 usage: decode.py <points.json> [final, e.g. "6-3 4-6 7-6"] [adv|golden|star]      (prints the decoded score)
        or import it: decode.decode(points, final=None, variant=None)
 
+The film alone (final=None) is the main way to use it. A typed final score is an option, and nothing needs it.
+
 The rules are an error-correcting code. Who serves, from which side, from which end of the court, when the server
 changes and when the ends change: each of these follows from the score alone. A point list that breaks them is not
 a possible match. This file finds the most probable match that the evidence allows.
@@ -10,44 +12,60 @@ a possible match. This file finds the most probable match that the evidence allo
 The model (a hidden Markov model; one step for each detected point):
   - The hidden state before a point is the score (set, games, points of the game or the tie-break) and the
     configuration of the set: the team that serves first, the first server of each team, and the team at the near
-    end at the start of the set (16 configurations). The configuration is fixed inside a set except that players may
-    skip a change of ends or take it late at any game or 6-point tie-break boundary (probability `p_end_skip`), so
-    the change of ends is treated as evidence rather than a hard rule. At a new set the team that serves first
-    follows on from the last set with probability `pcont`, the order inside each team is free, and ends follow the
-    rule with probability `1 - p_end_skip`.
+    end at the start of the set (16 configurations). At a new set the team that serves first follows on from the last
+    set with probability `pcont`, and the order inside each team is free.
+  - Players break two rules, so these two are evidence and not hard rules. (1) They skip a change of ends that is due
+    with chance `p_end_skip`: a habit of the match, one of three values, weighed by the evidence. They change where none
+    is due with chance `p_end_late`. So a change that is seen is strong evidence that an odd game ended, and a change that
+    is not seen proves almost nothing. (2) A team turns the order of its two servers with chance `p_order` at the end of a
+    game (from the film alone only).
   - Before each detected point, 0, 1 or 2 real points may be missing (probability `pm` each). A detected point is
     false (a warm-up feed, a let, a second serve taken for a new point) with probability `pf`; a false point does
     not change the score.
   - From the state follow: the server (player and team), the serve side (right on the first point of a game, then
-    each point the other side; in a tie-break the same by the count of its points), the end of the court of the
-    server, the score call (the server's score first), and the kind of pause before the point (a new game, a change
+    each point the other side; in a tie-break the same by the count of its points), the team at the near end and the end
+    of the server, the score call (the server's score first), and the kind of pause before the point (a new game, a change
     of ends, a new set).
-  - The winner evidence p (the chance that team A won) is taken as calibrated: it multiplies A by 2p and B by 2(1-p).
+  - The winner evidence p (the chance that team A won) multiplies A by 2p and B by 2(1-p). With a typed score it is taken
+    as calibrated. From the film alone the reader may be over-confident: the log odds are also tried times 0.6, 0.35 and
+    0.15, and the evidence of the match weighs the four (`calibrate`).
     The team that serves wins a point with probability `ps` before any evidence.
 
 Rules of 40-40 ('adv', 'golden', 'star', the names of scripts/highlights/score_engine.py): two clear points, one
 deciding point, or advantage two times and a deciding point at the third deuce. A set is first to 6 games, two
-clear; at 6-6 a tie-break to 7 points, two clear. A match has 2 or 3 sets (a third set after 2-0 is allowed).
+clear; at 6-6 a tie-break to 7 points, two clear.
+
+The number of sets. From the film alone a film is a row of sets, up to `max_sets` (5), and it may stop at any point: no
+rule says that the match is over at two sets, because friends play on. A typed score has 1 to 5 sets, and its last set may
+be unfinished ("6-3 4-5"). A typed score of 1 to 3 finished sets keeps the old reading beside it (2 or 3 sets).
 
 Output (decode()):
   - the most probable full sequence (Viterbi): for each detected point, false or real, the score before it, its set
     and game, its winner, and the real points that the film missed before it, with their winners;
-  - for each point `p_right`: the posterior chance (forward-backward) that its winner AND its score are right. With a
-    final score it is the mix of the two readings, with and without the final score, weighed by `anchor_agrees`;
-  - `p_games`: the chance that the set and games score of the point are right (the points of the game aside);
+  - for each point `p_games`, the chance that its set and games score is right (the points of the game aside), and
+    `games_sure`, true when that is at least `gate_games_point` (0.99) and the point is not called false;
+  - `games`: for each game of the sequence `set`, `game` (its number), `before` (the games before it), `first` and `last`
+    (its first and last detected real point), `winner` (None when the film stops inside it), `p_winner` (the chance that
+    this game was played at this score AND that this team won it) and `p_borders` (the chance that `first` and `last` are
+    its true first and last detected points, at this score);
+  - `games_expected`, the mean p_games, and `gate.games_pass`, true when that is at least `gate_games_share` (0.99);
+  - for each point `p_right`: the posterior chance (forward-backward) that its winner AND its score are right;
   - `expected_right`: the mean p_right, the expected share of points with the right winner and score;
   - `match_p`: the chance that every label of the sequence is right (strict: one wrong point of 200 fails it);
-  - the match gate: `gate.pass` when expected_right is at least `gate_share` (0.99) and the final score and the
-    evidence agree. The app shows the running score when the gate passes, and only the set scores when it fails.
-The final set scores from the app are an anchor: the decoder takes only matches that end at that score, or a film
-that stops at a state from which that score is still reachable. It also measures, by a Bayes factor against the
-prior, whether the evidence agrees with that score (`anchor_agrees`). When it does not (below 0.5), the decoder
-does not force a fit: it returns the free decode and a failed gate, and each p_right is the smaller of the two
-readings (with the final score, and without it), as either of the two can be the wrong one.
-A film is taken to run to the end of the match with chance `film_full` (0.8); else it stops at any point.
+  - `end_skip`: the habit of the best reading;
+  - the gate of the point score: `gate.pass` when expected_right is at least `gate_share` (0.99) and the final score (if
+    given) and the evidence agree.
+From the film alone every chance is the mean over all readings (rule at 40-40, trust in the winner evidence, habit),
+weighed by their evidence; the sequence comes from the best one.
+
+A typed final score is an anchor: the decoder takes only matches that end at that score, or a film that stops at a state
+from which that score is still reachable. It also measures, by a Bayes factor against the prior, whether the evidence
+agrees with that score (`anchor_agrees`). When it does not (below 0.5), the decoder does not force a fit: it returns the
+free decode and two failed gates, and each chance is the smaller of the two readings (with the final score, and without
+it), as either of the two can be the wrong one. Else each chance is the mix of the two, weighed by `anchor_agrees`.
 
 Speed: numpy over the score states and the 16 configurations, with states of no weight dropped (`prune`). A match of
-200 points takes about one second on a laptop with a final score and the rule at 40-40 unknown (less when known).
+200 points takes about 4 seconds on one core from the film alone, and about one second with a final score.
 """
 import copy, json, math, sys
 import numpy as np
@@ -1004,6 +1022,15 @@ def shares(x):
     return w / w.sum()
 
 
+KEEP = 6                             # so many forward passes stay in memory; the others are made again when they are needed
+
+
+def passes(obs, r):
+    """The stored forward pass of a run, made again when it was not kept."""
+    if r['alphas'] is None: r['lz'], r['alphas'], r['end'] = r['sp'].forward(obs, liks=r['liks'])
+    return r['alphas']
+
+
 def read(obs, final, modes, tempers, P, open_, track):
     """The forward pass for each rule at 40-40, each trust in the winner evidence and each habit. -> (list of dicts, the log
     of the evidence of every combination). With many combinations it changes one thing at a time from a middle one, adds the
@@ -1016,7 +1043,9 @@ def read(obs, final, modes, tempers, P, open_, track):
             sp = get_space(m, final, dict(P, temper=t, p_end_skip=h), open_, track)
             if m not in liks: liks[m] = [sp.lik(o) for o in obs]
             lk = [x[:5] + (winner_weights(o, t),) for x, o in zip(liks[m], obs)]
-            z, alphas, end = sp.forward(obs, liks=lk)
+            keep = sum(r['alphas'] is not None for r in runs.values()) < KEEP
+            z, alphas, end = sp.forward(obs, liks=lk, store=keep)
+            if not keep: alphas = None
             runs[(m, t, h)] = dict(mode=m, temper=t, habit=h, sp=sp, liks=lk, lz=z, alphas=alphas, end=end)
         return runs[(m, t, h)]['lz']
     every = [(m, t, h) for m in modes for t in tempers for h in habits]; est = {}
@@ -1037,7 +1066,7 @@ def confidence(obs, runs, steps_t, games, borders=True):
     N = len(obs); w = shares([r['lz'] for r in runs]); w[w < 1e-3] = 0.0; w = w / w.sum(); heavy = w >= min(0.05, w.max())
     conf, mp, gp = np.zeros((N, 5)), 0.0, np.zeros((len(games), 2))
     for k, (r, wt) in enumerate(zip(runs, w)):
-        if wt == 0.0 or not math.isfinite(r['lz']) or len(r['alphas']) != N: continue
+        if wt == 0.0 or not math.isfinite(r['lz']) or len(passes(obs, r)) != N: continue
         sp, steps, d = r['sp'], r['sp'].rows_of(steps_t), {}
         conf += wt * np.array(sp.posteriors(obs, r['alphas'], steps, r['liks'], d)).reshape(N, 5)
         lp = sp.path_logp(obs, steps, r['liks'])
@@ -1047,6 +1076,7 @@ def confidence(obs, runs, steps_t, games, borders=True):
             if gid is None: continue
             if g['winner'] is not None: gp[i, 0] += wt * min(1.0, d['won'][gid, g['winner']])
             if borders and g['first'] is not None and heavy[k]: gp[i, 1] += wt / w[heavy].sum() * sp.borders(r['alphas'], r['end'], d['beta'], r['liks'], gid, g['first'], g['last'])
+        r['alphas'] = None                                 # used: free the memory
     return conf, mp, gp
 
 
@@ -1093,6 +1123,7 @@ def decode(points, final=None, variant=None, params=None):
     modes = [variant] if variant else ['adv', 'golden']
     calibrate = not final if P['calibrate'] is None else P['calibrate']
     tempers = [1.0, 0.6, 0.35] + ([] if final else [0.15]) if calibrate else [P['temper']]
+    if not any(o.get('win') is not None for o in obs): tempers = tempers[:1]      # nothing to trust or to doubt
     runs, est = read(obs, final, modes, tempers, P, open_, track)
     lzs = {}
     for (m, t, _), z in est.items(): lzs.setdefault((m, t), []).append(z)
@@ -1135,7 +1166,7 @@ def decode(points, final=None, variant=None, params=None):
         use = [r for r in runs if r['mode'] == mode]
         readings = [(runs, lz, 1.0)]
     best = max(use, key=lambda r: r['lz'])
-    steps_t = best['sp'].tuples_of(best['sp'].viterbi(obs, best['liks'], best['alphas']))
+    steps_t = best['sp'].tuples_of(best['sp'].viterbi(obs, best['liks'], passes(obs, best)))
     games = games_of(steps_t)
     res['end_skip'] = best['habit']
 
@@ -1194,5 +1225,9 @@ if __name__ == '__main__':
         if p['false']: print(f"{p['i']:4d}  false point                     p={p['p_right']:.3f}"); continue
         for m in p['missing_before']: print(f"      missed point at set {m['score'].get('set')} {m['score'].get('games')} {m['score'].get('points')}, won by {m['winner']}")
         print(f"{p['i']:4d}  set {s['set']} games {s['games'][0]}-{s['games'][1]} points {s['points']:>6s}  won by {p['winner']}  p={p['p_right']:.3f}{'  sure' if p['sure'] else ''}")
+    for g in r['games']:
+        print(f"set {g['set']} game {g['game']} at {g['before'][0]}-{g['before'][1]}: points {g['first']} to {g['last']}, " + ('goes on when the film stops' if g['winner'] is None
+              else f"won by {g['winner']} p={g['p_winner']:.3f}") + ('' if g['p_borders'] is None else f", borders p={g['p_borders']:.3f}"))
+    print(f"game score: expected share right {r['games_expected']:.3f}, sure at {sum(p['games_sure'] for p in r['points'])} of {len(r['points'])} points, gate {'pass' if r['gate']['games_pass'] else 'fail'}")
     print(f"rule at 40-40: {r['variant']} {r['variant_p']}; match_p {r['match_p']:.3f}; gate {'pass' if r['gate']['pass'] else 'fail'}"
           + (f"; final score agrees {r['anchor_agrees']:.3f}" if 'anchor_agrees' in r else ''))
