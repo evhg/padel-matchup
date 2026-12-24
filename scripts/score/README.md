@@ -64,53 +64,67 @@ What the caller (the ball finder) must give before a call can be `sure`; an inde
 ### A long rally: what may be forgotten, and at what price (`eps`)
 
 Every contact with a doubt and every stretch with a `link_p` under 1 takes something from the call, so a long rally used
-to destroy it. The rules now drop the doubt from before hit `k` when hit `k` was **answered**: hit `k+1` is a racket hit by
-the other team, from the other side of the net, at most 3.5 s later, and what lies between the two lets the ball live. If
-the other team hits the ball back in play, the point had not ended before `k`.
+to destroy it. The rules drop the doubt from before hit `k` only when **two answers** follow it: hit `k+1` by the other
+team, and hit `k+2` by the first team again. Each answer comes across the net, at most 3.5 s after the hit that it answers,
+and what lies between lets the ball live. One answer is not enough: on the development film a hit of a dead ball was
+answered by the other team on 2 of 18 points. So `k` is at most the second hit before the last one.
 
-- The call then starts from "the ball is live, team X hit it at `k`". The chance of that is `(1 - eps)` times the chance
-  that `k` is a real hit by X. Hit `k+1` and all that follows count as before.
-- **`eps` has no default.** It is the chance that the point had in truth ended before `k` although the other team answered
-  (they played on after a fault that nobody called). Not given: nothing is forgotten and `missing` says so. No film has
-  proved a value: 0 in 32 rallies says only that it is under 9.2%. With `eps` of 0.01 or more no call that uses it is `sure`.
-- **The last hit is never the start.** Nobody answered it, so it may be the knock of a dead ball (7 of 19 points on the
-  development film have one, and speed and delay do not tell it from a live shot).
-- **The serve is never forgotten** while the last hit or the one before it is the serve or the return: the serve number,
-  the box, a let and a fault stay. In a list with no marked serve, two answered hits must come before `k`.
-- An end that was **seen** before `k` is not forgotten. Play that went on makes it less probable, by the factor `eps`.
+- **`eps` has no default.** It is the chance that the ball was already dead at hit `k` although `k+1` and `k+2` both
+  answered (they played on after a fault that nobody called). Not given: nothing is forgotten and `missing` says so. No
+  film has proved a value. With `eps` of 0.01 or more no call that uses it is `sure`.
+- **The forget has a weight, not a switch.** The weight is the chance that both answers are real: a racket, of the right
+  team, from the right side of the net. On that weight the call starts from "the ball is live, team X hit it at `k`". On the
+  rest the whole list counts, with nothing forgotten.
+- **An end, a let or a serve fault that was seen before `k` stays in the sum.** Play that went on makes it less probable
+  against the live part of the list, by the factor `eps`. What the list leaves unknown before `k` helps neither. `eps` 0
+  with an end that was seen is a contradiction: the call is not `sure`, and `missing` says so.
+- **The serve is never forgotten** near the start: with a marked serve, `k` is at least the third turn after it, so the
+  serve number, the box, a let and a fault stay. In a list with no marked serve, the two hits before `k` must be answered.
 
-### When play stopped (`t_stop`, `t_stop_s`)
+### When play had stopped (`t_stop`, `t_stop_s`)
 
-`t_stop` is the time when play stopped and `t_stop_s` its error (one standard deviation), from a detector that looks at all
-four players in the same way. It does not say who won. Contacts after it are not rally contacts; near it, each contact
-counts with its chance. It also stands for `played_on=False`. The error must hold the time that players need to
-react: a `t_stop` that is later than the knock of a dead ball, with a small error, turns that knock into a live hit.
+`t_stop` says "play had stopped by this time" and `t_stop_s` is its error (one standard deviation, over 0), from a detector
+that looks at all four players in the same way. It does not say who won. It works in one direction only:
+
+- Contacts after it are not rally contacts. Near it, each contact counts with its chance. After it, nobody played on.
+- It proves nothing about the contacts **before** it. They may be hits of a dead ball.
+- It is not believed against the list. When the contacts after it go on as a rally across the net, the call stays open.
+- With no `t_stop_s`, or one of 0 or less, it is not used, and `missing` says so (also on a `sure` call).
 
 ### What stays open by design
 
-One wrong contact must not make a confident wrong call, whatever `conf` the finder states for it. So where the winner turns
+One wrong contact must not make a confident wrong call, whatever `conf` the finder states for it. So where the outcome turns
 if one stated contact of the ending is wrong, 3% (`ONE_CONTACT_DOUBT`, a guess) stays on that, and the call is not `sure`.
-A contact with no stated doubt (typed by hand) is taken as a fact. `missing` names the reason. Open are:
+The outcome is the winner, a let, a first-serve fault, or "unknown", so this also guards a let and a fault. The 3% goes to
+the team that would win then, or to "unknown". A contact with no stated doubt (typed by hand) is taken as a fact. `missing`
+names the reason.
 
-| The call rests on | It can become sure when |
+**So today no list whose contacts all carry a stated doubt is ever `sure`**, at any `conf`: every ending rests on its last hit,
+and if that one hit is not real, nothing is known. What a finder gives are soft chances for `decode.py`. A `sure` call needs a
+second witness for the last hit, which the input has no key for. The doubts are:
+
+| The call rests on | This doubt goes when |
 |---|---|
-| a hit after one bounce that wins the point: a second bounce before it may be missing | `t_stop` says that play still went on |
+| a hit after one bounce that wins the point: a second bounce before it may be missing | never |
 | a last hit that wins the point: it may be a body and not a racket | `kind_probs` has the key `body` |
 | the flight after the last hit, except into the net or onto the hitter's own floor: a player may have touched the ball | a gap solver gives `untouched_p` on the next contact |
-| one racket, floor, glass, net or fence contact that turns the winner when it is not there or is of the kind next to it | never: a second contact must agree |
+| one racket, floor, glass, net, fence or body contact that turns the outcome when it is not there or is of the kind next to it | never: a second contact must agree |
 | a ball that comes back over the net off the glass (a missing hit of the other team looks the same) | never |
 | a ball that comes down outside the court on the side of the hitter after 0.9 s | never |
+| a ball that touched the net, with the first bounce on one side and the later ones on the other (it may have spun back, rules 14.1e and 14.1g) | never |
 
 `untouched_p` is as good as the finder that states it. If it is false, the call is wrong: the same contacts are a right list
 of another point, and no rule can see the difference.
 
-Two more rules on the ball. After a contact with the net, the clearest of the bounces that follow within 1.2 s of each
-other says on which side the ball fell. And a ball that leaves the court with no bounce in the other half loses the point
-for the hitter, on whichever side it comes down (rules 13.1g and 13.1l).
+Three more rules on the ball. After a contact with the net, the clearest of the bounces that follow within 1.2 s of each
+other says on which side the ball fell, as far as the net contact is real and the first bounce leans to the same side. A
+serve that touches the net too low to cross it is a fault, also when the list then shows a hit by the receiver. And a ball
+that leaves the court with no bounce in the other half loses the point for the hitter, on whichever side it comes down
+(rules 13.1g and 13.1l).
 
-**The soft calls say too little, not too much.** On lists with known error rates, calls stated at 0.90 were right in 90% to
-99% of the cases (`test_point_attacks.py`): what the rules leave open counts as a coin, and many a missed contact does not
-change the winner. `p_win` goes to `decode.py` as it is.
+**The soft calls say too little, not too much.** On made-up points with known error rates, no group of calls from 0.5 to 1.0
+is right less often than it says (`test_point_attacks.py`). Many say too little: what the rules leave open counts as a coin,
+and many a missed contact does not change the winner. `p_win` goes to `decode.py` as it is.
 
 It returns `ended`, `p_ended`, `reason` (`net`, `out`, `own_floor`, `glass_or_fence_before_floor`, `two_bounces`,
 `not_returned`, `body`, `serve_fault`, `let`, `unknown`), `p_win` for teams `A` and `B`, `sure` (ball-proven
@@ -122,7 +136,7 @@ Note: the 19 lists in `owner_verdict_cases.json` were typed by hand from the own
 
 ```bash
 ~/kicksmash/venv/bin/python scripts/score/test_point_rules.py            # rules, uncertainty, gaps, forgetting, t_stop, 20k property test, 19 cases
-~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py          # one wrong or missing contact in a list: no confident wrong call (about 2 minutes)
+~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py          # one wrong or missing contact in a list: no confident wrong call; soft calls (about 4 minutes)
 ~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py table    # the counts for each class of attack
 ~/kicksmash/venv/bin/python scripts/score/test_from_finder.py            # the adapter from_finder.py
 ```

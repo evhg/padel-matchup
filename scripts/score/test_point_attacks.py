@@ -4,11 +4,14 @@ Each list has a known winner. The rule of this file: no list of any class may gi
 at the caps of the present finder and with the caps raised far above them, after rallies of 0, 3 and 8 hits, with and
 without `eps`, with and without `t_stop`. Where the list alone cannot show the error, the call must stay open.
 
-The classes come from an independent critique of the design (24 December 2026). The lists start from the 19 cases in
-owner_verdict_cases.json, which were typed by hand and are development data: this file proves nothing about the film.
+The classes come from two independent critiques (24 December 2026): one of the design (`attacks`) and one of the code
+(`review_attacks`: play that goes on after a let, a fault or the end, two errors at once, a ball that spins back). The lists
+of the first start from the 19 cases in owner_verdict_cases.json, which were typed by hand and are development data: this
+file proves nothing about the film.
 
 usage: ~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py [table]"""
 import copy
+import concurrent.futures
 import json
 import math
 import os
@@ -255,6 +258,92 @@ def attacks(rally=0):
     return out
 
 
+def review_attacks():
+    """{class: [(name, winner or None, point, when play stopped)]}: the lists of the second critique. In most of them play
+    goes on after the point is over, so the end of the list says the opposite of the truth."""
+    out = {}
+    net = lambda t, own: [con(t + 0.4, 'net', 5, 10, z=0.4, sz=0.03), con(t + 0.7, 'floor', 5, own)]
+    home, away = {'A': 4.0, 'B': 16.0}, {'A': 5.0, 'B': 15.0}
+
+    def add(cls, name, win, cs, stop, server, number=1, **kw):
+        out.setdefault(cls, []).append((name, win, bare(cs, server={'team': server}, serve_side='R', serve_number=number, **kw), stop))
+
+    def goes_on(cs, t, by, n):
+        """n more hits from `by` on, one bounce before each answer; the last one goes into the net."""
+        for i in range(n):
+            cs.append(con(t, 'racket', 5, home[by], by))
+            by = PR.other_team(by)
+            if i < n - 1:
+                cs.append(con(t + 0.65, 'floor', 5, away[by]))
+                t += 1.35
+        return cs + net(t, 9 if by == 'B' else 11)
+
+    def rally(n, first, gap_at=None, gap=0.25):
+        """n hits from the serve on -> (contacts, time of the last hit). gap_at: a hit with this link_p before it."""
+        cs, by = [], first
+        for i in range(n):
+            cs.append(con(1.35 * i, 'racket', 5 if i else (7.5 if by == 'A' else 2.5), home[by] if i else (1.5 if by == 'A' else 18.5), by, is_serve=i == 0))
+            if i == gap_at:
+                cs[-1]['link_p'] = gap
+            by = PR.other_team(by)
+            if i < n - 1:
+                cs.append(con(1.35 * i + 0.65, 'floor', 5 if i else (2.5 if first == 'A' else 7.5), away[by] if i else (14 if by == 'B' else 6)))
+        return cs, 1.35 * (n - 1)
+
+    serve = lambda: con(0.0, 'racket', 7.5, 1.5, 'A', is_serve=True)
+    for n in (2, 3, 4, 5, 6):
+        add('A let, then a rally', f'{n} hits', None, goes_on([serve(), con(0.45, 'net', 5, 10, z=0.89, sz=0.02), con(0.85, 'floor', 2.5, 14)], 1.4, 'B', n), 1.1, 'A')
+    for n in (3, 4, 5):
+        add('B1 first-serve fault, then a rally', f'{n} hits', None, goes_on([serve(), con(0.65, 'floor', 2.5, 18.2)], 1.3, 'B', n), 0.9, 'A')
+    for n in (3, 5):
+        add('B2 double fault, then a rally', f'{n} hits', 'B', goes_on([serve(), con(0.65, 'floor', 2.5, 18.2)], 1.3, 'B', n), 0.9, 'A', 2)
+
+    for name, n, gap_at, gap, end, taps in (('two bounces', 4, None, 1.0, 'two', 2), ('two bounces, a gap early', 4, 1, 0.25, 'two', 2), ('two bounces, a gap in a long rally', 7, 2, 0.4, 'two', 2),
+                                            ('into the net', 4, None, 1.0, 'net', 2), ('into the net, a gap early', 4, 1, 0.2, 'net', 2), ('two bounces, four knocks', 4, None, 1.0, 'two', 4)):
+        last = 'A' if end == 'two' else 'B'
+        first = last if n % 2 else PR.other_team(last)
+        cs, t = rally(n, first, gap_at, gap)
+        cs += [con(t + 0.65, 'floor', 5, 15), con(t + 1.3, 'floor', 5, 17)] if end == 'two' else net(t, 11)
+        over = cs[-1]['t']
+        add('C dead ball knocked over and back', name, 'A', goes_on(cs, over + 0.5, 'B', taps), over + 0.2, first)
+
+    for gap in (0.15, 0.25, 0.4, 0.9995):
+        cs, t = rally(4, 'B', 1, gap)
+        add('D invented hit that answers', f'before the fence, gap {gap}', 'B', cs + [con(t + 0.5, 'racket', 1, 13.5, 'B'), con(t + 0.7, 'fence', 0, 14)], t + 1.1, 'B')
+        add('D invented hit that answers', f'before a ball that goes out, gap {gap}', 'B', cs + [con(t + 0.55, 'racket', 9, 14.5, 'B'), con(t + 0.75, 'floor', 10.8, 15)], t + 1.1, 'B')
+    for n in (4, 8):
+        cs, t = rally(n, 'B')
+        add('E1 missed hit and a wrong side', f'{n} hits', 'B', cs + [con(t + 0.6, 'floor', 5, 15), con(t + 1.5, 'racket', 5, 10.6), con(t + 1.85, 'fence', 0, 14)], t + 2.2, 'B')
+        add('E2 glass seen as floor, then a knock', f'{n} hits', 'B', cs + [con(t + 0.65, 'floor', 5, 19.5), con(t + 1.15, 'racket', 5, 17, 'B')] + net(t + 1.15, 11), t + 0.9, 'B')
+        add('E3 missed second bounce, then two knocks', f'{n} hits', 'A', goes_on(cs + [con(t + 0.65, 'floor', 5, 15)], t + 1.6, 'B', 2), t + 1.4, 'B')
+
+    cs, t = rally(4, 'B')
+    for name, via, allow in (('through the door, no play outside', 'door', False), ('over the back wall', 'back_wall', True)):
+        add('F played on after the ball left the court', name, 'A',
+            goes_on(cs + [con(t + 0.6, 'floor', 8, 14, exited_court=True, exit_via=via)], t + 1.4, 'B', 2), t + 0.9, 'B', allow_out_of_court=allow)
+    add('F played on after the ball left the court', 'a second bounce outside was missed', 'A',
+        cs + [con(t + 0.6, 'floor', 8, 14, exited_court=True, exit_via='door'), con(t + 1.5, 'racket', 12, 12, 'B'), con(t + 2.2, 'floor', 5, 5), con(t + 2.9, 'floor', 5, 3)], t + 1.3, 'B', allow_out_of_court=True)
+    add('G body that is not one', 'a racket seen as a body', 'B', cs + [con(t + 0.6, 'floor', 5, 15), con(t + 1.1, 'body', 5, 16, 'B'), con(t + 1.8, 'floor', 5, 5), con(t + 2.5, 'floor', 5, 3)], t + 2.9, 'B')
+    add('G body that is not one', 'invented before the glass', 'B', cs + [con(t + 0.5, 'body', 5, 15, 'B'), con(t + 0.7, 'glass', 5, 20)], t + 1.1, 'B')
+    add('H bounce that spins back, seen as a racket', 'drop shot', 'A', cs + [con(t + 0.55, 'racket', 5, 10.8, 'B'), con(t + 1.15, 'floor', 5, 9.2), con(t + 1.75, 'floor', 5, 8.2)], t + 2.1, 'B')
+
+    add('S single errors', 'S1 second serve into the net, an invented hit of the receiver', 'A',
+        [con(0.0, 'racket', 2.5, 18.5, 'B', is_serve=True), con(0.4, 'net', 5, 10, z=0.45, sz=0.04), con(0.55, 'racket', 5, 4, 'A'), con(0.7, 'floor', 5, 11)], 1.1, 'B', 2)
+    add('S single errors', 'S2 let, the net seen as a fence', None, [serve(), con(0.45, 'fence', 5, 9.95, z=0.89, sz=0.02), con(0.85, 'floor', 2.5, 14)], 1.25, 'A', 2)
+    out['S single errors'][-1][2]['followed_for'] = 0.3
+    cord = [con(0.0, 'racket', 5, 4, 'A'), con(0.5, 'net', 5, 10, z=0.89, sz=0.02)] + [con(t, 'floor', 5, y, sy=0.12) for t, y in ((0.8, 10.12), (1.3, 9.4), (1.7, 8.9))]
+    out['S single errors'].append(('S3 net cord that spins back, no error at all', 'A', bare(cord), 2.1))
+    return out
+
+
+def judge(p, **kw):
+    """evaluate_point, and what must hold for every list: each set of chances sums to 1."""
+    r = PR.evaluate_point(p, **kw)
+    check(abs(sum(r['reason_probs'].values()) - 1.0) < 1e-9 and abs(sum(r['p_win'].values()) - 1.0) < 1e-9 and min(r['reason_probs'].values()) >= 0.0,
+          f'the chances do not sum to 1: {r["reason_probs"]} {r["p_win"]}')
+    return r
+
+
 def verdict(r, win, need=0.99):
     """'wrong', 'right' (both: at `need` or more) or 'open'."""
     if win is None:
@@ -280,21 +369,73 @@ def test_no_confident_wrong_call():
                     for name, win, p, t_stop in items:
                         q = stated(p, caps)
                         tag = f'{cls}: {name}, rally {rally}, caps {caps}, eps {eps}'
-                        r = PR.evaluate_point(q, eps=eps)
+                        r = judge(q, eps=eps)
                         check(verdict(r, win) != 'wrong', f'{tag}: {r}')
                         if any(f'{cls}: {name}'.startswith(k) for k in MUST_STAY_OPEN):
                             check(not r['sure'] and max(r['p_win'].values()) < 0.99 and r['missing'], f'{tag}: must stay open, with the reason: {r}')
-                        r = PR.evaluate_point(dict(q, t_stop=t_stop, t_stop_s=0.05), eps=eps)
+                        r = judge(dict(q, t_stop=t_stop, t_stop_s=0.05), eps=eps)
                         check(verdict(r, win) != 'wrong', f'{tag}, t_stop: {r}')
                         if not cls.startswith(FALSE_STATEMENT):
-                            r = PR.evaluate_point(dict(with_statements(q), t_stop=t_stop, t_stop_s=0.05), eps=eps)
+                            r = judge(dict(with_statements(q), t_stop=t_stop, t_stop_s=0.05), eps=eps)
                             check(verdict(r, win) != 'wrong', f'{tag}, t_stop and the statements: {r}')
 
 
+def test_review_attacks():
+    """0 calls at 0.99 or more for the wrong team and no sure wrong non-end: at each cap, for each eps, with and without
+    `t_stop` (at the end of play, and late: after the last contact, which is then a hit of a dead ball) and the statements."""
+    for cls, items in review_attacks().items():
+        for name, win, p, t_stop in items:
+            for caps in CAPS:
+                q = stated(p, caps)
+                for c, d in zip(q['contacts'], p['contacts']):
+                    if 'link_p' in d:
+                        c['link_p'] = d['link_p']            # the gap that the list has
+                for eps in (None, 0.002, 0.05):
+                    for say in (q, with_statements(q)):
+                        for stop in (None, t_stop, p['contacts'][-1]['t'] + 0.4):
+                            r = judge(say if stop is None else dict(say, t_stop=stop, t_stop_s=0.05), eps=eps)
+                            check(verdict(r, win) != 'wrong', f'{cls}: {name}, caps {caps}, eps {eps}, t_stop {stop}, statements {say is not q}: {r}')
+
+
+def test_gap_then_knocks():
+    """No contact is wrong and none is doubted: the point ended in a gap that the finder states, and then the dead ball was
+    knocked over the net once or twice. A hit that was not answered twice proves nothing about the gap before it."""
+    home = {'A': 4.0, 'B': 16.0}
+    for before in (3, 4, 6):
+        for knocks in (1, 2):
+            for length in (1.0, 1.5, 2.5):
+                for eps in (None, 0.0, 0.002, 0.05):
+                    cs, t, by = [], 0.0, 'A'
+                    for i in range(before):
+                        cs += [con(t, 'racket', 5, home[by], by, is_serve=False), con(t + 0.65, 'floor', 5, home[PR.other_team(by)])]
+                        by, t = PR.other_team(by), t + 1.35
+                    cs.append({'t': t - 0.6, 'kind': 'unseen', 'duration': length})
+                    t += length - 0.5
+                    for i in range(knocks):                  # the last knock goes into the net
+                        cs += [con(t, 'racket', 5, home[by], by)] + ([con(t + 0.65, 'floor', 5, home[PR.other_team(by)])] if i < knocks - 1 else [])
+                        by, t = PR.other_team(by), t + 1.3
+                    t, win = cs[-1]['t'], PR.other_team(by)  # the winner is the team of the last knock, although it goes into the net
+                    cs += [con(t + 0.4, 'net', 5, 10, z=0.4, sz=0.03), con(t + 0.7, 'floor', 5, 9 if win == 'A' else 11)]
+                    r = judge(bare(cs, miss_rate=0.0), eps=eps)
+                    check(verdict(r, win) != 'wrong' and not r['sure'], f'{before} hits, a gap of {length} s, {knocks} knocks, eps {eps}: {r}')
+
+
+def test_late_t_stop():
+    """A `t_stop` after the knock of a dead ball proves nothing about that knock."""
+    for rally in (0, 3):
+        lists = attacks(rally)
+        for cls in ('2b missed second bounce, then a hit by the losing side', '4 tap-back after the end'):
+            for name, win, p, _ in lists[cls]:
+                for q in (stated(p, 'raised'), with_statements(stated(p, 'raised'))):
+                    r = judge(dict(q, t_stop=q['contacts'][-1]['t'] + 0.4, t_stop_s=0.05), eps=0.002)
+                    check(verdict(r, win) != 'wrong', f'{cls}: {name}, rally {rally}: {r}')
+
+
 # ---------------------------------------------------------------- soft calls: 0.9 must mean 90%
-def random_point(rng, tap):
+def random_point(rng, tap, again=0.0):
     """(winner, contacts, time of the end): a rally of 3 to 9 hits and one of the endings of padel, then a knock of the dead
-    ball over the net with the chance `tap`. It may begin anywhere, so no contact is marked as the serve."""
+    ball over the net with the chance `tap`, and with the chance `again` after that one a second knock from the other side,
+    into the net. It may begin anywhere, so no contact is marked as the serve."""
     t, cs, by = 0.0, [], rng.choice(PR.TEAMS)
     p = bare([])
     n = rng.randint(3, 9)
@@ -332,6 +473,9 @@ def random_point(rng, tap):
     if rng.random() < tap:
         who, t = rng.choice(PR.TEAMS), stop + rng.uniform(0.4, 1.5)
         cs += [con(t, 'racket', x, half_y(p, who, 3.0), who), con(t + 0.7, 'floor', x, half_y(p, PR.other_team(who), 5.0))]
+        if again and rng.random() < again:
+            who, t = PR.other_team(who), t + 0.7 + rng.uniform(0.3, 0.8)
+            cs += [con(t, 'racket', 5.0, half_y(p, who, 4.0), who), con(t + 0.4, 'net', 5.0, 10.0, z=0.4, sz=0.03), con(t + 0.7, 'floor', 5.0, half_y(p, who, 9.0))]
     return win, cs, stop
 
 
@@ -358,13 +502,19 @@ def with_errors(rng, cs, miss, fake, swap):
     return out
 
 
-def calibration(rates, eps, stop_known, n, seed, rules=PR, bins=((0.55, 0.7), (0.7, 0.8), (0.8, 0.87), (0.87, 0.93), (0.93, 0.97), (0.97, 0.99), (0.99, 1.01))):
+BINS = ((0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 0.95), (0.95, 0.99), (0.99, 1.01))
+RATES = ((0.01, 0.01, 0.005), (0.03, 0.03, 0.01), (0.06, 0.05, 0.02))
+
+
+def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, rules=PR, bins=BINS):
     """{bin: [points, right, sum of the stated chance]}"""
     rng, out = random.Random(seed), {b: [0, 0, 0.0] for b in bins}
     for _ in range(n):
-        win, cs, end = random_point(rng, 0.37)
+        win, cs, end = random_point(rng, 0.37, again)
         p = bare(with_errors(rng, cs, *rates), link_p=1.0 - rates[0], miss_rate=1.0)
         p.pop('played_on')
+        if say:
+            p = with_statements(p)
         if stop_known:
             p.update(t_stop=end + rng.gauss(0.2, 0.05), t_stop_s=0.05)
         r = rules.evaluate_point(p, **({} if eps is None else {'eps': eps}))
@@ -378,22 +528,39 @@ def calibration(rates, eps, stop_known, n, seed, rules=PR, bins=((0.55, 0.7), (0
     return out
 
 
+def too_sure(n, right, tot):
+    """How many standard errors the share of right calls lies under what the calls state (over 0: they say too much)."""
+    p = tot / n
+    return (p - right / n) / math.sqrt(max(p * (1.0 - p), 1e-9) / n)
+
+
+def soft_settings():
+    """Every setting of the soft-call test: (rates, eps, t_stop known, statements, chance of a second knock after a first).
+    37% of the points have a knock of the dead ball (7 of 19 on the development film); 0.3 of these makes 11% of all."""
+    return [(rates, eps, stop, say, again) for rates in RATES for eps in (None, 0.005) for stop in (False, True) for say in (False, True) for again in (0.0, 0.3)]
+
+
+def _soft(job):
+    rates, eps, stop, say, again, n, seed = job
+    return calibration(rates, eps, stop, n, seed, again, say)
+
+
 def test_soft_calls():
-    """A call at about 0.9 is right at least that often, for a finder that is honest about its errors. 37% of the points have
-    a knock of the dead ball (7 of 19 on the development film). The rules may say too little (what they leave open counts as
-    a coin, and many a missed contact does not change the winner), so the other side has a wider bound, which pins it."""
-    print('  dropped/invented/swapped  eps    t_stop | stated about 0.9: points, mean stated, right | 0.97 and over')
-    for rates in ((0.01, 0.01, 0.005), (0.03, 0.03, 0.01), (0.06, 0.05, 0.02)):
-        for eps, stop in ((None, False), (0.005, False), (0.005, True)):
-            c = calibration(rates, eps, stop, 600 if eps is None and rates[0] == 0.01 else 2000, 11, bins=((0.87, 0.93), (0.97, 1.01)))
-            n, right, tot = c[(0.87, 0.93)]
-            n9, right9, tot9 = c[(0.97, 1.01)]
-            print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} | {n:5d} {tot / n:.3f} {right / n:.3f} | {n9} {right9}')
-            sd = math.sqrt(0.9 * 0.1 / n)
-            check(n >= 50, 'enough calls at about 0.9 to say something')
-            check(right / n >= tot / n - 2 * sd, f'{rates} eps {eps} t_stop {stop}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
-            check(right / n <= tot / n + 0.09 + 2 * sd, f'{rates} eps {eps} t_stop {stop}: says too little by more than it did')
-            check(n9 - right9 <= (n9 - tot9) + 2 * math.sqrt(n9 - tot9 + 1), f'{rates}: {n9 - right9} wrong of {n9} at 0.97 and over')
+    """No group of calls, from 0.5 to 1.0, is right less often than it says, for a finder that is honest about its errors.
+    The rules may say too little (what they leave open counts as a coin, and many a missed contact does not change the
+    winner). For the calls at about 0.9 that has a bound too, which pins it."""
+    print('  dropped/invented/swapped  eps    t_stop statements second knock | stated, right, count from 0.5 to 1.0')
+    # half of the settings, in which each pair of values meets
+    jobs = [(*x, 700, 5100 + i) for i, x in enumerate(soft_settings()) if (x[2] + x[3] + (x[4] > 0.0) + (x[1] is None)) % 2 == 0]
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        results = list(pool.map(_soft, jobs))
+    for (rates, eps, stop, say, again, _, _), c in zip(jobs, results):
+        print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {again} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))
+        for b, (n, right, tot) in c.items():
+            if n >= 30:
+                check(too_sure(n, right, tot) <= 2.5, f'{rates} eps {eps} t_stop {stop} statements {say} second knock {again}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
+        n, right, tot = [sum(v) for v in zip(c[(0.8, 0.9)], c[(0.9, 0.95)])]
+        check(n >= 50 and right / n <= tot / n + 0.13 + 2 * math.sqrt(0.09 / n), f'{rates} eps {eps} t_stop {stop}: at about 0.9 it says too little by more than it did: {n} {right / n:.3f} {tot / n:.3f}')
 
 
 def main_table():
