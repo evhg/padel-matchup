@@ -702,10 +702,11 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
 ~/kicksmash/venv/bin/python test_point_finder.py        # ok 240 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 39 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
+A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
@@ -734,8 +735,8 @@ A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all point
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
-- **The warm-up ends at a break before which the odds are low.** A knock-up that no break of 40 s ends stays in as points. A film that begins with the match itself can lose
-  its first points (11 of 36 cuts of the first film): give the tool the whole film.
+- **The warm-up ends at a break before which the odds are low.** A knock-up that no break of 40 s ends stays in as points. A film that begins with the match itself can
+  still lose its first points (2 of 336 cuts of the three films, 6 to 7 of 336 for a film that the model does not know): give the tool the whole film.
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.

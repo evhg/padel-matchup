@@ -9,7 +9,7 @@ HOLE = 2.0                # s without a known picture that no number may bridge
 BREAK = 40.0              # s with no point: a break (change of ends, a drink, a knock-up). Between two points of a game it is 5 to 35 s
 
 
-def warm_up_end(points, first=1200.0, margin=0.5, least=20.0, last=8, start=2.5):
+def warm_up_end(points, first=1200.0, margin=0.5, least=20.0, last=8, start=4.5):
     """The film time at which the match begins. In a knock-up the ball is in play as in a match, but the odds of its "points" (a serve, play, the weakest play) are lower than
     those of the points of the match, and a break ends it. So: of the breaks in the first `first` s, the one before which the points lack the most against the usual point of
     this film (its median after `first`, less `margin`). They must lack `least` in all, and the `last` points before the break must lack too (else it is a break in the match,

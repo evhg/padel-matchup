@@ -17,16 +17,17 @@ def check(cond, what):
 
 # ---- what is not play
 pt = lambda a, b, c=0.9, w=0.9, s=3.0: dict(serve_t=a, end_t=b, confidence=c, confidence_whole=w, evidence=dict(serve=s, play=2.0, play_low=1.0))
-game = [pt(600 + 25 * i, 610 + 25 * i, s=2 + i % 3) for i in range(60)]; knock = [pt(100 + 20 * i, 112 + 20 * i, s=-0.5 + i % 2) for i in range(20)]
+game = [pt(600 + 25 * i, 610 + 25 * i, s=2 + i % 3) for i in range(60)]; knock = [pt(100 + 20 * i, 112 + 20 * i, s=-2.5 + i % 2) for i in range(20)]
 check(pr.warm_up_end(knock + game) == 600, f'a knock-up (rallies that no real serve opens, then a break) is before the match: {pr.warm_up_end(knock + game)}')
-check(pr.warm_up_end(game) == 0.0 and pr.warm_up_end([pt(100, 110, s=0)] + game) == 0.0, 'a film that begins with the match, or with one weak point, has no knock-up')
+check(pr.warm_up_end(game) == 0.0 and pr.warm_up_end([pt(100, 110, s=-3), pt(125, 135, s=-3)] + game) == 0.0, 'a film that begins with the match, or with two weak points, has no knock-up')
 tail = [pt(505 + 25 * i, 515 + 25 * i, s=2 + i % 3) for i in range(12)] + [pt(850 + 25 * i, 860 + 25 * i, s=2 + i % 3) for i in range(50)]
 check(pr.warm_up_end(knock + tail) == 0.0, 'a break in the match, long after a knock-up that no break ended, is not the end of the knock-up: the points before it are real')
 gap = [pt(100 + 20 * i, 112 + 20 * i, s=2 + i % 3) for i in range(20)]; check(pr.warm_up_end(gap + game) == 0.0, 'a break after real points is a break, not the end of a knock-up')
 weak = [pt(100 + 20 * i, 112 + 20 * i, s=2 if i < 6 else 0.5) for i in range(20)]; check(pr.warm_up_end(weak + game) == 0.0 and pr.warm_up_end(knock[:6] + weak[6:] + game) == 600, 'a film that begins with good points begins with the match, however weak the points after them')
+slow = [pt(100 + 20 * i, 112 + 20 * i, s=-0.5 + i % 2) for i in range(20)]; check(pr.warm_up_end(slow + game) == 0.0, 'nor does a match that begins slowly lose its first points')
 check(pr.warm_up_end(knock + [pt(505, 515), pt(530, 540)] + game) == 600, 'two good rallies at the end of a knock-up belong to it: it ends at the break')
 check(pr.warm_up_end(knock) == 0.0, 'too short a film: nothing is called a knock-up'); shift = lambda P, d: [dict(p, evidence=dict(p['evidence'], serve=p['evidence']['serve'] + d)) for p in P]
-check(pr.warm_up_end(shift(knock + game, -3)) == 600 and pr.warm_up_end(shift(gap + game, -3)) == 0.0, 'the usual point of the film itself is the measure: a film where all odds are lower gives the same answer')
+check(pr.warm_up_end(shift(knock + game, -3)) == 600 and pr.warm_up_end(shift(knock + game, 3)) == 600 and pr.warm_up_end(shift(gap + game, -3)) == 0.0, 'the usual point of the film itself is the measure: a film where all odds are lower gives the same answer')
 q = pr.not_play([pt(600, 610), pt(625, 640), pt(740, 750)], [(660, 670)], 0.0, 900.0, 600.0, lambda a, b: 0.5)
 check([(k['from_s'], k['to_s'], k['kind']) for k in q] == [(0.0, 600.0, 'warm_up'), (660, 670, 'no_camera'), (670, 740, 'break'), (750, 900.0, 'break')], f'warm-up, breaks and no camera, each once: {q}')
 
