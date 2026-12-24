@@ -805,9 +805,10 @@ What the planner does now, when `TALL_FOLLOW=1`:
    second, and that speed by at most 220 a second per second. `plan_faults` checks each finished plan against them, with
    0.1% of room for the numbers of the solver, and a plan that breaks one is not used. The follow file keeps six decimals,
    so the stored numbers keep the limits too, at 24 to 120 frames a second.
-5. **The time is limited.** The plan has about 30 places a second whatever the rate of the film is, 3000 at most, and the
-   frames between them lie on the mean of the lines between the places. A clip of this reel takes 0.3 to 1 s, and a clip
-   of 210 s took 1 to 3 s on a Mac. All solving together gets 8 s (`PLAN_SECONDS`).
+5. **The time is limited.** The plan has about 30 places a second whatever the rate of the film is, and the frames between
+   them lie on the mean of the lines between the places. It never has more than 3000 places: a long clip gets fewer a
+   second. Below 9 a second there is no plan; at 30 frames a second that is a clip of more than 5 minutes. A clip of this
+   reel takes 0.3 to 1 s, and a clip of 210 s took 1 to 3 s on a Mac. The whole plan gets 8 s (`PLAN_SECONDS`).
 
 In far play the window has no wish of its own for the far hitter. The ball brings it as far as needed, and it stands
 still when the far end is in it already (a window of 920 columns in the middle holds the whole far baseline).
@@ -832,8 +833,9 @@ elbow, the edge of a racket). In the 2 of 32 the hitter stands outside the wide 
 
 **Which planner ran.** `TALL_PLAN=ball` keeps the older planner (`window`). `local_finish.py` sets it, because its check
 before the drawing (`reel_qa.preflight_reel`) plans with the older one and wants the ball near the middle. The older
-planner also runs when there is no new plan: no `scipy`, the 8 s are over, less than 8 frames, a rate or a width that
-is no number, or anything else that goes wrong. `plan_play` never raises: it gives a checked plan, or None with the
+planner also runs when there is no new plan: no `scipy`, the 8 s are over, a clip that is too long (above) or too short
+(less than 8 places of the plan: fewer than 8 frames at 30 a second, than 26 at 120), less than 9 frames a second, a rate or a
+width that is no number, or anything else that goes wrong. `plan_play` never raises: it gives a checked plan, or None with the
 reason. The log says which planner made the window and why, and the follow file has the same in `planner` (`play` or
 `ball`) and `planner_why`. For the new planner the follow file also has the width of each frame in `views`, and
 `reel_qa.py` reads it.

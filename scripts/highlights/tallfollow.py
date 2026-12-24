@@ -3302,7 +3302,8 @@ RUN_WAY, RUN_BACK = 180.0, 60.0     # ... a run: so many columns to it in 0.7 s;
 # What the window's own work costs: a column wider than `view` for a frame, a column of way, a change of speed (columns a frame)
 C_WIDE, C_WAY, C_TURN = 0.05, 3.0, 40.0
 REF_FPS = 30000.0 / 1001.0     # the costs and weights above are for one frame at this rate; `_solve_play` turns them to the rate of the plan
-PLAN_RATE, PLAN_KNOTS = 30.0, 3000      # the plan has about 30 places a second; a clip with more places than this gets fewer (10 a second or more)
+PLAN_RATE, PLAN_KNOTS = 30.0, 3000      # the plan has about 30 places a second, and never more places than this: a long clip gets fewer a second
+PLAN_RATE_LOW = 9.0            # fewer places a second than this are too few for a hit (0.2 s before to 0.27 s after): then there is no plan
 PLAN_SECONDS = 8.0             # the time for the whole plan of one clip; when it is over there is no plan
 TURN_S, TURN_APART_S, TURN_SPEED = 0.1, 0.2, 120.0      # a turn: the ways over this time before and after, turns so far apart, the ball this fast (columns a second)
 
@@ -3504,6 +3505,11 @@ def _runs_out(track_frames, far, fps):
     return out
 
 
+def _widest(view):
+    """The widest window of a plan whose narrowest is `view` columns of 1920: a full-height crop keeps its width. Pure."""
+    return max(view, PLAY_WIDE) if view >= 700.0 else view
+
+
 def _solve_play(n, wishes, fps, view, wide, until=None, note=None):
     """The path (middle, width) with the least cost of the lost wishes, under the hard limits: one linear programme.
     `wishes`: `[(frame, lo, hi, weight), ...]`: columns lo..hi in the window at that frame. None when it has no answer,
@@ -3575,7 +3581,7 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
     fps, view = float(fps), float(view)
     if not 0.0 < view <= W:
         return _no_plan(note, f'a window of {view:g} columns does not fit in {W}')
-    wide = max(view, PLAY_WIDE if wide is None and view >= 700.0 else float(wide or view))      # a full-height crop keeps its width
+    wide = _widest(view) if wide is None else max(view, float(wide))
     far = {int(k) for k in far}
     b = _ball_wish(_clean_ball(ball, n), fps)
     wishes = []
@@ -3703,10 +3709,14 @@ def _plan_play(ball, track_frames, flights, raw_flights, heard, fps, view, far, 
             return _no_plan(note, f'{name} is {v}')
     fps, bfps, view, width, t0, bt0 = (float(v) for v in (fps, bfps, view, width, t0, bt0))
     s = W / width
+    n = 0 if track_frames is None else len(track_frames)
+    # one place of the plan for each `step` frames, and one for the last frame
+    step = max(1, int(round(fps / PLAN_RATE)), int(math.ceil((n - 1) / (PLAN_KNOTS - 1))))
+    if fps < PLAN_RATE_LOW:
+        return _no_plan(note, f'{fps:g} frames a second are too few')
+    if fps / step < PLAN_RATE_LOW:
+        return _no_plan(note, f'a clip of {n / fps:.0f} s is too long for {PLAN_KNOTS} places')
     boxes = _clean_boxes(track_frames, s)
-    n = len(boxes)
-    # one place of the plan for each `step` frames
-    step = max(1, int(round(fps / PLAN_RATE)), min(int(math.ceil(n / PLAN_KNOTS)), int(fps // 10)))
     b = _clean_ball(ball, n, s)
     heard, rate = _clean_heard(heard), fps / step
     if step > 1:
@@ -3740,10 +3750,13 @@ def _plan_play(ball, track_frames, flights, raw_flights, heard, fps, view, far, 
     hits = near_hits(flights, boxes, heard=heard, ball=seen, **when)
     stirs = near_hits(stirred, boxes, **when)
     server = _select_server_record(at_serve, launch, serving_team=serving_team, team_of=team_of) if at_serve and serve_frame is not None else None
+    if time.monotonic() >= until:
+        return _no_plan(note, 'the time for the plan was over')
     clean = clean_ball_track(b, fps=rate, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0) if ball is not None else None
-    plan = play_window(clean, boxes, hits, rate, view * s, far or (), serve_frame, server, stirs, hi, until=until, note=note)
+    wide = _widest(view * s)
+    plan = play_window(clean, boxes, hits, rate, view * s, far or (), serve_frame, server, stirs, hi, wide, until=until, note=note)
     if plan is None:
         return None
     vx, vw = (_between(v, step, n) / s for v in plan)
-    bad = plan_faults(vx, vw, fps, view, max(view, PLAY_WIDE / s), width)
+    bad = plan_faults(vx, vw, fps, view, wide / s, width)
     return _no_plan(note, 'the plan is not good: ' + '; '.join(bad)) if bad else (vx, vw)

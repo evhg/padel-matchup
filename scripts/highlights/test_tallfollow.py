@@ -1628,4 +1628,55 @@ for w_w in (606.0, 608.0, 609.4, 609.5, 700.7, 920.0, 1000.3, 1111.1):
     want_h = 1920.0 if d['VY'] <= 0 else 1080.0 * 1080.0 / w_w
     check(abs(y1 - y0 - want_h) < 1e-6 and abs(y0 + y1 - 1920.0) < 1e-6, ('the height of the picture', w_w, y0, y1))
 
+# the widest window is the same for the plan and for its check: a full-height crop keeps its width, so a plan that widens it is refused
+check([tf._widest(v) for v in (608.0, 699.0, 700.0, 920.0, 1440.0)] == [608.0, 699.0, 1200.0, 1200.0, 1440.0], 'the widest window')
+grow = np.linspace(0.0, 1.0, 150)
+grow = 42.0 * grow * grow * (3.0 - 2.0 * grow)
+_pw = tf.play_window
+try:
+    for v_w, fine in ((608.0, False), (920.0, True)):
+        tf.play_window = lambda *a, **k: (np.full(150, 500.0), v_w + grow)
+        note = {}
+        got = tf.plan_play(**{**base, 'view': v_w}, note=note)
+        check((got is not None) if fine else (got is None and 'the width is 608.0 to 650.0, not 608 to 608' in note['why']), (v_w, note))
+finally:
+    tf.play_window = _pw
+# a clip of any length: 3000 places at most, an answer in time, and a true reason when it is too long for that
+for f_l, n_l in ((30.0, 3000), (30.0, 3001), (30.0, 6000), (30.0, 8998), (120.0, 35989)):
+    check(len(handed(track_frames=[{}] * n_l, fps=f_l)[1]) <= 3000, ('places', f_l, n_l))
+check('too long for 3000 places' in door(track_frames=[{}] * 8999), 'one frame more')
+for sec in (210, 600, 1200):
+    n_l = int(sec * 30000 / 1001)
+    xs_l = rng.uniform(0, 1700, (n_l, 2))
+    tr_l = [{0: [a, 400.0, a + 180.0, 1000.0], 1: [b, 400.0, b + 180.0, 1000.0]} for a, b in xs_l]
+    t_l, note = _time.monotonic(), {}
+    got = tf.plan_play(rng.uniform(30, 1890, n_l), tr_l, [], [], fps=30000 / 1001, bfps=30000 / 1001, note=note)
+    check(_time.monotonic() - t_l < 10.0, ('the time of a long clip', sec, _time.monotonic() - t_l))
+    if got is None:
+        check(note['why'] == (f'a clip of {sec} s is too long for 3000 places' if sec > 300 else 'the time for the plan was over'), (sec, note))
+    else:
+        check(sec == 210 and len(got[0]) == n_l and tf.plan_faults(*got, 30000 / 1001, 920.0, 1200.0) == [], (sec, 'a good plan'))
+check(door(fps=8.0) == '8 frames a second are too few' and not isinstance(door(fps=9.5), str), 'a very slow film')
+# the time is looked at before the ball is cleaned, which is slow on a long clip
+_cb = tf.clean_ball_track
+tf.clean_ball_track = lambda *a, **k: check(False, 'the ball is cleaned after the time is over')
+try:
+    check(door(ball=[900.0] * 150, seconds=0.0) == 'the time for the plan was over', 'no time for the ball')
+finally:
+    tf.clean_ball_track = _cb
+# the time ends inside the solver: the real one stops by itself, and the reason is the time; another failure keeps its own words
+for change, why in (({'options': {'time_limit': 1e-6}}, 'the time for the plan was over'), ({'bounds': (2.0, 1.0)}, 'the solver has no answer')):
+    scipy.optimize.linprog = lambda *a, **k: _lp(*a, **{**k, **change})
+    try:
+        check(door().startswith(why), (why, door()))
+    finally:
+        scipy.optimize.linprog = _lp
+# the ball seen elsewhere says that a near wrist did not hit: 0.13 s before and after, at any rate
+for f_n, in_reach, out_of_reach in ((15.0, 2, 3), (30.0, 4, 5), (60.0, 8, 9), (120.0, 16, 17)):
+    for off, hit_is_near in ((in_reach, False), (-in_reach, False), (out_of_reach, True), (-out_of_reach, True)):
+        b_n = np.full(150, np.nan)
+        b_n[75 + off] = 1700.0
+        got = tf.near_hits([], still(150, p0=LEFT), heard={75: {0: 0.2}}, ball=b_n, fps=f_n)
+        check([h['f'] for h in got] == ([75] if hit_is_near else []), ('the ball elsewhere', f_n, off, got))
+
 print('ok', CHECKS, 'checks')
