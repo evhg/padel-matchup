@@ -69,12 +69,17 @@ def blit(frame, bgra, x, y, alpha=1.0):
     dst = frame[y0:y1, x0:x1].astype(np.float32)
     frame[y0:y1, x0:x1] = (dst * (1 - a) + src[:, :, :3].astype(np.float32) * a).astype(np.uint8)
 
+GREY, NEUTRAL = (96, 102, 112), (200, 205, 212)      # no pair: a filled tag, a line or a word on a dark ground
+def of_team(team, a, b, none):
+    """The colour of a pair: a for team 0, b for team 1. Any other value is a pair that nobody is sure of: never the colour of one of the two."""
+    return a if team == 0 else b if team == 1 else none
+
 def name_tag(name, team):
-    """A small pill that floats over a player's head: lime for one pair, blue for the other; a pointer below."""
+    """A small pill that floats over a player's head: lime for one pair, blue for the other, grey when the pair is not sure; a pointer below."""
     f = font(34, 'ExtraBold'); s = name.upper()
     tw = int(tracked_w(s, f, 1.5)); pad = 14; h = 46
     im, d = _sheet('RGBA', (tw + 2 * pad, h + 12), (0, 0, 0, 0))
-    bg, fg = (LIME, INK) if team == 0 else (BLUE, WHITE)
+    bg, fg = of_team(team, (LIME, INK), (BLUE, WHITE), (GREY, WHITE))
     d.rounded_rectangle((0, 0, tw + 2 * pad - 1, h - 1), 8, fill=bg + (255,))
     cx = (tw + 2 * pad) // 2
     d.polygon([(cx - 9, h - 1), (cx + 9, h - 1), (cx, h + 10)], fill=bg + (255,))
@@ -87,7 +92,7 @@ def speech(text, team, width=26):
     f = font(46, 'SemiBold'); lines = textwrap.wrap(text, width)[:3]; pad = 22; lh = 56
     tw = max(int(text_w(s, f)) for s in lines); w, h = tw + 2 * pad, lh * len(lines) + 2 * pad - 8
     im, d = _sheet('RGBA', (w, h + 16), (0, 0, 0, 0))
-    edge = LIME if team == 0 else BLUE
+    edge = of_team(team, LIME, BLUE, NEUTRAL)
     d.rounded_rectangle((0, 0, w - 1, h - 1), 14, fill=(255, 255, 255, 245), outline=edge + (255,), width=4)
     cx = w // 2; d.polygon([(cx - 12, h - 3), (cx + 12, h - 3), (cx, h + 14)], fill=(255, 255, 255, 245))
     for i, s in enumerate(lines): d.text((pad, pad - 8 + i * lh), s, font=f, fill=INK + (255,))
@@ -166,7 +171,7 @@ def player_card(frame_bgr, box, name, team, sub=None):
     canvas = darken(frame_bgr, 24, 0.3)
     canvas[:, W - 900:] = crop
     im, d = _over(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-    col = LIME if team == 0 else (120, 160, 255)
+    col = of_team(team, LIME, (120, 160, 255), NEUTRAL)
     d.rectangle((W - 900 - 14, 0, W - 900, H), fill=col)
     tracked(d, (110, 380), name.upper(), font(210, 'ExtraBold'), WHITE, 4)
     d.rectangle((114, 610, 114 + 120, 618), fill=col)
@@ -199,7 +204,7 @@ def stat_bubble(value, unit, label=None, team=0):
     f1, f2, f3 = font(76, 'ExtraBold'), font(34, 'ExtraBold'), font(28, 'SemiBold')
     v = str(value); wv = int(text_w(v, f1)); wu = int(tracked_w(unit.upper(), f2, 3)); wl = int(tracked_w(label.upper(), f3, 2)) if label else 0
     pad = 22; top = 46 + 12 + wv + 10 + wu; w = max(top, wl) + 2 * pad; h = 88 + (36 if label else 0)
-    edge = LIME if team == 0 else BLUE
+    edge = of_team(team, LIME, BLUE, NEUTRAL)
     im, d = _sheet('RGBA', (w, h + 16), (0, 0, 0, 0))
     d.rounded_rectangle((0, 0, w - 1, h - 1), 14, fill=INK + (240,), outline=edge + (255,), width=4)
     cx = w // 2; d.polygon([(cx - 12, h - 3), (cx + 12, h - 3), (cx, h + 14)], fill=edge + (255,))
@@ -369,7 +374,7 @@ def player_card_tall(frame_bgr, box, name, team, sub=None):
     crop = cv2.resize(frame_bgr[Y0:Y0 + int(ch), X0:X0 + int(cw)], (1080, 1280), interpolation=cv2.INTER_LANCZOS4)
     canvas = np.zeros((TH, TW, 3), np.uint8); canvas[:] = INK[::-1]; canvas[:1280] = crop
     im, d = _over(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-    col = LIME if team == 0 else (120, 160, 255)
+    col = of_team(team, LIME, (120, 160, 255), NEUTRAL)
     d.rectangle((0, 1280, TW, 1294), fill=col)
     f = _fit(name.upper(), 230, 4, TW - 140); tracked(d, (70, 1350), name.upper(), f, WHITE, 4)
     d.rectangle((74, 1620, 194, 1628), fill=col)

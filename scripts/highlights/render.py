@@ -547,7 +547,7 @@ elif seg['kind'] == 'replay':
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     # 'badge': null in the segment = no badge (a close look at a reaction is not a replay of a shot)
     rb = Art(gfx.badge(seg.get('badge', 'Replay'))) if seg.get('badge', 'Replay') else None; lt = Art(gfx.lower_third(seg['title'], seg.get('sub'))) if seg.get('title') else None
-    tag = Art(gfx.name_tag(seg['focus_name'], seg.get('focus_team', 0))) if seg.get('focus_name') else None
+    tag = Art(gfx.name_tag(seg['focus_name'], seg.get('focus_team'))) if seg.get('focus_name') else None
     steps = int(round(1 / speed))
     # True slow motion: a 4K piece has 60 pictures a second, so at half speed every picture of the replay is a real one.
     # A piece with too few pictures for the speed is not used; then the working video and the interpolation do it as before.

@@ -34,6 +34,8 @@ import sys, os, json, pickle, itertools, subprocess, numpy as np, cv2
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import portrait_checks
 
 SURE = 0.9               # a name, a team or a match below this share of all the ways is left out of the reel
 FACE_W, FACE_0 = 15.0, 0.30   # a face: 15 per unit of cosine over 0.30 (SFace calls two faces one person from 0.363)
@@ -264,8 +266,10 @@ def main():
         for n in G['players']:
             if edits(n.lower(), p['name'].lower()) <= (1 if len(p['name']) >= 4 else 0): return n
         return None
-    # faces of each track (faces.py reads the near sightings of an ident file)
-    json.dump({'sightings': [{'f': str(names[fr[i]]), 't': round(float(t[i]), 2), 'box': [round(float(v), 1) for v in box[i]], 'zone': 'near', 'id': int(ident[i]), 'conf': 1.0, 'margin': 9.0}
+    # faces of each track (faces.py reads the near sightings of an ident file). A track can hold a few pictures of somebody
+    # else, so each sighting says how sure it is of its own track, and faces.py takes only the sure ones.
+    own, gap = sure_of(look_feats(col, ok, emb, pca), np.where(ident >= 0)[0], ident, K)
+    json.dump({'sightings': [{'f': str(names[fr[i]]), 't': round(float(t[i]), 2), 'box': [round(float(v), 1) for v in box[i]], 'zone': 'near', 'id': int(ident[i]), 'conf': round(float(own[i]), 3), 'margin': round(float(gap[i]), 2)}
                              for i in range(N) if ident[i] >= 0]}, open(f'{M}/ident-tracks.json', 'w'))
     here = os.path.dirname(os.path.abspath(__file__))
     subprocess.run([sys.executable, f'{here}/faces.py', f'{M}/kf', f'{M}/feat2.npz', f'{M}/ident-tracks.json', f'{M}/faces-tracks.json'], check=True, capture_output=True)
@@ -318,7 +322,10 @@ def main():
     print(json.dumps({'state': who['state'], 'tracks': [(x['track'], x['name'], x['confidence']) for x in who['tracks']]}))
     if ask:
         face_pictures(M, FT, ident, names, fr, box, t, K, players, best, conf, ask, REQ)
-        if REQ.get('ask_names'): return
+        if REQ.get('ask_names'):               # nothing of a run before that went on may stay in use
+            for f in os.listdir(M):
+                if f in ('clips.json', 'faces-chosen.json') or f.startswith(('match-', 'ident-m')): os.remove(f'{M}/{f}')
+            return
     # 4. the files of track.py, versus.py and reel_points.py, with the player of each track as its id. With a name that is
     # not sure, the id is only a number that keeps one person apart from the other three: match-<m>.json has no name for it.
     pid = np.full(N, -1)
@@ -326,7 +333,7 @@ def main():
         if ident[i] >= 0: pid[i] = best[ident[i]]
         elif i in far_lab: pid[i] = best[far_lab[i]]
     near = [near_of[s] for s in range(len(STR))]; clip_match = clip_matches(best, near, team_of)
-    match_sure = [v >= SURE for v in match_shares(w, [p for _, p in ways], best, near, team_of)] if ask else [True] * len(STR)
+    match_sure = [v >= SURE for v in match_shares(w, [p for _, p in ways], best, near, team_of)]
     for mi, m in enumerate(REQ['matches']):
         tm = team_of[mi]; mt = {'venue': REQ.get('venue') or '', 'date': '', 'score': m.get('score') or '',
                                'names': {str(j): players[j]['name'] for j in range(NP)}, 'team': {str(j): tm.get(j, 0) for j in range(NP)}}
@@ -346,11 +353,52 @@ def main():
                          for s, (a, b) in enumerate(STR)],
                'far_named': bool(far_clips)}, open(f'{M}/clips.json', 'w'), indent=1)
     ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP)
-    chosen = {}
+    # the face of each player when portrait.py finds none: the first that is surely the player's own (own_face)
+    chosen = {}; E = face_numbers(f'{M}/kf', {k: FT.get(str(k), []) for k in range(K)})
     for k in range(K):
-        if FT.get(str(k)): chosen[str(best[k])] = FT[str(k)][:1]
+        good = [o for n, (o, e) in enumerate(E[k]) if portrait_checks.own_face(e, [x for q, (_, x) in enumerate(E[k]) if q != n], [[x for _, x in E[j]] for j in range(K) if j != k])]
+        if good: chosen[str(best[k])] = good[:1]
+        elif FT.get(str(k)): print(f'track {k}: no face that is surely its own')
     json.dump(chosen, open(f'{M}/faces-chosen.json', 'w'))
     print('WHO_GOES_ON' if ask else 'WHO_SURE')
+
+
+def look_feats(col, ok, emb, pca):
+    """-> f(indices): the clothes and the look of these sightings, as the models of track.py read them."""
+    def feats(idx):
+        c = col[idx].copy(); c[:, 3:6] *= ok[idx, 1:2]; c[:, 6:9] *= ok[idx, 2:3]
+        return np.concatenate([c * 4.0, ok[idx, 1:3], pca.transform(emb[idx]) * 0.6], 1)
+    return feats
+
+
+def sure_of(feats, idx, ident, K):
+    """How sure each sighting is of its own track: (share, margin), as "conf" and "margin" of ident-m<m>.json. A model learns the
+    tracks from all their sightings, so a picture of another person in a track gets a low share. One track alone: nothing to
+    compare with, so nothing is sure."""
+    conf, margin = np.zeros(len(ident)), np.zeros(len(ident))
+    if len(np.unique(ident[idx])) < 2: return conf, margin
+    Q = learn(feats, idx, ident[idx], idx, K)[2]
+    conf[idx] = Q[np.arange(len(idx)), ident[idx]]; margin[idx] = lead(Q)
+    return conf, margin
+
+
+def learn(feats, idx, who, sel, n):
+    """A model of who is who from the sightings `idx` (`who`: 0 to n - 1), and its shares for the sightings `sel`."""
+    sc = StandardScaler().fit(feats(idx)); clf = LogisticRegression(C=0.5, max_iter=3000).fit(sc.transform(feats(idx)), who)
+    Q = np.full((len(sel), n), 1e-3); Q[:, clf.classes_] = clf.predict_proba(sc.transform(feats(sel)))
+    return sc, clf, Q
+
+
+def lead(Q):
+    """How far the best share is from the second, as a logarithm."""
+    srt = np.sort(Q, 1); return np.log(srt[:, -1] + 1e-6) - np.log(srt[:, -2] + 1e-6)
+
+
+def face_numbers(frames, faces):
+    """{track: [(face, its 128 numbers or None)]} of the faces that faces.py found (gallery.py, SFace)."""
+    if not any(faces.values()): return {k: [] for k in faces}
+    import gallery
+    return {k: [(o, (gallery.templates(frames, [o]) or [None])[0]) for o in v] for k, v in faces.items()}
 
 
 def clip_matches(perm, near, team_of):
@@ -375,10 +423,23 @@ def team_shares(w, perms, best, team_of):
 
 
 def match_shares(w, perms, best, near, team_of):
-    """How sure the match of each clip is: the share of all the ways (w) that give the clip the match of the best way. Pure."""
+    """How sure the match of each clip is: the share of all the ways (w) that give the clip the match of the best way, and no
+    other match. A clip whose near pair are partners in two matches is of neither for sure. Pure."""
     if len(team_of) == 1: return [1.0] * len(near)
-    got = [clip_matches(p, near, team_of) for p in perms]
+    got = [only_matches(p, near, team_of) for p in perms]
     return [float(sum(wi for wi, g in zip(w, got) if g[s] == m)) for s, m in enumerate(clip_matches(best, near, team_of))]
+
+
+def only_matches(perm, near, team_of):
+    """The one match that each clip fits when the tracks are the players `perm`, or None. A clip with no clear near pair is of a
+    match only when the clear clips before and after it are both of that match. Pure."""
+    fits = [[mi for mi, tm in enumerate(team_of) if len(x) == 2 and all(perm[k] in tm for k in x) and tm[perm[x[0]]] == tm[perm[x[1]]]] for x in near]
+    out = [f[0] if len(f) == 1 else None for f in fits]
+    for s, f in enumerate(fits):
+        if f: continue
+        a, b = (next((out[x] for x in r if fits[x]), None) for r in (range(s - 1, -1, -1), range(s + 1, len(near))))
+        if a is not None and a == b: out[s] = a
+    return out
 
 
 def match_file(mt, named, teamed):
@@ -440,18 +501,14 @@ def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid,
     """ident-m<m>.json, -colours.json and -model.pkl for track.py, as ident3.py wrote them. "far_clips": the spans of the
     clips whose far players have names (track.py names a far player only there, from the labelled far sightings)."""
     far_named = bool(far_clips)
-    def feats(idx):
-        c = col[idx].copy(); c[:, 3:6] *= ok[idx, 1:2]; c[:, 6:9] *= ok[idx, 2:3]
-        return np.concatenate([c * 4.0, ok[idx, 1:3], pca.transform(emb[idx]) * 0.6], 1)
+    feats = look_feats(col, ok, emb, pca)
     MODELS = {}; P = np.zeros((N, NP)); margin = np.zeros(N)
     for zz in ('near', 'far'):
         if zz == 'far' and not far_named: continue
         si = np.where(person & (zn == zz) & (pid >= 0))[0]
         if len(np.unique(pid[si])) < 2: continue
-        sc = StandardScaler().fit(feats(si)); clf = LogisticRegression(C=0.5, max_iter=3000).fit(sc.transform(feats(si)), pid[si])
-        MODELS[zz] = (sc, clf)
-        sel = np.where(person & (zn == zz))[0]; Q = np.full((len(sel), NP), 1e-3); Q[:, clf.classes_] = clf.predict_proba(sc.transform(feats(sel))); P[sel] = Q
-        srt = np.sort(Q, 1); margin[sel] = np.log(srt[:, -1] + 1e-6) - np.log(srt[:, -2] + 1e-6)
+        sel = np.where(person & (zn == zz))[0]; sc, clf, Q = learn(feats, si, pid[si], sel, NP); P[sel] = Q
+        MODELS[zz] = (sc, clf); margin[sel] = lead(Q)
     static_boxes = still_boxes(box, static, many)
     cn = []
     for k in range(NP):

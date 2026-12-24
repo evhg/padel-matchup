@@ -16,8 +16,29 @@ grayscale inner-face grid).
 import math
 import statistics
 
+SAME_FACE = 0.363            # SFace calls two faces one person from this cosine (gallery.SAME)
+SURE_CONF, SURE_MARGIN = 0.9, 2.3      # a sighting is surely the player's from here (faces.py has the same limits)
 MIN_CLEAN_SCORE = 0.22
 MIN_OCCLUSION_FACTOR = 0.45
+
+
+def sure_sighting(s):
+    """A sighting of an ident file that is surely the player it is listed under. Pure."""
+    return s['conf'] >= SURE_CONF and s.get('margin', 9) >= SURE_MARGIN
+
+
+def own_face(face, own, others):
+    """No face is better than a wrong face: is this face surely the player's? face: its 128 numbers (length 1), or None; own: the
+    player's faces of other moments; others: the faces of each other player. It must look like the mean of the player's
+    other faces, and more so than like the mean of anybody else's. With no other face of the player nothing proves it. Pure."""
+    if face is None: return False
+    def like(faces):
+        faces = [f for f in faces if f is not None]
+        if not faces: return None
+        m = [sum(float(f[i]) for f in faces) for i in range(len(faces[0]))]; n = math.sqrt(sum(v * v for v in m))
+        return sum(float(a) * v for a, v in zip(face, m)) / n if n else -1.0
+    mine = like(own)
+    return mine is not None and mine >= SAME_FACE and all(v is None or v < mine for v in map(like, others))
 
 
 def _as_grid(patch):

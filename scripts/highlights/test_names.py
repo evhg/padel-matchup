@@ -5,7 +5,7 @@ import contextlib, io, json, os, subprocess, sys, tempfile, types
 import numpy as np, cv2
 from PIL import ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import fast_points, who
+import fast_points, portrait, who
 
 CHECKS = 0
 _ttf = ImageFont.truetype
@@ -31,7 +31,11 @@ check(who.team_shares([1.0], [(0, 1, 2, 3)], (0, 1, 2, 3), [{0: 0, 1: 1}])[0][2:
 T2 = [{0: 0, 1: 0, 2: 1, 3: 1}, {0: 0, 2: 0, 1: 1, 3: 1}]      # two matches of the same four, other pairs
 near = [[0, 1], [2, 3], []]
 check(who.clip_matches((0, 1, 2, 3), near, T2) == [0, 0, 0] and who.clip_matches((0, 2, 1, 3), near, T2) == [1, 1, 1], 'the match of a clip is the one where its near pair are partners')
-check(np.allclose(who.match_shares([.6, .4], [(0, 1, 2, 3), (0, 2, 1, 3)], (0, 1, 2, 3), near, T2), [.6] * 3), 'the match of a clip has the share of the ways that give it that match')
+check(np.allclose(who.match_shares([.6, .4], [(0, 1, 2, 3), (0, 2, 1, 3)], (0, 1, 2, 3), near, T2), [.6, .6, 0]), 'the match of a clip has the share of the ways that give it that match')
+one = lambda near, tm: who.match_shares([1.0], [(0, 1, 2, 3)], (0, 1, 2, 3), near, tm)
+check(one([[0, 1], [2, 3]], T1 * 2) == [0.0, 0.0], 'two matches of the same pairs: every clip fits both, so none is sure')
+check(one([[0, 1], [0, 2], [1, 3]], T2 + T1) == [0.0, 1.0, 1.0], 'a clip that fits the first and the third match is not sure, a clip that fits one match is')
+check(one([[0, 1], [0], [2, 3], [], [0, 2], [1]], T2) == [1.0, 1.0, 1.0, 0.0, 1.0, 0.0], 'a clip with no clear near pair: sure only between two clips of one match')
 check(who.match_shares([.25] * 4, perms, (0, 1, 2, 3), near, T1) == [1.0] * 3, 'one match: always sure')
 full = {'names': {'0': 'P0', '1': 'P1', '2': 'P2', '3': 'P3'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, 'pair_a': 'P0 & P1', 'pair_b': 'P2 & P3'}
 cut = who.match_file(full, [2], [0, 1, 2])
@@ -40,13 +44,15 @@ check(cut['roster'] == {k: full[k] for k in ('names', 'team')} and cut['pair_a']
 
 
 # 2. who.py from its input to its files, on made-up people: six clips, one pair near in clips 0, 1, 2 and 5, the other in 3 and 4
-def sightings(M):
+SEEN = {}      # (picture, left edge of the box): who it really is
+def sightings(M, mixed=()):
+    """mixed: pictures in which another person (of the far pair) stands where the first near player should be."""
     r = np.random.default_rng(5); os.makedirs(f'{M}/kf'); look = r.normal(0, 1, (4, 64)); shirt = r.uniform(0, 1, (4, 9))
     names, fr, box, kp, col, emb = [], [], [], [], [], []
     for n in range(60):
         names.append(f'{n + 1:06d}.jpg')
         for j, p in enumerate((0, 1) if n // 10 in (0, 1, 2, 5) else (2, 3)):
-            x, y = 400 + 700 * j + r.uniform(-90, 90), 560 + r.uniform(-60, 60)
+            x, y = 400 + 700 * j + r.uniform(-90, 90), 560 + r.uniform(-60, 60); p = 2 if n in mixed and j == 0 else p; SEEN[names[n], round(x, 1)] = p
             fr.append(n); box.append([x, y, x + 150, y + 420, .9]); kp.append(np.full((17, 3), .9)); col.append(shirt[p] + r.normal(0, .02, 9)); emb.append(look[p] + r.normal(0, .05, 64))
     for n in names: cv2.imwrite(f'{M}/kf/{n}', np.full((1080, 1920, 3), 90, np.uint8))
     np.savez(f'{M}/feat2.npz', names=np.array(names), frame=np.array(fr), box=np.array(box, np.float32), kp=np.array(kp, np.float32), col=np.array(col, np.float32), ok=np.ones((len(fr), 3), np.float32))
@@ -58,19 +64,34 @@ def sightings(M):
 def players(*teams): return [{'id': f'p{k}', 'name': f'P{k}', 'team': t} for k, t in enumerate(teams)]
 
 
-def run(answer=None, matches=None, **more):
-    """who.py's main: its files. faces.py needs a model, and here there is no face to find."""
-    td = tempfile.mkdtemp(dir=TMP); M = f'{td}/match'; os.makedirs(M); sightings(M)
+def number(p, k=0):
+    """The numbers of a face of person p: pictures of one person are alike, of two people not."""
+    v = np.full(8, .2); v[p] = 1; v[4 + k % 4] += .2; return v / np.linalg.norm(v)
+
+
+def find_faces(cmd, **k):
+    """In place of faces.py: a face in every sighting that is sure of its track (its own rule), the largest number of the picture first."""
+    out = {}
+    for s in json.load(open(cmd[-2]))['sightings']:
+        if s['conf'] >= .9 and s['margin'] >= 2.3: out.setdefault(str(s['id']), []).append({'f': s['f'], 't': s['t'], 'box': s['box'], 'face': s['box'][:2] + [90, 90]})
+    json.dump(out, open(cmd[-1], 'w'))
+
+
+def run(answer=None, matches=None, mixed=(), faces=None, before=None, **more):
+    """who.py's main: its files. faces.py needs a model: here there is no face to find, or `faces` says whose face each picture shows ({} : the person's own)."""
+    td = tempfile.mkdtemp(dir=TMP); M = f'{td}/match'; os.makedirs(M); sightings(M, mixed)
+    for f in before or (): open(f'{M}/{f}', 'w').write('{}')
     json.dump({'matches': matches or [{'code': 'M1', 'score': '6-4', 'players': players(0, 0, 1, 1)}], **more}, open(f'{M}/request.json', 'w'))
     argv = ['who.py', f'{M}/request.json']
     if answer: json.dump({'names': answer}, open(f'{td}/answer.json', 'w')); argv.append(f'{td}/answer.json')
     keep = sys.argv, who.subprocess, dict(os.environ)
-    sys.argv, who.subprocess = argv, types.SimpleNamespace(run=lambda cmd, **k: json.dump({}, open(cmd[-1], 'w'))); os.environ['HL_HOME'] = td
+    sys.argv, who.subprocess = argv, types.SimpleNamespace(run=lambda cmd, **k: json.dump({}, open(cmd[-1], 'w')) if faces is None else find_faces(cmd)); os.environ['HL_HOME'] = td
+    sys.modules['gallery'] = types.SimpleNamespace(templates=lambda kf, os_: [number((faces or {}).get(o['f'], SEEN[o['f'], round(o['box'][0], 1)]), int(o['f'][:6])) for o in os_])
     for k in ('GALLERY', 'CLEAN'): os.environ.pop(k, None)
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out): who.main()
-    finally: sys.argv, who.subprocess = keep[:2]; os.environ.clear(); os.environ.update(keep[2])
+    finally: del sys.modules['gallery']; sys.argv, who.subprocess = keep[:2]; os.environ.clear(); os.environ.update(keep[2])
     J = lambda n: json.load(open(f'{M}/{n}')) if os.path.exists(f'{M}/{n}') else None
     return types.SimpleNamespace(M=M, who=J('who.json'), match=J('match-1.json'), match2=J('match-2.json'), clips=(J('clips.json') or {}).get('clips'), ask=J('names/names.json'),
                                  ident=J('ident-m1.json'), files=sorted(os.listdir(M)), log=out.getvalue())
@@ -113,9 +134,9 @@ def rallies(r, only=range(6)):
     return json.load(open(f'{r.M}/points.json'))['points']
 
 
-def opening(r):
-    """versus.py up to its plates, with a portrait for each player it asks for: (players with a portrait, with a plate, the two titles)."""
-    src = open(f'{HERE}/versus.py').read(); head = src[:src.index('# when things happen (seconds)')].replace('P = {k: portrait(k, PH)', 'P = {k: (k,)')
+def opening(r, found=(0, 1, 2, 3)):
+    """versus.py up to its plates, with a portrait for each player it asks for who is in `found`: (players with a portrait, with a plate, the two titles)."""
+    src = open(f'{HERE}/versus.py').read(); head = src[:src.index('# when things happen (seconds)')].replace('P = {k: portrait(k, PH)', f'P = {{k: ((k,) if k in {tuple(found)} else None)')
     json.dump({}, open(f'{r.M}/none.json', 'w')); keep = sys.argv; sys.argv = ['versus.py', f'{r.M}/match-1.json', f'{r.M}/none.json', 'kf', 'x.mp4']; g = {'__file__': f'{HERE}/versus.py', '__name__': 'versus'}
     try: exec(compile(head, 'versus.py', 'exec'), g)
     finally: sys.argv = keep
@@ -150,7 +171,9 @@ with tempfile.TemporaryDirectory() as TMP:
     check(all(s['names'] == ['', '', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips), 'a sure name has its tag, and the sides are known')
     check([(s['focus_name'], s['title'], s['focus_team']) for s in looks] == [('', None, 0), ('', None, 0), ('P2', 'P2', 1), ('P3', 'P3', 1)], 'the slow look has only a sure name')
     faces, plates, _, sides = opening(r1)
-    check(faces == {0, 1, 2, 3} and plates == {2, 3} and sides == ([0, 1], [2, 3]), 'four faces on their sides, and a plate only under a sure name')
+    check(faces == {2, 3} and plates == {0, 1, 2, 3} and sides == ([0, 1], [2, 3]), 'a face only for a sure name, also when the team of the other two is sure; the plates stay')
+    check(all(opening(r1, some)[0] == set(some) & {2, 3} and opening(r1, some)[1] == {0, 1, 2, 3} for some in ((0,), (1, 2), (0, 1, 3), (2,), ())),
+          'whichever portraits are there, each face has its own plate, and no plate is alone beside a face with no plate')
     check(all(set(s['names']) == {''} for s in plan(r1, names_sure=False)[0]), 'a clip whose near pair are not partners has no names, as before')
 
     # all four sure: the files of the day before this change, to the byte
@@ -175,8 +198,27 @@ with tempfile.TemporaryDirectory() as TMP:
     looks = [p['id'] for p in rallies(r, only=(0, 1, 3)) if 'replay' in p]
     check(len(looks) == 2 and 'c3' in looks, f'three points, two slow looks: one for each pair, also when nobody knows which team a pair is: {looks}')
 
+    # the limit is 90%: a name with 85% is left out, a name with 92% stays (two partners, told apart by the man/woman voice alone)
+    sexes = [{'code': 'M1', 'score': '6-4', 'players': [dict(p, **({'sex': 'fm'[k]} if k < 2 else {})) for k, p in enumerate(players(0, 0, 1, 1))]}]
+    keep = who.woman_share
+    for share, name in ((.85, ''), (.92, 'P0')):
+        odds = (share / (1 - share)) ** (1 / who.SEX_W); who.woman_share = lambda *a: {2: odds / (1 + odds), 3: .5}
+        x = run({'0': 'p2', '1': 'p3'}, matches=sexes)
+        check([round(q['confidence'], 2) for q in x.who['tracks']] == [1, 1, share, share] and x.match['names']['0'] == name and (0 in x.clips[0].get('no_name', [])) == (not name), (share, x.who, x.match))
+    who.woman_share = keep
+
+    # a face goes into the opening only when it is surely the player's. Picture 5 of the first near player shows somebody else.
+    good = run(a, faces={}); face = lambda x: {k: v[0]['f'] for k, v in json.load(open(f'{x.M}/faces-chosen.json')).items()}
+    check(set(face(good)) == {'0', '1', '2', '3'} and raw(good, 'match-1.json') == raw(r4, 'match-1.json'), face(good))
+    x = run(a, mixed=(4,), faces={}); T = [s for s in json.load(open(f'{x.M}/ident-tracks.json'))['sightings'] if s['f'] == '000005.jpg']
+    bad = [s for s in T if SEEN[s['f'], s['box'][0]] == 2]
+    check(len(bad) == 1 and bad[0]['conf'] < .9 and all(s['conf'] >= .9 for s in T if s is not bad[0]), f'the sighting says that it is not sure of its track: {T}')
+    one_face = {'000001.jpg': 2}      # the clothes say player 1 or 2 of the near pair, the face says player 3
+    x = run(a, faces=one_face); check('000001.jpg' in str(json.load(open(f'{x.M}/faces-tracks.json'))) and '000001.jpg' not in face(x).values() and set(face(x)) == {'0', '1', '2', '3'}, face(x))
+    x = run(a, faces={f'{n:06d}.jpg': 2 for n in list(range(1, 31)) + list(range(51, 61))}); check(set(face(x)) == {'1'}, f'every face of three tracks is of one person: nothing proves whose it is; the fourth has its own: {face(x)}')
+
     # the switch: stop and ask, and write nothing that the next steps read
-    rs = run(ask_names=True)
+    rs = run(ask_names=True, before=('match-1.json', 'clips.json', 'ident-m1.json', 'ident-m1-model.pkl', 'faces-chosen.json'))
     check(rs.who['state'] == 'names' and 'goes_on' not in rs.who and 'sure' not in rs.who['tracks'][0] and rs.ask['state'] == 'names', rs.who)
     check(rs.match is None and rs.clips is None and rs.ident is None and 'WHO_ASK' in rs.log and 'WHO_GOES_ON' not in rs.log, rs.files)
 
@@ -188,6 +230,12 @@ with tempfile.TemporaryDirectory() as TMP:
     clips, looks = plan(r2, match_sure=False)
     check(all(s['foot'] == ['', '', ''] and 'won' not in s and s['team'] == [None] * 4 for s in clips + looks if s['kind'] == 'clip') and looks[0]['foot'] == ['', '', ''], 'no pairs and no score under a clip whose match is not sure')
     pts = rallies(r2); check([p.get('sub') for p in pts] == [f'Point {k}' for k in range(1, 7)] and all(p['match_sure'] is False for p in pts), pts)
+    rh = run({'0': 'p2', '1': 'p3'}, matches=M2)      # two sure players; the other two are partners in match 1 and opponents in match 2
+    check(rh.match['team'] == {'0': 0, '1': 0, '2': 1, '3': 1} and rh.match2['team'] == {'2': 0, '3': 1} and all('match_sure' not in c for c in rh.clips), (rh.match, rh.match2, rh.clips))
+    rr = run(a, matches=[M2[0], dict(M2[0], code='M2', score='6-1')])
+    check(rr.who['state'] == 'sure' and all(c['match_sure'] is False and 'no_name' not in c for c in rr.clips), f'all names sure, and a second match of the same pairs: nobody can say which match a clip is: {rr.clips}')
+    clips, looks = plan(rr, match_sure=False)
+    check(all(s['names'] == ['P0', 'P1', 'P2', 'P3'] and s['team'] == [None] * 4 for s in clips) and looks[0]['focus_team'] is None, 'the names stay, with no side')
     r2s = run({'0': 'p2', '1': 'p0', '2': 'p1', '3': 'p3'}, matches=M2)
     check(all('match_sure' not in c and c['match'] == 2 for c in r2s.clips), r2s.clips)
     pts = rallies(r2s); check([p.get('sub') for p in pts] == ['Match two'] * 6 and not any('match_sure' in p for p in pts), pts)
@@ -199,5 +247,46 @@ with tempfile.TemporaryDirectory() as TMP:
 line = next(l for l in open(f'{HERE}/render.py').read().split('\n') if l.strip().startswith('team_of_map = {')).strip().rstrip('(').rsplit(' else', 1)[0].split(' = ', 1)[1]
 check(eval(line + ' else None', {'seg_team': [None, 0, 1, None]}) == {1: 0, 2: 1} and eval(line + ' else None', {'seg_team': [0, 0, 1, 1]}) == {0: 0, 1: 0, 2: 1, 3: 1}, line)
 import gfx
-check(gfx.tall_base('', '', '', '') is not None and np.array(gfx.tall_base('', '', '', ''))[1700:1800, :600].std() < np.array(gfx.tall_base('', 'P0 & P1', 'P2 & P3', ''))[1700:1800, :600].std(), 'no "VS" between two empty names')
+foot = lambda *a: np.array(gfx.tall_base('', *a, ''))[1700:1800].std((0, 1)).max()
+check(foot('', '') == 0 and foot('P0 & P1', 'P2 & P3') > 5, 'no "VS" and nothing else between two empty names')
+line = next(l for l in open(f'{HERE}/render.py').read().split('\n') if l.strip().startswith('tags = {')).strip().split(' = ', 1)[1]
+tags = eval(line, {'Art': lambda x: x, 'gfx': gfx, 'seg': {'names': ['', 'P1', '', 'P3'], 'team': [0, 0, None, 1]}})
+check(set(tags) == {1, 3} and np.array_equal(tags[3], gfx.name_tag('P3', 1)), 'a tag for each name, and none for an empty name')
+check("seg.get('focus_team', 0)" not in open(f'{HERE}/render.py').read(), 'a slow look with no team is not of team a')
+pic = np.full((1080, 1920, 3), 90, np.uint8)
+for what, draw in (('tag', lambda t: gfx.name_tag('P0', t)), ('bubble', lambda t: gfx.speech('Yes', t)), ('number', lambda t: gfx.stat_bubble(150, 'bpm', None, t)),
+                   ('card', lambda t: gfx.player_card(pic, (800, 300, 1000, 800), 'P0', t, 'x')), ('tall card', lambda t: gfx.player_card_tall(pic, (800, 300, 1000, 800), 'P0', t, 'x'))):
+    a, b, no = draw(0), draw(1), draw(None)
+    check(not np.array_equal(no, a) and not np.array_equal(no, b) and not np.array_equal(a, b) and np.array_equal(no, draw(2)), f'{what}: no pair has a colour of its own')
+
+
+# portrait.py on made-up pictures: player 1 has five moments, and the best picture of all is of player 0. A sure sighting is not enough: the face must be the player's.
+def portraits(faces, conf={}, chosen=None):
+    """faces: {player: [whose face each of its moments shows]}, the first with the best score. -> ({player: the picture chosen}, the lines it printed)"""
+    with tempfile.TemporaryDirectory() as M:
+        os.makedirs(f'{M}/kf'); rows = [(k, n, p) for k, v in faces.items() for n, p in enumerate(v)]; F = [f'{3 * i + 1:06d}.jpg' for i in range(len(rows))]
+        for f in F: cv2.imwrite(f'{M}/kf/{f}', np.full((108, 192, 3), 90, np.uint8))
+        open(f'{M}/kf_times.txt', 'w').write(''.join(f'{i:.3f}\n' for i in range(3 * len(rows)))); open(f'{M}/dets.jsonl', 'w').close(); box = [60., 20., 120., 100.]
+        kp = np.tile(np.array([90., 40., .9]), (len(rows), 17, 1)); kp[:, 3, 0], kp[:, 4, 0] = 100, 60; np.savez(f'{M}/feat2.npz', box=np.array([box + [.9]] * len(rows), np.float32), kp=kp.astype(np.float32), frame=np.arange(len(rows)), names=np.array(F))
+        json.dump({'sightings': [{'id': k, 'f': f, 't': 3. * i, 'box': box, 'zone': 'near', 'conf': conf.get((k, n), .99), 'margin': 4.0} for i, (f, (k, n, p)) in enumerate(zip(F, rows))]}, open(f'{M}/ident.json', 'w'))
+        json.dump({str(k): [{'f': F[i]}] for k, i in (chosen or {}).items()}, open(f'{M}/chosen.json', 'w'))
+        face = np.array([75, 25, 30, 30, 84, 36, 96, 36, 90, 42, 85, 48, 95, 48, 0, .95], np.float32)[[*range(14), 15]]
+        def video(cmd, **k): i = round((float(cmd[cmd.index('-ss') + 1]) + portrait.HALF) / 3 if cmd[cmd.index('-ss') + 1] != '0.000' else 0); return types.SimpleNamespace(stdout=io.BytesIO(np.full((2, 108, 192, 3), i, np.uint8).tobytes()), wait=lambda: 0)
+        rec = types.SimpleNamespace(alignCrop=lambda cr, g: cr, feature=lambda cr: [number(rows[int(cr[0, 0, 0])][2], rows[int(cr[0, 0, 0])][1])])
+        new = {'models': lambda: (None, rec), 'detect_near': lambda *a: face.copy(), 'looks': lambda img, f: {'sharp': 100., 'aniso': 1., 'eyes_dark': 1., 'mouth_dark': 0., 'smile': 1., 'light': 135. - 12 * rows[int(img[0, 0, 0])][1] - 40 * (rows[int(img[0, 0, 0])][1] > 0), 'burnt': 0., 'half': 0., 'skin': 1., 'w': 150.},
+               'subprocess': types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout='{"streams": [{"width": 192, "height": 108, "r_frame_rate": "30/1"}]}'), Popen=video, PIPE=-1)}
+        keep = {k: getattr(portrait, k) for k in new}, sys.argv, dict(os.environ); [setattr(portrait, k, v) for k, v in new.items()]; sys.argv = ['portrait.py', M, 'film.mp4', f'{M}/out.json', f'{M}/ident.json']
+        os.environ['PORTRAIT_FALLBACK'] = f'{M}/chosen.json'; out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out): portrait.main()
+        finally: [setattr(portrait, k, v) for k, v in keep[0].items()]; sys.argv = keep[1]; os.environ.clear(); os.environ.update(keep[2])
+        return {k: rows[F.index(v[0]['f'])][:2] for k, v in json.load(open(f'{M}/out.json')).items() if v}, out.getvalue()
+
+
+own = {0: [0] * 5, 1: [1] * 5}
+check(portraits(own)[0] == {'0': (0, 0), '1': (1, 0)}, f'the best picture of each player: {portraits(own)}')
+got, said = portraits({0: [0] * 5, 1: [0, 1, 1, 1, 1]}); check(got == {'0': (0, 0), '1': (1, 1)} and '1 of 5 moments left out' in said, f'the best picture is of the other player: the next one: {got} {said}')
+check(portraits(own, conf={(1, 0): .33})[0]['1'] == (1, 1), 'a sighting that is not sure is not looked at')
+got, _ = portraits({0: [0] * 5, 1: [0] * 5}, chosen={1: 5}); check('1' not in got, f'all the pictures of player 1 are of player 0: no portrait, and the choice of who.py does not bring one back: {got}')
+check(portraits({0: [0] * 5, 1: [1]}, conf={(1, 0): .33}, chosen={1: 5})[0] == {'0': (0, 0)}, 'the choice of who.py, when its sighting is not sure: no portrait')
 print('ok', CHECKS, 'checks')

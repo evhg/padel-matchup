@@ -222,10 +222,12 @@ with tempfile.TemporaryDirectory() as td_who:
         json.dump(doc, open(os.path.join(td_who, 'who.json'), 'w'))
         ok(fastreel.who_cache_valid(td_who, m_req) is valid, f'who cache of {doc}')
     who_t = os.path.getmtime(os.path.join(td_who, 'who.json'))
-    for dt, valid in ((-5.0, True), (5.0, False)):
+    for dt, valid in ((-5.0, True), (0.0, False), (5.0, False)):
         os.utime(ans_f, (who_t + dt, who_t + dt))
         ok(fastreel.who_cache_valid(td_who, m_req, '', ans_f) is valid and fastreel.who_cache_valid(td_who, m_req, ans_f) is valid, f'known faces, or an answer, {dt} s after who.json')
+    ok(fastreel.who_cache_valid(td_who, dict(m_req, ask_names=True)) is False, 'a run that must ask does not use the work of a run that went on')
     json.dump({'state': 'sure'}, open(os.path.join(td_who, 'who.json'), 'w')); os.utime(ans_f, (who_t + 99, who_t + 99))
+    ok(fastreel.who_cache_valid(td_who, dict(m_req, ask_names=True)) is True, 'with sure names there is nothing to ask')
     ok(fastreel.who_cache_valid(td_who, m_req, '', ans_f) is True, 'new faces change nothing when every name is sure')
 
 # court_of: court-source.json says the confidence that court.json has (a court of the plain finder is coarse: 0.3 at the most).

@@ -20,8 +20,12 @@ racket across a face, in motion blur, from below. This rule looks at every near 
 3. The best moments of each player (at least a second apart) again in the 4K file, every second frame of 0.4 s
    around each: sharp and without motion blur, the eyes open, the mouth closed or smiling, good light, nothing
    over the face (the share of skin), and the face like the player's other faces (SFace, as gallery.py).
-Each test is a factor from 0 to 1, so a frame that fails one test badly loses, and no test is a hard limit: every
-match gets a portrait. The best frame of the 4K pass is the portrait.
+Each test is a factor from 0 to 1, so a frame that fails one test badly loses, and no test of the picture is a hard limit.
+One test is: the face must surely be the player's (24 December 2026). A track can hold pictures of two people, and a name
+under a wrong face is worse than a name alone. So a moment counts only when its sighting is sure (`sure_sighting`, the
+limits of faces.py), and its 4K face looks like the player's other moments more than like any other player's (`own_face`).
+A player with no such moment has no portrait, and versus.py shows the name plate alone. The best frame that is left is
+the portrait.
 """
 import sys, os, json, time, subprocess, threading, numpy as np, cv2
 from fractions import Fraction
@@ -212,7 +216,7 @@ def main():
     cand = {k: [] for k in players}; frames = {}
     for (k, fname), s in sorted(seen.items(), key=lambda kv: kv[0][1]):
         i = key.get((fname, tuple(np.round(np.array(s['box'][:4], np.float32), 1))))
-        if i is None: continue
+        if i is None or not _pc.sure_sighting(s): continue      # the picture can be of somebody else
         kp = zkp[i]
         if kp[:3, 2].min() < 0.4: continue                     # the nose and both eyes: the face is to the camera
         hx, hy = kp[:5, 0][kp[:5, 2] > 0.3].mean(), kp[:5, 1][kp[:5, 2] > 0.3].mean()
@@ -285,7 +289,7 @@ def main():
         json.dump([{'k': k, 'f': c['f'], 's1': c['s1'], **({'t': o['t'], 'L': o['L']} if o else {})} for k, c, o, _ in res], open(os.environ['PORTRAIT_DEBUG'] + '.4k.json', 'w'), default=float)
     # 4. each moment against the player's other moments; the face like the player's other faces (the mean of all
     # their 4K faces is the player)
-    best = {}
+    best = {}; refused = set()
     for k in players:
         rows = [(c, o) for kk, c, o, _ in res if kk == k and o is not None]
         embs = [e for kk, _, _, es in res if kk == k for e in es]
@@ -297,6 +301,11 @@ def main():
             o['F'] = {**look_factors(o['L'], top), **o['G'], 'same': float(min(1.0, max(0.2, (cs - 0.25) / 0.4)))}
             P = {q: v for q, v in c['why1'].items() if q in ('hands', 'upright', 'clear', 'room', 'still')}
             o['why'] = {**P, **o['F']}; o['score'] = float(np.prod(list(o['why'].values())))
+        faces = {q: [(id(c), e) for kk, c, _, es in res if kk == q for e in es] for q in players}
+        own = [_pc.own_face(o['emb'], [e for m, e in faces[k] if m != id(c)], [[e for _, e in faces[q]] for q in players if q != k]) for c, o in rows]
+        if not all(own): print(f"portrait {k}: {own.count(False)} of {len(own)} moments left out, the face is not surely this player's:", [c['f'] for (c, _), v in zip(rows, own) if not v], flush=True)
+        if rows and not any(own): refused.add(k)
+        rows = [r for r, v in zip(rows, own) if v]
         rows.sort(key=lambda co: -co[1]['score'])
         best[k] = rows
     os.makedirs(os.path.dirname(os.path.abspath(outf)) or '.', exist_ok=True)
@@ -313,11 +322,12 @@ def main():
             lst.append(e)
         chosen[str(k)] = lst
         if lst: print(f"portrait {k}: {lst[0]['f']} at {lst[0]['t']:.2f} s, score {lst[0]['score']:.3f}", {q: round(v, 2) for q, v in lst[0]['why'].items()}, flush=True)
-    # a player with no face here keeps the choice of faces.py (PORTRAIT_FALLBACK: who.py's faces-chosen.json)
+    # a player with no face here keeps the choice of faces.py (PORTRAIT_FALLBACK: who.py's faces-chosen.json), when that
+    # sighting is sure and the 4K pass did not find that the faces are of somebody else
     fb = os.environ.get('PORTRAIT_FALLBACK')
     if fb and os.path.exists(fb):
         for k, lst in json.load(open(fb)).items():
-            if not chosen.get(k) and lst: chosen[k] = lst; print(f'portrait {k}: no face passed here; the choice of faces.py', flush=True)
+            if not chosen.get(k) and lst and int(k) not in refused and (int(k), lst[0]['f']) in seen and _pc.sure_sighting(seen[int(k), lst[0]['f']]): chosen[k] = lst; print(f'portrait {k}: no face passed here; the choice of faces.py', flush=True)
     # optional profile-photo fallback (ROADMAP.md, 5-6 December 2026): when a player's best film frame is
     # occluded by cage mesh or a glass reflection (or low score), prefer their profile photo if supplied.
     pf = os.environ.get('PORTRAIT_PROFILES')

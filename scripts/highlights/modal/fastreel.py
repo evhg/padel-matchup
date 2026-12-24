@@ -270,7 +270,9 @@ def seed_serve_cache_from_points(points_path, cache_path, windows):
 
 def who_cache_valid(match_dir, req, answer_path='', gallery=''):
     """True when `who.py` already wrote all its files for the exact same matches and answer file: `state == 'sure'`, or
-    `goes_on` (some names are not sure, and the reel has none of them) and the file of known faces is not newer.
+    `goes_on` (some names are not sure, and the reel has none of them), the file of known faces is older, and the request
+    does not say `ask_names` (that run must ask). A file with the same time as who.json counts as newer: a file system can
+    have whole seconds.
 
     Skipping redundant `who.py` preserves `ident-m*.json` mtimes so cached score-only or music-only re-renders
     skip `follow` (~8 min) and `openings` (~3.5 min). Pure filesystem check."""
@@ -286,7 +288,7 @@ def who_cache_valid(match_dir, req, answer_path='', gallery=''):
         return False
     if not isinstance(who, dict) or not (who.get('state') == 'sure' or who.get('goes_on')):
         return False
-    if who.get('state') != 'sure' and gallery and os.path.isfile(gallery) and os.path.getmtime(gallery) > os.path.getmtime(who_p):
+    if who.get('state') != 'sure' and ((req or {}).get('ask_names') or (gallery and os.path.isfile(gallery) and os.path.getmtime(gallery) >= os.path.getmtime(who_p))):
         return False
     if not isinstance(old_req, dict) or old_req.get('matches') != (req or {}).get('matches'):
         return False
@@ -296,7 +298,7 @@ def who_cache_valid(match_dir, req, answer_path='', gallery=''):
     for i in range(1, nm + 1):
         if not (os.path.isfile(os.path.join(match_dir, f'ident-m{i}.json')) and os.path.isfile(os.path.join(match_dir, f'match-{i}.json'))):
             return False
-    if answer_path and os.path.isfile(answer_path) and os.path.getmtime(answer_path) > os.path.getmtime(who_p):
+    if answer_path and os.path.isfile(answer_path) and os.path.getmtime(answer_path) >= os.path.getmtime(who_p):
         return False
     return True
 
