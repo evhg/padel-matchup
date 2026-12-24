@@ -1,7 +1,7 @@
 """Tests of a reel whose names are not sure (24 December 2026): no name is better than a wrong name, and nobody has to answer.
 who.py runs on made-up sightings, then the plan (reel_points.py) and the plates of the opening (versus.py) on what it wrote.
 usage: python3 test_names.py      (it prints one line; the notes go to stderr)"""
-import contextlib, io, json, os, subprocess, sys, tempfile, types
+import contextlib, io, json, os, re, runpy, subprocess, sys, tempfile, types
 import numpy as np, cv2
 from PIL import ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -283,6 +283,26 @@ def portraits(faces, conf={}, chosen=None):
         return {k: rows[F.index(v[0]['f'])][:2] for k, v in json.load(open(f'{M}/out.json')).items() if v}, out.getvalue()
 
 
+# scorebox.py on a made-up reel of two points, each with its replay: the box of which parts?
+def boxes(*match_sure):
+    """match_sure of each point (None: the key is not there). -> [(from, to)] of each box, in seconds of the reel; each part is 10 s."""
+    with tempfile.TemporaryDirectory() as D:
+        for i in range(len(match_sure)):
+            json.dump({'kind': 'clip', 't0': 0., 'dead': 6.}, open(f'{D}/{2 * i:02d}-point{i}.json', 'w')); json.dump({'kind': 'replay'}, open(f'{D}/{2 * i + 1:02d}-replay{i}.json', 'w'))
+        json.dump({'points': [{'id': f'c{i}', 'serve_t': 100. * i, **({} if v is None else {'match_sure': v})} for i, v in enumerate(match_sure)]}, open(f'{D}/points.json', 'w'))
+        st = {'sets': [0, 0], 'serving': 0}; json.dump({'verdict': 'agrees with the final score', 'pairs': ['a', 'b'], 'points': [{'serve_t': 100. * i, 'sure': True, 'before': st, 'after': st, 'won': 0} for i in range(len(match_sure))]}, open(f'{D}/s.json', 'w'))
+        cmds = []; run = lambda c, **k: (cmds.append(c), types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0'))[1]
+        keep = subprocess.run, gfx.score_box, sys.argv; subprocess.run, gfx.score_box, sys.argv = run, lambda *a: np.zeros((9, 9, 4), np.uint8), ['scorebox.py', 'reel.mp4', D, f'{D}/points.json', f'{D}/s.json', 'out.mp4']
+        try:
+            with contextlib.redirect_stdout(io.StringIO()): runpy.run_path(f'{HERE}/scorebox.py')
+        except SystemExit: return []
+        finally: subprocess.run, gfx.score_box, sys.argv = keep
+        return [(float(a), float(b)) for a, b in re.findall(r'between\(t,([\d.]+),([\d.]+)\)', ' '.join(next(c for c in cmds if '-filter_complex' in c)))]
+
+
+check({int(a // 10) for a, _ in boxes(None, None)} == {0, 1, 2, 3}, f'a score box on each point and replay: {boxes(None, None)}')
+check({int(a // 10) for a, _ in boxes(None, False)} == {0, 1} and {int(a // 10) for a, _ in boxes(False, None)} == {2, 3}, 'no score box on a point whose match is not sure, nor on its replay')
+check(boxes(False, False) == [], 'no score box at all when no match is sure')
 own = {0: [0] * 5, 1: [1] * 5}
 check(portraits(own)[0] == {'0': (0, 0), '1': (1, 0)}, f'the best picture of each player: {portraits(own)}')
 got, said = portraits({0: [0] * 5, 1: [0, 1, 1, 1, 1]}); check(got == {'0': (0, 0), '1': (1, 1)} and '1 of 5 moments left out' in said, f'the best picture is of the other player: the next one: {got} {said}')

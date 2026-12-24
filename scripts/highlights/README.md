@@ -212,8 +212,8 @@ What each reader does with it:
 | pulse of the watch | stays: the upload says whose watch it is | stays |
 | the match page | "Some players' names": the code `far_names_unsure` | the same |
 
-When the match of a clip is not sure (`"match_sure": false`), the clip has no pairs and no score under it, no "wins the
-point", "Point 3" and not "Match two", and no opening of a later match comes before it. A sure name stays over its player, in
+When the match of a clip is not sure (`"match_sure": false`), the clip has no pairs and no score under it, no score box
+(`scorebox.py`; nor has its replay), no "wins the point", "Point 3" and not "Match two", and no opening of a later match comes before it. A sure name stays over its player, in
 grey: the colour of a pair (`gfx.of_team`) is only for a pair that is known.
 
 **No face is better than a wrong face.** One track can hold pictures of two people (the test film of 24 December 2026: the

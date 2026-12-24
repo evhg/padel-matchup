@@ -22,6 +22,7 @@ The same pass draws two more things in that corner (the owner, 6 December 2026; 
 - MARK=1: the mark of the reel under the score box, on every point and replay (not on the opening and the cards);
 - CLOCK_START=<the time the film began, ISO, with its offset>, FILM=<film.json>, STRETCHES=<stretches.json>: the time
   of day above the score box, in 24 hours, on each point clip. No start, or a clip with no place in the film: no clock.
+A point whose match is not sure ("match_sure": false) gets no box either, and its replay none: the box names two pairs.
 With "-" for the score file there is no score box: the mark and the clock alone.
 A row of the score file may carry "early" (seconds): the clip holds a second, short point after the one that
 changed the score, and the box changes that long before the dead moment of the clip.
@@ -64,6 +65,8 @@ for s in segs:
     if not SC: at += ln; continue
     if d['kind'] == 'clip' and n.startswith('point'):
         c = P['points'][int(n[5:])]
+        if not c.get('match_sure', True):      # who.py was not sure which match this is, and the box has the pairs of one match
+            print(f"no box on the point served at {c['serve_t']}: its match is not sure"); cur = None; at += ln; continue
         cid = str(c.get('id', ''))
         clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
         row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
