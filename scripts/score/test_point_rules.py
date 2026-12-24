@@ -1158,7 +1158,7 @@ def test_forgetting():
         check(r['p_win'] == p_b(9)['p_win'] and any('invalid eps' in m for m in r['missing']), f'eps {bad!r} is not used')
     # the price is what eps says, once
     p0, p5 = p_b(15, 0.0, conf=1.0)['ball_p_win']['B'], p_b(15, 0.05, conf=1.0)['ball_p_win']['B']
-    check(approx(p5 - 0.5, (p0 - 0.5) * 0.95, 1e-3), f'the price of eps: {p0} {p5}')
+    check(approx(p5 - 0.5, (p0 - 0.5) * 0.95, 1e-9), f'the price of eps: {p0} {p5}')
 
     # the start was answered twice: neither the last hit (nobody answered it) nor the one before it (its answer may be a knock too)
     g_hits = lambda cs: PR._last_verified_hit(cs, _setup(cs))
@@ -1249,6 +1249,23 @@ def test_forget_weight():
     r = ev(mk_point(cs, **dict(m, link_p=1.0)), eps=0.0)
     check(clean['sure'] and not r['sure'] and any('eps 0 says' in x for x in r['missing']), f'eps 0 against an end that was seen: {r["p_win"]} {r["missing"]}')
 
+    # nor does a gap, of any length, or a contact that nobody can read (then all that was known before k is gone, and the end with it)
+    for conf, link in ((1.0, 1.0), (0.999, 0.9995)):
+        for e in (0.0, 1e-7, 0.002, 0.05):
+            p = []
+            for tenths in (*range(0, 201, 5), 600, 4000):
+                cs = [dict(c, conf=conf, link_p=link) for c in dead]
+                cs.insert(1, {'t': 0.3, 'kind': 'unseen', 'duration': tenths / 10})
+                r = ev(mk_point(cs, **dict(m, link_p=link)), eps=e)
+                check(not r['sure'], f'a gap of {tenths / 10} s before an end that was seen, conf {conf}, eps {e}: {r["p_win"]}')
+                p.append(max(r['p_win'].values()))
+            check(all(x >= y - 1e-9 for x, y in zip(p, p[1:])), f'a longer gap raises a call, conf {conf}, eps {e}: {p}')
+    for i, new in ((2, dict(who={'A': 0.0, 'B': 0.0}, who_p=None)), (1, dict(y=None))):
+        cs = [dict(c) for c in dead]
+        cs[i].update(new)
+        r = ev(mk_point(cs, **dict(m, link_p=1.0)), eps=0.002)
+        check(not r['sure'] and r['p_win']['A'] < 0.6, f'contact {i} cannot be read: {r["p_win"]}')
+
     # (2e) a second serve that nobody marked: the first one was a fault
     cs = [sv(0.0), fl(0.6, 2.5, 18.0), h(6.0, 'A', 7.5, 1.5), fl(6.6, 2.5, 14.0), h(7.2, 'B', 2.5, 16.0), fl(7.8, 5.0, 5.0), h(8.4, 'A', 5.0, 4.0), fl(9.0, 5.0, 15.0),
           h(9.6, 'B', 5.0, 16.0), nt(10.0, z=0.4), fl(10.3, 5.0, 11.0)]
@@ -1305,6 +1322,11 @@ def test_t_stop():
     for name, cs in (('one more hit', lob), ('a rally', longer)):
         r = ev(mk_point(cs, t_stop=2.0, t_stop_s=0.05, **q))
         check(not r['sure'] and max(r['p_win'].values()) < 0.6 and r['missing'], f't_stop before the return of a lob, {name}: {r["p_win"]} {r["missing"]}')
+    # what is kept has a clean end, and what is cut is a rally: only the look at the cut contacts shows that t_stop is too early
+    cut = [h(3.4, 'B', 5.0, 16.0), fl(4.1, 5.0, 5.0), h(4.8, 'A', 5.0, 4.0), fl(5.5, 5.0, 15.0), fl(6.2, 5.0, 17.0)]
+    check(ev(mk_point(end + cut[:2], t_stop=1.7, t_stop_s=0.05, **q))['sure'], 'one knock after the end is no rally')
+    r = ev(mk_point(end + cut, t_stop=1.7, t_stop_s=0.05, **q))
+    check(not r['sure'] and max(r['p_win'].values()) < 0.6 and any('go on as a rally' in m for m in r['missing']), f'a clean end, then a rally across the net: {r["p_win"]}')
     # a contact with no time: every chance is told once, and nothing is sure
     for i in range(3):
         cs = [dict(c) for c in end + knock]

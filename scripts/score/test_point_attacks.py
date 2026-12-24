@@ -431,6 +431,45 @@ def test_late_t_stop():
                     check(verdict(r, win) != 'wrong', f'{cls}: {name}, rally {rally}: {r}')
 
 
+def mixed_lists():
+    """Lists that have many states: contacts that may be of three to five kinds, by either team, near the net."""
+    rng, out = random.Random(2026122404), []
+    for n in range(12):
+        kp, y0, conf = (({'racket': 0.45, 'floor': 0.45, 'net': 0.05, 'glass': 0.05}, 0.05, 0.92), ({'racket': 0.6, 'floor': 0.3, 'glass': 0.04, 'fence': 0.03, 'net': 0.03}, 2.0, 0.85),
+                        ({'racket': 0.5, 'floor': 0.35, 'net': 0.08, 'glass': 0.07}, 0.3, 0.9))[n % 3]
+        cs = [con(0.5 * i, 'floor' if i % 2 else 'racket', 5.0, 10.0 + rng.uniform(-y0, y0), z=0.85, sz=0.1, sx=0.2, sy=0.25, conf=conf, kind_probs=dict(kp), link_p=0.95 - 0.01 * (i % 5),
+                  who={'A': 0.48, 'B': 0.52} if i % 2 else {'A': 0.52, 'B': 0.48}) for i in range(7 + n % 4)]
+        out.append(bare(cs, link_p=0.99, miss_rate=1.0))
+    tape = lambda i, link: con(0.05 + 0.04 * i, 'net', 5, 10, z=0.89, sz=0.02, conf=0.5, link_p=link)
+    out.append(bare([con(0.0, 'racket', 5, 4, 'A')] + [tape(i, 1.0 - (1 << i) * 1e-9) for i in range(12)] + [con(1.0, 'floor', 5, 15), con(1.6, 'floor', 5, 17)], link_p=1.0, miss_rate=1.0))
+    return out
+
+
+def test_dust():
+    """Joining the states that hold next to nothing (`_join_dust`) changes no result, also where the forget compares small masses:
+    with a small eps, and with a long gap before an end that was seen."""
+    lists = [stated(p, caps) for caps in ('present', 'raised') for rally in RALLIES for items in attacks(rally).values() for _, _, p, _ in items[:12]]
+    for items in review_attacks().values():
+        for _, _, p, _ in items:
+            for gap in (None, 3.0, 8.0, 14.0, 19.0):
+                q = stated(p, 'raised')
+                if gap:
+                    q['contacts'].insert(1, {'t': q['contacts'][0]['t'] + 0.2, 'kind': 'unseen', 'duration': gap})
+                lists.append(q)
+    keep, worst = PR.DUST, 0.0
+    try:
+        for p in lists + mixed_lists():
+            for eps in (0.002, 1e-7):
+                PR.DUST = keep
+                a = judge(p, eps=eps)
+                PR.DUST = 0.0
+                b = judge(p, eps=eps)
+                worst = max(worst, *(abs(a[key][k] - b[key][k]) for key in ('p_win', 'reason_probs') for k in a[key]))
+                check(worst < 1e-9 and a['sure'] == b['sure'], f'joining small states moves a result by {worst}: {p}')
+    finally:
+        PR.DUST = keep
+
+
 # ---------------------------------------------------------------- soft calls: 0.9 must mean 90%
 def random_point(rng, tap, again=0.0):
     """(winner, contacts, time of the end): a rally of 3 to 9 hits and one of the endings of padel, then a knock of the dead

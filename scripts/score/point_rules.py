@@ -191,7 +191,7 @@ VERIFIED_MAX_SPEED = 45.0
 ONE_CONTACT_DOUBT = 0.03
 KIND_CONFUSIONS = {'floor': ('racket',), 'racket': ('floor',), 'net': ('fence',), 'fence': ('net', 'glass'), 'glass': ('fence',),
                    'body': ('racket',)}
-DUST = 1e-12              # a state that holds less than this counts as unknown (only for speed: no result moves by 1e-9)
+DUST = 1e-12              # live states that hold less than this are joined when only their miss risk differs (`_join_dust`; only for speed)
 NET_DROP_S = 1.2          # s between two bounces of a ball that dropped at the net (a rebound of 1.7 m; the tape is at 0.92 m)
 
 WEAK_MAX_STRENGTH = 0.78  # weak behaviour alone can never exceed this probability (never reaches 0.99)
@@ -784,6 +784,24 @@ def _add_with_miss(dist, st, w, miss_risk, miss_known):
         _add(dist, st, w)
 
 
+def _join_dust(dist):
+    """The same distribution with fewer states: a long list has thousands that hold next to nothing. No mass changes its
+    class, because the forget compares small masses (`_dead_before`). Live states under DUST that differ only in the
+    miss risk they carry become one, with their mean risk by weight. Every step is linear in that risk, so what follows is
+    the same. The other states are few and stay."""
+    small = [s for s, w in dist.items() if w < DUST and s[0] == 'live']
+    if len(small) < 2:
+        return dist
+    out, joined = {s: w for s, w in dist.items() if w >= DUST or s[0] != 'live'}, {}
+    for s in small:
+        j = joined.setdefault(s[:9] + s[10:], [0.0, 0.0])
+        j[0] += dist[s]
+        j[1] += dist[s] * s[9]
+    for s, (w, risk) in joined.items():
+        _add(out, s[:9] + (min(1.0, risk / w),) + s[9:], w)
+    return out
+
+
 def _mark_unsure(st):
     tag = st[0]
     if tag == 'ended':
@@ -974,11 +992,11 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
             if ok_e and te is not None:
                 dur = max(0.0, te - t)
         if dur is None:
-            q_hide = 0.5
+            keep = 0.5
             dur_note = 'unknown length'
         else:
             dur = max(0.0, dur)
-            q_hide = 1.0 - math.exp(-unseen_lambda * dur)
+            keep = math.exp(-unseen_lambda * dur)            # not 1 - (1 - exp): that is 0 from 18 s on, and `_dead_before` reads it
             dur_note = f'{dur:.2f} s'
         had_live = False
         for st, w in dist.items():
@@ -989,9 +1007,9 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
                 _add(nxt, st, w)
             else:
                 had_live = True
-                _add(nxt, ('unknown',), w * q_hide)
-                _add(nxt, st, w * (1.0 - q_hide))
-        if had_live and q_hide > 0.0:
+                _add(nxt, ('unknown',), w * (1.0 - keep))
+                _add(nxt, st, w * keep)
+        if had_live and keep < 1.0:
             missing.append(f'unseen gap ({dur_note}) while ball was live')
         return nxt
 
@@ -1967,10 +1985,7 @@ def _walk(contacts, idx, n_c, dist, g, evidence, missing, prev_hit_t=None, look_
 
     while idx < n_c:
         c = contacts[idx]
-        dust = sum(w for w in dist.values() if w < DUST)
-        if dust > 0.0:                                       # a long list has a thousand states that hold nothing
-            dist = {s: w for s, w in dist.items() if w >= DUST}
-            _add(dist, ('unknown',), dust)
+        dist = _join_dust(dist)
         live_before = sum(w for s, w in dist.items() if _is_live_or_init(s))
 
         # B5: Two contacts of different non-unseen kinds closer than 1.5 frames -> both orders 50/50
@@ -2203,11 +2218,13 @@ def _live_hit(team, unsure):
 def _dead_before(before, eps):
     """(the chance that the ball was dead at hit k, True when eps denies an end that was seen). `eps` is that chance for a
     list that shows no end before k. An end that WAS seen there is not forgotten: play that went on makes it less probable
-    against the LIVE part of the list, by the factor eps. What the list leaves unknown speaks for neither."""
+    against the LIVE part of the list, by the factor eps. What the list leaves unknown speaks for neither, however much that
+    is: only the ratio of the two counts. When neither is left (a hitter or a place that nobody can read made all of the
+    list unknown), an end may lie in what cannot be read, and nothing is forgotten."""
     seen = sum(w for s, w in before.items() if _saw_end(s))
     live = sum(w for s, w in before.items() if _is_live_or_init(s))
-    if seen <= 1e-6:
-        return eps, False
+    if seen <= 0.0:
+        return (eps if live > 0.0 else 1.0), False
     tot = seen * eps + live
     return max(eps, seen * eps / tot if tot > 0.0 else 1.0), eps == 0.0
 
