@@ -158,6 +158,10 @@ def moved(tr):
     return float(np.ptp(c, 0).max() / hgt)
 # a tracklet of some length that never moves is a thing, not a player
 tracklets = [tr for tr in tracklets if len(tr['lp']) >= 3 and not (tr['s'][-1][0] - tr['s'][0][0] >= 60 and moved(tr) < 0.10)]
+def piece(tr, keep):
+    """The part of a tracklet at the frames that keep(f) takes, with all that belongs to it."""
+    at = [i for i, f in enumerate(tr['lf']) if keep(f)]
+    return {**tr, **{key: [tr[key][i] for i in at] for key in ('lp', 'lf', 'zn', 'col', 'ok')}, 's': [x for x in tr['s'] if keep(x[0])], 'loose': {f for f in tr['loose'] if keep(f)}}
 # A tracklet that looks like one partner first and like the other afterwards followed two people (one walked in
 # front of the other): cut it there. (Seen in the first match: one name went on standing over the partner after they crossed.)
 def cut(tr):
@@ -169,11 +173,8 @@ def cut(tr):
         s1, s2 = d[:k].sum(), d[k:].sum()
         if s1 * s2 < 0 and min(abs(s1), abs(s2)) > max(best, 12.0) and min(np.mean(np.sign(d[:k]) == np.sign(s1)), np.mean(np.sign(d[k:]) == np.sign(s2))) >= 0.75: best, bk = min(abs(s1), abs(s2)), k
     if bk is None: return [tr]
-    fcut = tr['lf'][bk]; one, two = {}, {}
-    for key in ('lp', 'lf', 'zn', 'col', 'ok'): one[key], two[key] = tr[key][:bk], tr[key][bk:]
-    one['s'] = [x for x in tr['s'] if x[0] < fcut]; two['s'] = [x for x in tr['s'] if x[0] >= fcut]
-    one['loose'], two['loose'] = {f for f in tr['loose'] if f < fcut}, {f for f in tr['loose'] if f >= fcut}
-    return [one, two]
+    fcut = tr['lf'][bk]
+    return [piece(tr, lambda f: f < fcut), piece(tr, lambda f: f >= fcut)]
 if sure: tracklets = [part for tr in tracklets for part in cut(tr)]
 # two tracklets on one person: keep the longer one
 def same_person(a, b):
@@ -193,13 +194,21 @@ def far_votes(tr):
         j = int(np.argmin(np.abs(t0 + fs / FPS - ts)))
         if abs(t0 + fs[j] / FPS - ts) <= 1.6 / FPS and iou(tr['s'][j][1], bx) >= 0.4: v[k] += 1
     return v
-def on_court(tr):
-    """Whether this tracklet stands on the exact court's floor for half of its samples or more: a person behind the glass or a reflection
-    in it gets no name. True without an exact court (nothing can be said)."""
-    on = [ct.on_floor(b) for ct, b in ((court.at(t0 + f / FPS), b) for f, b, _ in tr['s']) if ct.exact]
-    return not on or np.mean(on) >= 0.5
+def on_court(tr, zone):
+    """Whether the feet of this tracklet are proven inside the lines of the exact court for half of its samples or more (court.At.proven): a person
+    behind the glass or a reflection in it gets no name, and the guard does not look at them. A sample without a camera proves nothing. At the near end the boxes
+    whose feet the picture does not show say nothing: a tracklet with no other box is on the court, for only the camera's own glass is there. True
+    without an exact court (nothing can be said)."""
+    if not court.EXACT: return True
+    on = [court.at(t0 + f / FPS).proven(b) for f, b, _ in tr['s'] if zone == 'far' or court.cut_off(b) in (None, 'top')]
+    if zone == 'near': on = [x for x in on if x is not None] or [True]
+    return sum(map(bool, on)) >= 0.5 * len(on)
+def far_name(tr):
+    """The player whom who.py's sightings say this far tracklet is, and how many say so, or None: too few, or they do not agree."""
+    v = far_votes(tr); k = int(v.argmax())
+    return (k, v[k]) if v.sum() >= FAR_VOTES and v[k] >= FAR_SHARE * v.sum() and k in pairs[1 - npair] else None
 FAR_VOTES, FAR_SHARE = 2, 0.75      # a far name needs two labelled sightings or more, and three in four for that name
-score = np.zeros((len(tracklets), 4))
+score = np.zeros((len(tracklets), 4)); floor = [on_court(tr, max(set(tr['zn']), key=tr['zn'].count)) for tr in tracklets]
 for ti, tr in enumerate(tracklets):
     score[ti] = np.sum(tr['lp'], 0)
     zn = max(set(tr['zn']), key=tr['zn'].count)
@@ -208,10 +217,9 @@ for ti, tr in enumerate(tracklets):
         if zn == 'far':
             # no far name where who.py could not tell the far partners apart in this clip: no name, not a guess
             allowed = ()
-            v = far_votes(tr)
-            if v.sum() >= FAR_VOTES and v.max() >= FAR_SHARE * v.sum() and int(v.argmax()) in pairs[1 - npair] and on_court(tr):
-                allowed = (int(v.argmax()),); score[ti] = 0; score[ti, int(v.argmax())] = 10.0 * v.max()
-        elif court.EXACT and not np.any(tr['lp']): allowed = ()      # only loose boxes: nothing says who it is
+            who = far_name(tr) if floor[ti] else None
+            if who: allowed = who[:1]; score[ti] = 0; score[ti, who[0]] = 10.0 * who[1]
+        elif not floor[ti] or court.EXACT and not np.any(tr['lp']): allowed = ()      # someone beside the court, or only loose boxes: nothing says who it is
         for k in range(4):
             if k not in allowed: score[ti, k] = -1e9
 span = [(tr['s'][0][0], tr['s'][-1][0]) for tr in tracklets]
@@ -257,22 +265,46 @@ for ti in np.argsort(-margin):
         if score[ti, k] < score[ti].max() and score[ti, k] / len(tracklets[ti]['lp']) < np.log(0.2): break
         clash = any(ident[tj] == k and not (span[tj][1] < span[ti][0] or span[ti][1] < span[tj][0]) and not (court.EXACT and look_guard.goes_on(tracklets[ti]['s'], tracklets[tj]['s'])) for tj in range(len(tracklets)) if tj != ti)
         if not clash: ident[ti] = int(k); break
-# The guard of the names (look_guard.py), on the exact court only: where a stretch of a track looks like the partner, its name goes.
+# The guard of the names (look_guard.py), on the exact court only: where a stretch of a track looks like the partner, its name goes. At the far end
+# also where no pair of shirts has checked it, and where the camera is not known: a name that nobody can check is no name.
 took = []
 if sure and court.EXACT:
     for zz, (a, b) in (('near', pairs[npair]), ('far', pairs[1 - npair])):
-        idx = [i for i in range(len(tracklets)) if zone_of[i] == zz]; T = [tracklets[i] for i in idx]; nm = [ident[i] for i in idx]
+        idx = [i for i in range(len(tracklets)) if zone_of[i] == zz and floor[i]]; T = [tracklets[i] for i in idx]; nm = [ident[i] for i in idx]
         shirts = [[(f, c[:3]) for f, c, o in zip(tr['lf'], tr['col'], tr['ok']) if o[0] > 0] for tr in T]
         votes = [[(f, lp[k] - lp[a + b - k]) for f, lp in zip(tr['lf'], tr['lp']) if np.any(lp)] if k in (a, b) else [] for tr, k in zip(T, nm)] if zz == 'near' else None
-        sees, bad = look_guard.check(shirts, nm, a, b, CN[a][:3] - CN[b][:3], votes)
-        for i, tr, sh, vt, st in zip(idx, T, shirts, votes or shirts, bad):
+        sc = look_guard.scale(shirts, CN[a][:3] - CN[b][:3]); bad = look_guard.check(shirts, nm, a, b, CN[a][:3] - CN[b][:3], votes)[1]
+        for j, (i, tr, sh, st) in enumerate(zip(idx, T, shirts, bad)):
             if ident[i] < 0: continue
-            if zz == 'far' and not sees: took.append((ident[i], *span[i], 'blind')); ident[i] = -1; continue      # nothing can check a far name here
-            for part in look_guard.take_out([x[0] for x in tr['s']], st, [f for f, _ in (sh if sees else vt)])[::-1]:
-                one = dict(tr, s=[tr['s'][j] for j in part]); tr['s'] = [x for j, x in enumerate(tr['s']) if j not in set(part)]
-                took.append((ident[i], one['s'][0][0], one['s'][-1][0], 'look'))
-                tracklets.append(one); ident.append(-1); zone_of.append(zz); span.append((one['s'][0][0], one['s'][-1][0])); rel = np.append(rel, 0.0); score = np.vstack([score, np.full(4, -1e9)])
-            if not tr['s']: ident[i] = -1
+            fs = [x[0] for x in tr['s']]
+            if zz == 'far' and sc is None: gone = dict.fromkeys(fs, 'blind')      # nothing can check a far name here
+            else:
+                gone = {}
+                if zz == 'far':
+                    gone.update((fs[x], 'unchecked') for x in look_guard.unchecked(look_guard.looks(shirts, j, sc, nm[j] == a), tr['s'], [o['s'] for o in T if o is not tr]))
+                    gone.update((f, 'no camera') for f in fs if not court.at(t0 + f / FPS).exact)
+                gone.update((fs[x], 'look') for part in look_guard.take_out(fs, st, [f for f, _ in (sh if sc else votes[j])]) for x in part)
+            if not gone: continue
+            rest = piece(tr, lambda f: f not in gone); out_of, k = [], ident[i]
+            for f, before in zip(fs, [None, *fs]):      # each stretch with one reason is a track without a name
+                if f in gone and gone.get(before) == gone[f]: out_of[-1][0].append(f)
+                elif f in gone: out_of.append(([f], gone[f]))
+            for part, why in out_of:
+                took.append((k, part[0], part[-1], why)); tracklets.append(piece(tr, set(part).__contains__)); ident.append(-1); zone_of.append(zz); floor.append(True)
+                span.append((part[0], part[-1])); rel = np.append(rel, 0.0); score = np.vstack([score, np.full(4, -1e9)])
+            # what is left says for itself who it is: its own pictures, its own sightings
+            left = len(rest['lp']) / max(1, len(tr['lp'])); tracklets[i] = rest
+            who = far_name(rest) if zz == 'far' and rest['s'] else None
+            if not rest['s'] or zz == 'far' and (not who or who[0] != k):
+                ident[i] = -1; score[i] = -1e9
+                if rest['s']: took.append((k, rest['s'][0][0], rest['s'][-1][0], 'few sightings'))
+            elif zz == 'far': score[i, k] = 10.0 * who[1]
+            else:
+                rel[i] *= left; sums = np.sum(rest['lp'], 0) if rest['lp'] else np.zeros(4)
+                for x, sign in ((a, 1), (b, -1)): score[i, x] = sums[x] + sign * rel[i]
+            if rest['s']: span[i] = (rest['s'][0][0], rest['s'][-1][0])
+    alive = [i for i, tr in enumerate(tracklets) if tr['s']]      # a tracklet of which the guard took everything is not there any more
+    tracklets, ident, zone_of, span = ([x[i] for i in alive] for x in (tracklets, ident, zone_of, span)); rel, score = rel[alive], score[alive]
 
 players = {}; sureness = {}; unlabelled = []
 for ti, tr in enumerate(tracklets):
@@ -313,6 +345,6 @@ for k, p in players.items():       # frames whose box counts for the zone only (
     lo = set().union(*(tr['loose'] for ti, tr in enumerate(tracklets) if ident[ti] == k)) & set(p['f'])
     if lo: p['zone_only'] = sorted(int(f) for f in lo)
 far_ids = sorted({int(ident[ti]) for ti in range(len(tracklets)) if ident[ti] >= 0 and zone_of[ti] == 'far'})
-json.dump({'fps': FPS, 't0': t0, 'frames': n, 'near_pair': int(npair), 'ends_sure': bool(sure), 'far': far_ids, 'players': players, 'unlabelled': unlabelled, 'sure': {str(k): round(v, 1) for k, v in sureness.items()}, **({'guard': [{'id': int(k), 'from': int(x), 'to': int(y), 'why': w} for k, x, y, w in took]} if took else {}),
+json.dump({'fps': FPS, 't0': t0, 'frames': n, **({'det_every': DET_EVERY} if court.EXACT else {}), 'near_pair': int(npair), 'ends_sure': bool(sure), 'far': far_ids, 'players': players, 'unlabelled': unlabelled, 'sure': {str(k): round(v, 1) for k, v in sureness.items()}, **({'guard': [{'id': int(k), 'from': int(x), 'to': int(y), 'why': w} for k, x, y, w in took]} if took else {}),
            'tracklets': [{'id': ident[ti], 'from': span[ti][0], 'to': span[ti][1], 'n': len(tr['lp']), 'score': [round(float(x), 1) for x in np.maximum(score[ti], -999)], 'zone': zone_of[ti], 'rel': round(float(rel[ti]), 1)} for ti, tr in enumerate(tracklets)]}, open(out, 'w'))
 print(f'clip {t0:.1f}-{t1:.1f}: {n} frames, near pair {npair} sure {sure}, tracklets {len(tracklets)}, unlabelled {len(unlabelled)}, players ' + ' '.join(f"{k}:{len(p['f'])} (margin {sureness[k]:.0f})" for k, p in sorted(players.items())), flush=True)

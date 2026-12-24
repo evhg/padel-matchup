@@ -101,4 +101,17 @@ check(FV((-0.06, 0.8), alone=True) == (False, 0) and FV((0.02, 0.8, -0.4), alone
 check(FV((0.06, 0.08), alone=True) == (True, 1) and FV((0.06, 0.08)) == (True, 1), 'two voices that agree, as before')
 check(FV((0.0, 0.02, 0.7), alone=True) == (True, 1) and FV((0.0, 0.02, 0.5), alone=True) == (False, 0), 'man/woman alone')
 check(FV((0.0, 0.0), alone=True) == (False, 0), 'silence')
+check(FV((0.0, 0.13), alone=True) == (False, 0) and FV((0.0, 0.16), alone=True) == (True, 1) and FV((0.13, 0.0), alone=True) == (False, 0), 'one voice that is not clear: two in black give 0.06 to 0.11')
+# one voice is enough only where both people of the clip are proven on the floor, in half of their pictures or more, and there is a camera all the time
+check(who.floor_share([True] * 5 + [False] * 5) and not who.floor_share([True] * 4 + [False] * 5), 'half of the pictures')
+check(not who.floor_share([True] * 9 + [None]) and not who.floor_share([]), 'no camera at one of them; nobody')
+# a box at one place in many pictures is a thing, but not one that is proven on the floor
+still, walker = [[100.0, 200.0, 140.0, 300.0]] * 30, [[200.0 + 40 * k, 200.0, 240.0 + 40 * k, 300.0] for k in range(30)]
+thing, many = who.things(still + walker, [False] * 60)
+check(thing[:30].all() and not thing[30:].any() and set(many[:30]) == {30} and set(many[30:]) == {1}, (thing, many))
+check(not who.things(still + walker, [True] * 60)[0].any() and who.things(still + walker, [None] * 60)[0][:30].all(), 'a player who waits is no thing; without a camera nothing is proven')
+check(not who.things(still[:25], [False] * 25)[0].any(), '25 pictures are not many')
+wait = [[500, 500, 540, 600]] * 40      # a player who waits has the most pictures of all: the poster comes after, and it stays in the list
+thing, many = who.things(wait + still, [True] * 40 + [False] * len(still))
+check(who.still_boxes(wait + still, thing, many) == [[float(v) for v in still[0]]], who.still_boxes(wait + still, thing, many))
 print('ok', CHECKS, 'checks')

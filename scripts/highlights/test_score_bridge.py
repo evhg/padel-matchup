@@ -2,6 +2,7 @@
 import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -22,7 +23,8 @@ COURT_TILES = ('Fastest hit', 'Most distance covered', 'Top court sprint', 'Most
 
 def exact_stats(stats):
     """Hand-made movement numbers with the fields that `_compute_track_movement_stats` gives on an exact court that covers everything."""
-    return {n: {'margin': 0.03, 'left_out': 0.0, 'tracked': 1.0, 'distance_m': 0.0, 'path_m': st.get('distance_m', 0.0), 'zones_unsure': {'Most time at net': 0.0, 'Most time at back': 0.0}, **st}
+    return {n: {'margin': 0.03, 'left_out': 0.0, 'tracked': 1.0, 'distance_m': 0.0, 'path_m': st.get('distance_m', 0.0), 'zones_unsure': {'Most time at net': 0.0, 'Most time at back': 0.0},
+                'peak_all_ms': st['peak_speed_ms'], 'sprint_feet': [(st['peak_speed_ms'],) * 2] * 2, **st}
             for n, st in stats.items()}
 
 
@@ -353,9 +355,11 @@ check(card is not None and card.get('animate') is True and card.get('stagger') =
 check(2 <= len(card['rows']) <= 6, card)
 row_labels = [r[1] for r in card['rows']]
 row_whos = [r[2] for r in card['rows']]
-check('Longest rally' in row_labels and 'Most time at net' not in row_labels and 'Top court sprint' in row_labels and 'Tie-break finish' in row_labels, card)
+check('Longest rally' in row_labels and 'Most time at net' not in row_labels and 'Top court sprint' not in row_labels and 'Tie-break finish' in row_labels, card)
+_calm17 = {k: v for k, v in mv_mix.items() if k not in ('Noisy', 'Short')}
+check(['19.4 km/h', 'Top court sprint', 'Bo', 0] in sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats(_calm17))['rows'], 'without the two players who can be faster, although nothing of theirs is good enough, Bo has the sprint')
 check('Most time at net' in [r[1] for r in sb.build_proven_stats_card(eng_card, score_doc=sc_card, pairs=['Ana & Bo', 'Cy & Di'], movement_stats=exact_stats({k: v for k, v in mv_mix.items() if k != 'Noisy'}))['rows']], 'without the noisy player, who was more at the net, Ana has the tile')
-check('Noisy' not in row_whos and 'Short' not in row_whos and 'Bo' in row_whos, card)
+check('Noisy' not in row_whos and 'Short' not in row_whos, card)
 
 # prepare_fastreel_score keeps the animated proven stats card even when only a closing suffix of games is proven.
 with tempfile.TemporaryDirectory() as td_suf:
@@ -782,12 +786,60 @@ _two26 = [_blk26(0.0, 99.0, [0.0, 0.0, 0.0], 0), _blk26(101.0, 200.0, [0.5, -0.3
 _drift26 = {'accuracy': 'exact', 'camera': _c26, 'usable_s': [0.0, 200.0], 'drift': _two26, **_cover26(_two26)}
 _eng26 = {'points': [{'serve_t': 100.0 + 30 * k, 'dead_t': 110.0 + 30 * k, 'won': 0} for k in range(3)]}
 _md26 = {'names': {'1': 'Ana'}, 'team': {'1': 0}}
-def _all26(mdir, md):
-    """-> (movement numbers, dropped players, the card's rows by label, tiles_absent) of a match folder."""
-    gone, no = {}, []
-    st = sb._compute_track_movement_stats(mdir, md, dropped=gone); hit = sb._compute_hardest_shot(mdir, md, refused=no)
+def _card26(mdir, md, rule=True):
+    """rule: with `_feet_jump`, or as if every reading of the feet agreed with those next to it."""
+    gone, no, was = {}, [], sb._feet_jump
+    if not rule: sb._feet_jump = lambda rows: {math.floor(r[0] / sb.HELD_BIN_S): 0.0 for r in rows if r[1] is not None}
+    try: st = sb._compute_track_movement_stats(mdir, md, dropped=gone)
+    finally: sb._feet_jump = was
+    hit = sb._compute_hardest_shot(mdir, md, refused=no)
     card = sb.build_proven_stats_card(_eng26, movement_stats=st, hardest_shot=hit, match_doc=md, movement_dropped=gone)
     return st, gone, {r[1]: r for r in (card or {}).get('rows', [])}, sb.tiles_absent(card, [] if hit else no, st, gone)
+def _stricter26(got, free):
+    """The rule of the feet never makes anything better. got, free: `_card26` with the rule and without it."""
+    (st, gone, tiles, _), (st0, gone0, tiles0, _) = got, free
+    for n, a in st.items():
+        b = st0.get(n)
+        check(b is not None, f'{n} passes a limit only with the rule: {gone0}')
+        for k in ('distance_m', 'active_time_s', 'peak_speed_ms', 'peak_all_ms'): check(a[k] <= b[k], f'{n}: {k} {b[k]} -> {a[k]}')
+        for k in ('margin', 'left_out', 'path_most'): check(a[k] is None or a[k] >= b[k], f'{n}: {k} {b[k]} -> {a[k]}')
+        for z, v in a['zones_unsure'].items(): check(v >= b['zones_unsure'][z], f'{n}: {z} not sure {b["zones_unsure"][z]} -> {v}')
+    for label, r in tiles.items():
+        check(label in tiles0 and r[2] == tiles0[label][2], f'a new tile: {r}, without the rule {tiles0}')
+        if label in ('Top court sprint', 'Most distance covered'): check(_shown26(r) <= _shown26(tiles0[label]), f'{tiles0[label]} -> {r}')
+_shown26 = lambda r: float(re.match(r'[0-9.]+', r[0])[0])      # the number on a tile
+def _turn26(doc):
+    """The same court file with the camera at the other back glass: the court turned by 180 degrees about its middle. Every picture stays the same."""
+    turn = lambda c: {**c, 'C': [10.0 - c['C'][0], 20.0 - c['C'][1], c['C'][2]], 'ypr': [c['ypr'][0] + 180.0, *c['ypr'][1:]]}
+    doc = {**doc, **{k: turn(doc[k]) for k in ('camera', 'camera_4k') if k in doc}}
+    if 'cameras' in doc: doc['cameras'] = [turn(c) for c in doc['cameras']]
+    if 'err_floor_at' in doc: doc['err_floor_at'] = [[m - v for v in at[::-1]] for m, at in zip((10.0, 20.0), doc['err_floor_at'])]
+    if 'pieces' in doc: doc['pieces'] = [{**p, 'err_floor': [row[::-1] for row in p['err_floor'][::-1]]} for p in doc['pieces']]
+    return doc
+def _same26(a, b, near=0.12):
+    """Two numbers, lists or dicts that differ by no more than their rounding."""
+    if isinstance(a, dict): return isinstance(b, dict) and a.keys() == b.keys() and all(_same26(a[k], b[k], near) for k in a)
+    if isinstance(a, (list, tuple)): return isinstance(b, (list, tuple)) and len(a) == len(b) and all(_same26(x, y, near) for x, y in zip(a, b))
+    return a == b or None not in (sb._num(a), sb._num(b)) and abs(a - b) <= near
+RULED26, TURNED26 = [], []
+def _turned26(mdir, md, got):
+    """The camera at the other back glass gives the same numbers and the same tiles (the hit aside: ball3d/ has places on the court)."""
+    path = os.path.join(mdir, 'court.json')
+    try: text = open(path).read(); doc = json.loads(text); new = _turn26(doc)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError): return
+    if doc.get('accuracy') != 'exact': return
+    try:
+        json.dump(new, open(path, 'w')); other = _card26(mdir, md)
+    finally: open(path, 'w').write(text)
+    bare = lambda x: {n: {k: v for k, v in d.items() if k != 'sprint_feet'} for n, d in x.items()}      # of two equal steps the rounding picks one; the tile below still needs its two readings
+    for a, b in zip(map(bare, got[:2]), map(bare, other[:2])): check(_same26(a, b), f'the other back glass: {a} -> {b}')
+    tiles = [{k: v for k, v in x.items() if k != 'Fastest hit'} for x in (got[3], other[3])]
+    check(tiles[0].keys() == tiles[1].keys(), f'the other back glass: {tiles}'); TURNED26.append(sorted(got[0]))
+def _all26(mdir, md):
+    """-> (movement numbers, dropped players, the card's rows by label, tiles_absent) of a match folder. Each folder that comes through here is also read without the rule of the
+    feet, and with its camera at the other back glass."""
+    got = _card26(mdir, md); _stricter26(got, _card26(mdir, md, rule=False)); RULED26.append(sorted(got[0])); _turned26(mdir, md, got)
+    return got
 with tempfile.TemporaryDirectory() as td26:
     import ball_3d as _b26
     _w26 = lambda n, x: json.dump(x, open(os.path.join(td26, n), 'w'))
@@ -807,10 +859,9 @@ with tempfile.TemporaryDirectory() as td26:
     _st = sb._compute_track_movement_stats(td26, _md26)
     check(_st['Ana']['distance_m'] < 0.5, f'no metres from a knock: {_st}')
     # the same run on every kind of court: 2 m/s, then 6 m/s across the court. Only the exact court gives a tile
-    _to_fro = lambda m: 5.0 + 4.0 * math.asin(0.9 * math.cos(math.pi * m / 8.0)) / math.asin(0.9)      # from wall to wall, with a turn that a body can make
-    _at26 = lambda k: (_to_fro(0.2 * k if k < 200 else 0.6 * k), 12.0 if k < 200 else 15.0)
+    _at26 = lambda k: (1.0 + abs((0.2 * k) % 16.0 - 8.0) if k < 200 else 1.0 + abs((0.6 * k) % 16.0 - 8.0), 12.0 if k < 200 else min(15.0, 12.0 + 0.2 * (k - 200)))      # to Y 15 at 2 m/s: the step of 3 m in 0.1 s that was here before is no step of a body, and its noise would refuse the sprint
     _q26 = [_cam0.project((*_at26(k), 0.0)) for k in range(300)]
-    _w26('tracks/c1.json', {'t0': 0.0, 'fps': 10.0, 'frames': 300, 'players': {'1': {'f': list(range(300)), 'box': [[q[0] - 20, q[1] - 150, q[0] + 20, q[1]] for q in _q26]}}})
+    _w26('tracks/c1.json', {'t0': 0.0, 'fps': 10.0, 'frames': 300, 'det_every': 2, 'players': {'1': {'f': list(range(300)), 'box': [[q[0] - 20, q[1] - 150, q[0] + 20, q[1]] for q in _q26]}}})
     os.makedirs(os.path.join(td26, 'ball3d'))
     _w26('ball3d/summary.json', {'ok': True, 'shots': [{'speed_kmh': 112.0, 'reproj_px': 1.2, 'n_obs': 15, 'hitter': '1', 'clip': 'c0', 't0': 5.0, 't1': 5.4}]})
     _w26('ball3d/c0.json', {'camera': _c26, 'arcs': [{'t0': 5.0, 't1': 5.4, 'p0': [5.0, 14.0, 1.0], 'p1': [5.0, 6.0, 1.0]}]})
@@ -991,11 +1042,11 @@ def _walk30(at, players=('1',), knock=None, far=None, names=None, step=1, change
         box = lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]]
         at = at if isinstance(at, dict) else {p: at for p in players}
         n = list(range(0, 230 * step, step)) if step > 1 else list(range(230))
-        doc = {'t0': 23.51, 'fps': 10.0 * step, 'frames': 230 * step, 'players': {p: {'f': n, 'box': [box(cam.project((*f(k), 0.0))) for k in range(230)]} for p, f in at.items() if f}}
+        doc = {'t0': 23.51, 'fps': 10.0 * step, 'frames': 230 * step, 'det_every': 2 * step, 'players': {p: {'f': n, 'box': [box(cam.project((*f(k), 0.0))) for k in range(230)]} for p, f in at.items() if f}}
         if change: change(doc)
         json.dump(doc, open(os.path.join(m, 'tracks', 'c1.json'), 'w'))
         return _all26(m, names or {'names': {p: {'1': 'Ana', '2': 'Bo'}[p] for p in at}, 'team': {'1': 0, '2': 1}})
-_tri30 = lambda d: 5.0 - 4.0 * math.asin(0.99 * math.cos(math.pi * d / 8.0)) / math.asin(0.99)      # across 8 m and back, with a turn that a body can make
+_tri30 = lambda d: 1.0 + abs((d + 8.0) % 16.0 - 8.0)      # across 8 m and back
 def _gap30(gap_s, v=0.2, v_off=None, y=15.0):
     """2 m/s across the court at Y 15; from 10 s on, for gap_s, at Y 16, which the file does not cover, with v_off for each 0.1 s."""
     off = lambda k: 100 <= k < 100 + round(10 * gap_s)
@@ -1004,7 +1055,7 @@ _D30, _S30, _N30, _B30 = 'Most distance covered', 'Top court sprint', 'Most time
 _st30, _, _t30, _a30 = _walk30(_gap30(0.0))
 check(_st30['Ana']['left_out'] == 0.0 and _D30 in _t30 and _D30 not in _a30 and _st30['Ana']['path_m'] == _st30['Ana']['distance_m'], (_st30, _t30, _a30))
 _st30, _, _t30, _a30 = _walk30(_gap30(0.7))
-check(0.03 < _st30['Ana']['left_out'] < 0.08 and _D30 in _t30 and _D30 not in _a30, f'5% is not covered: the tile shows: {_st30} {_t30} {_a30}')
+check(0.03 < _st30['Ana']['left_out'] < 0.06 and _D30 in _t30 and _D30 not in _a30, f'5% is not covered: the tile shows: {_st30} {_t30} {_a30}')
 _st30, _, _t30, _a30 = _walk30(_gap30(3.4))
 check(0.13 < _st30['Ana']['left_out'] < 0.19 and _st30['Ana']['within_honesty_gate'] and _D30 not in _t30, f'15%: no tile: {_st30} {_t30}')
 check(_a30[_D30].startswith('margin over the limit: 1') and 'Ana' in _a30[_D30], f'and score.json says why: {_a30}')
@@ -1016,9 +1067,9 @@ _st30, _, _t30, _a30 = _walk30(_gap30(1.2), knock=(5.0, 6.0))
 check(_st30['Ana']['left_out'] > 0.10 and _D30 not in _t30, f'the time without a camera and the time at a place that is not covered go together: {_st30}')
 _st30, _g30, _t30, _a30 = _walk30(_gap30(0.0), knock=(8.0, 23.5))
 check(_g30['Ana']['why'] == 'no camera at that time' and set(_a30) == set(COURT_TILES) and all(_a30[k].startswith('no camera at that time') for k in (_D30, _S30)), (_g30, _a30))
-# a player who walks where the court covers and runs where it does not: the share of the path says more than the share of the time
-_st30, _, _t30, _a30 = _walk30(_gap30(1.1, v=0.12, v_off=0.7))
-check(1.0 - _st30['Ana']['active_time_s'] / 22.9 < 0.09 and _st30['Ana']['left_out'] > 0.2 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'walks and runs: {_st30} {_a30}')
+# a player who walks where the court covers and runs where it does not: the share of the path says more than the share of the time (1.5 s, and the two steps with the 1 m to the side in 0.1 s: no body does that, so the feet there prove nothing)
+_st30, _, _t30, _a30 = _walk30(_gap30(1.5, v=0.12, v_off=0.7))
+check(1.0 - _st30['Ana']['active_time_s'] / 22.9 < 0.11 and _st30['Ana']['left_out'] > 0.2 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'walks and runs: {_st30} {_a30}')
 check(_a30[_S30] == 'place not covered' and _st30['Ana']['peak_speed_ms'] < 3.0 < _st30['Ana']['peak_all_ms'], f'the fast part is not covered: {_st30} {_a30}')
 # and the other way round: runs where the court covers and stands still where it does not
 _st30 = _walk30(lambda k: (_tri30(0.2 * min(k, 190)), 15.0 if k <= 190 else 16.0))[0]
@@ -1049,7 +1100,7 @@ for _at, _n, _why in ((lambda k: (_tri30(0.2 * k), 17.0 if _bin30(k) % 3 == 1 el
     _g30 = _walk30(_at, change=lambda doc: (doc.update(frames=_n), doc['players']['1'].update({k: v[:_n] for k, v in doc['players']['1'].items()})))[1]
     check(_g30['Ana']['why'] == _why and _g30['Ana']['tracked'] > 0.99, f'{_n}: {_g30}')
 # the order of the players, ties, and numbers that are not finite
-_one30 = lambda **k: {'distance_m': 40.0, 'path_m': 40.0, 'path_most': 40.0, 'tracked': 1.0, 'active_time_s': 30.0, 'margin': 0.04, 'left_out': 0.0, 'within_honesty_gate': True, 'peak_speed_ms': 5.0,
+_one30 = lambda **k: {'distance_m': 40.0, 'path_m': 40.0, 'path_most': 40.0, 'tracked': 1.0, 'active_time_s': 30.0, 'margin': 0.04, 'left_out': 0.0, 'within_honesty_gate': True, 'peak_speed_ms': 5.0, 'peak_all_ms': 5.0, 'sprint_feet': [(5.0, 5.0)] * 2,
                       'zones_pct': {'net': 30.0, 'back': 50.0}, 'zones_unsure': {_N30: 0.0, _B30: 0.0}, 'zones_most': {_N30: 30.0, _B30: 50.0}, 'team': 0, **k}
 _every30 = lambda st, gone, f: {f(dict(a), dict(b)) for a in itertools.permutations(st.items()) for b in itertools.permutations(gone.items())}
 for _st, _g, _says in (
@@ -1110,12 +1161,13 @@ for _st, _g, _says in (
 def _held30(n, p='1'):
     """The tracker holds player p in the first n of the 230 pictures of the clip."""
     return lambda doc: doc['players'][p].update({k: v[:n] for k, v in doc['players'][p].items()})
-_near30, _back30 = (lambda k: (_tri30(0.2 * k), 14.7 if k % 230 < 30 else 11.0)), (lambda k: (_tri30(0.2 * k), 14.7 if k % 230 < 30 else 19.0))      # 2 m/s; the first 3 s between the zones, then one jump: no metres beside it
+# 2 m/s; the first 3 s between the zones, then to the zone at 5 m/s. (The step of 3.7 m or 4.3 m in 0.1 s that was here before is no step of a body: the feet beside it prove nothing, and that took 8% of the path.)
+_near30, _back30 = ((lambda k, y=y: (_tri30(0.2 * k), 14.7 + math.copysign(min(abs(y - 14.7), 0.5 * max(0, k % 230 - 29)), y - 14.7))) for y in (11.0, 19.0))
 _run30c = lambda k: (_tri30(0.2 * k), 15.0)
 for _at, _tile, _far in ((_run30c, _D30, None), (_near30, _N30, None), (_back30, _B30, [3.0, 4.0])):
     # 95% of the time: the tile stays. The share on it is of the sure time
     _st30, _g30, _t30, _a30 = _walk30(_at, change=_held30(218), far=_far)
-    check(_tile in _t30 and _tile not in _a30 and 0.94 <= _st30['Ana']['tracked'] <= 0.965 and 0.03 < _st30['Ana']['left_out'] < (0.07 if _tile == _D30 else 0.15), f'95%: {_st30} {_t30} {_a30}')
+    check(_tile in _t30 and _tile not in _a30 and 0.94 <= _st30['Ana']['tracked'] <= 0.965 and 0.03 < _st30['Ana']['left_out'] < 0.07, f'95%: {_st30} {_t30} {_a30}')
     if _tile != _D30: check(0.03 < _st30['Ana']['zones_unsure'][_tile] < 0.07 and _t30[_tile][0] == f"{round(_st30['Ana']['zones_pct'][{_N30: 'net', _B30: 'back'}[_tile]])}%" in ('85%', '86%', '87%'), (_st30, _t30))
     # 60%: no distance and no zone tile, with the reason. Not for the next player either, whom the tracker holds all the time
     for _two in ({'1': _at}, {'1': _at, '2': _at}, {'2': _at, '1': _at}):
@@ -1144,7 +1196,7 @@ for _keep, _least, _most in ((lambda i: not 50 <= i < 142, 0.58, 0.62), (lambda 
     check(_least <= _n30['tracked'] <= _most and _D30 not in _t30 and _a30[_D30].startswith('tracker held the player for '), f'gaps: {_st30} {_g30} {_a30}')
 # both estimates have the time: the path at the player's mean speed, and the longest path at 9.5 m/s
 _st30 = _walk30(_run30c, change=_held30(138))[0]['Ana']
-check(41.0 < _st30['path_m'] < 45.0 and 0.39 < _st30['left_out'] < 0.43 and 105.0 < _st30['path_most'] < 120.0, _st30)
+check(41.0 < _st30['path_m'] < 43.0 and 0.39 < _st30['left_out'] < 0.43 and 105.0 < _st30['path_most'] < 120.0, _st30)
 _st30, _, _t30, _a30 = _walk30(lambda k: (_tri30(0.05 * k), 11.0), change=_held30(138))
 check(_st30['Ana']['zones_pct']['net'] == 100.0 and _st30['Ana']['zones_most'][_N30] == 100.0 and 39.0 < _st30['Ana']['zones_most'][_B30] < 42.0, _st30)
 # with the time without a camera, under the limit each and over it together
@@ -1211,11 +1263,11 @@ check(_st30['path_most'] > _st30['distance_m'] / (1.0 - _st30['margin']) + 11.2 
 
 # 30e. A near player whom the picture does not show is "at the back" only where the film proves it, and this time never gives metres.
 import court_file as _cf30
-def _edge30(boxes, f=600.0, pitch=0.0, err=4.0, change=None, far=(3, 4)):
-    """A clip of 23 s (230 pictures) with a camera whose lens and tilt are given. err: the stated error along Y (cm) at the left wall, up to Y 3.7. boxes(k, cam): the box of Ana in picture k, or None. -> as `_all26`."""
+def _edge30(boxes, f=600.0, pitch=0.0, err=4.0, change=None, far=(3, 4), y=0.0):
+    """A clip of 23 s (230 pictures) with a camera whose lens, tilt and place along Y are given. err: the stated error along Y (cm) at the left wall, up to Y 3.7. boxes(k, cam): the box of Ana in picture k, or None. -> as `_all26`."""
     with tempfile.TemporaryDirectory() as td:
         m, _ = _folder27(td, [_blk26(0.0, 4430.0, [0.0, 0.0, 0.0], 0)], [0.0, 4430.0])
-        camera = {'f': f, 'C': [5.0, 0.0, 1.75], 'ypr': [0.1, pitch, 0.1], 'k1': 0.0, 'size': [1920, 1080]}; cam = _b26.camera_from_court_json({'camera': camera})[0]
+        camera = {'f': f, 'C': [5.0, y, 1.75], 'ypr': [0.1, pitch, 0.1], 'k1': 0.0, 'size': [1920, 1080]}; cam = _b26.camera_from_court_json({'camera': camera})[0]
         doc = json.load(open(os.path.join(m, 'court.json')))
         doc.update(camera=camera, err_floor_at=[[0.0, 5.0, 10.0], [0.0, 3.7, 4.1, 20.0]], pieces=[{'t0': 0.0, 't1': 4430.0, 'err_floor': [[err and [3.0, err]] + [err and [3.0, 4.0]] * 2] * 2 + [[[3.0, 4.0]] * 3] * 2}])
         json.dump(doc, open(os.path.join(m, 'court.json'), 'w'))
@@ -1390,5 +1442,144 @@ check(_S30 not in _t33 and _D30 not in _t33 and _g33['Ana']['why'] == 'place not
 for _px33, _low, _high in ((0.0, 0.0, 5.0), (-2.0, 0.0, 5.0), (-9.0, 60.0, 100.0)):
     _n33 = {**(_r33 := _shake33(_px33, 15.5))[0], **_r33[1]}['Ana']['zones_most'][_B30]
     check(_low <= _n33 <= _high, f'far, 0.7 m from the line of the zone, {_px33} px: {_n33}')
+
+# 34. The edge rule asks the court file for everything that it needs: at which end the camera stands, which camera and which errors that time has.
+# A camera that is not at a back glass: an edge of the picture says nothing. (The other back glass: `_turned26` reads each folder of this file that way too.)
+_n34 = {}
+for _y in (-0.3, 0.45, 0.55, 1.2):
+    _st34, _g34, _, _a34 = _edge30(_cut30, y=_y); _n34[_y] = {**_g34, **_st34}['Ana']
+    check((_n34[_y]['zones_pct']['back'] > 30.0) == (_y < 0.5) and _n34[_y]['near_end'] == (_y < 0.5), (_y, _n34[_y]))
+    check((sb.NO_END in _a34[_N30]) == (_y > 0.5), f'and score.json says why: {_a34}')
+    check((_edge30(_away30(_side30, _side30), y=_y)[0]['Ana']['zone_held'] > 0.99) == (_y < 0.5), f'{_y}: out of the picture')
+# a box that the side edge cuts and the lower edge too: the feet can be at any place beside the picture, not only under it
+_corner34 = lambda k, cam: [1700.0, 300.0, 1918.0, 1079.0] if 100 <= k < 180 else _stand30(k, cam)
+for (_f, _p), _back in (((600.0, 0.0), True), ((700.0, -10.0), False)):      # as `_cams30`: the second one hides floor beside the picture that is not at the back, and `_cut30` is "at back" there
+    _n34 = (lambda r: {**r[1], **r[0]}['Ana'])(_edge30(_corner34, f=_f, pitch=_p))
+    check((_n34['zones_pct']['back'] > 30.0) == _back and _n34['left_out'] > 0.32, f'a corner, {_f}: {_n34}')
+def _ask34(at, err, asks, blocks=((0.0, 50.0), (60.0, 100.0)), **more):
+    """`_hidden_is_back` of a court file with two pieces of the film. at: the depths of the table; err: for each piece its rows (one number or None for each depth, or a list for its columns); asks: the times, in order."""
+    with tempfile.TemporaryDirectory() as td:
+        row = lambda e: [v if v is None else [3.0, v] for v in (e if isinstance(e, list) else [e] * 5)]
+        doc = {'accuracy': 'exact', 'accuracy_px': 1.3, 'camera': _cam34, 'usable_s': [0.0, 100.0], 'drift': [{**_blk26(a, b, [0, 0, 0], i), 'cam': i if 'cameras' in more else 0} for i, (a, b) in enumerate(blocks)],
+               'err_floor_at': [[0.0, 2.5, 5.0, 7.5, 10.0], at], 'pieces': [{'t0': a, 't1': b, 'err_floor': [row(e) for e in rows]} for (a, b), rows in zip(blocks, err)], **more}
+        json.dump(doc, open(os.path.join(td, 'court.json'), 'w')); ask = sb._hidden_is_back(td)
+        return [ask('c0', t) for t in asks]
+_cam34 = {'f': 600.0, 'C': [5.0, 0.0, 1.75], 'ypr': [0.1, 0.0, 0.1], 'k1': 0.0, 'size': [1920, 1080]}
+_yes, _no = (True, True), (False, False)
+# the same camera, but the second piece of the film states 2 m: each time has the answer of its own piece, in any order of the questions
+for _asks, _says in (([10.0, 70.0, 10.0], [_yes, _no, _yes]), ([70.0, 10.0, 70.0], [_no, _yes, _no])):
+    check(_ask34([0.0, 20.0], [[4.0, 4.0], [200.0, 200.0]], _asks) == _says, (_asks, _ask34([0.0, 20.0], [[4.0, 4.0], [200.0, 200.0]], _asks)))
+# one piece in which the phone turns: at its end the picture hides more floor
+_turn34 = [{**_blk26(0.0, 100.0, [0, 0, 0], 0), 't': 1.0}, {**_blk26(0.0, 100.0, [0, -20.0, 0], 0), 't': 99.0}]
+for _asks, _says in (([5.0, 95.0], [True, False]), ([95.0, 5.0], [False, True])):
+    _r34 = [r[1] for r in _ask34([0.0, 20.0], [[4.0, 4.0]], _asks, drift=_turn34, blocks=((0.0, 100.0),))]
+    check(_r34 == _says, (_asks, _r34))
+# two cameras that differ in the bend of the lens alone
+_bent34 = {**_cam34, 'k1': 0.6}
+check(not any(d < 3.76 for d in _cf30.hidden_depth(_b26.camera_from_court_json({'camera': _bent34})[0].project)[1:]), 'this lens hides more floor')
+for _asks, _says in (([10.0, 70.0], [_yes, False]), ([70.0, 10.0], [False, _yes])):
+    _r34 = _ask34([0.0, 20.0], [[4.0, 4.0]] * 2, _asks, cameras=[_cam34, _bent34], camera_4k=_cam34)
+    check([r if w else r[1] for r, w in zip(_r34, _says)] == _says, (_asks, _r34))
+# the error at the depth itself is not stated: no answer, and none is borrowed from the next row of the table. In the two outermost columns the picture ends, so there it can be missing
+check(_ask34([0.0, 3.5, 3.9, 20.0], [[None, None, 4.0, 4.0]] * 2, [10.0]) == [_no], 'no error is borrowed')
+check(_ask34([0.0, 3.5, 3.9, 20.0], [[[4.0, 4.0, None, 4.0, 4.0]] * 2 + [4.0, 4.0]] * 2, [10.0]) == [_no], 'nor in one column in the middle')
+check(_ask34([0.0, 20.0], [[[4.0, 4.0, 4.0, 200.0, 4.0]] * 2] * 2, [10.0]) == [_no], 'the largest error along the line counts')
+
+# 35. The rule of the feet: a steady run keeps its ends, and a piece that is too short to smooth gives no speed.
+_run35 = lambda v, n=20, dt=0.1, x=1.0: [(k * dt, x + v * k * dt, 15.0) for k in range(n)]
+for _v in (2.0, 6.0, 8.8):
+    check(max(sb._feet_jump(_run35(_v)).values()) < 1e-6, f'a steady run of {_v} m/s has no jump, also at its ends')
+    check(max(sb._feet_jump(_run35(_v)[:10] + _run35(_v)[12:]).values()) < 1e-6, 'nor beside a short hole')
+check(sb._feet_jump(_run35(6.0)[:2])[0] > sb.FEET_AGREE_M, 'two readings alone do not prove a run')
+check(all(v == math.inf for v in sb._feet_jump([(float(k), 5.0, 15.0) for k in range(5)]).values()), 'a reading one second away is not next to it: each of them stands alone')
+check(max(sb._feet_jump([(0.3 * k, 5.0, 15.0) for k in range(5)]).values()) == 0.0, '0.3 s is next to it')
+_bins35 = lambda n, v=6.0: [('c1', [(0.125 + 0.25 * k, 1.0 + v * 0.25 * k, 15.0) for k in range(n)])]
+check([round(sb._top_speed(_bins35(n))[0], 6) for n in (0, 1, 2, 3, 4, 9)] == [0.0, 0.0, 0.0, 0.0, 6.0, 6.0], 'a piece of three places or fewer has no speed')
+check(sb._top_speed(_bins35(2) + _bins35(3) + _bins35(4, 5.0))[0] < 5.01, 'and the pieces are not put together')
+import movement as _mv35, random
+for _seed in range(300):      # never faster than the peak of movement.py, also where its filter takes places out of a run
+    _rng = random.Random(_seed); _x, _path = 5.0, []
+    for k in range(40):
+        _x += _rng.choice((0.0, 0.3, 1.0, 1.0, -1.0, 4.0 * (_rng.random() < 0.2)))
+        if _rng.random() > 0.1: _path.append((0.125 + 0.25 * k, _x, 15.0))
+    check(sb._top_speed([('c1', _path)])[0] <= _mv35.player_movement_stats([_path])['peak_speed_ms'] + 0.006, (_seed, _path))
+check(sb._top_speed([('c1', [(0.25 * k, 1.0 if k else 4.0, 15.0) for k in range(8)])])[0] <= 3.0 + 1e-9 and sb._top_speed([('c1', [(0.25 * k, 1.0 if k < 7 else 4.0, 15.0) for k in range(8)])])[0] <= 3.0 + 1e-9, 'the end of a run gives no speed by itself')
+_st35, _, _t35, _ = _walk30(lambda k: (_tri30(0.6 * k), 15.0))
+check(5.5 < _st35['Ana']['peak_speed_ms'] <= 6.01 and _S30 in _t35 and _st35['Ana']['left_out'] < 0.10, f'6 m/s to and fro at 10 pictures a second: {_st35} {_t35}')
+
+# a reading that is 2.3 m off just before a fast second: with it, the filter of movement.py drops the run. Without it the run is there, and it must not become a new speed
+def _hidden35(k):
+    n = math.floor((23.51 + k / 10.0) / 0.25) - 134      # the bin: the odd one is 0, and the run is in 1 to 4
+    t = (23.51 + k / 10.0) - 33.75
+    return (2.6 + 4.0 - abs(max(0.0, -2.0 * t - 2.5) % 8.0 - 4.0) if n < 0 else 0.3 if n == 0 else 2.6 + 7.0 * min(max(t, 0.0), 1.0), 15.0) if n < 5 else (9.6, 15.0)
+_st35 = _walk30(_hidden35)[0]['Ana']
+_run35b = [r for r in [(23.51 + k / 10.0, *_hidden35(k)) for k in range(230)] if not 33.5 <= r[0] < 33.75]
+check(_st35['peak_speed_ms'] < 4.5 < sb._top_speed([('c1', sb._bin_track_samples([r for r in _run35b if r[0] >= 33.75], 0.25))])[0], _st35)
+# odd readings make the path rough, and that is margin. Without them the margin would pass; the player must pass the limit with them too
+for _dy, _why in ((0.0, None), (1.6, 'margin over the limit')):
+    _st35, _g35, _, _ = _walk30(lambda k: (_tri30(0.2 * k), 17.0 + _dy * (k % 24 in (5, 6, 7))), far=[25.0, 25.0])
+    check(_g35.get('Ana', {}).get('why') == _why, (_dy, _st35, _g35))
+# readings that stand alone are left-out time, also when the player does not move
+_st35 = _walk30(lambda k: (_tri30(0.2 * min(k, 150)), 15.0), change=_drop30(lambda i: i < 150 or i % 4 == 0))[0]['Ana']
+check(_st35['left_out'] > 0.30, _st35)
+
+# 36. The sprint tile: 10% ahead of everybody, two readings of the feet that agree, and a run that can be smoothed.
+_ok36 = lambda v, **k: _one30(peak_speed_ms=v, peak_all_ms=k.pop('all', v), sprint_feet=k.pop('feet', [(v, v)] * 2), **k)
+for _st, _g, _says in (
+        ({'Ana': _ok36(5.5), 'Bo': _ok36(5.0)}, {}, ('Ana', None)),
+        ({'Ana': _ok36(5.49), 'Bo': _ok36(5.0)}, {}, (None, 'another player can be as fast: 18.0 km/h')),
+        ({'Ana': _ok36(5.5), 'Bo': _ok36(3.0, all=5.1)}, {}, (None, 'another player can be as fast: 18.4 km/h')),      # at a place that is not covered, or with feet that do not agree
+        ({'Ana': _ok36(5.5)}, {'Cy': {'why': 'place not covered', 'peak_all_ms': 5.1}}, (None, 'another player can be as fast: 18.4 km/h')),
+        ({'Ana': _ok36(5.5)}, {'Cy': {'why': 'place not covered', 'peak_all_ms': 4.9}}, ('Ana', None)),
+        ({'Ana': _ok36(5.0, feet=[(5.2, 4.8), (5.2, 4.8)])}, {}, ('Ana', None)),
+        ({'Ana': _ok36(5.0, feet=[(5.3, 4.8), (5.0, 5.0)])}, {}, (None, 'the box and the pose do not agree on the sprint: 19.1 and 17.3 km/h')),
+        ({'Ana': _ok36(5.0, feet=[(5.0, 5.0), (6.0, 4.0)])}, {}, (None, 'the box and the pose do not agree on the sprint: 21.6 and 14.4 km/h')),
+        *(({'Ana': _ok36(5.0, feet=f)}, {}, (None, 'the box and the pose cannot be compared at the sprint')) for f in (None, [], [None, (5.0, 5.0)], [(5.0, 5.0), None])),
+        ({'Ana': _ok36(5.0, all=9.0)}, {}, (None, 'a sprint of 32 km/h is over the limit of 32 km/h')),
+        ({'Ana': _ok36(3.8)}, {}, (None, 'no sprint of 14 km/h'))):
+    check(_every30(_st, _g, sb._top_sprint) == {_says}, (_every30(_st, _g, sb._top_sprint), _says))
+_two36 = lambda a, b, **k: _walk30({'1': lambda i: (_tri30(0.1 * a * i), 15.0), '2': lambda i: (_tri30(0.1 * b * i), 12.0)}, **k)
+check(_two36(6.0, 5.2)[2][_S30][2] == 'Ana' and _two36(6.0, 5.7)[3][_S30].startswith('another player can be as fast'), (_two36(6.0, 5.2)[2:], _two36(6.0, 5.7)[2:]))
+check(_two36(6.0, 3.0, change=lambda doc: doc.pop('det_every'))[3][_S30] == 'the box and the pose cannot be compared at the sprint', 'an old track file does not say which box is whose')
+# one fast second in which the pose runs away from the box, 0.4 m over the second: each reading is still within 0.5 m of those next to it
+def _apart36(d):
+    def at(i):
+        x = 2.0 + 0.45 * min(max(i - 100, 0), 12); off = d * (min(max(i - 100, 0), 12) / 12 - 0.5)
+        return (x + (off if i % 2 else -off), 15.0)
+    return _walk30(at)
+check(_S30 in _apart36(0.0)[2], _apart36(0.0)[3])
+_st36, _, _t36, _a36 = _apart36(0.4)
+check(_S30 not in _t36 and _a36[_S30].startswith('the box and the pose do not agree on the sprint') and _st36['Ana']['peak_speed_ms'] * 3.6 > 14.0, (_st36, _a36))
+# a fast stretch of three places between two holes: too short to smooth
+_short36 = lambda i: (_tri30(0.05 * i) if not 96 <= i < 110 else 2.0 + 0.6 * (i - 96), 18.0 if 90 <= i < 96 or 104 <= i < 115 else 15.0)
+_st36, _, _t36, _a36 = _walk30(_short36)
+check(_st36['Ana']['peak_speed_ms'] < 1.0 < 3.0 < _st36['Ana']['peak_all_ms'] and _S30 not in _t36, (_st36, _a36))
+
+# 37. "Only stricter" on many paths by chance, and on the real tracks of two films when they are on this Mac. `_all26` does the comparison.
+import random
+for _seed in range(40):
+    _rng = random.Random(_seed); _p37 = {}
+    for _n in ('1', '2'):
+        x, y, vx, vy, _path = _rng.uniform(2, 8), _rng.uniform(11, 17), 0.0, 0.0, []
+        for k in range(230):
+            if _rng.random() < 0.08: vx, vy = _rng.uniform(-6, 6), _rng.uniform(-3, 3)
+            x, y = min(9.5, max(0.5, x + 0.1 * vx)), min(19.0, max(10.5, y + 0.1 * vy))
+            j = _rng.random() < 0.05
+            _path.append((x + j * _rng.uniform(-1.5, 1.5), min(19.5, y + _rng.gauss(0, 0.08) + j * _rng.uniform(-2, 2))))
+        _p37[_n] = (lambda path: lambda k: path[k])(_path)
+    _gone37 = {k for k in range(230) if _rng.random() < 0.02}
+    _walk30(_p37, change=_drop30(lambda i: i not in _gone37), far=_rng.choice((None, [3.0, 4.0], [40.0, 60.0])))
+check(len(TURNED26) > 300, f'the other back glass: {len(TURNED26)} folders')
+_real37 = os.path.expanduser(os.environ.get('REAL_TRACKS', '~/kicksmash/handoff/analysis/reel-exact-court/work/b3')); _runs37 = os.path.expanduser(os.environ.get('REAL_RUN', '~/kicksmash/handoff/analysis/tracker-far-pair/run/round1')); _n37 = 0
+import glob, shutil
+for _dir in sorted(glob.glob(_real37 + '/*-1080p')):
+    _film = os.path.basename(_dir).split('-')[0]
+    for _tracks in (None, os.path.join(_runs37, _film)):
+        if _tracks and not os.path.isdir(_tracks): continue
+        with tempfile.TemporaryDirectory() as td:
+            shutil.copytree(_dir, td + '/work', symlinks=True); _m37 = td + '/work/match'
+            for _f37 in glob.glob((_tracks or '') + '/c*.json') if _tracks else []: shutil.copy(_f37, _m37 + '/tracks/')
+            _before37 = len(TURNED26); _all26(_m37, json.load(open(_m37 + '/match-1.json'))); check(len(TURNED26) == _before37 + 1, 'the court of a real film is exact'); _n37 += 1
+print(f'real tracks: {_n37} folders' if _n37 else 'real tracks: none on this machine, skipped')
 
 print('ok', CHECKS, 'checks')

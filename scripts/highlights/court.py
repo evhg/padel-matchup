@@ -14,7 +14,7 @@ court_find.py finds these numbers for each film from its frames (the net, the wh
 The exact court of the film ("accuracy": "exact", measured for pictures of 1920x1080) gives more, and only then:
 - the numbers of each time: `at(t)`, t = the time in the clips' file (proxy.mp4). The phone turns a little during a film,
   and a knock moves the picture. At a time without a camera the numbers of the file are used, and nothing is exact there;
-- the floor place of a pair of feet in metres (`At.place`), so a box can be shown to stand on the court (`At.on_floor`);
+- the floor place of a pair of feet in metres (`At.place`), so a box can be proven to stand on the court (`At.proven`);
 - detector tiles that reach the lower edge of the picture (`to_the_edge`). The tiles in court.json start at the net and are
   640 px high; on IMG_7705 they end at y 949, and the boxes of the near players stopped there and not at their feet.
 Without an exact court everything is as it was.
@@ -33,8 +33,7 @@ C = dict(
     FAR_H0=75, FAR_H1=150,   # a standing player's height in pixels at the far glass, and at the net
 )
 W0, H0 = 1920, 1080          # the pictures that the detector and the tracker read
-FLOOR_M = 1.0                # metres: feet this far outside the lines still stand on the court. As the statistics (score_bridge.py): at the far
-                             # glass 1 px is 0.2 m or more, and the lower edge of a box is some px from the feet
+FEET_PX = 5                  # px of these pictures: how far the lower edge of a box can lie from the feet. The detector and the pose put it 4 to 5 px apart on a far player
 TILES = None                 # the detector's tiles for this camera place ("TILES" in court.json: [[x, y, w, h], ...])
 
 
@@ -79,10 +78,14 @@ class At:
         p = self.cam.intersect_z((b[0] + b[2]) / 2, b[3]) if self.cam else None
         return p and p[:2]
 
-    def on_floor(self, b, m=FLOOR_M):
-        """Whether the feet of this box stand on the exact court's floor."""
-        p = self.place(b)
-        return p is not None and -m <= p[0] <= 10 + m and -m <= p[1] <= 20 + m
+    def proven(self, b):
+        """Whether the feet of this box are inside the lines for certain: the place that it shows, and those with its lower edge FEET_PX higher
+        and FEET_PX to each side. Higher only: a box reaches under the feet more than it ends over them, and a person just behind the far glass then
+        reads as one just before it. On 12 clips 53% or more of the pictures of a far player's track are proven, and 7% or fewer of a spectator's. None
+        without an exact camera: nobody can check it."""
+        if not self.cam: return None
+        at = [self.place(b)] + [self.place([b[0] + k, b[1], b[2] + k, b[3] - FEET_PX]) for k in (-FEET_PX, FEET_PX)]
+        return all(p is not None and 0 <= p[0] <= 10 and 0 <= p[1] <= 20 for p in at)
 
     def zone(self, b):
         """b = [x0,y0,x1,y1,...] -> 'near', 'far' or None."""
