@@ -352,7 +352,7 @@ python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about
 1. **`request`**: a court in the start request wins (a person drew it). No tool runs.
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
-   frames the tool gives the same camera but leaves out other times. The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
+   frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
    most (`EXACT_WAIT`). `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
