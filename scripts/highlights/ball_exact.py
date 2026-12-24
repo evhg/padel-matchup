@@ -149,7 +149,7 @@ class Look:
         ball has no hue: then the distance from its colour counts."""
         a, b = u - 128, v - 128
         if self.sat < 9: return np.exp(-((a - self.c[0]) ** 2 + (b - self.c[1]) ** 2) / 7 ** 2)
-        x, y = self.c / self.sat; return np.clip((a * x + b * y) / (full * self.sat), 0, 1.15 if full == 1 else 1) * np.exp(-((b * x - a * y) / max(5., .25 * self.sat)) ** 2)
+        x, y = self.c / self.sat; m = a * x + b * y; return np.clip(m / (full * self.sat), 0, 1.15 if full == 1 else 1) * np.exp(-((b * x - a * y) / np.maximum(max(5., .25 * self.sat), .25 * (m - .3 * self.sat))) ** 2)          # a near ball can have two or three times the colour of the film's ball colour: its hue may be off by the same angle, so by more levels
 
     def fresh(self, ch, lo, hi): k = max(1., self.floor / 8); return ramp(ch, lo * k, hi * k)
 

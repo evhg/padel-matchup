@@ -196,6 +196,10 @@ if not only or only in 'held':
     (pos, *_), *_ = places_of(LOW, tr, f60, YELLOW, under=hand); hold = [i for i in pos if i < n0 - 2]; free = [i for i in pos if i > n0 + 3]; check(len(free) > 24 and all(pos[i]['how'] != 'held' for i in free) and len(hold) > 5 and all(pos[i]['how'] == 'held' and pos[i]['conf'] <= X.HELD_CONF for i in hold), f"held: {len(hold)} places in the hand, marked {sorted({pos[i]['how'] for i in hold})}; {len(free)} in the air")
     clip, uv_ = clip_of(LOW, [tr[:9]], f60, YELLOW, under=hand); p = {i: (uv_[0][i][0] - clip.x0, uv_[0][i][1] - clip.y0, D, .9, .4, 0., 0., 0) for i in range(9)}; q = X.in_hand(clip, p, X.Look(YELLOW, True, floor=2.)); check(len(q) == len(set(q)), 'held: a short piece that is in the hand from both ends gives each frame once')
 
+if not only or only in 'near ball':          # a ball close to the camera has more colour than the film's ball colour (learned from balls of every size), and the picture's edge cuts it
+    n = 34; tr, _ = fly((3.9, 1.75, 1.45), (1.5, -.2, .1), n, f60); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, (208, 48, 133), X.Look(YELLOW, True), back=(95, 150, 112)); D = LOW.f * B.BALL_D / 1.6
+    got = [i for i in there if i in pos and off_by(pos[i], uv[i]) < 8]; low = [i for i in range(n) if uv[i][1] > 2160 - D / 2]; check(len(got) > .85 * len(there), f'near ball: {len(got)} of {len(there)} places of a ball of {D:.0f} px, {len(low)} of them cut by the lower edge or below it')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film
