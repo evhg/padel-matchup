@@ -210,6 +210,11 @@ if 'parts' in GROUPS:
         w = f'{D}/mixed'; os.makedirs(w)
         for name, _ in PLAN: J(json.load(open(f'{D}/new-wide/{name}.json')), f'{w}/{name}.json'); os.symlink(f"{D}/{'old' if 'replay' in name else 'new'}-wide/{name}.mp4", f'{w}/{name}.mp4')
         r = box(w, f'{D}/new-wide.mp4', f'{D}/x.mp4'); check(r.returncode != 0 and 'draw the parts again' in r.stderr, ('parts of two kinds are refused', r.returncode, r.stderr[-300:]))
-        # 5. an encoder that fails is an error of the drawer, never a silent part
+        # 5. an encoder that fails is an error of the drawer, never a silent part: when it stops early, and when it fails on its last picture
         r = subprocess.run([sys.executable, f'{HERE}/render.py', film, f'{D}/new-wide/03-outro.json', f'{D}/none/x.mp4'], capture_output=True, text=True, env={**os.environ, 'SCALE': '1'}); check(r.returncode != 0, 'a part that ffmpeg could not write must stop the drawer')
+        ns = {'out': 'x.mp4'}; exec(SOURCE[SOURCE.index('def finish(enc):'):SOURCE.index('def ease(x)')], ns); enc = lambda code: types.SimpleNamespace(stdin=types.SimpleNamespace(close=lambda: None), wait=lambda: code)
+        try: ns['finish'](enc(1)); said = ''
+        except SystemExit as e: said = str(e)
+        check('ffmpeg failed on x.mp4' in said and ns['finish'](enc(0)) is None and 'enc.wait()' not in SOURCE.replace('if enc.wait():', ''), 'every part waits for its encoder and looks at how it ended')
+
 print('ok', n[0], 'checks')
