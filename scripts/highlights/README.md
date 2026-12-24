@@ -57,6 +57,9 @@ sound of an audience.
 before each point. `balldbg.py` and `ballstrip.py` draw what
 the ball finder saw.
 
+`join_parts.py` puts the drawn parts of a reel in one file. The sound of each part starts with its own picture. (A plain copy put
+the sound 0.03 s later with each part: 0.26 s late at the eighth clip of the reel of 25 December 2026.)
+
 Two small recorders on the fence of the court (one in each half) give clean sound. `tx_first.py` lines the two
 recordings up and measures their levels; `tx_tdoa.py` says for each sharp sound which recorder heard it first;
 `tx_listen.py` writes down the speech; `tx_compare.py` and `tx_score.py` compare ways to do that;

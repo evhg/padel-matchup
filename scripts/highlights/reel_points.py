@@ -48,7 +48,7 @@ What the owner saw in the fifth reel (19 November 2026), and the rules that came
 """
 import sys, os, json, subprocess, numpy as np, cv2, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx, hdr, teams, closeup
+import gfx, hdr, teams, closeup, join_parts
 
 video, pointsf, matchf, work, out = sys.argv[1:6]
 P = json.load(open(pointsf)); MT = teams.fill(json.load(open(matchf)))
@@ -298,5 +298,5 @@ for f in glob.glob(f'{work}/[0-9][0-9]-*'):
     bn = os.path.basename(f)
     stem = bn[:-12] if bn.endswith('.follow.json') else os.path.splitext(bn)[0]
     if stem not in keep: os.remove(f)
-subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{work}/list.txt', '-c', 'copy', '-movflags', '+faststart', out], check=True)
+join_parts.join(parts, f'{work}/list.txt', out)
 print('wrote', out)
