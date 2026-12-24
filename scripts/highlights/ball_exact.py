@@ -686,9 +686,25 @@ OUT_SD = 1.5        # a flight this many of its own errors outside the court bel
 
 
 def follows(a, b):
-    """Can one ball fly a and then b? The way between them, in the court, at V_MAX at the most; the depth of each comes from
-    the ball's size and is SIZE_SD off: three times that is allowed."""
-    ta, tb = a['F'].t.max(), b['F'].t.min(); gap = float(np.linalg.norm(a['F'].at(ta)[0][0] - b['F'].at(tb)[0][0])); return gap <= V_MAX * abs(tb - ta) + 1 + 3 * B.SIZE_SD * math.hypot(a['F'].depth(ta)[0], b['F'].depth(tb)[0])
+    """Can one ball fly a and then b? In the time between them it goes V_MAX at the most. The depth of each comes from the
+    ball's size and is SIZE_SD off: three times that is allowed, but only along the line of sight. Across it the picture
+    knows the place to a pixel: both ends are at least as far away as the nearer of the two can be, so the ball went at
+    least that distance times the angle between the two rays."""
+    A, C = a['F'], b['F']; ta, tb = A.t.max(), C.t.min(); p, q = A.at(ta)[0][0], C.at(tb)[0][0]; za, zb = A.depth(ta)[0], C.depth(tb)[0]; way = V_MAX * abs(tb - ta)
+    if np.linalg.norm(p - q) > way + 1 + 3 * B.SIZE_SD * math.hypot(za, zb): return False
+    p, q = p - A.L.C, q - A.L.C; near = (1 - 3 * B.SIZE_SD) * min(za, zb); angle = math.atan2(float(np.linalg.norm(np.cross(p, q))), float(p @ q))
+    return near * math.sin(min(angle, math.pi / 2)) <= way + near / A.L.f * 3 * math.hypot(B.noise(A.D[A.t.argmax()]), B.noise(C.D[C.t.argmin()]))
+
+
+SLOW_OUT = 3.       # m/s across the line of sight: what somebody behind the glass gives a ball that he tosses up in his hands (3 m/s is .46 m high). A ball that has come over a wall is faster: from 3 m high it falls with 7 m/s
+
+
+def idle(f):
+    """Does this flight stand outside the walls, by its place AND by the size of the ball alone, and hardly move? That is the
+    ball of somebody who sits behind the glass, unless a flight of the match ball leads to it (track asks that). beyond()
+    alone does not see it: at the far end the depth is known to 3 m."""
+    F = f['F']; L = F.L; P = F.at(F.t)[0]; z = L.xy(P)[2]; Q = L.C + (P - L.C) * (L.f * BALL_D / np.maximum(2., F.D - EDGE) / z)[:, None]; out = lambda P: np.median(np.concatenate([-P[:, :2], P[:, :2] - (10., 20.)], 1), 0)
+    v = np.hypot(*((F.uv(F.t + .005) - F.uv(F.t - .005)) / .01).T) * z / L.f; return bool(np.any(np.minimum(out(P), out(Q)) > 0) and v.max() < SLOW_OUT)
 
 
 HELD = .2           # a thing whose surroundings go along this much, that has all other marks of the ball, is a ball in a hand ...
@@ -718,7 +734,8 @@ def track(clip, cam, C, look, log=None, held=None):
     fl, expo = pool(clip, cam, C, look); out = []
     for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0., *m[10:]]) if inside and (m[9] or 0) > HELD else -99.; f['odds'] = f['odds'] if not f.get('faint') or clearly(f, m, clip.dt) else -99.
     def meets(a, b): lo, hi = float(a['F'].t.max()), float(b['F'].t.min()); return hi - lo < .1 and meet(a['F'], b['F'], min(lo, hi) - clip.dt, max(lo, hi) + clip.dt)[1] < 3 + .15 * float(a['F'].D[-1])
-    for f in sorted(fl, key=lambda f: -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds']):
+    for f in fl: f['idle'] = f['odds'] > -99. and idle(f)
+    for f in sorted(fl, key=lambda f: (f['idle'], -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds'])):
         if f['odds'] < ODDS_MIN - 2 * MEETS: continue
         ks = [k for k in f['ks'] if not any(g['ks'][0] <= k <= g['ks'][-1] for g in out)]
         if len(ks) < 4 or len(ks) < .5 * len(f['ks']): continue
@@ -726,6 +743,7 @@ def track(clip, cam, C, look, log=None, held=None):
         if len(ks) < 4: continue
         g = dict(f, ks=ks, odds=f['odds'] if f['ride'] is not None else min(f['odds'], OPEN_ODDS)); g['F'] = f['F'] if ks == f['ks'] else Flight(cam, *spots_of(clip, f['run'], ks)); bef = max((h for h in out if h['ks'][-1] < ks[0]), key=lambda h: h['ks'][-1], default=None); aft = min((h for h in out if h['ks'][0] > ks[-1]), key=lambda h: h['ks'][0], default=None)
         if (bef and not follows(bef, g)) or (aft and not follows(g, aft)): continue
+        if f['idle'] and not (bef and meets(bef, g) or aft and meets(g, aft)): continue          # a slow ball outside: only when the ball of the court goes there or comes from there
         if f['odds'] < ODDS_MIN and f['odds'] + MEETS * (bool(bef and meets(bef, g)) + bool(aft and meets(g, aft))) < ODDS_MIN: continue
         out.append(g)
         if log is not None: log.append((ks[0], ks[-1], len(ks), round(f['odds'], 2)))
