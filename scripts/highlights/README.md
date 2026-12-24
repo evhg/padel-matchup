@@ -427,6 +427,7 @@ average rally, tie-break) read no court. The time at the net, the metres and the
 - **The zone tiles have a bound too** (`score_bridge._most_zone`). A player's time is not sure when the player can stand on the other side of the zone line (3.2 m from
   the net for the net zone, 6.2 m for the back): nearer to the line than the stated error at that place, or, at a place that is not covered, nearer than 1.0 m. **The 1.0 m is a
   guess; nobody measured it.** Time without a camera is not sure either. The tile shows when 10% of the time at the most is not sure. On IMG_7788 and IMG_7705 it is 0 to 5% for each player.
+  With 1.5 m in place of 1.0 m, IMG_7788 would lose "Most time at back" (46%): most of those places are boxes that the lower edge of the picture cuts.
 
 **Why a tile is not there:** `match/score.json` has `"tiles_absent"` with one short reason for each of those five tiles: `no 3D ball`, `court not exact`,
 `no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, a broken file or number, or why there is no card or no such number. A malformed
