@@ -449,7 +449,9 @@ for what, r in (('no length', rally(100, 115, 0.9, a=100, b=100)), ('the end bef
                 ('no start', rally(100, 115, 0.9, a=nan)), ('no end', rally(100, 115, 0.9, b=nan)), ('no limit', rally(100, 115, 0.9, b=inf)), ('no serve', rally(nan, 115, 0.9, a=98, b=118)), ('no dead ball', rally(100, nan, 0.9, b=118)),
                 ('no score', dict(rally(100, 115, 0.9), score=nan)), ('no sureness', dict(rally(100, 115, 0.9), confidence=nan)), ('the dead ball before the serve', rally(115, 100, 0.9, a=98, b=118)),
                 ('the serve before the clip', rally(100, 115, 0.9, a=101)), ('the dead ball after the clip', rally(100, 115, 0.9, b=114)), ('before the film', rally(-20, -5, 0.9)), ('after the film', rally(1000, 1015, 0.9)),
-                ('the dead ball after the film', rally(890, 901, 0.9))):
+                ('the dead ball after the film', rally(890, 901, 0.9)), ('a rally of 0.08 s', rally(100, 100.08, 0.9)), ('no clip', {k: v for k, v in rally(100, 115, 0.9).items() if k != 'clip'}),
+                ('a clip of one number', dict(rally(100, 115, 0.9), clip=[98])), ('a clip of three numbers', dict(rally(100, 115, 0.9), clip=[98, 118, 5])), ('a score that is nothing', dict(rally(100, 115, 0.9), score=None)),
+                ('a serve that is a word', dict(rally(100, 115, 0.9), serve_t='soon')), ('no clip at all', None)):
     for reel in ([r, GOOD], [GOOD, r]):
         x = fastreel.stretches_of_points({'points': [], 'film_s': 900.0, 'reel': reel})
         ok(x['stretches'] == [[298, 323]] and x['serves'] == [[300, 320]] and len(x['bad_clips']) == 1 and film_clips.checked(x['stretches']), f'{what}: {x}')
@@ -552,7 +554,9 @@ ok('plan-points.json' not in m['disk'] and used_now(off, m['disk']) is None, f't
 m = make_run(on, before={**CLIPS, 'match/film-plan.json': {'plan': 'longest', 'stretches': [[98, 118]]}, 'match/plan-points.json': PP}); u = used_now(on, m['disk'])
 ok('plan-points.json' not in m['disk'] and u['used'] == 'longest' and u['why'].startswith('clips_kept'), f'the clips are of the sound plan: the finder does not run, and the result says why: {m} {u}')
 ok(used_now(on, {'film-plan.json': dict(p2)})['used'] is None and used_now(on, {'film-plan.json': dict(p2)})['why'].startswith('no_points_file'), 'no file: the sound chose the rallies, whatever the plan says')
-ok([used_now(on, d)['why'].split(':')[0] for d in ({}, {'film-plan.json': {'plan': 'request'}}, {'film-plan.json': {'plan': 'scored'}}, {'film-plan.json': {'plan': 'longest', 'points_why': 'no_sure_rally'}})] == ['no_film_plan', 'stretches_in_request', 'scored_clips_first', 'no_sure_rally'], 'always a reason')
+ok([used_now(on, d)['why'].split(':')[0] for d in ({}, {'film-plan.json': {'plan': 'request'}}, {'film-plan.json': {'plan': 'scored'}}, {'film-plan.json': {'plan': 'longest', 'points_why': 'no_sure_rally'}})] == ['no_film_plan', 'clips_kept', 'clips_kept', 'no_sure_rally'], 'always a reason; clips of an earlier request are not called stretches of this one')
+ok([used_now(dict(on, **more), {'film-plan.json': {'plan': was}})['why'] for more, was in (({'stretches': [[0, 5]]}, 'request'), ({'prefer_scored_clips': True}, 'scored'))] == ['stretches_in_request', 'scored_clips_first'], 'this request gave the stretches, or asked for the scored clips first')
+ok(fastreel.stretches_of_points({'points': [], 'reel': [rally(100, 101, 0.9)]})['serves'] == [[100, 101]], 'a rally of 1 s is a clip')
 
 # the point finder's own step: its threads for numpy too, unless the machine says another number, and the length of the film
 def points_run(**env):

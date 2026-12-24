@@ -787,16 +787,19 @@ def make(req):
 
 
 POINT_CLIPS, POINT_SECONDS = 8, 200.0      # the reel's rallies from the point finder: as many as refine_fastreel_points keeps, and no longer
+RALLY_MIN = 1.0                            # a shorter rally is no clip: fast_points.py needs room between the serve and the dead ball
 
 
 def broken_clip(r, film=None):
     """(the clip of the point finder as (start, end, serve, dead ball, sureness), None), or (None, why it cannot be used). film: the seconds of the film,
     when they are known. A clip that hangs over the start or the end of the film is cut there; the last 0.1 s stay out, so no picture is missing. Pure."""
-    a, b, s, d, sure, score = [float(x) for x in (*r['clip'], r['serve_t'], r['end_t'], r['confidence'], r['score'])]
+    try: a, b, s, d, sure, score = [float(x) for x in (*r['clip'], r['serve_t'], r['end_t'], r['confidence'], r['score'])]
+    except (KeyError, TypeError, ValueError) as e: return None, f'clip {str(r)[:120]}: not the shape of a clip ({type(e).__name__})'
     name = f'clip {a:.2f} to {b:.2f}, serve {s:.2f}, end {d:.2f}'
     if not all(math.isfinite(x) for x in (a, b, s, d, sure, score)): return None, f'{name}: not a number'
     a, b, s, d = [round(x, 2) for x in (max(a, 0.0), b if film is None else min(b, film - 0.1), s, d)]
-    return ((a, b, s, d, r['confidence']), None) if a <= s < d <= b else (None, f'{name}: not in this order, or not in the film')
+    if a <= s < d <= b and d - s < RALLY_MIN: return None, f'{name}: a rally of less than {RALLY_MIN:.0f} s'
+    return ((a, b, s, d, sure), None) if a <= s < d <= b else (None, f'{name}: not in this order, or not in the film')
 
 
 def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
@@ -1028,7 +1031,7 @@ def plan_used(req, M):
     p = film_plan(M); used = p.get('plan')
     if used == 'points' and os.path.exists(f'{M}/plan-points.json'): return {'asked': 'points', 'used': 'points'}
     if used == 'points': used, why = None, 'no_points_file: the clips are of the point finder, but the sound chose the rallies in them'
-    else: why = p.get('points_why') or {None: 'no_film_plan: nothing says how the clips were chosen', 'request': 'stretches_in_request', 'scored': 'scored_clips_first'}.get(used, f'clips_kept: this work folder has its clips from an earlier run with the plan "{used}"')
+    else: why = p.get('points_why') or {None: 'no_film_plan: nothing says how the clips were chosen', **({'request': 'stretches_in_request'} if req.get('stretches') else {}), **({'scored': 'scored_clips_first'} if req.get('prefer_scored_clips') else {})}.get(used, f'clips_kept: this work folder has its clips from an earlier run with the plan "{used}"')
     return {'asked': 'points', 'used': used, 'why': why}
 
 
