@@ -813,23 +813,31 @@ def in_hand(clip, p, look):
     return sorted(set(out))                                    # a short flight can be in the hand from both ends
 
 
-END_OFF, END_MIX = .4, .6      # a last place whose colour is this far off the way from background to ball, and that went less than this share of the way, is not the ball (skin, a shoe; on three films this takes 1 right place of 128 that the contact search gave)
+END_OFF, END_MIX = .4, .6      # a last place whose colour is this far off the way from background to ball, and that went less than this share of the way, is not the ball (skin, a shoe) ...
+END_PX = 7.5 / 3840 # ... unless it is this near (a share of the picture's width) to where the flight without its last places leads (right places on dev whose colour is off: up to 6.7 px; a place counts as wrong from 15 px on)
 
 
-def ends_right(clip, f):
-    """The first and last places of a flight that only the second look or the contact search gave: at a racket contact the
-    hand is beside the ball, and its shape can fit as well. What has not the colour that this ball has in this flight goes."""
-    own = [c for c in (heart(clip, k, *v[:3]) for k, v in f['p'].items() if v[7] == 0) if c]
+def ends_right(clip, f, cam=None, like=None):
+    """The first and last places of a flight, whatever search gave them: at a racket contact the hand is beside the ball, and
+    its shape can fit as well. What has not the colour that this ball has in this flight goes, unless the way of the ball
+    leads to it: a small ball loses its colour in blur, a hand stands beside the way. The way: the other places of the flight.
+    like: the flight before a contact, when f is the few places after it. It tells the colour, and the ball is no farther
+    from the contact than its speed before allows (floor and glass give back less)."""
+    own = [c for c in (heart(clip, k, *v[:3]) for k, v in (like or f)['p'].items() if v[7] == 0) if c]
     if len(own) < 3: return
     own = np.median(np.array(own), 0)
     for last in (max, min):
-        for _ in range(3):
-            if not f['p']: return
-            k = last(f['p']); v = f['p'][k]
-            if v[7] != 3: break
-            a = heart(clip, k, *v[:3]); b = a and heart(clip, k, *v[:3], True)
-            m, off = blend(a, b, own) if b else (1., 0.)
+        ks = sorted(f['p'], reverse=last is max)[:3]; fit = None
+        for k in ks:
+            v = f['p'][k]; a = heart(clip, k, *v[:3]); b = a and heart(clip, k, *v[:3], True); m, off = blend(a, b, own) if b else (1., 0.)
             if off <= END_OFF or m >= END_MIX: break
+            if cam:
+                near = max(END_PX * lens(cam).size[0], .4 * v[2]); at = (v[0] + clip.x0, v[1] + clip.y0)
+                if like: q = [f['t_from']]; V = like['F'].at(q)[1][0]; way = like['F'].uv(q)[0]; near += float(np.linalg.norm(V)) * max(0., clip.T[k] - q[0]) * lens(cam).f / like['F'].depth(q)[0]
+                else:
+                    if fit is None: g = [j for j in sorted(f['p'], key=lambda j: abs(j - k)) if j not in ks][:40]; fit = Flight(cam, *spots_of(clip, f['p'], sorted(g))) if len(g) >= 6 else False
+                    way = fit.uv(clip.T[k])[0] if fit else None
+                if way is not None and math.hypot(way[0] - at[0], way[1] - at[1]) < near: break
             f['p'].pop(k)
 
 
@@ -889,15 +897,15 @@ def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
             if side == 'next' or side == 'after' and name == 'next': nx['p'][k] = row
             elif side == 'before': f['p'][k] = row
             else: p[k] = row
-        if p: more.append(dict(ks=sorted(p), p=p, F=None, ok=None, odds=f['odds'], why='after ' + name, look=f['look'], ds=f['ds'], t_from=tb))
+        if p: more.append(dict(ks=sorted(p), p=p, F=None, ok=None, odds=f['odds'], why='after ' + name, of=f, look=f['look'], ds=f['ds'], t_from=tb))
         refit(f)
         if nx: refit(nx)
         if not p and name != 'next': f['turn'] = ('next', tb, seen, sc)
         if len(p) >= 4:
             g = more[-1]; refit(g)
             if g['F'].rms > 2.5 or len(g['p']) < 4: g['F'] = None
-    for f in fl:
-        n = len(f['p']); ends_right(clip, f)
+    for f in more + fl:                                       # (the places after a contact first: their flight tells the colour)
+        n = len(f['p']); ends_right(clip, f, cam, f.pop('of', None))
         if 4 <= len(f['p']) < n: refit(f)
     for f in fl if held is not None else ():                  # held: a dict that takes the places in a hand; they are no part of the flight
         hand = in_hand(clip, f['p'], look)

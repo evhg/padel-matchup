@@ -270,6 +270,16 @@ if not only or only in 'a ball behind the glass':
     # a ball that leaves the court over the back wall in play is still the ball
     tr, told = fly((5., 9., 1.2), (.5, 11., 9.2), 150, f60); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, YELLOW); far = [i for i in there if tr[i][1] > 20.5 and i * f60 < told[0][0]]; got = [i for i in far if i in pos and off_by(pos[i], uv[i]) < 6]; check(len(far) > 8 and len(got) > .8 * len(far), f'a ball behind the glass: a ball that flies out over the back wall is followed there ({len(got)} of {len(far)} places)')
 
+if not only or only in 'hand at the end':          # ... and so does each other search
+    n = 30; tr, _ = fly((4.2, 11., 1.6), (.8, -5., 2.2), n, f60); D = LOW.f * B.BALL_D / 9 + 1; told = {}
+    for name, far in (('last', lambda i: i >= n - 2), ('first', lambda i: i < 2)):
+        hand = lambda i: [(LOW.project(tuple(tr[i]))[0] + 40, LOW.project(tuple(tr[i]))[1] + 6, 13, 0, 0, (135, 118, 150))] if far(i) else []; clip, uv = clip_of(LOW, [tr], f60, YELLOW, under=hand); at = lambda i, dx=0, dy=0: (uv[0][i][0] - clip.x0 + dx, uv[0][i][1] - clip.y0 + dy, D, .8, .3, 0., 0.); end, by = (n - 1, n - 2) if name == 'last' else (0, 1); whole = {i: (*at(i), 0) for i in range(2, n - 2)}
+        for how in (0, 1, 2, 3): f = dict(p={**whole, by: (*at(by), how), end: (*at(end, 40, 6), how)}); X.ends_right(clip, f); told[name, how] = end not in f['p'] and len(f['p']) == n - 3; g = dict(p={i: (*at(i), how) for i in range(n)}); X.ends_right(clip, g); told[name, how, 'right'] = len(g['p']) == n
+        f = dict(p={**whole, by: (*at(by), 1), end: (*at(end, 40, 6), 1)}); X.ends_right(clip, f, LOW); told[name, 'the way does not lead to it'] = end not in f['p'] and len(f['p']) == n - 3
+        if name == 'last': T = clip.T[n - 2] - .008; before = dict(p=whole, F=B.Flight(LOW, *X.spots_of(clip, whole))); few = dict(p={by: (*at(by), 3), end: (*at(end, 40, 6), 3)}, t_from=T); X.ends_right(clip, few, LOW, before); told['few after a contact'] = list(few['p']) == [by]
+    clip, uv = clip_of(LOW, [tr], f60, YELLOW, hide=(n - 1,), under=lambda i: [(*LOW.project(tuple(tr[i])), 9, 0, 0, (135, 118, 150))] if i == n - 1 else []); f = dict(p={i: (uv[0][i][0] - clip.x0, uv[0][i][1] - clip.y0, D, .8, .3, 0., 0., 0) for i in range(n)}); X.ends_right(clip, f, LOW); told['no colour, but on its way'] = len(f['p']) == n
+    check(all(told.values()), f'hand at the end: whatever search put the place on the skin, it goes, also from a flight of two places after a contact; the places on the ball stay {[k for k, v in told.items() if not v]}')
+
 if not only or only in 'trials':          # link_p says what trials with a known answer support, and no more
     def flight(P, V, n, cam=HIGH, skip=()): k = [i for i in range(n) if i not in skip]; tr, _ = fly(P, V, n, f60); return B.Flight(cam, np.array(k) * f60, np.array([cam.project(tuple(tr[i])) for i in k]), np.array([cam.f * B.BALL_D / cam.to_cam(tuple(tr[i]))[2] for i in k]) + B.EDGE)
     F = flight((4., 6., 3.4), (.5, 5., 5.), 50); r = B.hidden(F, 0, 49 * f60); check(.996 < r['link_p'] <= B.LINK_TOP < .998, f"trials: the best stretch there is gets {r['link_p']:.4f}: under what the trials support ({B.LINK_TOP}) and near it")
