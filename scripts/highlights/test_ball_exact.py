@@ -41,22 +41,26 @@ def fly(P, V, n, dt, hit=None):
     return np.array(out), told
 
 
-def pictures(cam, tracks, dt, ball, back=(110, 150, 118), hide=(), expo=.45, box=None, seed=1):
+def pictures(cam, tracks, dt, ball, back=(110, 150, 118), hide=(), expo=.45, box=None, seed=1, under=None):
     """Pictures of the balls before a plain court with a board and a line; each ball is drawn out by its speed while the
-    shutter is open. -> (Y, U, V, corner, places in the frame)."""
+    shutter is open. under: f(frame) -> [(u, v, size, length, angle, colour)] of other things, drawn first (a hand, a shoe).
+    -> (Y, U, V, corner, places in the frame)."""
     n = len(tracks[0]) if tracks else 60; W, H = cam.size; uv = [np.array([cam.project(tuple(p)) for p in tr]) for tr in tracks]; z = [np.array([cam.to_cam(tuple(p))[2] for p in tr]) for tr in tracks]
     if box is None:
         q = np.concatenate(uv); x0, y0 = np.maximum(q.min(0) - 120, 0).astype(int) & ~15; x1, y1 = np.minimum(q.max(0) + 120, (W, H)).astype(int) & ~1
     else: x0, y0, x1, y1 = box
     w, h = int(x1 - x0), int(y1 - y0); rng = np.random.default_rng(seed); still = np.full((h, w), back[0], np.float32); still[:h // 5] *= .6; still[h // 2:h // 2 + 6] = 200; still += np.repeat(np.repeat(rng.normal(0, 4, (h // 8 + 1, w // 8 + 1)), 8, 0), 8, 1)[:h, :w]; Y, U, V = [], [], []; noise = rng.normal(0, 1, (3, h + 64, w + 64)).astype(np.float32)
+    def blob(y, u, v, x, yy, D, L, c, e, ball):
+        r = int((D + L) / 2 + 3); X0, X1, Y0, Y1 = max(0, int(x) - r) & ~1, min(w, int(x) + r + 2) & ~1, max(0, int(yy) - r) & ~1, min(h, int(yy) + r + 2) & ~1
+        if X1 - X0 < 2 or Y1 - Y0 < 2: return
+        dx, dy = np.meshgrid(np.arange(X0, X1) - x, np.arange(Y0, Y1) - yy); m = np.clip(.5 - (np.hypot(np.maximum(abs(dx * c + dy * e) - L / 2, 0), dy * c - dx * e) - D / 2), 0, 1); y[Y0:Y1, X0:X1] += m * (ball[0] - y[Y0:Y1, X0:X1]); m = m.reshape((Y1 - Y0) // 2, 2, (X1 - X0) // 2, 2).mean((1, 3))
+        for p, k in ((u, 1), (v, 2)): p[Y0 // 2:Y1 // 2, X0 // 2:X1 // 2] += m * (ball[k] - p[Y0 // 2:Y1 // 2, X0 // 2:X1 // 2])
     for i in range(n):
         y, u, v = still.copy(), np.full((h // 2, w // 2), back[1], np.float32), np.full((h // 2, w // 2), back[2], np.float32)
+        for x, yy, D, L, ang, ball_ in under(i) if under else (): blob(y, u, v, x - x0, yy - y0, D, L, math.cos(ang), math.sin(ang), ball_)
         for q, d in zip(uv, z):
             if i in hide: continue
-            a, b = max(i - 1, 0), min(i + 1, n - 1); s = (q[b] - q[a]) / (b - a) * expo; D = cam.f * B.BALL_D / d[i]; L = np.hypot(*s); c, e = (s / L if L > 0 else (1., 0.)); x, yy = q[i] - (x0, y0); r = int((D + L) / 2 + 3); X0, X1, Y0, Y1 = max(0, int(x) - r) & ~1, min(w, int(x) + r + 2) & ~1, max(0, int(yy) - r) & ~1, min(h, int(yy) + r + 2) & ~1
-            if X1 - X0 < 2 or Y1 - Y0 < 2: continue
-            dx, dy = np.meshgrid(np.arange(X0, X1) - x, np.arange(Y0, Y1) - yy); m = np.clip(.5 - (np.hypot(np.maximum(abs(dx * c + dy * e) - L / 2, 0), dy * c - dx * e) - D / 2), 0, 1); y[Y0:Y1, X0:X1] += m * (ball[0] - y[Y0:Y1, X0:X1]); m = m.reshape((Y1 - Y0) // 2, 2, (X1 - X0) // 2, 2).mean((1, 3))
-            for p, k in ((u, 1), (v, 2)): p[Y0 // 2:Y1 // 2, X0 // 2:X1 // 2] += m * (ball[k] - p[Y0 // 2:Y1 // 2, X0 // 2:X1 // 2])
+            a, b = max(i - 1, 0), min(i + 1, n - 1); s = (q[b] - q[a]) / (b - a) * expo; D = cam.f * B.BALL_D / d[i]; L = np.hypot(*s); c, e = (s / L if L > 0 else (1., 0.)); blob(y, u, v, *(q[i] - (x0, y0)), D, L, c, e, ball)
         a, b = rng.integers(0, 64, 2)
         for lst, p, k, s in ((Y, y, 0, 1.5), (U, u, 1, .7), (V, v, 2, .7)): lst.append(np.clip(p + s * noise[k, a:a + p.shape[0], b:b + p.shape[1]] + .5, 0, 255).astype(np.uint8))
     return Y, U, V, (int(x0), int(y0)), uv
@@ -64,6 +68,14 @@ def pictures(cam, tracks, dt, ball, back=(110, 150, 118), hide=(), expo=.45, box
 
 def clip_of(cam, tracks, dt, ball, **k):
     Y, U, V, (x0, y0), uv = pictures(cam, tracks, dt, ball, **k); return X.Clip(3000 + np.arange(len(Y)) * dt, Y, U, V, x0, y0, (len(Y[0]), len(Y[0][0])), 200), uv
+
+
+def places_of(cam, tr, dt, ball, look=None, **k):
+    """(what find() says, where the drawn ball is, the frames where its middle is in the picture)."""
+    clip, uv = clip_of(cam, [tr], dt, ball, **k); W, H = cam.size; return X.find(clip, cam, look or X.Look(ball, True)), uv[0], [i for i in range(len(tr)) if 0 < uv[0][i][0] < W and 0 < uv[0][i][1] < H], clip
+
+
+off_by = lambda r, uv: math.hypot(r['u'] - uv[0], r['v'] - uv[1])
 
 
 def judge(name, cam, tr, told, dt, ball, share=.92, look=None, **k):
@@ -122,9 +134,10 @@ if not only:
 
 
 # ---------------------------------------------------------------- 4. contacts and link_p, from places alone
-def tell(cam, tr, dt, hide=(), px=.75, seed=0, layout=B.LAYOUT, players=None):
+def tell(cam, tr, dt, hide=(), px=.75, seed=0, layout=B.LAYOUT, players=None, warp=None):
     """Places with noise -> flights -> contacts, without pictures: (contacts, unseen, the stretch after the last one)."""
     rng = np.random.default_rng(seed); n = len(tr); uv = np.array([cam.project(tuple(p)) for p in tr]) + rng.normal(0, px, (n, 2)); D = np.array([cam.f * B.BALL_D / cam.to_cam(tuple(p))[2] for p in tr]) * 1.03 + B.EDGE; clock = X.Times(3000 + np.arange(n) * dt, 0, 0)
+    if warp: uv, D = warp(uv, D)                                   # an error that is no noise: something stands before the ball, or the size jumps
     run = {i: (*uv[i], D[i], .9, .5, 0., 0., 0) for i in range(n) if i not in hide}; fl = X.flights_of(cam, clock, run); fl = [dict(p={k: run[k] for k in f['ks']}, ks=f['ks'], F=f['F'], ok=True, odds=5.) for f in fl]; return X.contacts(cam, clock, X.join(cam, clock, fl), layout, players)
 
 
@@ -171,7 +184,16 @@ if not only:
         Y, U, V, (x0, y0), _ = pictures(LOW, [tr], f60, YELLOW); c = X.Clip(3000 + np.arange(a, b) * f60, Y[a:b], U[a:b], V[a:b], x0, y0, (len(Y[0]), len(Y[0][0])), 200); fl, expo = X.track(c, LOW, X.candidates(c, look, LOW), look); parts.append((lo, hi, a, X.guided(c, LOW, fl, expo, look)))
     clock = X.Times(3000 + np.arange(n) * f60, x0, y0); fl = X.stitch(LOW, clock, parts); con, *_ = X.contacts(LOW, clock, fl); e = [math.hypot(p[0] + x0 - uv[0][k][0], p[1] + y0 - uv[0][k][1]) for f in fl for k, p in f['p'].items()]; check(len(fl) == len(told) + 1 and len(con) == len(told) and max(e) < 3 and abs(con[0]['t'] - 3000 - told[0][0]) < f60, f'{len(fl)} flights and {len(con)} contacts after two windows, worst place {max(e):.1f} px')
 
-# ---------------------------------------------------------------- 5. the program itself, on a small film
+# ---------------------------------------------------------------- 5. cases that went wrong once, each named after what was seen
+SKIN = (150, 116, 146)
+if not only or only in 'other courts':
+    tr, _ = fly((12.9, 11., 1.6), (.2, 4., 3.), 50, f60); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, YELLOW); check(len(there) > 45 and not pos, f'other courts: a ball 2.9 m outside the side wall is not of this court ({len(pos)} places)')
+    n = 30; tr, _ = fly((4.2, 5., 1.6), (2.4, -.3, 2.), n, f60); uv = np.array([LOW.project(tuple(p)) for p in tr]); D = LOW.f * B.BALL_D / 5; arm = lambda i: [(uv[i][0] + .9 * D, uv[i][1] + .9 * D, 1.3 * D, 3 * D, math.pi / 4, SKIN), (uv[i][0] - .2 * D, uv[i][1], 1.5 * D, 1.5 * D, .3, (60, 128, 128))]
+    (pos, *_), *_ = places_of(LOW, tr, f60, YELLOW, under=arm); sure = [i for i in pos if pos[i]['conf'] >= .6]; check(not sure, f'other courts: a yellow grip that moves with the hand and the racket round it is no ball, even when it falls like one ({len(sure)} sure places)')
+
+# (next case)
+
+# ---------------------------------------------------------------- 6. the program itself, on a small film
 if not only or only in 'program':
     ff = next((p for p in ('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/bin/ffmpeg') if os.path.exists(p)), 'ffmpeg'); small = cam_at(553., (5., .1, 1.75), 0., -.5, (1280, 720)); n = 60; tr, told = fly((4.2, 9., 1.2), (.8, -5., 1.8), n, f30); W, H = map(int, small.size)
     with tempfile.TemporaryDirectory() as d:

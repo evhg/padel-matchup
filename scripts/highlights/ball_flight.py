@@ -19,7 +19,8 @@ SIZE_SD = .15       # the depth that the ball's size gives is right to this shar
 PX0, PX1 = .68, .008        # px, and share of the ball's size: error of one measured place along u or v (dev: 0.7 to 1.0 px from 7 to 90 px balls)
 TAU = .009          # s: errors of places this near in time are alike (dev: 0.1 to 0.15 from one frame to the next at 60 a second)
 SLOW, SLOW_T = 1.0 / 3840, .2      # share of the picture's width, and s: what the lens model and spin leave over, slowly changing along a flight (dev: with it a clean flight is judged clean)
-CAM_PX = 1 / 2600   # share of the picture's width: what the court camera itself may be off (1.5 px at 3840; the exact courts state 1 to 2)
+CAM_PX = 1 / 2600   # share of the picture's width: what the court camera itself may be off when the court file does not say it (1.5 px at 3840: a guess; the files that say it: 1 to 2)
+COURT_SD = .3       # m: how far outside the walls a ball of this court may seem to be, besides the known errors (a guess that no dev flight contradicts)
 A_SIG = 5.          # m/s2: in the cut, drag and spin may change the acceleration this much (drag is 8 m/s2 at 20 m/s)
 SPIN = 2.           # m/s2: in the fit, where drag is known, what is left for spin
 BREAK = 14.         # price of one more flight, in chi-square: 9 free numbers need this much to be real
@@ -174,6 +175,14 @@ def flight_test(cam, t, uv, D):
     return F, why, (a, sd)
 
 
+def beyond(F, cam):
+    """How far outside the court's walls does this flight stand, in its own errors (the median along the flight)? The error
+    of the place has three parts: the flight's own, what the court file says that the camera may be off (cam.err_px), and
+    COURT_SD for the court itself."""
+    P = F.at(F.t)[0]; px = getattr(cam, 'err_px', CAM_PX * F.L.size[0]); s = np.sqrt(np.diagonal(F.cov_at(F.t), axis1=1, axis2=2)[:, :2] + COURT_SD ** 2 + (px * F.L.xy(P)[2] / F.L.f)[:, None] ** 2)
+    return float(np.median(np.max(np.concatenate([-P[:, :2] / s, (P[:, :2] - (10., 20.)) / s], 1), 1)))
+
+
 def meet(A, B, ta, tb):
     """When do two flights touch in the picture? (time, distance px) inside ta..tb."""
     s = np.linspace(ta, tb, max(2, int((tb - ta) / .0005) + 2)); d = np.hypot(*(A.uv(s) - B.uv(s)).T); k = int(d.argmin()); return float(s[k]), float(d[k])
@@ -287,7 +296,7 @@ def contact(cam, t, uv, D, cut, dt, layout=LAYOUT, players=None, bonus=None, pad
 
 def camera_err(cam, P, kind_ax=None, at=None):
     """What an error of the court camera does to a place (1 sd, 3 numbers): across the ray, or along a surface."""
-    L = lens(cam); px = CAM_PX * L.size[0]; u, v, z, *_ = L.xy(np.asarray(P, float))
+    L = lens(cam); px = getattr(cam, 'err_px', CAM_PX * L.size[0]); u, v, z, *_ = L.xy(np.asarray(P, float))
     if kind_ax is None: return np.full(3, px * z / L.f)
     q = on_plane(L, kind_ax, at, (u, v)); a, b = on_plane(L, kind_ax, at, (u + px, v)), on_plane(L, kind_ax, at, (u, v + px))
     return np.full(3, px * z / L.f) if q is None or a is None or b is None else np.sqrt((a - q) ** 2 + (b - q) ** 2)

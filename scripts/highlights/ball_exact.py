@@ -551,25 +551,58 @@ def pool(clip, cam, C, look, turns=6):
     return out, expo
 
 
+def rides(clip, run, look):
+    """How much of what lies round a thing moves WITH it. A ball in the air goes alone: the picture round it stays. A hand
+    or a racket goes along with a ball that is held and with a grip that looks like one. Two pictures of the run at a time:
+    is the ring round the thing explained better by the ring round its place in the other picture, or by what was here before?
+    -1 (all stays) .. 1 (all goes along), for the two eighths of the ring that go along most (an arm is on one side only).
+    None: not enough picture round it to tell."""
+    ks = sorted(run); out = []; ang = lambda q, a, b: np.hypot(np.maximum(np.abs(a * math.cos(q[6]) + b * math.sin(q[6])) - q[5] / 2, 0), b * math.cos(q[6]) - a * math.sin(q[6]))
+    for k in (ks[i] for i in np.unique(np.linspace(0, len(ks) - 1, min(12, len(ks))).round().astype(int))):
+        x, y, D = run[k][:3]; best = (0., None)
+        for j in ks:                                          # the other picture: soon after, and the thing is somewhere else
+            if j <= k or clip.T[j] - clip.T[k] > .2: continue
+            best = max(best, (math.hypot(run[j][0] - x, run[j][1] - y), j), key=lambda q: q[0])
+            if best[0] >= max(5, .8 * D): break
+        if best[0] < 3: continue
+        q = run[best[1]]; j = best[1]; w = max(4., .45 * D); dx, dy = int(round(q[0] - x)), int(round(q[1] - y)); r = int(D / 2 + 4 + max(run[k][5], q[5]) / 2 + w); n = 2 * r + 2; X0, Y0 = (int(x) - r) & ~1, (int(y) - r) & ~1; ex, ey = (X0 + dx) & ~1, (Y0 + dy) & ~1
+        if min(X0, Y0, ex, ey) < 0 or max(X0, ex) + n + 2 > clip.W or max(Y0, ey) + n + 2 > clip.H: continue
+        F = [a.astype(np.float32) for a in clip.cut(k, X0, Y0, X0 + n, Y0 + n)]; stay = [a.astype(np.float32) for a in clip.cut(j, X0, Y0, X0 + n, Y0 + n)]; ox, oy = X0 + dx - ex, Y0 + dy - ey; go = [a[oy:oy + n, ox:ox + n].astype(np.float32) for a in clip.cut(j, ex, ey, ex + n + 2, ey + n + 2)]
+        a, b = change(F, go), change(F, stay); yy, xx = np.mgrid[0:n, 0:n]; u, v = xx + X0 - x, yy + Y0 - y; d = np.maximum(ang(run[k], u, v), ang(q, u, v)); ring = (d > D / 2 + 1.5) & (d < D / 2 + 1.5 + w); free = ang(q, xx + X0 - q[0], yy + Y0 - q[1]) > D / 2 + 2          # free: not where the thing itself is in the other picture
+        part = ((np.arctan2(v, u) + math.pi) / (2 * math.pi) * 8).astype(int) % 8; row = np.full(8, np.nan)
+        for e in range(8):
+            z = ring & (part == e); f = z & free
+            if z.sum() >= 5 and f.sum() >= .4 * z.sum(): g, s = float(np.median(a[f])), float(np.median(b[f])); row[e] = (s - g) / (s + g + look.floor)
+        out.append(row)
+    if not out: return None
+    out = np.array(out); m = [float(np.mean(c[~np.isnan(c)])) for c in out.T if (~np.isnan(c)).any()]; return float(np.mean(sorted(m)[-2:])) if len(m) >= 3 else None
+
+
 def marks(clip, cam, f, look):
     """What tells a ball from a hand, a shoe or a cap, for one flight: match with the ball's shape, left-over error in noise,
-    odds that it falls, drift of its size against its depth, way in ball sizes, time (s), and its colour against the ball's
-    colour of this film: brightness (log), share of the colour, hue off (chroma levels)."""
-    r, ks, F = f['run'], f['ks'], f['F']; D = np.array([r[k][2] for k in ks]); a, sd = f['pull'][:2]; L = lens(cam); n = len(ks); m = max(3, n // 3); q = (D - EDGE) * F.depth(clip.T[ks]) / (L.f * BALL_D)
-    own = [c for c in (heart(clip, k, r[k][0], r[k][1]) for k in ks) if c]; own = np.median(np.array(own), 0) if own else look.col; c = own[1:] - 128; s = max(look.sat, 9.); x, y = look.c / max(look.sat, 1e-6)
-    return [float(np.mean([r[k][3] for k in ks])), float(np.sqrt(np.mean((F.err / B.noise(F.D)) ** 2))), float(np.clip((a * a - (a + 9.81) ** 2) / (2 * sd * sd), -6, 6)), abs(math.log(max(.05, float(np.median(q[:m]))) / max(.05, float(np.median(q[-m:]))))),
-            float(np.hypot(*np.diff(F.uv(F.t[[0, -1]]), axis=0)[0])) / float(D.mean()), n * clip.dt, math.log(max(own[0], 1) / look.col[0]), float((c[0] * x + c[1] * y) / s), float(c[1] * x - c[0] * y), float(D.mean()) / L.size[0] * 3840]
+    odds that it falls, way in ball sizes, time (s), its colour against the ball's colour of this film: brightness (log),
+    share of the colour, hue off (chroma levels), its size at 3840 wide, and how much of its surroundings goes along (rides)."""
+    r, ks, F = f['run'], f['ks'], f['F']; D = np.array([r[k][2] for k in ks]); a, sd = f['pull'][:2]
+    own = [c for c in (heart(clip, k, r[k][0], r[k][1]) for k in ks) if c]; own = np.median(np.array(own), 0) if own else np.array([look.col[0], 128., 128.]); c = own[1:] - 128; s = max(look.sat, 9.); x, y = look.c / max(look.sat, 1e-6)          # no heart to be seen: no colour is claimed
+    return [float(np.mean([r[k][3] for k in ks])), float(np.sqrt(np.mean((F.err / B.noise(F.D)) ** 2))), float(np.clip((a * a - (a + 9.81) ** 2) / (2 * sd * sd), -6, 6)), float(np.hypot(*np.diff(F.uv(F.t[[0, -1]]), axis=0)[0])) / float(D.mean()), len(ks) * clip.dt,
+            math.log(max(own[0], 1) / look.col[0]), float((c[0] * x + c[1] * y) / s), float(c[1] * x - c[0] * y), float(D.mean()) / lens(cam).size[0] * 3840, rides(clip, {k: r[k] for k in ks}, look)]
 
 
-BALL_W = (4.8, -.867, .408, -.725, 3.848, 1.675, -2.818, -4.566, -4.005, -1.407)          # log-odds "ball, not a limb" of a flight from its marks: a logistic fit on the flights of the dev set (see the report)
-
+BALL_W = (3.284, -.68, .115, 3.378, .566, -.832, 4.394, -2.62, -4.74, -5.352)          # log-odds "ball, not a limb" of a flight from its marks: a logistic fit on the flights of three films, 568 of a ball and 1414 of something else (see the report)
+RIDE_NO = .5        # a thing whose surroundings go along this much is carried: never a ball in the air
+RIDE_ASK = .2       # what is taken where rides cannot be told: more than a free ball has
 ODDS_MIN = 0.       # a flight below these log-odds is left out
 MEETS = 1.          # log-odds more for each side at which a flight touches a sure one in the picture (a contact)
 
 
 def odds(m):
-    """Log-odds that a flight with these marks is the ball."""
-    b = [m[0], min(m[1], 5), m[2] / 6, min(m[3], 1), min(m[4], 20) / 20, min(m[5], .5) * 2, min(abs(m[6]), .8), min(abs(m[7] - 1), 1), min(abs(m[8]), 20) / 10, 1.]; return float(np.dot(BALL_W, b))
+    """Log-odds that a flight with these marks is the ball. A small ball looks pale, a near one has more colour than the
+    film's ball colour (which comes from balls of every size): the share of the colour is held against what its size lets expect."""
+    ride = RIDE_ASK if m[9] is None else m[9]; share = min(max(m[6], 0) / min(max(m[8] / 22, .25), .9), 1.2)
+    b = [m[0], min(m[1], 5), m[2] / 6, min(m[3], 20) / 20, min(m[4], .5) * 2, min(abs(m[5]), .8), share, min(abs(m[7]) / max(1, m[6]), 20) / 10, min(max(ride, -.3), .7), 1.]; return float(np.dot(BALL_W, b)) if ride < RIDE_NO else -99.
+
+
+OUT_SD = 1.5        # a flight this many of its own errors outside the court belongs to another court (568 flights of the ball in play: 0.9 at the most; the ball of the next court: 1.3 to 3.5)
 
 
 def follows(a, b):
@@ -578,11 +611,32 @@ def follows(a, b):
     ta, tb = a['F'].t.max(), b['F'].t.min(); gap = float(np.linalg.norm(a['F'].at(ta)[0][0] - b['F'].at(tb)[0][0])); return gap <= V_MAX * abs(tb - ta) + 1 + 3 * B.SIZE_SD * math.hypot(a['F'].depth(ta)[0], b['F'].depth(tb)[0])
 
 
-def track(clip, cam, C, look, log=None):
+HELD = .2           # a thing whose surroundings go along this much, that has all other marks of the ball, is a ball in a hand ...
+HELD_GAP = .12      # s: ... when a flight of the ball starts or ends beside it, this near in time
+
+
+def held_by(clip, fl, out):
+    """The ball in a hand, before a serve or after a catch: what looks like the ball but goes along with its surroundings,
+    right where a flight of the ball starts or ends in the picture. Without such a flight a yellow grip looks the same: then
+    nothing is said. -> {frame: (x, y, D, match, contrast, L, ang, 4)}."""
+    ends = [(f['ks'][q], f['run'][f['ks'][q]], way) for f in out for q, way in ((0, -1), (-1, 1))]; got = {}; busy = {k for f in out for k in range(f['ks'][0], f['ks'][-1] + 1)}; todo = sorted((f for f in fl if f['held'] > 0), key=lambda f: -len(f['ks'])); n = -1
+    while n != len(got):
+        n = len(got)
+        for f in todo:
+            ks = [k for k in f['ks'] if k not in busy and k not in got]
+            if len(ks) < 3: continue
+            for k0, p, way in ends:
+                k = min(ks, key=lambda k: abs(k - k0)); q = f['run'][k]
+                if (k - k0) * way > 0 and abs(clip.T[k] - clip.T[k0]) < HELD_GAP and math.hypot(q[0] - p[0], q[1] - p[1]) < 1.5 * q[2] + reach(q[2], clip.dt) * .15 * abs(k - k0):
+                    got.update({k: (*f['run'][k][:7], 4) for k in ks if (k - k0) * way > 0}); e = max(ks, key=lambda k: abs(k - k0)); ends.append((e, f['run'][e], way)); break
+    return got
+
+
+def track(clip, cam, C, look, log=None, held=None):
     """Coarse candidates -> the flights of the one ball: from all flights that there are, the surest first, those that take
-    no time that is taken and that one ball can fly one after the other."""
+    no time that is taken and that one ball can fly one after the other. held: a dict that takes the places in a hand."""
     fl, expo = pool(clip, cam, C, look); out = []
-    for f in fl: f['odds'] = odds(marks(clip, cam, f, look))
+    for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0.]) if inside and (m[9] or 0) > HELD else -99.
     def meets(a, b): lo, hi = float(a['F'].t.max()), float(b['F'].t.min()); return hi - lo < .1 and meet(a['F'], b['F'], min(lo, hi) - clip.dt, max(lo, hi) + clip.dt)[1] < 3 + .15 * float(a['F'].D[-1])
     for f in sorted(fl, key=lambda f: -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds']):
         if f['odds'] < ODDS_MIN - 2 * MEETS: continue
@@ -595,6 +649,7 @@ def track(clip, cam, C, look, log=None):
         if f['odds'] < ODDS_MIN and f['odds'] + MEETS * (bool(bef and meets(bef, g)) + bool(aft and meets(g, aft))) < ODDS_MIN: continue
         out.append(g)
         if log is not None: log.append((ks[0], ks[-1], len(ks), round(f['odds'], 2)))
+    if held is not None: held.update(held_by(clip, fl, out))
     return sorted(out, key=lambda f: f['ks'][0]), expo
 
 
@@ -877,6 +932,16 @@ def places(cam, clip, fl, learned=True, traits_too=False):
     return dict(sorted(out.items()))
 
 
+HELD_CONF = .5      # of a ball in a hand: too few of them have a label to say more (see the report)
+
+
+def add_held(pos, clip, hands):
+    """Put the places of the ball in a hand between the places in the air: how = 'held'."""
+    for k, p in hands.items():
+        if k not in pos: u, v = p[0] + clip.x0, p[1] + clip.y0; pos[k] = dict(t=float(clip.pts[k]), u=u, v=v, d=p[2], ends=[[u, v], [u, v]], conf=HELD_CONF, how='held')
+    return dict(sorted(pos.items()))
+
+
 def look_for(clip, cam):
     """The ball's colour from this clip alone: (Look or None, what was found)."""
     q = fallers(clip, cam); return choose(q, clip.dt), q
@@ -885,8 +950,8 @@ def look_for(clip, cam):
 def find(clip, cam, look=None, C=None, layout=B.LAYOUT, players=None):
     """All stages on one clip: (places per frame, contacts, unseen stretches, flights)."""
     if look is None: look = look_for(clip, cam)[0] or Look(ASSUMED['hlg'])
-    look.floor = clip_noise(clip); C = candidates(clip, look, cam) if C is None else C; fl, expo = track(clip, cam, C, look); fl = join(cam, clip, guided(clip, cam, fl, expo, look, layout)); c, lost, tail = contacts(cam, clip, fl, layout, players)
-    return places(cam, clip, fl, look.learned), c, lost, fl
+    look.floor = clip_noise(clip); C = candidates(clip, look, cam) if C is None else C; hands = {}; fl, expo = track(clip, cam, C, look, held=hands); fl = join(cam, clip, guided(clip, cam, fl, expo, look, layout)); c, lost, tail = contacts(cam, clip, fl, layout, players)
+    return add_held(places(cam, clip, fl, look.learned), clip, hands), c, lost, fl
 
 
 # ---------------------------------------------------------------- film
@@ -1015,22 +1080,23 @@ def learn(film, cam_at, spans, room=ROOM, tries=8):
 
 def run_span(film, cam_at, t0, t1, look, layout=B.LAYOUT, players=None, room=ROOM, traits_too=False):
     """The ball between t0 and t1 (film seconds). cam_at(ta, tb): the court camera of that time, or None."""
-    t0 = max(t0, film.start); parts = []; pts = {}; tm = dict(decode=0., find=0.); first = 0; mid = cam_at(t0, t1) or cam_at((t0 + t1) / 2, (t0 + t1) / 2); none = dict(t0=t0, t1=t1, frames=[], contacts=[], link_after=None, unseen=[[t0, t1]], seconds=tm)
+    t0 = max(t0, film.start); parts = []; hands = {}; pts = {}; tm = dict(decode=0., find=0.); first = 0; mid = cam_at(t0, t1) or cam_at((t0 + t1) / 2, (t0 + t1) / 2); none = dict(t0=t0, t1=t1, frames=[], contacts=[], link_after=None, unseen=[[t0, t1]], seconds=tm)
     if mid is None: return dict(none, note='no camera')
     s = strip_of(mid); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); at = t0; begin = t0
     while True:
         q = time.time(); until = min(t1, begin + WINDOW + 2 * MARGIN); whole = film.read(clip, at, until, s); tm['decode'] += time.time() - q; q = time.time()
         if not clip.p: break
         clip.close(); p = clip.pts; end = whole and until >= t1; pts.update({first + i: t for i, t in enumerate(p)}); m = min(MARGIN, (p[-1] - p[0]) / 4); cam = cam_at(p[0], p[-1]) or mid
-        fl = []
-        if clip.n > 8: look.floor = clip_noise(clip); fl, expo = track(clip, cam, candidates(clip, look, cam), look); fl = guided(clip, cam, fl, expo, look, layout) if fl else []
-        lo = first if not parts else parts[-1][1]; hi = first + clip.n if end else first + int(np.searchsorted(p, p[-1] - m)); parts.append((lo, hi, first, [{k: v for k, v in f.items() if k in ('p', 'ok', 'odds', 'turn', 't_from')} for f in fl])); tm['find'] += time.time() - q
+        fl = []; held = {}
+        if clip.n > 8: look.floor = clip_noise(clip); fl, expo = track(clip, cam, candidates(clip, look, cam), look, held=held); fl = guided(clip, cam, fl, expo, look, layout) if fl else []
+        lo = first if not parts else parts[-1][1]; hi = first + clip.n if end else first + int(np.searchsorted(p, p[-1] - m)); parts.append((lo, hi, first, [{k: v for k, v in f.items() if k in ('p', 'ok', 'odds', 'turn', 't_from')} for f in fl])); hands.update({k + first: v for k, v in held.items() if lo <= k + first < hi}); tm['find'] += time.time() - q
         if end: break
         k = max(1, int(np.searchsorted(p, p[hi - first] - m))); at = float(p[-1]) + 4e-5; clip.drop(k); first += k; begin = clip.p[0]
     if len(pts) < 3: return none
     q = time.time(); clock = Times([pts[k] for k in sorted(pts)], s[0], s[1]); fl = stitch(mid, clock, parts); con, lost, tail = contacts(mid, clock, fl, layout, players); pos = places(mid, clock, fl, look.learned, traits_too); ks = [-1, *pos, clock.n]
     un = [[float(clock.pts[max(a, 0)]), float(clock.pts[min(b, clock.n - 1)])] for a, b in zip(ks, ks[1:]) if b - a > 1]          # every frame without a place, also a single one
     un += [[a, b] for a, b in lost if not any(x <= a and b <= y for x, y in un)]; un.sort()                                        # and where a flight ends without a known contact
+    pos = add_held(pos, clock, hands)                                                                                              # a frame with the ball in a hand stays in unseen: no flight is seen there
     for r in pos.values():
         for n in ('u', 'v', 'd'): r[n] = round(float(r[n]), 2)
         r['t'] = round(r['t'], 4); r['ends'] = [[round(float(x), 1) for x in e] for e in r['ends']]
@@ -1050,7 +1116,9 @@ def cameras(doc, film):
             return None
         k = film.W / c['size'][0]
         if abs(c['size'][1] * k - film.H) > 2: raise ValueError(f"the court is of a {c['size'][0]} x {c['size'][1]} picture, the film shows {film.W} x {film.H}")
-        return Camera3D(c['f'] * k, c['C'], [math.radians(x) for x in c['ypr']], c.get('k1') or 0., (film.W, film.H), c.get('k2') or 0.)
+        cam = Camera3D(c['f'] * k, c['C'], [math.radians(x) for x in c['ypr']], c.get('k1') or 0., (film.W, film.H), c.get('k2') or 0.); e = court_file.error_px(doc, ta, tb)
+        if e: cam.err_px = float(e) * film.W / 3840
+        return cam
     return at
 
 
