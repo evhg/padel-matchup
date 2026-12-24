@@ -229,7 +229,8 @@ largest face of one sure player was the partner). So a sure name is not enough f
 sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `who.py` now works them out before it looks for
 faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's, by
 more than 0.10 (`portrait_checks.own_face`; just 0.10 is not enough). One person can also be in two tracks. When the means of
-two players' faces are one person by SFace, neither has a face; when just one of the two names is sure, that player keeps it
+two players' faces are one person (a cosine of 0.45 or more: on two real films two different players come to 0.384 at most, and
+the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it
 (`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
 marked `"own"`: `portrait.py` takes no choice without the mark).
 A player with no such face has the name plate alone.

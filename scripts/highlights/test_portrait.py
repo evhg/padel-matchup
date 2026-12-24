@@ -129,10 +129,10 @@ ok(keep == 0.10 and [pc.own_face((.75, y, 0.0), [A], [[C], [B]]) for C in ((0.0,
 pc.OWN_LEAD = keep
 sun, shade = (.97, .2431, 0.0), (.97, 0.0, .2431)      # one person in two tracks: each face is a little nearer to its own track (1.00 and 0.94)
 ok(pc.own_face(sun, [sun, sun], [[shade, shade]]) is False and pc.own_face(shade, [shade], [[sun]]) is False, 'one person in two tracks: no face over two plates')
-near = (.5, .8660, 0.0)      # as near to A as SFace asks of one person, and far enough away to pass own_face
+near = (.5, .8660, 0.0)      # as near to A as the means of one person (ONE_PERSON), and far enough away to pass own_face
 ok(pc.own_face(A, [A], [[near]]) is True and pc.own_face(near, [near], [[A]]) is True, 'own_face lets both of them go')
 ok([pc.two_of_one({0: [A, A], 1: [near], 2: [(0.0, 0.0, 1.0)]}, set(n)) for n in ((), (0, 1, 2), (0,), (1,), (2,))] == [{0, 1}, {0, 1}, {1}, {0}, {0, 1}], 'neither has a face, only the one with a sure name when it is alone')
-ok([pc.two_of_one({0: [A], 1: [(c, (1 - c * c) ** .5, 0.0)]}, ()) for c in (.363, .3629)] == [{0, 1}, set()] and pc.two_of_one({0: [A], 1: [], 2: [None]}, ()) == set(), 'the limit of SFace, and nobody to compare with')
+ok([pc.two_of_one({0: [A], 1: [(c, (1 - c * c) ** .5, 0.0)]}, ()) for c in (.46, .44, .384)] == [{0, 1}, set(), set()] and pc.ONE_PERSON == 0.45 and pc.two_of_one({0: [A], 1: [], 2: [None]}, ()) == set(), 'the limit for two means (two different players of a real film come to 0.384), and nobody to compare with')
 
 # 9. portrait.py itself compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)
