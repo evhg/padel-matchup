@@ -701,7 +701,7 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 220 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 222 checks (made-up pictures and sounds; no film, no detector)
 python3 -I test_point_finder_rules.py                   # ok 35 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
@@ -729,6 +729,7 @@ IMG_7826 is the longer film with twice as many points. A model that is taught on
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test, 13 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
+  A picture that does not show the court again (the phone fell) is a true gap, and a match that stands alone between two such pictures counts as chance.
 - **A film without a sound works, but finds less**: 95 of 102 and 50 of 54 points (both films seen), and fewer clips (a clip must be surer).
 
 **A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies are too high or too low for the camera, the tape of the net is at a wrong height,

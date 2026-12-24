@@ -190,6 +190,15 @@ def still_things(ref, now, width):
     return out
 
 
+def not_alone(pictures, turned):
+    """Leaves out a match that stands alone: a phone that slid shows the court picture after picture, but after a fall about one picture in fifty fits the last good one by chance.
+    Such a picture loses its bodies (None). -> the `turned` that stay."""
+    by = {q[0] for q in turned}; has = [False, *(r[1] is not None for r in pictures), False]; alone = {r[0] for i, r in enumerate(pictures) if r[0] in by and not has[i] and not has[i + 2]}
+    for r in pictures:
+        if r[0] in alone: r[1] = None
+    return [q for q in turned if q[0] not in alone]
+
+
 # ---------------------------------------------------------------- the bodies
 
 class Bodies:
@@ -474,7 +483,7 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
     first picture of `film`, for a copy that begins later. Two small pictures are in memory at a time.
     Where the court file has no camera (the phone moved), the picture is held against the last good one (`still_things`): when the same scene is there, a little turned, its
     bodies are read with the nearest camera, turned as much. That is not good enough for a line call, but places to about a metre are all that this tool needs. A picture that
-    does not show that scene has no bodies: None, a true gap."""
+    does not show that scene, or that fits it alone (`not_alone`), has no bodies: None, a true gap."""
     import cv2; cv2.setNumThreads(1)
     info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); eyes = Bodies(model, floor, threads)
     f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, pair, turned, early = [], [], [], []; clock = dict(read=0.0, bodies=0.0); good = [None, -1e9]      # good: a picture that has a camera, and its time
@@ -511,7 +520,7 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
         if len(pair) == 2: bodies()
         if len(out) % 500 == 0: log(f'{len(out)} pictures, film time {out[-1][0]:.0f} s')
         z = time.time()
-    bodies(); return dict(size=size, focal=f, info=info, pictures=out, turned=turned, seconds={k: round(v, 1) for k, v in clock.items()})
+    bodies(); turned = not_alone(out, turned); return dict(size=size, focal=f, info=info, pictures=out, turned=turned, seconds={k: round(v, 1) for k, v in clock.items()})
 
 
 def signs(seen, t, X, play, model, points, warm):
