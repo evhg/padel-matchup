@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LAST = 0.1      # a part of a command or of the Python work shorter than this gets no line
 
 
-def now(t): return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(t)) + f'{t % 1:.3f}'[1:]
+def now(t): ms = int(t * 1000); return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(ms // 1000)) + f'.{ms % 1000:03d}'
 
 
 def note(path, line):

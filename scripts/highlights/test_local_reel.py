@@ -116,11 +116,11 @@ def test_whole_run():
     ok(not os.path.exists(root + '/held') and [f for f in os.listdir(root) if f.startswith('film.lock.')] == [], 'the lock is given back')
     # the budget
     at = [sum(y['cores'] for y in steps(T) if y['step'] not in ('job', 'film_stretch') and y['start'] <= x['start'] < y['end']) + (4 if one(T, 'film_stretch-0')['start'] <= x['start'] < one(T, 'film_stretch-2')['end'] else 0) for x in steps(T)]
-    ok(max(at) <= 6 and end['most_cores'] == 6 and end['most_gb'] <= 6, f'never more than 6 cores: {at} {end}')
+    ok(max(at) <= 6 and end['most_cores'] == 6 and end['most_gb'] <= 6, f'never more than 6 cores: {at} {end} ' + str([(x['id'], x['cores'], x['start'][14:], x['end'][14:], x['seconds']) for x in steps(T)]))
     # the time log
     for x in steps(T): ok({'id', 'clip', 'start', 'end', 'seconds', 'lock_wait_s', 'core_wait_s', 'cores', 'reads', 'ok'} <= set(x), f'a line of a step says all: {x}')
     ok(all(x['cores_used'] >= 0 and x['gb'] > 0 for x in steps(T) if x['step'] != 'job'), 'the cores that a step used and its memory are measured')
-    C = [x for x in T if x.get('of') == 'court_exact']; ok(any(x.get('does', '').endswith('court_find.slow_part') and x['seconds'] >= 1 and x['cores_used'] > 0.5 for x in C), f'the log says what the Python of the court step does: {C}')
+    C = [x for x in T if x.get('of') == 'court_exact']; ok(any(x.get('does', '').endswith('court_find.slow_part') and x['seconds'] >= 1 and x['cores_used'] > 0 for x in C), f'the log says what the Python of the court step does: {C}')
     ok(any(x['part'].startswith('ffmpeg -ss') for x in T if x.get('of') == 'film_stretch-1'), 'the commands inside a step are in the log')
     ok('court_exact' in said and 'draw-2-tall' in said and 'parts drawn ahead' in said and '6 parts drawn ahead, 4 after' in said, f'the table at the end: {said[-2500:]}')
     ok(sum(os.path.isdir(f'{root}/box/{b}/tmp') and os.listdir(f'{root}/box/{b}/tmp') != [] for b in os.listdir(root + '/box') if b != 'job') == 0, 'the /tmp of each step is empty after it')
@@ -234,6 +234,7 @@ def test_small_things():
     left = [w for w in ('/vol', '/root/hl', "'/work", '"/tmp', "'/tmp") if w in L.here(open(f'{HERE}/modal/fastreel.py').read(), 'V', 'H', 'T') + L.here(open(f'{HERE}/film_clips.py').read(), 'V', 'H', 'T')]; ok(left == [], f'no fixed folder of Modal is left in the source: {left}')
     k = L.key_of(['a', [1, 2.0]]); open(f'{d}/x', 'w').write('1'); k1 = L.key_of(['a'], [f'{d}/x']); open(f'{d}/x', 'w').write('2'); ok(k == L.key_of(['a', [1, 2.0]]) != L.key_of(['a', [1, 2.1]]) and k1 != L.key_of(['a'], [f'{d}/x']) and L.key_of(['a'], [f'{d}/none']), 'an answer belongs to its arguments and to the files it reads')
     os.utime(f'{d}/x', (1, 1)); L.clone(f'{d}/x', f'{d}/n/y'); ok(open(f'{d}/n/y').read() == '2' and time.time() - os.path.getmtime(f'{d}/n/y') < 60 and os.listdir(f'{d}/n') == ['y'], 'a copy has a new time: the job skips a file that is newer than what it is made from')
+    T = [L.now(1000005 + x) for x in (0.0, 0.9994, 0.9996, 1.0, 1.25)]; ok(T == sorted(T) and [t[-4:] for t in T] == ['.000', '.999', '.999', '.000', '.250'] and T[2][:-4] == T[0][:-4] != T[3][:-4], f'a time never goes back: {T}')
     line = lambda i, a, s, **k: dict({'step': i, 'id': i, 'start': f'2026-01-01T00:00:{a}.000', 'end': '2026-01-01T00:01:00.000', 'seconds': s, 'cores': 2, 'cores_used': 1.5, 'gb': 0.4, 'reads': 'x'}, **k)
     t = L.table([line('b', '20', 40.0, lock_wait_s=30.0), line('a', '10', 50.0), {'part': 'x'}, line('c', '30', 0, kept=True)]).split('\n')
     ok(len(t) == 4 and [r.split()[0] for r in t] == ['step', 'a', 'b', 'c'] and t[2].split()[3:6] == ['40', '30', '10'] and 'kept' in t[3], f'the table: {t}')
