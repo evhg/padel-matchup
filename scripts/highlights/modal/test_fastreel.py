@@ -563,13 +563,14 @@ def points_run(**env):
     seen = {}; new = {'sh': lambda cmd, env=None: seen.update(cmd=cmd, env=env) or (3, ''), 'write_json': lambda d, p: None, 'film_length': lambda v: 900.0, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None)}
     keep, was = {k: getattr(fastreel, k) for k in new}, dict(os.environ)
     with tempfile.TemporaryDirectory() as td:
-        json.dump({'reel': []}, open(f'{td}/point-finder.json', 'w')); [os.environ.pop(k, None) for k in ('POINT_THREADS', 'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS')]; os.environ.update(env); [setattr(fastreel, k, v) for k, v in new.items()]
+        json.dump({'reel': []}, open(f'{td}/point-finder.json', 'w')); [os.environ.pop(k, None) for k in ('POINT_THREADS', 'POINT_PROCS', 'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS')]; os.environ.update(env); [setattr(fastreel, k, v) for k, v in new.items()]
         try: seen['out'] = fastreel.film_points('film.mov', {}, td)
         finally: os.environ.clear(); os.environ.update(was); [setattr(fastreel, k, v) for k, v in keep.items()]
-    return seen['cmd'][seen['cmd'].index('--threads') + 1], seen['env']['OPENBLAS_NUM_THREADS'], seen['env']['OMP_NUM_THREADS'], 'PATH' in seen['env'], seen['out']
+    return seen['cmd'][seen['cmd'].index('--threads') + 1], seen['env']['OPENBLAS_NUM_THREADS'], seen['env']['OMP_NUM_THREADS'], 'PATH' in seen['env'], seen['out'], seen['cmd'][seen['cmd'].index('--procs') + 1]
 
 
-ok(points_run() == ('4', '4', '4', True, {'reel': [], 'seconds': 3, 'film_s': 900.0}) and points_run(POINT_THREADS='2', OMP_NUM_THREADS='1')[:3] == ('2', '2', '1'), f'the threads of the finder: {points_run()}')
+ok(points_run()[:5] == ('4', '4', '4', True, {'reel': [], 'seconds': 3, 'film_s': 900.0}) and points_run(POINT_THREADS='2', OMP_NUM_THREADS='1')[:3] == ('2', '2', '1'), f'the threads of the finder: {points_run()}')
+ok(points_run()[5] == '1' and points_run(POINT_PROCS='3')[5] == '3', 'the processes that find bodies: one, or what POINT_PROCS says')
 _sub = fastreel.subprocess
 for said, want in (({'streams': [{'duration': '899.5'}], 'format': {'duration': '900.1'}}, 899.5), ({'streams': [{}], 'format': {'duration': '900.1'}}, 900.1)):
     fastreel.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(said)))

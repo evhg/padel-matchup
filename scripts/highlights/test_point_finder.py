@@ -320,7 +320,7 @@ film(lambda t: other if 30 <= t <= 40 else room); w = pf.watch('x', court(no_cam
 film(lambda t: slid_ if t <= 34 and t >= 30 or t in (44, 59) else other if t > 34 else room); w = pf.watch('x', court(no_camera_s=[[29.5, 99, 'fell']]), None); check([r[0] for r in w['pictures'] if r[1] is not None] == [float(t) for t in range(35)] and [r[0] for r in w['turned']] == [30., 31., 32., 33., 34.], f"after a fall, a match that stands alone is chance, also at the film end: {[r[0] for r in w['turned']]}")
 film(lambda t: slid_ if t == 30 else room); w = pf.watch('x', court(no_camera_s=[[29.5, 30.5, 'slid']]), None); check(all(r[1] for r in w['pictures']) and [r[0] for r in w['turned']] == [30.], 'a gap of one picture between two cameras is no match that stands alone')
 top_ = np.zeros_like(room); top_[:240] = room[:240]; film(lambda t: top_ if t == 30 else room); w = pf.watch('x', court(no_camera_s=[[29.5, 30.5, 'half']]), None); check(w['pictures'][30][1] is None, 'a third of the scene is not the scene')
-film(lambda t: slid_ if t < 10 else room); w = pf.watch('x', court(no_camera_s=[[0, 9.5, 'not ready']]), None); check(len(w['turned']) == 10 and all(r[1] for r in w['pictures']) and np.abs(np.degrees(np.array(w['turned'][0][1:]) - by)).max() < .3, f"a film that begins before its first camera: {w['turned'][:1]}")
+film(lambda t: slid_ if t < 10 else room); w = pf.watch('x', court(no_camera_s=[[0, 9.5, 'not ready']]), None); check(len(w['turned']) == 10 and all(r[1] for r in w['pictures']) and np.abs(np.degrees(np.array(w['turned'][0][1:]) - by)).max() < .3, f"a film that begins before its first camera: {w['turned'][:1]}"); check(all(np.abs(np.array(r[1][0][:2]) - base_ - (by[:2] if r[0] < 10 else 0)).max() < .012 for r in w['pictures']), 'and those pictures are read with the turned camera')
 two_ = court(drift=[B(0, 30.4, 0, 0.0), B(30.6, 600, 1, 3.0)]); film(lambda t: room); w = pf.watch('x', two_, None); f = pf.Floor(two_, (1280, 720)); v = [r[1][0][0] for r in w['pictures']]; check(v == [round(float(f.cam(float(t)).p[4]), 2) for t in range(60)] and v[30] != v[31], f'two pictures in one run have two cameras: {v[28:33]}')
 w = pf.watch('x', court(), None, t0=920.0); check(w['pictures'][0][0] == 920 and w['pictures'][-1][0] == 979, 'the times of a copy that begins later are film times'); pf.probe, pf.pictures, pf.Bodies = real
 
@@ -340,6 +340,71 @@ with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO(
     except SystemExit as e: q = str(e)
     check('court file' in q, f'also one that is not there: {q!r}')
 pf.watch, pf.sound_of, pf.find = keep
+
+# ---- the bodies in several processes: the same answer, or none
+FAKE = """
+class Eyes:
+    'Its boxes say which pictures, cameras and threads it was given. model: where to note who worked, how slow it is, and which picture makes it go wrong'
+    said = False
+    def __init__(self, model, floor, threads): self.m, self.k = model, threads
+    def look(self, imgs, cams):
+        import os, time, resource
+        n = [int(i[0, 0, 0]) for i in imgs]; do = {int(k): v for k, v in self.m.get('do', {}).items()}.get(n[0])
+        if self.said: print('a word of a library, on the pipe of the answers', flush=True)
+        time.sleep(.06 if n[0] % 3 == 0 else .004)
+        with open(self.m['note'], 'a') as f: f.write(f'{os.getpid()} {n[0]}\\n')
+        if do == 'die': os._exit(9)
+        if do == 'kill': os.kill(os.getpid(), 9)
+        if do == 'fail': raise ValueError('no such picture')
+        if do == 'hang': time.sleep(30)
+        r = [[[k + 1 / 3, c.p[4], c.size[0] + len(imgs), self.k + int(i.sum()) % 97, .9]] * (k % 3) for k, i, c in zip(n, imgs, cams)]; return r[1:] if do == 'short' else r
+"""
+exec(FAKE); real = pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team; made = []; full = [0]; shown = []; closed = []
+class Seen(pf.Team):
+    def __init__(self, *a): super().__init__(*a); made.append(self)
+pf.probe, pf.Bodies, pf.Team = lambda film: dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), Eyes, Seen
+pf.WORKER = pf.WORKER.replace('point_finder.work()', FAKE + 'Eyes.said = True; point_finder.Bodies = Eyes; point_finder.work()')
+def film(n, show=lambda t: room):
+    def pictures(*a):
+        shown.clear()
+        try:
+            for t in range(n):
+                i = show(t).copy(); i[0, 0, 0] = t; shown.append(t); full[0] = max(full[0], made[-1].given - made[-1].done if made else 0); yield float(t), i
+        finally: closed.append(n)
+    pf.pictures = pictures
+with tempfile.TemporaryDirectory() as d:
+    note = os.path.join(d, 'note'); less = lambda w: {k: v for k, v in w.items() if k not in ('seconds', 'peak_gb')}
+    gaps = court(no_camera_s=[[0, 4.5, 'not ready'], [20.5, 26.5, 'slid'], [30.5, 33.5, 'away']], drift=[B(0, 40.4, 0, 0.0), B(40.6, 600, 1, 3.0)]); view = lambda t: slid_ if t < 5 or 21 <= t <= 26 else other if 31 <= t <= 33 else room
+    for many, c, show in ((60, gaps, view), (7, court(), lambda t: room), (1, court(), lambda t: room), (0, court(), lambda t: room)):
+        film(many, show); made.clear(); one = pf.watch('x', c, dict(note=note), 2); check(not made and 'peak_gb' not in one, 'one process is the tool itself, as before'); open(note, 'w').close(); w = pf.watch('x', c, dict(note=note), 2, procs=3)
+        check(json.dumps(less(w)) == json.dumps(less(one)) and len(w['pictures']) == many, f'{many} pictures: three processes give what one gives, in the order of the film'); who = [l.split() for l in open(note)]
+        if many == 60: check(len({p for p, _ in who}) == 3 and len(w['turned']) == 11 and sum(r[1] is None for r in w['pictures']) == 3, f"all three worked, also on pictures that were turned: {len(w['turned'])}"); check([int(k) for _, k in who] != sorted(int(k) for _, k in who) and full[0] <= 6, f'they were not ready in the order of the film, and few pictures waited: {full}')
+        if many == 7: check(sorted(int(k) for _, k in who) == [0, 2, 4, 6] and w['pictures'][6][1] == [], 'the pairs are those of one process, and the last picture is alone'); check(.12 < w['peak_gb'] < 3 and abs(w['peak_gb'] - sum(made[0].peak) / (1e9 if sys.platform == 'darwin' else 1e6)) < .01, f"the memory of all together: {w['peak_gb']}")
+        check(len(made) == 1 and all(p.poll() == 0 or p.poll() == -9 for p in made[0].p), 'no process stays')
+    for many, k, do, why in ((60, 20, 'die', 'code 9'), (7, 6, 'kill', 'code -9'), (60, 10, 'fail', 'code 1'), (60, 58, 'short', '1 answers for 2 pictures'), (60, 4, 'hang', 'no answer for 1 s')):
+        film(many); made.clear(); closed.clear(); pf.STUCK = 1.0 if do == 'hang' else 60.0; q = ''; err = os.dup(2); os.dup2(os.open(os.devnull, os.O_WRONLY), 2)      # the worker's own words
+        try: pf.watch('x', court(), dict(note=note, do={k: do}), 2, procs=3)
+        except pf.Lost as e: q, ended = str(e), list(closed)
+        finally: os.dup2(err, 2)
+        check(why in q and 'nothing is written' in q and '--procs 1' in q, f'a process that is lost ({do} at picture {k} of {many}) stops the run with the reason: {q!r}'); check(all(p.poll() is not None for p in made[0].p) and ended == [many], 'its fellows and the read of the film stop too')
+        if do == 'die' and many == 60: check(len(shown) < 50, f'and soon: {len(shown)} pictures')
+    t = pf.Team.__new__(pf.Team); t.p, t.th, t.t, t.lost, t.given, t.done, t.jobs = [], [], [], None, 3, 2, None
+    try: t.finish(); q = ''
+    except pf.Lost as e: q = str(e)
+    check('2 answers for 3 jobs' in q, f'an answer that is missing without a reason is an error too: {q!r}')
+    pf.STUCK = 60.0; keep = pf.sound_of, pf.find, pf.load; pf.sound_of, pf.find = lambda film, wrap=(): None, lambda l, c, x, m, s0=0.0: dict(r, seen=l['pictures']); film(7); j = lambda n_: os.path.join(d, n_); pf.save(court(), j('court.json')); outs = {}
+    det = json.dumps(dict(note=note)); went = pf.watch; pf.watch = lambda *a, **k: went(a[0], a[1], json.loads(a[2]), *a[3:], **k)
+    with contextlib.redirect_stderr(io.StringIO()):
+        for k in (1, 3): made.clear(); pf.main(['x', j('court.json'), j(f'o{k}'), '--detector', det, '--procs', str(k), '--threads', '2', '--looked', j(f'l{k}')]); check([len(t.p) for t in made] == ([3] if k == 3 else []), f'--procs {k}: {k} processes'); outs[k] = pf.load(j(f'o{k}')), pf.load(j(f'l{k}'))
+        check(all({k: v for k, v in outs[1][i].items() if k not in no} == {k: v for k, v in outs[3][i].items() if k not in no} and list(outs[1][i]) == list(outs[3][i]) for i, no in ((0, ('run_s', 'peak_gb')), (1, ('seconds',)))), 'both files are the same but for times and memory')
+        check(set(outs[1][0]['peak_gb']) == {'python', 'ffmpeg'} and outs[3][0]['peak_gb']['bodies'] > .1, f"the file says the memory of the processes: {outs[3][0]['peak_gb']}")
+        err = os.dup(2); os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        try: pf.main(['x', j('court.json'), j('o'), '--detector', json.dumps(dict(note=note, do={4: 'die'})), '--procs', '3', '--looked', j('l')]); q = ''
+        except SystemExit as e: q = str(e)
+        finally: os.dup2(err, 2)
+    check('was lost' in q and not os.path.exists(j('o')) and not os.path.exists(j('l')), f'a lost process ends the tool with the reason and leaves no file: {q!r}')
+    pf.watch = went; pf.sound_of, pf.find, pf.load = keep
+pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team = real
 
 # ---- a labelled film, shown to other phones
 P = [[body(2, 13), body(7, 16), body(3, 5), body(7, 6)] for _ in range(60)]; W = vw.world(np.arange(60.), P, seed=1); check(all(len(w) == 4 for w in W), 'four bodies in the world')

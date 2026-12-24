@@ -28,7 +28,7 @@ The model file (point_finder_model.json) was taught on three films (IMG_7826, 94
 virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, det.py.
 """
-import argparse, json, math, os, re, resource, subprocess, sys, tempfile, threading, time
+import argparse, json, math, os, queue, re, resource, subprocess, sys, tempfile, threading, time
 import numpy as np
 from point_finder_rules import BREAK, HOLE, LEAD, REEL_MIN, REEL_QUIET, REEL_SURE, TAIL, not_play, reel, strange, warm_up_end, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
@@ -240,6 +240,83 @@ class Bodies:
             b = b[~(((x0 > 0) & (b[:, 0] < x0 + e)) | ((x1 < W) & (b[:, 2] > x1 - e)) | ((y1 < H) & (b[:, 3] > y1 - e)))]; b[:, [0, 2]] = b[:, [0, 2]].clip(0, W); b[:, [1, 3]] = b[:, [1, 3]].clip(0, H)
             out[k].append(b)
         return [self.det.nms(np.concatenate(b)) if sum(map(len, b)) else np.zeros((0, 5)) for b in out]
+
+
+WORKER = 'import sys; sys.path[0] = HERE; import point_finder; point_finder.work()'      # what a process of a Team runs
+STUCK = 300.0            # s after which a process that gives no answer for two pictures counts as lost
+
+
+def work():
+    """One process of a Team: pictures and cameras come in, boxes go out, until the pipe closes."""
+    import pickle, cv2
+    get, put = sys.stdin.buffer, os.fdopen(os.dup(1), 'wb'); os.dup2(2, 1); cv2.setNumThreads(1)      # what a library prints must not get between the answers
+    court, size, model, threads = pickle.load(get); floor = Floor(court, size); eyes = Bodies(model, floor, threads)
+    while True:
+        try: imgs, cams = pickle.load(get)
+        except EOFError: return
+        pickle.dump((eyes.look(imgs, [floor.find.Camera(p, size) for p in cams]), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), put, 5); put.flush()
+
+
+class Lost(RuntimeError):
+    """A process of a Team gave no answer: there is no result."""
+
+
+class Team:
+    """`procs` processes that find bodies, each with its own detector. `give` hands over what one run of the detector needs (the same one or two pictures as in one process) and comes
+    back at once, or waits while all are busy; each answer goes to its own rows, so it does not matter who is ready first. A process that dies, fails or hangs stops the whole run
+    with an error: a short answer is worse than none."""
+
+    def __init__(self, procs, court, size, model, threads):
+        self.size, self.jobs, self.lost, self.peak, self.t = size, queue.Queue(procs), None, [0] * procs, [None] * procs; self.given = self.done = 0; self.lock = threading.Lock()
+        self.p = [subprocess.Popen([sys.executable, '-c', WORKER.replace('HERE', repr(HERE))], stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(procs)]
+        self.th = [threading.Thread(target=self._serve, args=(k, (court, tuple(size), model, threads)), daemon=True) for k in range(procs)]
+        for h in self.th: h.start()
+
+    def _serve(self, k, first):
+        import pickle
+        p = self.p[k]
+        try:
+            pickle.dump(first, p.stdin, 5); p.stdin.flush()
+            while (job := self.jobs.get()) is not None:
+                rows, imgs, cams = job; self.t[k] = time.monotonic(); pickle.dump((imgs, cams), p.stdin, 5); p.stdin.flush(); boxes, self.peak[k] = pickle.load(p.stdout); self.t[k] = None
+                if len(boxes) != len(rows): raise ValueError(f'{len(boxes)} answers for {len(rows)} pictures')
+                for row, d in zip(rows, boxes): row[1] = in_px(d)
+                with self.lock: self.done += 1
+            p.stdin.close()
+        except Exception as e:
+            if isinstance(e, (EOFError, OSError, pickle.UnpicklingError)):
+                try: e = f'it ended with code {p.wait(5)}'
+                except subprocess.TimeoutExpired: e = f'{type(e).__name__}: {e}'
+            self.lost = self.lost or f'process {k + 1} of {len(self.p)} that finds bodies was lost ({e})'
+
+    def _check(self):
+        slow = [k for k, t in enumerate(list(self.t)) if t is not None and time.monotonic() - t > STUCK]
+        if slow and not self.lost: self.lost = f'process {slow[0] + 1} of {len(self.p)} that finds bodies was lost (no answer for {STUCK:.0f} s)'
+        if self.lost: raise Lost(self.lost + ': nothing is written. Run it again, or with --procs 1')
+
+    def _wait(self, step):
+        """Tries step until it works, with an eye on the processes."""
+        while True:
+            self._check()
+            try: return step()
+            except queue.Full: pass
+
+    def give(self, rows, imgs, cams): self._wait(lambda: self.jobs.put((rows, imgs, [c.p for c in cams]), timeout=.5)); self.given += 1
+
+    def finish(self):
+        """Waits for the last answers. -> the peak memory of the processes together, in GB."""
+        for _ in self.p: self._wait(lambda: self.jobs.put(None, timeout=.5))
+        while any(h.is_alive() for h in self.th): self._check(); time.sleep(.02)
+        self._check()
+        if self.done != self.given: raise Lost(f'{self.done} answers for {self.given} jobs: nothing is written')
+        return sum(self.peak) / (1e9 if sys.platform == 'darwin' else 1e6)
+
+    def stop(self):
+        for p in self.p: p.kill(); p.wait(); p.stdout.close()
+
+
+def in_px(d):
+    return [[round(float(v), 2) for v in q] for q in d]
 
 
 # ---------------------------------------------------------------- what one picture says
@@ -481,49 +558,58 @@ def chance(c, E):
 
 # ---------------------------------------------------------------- the whole tool
 
-def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None):
+def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None, procs=1):
     """One read of the film -> what every picture shows: {size, focal, pictures: [[film time, boxes or None]], turned: [[film time, yaw, pitch, roll]]}. t0: the film time of the
     first picture of `film`, for a copy that begins later. Two small pictures are in memory at a time.
     Where the court file has no camera (the phone moved), the picture is held against the last good one (`still_things`): when the same scene is there, a little turned, its
     bodies are read with the nearest camera, turned as much. That is not good enough for a line call, but places to about a metre are all that this tool needs. A picture that
-    does not show that scene, or that fits it alone (`not_alone`), has no bodies: None, a true gap."""
+    does not show that scene, or that fits it alone (`not_alone`), has no bodies: None, a true gap.
+    procs: how many processes find bodies (`Team`). There is one read of the film, the pairs of pictures are the same, and so are the answers."""
     import cv2; cv2.setNumThreads(1)
-    info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); eyes = Bodies(model, floor, threads)
+    info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); team = Team(procs, court, size, model, threads) if procs > 1 else None; eyes = None if team else Bodies(model, floor, threads)
     f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, pair, turned, early = [], [], [], []; clock = dict(read=0.0, bodies=0.0); good = [None, -1e9]      # good: a picture that has a camera, and its time
 
     def bodies():
         if not pair: return
-        z = time.time()
-        for (row, _, _), d in zip(pair, eyes.look([p[1] for p in pair], [p[2] for p in pair])): row[1] = [[round(float(v), 2) for v in q] for q in d]
-        pair.clear(); clock['bodies'] += time.time() - z
+        z = time.time(); find_in(*map(list, zip(*pair))); pair.clear(); clock['bodies'] += time.time() - z
+
+    def find_in(rows, imgs, cams):
+        if team: return team.give(rows, imgs, cams)
+        for row, d in zip(rows, eyes.look(imgs, cams)): row[1] = in_px(d)
 
     def moved(t, grey):
         """The turn at film time t against the nearest camera, when `grey` shows the same scene as the good picture."""
         cam = floor.cam(good[1]) if good[0] is not None else None; still = still_things(good[0], grey, size[0]) if cam else []; r = floor.turn(cam, still) if len(still) >= sum(GRID) else None
         if r is None: return None
         n = floor.nearest(t); by = floor.cam(good[1]).p[4:7] + r[0] - floor.cam(n).p[4:7]; return [round(float(v), 5) for v in by]
-    z = time.time()
-    for t, img in pictures(film, info, threads, wrap, None if a is None else a - t0, None if b is None else b - t0):
-        clock['read'] += time.time() - z; t += t0; out.append([round(t, 3), None]); cam = floor.cam(t)
-        if cam:
-            if t - good[1] >= 20 or early:
-                good[:] = [small(img), t]
-                for u, row, e, im in early:      # the film began without a camera: now there is a good picture to hold those against
-                    by = moved(u, e)
-                    if by: turned.append([row[0], *by]); c = floor.turned(floor.cam(floor.nearest(u)), by); row[1] = [[round(float(v), 2) for v in q] for q in eyes.look([im], [c])[0]]
-                early.clear()
-        elif floor.nearest(t) is not None:
-            e = small(img)
-            if good[0] is None:
-                if len(early) < 60: early.append((t, out[-1], e, img.copy()))
-            else:
-                by = moved(t, e)
-                if by: turned.append([out[-1][0], *by]); cam = floor.turned(floor.cam(floor.nearest(t)), by)
-        if cam: pair.append((out[-1], img, cam))
-        if len(pair) == 2: bodies()
-        if len(out) % 500 == 0: log(f'{len(out)} pictures, film time {out[-1][0]:.0f} s')
+    show = pictures(film, info, threads, wrap, None if a is None else a - t0, None if b is None else b - t0)
+    try:
         z = time.time()
-    bodies(); turned = not_alone(out, turned); return dict(size=size, focal=f, info=info, pictures=out, turned=turned, seconds={k: round(v, 1) for k, v in clock.items()})
+        for t, img in show:
+            clock['read'] += time.time() - z; t += t0; out.append([round(t, 3), None]); cam = floor.cam(t)
+            if cam:
+                if t - good[1] >= 20 or early:
+                    good[:] = [small(img), t]
+                    for u, row, e, im in early:      # the film began without a camera: now there is a good picture to hold those against
+                        by = moved(u, e)
+                        if by: turned.append([row[0], *by]); c = floor.turned(floor.cam(floor.nearest(u)), by); find_in([row], [im], [c])
+                    early.clear()
+            elif floor.nearest(t) is not None:
+                e = small(img)
+                if good[0] is None:
+                    if len(early) < 60: early.append((t, out[-1], e, img.copy()))
+                else:
+                    by = moved(t, e)
+                    if by: turned.append([out[-1][0], *by]); cam = floor.turned(floor.cam(floor.nearest(t)), by)
+            if cam: pair.append((out[-1], img, cam))
+            if len(pair) == 2: bodies()
+            if len(out) % 500 == 0: log(f'{len(out)} pictures, film time {out[-1][0]:.0f} s')
+            z = time.time()
+        z = time.time(); bodies(); peak = team.finish() if team else 0.0; clock['bodies'] += time.time() - z
+    finally:
+        show.close()
+        if team: team.stop()
+    turned = not_alone(out, turned); return dict(size=size, focal=f, info=info, pictures=out, turned=turned, seconds={k: round(v, 1) for k, v in clock.items()}, **(dict(peak_gb=round(peak, 2)) if team else {}))
 
 
 def signs(seen, t, X, play, model, points, warm):
@@ -620,22 +706,25 @@ def save(doc, path, **how):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('film'); p.add_argument('court'); p.add_argument('out'); p.add_argument('--detector', default=os.path.join(os.environ.get('HL_HOME') or '.', 'models', 'yolox_s.onnx'))
-    p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=int, default=2); p.add_argument('--t0', type=float, default=0.0, help='film time of the first picture of a copy that begins later')
+    p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=int, default=2, help='of ffmpeg, and of each process that finds bodies'); p.add_argument('--procs', type=int, default=1, help='processes that find bodies at once; the answer is the same')
+    p.add_argument('--t0', type=float, default=0.0, help='film time of the first picture of a copy that begins later')
     p.add_argument('--sound', help='the film to take the sound from, when `film` is a copy without it'); p.add_argument('--looked', help='keep what the pictures show in this file, or use it when it is there: then the film is not read')
     p.add_argument('--wrap', default='', help='a command to put before every ffmpeg that reads the film (a lock)'); p.add_argument('--from', dest='a', type=float); p.add_argument('--to', dest='b', type=float)
-    z = p.parse_args(argv); import court_file; model = load(z.model); s0 = 0.0 if z.sound else z.t0      # the sound of a copy begins where the copy begins
+    z = p.parse_args(argv); import court_file; model = load(z.model); s0 = 0.0 if z.sound else z.t0; crew = None      # the sound of a copy begins where the copy begins
     try: court = court_file.load_court(z.court, need_exact=True)
     except (court_file.CourtError, OSError, ValueError) as e: raise SystemExit(f'the court file cannot be used: {e}')
     say = lambda *a: print(*a, file=sys.stderr, flush=True); T = {}; c = time.time()
     if z.looked and os.path.exists(z.looked): looked = load(z.looked)
     else:
-        looked = watch(z.film, court, z.detector, z.threads, z.wrap.split(), z.t0, z.a, z.b, say); T.update(looked['seconds'])
+        try: looked = watch(z.film, court, z.detector, z.threads, z.wrap.split(), z.t0, z.a, z.b, say, **(dict(procs=z.procs) if z.procs > 1 else {}))
+        except Lost as e: raise SystemExit(str(e))
+        T.update(looked['seconds']); crew = looked.pop('peak_gb', None)
         if z.looked: save(looked, z.looked)
     T['pictures_all'] = round(time.time() - c, 1); c = time.time(); x = sound_of(z.sound or z.film, z.wrap.split()); T['sound_read'] = round(time.time() - c, 1); c = time.time()
     if x is None: say('no sound: the pictures alone decide')
     r = find(looked, court, x, model, s0); T['points'] = round(time.time() - c, 1)
     me, kids = (resource.getrusage(w).ru_maxrss / (1e9 if sys.platform == 'darwin' else 1e6) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(python=round(me, 2), ffmpeg=round(kids, 2)), **r)
+    r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(python=round(me, 2), ffmpeg=round(kids, 2), **(dict(bodies=crew) if crew else {})), **r)
     save(r, z.out, indent=1); say(f"{len(r['points'])} points from {r['match_from_s']} s, {len(r['reel'])} for the reel{' (' + r['strange_film'] + ')' if r['strange_film'] else ''}; {T}, {r['peak_gb']} GB"); return r
 
 
