@@ -42,6 +42,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
 Steps, and what Kicksmash hears after each (POST {KICKSMASH_URL}/api/reel/report, Bearer <the request's "report">):
   clips    the joins and the flash-backs of the phone's cut found, a clean 4K file and a 1080p working copy (a whole film:
            its sound read, a first report at 6%, then the stretches decoded from the camera file)
+           Then the court lines (court_of): for a whole film the exact court (court_exact, started beside this step), else
+           the coarse court of the finder; match/court-source.json says which and why
   players  people in 3 frames a second, who is who (who.py). Not sure: the job stops here (see "Names")
   follow   the players through each clip (track.py, one machine for each clip); beside it the ball of each clip (ball.py,
            balllink.py, one machine for each clip) and the openings
@@ -779,35 +781,76 @@ def whole_film(P, W, M, R, req=None):
     return {'plan': plan.get('plan'), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
-def court_of(req, M):
+# How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 6 to
+# 10 minutes for a film of 85 to 120 minutes on the Mac, the step "clips" 4 on Modal. No answer by then: the coarse court.
+EXACT_WAIT = 1200
+
+
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=2400)
+def court_exact(video):
+    """The exact court of a whole film (court_find.find_court_exact): its report. It reads crops of the film by seeking, one
+    ffmpeg with 4 threads at a time, and no whole 4K picture comes into Python. The clock of its drift track is the film's."""
+    import sys
+    os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
+    sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find
+    vol.reload(); a = time.time()
+    rep = court_find.find_court_exact(video, log=lambda m: print(f'court {time.time() - a:4.0f} s {m}', flush=True))
+    rep.pop('_whole', None)
+    return json.loads(json.dumps(dict(rep, seconds=round(time.time() - a)), default=float))
+
+
+def write_json(doc, path):
+    with open(path + '.tmp', 'w') as fh: json.dump(doc, fh)
+    os.replace(path + '.tmp', path)
+
+
+def court_of(req, M, exact=None):
     """The court lines of this film in match/court.json, and where they came from in match/court-source.json. A player
     puts the phone behind the glass by hand, so the lines belong to the film, not to the club (the owner, 27 November
     2026). In this order:
     - "request": the start request carries a court (a person drew it, README "court lines");
-    - "found": court_find.py is sure of the court in this film's frames (match/kf/, after the step "clips"); its
-      floor map also goes to match/court-H.json;
+    - "found", with "accuracy": "exact": the camera measured on the film itself, with its drift track and its stated error.
+      exact: a call that gives the report of `court_exact` (a whole film only: a phone's cut has no film time, and the
+      drift track is in film time). Its report goes to match/court-exact.json;
+    - "found", "coarse": court_find.py is sure of the court in this film's frames (match/kf/, after the step "clips"). "exact" says
+      why the exact court is not there. The floor map of a found court also goes to match/court-H.json;
     - "place": the finder is not sure, so the store's courts/<place>.json; "reason" keeps the finder's reason, and
       missing.py turns it into court_not_found or phone_moved under the reel.
     No court at all stops the job with the finder's reason. A second run keeps what the first one chose."""
     src = f'{M}/court-source.json'
     if os.path.exists(src) and os.path.exists(f'{M}/court.json'): return json.load(open(src))
     if req.get('court'):
-        json.dump(req['court'], open(f'{M}/court.json', 'w')); out = {'source': 'request'}
-    else:
+        write_json(req['court'], f'{M}/court.json'); out = {'source': 'request', 'accuracy': req['court'].get('accuracy')}
+        write_json(out, src); return out
+    no = {'status': 'not_run', 'why': ["not a whole film: a phone's cut has no film time"]}
+    if exact is not None:
         a = time.time()
-        r = subprocess.run(['python', '/root/hl/court_find.py', f'{M}/kf/*.jpg', '--out', f'{M}/court.json', '--report', f'{M}/court-find.json',
-                            '--debug', f'{M}/court-find.jpg'], capture_output=True, text=True)
-        rep = json.load(open(f'{M}/court-find.json')) if os.path.exists(f'{M}/court-find.json') else {'status': 'not_sure', 'reason': 'failed', 'detail': (r.stdout + r.stderr)[-300:]}
-        out = {'seconds': round(time.time() - a), 'confidence': rep.get('confidence'), 'reason': rep.get('reason'), 'detail': rep.get('detail')}
-        place = f"/vol/courts/{req['place']}.json" if req.get('place') else None
-        if rep.get('status') == 'ok' and os.path.exists(f'{M}/court.json'):
-            out['source'] = 'found'; out['confidence'] = rep['court'].get('confidence', out['confidence'])      # what court.json says
-            json.dump({'H': rep['court']['H']}, open(f'{M}/court-H.json', 'w'))
-        elif place and os.path.exists(place):
-            sh(['cp', place, f'{M}/court.json']); out['source'] = 'place'
-        else:
-            raise RuntimeError(f"no court lines for this film: the finder is not sure ({rep.get('reason')}: {rep.get('detail')}), and the store has no courts/<place>.json")
-    json.dump(out, open(src, 'w'))
+        try: rep = exact()
+        except Exception as e: rep = {'status': 'not_sure', 'reason': 'failed', 'detail': f'{type(e).__name__}: {str(e)[-300:]}'}
+        write_json(rep, f'{M}/court-exact.json'); court = rep.get('court') or {}; t = {'seconds': rep.get('seconds'), 'waited': round(time.time() - a)}
+        if rep.get('status') == 'ok' and court.get('accuracy') == 'exact':
+            write_json(court, f'{M}/court.json'); write_json({'H': court['H']}, f'{M}/court-H.json')
+            out = {'source': 'found', **{k: court.get(k) for k in ('accuracy', 'accuracy_px', 'usable_s', 'no_camera_s', 'confidence')}, **t}
+            write_json(out, src); return out
+        ex = rep.get('exact') or {}      # it ran and refused: its own reasons; else why it did not run
+        no = {'status': 'failed', 'why': ex['why'] if ex.get('status') == 'failed' and ex.get('why') else [f"{rep.get('reason')}: {rep.get('detail')}"], **t}
+    a = time.time()
+    r = subprocess.run(['python', '/root/hl/court_find.py', f'{M}/kf/*.jpg', '--out', f'{M}/court.json', '--report', f'{M}/court-find.json',
+                        '--debug', f'{M}/court-find.jpg'], capture_output=True, text=True)
+    rep = json.load(open(f'{M}/court-find.json')) if os.path.exists(f'{M}/court-find.json') else {'status': 'not_sure', 'reason': 'failed', 'detail': (r.stdout + r.stderr)[-300:]}
+    out = {'seconds': round(time.time() - a), 'confidence': rep.get('confidence'), 'reason': rep.get('reason'), 'detail': rep.get('detail'), 'exact': no}
+    place = f"/vol/courts/{req['place']}.json" if req.get('place') else None
+    if rep.get('status') == 'ok' and os.path.exists(f'{M}/court.json'):
+        out['source'] = 'found'; out['accuracy'] = rep['court'].get('accuracy'); out['confidence'] = rep['court'].get('confidence', out['confidence'])      # what court.json says
+        write_json({'H': rep['court']['H']}, f'{M}/court-H.json')
+    elif place and os.path.exists(place):
+        court = json.load(open(place))
+        if court.get('accuracy') == 'exact':      # exact for the film it was measured on, not for this one: its drift track has that film's times
+            court = {k: v for k, v in court.items() if k not in ('drift', 'pieces', 'cameras', 'usable_s', 'no_camera_s', 'err_floor_at')} | {'accuracy': 'coarse', 'accuracy_px': 40.0}
+        write_json(court, f'{M}/court.json'); out['source'] = 'place'; out['accuracy'] = court.get('accuracy')
+    else:
+        raise RuntimeError(f"no court lines for this film: the finder is not sure ({rep.get('reason')}: {rep.get('detail')}), and the store has no courts/<place>.json")
+    write_json(out, src)
     return out
 
 
@@ -828,6 +871,9 @@ def run_make(req):
     CH = choices_of(P, req); clock['choices_start'] = CH
     for i, t in enumerate(CH['teams']):       # the team names the player chose are for the upload's own match, the first
         if t: req['matches'][0]['title_a' if i == 0 else 'title_b'] = t
+
+    # the exact court of a whole film starts now, beside the step "clips": only `court_of` waits for it
+    exact = court_exact.spawn(P['video']) if whole and not req.get('court') and not os.path.exists(f'{M}/court-source.json') else None
 
     # 1. clips
     a = time.time()
@@ -854,8 +900,8 @@ def run_make(req):
                    'scale': 2 if info['h'] >= 2000 or info['w'] >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
         vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
-    # the court lines of this film (court_of): found in its frames, or the store's court of the place when not sure
-    clock['court'] = court_of(req, M); vol.commit(); print('court', clock['court'], flush=True)
+    # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place
+    clock['court'] = court_of(req, M, exact and (lambda: exact.get(timeout=EXACT_WAIT))); vol.commit(); print('court', clock['court'], flush=True)
 
     # 2. players
     a = time.time(); ans = P['answer'] if os.path.exists(P['answer']) else ''
