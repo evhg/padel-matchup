@@ -349,19 +349,23 @@ python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:
 
-1. **`request`**: a court in the start request wins (a person drew it). No tool runs.
+The step `court_exact` is built into `fastreel.py` and tested on the Mac, with the real tool on real films. **It has not run on Modal, and it is not deployed.**
+
+1. **`request`**: a court in the start request wins (a person drew it). No tool runs. It never counts as exact.
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
    frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
-   most (`EXACT_WAIT`). `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
+   most (`EXACT_WAIT`), then cancels it. `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
    drift track counts in film time.
 4. **`place`**: the finder is not sure, so `courts/<place>.json` from the store, and the reel says so (`court_not_found`, or `phone_moved` for the
-   reason `moved`). A store's court that is exact is exact for another film, so it counts as coarse here.
+   reason `moved`). A store's court that is exact is exact for another film, so it counts as coarse here (`not_exact_here`,
+   as for a court in the request).
 
 With none of them, the job stops with the finder's reason. A second run keeps the choice of the first. A found court also gives its floor map to
-`match/court-H.json`; `match/court-find.json` and `match/court-find.jpg` show what the finder saw.
+`match/court-H.json`. `match/court-find.json` and `match/court-find.jpg` show what the finder saw; they are not there when the exact court
+wins, because the finder then does not run.
 
 How it works (all pixels of a 1920x1080 picture):
 
@@ -404,21 +408,32 @@ no limit of its own). `court_file.error_px(doc, t)` and `court_file.floor_error(
 or out asks `floor_error` for the ball's place and film time: the second number (Y) at a service line, the first (X) at the centre line. That is the
 court's part only; the ball's own error comes on top. When `floor_error` raises, there is no call: no camera
 at that time, a place outside the court, or one that the picture does not show (`null` in `err_floor`). The report (`film_report.py`) gives both
-numbers with their meaning; the margin of a stats tile on an exact court stands on the bound (`score_bridge._court_rmse_m`).
+numbers with their meaning; the margin of a stats tile stands on the bound (`score_bridge._floor_error`).
 
 The points, tracks and ball files of a reel folder count in clip time: `court_file.film_clock` turns that into film time
-(`stretches.json`, `film.json`). An older file has none of these fields and is read as before. Movement tiles that stand
-on a coarse court stay on the stats card, and the card then claims no accuracy. On an exact court, metres and sprints come only from the times and places
-that the court file covers; the share of time in each zone uses every place. **The metres that are left out count as error**, one for one, with the margin of the
-metres, in the same limit of 10% (`score_bridge._most_distance`). They are an estimate: the time of the player with a camera at places that are not covered, times the
-player's mean speed at the covered places. "Most distance covered" goes to the longest path with that part in it. When that player is over the limit, there is no
-tile. The metres of option2c name no places, so they are not on the card.
+(`stretches.json`, `film.json`). An older file has none of these fields and is read as before.
 
-**Why a tile is not there:** `match/score.json` has `"tiles_absent"` with one short reason for the fastest hit, the distance and the sprint: `no 3D ball`, `court not exact`,
-`no camera at that time`, `place not covered`, `margin over the limit`, or why there is no card or no such number. `court-source.json` then says why the court is not exact.
+**A tile that reads the court needs an exact court** (the owner's rule: only numbers that are known to be accurate go on the card; a missing tile is fine). That is
+"Fastest hit", "Most distance covered", "Top court sprint", "Most time at net" and "Most time at back". A coarse court, a court drawn by hand, a court in the request, the
+store's court of a place and an exact court for another picture size than that of the tracks (1920x1080) give none of them. The tiles of the score (serve points, longest and
+average rally, tie-break) read no court. The time at the net, the metres and the shots of option2c name no film time and no place, so they are not on the card.
+
+- **Metres and sprints** come only from the times and places that the court file covers, and never across a time or a place that it does not cover
+  (`score_bridge._compute_track_movement_stats`).
+- **The metres that are left out count as error**, one for one, with the margin of the metres, in the same limit of 10% (`score_bridge._most_distance`). They are the
+  larger of two estimates: the share of the player's time at places that are not covered or without a camera, and the share of the player's path there.
+- **The player with the most decides.** "Most distance covered" goes to the longest whole path, with the part that is left out in it. A player who was dropped, for any reason,
+  keeps that path. When the player with the longest path is over the limit, there is no tile, and no other player takes it. The same rule holds for the two zone tiles.
+- **The zone tiles have a bound too** (`score_bridge._most_zone`). A player's time is not sure when the player can stand on the other side of the zone line (3.2 m from
+  the net for the net zone, 6.2 m for the back): nearer to the line than the stated error at that place, or, at a place that is not covered, nearer than 1.0 m. **The 1.0 m is a
+  guess; nobody measured it.** Time without a camera is not sure either. The tile shows when 10% of the time at the most is not sure. On IMG_7788 and IMG_7705 it is 0 to 5% for each player.
+
+**Why a tile is not there:** `match/score.json` has `"tiles_absent"` with one short reason for each of those five tiles: `no 3D ball`, `court not exact`,
+`no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, a broken file or number, or why there is no card or no such number. A malformed
+file never stops the card. `court-source.json` then says why the court is not exact.
 
 **The "Fastest hit" tile** (`score_bridge._compute_hardest_shot`) needs all of this: an exact court, a shot of the 3D ball (`ball3d/summary.json`), a camera
-at the film time of that shot, a stated error at the two places where the flight starts and ends, and a 3D ball that was solved with that same camera. Its
+at the film time of that shot, a stated error at the two places where the flight starts and ends, and a 3D ball that was solved with that same camera (its place, angles, focal length, lens bend and picture size). Its
 margin is the ball's own part plus the court's part, 10% at the most. No other court and no other ball gives a speed. The 2D ball on the floor plane is out: with the
 exact cameras of four films, a drive of 100 km/h that flies 1 m over the floor reads 184 to 234 km/h there. **The Modal job has no 3D ball step yet, so
 its card shows no "Fastest hit" today, also on an exact court** (`missing.py` says `no_speed`). `local_finish.py` has that step.
@@ -505,7 +520,7 @@ the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's ba
   chosen (the lesson above); `fast_points.py` drops a clip that shows its near pair too little, and no step checks for
   four players and a serve yet. No step reads the winner of a point, so a whole film's reel never has a score today.
 
-- The Modal job has no 3D ball step, so its reel shows no speed of a hit. The exact court is there for it; what is missing is a ball read at 4K, the
+- The Modal job has no 3D ball step, so its reel shows no speed of a hit. The step for the exact court is built and tested on the Mac, not run on Modal and not deployed. What is missing after that is a ball read at 4K, the
   step `ball_3d.py` after it, and a measured error of the speed. With the exact court of one film, the fastest hit was 73 km/h of one player on the 1080p ball
   and 86 km/h of another player on the 4K ball.
 - The fast reel names the far players clip by clip, where its voices agree (`who.py`): on the clips of 25 November
