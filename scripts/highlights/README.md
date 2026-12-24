@@ -696,40 +696,45 @@ with no labels. Make new counts before a rule trusts these numbers on another fi
 The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
 It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
 
-**It is not in the reel job yet.** It was taught on one film (IMG_7826). On a second film with another phone place (IMG_7788: 2.19 m high, 9.5 degrees down) 7 of its 8 best
-rallies are one whole rally by eye, and the eighth probably is. Nobody has counted the points that it misses there. Test it on a third film before a customer sees its choice.
-
-**A strange film.** When the usual serve or the usual play of a film has low odds (`guard` in the model file), `strange_film` holds the reason and `reel` is empty.
-The limits come from virtual phones. The guard sees a wrong court file and a detector that misses bodies. It does not see every bad film.
+**It is not in the reel job yet.** It was taught on two films (IMG_7826 and IMG_7788). The clean test is a third film that nobody used while the method was made.
+`point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 134 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 220 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 35 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
-**Measured on IMG_7826, 942 to 3781 s** (98 labelled points). The model was taught on 942 to 2362 s. Only the right column is film that it was not taught on,
-but its results were seen while the method was made.
+**Measured on the two films.** "Seen" means that the model was taught on these labels, so the number flatters. "Not seen" is a model that was taught on the other film alone.
+The method and its limits were chosen with both films in view, so also "not seen" is not a clean test.
 
-| | sound plan, all | point finder, 942 to 2362 s | point finder, 2362 to 3781 s |
-|---|---|---|---|
-| points found | 22 of 98 | 54 of 55 | 39 of 43 |
-| two points in one | 6 | 0 | 0 |
-| points of 15 s or more found | 3 of 21 | 10 of 11 | 8 of 10 |
-| finds that are no whole point (part, fault, nothing) | 47 | 10 | 14 |
-| error of the serve: median, 90% are under | 1.9 s, 3.5 s | 0.3 s, 1.8 s | 0.6 s, 1.8 s |
+| | IMG_7826, 942 to 3781 s, seen | IMG_7788, 600 to 2100 s, seen | IMG_7788, not seen | IMG_7826, not seen |
+|---|---|---|---|---|
+| points found | 101 of 102 | 54 of 54 | 50 of 54 | 63 of 102 |
+| two points in one | 0 | 0 | 2 | 6 |
+| finds that are no whole point (part, fault, nothing) | 16 | 14 | 11 | 54 |
+| rallies of 15 s or more, whole and in the reel | 13 of 13 | 8 of 9 | 7 of 9 | 6 of 13 |
+| best 12 clips that hold one whole rally | 12 | 12 | 11 | 9 |
 
-The 12 best clips for a reel each hold one whole rally (7 of them are from the taught part). Of the 12 longest of the sound plan, 1 does.
+IMG_7826 is the longer film with twice as many points. A model that is taught on the shorter film alone is weak: more labelled films help more than any new rule.
 
 - **The end is "the players stop"**, about 3 s after the ball is dead. Do not use it to say when a point was decided.
 - **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
-- **A fault is often called a point** (11 of 24 such finds). Its confidence is mostly low.
-- **The warm-up ends at a break before which the odds of a serve and of play are low.** The rule was made on the one warm-up of this film.
+- **A very high lob can cut a rally.** All players stand still for 5 s, as before a serve. The late half is kept out of the reel (`SOON`, `NEW_SERVE`), so such a rally is missing, not wrong.
+- **The warm-up ends at a break before which the odds are low.** A knock-up that no break of 40 s ends stays in as points. A film that begins with the match itself can lose
+  its first points (11 of 36 cuts of the first film): give the tool the whole film.
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
-- **The longest rally of the first film (37 s) is found, but it is not sure enough for the reel.** The confidence is careful with a very long point, because two points in one look like that.
-- **A phone at the other glass is weaker**: 40 to 42 of 46 points in the virtual test, against 41 to 45 from the near glass.
+- **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test, 13 stretches of
+  120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
+- **A film without a sound works, but finds less**: 95 of 102 and 50 of 54 points (both films seen), and fewer clips (a clip must be surer).
+
+**A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies are too high or too low for the camera, the tape of the net is at a wrong height,
+the pictures show too few players, or the points are not like a match. The limits come from planted faults and virtual phones. It sees a focal length that is 12% wrong, a height that is
+0.5 m wrong, a tilt that is 3 degrees wrong, and 40% of the bodies missing. It does not see a turn of 4 degrees to the side or 25% of the bodies missing: the points are still good then.
+**It does not always see a film that is only a knock-up.** In odds, a lively knock-up looks like a slow match. Such a film can still give a reel.
 
 **Why the numbers are so few** (`MEAS`). The first version also used how many bodies the picture shows, their sizes, the ball, and any depth. On the second film the usual serve odds
 fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is
