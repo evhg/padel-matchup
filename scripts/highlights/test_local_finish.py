@@ -47,6 +47,11 @@ check(env_w['MARK'] == '1' and env_w['MISSING'] == 'skip' and env_w['CLOCK_START
 
 env_t = lf.build_layout_env('/tmp/my-match', tall=True, scale=2)
 check(env_t['TALL'] == '1' and env_t['TALL_FOLLOW'] == '1', env_t)
+check(env_t['TALL_PLAN'] == 'ball', 'the drawer plans with the window that the check before the drawing judged')
+check([lf.build_layout_env('/tmp/my-match', tall=True, tall_view=v, tall_fill=f)['TALL_PLAN'] for v, f in ((608, None), (920, 'blur'), (None, 'plain'))] == ['ball'] * 3, 'with each width and each fill')
+os.environ['TALL_PLAN'] = 'ball'
+check('TALL_PLAN' not in lf.build_layout_env('/tmp/my-match', tall=False), 'the wide film has no tall plan')
+del os.environ['TALL_PLAN']
 
 # 5. run_local_finish refuses placeholder names before invoking any subprocess.
 with tempfile.TemporaryDirectory() as td:
