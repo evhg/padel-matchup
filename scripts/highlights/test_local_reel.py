@@ -40,6 +40,11 @@ STUBS = {
                  '    d = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", f], capture_output=True, text=True).stdout); assert name != "piece.mp4" or e["start"] <= s["t0"] and s["t1"] <= e["start"] + d - 0.1, (e, s, d)\n'
                  'video(out, 0.2); open(os.environ["LOG"], "a").write(json.dumps({"drew": os.path.basename(seg), "with": os.environ["HIRES"].split("/")[-1], "tall": os.environ.get("TALL")}) + "\\n")\n',
     'scorebox.py': HEAD + 'import shutil; assert A[3] == "-"; shutil.copy(A[0], A[4])\n', 'music.py': HEAD + 'import shutil; shutil.copy(A[0], A[4])\n',
+    'run_det.py': HEAD + 'open(A[1], "w").write("".join(json.dumps({"f": f, "d": []}) + "\\n" for f in sorted(os.listdir(A[0]))))\n', 'cands.py': HEAD + 'open(A[1], "w").write("{}")\n', 'feat2.py': HEAD + 'open(A[2], "w").close()\n', 'feat.py': HEAD + 'open(A[2], "w").close()\n',
+    'who.py': 'from who_real import match_file\n' + HEAD + 'if __name__ == "__main__":\n    M = HL + "/match"; w = lambda d, n: json.dump(d, open(f"{M}/{n}", "w")); T = json.load(open(M + "/stretches.json"))["stretches"]; assert os.path.exists(M + "/feat-dino.npz")\n'
+              '    w({"state": "sure", "ask": []}, "who.json"); w({"clips": [{"a": a, "b": b, "match": 1, "near": [0, 1], "far_named": True, "names_sure": True} for a, b in T]}, "clips.json"); open(M + "/ident-m1-model.pkl", "w").close(); w({}, "ident-m1.json")\n'
+              '    w({"names": {"0": "", "1": "", "2": "", "3": ""}, "team": {"0": 0, "1": 0, "2": 1, "3": 1}}, "match-1.json")\n',
+    'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
 }
 _made = {}
@@ -52,6 +57,7 @@ def engine():
         for f in os.listdir(HERE):
             if f.endswith('.py') and not f.startswith('test_') or f == 'film_plan.js': shutil.copy(f'{HERE}/{f}', e)
         shutil.copy(f'{HERE}/modal/fastreel.py', e + '/modal'); shutil.copytree(f'{HERE}/local_site', e + '/local_site')
+        shutil.copy(f'{HERE}/who.py', f'{e}/who_real.py')
         for f, t in STUBS.items(): open(f'{e}/{f}', 'w').write(t)
         a = f'{d}/assets'; os.makedirs(a + '/models'); os.makedirs(a + '/fonts'); ff = f'{L.find_ffmpeg()}/ffmpeg'
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'aevalsrc=sin(2*PI*200*t)*lt(mod(t\\,0.6)\\,0.1):d=24', a + '/kicksmash-music-bounce.mp3'], check=True)
@@ -117,6 +123,17 @@ def test_whole_run():
     ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
     engine(); other = f"{_made['d']}/other.mov"; shutil.copy(_made['film'], other); os.utime(other, (1, 1)); r = subprocess.run([sys.executable, f"{_made['e']}/local_reel.py", other, '--out', root, '--assets', _made['assets']], capture_output=True, text=True)
     ok(r.returncode != 0 and 'another film' in r.stderr, f'the folder of another film is refused: {r.stderr[-300:]}')
+
+
+def test_normal_mode():
+    """Without --fast the names step runs. The ball goes ahead; the tracks and the drawing need the names, so they come after them. The clips come from a request file."""
+    d = engine()['d']; json.dump({'matches': [{'code': 'X', 'score': '6-4', 'players': [{'id': k, 'name': k, 'team': t} for k, t in zip('abcd', (1, 1, 2, 2))]}], 'stretches': [[2, 7], [8, 12.5]]}, open(f'{d}/request.json', 'w'))
+    code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, wrap=False); ok(code == 0, f'a normal run: {said[-3000:]}')
+    J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    ok(len(steps(T, 'players')) == 1 and steps(T, 'film_points') == [] and one(T, 'openings')['start'] >= one(T, 'players')['end'], 'the people and the openings, as in the job')
+    ok(one(T, 'ball-0')['start'] < one(T, 'film_join')['end'] and all(one(T, f'follow-{n}')['start'] >= one(T, 'players')['end'] for n in range(2)), 'the ball goes ahead, the tracks wait for the names')
+    ok(steps(T, 'clip_plan') == [] and len(steps(T, 'ball')) == len(steps(T, 'follow')) == 2 and len(steps(T, 'render_part')) == 4 and all(not v for v in [x for x in T if 'ended' in x][0]['drawn_ahead'].values()), f"each once, and no part ahead (the made-up ball holds no rally, so there are only the opening and the end card, wide and tall): {[(x['step'], x['clip']) for x in steps(T)]} {T[-1]}")
+    ok(all(x['lock_wait_s'] < 5 for x in steps(T)) and [x for x in T if x.get('reads') == 'the film' and 'part' in x], 'without a lock command the film still has the lock of the run')
 
 
 def test_failures():
