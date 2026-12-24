@@ -592,6 +592,43 @@ the late window were chosen with both halves known, so only the near row is a he
 **Not known.** Another club, another phone, music, wind, a phone in another place. On three other films there are only 12 seconds each,
 with no labels. Make new counts before a rule trusts these numbers on another film.
 
+## The point finder: every point from one low-rate read (`point_finder.py`, 24 December 2026)
+
+The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
+It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
+
+**Do not use it for a reel yet.** It works on the film that taught it (IMG_7826). On a second film (IMG_7788, a phone that stands higher and looks down) 7 of its 8 best
+"rallies" held two or more points, or a point and a break, and it was 0.95 to 0.99 sure of each. It must learn from a second film first.
+A sign of a strange film: the median of `evidence.serve` over the points. It is 2.9 on the first film and -0.15 on the second.
+
+```bash
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 95 checks (made-up pictures and sounds; no film, no detector)
+```
+
+`--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
+The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
+
+**Measured on IMG_7826, 942 to 3781 s** (98 labelled points). The model was taught on 942 to 2362 s. Only the right column is film that it was not taught on,
+but its results were seen while the method was made.
+
+| | sound plan, all | point finder, 942 to 2362 s | point finder, 2362 to 3781 s |
+|---|---|---|---|
+| points found | 22 of 98 | 53 of 55 | 37 of 43 |
+| two points in one | 6 | 0 | 0 |
+| points of 15 s or more found | 3 of 21 | 10 of 11 | 7 of 10 |
+| finds that are no whole point (part, fault, nothing) | 47 | 8 | 16 |
+| error of the serve: median, 90% are under | 1.9 s, 3.5 s | 0.4 s, 1.3 s | 0.5 s, 1.6 s |
+
+The 12 best clips for a reel each hold one whole rally (8 of them are from the taught part). Of the 12 longest of the sound plan, 1 does.
+
+- **The end is "the players stop"**, about 3 s after the ball is dead. Do not use it to say when a point was decided.
+- **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
+- **A fault is often called a point** (11 of 24 such finds). Its confidence is mostly low.
+- **The warm-up ends at a break before which the odds of a serve and of play are low.** The rule was made on the one warm-up of this film.
+- **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
+- **The confidence is made on one film.** It does not see that a film is different, so do not trust it on another one.
+
 ## What is not done
 
 - A whole film's stretches come from the sound alone, as the phone's do. A break where two players hit balls can be
