@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory() as td_c:
 # court_of with the exact court of the film (a whole film): exact passes, exact refused, no answer, a drawn court, a cut, a second run, the store's court.
 _COARSE = {'H': [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3}
 _EXACT = {'H': [[2, 0, 0], [0, 2, 0], [0, 0, 1]], 'accuracy': 'exact', 'accuracy_px': 6.0, 'confidence': 0.9, 'usable_s': [0.0, 5400.0], 'no_camera_s': [[2858.0, 2862.0]],
-          'camera': {'C': [5.0, 0.0, 2.0]}, 'drift': [{'t0': 0.0, 't1': 5400.0}], 'pieces': [{'t0': 0.0, 't1': 5400.0}], 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]]}
+          'camera': {'C': [5.0, 0.0, 2.0]}, 'camera_4k': {'C': [5.0, 0.0, 2.0]}, 'accuracy_cm': 1.2, 'accuracy_at': [8.8, 3.05], 'uncertainty': {'n_boot': 100}, 'exact': {'rms_px': 0.7}, 'drift': [{'t0': 0.0, 't1': 5400.0}], 'pieces': [{'t0': 0.0, 't1': 5400.0}], 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]]}
 
 
 def court_run(req, exact, finder='ok', again=None, place=None):
@@ -284,6 +284,10 @@ ok(r.court == _COARSE and r.source['exact']['status'] == 'failed' and 'TimeoutEr
 drawn = {'H': [[3, 0, 0], [0, 3, 0], [0, 0, 1]], 'lines': {'net': 1}}
 r = court_run({'court': drawn}, _PASS)
 ok(r.court == drawn and r.source['source'] == 'request' and r.calls == {'finder': 0, 'exact': 0}, f'a court that a person drew stays: {r}')
+# an exact court that is not measured on this film, in the request or in the store: coarse, with the confidence of a coarse court and without the fields of its fit
+_OTHER = {'H': _EXACT['H'], 'camera': _EXACT['camera'], 'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3}
+r = court_run({'court': _EXACT}, _PASS)
+ok({k: v for k, v in r.court.items() if k != 'exact'} == _OTHER and r.court['exact']['status'] == 'failed' and 'request' in r.court['exact']['why'] and r.source == {'source': 'request', 'accuracy': 'coarse'}, f'an exact court in the request: {r}')
 r = court_run({}, None)
 ok(r.court == _COARSE and r.source['exact']['status'] == 'not_run' and 'film time' in r.source['exact']['why'][0], f"a phone's cut: {r.source}")
 r = court_run({}, _PASS, again=_REFUSED)
@@ -292,7 +296,7 @@ r = court_run({}, _REFUSED, again=_PASS)
 ok(r.court == _COARSE and r.out2 == r.source and r.out2['accuracy'] == 'coarse' and r.calls2 == {'finder': 1, 'exact': 1}, f'a second run keeps the coarse court: {r}')
 r = court_run({'place': 'club'}, _REFUSED, finder='not_sure', place=_EXACT)
 ok(r.source['source'] == 'place' and r.source['reason'] == 'few_lines' and r.source['exact']['status'] == 'failed', f"the store's court: {r.source}")
-ok(r.court['accuracy'] == 'coarse' and r.court['H'] == _EXACT['H'] and 'drift' not in r.court and 'pieces' not in r.court, f'a court that is exact for another film is coarse for this one: {r.court}')
+ok({k: v for k, v in r.court.items() if k != 'exact'} == _OTHER and r.court['exact']['status'] == 'failed' and r.source['accuracy'] == 'coarse', f'a court that is exact for another film is coarse for this one: {r.court}')
 try: court_run({}, _REFUSED, finder='not_sure'); stop = ''
 except RuntimeError as e: stop = str(e)
 ok('few_lines' in stop and 'no court lines' in stop, f'no court at all stops the job: {stop!r}')
@@ -302,15 +306,25 @@ ok('few_lines' in stop and 'no court lines' in stop, f'no court at all stops the
 class _Stop(Exception): pass
 
 
-def make_run(req, chosen=False):
-    seen = {'spawn': [], 'timeout': None}
+def make_run(req, chosen=False, answer=_PASS, stuck=False):
+    """answer: what the wait gives (an exception is raised). stuck: cancel fails too."""
+    seen = {'spawn': [], 'timeout': None, 'cancel': 0}
     with tempfile.TemporaryDirectory() as td:
         film = os.path.join(td, 'film.mov'); open(film, 'w').close(); os.makedirs(os.path.join(td, 'work', 'match'))
         open(os.path.join(td, 'work', 'clean4k.mp4'), 'w').close(); json.dump({'stretches': [[0, 5]]}, open(os.path.join(td, 'work', 'match', 'stretches.json'), 'w'))
         if chosen: json.dump({'source': 'found'}, open(os.path.join(td, 'work', 'match', 'court-source.json'), 'w'))
-        def get(timeout=None): seen['timeout'] = timeout; return _PASS
-        def spawn(v): seen['spawn'].append(v == film); return types.SimpleNamespace(get=get)
-        def court_of(req, M, exact=None): seen['exact'] = exact and exact(); raise _Stop()
+        def get(timeout=None):
+            seen['timeout'] = timeout
+            if isinstance(answer, Exception): raise answer
+            return answer
+        def cancel():
+            seen['cancel'] += 1
+            if stuck: raise RuntimeError('no such call')
+        def spawn(v): seen['spawn'].append(v == film); return types.SimpleNamespace(get=get, cancel=cancel)
+        def court_of(req, M, exact=None):
+            try: seen['exact'] = exact and exact()
+            except Exception as e: seen['exact'] = e
+            raise _Stop()
         new = {'court_exact': types.SimpleNamespace(spawn=spawn), 'court_of': court_of, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
                'paths': lambda req: {'W': os.path.join(td, 'work'), 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': td, 'up': None}}
         keep = {k: getattr(fastreel, k, None) for k in new}
@@ -323,7 +337,10 @@ def make_run(req, chosen=False):
 
 
 m = make_run({'whole': True})
-ok(m['spawn'] == [True] and m['timeout'] == fastreel.EXACT_WAIT and m['exact'] == _PASS, f'a whole film: {m}')
+ok(m['spawn'] == [True] and m['timeout'] == fastreel.EXACT_WAIT and m['exact'] == _PASS and m['cancel'] == 0, f'a whole film: {m}')
+for stuck in (False, True):
+    m = make_run({'whole': True}, answer=TimeoutError('no answer'), stuck=stuck)
+    ok(m['cancel'] == 1 and isinstance(m['exact'], TimeoutError), f'no answer in time: the call is cancelled, and court_of gets the reason: {m}')
 ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
 
 # court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
