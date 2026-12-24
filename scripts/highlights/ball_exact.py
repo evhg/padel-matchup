@@ -1141,6 +1141,9 @@ def held_low(look, con, tail):
             if c.get(n) is not None: c[n] = min(c[n], GUESS_CONF)
 
 
+def in_picture(cam, u, v): W, H = lens(cam).size; return bool(0 <= u < W and 0 <= v < H)
+
+
 def places(cam, clip, fl, learned=True, traits_too=False):
     """Per frame the answer: u, v (frame px), D, the streak's two ends, conf 0..1, how it was found. A gap of one or two
     frames inside a flight, where the picture does not show the ball, takes its place from the flight: how = 'bridged'. No
@@ -1156,12 +1159,13 @@ def places(cam, clip, fl, learned=True, traits_too=False):
     for f in fl:
         ks = sorted(f['p'])
         for a, b in zip(ks, ks[1:]) if f['F'] is not None else ():
+            gone = b - a <= 3 and any(not in_picture(cam, *q) for q in f['F'].uv(clip.T[a:b + 1]))                  # no bridge over a frame in which the ball is out of the picture
             for k in range(a + 1, b) if b - a <= 3 else ():
-                if k in out: continue
+                if k in out or gone: continue
                 (u, v), z = f['F'].uv(clip.T[k])[0], f['F'].depth(clip.T[k])[0]; r = [out[q] for q in (a, b)]; w = (k - a) / (b - a); near = [(1 - w) * r[0][x] + w * r[1][x] for x in ('u', 'v')]
                 if math.hypot(u - near[0], v - near[1]) > max(6., r[0]['d']): u, v = near                         # the flight does not go past its own places here
                 e = (np.array(r[0]['ends']) - (r[0]['u'], r[0]['v'])) * (1 - w) + (np.array(r[1]['ends']) - (r[1]['u'], r[1]['v'])) * w; out[k] = dict(t=float(clip.pts[k]), u=float(u), v=float(v), d=r[0]['d'] * (1 - w) + r[1]['d'] * w, ends=(e + (u, v)).tolist(), conf=round(min(q['conf'] for q in r) * BRIDGE, 3), how='bridged')
-    return dict(sorted(out.items()))
+    return dict(sorted((k, r) for k, r in out.items() if in_picture(cam, r['u'], r['v'])))          # the middle of a ball that the edge cuts can lie outside: that is no place in the picture
 
 
 HELD_CONF = .5      # of a ball in a hand: too few of them have a label to say more (see the report)

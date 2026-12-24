@@ -308,6 +308,17 @@ if not only or only in 'the error of the change':
     for s in range(60): rng = np.random.default_rng(s); w = uv + Q @ rng.normal(0, 1, (60, 2)); D_ = (D - B.EDGE) * (1 + rng.normal(0, .08)) + B.EDGE; e = B.bend(LOW, B.Flight(LOW, t[:30], w[:30], D_[:30]), B.Flight(LOW, t[30:], w[30:], D_[30:]), 29.5 * f60); off.append((e['dv'] - true) / e['dv_err'])
     check(np.mean(np.abs(off) > 2) <= .08 and np.std(off) < 1.2, f'the error of the change: along the line of sight {np.mean(np.abs(off) > 2):.0%} of 60 are more than two of their errors off (spread {np.std(off):.2f} errors)')
 
+if not only or only in 'out of the picture':
+    # the ball leaves the picture at the top for one, two or three frames and comes back: no place out there, and no bridge over it
+    up = cam_at(1660., (5., .1, 1.75), 0., 0.); told = []
+    for want in (1, 2):
+        for z0 in np.linspace(2.6, 4.4, 1801):
+            tr, _ = fly((4.5, 6., z0), (.3, 0., 6.), 60, f60); uv = np.array([up.project(tuple(p)) for p in tr]); gone = [i for i in range(60) if uv[i][1] < 0]
+            if len(gone) == want: break
+        D = np.array([up.f * B.BALL_D / up.to_cam(tuple(p))[2] for p in tr]) + B.EDGE; clock = X.Times(3000 + np.arange(60) * f60, 0, 0)
+        for hide in (gone, [20], []): run = {i: (*uv[i], D[i], .9, .5, 0., 0., 0) for i in range(60) if i not in hide and (i not in gone or not hide)}; pos = X.places(up, clock, [dict(p=run, ks=sorted(run), F=B.Flight(up, *X.spots_of(clock, run)), ok=True, odds=5.)]); told.append((len(gone) == want and 5 < gone[0] < 55, [(i, pos[i]['how'], round(pos[i]['v'], 1)) for i in gone if i in pos], hide != [20] or pos[20]['how'] == 'bridged'))
+    check(all(a and not b and c for a, b, c in told), f'out of the picture: no place over the upper edge, and a gap inside the picture is still bridged {told}')
+
 if not only or only in 'a step in the places':
     # something behind the ball pulls its place by 3 to 9 px from one moment on: the way seems to change, the speed does not, against its own error
     bad = []
