@@ -624,7 +624,12 @@ def mixed(clip, k, x, y, D, look):
     what does not lie on the way between the two (skin, a white line). A pale far ball, or one behind the net, still is such a mix."""
     a = heart(clip, k, x, y, D); b = a and heart(clip, k, x, y, D, True)
     if not b: return 0.
-    w = np.array([1, 2, 2.]); d, q = (np.array(a) - b) * w, (look.col - b) * w; m = float(d @ q / max(q @ q, 900.)); return max(0., min(m, 1.) * (1 - float(np.linalg.norm(d - m * q)) / max(float(np.linalg.norm(q)), 40.) / OFF_MIX))
+    m, off = blend(a, b, look.col); return max(0., min(m, 1.) * (1 - off / OFF_MIX))
+
+
+def blend(a, b, ball):
+    """The colour a as a mix of the background b and the ball's colour: (share of the ball, how far off the way between them, as a share of that way)."""
+    w = np.array([1, 2, 2.]); d, q = (np.array(a) - b) * w, (np.array(ball) - b) * w; m = float(d @ q / max(q @ q, 900.)); return m, float(np.linalg.norm(d - m * q)) / max(float(np.linalg.norm(q)), 40.)
 
 
 BALL_W = (3.284, -.68, .115, 3.378, .566, -.832, 4.394, -2.62, -4.74, -5.352)          # log-odds "ball, not a limb" of a flight from its marks: a logistic fit on the flights of three films, 568 of a ball and 1414 of something else (see the report)
@@ -768,6 +773,26 @@ def in_hand(clip, p, look):
     return sorted(set(out))                                    # a short flight can be in the hand from both ends
 
 
+END_OFF, END_MIX = .4, .6      # a last place whose colour is this far off the way from background to ball, and that went less than this share of the way, is not the ball (skin, a shoe; on three films this takes 1 right place of 128 that the contact search gave)
+
+
+def ends_right(clip, f):
+    """The first and last places of a flight that only the second look or the contact search gave: at a racket contact the
+    hand is beside the ball, and its shape can fit as well. What has not the colour that this ball has in this flight goes."""
+    own = [c for c in (heart(clip, k, *v[:3]) for k, v in f['p'].items() if v[7] == 0) if c]
+    if len(own) < 3: return
+    own = np.median(np.array(own), 0)
+    for last in (max, min):
+        for _ in range(3):
+            if not f['p']: return
+            k = last(f['p']); v = f['p'][k]
+            if v[7] != 3: break
+            a = heart(clip, k, *v[:3]); b = a and heart(clip, k, *v[:3], True)
+            m, off = blend(a, b, own) if b else (1., 0.)
+            if off <= END_OFF or m >= END_MIX: break
+            f['p'].pop(k)
+
+
 def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
     """Look again, in native pixels, where the flights say that the ball must be. fl: flights in time order.
     Returns the flights with .p = {frame: (x, y, D, match, contrast, L, ang, found)} filled, and refitted."""
@@ -828,6 +853,9 @@ def guided(clip, cam, fl, expo, look, layout=B.LAYOUT, log=None, held=None):
         if len(p) >= 4:
             g = more[-1]; refit(g)
             if g['F'].rms > 2.5 or len(g['p']) < 4: g['F'] = None
+    for f in fl:
+        n = len(f['p']); ends_right(clip, f)
+        if 4 <= len(f['p']) < n: refit(f)
     for f in fl if held is not None else ():                  # held: a dict that takes the places in a hand; they are no part of the flight
         hand = in_hand(clip, f['p'], look)
         if not hand: continue

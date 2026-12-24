@@ -209,6 +209,10 @@ if not only or only in 'long streak':
     tr, _ = fly((2.2, 2.6, 1.2), (17., .5, 1.), 12, f60); uv = np.array([LOW.project(tuple(p)) for p in tr]); way = np.gradient(uv, axis=0); step = float(np.median(np.hypot(*way.T))); D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr]) + B.EDGE; e = np.random.default_rng(5).normal(0, .05, (12, 1)) * way
     F, why, _ = B.flight_test(LOW, np.arange(12) * f60, uv + e, D); check(not why, f'long streak: {step:.0f} px from frame to frame, its middle {F.rms:.1f} px off along the way: a flight ({why or "yes"})')
 
+if not only or only in 'hand at the contact':          # the contact search puts the place on the hand beside the ball
+    n = 30; tr, _ = fly((4.2, 11., 1.6), (.8, -5., 2.2), n, f60); hand = lambda i: [(LOW.project(tuple(tr[i]))[0] + 40, LOW.project(tuple(tr[i]))[1] + 6, 13, 0, 0, (135, 118, 150))] if i >= n - 2 else []; clip, uv = clip_of(LOW, [tr], f60, YELLOW, under=hand); D = LOW.f * B.BALL_D / 9 + 1; at = lambda i, dx=0, dy=0: (uv[0][i][0] - clip.x0 + dx, uv[0][i][1] - clip.y0 + dy, D, .8, .3, 0., 0.)
+    f = dict(p={**{i: (*at(i), 0) for i in range(n - 2)}, n - 2: (*at(n - 2), 3), n - 1: (*at(n - 1, 40, 6), 3)}); X.ends_right(clip, f); check(max(f['p']) == n - 2, 'hand at the contact: the place on the skin goes, the place on the ball beside it stays')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film
