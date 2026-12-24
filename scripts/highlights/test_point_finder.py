@@ -5,7 +5,7 @@ usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line i
 import json, math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
-import point_finder as pf
+import point_finder as pf, point_finder_views as vw
 
 N = 0
 
@@ -86,37 +86,40 @@ check(sorted(round(p[0]) for p in P) == [3, 6], f'not the next court, not a post
 low = box(fl, 0, 4, 2.0); P = pf.bodies_on_court(fl, cam, [low]); check(len(P) == 1 and P[0][3], f'a body cut by the lower edge stays, and says so: {P}')
 P = pf.bodies_on_court(fl, cam, [[600, 690, 640, 720, .9]]); check(len(P) == 1 and P[0][3], f'a body of which the picture holds a small part is not judged by its height: {P}')
 
-# ---- a ball in the air
-grey = np.full((720, 1280, 3), (120, 90, 60), np.uint8)
-def ball(im, u, v, r, c=(40, 235, 225)):
-    import cv2
-    im = im.copy(); cv2.circle(im, (u, v), r, c, -1); return im
-F = lambda now, before=grey, after=grey, boxes=(): pf.flyers(before, now, after, boxes, 555.0)
-q = F(ball(grey, 600, 400, 6)); check(len(q) == 1 and abs(q[0][0] - 600) < 1 and 10 <= q[0][2] <= 15, f'a ball that is only in this picture: {q}')
-check(F(ball(grey, 600, 400, 6), before=ball(grey, 600, 400, 6)) == [] and F(ball(grey, 600, 400, 6), after=ball(grey, 600, 400, 6)) == [], 'a ball that lies there before or after is not in the air')
-plain = np.full((720, 1280, 3), 90, np.uint8); check(pf.flyers(plain, ball(plain, 600, 400, 6, (235, 235, 235)), plain, (), 555.0) == [] and len(pf.flyers(plain, ball(plain, 600, 400, 6), plain, (), 555.0)) == 1, 'on a grey floor a white thing is not a ball, a yellow one is')
-check(F(ball(grey, 600, 400, 6, (235, 120, 90))) == [], 'a blue thing is not a ball')
-check(F(ball(grey, 600, 400, 60)) == [], 'nothing is a ball that is larger than a ball can be')
-check(F(ball(grey, 600, 400, 6), boxes=[[560, 300, 640, 500, .9]]) == [], 'not on a body')
-check(F(np.random.default_rng(0).integers(0, 255, grey.shape, dtype=np.uint8)) == [], 'when the whole picture changes nothing is said')
-many = grey.copy()
-for i in range(300): many[20 + 40 * (i // 20):26 + 40 * (i // 20), 20 + 60 * (i % 20):26 + 60 * (i % 20)] = (40, 235, 225)
-check(F(many) == [], 'nor when hundreds of spots light up at once')
-rows = [[(300., 200., 8., 60.)] if i % 2 else [] for i in range(40)]; rows[20] = [(300., 200., 8., 60.), (900., 500., 9., 80.)]
-check(pf.lone(rows)[20] == [(900., 500., 9., 80.)], 'a flag that comes back at one place is not a ball, a flyer that is there once is')
+# ---- the net hides far feet: the depth then comes from the width, from every height of the phone
+def hidden(f, x, y):
+    """The box of a body on the far place (x, y) that ends at the tape of the net."""
+    c = f.cam(0); cx, cy = f.lens(c); q, _ = f.pixel(c, [(x, y, 0), (x, y, pf.TALL), (cx + (x - cx) * (pf.NET - cy) / (y - cy), pf.NET, pf.TAPE)]); w = pf.WIDE * c.f / (y - cy)
+    return [q[1, 0] - w / 2, q[1, 1], q[1, 0] + w / 2, q[2, 1], .8]
+for h, p in ((1.5, 0.0), (1.8, 5.0), (2.2, 9.5), (3.0, 12.0)):
+    f = pf.Floor(court(C=(5.0, 0.0, h), pitch=p), (1280, 720)); c = f.cam(0)
+    for x, y in ((2.0, 15.0), (7.0, 18.0)):
+        q = pf.bodies_on_court(f, c, [hidden(f, x, y)]); check(len(q) == 1 and q[0][6] and abs(q[0][0] - x) < .15 and abs(q[0][1] - y) < .6, f'phone at {h} m: a body at {(x, y)} with its feet behind the net: {q}')
+    g = f.pixel(c, [(4.0, pf.NET, pf.TAPE)])[0][0]; n = f.at_net(c, g); check(math.dist(n, (4.0, pf.TAPE)) < .01, f'the place in the plane of the net comes back: {n}')
+q = pf.bodies_on_court(away, away.cam(0), [hidden(away, 7.0, 17.0)]); check(len(q) == 1 and q[0][6] and abs(q[0][0] - 7) < .15 and abs(q[0][1] - 17) < .6, f'also from the other glass, left as left: {q}')
+b = hidden(fl, 5, 14); m = (b[0] + b[2]) / 2; q = pf.bodies_on_court(fl, cam, [[m - 60, b[1] - 60, m + 60, b[3], .9]]); check(not any(p[6] for p in q), f'a wide box that ends at that line is a near thing, not a far body: {q}')
+q = pf.bodies_on_court(fl, cam, [box(fl, 0, 3, 12)]); check(len(q) == 1 and not q[0][6] and abs(q[0][1] - 12) < .1, f'feet that are seen say the depth themselves: {q}')
+
+# ---- two bodies in a half, followed; what is not seen is missing, not a sign
+body = lambda x, y, r=1.0, cut=False, s=0.9, w=0.4: (x, y, r, cut, s, w, False)
+X = pf.slots([0., 1.], [[body(2, 12), body(7, 13)], [body(7, 12.8), body(2, 13.2)]], True); check(X[1].tolist() == [[2, 13.2], [7, 12.8]], f'by the least way, not by their order, also when the front one becomes the back one: {X}')
+X = pf.slots([0., 1.], [[body(2, 12), body(7, 13)], [body(7.2, 13)]], True); check(np.isnan(X[1, 0]).all() and X[1, 1, 0] == 7.2, 'one body alone goes on as the one that it was')
+X = pf.slots([0.], [[body(2, 12, s=.5), body(7, 13), body(5, 15), body(3, 4)]], True); check(sorted(X[0, :, 0]) == [5, 7], 'the two surest of this half')
+line = lambda n, holes, y=3.0: np.array([[[np.nan] * 2 if i in holes else [i, y], [1.0, y]] for i in range(n)], float); T = np.arange(20.); yes = np.ones(20, bool)
+F = pf.fill(T, line(20, {5, 6}), yes, True); check(F[5, 0].tolist() == [5, 3] and F[6, 0].tolist() == [6, 3], 'a short gap: the way between the two sightings'); F = pf.fill(T, line(20, range(5, 12), 9.), yes, False)
+check(F[8, 0].tolist() == [8, pf.NET - pf.DEEP] and F[8, 1, 1] == 9, f'a near body that left the picture for some seconds is behind the view: at the back: {F[8]}'); F = pf.fill(T, line(20, {5}, 9.), yes, False); check(F[5, 0, 1] == 9, 'one missed picture is not a step back')
+check(np.isnan(pf.fill(T, line(20, range(5, 12)), yes, True)[8, 0]).all(), 'a far body lost for long is not known'); no = yes.copy(); no[6] = False; check(np.isnan(pf.fill(T, line(20, {5, 6, 7}), no, True)[5:8, 0]).all(), 'nothing is filled over a picture without a camera')
 
 # ---- what one picture says
-K = {k: i for i, k in enumerate(pf.MEAS)}; body = lambda x, y, r=1.0, cut=False, s=0.9, w=0.4: (x, y, r, cut, s, w)
-seen = [(0.0, [body(2, 12), body(7, 19), body(3, 4), body(8, 6)], []), (1.0, [body(7.5, 19), body(2, 12), body(3, 4), body(8, 6)], [(1, 1, 12.0, 50.0), (2, 2, 4.0, 30.0)]), (2.0, None, None), (3.0, [body(2, 12)], [])]
-T, M = pf.measure(seen); r = M[1]
-check(r[K['n_far']] == 2 and r[K['n_near']] == 2 and r[K['far_front']] == 2 and r[K['far_back']] == 9 and r[K['near_front']] == 4 and r[K['near_back']] == 6, 'depths count from the net in both halves')
-check(abs(r[K['v_far_max']] - 0.5) < 1e-6 and abs(r[K['v_near']]) < 1e-6, f"the bodies are paired by the least way, not by their order: {r[K['v_far_max']]}")
-two = [(0.0, [body(2, 12), body(7, 13)], []), (1.0, [body(2, 13.2), body(7, 12.8)], [])]; v = pf.measure(two)[1][1][K['v_far_max']]; check(abs(v - .6) < 1e-6, f'also when the front one becomes the back one: {v}')
-v = [pf.measure([(0.0, [body(5, y)], []), (1.0, [body(5, y + 2)], [])])[1][1][K[k]] for y, k in ((14, 'v_far'), (4, 'v_near'))]; check(np.allclose(v, [1, 2]), f'a way in depth counts half at the far end: {v}')
-check(r[K['ball']] == 2 and r[K['ball_mid']] == 1 and r[K['ball_big']] == 1 and r[K['ball_yellow']] == 50, 'the flyers by size')
-check(pf.measure(seen, 2.0)[1][1][K['ball_big']] == 0, 'sizes of a ball go with the focal length')
-check(np.isnan(M[2]).all() and np.isnan(M[3][K['v_far']]) and np.isnan(M[3][K['near_front']]) and M[3][K['n_near']] == 0, 'a picture without a camera says nothing; no speed across it; an unknown place is not a number')
-m = [(t, None if P is None else [(10 - p[0], *p[1:]) for p in P], q) for t, P, q in seen]; check(np.allclose(pf.measure(m)[1], M, equal_nan=True), 'left and right are alike')
+K = {k: i for i, k in enumerate(pf.MEAS)}
+seen = [(0.0, [body(2, 12), body(7, 19), body(3, 5), body(8, 7)]), (1.0, [body(7.5, 19), body(2, 12), body(3, 5), body(8, 7)]), (2.0, None), (9.0, [body(2, 12)])]; T, M = pf.measure(seen); r = {k: M[1][i] for k, i in K.items()}
+check((r['far_front'], r['far_back'], r['near_front'], r['near_back']) == (2, pf.DEEP, 3, 5), f'depths count from the net, and beyond {pf.DEEP} m there is only "at the back": {r}')
+check((r['far_gap'], r['near_gap'], r['far_mid'], r['far_back_side'], r['near_back_side'], r['cross'], r['front_cross']) == (5.5, 5, .25, 2.5, 2, 4.5, 6), f'sides and distances across: {r}')
+check(abs(r['v_far_max'] - .5) < 1e-6 and abs(r['v_far'] - .25) < 1e-6 and r['v_near'] == 0, f'speeds: {r}'); check(np.isnan(M[2]).all() and np.isnan(M[3]).all(), 'a picture without a camera says nothing; one known body of two says no depth, and there is no speed across a hole')
+v = [pf.measure([(0.0, [body(5, y), body(1, y)]), (1.0, [body(5, y + 1), body(1, y)])])[1][1][K[k]] for y, k in ((12, 'v_far_max'), (6, 'v_near_max'))]; check(np.allclose(v, [.5, 1]), f'a way in depth counts half at the far end: {v}')
+m = [(t, None if P is None else [(10 - p[0], *p[1:]) for p in P]) for t, P in seen]; check(np.allclose(pf.measure(m)[1], M, equal_nan=True), 'left and right are alike')
+q = [(float(t), [body(2, 12), body(7, 19), body(3, 5), body(8, 7)]) for t in range(6)]; less = [(t, P[:3] if t == 3 else P) for t, P in q]; check(np.allclose(pf.measure(q)[1], pf.measure(less)[1], equal_nan=True), 'a body that the picture misses once changes no number')
+more = [(t, [(*p[:2], .7, True, .9, .8, True) for p in P]) for t, P in q]; check(np.allclose(pf.measure(q)[1], pf.measure(more)[1], equal_nan=True), 'nor do the size of the boxes and the edge of the picture')
 
 # ---- the sound: clicks against their own surroundings
 rng = np.random.default_rng(1); x = rng.normal(0, 0.01, 60 * pf.SR).astype(np.float32)
@@ -126,9 +129,11 @@ check(np.median(np.abs(c)) < 2, 'the noise between them does not'); C2, L2 = pf.
 
 # ---- moments: windows round a time
 T = np.arange(0, 60, 1.0); M = np.full((60, len(pf.MEAS)), np.nan); M[:, 0] = T; t, X = pf.moments(T, M, (C_, L_), 0, 60); n = pf.names(); check(X.shape == (120, len(n)), 'one name a column')
-k = int(30 / pf.STEP); check(abs(X[k, n.index('n_far[-5,-2.6]')] - 26) < 1e-5 and abs(X[k, n.index('n_far[1.1,2.6]')] - 32) < 1e-5, 'a window before holds the past, one after the future')
-check(np.isnan(X[k, n.index('n_near[-5,-2.6]')]), 'what was never seen is not a number'); check(np.isnan(pf.moments(T, M, None, 0, 60)[1][:, -36:]).all(), 'a film without sound')
+k = int(30 / pf.STEP); check(abs(X[k, n.index('far_front[-5,-2.6]')] - 26) < 1e-5 and abs(X[k, n.index('far_front[1.1,2.6]')] - 32) < 1e-5, 'a window before holds the past, one after the future')
+check(np.isnan(X[k, n.index('far_back[-5,-2.6]')]), 'what was never seen is not a number'); check(np.isnan(pf.moments(T, M, None, 0, 60)[1][:, -36:]).all(), 'a film without sound')
 k = int(20 / pf.STEP); check(X[k, n.index('click2[0,1]')] > 3 * X[k, n.index('click2[-3,-1]')], 'the hit is in its window')
+Y = pf.own_scale(X); Z = X.copy(); Z[:, -36:] = Z[:, -36:] * 3 + 7; check(np.allclose(Y[:, -36:], pf.own_scale(Z)[:, -36:], atol=1e-3) and abs(Y[:, -36:].mean()) < 1e-3 and np.array_equal(Y[:, :-36], X[:, :-36], equal_nan=True), 'the sound counts against its own film, the metres stay metres')
+check((pf.own_scale(pf.moments(T, M, None, 0, 60)[1])[:, -36:] == 0).all(), 'a film without sound: nothing to say')
 
 # ---- trees
 tree = dict(base=0.5, trees=[[[0, -1, 1, -1, -1], [2.0, 0, 5.0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 3, 0, 0], [2, 0, 4, 0, 0], [0, 1.0, 0, 2.0, 4.0]]])
@@ -179,17 +184,23 @@ check([r['serve_t'] for r in q] == [400, 100, 133.5], f'the longest sure ones, b
 r = {k['serve_t']: k['clip'] for k in q}; check(r[400] == [398.0, 445.0] and r[100][0] == 98.0 and 130 < r[100][1] <= 132.5 and r[133.5][0] >= 130.5 and r[133.5][0] < 133.5, f'before the serve, after the end, never into the point beside it: {r}')
 q = pf.reel([pt(100, 130, w=0.1), pt(131, 160)]); check(130 < q[0]['clip'][0] < 131, f'not into the point before it: {q}')
 
-# ---- all of it, on a match that is played by dots: a model of one tree (n_near seen or not) is enough to see that the parts fit
+# ---- a film that is not like what the model knows
+lim = dict(serve=1.9, play=1.0); check(pf.strange([], lim) == 'no point was found', 'no points, no reel'); many = [pt(i, i + 1, s=s) for i, s in enumerate((-3, 2, 2, 2, 9))]
+check(pf.strange(many, lim) is None, 'one bad point is not a strange film'); q = pf.strange(many, dict(serve=2.1, play=1.0)); check('serve 2.00, least 2.10' in q and 'play' not in q, f'the usual serve against the least, with both numbers in the reason: {q}')
+q = pf.strange(many, dict(serve=1.0, play=2.5)); check('play 2.00, least 2.50' in q and 'serve' not in q, f'the usual play too: {q}'); check(pf.strange([pt(i, i + 1, s=s) for i, s in enumerate((0, 0, 0, 0, 9, 9))], dict(serve=1.0)) is not None, 'a few great serves do not hide it')
+
+# ---- all of it, on a match that is played by dots: a model of one tree (near bodies at the net or not) is enough to see that the parts fit
 fl = near; pics = []
 for t in range(0, 300):
-    on = any(a <= t < a + 15 for a in range(20, 300, 40)); pics.append([float(t), [box(fl, t, *q) for q in ([(2, 13), (8, 18), (3, 5), (7, 6)] if on else [(2, 13), (8, 18)])], []])
-pics[150][1] = None; n = pf.names(); leaf = lambda f, th, lo, hi: dict(base=0.0, trees=[[[n.index(f), -1, -1], [th, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0], [0, lo, hi]]])
-flat = dict(base=2.0, w=[0.0] * 10, mean=[0.0] * 10, sd=[1.0] * 10); start = leaf('n_near[1.1,2.6]', 1.0, -6, 1); start['trees'] += leaf('n_near[-2.6,-1.1]', 1.0, 1, -6)['trees']
-model = dict(names=n, play=leaf('n_near[-1.1,0.05]', 1.0, -3, 3), serve=start, end=leaf('n_near[0.05,1.1]', 1.0, 1, -3), shift=2.0, open=1.0, w_serve=1.0, w_end=1.0, bias=0.0, chance={k: flat for k in ('point', 'whole', 'serve', 'end')})
+    on = any(a <= t < a + 15 for a in range(20, 300, 40)); pics.append([float(t), [box(fl, t, *q) for q in ([(2, 13), (8, 16), (3, 7), (7, 7.5)] if on else [(2, 13), (8, 16), (3, 4.4), (7, 4.2)])]])
+pics[150][1] = None; pics[30].append([[1, 2, 3, 4]]); n = pf.names(); leaf = lambda f, th, lo, hi: dict(base=0.0, trees=[[[n.index(f), -1, -1], [th, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0], [0, lo, hi]]])
+flat = dict(base=2.0, w=[0.0] * 10, mean=[0.0] * 10, sd=[1.0] * 10); start = leaf('near_front[1.1,2.6]', 4.0, 1, -6); start['trees'] += leaf('near_front[-2.6,-1.1]', 4.0, -6, 1)['trees']
+model = dict(names=n, play=leaf('near_front[-1.1,0.05]', 4.0, 3, -3), serve=start, end=leaf('near_front[0.05,1.1]', 4.0, -3, 1), guard=dict(serve=-9.0, play=-9.0), shift=2.0, open=1.0, w_serve=1.0, w_end=1.0, bias=0.0, chance={k: flat for k in ('point', 'whole', 'serve', 'end')})
 look = json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics))); r = pf.find(look, court(), None, model)
 full = [p for p in r['points'] if not 140 <= p['serve_t'] < 156]; check(len(full) == 6 and all(abs(p['serve_t'] - a) <= 1 and abs(p['end_t'] - a - 15) <= 1 for p, a in zip(full, (20, 60, 100, 180, 220, 260))), f"the points of a match of dots: {[(p['serve_t'], p['end_t']) for p in r['points']]}")
 check(not any(p['serve_t'] < 150 < p['end_t'] for p in r['points']) and any(k['kind'] == 'no_camera' and k['from_s'] == 150 for k in r['not_play']), 'the picture without a camera is in no point, and is listed')
 check(r['reel'] and all(c['clip'][0] < c['serve_t'] < c['end_t'] < c['clip'][1] for c in r['reel']), 'and a reel list')
+g = pf.find(look, court(), None, dict(model, guard=dict(serve=50.0))); check(r['strange_film'] is None and g['reel'] == [] and '50.00' in g['strange_film'] and len(g['points']) == len(r['points']), f"a strange film gets the reason and no reel, its points stay: {g['strange_film']}")
 check(pf.find(look, court(), None, dict(model, shift=-50.0))['points'] == [], 'the shift of the model file moves the odds of a serve and an end')
 part = pf.find(look, court(no_camera_s=[[210, 400, 'moved']]), None, model); check(part['points'] and max(p['end_t'] for p in part['points']) <= 210, 'no point where the court file has no camera, whatever a saved look says')
 keep = pf.warm_up_end; pf.warm_up_end = lambda pts: 50.0; w = pf.find(look, court(), None, model); pf.warm_up_end = keep
@@ -199,8 +210,20 @@ try: pf.find(look, court(), None, try_); bad = False
 except AssertionError: bad = True
 check(bad, 'a model made for other measures is refused')
 
+# ---- a labelled film, shown to other phones
+P = [[body(2, 13), body(7, 16), body(3, 5), body(7, 6)] for _ in range(60)]; W = vw.world(np.arange(60.), P, seed=1); check(all(len(w) == 4 for w in W), 'four bodies in the world')
+ok = lambda q, f: len(q) == 4 and all(min(math.hypot(p[0] - x, (min(p[1], 16) - min(y, 16)) * .5) for p in q) < .8 for x, y in [(10 - b[0], 20 - b[1]) if f.flip else b[:2] for b in P[0]])
+for c in (vw.phone(1.8, 0), vw.phone(2.2, 9.5, x=4.5, yaw=2), vw.phone(3.0, 12), vw.phone(2.5, 5, far=True)):
+    f, B = vw.show(W, c, seed=2, miss=0.0); q = [pf.bodies_on_court(f, f.cam(0), b) for b in B]; k = sum(ok(b, f) for b in q); check(k >= 45, f"the bodies are at their places again from {c['camera']['C']}: {k} of 60")
+f, B = vw.show(W, vw.phone(1.8, 0), seed=2, miss=1.0); check(all(b == [] for b in B), 'a detector that finds nothing')
+check(vw.show(W, vw.phone(1.8, 0), seed=5)[1] == vw.show(W, vw.phone(1.8, 0), seed=5)[1] and vw.world([0.], [None]) == [None] and vw.show([None], vw.phone(1.8, 0))[1] == [None], 'the same seed, the same film; no camera stays no camera')
+low = lambda c: np.mean([len([b for b in q if b[3] >= 719]) for q in vw.show(vw.world(np.arange(60.), [[body(5, 2.6)]] * 60), c, miss=0.0)[1]]); check(low(vw.phone(1.6, -5)) > .9 and low(vw.phone(1.6, 25)) == 0, 'the lower edge cuts a near body when the phone looks up, not when it looks down')
+q = [[body(5, 14), body(5.1, 5)]] * 60; n4 = lambda h: np.mean([len(b) for b in vw.show(vw.world(np.arange(60.), q), vw.phone(h, 0 if h < 2 else 12), miss=0.0)[1]]); check(n4(1.5) < 1.2 and n4(3.0) > 1.8, f'a body behind another is not found from low, and is from high: {n4(1.5)}, {n4(3.0)}')
+gone = [[body(2, 13), body(8, 15), body(3, 6)] + ([body(7, 5)] if not 20 <= i < 30 else []) for i in range(60)]; W = vw.world(np.arange(60.), gone); check(all(len(w) == 4 and min(b[1] for b in w) < 3 for w in W[21:29]), 'a near body that left the picture stands behind the view of the real phone')
+p = vw.phones(200, 3); h = [c['camera']['C'][2] for c in p]; check(1.5 <= min(h) < 1.6 and 2.9 < max(h) <= 3.0 and .2 < np.mean([c['camera']['C'][1] > 10 for c in p]) < .45, 'phones of all heights, some at the far glass')
+
 # ---- the model file of the repository fits the code
-m = json.load(open(pf.MODEL)); check(m['names'] == n and set(m['chance']) == {'point', 'whole', 'serve', 'end'} and all(len(c['w']) == len(pf.EVID) for c in m['chance'].values()), 'the model file is for these measures')
+m = json.load(open(pf.MODEL)); check(m['names'] == n and set(m['chance']) == {'point', 'whole', 'serve', 'end'} and all(len(c['w']) == len(pf.EVID) for c in m['chance'].values()), 'the model file is for these measures'); check(set(m['guard']) == {'serve', 'play'}, 'and it has a limit for a strange film')
 check(all(np.isfinite(pf.trees_answer(m[k], np.full((3, len(n)), np.nan))).all() for k in ('play', 'serve', 'end')), 'and it answers')
 
 print(f'ok {N} checks')

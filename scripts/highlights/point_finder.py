@@ -11,12 +11,14 @@ What it writes (all times are film seconds):
 How it works
   1. ffmpeg gives the key frames only (about one a second), 1280 px wide. A film with few key frames is decoded whole at one picture a second.
   2. YOLOX-s finds the bodies. Two pictures share one run: each whole and small, and the far half of each large. The camera says where the far half is.
-  3. The court file (exact) turns feet into metres. A measure is a count, a depth from the net, a gap, a speed, a stance, or a yellow ball that is in one picture only.
-  4. The sound gives clicks (each against its own half second) and level (against its own half minute). It is a weak witness.
-  5. For each half second, windows of those measures from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
+  3. The court file (exact) turns feet into metres. The numbers are only about the game, for two bodies in each half: depth from the net (up to 6 m, then "at the back"), gaps,
+     sides, speeds. How many bodies the picture shows, how large they are, and "not in view" are facts of the phone's place: no number says them.
+  4. The sound gives clicks (each against its own half second) and level (against its own half minute), scaled against its own film. It is a weak witness, but it parts points.
+  5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
   6. One exact pass picks the set of points that earns the most. Small logistic models say how sure each one is.
-The model file (point_finder_model.json) was taught on ONE film (IMG_7826, 942 to 2362 s). On a second film, with another phone place, most of its best "rallies" held two points,
-and its confidence did not show it. Do not build a reel from it before it is taught on more films: README.md, "The point finder".
+  7. A film where the usual serve or the usual play has low odds is "strange": it gets no reel list, and the reason.
+The model file (point_finder_model.json) was taught on one film (IMG_7826, 942 to 2362 s), as its own phone saw it and as many virtual phones see it
+(point_finder_views.py). What that is worth on a real second film is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, det.py.
 """
 import argparse, json, math, os, re, resource, subprocess, sys, tempfile, threading, time
@@ -59,14 +61,27 @@ class Floor:
         if self.flip: P[:, 0], P[:, 1] = 10 - P[:, 0], 20 - P[:, 1]
         return cam.project(P, ok=True)
 
-    def ground(self, cam, uv):
-        """The floor place of a pixel, or None above the horizon."""
+    def _ray(self, cam, uv):
         n = (np.asarray(uv, float) - cam.c) / cam.f; m = n.copy()
         for _ in range(5): r2 = float(m @ m); m = n / (1 + cam.k1 * r2 + cam.k2 * r2 * r2)
-        d = cam.R.T @ np.array([m[0], m[1], 1.0])
+        return cam.R.T @ np.array([m[0], m[1], 1.0])
+
+    def ground(self, cam, uv):
+        """The floor place of a pixel, or None above the horizon."""
+        d = self._ray(cam, uv)
         if d[2] > -1e-4: return None
         P = cam.C + d * (-cam.C[2] / d[2]); x, y = float(P[0]), float(P[1])
         return (10 - x, 20 - y) if self.flip else (x, y)
+
+    def at_net(self, cam, uv):
+        """Where the ray of a pixel crosses the plane of the net: (x, height above the floor), or None when it never does."""
+        d = self._ray(cam, uv); k = (NET - cam.C[1]) / d[1] if abs(d[1]) > 1e-6 else -1.0
+        if k <= 0: return None
+        P = cam.C + k * d; return float(10 - P[0] if self.flip else P[0]), float(P[2])
+
+    def lens(self, cam):
+        """The place of the lens over the floor, counted as `pixel` counts."""
+        return (10 - cam.C[0], 20 - cam.C[1]) if self.flip else (cam.C[0], cam.C[1])
 
 
 # ---------------------------------------------------------------- the pictures
@@ -86,7 +101,7 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
     """(time, BGR picture LOOK_W wide) for the key frames of the film (or, with fps, all frames thinned to fps, from a to b). ffmpeg scales: no large picture comes here."""
     k = min(1.0, LOOK_W / max(info['w'], info['h'])); W, H = int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2
     tone = ''
-    if info.get('hdr'):          # to normal colours AFTER the picture is made small (hdr.py's curve): a ball is yellow again, for some ms a picture
+    if info.get('hdr'):          # to normal colours AFTER the picture is made small (hdr.py's curve): the detector knows such pictures; some ms a picture
         import hdr
         tone = f"zscale=tin={info['hdr']}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{hdr._TAIL},"
     key = fps is None and info['key_gap'] <= KEY_MAX_S; pre = f'fps={fps or 1},' if not key else ''
@@ -153,107 +168,80 @@ class Bodies:
         return [self.det.nms(np.concatenate(b)) if sum(map(len, b)) else np.zeros((0, 5)) for b in out]
 
 
-# ---------------------------------------------------------------- a ball in the air
-
-BALL_M = 0.067
-
-
-def flyers(before, now, after, boxes, f):
-    """Small round things that are in this picture and not in the one before nor the one after (about 1 s away), yellower than what is behind them, and not on a body:
-    [(u, v, size px, how much yellower)]. A ball that lies still is not one. f: the focal length in pixels (a ball is never larger than at 0.8 m). It finds a part of the balls
-    in the air (a quick far one is a smear of 2 px), so it says "a ball flies here" and its silence says little.
-    Its limit: on a blue court a white thing is also "yellower than what is behind it", so a white shoe without a box can count."""
-    import cv2
-    H, W = now.shape[:2]; y = lambda p: cv2.addWeighted(p[:, :, 1], .5, p[:, :, 2], .5, 0).astype(np.int16) - p[:, :, 0]
-    n = y(now); d = np.minimum(n - y(before), n - y(after)); a = np.minimum(cv2.absdiff(now, before).max(2), cv2.absdiff(now, after).max(2))
-    m = ((d > 22) & (a > 22)).astype(np.uint8)
-    for b in boxes:
-        w = 0.35 * (b[2] - b[0]) + 6; h = 0.08 * (b[3] - b[1]) + 4; m[max(0, int(b[1] - h)):int(b[3] + h), max(0, int(b[0] - w)):int(b[2] + w)] = 0
-    k, _, st, ce = cv2.connectedComponentsWithStats(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)), connectivity=8); out = []
-    if k > 200: return []                      # the light changed, or the camera moved: nothing can be said
-    for (x, v, w, h, n_), c in zip(st[1:], ce[1:]):
-        s = max(w, h)
-        if not 3 <= s <= f * BALL_M / 0.8 or min(w, h) < 0.3 * s or n_ < 0.45 * w * h: continue
-        out.append((float(c[0]), float(c[1]), float(s), float(d[v:v + h, x:x + w].max())))
-    return out
-
-
-def lone(rows, reach=30.0, n=60, most=2):
-    """rows: [[flyers of a picture]]. Without those that come back at the same place in more than `most` of the n pictures before and after: a flag, a lamp, traffic
-    behind the glass. A ball in the air is nearly never twice at one place."""
-    U = [np.array([q[:2] for q in r]).reshape(-1, 2) for r in rows]; out = []
-    for i, r in enumerate(rows):
-        near = [u for j, u in enumerate(U[max(0, i - n):i + n + 1], max(0, i - n)) if j != i and len(u)]
-        out.append([q for q in r if sum(bool((np.hypot(u[:, 0] - q[0], u[:, 1] - q[1]) < reach).any()) for u in near) <= most])
-    return out
-
-
 # ---------------------------------------------------------------- what one picture says
 
-TALL = 1.75              # m: the body height that a box is held against (a measure, not a claim)
-MEAS = ('n_far', 'far_front', 'far_back', 'far_gap', 'far_bend', 'n_near', 'near_front', 'near_back', 'near_gap', 'near_bend', 'near_cut', 'v_far', 'v_far_max', 'v_near', 'v_near_max', 'across', 'far_mid', 'near_mid', 'far_back_side',
-        'far_wide', 'near_wide', 'far_turn', 'near_turn', 'far_front_wide', 'far_back_wide', 'far_low', 'near_low', 'ball', 'ball_mid', 'ball_big', 'ball_yellow')
+TALL, WIDE = 1.75, 0.68  # m: the body height and the box width that a box is held against (measures, not claims)
+TAPE = 0.90              # m: the top of the net
+DEEP = 6.0               # m from the net: further back is only "at the back". No camera place tells more: the net hides far feet, the lower edge cuts near ones
+MEAS = ('far_front', 'far_back', 'far_gap', 'far_mid', 'far_back_side', 'v_far', 'v_far_max', 'near_front', 'near_back', 'near_gap', 'near_mid', 'near_back_side', 'v_near', 'v_near_max', 'cross', 'front_cross')
 
 
 def bodies_on_court(floor, cam, boxes):
-    """The detector's boxes that stand on this court: [(x, y, height against a body of TALL there, cut off by the picture's edge, score,
-    width against that body)]."""
-    W, H = floor.size; out = []
+    """The detector's boxes that stand on this court: [(x, y, height against a body of TALL there, cut off by the picture's edge, score, width against that body, feet hidden)].
+    The box of a far body often ends at the tape of the net, because the net hides the feet. The floor behind that line is 17 m to 25 m away, by the height of the phone, and it says
+    nothing about the body. Its depth then comes from the width of the box (rough, but the same for every phone)."""
+    W, H = floor.size; out = []; cx, cy = floor.lens(cam); near = 5 * H / 720 * (NET - cy) / cam.f
     for b in boxes:
-        u = (b[0] + b[2]) / 2; cut = b[3] >= H - 3; g = floor.ground(cam, (u, min(b[3], H - 1.0)))
-        if g is None: continue
-        x, y = g
-        if not (-0.7 <= x <= 10.7 and -1.0 <= y <= 22.5): continue
+        u = (b[0] + b[2]) / 2; cut = b[3] >= H - 3; s = float(b[4]); n = None if cut else floor.at_net(cam, (u, b[3])); side = bool(b[0] <= 2 or b[2] >= W - 3)
+        if n and abs(n[1] - TAPE) <= near and b[2] - b[0] < WIDE * cam.f / 4:
+            y = min(max(cy + WIDE * cam.f / max(b[2] - b[0], 1), 13.0), 20.0); x = cx + (n[0] - cx) * (y - cy) / (NET - cy); r, hidden = 1.0, True
+        else:
+            g = floor.ground(cam, (u, min(b[3], H - 1.0))); r, hidden = None, False
+            if g is None or not -1.0 <= g[1] <= 22.5: continue
+            x, y = g
+        if not -0.7 <= x <= 10.7: continue
         q, ok = floor.pixel(cam, [(x, max(y, .3), 0), (x, max(y, .3), TALL)]); tall = float(q[0, 1] - q[1, 1])
         if not ok.all() or tall < 4: continue
-        r = float((b[3] - b[1]) / tall); s = float(b[4])
+        if r is None: r = float((b[3] - b[1]) / tall)
         if s < (0.3 if y > NET else 0.45) or not cut and not 0.35 <= r <= 1.5: continue
-        out.append((x, min(y, 20.0), r, bool(cut or b[0] <= 2 or b[2] >= W - 3), s, float((b[2] - b[0]) / tall)))
+        out.append((x, min(y, 20.0), r, cut or side, s, float((b[2] - b[0]) / tall), hidden))
     return out
 
 
-def _pair(P):
-    """The two bodies of one half: the surest two."""
-    return sorted(sorted(P, key=lambda p: -p[4])[:2], key=lambda p: p[1])
+def slots(T, S, far):
+    """The two bodies of one half, each followed through the film -> places (n, 2, 2), nan where not seen."""
+    X = np.full((len(T), 2, 2), np.nan); last = [None, None]
+
+    def way(p, k): return 3.0 if last[k] is None or t - last[k][0] > 30 else math.hypot(p[0] - last[k][1], (p[1] - last[k][2]) * 0.5)
+    for i, (t, P) in enumerate(zip(T, S)):
+        if P is None: last = [None, None]; continue
+        Q = sorted((p for p in P if (p[1] > NET) == far), key=lambda p: -p[4])[:2]
+        if len(Q) == 2: o = (0, 1) if way(Q[0], 0) + way(Q[1], 1) <= way(Q[0], 1) + way(Q[1], 0) else (1, 0)
+        else: o = (0,) if Q and way(Q[0], 0) <= way(Q[0], 1) else (1,)
+        for p, k in zip(Q, o): X[i, k] = p[:2]; last[k] = (t, p[0], p[1])
+    return X
 
 
-def _speed(A, B, dt):
-    """How fast the bodies of a half went from A to B (m/s; the pairing with the least way), or none."""
-    if not A or not B or not 0 < dt < 3: return []
-    d = lambda p, q: math.hypot(p[0] - q[0], (p[1] - q[1]) * (0.5 if q[1] > NET else 1.0)) / dt      # depth is read half as well at the far end
-    if len(A) == len(B) == 2:
-        a, b = [d(A[0], B[0]), d(A[1], B[1])], [d(A[0], B[1]), d(A[1], B[0])]; return a if sum(a) <= sum(b) else b
-    return [min(d(p, q) for p in A for q in B)]
+HOLD = {True: 4.0, False: 15.0}      # s: a body of the far (near) half that is not seen for this long is still on the court
 
 
-def measure(seen, scale=1.0):
-    """seen: [(t, bodies or None, flyers or None)] -> (times, one row of MEAS a picture; nan: not known). Depths are metres from the net, so both halves read alike.
-    scale: the focal length of the pictures against 555 px, for the sizes of a ball."""
-    T = np.array([q[0] for q in seen], float); M = np.full((len(seen), len(MEAS)), np.nan); last = None; K = {k: i for i, k in enumerate(MEAS)}
-    for i, (t, P, fly) in enumerate(seen):
-        if P is None: last = None; continue
-        if fly is not None:
-            for k, px in (('ball', 3), ('ball_mid', 6), ('ball_big', 10)): M[i, K[k]] = min(2, sum(q[2] >= px * scale for q in fly))
-            M[i, K['ball_yellow']] = min(120, max([q[3] for q in fly], default=0))
-        F, N = _pair([p for p in P if p[1] > NET]), _pair([p for p in P if p[1] <= NET]); r = M[i]
-        for nm, Q in (('far', F), ('near', N)):
-            r[K['n_' + nm]] = len(Q)
-            if not Q: continue
-            d = sorted(abs(p[1] - NET) for p in Q); r[K[nm + '_front']] = d[0]; r[K[nm + '_back']] = d[-1]; r[K[nm + '_bend']] = min(1.0 if p[3] else p[2] for p in Q)
-            r[K[nm + '_mid']] = abs(np.mean([p[0] for p in Q]) - 5)
-            whole = [p for p in Q if not p[3]]                 # the stance: arms and racket out make a box wide, bent knees make it low
-            if whole: r[K[nm + '_wide']] = np.mean([p[5] for p in whole]); r[K[nm + '_low']] = np.mean([p[2] for p in whole])
-            if len(Q) == 2: r[K[nm + '_gap']] = abs(Q[0][0] - Q[1][0])
-        if len(F) == 2: r[K['far_front_wide']], r[K['far_back_wide']] = F[0][5], F[1][5]
-        if F: r[K['far_back_side']] = abs(max(F, key=lambda p: p[1])[0] - 5)
-        r[K['near_cut']] = sum(p[3] for p in N)
-        if F and N: r[K['across']] = min(math.hypot(p[0] - q[0], p[1] - q[1]) for p in F for q in N)
-        if last:
-            for nm, A, B in (('far', last[1], F), ('near', last[2], N)):
-                v = _speed(A, B, t - last[0])
-                if len(A) == len(B) == 2 and not any(p[3] for p in A + B): r[K[nm + '_turn']] = (abs(A[0][5] - B[0][5]) + abs(A[1][5] - B[1][5]) + abs(A[0][2] - B[0][2]) + abs(A[1][2] - B[1][2])) / 2
-                if v: r[K['v_' + nm]] = min(np.mean(v), 8); r[K['v_' + nm + '_max']] = min(max(v), 8)
-        last = (t, F, N)
+def fill(T, X, known, far):
+    """A body that is not in the picture is missing data, not a fact of the game: it is put on the way between its two sightings. A near one is then behind the view, so at
+    the back. known: the pictures that have a camera; nothing is filled over one that has none."""
+    F = X.copy(); hole = np.cumsum(~known)
+    for k in (0, 1):
+        j = np.flatnonzero(np.isfinite(X[:, k, 0]))
+        for a, b in zip(j, j[1:]):
+            if b - a < 2 or T[b] - T[a] > HOLD[far] or hole[b] > hole[a]: continue
+            w = ((T[a + 1:b] - T[a]) / (T[b] - T[a]))[:, None]; F[a + 1:b, k] = X[a, k] * (1 - w) + X[b, k] * w
+            if not far and T[b] - T[a] > 2.5: F[a + 1:b, k, 1] = np.minimum(F[a + 1:b, k, 1], NET - DEEP)
+    return F
+
+
+def measure(seen):
+    """seen: [(t, bodies or None)] -> (times, one row of MEAS a picture; nan: not known). Only court metres and seconds, counted from the net, for two bodies in each half:
+    never how many are in the picture, how large they are, or whether the picture shows them."""
+    T = np.array([q[0] for q in seen], float); S = [q[1] for q in seen]; known = np.array([p is not None for p in S], bool); n = len(T); r = np.arange(n); M = np.full((n, len(MEAS)), np.nan)
+    K = {k: i for i, k in enumerate(MEAS)}; back, front = {}, {}; dt = np.r_[np.nan, np.diff(T)]
+    with np.errstate(all='ignore'):
+        for far, nm in ((True, 'far'), (False, 'near')):
+            X = fill(T, slots(T, S, far), known, far); x = X[:, :, 0]; way = np.abs(X[:, :, 1] - NET); d = np.minimum(way, DEEP); two = np.isfinite(d).all(1); b = (way[:, 1] > way[:, 0]).astype(int)
+            put = lambda k, v: M.__setitem__((slice(None), K[k]), np.where(two, v, np.nan))
+            put(nm + '_front', d.min(1)); put(nm + '_back', d.max(1)); put(nm + '_gap', np.abs(x[:, 0] - x[:, 1])); put(nm + '_mid', np.abs(x.mean(1) - 5))
+            back[nm], front[nm] = np.where(two, x[r, b], np.nan), np.where(two, x[r, 1 - b], np.nan); put(nm + '_back_side', np.abs(back[nm] - 5))
+            v = np.full((n, 2), np.nan); v[1:] = np.hypot(np.diff(x, axis=0), np.diff(d, axis=0) * (0.5 if far else 1.0)); v /= dt[:, None]; v[~(dt < 3)] = np.nan      # depth is read half as well at the far end
+            top = np.fmax(v[:, 0], v[:, 1]); M[:, K['v_' + nm]] = np.minimum(np.where(np.isfinite(v).all(1), v.mean(1), top), 8); M[:, K[f'v_{nm}_max']] = np.minimum(top, 8)
+        M[:, K['cross']] = np.abs(back['far'] - back['near']); M[:, K['front_cross']] = np.abs(front['far'] - front['near'])      # a serve goes from corner to corner
     return T, M
 
 
@@ -308,7 +296,14 @@ def moments(T, M, sound, a, b):
                         w = s[max(0, int((u + lo) * 100)):max(0, int((u + hi) * 100))]
                         if len(w) >= 50: m = max(1, len(w) // 20); r[k] = np.partition(w, -m)[-m:].mean()
                     X.append(r[:, None])
-    return t, np.hstack(X).astype(np.float32)
+    return t, np.round(np.hstack(X), 3).astype(np.float32)      # a mean of many 6.0 is 5.9999997 or 6.0: no tree may split on that
+
+
+def own_scale(X):
+    """The columns of the sound against their own film (mean 0, spread 1): each phone and each hall has other contrasts. A film without sound: all 0, nothing to say."""
+    c = len(SWIN) * 6; Y = X[:, -c:]; X = X.copy()
+    if not np.isfinite(Y).any(): X[:, -c:] = 0; return X
+    X[:, -c:] = np.round(np.nan_to_num((Y - np.nanmean(Y, 0)) / (np.nanstd(Y, 0) + 1e-6)), 3); return X
 
 
 def names():
@@ -382,7 +377,7 @@ def chance(c, E):
 BREAK = 40.0              # s with no point: a break (change of ends, a drink, a knock-up). Between two points of a game it is 5 to 35 s
 
 
-def warm_up_end(points, first=1200.0, margin=1.0, least=10.0):
+def warm_up_end(points, first=1200.0, margin=0.5, least=20.0):
     """The film time at which the match begins. In a knock-up the ball is in play as in a match, but the odds of its "points" (a serve, play, the weakest play) are lower than
     those of the points of the match, and a break ends it. So: of the breaks in the first `first` s, the one before which the points lack the most against the usual point of
     this film (its median after `first`, less `margin`). They must lack `least` in all, else there was no knock-up: 0.0."""
@@ -424,47 +419,46 @@ def reel(points, length=REEL_MIN, sure=REEL_SURE):
     return sorted(out, key=lambda r: -r['score'])
 
 
+def strange(points, least):
+    """Does this film look like what the model knows? `least`: {a name of EVID: the least usual odds}. The usual odds of a serve, and of the ball in play, fall when the model
+    does not know what it sees (a wrong court file, bodies that the detector misses, another kind of view). -> the reason in words, or None. A strange film gets no reel list:
+    its confidences come from films that the model knows, so they say nothing here."""
+    if not points: return 'no point was found'
+    v = {k: float(np.median([p['evidence'][k] for p in points])) for k in least}; low = [f'{dict(serve="a serve", play="play")[k]} {v[k]:.2f}, least {least[k]:.2f}' for k in least if v[k] < least[k]]
+    return f'the film does not look like the films that the model knows (usual odds of {"; ".join(low)}): no reel from it' if low else None
+
+
 # ---------------------------------------------------------------- the whole tool
 
 def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None):
-    """One read of the film -> what every picture shows: {size, focal, pictures: [[film time, boxes or None, flyers or None]]}. t0: the film time of the first picture
-    of `film`, for a copy that begins later. Three small pictures are in memory at a time."""
+    """One read of the film -> what every picture shows: {size, focal, pictures: [[film time, boxes or None]]}. t0: the film time of the first picture of `film`, for a copy
+    that begins later. Two small pictures are in memory at a time."""
     import cv2; cv2.setNumThreads(1)
     info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); eyes = Bodies(model, floor, threads)
-    f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, held, pair = [], [], []; clock = dict(read=0.0, bodies=0.0, ball=0.0)
+    f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, pair = [], []; clock = dict(read=0.0, bodies=0.0)
 
     def bodies():
         if not pair: return
-        z = time.time(); cam = floor.cam(pair[0][0]); got = eyes.look([p[1] for p in pair], cam) if cam else [None] * len(pair)
-        for (t, _, row), d in zip(pair, got): row[1] = d if d is None else [[round(float(v), 2) for v in q] for q in d]
+        z = time.time(); cam = floor.cam(pair[0][0][0]); got = eyes.look([img for _, img in pair], cam) if cam else [None] * len(pair)
+        for (row, _), d in zip(pair, got): row[1] = d if d is None else [[round(float(v), 2) for v in q] for q in d]
         pair.clear(); clock['bodies'] += time.time() - z
-
-    def ball(i):
-        z = time.time(); _, img, row = held[i]
-        if row[1] is not None and 0 < i < len(held) - 1 and held[i + 1][0] - held[i - 1][0] < 5: row[2] = [[round(v, 1) for v in q] for q in flyers(held[i - 1][1], img, held[i + 1][1], row[1], f)]
-        clock['ball'] += time.time() - z
     z = time.time()
     for t, img in pictures(film, info, threads, wrap, None if a is None else a - t0, None if b is None else b - t0):
-        clock['read'] += time.time() - z; row = [round(t + t0, 3), None, None]; out.append(row); held.append((row[0], img, row)); pair.append(held[-1])
-        if len(pair) == 2:
-            bodies()
-            while len(held) >= 3: ball(1); held.pop(0)
-        if len(out) % 500 == 0: log(f'{len(out)} pictures, film time {row[0]:.0f} s')
+        clock['read'] += time.time() - z; out.append([round(t + t0, 3), None]); pair.append((out[-1], img))
+        if len(pair) == 2: bodies()
+        if len(out) % 500 == 0: log(f'{len(out)} pictures, film time {out[-1][0]:.0f} s')
         z = time.time()
-    bodies()
-    while len(held) >= 3: ball(1); held.pop(0)
-    return dict(size=size, focal=f, info=info, pictures=out, seconds={k: round(v, 1) for k, v in clock.items()})
+    bodies(); return dict(size=size, focal=f, info=info, pictures=out, seconds={k: round(v, 1) for k, v in clock.items()})
 
 
 def find(looked, court, sound, model):
     """What the pictures show and the sound says -> the points, what is not play, the reel."""
     floor = Floor(court, tuple(looked['size'])); R = looked['pictures']
-    fl = lone([r[2] or [] for r in R]); cams = [floor.cam(r[0]) for r in R]
-    seen = [(r[0], None if r[1] is None or c is None else bodies_on_court(floor, c, r[1]), None if r[2] is None else q) for r, c, q in zip(R, cams, fl)]
-    T, M = measure(seen, looked['focal'] / 555.0); a, b = float(T[0]), float(T[-1]); t, X = moments(T, M, sound_rows(sound) if sound is not None else None, a, b)
+    cams = [floor.cam(r[0]) for r in R]; seen = [(r[0], None if r[1] is None or c is None else bodies_on_court(floor, c, r[1])) for r, c in zip(R, cams)]
+    T, M = measure(seen); a, b = float(T[0]), float(T[-1]); t, X = moments(T, M, sound_rows(sound) if sound is not None else None, a, b); X = own_scale(X)
     assert model['names'] == names(), 'the model file was made for other measures'
     play, serve, end = trees_answer(model['play'], X), trees_answer(model['serve'], X) + model['shift'], trees_answer(model['end'], X) + model['shift']
-    known = np.array([p is not None for _, p, _ in seen]); i = np.searchsorted(T, t).clip(0, len(T) - 1); gone = ~known[i] | (np.abs(T[i] - t) > 3)
+    known = np.array([p is not None for _, p in seen]); i = np.searchsorted(T, t).clip(0, len(T) - 1); gone = ~known[i] | (np.abs(T[i] - t) > 3)
     play[gone] = np.nan; seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'])
     E = evidence(t, play, serve, seg, T[known]); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []
     for q, (i, j) in enumerate(seg):
@@ -474,13 +468,14 @@ def find(looked, court, sound, model):
     warm = warm_up_end(pts)
     for p in pts:
         if p['serve_t'] < warm: p['warm_up'] = True
-    n = np.array([-1 if p is None else len(p) for _, p, _ in seen]); dark = []
+    n = np.array([-1 if p is None else len(p) for _, p in seen]); dark = []
     for k in np.flatnonzero(~known):
         if dark and T[k] - dark[-1][1] < 3: dark[-1][1] = float(T[k])
         else: dark.append([float(T[k]), float(T[k])])
     empty = lambda x, y: float(np.mean(n[(T >= x) & (T < y)] < 2)) if ((T >= x) & (T < y)).any() else 1.0
     match = [p for p in pts if not p.get('warm_up')]
-    return dict(points=match, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), not_play=not_play(match, dark, a, b, warm, empty), reel=reel(match))
+    why = strange(match, model['guard'])
+    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match))
 
 
 def main(argv=None):
@@ -499,7 +494,7 @@ def main(argv=None):
     r = find(looked, court, x, model); T['points'] = round(time.time() - c, 1)
     me, kids = (resource.getrusage(w).ru_maxrss / (1e9 if sys.platform == 'darwin' else 1e6) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
     r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(python=round(me, 2), ffmpeg=round(kids, 2)), **r)
-    json.dump(r, open(z.out, 'w'), indent=1); say(f"{len(r['points'])} points from {r['match_from_s']} s, {len(r['reel'])} for the reel; {T}, {r['peak_gb']} GB"); return r
+    json.dump(r, open(z.out, 'w'), indent=1); say(f"{len(r['points'])} points from {r['match_from_s']} s, {len(r['reel'])} for the reel{' (' + r['strange_film'] + ')' if r['strange_film'] else ''}; {T}, {r['peak_gb']} GB"); return r
 
 
 if __name__ == '__main__': main()
