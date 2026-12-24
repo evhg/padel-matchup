@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'stretches': stretches}, open(os.path.join(match_dir, 'stretches.json'), 'w'))
     json.dump({'rallies': 26}, open(os.path.join(match_dir, 'film-plan.json'), 'w'))
     json.dump(eng_ok, open(os.path.join(match_dir, 'score-engine.json'), 'w'))
-    json.dump({'reel_card': [{'value': '112 km/h', 'label': 'Fastest shot', 'who': 'Ana', 'team': 0}, {'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
+    json.dump({'reel_card': [{'value': '112 km/h', 'label': 'Fastest shot', 'who': 'Ana', 'team': 0}, {'value': '412 m', 'label': 'Distance run', 'who': 'Ana', 'team': 0}, {'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
               open(os.path.join(match_dir, 'option2c-final.json'), 'w'))
 
     pts_doc = {
@@ -179,7 +179,8 @@ with tempfile.TemporaryDirectory() as td:
     check(pts_doc.get('score_box') is True and pts_doc.get('score_names') == ['Aces', 'Lobs'], pts_doc)
     check(pts_doc['points'][0]['won'] == 0 and pts_doc['points'][1]['won'] == 0, pts_doc['points'])
     check('card' in pts_doc and pts_doc['card']['rows'][0][0] == '6', pts_doc.get('card'))
-    check(len(pts_doc['card']['rows']) == 1, f'a speed with no film time and no place is not on the card: {pts_doc["card"]}')
+    check(len(pts_doc['card']['rows']) == 1, f'a speed and metres with no film time and no place are not on the card: {pts_doc["card"]}')
+    check(prep['score']['tiles_absent']['Fastest hit'].startswith('no 3D ball: ') and prep['score']['tiles_absent']['Most distance covered'].startswith('place not covered: '), prep['score'])
     check(prep['score_doc']['pairs'] == ['Aces', 'Lobs'], prep['score_doc']['pairs'])
 
     # Without score-engine.json, falls back cleanly to legacy honest.verdict -> no_winners and strips claims.
@@ -904,7 +905,7 @@ for _name, _drift, _use in (('usable late in the film', [_blk26(705.0, 4430.0, _
         check(sb._compute_track_movement_stats(_m27, _md26) == {}, 'clip time whose film time is not known is not read as film time')
 # 28. The fastest hit: only from the 3D ball, on an exact court, for a film time and for places which that court covers.
 _shot28 = lambda clip, t, kmh: {'clip': clip, 't0': t, 't1': t + 0.4, 'speed_kmh': kmh, 'reproj_px': 0.9, 'n_obs': 15, 'hitter': '1'}
-def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True):
+def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True, refused=None, big=False):
     """The fastest hit of a reel folder with those 3D shots, each from p0 to 8 m nearer. The phone was knocked at 2858 to 2862 s of the film."""
     with tempfile.TemporaryDirectory() as td:
         drift = [_blk26(0.0, 2858.0, [0.0, 0.0, 0.0], 0), _blk26(2862.0, 4430.0, _turn27, 1)]
@@ -912,7 +913,7 @@ def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True):
         doc = json.load(open(os.path.join(mdir, 'court.json')))
         row = lambda e: [e, e, e]
         doc.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 3.0, 10.0, 20.0]],        # cm; the camera does not see the floor before Y 3 m
-                   pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row(None), row([3.0, 4.0]), row([3.0, 4.0]), row([9.0, 12.0])]} for b in drift])
+                   pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row(None), *[row([30.0, 40.0] if big else e) for e in ([3.0, 4.0], [3.0, 4.0], [9.0, 12.0])]]} for b in drift])
         json.dump({**doc, **(court or {})}, open(os.path.join(mdir, 'court.json'), 'w'))
         if not film: os.remove(os.path.join(td, 'film.json'))
         os.makedirs(os.path.join(mdir, 'ball3d'))
@@ -920,7 +921,7 @@ def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True):
         for c in {s['clip'] for s in shots}:
             json.dump({'camera': cam or _c26, 'arcs': [{'t0': s['t0'], 't1': s['t1'], 'p0': list(p0), 'p1': [p0[0], p0[1] - 8.0, 1.0]} for s in shots if s['clip'] == c]},
                       open(os.path.join(mdir, 'ball3d', c + '.json'), 'w'))
-        return sb._compute_hardest_shot(mdir, _md26)
+        return sb._compute_hardest_shot(mdir, _md26, **({} if refused is None else {'refused': refused}))
 # c1 counts from 23.457 s in the clean file and from 2850.28 s in the film: 25 s is 2851.8 s, 33 s is 2859.8 s (the knock), 40 s is 2866.8 s
 _h28 = _hit28([_shot28('c1', 25.0, 112.0)])
 check(_h28 and _h28['kmh'] == 112.0 and _h28['who'] == 'Ana' and _h28['clip'] == 'c1' and 0.03 < _h28['margin'] < 0.05, f'an exact court that covers the hit: {_h28}')
@@ -967,5 +968,81 @@ with tempfile.TemporaryDirectory() as td29:
     check(_st29['peak_speed_ms'] < 1.5 and _st29['active_time_s'] < 15.5, f'no sprint from a place that is not covered: {_st29}')
     check(_st29['zones_pct']['back'] > 25.0, f'the zone still counts: {_st29}')
 
+
+# 30. The distance tile: the share of the path that the metres leave out counts as error, one for one, with the margin of the metres.
+def _walk30(gap_s, players=('1',), no_cam_s=0.0, fast=False):
+    """The movement numbers of a reel folder: 23 s of 2 m/s across the court at Y 15; for gap_s of them the player is at Y 18, which the file does not
+    cover. no_cam_s: the phone is knocked for the last seconds of the clip. fast: 5 m/s at the place that is not covered."""
+    with tempfile.TemporaryDirectory() as td:
+        end = 2850.28 + 0.053 + 23.0 - no_cam_s      # the film time of the last sample
+        m, cam = _folder27(td, [_blk26(0.0, end, _turn27, 0)] + ([_blk26(end + no_cam_s + 1, 4430.0, _turn27, 1)] if no_cam_s else []), [0.0, 4430.0])
+        doc = json.load(open(os.path.join(m, 'court.json'))); row = [[3.0, 4.0]] * 3
+        doc.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 15.9, 16.0, 20.0]], pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row, row, row, [None] * 3]} for b in doc['drift']])
+        json.dump(doc, open(os.path.join(m, 'court.json'), 'w'))
+        tri = lambda d: abs((d + 8.0) % 16.0 - 8.0)      # across 8 m and back
+        def at(k, gap):
+            n = int(round(10 * gap)); off = 100 <= k < 100 + n
+            return (1.0 + tri((0.5 if fast and off else 0.2) * k), 18.0 if off else 15.0)
+        box = lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]]
+        gaps = gap_s if isinstance(gap_s, tuple) else (gap_s,)
+        json.dump({'t0': 23.51, 'fps': 10.0, 'players': {p: {'f': list(range(230)), 'box': [box(cam.project((*at(k, g), 0.0))) for k in range(230)]} for p, g in zip(players, gaps)}},
+                  open(os.path.join(m, 'tracks', 'c1.json'), 'w'))
+        md = {'names': {'1': 'Ana', '2': 'Bo'}, 'team': {'1': 0, '2': 1}}
+        gone, no = {}, []
+        st = sb._compute_track_movement_stats(m, md, dropped=gone); hit = sb._compute_hardest_shot(m, md, refused=no)
+        card = sb.build_proven_stats_card(_eng26, movement_stats=st, match_doc=md, movement_dropped=gone)
+        return st, gone, {r[1]: r for r in (card or {}).get('rows', [])}, sb.tiles_absent(card, no, st, gone)
+_st30, _, _t30, _a30 = _walk30(0.0)
+check('left_out' not in _st30['Ana'] and 'Most distance covered' in _t30 and 'Most distance covered' not in _a30, (_st30, _t30, _a30))
+_st30, _, _t30, _a30 = _walk30(1.2)
+check(0.04 < _st30['Ana']['left_out'] < 0.07 and 'Most distance covered' in _t30 and 'Most distance covered' not in _a30, f'5% of the path is not covered: the tile shows: {_st30} {_t30} {_a30}')
+_st30, _, _t30, _a30 = _walk30(3.4)
+check(0.13 < _st30['Ana']['left_out'] < 0.17 and _st30['Ana']['within_honesty_gate'] and 'Most distance covered' not in _t30, f'15%: no tile: {_st30} {_t30}')
+check(_a30['Most distance covered'].startswith('margin over the limit: 1') and 'Ana' in _a30['Most distance covered'], f'and score.json says why: {_a30}')
+# the player with the most metres by the whole path is over the limit: the next player does not take the tile
+_st30, _, _t30, _a30 = _walk30((3.4, 0.0), players=('1', '2'))
+_st30['Bo']['distance_m'] = _st30['Ana']['distance_m'] + 1.0
+check(sb._most_distance(_st30)[2].startswith('margin over the limit') and sb._most_distance({'Bo': _st30['Bo']})[2] is None, f'Bo has more metres, Ana the longer path: {_st30}')
+# a player with under 10 s at covered places has no numbers; the tile then says that the place is not covered
+_st30, _g30, _t30, _a30 = _walk30(15.0)
+check(_st30 == {} and _g30['Ana']['why'] == 'place not covered' and _a30['Most distance covered'].startswith('place not covered'), (_st30, _g30, _a30))
+check(sb._most_distance({'Bo': {'distance_m': 30.0, 'margin': 0.03}}, _g30)[2] == 'place not covered: Ana', 'nor does the next player take the tile then')
+# the sprint rule is as before: the part that is not covered gives no sprint, and it takes no sprint away
+_st30, _, _t30, _a30 = _walk30(2.0, fast=True)
+check(_st30['Ana']['peak_speed_ms'] < 3.0 and _st30['Ana']['peak_all_ms'] > 3.9 and _a30['Top court sprint'] == 'place not covered', f'the fast part is not covered: {_st30} {_a30}')
+_run30 = lambda out: {'Ana': {'distance_m': 40.0, 'active_time_s': 30.0, 'margin': 0.04, 'within_honesty_gate': True, 'peak_speed_ms': 5.0, 'zones_pct': {}, 'team': 0, **out}}
+_t30 = {r[1] for r in sb.build_proven_stats_card(_eng26, movement_stats=_run30({'left_out': 0.3}), match_doc=_md26)['rows']}
+check('Top court sprint' in _t30 and 'Most distance covered' not in _t30, f'30% left out: the sprint stays, the metres go: {_t30}')
+for _out, _shows in ((0.06, True), (0.061, False)):      # with the margin of 4%: the limit is 10% for both together
+    check((sb._most_distance(_run30({'left_out': _out}))[2] is None) == _shows, f'{_out} of the path and 0.04')
+check(sb._most_distance({'Ana': dict(_run30({'left_out': 0.3})['Ana'], court_accuracy='coarse')})[2] is None, 'a coarse court: as before')
+# no camera: the time is in no number, and the file says it
+_st30, _g30, _t30, _a30 = _walk30(0.0, no_cam_s=3.0)
+check(2.5 < _st30['Ana']['no_camera_s'] < 3.5 and 'left_out' not in _st30['Ana'], _st30)
+_st30, _g30, _t30, _a30 = _walk30(0.0, no_cam_s=15.0)
+check(_g30['Ana']['why'] == 'no camera at that time' and _a30['Most distance covered'] == _a30['Top court sprint'] == 'no camera at that time', (_g30, _a30))
+
+# 31. Why the fastest hit is not on the card: one short reason.
+def _why31(*a, **k):
+    no = []; _hit28(*a, refused=no, **k); return sb.tiles_absent(None, no, {}, {})['Fastest hit']
+check(_why31([]) == 'no 3D ball', _why31([]))
+check(_why31([_shot28('c1', 25.0, 112.0)], court={'accuracy': 'coarse'}) == 'court not exact', 'coarse')
+check(_why31([_shot28('c1', 33.0, 140.0)]) == 'no camera at that time', 'the phone was knocked')
+check(_why31([_shot28('c1', 25.0, 112.0)], p0=(5.0, 20.3, 1.5)) == 'place not covered', 'behind the far glass')
+check(_why31([dict(_shot28('c1', 25.0, 112.0), reproj_px=2.9), dict(_shot28('c1', 40.0, 80.0), reproj_px=2.9)], big=True) == 'margin over the limit', 'the error of the court is too large')
+check(_why31([_shot28('c1', 25.0, 112.0)], cam=dict(_c26, C=[5.0, 0.0, 1.95])).startswith('no 3D ball: '), 'solved with another camera')
+check(_why31([_shot28('c1', 33.0, 140.0), _shot28('c1', 25.0, 90.0)], p0=(5.0, 20.3, 1.5)) == 'no camera at that time', 'the reason of the fastest one')
+# the job's own files: score.json has the reason, and the card in points.json has no new field
+with tempfile.TemporaryDirectory() as td31:
+    _m31, _ = _folder27(td31, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+    json.dump(eng_ok, open(os.path.join(_m31, 'score-engine.json'), 'w'))
+    json.dump(_md26, open(os.path.join(_m31, 'match-1.json'), 'w'))
+    for _on, _says in ((True, 'no 3D ball'), (False, 'no card: the player turned the numbers off')):
+        _p31 = {'points': [{'id': 'c0', 'start_t': 1.0, 'serve_t': 2.0, 'dead_t': 12.0}]}
+        _s31 = sb.prepare_fastreel_score(_m31, {'matches': [{'score': '6-0', 'title_a': 'A', 'title_b': 'B'}]}, _p31, include_numbers=_on)['score']
+        check(_s31['tiles_absent']['Fastest hit'] == _says, _s31)
+        check(('card' in _p31) == _on and set(_p31.get('card') or {}) <= {'title', 'rows', 'animate', 'stagger', 'hold_after', 'foot'}, _p31)
+    os.remove(os.path.join(_m31, 'score-engine.json'))
+    check(sb.prepare_fastreel_score(_m31, {}, {'points': []})['score']['tiles_absent']['Fastest hit'].startswith('no card: the score'), 'no score: no card at all')
 
 print('ok', CHECKS, 'checks')

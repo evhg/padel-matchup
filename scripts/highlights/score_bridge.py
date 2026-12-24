@@ -631,7 +631,14 @@ def _floor_at(match_dir):
     return floor, coarse
 
 
-def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
+# Why a tile is not on the card: one short reason for each, in match/score.json ("tiles_absent"). A detail may follow after a colon.
+NO_3D_BALL, NOT_EXACT, NO_CAMERA = 'no 3D ball', 'court not exact', 'no camera at that time'
+NOT_COVERED, OVER_LIMIT = 'place not covered', 'margin over the limit'
+HIT, DISTANCE, SPRINT = 'Fastest hit', 'Most distance covered', 'Top court sprint'
+MIN_SPRINT_KMH, MIN_TILE_M = 14.0, 25.0
+
+
+def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0, dropped=None):
     """Compute per-player active-rally net-zone %, distance, and peak burst speed from court homography + `tracks/c*.json`.
 
     Strictly returns stats ONLY for players with >= `min_active_s` tracked rally time and `within_honesty_gate`
@@ -642,6 +649,11 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
     On an exact court the metres and the speeds come only from places that the court file covers (`_place_known`). A player whose feet are
     under the picture stands near the back glass: that is enough for the share of the time in each zone, and for nothing else.
+    `left_out` is the share of the player's path that the metres leave out: the time with a camera at places that are not covered, at the
+    player's mean speed at the covered places. The distance tile counts it as error, one for one (`_most_distance`). `no_camera_s`: the
+    time without a camera, which is in no number. `peak_all_ms`: the fastest at any place, only to say why there is no sprint.
+
+    dropped: a dict that gets {name: {'why', 'path_m'}} of each named player who is not in the answer.
     """
     import movement as mv
 
@@ -654,7 +666,8 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
     names_map = (match_doc or {}).get('names') or {}
     team_map = (match_doc or {}).get('team') or {}
-    by_player, seen, places = {}, {}, {}
+    by_player, seen, places, no_cam = {}, {}, {}, {}
+    dropped = {} if dropped is None else dropped
     known = _place_known(match_dir)
     for fn in sorted(os.listdir(tracks_dir)):
         if not fn.endswith('.json'):
@@ -678,6 +691,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
                 v = float(bx[3])
                 proj = floor_at(u, v, t0 + float(fr) / fps, os.path.splitext(fn)[0])
                 if proj is None:
+                    no_cam[str(pid)] = no_cam.get(str(pid), 0.0) + 1.0 / fps
                     continue
                 xm, ym = proj
                 if -1.0 <= xm <= mv.COURT_W_M + 1.0 and -1.0 <= ym <= mv.COURT_L_M + 1.0:
@@ -689,14 +703,28 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
                 places.setdefault(str(pid), []).extend((os.path.splitext(fn)[0], *p) for p in binned)
 
     out = {}
+    named = lambda pid: (lambda n: n if n and n.lower() not in PLACEHOLDER_LABELS else None)(str(names_map.get(pid) or '').strip())
+    for pid in no_cam:
+        if pid not in by_player and named(pid):
+            dropped[named(pid)] = {'why': NO_CAMERA, 'path_m': 0.0}
     for pid, rallies in by_player.items():
-        name = str(names_map.get(pid) or '').strip()
-        if not name or name.lower() in PLACEHOLDER_LABELS:
+        name = named(pid)
+        if not name:
             continue
         rmse_m = _court_rmse_m(match_dir, places=places[pid])
         st = mv.player_movement_stats(seen[pid], rmse_m=_finder_rmse_m(match_dir) if coarse else rmse_m)
-        st['zones_pct'] = mv.player_movement_stats(rallies)['zones_pct']
+        whole = mv.player_movement_stats(rallies)
+        st['zones_pct'] = whole['zones_pct']
+        out_s = whole['active_time_s'] - st['active_time_s']
+        if out_s > 0:       # the same mean speed at both kinds of place: the share of the path is the share of the time
+            st.update(left_out=round(out_s / whole['active_time_s'], 3), peak_all_ms=whole['peak_speed_ms'])
+        if no_cam.get(pid):
+            st['no_camera_s'] = round(no_cam[pid], 1)
         if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
+            enough = whole['active_time_s'] >= min_active_s
+            why = (OVER_LIMIT if not st.get('within_honesty_gate') else NOT_COVERED if enough
+                   else NO_CAMERA if no_cam.get(pid) else f'under {min_active_s:.0f} s of play on the clips')
+            dropped[name] = {'why': why, 'path_m': whole['distance_m'] if why == NOT_COVERED else 0.0}
             continue
         st['name'] = name
         st['team'] = int(team_map[pid]) if pid in team_map else None
@@ -708,9 +736,10 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
 
 def _exact_shot_share(doc, film_t, match_dir, sh):
-    """The part of a 3D shot's speed that the court alone may be wrong by (0.02: 2%), or None: the exact court cannot speak for this shot.
+    """-> (share, None): the part of a 3D shot's speed that the court alone may be wrong by (0.02: 2%), or (None, why): the exact court
+    cannot speak for this shot.
 
-    None when the court file has no camera at the shot's film time, when it states no error for the place where the ball started or
+    There is no share when the court file has no camera at the shot's film time, when it states no error for the place where the ball started or
     ended (outside the court, or not in the picture), or when the 3D ball of the clip was solved with another camera (an earlier court).
     """
     import math
@@ -721,27 +750,35 @@ def _exact_shot_share(doc, film_t, match_dir, sh):
         arc = next(a for a in b3.get('arcs') or [] if a['t0'] == sh['t0'] and a['t1'] == sh['t1'])
         ta, tb = film_t(clip, sh['t0']), film_t(clip, sh['t1'])
         if math.dist(court_file.camera_at(doc, ta, tb)['C'], b3['camera']['C']) > 0.001:
-            return None
+            return None, NO_3D_BALL + ': it was solved with the camera of another court'
         off = sum(math.hypot(*court_file.floor_error(doc, p[0], p[1], ta, tb)) for p in (arc['p0'], arc['p1'])) / 100.0
-        return off / math.dist(arc['p0'], arc['p1'])
-    except (court_file.CourtError, StopIteration, KeyError, TypeError, ZeroDivisionError):
-        return None
+        return off / math.dist(arc['p0'], arc['p1']), None
+    except court_file.NoCamera:
+        return None, NO_CAMERA
+    except court_file.CourtError:
+        return None, NOT_COVERED
+    except (StopIteration, KeyError, TypeError, ZeroDivisionError):
+        return None, NO_3D_BALL + ': its file does not have the flight'
 
 
-def _compute_hardest_shot(match_dir, match_doc=None):
+def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
     """The fastest shot of the 3D ball (`match/ball3d/`, ball_3d.py), or None. Pure.
 
     Only on an exact court (`court_file`), and only a shot whose film time and places that court covers (`_exact_shot_share`). A coarse
     court, a court drawn by hand and the store's court of a place give no speed.
     There is no speed from the 2D ball: a ball in the air is not on the floor, so its place on the floor plane is wrong with any camera. With
     the exact cameras of four films (1.7 to 2.2 m high) a drive of 100 km/h, 1 m over the floor, reads 184 to 234 km/h there.
+    refused: a list that gets (km/h, why) of each shot that does not count, or (0, why) when there is no shot to look at.
     """
     import court_file
     doc = _court_doc(match_dir)
+    refused = [] if refused is None else refused
     if doc is None or court_file.accuracy(doc) != court_file.EXACT:
+        refused.append((0.0, NOT_EXACT))
         return None
     b3_sum = _read_json(os.path.join(match_dir, 'ball3d', 'summary.json'))
-    if not (isinstance(b3_sum, dict) and b3_sum.get('ok')):
+    if not (isinstance(b3_sum, dict) and b3_sum.get('ok') and b3_sum.get('shots')):
+        refused.append((0.0, NO_3D_BALL))
         return None
     names, teams = (match_doc or {}).get('names') or {}, (match_doc or {}).get('team') or {}
     film_t = court_file.film_clock(match_dir)
@@ -753,13 +790,15 @@ def _compute_hardest_shot(match_dir, match_doc=None):
         rms = float(sh.get('reproj_px') if sh.get('reproj_px') is not None else 99.0)
         hid = sh.get('hitter')
         if not (45.0 <= kmh <= 170.0 and rms <= 3.0 and int(sh.get('n_obs') or 0) >= 10 and hid is not None):
+            refused.append((0.0, NO_3D_BALL + ': no flight that it measures well enough'))
             continue
         who = names.get(str(hid)) or names.get(hid)
         if not who or (best is not None and round(kmh, 1) <= best['kmh']):
             continue
-        share = _exact_shot_share(doc, film_t, match_dir, sh)
+        share, why = _exact_shot_share(doc, film_t, match_dir, sh)
         margin = None if share is None else round(max(0.02, rms / 45.0) + share, 4)
         if margin is None or margin > 0.10:
+            refused.append((kmh, why or OVER_LIMIT))
             continue
         team = teams.get(str(hid), teams.get(hid))
         best = {
@@ -866,6 +905,44 @@ def _resolve_server_player(srv_val, lookup):
     return None, None
 
 
+def _most_distance(movement_stats, dropped=None):
+    """-> (name, stats, why): the player who covered the most metres, and why that tile does not show (None: it shows).
+
+    Metres that leave out a part of the path are a lower bound. So `left_out` (`_compute_track_movement_stats`) counts as error, one for one,
+    with the margin of the metres, in the same limit. The most is by the whole path, with the part left out: when that player's
+    metres are over the limit there is no tile, and not the metres of the next player. dropped: players without metres of their own.
+    (None, None, why) when no player has enough metres. A coarse court has no such share: its tile is as before."""
+    import movement as mv
+    path = lambda st: float(st.get('distance_m') or 0.0) / max(0.01, 1.0 - float(st.get('left_out') or 0.0))
+    cands = [(path(st), name, st) for name, st in (movement_stats or {}).items() if path(st) >= MIN_TILE_M]
+    lost = max(((float(d.get('path_m') or 0.0), n, d['why']) for n, d in (dropped or {}).items()), default=(0.0, None, None))
+    if not cands:
+        why = next((w for w in (NOT_COVERED, NO_CAMERA, OVER_LIMIT) if any(d['why'] == w for d in (dropped or {}).values())), None)
+        return None, None, why or f'no player with {MIN_TILE_M:.0f} m'
+    most, name, st = max(cands, key=lambda c: c[0])
+    if lost[0] > most:
+        return None, None, f'{lost[2]}: {lost[1]}'
+    if float(st.get('distance_m') or 0.0) < MIN_TILE_M:
+        return None, None, f'{NOT_COVERED}: {name}'
+    out = float(st.get('left_out') or 0.0)
+    if out and st.get('court_accuracy') != 'coarse' and round(float(st.get('margin') or 0.0) + out, 3) > mv.MAX_MARGIN:
+        return name, st, f'{OVER_LIMIT}: {out:.0%} of the path of {name} is at places that the court file does not cover'
+    return name, st, None
+
+
+def tiles_absent(card, refused, movement_stats, dropped):
+    """-> {tile: one short reason} for the fastest hit, the distance and the sprint when they are not on the card. Pure.
+    refused: of `_compute_hardest_shot`; dropped: of `_compute_track_movement_stats`."""
+    on = {r[1] for r in (card or {}).get('rows') or []}
+    room = 'no room on the card' if card else 'no card: fewer than two tiles'
+    out = {HIT: max(refused, key=lambda x: x[0])[1] if refused else room, DISTANCE: _most_distance(movement_stats, dropped)[2] or room}
+    fast = lambda key: any(MIN_SPRINT_KMH <= float(st.get(key) or 0.0) * 3.6 for st in movement_stats.values())
+    gone = [d['why'] for d in dropped.values()]
+    out[SPRINT] = (room if fast('peak_speed_ms') else NOT_COVERED if fast('peak_all_ms') or NOT_COVERED in gone
+                   else next((w for w in (NO_CAMERA, OVER_LIMIT) if w in gone), None) or f'no sprint of {MIN_SPRINT_KMH:.0f} km/h')
+    return {k: v for k, v in out.items() if k not in on}
+
+
 def build_proven_stats_card(
     engine,
     score_doc=None,
@@ -877,6 +954,7 @@ def build_proven_stats_card(
     title='Player stats',
     stagger=0.55,
     hold_after=2.0,
+    movement_dropped=None,
 ):
     """Build an animated end-of-reel stats card containing ONLY relevant stats proven >90% accurate (margin <= 0.10).
 
@@ -957,28 +1035,24 @@ def build_proven_stats_card(
                 p_nm, p_tm = _resolve_server_player(hs_who, lookup)
                 who_disp = p_nm or hs_who
                 tm_disp = p_tm if p_tm in (0, 1) else hs_team
-                superlatives.append([f'{int(round(kmh))} km/h', 'Fastest hit', who_disp, tm_disp])
+                superlatives.append([f'{int(round(kmh))} km/h', HIT, who_disp, tm_disp])
 
     # 2. Movement best-of superlatives (margin <= 0.10): distance, sprint, net time, back-court time.
     if valid_mv:
-        dist_cands = [
-            (name, st, float(st.get('distance_m') or 0.0))
-            for name, st in valid_mv
-            if float(st.get('distance_m') or 0.0) >= 25.0
-        ]
-        if dist_cands:
-            dn, ds, dm = max(dist_cands, key=lambda x: x[2])
+        dn, ds, why_d = _most_distance(dict(valid_mv), movement_dropped)
+        if why_d is None:
+            dm = float(ds['distance_m'])
             val_d = f'{dm / 1000.0:.2f} km' if dm >= 1000.0 else f'{int(round(dm))}m'
-            superlatives.append([val_d, 'Most distance covered', dn, ds.get('team')])
+            superlatives.append([val_d, DISTANCE, dn, ds.get('team')])
 
         burst_cands = [
             (name, st, float(st.get('peak_speed_ms') or 0.0) * 3.6)
             for name, st in valid_mv
-            if 14.0 <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
+            if MIN_SPRINT_KMH <= float(st.get('peak_speed_ms') or 0.0) * 3.6 <= 32.0
         ]
         if burst_cands:
             fn, fs, fk = max(burst_cands, key=lambda x: x[2])
-            superlatives.append([f'{fk:.1f} km/h', 'Top court sprint', fn, fs.get('team')])
+            superlatives.append([f'{fk:.1f} km/h', SPRINT, fn, fs.get('team')])
 
         net_cands = [
             (name, st, float((st.get('zones_pct') or {}).get('net') or 0.0))
@@ -1081,7 +1155,7 @@ def build_proven_stats_card(
 
     if len(rows) < 2:
         return None
-    moves = ('Most distance covered', 'Top court sprint', 'Most time at net', 'Most time at back')
+    moves = (DISTANCE, SPRINT, 'Most time at net', 'Most time at back')
     unproven = any(r[1] in moves and movement_stats[r[2]].get('court_accuracy') == 'coarse' for r in rows[:6])
     return {
         'title': title,
@@ -1166,12 +1240,13 @@ def prepare_fastreel_score(
     film_plan = _read_json(os.path.join(match_dir, 'film-plan.json'), {})
     found = film_plan.get('rallies') if isinstance(film_plan, dict) else None
     engine = _read_json(os.path.join(match_dir, 'score-engine.json'))
+    no_card = {k: 'no card: the score of the match is not proven' for k in (HIT, DISTANCE, SPRINT)}
 
     if not engine:
         shown, why, need = honest.verdict(scores, found)
         stripped = honest.strip(pts) if not shown else []
         return {
-            'score': {'shown': shown, 'why': why, 'found': found, 'need': need, 'tier': 'none', 'stripped': stripped},
+            'score': {'shown': shown, 'why': why, 'found': found, 'need': need, 'tier': 'none', 'stripped': stripped, 'tiles_absent': no_card},
             'score_doc': None,
         }
 
@@ -1204,6 +1279,7 @@ def prepare_fastreel_score(
                 'sure_games': tier.get('sure_games'),
                 'points_shown': 0,
                 'stripped': stripped,
+                'tiles_absent': no_card,
             },
             'score_doc': None,
         }
@@ -1237,11 +1313,12 @@ def prepare_fastreel_score(
 
     # Attach honest animated stats card when player enabled numbers.
     proven_card = None
+    absent = {} if include_numbers else {k: 'no card: the player turned the numbers off' for k in no_card}
     if include_numbers and 'card' not in pts:
         if tier.get('games'):
             o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
-            # its fastest shot comes from movement.json, which names no film time and no place, so no court can speak for it
-            tiles = [t for t in (o2c or {}).get('reel_card') or [] if t.get('label') != 'Fastest shot']
+            # its fastest shot and its metres come from movement.json, which names no film time and no place, so no court can speak for them
+            tiles = [t for t in (o2c or {}).get('reel_card') or [] if t.get('label') not in ('Fastest shot', 'Distance run')]
             if tiles:
                 proven_card = {
                     'title': card_title,
@@ -1250,10 +1327,13 @@ def prepare_fastreel_score(
                     'stagger': 0.55,
                     'hold_after': 2.0,
                 }
+                o2c_why = ': the numbers of option2c name no film time and no place'
+                absent = {HIT: NO_3D_BALL + o2c_why, DISTANCE: NOT_COVERED + o2c_why, SPRINT: 'not measured by option2c'}
         if proven_card is None:
             match_doc = _read_json(os.path.join(match_dir, 'match-1.json')) or _read_json(os.path.join(match_dir, 'match.json'))
-            mv_stats = _compute_track_movement_stats(match_dir, match_doc=match_doc)
-            hs_stat = _compute_hardest_shot(match_dir, match_doc=match_doc)
+            refused, mv_dropped = [], {}
+            mv_stats = _compute_track_movement_stats(match_dir, match_doc=match_doc, dropped=mv_dropped)
+            hs_stat = _compute_hardest_shot(match_dir, match_doc=match_doc, refused=refused)
             req_players = matches[0].get('players') if matches and isinstance(matches[0], dict) else None
             proven_card = build_proven_stats_card(
                 engine=engine,
@@ -1264,7 +1344,9 @@ def prepare_fastreel_score(
                 match_doc=match_doc,
                 players=req_players,
                 title=card_title,
+                movement_dropped=mv_dropped,
             )
+            absent = tiles_absent(proven_card, [] if hs_stat else refused, mv_stats, mv_dropped)
         if proven_card is not None:
             pts['card'] = proven_card
 
@@ -1288,6 +1370,7 @@ def prepare_fastreel_score(
             'sure_games': tier.get('sure_games'),
             'points_shown': built['points_shown'],
             'stripped': stripped,
+            'tiles_absent': absent,
         },
         'score_doc': score_doc,
     }
