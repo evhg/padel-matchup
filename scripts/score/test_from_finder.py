@@ -104,27 +104,33 @@ def test_worst_miss_rate():
 
 
 def test_unseen():
-    p, r = run(finder(rally()[:3], unseen=[(101.2, 106.0)], after=0.9999, followed=0.2))
+    p, r = run(finder(rally()[:3], unseen=[(101.2, 106.0)], after=0.9999, followed=0.2), unseen='all')
     check(p['contacts'][-1]['kind'] == 'unseen' and abs(p['contacts'][-1]['duration'] - 4.8) < 1e-9, 'an unseen stretch at the end goes over')
     check(not r['sure'] and r['reason'] == 'unknown' and any('unseen gap' in m for m in r['missing']), f'and the call is open: {r["missing"]}')
     check(abs(p['followed_for'] - 0.2) < 1e-9, 'followed until it was lost')
     q, s = run(finder(rally()[:3], unseen=[(101.2, 106.0)], after=0.9999, followed=0.2), unseen='outside_links')
     check(q['contacts'][-1]['kind'] == 'unseen' and s['reason'] == 'unknown', 'also when only the gaps outside a link are told: this one is outside')
     gap = [(101.3, 101.5)]
-    p, r = run(finder(rally(), unseen=gap))
-    q, s = run(finder(rally(), unseen=gap), unseen='outside_links')
+    p, r = run(finder(rally(), unseen=gap), unseen='all')
+    q, s = run(finder(rally(), unseen=gap))
     check(not r['sure'] and s['sure'], 'a gap inside a stretch with its own link_p: told twice, or once')
     check([c['kind'] for c in q['contacts']] == ['racket', 'floor', 'racket', 'glass'], 'the gap is left out')
     cs = rally()
     del cs[3]['link_p']
     q, s = run(finder(cs, unseen=gap), unseen='outside_links')
     check(any(c['kind'] == 'unseen' for c in q['contacts']) and not s['sure'], 'no link_p, so the gap stays')
-    p, _ = run(finder(rally(), unseen=[(100.5, 100.7), (100.65, 100.8), (99.0, 99.9)]))
+    p, _ = run(finder(rally(), unseen=[(100.5, 100.7), (100.65, 100.8), (99.0, 99.9)]), unseen='all')
     g = [(round(c['t'], 3), round(c['t_end'], 3)) for c in p['contacts'] if c['kind'] == 'unseen']
     check(g == [(100.5, 100.6), (100.6, 100.8)], f'joined, cut at the contact inside, nothing before the serve: {g}')
     check(p['contacts'][2]['kind'] == 'floor', 'the first part comes before the contact')
-    p, _ = run(finder(rally(), unseen=[(101.9, 102.3)]))
+    p, _ = run(finder(rally(), unseen=[(101.9, 102.3)]), unseen='all')
     check(p['followed_for'] == 0.0, 'lost at the last contact: not followed')
+    one = [(101.3, 101.3 + 2 / 60)]                          # one missed frame at 60 frames a second
+    for mode in FF.UNSEEN_MODES:
+        p, r = run(finder(rally(), unseen=one), unseen=mode)
+        check(r['sure'] and all(c['kind'] != 'unseen' for c in p['contacts']), f'one missed frame is not a gap ({mode})')
+    p, r = run(finder(rally(), unseen=[(101.3, 101.3 + 3 / 60)]), unseen='all')
+    check(not r['sure'] and any(c['kind'] == 'unseen' for c in p['contacts']), 'two missed frames are one')
 
 
 def test_line():
@@ -212,6 +218,31 @@ def test_serve():
         check(False, 'a serve outside the file must raise')
     except ValueError:
         check(True, '')
+
+
+def test_not_a_serve():
+    """A ball in the hand is not a serve, and no hit of the rally either."""
+    flies, drops = {'v_out': [-5.0, 15.0, 2.0]}, {'v_out': [0.0, 0.5, -0.6]}
+    held = con(99.9, 'racket', 7.5, 1.9, 1.1)
+    for name, c, nxt in (('marked by the finder', dict(held, how='held'), []), ('no speed towards the net', dict(held, **drops), []),
+                         ('bounces on the half of the server', held, [con(99.95, 'floor', 7.5, 2.0, 0.033)])):
+        late = [dict(q, t=q['t'] + 0.15) for q in rally()]    # the true serve is farther from serve_t than the ball in the hand
+        late[0].update(flies)
+        p, r = run(finder([c] + nxt + late))
+        check(p['adapter']['serve'] == 1 + len(nxt) and p['adapter']['serve_refused'][0][0] == 0 and r['sure'], f'{name}: the next one is the serve: {p["adapter"]}')
+        p, r = run(finder([c] + nxt + late[1:]))
+        check(p['adapter']['serve'] is None and all(q.get('finder_i') != 0 for q in p['contacts']) and not r['sure'], f'{name}: no serve, and it is no hit')
+    p, _ = run(finder([dict(rally()[0], **flies)] + rally()[1:]))
+    check(p['adapter']['serve'] == 0 and p['adapter']['serve_refused'] == [], 'a serve that flies over the net')
+    net = [dict(rally()[0], v_out=[-3.0, 14.0, 1.9]), con(100.5, 'net', 5.0, 10.0, 0.5), con(100.8, 'floor', 5.0, 9.3, 0.033)]
+    check(run(finder(net))[0]['adapter']['serve'] == 0, 'a serve into the net is a serve')
+
+
+def test_passed_on():
+    cs = [dict(c, untouched_p=0.999) for c in rally()]
+    p, r = run(finder(cs), dict(META, t_stop=102.4, t_stop_s=0.1, eps=0.005))
+    check(all(c['untouched_p'] == 0.999 for c in p['contacts']) and (p['t_stop'], p['t_stop_s'], p['eps']) == (102.4, 0.1, 0.005) and r['sure'], 'passed on')
+    check('t_stop' in run(finder(rally()))[0]['adapter']['not_given'], 'and listed when it is not given')
 
 
 def test_picture():
