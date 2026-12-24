@@ -1009,6 +1009,12 @@ check(_g30['Ana']['why'] == 'no camera at that time' and set(_a30) == set(COURT_
 _st30, _, _t30, _a30 = _walk30(_gap30(1.5, v=0.12, v_off=0.7))
 check(1.0 - _st30['Ana']['active_time_s'] / 22.9 < 0.09 and _st30['Ana']['left_out'] > 0.2 and _D30 not in _t30 and _a30[_D30].startswith('margin over the limit'), f'walks and runs: {_st30} {_a30}')
 check(_a30[_S30] == 'place not covered' and _st30['Ana']['peak_speed_ms'] < 3.0 < _st30['Ana']['peak_all_ms'], f'the fast part is not covered: {_st30} {_a30}')
+# and the other way round: runs where the court covers and stands still where it does not
+_st30 = _walk30(lambda k: (_tri30(0.2 * min(k, 190)), 15.0 if k <= 190 else 16.0))[0]
+check(1.0 - _st30['Ana']['distance_m'] / _st30['Ana']['path_m'] < 0.05 and _st30['Ana']['left_out'] > 0.15, f'stands still: {_st30}')
+# another place after 0.2 s without a camera: no metres and no speed across that time
+_st30 = _walk30(lambda k: (3.0 if k < 101 else 5.0, 15.0), knock=(9.95, 10.15))[0]
+check(_st30['Ana']['distance_m'] < 0.5 and _st30['Ana']['peak_all_ms'] < 1.0 and 0.1 < _st30['Ana']['no_camera_s'] < 0.4, f'across a knock: {_st30}')
 # every third 0.25 s at a place that is not covered: the metres and the speeds do not go across it
 _hop30 = lambda k: (_tri30(0.3 * k), 18.0 if int((23.51 + k / 10.0) / 0.25) % 4 == 1 else 15.0)
 _st30, _g30, _t30, _a30 = _walk30(_hop30)
