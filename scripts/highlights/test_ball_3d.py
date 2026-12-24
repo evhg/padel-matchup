@@ -145,7 +145,7 @@ res_sh = b3.solve_clip_3d(cam_true, [fl_drv], bt0=2.0, bfps=60.0, track_frames=f
 check(len(res_sh['shots']) == 1 and res_sh['shots'][0]['hitter'] == 2, f'3D shot attribution: {res_sh["shots"]}')
 check(abs(res_sh['shots'][0]['speed_kmh'] - true_sp_drv) / true_sp_drv < 0.04, f'3D shot speed: {res_sh["shots"]}')
 
-# 12. Integration: score_bridge._compute_hardest_shot prefers verified ball3d/summary.json & local_finish sets REPLAY_TRAIL
+# 12. Integration: score_bridge._compute_hardest_shot takes ball3d/summary.json on an exact court & local_finish sets REPLAY_TRAIL
 import json, tempfile
 import score_bridge as sb
 import local_finish as lf
@@ -153,18 +153,20 @@ import local_finish as lf
 with tempfile.TemporaryDirectory() as td:
     b3dir = os.path.join(td, 'ball3d')
     os.makedirs(b3dir)
-    with open(os.path.join(b3dir, 'summary.json'), 'w') as fh:
-        json.dump({
-            'ok': True,
-            'shots': [
-                {'clip': 'c0', 'hitter': 1, 'speed_kmh': 96.4, 'reproj_px': 1.8, 'n_obs': 18, 'net_clear_m': 0.24},
-                {'clip': 'c1', 'hitter': 2, 'speed_kmh': 132.0, 'reproj_px': 4.2, 'n_obs': 14},  # rms > 3.0 rejected
-            ],
-        }, fh)
+    ball = [{'clip': 'c0', 't0': 3.0, 't1': 3.4, 'hitter': 1, 'speed_kmh': 96.4, 'reproj_px': 1.8, 'n_obs': 18, 'net_clear_m': 0.24},
+            {'clip': 'c1', 't0': 9.0, 't1': 9.4, 'hitter': 2, 'speed_kmh': 132.0, 'reproj_px': 4.2, 'n_obs': 14}]  # rms > 3.0 rejected
+    court = {'accuracy': 'exact', 'camera': cam_true.to_dict(), 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]],
+             'pieces': [{'t0': 0.0, 't1': 60.0, 'err_floor': [[[2.0, 2.0]] * 2] * 2}]}
+    for name, doc in (('ball3d/summary.json', {'ok': True, 'shots': ball}), ('court.json', court),
+                      ('ball3d/c0.json', {'camera': cam_true.to_dict(), 'arcs': [{'t0': 3.0, 't1': 3.4, 'p0': [5.0, 4.0, 1.0], 'p1': [5.0, 14.0, 0.8]}]})):
+        with open(os.path.join(td, name), 'w') as fh:
+            json.dump(doc, fh)
     mt_doc = {'names': {'1': 'PlayerOne', '2': 'PlayerTwo'}, 'team': {'1': 0, '2': 1}}
     hs = sb._compute_hardest_shot(td, match_doc=mt_doc)
     check(hs is not None and hs['source'] == 'ball3d' and hs['kmh'] == 96.4 and hs['who'] == 'PlayerOne' and hs['within_honesty_gate'],
           f'score_bridge ball3d hardest shot: {hs}')
+    os.remove(os.path.join(td, 'court.json'))
+    check(sb._compute_hardest_shot(td, match_doc=mt_doc) is None, 'no speed without an exact court')
 
 env_v9 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=True)
 env_v8 = lf.build_layout_env('/tmp/w', tall=True, replay_trail=False)

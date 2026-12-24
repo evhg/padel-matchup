@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'stretches': stretches}, open(os.path.join(match_dir, 'stretches.json'), 'w'))
     json.dump({'rallies': 26}, open(os.path.join(match_dir, 'film-plan.json'), 'w'))
     json.dump(eng_ok, open(os.path.join(match_dir, 'score-engine.json'), 'w'))
-    json.dump({'reel_card': [{'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
+    json.dump({'reel_card': [{'value': '112 km/h', 'label': 'Fastest shot', 'who': 'Ana', 'team': 0}, {'value': '6', 'label': 'Games in a row', 'who': 'Aces', 'team': 0}]},
               open(os.path.join(match_dir, 'option2c-final.json'), 'w'))
 
     pts_doc = {
@@ -179,6 +179,7 @@ with tempfile.TemporaryDirectory() as td:
     check(pts_doc.get('score_box') is True and pts_doc.get('score_names') == ['Aces', 'Lobs'], pts_doc)
     check(pts_doc['points'][0]['won'] == 0 and pts_doc['points'][1]['won'] == 0, pts_doc['points'])
     check('card' in pts_doc and pts_doc['card']['rows'][0][0] == '6', pts_doc.get('card'))
+    check(len(pts_doc['card']['rows']) == 1, f'a speed with no film time and no place is not on the card: {pts_doc["card"]}')
     check(prep['score_doc']['pairs'] == ['Aces', 'Lobs'], prep['score_doc']['pairs'])
 
     # Without score-engine.json, falls back cleanly to legacy honest.verdict -> no_winners and strips claims.
@@ -835,7 +836,7 @@ with tempfile.TemporaryDirectory() as td26:
     check(_rough == {'Ana': dict(_old['Ana'], court_accuracy='coarse', within_honesty_gate=False, margin=_rough['Ana']['margin'])}
           and _rough['Ana']['margin'] > 0.10, f'the same numbers, with the margin of the coarse court: {_rough}')
     check(sb._compute_hardest_shot(td26, _md26) is None, 'a coarse court gives no speed')
-    # ... not from the 3D ball of an earlier run either; the same summary beside a court that is not coarse still counts
+    # ... not from the 3D ball of an earlier run either, and not beside a court drawn by hand: only an exact court gives a speed (28.)
     os.makedirs(os.path.join(td26, 'ball3d'))
     _w26('ball3d/summary.json', {'ok': True, 'shots': [{'speed_kmh': 112.0, 'reproj_px': 1.2, 'n_obs': 15, 'hitter': '1', 'clip': 'c0'}]})
     check(sb._compute_hardest_shot(td26, _md26) is None, 'an old ball3d/summary.json beside a coarse court gives no speed')
@@ -843,7 +844,8 @@ with tempfile.TemporaryDirectory() as td26:
     _w26('court-find.json', {'checks': {'rms': 2.0}})
     check(sb._court_rmse_m(td26) == 0.80, sb._court_rmse_m(td26))
     _w26('court.json', {'camera': _c26, 'confidence': 0.7})
-    check(sb._court_rmse_m(td26) == 0.09 and sb._compute_hardest_shot(td26, _md26)['kmh'] == 112.0, 'a court that is not coarse is as before')
+    check(sb._court_rmse_m(td26) == 0.09, 'the error of a court that is not coarse is as before')
+    check(sb._compute_hardest_shot(td26, _md26) is None, 'a court that does not say it is exact gives no speed')
     # the card keeps the movement tiles of a coarse court and then claims no accuracy
     _eng26 = {'points': [{'serve_t': 100.0 + 30 * k, 'dead_t': 110.0 + 30 * k, 'won': 0} for k in range(3)]}
     _tiles = lambda st: sb.build_proven_stats_card(_eng26, movement_stats=st, match_doc=_md26)
@@ -900,30 +902,70 @@ for _name, _drift, _use in (('usable late in the film', [_blk26(705.0, 4430.0, _
               and abs(_st2['Ana']['margin'] - _st['Ana']['margin'] - (0.15 - 0.06) / 5) < 0.0011, f'the same numbers, the margin of the stated error: {_st} {_st2}')
         os.remove(os.path.join(td27, 'film.json'))
         check(sb._compute_track_movement_stats(_m27, _md26) == {}, 'clip time whose film time is not known is not read as film time')
+# 28. The fastest hit: only from the 3D ball, on an exact court, for a film time and for places which that court covers.
+_shot28 = lambda clip, t, kmh: {'clip': clip, 't0': t, 't1': t + 0.4, 'speed_kmh': kmh, 'reproj_px': 0.9, 'n_obs': 15, 'hitter': '1'}
+def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True):
+    """The fastest hit of a reel folder with those 3D shots, each from p0 to 8 m nearer. The phone was knocked at 2858 to 2862 s of the film."""
+    with tempfile.TemporaryDirectory() as td:
+        drift = [_blk26(0.0, 2858.0, [0.0, 0.0, 0.0], 0), _blk26(2862.0, 4430.0, _turn27, 1)]
+        mdir, _ = _folder27(td, drift, [0.0, 4430.0])
+        doc = json.load(open(os.path.join(mdir, 'court.json')))
+        row = lambda e: [e, e, e]
+        doc.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 3.0, 10.0, 20.0]],        # cm; the camera does not see the floor before Y 3 m
+                   pieces=[{'t0': b['t0'], 't1': b['t1'], 'err_floor': [row(None), row([3.0, 4.0]), row([3.0, 4.0]), row([9.0, 12.0])]} for b in drift])
+        json.dump({**doc, **(court or {})}, open(os.path.join(mdir, 'court.json'), 'w'))
+        if not film: os.remove(os.path.join(td, 'film.json'))
+        os.makedirs(os.path.join(mdir, 'ball3d'))
+        json.dump({'ok': True, 'shots': shots}, open(os.path.join(mdir, 'ball3d', 'summary.json'), 'w'))
+        for c in {s['clip'] for s in shots}:
+            json.dump({'camera': cam or _c26, 'arcs': [{'t0': s['t0'], 't1': s['t1'], 'p0': list(p0), 'p1': [p0[0], p0[1] - 8.0, 1.0]} for s in shots if s['clip'] == c]},
+                      open(os.path.join(mdir, 'ball3d', c + '.json'), 'w'))
+        return sb._compute_hardest_shot(mdir, _md26)
+# c1 counts from 23.457 s in the clean file and from 2850.28 s in the film: 25 s is 2851.8 s, 33 s is 2859.8 s (the knock), 40 s is 2866.8 s
+_h28 = _hit28([_shot28('c1', 25.0, 112.0)])
+check(_h28 and _h28['kmh'] == 112.0 and _h28['who'] == 'Ana' and _h28['clip'] == 'c1' and 0.03 < _h28['margin'] < 0.05, f'an exact court that covers the hit: {_h28}')
+_rows28 = sb.build_proven_stats_card(_eng26, hardest_shot=_h28, match_doc=_md26)['rows']
+check(['112 km/h', 'Fastest hit', 'Ana', 0] in [list(r) for r in _rows28], f'the tile: {_rows28}')
+check(_hit28([_shot28('c1', 33.0, 140.0)]) is None, 'no speed at a film time without a camera')
+check(_hit28([_shot28('c1', 30.9, 140.0)]) is None, 'nor when the phone is knocked during the flight')
+check(_hit28([_shot28('c1', 33.0, 140.0), _shot28('c1', 25.0, 90.0), _shot28('c1', 40.0, 101.0)])['kmh'] == 101.0, 'the fastest of the hits that have a camera')
+check(_hit28([_shot28('c1', 25.0, 112.0)], p0=(5.0, 10.0, 1.0)) is None, 'the ball ends where the camera does not see the floor')
+check(_hit28([_shot28('c1', 25.0, 112.0)], p0=(5.0, 20.3, 1.5)) is None, 'a ball that starts behind the far glass is not a hit')
+check(_hit28([_shot28('c1', 25.0, 112.0)], cam=dict(_c26, C=[5.0, 0.0, 1.95])) is None, 'a 3D ball solved with the camera of an earlier court')
+check(_hit28([_shot28('c1', 25.0, 112.0)], film=False) is None, 'clip time without a place in the film')
+check(_hit28([_shot28('c1', 25.0, 112.0)], court={'accuracy': 'coarse'}) is None and _hit28([_shot28('c1', 25.0, 112.0)], court={'accuracy': None}) is None, 'a court that is not exact')
+check(_hit28([_shot28('c1', 25.0, 112.0)], court={'err_floor_at': None}) is None, 'an exact file that states no error on the floor')
+
+# 28b. Never from the 2D ball: a ball in the air is not on the floor, so its speed on the floor plane is wrong with any camera.
 try:
-    import numpy as _np27
+    import numpy as _np28
 except ImportError:
-    _np27 = None
-if _np27 is not None:
-    with tempfile.TemporaryDirectory() as td27:     # the fastest hit of the 2D ball: the same clock
-        _m27, _cam27 = _folder27(td27, [_blk26(705.0, 4430.0, _turn27, 0)], [705.0, 4430.0])
-        _seen27 = []
-        _real27 = _cf26.camera_at
-        _cf26.camera_at = lambda doc, t=None, t1=None: _seen27.append(t) or _real27(doc, t, t1)
-        try:
-            os.makedirs(os.path.join(_m27, 'ball'))
-            _fl27 = [{'pts': [[60 + k, 900.0 - 5 * k, 700.0 - 8 * k, 5, 50] for k in range(12)], 'body': 0.0}]
-            _np27.savez_compressed(os.path.join(_m27, 'ball', 'c1.npz'), t0=23.457, fps=59.94, flights=json.dumps(_fl27))
-            sb._compute_hardest_shot(_m27, _md26)
-        finally:
-            _cf26.camera_at = _real27
-        check(_seen27 and all(2850.0 < t < 2853.0 for t in _seen27), f'the ball of c1 asks for the camera of its film time: {_seen27}')
+    _np28 = None
+if _np28 is not None:
+    with tempfile.TemporaryDirectory() as td28:
+        _m28, _cam28 = _folder27(td28, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+        json.dump({'H_img_to_court': _H26}, open(os.path.join(_m28, 'court-H.json'), 'w'))
+        os.makedirs(os.path.join(_m28, 'ball'))
+        _uv28 = [_cam28.project((5.0, 15.5 - 0.46 * k, 0.0)) for k in range(10)]
+        _np28.savez_compressed(os.path.join(_m28, 'ball', 'c1.npz'), t0=23.51, fps=59.94, flights=json.dumps([{'pts': [[k, u, v, 5, 50] for k, (u, v) in enumerate(_uv28)], 'body': 0.0}]))
+        json.dump({'t0': 23.51, 'fps': 30.0, 'players': {'1': {'f': list(range(30)), 'box': [[_uv28[0][0] - 30, _uv28[0][1] - 80, _uv28[0][0] + 30, _uv28[0][1] + 60]] * 30}}},
+                  open(os.path.join(_m28, 'tracks', 'c1.json'), 'w'))
+        check(sb._compute_hardest_shot(_m28, _md26) is None, f'no speed from the floor plane: {sb._compute_hardest_shot(_m28, _md26)}')
+
+# 29. A player at a place that the exact court does not cover: no metres and no sprint from it; the zone (near the back glass) still counts.
+with tempfile.TemporaryDirectory() as td29:
+    _m29, _cam29 = _folder27(td29, [_blk26(0.0, 4430.0, _turn27, 0)], [0.0, 4430.0])
+    _doc29 = json.load(open(os.path.join(_m29, 'court.json')))
+    _seen29 = [[[3.0, 4.0]] * 3] * 3
+    _doc29.update(err_floor_at=[[0.0, 5.0, 10.0], [0.0, 15.9, 16.0, 20.0]], pieces=[{'t0': 0.0, 't1': 4430.0, 'err_floor': [*_seen29, [None] * 3]}])
+    json.dump(_doc29, open(os.path.join(_m29, 'court.json'), 'w'))
+    _at29 = lambda k: (3.0 + 0.1 * abs((k + 40) % 80 - 40), 15.0) if k < 150 else (1.0 + 0.6 * abs((k - 138) % 24 - 12), 18.0)      # 1 m/s at Y 15; then 6 m/s at Y 18, not covered
+    _box29 = lambda q: [q[0] - 20, q[1] - 150, q[0] + 20, q[1]]
+    json.dump({'t0': 23.51, 'fps': 10.0, 'players': {'1': {'f': list(range(230)), 'box': [_box29(_cam29.project((*_at29(k), 0.0))) for k in range(230)]}}},
+              open(os.path.join(_m29, 'tracks', 'c1.json'), 'w'))
+    _st29 = sb._compute_track_movement_stats(_m29, _md26)['Ana']
+    check(_st29['peak_speed_ms'] < 1.5 and _st29['active_time_s'] < 15.5, f'no sprint from a place that is not covered: {_st29}')
+    check(_st29['zones_pct']['back'] > 25.0, f'the zone still counts: {_st29}')
 
 
 print('ok', CHECKS, 'checks')
-
-
-
-
-
-

@@ -492,6 +492,24 @@ def _court_rmse_m(match_dir, default_rmse_m=0.18, places=None):
     return clamp(float(doc.get('accuracy_px') or court_file.COARSE_PX) / 2.0 * 0.045)
 
 
+def _place_known(match_dir):
+    """-> f(clip, t, x, y): whether the court file states its error for that place (as `_floor_at` gives it) at that clip time: the camera
+    sees the floor there and all around it. True everywhere for a file without that table (coarse, older, drawn by hand)."""
+    import court_file
+    doc = _court_doc(match_dir)
+    if doc is None or not doc.get('err_floor_at'):
+        return lambda clip, t, x, y: True
+    flip, film_t = _load_court_homography(match_dir)[1] == 'court.json', court_file.film_clock(match_dir)
+
+    def known(clip, t, x, y):
+        try:
+            court_file.floor_error(doc, x, 20.0 - y if flip else y, film_t(clip, t))
+        except court_file.CourtError:
+            return False
+        return True
+    return known
+
+
 def _finder_rmse_m(match_dir, default_rmse_m=0.18):
     """Estimate court-floor homography RMSE (metres) from `court-find.json` pixel RMS when available.
 
@@ -621,6 +639,9 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
     On a coarse court the same players stay (chosen with the finder's own line error, as before), but each says
     `court_accuracy: coarse`, with the margin of the court's stated error and `within_honesty_gate` False.
+
+    On an exact court the metres and the speeds come only from places that the court file covers (`_place_known`). A player whose feet are
+    under the picture stands near the back glass: that is enough for the share of the time in each zone, and for nothing else.
     """
     import movement as mv
 
@@ -633,7 +654,8 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
 
     names_map = (match_doc or {}).get('names') or {}
     team_map = (match_doc or {}).get('team') or {}
-    by_player, places = {}, {}
+    by_player, seen, places = {}, {}, {}
+    known = _place_known(match_dir)
     for fn in sorted(os.listdir(tracks_dir)):
         if not fn.endswith('.json'):
             continue
@@ -663,6 +685,7 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
             binned = _bin_track_samples(rally_pts, bin_s=0.25)
             if len(binned) >= 4:
                 by_player.setdefault(str(pid), []).append(binned)
+                seen.setdefault(str(pid), []).append([p for p in binned if known(os.path.splitext(fn)[0], *p)])
                 places.setdefault(str(pid), []).extend((os.path.splitext(fn)[0], *p) for p in binned)
 
     out = {}
@@ -671,7 +694,8 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
         if not name or name.lower() in PLACEHOLDER_LABELS:
             continue
         rmse_m = _court_rmse_m(match_dir, places=places[pid])
-        st = mv.player_movement_stats(rallies, rmse_m=_finder_rmse_m(match_dir) if coarse else rmse_m)
+        st = mv.player_movement_stats(seen[pid], rmse_m=_finder_rmse_m(match_dir) if coarse else rmse_m)
+        st['zones_pct'] = mv.player_movement_stats(rallies)['zones_pct']
         if not st.get('within_honesty_gate') or float(st.get('active_time_s') or 0.0) < float(min_active_s):
             continue
         st['name'] = name
@@ -683,191 +707,74 @@ def _compute_track_movement_stats(match_dir, match_doc=None, min_active_s=10.0):
     return out
 
 
-def _compute_hardest_shot(match_dir, match_doc=None):
-    """Estimate the fastest verified individual near-side flat shot from 60 fps `ball/c*.npz` + court homography + `tracks/c*.json`.
+def _exact_shot_share(doc, film_t, match_dir, sh):
+    """The part of a 3D shot's speed that the court alone may be wrong by (0.02: 2%), or None: the exact court cannot speak for this shot.
 
-    Strict <= 10% honesty gate (`movement.estimate_shot_speed_kmh`):
-      - Measures ONLY low-to-mid near-side drives/serves moving forward toward the net (`y_m` decreasing from
-        near half `>= 11.5 m`), avoiding high overhead smashes whose 3D height exaggerates 2D floor projection.
-      - Requires `>= 4` consecutive ball points in `[0.06, 0.25] s`, ground distance `>= 2.2 m`, near-linear
-        straight path (`linearity >= 0.97`), and `margin <= 0.10` with realistic `45..180 km/h`.
-      - Attributes to the exact near player whose bounding box is within `170 px` at launch (`>= 1.5x` closer
-        than any teammate). Returns `None` if no shot passes the strict 10% gate (never guesses). Pure.
+    None when the court file has no camera at the shot's film time, when it states no error for the place where the ball started or
+    ended (outside the court, or not in the picture), or when the 3D ball of the clip was solved with another camera (an earlier court).
     """
     import math
     import court_file
-    doc = _court_doc(match_dir)
-    if doc is not None and court_file.accuracy(doc) == court_file.COARSE:
-        return None   # a speed needs the exact court; a ball3d/summary.json beside a coarse one is of an earlier run
-    # v9: Prefer true 3D gravity+drag court-wide verified shot speeds from match/ball3d/summary.json
-    # (accurate across the whole court including overhead smashes and far drives, not limited to near-side flat shots).
-    b3_sum = _read_json(os.path.join(match_dir, 'ball3d', 'summary.json'))
-    if isinstance(b3_sum, dict) and b3_sum.get('ok') and b3_sum.get('shots'):
-        names_map_3d = (match_doc or {}).get('names') or {}
-        team_map_3d = (match_doc or {}).get('team') or {}
-        best_3d = None
-        for sh in b3_sum['shots']:
-            if not isinstance(sh, dict):
-                continue
-            kmh = float(sh.get('speed_kmh') or 0.0)
-            rms = float(sh.get('reproj_px') if sh.get('reproj_px') is not None else 99.0)
-            nobs = int(sh.get('n_obs') or 0)
-            hid = sh.get('hitter')
-            if not (45.0 <= kmh <= 170.0 and rms <= 3.0 and nobs >= 10 and hid is not None):
-                continue
-            who_3d = names_map_3d.get(str(hid)) or names_map_3d.get(hid)
-            if not who_3d:
-                continue
-            tm_3d = team_map_3d.get(str(hid))
-            if tm_3d is None:
-                tm_3d = team_map_3d.get(hid)
-            cand_3d = {
-                'kmh': round(kmh, 1),
-                'margin': round(min(0.095, max(0.02, rms / 45.0)), 4),
-                'within_honesty_gate': True,
-                'who': str(who_3d),
-                'team': int(tm_3d) if tm_3d in (0, 1) else None,
-                'clip': sh.get('clip'),
-                'source': 'ball3d',
-                'reproj_px': rms,
-                'n_obs': nobs,
-                'net_clear_m': sh.get('net_clear_m'),
-            }
-            if best_3d is None or cand_3d['kmh'] > best_3d['kmh']:
-                best_3d = cand_3d
-        if best_3d is not None:
-            return best_3d
-
-    import movement as mv
+    clip = str(sh.get('clip'))
+    b3 = _read_json(os.path.join(match_dir, 'ball3d', f'{clip}.json')) or {}
     try:
-        import numpy as np
-    except ImportError:
+        arc = next(a for a in b3.get('arcs') or [] if a['t0'] == sh['t0'] and a['t1'] == sh['t1'])
+        ta, tb = film_t(clip, sh['t0']), film_t(clip, sh['t1'])
+        if math.dist(court_file.camera_at(doc, ta, tb)['C'], b3['camera']['C']) > 0.001:
+            return None
+        off = sum(math.hypot(*court_file.floor_error(doc, p[0], p[1], ta, tb)) for p in (arc['p0'], arc['p1'])) / 100.0
+        return off / math.dist(arc['p0'], arc['p1'])
+    except (court_file.CourtError, StopIteration, KeyError, TypeError, ZeroDivisionError):
         return None
 
-    floor_at, _ = _floor_at(match_dir)
-    if floor_at is None:
-        return None
-    ball_dir = os.path.join(match_dir, 'ball')
-    tracks_dir = os.path.join(match_dir, 'tracks')
-    if not os.path.isdir(ball_dir) or not os.path.isdir(tracks_dir):
-        return None
 
-    names_map = (match_doc or {}).get('names') or {}
-    team_map = (match_doc or {}).get('team') or {}
+def _compute_hardest_shot(match_dir, match_doc=None):
+    """The fastest shot of the 3D ball (`match/ball3d/`, ball_3d.py), or None. Pure.
+
+    Only on an exact court (`court_file`), and only a shot whose film time and places that court covers (`_exact_shot_share`). A coarse
+    court, a court drawn by hand and the store's court of a place give no speed.
+    There is no speed from the 2D ball: a ball in the air is not on the floor, so its place on the floor plane is wrong with any camera. With
+    the exact cameras of four films (1.7 to 2.2 m high) a drive of 100 km/h, 1 m over the floor, reads 184 to 234 km/h there.
+    """
+    import court_file
+    doc = _court_doc(match_dir)
+    if doc is None or court_file.accuracy(doc) != court_file.EXACT:
+        return None
+    b3_sum = _read_json(os.path.join(match_dir, 'ball3d', 'summary.json'))
+    if not (isinstance(b3_sum, dict) and b3_sum.get('ok')):
+        return None
+    names, teams = (match_doc or {}).get('names') or {}, (match_doc or {}).get('team') or {}
+    film_t = court_file.film_clock(match_dir)
     best = None
-
-    for fn in sorted(os.listdir(ball_dir)):
-        if not fn.endswith('.npz'):
+    for sh in b3_sum.get('shots') or []:
+        if not isinstance(sh, dict):
             continue
-        stem = os.path.splitext(fn)[0]
-        tr = _read_json(os.path.join(tracks_dir, f'{stem}.json'))
-        if not isinstance(tr, dict):
+        kmh = float(sh.get('speed_kmh') or 0.0)
+        rms = float(sh.get('reproj_px') if sh.get('reproj_px') is not None else 99.0)
+        hid = sh.get('hitter')
+        if not (45.0 <= kmh <= 170.0 and rms <= 3.0 and int(sh.get('n_obs') or 0) >= 10 and hid is not None):
             continue
-        tfps = float(tr.get('fps') or 30.0)
-        try:
-            d = np.load(os.path.join(ball_dir, fn), allow_pickle=True)
-            fl = d['flights']
-            fl = fl.item() if fl.ndim == 0 else list(fl)
-            if isinstance(fl, str):
-                fl = json.loads(fl)
-            bfps = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else 60.0
-            bt0 = float(d['t0']) if 't0' in d else 0.0
-        except Exception:
+        who = names.get(str(hid)) or names.get(hid)
+        if not who or (best is not None and round(kmh, 1) <= best['kmh']):
             continue
-
-        # Index player boxes by track frame for fast launch-player attribution.
-        p_boxes = {}
-        for pid, pdata in (tr.get('players') or {}).items():
-            name = str(names_map.get(str(pid)) or '').strip()
-            if not name or name.lower() in PLACEHOLDER_LABELS:
-                continue
-            fs = pdata.get('f') or []
-            bxs = pdata.get('box') or []
-            if len(fs) == len(bxs) and fs:
-                p_boxes[str(pid)] = (name, int(team_map[str(pid)]) if str(pid) in team_map else None, fs, bxs)
-        if not p_boxes:
+        share = _exact_shot_share(doc, film_t, match_dir, sh)
+        margin = None if share is None else round(max(0.02, rms / 45.0) + share, 4)
+        if margin is None or margin > 0.10:
             continue
-
-        for f in fl or []:
-            if not isinstance(f, dict):
-                continue
-            pts = f.get('pts') or []
-            if len(pts) < 4:
-                continue
-            # Use the clean initial launch window (first 4..10 frames <= 0.25 s) before drag or wall bounce.
-            win = []
-            fr0 = float(pts[0][0])
-            for p in pts[:12]:
-                if len(p) < 3:
-                    continue
-                dt = (float(p[0]) - fr0) / bfps
-                if dt > 0.25:
-                    break
-                u, v = float(p[1]), float(p[2])
-                if v < 480.0:   # skip high aerial lobs / smashes where floor-plane parallax inflates speed
-                    break
-                try:
-                    proj = floor_at(u, v, bt0 + float(p[0]) / bfps, stem)
-                except ValueError:
-                    break
-                if proj is None:
-                    break
-                xm, ym = proj
-                if not (-0.5 <= xm <= mv.COURT_W_M + 0.5 and 0.5 <= ym <= mv.COURT_L_M + 0.5):
-                    break
-                win.append((dt, xm, ym, u, v, float(p[0])))
-            if len(win) < 4:
-                continue
-            # Must launch from near half (y_m >= 11.5) and travel forward toward the net (dy <= -1.8 m).
-            if win[0][2] < 11.5 or (win[-1][2] - win[0][2]) > -1.8:
-                continue
-            # Straight-line check: ratio of chord length to polyline length >= 0.97 (no bounce or sharp curve).
-            chord = math.hypot(win[-1][1] - win[0][1], win[-1][2] - win[0][2])
-            poly = sum(math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(win, win[1:]))
-            if chord < 2.2 or poly <= 0.0 or (chord / poly) < 0.97:
-                continue
-            # The court's error where this ball flew. Include conservative floor-projection height tolerance (+0.08 m) in spatial
-            # error so margin <= 0.10 stays honest.
-            pos_err_m = max(0.16, _court_rmse_m(match_dir, places=[(stem, bt0 + p[5] / bfps, p[1], p[2]) for p in win]) + 0.08)
-            est = mv.estimate_shot_speed_kmh([(t, xm, ym) for t, xm, ym, _, _, _ in win], fps=bfps, pos_err_m=pos_err_m)
-            if not est.get('ok'):
-                continue
-            kmh = float(est['kmh'])
-            if not (45.0 <= kmh <= 180.0):
-                continue
-
-            # Attribute to the nearest near-side player at launch frame.
-            u0, v0, fr_launch = win[0][3], win[0][4], win[0][5]
-            t_fr = fr_launch * (tfps / bfps)
-            dists = []
-            for pid, (nm, tm, fs, bxs) in p_boxes.items():
-                best_i = min(range(len(fs)), key=lambda i: abs(float(fs[i]) - t_fr))
-                if abs(float(fs[best_i]) - t_fr) > 3.0:
-                    continue
-                bx = bxs[best_i]
-                if len(bx) < 4:
-                    continue
-                cx = 0.5 * (float(bx[0]) + float(bx[2]))
-                cy = 0.5 * (float(bx[1]) + float(bx[3]))
-                dists.append((math.hypot(u0 - cx, v0 - cy), nm, tm))
-            if not dists:
-                continue
-            dists.sort(key=lambda x: x[0])
-            if dists[0][0] > 170.0:
-                continue
-            if len(dists) >= 2 and dists[1][0] < dists[0][0] * 1.4:
-                continue
-            cand = {
-                'kmh': round(kmh, 1),
-                'margin': est['margin'],
-                'within_honesty_gate': True,
-                'who': dists[0][1],
-                'team': dists[0][2],
-            }
-            if best is None or cand['kmh'] > best['kmh']:
-                best = cand
+        team = teams.get(str(hid), teams.get(hid))
+        best = {
+            'kmh': round(kmh, 1),
+            'margin': margin,
+            'within_honesty_gate': True,
+            'who': str(who),
+            'team': int(team) if team in (0, 1) else None,
+            'clip': sh.get('clip'),
+            'source': 'ball3d',
+            'reproj_px': rms,
+            'n_obs': int(sh['n_obs']),
+            'net_clear_m': sh.get('net_clear_m'),
+        }
     return best
-
 
 
 def _resolve_player_roster(pair_names, match_doc=None, players=None):
@@ -1333,7 +1240,8 @@ def prepare_fastreel_score(
     if include_numbers and 'card' not in pts:
         if tier.get('games'):
             o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
-            tiles = (o2c or {}).get('reel_card') or []
+            # its fastest shot comes from movement.json, which names no film time and no place, so no court can speak for it
+            tiles = [t for t in (o2c or {}).get('reel_card') or [] if t.get('label') != 'Fastest shot']
             if tiles:
                 proven_card = {
                     'title': card_title,
