@@ -37,8 +37,11 @@ How to read it:
              is outside that check. It is at most .5 when the ball's colour is a guess, and at most .73 when the test
              "does it move with a hand" could not be made.
   link_p     of a contact: the chance that no contact hides between the one before and this one. THIS is the number for "was a
-             contact missed?": every gap in the places is priced in it. It rests on trials with a guess in them: 3 % of racket
-             contacts only graze the ball (1 % would give .999 at the top, 10 % .993). None: not known, 'link_why' has the reason.
+             contact missed?": every gap in the places is priced in it. It rests on trials with guesses in them. The one that
+             counts most: 3 % of racket contacts only graze the ball (1 % would give .999 at the top, 10 % .993). The others:
+             how the fence gives the ball back, how well the court camera and the walls are known when the court file does not
+             say it, the cap of .98 where no trial was, and how often a racket, a glass or the net is hit (from the
+             development film alone). None: not known, 'link_why' has the reason.
   unseen     the times without a measured place, for display and diagnosis. Do not count them against link_p once more. A single
              frame that is bridged between sure places is not listed.
   gain, dv, dv_err, dv_sigma   of a contact: how much worse one single flight fits (chi-square), the change of speed (m/s), its
