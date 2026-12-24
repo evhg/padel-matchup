@@ -1,6 +1,6 @@
 """How good must the evidence be for a right GAME score (sets and games) from the film alone? No final score is given.
 
-usage: simulate_games.py run <out.json> [before] [n=300] [workers=2] [seconds=540] [decoder=<decode.py>] [set=sweep|safety|all] [only=<name part>] [params=<JSON for decode>]
+usage: simulate_games.py run <out.json> [before] [n=300] [workers=2] [seconds=540] [decoder=<decode.py>] [set=sweep|safety|all] [only=<name part;name part>] [params=<JSON for decode>]
        simulate_games.py table <out.json> [<after.json>]        (prints Markdown; with two files: before and after)
 
 `before`: for the decoder of 23 December (it has no `near_team`, so it gets `near`, and it is told the habit in two more cells).
@@ -26,14 +26,14 @@ import simulate as S
 SEED = 20261224
 SURE = 0.99
 BASE = dict(world='club', win=0.8, win_on='all', overconf=1.0, server=('player', 0.85), server_says=None, side=0.9, side_on=0.5,
-            near=0.9, near_says=None, near_run=0, changed=None, miss=0.03, false=0.03, skip=0.15, late=0.01, pause=True, P={})
+            near=0.9, near_says=None, near_run=0, changed=None, win_lean=0.0, miss=0.03, false=0.03, skip=0.15, late=0.01, pause=True, order=0.0, P={})
 
 
 # ---------------------------------------------------------------- matches
-def play_friends(rng, mode, skip, late):
+def play_friends(rng, mode, skip, late, order=0.0):
     """2 to 5 sets, whoever wins them; half of the films stop somewhere in the last set."""
     n_sets = int(rng.choice([2, 3, 4, 5], p=[0.35, 0.35, 0.2, 0.1]))
-    m = S.Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)), n_sets=n_sets)
+    m = S.Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)), n_sets=n_sets, order_break=order)
     ps = rng.uniform(0.55, 0.65); d = rng.uniform(-0.12, 0.12); pts = []
     while not m.over:
         bf = m.before(); p_a = (ps if bf['steam'] == 0 else 1 - ps) + d
@@ -45,7 +45,7 @@ def play_friends(rng, mode, skip, late):
     return pts
 
 
-def play_club(rng, mode, skip, late):
+def play_club(rng, mode, skip, late, order=0.0):
     pts, _ = S.play(rng, mode, end_skip=skip, end_late=late)
     if rng.random() < 0.2: pts = pts[:max(8, int(len(pts) * rng.uniform(0.3, 1.0)))]
     return pts
@@ -60,7 +60,7 @@ def lean(c, k):
 def observe(rng, truth, C, near_key):
     """-> (detected points, label of each: (real or not, the index of its true point; for a false one the next real one))."""
     obs, lab = [], []; prev_end = 0.0; last_near = None; run = 0
-    U = rng.random((len(truth), 2, 16)); Z = rng.standard_normal((len(truth), 2))
+    lean_to = int(rng.integers(2)); U = rng.random((len(truth), 2, 16)); Z = rng.standard_normal((len(truth), 2))
     dur = 8.0 * np.exp(0.5 * Z[:, 1]); long_ = dur >= np.quantile(dur, 0.9)
 
     def read(o, u, server, side, near_a, winner, is_long):
@@ -85,7 +85,9 @@ def observe(rng, truth, C, near_key):
         q = C['win']
         if q and (C['win_on'] == 'all' or (C['win_on'] == 'half' and u[6] < 0.5) or (C['win_on'] == 'long' and is_long)):
             c = q + (2 * u[7] - 1) * 0.9 * min(q - 0.5, 1 - q); r = lean(c, C['overconf'])
-            says_a = (winner == 0) == (u[8] < c); o['win'] = r if says_a else 1 - r
+            says_a = (winner == 0) == (u[8] < c)
+            if u[15] < C['win_lean']: says_a = lean_to == 0          # a reader that favours one team, and does not know it
+            o['win'] = r if says_a else 1 - r
 
     for j, tp in enumerate(truth):
         med, sg = S.PAUSE_SIM[tp['event']]; pz = med * math.exp(sg * Z[j, 0]) if j else 5.0
@@ -144,7 +146,7 @@ def game_winners(keys, seq, mode):
 def run_match(a):
     k, C, path, near_key = a
     D = decoder(path); mode = ('golden', 'adv')[k % 2]
-    truth = (play_friends if C['world'] == 'friends' else play_club)(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'])
+    truth = (play_friends if C['world'] == 'friends' else play_club)(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'], C['order'])
     obs, lab, long_ = observe(np.random.default_rng([SEED, k, 1]), truth, C, near_key)
     if not obs: return None
     t0 = time.time(); res = D.decode(obs, None, None, C['P'] or None); dt = time.time() - t0
@@ -177,7 +179,7 @@ def run_match(a):
         first = {}; end = {}
         for i, (real, j) in enumerate(lab):
             if real: first.setdefault(truth[j]['state'][:3], i); end[truth[j]['state'][:3]] = i
-        m['glist'] = [(g['p_winner'], g['winner'] is not None and tw.get(tuple(g['key'])) == 'AB'.index(g['winner']), g['p_borders'],
+        m['glist'] = [(g['p_winner'], g['winner'] is not None and tw.get(tuple(g['key'])) == 'AB'.index(g['winner']), g['p_borders'] or 0.0,
                        first.get(tuple(g['key'])) == g['first'] and end.get(tuple(g['key'])) == g['last']) for g in res['games'] if g['winner']]
     return m
 
@@ -233,9 +235,13 @@ def safety_cells():
                 (tag, f'{tag}, server says 0.99 and is right 0.85', dict(b, server=('player', 0.85), server_says=0.99)),
                 (tag, f'{tag}, end says 0.99 and is wrong in runs of 10 (10%)', dict(b, near=0.9, near_says=0.99, near_run=10)),
                 (tag, f'{tag}, changes after 5% of the even games', dict(b, late=0.05)),
+                (tag, f'{tag}, servers out of turn after 5% of the games', dict(b, order=0.05)),
+                (tag, f'{tag}, winner reader names one team on 30% of the points', dict(b, win_lean=0.3)),
                 (tag, f'{tag}, club matches, all three', dict(b, world='club', overconf=2.0, miss=0.08, false=0.08, skip=0.4))]
     s = dict(PROFILES[1][2], **F)
-    out += [('likely soon', 'likely soon, over-confident, missed and false 8%', dict(s, overconf=2.0, miss=0.08, false=0.08))]
+    out += [('likely soon', 'likely soon, over-confident, missed and false 8%', dict(s, overconf=2.0, miss=0.08, false=0.08)),
+            ('like 18 November', 'winner right 0.59 and says 0.81, server 0.95, side 0.95, skip 40%, servers out of turn',
+             dict(F, win=0.59, overconf=4.0, server=('player', 0.95), side=0.95, side_on=0.9, near=0.95, miss=0.03, false=0.03, skip=0.4, order=0.05))]
     return [('safety: ' + a, 'safety: ' + n, ch) for a, n, ch in out]
 
 
@@ -264,7 +270,7 @@ def run(out, n=300, workers=2, seconds=540, dec=None, which='sweep', only=None, 
     done = json.load(open(out)) if os.path.exists(out) else {}
     todo = cells(before) if which != 'safety' else safety_cells()
     if which == 'all': todo += safety_cells()
-    todo = [c for c in todo if (not only or only in c[1] or only in c[0]) and c[1] not in done]
+    todo = [c for c in todo if (not only or any(x in c[1] or x in c[0] for x in only.split(';'))) and c[1] not in done]
     t0 = time.time(); last = 0.0
     with Pool(workers) as pool:
         for g, name, ch in todo:

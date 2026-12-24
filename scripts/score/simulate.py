@@ -24,8 +24,9 @@ SEED = 20261220
 class Match:
     """The score and the serve of a match under the rules, independent of decode.py's tables."""
 
-    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7, n_sets=None):
+    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7, n_sets=None, order_break=0.0):
         self.mode, self.tb_to, self.n_sets = mode, tb_to, n_sets     # n_sets: play just so many sets, whoever wins them
+        self.order_break = order_break                     # the chance, after each game, that a team serves out of turn from now on
         self.si = 0; self.ga = self.gb = 0; self.a = self.b = 0; self.tb = False
         self.cfg = (t, pa, pb); self.near = near            # near: the team at the near end now
         self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False
@@ -65,6 +66,7 @@ class Match:
         if won == 0: self.ga += 1
         else: self.gb += 1
         g = self.ga + self.gb
+        if flips(self.order_break): t, pa, pb = self.cfg; self.cfg = (t, pa ^ 1, pb) if rng.random() < 0.5 else (t, pa, pb ^ 1)
         if (self.ga, self.gb) == (6, 6):
             if flips(end_late): self.near ^= 1
             self.tb = True; self.event = 'new_game'; return won

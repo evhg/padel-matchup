@@ -66,6 +66,8 @@ DEFAULTS = dict(
     p_end_skip=(0.02, 0.15, 0.4),  # the habit of the match: the chance that players skip a change of ends that is due. More
                       # than one value: each is tried, and the evidence weighs them. One number: that habit is a fact
     p_end_late=0.02,  # the chance that they change where no change is due (never more than p_end_skip)
+    p_order=None,     # the chance, at the end of each game, that a team turns the order of its two servers (they serve out of
+                      # turn). None: 0 with a typed score, 0.02 from the film alone, where one such game moved a whole set
     call_err=0.05,    # the chance that a heard score call is wrong
     call_vocab=18,    # the number of different calls a wrong call spreads over
     max_missing=2,    # at most this many missing real points before one detected point
@@ -73,8 +75,9 @@ DEFAULTS = dict(
     tb_to=7,          # the points of a tie-break at 6-6
     max_sets=None,    # None: 5 from the film alone; 3 in the free reading beside a typed score of 2 or 3 finished sets
     temper=1.0,       # the winner evidence is used as logit(p) * temper (1.0: as it comes)
-    calibrate=False,  # True: temper is 1, 0.6 or 0.35 by the evidence of the match itself (typed score: the best one; film
-                      # alone: all three, weighed)
+    calibrate=None,   # True: the trust in the winner evidence (temper) comes from the match itself. With a typed score the
+                      # best of 1, 0.6 and 0.35; from the film alone 1, 0.6, 0.35 and 0.15, each weighed by its evidence.
+                      # None: True from the film alone, False with a typed score
     anchor_right=0.99,  # the prior chance that the typed final score is right
     film_full=None,   # the prior chance that the film stops at the end of the match (else at any point). None: 0.8, and from
                       # the film alone 0.5 that it stops at the end of a set, as nothing says which set is the last
@@ -82,6 +85,7 @@ DEFAULTS = dict(
     gate_point=0.99,  # a point is marked sure from this p_right
     gate_games_point=0.99,  # the game score of a point is marked sure (games_sure) from this p_games
     gate_games_share=0.99,  # the gate of the game score passes when the mean p_games reaches this
+    game_borders=True,  # False: p_borders of the games is left out (about a quarter faster)
     prune=1e-12,      # states with less weight than this (after each step the weights sum to 1) are dropped
     # pause before a point: lognormal (median seconds, sigma of the log) for each kind of gap
     pause_in_game=(20.0, 0.35), pause_new_game=(35.0, 0.35), pause_ends=(80.0, 0.35), pause_set=(150.0, 0.4),
@@ -239,7 +243,7 @@ class Space:
                 won = game_over(na, nb, mode) if kind == 'g' else tb_over(na, nb, P['tb_to'])
                 if won is None:
                     nxt = game_canon(na, nb, mode) if kind == 'g' else tb_canon(na, nb)
-                    em = 4 if kind == 't' and (na + nb) % 6 == 0 else -1
+                    em = 6 if kind == 't' and (na + nb) % 6 == 0 else -1
                     src.append(i); wl.append(w); dst.append(index[(si, ga, gb, kind) + nxt]); fac.append(1.0); mix.append(em)
                     continue
                 nga, ngb = ga + (won == 0), gb + (won == 1)
@@ -293,12 +297,13 @@ class Space:
         # Split edges into fast primary arrays (w=0, w=1, non-set-end) and the few set-end edges (mix in 0..3)
         self.d0 = np.full(S, -1, np.int32); self.d1 = np.full(S, -1, np.int32)
         self.has0 = np.zeros(S, bool); self.has1 = np.zeros(S, bool)
-        self.kind0 = np.full(S, -1); self.kind1 = np.full(S, -1)      # 4: a change of ends is due, 5: a game ends and none is due
+        self.kind0 = np.full(S, -1); self.kind1 = np.full(S, -1)      # 4: a game ends and a change of ends is due, 5: and
+                                                                    # none is due; 6: a change is due inside a tie-break
         self.pwe0 = np.zeros((S, nc)); self.pwe1 = np.zeros((S, nc))
         ssrc, sw, sdst, spwe, smix = [], [], [], [], []
         for j in range(len(src)):
             s, w, d, m = src[j], wl[j], dst[j], mix[j]
-            if m in (-1, 4, 5):
+            if m in (-1, 4, 5, 6):
                 if w == 0:
                     self.d0[s] = d; self.has0[s] = True; self.kind0[s] = m; self.pwe0[s] = self.PWE[j]
                 else:
@@ -316,7 +321,8 @@ class Space:
         for j, s in enumerate(ssrc): self.set_by_src.setdefault(int(s), []).append(j)
         self.all_non_over = np.arange(S - 1, dtype=np.int32)
         self.ar = np.arange(nc, dtype=np.int32)
-        self.flip = (base ^ 8) + (np.arange(nc) - base)
+        self.flip = (base ^ 8) + (np.arange(nc) - base)        # the same configuration with the ends turned
+        self.swap = [(base ^ b) + (np.arange(nc) - base) for b in (2, 4)]      # and with the servers of A, of B turned
         ends = [j for j in range(len(src)) if states[src[j]][:3] != (states[dst[j]][:3] if dst[j] != self.OVER else None)
                 or (states[src[j]][3] != states[dst[j]][3])]
         self.g_edges = np.array(ends, int)                     # the edges that end a game
@@ -325,24 +331,25 @@ class Space:
         elif self.open and not final: stops = [index[(si, 0, 0, 'g', 0, 0)] for si in range(1, n_sets)] + [self.OVER]
         else: stops = [self.OVER]
         self.stops = np.array(stops)
-        self.set_habit(P['p_end_skip'], P['p_end_late'])
+        self.set_habit(P['p_end_skip'], P['p_end_late'], P['p_order'])
 
     def fill(self, P):
         """The parameters that depend on the kind of match, and one habit (the first) where more than one is given."""
         P = dict(P)
         if P['max_sets'] is None: P['max_sets'] = 5 if self.open else 3
         if P['film_full'] is None: P['film_full'] = 0.5 if self.open and not self.final else 0.8
+        if P['p_order'] is None: P['p_order'] = 0.02 if self.open and not self.final else 0.0
         if isinstance(P['p_end_skip'], (tuple, list)): P['p_end_skip'] = P['p_end_skip'][0]
         return P
 
-    def set_habit(self, skip, late):
-        """The chance that a change of ends is skipped, and the chance of one that is not due."""
-        late = min(skip, late)
-        M = mix_matrices(self.P['pcont'], skip, late)
+    def set_habit(self, skip, late, order=0.0):
+        """The chance that a change of ends is skipped, the chance of one that is not due, and that of a turn of the servers."""
+        late = min(skip, late); self.order = order
+        M = mix_matrices(self.P['pcont'], skip, late, order)
         self.M = np.stack([np.kron(np.eye(2), m) for m in M]) if self.track else M
-        pk = np.array([0.0, 0.0, 0.0, 0.0, skip, late, 0.0])   # by the kind of edge; -1 (the last place): no game ends
+        pk = np.array([0.0, 0.0, 0.0, 0.0, skip, late, skip, 0.0])   # by the kind of edge; -1 (the last place): no game ends
         self.flp0, self.flp1 = pk[self.kind0], pk[self.kind1]
-        self.flip0, self.flip1 = self.flp0 > 0, self.flp1 > 0
+        self.flip0, self.flip1 = (self.flp0 > 0) | (order > 0) & (self.kind0 > 0), (self.flp1 > 0) | (order > 0) & (self.kind1 > 0)
 
     # ------------------------------------------------------------ the near team at the last detected point (track)
     def settle(self, v, rows):
@@ -371,6 +378,30 @@ class Space:
         for s in act[self.has_set[act]]: sel.extend(self.set_by_src[int(s)])
         return np.array(sel, np.int32)
 
+    def turn(self, v, kind, p, best=False):
+        """The end of a game (or 6 points of a tie-break): what the players do about the ends and the servers: three turns
+        that do not depend on each other (as matrix 4 to 6 of mix_matrices). Each is symmetric, so weights and values move in
+        the same way. best: the best move and not the sum."""
+        p = p[:, None]
+        v = np.maximum((1.0 - p) * v, p * v[:, self.flip]) if best else (1.0 - p) * v + p * v[:, self.flip]
+        if self.order > 0:
+            o = np.where(kind == 6, 0.0, self.order)[:, None]
+            for f in self.swap: v = np.maximum((1.0 - o) * v, o * v[:, f]) if best else (1.0 - o) * v + o * v[:, f]
+        return v
+
+    def rows_at(self, *lists):
+        """The rows of the lists, each one time, in order."""
+        m = np.zeros(self.S, bool)
+        for x in lists: m[x] = True
+        return np.flatnonzero(m)
+
+    def reach(self, rows):
+        """The rows that a point leads to from `rows`."""
+        x, y = self.d0[rows], self.d1[rows]; lists = [x[x >= 0], y[y >= 0]]
+        sel = self._set_sel(rows, rows)
+        if sel is not None: lists.append(self.set_dst[sel])
+        return self.rows_at(*lists)
+
     def push(self, v, evw=None, rows=None):
         """Weight before a point -> weight after it (each winner by the prior and the evidence evw)."""
         act = self._act(rows)
@@ -384,7 +415,7 @@ class Space:
                 val = v[a0] * (self.pwe0[a0] * ew0)
                 fl = self.flip0[a0]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp0[a0[fl]][:, None]; val[fl] = (1.0 - pes) * vf + pes * vf[:, self.flip]
+                    val[fl] = self.turn(val[fl], self.kind0[a0[fl]], self.flp0[a0[fl]])
                 dsts.append(self.d0[a0]); vals_l.append(val)
         if ew1 != 0.0:
             a1 = act[self.has1[act]]
@@ -392,7 +423,7 @@ class Space:
                 val = v[a1] * (self.pwe1[a1] * ew1)
                 fl = self.flip1[a1]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp1[a1[fl]][:, None]; val[fl] = (1.0 - pes) * vf + pes * vf[:, self.flip]
+                    val[fl] = self.turn(val[fl], self.kind1[a1[fl]], self.flp1[a1[fl]])
                 dsts.append(self.d1[a1]); vals_l.append(val)
         sel = self._set_sel(act, rows)
         if sel is not None:
@@ -422,7 +453,7 @@ class Space:
                 val = u[self.d0[a0]]
                 fl = self.flip0[a0]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp0[a0[fl]][:, None]; val[fl] = (1.0 - pes) * vf + pes * vf[:, self.flip]
+                    val[fl] = self.turn(val[fl], self.kind0[a0[fl]], self.flp0[a0[fl]])
                 out[a0] = val * (self.pwe0[a0] * ew0)
         if ew1 != 0.0:
             a1 = act[self.has1[act]]
@@ -430,7 +461,7 @@ class Space:
                 val = u[self.d1[a1]]
                 fl = self.flip1[a1]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp1[a1[fl]][:, None]; val[fl] = (1.0 - pes) * vf + pes * vf[:, self.flip]
+                    val[fl] = self.turn(val[fl], self.kind1[a1[fl]], self.flp1[a1[fl]])
                 out[a1] += val * (self.pwe1[a1] * ew1)
         sel = self._set_sel(act, rows)
         if sel is not None:
@@ -456,7 +487,7 @@ class Space:
                 val = u[self.d0[a0]]
                 fl = self.flip0[a0]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp0[a0[fl]][:, None]; val[fl] = np.maximum((1.0 - pes) * vf, pes * vf[:, self.flip])
+                    val[fl] = self.turn(val[fl], self.kind0[a0[fl]], self.flp0[a0[fl]], best=True)
                 out[a0] = val * (self.pwe0[a0] * ew0)
         if ew1 != 0.0:
             a1 = act[self.has1[act]]
@@ -464,7 +495,7 @@ class Space:
                 val = u[self.d1[a1]]
                 fl = self.flip1[a1]
                 if fl.any():
-                    vf = val[fl]; pes = self.flp1[a1[fl]][:, None]; val[fl] = np.maximum((1.0 - pes) * vf, pes * vf[:, self.flip])
+                    val[fl] = self.turn(val[fl], self.kind1[a1[fl]], self.flp1[a1[fl]], best=True)
                 v1 = val * (self.pwe1[a1] * ew1)
                 out[a1] = np.maximum(out[a1], v1)
         sel = self._set_sel(act, rows)
@@ -539,12 +570,11 @@ class Space:
             supps = [act0]; levels = []
             for lev in range(K):
                 if lev and store: levels.append((cr, wgt * cur[cr]))
-                cur = self.push(cur, rows=cr)
-                cr = np.flatnonzero(cur.any(axis=1))
+                cur, cr = self.push(cur, rows=cr), self.reach(cr)
                 wgt *= pm
                 if len(cr): pre1[cr] += wgt * cur[cr]
                 supps.append(cr)
-            all_act = supps[0] if K == 0 else np.unique(np.concatenate(supps))
+            all_act = supps[0] if K == 0 else self.rows_at(*supps)
             if store:
                 # store sliced active rows only so memory is ~15x smaller and posteriors needs no re-slicing
                 alphas.append([a[all_act].copy(), pre1[all_act].copy(), supps, all_act, levels, 0.0])
@@ -630,7 +660,7 @@ class Space:
                 cur = push2(cur, cr); cr = np.flatnonzero(cur.any(axis=1)); wgt *= pm
                 if len(cr): pre1[cr] += wgt * cur[cr]
                 supps.append(cr)
-            all_act = supps[0] if K == 0 else np.unique(np.concatenate(supps))
+            all_act = supps[0] if K == 0 else self.rows_at(*supps)
             r = np.zeros((self.S, 2))
             if len(all_act): r[all_act] = a[all_act] + pre1[all_act]
             new = (1 - pf) * push2(r, all_act)
@@ -671,7 +701,7 @@ class Space:
                     best[all_act] = np.maximum(pe[all_act, None] * hr, hf)
                     m[all_act] = np.maximum(gap * hr, hf)
                 for k in range(K):
-                    rk = supps[0] if K - k == 1 else np.unique(np.concatenate(supps[:K - k]))
+                    rk = supps[0] if K - k == 1 else self.rows_at(*supps[:K - k])
                     m = pm * self.pullmax(m, rows=rk)
                     if len(rk): best[rk] = np.maximum(best[rk], m[rk])
                 act0 = supps[0]
@@ -778,7 +808,7 @@ class Space:
             m[all_act] = gap * hr_s + hf_s
             after = [m]                                    # the value after a missed point, with 0, 1, ... more of them
             for k in range(K):
-                rk = supps[0] if K - k == 1 else np.unique(np.concatenate(supps[:K - k]))
+                rk = supps[0] if K - k == 1 else self.rows_at(*supps[:K - k])
                 m = pm * self.pull(m, rows=rk)
                 if len(rk): bn[rk] += m[rk]
                 after.append(m)
@@ -801,7 +831,7 @@ class Space:
         j = self.g_edges[loc[self.e_src[self.g_edges]] >= 0]
         if not len(j): return
         x = u[self.e_dst[j]].copy(); mix = self.e_mix[j]
-        for k in range(6):
+        for k in range(7):
             ms = np.flatnonzero(mix == k)
             if len(ms): x[ms] = x[ms] @ self.M[k].T
         w = self.e_w[j]
@@ -822,9 +852,9 @@ class Space:
             if not len(act): return 0.0
             pre = np.zeros_like(c); cur, cr, w = c, act, 1.0; supp = [act]
             for _ in range(K):
-                cur = self.push(cur, rows=cr); cr = np.flatnonzero(cur.any(axis=1)); w *= pm
+                cur, cr = self.push(cur, rows=cr), self.reach(cr); w *= pm
                 pre[cr] += w * cur[cr]; supp.append(cr)
-            al = np.unique(np.concatenate(supp)); here = self.gid[al] == gid
+            al = self.rows_at(*supp); here = self.gid[al] == gid
             x = (c[al] * pe[al, None] + pre[al] * gap) * e[al]
             if i in (first, last): x[~here] = 0.0
             elif i < first or i > last: x[here] = 0.0
@@ -896,12 +926,13 @@ def pause_density(x, m, P):
     return (1 - P['pause_broad']) * core + P['pause_broad'] * broad
 
 
-def mix_matrices(pcont, skip=0.0, late=None):
-    """The configuration of the next set from the configuration of the last one (0..3: odd games, odd changes), plus 4 and 5
-    for the end of a game inside a set, or 6 points of a tie-break (e0 flips when the players do not do what is due). A
-    change is due after an odd number of games (skipped with chance `skip`), and else not (taken with chance `late`)."""
+def mix_matrices(pcont, skip=0.0, late=None, order=0.0):
+    """The configuration of the next set from the configuration of the last one (0..3: odd games, odd changes), plus 4 to 6
+    inside a set (e0 flips when the players do not do what is due): the end of a game when a change of ends is due (after an
+    odd number of games; skipped with chance `skip`), when none is due (taken with chance `late`), and 6 points of a
+    tie-break (due). At the end of a game each team also turns the order of its two servers with chance `order`."""
     late = skip if late is None else late
-    M = np.zeros((6, NC, NC))
+    M = np.zeros((7, NC, NC))
     for gpar in (0, 1):
         for fpar in (0, 1):
             k = gpar * 2 + fpar; flip = skip if gpar else late
@@ -911,10 +942,11 @@ def mix_matrices(pcont, skip=0.0, late=None):
                     if pe == 0.0: continue
                     pt = pcont if CT[c2] == (CT[c] ^ gpar) else 1 - pcont
                     M[k, c, c2] = pt * pe * 0.25
-    for k, flip in ((4, skip), (5, late)):
+    for k, flip, o in ((4, skip, order), (5, late, order), (6, skip, 0.0)):
         for c in range(NC):
-            M[k, c, c] = 1 - flip
-            if flip > 0: M[k, c, c ^ 8] = flip
+            for x in range(8):                              # x: bit 0 turns the servers of A, bit 1 those of B, bit 2 the ends
+                pr = (flip if x & 4 else 1 - flip) * (o if x & 1 else 1 - o) * (o if x & 2 else 1 - o)
+                if pr > 0: M[k, c, c ^ (x << 1)] = pr
     return M
 
 
@@ -931,7 +963,7 @@ def get_space(mode, final, P, open_=None, track=False):
         if len(_SPACES) > 1200: _SPACES.clear()
         base = _SPACES[key] = Space(mode, final, P, open_, track)
         base.by_habit = {}
-    P = base.fill(P); habit = (P['p_end_skip'], P['p_end_late'])
+    P = base.fill(P); habit = (P['p_end_skip'], P['p_end_late'], P['p_order'])
     if habit not in base.by_habit:                       # the same states and edges, with another habit
         sp = base.by_habit[habit] = copy.copy(base); sp.set_habit(*habit)
     sp = base.by_habit[habit]
@@ -973,26 +1005,38 @@ def shares(x):
 
 
 def read(obs, final, modes, tempers, P, open_, track):
-    """The forward pass for each rule at 40-40, each trust in the winner evidence and each habit. -> list of dicts."""
-    habits = P['p_end_skip'] if isinstance(P['p_end_skip'], (tuple, list)) else (P['p_end_skip'],); runs = []
-    for m in modes:
-        liks = None
-        for t in tempers:
-            for h in habits:
-                sp = get_space(m, final, dict(P, temper=t, p_end_skip=h), open_, track)
-                if liks is None: liks = [sp.lik(o) for o in obs]
-                lk = [x[:5] + (winner_weights(o, t),) for x, o in zip(liks, obs)]
-                lz, alphas, end = sp.forward(obs, liks=lk)
-                runs.append(dict(mode=m, temper=t, habit=h, sp=sp, liks=lk, lz=lz, alphas=alphas, end=end))
-    return runs
+    """The forward pass for each rule at 40-40, each trust in the winner evidence and each habit. -> (list of dicts, the log
+    of the evidence of every combination). With many combinations it changes one thing at a time from a middle one, adds the
+    differences up, and leaves out what then has less than 0.3% of the weight (its evidence stays that estimate)."""
+    habits = tuple(P['p_end_skip']) if isinstance(P['p_end_skip'], (tuple, list)) else (P['p_end_skip'],)
+    liks, runs = {}, {}
+
+    def lz(m, t, h):
+        if (m, t, h) not in runs:
+            sp = get_space(m, final, dict(P, temper=t, p_end_skip=h), open_, track)
+            if m not in liks: liks[m] = [sp.lik(o) for o in obs]
+            lk = [x[:5] + (winner_weights(o, t),) for x, o in zip(liks[m], obs)]
+            z, alphas, end = sp.forward(obs, liks=lk)
+            runs[(m, t, h)] = dict(mode=m, temper=t, habit=h, sp=sp, liks=lk, lz=z, alphas=alphas, end=end)
+        return runs[(m, t, h)]['lz']
+    every = [(m, t, h) for m in modes for t in tempers for h in habits]; est = {}
+    if len(every) > 4 and len(habits) > 1:
+        t0, h0 = tempers[0], habits[len(habits) // 2]
+        m1 = max(modes, key=lambda m: lz(m, t0, h0)); t1 = max(tempers, key=lambda t: lz(m1, t, h0))
+        if math.isfinite(lz(m1, t1, h0)):
+            for m, t, h in every: est[(m, t, h)] = lz(m, t0, h0) + lz(m1, t, h0) - lz(m1, t0, h0) + lz(m1, t1, h) - lz(m1, t1, h0)
+            w = dict(zip(every, shares([est[k] for k in every])))
+            est.update({k: lz(*k) for k in every if w[k] > 0.003 or k in runs})
+    if not est: est = {k: lz(*k) for k in every}
+    return [runs[k] for k in every if k in runs], est
 
 
-def confidence(obs, runs, steps_t, games):
+def confidence(obs, runs, steps_t, games, borders=True):
     """What the runs (weighed by their evidence) say about the labels of the sequence and of its games.
     -> (N x 5 as Space.posteriors, the chance that all labels are right, for each game (p_winner, p_borders))."""
-    N = len(obs); w = shares([r['lz'] for r in runs]); w[w < 1e-3] = 0.0; w = w / w.sum()
+    N = len(obs); w = shares([r['lz'] for r in runs]); w[w < 1e-3] = 0.0; w = w / w.sum(); heavy = w >= min(0.05, w.max())
     conf, mp, gp = np.zeros((N, 5)), 0.0, np.zeros((len(games), 2))
-    for r, wt in zip(runs, w):
+    for k, (r, wt) in enumerate(zip(runs, w)):
         if wt == 0.0 or not math.isfinite(r['lz']) or len(r['alphas']) != N: continue
         sp, steps, d = r['sp'], r['sp'].rows_of(steps_t), {}
         conf += wt * np.array(sp.posteriors(obs, r['alphas'], steps, r['liks'], d)).reshape(N, 5)
@@ -1002,7 +1046,7 @@ def confidence(obs, runs, steps_t, games):
             gid = sp.gkeys.get(g['key'])
             if gid is None: continue
             if g['winner'] is not None: gp[i, 0] += wt * min(1.0, d['won'][gid, g['winner']])
-            if g['first'] is not None: gp[i, 1] += wt * sp.borders(r['alphas'], r['end'], d['beta'], r['liks'], gid, g['first'], g['last'])
+            if borders and g['first'] is not None and heavy[k]: gp[i, 1] += wt / w[heavy].sum() * sp.borders(r['alphas'], r['end'], d['beta'], r['liks'], gid, g['first'], g['last'])
     return conf, mp, gp
 
 
@@ -1047,10 +1091,11 @@ def decode(points, final=None, variant=None, params=None):
     if obs: obs[0].pop('ends_changed', None)
     track = any(o.get('ends_changed') is not None for o in obs)
     modes = [variant] if variant else ['adv', 'golden']
-    tempers = [1.0, 0.6, 0.35] if P['calibrate'] else [P['temper']]
-    runs = read(obs, final, modes, tempers, P, open_, track)
+    calibrate = not final if P['calibrate'] is None else P['calibrate']
+    tempers = [1.0, 0.6, 0.35] + ([] if final else [0.15]) if calibrate else [P['temper']]
+    runs, est = read(obs, final, modes, tempers, P, open_, track)
     lzs = {}
-    for r in runs: lzs.setdefault((r['mode'], r['temper']), []).append(r['lz'])
+    for (m, t, _), z in est.items(): lzs.setdefault((m, t), []).append(z)
     lzs = {k: log_mean(v) for k, v in lzs.items()}
     if final:
         mode, temper = max(lzs, key=lzs.get); lz = lzs[(mode, temper)]
@@ -1064,7 +1109,7 @@ def decode(points, final=None, variant=None, params=None):
 
     agree, conflict = 1.0, False
     if final:
-        free = read(obs, None, [mode], [temper], P, open_, track); lzf = log_mean([r['lz'] for r in free])
+        free, ef = read(obs, None, [mode], [temper], P, open_, track); lzf = log_mean(list(ef.values()))
         n_a = runs[0]['sp'].neutral_logz(len(obs)); n_f = free[0]['sp'].neutral_logz(len(obs))
         rho = P['anchor_right']
         if not math.isfinite(lz) or not math.isfinite(n_a):
@@ -1081,8 +1126,8 @@ def decode(points, final=None, variant=None, params=None):
         if conflict and len(modes) > 1 and not math.isfinite(lz):
             # if final made every mode impossible, choose the mode from the free space
             fruns = {m: read(obs, None, [m], [temper], P, open_, track) for m in modes}
-            flz = [log_mean([r['lz'] for r in fruns[m]]) for m in modes]
-            pv = shares(flz); mode = modes[int(np.argmax(flz))]; free, lzf = fruns[mode], max(flz)
+            flz = [log_mean(list(fruns[m][1].values())) for m in modes]
+            pv = shares(flz); mode = modes[int(np.argmax(flz))]; free, lzf = fruns[mode][0], max(flz)
             res.update(variant=mode, variant_p={m: float(x) for m, x in zip(modes, pv)})
         use = free if conflict else runs
         readings = [(runs, lz, agree), (free, lzf, 1 - agree)]
@@ -1097,7 +1142,7 @@ def decode(points, final=None, variant=None, params=None):
     N = len(obs); parts = []
     for rs, l, wt in readings:
         if (wt <= 1e-4 and not conflict) or not math.isfinite(l): parts.append((np.zeros((N, 5)), 0.0, np.zeros((len(games), 2))))
-        else: parts.append(confidence(obs, rs, steps_t, games))
+        else: parts.append(confidence(obs, rs, steps_t, games, P['game_borders']))
     if conflict:
         # the final score and the evidence disagree, and either can be the wrong one: a point is only as sure as
         # the less sure of the two readings (with the final score, and without it)
@@ -1120,7 +1165,7 @@ def decode(points, final=None, variant=None, params=None):
     res['games'] = [dict(set=g['key'][0] + 1, game=g['key'][1] + g['key'][2] + 1, before=list(g['key'][1:]), key=g['key'],
                          tiebreak=g['tie'], first=g['first'], last=g['last'], winner=None if g['winner'] is None else TEAMS[g['winner']],
                          p_winner=float(gp[i, 0]) if g['winner'] is not None else None,
-                         p_borders=float(gp[i, 1]) if g['first'] is not None else None) for i, g in enumerate(games)]
+                         p_borders=float(gp[i, 1]) if g['first'] is not None and P['game_borders'] else None) for i, g in enumerate(games)]
     res['match_p'] = mp
     res['expected_right'] = float(conf[:, 0].mean()) if N else 1.0
     res['games_expected'] = float(conf[:, 4].mean()) if N else 1.0

@@ -203,7 +203,7 @@ check(all(np.isfinite(v) for v in res_imp_u['variant_p'].values()), f'variant_p 
 # 10. exact posterior verification against brute-force enumeration on a 5-point game (machine precision).
 obs_bf = [dict(server=[0.95, 0.017, 0.017, 0.016], side=0.95 if k % 2 == 0 else 0.05,
                near=0.95, win=0.75 if k != 2 else 0.35) for k in range(5)]
-P_bf = dict(D.DEFAULTS, pm=0.0, pf=0.0, p_end_skip=0.0, film_full=0.0)
+P_bf = dict(D.DEFAULTS, pm=0.0, pf=0.0, p_end_skip=0.0, film_full=0.0, p_order=0.0, calibrate=False)
 res_bf = D.decode(obs_bf, None, 'golden', P_bf)
 sp_bf = D.get_space('golden', None, P_bf)
 liks_bf = [sp_bf.lik(o) for o in obs_bf]
@@ -316,7 +316,7 @@ check(m5.sets == [(6, 0), (0, 6), (6, 0), (0, 6), (6, 2)] and m5.over, m5.sets)
 r5 = D.decode(evidence(tr5, q=0.95), None, 'golden')
 check(scores(r5) == [tp['state'] for tp in tr5], 'five sets from the film alone')
 check(r5['end_state'] == ('over',), f'after five sets nothing follows: {r5["end_state"]}')
-check(D.decode(ob4, None, 'golden', dict(max_sets=3))['points'][-1]['state'][0] < 3, 'max_sets holds the film to three sets')
+check(D.decode(ob4, None, 'golden', dict(max_sets=3))['points'][-1]['state'][0] in (2, 'over'), 'max_sets holds the film to three sets')
 
 # 15. an unfinished last set, from the film alone and with the typed score 6-3 4-5 (the film stops in game 10 of set 2)
 un = games('ABAABAABA' + 'ABBABBABA') + [0, 1, 1]
@@ -369,37 +369,39 @@ check(clean['end_skip'] == 0.02, f'the habit when no change is skipped: {clean["
 fix = D.decode(obh, None, 'golden', dict(p_end_skip=0.02))
 check(rh['log_evidence'] > fix['log_evidence'] + 1, 'the habit explains the match better than 0.02')
 sp_h = D.get_space('golden', None, dict(D.DEFAULTS, p_end_skip=0.4))
-check(np.allclose(sp_h.M.sum(axis=2), 1) and sp_h.M[4, 0, 8] == 0.4 and sp_h.M[5, 0, 8] == 0.02,
+check(np.allclose(sp_h.M.sum(axis=2), 1) and abs(sp_h.M[4, 0, 8] - 0.4 * 0.98 ** 2) < 1e-12 and abs(sp_h.M[5, 0, 8] - 0.02 * 0.98 ** 2) < 1e-12,
       'a due change is skipped with the habit, one that is not due is rare')
 check(D.get_space('golden', None, dict(D.DEFAULTS, p_end_skip=0.0)).M[5, 0, 8] == 0.0, 'habit 0: the ends are a hard rule')
 
 # 18. the numbers against a slow second version of the model (slow_reference.py): p_games, the winner and the borders of each
 #     game, with near_team and ends_changed, for two rules, with a set end.
-def soft(ws, mode, q, sharp, seed, changed):
+def soft(ws, mode, q, sharp, seed, changed, player):
     r = np.random.default_rng(seed); m = S.Match(mode); out = []; last = None
     say = lambda yes: sharp if yes == (r.random() < sharp) else 1 - sharp
     for w in ws:
-        b = m.before(); o = dict(server_team=say(b['steam'] == 0), side=say(b['side'] == 0), near_team=say(near_a(b)), win=q if w == 0 else 1 - q)
+        b = m.before(); o = dict(side=say(b['side'] == 0), near_team=say(near_a(b)), win=q if w == 0 else 1 - q)
         if changed and last is not None: o['ends_changed'] = say(near_a(b) != last)
+        if player: o['server'] = [0.85 if x == b['server'] else 0.05 for x in range(4)]
+        else: o['server_team'] = say(b['steam'] == 0)
         last = near_a(b); out.append(o); m.point(w)
     return out
-for mode, ws, q, sharp, changed, prune in (('golden', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, False, 0.0),
-                                           ('adv', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, True, 0.0),
-                                           ('golden', games('AAAAAA') + [1, 1, 0, 1, 1, 0, 0], 0.9, 0.93, True, 1e-9)):
-    ob = soft(ws, mode, q, sharp, 3, changed); rs = D.decode(ob, None, mode, dict(p_end_skip=0.15, prune=1e-15))
+for mode, ws, q, sharp, changed, player, prune in (('golden', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, False, True, 0.0),
+                                           ('adv', [0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0], 0.75, 0.85, True, False, 0.0),
+                                           ('golden', games('AAAAAA') + [1, 1, 0, 1, 1, 0, 0], 0.9, 0.93, True, True, 1e-9)):
+    ob = soft(ws, mode, q, sharp, 3, changed, player); rs = D.decode(ob, None, mode, dict(calibrate=False, p_end_skip=0.15, prune=1e-15, p_order=0.05))
     for i in range(0, len(ob), 5):
         key = rs['points'][i]['state'][:3]
         if rs['points'][i]['false']: continue
-        x = R.chance(ob, mode, 0.15, 0.02, lambda j, st, real: j != i or (real and st[:3] == key), prune=prune)
+        x = R.chance(ob, mode, 0.15, 0.02, lambda j, st, real: j != i or (real and st[:3] == key), P=dict(p_order=0.05), prune=prune)
         check(abs(x - rs['points'][i]['p_games']) < 1e-6, f'p_games of point {i}: {rs["points"][i]["p_games"]} and {x}')
     check(len(rs['games']) >= 3, 'games in the list')
     for g in rs['games']:
         a, b, key = g['first'], g['last'], g['key']
         x = R.chance(ob, mode, 0.15, 0.02, lambda i, st, real: (real and st[:3] == key) if i in (a, b)
-                     else a < i < b or not (real and st[:3] == key), prune=prune)
+                     else a < i < b or not (real and st[:3] == key), P=dict(p_order=0.05), prune=prune)
         check(abs(x - g['p_borders']) < 1e-5, f'the borders of game {key}: {g["p_borders"]} and {x}')
         if g['winner'] is None: continue
-        x = R.chance(ob, mode, 0.15, 0.02, lambda *_: True, won=(key, 'AB'.index(g['winner'])), prune=prune)
+        x = R.chance(ob, mode, 0.15, 0.02, lambda *_: True, won=(key, 'AB'.index(g['winner'])), P=dict(p_order=0.05), prune=prune)
         check(abs(x - g['p_winner']) < 1e-6, f'the winner of game {key}: {g["p_winner"]} and {x}')
 
 # 19. ends_changed: a change that is seen, with no name for the teams, shows where the games end
