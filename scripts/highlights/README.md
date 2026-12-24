@@ -628,6 +628,51 @@ the late window were chosen with both halves known, so only the near row is a he
 **Not known.** Another club, another phone, music, wind, a phone in another place. On three other films there are only 12 seconds each,
 with no labels. Make new counts before a rule trusts these numbers on another film.
 
+## The point finder: every point from one low-rate read (`point_finder.py`, 24 December 2026)
+
+The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
+It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
+
+**It is not in the reel job yet.** It was taught on one film (IMG_7826). On a second film with another phone place (IMG_7788: 2.19 m high, 9.5 degrees down) 7 of its 8 best
+rallies are one whole rally by eye, and the eighth probably is. Nobody has counted the points that it misses there. Test it on a third film before a customer sees its choice.
+
+**A strange film.** When the usual serve or the usual play of a film has low odds (`guard` in the model file), `strange_film` holds the reason and `reel` is empty.
+The limits come from virtual phones. The guard sees a wrong court file and a detector that misses bodies. It does not see every bad film.
+
+```bash
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 134 checks (made-up pictures and sounds; no film, no detector)
+```
+
+`--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
+The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
+
+**Measured on IMG_7826, 942 to 3781 s** (98 labelled points). The model was taught on 942 to 2362 s. Only the right column is film that it was not taught on,
+but its results were seen while the method was made.
+
+| | sound plan, all | point finder, 942 to 2362 s | point finder, 2362 to 3781 s |
+|---|---|---|---|
+| points found | 22 of 98 | 54 of 55 | 39 of 43 |
+| two points in one | 6 | 0 | 0 |
+| points of 15 s or more found | 3 of 21 | 10 of 11 | 8 of 10 |
+| finds that are no whole point (part, fault, nothing) | 47 | 10 | 14 |
+| error of the serve: median, 90% are under | 1.9 s, 3.5 s | 0.3 s, 1.8 s | 0.6 s, 1.8 s |
+
+The 12 best clips for a reel each hold one whole rally (7 of them are from the taught part). Of the 12 longest of the sound plan, 1 does.
+
+- **The end is "the players stop"**, about 3 s after the ball is dead. Do not use it to say when a point was decided.
+- **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
+- **A fault is often called a point** (11 of 24 such finds). Its confidence is mostly low.
+- **The warm-up ends at a break before which the odds of a serve and of play are low.** The rule was made on the one warm-up of this film.
+- **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
+- **The longest rally of the first film (37 s) is found, but it is not sure enough for the reel.** The confidence is careful with a very long point, because two points in one look like that.
+- **A phone at the other glass is weaker**: 40 to 42 of 46 points in the virtual test, against 41 to 45 from the near glass.
+
+**Why the numbers are so few** (`MEAS`). The first version also used how many bodies the picture shows, their sizes, the ball, and any depth. On the second film the usual serve odds
+fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is
+25 m away for a phone at 1.5 m and 14 m for one at 3 m. Do not add a number that says what the view shows. Test each new number with `point_finder_views.py`, which shows the
+labelled film to other phones. It cannot copy the ball, another match, another sound, or the faults of the detector.
+
 ## What is not done
 
 - A whole film's stretches come from the sound alone, as the phone's do. A break where two players hit balls can be
