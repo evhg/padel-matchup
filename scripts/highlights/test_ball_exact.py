@@ -280,6 +280,43 @@ if not only or only in 'hand at the end':          # ... and so does each other 
     clip, uv = clip_of(LOW, [tr], f60, YELLOW, hide=(n - 1,), under=lambda i: [(*LOW.project(tuple(tr[i])), 9, 0, 0, (135, 118, 150))] if i == n - 1 else []); f = dict(p={i: (uv[0][i][0] - clip.x0, uv[0][i][1] - clip.y0, D, .8, .3, 0., 0., 0) for i in range(n)}); X.ends_right(clip, f, LOW); told['no colour, but on its way'] = len(f['p']) == n
     check(all(told.values()), f'hand at the end: whatever search put the place on the skin, it goes, also from a flight of two places after a contact; the places on the ball stay {[k for k, v in told.items() if not v]}')
 
+if not only or only in 'the tape of the net':
+    # the ball passes the net, and before the white tape its place is pulled towards it: (start, speed, frames, pull in px, frames of the pull from the net on)
+    W = json.loads('{"f": 1656.0, "C": [5.0, 0.1, 1.75]}'); say = lambda con: [(c['kind'], round(c['t'] - 3000, 2), c['conf'], c['dv']) for c in con]; bad = []; found = 0
+    for q, (P, V, n, pull, lo, hi) in enumerate([((4., 6.5, .75), (.5, 10., 2.7), 48, 7., -8, 0), ((4., 6.5, .85), (.5, 10., 2.7), 48, 8., -8, 0), ((3., 7., .95), (3., 9., 2.2), 46, 7., -5, 5), ((3.5, 7.5, .92), (1., 7.5, 2.1), 50, 7., -6, 6), ((6., 6., .8), (-.5, 9., 3.1), 48, 9., -9, 1), ((5.5, 6., .9), (.5, 8., 3.2), 54, -8., -9, 0)]):
+        tr, told = fly(P, V, n, f60); k = int(np.argmin(abs(tr[:, 1] - 10)))
+        for s in range(4): con, *_ = tell(LOW, tr, f60, px=.4, seed=s, warp=lambda uv, D: (uv + np.where((np.arange(n) >= k + lo) & (np.arange(n) <= k + hi), 1., 0.)[:, None] * (0., pull), D)); bad += [say([c]) for c in con if c['kind'] in ('net', 'racket') and c['conf'] >= .5]
+    check(not bad, f'the tape of the net: 24 balls that only pass before it, pulled by 7 to 9 px: no net or racket contact {bad[:3]} ({len(bad)})')
+    # a ball that clips the tape and goes on slower and higher has touched it
+    for q in range(12):
+        x = 2.5 + q * .45; T = 3.6 / (7 + q % 4 * 2); V = (.4 * (q % 3 - 1), 3.6 / T, (.9 - .8) / T + 4.905 * T); tr, told = fly((x, 6.4, .8), V, int((T + .3) / f60), f60, [(T, lambda P, V: (V[0], .6 * V[1], V[2] * .5 + 2.))]); con, *_ = tell(LOW, tr, f60, px=.4, seed=q); c = near(con, T, .05); found += c is not None and c['kind'] == 'net' and c['conf'] >= .8
+    check(found >= 10, f'the tape of the net: a ball that clips it is still told as a net contact ({found} of 12)')
+
+if not only or only in 'all the way before the tape':
+    # the same for every frame in which the ball stands before the tape: a pull that long looks like a change of speed far over its error
+    bad = []; tape = LOW.project((5., 10., .87))[1]
+    for q in (9, 20, 44, 77, 108, 124, 132, 157, 181, 187, 226, 250):
+        rng = np.random.default_rng(q); y0 = rng.uniform(5.5, 7.5); vy = rng.uniform(7, 12); z0 = rng.uniform(.6, 1.); T = (10 - y0) / vy; tr, _ = fly((rng.uniform(3, 7), y0, z0), (rng.uniform(-2, 2), vy, (rng.uniform(1., 1.2) - z0) / T + 4.905 * T), int((T + .35) / f60), f60); pull = float(rng.choice([-1, 1]) * rng.uniform(7, 10))
+        con, *_ = tell(LOW, tr, f60, px=.4, seed=q, warp=lambda uv, D: (uv + (abs(uv[:, 1] - tape) < D / 2 + 8)[:, None] * (0., pull), D)); bad += [(q, c['kind'], c['conf'], c['dv'], c['dv_err']) for c in con if c['kind'] in ('net', 'racket') and c['conf'] >= .5]
+    check(not bad, f'all the way before the tape: no net or racket contact for 12 balls that only pass ({len(bad)}: {bad[:3]})')
+
+if not only or only in 'the error of the change':
+    # a ball comes back from the far glass, along the line of sight: how far off is its change of speed, against dv_err?
+    r = np.array([5., 19.967, 2.]); v = np.array([.5, 10., 2.]); out = np.array([.44, -7., 1.76]); true = float(np.linalg.norm(out - v)); back = [r.copy()]; h = f60 / 40; off = []
+    for _ in range(30 * 40 - 20): v = v - h * (B.G - B.DRAG * np.linalg.norm(v) * v); back.append(back[-1] - h * v)
+    tr = np.concatenate([np.array(back[::-1])[::40][:30], fly(r + out * f60 / 2, out, 30, f60)[0]]); uv = np.array([LOW.project(tuple(p)) for p in tr]); D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr]) + B.EDGE; t = np.arange(60) * f60; d = abs(t[:, None] - t[None]); g = B.noise(D); Q = np.linalg.cholesky(g[:, None] * g[None] * np.exp(-d / B.TAU) + (B.SLOW * 3840) ** 2 * np.exp(-.5 * (d / B.SLOW_T) ** 2) + 1e-6 * np.eye(60))
+    for s in range(60): rng = np.random.default_rng(s); w = uv + Q @ rng.normal(0, 1, (60, 2)); D_ = (D - B.EDGE) * (1 + rng.normal(0, .08)) + B.EDGE; e = B.bend(LOW, B.Flight(LOW, t[:30], w[:30], D_[:30]), B.Flight(LOW, t[30:], w[30:], D_[30:]), 29.5 * f60); off.append((e['dv'] - true) / e['dv_err'])
+    check(np.mean(np.abs(off) > 2) <= .08 and np.std(off) < 1.2, f'the error of the change: along the line of sight {np.mean(np.abs(off) > 2):.0%} of 60 are more than two of their errors off (spread {np.std(off):.2f} errors)')
+
+if not only or only in 'a step in the places':
+    # something behind the ball pulls its place by 3 to 9 px from one moment on: the way seems to change, the speed does not, against its own error
+    bad = []
+    for q in (16, 40, 55, 87, 101, 153, 176, 183, 199, 211, 239, 247, 275, 283, 331, 341, 363, 391):
+        rng = np.random.default_rng(q); far = q % 2; tr, told = fly((rng.uniform(2, 8), rng.uniform(12, 14) if far else rng.uniform(3, 6), rng.uniform(1, 1.6)), (rng.uniform(-2, 2), rng.uniform(3, 8) * (1 if q % 4 < 2 else -.6), rng.uniform(2, 5)), 44, f60)
+        tr = np.array([p for p in (tr[:int(told[0][0] / f60)] if told else tr) if p[1] > 1]); n = len(tr); k = int(rng.integers(8, n - 6)); m = int(rng.integers(3, n - k + 1)); d = rng.normal(0, 1, 2); d *= rng.uniform(3, 9) / np.hypot(*d); w = np.zeros(n); w[k:k + m] = np.linspace(0, 1, m) if rng.random() < .5 else 1.
+        con, *_ = tell(LOW, tr, f60, px=.4, seed=q, warp=lambda uv, D: (uv + w[:, None] * d, D)); bad += [(q, c['kind'], c['conf'], c['dv'], c['dv_err']) for c in con if c['kind'] in ('net', 'racket') and c['conf'] >= .5]
+    check(not bad, f'a step in the places: 18 free flights with a pull of 3 to 9 px in them get no net or racket contact ({len(bad)}: {bad[:3]})')
+
 if not only or only in 'trials':          # link_p says what trials with a known answer support, and no more
     def flight(P, V, n, cam=HIGH, skip=()): k = [i for i in range(n) if i not in skip]; tr, _ = fly(P, V, n, f60); return B.Flight(cam, np.array(k) * f60, np.array([cam.project(tuple(tr[i])) for i in k]), np.array([cam.f * B.BALL_D / cam.to_cam(tuple(tr[i]))[2] for i in k]) + B.EDGE)
     F = flight((4., 6., 3.4), (.5, 5., 5.), 50); r = B.hidden(F, 0, 49 * f60); check(.996 < r['link_p'] <= B.LINK_TOP < .998, f"trials: the best stretch there is gets {r['link_p']:.4f}: under what the trials support ({B.LINK_TOP}) and near it")

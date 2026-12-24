@@ -33,7 +33,7 @@ LAYOUT = {'near': [(0, 10, 3., 4.)], 'far': [(0, 10, 3., 4.)],
           'right': [(0, 2, 3., 4.), (2, 4, 2., 3.), (4, 16, 0., 3.), (16, 18, 2., 3.), (18, 20, 3., 4.)]}
 WALLS = {'near': (1, 0.), 'far': (1, 20.), 'left': (0, 0.), 'right': (0, 10.)}
 BOUNCE = {'floor': (.75, .85), 'glass': (.70, .88), 'fence': (.50, .75)}       # share of speed kept across and along (ball_3d.COR_*; the fence is a guess)
-NET_Z = .92         # m: the net's height at the posts (.88 in the middle)
+NET_Z, NET_MID, TAPE = .92, .88, .06          # m: the net's height at the posts and in the middle, and its white tape (5 to 6.3 cm by the rules)
 
 RACKET_RATE = .8    # 1/s: racket contacts per second of play (dev: 0.7 to 0.9)
 RACKET_V = np.array([8., 15., 6.])     # m/s: spread of the speed that a racket gives (X, Y, Z)
@@ -303,6 +303,15 @@ def contact(cam, t, uv, D, cut, dt, layout=LAYOUT, players=None, bonus=None, pad
     return dict(kinds=kinds, name=name, t=T, err_t=math.sqrt(sum(x * (q['vt'] + (q['t'] - T) ** 2) for x, q in zip(w, p))), P=P, cov=sum(x * (q['cov'] + np.outer(q['P'] - P, q['P'] - P)) for x, q in zip(w, p)), V1=mean('V1'), V2=mean('V2'), off=best[1]['off'], cut=a + best[2][1], A=best[2][2], B=best[2][3])
 
 
+def on_tape(cam, uv, D):
+    """Which places (uv, sizes D) stand before the white tape of the net in the picture? There the tape pulls the place of the
+    ball towards it: a ball that only passes seems to bend. The tape: TAPE wide, from post to post, NET_MID in the middle."""
+    x = np.linspace(0, 10, 41); top = NET_MID + (NET_Z - NET_MID) * np.abs(x - 5) / 5; u, v, z, *_ = lens(cam).xy(np.stack([x, np.full(41, 10.), top - TAPE / 2], 1)); m = z > .3; half = lens(cam).f * TAPE / 2 / z[m]
+    if m.sum() < 2: return np.zeros(len(uv), bool)
+    a, b = np.stack([u, v], 1)[m][:-1], np.stack([u, v], 1)[m][1:]; uv = np.asarray(uv, float)[:, None]; s = np.clip(((uv - a) * (b - a)).sum(-1) / np.maximum(((b - a) ** 2).sum(-1), 1e-9), 0, 1); d = np.hypot(*np.moveaxis(uv - a - s[..., None] * (b - a), -1, 0)); D = np.asarray(D, float)[:, None]
+    return (d < D / 2 + half[1:] + 3 * noise(D)).any(1)
+
+
 def camera_err(cam, P, kind_ax=None, at=None):
     """What an error of the court camera does to a place (1 sd, 3 numbers): across the ray, or along a surface."""
     L = lens(cam); px = getattr(cam, 'err_px', CAM_PX * L.size[0]); u, v, z, *_ = L.xy(np.asarray(P, float))
@@ -338,16 +347,23 @@ def misfit(F):
     t, r, J, W, g = whiten(F); A = np.tensordot(W, J, 1).reshape(-1, 9); y = (W @ r).ravel(); b = A.T @ y - F.gz; return float(y @ y + F.cz - b @ np.linalg.solve(A.T @ A + F.Hz + 1e-9 * np.eye(9), b))
 
 
-def bend(cam, A, B, t):
+def bend(cam, A, B, t, pulled=None):
     """Did the ball change its way at time t, between the flights A and B, or is this one flight that the noise bent?
     gain: how much worse (chi-square) one single flight fits the places of both. The ball's picture size has no say in it:
     a ball that is partly hidden looks smaller and has touched nothing. dv: the change of speed that the two flights give
-    (m/s), dv_err: the error of this change along its own direction, so dv / dv_err is its size against the noise."""
+    (m/s), dv_err: the error (1 sd) of this change along its own direction; along the line of sight that is some m/s.
+    dv_sigma: how many sd the change is from no change, with the error of each direction: a hit that sends the ball away from
+    the camera and up has a large dv_err (how far away?) and is still far from no change (up).
+    pulled: f(cam, places, sizes) -> the places that something in the picture may have pulled up or down, all by the same
+    number of pixels, at most half the ball: then the one flight may take the pull that suits it best."""
     q = [np.concatenate([getattr(A, k), getattr(B, k)]) for k in ('t', 'uvs', 'D')]; one = []; d = (B.at(t)[1] - A.at(t)[1])[0]; S = A.cov_at(t)[0, 3:, 3:] + B.cov_at(t)[0, 3:, 3:]
     for size in (SIZE_SD, .5, 3.):                                       # without the size a fit can run away into the camera: that is no flight, then the fit with more of the size counts
         J = Flight(cam, *q, size=size)
         if size == SIZE_SD or J.depth(J.t).min() > .6: one.append(misfit(J))
-    return dict(gain=max(0., min(one) - misfit(A) - misfit(B)), dv=float(np.linalg.norm(d)), dv_err=float(np.linalg.norm(d) / max(1e-6, math.sqrt(d @ np.linalg.solve(S, d)))))
+    if pulled is not None:
+        m = pulled(cam, q[1], q[2])
+        for by in np.linspace(-.5, .5, 11): J = Flight(cam, q[0], q[1] + (m * by * q[2])[:, None] * (0., 1.), q[2]); one.append(misfit(J))
+    return dict(gain=max(0., min(one) - misfit(A) - misfit(B)), dv=float(np.linalg.norm(d)), dv_err=float(math.sqrt(d @ S @ d) / max(1e-6, np.linalg.norm(d))), dv_sigma=float(math.sqrt(d @ np.linalg.solve(S, d))))
 
 
 def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT, players=None, sure=(1., 1.)):

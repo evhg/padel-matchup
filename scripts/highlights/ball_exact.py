@@ -41,7 +41,12 @@ How to read it:
              contacts only graze the ball (1 % would give .999 at the top, 10 % .993). None: not known, 'link_why' has the reason.
   unseen     the times without a measured place, for display and diagnosis. Do not count them against link_p once more. A single
              frame that is bridged between sure places is not listed.
-  gain, dv, dv_err   of a contact: how much worse one single flight fits (chi-square), the change of speed (m/s), and its error.
+  gain, dv, dv_err, dv_sigma   of a contact: how much worse one single flight fits (chi-square), the change of speed (m/s), its
+             error along its own direction, and how many errors the change is from no change when each direction has its own
+             error. dv / dv_err can be under 1 for a true hit (how fast the ball goes away from the camera is known badly) while
+             the change across the line of sight is beyond doubt: read dv_sigma. Under SURE_DV a racket or net contact is weak.
+  tape       only of a contact with places before the white tape of the net, which pulls them: 'fitted without it' or 'fitted
+             with a pull' says how the change of way was tested once more. The numbers are those of the test with the lower gain.
   reach_from 'height only': nobody said where the players stand (--players), so a racket contact is held against its height and
              against the size of the change only."""
 import argparse, json, math, os, re, shlex, subprocess, sys, threading, time
@@ -963,6 +968,7 @@ OFF0, OFF_W = 2.4, .2          # the same for how far the two flights miss each 
 CONTACT_MIN = .3    # a contact that is less sure is not told: its moment goes to 'unseen', and the link over it is low
 WEAK_DV = 3.        # m/s: a 'racket' or 'net' that changes the speed by less is mostly a bend that spin, wind, the lens or the net band behind the ball put in a free flight (45 true racket contacts of three films: 4.4 and more) ...
 WEAK = .25, .5      # ... so its conf is multiplied by this: usually, and for a racket when a player is known to be near
+SURE_DV = 3.        # the change of speed of a 'racket' or 'net' must be this many of its own errors from no change (dv_sigma): less is weak too, however large the number is
 REACH_OK = .3       # a chance of reach from here on does not speak against a racket contact: the depth of its place is known to a metre only
 PAIR_MIN = .9       # floor and wall at once are told as two contacts from this chance on; under it only the floor, with 'maybe': {wall: chance}
 KIND_TOP = .98      # no kind is surer than this: the dev set has too few contacts to say more
@@ -1012,7 +1018,7 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
         s = sum(group.values()); group = {a: b / s * KIND_TOP for a, b in group.items()}; u, v, *_ = lens(cam).xy(np.asarray(P, float))
         c = dict(t=t0 + float(t), u=float(u), v=float(v), kind=kind, surface=k, kind_p=round(group[kind], 3), kind_probs={a: round(b, 4) for a, b in group.items() if b > 5e-4}, P=[round(float(x), 3) for x in P], err_m=[round(float(x), 3) for x in e], err_t=round(math.hypot(err_t, ERR_T * dt, ERR_K.get(kind, 0)), 5), seen=seen, conf=round(exists(seen, P, e, more.get('gain'), more.get('off') or 0., all(B.beyond(fl[q]['F'], cam) < OUT_SD for q in sides if q is not None and fl[q]['F'] is not None)) * min((chance(fl[q].get('odds', 9.)) for q in sides if q is not None), default=1.), 3),
                  v_in=[round(float(x), 2) for x in V1], v_out=None if V2 is None else [round(float(x), 2) for x in V2], **more)
-        dv = more.get('dv'); weak = dv is not None and dv < WEAK_DV
+        dv = more.get('dv'); weak = dv is not None and (dv < WEAK_DV or more['dv_sigma'] < SURE_DV)
         if kind == 'net' and weak: c['conf'] = round(c['conf'] * WEAK[0], 3)
         if kind == 'racket':
             r = B.in_reach(P, e, t, near); c['reach'] = round(r, 3); c['reach_from'] = 'height only' if near is None else 'height and players'; c['conf'] = round(c['conf'] * min(1., r / REACH_OK) * (WEAK[near is not None] if weak else 1), 3)
@@ -1025,7 +1031,13 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
         for h in (f, g):
             h['ks'] = sorted(h['p'])
             if h['F'].n < len(h['ks']): h['F'] = Flight(cam, *spots_of(clip, h['p']))                  # the contact looks at F_MAX to each side only; the flight stays whole
-        e = B.bend(cam, r['A'], r['B'], r['t']); e = dict(off=round(r['off'], 2), gain=round(e['gain'], 1), dv=round(e['dv'], 2), dv_err=round(e['dv_err'], 2))
+        e = B.bend(cam, r['A'], r['B'], r['t']); tape = None
+        if r['name'] in ('net', 'racket'):                        # is the change still there without the places that the net's tape may have pulled?
+            pre, post = (([k for k, x in zip(h['ks'], B.on_tape(cam, *spots_of(clip, h['p'])[1:])) if not x], h['F'], h['ks']) for h in (f, g))
+            if len(pre[0]) < len(pre[2]) or len(post[0]) < len(post[2]):
+                if min(len(pre[0]), len(post[0])) < 4: q_ = B.bend(cam, r['A'], r['B'], r['t'], B.on_tape); tape = 'fitted with a pull'; e = q_ if q_['gain'] < e['gain'] else e       # a slow ball stays before the tape: then the question is if one pull on all those places explains the change
+                else: q_ = B.bend(cam, *(Flight(cam, *spots_of(clip, h['p'], s[0])) for h, s in ((f, pre), (g, post))), r['t']); tape = 'fitted without it'; e = q_ if q_['gain'] < e['gain'] else e
+        e = dict(off=round(r['off'], 2), gain=round(e['gain'], 1), dv=round(e['dv'], 2), dv_err=round(e['dv_err'], 2), dv_sigma=round(e['dv_sigma'], 1), **(dict(tape=tape) if tape else {}))
         if r['name'].startswith('floor+') and K[r['name']] < PAIR_MIN: tell(cam, r['t'], max(r['err_t'], .02), r['P'], r['cov'] + np.eye(3) * .02, K, seen, r['V1'], r['V2'], 'floor', (q, q + 1), r['name'], maybe={r['name'][6:]: round(K[r['name']], 3)}, **e)
         elif r['name'].startswith('floor+'):                      # two contacts, told as two; which came first is not known
             for one in ('floor', r['name'][6:]): tell(cam, r['t'], max(r['err_t'], .02), r['P'], r['cov'] + np.eye(3) * .02, K, seen, r['V1'], r['V2'], one, (q, q + 1), r['name'], pair=True, **e)
@@ -1055,7 +1067,7 @@ def contacts(cam, clip, fl, layout=B.LAYOUT, players=None):
                 continue
         h = after_floor(A, T[k0]); lost.append((k0, k1))
         if h and h[0] < T[k1] and h[0] - T[k0] < .2: V = A.at(h[0])[1][0]; p, C = on_surface(eye(f), A, h[0], 2, BALL_D / 2, h[1]); tell(eye(f), h[0], math.hypot(h[1], .003), p, C, {'floor': .8, 'racket': .2}, 'inferred', V, None, 'floor', (q, None))
-    passed = {c['sides'][0]: 1 - c['conf'] for c in out if c['conf'] < CONTACT_MIN and c['sides'][1] is not None and (c.get('off') or 0.) < OFF0 and c.get('reach', 1.) < .05}          # the two flights meet where no racket can be: the ball went on, and this is the chance of it
+    passed = {c['sides'][0]: 1 - c['conf'] for c in out if c['conf'] < CONTACT_MIN and c['sides'][1] is not None and (c.get('off') or 0.) < OFF0 and (c.get('reach', 1.) < .05 or c.get('tape') and c['gain'] < math.exp(GAIN0))}          # the two flights meet where no racket can be, or only the tape of the net bent them: the ball went on, and this is the chance of it
     for c in out:
         if c['conf'] < CONTACT_MIN: k = int(np.searchsorted(T, c['t'] - t0)); lost.append((max(0, k - 1), min(clip.n - 1, k + 1)))
     out = sorted((c for c in out if c['conf'] >= CONTACT_MIN), key=lambda c: c['t']); keep = []
