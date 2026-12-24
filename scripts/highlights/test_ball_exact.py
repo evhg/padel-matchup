@@ -200,6 +200,15 @@ if not only or only in 'near ball':          # a ball close to the camera has mo
     n = 34; tr, _ = fly((3.9, 1.75, 1.45), (1.5, -.2, .1), n, f60); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, (208, 48, 133), X.Look(YELLOW, True), back=(95, 150, 112)); D = LOW.f * B.BALL_D / 1.6
     got = [i for i in there if i in pos and off_by(pos[i], uv[i]) < 8]; low = [i for i in range(n) if uv[i][1] > 2160 - D / 2]; check(len(got) > .85 * len(there), f'near ball: {len(got)} of {len(there)} places of a ball of {D:.0f} px, {len(low)} of them cut by the lower edge or below it')
 
+if not only or only in 'pale far ball':
+    tr, _ = fly((4.95, 13., 2.4), (0., 3.5, 1.5), 36, f60); pale = (185, 124, 127); (pos, *_), uv, there, _ = places_of(LOW, tr, f60, pale, X.Look(YELLOW, True), back=(165, 129, 126)); got = [i for i in there if i in pos and off_by(pos[i], uv[i]) < 4]
+    check(len(got) > .9 * len(there) and all(off_by(pos[i], uv[i]) < 8 for i in pos), f'pale far ball: {len(got)} of {len(there)} places, slow in the picture, before a bright court')
+    tr = np.stack([np.linspace(3., 3.6, 45), np.full(45, 16.), .06 + .1 * abs(np.sin(np.arange(45) / 7))], 1); uv = np.array([LOW.project(tuple(p)) for p in tr]); leg = lambda i: [(uv[i][0], uv[i][1] - 22, 9, 30, math.pi / 2, SKIN)]; (pos, *_), *_ = places_of(LOW, tr, f60, pale, X.Look(YELLOW, True), back=(140, 128, 126), under=leg); check(not pos, f'pale far ball: a white shoe gives no place ({len(pos)})')
+
+if not only or only in 'long streak':
+    tr, _ = fly((2.2, 2.6, 1.2), (17., .5, 1.), 12, f60); uv = np.array([LOW.project(tuple(p)) for p in tr]); way = np.gradient(uv, axis=0); step = float(np.median(np.hypot(*way.T))); D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr]) + B.EDGE; e = np.random.default_rng(5).normal(0, .05, (12, 1)) * way
+    F, why, _ = B.flight_test(LOW, np.arange(12) * f60, uv + e, D); check(not why, f'long streak: {step:.0f} px from frame to frame, its middle {F.rms:.1f} px off along the way: a flight ({why or "yes"})')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film

@@ -169,8 +169,8 @@ def pull(cam, t, uv, D):
 
 def flight_test(cam, t, uv, D):
     """(flight, '' or why this is not a ball in the air, (fall, its error))."""
-    a, sd, F = pull(cam, t, uv, D); F = Flight(cam, t, uv, D, x0=np.r_[F.x[:6], np.zeros(3)]); P, V = F.at(F.t[[0, -1]]); sp = float(np.linalg.norm(V, axis=1).max()); d = float(np.mean(D))
-    why = ('not a flight' if F.rms > 2.5 + .06 * d else 'does not fall' if a - 2 * sd > -4 or (a + 9.81) ** 2 / (sd * sd + 4) - (a / sd) ** 2 > 4 else 'too fast' if sp > V_MAX + 10 else 'below the floor' if P[:, 2].max() < -.4 else
+    a, sd, F = pull(cam, t, uv, D); F = Flight(cam, t, uv, D, x0=np.r_[F.x[:6], np.zeros(3)]); P, V = F.at(F.t[[0, -1]]); sp = float(np.linalg.norm(V, axis=1).max()); d = float(np.mean(D)); step = float(np.median(np.hypot(*np.diff(F.uv(F.t), axis=0).T))) if F.n > 1 else 0.          # step: px from one frame to the next, the longer the streak the less sure its middle
+    why = ('not a flight' if F.rms > 2.5 + .06 * d + .05 * step else 'does not fall' if a - 2 * sd > -4 or (a + 9.81) ** 2 / (sd * sd + 4) - (a / sd) ** 2 > 4 else 'too fast' if sp > V_MAX + 10 else 'below the floor' if P[:, 2].max() < -.4 else
            'outside' if not (-4 < P[:, 0].min() and P[:, 0].max() < 14 and -6 < P[:, 1].min() and P[:, 1].max() < 26) else 'wrong size' if not .7 < F.size_ratio < 1.4 else '')
     return F, why, (a, sd)
 

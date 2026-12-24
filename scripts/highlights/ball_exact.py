@@ -38,6 +38,9 @@ from ball_flight import BALL_D, EDGE, V_MAX, Flight, Flights, flight_test, lens,
 
 SMALL = 6           # px: a ball that is smaller loses its shape at half size, then the map is made at full size
 K_SPOTS = 14        # spots kept in one frame: the ball is among the best 14 whenever it is on the map at all (measured on dev)
+K_PALE = 8          # more spots for a far ball that has lost its colour to the light ...
+PALE_D = 13.        # px at 3840 wide: ... where a ball can look smaller than this
+PALE = .15, .5      # ... from this share of the way from the background to the ball's colour on, and full at this one
 BG_EVERY = .25      # s: the still background is made again this often (light changes slowly)
 BG_KEEP = 6         # backgrounds held at a time (each up to one picture)
 BG_HALF = 1.2       # s: the background is the median of nine pictures over this time to each side; a player stands still for less
@@ -64,8 +67,8 @@ def med9(a):
 class Clip:
     """A stretch of film: the pictures (Y native, U and V at half size, uint8) as tiles, each tile once for as long as
     nothing in it changes by more than the film's own noise. (x0, y0) = the crop's corner in the frame."""
-    def __init__(self, pts=None, Y=None, U=None, V=None, x0=0, y0=0, size=None, room=ROOM):
-        self.x0, self.y0 = x0, y0; self.H, self.W = size or Y.shape[1:]; self.th, self.tw = -(-self.H // TILE), -(-self.W // TILE)
+    def __init__(self, pts=None, Y=None, U=None, V=None, x0=0, y0=0, size=None, room=ROOM, wide=0):
+        self.x0, self.y0 = x0, y0; self.H, self.W = size or Y.shape[1:]; self.wide = wide or self.W; self.th, self.tw = -(-self.H // TILE), -(-self.W // TILE)
         cap = max(3 * self.th * self.tw, int(room * 1e6 / (1.5 * TILE * TILE))); self.pool = (np.empty((cap, TILE, TILE), np.uint8), np.empty((cap, TILE // 2, TILE // 2), np.uint8), np.empty((cap, TILE // 2, TILE // 2), np.uint8))
         self.used = 0; self.ix = np.zeros((0, self.th, self.tw), np.int32); self._ix = []; self.p = []; self.last = None; self.least = None; self._bg = {}; self.grain = []
         if Y is not None:
@@ -181,16 +184,31 @@ def matte(p, refs, look):
     return out
 
 
+def pale(p, refs, look):
+    """The map for a far ball that has lost its colour to the light: how far each pixel went from the still background to the
+    ball's colour, where it is as bright as a ball. (A far ball may hang in its own picture for longer than STAY.)"""
+    return ramp(matte(p, refs[:1], look), *PALE) * (p[0] > .75 * look.col[0])
+
+
+def either(p, refs, look): return np.maximum(ballness(p, refs, look), matte(p, refs[:1], look))
+
+
 # ---------------------------------------------------------------- candidates
 def radii(cam):
     """Sizes to look for (px, native radius), from the ball at the far end of the court to the ball beside the camera."""
     L = lens(cam); a, b = .55 * (L.f * BALL_D / L.far + EDGE), .55 * (L.f * BALL_D / max(L.near, 1.3) + EDGE); n = max(1, int(math.ceil(math.log(b / a) / math.log(1.45)))); return [a * 1.45 ** i for i in range(n + 1)]
 
 
-def like_map(clip, i, look, small):
+def far_tiles(cam, clip, D):
+    """The tiles of the clip in which a ball of the court can look smaller than D px: yes or no for each."""
+    L = lens(cam); g = np.array([(x, y, z) for x in np.linspace(0, 10, 21) for y in np.linspace(0, 20, 41) for z in np.linspace(0, 5, 11)]); u, v, z, *_ = L.xy(g); ok = (z > .3) & (L.f * BALL_D / z + EDGE < D); a, b = ((q[ok] - o) // TILE for q, o in ((u, clip.x0), (v, clip.y0))); q = (a >= 0) & (b >= 0) & (a < clip.tw) & (b < clip.th); m = np.zeros((clip.th, clip.tw), np.uint8); m[b[q].astype(int), a[q].astype(int)] = 1
+    return cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).ravel() > 0
+
+
+def like_map(clip, i, look, small, far=None):
     """The likeness of the whole picture, at half size when small. Only tiles that changed are worked, and of these only
-    the ones that hold the ball's colour: the others are 0."""
-    act = np.ones(clip.th * clip.tw, bool); st = clip.stays(i); now_ = clip.ix[i].ravel(); t = TILE // 2 if small else TILE; P = np.zeros((clip.th * clip.tw, t, t), np.float32); lo = 8 * max(1., look.floor / 8)
+    the ones that hold the ball's colour: the others are 0. far: tiles (yes or no) that are worked for a pale ball instead."""
+    act = np.ones(clip.th * clip.tw, bool) if far is None else far.copy(); st = clip.stays(i); now_ = clip.ix[i].ravel(); t = TILE // 2 if small else TILE; P = np.zeros((clip.th * clip.tw, t, t), np.float32); lo = 8 * max(1., look.floor / 8)
     for j in st: act &= now_ != clip.ix[j].ravel()
     k = np.flatnonzero(act)
     def pic(j, ix):
@@ -199,7 +217,9 @@ def like_map(clip, i, look, small):
         else: u, v = (cv2.resize(c.reshape(-1, TILE // 2), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST).reshape(-1, t, t) for c in (u, v))
         return [c.astype(np.float32) for c in (y, u, v)]
     for k in np.array_split(k, len(k) // 300 + 1) if len(k) else ():           # by parts: many tiles at once need much memory
-        now = pic(i, k); W = look.colour(now); ch = None
+        now = pic(i, k)
+        if far is not None: P[k] = pale(now, [pic(None, k)], look); continue
+        W = look.colour(now); ch = None
         for q, j in enumerate([i, *st, None]):
             if q: c = change(now, pic(j, k)); ch = c if ch is None else np.minimum(ch, c)
             ok = (W.max((1, 2)) > .1) if q == 0 else (np.where(W > .1, ch, 0).max((1, 2)) > lo)
@@ -233,12 +253,12 @@ def patch(clip, i, x, y, R):
     return clip.cut(i, X0, Y0, X1, Y1), [clip.cut(i, X0, Y0, X1, Y1, True)] + [clip.cut(j, X0, Y0, X1, Y1) for j in clip.stays(i)], X0, Y0
 
 
-def measure(clip, i, x, y, r, look):
+def measure(clip, i, x, y, r, look, how=Look.like):
     """The ball itself in unshrunk pixels near (x, y): centre, long and short axis, angle, or None. The centre is the
     likeness-weighted middle of the connected blob, so for a streak it is the middle of the ball's path in this frame."""
     p = patch(clip, i, x, y, int(max(14, 3.2 * r)))
     if p is None: return None
-    P = look.like(p[0], p[1]); X0, Y0 = p[2:]; cx, cy = x - X0, y - Y0; h, w = P.shape; yy, xx = np.mgrid[0:h, 0:w]; near = (xx - cx) ** 2 + (yy - cy) ** 2 <= max(3, .8 * r) ** 2
+    P = how(look, p[0], p[1]); X0, Y0 = p[2:]; cx, cy = x - X0, y - Y0; h, w = P.shape; yy, xx = np.mgrid[0:h, 0:w]; near = (xx - cx) ** 2 + (yy - cy) ** 2 <= max(3, .8 * r) ** 2
     if not near.any(): return None
     pk = float(P[near].max())
     if pk < .12: return None
@@ -251,19 +271,21 @@ def measure(clip, i, x, y, r, look):
 
 
 def candidates(clip, look, cam, K=K_SPOTS):
-    """Per frame a list of (x, y, score, minor, major, angle, snapped), best first, one per object."""
-    out = []; R = radii(cam); small = 1.8 * R[0] >= SMALL          
+    """Per frame a list of (x, y, score, minor, major, angle, snapped), best first, one per object. snapped: 0 no, 1 yes,
+    2 yes, and only the look for a pale far ball sees it."""
+    out = []; R = radii(cam); small = 1.8 * R[0] >= SMALL; far = None if look.col is None or look.sat < 9 else far_tiles(cam, clip, PALE_D * clip.wide / 3840); faint = lambda look, p, refs: pale(p, refs, look)
     for i in range(clip.n):
-        P = like_map(clip, i, look, small); row = []
-        for s, x, y, r in spots(P, R, 2 if small else 1, K):
+        P = like_map(clip, i, look, small); row = []; every = [(*q, 1) for q in spots(P, R, 2 if small else 1, K)]
+        if far is not None: every += [(*q, 2) for q in spots(like_map(clip, i, look, small, far), R[:2], 2 if small else 1, K_PALE)]
+        for s, x, y, r, sort in every:
             m, q = None, r
             for _ in range(5):                          # a streak can be longer than the first window: open it
-                m = measure(clip, i, x, y, q, look)
+                m = measure(clip, i, x, y, q, look, Look.like if sort == 1 else faint)
                 if m is None or not m['cut'] or q > 1.5 * R[-1]: break
                 q *= 1.8
             ok = m is not None and not m['cut'] and m['fill'] > .55 and m['minor'] < 4 * r
-            row.append((m['x'], m['y'], s, m['minor'], m['major'], m['ang'], 1) if ok else (x, y, s, 2. * r, 2. * r, 0., 0))
-        row.sort(key=lambda c: (-c[6], -c[2])); keep = []
+            if ok or sort == 1: row.append((m['x'], m['y'], s, m['minor'], m['major'], m['ang'], sort) if ok else (x, y, s, 2. * r, 2. * r, 0., 0))
+        row.sort(key=lambda c: ((1, 0, 2)[c[6]], -c[2])); keep = []
         for c in row:
             if all(inside(c, k) > 1 for k in keep): keep.append(c)
         keep.sort(key=lambda c: -c[2]); out.append(keep)
@@ -275,11 +297,12 @@ def inside(c, k):
     dx, dy = c[0] - k[0], c[1] - k[1]; ca, sa = math.cos(k[5]), math.sin(k[5]); return math.hypot((dx * ca + dy * sa) / (k[4] / 2 + 1.5), (dy * ca - dx * sa) / (k[3] / 2 + 1.5))
 
 
-def heart(clip, i, x, y):
-    """Colour (Y, U, V) of the pixels at the heart of a thing, or None at the edge of the picture."""
-    x, y = int(round(x)), int(round(y))
-    if not (3 < x < clip.W - 4 and 3 < y < clip.H - 4): return None
-    a = clip.cut(i, x - 2 & ~1, y - 2 & ~1, (x - 2 & ~1) + 6, (y - 2 & ~1) + 6); x, y = x - (x - 2 & ~1), y - (y - 2 & ~1); return [float(q[y - 1:y + 2, x - 1:x + 2].mean()) for q in a]
+def heart(clip, i, x, y, D=9., back=False):
+    """Colour (Y, U, V) of the 3 x 3 pixels at the heart of a thing of size D (one pixel when it is under 4 px: the others
+    are not of the thing), or None when its middle is outside the picture. back: of the still background there."""
+    x, y = int(round(x)), int(round(y)); e = int(D >= 4)
+    if not (0 <= x < clip.W and 0 <= y < clip.H): return None
+    X0, Y0 = (max(0, min(a - 2, n - 6)) & ~1 for a, n in ((x, clip.W), (y, clip.H))); a = clip.cut(i, X0, Y0, X0 + 6, Y0 + 6, back); x, y = x - X0, y - Y0; return [float(q[max(0, y - e):y + e + 1, max(0, x - e):x + e + 1].mean()) for q in a]
 
 
 def fallers(clip, cam):
@@ -308,7 +331,7 @@ def fallers(clip, cam):
                 try: F, why, (fall, sd) = flight_test(cam, t, uv, D)
                 except np.linalg.LinAlgError: continue
                 if why or not -16 < fall < -5 or sd > 2.5 or F.rms > 1.2 + .05 * D.mean(): continue
-                q = [c for c in (heart(clip, k, *C[k][j][:2]) for k, j in w) if c]
+                q = [c for c in (heart(clip, k, *C[k][j][:2], C[k][j][3]) for k, j in w) if c]
                 if len(q) >= least // 2 and np.std(np.array(q)[:, 1:], 0).max() < 9: out.append((len(q), np.median(np.array(q), 0)))
                 for k, j in w: used[k].add(j)
                 break
@@ -394,7 +417,7 @@ def capsule(D, L, ang):
 
 def own_look(clip, run, look):
     """The ball's colour over a run: the pixels at the heart of each clear sighting. Few sightings: the film's ball colour."""
-    q = [c for c in (heart(clip, i, c[0], c[1]) for i, c in run.items() if c[6]) if c]; return Look(np.median(np.array(q), 0), look.learned, floor=look.floor) if len(q) >= 3 else look
+    q = [c for c in (heart(clip, i, c[0], c[1], c[3] or 9.) for i, c in run.items() if c[6]) if c]; return Look(np.median(np.array(q), 0), look.learned, floor=look.floor) if len(q) >= 3 else look
 
 
 def streak(D, vel, expo, dt): return expo * min(math.hypot(*vel), 1.2 * reach(D, dt))         # px: no ball leaves a longer one
@@ -434,10 +457,10 @@ def exposure(runs, tf):
     return float(np.clip(np.median(q), .02, 1)) if len(q) >= 5 else .4
 
 
-def snap(clip, runs, look):
-    """Fit the ball's shape at every place of every run, in the gaps of a run, and past its two ends.
+def snap(clip, runs, look, faint=False):
+    """Fit the ball's shape at every place of every run, in the gaps of a run, and past its two ends. faint: a far ball may be pale.
     Returns runs {frame: (x, y, D, match, contrast, L, ang, found)}; found: 0 from the coarse search, 1 guided."""
-    expo = exposure(runs, clip.tf); tf = clip.tf; out = []; nb = frames(.05, clip.dt, 2); wide = frames(.13, clip.dt, 2)
+    how = lambda D: either if faint and D < PALE_D * clip.wide / 3840 else ballness; expo = exposure(runs, clip.tf); tf = clip.tf; out = []; nb = frames(.05, clip.dt, 2); wide = frames(.13, clip.dt, 2)
     for run in runs:
         own = own_look(clip, run, look); ks = np.array(sorted(run)); mi = np.array([run[k][3] if run[k][6] else np.nan for k in ks])
         def size(i):
@@ -452,7 +475,7 @@ def snap(clip, runs, look):
                 for q in (bef[::-1], aft):
                     if len(q) >= 2: h = tf[q[0]] - tf[q[1]]; v = ((P[q[0]][0] - P[q[1]][0]) / h, (P[q[0]][1] - P[q[1]][1]) / h); pr.append((P[q[0]][0] + v[0] * (tf[i] - tf[q[0]]), P[q[0]][1] + v[1] * (tf[i] - tf[q[0]]))); vs.append(v)
                 if bef and aft: a, b = bef[-1], aft[0]; h = tf[b] - tf[a]; v = ((P[b][0] - P[a][0]) / h, (P[b][1] - P[a][1]) / h); pr.append((P[a][0] + v[0] * (tf[i] - tf[a]), P[a][1] + v[1] * (tf[i] - tf[a]))); vs.append(v)
-                sp = max([math.hypot(*v) for v in vs], default=0); cs = ([P[i][:2]] if i in P else []) + pr; m = fit(clip, i, cs, max(3., .45 * D + .08 * sp), D, vs or [(0, 0)], own, expo, max(3., .5 * D))
+                sp = max([math.hypot(*v) for v in vs], default=0); cs = ([P[i][:2]] if i in P else []) + pr; m = fit(clip, i, cs, max(3., .45 * D + .08 * sp), D, vs or [(0, 0)], own, expo, max(3., .5 * D), how(D))
                 if m and m[2] > .45 and m[3] > .12: new[i] = (m[0], m[1], D, m[2], m[3], m[4], m[5], 0 if i in run else 1)
             if len(new) < 2: break
             P = new
@@ -465,7 +488,7 @@ def snap(clip, runs, look):
                 q = sorted((k for k in P if 0 < (i - k) * way <= frames(.12, clip.dt, 5) + miss), key=lambda k: -k * way)[:max(6, frames(.1, clip.dt))]
                 if len(q) < 3: break
                 t = np.array([tf[k] - tf[i] for k in q]); dg = 2 if len(q) >= 5 else 1; cx, cy = np.polyfit(t, [P[k][0] for k in q], dg), np.polyfit(t, [P[k][1] for k in q], dg); D = P[q[0]][2]; v = (cx[-2], cy[-2])
-                m = fit(clip, i, [(cx[-1], cy[-1])], max(3., .4 * D) * (1 + .4 * miss) + .05 * math.hypot(*v), D, [v], own, expo, max(3., .5 * D))
+                m = fit(clip, i, [(cx[-1], cy[-1])], max(3., .4 * D) * (1 + .4 * miss) + .05 * math.hypot(*v), D, [v], own, expo, max(3., .5 * D), how(D))
                 if m and m[2] > .6 and m[3] > .18: P[i] = (m[0], m[1], D, m[2], m[3], m[4], m[5], 1); miss = 0
                 else: miss += 1
         out.append(dict(sorted(P.items())))
@@ -537,16 +560,23 @@ def threads(clip, C, least):
 
 def pool(clip, cam, C, look, turns=6):
     """Every flight that the candidates allow, not only those on the best path: what a path used is taken out and the next
-    best path is searched; and each thread is tried. -> (flights, share of the time that the shutter is open)."""
+    best path is searched; and each thread is tried. -> (flights, share of the time that the shutter is open). Then once
+    more with the spots that only a pale far ball shows: the first round never loses a flight to them."""
+    out, expo = _pool(clip, cam, [[c for c in r if c[6] != 2] for r in C], look, turns)
+    if any(c[6] == 2 for r in C for c in r): out += [dict(f, faint=True) for f in _pool(clip, cam, C, look, 3, True)[0]]
+    return out, expo
+
+
+def _pool(clip, cam, C, look, turns, faint=False):
     C = [list(c) for c in C]; out = []; expo = None; lone = threads(clip, C, frames(.08, clip.dt, 5))
     for turn in range(turns):
-        runs, e = snap(clip, path(clip, C), look); expo = e if expo is None else expo; n = 0
+        runs, e = snap(clip, path(clip, C), look, faint); expo = e if expo is None else expo; n = 0
         for r in runs:
             for f in flights_of(cam, clip, r):
                 if f['F'] is not None and f['ok'] is not False: f['run'] = r; out.append(f)
                 for k in f['ks']: q = len(C[k]); C[k] = [c for c in C[k] if math.hypot(c[0] - r[k][0], c[1] - r[k][1]) > max(4, r[k][2])]; n += q - len(C[k])
         if not n: break
-    for r in snap(clip, sorted(lone, key=min), look)[0]:
+    for r in snap(clip, sorted(lone, key=min), look, faint)[0]:
         out += [dict(f, run=r) for f in flights_of(cam, clip, r) if f['F'] is not None and f['ok'] is not False]
     return out, expo
 
@@ -581,25 +611,47 @@ def rides(clip, run, look):
 def marks(clip, cam, f, look):
     """What tells a ball from a hand, a shoe or a cap, for one flight: match with the ball's shape, left-over error in noise,
     odds that it falls, way in ball sizes, time (s), its colour against the ball's colour of this film: brightness (log),
-    share of the colour, hue off (chroma levels), its size at 3840 wide, and how much of its surroundings goes along (rides)."""
+    share of the colour, hue off (chroma levels), its size at 3840 wide, how much of its surroundings goes along (rides), and
+    how far it went from the background towards the ball's colour, 0 when it went another way (mixed)."""
     r, ks, F = f['run'], f['ks'], f['F']; D = np.array([r[k][2] for k in ks]); a, sd = f['pull'][:2]
-    own = [c for c in (heart(clip, k, r[k][0], r[k][1]) for k in ks) if c]; own = np.median(np.array(own), 0) if own else np.array([look.col[0], 128., 128.]); c = own[1:] - 128; s = max(look.sat, 9.); x, y = look.c / max(look.sat, 1e-6)          # no heart to be seen: no colour is claimed
+    own = [c for c in (heart(clip, k, *r[k][:3]) for k in ks) if c]; own = np.median(np.array(own), 0) if own else np.array([look.col[0], 128., 128.]); c = own[1:] - 128; s = max(look.sat, 9.); x, y = look.c / max(look.sat, 1e-6)          # no heart to be seen: no colour is claimed
     return [float(np.mean([r[k][3] for k in ks])), float(np.sqrt(np.mean((F.err / B.noise(F.D)) ** 2))), float(np.clip((a * a - (a + 9.81) ** 2) / (2 * sd * sd), -6, 6)), float(np.hypot(*np.diff(F.uv(F.t[[0, -1]]), axis=0)[0])) / float(D.mean()), len(ks) * clip.dt,
-            math.log(max(own[0], 1) / look.col[0]), float((c[0] * x + c[1] * y) / s), float(c[1] * x - c[0] * y), float(D.mean()) / lens(cam).size[0] * 3840, rides(clip, {k: r[k] for k in ks}, look)]
+            math.log(max(own[0], 1) / look.col[0]), float((c[0] * x + c[1] * y) / s), float(c[1] * x - c[0] * y), float(D.mean()) / lens(cam).size[0] * 3840, rides(clip, {k: r[k] for k in ks}, look), float(np.median([mixed(clip, k, *r[k][:3], look) for k in ks[::max(1, len(ks) // 12)]]))]
+
+
+def mixed(clip, k, x, y, D, look):
+    """The colour at the heart of a thing, as a mix of what is behind it and the ball's colour: the share of the ball, less
+    what does not lie on the way between the two (skin, a white line). A pale far ball, or one behind the net, still is such a mix."""
+    a = heart(clip, k, x, y, D); b = a and heart(clip, k, x, y, D, True)
+    if not b: return 0.
+    w = np.array([1, 2, 2.]); d, q = (np.array(a) - b) * w, (look.col - b) * w; m = float(d @ q / max(q @ q, 900.)); return max(0., min(m, 1.) * (1 - float(np.linalg.norm(d - m * q)) / max(float(np.linalg.norm(q)), 40.) / OFF_MIX))
 
 
 BALL_W = (3.284, -.68, .115, 3.378, .566, -.832, 4.394, -2.62, -4.74, -5.352)          # log-odds "ball, not a limb" of a flight from its marks: a logistic fit on the flights of three films, 568 of a ball and 1414 of something else (see the report)
+MIXED = .35         # a far thing that went this share of the way from its background to the ball's colour has the ball's colour
+PALE_RIDE = -.1     # pale colour speaks for a ball only when its surroundings do not go along at all: rides() is under this for 19 of 20 far balls and for no white shoe
+PALE_ODDS = 1.      # log-odds that a flight of pale spots needs (white shoes of the next court: up to .9)
+OFF_MIX = .6        # a colour this far off the way from background to ball (as a share of that way) is no mix of the two
 RIDE_NO = .5        # a thing whose surroundings go along this much is carried: never a ball in the air
 RIDE_ASK = .2       # what is taken where rides cannot be told: more than a free ball has
 ODDS_MIN = 0.       # a flight below these log-odds is left out
 MEETS = 1.          # log-odds more for each side at which a flight touches a sure one in the picture (a contact)
 
 
+def alone(m): return m[9] is not None and m[9] <= PALE_RIDE
+
+
+def clearly(f, m, dt):
+    """Is this flight of the second round (pale spots) clear enough? White shoes and caps pass by there too: so it must be
+    long enough, far away, and go alone."""
+    return len(f['ks']) >= frames(.13, dt, 5) and m[8] < PALE_D and alone(m) and f['odds'] >= PALE_ODDS
+
+
 def odds(m):
     """Log-odds that a flight with these marks is the ball. A small ball looks pale, a near one has more colour than the
     film's ball colour (which comes from balls of every size): the share of the colour is held against what its size lets expect."""
-    ride = RIDE_ASK if m[9] is None else m[9]; share = min(max(m[6], 0) / min(max(m[8] / 22, .25), .9), 1.2)
-    b = [m[0], min(m[1], 5), m[2] / 6, min(m[3], 20) / 20, min(m[4], .5) * 2, min(abs(m[5]), .8), share, min(abs(m[7]) / max(1, m[6]), 20) / 10, min(max(ride, -.3), .7), 1.]; return float(np.dot(BALL_W, b)) if ride < RIDE_NO else -99.
+    ride = RIDE_ASK if m[9] is None else m[9]; share = min(max(m[6], 0) / min(max(m[8] / 22, .25), .9), 1.2); mix = min(m[10] / MIXED, 1.) if m[8] < PALE_D and alone(m) else 0.          # far away the light takes the colour: then the way from the background to it counts
+    b = [m[0], min(m[1], 5), m[2] / 6, min(m[3], 20) / 20, min(m[4], .5) * 2, min(abs(m[5]), .8), max(share, mix), min((1 - .7 * mix) * abs(m[7]) / max(1, m[6]), 20) / 10, min(max(ride, -.3), .7), 1.]; return float(np.dot(BALL_W, b)) if ride < RIDE_NO else -99.
 
 
 OUT_SD = 1.5        # a flight this many of its own errors outside the court belongs to another court (568 flights of the ball in play: 0.9 at the most; the ball of the next court: 1.3 to 3.5)
@@ -636,7 +688,7 @@ def track(clip, cam, C, look, log=None, held=None):
     """Coarse candidates -> the flights of the one ball: from all flights that there are, the surest first, those that take
     no time that is taken and that one ball can fly one after the other. held: a dict that takes the places in a hand."""
     fl, expo = pool(clip, cam, C, look); out = []
-    for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0.]) if inside and (m[9] or 0) > HELD else -99.
+    for f in fl: m = marks(clip, cam, f, look); inside = B.beyond(f['F'], cam) < OUT_SD; f['ride'] = m[9]; f['odds'] = odds(m) if inside else -99.; f['held'] = odds([*m[:9], 0., *m[10:]]) if inside and (m[9] or 0) > HELD else -99.; f['odds'] = f['odds'] if not f.get('faint') or clearly(f, m, clip.dt) else -99.
     def meets(a, b): lo, hi = float(a['F'].t.max()), float(b['F'].t.min()); return hi - lo < .1 and meet(a['F'], b['F'], min(lo, hi) - clip.dt, max(lo, hi) + clip.dt)[1] < 3 + .15 * float(a['F'].D[-1])
     for f in sorted(fl, key=lambda f: -f['odds'] * len(f['ks']) if f['odds'] > 0 else -f['odds']):
         if f['odds'] < ODDS_MIN - 2 * MEETS: continue
@@ -1072,7 +1124,7 @@ def stitch(cam, clock, parts):
 
 def shades(clip, cam, look):
     """The colours (Y, U, V) at the heart of the ball in the sure flights of this clip, found with a first idea of its colour."""
-    return [c for f in track(clip, cam, candidates(clip, look, cam), look)[0] if f['odds'] > 1 for c in (heart(clip, k, *f['run'][k][:2]) for k in f['ks']) if c]
+    return [c for f in track(clip, cam, candidates(clip, look, cam), look)[0] if f['odds'] > 1 for c in (heart(clip, k, *f['run'][k][:3]) for k in f['ks']) if c]
 
 
 def full_colour(q, look):
@@ -1089,7 +1141,7 @@ def learn(film, cam_at, spans, room=ROOM, tries=8):
     for a, b in order:
         cam = cam_at(a, b)
         if cam is None: continue
-        s = strip_of(cam); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); film.read(clip, a, b, s)
+        s = strip_of(cam); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room, wide=film.W); film.read(clip, a, b, s)
         if len(clip.p) < 12: continue
         clip.close(); dt = clip.dt
         if not look or look.seen * dt < .5: q = fallers(clip, cam); found += q; look = choose(found, dt); tried.append([round(float(a), 2), round(float(b), 2), sum(n for n, _ in q)])
@@ -1105,7 +1157,7 @@ def run_span(film, cam_at, t0, t1, look, layout=B.LAYOUT, players=None, room=ROO
     """The ball between t0 and t1 (film seconds). cam_at(ta, tb): the court camera of that time, or None."""
     t0 = max(t0, film.start); parts = []; hands = {}; pts = {}; tm = dict(decode=0., find=0.); first = 0; mid = cam_at(t0, t1) or cam_at((t0 + t1) / 2, (t0 + t1) / 2); none = dict(t0=t0, t1=t1, frames=[], contacts=[], link_after=None, unseen=[[t0, t1]], seconds=tm)
     if mid is None: return dict(none, note='no camera')
-    s = strip_of(mid); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room); at = t0; begin = t0
+    s = strip_of(mid); clip = Clip(x0=s[0], y0=s[1], size=(s[3], s[2]), room=room, wide=film.W); at = t0; begin = t0
     while True:
         q = time.time(); until = min(t1, begin + WINDOW + 2 * MARGIN); whole = film.read(clip, at, until, s); tm['decode'] += time.time() - q; q = time.time()
         if not clip.p: break
