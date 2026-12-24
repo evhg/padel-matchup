@@ -415,7 +415,10 @@ on a coarse court stay on the stats card, and the card then claims no accuracy.
   accepts 4.3 times. A rough court with much noise would let a wrong camera pass that way (its walls 50 cm off, 150 px at 4K), so each line on
   the floor is a witness by itself (`rough_lines`): the mean of its samples may lie 15 cm across the line at the most (or 3 px at 1920, where the
   picture cannot show 15 cm). Right cameras: walls 3 to 11 cm, the net's foot up to 14 cm (2 px) on four films. A court up to 30 cm
-  off in its width, 15 cm at each wall, still passes a rough court with 1 px of noise or more (up to 45 px at 4K off, drawn phones).
+  off in its width, 15 cm at each wall, still passes a rough court with 1 px of noise or more (up to 54 px at 4K off, drawn phones). So does
+  a court 50 cm too short (the net's foot lies 23 cm off, but under 3 px), and a court that tapers 10 cm with opposite signs along a wall
+  (the mean of the samples cancels): up to 82 px at 4K or 53 cm on the floor, on drawn features only. On rendered pictures with an edge
+  beside the wall the fit came back to 2 to 6 cm, and 50 cm was refused.
   A mistake that both courts share is not seen: a painted court that is not 10 by 20 m (35 cm too narrow, 50 cm too
   short) gives one consistent wrong camera. Its lines are still where the picture has them; its metres are 2 to 4% off.
 - IMG_7679 is exact since that check (it was refused for a distance on the floor far from any line that the rough court saw). No real film
