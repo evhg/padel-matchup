@@ -103,14 +103,14 @@ def raw(r, name): return open(f'{r.M}/{name}').read()
 
 
 # What the reel and the opening show, from the files of a run. A hand-made plan: a point, a slow look at each of the four, the end card.
-def plan(r, tall=False, **point):
+def plan(r, tall=False, work=None, doc={}, **point):
     tr = {'fps': 30.0, 't0': 0.0, 'players': {str(k): {'f': list(range(0, 600, 2)), 'box': [[800, 300, 1000, 800]] * 300, 'head': [[900, 300]] * 300} for k in range(4)}}
     json.dump(tr, open(f'{r.M}/t.json', 'w'))
     pts = [{'id': f'c{k}', 'match': f'{r.M}/match-1.json', 'start_t': 1.0, 'serve_t': 2.0, 'last_t': 8.0, 'dead_t': 9.0, 'end': 11.0, 'track': f'{r.M}/t.json', 'title': '', 'sub': 'Point 1', 'hits': [2.0],
             'names_sure': True, 'won': 0, 'replay': {'who': k, 't': 5.0, 'before': 1.0, 'after': 1.0, 'wide': True}, **point} for k in range(4)]
-    json.dump({'points': pts}, open(f'{r.M}/points.json', 'w'))
+    json.dump({'points': pts, **doc}, open(f'{r.M}/points.json', 'w'))
     json.dump({'points': [{'serve_t': 2.0, 'before': {'serving': 1}}]}, open(f'{r.M}/score-sets.json', 'w'))
-    work = f'{r.M}/reel-{len(os.listdir(r.M))}'
+    work = work or f'{r.M}/reel-{len(os.listdir(r.M))}'
     p = subprocess.run([sys.executable, f'{HERE}/reel_points.py', 'none.mp4', f'{r.M}/points.json', f'{r.M}/match-1.json', work, 'none-out.mp4', 'plan'],
                        capture_output=True, text=True, env={**os.environ, 'HL_HOME': os.path.dirname(r.M), 'TALL': '1' if tall else '0'})
     assert p.returncode == 0, p.stderr[-2000:]
@@ -142,7 +142,12 @@ def opening(r, found=(0, 1, 2, 3)):
     json.dump({}, open(f'{r.M}/none.json', 'w')); keep = sys.argv; sys.argv = ['versus.py', f'{r.M}/match-1.json', f'{r.M}/none.json', 'kf', 'x.mp4']; g = {'__file__': f'{HERE}/versus.py', '__name__': 'versus'}
     try: exec(compile(head, 'versus.py', 'exec'), g)
     finally: sys.argv = keep
-    return {k for k in g['P'] if g['P'][k]}, {k for k in g['PLATE'] if g['PLATE'][k]}, (g['title_a'], g['title_b']), (g['A'], g['B'])
+    return {k for k in g['P'] if g['P'][k]}, {k for k in g['PLATE'] if g['PLATE'][k]}, (g['title_a'], g['title_b']), (g['A'], g['B']), g['SC']
+
+
+def no_score(r):
+    """The folder of the run with a match that has no score."""
+    M = f'{r.M}/no-score'; os.makedirs(M, exist_ok=True); json.dump(dict(json.load(open(f'{r.M}/match-1.json')), score=''), open(f'{M}/match-1.json', 'w')); return M
 
 
 with tempfile.TemporaryDirectory() as TMP:
@@ -160,7 +165,7 @@ with tempfile.TemporaryDirectory() as TMP:
     check(all(s['names'] == [''] * 4 and s['team'] == [None] * 4 and 'serving_team' not in s for s in clips), 'no tag, no side and no server')
     check(len(looks) == 4 and all(s['focus_name'] == '' and s['title'] is None and s['focus_team'] is None for s in looks), 'the slow look stays, with no name on it')
     check(all(s['foot'] == ['P0 & P1', 'P2 & P3', '6-4'] and s['won']['name'] == 'P0 & P1' for s in clips), 'the two teams as text, and who won, stay')
-    faces, plates, titles, sides = opening(r)
+    faces, plates, titles, sides, _ = opening(r)
     check(faces == set() and plates == {0, 1, 2, 3} and titles == ('P0 & P1', 'P2 & P3'), 'the opening: four plates and the two teams, and no face')
     check(plan(r, tall=True)[0][0]['names'] == [''] * 4, 'the tall reel too')
 
@@ -172,7 +177,7 @@ with tempfile.TemporaryDirectory() as TMP:
     clips, looks = plan(r1)
     check(all(s['names'] == ['', '', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips), 'a sure name has its tag, and the sides are known')
     check([(s['focus_name'], s['title'], s['focus_team']) for s in looks] == [('', None, 0), ('', None, 0), ('P2', 'P2', 1), ('P3', 'P3', 1)], 'the slow look has only a sure name')
-    faces, plates, _, sides = opening(r1)
+    faces, plates, _, sides, _ = opening(r1)
     check(faces == {2, 3} and plates == {0, 1, 2, 3} and sides == ([0, 1], [2, 3]), 'a face only for a sure name, also when the team of the other two is sure; the plates stay')
     check(all(opening(r1, some)[0] == set(some) & {2, 3} and opening(r1, some)[1] == {0, 1, 2, 3} for some in ((0,), (1, 2), (0, 1, 3), (2,), ())),
           'whichever portraits are there, each face has its own plate, and no plate is alone beside a face with no plate')
@@ -188,6 +193,12 @@ with tempfile.TemporaryDirectory() as TMP:
     clips, looks = plan(r4)
     check(all(s['names'] == ['P0', 'P1', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips) and [s['title'] for s in looks] == ['P0', 'P1', 'P2', 'P3'], 'all names')
     check(opening(r4)[:2] == ({0, 1, 2, 3}, {0, 1, 2, 3}), 'four faces and four plates')
+    check(opening(r4)[4] and not opening(types.SimpleNamespace(M=no_score(r4)))[4], 'a plate for the score, and none when there is no score')
+    # a clip of the point finder has no line under its title; and a second run writes no plan again, so no part is drawn again (the last clip was: its fade came later)
+    check([s['sub'] for s in plan(r4, sub='', planned=True)[0]] == [None] * 4 and plan(r4)[0][0]['sub'] == 'Point 1', 'no line under the title')
+    again = f'{r4.M}/again'; at = lambda: [(f, os.stat(f'{again}/{f}').st_mtime_ns) for f in sorted(os.listdir(again)) if f.endswith('.json')]; end = dict(work=again, doc={'card': {'title': 'T', 'rows': [[1, 'a'], [2, 'b'], [3, 'c']]}})
+    os.makedirs(f'{r4.M}/kf', exist_ok=True); cv2.imwrite(f'{r4.M}/kf/000001.jpg', np.zeros((1080, 1920, 3), np.uint8)); open(f'{r4.M}/kf_times.txt', 'w').write('6.0\n')
+    plan(r4, **end); t1 = at(); check([bool(s.get('fade_audio_out')) for s in plan(r4, **end)[0]] == [False] * 3 + [True] and t1 and at() == t1, 'the same plan is not written again, and the last clip has its fade')
     check(raw(run(a, ask_names=True), 'who.json') == raw(r4, 'who.json'), 'with sure names the switch changes nothing')
 
     # fast_points.py: the same rallies and slow looks with no name, with two and with all four; the pairs still take turns

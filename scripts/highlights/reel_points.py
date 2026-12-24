@@ -67,7 +67,7 @@ def match_of(c):
     if c['match'] not in MTS: m = teams.fill(teams.whole(json.load(open(c['match'])))); MTS[c['match']] = (m, titles(m))
     return MTS[c['match']]
 LEAD, HOLD = 1.5, 2.6                              # before the serve hit; after the moment the ball is dead
-segs = []
+segs, TEXT = [], {}
 
 
 def add(seg, name, mt=None):
@@ -76,10 +76,7 @@ def add(seg, name, mt=None):
     foot_score = '' if P.get('score_box') else mt['score']
     seg['foot'] = [tt[0], tt[1], foot_score] if tt else ['', '', '']
     p = f'{work}/{len(segs):02d}-{name}.json'
-    # a segment file is written again only when it changed: the renderer makes a segment again when its file is newer
-    new = json.dumps(seg, indent=1)
-    if not os.path.exists(p) or open(p).read() != new: open(p, 'w').write(new)
-    segs.append(p)
+    TEXT[p] = json.dumps(seg, indent=1); segs.append(p)      # written below, when the whole plan is known
 
 
 def mmss(t): return f'{int(t // 60)}:{int(t % 60):02d}'
@@ -169,7 +166,7 @@ for i, c in enumerate(P['points']):
     t1 = round(t1, 2)
     # the length of the rally is a fact (serve to last shot); the number of shots was wrong too often to show
     seg = {'kind': 'clip', 't0': t0, 't1': t1, 'track': trf, 'names': cn_, 'team': team, 'title': c.get('title'),
-           'sub': c.get('sub') or (f"late in a {int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}" if c.get('start_t') else f"{int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}"), 'tags_until': 4.5, 'hits': []}
+           'sub': c.get('sub') or None if c.get('planned') else c.get('sub') or (f"late in a {int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}" if c.get('start_t') else f"{int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}"), 'tags_until': 4.5, 'hits': []}
     if isinstance(c.get('hits'), list) and c['hits']:
         seg['hit_times'] = [round(float(h), 2) for h in c['hits'] if isinstance(h, (int, float))]
     if str(c.get('id') or '') in SERVING_BY_CLIP and None not in team:      # the window looks for the server in that team: not in a guess
@@ -246,13 +243,15 @@ elif P.get('outro'):
 # Smooth court-audio settle on the final clip before stats_card/outro so audio never drops abruptly at clip->card cut.
 if P.get('card') or P.get('outro'):
     for sf in reversed(segs):
-        sd = json.load(open(sf))
+        sd = json.loads(TEXT[sf])
         if sd.get('kind') == 'clip':
-            sd['fade_audio_out'] = 0.8
-            new_sd = json.dumps(sd, indent=1)
-            if open(sf).read() != new_sd:
-                open(sf, 'w').write(new_sd)
+            sd['fade_audio_out'] = 0.8; TEXT[sf] = json.dumps(sd, indent=1)
             break
+
+# A segment file is written once, and only when it changed: the renderer makes a segment again when its file is newer. The last clip was written
+# twice (without its fade and with it), so every run drew it again.
+for sf, new in TEXT.items():
+    if not os.path.exists(sf) or open(sf).read() != new: open(sf, 'w').write(new)
 
 print('segments', len(segs)); [print(' ', os.path.basename(s)) for s in segs]
 if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
