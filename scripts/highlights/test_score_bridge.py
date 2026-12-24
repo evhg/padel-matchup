@@ -1624,6 +1624,6 @@ for _dir in sorted(glob.glob(_real37 + '/*-1080p')):
             shutil.copytree(_dir, td + '/work', symlinks=True); _m37 = td + '/work/match'
             for _f37 in glob.glob((_tracks or '') + '/c*.json') if _tracks else []: shutil.copy(_f37, _m37 + '/tracks/')
             _before37 = len(TURNED26); _all26(_m37, json.load(open(_m37 + '/match-1.json'))); check(len(TURNED26) == _before37 + 1, 'the court of a real film is exact'); _n37 += 1
-print(f'real tracks: {_n37} folders' if _n37 else 'real tracks: none on this machine, skipped')
+print(f'real tracks: {_n37} folders' if _n37 else 'real tracks: none on this machine, skipped', file=sys.stderr)      # not on stdout: tests/score-bridge.test.ts reads the result line there
 
 print('ok', CHECKS, 'checks')
