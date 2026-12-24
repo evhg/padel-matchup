@@ -22,6 +22,15 @@ def blend(a, b):
     return lead[0].upper() + tail.lower()
 
 
+def whole(match):
+    """match.json as a dict with "names" and "team" for each reader, also from a file of an older run or with an empty key: a player with no
+    name has '', and "roster", when it is there, has both too."""
+    out = dict(match, names=match.get('names') or {}, team=match.get('team') or {})
+    out['names'] = {**{str(i): '' for i in range(4)}, **{k: v or '' for k, v in out['names'].items()}} if isinstance(out['names'], dict) else out['names']
+    if 'roster' in match: out['roster'] = {q: (match['roster'] or {}).get(q) or out[q] for q in ('names', 'team')}
+    return out
+
+
 def fill(match):
     """match.json as a dict: "team_a" and "team_b" are set from "names" and "team" where they are missing."""
     names, team = match.get('names'), match.get('team')

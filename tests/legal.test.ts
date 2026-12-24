@@ -115,7 +115,7 @@ describe("the privacy page tells the truth about the code", () => {
       expect(lines[0], `${l}: it says that a template is kept`).toMatch(WORDS[l][1]);
     }
     const job = readFileSync(path.resolve(process.cwd(), "scripts/highlights/modal/fastreel.py"), "utf8");
-    expect(job, "the reel job hands the face gallery to who.py").toMatch(/GALLERY=gal/);
+    expect(job, "the reel job hands the face gallery to who.py").toMatch(/env=dict\(env, GALLERY=GALLERY\b/);
     expect(LEGAL_UPDATED >= "2026-12-24").toBe(true);
   });
 

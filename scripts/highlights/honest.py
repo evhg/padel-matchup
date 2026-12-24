@@ -30,7 +30,7 @@ pair won. Which games they were rests on the winners of the points under them.
 `strip(points, tier)` takes out each claim whose tier is off, and nothing else. `verdict` stays as it was for the
 callers that pass no count.
 """
-import math, os, re, sys
+import math, os, re, sys, unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 
@@ -38,6 +38,7 @@ SURE = 0.95      # the detector's chance of its winner at which a winner line ma
 GAME_SURE = round(math.log(19), 2)   # a game is sure when the other winner costs 19 times the chance or more (log units)
 
 WHY = ('no_score', 'few_points', 'no_winners')
+NO_ACCENT = str.maketrans({'ø': 'o', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'ı': 'i', 'æ': 'ae', 'œ': 'oe', 'þ': 'th'})      # letters that Unicode does not take apart
 
 
 def sets_of(score):
@@ -61,6 +62,26 @@ def least_points(score):
         elif {a, b} == {7, 6}: n += 4 * 12 + 7               # twelve games, then the tie-break
         else: n += 4 * (a + b)
     return n
+
+
+def name_words(name):
+    """The words of a name in one normal form, to compare names: no accent, small letters, and a new word at everything that is not a letter
+    or a digit. "José", "Jose\u0301", "JOSE." and the first word of "José-Luis" are all "jose". Every place that compares names uses this. Pure."""
+    text = unicodedata.normalize('NFKD', str(name or '')).casefold().translate(NO_ACCENT)
+    return re.findall(r'[^\W_]+', ''.join(c for c in unicodedata.normalize('NFKD', text) if unicodedata.category(c)[0] != 'M'))
+
+
+def match_no(point):
+    """The number of the match that a point of points.json is of ("match": ".../match-2.json"), or None when it names no match. Pure."""
+    m = re.search(r'match-(\d+)\.json$', str(point.get('match') or ''))
+    return int(m.group(1)) if m else None
+
+
+def own_score(point, doc, points):
+    """Is this score the score of the point's own match? A score file has the pairs and the count of one match, and one upload can hold more.
+    "match" in the file says which one (score_bridge.py). A file that does not say it is only for a reel with no point of a second match. Pure."""
+    if doc.get('match') is not None: return match_no(point) == doc['match']
+    return all(match_no(p) in (None, 1) for p in points if isinstance(p, dict))
 
 
 def verdict(scores, found, sure_winners=0):

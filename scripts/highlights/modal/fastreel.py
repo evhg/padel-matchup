@@ -13,7 +13,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
                 (team: 1 and 2, 0 and 1, or "a" and "b"; `teams_from_zero` makes them 0 and 1, the engine's count)
    "music": "bounce"?,                                 the track when the player wrote no choices.json
    "place": "<camera place>"?, "court": {court.json}?, "venue": ""?, "grade": "glass"?,     the court lines: court_of
-   "whole": true?}                                     the upload is the whole film (the "Full reel"), not a phone's cut
+   "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
+   "ask_names": true?}                                 stop and ask the players when a name is not sure (see "Names")
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -44,7 +45,7 @@ Steps, and what Kicksmash hears after each (POST {KICKSMASH_URL}/api/reel/report
            its sound read, a first report at 6%, then the stretches decoded from the camera file)
            Then the court lines (court_of): for a whole film the exact court (court_exact, started beside this step), else
            the coarse court of the finder; match/court-source.json says which and why
-  players  people in 3 frames a second, who is who (who.py). Not sure: the job stops here (see "Names")
+  players  people in 3 frames a second, who is who (who.py). Not sure: the names stay out of the reel (see "Names")
   follow   the players through each clip (track.py, one machine for each clip); beside it the ball of each clip (ball.py,
            balllink.py, one machine for each clip) and the openings
   replays  the plan (fast_points.py, reel_points.py) and every part drawn (render.py, one machine for each part)
@@ -55,10 +56,14 @@ Steps, and what Kicksmash hears after each (POST {KICKSMASH_URL}/api/reel/report
            "share": true when share.mp4 is there; not served), under reels/<new token>/; then
            POST {code, host, token, missing: [codes]} for each match of the upload (missing.py), and "noScore": "<code>"
            for a whole film's reel with no score (honest.py)
-  Each progress POST is {code, progress: {pct, minutesLeft, step}}; while the job waits for names it adds
+  Each progress POST is {code, progress: {pct, minutesLeft, step}}; while the job waits for names ("ask_names") it adds
   "waiting": "names" to progress. A step that fails posts {code, failed: "<the error>"} for each match.
 
-Names. When who.py is not sure of a name, it writes names.json and one face picture for each track to
+Names. The job never waits for a person (24 December 2026). A name that who.py is not sure of is left out of the reel (no
+name is better than a wrong name), and the match page says so (missing.py, "far_names_unsure"). README, "A reel with no
+sure names", has the list of what is left out and what stays. With "ask_names": true in the request the job stops at
+"players" and waits for the answer, as before that day.
+In both cases, when who.py is not sure of a name, it writes names.json and one face picture for each track to
 reels/<upload token>/ (the token the app already keeps for this upload; the reel host serves /r/<token>/names.json and
 /r/<token>/face-<n>.jpg). A player answers through the reel host, `POST /u/<upload token>/names` with a ticket of that
 upload (serve.py), and that starts `resume`, which goes on from the step "players".
@@ -107,6 +112,7 @@ who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytor
              .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 
 ASSETS = '/vol/assets'
+GALLERY = '/vol/gallery/faces.json'          # face templates of players (gallery.py); never in the repository
 # The player's track (choices.json): assets/kicksmash-music-<name>.mp3 (from epidemic.py, preferred) or .m4a.
 # "bounce" defaults to warm-bounce.m4a (36 s, 7.2 s, 100 bpm) unless a paid kicksmash-music-bounce.mp3 is fetched.
 TRACKS = {'bounce': ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})}
@@ -262,8 +268,11 @@ def seed_serve_cache_from_points(points_path, cache_path, windows):
     return added
 
 
-def who_cache_valid(match_dir, req, answer_path=''):
-    """True when `who.py` already completed (`state == 'sure'`) for the exact same matches and answer file.
+def who_cache_valid(match_dir, req, answer_path='', gallery=''):
+    """True when `who.py` already wrote all its files for the exact same matches and answer file: `state == 'sure'`, or
+    `goes_on` (some names are not sure, and the reel has none of them), the file of known faces is older, and the request
+    does not say `ask_names` (that run must ask). A file with the same time as who.json counts as newer: a file system can
+    have whole seconds.
 
     Skipping redundant `who.py` preserves `ident-m*.json` mtimes so cached score-only or music-only re-renders
     skip `follow` (~8 min) and `openings` (~3.5 min). Pure filesystem check."""
@@ -277,7 +286,9 @@ def who_cache_valid(match_dir, req, answer_path=''):
         old_req = json.load(open(req_p))
     except (OSError, ValueError):
         return False
-    if not isinstance(who, dict) or who.get('state') != 'sure':
+    if not isinstance(who, dict) or not (who.get('state') == 'sure' or who.get('goes_on')):
+        return False
+    if who.get('state') != 'sure' and ((req or {}).get('ask_names') or (gallery and os.path.isfile(gallery) and os.path.getmtime(gallery) >= os.path.getmtime(who_p))):
         return False
     if not isinstance(old_req, dict) or old_req.get('matches') != (req or {}).get('matches'):
         return False
@@ -287,7 +298,7 @@ def who_cache_valid(match_dir, req, answer_path=''):
     for i in range(1, nm + 1):
         if not (os.path.isfile(os.path.join(match_dir, f'ident-m{i}.json')) and os.path.isfile(os.path.join(match_dir, f'match-{i}.json'))):
             return False
-    if answer_path and os.path.isfile(answer_path) and os.path.getmtime(answer_path) > os.path.getmtime(who_p):
+    if answer_path and os.path.isfile(answer_path) and os.path.getmtime(answer_path) >= os.path.getmtime(who_p):
         return False
     return True
 
@@ -494,8 +505,7 @@ def players(W, req, answer):
             times[name], _ = sh(['python', '-u', f'{H}/{cmd[0]}', *cmd[1:]], env=env)
         vol.commit()
     json.dump(req, open(f'{M}/request.json', 'w'))
-    gal = '/vol/gallery/faces.json'          # face templates of players (gallery.py); never in the repository
-    times['who'], log = sh(['python', '-u', f'{H}/who.py', f'{M}/request.json', answer], env=dict(env, GALLERY=gal, CLEAN=f'{W}/clean4k.mp4'))
+    times['who'], log = sh(['python', '-u', f'{H}/who.py', f'{M}/request.json', answer], env=dict(env, GALLERY=GALLERY, CLEAN=f'{W}/clean4k.mp4'))
     vol.commit()
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
 
@@ -926,7 +936,7 @@ def run_make(req):
 
     # 2. players
     a = time.time(); ans = P['answer'] if os.path.exists(P['answer']) else ''
-    if who_cache_valid(M, req, ans):
+    if who_cache_valid(M, req, ans, GALLERY):
         w = {'who': json.load(open(f'{M}/who.json')), 'times': {'cached': True}, 'log': 'who cached'}
         print('who cached: skipping players/who.py', flush=True)
     else:
@@ -936,8 +946,11 @@ def run_make(req):
     if w['who']['state'] != 'sure':
         up = req.get('upload') or 'test'; d = f"{P['reels']}/{up}"; os.makedirs(d, exist_ok=True)
         for f in os.listdir(f'{M}/names'): sh(['cp', f'{M}/names/{f}', f'{d}/{f}'])
-        vol.commit(); R.step('players', waiting='names')
-        return {'state': 'names', 'names': f'{d}/names.json', 'clock': clock}
+        vol.commit()
+        if req.get('ask_names'):
+            R.step('players', waiting='names')
+            return {'state': 'names', 'names': f'{d}/names.json', 'clock': clock}
+        clock['names_left_out'] = w['who']['ask']; print('names that are not sure stay out of the reel: tracks', w['who']['ask'], flush=True)
     R.step('players')
     ST = json.load(open(f'{M}/stretches.json')); scale = ST.get('scale', 2); C = json.load(open(f'{M}/clips.json'))['clips']
     nm = len(req['matches'])
@@ -946,7 +959,7 @@ def run_make(req):
     a = time.time()
     need_openings = [
         m for m in range(1, nm + 1)
-        if any(c['match'] == m for c in C)
+        if (m == 1 or any(c['match'] == m for c in C))       # the first match's always: it opens the reel and gives versus.jpg
         and not (
             os.path.exists(f'{M}/versus-m{m}-wide.mp4')
             and os.path.exists(f'{M}/versus-m{m}-tall.mp4')
@@ -993,7 +1006,7 @@ def run_make(req):
         flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
         o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
                    else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
-        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc)
+        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req)
         print('v8_refine', clock['v8_refine'], flush=True)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')

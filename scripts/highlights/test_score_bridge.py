@@ -198,6 +198,19 @@ with tempfile.TemporaryDirectory() as td:
     os.remove(os.path.join(match_dir, 'court.json'))
     check(prep['score_doc']['pairs'] == ['Aces', 'Lobs'], prep['score_doc']['pairs'])
 
+    # who.py was not sure of one player: the ready tiles of that player go, the others stay
+    o2c = os.path.join(match_dir, 'option2c-final.json'); was = open(o2c).read(); json.dump({'reel_card': [{'value': '70%', 'label': 'Serve pts won', 'who': w, 'team': 0} for w in ('Ana', 'Bo Lee', 'Aces')]}, open(o2c, 'w'))
+    for named, want in (('Bo Lee', ['Ana', 'Bo Lee', 'Aces']), ('', ['Ana', 'Aces'])):
+        json.dump({'names': {'0': 'Ana', '1': named}, 'team': {'0': 0, '1': 0}, 'roster': {'names': {'0': 'Ana', '1': 'Bo Lee'}, 'team': {'0': 0, '1': 0}}}, open(os.path.join(match_dir, 'match-1.json'), 'w'))
+        pts_un = {'points': [dict(p) for p in pts_doc['points']]}; sb.prepare_fastreel_score(match_dir, req, pts_un, include_numbers=True)
+        check([r[2] for r in pts_un['card']['rows']] == want, pts_un['card'])
+    # ... also when match-1.json has the first names (the request of the app) and the ready tiles have the full names; a pair is not a player
+    json.dump({'reel_card': [{'value': '70%', 'label': 'Serve pts won', 'who': w, 'team': 0} for w in ('Ana Ray', 'Bo Lee', 'Bo & Ana', 'Aces')]}, open(o2c, 'w'))
+    json.dump({'names': {'0': 'Ana', '1': ''}, 'team': {'0': 0, '1': 0}, 'roster': {'names': {'0': 'Ana', '1': 'Bo'}, 'team': {'0': 0, '1': 0}}}, open(os.path.join(match_dir, 'match-1.json'), 'w'))
+    pts_un = {'points': [dict(p) for p in pts_doc['points']]}; sb.prepare_fastreel_score(match_dir, req, pts_un, include_numbers=True)
+    check([r[2] for r in pts_un['card']['rows']] == ['Ana Ray', 'Bo & Ana', 'Aces'], pts_un['card'])
+    os.remove(os.path.join(match_dir, 'match-1.json')); open(o2c, 'w').write(was)
+
     # Without score-engine.json, falls back cleanly to legacy honest.verdict -> no_winners and strips claims.
     os.remove(os.path.join(match_dir, 'score-engine.json'))
     pts_legacy = {'score_box': True, 'card': {'title': 'x', 'rows': []}, 'points': [{'id': 'c0', 'serve_t': 5.0, 'won': 0}]}
@@ -957,6 +970,40 @@ def _hit28(shots, p0=(5.0, 14.0, 1.0), court=None, cam=None, film=True, refused=
 # c1 counts from 23.457 s in the clean file and from 2850.28 s in the film: 25 s is 2851.8 s, 33 s is 2859.8 s (the knock), 40 s is 2866.8 s
 _h28 = _hit28([_shot28('c1', 25.0, 112.0)])
 check(_h28 and _h28['kmh'] == 112.0 and _h28['who'] == 'Ana' and _h28['clip'] == 'c1' and 0.03 < _h28['margin'] < 0.05, f'an exact court that covers the hit: {_h28}')
+# a player whom who.py was not sure of: the names are in "roster" only. The fastest shot of all decides, and a tile without a sure name is left out
+_un28 = lambda *hide: {'names': {k: '' if k in hide else v for k, v in {'1': 'Ana', '2': 'Bo Lee'}.items()}, 'team': {k: v for k, v in {'1': 0, '2': 1}.items() if k not in hide}, 'roster': {'names': {'1': 'Ana', '2': 'Bo Lee'}, 'team': {'1': 0, '2': 1}}}
+_two28 = [_shot28('c1', 25.0, 112.0), {**_shot28('c1', 27.0, 120.0), 'hitter': '2'}]      # both count: with the names the other way round the slower one is second
+check(_hit28(_two28, names=_un28())['who'] == 'Bo Lee' and _hit28(_two28[:1], names=_un28('2'))['who'] == 'Ana', 'the fastest shot of a sure player keeps its tile')
+check(_hit28([_two28[0], {**_two28[1], 'speed_kmh': 100.0}], names=_un28('2'))['who'] == 'Ana', 'a slower shot with no name takes nothing from the fastest')
+_why28 = []
+check(_hit28(_two28, names=_un28('2'), refused=_why28) is None and any(sb.NO_NAME in w for _, w in _why28), f'the second fastest is never called the fastest: {_why28}')
+check(_hit28(_two28[:1], names=_un28('1', '2')) is None, 'no name is sure: no tile')
+check(sb._hidden_names(_un28('2')) == {'bo lee', 'bolee', 'bo'} and sb._hidden_names(_un28()) == set() and sb._hidden_names({'names': {'1': ''}}) == set() and sb._hidden_names(None) == set(), 'who has no sure name')
+_srv28 = {'points': [{'serve_t': 10.0 * k, 'server': ('Ana', 'Bo Lee', 'Cy', 'Di')[k % 4], 'won': k % 2, 'sure': True, 'before': {'games': [0, 0], 'serving': k % 2}} for k in range(40)]}
+_who28 = lambda md: {r[2] for r in (sb.build_proven_stats_card({'points': []}, score_doc=_srv28, pairs=['Ana & Cy', 'Bo Lee & Di'], match_doc=md) or {}).get('rows', [])}
+check([_who28(_un28(*h)) for h in ((), '2', '12')] == [{'Ana', 'Bo Lee', 'Cy', 'Di'}, {'Ana', 'Cy', 'Di'}, {'Cy', 'Di'}], [_who28(_un28(*h)) for h in ((), '2', '12')])
+# a tie, also inside one step of 0.1 km/h (119.96 and 120.04 both show 120.0): a shot with no sure name blocks the tile, in either order
+_tie28 = lambda sure, un, **k: [_hit28(o, names=_un28('2'), **k) for o in (lambda q: (q, q[::-1]))([_shot28('c1', 25.0, sure), {**_shot28('c1', 27.0, un), 'hitter': '2'}])]
+check(_tie28(119.96, 120.04) == _tie28(120.04, 119.96) == _tie28(120.0, 120.0) == [None, None], 'the same number on the tile: nobody knows who is the fastest')
+check([h and h['who'] for h in _tie28(120.06, 120.04)] == ['Ana', 'Ana'], 'one step faster: the sure player has the tile')
+check([_hit28(o, names=_un28())['who'] for o in ([_shot28('c1', 25.0, 119.96), {**_shot28('c1', 27.0, 120.04), 'hitter': '2'}], [{**_shot28('c1', 27.0, 120.04), 'hitter': '2'}, _shot28('c1', 25.0, 119.96)])] == ['Bo Lee', 'Bo Lee'], 'two sure players: the raw speed decides, not the order')
+# the first name in one file and the full name in another; two players with one first name are both hidden when one is
+check([sb._is_hidden(w, {'bo'}) for w in ('Bo', ' bo lee ', 'Bo Kay', 'Bob', 'Lee Bo', 'Bo & Ana', 'Ana / Bo', '', None)] == [True, True, True, False, False, False, False, False, False], 'whose tile is hidden')
+# one normal form for a name: no accent (one letter or a letter and a mark), small letters, and a new word at each sign
+_hid28 = lambda full, *seen: [sb._is_hidden(w, sb._hidden_names({'names': {'1': 'Ana', '2': ''}, 'roster': {'names': {'1': 'Ana', '2': full}}})) for w in seen]
+check(all(_hid28('Jos\u00e9', 'Jos\u00e9', 'Jose\u0301', 'JOS\u00c9', 'Jose', 'jose.', 'Jos\u00e9-Luis', 'Jose, Lee', '\uff2aose')) and not any(_hid28('Jos\u00e9', 'Joseph', 'Ana', 'Lee Jose', 'Jos\u00e9 & Ana')), 'accents')
+check(all(_hid28('Bo', 'Bo-Lee', 'Bo.', 'Bo, Lee', 'BO', 'B\u00f6', 'B\u00f8')) and all(_hid28('Jo-Ann Lee', 'Jo Ann', 'JoAnn', 'Joann Lee', 'Jo-Ann', 'Jo')) and all(_hid28("O'Neil", 'O\u2019Neil', 'ONeil')), 'signs')
+check(all(_hid28('\u0e01\u0e34\u0e15', '\u0e01\u0e34\u0e15')) and not any(_hid28('\u0e01\u0e34\u0e15', '\u0e01\u0e32\u0e19')) and _hid28('\u2605', '\u2605', 'Ana') == [True, False], 'other letters, and no letter at all')
+# a file of an older run, or with an empty key, is read; when it does not say who has no name, no tile of one player stands
+check([sb._hidden_names(d) for d in ({}, {'names': None}, {'names': {'1': 'Ana'}, 'roster': None}, {'names': {'1': 'Ana'}, 'roster': {}}, {'names': None, 'roster': {'names': {'1': 'Bo'}}})] == [set(), set(), set(), set(), {'bo'}], 'empty keys')
+check([sb._is_hidden(w, sb._hidden_names(d)) for d in ({'names': {'1': ''}, 'roster': {'names': None}}, {'names': None, 'roster': None}) for w in ('Bo', 'Ana & Bo')] == [True, False] * 2, 'nobody knows who')
+_nul28 = []
+check(_hit28(_two28[:1], names={'names': {'1': ''}, 'team': {}, 'roster': {'names': None}}, refused=_nul28) is None and any(sb.NO_NAME in w for _, w in _nul28), f'"roster" with no names: {_nul28}')
+_first28 = {'names': {'1': 'Ana', '2': ''}, 'team': {'1': 0, '2': 1}, 'roster': {'names': {'1': 'Ana', '2': 'Bo'}, 'team': {'1': 0, '2': 1}}}
+_full28 = lambda md, hit=None, **k: {r[2] for r in (sb.build_proven_stats_card({'points': []}, score_doc=_srv28, pairs=['Aces', 'Lobs'], match_doc=md, hardest_shot=hit, players=[{'name': n, 'team': t} for n, t in (('Ana', 0), ('Bo Lee', 1), ('Cy', 0), ('Di', 1))], **k) or {}).get('rows', [])}
+check(_full28(_first28) == {'Ana', 'Cy', 'Di'}, f'the serves of the full name: {_full28(_first28)}')
+_twin28 = {'names': {'1': 'Bo Kay', '2': ''}, 'team': {'1': 0, '2': 1}, 'roster': {'names': {'1': 'Bo Kay', '2': 'Bo Lee'}, 'team': {'1': 0, '2': 1}}}
+check(not {w for w in _full28(_twin28, hit={'kmh': 112.0, 'who': 'Bo Kay', 'team': 0, 'within_honesty_gate': True}) if w.startswith('Bo')}, 'no tile for either of two players with one first name')
 _rows28 = sb.build_proven_stats_card(_eng26, hardest_shot=_h28, match_doc=_md26)['rows']
 check(['112 km/h', 'Fastest hit', 'Ana', 0] in [list(r) for r in _rows28], f'the tile: {_rows28}')
 check(_hit28([_shot28('c1', 33.0, 140.0)]) is None, 'no speed at a film time without a camera')
