@@ -223,6 +223,12 @@ if not only or only in 'room':          # when the memory is full, and when the 
     c.drop(1); check(c.add(9., *new()) and not c.add(9.1, *new()) and len(c.p) == n, f'room: {n} pictures fill it; one goes, one comes in, the next has no room and says so'); c.drop(len(c.p)); check(c.used == 0 and c.add(9.2, *new()), 'room: all pictures can be let go, and a new one comes in'); c.drop(1); check(not c.p, 'room: also when it was the only one')
     hole = lambda a, b: None if b > 1. and a < 1.5 else LOW; check([(round(a, 1), round(b, 1)) for a, b in X.stretches(hole, 0., 3.)] in ([(0., 1.), (1.5, 3.)], [(0., 1.), (1.6, 3.)]), f'room: a time without a camera is left out: {X.stretches(hole, 0., 3.)}')
 
+if not only or only in 'middle colour':
+    q = [(200., 128 - s, 128.) for s, n in ((15, 50), (38, 60), (55, 60), (66, 80)) for _ in range(n)]; sat = 128 - X.middle_colour(q, X.Look(YELLOW, True)).col[1]
+    check(sat < 60, f'middle colour: a stretch with a near ball in good light does not set the colour of the whole film ({sat:.0f} of 15 to 66 steps from grey)')
+    check(len(X.better([0] * 67, [0] * 400)) == 400 and len(X.better([0] * 90, [0] * 20)) == 90, 'middle colour: a ball learned in glare is grey, and the usual colour finds more: that one is taken; a white ball stays white')
+    edge = float(X.Look((190.8, 106.2, 128.6), True).hue(np.array(111.), np.array(122.), .27)); check(edge > .5, f'middle colour: with a pale film colour the bluish edge of a near ball still belongs to the ball ({edge:.2f})')          # U, V measured at the edge of a ball of 46 px: at .3 its size came out as 35
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film

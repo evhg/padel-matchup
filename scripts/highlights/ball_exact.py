@@ -143,6 +143,9 @@ def change(p, q):
     return np.abs(p[0] - q[0]) + 2 * np.abs(p[1] - q[1]) + 2 * np.abs(p[2] - q[2])
 
 
+HUE_OFF = 8.       # chroma steps: in the search the hue of a pixel may be off by this much at the least, also when the film's ball colour is pale (at 5 the bluish edge of a near ball is lost: 35 px for a ball of 46)
+
+
 class Look:
     """The colour of the ball: Y, U, V. col None: not known yet, then only 'new here' speaks. learned: read from this film."""
     def __init__(self, col=None, learned=False, seen=0, floor=8.):
@@ -154,7 +157,7 @@ class Look:
         ball has no hue: then the distance from its colour counts."""
         a, b = u - 128, v - 128
         if self.sat < 9: return np.exp(-((a - self.c[0]) ** 2 + (b - self.c[1]) ** 2) / 7 ** 2)
-        x, y = self.c / self.sat; m = a * x + b * y; return np.clip(m / (full * self.sat), 0, 1.15 if full == 1 else 1) * np.exp(-((b * x - a * y) / np.maximum(max(5., .25 * self.sat), .25 * (m - .3 * self.sat))) ** 2)          # a near ball can have two or three times the colour of the film's ball colour: its hue may be off by the same angle, so by more levels
+        x, y = self.c / self.sat; m = a * x + b * y; return np.clip(m / (full * self.sat), 0, 1.15 if full == 1 else 1) * np.exp(-((b * x - a * y) / np.maximum(max(HUE_OFF if full < 1 else 5., .25 * self.sat), .25 * (m - .3 * self.sat))) ** 2)          # a near ball can have two or three times the colour of the film's ball colour: its hue may be off by the same angle, so by more levels
 
     def fresh(self, ch, lo, hi): k = max(1., self.floor / 8); return ramp(ch, lo * k, hi * k)
 
@@ -1197,17 +1200,25 @@ def shades(clip, cam, look):
     return [c for f in track(clip, cam, candidates(clip, look, cam), look)[0] if f['odds'] > 1 for c in (heart(clip, k, *f['run'][k][:3]) for k in f['ks']) if c]
 
 
-def full_colour(q, look):
-    """The ball's own colour from all its shades: a small or a fast ball looks pale, so the third with the most colour tells it."""
-    q = np.array(q, float); c = np.median(q, 0)[1:] - 128; sat = float(np.hypot(*c))
-    if sat >= 9: p = (q[:, 1:] - 128) @ c / sat; q = q[p >= np.percentile(p, 67)]
-    return Look(np.median(q, 0), True, look.seen, look.floor)
+def middle_colour(q, look):
+    """The film's ball colour: the middle one of all its shades. A near ball in good light has more colour, a small, fast or
+    low-sun ball has less. A colour that is too pale by a third costs nothing on three films; one that is too full by a sixth
+    loses pale balls."""
+    return Look(np.median(np.array(q, float), 0), True, look.seen, look.floor)
+
+
+GREYISH = 15.     # a learned colour nearer to grey than this may be a yellow ball in glare: the usual colour is tried beside it
+
+
+def better(own, usual):
+    """Which colour finds more of the ball: the shades that the learned one found, or those that the usual one found."""
+    return usual if len(usual) > 1.2 * len(own) + 10 else own
 
 
 def learn(film, cam_at, spans, room=ROOM, tries=8):
-    """The ball's colour, from windows spread over the spans: first until enough falling things agree, then the full colour
-    from the sure flights of a few windows more (the light can differ): (Look, report)."""
-    w = [(a + s, min(b, a + s + 1.6)) for a, b in spans for s in np.arange(0, max(b - a - .5, .1), 1.6)]; order = [w[i] for i in np.unique(np.linspace(0, len(w) - 1, min(tries, len(w))).round().astype(int))]; order = order[len(order) // 2:] + order[:len(order) // 2]; found = []; look = None; tried = []; own = []; more = 0; dt = 1 / film.fps
+    """The ball's colour, from windows spread over the spans: first until enough falling things agree, then the middle
+    colour of the sure flights of a few windows more (the light can differ): (Look, report)."""
+    w = [(a + s, min(b, a + s + 1.6)) for a, b in spans for s in np.arange(0, max(b - a - .5, .1), 1.6)]; order = [w[i] for i in np.unique(np.linspace(0, len(w) - 1, min(tries, len(w))).round().astype(int))]; order = order[len(order) // 2:] + order[:len(order) // 2]; found = []; look = None; tried = []; own = []; usual = []; more = 0; dt = 1 / film.fps
     for a, b in order:
         cam = cam_at(a, b)
         if cam is None: continue
@@ -1216,11 +1227,14 @@ def learn(film, cam_at, spans, room=ROOM, tries=8):
         clip.close(); dt = clip.dt
         falling = sure = 0
         if not look or look.seen * dt < .5: q = fallers(clip, cam); found += q; look = choose(found, dt); falling = sum(n for n, _ in q)
-        if look and look.seen * dt >= .5: look.floor = clip_noise(clip); q = shades(clip, cam, look); own += q; more += 1; sure = len(q)
+        if look and look.seen * dt >= .5:
+            look.floor = clip_noise(clip); q = shades(clip, cam, look); own += q; more += 1; sure = len(q)
+            if look.sat < GREYISH: q = shades(clip, cam, Look(ASSUMED[film.light], floor=look.floor)); usual += q; sure = max(sure, len(q))
         tried.append([round(float(a), 2), round(float(b), 2), falling, sure])
         del clip
-        if more >= 3 and len(own) * dt > 2: break
-    if len(own) * dt > .3: look = full_colour(own, look); look.seen = len(own)
+        if more >= 3 and max(len(own), len(usual)) * dt > 2: break
+    own = better(own, usual)
+    if len(own) * dt > .3: look = middle_colour(own, look); look.seen = len(own)
     if look is None: look = Look(ASSUMED[film.light])
     return look, dict(yuv=[round(float(x), 1) for x in look.col], source='learned' if look.learned else f'assumed ({film.light})', frames=look.seen, tried=tried, **({} if look.learned else dict(warning='the film showed no falling ball to learn the colour from: this colour is a guess, and every conf is held low')))
 
