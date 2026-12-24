@@ -210,6 +210,7 @@ What each reader does with it:
 | the two teams and the score under the picture, "wins the point", the score box, the end card | they stay: they come from the match and the score, not from a face | they stay |
 | the tall picture that keeps the server in view (`"serving_team"`) | no change | left out: the window follows play without it |
 | tiles of one player: fastest hit, serve points won, distance, sprint, time at a place (`score_bridge.py`) | no tile for this player, also when another file has the full name and the match only the first name (of two players with one first name, both are out). A "most" tile, or the fastest hit, also goes when this player can have it or shows the same number | as with the name: a sure name has a sure team |
+| how two names are compared (`honest.name_words`) | no accent, small letters, and a new word at each sign that is not a letter or a digit: "José-Luis" is "jose luis" | the same |
 | tiles of a pair or of the match | they stay | they stay: they come from the score |
 | a key's shot or reaction by name (`key-points.json`) | left out when that name is not sure | no change |
 | pulse of the watch | stays: the upload says whose watch it is | stays |
@@ -219,11 +220,22 @@ When the match of a clip is not sure (`"match_sure": false`), the clip has no pa
 (`scorebox.py`; nor has its replay), no "wins the point", "Point 3" and not "Match two", and no opening of a later match comes before it. A sure name stays over its player, in
 grey: the colour of a pair (`gfx.of_team`) is only for a pair that is known.
 
+**An upload with more than one match.** The score engine counts one score, for one pair of pairs. So a score box, "wins the point"
+and a set point are only for the clips of the match that this count is of (`score_bridge.own_match_score`): the pairs of the
+count are the pairs of just one match, and its final score is the score of that match. A count of the whole film (the scores of
+all matches, one after the other) is used for the first match only, up to its last set. `score-sets.json` says the match
+(`"match"`), and `honest.own_score` asks each clip. The card of numbers is there only when every point of the reel is of that
+match. When nobody can say which match the count is of (also a match and its rematch), the reel has no score at all.
+
 **No face is better than a wrong face.** One track can hold pictures of two people (the test film of 24 December 2026: the
 largest face of one sure player was the partner). So a sure name is not enough for a face in the opening. The sighting must be
 sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `who.py` now works them out before it looks for
-faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's
-(`portrait_checks.own_face`). `portrait.py` checks this on the 4K faces, and `who.py` on its own choice (`faces-chosen.json`).
+faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's, by
+more than 0.10 (`portrait_checks.own_face`; just 0.10 is not enough). One person can also be in two tracks. When the means of
+two players' faces are one person (a cosine of 0.45 or more: on two real films two different players come to 0.384 at most, and
+the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it
+(`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
+marked `"own"`: `portrait.py` takes no choice without the mark).
 A player with no such face has the name plate alone.
 
 `"ask_names": true` in the start request is the way before this day: with a name that is not sure, the job stops at
@@ -682,23 +694,22 @@ the late window were chosen with both halves known, so only the near row is a he
 **Not known.** Another club, another phone, music, wind, a phone in another place. On three other films there are only 12 seconds each,
 with no labels. Make new counts before a rule trusts these numbers on another film.
 
-## The point finder: every point from one low-rate read (`point_finder.py`, 24 December 2026)
+## The point finder: every point from one low-rate read (`point_finder.py`, 25 December 2026)
 
 The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
 It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
 
-**It is in the reel job behind a switch, and the switch is off.** `"plan": "points"` in the start request turns it on (below). It was taught on one film (IMG_7826). On a second film with another phone place (IMG_7788: 2.19 m high, 9.5 degrees down) 7 of its 8 best
-rallies are one whole rally by eye, and the eighth probably is. Nobody has counted the points that it misses there. Test it on a third film before a customer sees its choice.
-
-**A strange film.** When the usual serve or the usual play of a film has low odds (`guard` in the model file), `strange_film` holds the reason and `reel` is empty.
-The limits come from virtual phones. The guard sees a wrong court file and a detector that misses bodies. It does not see every bad film.
+**It is in the reel job behind a switch, and the switch is off.** `"plan": "points"` in the start request turns it on (below). It was taught on three films (IMG_7826, IMG_7788 and IMG_7679).
+The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 134 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 240 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
+A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
@@ -711,26 +722,49 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2).
 
-**Measured on IMG_7826, 942 to 3781 s** (98 labelled points). The model was taught on 942 to 2362 s. Only the right column is film that it was not taught on,
-but its results were seen while the method was made.
+**Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
+The labels of the ends are the moment when the ball is dead.
 
-| | sound plan, all | point finder, 942 to 2362 s | point finder, 2362 to 3781 s |
+| The film that the model does not know | IMG_7826, 942 to 5200 s | IMG_7788, 600 to 2100 s | IMG_7679, 1500 to 3000 s |
 |---|---|---|---|
-| points found | 22 of 98 | 54 of 55 | 39 of 43 |
-| two points in one | 6 | 0 | 0 |
-| points of 15 s or more found | 3 of 21 | 10 of 11 | 8 of 10 |
-| finds that are no whole point (part, fault, nothing) | 47 | 10 | 14 |
-| error of the serve: median, 90% are under | 1.9 s, 3.5 s | 0.3 s, 1.8 s | 0.6 s, 1.8 s |
+| points found | 135 of 153 | 51 of 54 | 43 of 46 |
+| pairs of points in one | 0 | 0 | 1 |
+| finds that are no whole point (part, fault, nothing) | 36 | 12 | 7 |
+| rallies of 15 s or more, whole and in the reel | 9 of 14 | 7 of 9 | 3 of 4 |
+| rallies of 20 s or more, whole and in the reel | 2 of 4 | 1 of 2 | 2 of 2 |
+| reel clips that hold one whole rally | 33 of 36 | 14 of 15 | 12 of 13 |
+| reel clips that run more than 6 s after the end | 6 | 4 | 2 |
+| end of a point: usual error, and 90% under | 0.1 s, 3.5 s | 0.6 s, 3.8 s | 0.8 s, 1.9 s |
 
-The 12 best clips for a reel each hold one whole rally (7 of them are from the taught part). Of the 12 longest of the sound plan, 1 does.
+The model in this folder was taught on all three. On its own films it finds 250 of 253 points, joins none, and puts 26 of the 27 rallies of 15 s or more in the reel. That flatters.
+A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all points): more labelled films help more than any new rule.
 
-- **The end is "the players stop"**, about 3 s after the ball is dead. Do not use it to say when a point was decided.
+**The clean test** (three parts of 25 minutes that no builder saw, labels made blind, scored by somebody else: two parts of a fourth film, IMG_7705, and the late part of IMG_7679;
+144 points): 139 found (the version before: 131), 2 are in a pair (10), 3 missed (all under 2 s), 29 finds that are no whole point (36). 26 of the 28 reel clips hold one whole
+rally. The end is at most 2.4 to 5.9 s late for 90% of the points (before: 6.9 to 8.0 s). Of the 5 rallies of 20 s or more, 4 are whole in the reel. The fifth (28.5 s) has a
+faulted first serve 9 s before its own serve: the tool still joins the two, calls the point not whole, and keeps it out of the reel.
+
+- **The end is the dead ball**, found from the players and the sound. The players stop about 2 s later. It is late when the players stay in place, or play the ball on, after the point:
+  about one reel clip in five then runs 6 to 13 s after the end (26 s by the one join). Do not use it to say when a point was decided.
+- **A clear serve inside a point cuts it** (`w_inside`, `inside_from` in the model file), so a long rally starts at its own serve and the short point before it stands alone. A weak
+  second serve, 11 s after a rally whose players do not walk away, still gives two points in one (one pair in 253 points).
+- **A rally of 15 s or more may be a little less sure** than a shorter one (`LONG_LESS`): a missing long rally is a larger fault than a clip that runs on for a few seconds.
 - **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
-- **A fault is often called a point** (11 of 24 such finds). Its confidence is mostly low.
-- **The warm-up ends at a break before which the odds of a serve and of play are low.** The rule was made on the one warm-up of this film.
+- **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
+  the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
+  else it can come in as a clip that begins in the middle of the rally.
+- **The warm-up ends at a break before which the odds are low.** A knock-up that no break of 40 s ends stays in as points. A film that begins with the match itself can
+  still lose its first points (2 of 336 cuts of the three films, 6 to 7 of 336 for a film that the model does not know): give the tool the whole film.
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
-- **The longest rally of the first film (37 s) is found, but it is not sure enough for the reel.** The confidence is careful with a very long point, because two points in one look like that.
-- **A phone at the other glass is weaker**: 40 to 42 of 46 points in the virtual test, against 41 to 45 from the near glass.
+- **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
+  120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
+  A picture that does not show the court again (the phone fell) is a true gap, and a match that stands alone between two such pictures counts as chance.
+- **A film without a sound works, but finds less**: 135 of 153, 47 of 54 and 45 of 46 points by unseen film, and 28 clips in place of 64 (a clip must be surer).
+
+**A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies are too high or too low for the camera, the tape of the net is at a wrong height,
+the pictures show too few players, or the points are not like a match. The limits come from planted faults and virtual phones. It sees a focal length that is 12% wrong, a height that is
+0.5 m wrong, a tilt that is 3 degrees wrong, and 40% of the bodies missing. It does not see a turn of 4 degrees to the side or 25% of the bodies missing: the points are still good then.
+**It does not always see a film that is only a knock-up.** In odds, a lively knock-up looks like a slow match. Such a film can still give a reel.
 
 **Why the numbers are so few** (`MEAS`). The first version also used how many bodies the picture shows, their sizes, the ball, and any depth. On the second film the usual serve odds
 fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is

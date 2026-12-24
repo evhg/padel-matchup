@@ -107,6 +107,13 @@ check(fp.key_reaction(two, [0], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9
 none = {'0': '', '1': 'Bo'}
 check(fp.key_shot(two, none, {'t': 2.0, 'who': 'Ana'}) is None and fp.key_shot(two, none, {'t': 2.0, 'who': ''}) is None and fp.key_shot(two, none, {'t': 2.0, 'who': 'Bo'})['who'] == 1, 'the shot of a player with no name')
 check(fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': ''}], 3.9, none) is None, 'the reaction of a player with no name')
+acc = {'0': 'Ana', '1': 'Jos\u00e9-Luis'}      # one normal form: no accent, small letters, a hyphen is a space
+check([(fp.key_shot(two, acc, {'t': 2.0, 'who': w}) or {}).get('who') for w in ('Jose\u0301 Luis', 'JOSE-LUIS.', 'Luis', 'Jo')] == [1, 1, None, None], 'the shot of a name with an accent')
+check(fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'jose luis'}], 3.9, acc)['who'] == 1, 'the reaction of a name with an accent')
+check([fp.key_shot(two, {'0': 'Ana', '1': n}, {'t': 2.0, 'who': 'Noemie'})['who'] for n in ('No\u00e9mie', 'Noe\u0301mie')] == [1, 1], 'an accent inside a name makes no second word')
+two_bo = {'0': 'Bo', '1': 'B\u00f6.'}
+check(fp.key_shot(two, two_bo, {'t': 2.0, 'who': 'Bo'}) is None and fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, two_bo) is None, 'two players with one name: nobody knows which one')
+check(fp.key_shot(two, {'0': None, '1': 'Bo'}, {'t': 2.0, 'who': 'Bo'})['who'] == 1 and fp.key_shot(two, None, {'t': 2.0, 'who': 'Bo'}) is None, 'a file with no name')
 
 # Short 2.03 s set-winning point with 0-1 audio hits falls back cleanly to proven engine timing inside [a, b].
 sv, lst, dd, rh = fp.engine_timing_fallback(20.0, 31.03, [(23.52, 8.0), (29.0, 10.0)], {'serve_t': 23.5, 'last_t': 24.78, 'dead_t': 25.53, 'set_point': True})

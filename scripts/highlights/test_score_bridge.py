@@ -978,7 +978,7 @@ check(_hit28([_two28[0], {**_two28[1], 'speed_kmh': 100.0}], names=_un28('2'))['
 _why28 = []
 check(_hit28(_two28, names=_un28('2'), refused=_why28) is None and any(sb.NO_NAME in w for _, w in _why28), f'the second fastest is never called the fastest: {_why28}')
 check(_hit28(_two28[:1], names=_un28('1', '2')) is None, 'no name is sure: no tile')
-check(sb._hidden_names(_un28('2')) == {'bo lee', 'bo'} and sb._hidden_names(_un28()) == set() and sb._hidden_names({'names': {'1': ''}}) == set() and sb._hidden_names(None) == set(), 'who has no sure name')
+check(sb._hidden_names(_un28('2')) == {'bo lee', 'bolee', 'bo'} and sb._hidden_names(_un28()) == set() and sb._hidden_names({'names': {'1': ''}}) == set() and sb._hidden_names(None) == set(), 'who has no sure name')
 _srv28 = {'points': [{'serve_t': 10.0 * k, 'server': ('Ana', 'Bo Lee', 'Cy', 'Di')[k % 4], 'won': k % 2, 'sure': True, 'before': {'games': [0, 0], 'serving': k % 2}} for k in range(40)]}
 _who28 = lambda md: {r[2] for r in (sb.build_proven_stats_card({'points': []}, score_doc=_srv28, pairs=['Ana & Cy', 'Bo Lee & Di'], match_doc=md) or {}).get('rows', [])}
 check([_who28(_un28(*h)) for h in ((), '2', '12')] == [{'Ana', 'Bo Lee', 'Cy', 'Di'}, {'Ana', 'Cy', 'Di'}, {'Cy', 'Di'}], [_who28(_un28(*h)) for h in ((), '2', '12')])
@@ -989,6 +989,16 @@ check([h and h['who'] for h in _tie28(120.06, 120.04)] == ['Ana', 'Ana'], 'one s
 check([_hit28(o, names=_un28())['who'] for o in ([_shot28('c1', 25.0, 119.96), {**_shot28('c1', 27.0, 120.04), 'hitter': '2'}], [{**_shot28('c1', 27.0, 120.04), 'hitter': '2'}, _shot28('c1', 25.0, 119.96)])] == ['Bo Lee', 'Bo Lee'], 'two sure players: the raw speed decides, not the order')
 # the first name in one file and the full name in another; two players with one first name are both hidden when one is
 check([sb._is_hidden(w, {'bo'}) for w in ('Bo', ' bo lee ', 'Bo Kay', 'Bob', 'Lee Bo', 'Bo & Ana', 'Ana / Bo', '', None)] == [True, True, True, False, False, False, False, False, False], 'whose tile is hidden')
+# one normal form for a name: no accent (one letter or a letter and a mark), small letters, and a new word at each sign
+_hid28 = lambda full, *seen: [sb._is_hidden(w, sb._hidden_names({'names': {'1': 'Ana', '2': ''}, 'roster': {'names': {'1': 'Ana', '2': full}}})) for w in seen]
+check(all(_hid28('Jos\u00e9', 'Jos\u00e9', 'Jose\u0301', 'JOS\u00c9', 'Jose', 'jose.', 'Jos\u00e9-Luis', 'Jose, Lee', '\uff2aose')) and not any(_hid28('Jos\u00e9', 'Joseph', 'Ana', 'Lee Jose', 'Jos\u00e9 & Ana')), 'accents')
+check(all(_hid28('Bo', 'Bo-Lee', 'Bo.', 'Bo, Lee', 'BO', 'B\u00f6', 'B\u00f8')) and all(_hid28('Jo-Ann Lee', 'Jo Ann', 'JoAnn', 'Joann Lee', 'Jo-Ann', 'Jo')) and all(_hid28("O'Neil", 'O\u2019Neil', 'ONeil')), 'signs')
+check(all(_hid28('\u0e01\u0e34\u0e15', '\u0e01\u0e34\u0e15')) and not any(_hid28('\u0e01\u0e34\u0e15', '\u0e01\u0e32\u0e19')) and _hid28('\u2605', '\u2605', 'Ana') == [True, False], 'other letters, and no letter at all')
+# a file of an older run, or with an empty key, is read; when it does not say who has no name, no tile of one player stands
+check([sb._hidden_names(d) for d in ({}, {'names': None}, {'names': {'1': 'Ana'}, 'roster': None}, {'names': {'1': 'Ana'}, 'roster': {}}, {'names': None, 'roster': {'names': {'1': 'Bo'}}})] == [set(), set(), set(), set(), {'bo'}], 'empty keys')
+check([sb._is_hidden(w, sb._hidden_names(d)) for d in ({'names': {'1': ''}, 'roster': {'names': None}}, {'names': None, 'roster': None}) for w in ('Bo', 'Ana & Bo')] == [True, False] * 2, 'nobody knows who')
+_nul28 = []
+check(_hit28(_two28[:1], names={'names': {'1': ''}, 'team': {}, 'roster': {'names': None}}, refused=_nul28) is None and any(sb.NO_NAME in w for _, w in _nul28), f'"roster" with no names: {_nul28}')
 _first28 = {'names': {'1': 'Ana', '2': ''}, 'team': {'1': 0, '2': 1}, 'roster': {'names': {'1': 'Ana', '2': 'Bo'}, 'team': {'1': 0, '2': 1}}}
 _full28 = lambda md, hit=None, **k: {r[2] for r in (sb.build_proven_stats_card({'points': []}, score_doc=_srv28, pairs=['Aces', 'Lobs'], match_doc=md, hardest_shot=hit, players=[{'name': n, 'team': t} for n, t in (('Ana', 0), ('Bo Lee', 1), ('Cy', 0), ('Di', 1))], **k) or {}).get('rows', [])}
 check(_full28(_first28) == {'Ana', 'Cy', 'Di'}, f'the serves of the full name: {_full28(_first28)}')

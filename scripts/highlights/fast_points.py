@@ -963,6 +963,13 @@ def meter_of(clips, times, hr):
 WIDE_ZOOM = 1.5          # the slow look of a far player's winner: half as close as a close look
 
 
+def plain_names(names):
+    """{track: name} in one normal form (honest.name_words). A name that two players share is '': it says nobody. Pure."""
+    import honest
+    out = {k: ' '.join(honest.name_words(v)) for k, v in (names or {}).items()}
+    return {k: v if list(out.values()).count(v) == 1 else '' for k, v in out.items()}
+
+
 def key_shot(tr, names, shot):
     """The slow look of a key point: the shot the key names, and no other (the owner, 6 December 2026: the slow looks
     showed a serve, a player who walks back, a return in the middle of the rally; it must be the shot that wins the
@@ -971,6 +978,7 @@ def key_shot(tr, names, shot):
     or the tracker does not hold the player. A far player is a small figure, so the look is wider ("wide", "zoom":
     WIDE_ZOOM) and not a close look: no slow look is better than a wrong one. Pure but for closeup."""
     if not shot or shot.get('t') is None: return None
+    names, shot = plain_names(names), dict(shot, who=plain_names({0: shot.get('who')})[0])
     who = next((int(k) for k, v in (names or {}).items() if v and v == shot.get('who')), None)
     if who is None: return None
     out = {'who': who, 't': round(float(shot['t']), 2), 'before': 1.5, 'after': 1.0, 'from': 'key'}
@@ -1036,8 +1044,10 @@ def key_reaction(tr, near, notes, end, names=None):
     Only a near player (a far one is a blur), the one the note names, from 0.4 s before the note for 2.4 s, and only
     when the window shows the player (closeup.framed). None when no note gives one. Pure but for closeup."""
     import closeup
+    names = plain_names(names)
     for n in notes or []:
         if n.get('who') is not None:        # the note names the player (a recheck of the key): a near player only
+            n = dict(n, who=plain_names({0: n['who']})[0])
             who = next((int(k) for k, v in (names or {}).items() if v and v == n['who'] and int(k) in [int(x) for x in near]), None)
         else:
             e, side = note_place(n.get('what'))
@@ -1093,6 +1103,7 @@ def main():
     sb = None
     if ST_LIST and FLM_LIST and (SC_ENG or SC_SETS):
         import score_bridge as sb
+    score_of = sb.own_match_score(REQ, SC_ENG or SC_SETS)[0] if sb else None      # an upload with more matches: which one the score is of
     net_y = 570.0
     far_top_y = None
     if os.path.exists(f'{M}/court.json'):
@@ -1132,6 +1143,7 @@ def main():
     for n, c in enumerate(C):
         a, b = c['a'], c['b']; trf = f'{M}/tracks/c{n}.json'
         eng_pt = sb.engine_point_for_clip(n, ST_LIST, FLM_LIST, SC_ENG, SC_SETS) if sb else None
+        if eng_pt and multi and not (c.get('match_sure', True) and c['match'] == score_of): eng_pt['set_point'] = False      # the score is not known to be of this clip's match
         hs = hits_of(x, a + 0.05, b - 0.05); sl = rally(hs)
         used_eng = False
         ball_verified_serve = False
@@ -1332,7 +1344,7 @@ def main():
     for c in C:
         mt = json.load(open(f'{M}/match-{c["match"]}.json'))
         # only to give the two pairs turns: which pair is which team does not matter here, so the full list of who.py is right
-        team_of[c['match']] = {int(k): v for k, v in (mt.get('roster') or mt).get('team', {}).items()}
+        team_of[c['match']] = {int(k): v for k, v in ((mt.get('roster') or {}).get('team') or mt.get('team') or {}).items()}
     used = set(); chosen = []; by_team = {0: [], 1: []}
     cap = min(4, max(2, sum(p is not None for p in pts) // 2 + 1)); cap -= cap % 2      # even: as many for each pair
     if KEY: cap = sum(p is not None for p in pts)     # the owner, 5 December 2026: the shot of each rally, when captured

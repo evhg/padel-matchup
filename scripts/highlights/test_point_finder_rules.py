@@ -1,0 +1,64 @@
+"""Tests of point_finder_rules.py: the warm-up, the breaks, the reel and the refusals. Standard library only: they run with any python3 (tests/point-finder.test.ts runs them in CI).
+
+usage: python3 -I test_point_finder_rules.py        (the last and only line is "ok <n> checks")
+"""
+import json, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
+import point_finder_rules as pr
+
+N = 0
+
+
+def check(cond, what):
+    global N
+    assert cond, what
+    N += 1
+
+
+# ---- what is not play
+pt = lambda a, b, c=0.9, w=0.9, s=3.0: dict(serve_t=a, end_t=b, confidence=c, confidence_whole=w, evidence=dict(serve=s, play=2.0, play_low=1.0))
+game = [pt(600 + 25 * i, 610 + 25 * i, s=2 + i % 3) for i in range(60)]; knock = [pt(100 + 20 * i, 112 + 20 * i, s=-2.5 + i % 2) for i in range(20)]
+check(pr.warm_up_end(knock + game) == 600, f'a knock-up (rallies that no real serve opens, then a break) is before the match: {pr.warm_up_end(knock + game)}')
+check(pr.warm_up_end(game) == 0.0 and pr.warm_up_end([pt(100, 110, s=-3), pt(125, 135, s=-3)] + game) == 0.0, 'a film that begins with the match, or with two weak points, has no knock-up')
+tail = [pt(505 + 25 * i, 515 + 25 * i, s=2 + i % 3) for i in range(12)] + [pt(850 + 25 * i, 860 + 25 * i, s=2 + i % 3) for i in range(50)]
+check(pr.warm_up_end(knock + tail) == 0.0, 'a break in the match, long after a knock-up that no break ended, is not the end of the knock-up: the points before it are real')
+gap = [pt(100 + 20 * i, 112 + 20 * i, s=2 + i % 3) for i in range(20)]; check(pr.warm_up_end(gap + game) == 0.0, 'a break after real points is a break, not the end of a knock-up')
+weak = [pt(100 + 20 * i, 112 + 20 * i, s=2 if i < 6 else 0.5) for i in range(20)]; check(pr.warm_up_end(weak + game) == 0.0 and pr.warm_up_end(knock[:6] + weak[6:] + game) == 600, 'a film that begins with good points begins with the match, however weak the points after them')
+slow = [pt(100 + 20 * i, 112 + 20 * i, s=-0.5 + i % 2) for i in range(20)]; check(pr.warm_up_end(slow + game) == 0.0, 'nor does a match that begins slowly lose its first points')
+check(pr.warm_up_end(knock + [pt(505, 515), pt(530, 540)] + game) == 600, 'two good rallies at the end of a knock-up belong to it: it ends at the break')
+check(pr.warm_up_end(knock) == 0.0, 'too short a film: nothing is called a knock-up'); shift = lambda P, d: [dict(p, evidence=dict(p['evidence'], serve=p['evidence']['serve'] + d)) for p in P]
+check(pr.warm_up_end(shift(knock + game, -3)) == 600 and pr.warm_up_end(shift(knock + game, 3)) == 600 and pr.warm_up_end(shift(gap + game, -3)) == 0.0, 'the usual point of the film itself is the measure: a film where all odds are lower gives the same answer')
+q = pr.not_play([pt(600, 610), pt(625, 640), pt(740, 750)], [(660, 670)], 0.0, 900.0, 600.0, lambda a, b: 0.5)
+check([(k['from_s'], k['to_s'], k['kind']) for k in q] == [(0.0, 600.0, 'warm_up'), (660, 670, 'no_camera'), (670, 740, 'break'), (750, 900.0, 'break')], f'warm-up, breaks and no camera, each once: {q}')
+
+# ---- the reel
+P = [pt(100, 130), pt(133.5, 160), pt(200, 220, w=0.3), pt(300, 308), pt(400, 440, w=0.7)]; q = pr.reel(P)
+check([r['serve_t'] for r in q] == [400, 100, 133.5], f'the longest sure ones, best first; no doubtful one, no short one: {q}')
+r = {k['serve_t']: k['clip'] for k in q}; check(r[400] == [398.0, 443.0] and r[100][0] == 98.0 and 130 < r[100][1] <= 132.5 and r[133.5][0] >= 130.5 and r[133.5][0] < 133.5, f'before the serve, after the end, never into the point beside it: {r}')
+q = pr.reel([pt(100, 130, w=0.1), pt(131, 160)]); check(130 < q[0]['clip'][0] < 131, f'not into the point before it: {q}')
+
+check(pr.reel([pt(1.0, 21)])[0]['clip'] == [0, 24.0], 'no clip begins before the film')
+q = pr.reel([pt(100, 130)], spans=[(99.5, 131.0)]); check(q[0]['clip'] == [99.5, 131.0], f'a clip stays in the stretch that has a camera: {q}'); q = pr.reel([pt(100, 130), pt(200, 230)], spans=[(0, 150), (199, 233)]); check({k['serve_t']: k['clip'] for k in q} == {100: [98, 133], 200: [199, 233]}, f'each in its own: {q}')
+check(pr.reel([dict(pt(100, 130), cut_off=['end'])]) == [] and pr.reel([dict(pt(100, 130), warm_up=True)]) == [], 'not a rally that the film cuts, nor one of the knock-up')
+half = [pt(100, 106), pt(110, 140, s=1.0)]; check(pr.reel(half) == [] and len(pr.reel([half[0], pt(110, 140, s=2.0)])) == 1 and len(pr.reel([half[0], pt(113, 143, s=1.0)])) == 1 and len(pr.reel(half[1:])) == 1, 'a long point just after another one, that no clear serve opens, may be the second half of one rally')
+check(pr.reel([pt(100, 114, w=.7)], sure=pr.REEL_QUIET) == [] and len(pr.reel([pt(100, 114, w=.7)])) == 1 and pr.REEL_QUIET > pr.REEL_SURE, 'a film without a sound needs surer clips')
+at = lambda n, w, **k: len(pr.reel([pt(100, 100 + n, w=w)], **k)); check([at(20, .5), at(20, .49), at(15, .5), at(14.5, .5), at(14.5, .59), at(14.5, .6)] == [1, 0, 1, 0, 0, 1], 'a long rally may be a little less sure, a shorter one may not')
+check([at(20, .7, sure=pr.REEL_QUIET), at(20, .69, sure=pr.REEL_QUIET), at(14, .79, sure=pr.REEL_QUIET)] == [1, 0, 0], 'the same without a sound, from its own limit'); check([at(10.5, .9), at(10, .9)] == [1, 0], 'the shortest rally of the reel')
+q = pr.reel([pt(4343, 4346), pt(4358, 4381, w=.53)]); check(len(q) == 1 and q[0]['clip'] == [4356, 4384], f'a long rally after a short point: its clip starts at its own serve and ends just after it: {q}')
+q = pr.not_play([pt(10, 20), pt(90, 100)], [(55.0, 55.0)], 0.0, 110.0, 0.0, lambda a, b: 0.5); check([(k['from_s'], k['to_s']) for k in q if k['kind'] == 'break'] == [(20, 90)], f'one dark picture does not part a break: {q}')
+q = pr.not_play([pt(10, 20), pt(90, 100)], [], 0.0, 110.0, 0.0, lambda a, b: a / 100); check(q[0]['court_empty'] == .2, 'a break says how empty the court was')
+
+# ---- a film that is not like what the model knows
+lim = dict(serve=1.9, play=1.0); check(pr.strange([], lim) == 'no point was found', 'no points, no reel'); many = [pt(i, i + 1, s=s) for i, s in enumerate((-3, 2, 2, 2, 9))]
+check(pr.strange(many, lim) is None, 'one bad point is not a strange film'); q = pr.strange(many, dict(serve=2.1, play=1.0)); check('serve 2.00, least 2.10' in q and 'play' not in q, f'the usual serve against the least, with both numbers in the reason: {q}')
+q = pr.strange(many, dict(serve=1.0, play=2.5)); check('play 2.00, least 2.50' in q and 'serve' not in q, f'the usual play too: {q}'); check(pr.strange([pt(i, i + 1, s=s) for i, s in enumerate((0, 0, 0, 0, 9, 9))], dict(serve=1.0)) is not None, 'a few great serves do not hide it')
+
+lim = dict(play=.2, height=[.9, 1.1], tape=[.8, 1.04], far_seen=.52, near_seen=.2, sound_lag=[0, 3], sound_fit=.01); fine = dict(height=1.01, tape=.89, far_seen=.77, near_seen=.6, sound_lag=1.5, sound_fit=.02)
+check(pr.strange(many, lim, fine) is None and pr.strange(many, lim, dict(fine, tape=None)) is None and pr.strange(many, lim, dict(height=None)) is None, 'a good film; what cannot be said is no fault')
+for k, v, word in (('height', 1.22, '1.22 times'), ('height', .8, '0.80 times'), ('tape', .58, '0.58 m high'), ('tape', 1.2, '1.20 m high'), ('far_seen', .45, '45 % of the far'), ('near_seen', .1, '10 % of the near')):
+    q = pr.strange(many, lim, dict(fine, **{k: v})); check(q and word in q and q.endswith('no reel from this film') and (';' not in q), f'{k} {v}: its own reason, and only that: {q}')
+q = pr.strange(many, dict(lim, play=2.5), dict(fine, far_seen=.3)); check('30 % of the far' in q and 'play 2.00' in q, f'two faults, two reasons: {q}')
+check(pr.wrong_sound(lim, fine) is None and pr.wrong_sound(lim, dict(sound_lag=None, sound_fit=None)) is None and pr.wrong_sound(lim, dict(sound_lag=-1.0, sound_fit=.005)) is None and pr.wrong_sound({}, dict(sound_lag=50., sound_fit=.5)) is None, 'a sound that fits, or that says nothing, is used')
+check('18 s earlier' in pr.wrong_sound(lim, dict(sound_lag=-18.0, sound_fit=.3)) and '22 s later' in pr.wrong_sound(lim, dict(sound_lag=22.0, sound_fit=.2)), 'a sound of another time is not, and the reason says how far it is off')
+
+print(f'ok {N} checks')

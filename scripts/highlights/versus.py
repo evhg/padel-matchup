@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 matchf, facesf, frames, out = sys.argv[1:5]; stills = [float(x) for x in sys.argv[5:]]
-MT = json.load(open(matchf)); FACES = json.load(open(facesf))
+import teams; MT = teams.whole(json.load(open(matchf))); FACES = json.load(open(facesf))
 TALL = os.environ.get('TALL') == '1'
 W, H = (1080, 1920) if TALL else (1920, 1080)
 FPS = 30000 / 1001; DUR = 6.5
@@ -26,9 +26,9 @@ LIME, INK, BLUE, WHITE = gfx.LIME, gfx.INK, (60, 110, 255), (255, 255, 255)
 # "roster": who.py was not sure of every name. The title and the plates are the text of the match, so they stay. A player
 # has a face here only when the name is sure: a face always has its own plate under it, and no plate is left over for it.
 ROSTER = MT.get('roster') or MT; NAMED = {k: 'roster' not in MT or bool(MT['names'][str(k)]) for k in range(4)}
-names = [ROSTER['names'][str(i)] for i in range(4)]; team = [ROSTER['team'][str(i)] for i in range(4)]
+names = [ROSTER['names'][str(i)] for i in range(4)]; team = [ROSTER['team'].get(str(i)) for i in range(4)]
 A = sorted([k for k in range(4) if team[k] == 0], key=lambda k: names[k]); B = sorted([k for k in range(4) if team[k] == 1], key=lambda k: names[k])
-import teams; MT = teams.fill(dict(MT, **{q: ROSTER[q] for q in ('names', 'team')}))
+MT = teams.fill(dict(MT, **{q: ROSTER[q] for q in ('names', 'team')}))
 title_a = ('Team ' + MT['team_a']) if MT.get('team_a') else MT['pair_a']; title_b = ('Team ' + MT['team_b']) if MT.get('team_b') else MT['pair_b']
 # "title_a" and "title_b" in match.json: the whole title of a team as the players say it ("The girls"), with no "Team"
 title_a, title_b = MT.get('title_a') or title_a, MT.get('title_b') or title_b

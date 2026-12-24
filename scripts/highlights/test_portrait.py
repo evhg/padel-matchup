@@ -117,11 +117,22 @@ ok(pc.choose_portrait_with_fallback([], profile_photo_path=None) is None, 'empty
 
 # 8. No face is better than a wrong face (24 December 2026): the sighting is sure, and the face is the player's more than anybody else's.
 ok([pc.sure_sighting({'conf': c, 'margin': m}) for c, m in ((.9, 2.3), (.899, 9), (.99, 2.29), (.329, .71))] == [True, False, False, False], 'the limits of faces.py')
+ok([pc.sure_sighting(s) for s in ({}, {'conf': .99}, {'margin': 9}, {'conf': None, 'margin': 9}, {'conf': .99, 'margin': None})] == [False] * 5, 'a sighting that does not say how sure it is, is not sure')
 A, B = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0); mixed = (.6, .8, 0.0)
 ok(pc.own_face(A, [A, A], [[B], []]) is True and pc.own_face(A, [A, None], [[None]]) is True, 'like the own faces, and nobody else is like it')
 ok(pc.own_face(mixed, [A, A], [[B, B]]) is False and pc.own_face(mixed, [A, A], [[]]) is True, 'over the limit to the own faces (0.6), but nearer to another player (0.8)')
 ok(pc.own_face((.36, 0.0, .93), [A], []) is False and pc.own_face((.37, 0.0, .93), [A], []) is True, 'the limit of SFace for one person')
 ok(pc.own_face(A, [], [[B]]) is False and pc.own_face(None, [A], [[B]]) is False, 'one face alone proves nothing, and a face with no numbers neither')
+# the lead over each other player: just the lead is not enough (0.125 and 0.75, 0.625 have no rounding)
+keep, pc.OWN_LEAD = pc.OWN_LEAD, 0.125
+ok(keep == 0.10 and [pc.own_face((.75, y, 0.0), [A], [[C], [B]]) for C in ((0.0, 0.0, 1.0),) for y in (.625, .624, .626)] == [False, True, False], 'a tie shows no face')
+pc.OWN_LEAD = keep
+sun, shade = (.97, .2431, 0.0), (.97, 0.0, .2431)      # one person in two tracks: each face is a little nearer to its own track (1.00 and 0.94)
+ok(pc.own_face(sun, [sun, sun], [[shade, shade]]) is False and pc.own_face(shade, [shade], [[sun]]) is False, 'one person in two tracks: no face over two plates')
+near = (.5, .8660, 0.0)      # as near to A as the means of one person (ONE_PERSON), and far enough away to pass own_face
+ok(pc.own_face(A, [A], [[near]]) is True and pc.own_face(near, [near], [[A]]) is True, 'own_face lets both of them go')
+ok([pc.two_of_one({0: [A, A], 1: [near], 2: [(0.0, 0.0, 1.0)]}, set(n)) for n in ((), (0, 1, 2), (0,), (1,), (2,))] == [{0, 1}, {0, 1}, {1}, {0}, {0, 1}], 'neither has a face, only the one with a sure name when it is alone')
+ok([pc.two_of_one({0: [A], 1: [(c, (1 - c * c) ** .5, 0.0)]}, ()) for c in (.46, .44, .384)] == [{0, 1}, set(), set()] and pc.ONE_PERSON == 0.45 and pc.two_of_one({0: [A], 1: [], 2: [None]}, ()) == set(), 'the limit for two means (two different players of a real film come to 0.384), and nobody to compare with')
 
 # 9. portrait.py itself compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)
