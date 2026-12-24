@@ -422,15 +422,18 @@ average rally, tie-break) read no court. The time at the net, the metres and the
   (`score_bridge._compute_track_movement_stats`).
 - **The time in which the tracker does not hold a player counts.** All four players are in every clip of a match, so the base of each share is the whole time of the clips
   (`score_bridge._clip_seconds`), not the time that the tracker holds the player. The time that it misses is left-out time for the metres and "not sure" time for the zones.
-  The clip time is `frames / fps` in `tracks/cN.json`; a clip of `stretches.json` without a track file counts in full. When a length is not known, or does not
-  fit the sightings, there is no distance tile and no zone tile. On IMG_7788 the tracker holds a player for 25 to 58% of the time and on IMG_7705 for 36 to 48%:
+  The clip time is `frames / fps` in `tracks/cN.json`; a clip of `stretches.json` without a track file counts in full. Held time is counted in steps of 0.25 s: a step with a
+  sighting of the player is held, a step without one is not, however short the gap. When a length is not known, or a frame number does not fit it (outside the pictures, not rising,
+  twice the same), there is no distance tile and no zone tile. On IMG_7788 the tracker holds a player for 25 to 59% of the time and on IMG_7705 for 37 to 48%:
   in each clip it names only the pair at the camera's end. **So neither film gets a distance or a zone tile.**
+- **No clock is guessed.** A track file whose `fps` is missing, 0, negative or no number, or whose `t0` is no number, gives no sprint, no distance and no zone tile. Only a missing `t0` is 0.
 - **The metres that are left out count as error**, one for one, with the margin of the metres, in the same limit of 10% (`score_bridge._most_distance`). They are the
   larger of two estimates: the share of the player's time at places that are not covered, without a camera or without the tracker, and the share of the player's path there.
 - **The player with the most decides.** "Most distance covered" goes to the longest whole path, with the part that is left out in it (at the player's mean speed). A player who
   is over the limit, or was dropped for any reason, has no known path. Such a player blocks the tile when the longest path that is possible reaches the metres on it: the
-  measured path, plus all the time without a place at 9.5 m/s, the fastest run that the numbers believe. The two zone tiles do the same with the largest share that is possible: all the time that is not sure
-  is then in that zone. So another player takes the tile only when the first one cannot have the most.
+  covered metres, raised by their margin, plus all other time (places that are not covered, no camera, no sighting) at 9.5 m/s, the fastest run that the numbers believe. The metres
+  at a place that is not covered do not count as measured, because a box that the picture cuts makes them too short. The two zone tiles do the same with the largest share
+  that is possible: all the time that is not sure is then in that zone. So another player takes the distance tile only when the first one cannot have the most.
 - **The zone tiles have a bound too** (`score_bridge._most_zone`). A player's time is not sure when the player can stand on the other side of the zone line (3.2 m from
   the net for the net zone, 6.2 m for the back): nearer to the line than the stated error at that place, or, at a place that is not covered, nearer than 1.0 m. **The 1.0 m is a
   guess; nobody measured it.** Time without a camera or without the tracker is not sure either. The tile shows when 10% of the time at the most is not sure; the number on it is the share of the
@@ -444,9 +447,14 @@ Known limits of these tiles:
   places; the place reads as Y 2.4 m, which is 1.4 m from the line of the back zone. The 1.0 m guess does not catch it. There is no rule for it.
 - **`court.json` does not name its film.** A court that somebody copies by hand from another film into a match folder can give a wrong tile. The job itself marks a court from the
   request or the store as coarse, so it gives no tile.
+- **A player who runs much faster in the time that the tracker misses than in the time that it sees** can still pass the 10% limit, because that time counts at the player's mean speed.
+  Example: 1 m/s for 27.6 s that it sees and 8.5 m/s for 2.4 s that it misses is 48 m, and the tile says 26 m. The distance tile is off on the two real films until the tracker names
+  all four players.
+- **`_most_zone` trusts `zones_pct`** of a caller that does not take it from `_compute_track_movement_stats`: it does not check that the three zones add up to 100%.
+- **A stray track without a name** (an id that `match-1.json` does not have) blocks the distance tile and can block the zone tiles. That is the safe side.
 
 **Why a tile is not there:** `match/score.json` has `"tiles_absent"` with one short reason for each of those five tiles: `no 3D ball`, `court not exact`,
-`no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, `tracker held the player for 25% of the time: Ana`, `the length of a clip is not known`, a broken file or number, or why there is no card or no such number. A malformed
+`no camera at that time`, `place not covered`, `margin over the limit`, `zone not sure`, `tracker held the player for 25% of the time: Ana`, `the length of a clip is not known`, a broken file (`match-1.json` too) or number, or why there is no card or no such number. A malformed
 file never stops the card. `court-source.json` then says why the court is not exact.
 
 **The "Fastest hit" tile** (`score_bridge._compute_hardest_shot`) needs all of this: an exact court, a shot of the 3D ball (`ball3d/summary.json`), a camera
