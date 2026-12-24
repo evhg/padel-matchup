@@ -90,8 +90,9 @@ exchange: hit `k`, and hit `k+1` by the other team, across the net, at most 3.5 
 - **`eps1` has no default.** It is the chance that two knocks of a dead ball look like an exchange. Not given: nothing changes.
 - **A first value is 0.11, and it is a guess.** Base: on 2 of 18 hand-labelled points of one film the other team answered a hit of
   the dead ball. In the finder files of 17 points of the same film it is 1 of 17 (0.06). The result moves with the value. On 19 points
-  the mean chance of the right team is 0.513 without it, 0.538 at 0.05, 0.533 at 0.11 and 0.521 at 0.2. On 12 long rallies it is 0.502,
-  0.518, 0.512 and 0.501. Three of these rallies are also in the 19 points. So few points prove no gain.
+  the mean chance of the right team is 0.513 without it, 0.539 at 0.05, 0.535 at 0.11 and 0.522 at 0.2. On 12 long rallies it is 0.502,
+  0.519, 0.513 and 0.502. Three of these rallies are also in the 19 points. **On the 9 others it is 0.503 without it and 0.494 at 0.11, worse
+  than a coin** (0.498 at 0.05, 0.499 at 0.2). So `eps1` stays off by default.
 - **It costs at least `ONE_CONTACT_DOUBT` in every path**, also when `eps1` is 0, and also when nothing before `k` was seen or unknown.
   So `eps1` 0.0 is not the same as "not given": at 0.0 the exchange is used, for 3%.
 - **No call is `sure` because of it.** Every outcome of a reading that uses it counts as unproven. When the call is `sure` without it,
@@ -103,7 +104,7 @@ exchange: hit `k`, and hit `k+1` by the other team, across the net, at most 3.5 
 - `evidence` says that `eps1` was used, and `without_eps1` gives the reading without it.
 - **It makes the calls bolder, in both directions.** At 0.11 the calls that lean more than 0.01 to the wrong
   team go from 1 to 4 on the 19 points, and from 0 to 3 on the 12 rallies, most of all when the last hit of the point is missing from
-  the list. The highest is 0.68 for the wrong team. The simulation does not show this error. Its finder is honest about what it misses, and its
+  the list. The highest is 0.66 for the wrong team. The simulation does not show this error. Its finder is honest about what it misses, and its
   test looks only at groups of 30 calls or more. Do not read these calls as good chances yet.
 
 ### A ball that bounces away (the bounce train)
@@ -121,10 +122,10 @@ The chance is 0.97 at most. It is the product of:
 - the chance that each time is shorter than the one before it, so equal times get a half at most;
 - the chance that all bounces lie on one half of the court;
 - the chance that each bounce is a real bounce on the floor. Three bounces at 0.55 give 0.17 at most;
-- the chance that another contact inside the row is not real or is the floor, and that a stretch with no sight inside it hides nothing.
+- the chance that another contact inside the row is not real (`1 - conf`, whatever its kinds), and that a stretch with no sight inside it hides nothing.
 
 No row: a first time over 1.0 s, a time under 0.15 s (the ball rolls), or a bounce with no place or no error of it. Only the last row of the
-list counts, and only with a hit before it. When play goes on after it (a serve, an answered hit, or any hit when only a serve lies before the row), it
+list counts, and only with a hit before it. A row that says no more than the `link_p` of the list is not used at all. When play goes on after it (a serve, an answered hit, or any hit when only a serve lies before the row), it
 says nothing: a ball also bounces away after a first-serve fault.
 
 ### Contacts that must be missing
@@ -139,9 +140,12 @@ Two signs show that the list lacks a contact:
   the ball was that fast. The rule says nothing when a height or its error is not stated, or when the ball flies more than 2.5 s after the wall.
 
 Then a share of the **whole call** goes to unknown: the chance that these contacts are real and of their kind (for the wall also that the ball was that
-fast), times the chance that the ball was live there. So the rule acts the same on every branch. It never raises the leader and never puts the other team over 0.5.
-On the 31 finder files of one film the wall rule fires in one file only: rally 1455 (weight 0.28), the rally that
-asked for it. Without `eps1` it moves no call by 0.001. With `eps1` 0.11 it moves rally 1455 from 0.73 to 0.69 for the wrong team. **A rule that acts on
+fast), times the chance that the ball was live there. So the rule acts the same on every branch. It never raises the leader and never puts the other team over 0.5, in `p_win` and in `ball_p_win`:
+the share it opens counts as a coin, and weak evidence does not move that share. A let or a first-serve fault stays what it is and becomes
+unproven, so the rule never makes an ended point of it. It does not lower the call for what `eps1` made unknown already.
+On the 31 finder files of one film the wall rule fires in one file only: rally 1455, the rally that
+asked for it. Without `eps1` it moves no call by 0.001. With `eps1` 0.11 it opens 0.23 and then 0.04 of the weight there, and rally 1455 goes from
+0.72 to 0.66 for the wrong team. **A rule that acts on
 one known rally proves nothing.** The rule on two bounces reaches 0.2 in 10 files. Without `eps1` it moves one call by more than 0.01: point 3,
 from 0.556 to 0.542 for the wrong team.
 
@@ -156,7 +160,9 @@ that looks at all four players in the same way. It does not say who won. It work
   times `t_stop_s` before `t_stop`, or no call is sure.
 - Contacts after it are not rally contacts. Near it, each contact counts with its chance. After it, nobody played on.
 - A knock after it does not say that play went on, with one exception. After one bounce the ball may still be up for 2.5 s
-  (`SECOND_BOUNCE_S`), so a hit in that time may be the return, and the call stays open.
+  (`SECOND_BOUNCE_S`), so a hit in that time may be the return. It counts by its chance, with no cut-off. **It can turn a call, not only open it**: it
+  speaks against "not returned", and it does not speak against an end that was seen before it. So one team loses weight and the other does not.
+- A knock after it that may not be real (a `conf` below 1) never makes a call `sure` that is not `sure` without that knock.
 - When it lies in a stretch where the ball is not seen, the doubt of the whole stretch stays: the end may have been cut off.
 - It proves nothing about the contacts **before** it. They may be hits of a dead ball.
 - Which bounce was the first real one can change that. Then each case is read by itself, with its own chance. Every hit of the other team after the
@@ -168,8 +174,10 @@ that looks at all four players in the same way. It does not say who won. It work
 
 ### Broken input
 
-A contact with no `kind`, a `conf` or `vz_out` that is no finite number, and two contacts of one kind at one time do not stop the rules. The call is then
-never `sure`, and `missing` names the contact.
+These do not stop the rules: a contact with no `kind`, a `conf` that is no number from 0 to 1, a `vz_out` that is no finite number, a `kind_probs` with a
+value that is no number from 0 up, an `eps` that is no number from 0 to 1, and two contacts of one kind at one time, also when another item of that time
+lies between them. The call is then never `sure`, and `missing` names the contact or the value. A broken `conf` counts as 0.5. A broken value in
+`kind_probs` is left out.
 
 ### Reading on after an end that was seen
 
@@ -252,14 +260,16 @@ one sure, and partner racket taps move nothing), and `change_of_ends` / `new_ser
   (60 of them filled 20 GB). `_join_dust` now joins all live states that differ only in their miss risk (`DUST` 2.0), which
   moves no result by 1e-9 (`test_dust`, `test_many_weak_contacts`). Other growth of the states is not ruled out.
 - When later contacts contradict an end, that end becomes "unknown", in the step that makes it. What is still live stays live, and the
-  walk reads to the last contact. For that, a reason counts however little of the list it holds. It never closes a call. One knock
-  after a double bounce does not contradict it.
+  walk reads to the last contact. For that, a reason counts however little of the list it holds. This can turn a call (see "Reading on
+  after an end that was seen"). One knock after a double bounce does not contradict it.
+- One hit across the net after an end on the hitter's own floor opens the whole call (`_has_rally_continuation`): this is too careful, and it can
+  cost right calls. It needs labels of the knocks of a dead ball before it changes.
 
 Note: the 19 lists in `owner_verdict_cases.json` were typed by hand from the owner's words and do not test the film.
 
 ```bash
 ~/kicksmash/venv/bin/python scripts/score/test_point_rules.py            # rules, uncertainty, gaps, forgetting, the end of a point, t_stop, 20k property test, 19 cases
-~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py          # one wrong or missing contact in a list: no confident wrong call; soft calls (about 5 minutes)
+~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py          # one wrong or missing contact in a list: no confident wrong call; soft calls (about 8 minutes)
 ~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py table    # the counts for each class of attack
 ~/kicksmash/venv/bin/python scripts/score/test_from_finder.py            # the adapter from_finder.py
 ```

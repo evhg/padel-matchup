@@ -13,6 +13,7 @@ proves nothing about the film.
 usage: ~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py [table]"""
 import copy
 import concurrent.futures
+import itertools
 import json
 import math
 import os
@@ -673,12 +674,38 @@ def all_lists():
         yield f'mixed {i}', p
 
 
+def weak_lists():
+    """(name, point): every fourth list of `all_lists` with weak evidence, for A and for B, and net serves (a let, a first-serve fault) of which
+    a later contact must be missing, with and without it. What a guard opens there must stay open (second review, NB2)."""
+    said = [{'behaviour': {'kind': 'celebration', 'winner': tm, 'p': p}} for tm in PR.TEAMS for p in (0.65, 0.8)] + [{'change_of_ends': True}, {'new_server': True}]
+    for i, (name, p) in enumerate(all_lists()):
+        if i % 4 == 0:
+            yield f'{name}, weak {said[i // 4 % 6]}', dict(p, weak=said[i // 4 % 6])
+    for net, z, again, late, serve, y in itertools.product((0.3, 0.6, 0.9), (0.5, 0.88), (0.5, 1.0), (0.6, 2.8), (1, 2), (14.0, 17.0)):
+        cs = [con(0.0, 'racket', 7.5, 2.5, 'A', is_serve=True), con(0.4, 'net', 5.0, 10.0, z=z, sz=0.03, conf=net), con(0.8, 'floor', 2.5, y, sy=0.2),
+              con(0.8 + late, 'floor', 2.5, y + 1.0, conf=again)]
+        for weak in (None, *said):
+            yield f'net serve {net} at {z}, bounce at {y}, again {again} after {late} s, serve {serve}, weak {weak}', bare(cs, serve_number=serve, serve_side='R', server={'team': 'A'}, weak=weak, link_p=1.0, miss_rate=0.02)
+
+
+def loose_lists():
+    """(name, point): the lists with three bounces in a row, with little known about the time before each bounce (`link_p` 0.5 or 0.8), a third of them
+    with weak evidence for A and a third for B. The other lists state so much that a row of bounces has nothing to add."""
+    for n, (name, p) in enumerate(all_lists()):
+        kinds = [c.get('kind') for c in p['contacts']]
+        if any(kinds[i:i + 3] == ['floor'] * 3 for i in range(len(kinds))):
+            link, tm = 0.5 if n % 2 else 0.8, (None, 'A', 'B')[n // 2 % 3]
+            weak = tm and {'behaviour': {'kind': 'celebration', 'winner': tm, 'p': 0.8}}
+            yield f'{name}, links {link}, weak {tm}', dict(p, weak=weak, contacts=[dict(c, link_p=link) if c.get('kind') == 'floor' else c for c in p['contacts']])
+
+
 def test_invariants():
     """What the rules on the end of a point may never do, over every list of this file:
       - a row of bounces gives no team more than the same list with only the `link_p` inside the row at 1, and changes nothing else;
       - a call that is not sure without `eps1` is not sure with any `eps1`;
-      - a contact that must be missing (`_hidden_contacts`) never raises the leader and never puts the other team over 0.5."""
-    row, hidden, seen, fired = PR._with_train, PR._hidden_contacts, 0, 0
+      - a contact that must be missing (`_hidden_contacts`) never raises the leader, never puts the other team over 0.5, and never makes an end of
+        a let or a fault. All of it also with weak evidence."""
+    row, hidden, seen, fired, lets = PR._with_train, PR._hidden_contacts, 0, 0, 0
     same = lambda c: {k: v for k, v in c.items() if k != 'link_p'}
 
     def only_links(contacts, inside, g, evidence):
@@ -694,23 +721,26 @@ def test_invariants():
         found.extend(hidden(contacts))
         return hidden(contacts)
     try:
-        for name, p in all_lists():
+        for name, p in itertools.chain(all_lists(), weak_lists(), loose_lists()):
             for eps in (None, 0.002):
                 used, found, PR._with_train, PR._hidden_contacts = [], [], watched, spied
                 r = judge(p, eps=eps)
                 if used:
                     seen += 1
                     PR._with_train = only_links
-                    most = judge(p, eps=eps)['p_win']
+                    most = judge(p, eps=eps)
                     win = r['winner']
-                    check(win is None or r['p_win'][win] <= most[win] + 1e-9, f'{name}, eps {eps}: the row gives {r["p_win"]}, the links alone {most}')
+                    check(win is None or all(r[k][win] <= max(0.5, most[k][win]) + 1e-9 for k in ('p_win', 'ball_p_win')), f'{name}, eps {eps}: the row gives {r["p_win"]}, ball {r["ball_p_win"]}, the links alone {most["p_win"]}, ball {most["ball_p_win"]}')
                 PR._with_train, a = row, r
                 if found:                                    # with nothing found the two readings are the same
                     PR._hidden_contacts = lambda contacts: []
                     a = judge(p, eps=eps)
                 fired += a['p_win'] != r['p_win']
+                lets += bool(found) and not a['ended'] and a['reason'] in ('let', 'serve_fault')
+                check(a['ended'] or not r['ended'], f'{name}, eps {eps}: a missing contact ends the point')
                 PR._hidden_contacts = hidden
                 for tm in ('A', 'B'):
+                    check(r['ball_p_win'][tm] <= max(0.5, a['ball_p_win'][tm]) + 1e-9, f'{name}, eps {eps}: a missing contact moves the ball {a["ball_p_win"]} to {r["ball_p_win"]}')
                     if a['p_win'][tm] >= 0.5:
                         check(r['p_win'][tm] <= a['p_win'][tm] + 1e-9 and r['p_win'][PR.other_team(tm)] <= 0.5 + 1e-9, f'{name}, eps {eps}: a missing contact moves {a["p_win"]} to {r["p_win"]}')
                 check(a['sure'] or not r['sure'], f'{name}, eps {eps}: sure because of a missing contact')
@@ -719,8 +749,8 @@ def test_invariants():
                         check(not judge(p, eps=eps, eps1=eps1)['sure'], f'{name}, eps {eps}, eps1 {eps1}: sure because of eps1')
     finally:
         PR._with_train, PR._hidden_contacts = row, hidden
-    check(seen > 100 and fired > 100, f'the lists must have rows of bounces and missing contacts: {seen}, {fired}')
-    print(f'  invariants: {seen} lists with a row of bounces, {fired} with a contact that must be missing')
+    check(seen > 100 and fired > 100 and lets > 50, f'the lists must have rows of bounces, missing contacts, and such lists with a let: {seen}, {fired}, {lets}')
+    print(f'  invariants: {seen} readings with a row of bounces, {fired} that a missing contact moves, {lets} with a missing contact and a let or a fault')
 
 
 def random_point(rng, tap, again=0.0):

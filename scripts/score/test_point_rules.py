@@ -1560,7 +1560,10 @@ def test_bounce_train():
         check(not got[0], f'{name} inside: no train over it ({got[0]})')
         check(got[1] and approx(got[1][5], none[4] * 0.7, 1e-9), f'a {name} that is hardly real: as far as it is not real ({got[1]})')
     half = train(head + bounces(2.1, 14.0, 2.0, 3)[:1] + [gl(2.3, 5.0, 20.0, kind_probs={'glass': 0.7, 'floor': 0.3})] + bounces(2.1, 14.0, 2.0, 3)[1:])
-    check(half and approx(half[5], none[4] * 0.3, 1e-9), f'a contact inside counts with its share of the kinds: {half}')
+    check(not half, f'a contact inside that is real for certain is no gap, also when it may be the floor: {half}')
+    for kinds in ({'glass': 0.55, 'floor': 0.45}, {'glass': 1.0}):
+        some = train(head + bounces(2.1, 14.0, 2.0, 3)[:1] + [gl(2.3, 5.0, 20.0, conf=0.4, kind_probs=kinds)] + bounces(2.1, 14.0, 2.0, 3)[1:])
+        check(some and approx(some[5], none[4] * 0.6, 1e-9), f'it counts by the chance that it is not real, whatever its kinds: {some}')
     gap = train(head + bounces(2.1, 14.0, 2.0, 3)[:1] + [{'t': 2.2, 'kind': 'unseen', 'duration': 0.3}] + bounces(2.1, 14.0, 2.0, 3)[1:])
     check(gap and approx(gap[5], none[4] * math.exp(-0.3 * PR.UNSEEN_LAMBDA), 1e-9), f'a stretch with no sight lowers it by what it can hide: {gap}')
     # the fit
@@ -1811,6 +1814,112 @@ def test_review_blockers():
     check(approx(w[1], 1.0 - 0.5 * 0.25, 0.01) and all(a > b for a, b in zip(w, w[1:])) and approx(w[3], 0.5, 0.01), f'6: two ghosts at 0.5 are both real on 0.25 of the weight: {w}')
 
 
+def test_second_review():
+    """The cases of the second review of 24 December 2026, and the faults N01 to N16 that no test saw then."""
+    pt = lambda cs, mr=0.0, **kw: PR.evaluate_point(mk_point(cs, miss_rate=mr, **{'followed_for': 2.0, 'played_on': False, **kw}))
+    stop = dict(t_stop=2.0, t_stop_s=0.05)
+    # NB1: the part of a contact that is left after a split keeps its stated doubt (faults N03, N05)
+    for main, other, y, win in (('glass', 'floor', 20.0, 'B'), ('fence', 'floor', 20.0, 'B'), ('floor', 'glass', 15.0, 'A')):
+        for p in (0.99, 0.995, 0.999):
+            cs = [rk(0.0, 'A', 5.0, 4.0), dict(gl(0.7, 5.0, y), kind=main, conf=1.0, link_p=1.0, kind_probs={main: p, other: 1.0 - p}), rk(3.5, 'B', 5.0, 16.0)]
+            a, b = pt(cs[:2], t_stop=None), pt(cs, **stop)
+            check(not a['sure'] and not b['sure'] and b['winner'] == win and b['p_win'][win] <= 1.0 - 0.5 * PR.ONE_CONTACT_DOUBT + 1e-6, f'NB1 {main} {p}: {a["p_win"]} {b["p_win"]} {b["sure"]}')
+    r = pt([rk(0.0, 'A', 5.0, 4.0), dict(gl(0.7, 5.0, 19.5), conf=1.0, link_p=1.0, kind_probs={'glass': 0.6, 'floor': 0.4}), rk(3.5, 'B', 5.0, 16.0)], **stop)
+    check(approx(r['p_win']['B'], 0.6, 0.02), f'the glass share of a split bounce stays glass: {r["p_win"]}')
+    rng = random.Random(20261224)
+    for n in range(3000):
+        kinds = rng.sample(['floor', 'glass', 'fence', 'net', 'racket', 'body', 'other'], rng.randint(1, 4))
+        c = {'t': 0.0, 'kind': rng.choice(kinds + ['floor']), 'conf': rng.choice([1.0, 1.0, 0.999, 0.6, 0.0])}
+        if rng.random() < 0.8:
+            c['kind_probs'] = {k: rng.choice([1.0, 0.5, 0.005, 0.0]) for k in kinds}
+        if rng.random() < 0.2:
+            del c['conf']
+        for k in (*PR.NON_UNSEEN_KINDS, 'other'):
+            check(not PR._has_stated_doubt(c) or PR._has_stated_doubt(PR._not_a(c, k)), f'no longer in doubt: {c} without {k}: {PR._not_a(c, k)}')
+    # NB2: a guard makes no end of a let, and weak evidence does not move what a guard opened
+    serve = [dict(rk(0.0, 'A', 7.5, 2.5, sy=0.1), is_serve=True), nt(0.4, z=0.9, sz=0.02, conf=0.6, link_p=1.0), dict(bn(0.8, 14.0), x=2.5), dict(bn(3.6, 16.0, 0.5), x=2.5)]
+    q = dict(serve_number=1, serve_side='R', server={'team': 'A'})
+    far = [rk(0.0, 'A', 5.0, 4.0), bn(0.7, 15.0), dict(bn(3.5, 16.0), kind_probs={'floor': 0.55, 'racket': 0.45}, who={'B': 1.0, 'A': 0.0}), bn(4.2, 5.0), bn(4.8, 3.0)]
+    for cs, kw in ((serve, q), (far, {}), (serve[:1] + [dict(bn(0.7, 17.0), x=2.5, sy=0.2), dict(bn(3.5, 18.0), x=2.5)], q)):
+        for weak in (None, {'behaviour': {'kind': 'celebration', 'winner': 'A', 'p': 0.8}}, {'behaviour': {'kind': 'celebration', 'winner': 'B', 'p': 0.8}}, {'change_of_ends': True}):
+            a, b = without_missing(mk_point(cs, miss_rate=0.0, followed_for=2.0, played_on=False, weak=weak, **kw)), pt(cs, weak=weak, **kw)
+            check((a['ended'] or not b['ended']) and opened(a, b), f'NB2, weak {weak}: {a["ended"]} {a["p_win"]} to {b["ended"]} {b["p_win"]}')
+    check(not pt(serve, **q)['ended'] and pt(serve, **q)['reason'] == 'let', 'NB2: the let stays a let')
+    let = PR._toward_unknown({('let', 1, False): 0.6, ('ended', 'A', 'net', False): 0.4}, 0.5)
+    check(let == {('let', 1, False): 0.3, ('let', 1, True): 0.3, ('ended', 'A', 'net', False): 0.2, PR.GUARDED: 0.2}, f'a guard takes the proof of a let and not the let: {let}')
+    # NB3: a hit after the stop counts by its chance. It speaks against "not returned" only, so it can turn a call, and it proves nothing
+    mixed = lambda c, f=0.6: pt([rk(0.0, 'A', 5.0, 4.0), dict(bn(0.7, 19.5), kind_probs={'floor': f, 'glass': 1.0 - f})] + ([rk(2.0, 'B', 5.0, 16.0, c)] if c else []), t_stop=1.3, t_stop_s=0.05)['p_win']['A']
+    for f in (0.5, 0.6):
+        w = [mixed(c, f) for c in (0.0, 0.49, 0.5, 0.51, 1.0)]
+        check(max(w[1:4]) - min(w[1:4]) < 0.02 and all(a >= b - 1e-9 for a, b in zip(w, w[1:])), f'NB3: no jump at 0.5: {w}')
+    check(mixed(0.0) > 0.55 and mixed(1.0) < 0.35, 'NB3: such a hit can turn a call')
+    for point in (dict(link_p=0.5), dict(link_p=0.5, played_on=None), dict(followed_for=0.3), dict(link_p=None, followed_for=None)):
+        for t in (2.2, 4.2):
+            for conf in (0.3, 0.5, 0.999):
+                cs = [rk(0.0, 'A', 5.0, 4.0), bn(0.7, 15.0)]
+                a, b = pt(cs, **{**stop, **point}), pt(cs + [rk(t, 'B', 5.0, 16.0, conf)], **{**stop, **point})
+                check(a['sure'] or not b['sure'], f'NB3: a knock at {conf} proves nothing: {point} {a["p_win"]} {b["p_win"]}')
+    # NB4: whatever lies between the two contacts of one time
+    for mid in ({'t': 0.7, 'kind': 'unseen', 'duration': 0.0}, gl(0.7, 5.0, 20.0), nt(0.7)):
+        r = pt([rk(0.0, 'A', 5.0, 4.0), bn(0.7, 15.0), mid, bn(0.7, 17.0)])
+        check(not r['sure'] and any('at the same time' in m for m in r['missing']), f'NB4: {mid["kind"]} between: {r["missing"]}')
+    # NB5: the price of eps1 is paid once
+    fast = [rk(0.0, 'A', 5.0, 4.0), bn(0.6, 15.0), rk(1.2, 'B', 5.0, 16.0), bn(1.8, 5.0), dict(rk(2.4, 'A', 5.0, 4.0), z=1.0, sz=0.05), gl(4.0, 5.0, 20.0, z=2.0, sz=0.05, conf=1.0, link_p=1.0), bn(4.52, 10.1, z=0.03, sz=0.05)]
+    for e in (None, 0.05, 0.11, 0.5, 1.0):
+        check(approx(pt(fast, eps1=e)['p_win']['B'], 0.5, 1e-3), f'NB5: eps1 {e}: {pt(fast, eps1=e)["p_win"]}')
+    # a row that raises nothing is not used (review S2)
+    head = [h(0.0, 'B', 5.0, 17.0), fl(0.7, 5.0, 5.0), h(1.4, 'A', 5.0, 4.0)]
+    keep, used = PR._at_most, []
+    try:
+        PR._at_most = lambda d, m: used.append(1) or keep(d, m)
+        for link, n in ((0.999, 0), (0.3, 1)):
+            used.clear()
+            pt(head + bounces(2.1, 14.0, 2.0, 4, link=link), link_p=1.0)
+            check(len(used) == n, f'a row with link_p {link}: {len(used)} looks at the limit')
+    finally:
+        PR._at_most = keep
+    # N01, N02: no ball is that fast; a hit on the own side of the hitter is no return
+    def back(kept, cut):
+        cs = _stamped(kept + cut)
+        return sum(w for w, _, b in PR._hit_back(cs[:len(kept)], cs[len(kept):], _setup(cs)) if b)
+    one = [h(0.0, 'A', 5.0, 4.0), fl(0.05, 5.0, 15.0)]
+    check(back(one, [h(0.2, 'B', 5.0, 16.0)]) == 0.0 and back(one, [h(0.8, 'B', 5.0, 16.0)]) == 1.0, 'N01: 12 m in 0.2 s is no return')
+    check(back(one, [h(1.5, 'B', 5.0, 4.0)]) == 0.0, 'N02: a hit of B on the side of A is no return')
+    # N06, N07: a stretch with no sight is no contact; a contact that may not be real does not end a time
+    row = lambda *cs: PR._no_long_gap(_stamped(list(cs)))
+    check(row(fl(0.0, 5, 15), {'t': 1.5, 'kind': 'unseen', 'duration': 0.1}, fl(3.0, 5, 15)) == 0.0, 'N06: 3 s with a stretch with no sight inside')
+    check(approx(row(fl(0.0, 5, 15), fl(1.0, 5, 15, conf=0.3), fl(2.0, 5, 15)), 1.0) and approx(row(fl(0.0, 5, 15), fl(1.5, 5, 15, conf=0.3), fl(3.0, 5, 15)), 0.3), 'N07: a weak bounce between two bounces')
+    # N08, N09: what shows a rally that goes on
+    on = lambda reasons, *cs: PR._has_rally_continuation(_stamped([fl(0.0, 5.0, 5.0), *cs]), 0, reasons)
+    check(on({'own_floor'}, h(1.0, 'B', 5, 15), fl(1.5, 5, 14), fl(2.0, 5, 13)) == 1.0 and on({'own_floor'}, h(1.0, 'B', 5, 15), fl(1.5, 5, 14)) == 0.0, 'N08: two contacts after the hit')
+    check(on({'comeback'}, h(1.0, 'B', 5, 15), fl(1.5, 5, 14)) == 1.0 and on({'two_bounces'}, h(1.0, 'B', 5, 15), fl(1.5, 5, 14)) == 0.0, 'N09: a comeback')
+    # N10: up and down at the wall
+    flight = _stamped([h(0.0, 'A', 5.0, 6.2, z=1.0, sz=0.05), gl(1.5, 5.0, 20.0, z=0.6, sz=0.05), fl(2.0, 5.0, 12.5, z=0.03, sz=0.05)])
+    check(PR._faster_after(*flight) < 0.01, 'N10: gravity works down')
+    # N11: a weak contact does not hide the next one
+    found = PR._hidden_contacts(_stamped([fl(1.0, 5, 15), gl(2.0, 5, 20, conf=0.1), fl(4.0, 5, 15)]))
+    check(len(found) == 1 and approx(found[0][2], 0.9), f'N11: 3 s between two bounces, with a weak contact between them: {found}')
+    # N12: the time to the first bounce of a row, also when the row is read from its end
+    slow = _stamped(head[:1] + [fl(1.0, 5.0, 14.0), fl(1.995, 5.0, 14.4), fl(3.0, 5.0, 14.8)])
+    check(PR._train(slow, _setup(slow)) == {}, f'N12: a time over {PR.TRAIN_FIRST_S} s is no part of a row')
+    # N14: the limit is for each team
+    a, b = {('ended', 'A', 'net', False): 0.65, ('ended', 'B', 'net', False): 0.35}, {('ended', 'A', 'net', False): 0.1, ('ended', 'B', 'net', False): 0.9}
+    m = PR._at_most(a, b)
+    check(approx(sum(w if s[1] == 'A' else -w for s, w in m.items() if s[0] == 'ended'), 0.0), f'N14: the limit leads for B: nothing for A: {m}')
+    # N15: a call that is sure without eps1 stays only when the reading with it says the same
+    sure = [rk(0.0, 'B', 5.0, 14.5), rk(0.9, 'A', 5.0, 5.5), gl(2.1, 5.0, 19.8, conf=1.0, link_p=1.0)]
+    check(pt(sure)['sure'] and pt(sure, eps1=0.05)['sure'] and not pt(sure, eps1=1.0)['sure'], 'N15: eps1 1.0 says that nobody knows')
+    # N16: a rally heals only what lies before it
+    cs = _stamped(rally_list(5, WINNER_A[:1], conf=1.0, link=1.0))
+    cs += _stamped([dict(cs[-1], t=cs[-1]['t'] + 3.0)])
+    check(PR._missing_share(cs, _setup(cs), []) > 0.9, 'N16: a contact is missing after the rally')
+
+
+def opened(a, b):
+    """True when call b is call a or nearer to open: no team above its chance in a, or above 0.5 when that is more."""
+    return all(b[key][tm] <= max(0.5, a[key][tm]) + 1e-9 for key in ('p_win', 'ball_p_win') for tm in ('A', 'B'))
+
+
 def without_missing(point, **kw):
     """The call with no look at contacts that must be missing."""
     keep, PR._hidden_contacts = PR._hidden_contacts, lambda contacts: []
@@ -1846,6 +1955,20 @@ def test_broken_input():
     for bad in (-0.1, 1.1):
         r = ev(mk_point(good(), **q), eps1=bad)
         check(not r['sure'] and any('invalid eps1' in m for m in r['missing']), f'eps1 {bad}: {r["missing"]}')
+    for bad in (nan, inf, 'x', -0.1, 1.1):
+        for r in (ev(mk_point(good(), **q), eps=bad), ev(mk_point(good(), eps=bad, **q))):
+            check(not r['sure'] and any('invalid eps ' in m for m in r['missing']), f'eps {bad}: {r["missing"]}')
+    for i, kind in enumerate(('racket', 'floor', 'floor')):
+        for bad in (-0.5, 1.5):
+            cs = good()
+            cs[i]['conf'] = bad
+            r = ev(mk_point(cs, **q))
+            check(not r['sure'] and any('invalid conf' in m for m in r['missing']), f'contact {i}, conf {bad}: {r["missing"]}')
+        for bad in ({kind: nan}, {kind: inf}, {kind: 'x'}, {kind: -1.0}, {kind: None}, {kind: 1.0, 'glass': nan}, {kind: 1.0, 'glass': -0.2}, {kind: 1.0, 'net': 'x'}, 'x', [1.0], 0.5):
+            cs = good()
+            cs[i]['kind_probs'] = bad
+            r = ev(mk_point(cs, **q))
+            check(not r['sure'] and any('invalid kind_probs' in m for m in r['missing']), f'contact {i}, kind_probs {bad}: {r["missing"]}')
 
 
 # ================================================================ 6. The 19 hand-typed owner cases
@@ -1903,6 +2026,7 @@ if __name__ == '__main__':
     test_ball_too_fast_after_the_wall()
     test_stop_in_an_unseen_stretch()
     test_review_blockers()
+    test_second_review()
     test_broken_input()
     test_property_random_rallies()
     test_19_owner_points()

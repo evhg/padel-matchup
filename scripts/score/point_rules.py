@@ -134,8 +134,10 @@ Implemented padel rules (official FIP Rules of Padel, in force 1 January 2026):
     A hit k that the other team answered across the net, and whose answer k+1 the first team answered too (k+2), lets the
     rules drop the doubt from before it, for the price `eps` and as far as both answers are certain (`_forget_start`,
     `_settle`). An end that was seen before k stays in the sum. For the last exchange ONE answer is enough, for the higher price
-    `eps1` (`_last_exchange`). Three or more bounces of a ball that nobody touched end the play at the second one (`_train`). Play had stopped by `t_stop`: contacts after it are not
-    rally contacts, and it proves nothing about those before it (`_with_t_stop`). Where one wrong contact would turn the
+    `eps1` (`_last_exchange`). Three or more bounces that fit one ball that nobody touched say only that no hit is hidden between
+    them: `link_p` inside the row goes up to that chance, and nothing else changes (`_train`, `_with_train`). Play had stopped by
+    `t_stop`: contacts after it are not rally contacts, and it proves nothing about those before it (`_with_t_stop`). A hit after it
+    may still be the return of a ball that is up. Where one wrong contact would turn the
     outcome, the call stays open (`_one_contact_doubt`). README.md says what stays open.
   Rule 11 (Weak Evidence & Scoring Scope):
     Non-tap behaviour nudges only open ball mass (combined in log-odds, capped below sure),
@@ -701,10 +703,20 @@ def _preprocess_contacts(raw_contacts, frame_dt, players, missing):
             had_malformed = True
             missing.append(f'contact {orig_i} has no kind')
             c['kind'] = None
-        if 'conf' in c and _safe_float(c['conf'])[0] is None:
+        conf = _safe_float(c.get('conf', 1.0))[0]
+        if conf is None or not 0.0 <= conf <= 1.0:
             had_malformed = True
             missing.append(f'invalid conf at contact {orig_i}')
             c['conf'] = 0.5
+        kinds = c.get('kind_probs')
+        if kinds is not None:
+            values = {k: _safe_float(v)[0] for k, v in kinds.items()} if isinstance(kinds, dict) else {None: None}
+            if any(v is None or v < 0.0 for v in values.values()):
+                had_malformed = True                         # what is left of it still counts, and with nothing left the kind is a guess
+                missing.append(f'invalid kind_probs at contact {orig_i}')
+                c['kind_probs'] = {k: v for k, v in values.items() if v is not None and v >= 0.0} or None
+                if not c['kind_probs']:
+                    c['conf'] = min(0.5, _safe_float(c.get('conf', 1.0))[0])
         if not _safe_float(c.get('vz_out'))[1]:
             had_malformed = True
             missing.append(f'invalid vz_out at contact {orig_i}')
@@ -764,10 +776,13 @@ def _preprocess_contacts(raw_contacts, frame_dt, players, missing):
                     continue
         merged.append(c)
 
-    for a, b in zip(merged, merged[1:]):
-        if a.get('kind') == b.get('kind') != 'unseen' and None not in (a['_t'], b['_t']) and b['_t'] <= a['_t']:
-            had_malformed = True
-            missing.append(f'two {b.get("kind")} contacts at the same time t={b["_t"]:.2f} s')
+    at = set()                                               # whatever lies between the two in the list
+    for c in merged:
+        if c.get('kind') != 'unseen' and c['_t'] is not None:
+            if (c.get('kind'), c['_t']) in at:
+                had_malformed = True
+                missing.append(f'two {c.get("kind")} contacts at the same time t={c["_t"]:.2f} s')
+            at.add((c.get('kind'), c['_t']))
     return merged, had_malformed
 
 
@@ -836,10 +851,12 @@ def _hidden_contacts(contacts):
 #   ('unknown',)
 #   AFTER_END                           # unknown too, but an end, a let or a fault WAS seen: the forget must know that
 #   DARK_END                            # it was unknown already when an end was seen: only the forget for eps1 looks at it
+#   GUARDED                             # a rule that may only open the call made it unknown
 # Note: `unsure_flag` is True if a missing error bar (sx/sy/sz/who_p) or missing miss_rate
 # affected the path into this outcome (so `sure` must stay False).
 AFTER_END = ('unknown', 'an end was seen')
 DARK_END = ('unknown', 'it was unknown when an end was seen')
+GUARDED = ('unknown', 'a guard opened it')   # only after the walk (`_toward_unknown`): weak evidence does not move it
 
 
 def _saw_end(st):
@@ -1909,6 +1926,23 @@ def _apply_weak_evidence(m_A, m_B, m_open, m_not_ended, weak, evidence, players)
     return p_win_A, min(1.0, max(0.0, p_ended))
 
 
+def _with_weak_evidence(dist, weak, evidence, players):
+    """(chance of A, chance that the point ended). The weak evidence sees the call as it was before a guard opened a share of it, and that
+    share (GUARDED) counts as a coin. So a guard brings the winner nearer to 0.5, whatever the weak evidence says."""
+    m = {'A': 0.0, 'B': 0.0, 'open': 0.0, 'no end': 0.0}
+    for s, w in dist.items():
+        if s != GUARDED:
+            m[s[1] if s[0] == 'ended' else 'no end' if _is_serve_restartable(s) else 'open'] += w
+    kept, opened = m['A'] + m['B'] + m['open'], dist.get(GUARDED, 0.0)
+    if opened <= 0.0:
+        return _apply_weak_evidence(m['A'], m['B'], m['open'], m['no end'], weak, evidence, players)
+    if kept <= 0.0:
+        return 0.5, _apply_weak_evidence(0.0, 0.0, opened, m['no end'], weak, [], players)[1]
+    up = (kept + opened) / kept
+    p_A, p_ended = _apply_weak_evidence(m['A'] * up, m['B'] * up, m['open'] * up, m['no end'], weak, evidence, players)
+    return (kept * p_A + opened * 0.5) / (kept + opened), p_ended
+
+
 def to_decode_obs(point, result):
     """Build a single point observation dict compatible with `scripts/score/decode.decode()`."""
     players = point.get('players')
@@ -2664,6 +2698,19 @@ def _with_t_stop(contacts, g, evidence, missing):
         return _one_contact_doubt(contacts, k, g.point, d, g, missing)
     timeless = any(c.get('_t') is None for c in contacts)     # these sort to the end: nobody knows on which side of t_stop they are
 
+    def closing(kept, cut):
+        """The statements on the time after the last contact that is kept. A contact after the cut says how far the ball was followed."""
+        end = dict(g.point)
+        if end.get('played_on') is None:
+            end['played_on'] = False
+        if cut:
+            seen = next((c for c in cut if c.get('kind') != 'unseen'), None)
+            end['link_p'] = seen.get('link_p') if seen else g.point.get('link_p')
+            end['followed_for'] = max(0.0, cut[0]['_t'] - kept[-1]['_t']) if kept and None not in (kept[-1].get('_t'), cut[0].get('_t')) else None
+            for key in ('ball_left_picture', 'exited_court', 'post_link_p'):
+                end.pop(key, None)
+        return end
+
     def after(c):
         """The chance that play stopped after this contact."""
         return 1.0 if c.get('_t') is None else norm_cdf((ts - c['_t']) / sd)
@@ -2689,23 +2736,34 @@ def _with_t_stop(contacts, g, evidence, missing):
             w *= 1.0 - too_early
             if w <= 0.0:
                 continue
-        end = dict(g.point)
-        if end.get('played_on') is None:
-            end['played_on'] = False
-        if cut:
-            seen = next((c for c in cut if c.get('kind') != 'unseen'), None)
-            end['link_p'] = seen.get('link_p') if seen else g.point.get('link_p')
-            end['followed_for'] = max(0.0, cut[0]['_t'] - kept[-1]['_t']) if kept and None not in (kept[-1].get('_t'), cut[0].get('_t')) else None
-            for key in ('ball_left_picture', 'exited_court', 'post_link_p'):
-                end.pop(key, None)
+        end, part = closing(kept, cut), {}
         for share, q, back in _hit_back(kept, cut, g):
             now = dict(end, played_on=True) if back else end  # a ball that was still live at the cut was hit back in time
             d, k = _settle(q, now, g, evidence, missing)
-            d = _one_contact_doubt(q, k, now, d, g, missing)
-            for s, m in d.items():
-                _add(out, _mark_unsure(s) if timeless else s, w * share * m)
+            for s, m in _one_contact_doubt(q, k, now, d, g, missing).items():
+                _add(part, s, share * m)
+        if any(_has_stated_doubt(c) for c in cut):           # a contact that may not be real proves nothing on the time after the last one
+            end = closing(kept, [c for c in cut if not _has_stated_doubt(c)])
+            d, k = _settle(kept, end, g, [], [])
+            part = _proven_at_most(part, _one_contact_doubt(kept, k, end, d, g, []), missing)
+        for s, m in part.items():
+            _add(out, _mark_unsure(s) if timeless else s, w * m)
     if any(after(c) < 0.5 for c in contacts):
         evidence.append(f'contacts after play stopped ({ts:.2f} s) are left out')
+    return out
+
+
+def _proven_at_most(dist, limit, missing):
+    """The same chances, with no more of them proven (no missing statement on the way) than in `limit`, for each team, a let and a fault."""
+    out, (have, most) = {}, (_proven_by_outcome(d) for d in (dist, limit))
+    for s, w in dist.items():
+        o = s[1] if s[0] == 'ended' else s[0]
+        keep = min(1.0, most.get(o, 0.0) / have[o]) if o in have and not s[-1] else 1.0
+        _add(out, s, w * keep)
+        if keep < 1.0:
+            _add(out, _mark_unsure(s), w * (1.0 - keep))
+    if any(have[o] > most.get(o, 0.0) + 1e-3 for o in have):
+        missing.append('a contact after t_stop that may not be real is no proof of what came before it')
     return out
 
 
@@ -2715,8 +2773,8 @@ def _hit_back(kept, cut, g):
     must have bounced again: a knock of a dead ball, whatever it looks like. When the list has a longer time between two contacts after
     that bounce, it lacks a contact there, perhaps a hit, and then a later hit may be the return as well.
 
-    Each hit after the cut is looked at, not only the first. One that is more probable than not counts in full, a weaker one as far as it
-    is real. Which bounce is the first real one can change the answer: then each case is read by itself, with its own chance."""
+    Each hit after the cut is looked at, not only the first, and counts as far as it is real. It speaks against "not returned" and not against
+    an end that was seen before it. So it takes weight from one team only, and it can turn a call. Which bounce is the first real one can change the answer: then each case is read by itself, with its own chance."""
     hits = _hits(kept)
     if not hits:
         return [(1.0, kept, False)]
@@ -2727,7 +2785,7 @@ def _hit_back(kept, cut, g):
         p, t = _kind_p(c, 'racket'), c.get('_t')
         if p <= 0.0 or c.get('is_serve'):
             continue
-        p, (x, y) = 1.0 if p >= 0.5 else p, _pos_std(c)[:2]
+        x, y = _pos_std(c)[:2]
         if ((by is not None and _hitter(c, g)[0] == by)      # the same team
                 or (None not in (t, a.get('_t'), xa, ya, x, y) and math.hypot(x - xa, y - ya) > VERIFIED_MAX_SPEED * (t - a['_t']))      # no ball is that fast
                 or (by is not None and y is not None and _own_side(c, other_team(by), g) <= 0.0 and _pos_std(c)[4] is not None)):         # the wrong side of the net
@@ -2767,12 +2825,16 @@ def _hit_back(kept, cut, g):
 
 
 def _not_a(c, kind):
-    """This contact as it is when it is not real or not of this kind."""
+    """This contact as it is when it is not real or not of this kind. A stated doubt stays one, also when only one kind is left: at most
+    the chance that was stated for that kind, or 1 - ONE_CONTACT_DOUBT when that is more. Then `_one_contact_doubt` looks at it."""
     p = _kind_p(c, kind)
     kinds = {k: v for k, v in ((k, _kind_p(c, k)) for k in {c.get('kind'), *(c.get('kind_probs') or {})} if k != kind) if v > 1e-12}
     if not kinds or p >= 1.0:
         return dict(c, conf=0.0)
-    return dict(c, kind=max(kinds, key=kinds.get), kind_probs=kinds, conf=min(1.0, sum(kinds.values()) / (1.0 - p)))
+    top, conf = max(kinds, key=kinds.get), min(1.0, sum(kinds.values()) / (1.0 - p))
+    if _has_stated_doubt(c) or len(c.get('kind_probs') or {}) > 1:
+        conf = min(conf, max(kinds[top], 1.0 - ONE_CONTACT_DOUBT) if kinds[top] < 1.0 else 1.0 - ONE_CONTACT_DOUBT)
+    return dict(c, kind=top, kind_probs=kinds, conf=conf)
 
 
 def _no_long_gap(row):
@@ -2838,7 +2900,7 @@ def _train(contacts, g):
     """The last row of bounces of the list -> {index of a bounce: the chance that no hit lies between it and the bounce before it}, or {}.
 
     The chance of a row: `_train_chance`, times the chance that each of its bounces is a real bounce on the floor, times the chance that what
-    lies between them is none (another contact) or hides nothing (a stretch with no sight). A row that play follows is not the end of the
+    lies between them is not real (another contact, whatever its kind) or hides nothing (a stretch with no sight). A row that play follows is not the end of the
     point (a first serve that bounced away; an invented bounce in a rally) and says nothing: a serve, an answered hit, or any hit when only
     a serve lies before the row."""
     n = len(contacts)
@@ -2867,7 +2929,7 @@ def _train(contacts, g):
                     real *= math.exp(-g.ulam * max(0.0, _safe_float(c.get('duration'))[0] or 0.0))
                 elif p < 0.5:
                     conf = _safe_float(c.get('conf', 1.0))[0]
-                    real *= 1.0 - max(0.0, min(1.0, 0.5 if conf is None else conf) - p)
+                    real *= 1.0 - max(0.0, min(1.0, 0.5 if conf is None else conf))     # also as a floor contact it lies inside the flight
                 else:
                     row.append(j)
                     real *= p
@@ -2887,16 +2949,20 @@ def _train(contacts, g):
     return {}
 
 
+def _raised(contacts, row, g):
+    """The part of the row whose chance is more than the list says: {index: chance}."""
+    risk = {j: _stretch_miss_risk(contacts[j], ('racket',), g.mr_dict, []) for j in sorted(row)}
+    return {j: row[j] for j, (r, known) in risk.items() if known and row[j] > 1.0 - r}
+
+
 def _with_train(contacts, row, g, evidence):
     """The list with what a row of bounces proves (`_train`): inside the row no hit is hidden. So `link_p` of each bounce after the first one is
     at least the chance of that. Nothing else changes: not the bounces themselves, not the time before the first one, and not what follows
     the row. A `link_p` that says more stays."""
     out, said = list(contacts), []
-    for j, p in sorted(row.items()):
-        risk, known = _stretch_miss_risk(contacts[j], ('racket',), g.mr_dict, [])
-        if known and p > 1.0 - risk:
-            out[j] = dict(contacts[j], link_p=p)
-            said.append((contacts[j]['_t'], p))
+    for j, p in _raised(contacts, row, g).items():
+        out[j] = dict(contacts[j], link_p=p)
+        said.append((contacts[j]['_t'], p))
     if said:
         evidence.append(f'the bounces up to {said[-1][0]:.2f} s fit one ball that nobody touched: no hit is hidden before the bounces at '
                         + ', '.join(f'{t:.2f} s (chance {p:.2f})' for t, p in said))
@@ -2930,7 +2996,9 @@ def _missing_share(contacts, g, missing):
         healed *= _own_side(contacts[k], tm, g) * _own_side(contacts[k1], other_team(tm), g) * _own_side(contacts[k2], tm, g) * (1.0 - g.eps)
     for i, j, p, why in found:
         d = _tell(contacts[:i + 1], g.but(), [], [], look_on=False)[0]
-        p *= sum(w for s, w in d.items() if _is_live_or_init(s)) / (sum(d.values()) or 1.0)
+        live = sum(w for s, w in d.items() if _is_live_or_init(s))
+        # `eps1` made its price unknown already, in the call too: against an end that was seen, not against that
+        p *= live / (sum(w for s, w in d.items() if g.eps1 is None or s[0] != 'unknown') or 1.0)
         if start and start[0] >= j:
             p *= 1.0 - healed
         if ts is not None and sd is not None and sd > 0.0 and contacts[j].get('kind') == contacts[i].get('kind') == 'floor' and j - i >= 1 and 'between two bounces' in why:
@@ -2942,20 +3010,29 @@ def _missing_share(contacts, g, missing):
 
 
 def _toward_unknown(dist, share):
-    """This share of every outcome goes to unknown."""
+    """This share of every end goes to unknown (GUARDED). A let and a first-serve fault stay what they are, because they do not end the point:
+    that share of them is not proven any more. So no guard makes an end of what is none, and none lets weak evidence choose the winner."""
     if share <= 0.0:
         return dist
-    out = {s: w * (1.0 - share) for s, w in dist.items() if share < 1.0}
-    _add(out, ('unknown',), share * sum(dist.values()))
+    out = {}
+    for s, w in dist.items():
+        _add(out, s, w * (1.0 - share))
+        _add(out, _mark_unsure(s) if _is_serve_restartable(s) else GUARDED, w * share)
     return out
 
 
-def _proven(dist):
-    """(the outcome with the most proven weight, that weight): a team, a let or a first-serve fault with no missing statement."""
+def _proven_by_outcome(dist):
+    """{a team, 'let' or 'first_serve_fault': its weight with no missing statement}"""
     m = {}
     for s, w in dist.items():
         if s[0] in ('ended', 'let', 'first_serve_fault') and not s[-1]:
             m[s[1] if s[0] == 'ended' else s[0]] = m.get(s[1] if s[0] == 'ended' else s[0], 0.0) + w
+    return m
+
+
+def _proven(dist):
+    """(the outcome with the most proven weight, that weight): a team, a let or a first-serve fault with no missing statement."""
+    m = _proven_by_outcome(dist)
     return max(m.items(), key=lambda x: x[1]) if m else (None, 0.0)
 
 
@@ -3075,32 +3152,36 @@ def evaluate_point(
     if p_second > 0.0:
         first[('before_first_hit', 2)] = p_second
     eps_v = _parse_eps(eps if eps is not None else point.get('eps'), missing)
+    had_malformed = had_malformed or (eps_v is None and (eps is not None or point.get('eps') is not None))
     eps1_v = _parse_eps(eps1 if eps1 is not None else point.get('eps1'), missing, 'eps1')
     had_malformed = had_malformed or (eps1_v is None and (eps1 is not None or point.get('eps1') is not None))
     g = _Setup(point, ends, players, team_end, mr_dict, expected_srv_team, allow_out_of_court, ulam, fdt, ftau, first, eps_v)
     _side_from_later_bounces(contacts, g)
     row = _train(contacts, g)
+    row = row if _raised(contacts, row, g) else {}           # a row that raises nothing is not used at all
     limit = [dict(c, link_p=1.0) if i in row else c for i, c in enumerate(contacts)] if row else None
     contacts = _with_train(contacts, row, g, evidence)
 
     def read(g, evidence, missing):
-        """The outcomes of the list. With a row of bounces no team gets more than when no hit is hidden inside the row for certain."""
+        """(the outcomes of the list, the outcomes that are their limit or None). Where a row of bounces is used, no team gets more
+        than when no hit is hidden inside the row for certain."""
         d = _toward_unknown(_with_t_stop(contacts, g, evidence, missing), _missing_share(contacts, g, missing))
         if limit is None:
-            return d
+            return d, None
         g = g.but()
-        return _at_most(d, _toward_unknown(_with_t_stop(limit, g, [], []), _missing_share(limit, g, [])))
+        most = _toward_unknown(_with_t_stop(limit, g, [], []), _missing_share(limit, g, []))
+        return _at_most(d, most), most
     said, lacks = [], []
-    dist, without = read(g, said, lacks), None
+    (dist, most), without = read(g, said, lacks), None
     if eps1_v is not None:
         g1, said1, lacks1 = g.but(eps1=eps1_v), [], []
-        dist1 = read(g1, said1, lacks1)
+        dist1, most1 = read(g1, said1, lacks1)
         best, w = _proven(dist)
         if g1.used_eps1 and w >= sure_threshold and _outcome(dist1)[0] == best:
             said.append('eps1 is not used: the call is sure without it')
         elif g1.used_eps1:                                   # one answer proves nothing: no call is sure because of it
             without = _reading(dist)
-            dist, said, lacks = {}, said1, lacks1
+            dist, most, said, lacks = {}, most1, said1, lacks1
             for s, w in dist1.items():
                 _add(dist, _mark_unsure(s), w)
     evidence += said
@@ -3145,9 +3226,10 @@ def evaluate_point(
     ball_p_win_A = ((m_A + 0.5 * m_open) / ended_mass) if ended_mass > 1e-12 else 0.5
     ball_p_win_B = 1.0 - ball_p_win_A
 
-    p_win_A, p_ended = _apply_weak_evidence(
-        m_A, m_B, m_open, m_not_ended, point.get('weak'), evidence, players,
-    )
+    p_win_A, p_ended = _with_weak_evidence(dist, point.get('weak'), evidence, players)
+    if most is not None:                                     # the limit holds with the weak evidence too
+        top_A = _with_weak_evidence(most, point.get('weak'), [], players)[0]
+        p_win_A = min(p_win_A, max(0.5, top_A)) if p_win_A > 0.5 else max(p_win_A, min(0.5, top_A))
     p_win_B = 1.0 - p_win_A
     best_reason = max(REASONS, key=lambda r: reason_probs[r])
     weak_d = point.get('weak') if isinstance(point.get('weak'), dict) else {}
