@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fastreel
 
 checks = 0
+_out, sys.stdout = sys.stdout, sys.stderr      # what the job prints is a note: stdout gets the one line of the result
 
 
 def ok(cond, msg):
@@ -216,6 +217,16 @@ with tempfile.TemporaryDirectory() as td_who:
     newer_t = os.path.getmtime(os.path.join(td_who, 'who.json')) + 5.0
     os.utime(ans_f, (newer_t, newer_t))
     ok(fastreel.who_cache_valid(td_who, m_req, ans_f) is False, 'newer names-answer must invalidate who cache')
+    # names that are not sure: valid only when who.py wrote the files of the next steps ("goes_on"), and until there is a newer file of known faces
+    for doc, valid in (({'state': 'names'}, False), ({'state': 'names', 'goes_on': True}, True)):
+        json.dump(doc, open(os.path.join(td_who, 'who.json'), 'w'))
+        ok(fastreel.who_cache_valid(td_who, m_req) is valid, f'who cache of {doc}')
+    who_t = os.path.getmtime(os.path.join(td_who, 'who.json'))
+    for dt, valid in ((-5.0, True), (5.0, False)):
+        os.utime(ans_f, (who_t + dt, who_t + dt))
+        ok(fastreel.who_cache_valid(td_who, m_req, '', ans_f) is valid and fastreel.who_cache_valid(td_who, m_req, ans_f) is valid, f'known faces, or an answer, {dt} s after who.json')
+    json.dump({'state': 'sure'}, open(os.path.join(td_who, 'who.json'), 'w')); os.utime(ans_f, (who_t + 99, who_t + 99))
+    ok(fastreel.who_cache_valid(td_who, m_req, '', ans_f) is True, 'new faces change nothing when every name is sure')
 
 # court_of: court-source.json says the confidence that court.json has (a court of the plain finder is coarse: 0.3 at the most).
 with tempfile.TemporaryDirectory() as td_c:
@@ -347,6 +358,44 @@ for stuck in (False, True):
 ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
 ok(make_run({'whole': True}, go=True)['order'] == ['court', 'players, court exact'], 'the court file is there before the step that finds the players: who.py and track.py read it')
 
+
+
+# The names step: the job goes on with names that are not sure, and no page asks a player; "ask_names" stops it, as before.
+def names_run(ask, near=1, **req):
+    """run_make from the step "players" to the openings: what it posted, what it returned, the matches that get an opening, the files beside the upload."""
+    seen = {'posts': [], 'openings': None}
+    with tempfile.TemporaryDirectory() as td:
+        W = os.path.join(td, 'work'); M = os.path.join(W, 'match'); os.makedirs(os.path.join(M, 'names')); film = os.path.join(td, 'film.mov'); open(film, 'w').close(); open(os.path.join(W, 'clean4k.mp4'), 'w').close()
+        J = lambda doc, name: json.dump(doc, open(os.path.join(M, name), 'w'))
+        J({'stretches': [[0, 5]]}, 'stretches.json'); J({'tracks': []}, 'names/names.json')
+        def find(W_, req_, ans):
+            if not (ask and req_.get('ask_names')): J({'clips': [{'a': 0, 'b': 5, 'match': near, 'near': [0, 1]}]}, 'clips.json'); J({}, f'ident-m{near}.json'); [J({}, f'match-{m}.json') for m in (1, 2)]
+            return {'who': {'state': 'names' if ask else 'sure', 'ask': ask}, 'times': {}, 'log': ''}
+        def opens(W_, matches, *a): seen['openings'] = matches; raise _Stop()
+        new = {'players': types.SimpleNamespace(remote=find), 'court_of': lambda *a: {}, 'openings': types.SimpleNamespace(spawn=opens), 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
+               'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': td, 'up': None}}
+        os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(fastreel, k) for k in new}; post = fastreel.Report.post; fastreel.Report.post = lambda self, body, **k: seen['posts'].append(body)
+        for k, v in new.items(): setattr(fastreel, k, v)
+        try: seen['result'] = fastreel.run_make({'dry': True, 'matches': [{'code': 'M1', 'players': []}, {'code': 'M2', 'players': []}], **req})
+        except _Stop: seen['result'] = 'goes on'
+        finally:
+            fastreel.Report.post = post
+            for k, v in keep.items(): setattr(fastreel, k, v)
+        seen['asked'] = os.path.exists(os.path.join(td, 'test', 'names.json'))
+    seen['waits'] = [b for b in seen['posts'] if 'waiting' in (b.get('progress') or {})]
+    return seen
+
+
+n = names_run([0, 1, 2, 3])
+ok(n['result'] == 'goes on' and n['waits'] == [] and n['asked'], f'no name is sure: the question is written, nobody waits for an answer: {n}')
+ok([b['progress']['step'] for b in n['posts']][-2:] == ['players', 'players'] and n['openings'] == '1', f'the step "players" is done for both matches: {n}')
+n = names_run([0, 1, 2, 3], ask_names=True)
+ok(n['result']['state'] == 'names' and n['openings'] is None and len(n['waits']) == 2 and n['waits'][0]['progress']['waiting'] == 'names' and n['asked'], f'the switch: the job stops and asks: {n}')
+n = names_run([], ask_names=True)
+ok(n['result'] == 'goes on' and n['waits'] == [] and not n['asked'], f'the switch with sure names: {n}')
+n = names_run([0], near=2)
+ok(n['openings'] == '1,2', f'the first match always has its opening, the poster and versus.jpg come from it: {n}')
+
 # court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
 def exact_run(frames, why):
     seen = {'film_report': None, 'tool': None}
@@ -369,4 +418,4 @@ ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool d
 r = court_run({}, rep)
 ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
 
-print(f'ok {checks} checks')
+print(f'ok {checks} checks', file=_out)

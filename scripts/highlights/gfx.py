@@ -387,9 +387,10 @@ def tall_base(venue, pair_a, pair_b, score):
     fa = font(sz, 'ExtraBold'); fvs = font(max(24, sz - 14), 'SemiBold')
     wa = tracked_w(a_txt, fa, 2); wvs = tracked_w(vs_txt, fvs, 3)
     x0 = 50; y0 = 1720
-    tracked(d, (x0, y0), a_txt, fa, LIME, 2)
-    tracked(d, (x0 + wa, y0 + max(4, (sz - max(24, sz - 14)) // 2)), vs_txt, fvs, (150, 156, 165), 3)
-    tracked(d, (x0 + wa + wvs, y0), b_txt, fa, (120, 160, 255), 2)
+    if a_txt or b_txt:      # no pairs: who.py was not sure which match of the upload the clip is
+        tracked(d, (x0, y0), a_txt, fa, LIME, 2)
+        tracked(d, (x0 + wa, y0 + max(4, (sz - max(24, sz - 14)) // 2)), vs_txt, fvs, (150, 156, 165), 3)
+        tracked(d, (x0 + wa + wvs, y0), b_txt, fa, (120, 160, 255), 2)
     if score:
         tracked(d, (x0, 1806), score, font(46, 'ExtraBold'), WHITE, 6)
     elif venue:

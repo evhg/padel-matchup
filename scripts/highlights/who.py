@@ -7,9 +7,11 @@ In:  feat2.npz, feat-dino.npz (the sightings of the frames at 3 a second: run_de
      court.json, kf/ (the frames). The request names the players of each match (fastreel.py's start request).
      GALLERY: the face templates of players (gallery.py); CLEAN: the clean 4K file, for the face pictures.
      <answer.json>: {"names": {"<track>": "<player id>"}}, the players' answer to names.json.
-Out: who.json (always): each track, its player, how sure. When every name is sure: match-<m>.json, ident-m<m>.json,
-     ident-m<m>-colours.json, ident-m<m>-model.pkl (what track.py reads), faces-chosen.json (versus.py), plan of the
-     stretches (match, near pair). When a name is not sure: names/names.json and names/face-<track>.jpg, for the app.
+Out: who.json: each track, its player, how sure. match-<m>.json, ident-m<m>.json, ident-m<m>-colours.json,
+     ident-m<m>-model.pkl (what track.py reads), faces-chosen.json (versus.py), clips.json (each stretch: its match, its
+     near pair). When a name is not sure, also names/names.json and names/face-<track>.jpg, a question for the app. Nobody
+     has to answer it: the files are written all the same, and match-<m>.json leaves out what is not sure (`match_file`).
+     "ask_names": true in the request is the old way: with a name that is not sure, only who.json and the question.
 
 How, and why (ident.py and ident3.py needed a person; this does not):
 1. A clip of the phone is one point, so its near pair does not change inside it. In each clip the near sightings
@@ -25,14 +27,15 @@ How, and why (ident.py and ident3.py needed a person; this does not):
 3. The names: every way to give the four names to the tracks gets a score from the faces (gallery.py's templates of
    the players, where a player has them), from the man/woman split (when the request says who is a man and who is a
    woman), and from the pairs (the near pair of a clip are partners in its match). How sure a name is, is its share
-   of the scores of all ways. A name under SURE is asked of a player, with one face picture for each such track.
+   of the scores of all ways. A name under SURE is not shown anywhere: no name is better than a wrong name. The team of
+   a track and the match of a clip get their share from the same ways (`team_shares`, `match_shares`), and the same limit.
 """
 import sys, os, json, pickle, itertools, subprocess, numpy as np, cv2
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-SURE = 0.9               # a name below this share of all the ways is asked of a player
+SURE = 0.9               # a name, a team or a match below this share of all the ways is left out of the reel
 FACE_W, FACE_0 = 15.0, 0.30   # a face: 15 per unit of cosine over 0.30 (SFace calls two faces one person from 0.363)
 PAIR_W = 6.0             # a clip whose near pair are not partners in any match: this much less
 SEX_W = 3.0              # the man/woman split: this many times the log of the model's probability
@@ -307,30 +310,29 @@ def main():
     who = {'tracks': [{'track': k, 'player': players[best[k]]['id'], 'name': players[best[k]]['name'], 'confidence': round(conf[k], 3), 'sightings': int((ident == k).sum()),
                        'faces': len(FT.get(str(k), [])), 'likeness': {players[j]['id']: v for (kk, j), v in like.items() if kk == k}, 'woman': round(sexp[k], 2) if k in sexp else None} for k in range(K)],
            'far_named': bool(far_named), 'state': 'names' if ask else 'sure', 'ask': ask, 'near_pairs': [sorted(near_of[s]) for s in range(len(STR))]}
+    teams = team_shares(w, [p for _, p in ways], best, team_of)
+    if ask and not REQ.get('ask_names'):       # the job goes on without the names that are not sure
+        who['goes_on'] = True
+        for k, x in enumerate(who['tracks']): x.update(sure=k not in ask, team_confidence=[round(q[k], 3) for q in teams])
     json.dump(who, open(f'{M}/who.json', 'w'), indent=1)
     print(json.dumps({'state': who['state'], 'tracks': [(x['track'], x['name'], x['confidence']) for x in who['tracks']]}))
     if ask:
         face_pictures(M, FT, ident, names, fr, box, t, K, players, best, conf, ask, REQ)
-        return
-    # 4. the files of track.py, versus.py and reel_points.py, with the player of each track as its id
+        if REQ.get('ask_names'): return
+    # 4. the files of track.py, versus.py and reel_points.py, with the player of each track as its id. With a name that is
+    # not sure, the id is only a number that keeps one person apart from the other three: match-<m>.json has no name for it.
     pid = np.full(N, -1)
     for i in range(N):
         if ident[i] >= 0: pid[i] = best[ident[i]]
         elif i in far_lab: pid[i] = best[far_lab[i]]
-    clip_match = []
-    for s in range(len(STR)):
-        nr = [best[k] for k in near_of[s]]; m = None
-        if len(nr) == 2:
-            fits = [mi for mi, tm in enumerate(team_of) if all(x in tm for x in nr) and tm[nr[0]] == tm[nr[1]]]
-            m = fits[0] if len(fits) == 1 else (clip_match[-1] if clip_match and clip_match[-1] in fits else (fits[0] if fits else None))
-        clip_match.append(m)
-    for s in range(len(STR)):       # a clip with no clear near pair keeps the match of the clip before it (or after it)
-        if clip_match[s] is None: clip_match[s] = next((clip_match[x] for x in list(range(s - 1, -1, -1)) + list(range(s + 1, len(STR))) if clip_match[x] is not None), 0)
+    near = [near_of[s] for s in range(len(STR))]; clip_match = clip_matches(best, near, team_of)
+    match_sure = [v >= SURE for v in match_shares(w, [p for _, p in ways], best, near, team_of)] if ask else [True] * len(STR)
     for mi, m in enumerate(REQ['matches']):
         tm = team_of[mi]; mt = {'venue': REQ.get('venue') or '', 'date': '', 'score': m.get('score') or '',
                                'names': {str(j): players[j]['name'] for j in range(NP)}, 'team': {str(j): tm.get(j, 0) for j in range(NP)}}
         ta = ' & '.join(players[j]['name'] for j in range(NP) if tm.get(j) == 0); tb = ' & '.join(players[j]['name'] for j in range(NP) if tm.get(j) == 1)
         mt.update({'pair_a': ta, 'pair_b': tb, 'title_a': m.get('title_a') or ta, 'title_b': m.get('title_b') or tb})
+        if ask: mt = match_file(mt, [best[k] for k in range(K) if k not in ask], [best[k] for k in range(K) if teams[mi][k] >= SURE])
         json.dump(mt, open(f'{M}/match-{mi + 1}.json', 'w'))
     # A clip's names are sure only when its near pair are partners (27 November 2026: in five of eight clips of a whole
     # film the near "pair" was two opponents, because a track held two people, and the clip named the wrong pair).
@@ -338,7 +340,9 @@ def main():
     names_sure = [len(near_of[s]) == 2 and any(all(best[k] in tm for k in near_of[s]) and tm[best[near_of[s][0]]] == tm[best[near_of[s][1]]] for tm in team_of)
                   for s in range(len(STR))]
     far_clips = [s for s in far_clips if names_sure[s]]
-    json.dump({'clips': [{'a': a, 'b': b, 'match': clip_match[s] + 1, 'near': [best[k] for k in near_of[s]], 'far_named': s in far_clips, 'names_sure': names_sure[s]}
+    no_name = {'no_name': sorted(set(range(NP)) - {best[k] for k in range(K) if k not in ask})} if ask else {}      # missing.py says it under the reel
+    json.dump({'clips': [{'a': a, 'b': b, 'match': clip_match[s] + 1, 'near': [best[k] for k in near_of[s]], 'far_named': s in far_clips, 'names_sure': names_sure[s],
+                          **no_name, **({} if match_sure[s] else {'match_sure': False})}
                          for s, (a, b) in enumerate(STR)],
                'far_named': bool(far_clips)}, open(f'{M}/clips.json', 'w'), indent=1)
     ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP)
@@ -346,7 +350,43 @@ def main():
     for k in range(K):
         if FT.get(str(k)): chosen[str(best[k])] = FT[str(k)][:1]
     json.dump(chosen, open(f'{M}/faces-chosen.json', 'w'))
-    print('WHO_SURE')
+    print('WHO_GOES_ON' if ask else 'WHO_SURE')
+
+
+def clip_matches(perm, near, team_of):
+    """The match (0, 1, ...) of each clip when the tracks are the players `perm`: the one in which its near pair are partners. Pure.
+    near: the tracks of the near pair of each clip; team_of: [{player: team}] of each match."""
+    out = []
+    for tracks in near:
+        nr = [perm[k] for k in tracks]; m = None
+        if len(nr) == 2:
+            fits = [mi for mi, tm in enumerate(team_of) if all(x in tm for x in nr) and tm[nr[0]] == tm[nr[1]]]
+            m = fits[0] if len(fits) == 1 else (out[-1] if out and out[-1] in fits else (fits[0] if fits else None))
+        out.append(m)
+    for s in range(len(near)):       # a clip with no clear near pair keeps the match of the clip before it (or after it)
+        if out[s] is None: out[s] = next((out[x] for x in list(range(s - 1, -1, -1)) + list(range(s + 1, len(near))) if out[x] is not None), 0)
+    return out
+
+
+def team_shares(w, perms, best, team_of):
+    """How sure the team of each track is, for each match: the share of all the ways (w) that give the track any player of the
+    team it has in the best way. Two partners who look alike can both be not sure while their team is. Pure."""
+    return [[float(sum(wi for wi, p in zip(w, perms) if tm.get(p[k]) == tm.get(b))) if b in tm else 0.0 for k, b in enumerate(best)] for tm in team_of]
+
+
+def match_shares(w, perms, best, near, team_of):
+    """How sure the match of each clip is: the share of all the ways (w) that give the clip the match of the best way. Pure."""
+    if len(team_of) == 1: return [1.0] * len(near)
+    got = [clip_matches(p, near, team_of) for p in perms]
+    return [float(sum(wi for wi, g in zip(w, got) if g[s] == m)) for s, m in enumerate(clip_matches(best, near, team_of))]
+
+
+def match_file(mt, named, teamed):
+    """match-<m>.json when a name is not sure. "names" is empty for each player who is not in `named`, and "team" has no entry
+    for a player who is not in `teamed`: what reads them can show no guess. "roster" keeps the four names and their teams
+    as the match has them, for text that points at nobody in the picture (the opening, versus.py). Pure."""
+    return dict(mt, names={j: v if int(j) in named else '' for j, v in mt['names'].items()}, team={j: v for j, v in mt['team'].items() if int(j) in teamed},
+                roster={'names': mt['names'], 'team': mt['team']})
 
 
 def validate_answer_pairs(ans_names, players, team_of, pairs_seen, num_tracks=None):

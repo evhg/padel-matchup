@@ -61,6 +61,13 @@ check(got == ['fast_by_design', 'players_out_of_frame'], f'the clip with no far 
 got = missing.missing_of(False, None, plan('c0'), [{'a': 0, 'b': 20}], heart=True)
 check(got == ['fast_by_design'], f'no far_named key {got}')
 
+# a player with no name in the whole reel (who.py was not sure): said once, and only for a clip that is in the reel
+none = [dict(c, no_name=[2, 3]) for c in FAR]
+got = missing.missing_of(False, None, plan('c0'), none, heart=True)
+check(got == ['fast_by_design', 'far_names_unsure'], f'a player without a name {got}')
+got = missing.missing_of(False, None, plan('c1'), [none[0], dict(FAR[1], no_name=[])], heart=True)
+check(got == ['fast_by_design'], f'the clip in the reel has all its names {got}')
+
 # the court lines (fastreel.py court_of): found in the film, or drawn by a person, is not a thing missing
 for src in ({'source': 'found', 'confidence': 0.9}, {'source': 'request'}, None):
     got = missing.missing_of(False, None, plan('c0'), FAR, heart=True, court=src)

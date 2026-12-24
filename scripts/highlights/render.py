@@ -357,7 +357,7 @@ elif seg['kind'] == 'clip':
         hits_f = [int(round((float(h) - t0) * FPS)) for h in raw_hits if isinstance(h, (int, float))]
         wrist_hits = tallfollow.wrist_speeds_at_hits(tr, hits_f, t0, fps=FPS) if hits_f else None
         seg_team = seg.get('team')
-        team_of_map = {i: int(v) for i, v in enumerate(seg_team)} if isinstance(seg_team, list) else (
+        team_of_map = {i: int(v) for i, v in enumerate(seg_team) if v is not None} if isinstance(seg_team, list) else (
             {int(k): int(v) for k, v in seg_team.items()} if isinstance(seg_team, dict) else None
         )
         dead_t_seg = seg.get('dead') if seg.get('dead') is not None else seg.get('dead_t')

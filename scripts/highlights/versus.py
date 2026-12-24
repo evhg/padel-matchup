@@ -23,9 +23,12 @@ TALL = os.environ.get('TALL') == '1'
 W, H = (1080, 1920) if TALL else (1920, 1080)
 FPS = 30000 / 1001; DUR = 6.5
 LIME, INK, BLUE, WHITE = gfx.LIME, gfx.INK, (60, 110, 255), (255, 255, 255)
-names = [MT['names'][str(i)] for i in range(4)]; team = [MT['team'][str(i)] for i in range(4)]
+# "roster": who.py was not sure of every name. The title and the plates are the text of the match, so they stay. A face
+# stands on a side only when its team is sure, and has a plate under it only when its name is sure.
+ROSTER = MT.get('roster') or MT; NAMED = {k: bool(MT['names'][str(k)]) for k in range(4)}; TEAMED = {k: str(k) in MT['team'] for k in range(4)}
+names = [ROSTER['names'][str(i)] for i in range(4)]; team = [ROSTER['team'][str(i)] for i in range(4)]
 A = sorted([k for k in range(4) if team[k] == 0], key=lambda k: names[k]); B = sorted([k for k in range(4) if team[k] == 1], key=lambda k: names[k])
-import teams; teams.fill(MT)
+import teams; MT = teams.fill(dict(MT, **{q: ROSTER[q] for q in ('names', 'team')}))
 title_a = ('Team ' + MT['team_a']) if MT.get('team_a') else MT['pair_a']; title_b = ('Team ' + MT['team_b']) if MT.get('team_b') else MT['pair_b']
 # "title_a" and "title_b" in match.json: the whole title of a team as the players say it ("The girls"), with no "Team"
 title_a, title_b = MT.get('title_a') or title_a, MT.get('title_b') or title_b
@@ -155,7 +158,7 @@ else:
     SLOT = {A[0]: (195, 800), A[1]: (625, 800), B[0]: (1295, 800), B[1]: (1725, 800)}
     TITLE_A, TITLE_B = (70, 36, 'l'), (W - 70, 36, 'r'); VS_AT, VS_SIZE = (960, 450), 300; SCORE_Y = 940; MAXW = 800
     PANEL_A = [(0, 0), (1030, 0), (870, H), (0, H)]; PANEL_B = [(1050, 0), (W, 0), (W, H), (890, H)]
-P = {k: portrait(k, PH) for k in range(4)}
+P = {k: portrait(k, PH) if TEAMED[k] else None for k in range(4)}
 def panel(poly, colour, phase):
     im, d = sheet((W, H))
     base = tuple(int(INK[i] * 0.72 + colour[i] * 0.28) for i in range(3)); d.polygon(poly, fill=base + (255,))
@@ -173,7 +176,7 @@ SC = plate(_score_text, INK, LIME, _sc_size, pad=42, skew=24)
 META = words('  ·  '.join(x for x in (MT.get('venue'), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
 NAME = {k: plate(names[k].upper(), LIME if team[k] == 0 else BLUE, INK if team[k] == 0 else WHITE, 62) for k in range(4)}
 # A match where nobody said who is who has the team's name for each player: the title says it once, so no plate under the portrait.
-PLATE = {k: names[k].strip().lower() not in ('', str(MT.get('team_a', '')).lower(), str(MT.get('team_b', '')).lower()) for k in range(4)}
+PLATE = {k: names[k].strip().lower() not in ('', str(MT.get('team_a', '')).lower(), str(MT.get('team_b', '')).lower()) and (NAMED[k] or P[k] is None) for k in range(4)}
 
 # when things happen (seconds)
 T_IN = {A[0]: 0.30, A[1]: 0.52, B[0]: 2.70, B[1]: 2.92}; T_VS = 2.0; T_SCORE = 4.35; T_GO = 5.05
