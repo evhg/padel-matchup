@@ -105,6 +105,20 @@ describe("the privacy page tells the truth about the code", () => {
     }
   });
 
+  // The reel job gives names to the four players from face templates (scripts/highlights/gallery.py, read by who.py
+  // through GALLERY in modal/fastreel.py). The owner, 24 December 2026: /privacy says so.
+  it("says that a filmed match uses face recognition and keeps a face template, in every language", () => {
+    const WORDS = { en: [/face recognition/, /face template/], es: [/reconocimiento facial/, /plantilla facial/], ru: [/распознавание лиц/, /шаблон лица/] } as const;
+    for (const l of LOCALES) {
+      const lines = render(l, "privacy.numbersBody").split("\n").filter((x) => WORDS[l][0].test(x));
+      expect(lines.length, `${l}: one line names face recognition`).toBe(1);
+      expect(lines[0], `${l}: it says that a template is kept`).toMatch(WORDS[l][1]);
+    }
+    const job = readFileSync(path.resolve(process.cwd(), "scripts/highlights/modal/fastreel.py"), "utf8");
+    expect(job, "the reel job hands the face gallery to who.py").toMatch(/GALLERY=gal/);
+    expect(LEGAL_UPDATED >= "2026-12-24").toBe(true);
+  });
+
   // `anonymizePlayer` leaves `match_reels` and the files alone, and a reel can show a player's first name (the team
   // announcement). With no end date for a reel (the owner, 19 December 2026), /privacy says so where it says what a
   // deleted account leaves behind.
