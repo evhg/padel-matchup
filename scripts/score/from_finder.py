@@ -11,7 +11,7 @@ meta, the facts of the point that do not come from the ball:
   near_team     'a' or 'b' (or ends={'near': .., 'far': ..}): who stands at y < 10 in this game
   server_team   'a' or 'b'; or server_end ('near' / 'far'), from which the team follows
   serve_t       film time of the serve, serve_unc_s: its error (without it no contact is marked as the serve)
-  optional and passed on as they are: serve_number, serve_side, played_on, t_stop, t_stop_s, eps, allow_out_of_court,
+  optional and passed on as they are: serve_number, serve_side, played_on, t_stop, t_stop_s, eps, eps1, allow_out_of_court,
                 exited_court, exit_via, weak
 
 What becomes what:
@@ -41,6 +41,8 @@ What becomes what:
                 places on both sides of it are one flight or they are not, and that is what link_p says.
   followed_for  from the last contact to the last sight of the ball, or to the first gap after the contact that no link_p
                 prices (all: to the first stated gap).
+  vz_out        on a floor contact: the speed up after the bounce (v_out of the finder). It says when an untouched ball comes down
+                again, and the rules hold the next bounce against it (point_rules._train_chance).
   untouched_p   passed on from a contact that has it (the word of a gap solver; the finder has none today).
   ball_left_picture  True when the last two places, drawn on for one frame, leave the picture. Else not given.
 The finder says nothing on: played_on, exited_court, exit_via, body contacts. They stay not given.
@@ -66,7 +68,7 @@ WORST_MISS = 1.0       # see miss_rate above: it can only make a call less sure
 TRACK_PX = 1.25        # px at 3840 wide: the finder's place error (94.5% within 3 px on its dev film = this per axis)
 BALL_R = 0.033         # m
 SURFACE_SD = 0.01      # m: across a surface that was touched the place is known; what is left is the ball's squash
-PASS_ON = ('serve_number', 'serve_side', 'played_on', 't_stop', 't_stop_s', 'eps', 'allow_out_of_court', 'exited_court', 'exit_via', 'weak', 'start', 'end', 'call', 'pause')
+PASS_ON = ('serve_number', 'serve_side', 'played_on', 't_stop', 't_stop_s', 'eps', 'eps1', 'allow_out_of_court', 'exited_court', 'exit_via', 'weak', 'start', 'end', 'call', 'pause')
 UNSEEN_MODES = ('outside_links', 'all')
 ONE_FRAME = 2.2        # frames: one missed frame is a stretch of two frame times; 0.2 for the rounding of the times
 ONE_FRAME_S = 0.04     # s: ... and never longer than this (at 30 frames a second a bounce fits in two frame times)
@@ -187,6 +189,9 @@ def _contact(c, i, ends, court):
         out['untouched_p'] = float(c['untouched_p'])
     if c.get('wall_side'):
         out['wall_side'] = c['wall_side']
+    v = _three(c, 'v_out')
+    if kind == 'floor' and v is not None:
+        out['vz_out'] = v[2]
     out['is_serve'] = False
     if 'racket' in out['kind_probs']:
         if kind != 'racket':

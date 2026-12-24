@@ -367,6 +367,28 @@ def test_passed_on():
     check('t_stop' in run(finder(rally()))[0]['adapter']['not_given'], 'and listed when it is not given')
 
 
+def test_end_of_the_point():
+    """eps1 goes over, and so does the speed up of a floor contact: the rules hold the next bounce against it."""
+    p, r = run(finder(rally()), dict(META, eps1=0.11))
+    check(p['eps1'] == 0.11, 'eps1 is passed on')
+    check('eps1' not in run(finder(rally()))[0], 'and it has no default')
+    cs = [dict(c, v_out=[1.0, 2.0, 3.5]) for c in rally()]
+    p, _ = run(finder(cs))
+    check([q.get('vz_out') for q in p['contacts']] == [None, 3.5, None, None], 'only of a floor contact')
+    for bad in (None, [1.0], 'x'):
+        p, _ = run(finder([dict(c, v_out=bad) for c in rally()]))
+        check(all('vz_out' not in q for q in p['contacts']), f'v_out {bad!r}: not given')
+    # near plays the winner: a stretch after its first bounce hides something with a chance of a half, and then the ball bounces away
+    def tail(vz):
+        cs, t, y, dt = rally()[:3] + [con(101.7, 'floor', 5.0, 5.0, 0.033), con(102.4, 'racket', 5.0, 4.0, 1.0)], 103.1, 14.0, 0.55
+        for i in range(4):
+            cs.append(con(t, 'floor', 5.0, y, 0.033, link_p=0.5 if i == 1 else 0.9999, v_out=[0.0, 2.0, vz * 4.905 * dt]))
+            t, y, dt = t + dt, y + 1.1 * 0.64 ** i, dt * 0.8
+        return run(finder(cs, t1=109.0))[1]
+    good, bad = tail(1.0), tail(2.6)
+    check(good['p_win']['A'] > 0.95 > 0.85 > bad['p_win']['A'], f'a train that fits the speed up, and one that does not: {good["p_win"]} {bad["p_win"]}')
+
+
 def test_picture():
     fr = lambda u1, u2: [{'t': 103.00, 'u': u1, 'v': 1000.0, 'd': 20.0}, {'t': 103.0167, 'u': u2, 'v': 1000.0, 'd': 20.0}]
     check(run(finder(rally(), frames=fr(3700, 3790)))[0].get('ball_left_picture') is True, 'on its way out of the picture')

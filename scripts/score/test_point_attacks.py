@@ -5,13 +5,15 @@ at the caps of the present finder and with the caps raised far above them, after
 without `eps`, with and without `t_stop`. Where the list alone cannot show the error, the call must stay open.
 
 The classes come from two independent critiques (24 December 2026): one of the design (`attacks`) and one of the code
-(`review_attacks`: play that goes on after a let, a fault or the end, two errors at once, a ball that spins back). The lists
-of the first start from the 19 cases in owner_verdict_cases.json, which were typed by hand and are development data: this
-file proves nothing about the film.
+(`review_attacks`: play that goes on after a let, a fault or the end, two errors at once, a ball that spins back). `end_attacks`
+holds what happens at and after the end: knocks, rows of bounces, a wrong stop time, two shots that look like one, with and without `eps1`. The lists of
+`attacks` start from the 19 cases in owner_verdict_cases.json, which were typed by hand and are development data: this file
+proves nothing about the film.
 
 usage: ~/kicksmash/venv/bin/python scripts/score/test_point_attacks.py [table]"""
 import copy
 import concurrent.futures
+import itertools
 import json
 import math
 import os
@@ -30,7 +32,9 @@ CHECKS = 0
 CAPS = {'present': (0.97, 0.98, 0.999), 'raised': (0.999, 0.999, 0.9995), 'extreme': (0.9999, 0.9999, 0.9999)}
 RALLIES = (0, 3, 8)
 EPS = (None, 0.002, 0.005, 0.02, 0.05)
+EPS1 = (None, 0.0, 0.11, 1.0)
 ENDS = {'near': 'A', 'far': 'B'}
+WRONG_AT_MOST = {'P': {'present': 0.62, 'extreme': 0.55}, 'Q': {'present': 0.94, 'extreme': 0.982}, 'R': {'present': 0.976, 'extreme': 0.986}, 'S': {'present': 0.966, 'extreme': 0.986}}     # one missing contact at the end (`end_attacks`): the most that the wrong team may get
 
 
 def check(ok, msg):
@@ -337,6 +341,122 @@ def review_attacks():
     return out
 
 
+def end_attacks():
+    """{class: [(name, winner, point, the stop times to try)]}: what happens at and after the end of a point. Knocks of a dead ball that look
+    like an exchange (with the second bounce missed, so that the list does not show the end), a row of bounces that hides a hit, a
+    row that a glass contact breaks, a stop time before the deciding event, a stop time inside a stretch with no sight, a missing last
+    hit after which the ball goes to a wall, and a missing wall contact before a row of bounces."""
+    out, home, away = {}, {'A': 4.0, 'B': 16.0}, {'A': 5.0, 'B': 15.0}
+
+    def add(cls, name, win, cs, stops=(None,), **kw):
+        out.setdefault(cls, []).append((name, win, bare(copy.deepcopy(cs), **kw), stops))
+
+    def rally(n, last):
+        """n hits, the last one by `last`, with one bounce before each answer -> (contacts, time of the last hit)"""
+        cs, by = [], last if n % 2 else PR.other_team(last)
+        for i in range(n):
+            cs.append(con(1.35 * i, 'racket', 5, home[by], by))
+            by = PR.other_team(by)
+            if i < n - 1:
+                cs.append(con(1.35 * i + 0.65, 'floor', 5, away[by]))
+        return cs, 1.35 * (n - 1)
+
+    def train(t, y, vy, first=0.55, n=5, ratio=0.8, up=True, x=5.0):
+        """n bounces of a ball along one line, with the speed up that each time needs."""
+        cs, dt = [], first
+        for _ in range(n):
+            cs.append(con(t, 'floor', x, y, **({'vz_out': 0.5 * PR.GRAVITY * dt} if up else {})))
+            t, y, dt, vy = t + dt, y + vy * dt, dt * ratio, vy * 0.8
+        return cs
+
+    for n in (1, 2, 5):
+        for win in PR.TEAMS:
+            lose = PR.other_team(win)
+            cs, t = rally(n, win)
+            up = 1.0 if win == 'A' else -1.0
+            once = [con(t + 0.65, 'floor', 5, away[lose])]                    # the second bounce was missed
+            twice = once + [con(t + 1.35, 'floor', 5, away[lose] + 1.5 * up)]
+            for end, over in (('one bounce seen', once), ('two bounces seen', twice), ('no bounce seen', [])):
+                for first in PR.TEAMS:
+                    for knocks in (2, 3):
+                        for wait in (0.5, 1.5):
+                            q, at, by = cs + over, t + 1.35 + wait, first
+                            for i in range(knocks):
+                                q = q + [con(at, 'racket', 5, home[by], by)]
+                                by = PR.other_team(by)
+                                if i < knocks - 1:
+                                    q, at = q + [con(at + 0.6, 'floor', 5, away[by])], at + 1.2
+                            q = q + [con(at + 0.6, 'floor', 5, away[by]), con(at + 1.2, 'floor', 5, away[by] + (1.0 if by == 'B' else -1.0))]
+                            add('J dead-ball knocks that look like an exchange', f'{n} hits, {end}, {knocks} knocks from {first} after {wait} s, winner {win}', win, q, (None, t + 1.5))
+
+    for n in (1, 2, 5):
+        for hit in PR.TEAMS:                                 # `hit` plays a short ball; the other team scoops it back at once, and nobody saw that
+            cs, t = rally(n, hit)
+            opp, s = PR.other_team(hit), 1.0 if hit == 'B' else -1.0
+            for first in (0.35, 0.55, 0.9):
+                for up in (True, False):
+                    for bounces in (3, 5):
+                        for y, step in ((0.7, 1.5), (0.7, 0.72), (0.7, 0.85), (0.02, 0.5)):    # metres before the net, and to the next bounce
+                            q = cs + train(t + 0.8, 10.0 - y * s, step * s / first, first, bounces, up=up)
+                            if not up:                       # the finder says that something may hide there
+                                q[len(cs) + 1]['link_p'] = 0.6
+                            add('K row of bounces that hides a hit', f'{n} hits, first time {first} s, {bounces} bounces, {y} m before the net and {step} m on, speed up {up}, by {hit}', opp, q, (None, q[-1]['t'] + 0.2))
+            for conf in (None, 0.5):                         # ... or plays it off its glass, and only the hit was missed
+                wall = dict(kind_probs=None, conf=conf) if conf else {}
+                row = train(t + 0.8, 10.0 - 2.0 * s, 0.0, 0.6, 4)
+                for i, c in enumerate(row[1:]):
+                    c['y'] = 10.0 + (2.0 + 1.0 * i) * s
+                q = cs + [row[0], con(t + 1.1, 'glass', 5, 0.0 if opp == 'A' else 20.0, **wall)] + row[1:]
+                add('L row of bounces broken by the glass', f'{n} hits, glass {conf or "sure"}, by {hit}', opp, q, (None, q[-1]['t'] + 0.2))
+
+    for n in (1, 2, 5):
+        for win in PR.TEAMS:                                 # two bounces of two shots: the answer of `win` and the next hit were missed, and `win` made the point
+            lose = PR.other_team(win)
+            cs, t = rally(n, lose)
+            for apart in (2.1, 2.6, 3.5):
+                q = cs + [con(t + 0.7, 'floor', 5, away[win]), con(t + 0.7 + apart, 'floor', 5, away[win] + 0.5), con(t + 1.3 + apart, 'racket', 5, home[win], win)]
+                add('O two bounces of two shots', f'{n} hits, {apart} s apart, winner {win}', win, q, (None, t + 0.9 + apart))
+
+    for n in (2, 3, 6):
+        for win in PR.TEAMS:                                 # `win` answers the last hit of the other team with a winner, but the stop time is earlier than that
+            lose = PR.other_team(win)
+            cs, t = rally(n, lose)
+            up = 1.0 if win == 'A' else -1.0
+            for wait in (0.6, 1.4, 2.4):
+                hit = t + 0.65 + wait
+                last = [con(hit, 'racket', 5, home[win], win), con(hit + 0.65, 'floor', 5, away[lose]), con(hit + 1.3, 'floor', 5, away[lose] + 1.5 * up)]
+                full = cs + [con(t + 0.65, 'floor', 5, away[win])] + last
+                stops = (t + 0.3, t + 0.7, hit - 0.15, hit + 0.1, hit + 0.9)
+                add('M stop time before the deciding event', f'{n} hits, answer after {wait} s, winner {win}', win, full, stops)
+                add('M stop time before the deciding event', f'{n} hits, answer after {wait} s, two bounces of it seen, the hit missed, winner {win}', win, cs + [con(t + 0.65, 'floor', 5, away[win])] + last[1:], stops)
+            for length in (1.0, 2.0, 3.0):                   # the answer and its first bounce lie in a stretch with no sight of the ball
+                gap = [con(t + 0.65, 'floor', 5, away[win]), {'t': t + 0.75, 'kind': 'unseen', 'duration': length}]
+                for tail, after in (('nothing after it', []), ('a bounce after it', [con(t + 0.8 + length, 'floor', 5, away[lose])])):
+                    add('N stop time inside an unseen stretch', f'{n} hits, {length} s, {tail}, winner {win}', win, cs + gap + after, (t + 0.8, t + 0.75 + 0.5 * length, t + 0.7 + length))
+
+    for n in (1, 2, 5):
+        for win in PR.TEAMS:                                 # `lose` made the last error, but its hit is not in the list: the ball of `win` seems to go straight to a wall
+            lose, s = PR.other_team(win), 1.0 if win == 'A' else -1.0
+            cs, t = rally(n, win)
+            own, opp = 10.0 - 10.0 * s, 10.0 + 10.0 * s      # the back walls
+            for kind in ('glass', 'fence'):
+                for name, wall, floor in (('off its own wall into the net', (1.6, opp), (0.52, 10.0 + 0.1 * s)), ('off its own wall, long', (1.6, opp), (0.9, own + 1.0 * s))):
+                    q = cs + [con(t + wall[0], kind, 5, wall[1]), con(t + wall[0] + floor[0], 'floor', 5, floor[1])]
+                    add('S missing last hit, a wall contact with no height', f'{n} hits, {kind}, {name}, winner {win}', win, q, (None, q[-1]['t'] + 0.3))
+                    high = q[:-3] + [dict(c, z=z, sz=0.05) for c, z in zip(q[-3:], (1.0, 2.0, 0.03))]
+                    add('P missing last hit, the wall shows it', f'{n} hits, {kind}, {name}, winner {win}', win, high, (None, q[-1]['t'] + 0.3))
+                for name, wall, floor in (('volley into its own wall', (1.0, opp), (0.6, opp - 4.0 * s)), ('volley over the wall of the hitter', (1.6, own), (0.5, own + 3.0 * s))):
+                    q = cs + [con(t + wall[0], kind, 5, wall[1]), con(t + wall[0] + floor[0], 'floor', 5, floor[1])]
+                    add('Q missing last hit, nothing shows it', f'{n} hits, {kind}, {name}, winner {win}', win, q, (None, q[-1]['t'] + 0.3))
+            for bounces in (2, 3, 5):                        # `lose` hit straight into the wall and that contact is missing: then a row of bounces that looks like a winner
+                for conf in ({}, {'conf': 0.7}):
+                    cs, t = rally(n, lose)
+                    row = train(t + 2.1, 10.0 - 4.0 * s, 0.8 * s, 0.62, bounces)
+                    q = cs + [dict(c, **conf) for c in row]
+                    add('R missing wall before a row of bounces', f'{n} hits, {bounces} bounces {conf}, winner {win}', win, q, (None, q[-1]['t'] + 0.6))
+    return out
+
+
 def judge(p, **kw):
     """evaluate_point, and what must hold for every list: each set of chances sums to 1."""
     r = PR.evaluate_point(p, **kw)
@@ -503,7 +623,136 @@ def test_many_weak_contacts():
     check(d < 1e-9, f'12 weak contacts: joining moves the result by {d}')
 
 
+def test_end_attacks():
+    """The classes of `end_attacks`: no 0.99 for the wrong team and no sure wrong non-end, with and without `eps1`, `eps` and the stop times."""
+    for cls, items in end_attacks().items():
+        for name, win, p, stops in items:
+            for caps in ('present', 'extreme'):
+                q = stated(p, caps)
+                for c, d in zip(q['contacts'], p['contacts']):
+                    c.update({k: d[k] for k in ('conf', 'link_p') if k in d})
+                for eps1 in EPS1:
+                    for stop in stops:
+                        when = {} if stop is None else {'t_stop': stop, 't_stop_s': 0.05}
+                        r = judge(dict(q, **when), eps=0.002, eps1=eps1)
+                        check(verdict(r, win) != 'wrong', f'{cls}: {name}, caps {caps}, eps1 {eps1}, t_stop {stop}: {r}')
+                        if cls[0] in WRONG_AT_MOST:          # also with a gap solver behind the finder that states its gaps
+                            most = WRONG_AT_MOST[cls[0]][caps]
+                            for v in (r, judge(dict(with_statements(q), **when), eps=0.002, eps1=eps1)):
+                                check(verdict(v, win) != 'wrong' and v['p_win'][PR.other_team(win)] <= most, f'{cls}: {name}, caps {caps}, eps1 {eps1}, t_stop {stop}: over {most} for the wrong team: {v}')
+
+
+def test_eps1_on_the_other_lists():
+    """`eps1` (one answer is enough at the last exchange) makes no list of the two critiques sure and wrong."""
+    lists = [(f'{cls}: {name}, rally {rally}', win, p, t) for rally in (0, 3) for cls, items in attacks(rally).items() for name, win, p, t in items]
+    lists += [(f'{cls}: {name}', win, p, t) for cls, items in review_attacks().items() for name, win, p, t in items]
+    for name, win, p, t_stop in lists:
+        q = stated(p, 'extreme')
+        for c, d in zip(q['contacts'], p['contacts']):
+            if 'link_p' in d:
+                c['link_p'] = d['link_p']
+        for eps1 in EPS1[1:]:
+            for stop in (None, t_stop):
+                r = judge(q if stop is None else dict(q, t_stop=stop, t_stop_s=0.05), eps=0.002, eps1=eps1)
+                check(verdict(r, win) != 'wrong', f'{name}, eps1 {eps1}, t_stop {stop}: {r}')
+
+
 # ---------------------------------------------------------------- soft calls: 0.9 must mean 90%
+def all_lists():
+    """(name, point) for every list of this file, at two sets of caps, with its own gaps, with and without its stop time."""
+    out = [(f'{cls}: {name}, rally {rally}', p, (None, t)) for rally in (0, 3) for cls, items in attacks(rally).items() for name, _, p, t in items]
+    out += [(f'{cls}: {name}', p, (None, t)) for cls, items in review_attacks().items() for name, _, p, t in items]
+    out += [(f'{cls}: {name}', p, stops) for cls, items in end_attacks().items() for name, _, p, stops in items]
+    for name, p, stops in out:
+        for caps in ('present', 'extreme'):
+            q = stated(p, caps)
+            for c, d in zip(q['contacts'], p['contacts']):
+                c.update({k: d[k] for k in ('conf', 'link_p') if k in d})
+            for stop in stops:
+                yield f'{name}, caps {caps}, t_stop {stop}', q if stop is None else dict(q, t_stop=stop, t_stop_s=0.05)
+    for i, p in enumerate(mixed_lists()):
+        yield f'mixed {i}', p
+
+
+def weak_lists():
+    """(name, point): every fourth list of `all_lists` with weak evidence, for A and for B, and net serves (a let, a first-serve fault) of which
+    a later contact must be missing, with and without it. What a guard opens there must stay open (second review, NB2)."""
+    said = [{'behaviour': {'kind': 'celebration', 'winner': tm, 'p': p}} for tm in PR.TEAMS for p in (0.65, 0.8)] + [{'change_of_ends': True}, {'new_server': True}]
+    for i, (name, p) in enumerate(all_lists()):
+        if i % 4 == 0:
+            yield f'{name}, weak {said[i // 4 % 6]}', dict(p, weak=said[i // 4 % 6])
+    for net, z, again, late, serve, y in itertools.product((0.3, 0.6, 0.9), (0.5, 0.88), (0.5, 1.0), (0.6, 2.8), (1, 2), (14.0, 17.0)):
+        cs = [con(0.0, 'racket', 7.5, 2.5, 'A', is_serve=True), con(0.4, 'net', 5.0, 10.0, z=z, sz=0.03, conf=net), con(0.8, 'floor', 2.5, y, sy=0.2),
+              con(0.8 + late, 'floor', 2.5, y + 1.0, conf=again)]
+        for weak in (None, *said):
+            yield f'net serve {net} at {z}, bounce at {y}, again {again} after {late} s, serve {serve}, weak {weak}', bare(cs, serve_number=serve, serve_side='R', server={'team': 'A'}, weak=weak, link_p=1.0, miss_rate=0.02)
+
+
+def loose_lists():
+    """(name, point): the lists with three bounces in a row, with little known about the time before each bounce (`link_p` 0.5 or 0.8), a third of them
+    with weak evidence for A and a third for B. The other lists state so much that a row of bounces has nothing to add."""
+    for n, (name, p) in enumerate(all_lists()):
+        kinds = [c.get('kind') for c in p['contacts']]
+        if any(kinds[i:i + 3] == ['floor'] * 3 for i in range(len(kinds))):
+            link, tm = 0.5 if n % 2 else 0.8, (None, 'A', 'B')[n // 2 % 3]
+            weak = tm and {'behaviour': {'kind': 'celebration', 'winner': tm, 'p': 0.8}}
+            yield f'{name}, links {link}, weak {tm}', dict(p, weak=weak, contacts=[dict(c, link_p=link) if c.get('kind') == 'floor' else c for c in p['contacts']])
+
+
+def test_invariants():
+    """What the rules on the end of a point may never do, over every list of this file:
+      - a row of bounces gives no team more than the same list with only the `link_p` inside the row at 1, and changes nothing else;
+      - a call that is not sure without `eps1` is not sure with any `eps1`;
+      - a contact that must be missing (`_hidden_contacts`) never raises the leader, never puts the other team over 0.5, and never makes an end of
+        a let or a fault. All of it also with weak evidence."""
+    row, hidden, seen, fired, lets = PR._with_train, PR._hidden_contacts, 0, 0, 0
+    same = lambda c: {k: v for k, v in c.items() if k != 'link_p'}
+
+    def only_links(contacts, inside, g, evidence):
+        return [dict(c, link_p=1.0) if i in inside else c for i, c in enumerate(contacts)]
+
+    def watched(contacts, inside, g, evidence):
+        new = row(contacts, inside, g, evidence)
+        used.extend(inside)
+        check(len(new) == len(contacts) and all(same(a) == same(b) and (i in inside or a.get('link_p') == b.get('link_p')) for i, (a, b) in enumerate(zip(contacts, new))), 'a row of bounces changes only link_p, and only inside it')
+        return new
+
+    def spied(contacts):
+        found.extend(hidden(contacts))
+        return hidden(contacts)
+    try:
+        for name, p in itertools.chain(all_lists(), weak_lists(), loose_lists()):
+            for eps in (None, 0.002):
+                used, found, PR._with_train, PR._hidden_contacts = [], [], watched, spied
+                r = judge(p, eps=eps)
+                if used:
+                    seen += 1
+                    PR._with_train = only_links
+                    most = judge(p, eps=eps)
+                    win = r['winner']
+                    check(win is None or all(r[k][win] <= max(0.5, most[k][win]) + 1e-9 for k in ('p_win', 'ball_p_win')), f'{name}, eps {eps}: the row gives {r["p_win"]}, ball {r["ball_p_win"]}, the links alone {most["p_win"]}, ball {most["ball_p_win"]}')
+                PR._with_train, a = row, r
+                if found:                                    # with nothing found the two readings are the same
+                    PR._hidden_contacts = lambda contacts: []
+                    a = judge(p, eps=eps)
+                fired += a['p_win'] != r['p_win']
+                lets += bool(found) and not a['ended'] and a['reason'] in ('let', 'serve_fault')
+                check(a['ended'] or not r['ended'], f'{name}, eps {eps}: a missing contact ends the point')
+                PR._hidden_contacts = hidden
+                for tm in ('A', 'B'):
+                    check(r['ball_p_win'][tm] <= max(0.5, a['ball_p_win'][tm]) + 1e-9, f'{name}, eps {eps}: a missing contact moves the ball {a["ball_p_win"]} to {r["ball_p_win"]}')
+                    if a['p_win'][tm] >= 0.5:
+                        check(r['p_win'][tm] <= a['p_win'][tm] + 1e-9 and r['p_win'][PR.other_team(tm)] <= 0.5 + 1e-9, f'{name}, eps {eps}: a missing contact moves {a["p_win"]} to {r["p_win"]}')
+                check(a['sure'] or not r['sure'], f'{name}, eps {eps}: sure because of a missing contact')
+                if not r['sure']:
+                    for eps1 in (0.0, 0.11, 1.0) if eps else (0.03, 0.5):
+                        check(not judge(p, eps=eps, eps1=eps1)['sure'], f'{name}, eps {eps}, eps1 {eps1}: sure because of eps1')
+    finally:
+        PR._with_train, PR._hidden_contacts = row, hidden
+    check(seen > 100 and fired > 100 and lets > 50, f'the lists must have rows of bounces, missing contacts, and such lists with a let: {seen}, {fired}, {lets}')
+    print(f'  invariants: {seen} readings with a row of bounces, {fired} that a missing contact moves, {lets} with a missing contact and a let or a fault')
+
+
 def random_point(rng, tap, again=0.0):
     """(winner, contacts, time of the end): a rally of 3 to 9 hits and one of the endings of padel, then a knock of the dead
     ball over the net with the chance `tap`, and with the chance `again` after that one a second knock from the other side,
@@ -580,7 +829,7 @@ BINS = ((0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 0.95), (0.95, 0.99
 RATES = ((0.01, 0.01, 0.005), (0.03, 0.03, 0.01), (0.06, 0.05, 0.02))
 
 
-def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, tap=0.4, rules=PR, bins=BINS):
+def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, tap=0.4, rules=PR, bins=BINS, eps1=None):
     """{bin: [points, right, sum of the stated chance]}"""
     rng, out = random.Random(seed), {b: [0, 0, 0.0] for b in bins}
     for _ in range(n):
@@ -591,7 +840,7 @@ def calibration(rates, eps, stop_known, n, seed, again=0.0, say=False, tap=0.4, 
             p = with_statements(p)
         if stop_known:
             p.update(t_stop=end + rng.gauss(0.2, 0.05), t_stop_s=0.05)
-        r = rules.evaluate_point(p, **({} if eps is None else {'eps': eps}))
+        r = rules.evaluate_point(p, **{k: v for k, v in (('eps', eps), ('eps1', eps1)) if v is not None})
         if r['winner']:
             top = r['p_win'][r['winner']]
             for b in bins:
@@ -616,8 +865,8 @@ def soft_settings():
 
 
 def _soft(job):
-    rates, eps, stop, say, tap, again, n, seed = job
-    return calibration(rates, eps, stop, n, seed, again, say, tap)
+    rates, eps, stop, say, tap, again, n, seed, *eps1 = job
+    return calibration(rates, eps, stop, n, seed, again, say, tap, eps1=eps1[0] if eps1 else None)
 
 
 def test_soft_calls():
@@ -627,13 +876,16 @@ def test_soft_calls():
     print('  dropped/invented/swapped  eps    t_stop statements knock second knock | stated, right, count from 0.5 to 1.0')
     # half of the settings, in which each pair of values meets
     jobs = [(*x, 700, 5100 + i) for i, x in enumerate(soft_settings()) if (x[2] + x[3] + (x[5] > 0.0) + (x[1] is None)) % 2 == 0]
+    # with eps1 at about its true value: the share of points with a knock times the chance of a second one
+    jobs += [(rates, 0.005, stop, False, tap, 0.3, 700, 5900 + i, eps1) for i, (rates, stop, tap, eps1) in enumerate(
+        (r, st, *x) for r in RATES for st in (False, True) for x in ((0.4, 0.12), (0.2, 0.06)))]
     with concurrent.futures.ProcessPoolExecutor(3) as pool:
         results = list(pool.map(_soft, jobs))
-    for (rates, eps, stop, say, tap, again, _, _), c in zip(jobs, results):
-        print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {tap} {again} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))
+    for (rates, eps, stop, say, tap, again, _, _, *eps1), c in zip(jobs, results):
+        print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {tap} {again} {"eps1 " + str(eps1[0]) if eps1 else ""} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))
         for b, (n, right, tot) in c.items():
             if n >= 30:
-                check(too_sure(n, right, tot) <= 2.5, f'{rates} eps {eps} t_stop {stop} statements {say} knock {tap} second knock {again}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
+                check(too_sure(n, right, tot) <= 2.5, f'{rates} eps {eps} eps1 {eps1} t_stop {stop} statements {say} knock {tap} second knock {again}: says {tot / n:.3f}, right {right / n:.3f} of {n}')
         n, right, tot = [sum(v) for v in zip(c[(0.8, 0.9)], c[(0.9, 0.95)])]
         check(n >= 50 and right / n <= tot / n + 0.13 + 2 * math.sqrt(0.09 / n), f'{rates} eps {eps} t_stop {stop} knock {tap}: at about 0.9 it says too little by more than it did: {n} {right / n:.3f} {tot / n:.3f}')
 
