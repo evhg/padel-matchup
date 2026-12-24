@@ -539,6 +539,51 @@ The report's `reason` picks the player's tip: `moved` "do not move the phone"; `
 `walls_not_found` "the near service line, the net and both side walls in the picture"; the others "a person draws
 the lines". Look at `court-find.jpg` (red: the floor lines, yellow: the net's band) on the job's sheet.
 
+## The sound as a second witness (`sound_witness.py`, 24 December 2026)
+
+The ball finder (`ball_exact.py`) finds contacts in the pictures. `sound_witness.py` holds them against the sound of the same film.
+It reads no picture. It needs ffmpeg and a python with numpy (the system `python3` of the Mac has none). The place of the phone comes from the court file.
+
+```bash
+~/kicksmash/venv/bin/python sound_witness.py --film IN.MOV --court court.json --finder finder.json --out witness.json [--spans t0-t1,...]
+~/kicksmash/venv/bin/python test_sound_witness.py       # ok 130 checks (made sounds only; FFMPEG=/path when ffmpeg is not on the PATH)
+```
+
+It takes about 1 second for one minute of sound (one processor, 0.6 GB). The top of the file says what each field means.
+
+**What "heard" supports.** A sudden sound came from about this distance within the window of this contact's time. So **a contact happened there**.
+It does **not** say which kind: racket, glass, fence and floor can all make it. A ball on the glass at the phone is as loud as a racket.
+Multiply the odds of "a contact happened here" by `factor_any_contact` (or by its careful end), and use it for nothing else.
+
+**What it says.** For each contact: heard or not, the delay against distance / speed of sound, and that factor. For each stretch between
+two contacts: the sounds that no contact explains, each with the chance that it is a missed racket hit, and the possible echoes. All
+chances are counts of ONE film (IMG_7826). They stand in one table (`CAL`), with their base. `base_small` marks a base under 30.
+
+**Measured on the even points of that film** (table from the odd ones; truth: racket contacts of the finder, 0.95 or more). The echo rule and
+the late window were chosen with both halves known, so only the near row is a held-back result:
+
+| | near half | far half |
+|---|---|---|
+| hits that are heard (3 dB or more), not only as a possible echo | 23 of 30 | 32 of 36 |
+| a random window in a rally, away from the known hits, holds a sound of 12 dB or more | 0.002 | 0.009 |
+| heard hits that lift a contact of 0.97 to 0.99 / to 0.999 | 23 / 18 of 23 | 29 / 8 of 34 |
+| the same with the careful factor | 20 / 9 of 23 | 17 / 0 of 34 |
+
+- **A possible echo confirms nothing.** A sound 0.12 s or less after one that is as loud or louder gets no lift (`maybe_echo`).
+- **The time of a far contact is confirmed only roughly.** Its window is 72 ms wide. A far contact that is 40 ms wrong is still heard in
+  about half of the cases, by the sound of the true one.
+- **Silence proves little.** Of 14 hits that the finder missed, 5 make no sound of 3 dB and 2 look like an echo. So a silent stretch is not an
+  empty one (`miss_p`).
+- **A stretch with a sound that nothing explains is never empty** (`heard`). One with only possible echoes says `echoes`.
+- **The near glass sounds as loud as a racket.** 13 of 13 balls on it were heard. `like_glass` is a weak hint: its limits were chosen with these 13 in sight.
+- **A far hit is often heard by its echo.** The roof and the far glass send the sound back up to 60 ms late (`path`: `late`).
+- **`half_by_delay` repeats the place of the finder.** It uses the sound that was matched by that place, so it cannot correct a wrong half. The output says so itself: `independent: false` in each `half_by_delay`, and `half_by_delay_means` at the top.
+- **Near and far are seen from the camera**, on either back wall. For a camera that is not at a back wall the numbers of the table are `None`.
+- **The end of play cannot be read from the sound.** The file does not try.
+
+**Not known.** Another club, another phone, music, wind, a phone in another place. On three other films there are only 12 seconds each,
+with no labels. Make new counts before a rule trusts these numbers on another film.
+
 ## What is not done
 
 - A whole film's stretches come from the sound alone, as the phone's do. A break where two players hit balls can be
