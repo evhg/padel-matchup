@@ -229,6 +229,14 @@ if not only or only in 'middle colour':
     check(len(X.better([0] * 67, [0] * 400)) == 400 and len(X.better([0] * 90, [0] * 20)) == 90, 'middle colour: a ball learned in glare is grey, and the usual colour finds more: that one is taken; a white ball stays white')
     edge = float(X.Look((190.8, 106.2, 128.6), True).hue(np.array(111.), np.array(122.), .27)); check(edge > .5, f'middle colour: with a pale film colour the bluish edge of a near ball still belongs to the ball ({edge:.2f})')          # U, V measured at the edge of a ball of 46 px: at .3 its size came out as 35
 
+if not only or only in 'long lob and corner':
+    # a lob that is longer than the longest flight that one contact looks at
+    tr, told = fly((4.5, 16., 1.), (0., -.5, 1.), 130, f60, [(.25, lambda P, V: (.1, -6.2, 8.1))]); con, *_ = tell(HIGH, tr, f60); c = near(con, told[1][0]); check(told[1][0] - .25 > 1.5 and c is not None and c['unseen_s'] < .02 and c['link_p'] is not None and c['link_p'] > .9, f"a lob of {told[1][0] - .25:.2f} s that is seen all the time: longest blind time {c and c['unseen_s']} s, link_p {c and c['link_p']}")
+    # floor and glass at once: the glass is an end of the next stretch too
+    r = np.array([4., 19.967, .033]); back = [r.copy()]; v = np.array([.5, 10., -5.]); h = f60 / 40
+    for _ in range(40 * 40 - 20): v = v - h * (B.G - B.DRAG * np.linalg.norm(v) * v); back.append(back[-1] - h * v)
+    ahead, _ = fly(r + np.array([.4, -6.5, 3.5]) * f60 / 2, (.4, -6.5, 3.5), 30, f60); con, *_ = tell(LOW, np.concatenate([np.array(back[::-1])[::40][:40], ahead]), f60, px=.4); check(con[0]['kind'] == 'floor' and con[0].get('pair') and all('glass far' != a for a, _ in con[0]['hides']), f"the glass of a contact with floor and glass does not hide once more in the stretch before it {con[0].get('hides')}")
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film

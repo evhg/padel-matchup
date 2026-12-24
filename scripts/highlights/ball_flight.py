@@ -120,11 +120,11 @@ class Flights:
 class Flight:
     """One flight fitted in real pixels: gravity and drag are known, a small free acceleration takes the spin.
     at(t) -> place and speed; cov_at(t) -> their 6 x 6 covariance; uv(t) -> picture."""
-    def __init__(self, cam, t, uv, D, spin=SPIN, x0=None):
+    def __init__(self, cam, t, uv, D, spin=SPIN, x0=None, size=SIZE_SD):
         L = self.L = lens(cam); self.t = np.asarray(t, float); self.tm = float(self.t.mean()); self.uvs = np.asarray(uv, float).reshape(-1, 2); self.D = np.asarray(D, float); n = self.n = len(self.t)
         self.sg = sg = .7 + .03 * self.D; Z = L.f * BALL_D / np.maximum(2., self.D - EDGE); w = np.ones(n); dg = 1 if n > 1 else 0
         W = (np.column_stack([L.norm(self.uvs) * Z[:, None], Z]) - L.T) @ L.R; c = np.polyfit(self.t - self.tm, W, dg) if dg else np.vstack([0 * W[0], W[0]])      # start: a straight line at the depth that the size gives
-        x = np.concatenate([c[1], c[0], [0, 0, 0]]) if x0 is None else np.array(x0, float); self.prior = np.concatenate([np.full(6, 1e-3), np.full(3, 1 / spin)]); q = SIZE_SD * math.sqrt(n)
+        x = np.concatenate([c[1], c[0], [0, 0, 0]]) if x0 is None else np.array(x0, float); self.prior = np.concatenate([np.full(6, 1e-3), np.full(3, 1 / spin)]); q = size * math.sqrt(n)
         for turn in range(12):
             self._keep(x); r, J = self._res(x); s = np.hypot(r[:, 0], r[:, 1]) / sg; w = 1 / np.maximum(1, s / 3) if turn > 2 else w      # Huber: one bad point does not bend the flight
             rz = (self._z / Z - 1) / q; Jz = self._Jz / Z[:, None] / q; k = np.sqrt(w) / sg
@@ -329,13 +329,23 @@ def misfit(F):
     t, r, J, W, g = whiten(F); A = np.tensordot(W, J, 1).reshape(-1, 9); y = (W @ r).ravel(); b = A.T @ y - F.gz; return float(y @ y + F.cz - b @ np.linalg.solve(A.T @ A + F.Hz + 1e-9 * np.eye(9), b))
 
 
-def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT, players=None):
+def bend(cam, A, B, t):
+    """Did the ball change its way at time t, between the flights A and B, or is this one flight that the noise bent?
+    gain: how much worse (chi-square) one single flight fits the places of both. The ball's picture size has no say in it:
+    a ball that is partly hidden looks smaller and has touched nothing. dv: the change of speed that the two flights give
+    (m/s), dv_err: the error of this change along its own direction, so dv / dv_err is its size against the noise."""
+    J = Flight(cam, np.concatenate([A.t, B.t]), np.concatenate([A.uvs, B.uvs]), np.concatenate([A.D, B.D]), size=3.); d = (B.at(t)[1] - A.at(t)[1])[0]; S = A.cov_at(t)[0, 3:, 3:] + B.cov_at(t)[0, 3:, 3:]
+    return dict(gain=max(0., misfit(J) - misfit(A) - misfit(B)), dv=float(np.linalg.norm(d)), dv_err=float(np.linalg.norm(d) / max(1e-6, math.sqrt(d @ np.linalg.solve(S, d)))))
+
+
+def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT, players=None, sure=(1., 1.)):
     """The chance that no contact hides between the contacts at ta and tc, from the one flight F that explains the places
     between them. A contact changes the speed at once. For every moment and every kind of contact: how likely are the
     left-over errors of the fit WITH such a change against WITHOUT it (errors of near frames are alike: they are made
     independent first), times how often such a contact happens there. Where the ball was not seen, or a change is too
     small to show, the two are equally likely and the chance of the contact counts in full.
-    before, after: the flights that lead to ta and from tc (they pin the ends); kinds: what was touched at ta and tc.
+    before, after: the flights that lead to ta and from tc (they pin the ends); kinds: what was touched at ta and tc
+    ('floor+glass far': both at once), sure: the chance that these two contacts are real.
     -> dict(link_p, dv_min: the smallest change of speed (m/s) that would show at the worst moment of the middle 80 %
     of the stretch, unseen_s: the longest time without a place, by: what is the most likely hidden contact)."""
     L = F.L; t, r, J, W, g = whiten(F); n = len(t)
@@ -355,15 +365,15 @@ def hidden(F, ta, tc, before=None, after=None, kinds=(None, None), layout=LAYOUT
     def lr(mu, S):
         Si = np.linalg.inv(S); A_ = M + Si; b = gr + (Si @ mu[..., None])[..., 0]; x = np.linalg.solve(A_, b[..., None])[..., 0]; return np.exp(np.minimum(.5 * (b * x).sum(-1) - .5 * (mu * (Si @ mu[..., None])[..., 0]).sum(-1) - .5 * np.linalg.slogdet(S)[1] - .5 * np.linalg.slogdet(A_)[1], 60))
     rate = RACKET_RATE * near_player(P, np.minimum(sd[:, :3], 4.), tau, players) * np.clip((np.minimum(tau - ta, tc - tau) - .02) / .03, 0, 1)          # a racket does not touch the ball within .02 s of another contact
-    for kd, te in zip(kinds, (ta, tc)):                                   # two rackets cannot follow each other at once: the ball must fly to the next player
-        if kd == 'racket': rate = rate * np.clip(np.abs(tau - te) / .15 - .3, 0, 1)
+    for kd, te, p in zip(kinds, (ta, tc), sure):                          # two rackets cannot follow each other at once: the ball must fly to the next player (when the first one is real)
+        if kd == 'racket': rate = rate * (1 - p * (1 - np.clip(np.abs(tau - te) / .15 - .3, 0, 1)))
     full = lr(-V, np.tile(np.diag(RACKET_V ** 2), (m, 1, 1))); small = sum(lr(0 * V, np.tile(I * q * q, (m, 1, 1))) for q in (.12, .25, .5, 1.)) / 4
     odds['racket'] = float((rate * ((1 - GRAZE) * full + GRAZE * small)).sum() * dtau); odds['graze'] = float((rate * GRAZE * small).sum() * dtau)
     for name, (ax, at, Mx, sv) in turns(V).items():
         go = (V[:, ax] < 0) if (at < 5 and ax < 2 or ax == 2) else V[:, ax] > 0; s = np.maximum(sd[:, ax], .04); flux = np.exp(-.5 * ((P[:, ax] - at) / s) ** 2) / s / 2.507 * np.abs(V[:, ax]) * go
         if ax < 2: g_, f_ = panels(layout, name.split()[1], P, np.minimum(sd[:, :3], 1.)); flux = flux * (g_ if name[0] == 'g' else f_)
         for kd, te in zip(kinds, (ta, tc)):                               # the contact at the end IS this surface: it is not hit twice at once
-            if kd and (kd == name or kd.split()[-1] == name.split()[-1]): flux = flux * (np.abs(tau - te) > 3 * s / np.maximum(np.abs(V[:, ax]), .3) + .03)
+            if kd and any(k == name or k.split()[-1] == name.split()[-1] for k in kd.split('+')): flux = flux * (np.abs(tau - te) > 3 * s / np.maximum(np.abs(V[:, ax]), .3) + .03)
         if flux.max() < 1e-9: continue
         odds[name] = float((flux * lr(V @ Mx.T - V, (sv ** 2)[..., None] * I)).sum() * dtau)
     s = np.maximum(sd[:, 1], .05); flux = np.exp(-.5 * ((P[:, 1] - 10) / s) ** 2) / s / 2.507 * np.abs(V[:, 1]); low = cdf((NET_Z + .035 - P[:, 2]) / np.maximum(.03, sd[:, 2]))
