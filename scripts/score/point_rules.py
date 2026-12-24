@@ -197,12 +197,13 @@ ONE_CONTACT_DOUBT = 0.03
 # 0.8 = 0.75, and 0.75 = 0.5 + 0.5 / 2 (what is open counts as a coin). The share is a guess. `played_on` or `t_stop` settles it.
 NOBODY_KNOWS_IF_PLAYED_ON = 0.5
 # A ball that nobody touches (`_train`): the time to the next bounce is about TRAIN_RATIO of the time before it, along one line, at a
-# speed that drops. Measured on 10 dead balls of the development film: 32 of the 36 ratios lie in 0.61 to 0.98 (median 0.81, sd 0.08),
-# and 4 lie outside. Physics says the same: a ball keeps 0.73 to 0.76 of its speed in the drop test of the FIP and more in a slower
-# bounce. The rest are guesses on the wide side.
-TRAIN_RATIO, TRAIN_RATIO_SD = 0.80, 0.08
+# speed that drops. Measured on the parts of 12 rows of bounces that fit, on one film (two rows are the same play): 38 ratios, median 0.81,
+# standard deviation 0.163, all 38 used. 18 more ratios lie in parts that do not fit (a knock or a missing contact inside).
+# Physics says the same: a ball keeps 0.73 to 0.76 of its speed in the drop test of the FIP and more in a slower bounce. The rest are guesses.
+TRAIN_RATIO, TRAIN_RATIO_SD = 0.80, 0.163
 TRAIN_TIME_SD = 0.012     # s: the error of one time between two bounces
 TRAIN_FIRST_S = 1.0       # s: the longest first time of a train (measured: 0.39 to 0.84 s). In 1.0 s the ball rises 1.2 m; a live ball rises more, and a hit may hide there
+TRAIN_SHORT_S = 0.15      # s: a ball that is up for less rises under 3 cm: it rolls, and such times say nothing
 TRAIN_KEEPS, TRAIN_KEEPS_SD = 0.8, 0.2    # the share of its speed along the floor that a ball keeps in a bounce
 TRAIN_UP_SD = (0.03, 0.10)                # s and share: how far the time to the next bounce is from 2 v / g, with v the speed up after the bounce (`vz_out`)
 TRAIN_OTHER_S = 3.0       # s: when a hit lies between two bounces, each time up to this is as probable as the next ...
@@ -210,7 +211,7 @@ TRAIN_OTHER_M2 = 50.0     # m2: ... and each place in this area (4 m around the 
 TRAIN_PRIOR = 0.5         # before the look at the times and places
 GRAVITY = 9.81
 SECOND_BOUNCE_S = 2.5     # s: a ball that bounced once is down again by then (it would go up at 12.3 m/s and rise 7.7 m; the fastest of 287 bounces of the film went up at 10.0 m/s, 2.03 s)
-WALL_GAIN = 1.2          # a ball does not leave the glass or the fence faster than it came. 31 of 36 wall contacts of the film stay under 0.9 of the speed before it (2 standard deviations off on each side), five are over 1.4
+WALL_GAIN = 1.2          # a ball does not leave the glass or the fence faster than it came, all three directions together. The rest over 1.0 is for spin that turns into speed (a guess)
 KIND_CONFUSIONS = {'floor': ('racket',), 'racket': ('floor',), 'net': ('fence',), 'fence': ('net', 'glass'), 'glass': ('fence',),
                    'body': ('racket',)}
 DUST = 2.0                # live states that hold less than this are joined when only their miss risk differs (`_join_dust`). 2.0 joins all of them: weak contacts in a row otherwise double the states (60 of them filled 20 GB). 0 joins none, for the test that both give the same.
@@ -696,6 +697,18 @@ def _preprocess_contacts(raw_contacts, frame_dt, players, missing):
             missing.append(f'invalid timestamp at contact {orig_i}')
             t = None
         c['_t'] = t
+        if not isinstance(c.get('kind'), str):
+            had_malformed = True
+            missing.append(f'contact {orig_i} has no kind')
+            c['kind'] = None
+        if 'conf' in c and _safe_float(c['conf'])[0] is None:
+            had_malformed = True
+            missing.append(f'invalid conf at contact {orig_i}')
+            c['conf'] = 0.5
+        if not _safe_float(c.get('vz_out'))[1]:
+            had_malformed = True
+            missing.append(f'invalid vz_out at contact {orig_i}')
+            c.pop('vz_out')
         cleaned.append(c)
 
     # Sort stably by timestamp (contacts without timestamps stay in relative order at the end)
@@ -751,39 +764,66 @@ def _preprocess_contacts(raw_contacts, frame_dt, players, missing):
                     continue
         merged.append(c)
 
+    for a, b in zip(merged, merged[1:]):
+        if a.get('kind') == b.get('kind') != 'unseen' and None not in (a['_t'], b['_t']) and b['_t'] <= a['_t']:
+            had_malformed = True
+            missing.append(f'two {b.get("kind")} contacts at the same time t={b["_t"]:.2f} s')
     return merged, had_malformed
 
 
 def _faster_after(a, w, b):
-    """True when the ball went from w to b more than WALL_GAIN times as fast, along the floor, as from a to w, with each distance two standard
-    deviations to the safe side. Only when the ball crossed the net from a to w: there the wall can end the point, so a missed hit turns the
-    call. False when a place, an error or a time is not known."""
-    v = [[_safe_float(c.get(k))[0] for k in ('_t', 'x', 'y', 'sx', 'sy')] for c in (a, w, b)]
-    if any(None in q for q in v):
-        return False
-    (t0, *p0), (t1, *p1), (t2, *p2) = v
-    far = lambda p, q: math.hypot(p[0] - q[0], p[1] - q[1])
-    off = lambda p, q: 2.0 * math.hypot(p[2], p[3], q[2], q[3])
-    came, left = t1 - t0, t2 - t1 + 2.0 * DEFAULT_FRAME_DT
-    return came > 0.0 and (p0[1] - NET_Y) * (p1[1] - NET_Y) < 0.0 and far(p1, p2) - off(p1, p2) > WALL_GAIN * left * (far(p0, p1) + off(p0, p1)) / came
+    """How far the list shows that the ball left contact w (a wall) for b more than WALL_GAIN times as fast as it came from a: 2 p - 1, with p
+    the chance of it from the errors of the three places, and 0 when p is under a half. So places with a large error say nothing.
+    The whole speed counts: along the floor, and up or down from the heights and gravity (a high lob turns its speed down into speed along
+    the floor). The time after the wall is taken two frames longer, for the error of the times.
+    Only when the ball crossed the net from a to w: there the wall can end the point, so a missed hit turns the call. 0 also when w and b are
+    more than SECOND_BOUNCE_S apart (that is no single flight), and when a time, a place, a height or an error is not known."""
+    P = [_pos_std(c) for c in (a, w, b)]
+    if any(q[6] or None in q[:6] for q in P) or None in (a.get('_t'), w.get('_t'), b.get('_t')):
+        return 0.0
+    came, left = w['_t'] - a['_t'], b['_t'] - w['_t'] + 2.0 * DEFAULT_FRAME_DT
+    if came <= 0.0 or left <= 0.0 or left > SECOND_BOUNCE_S or (P[0][1] - NET_Y) * (P[1][1] - NET_Y) >= 0.0:
+        return 0.0
+
+    def speed(p, q, t, sign):
+        """(the speed at the wall, its error) for a flight of t seconds from p to q; sign -1: the wall is at the end of it, 1: at its start"""
+        v = (q[0] - p[0]) / t, (q[1] - p[1]) / t, (q[2] - p[2]) / t + sign * 0.5 * GRAVITY * t
+        size = math.hypot(*v)
+        return size, math.hypot(*(v[k] * math.hypot(p[3 + k], q[3 + k]) for k in range(3))) / (t * size) if size > 0.0 else 0.0
+    (v0, e0), (v1, e1) = speed(P[0], P[1], came, -1.0), speed(P[1], P[2], left, 1.0)
+    return max(0.0, 2.0 * norm_cdf((v1 - WALL_GAIN * v0) / max(1e-9, math.hypot(e1, WALL_GAIN * e0))) - 1.0)
 
 
-def _hidden_contacts(contacts, missing):
-    """Two bounces in a row that lie more than SECOND_BOUNCE_S apart are not the first and second bounce of one ball that nobody touched: it
-    would have been down before. And a ball that leaves the glass or the fence faster than it came was hit just before or after it. A contact
-    is missing there, whatever `link_p` says of that stretch, so the stretch proves nothing. (A racket contact after the wall is a hit that the
-    list has: the walk itself looks whether play went on.)"""
-    seen = [c for c in contacts if c.get('kind') != 'unseen']
-    for a, w, b in zip(seen, seen[1:], seen[2:]):
-        if w['kind'] in ('glass', 'fence') and b['kind'] != 'racket' and _faster_after(a, w, b):
-            w['link_p'] = b['link_p'] = 0.0
-            missing.append(f'the ball left the {w["kind"]} at t={w["_t"]:.2f} s faster than it came: a hit is missing there')
-    prev = None
-    for c in seen:
-        if prev is not None and prev.get('kind') == c.get('kind') == 'floor' and None not in (prev['_t'], c['_t']) and c['_t'] - prev['_t'] > SECOND_BOUNCE_S:
-            c['link_p'] = 0.0
-            missing.append(f'{c["_t"] - prev["_t"]:.1f} s between two bounces at t={c["_t"]:.2f} s: a contact between them is missing')
-        prev = c
+def _hidden_contacts(contacts):
+    """[(index i, index j, chance, why)]: a contact must be missing between i and j. Two bounces with nothing between them that lie more
+    than SECOND_BOUNCE_S apart are not the first and second bounce of one ball that nobody touched. And a ball that leaves the glass or
+    the fence faster than it came was hit just before or after it. (A racket contact after the wall is a hit that the list has.)
+    The chance: that the contacts which say so are real and of that kind, that those between them are not, and that the ball was that fast."""
+    seen, out = [i for i, c in enumerate(contacts) if c.get('kind') != 'unseen'], []
+    real = {i: _kind_p(contacts[i], contacts[i].get('kind')) for i in seen}
+
+    def near(n, step):
+        """[(index, the chance that it is the next real contact in this direction)]"""
+        got, free = [], 1.0
+        while 0 <= n + step < len(seen) and free > 0.01:
+            n += step
+            got.append((seen[n], free * real[seen[n]]))
+            free *= 1.0 - real[seen[n]]
+        return got
+    for n, j in enumerate(seen):
+        c = contacts[j]
+        if c['kind'] == 'floor' and c['_t'] is not None:
+            for i, p in near(n, -1):
+                b = contacts[i]
+                if b['kind'] == 'floor' and b['_t'] is not None and c['_t'] - b['_t'] > SECOND_BOUNCE_S:
+                    out.append((i, j, p * real[j], f'{c["_t"] - b["_t"]:.1f} s between two bounces at t={c["_t"]:.2f} s: a contact between them is missing'))
+        if c['kind'] in ('glass', 'fence'):
+            for i, p in near(n, -1):
+                for k, q in near(n, 1):
+                    fast = _faster_after(contacts[i], c, contacts[k]) if contacts[k]['kind'] != 'racket' else 0.0
+                    if fast > 0.0:
+                        out.append((i, k, p * q * real[j] * fast, f'the ball left the {c["kind"]} at t={c["_t"]:.2f} s faster than it came: a hit is missing there'))
+    return [x for x in out if x[2] > 1e-6]
 
 
 # ---------------------------------------------------------------- state machine
@@ -897,48 +937,40 @@ def _describe_line_uncertainty(x, y, sx, sy, x0, x1, y0, y1, labels):
 
 
 def _has_rally_continuation(contacts, idx, ended_reasons):
-    """Detect whether contacts after `idx` show a live rally continuing (contradicting a
-    supposed point end at `idx`, which implies an earlier contact was dropped).
+    """The chance that the contacts after `idx` show a live rally that goes on (and so contradict a supposed point end at `idx`,
+    which implies that an earlier contact was dropped). Each of them counts only as far as it is real.
 
-    A single casual dead-ball knockback after the point ends is normal and NOT flagged.
+    A single casual dead-ball knockback after the point ends is normal and does not count.
     """
     rest = contacts[idx + 1:]
-    if not rest:
-        return False
-    # Ignore a new serve starting later in the list (handled by B2 serve restart)
-    racket_indices = [
-        j for j, c in enumerate(rest)
-        if c.get('kind') == 'racket' and not c.get('is_serve') and float(c.get('conf', 1.0)) >= 0.5
-    ]
-    if len(racket_indices) >= 2:
-        return True
-    if len(racket_indices) == 1:
-        rj = racket_indices[0]
-        r_contact = rest[rj]
-        after_r = [
-            c for c in rest[rj + 1:]
-            if c.get('kind') in ('floor', 'glass', 'fence', 'net', 'body') and float(c.get('conf', 1.0)) >= 0.5
-        ]
-        if not after_r:
-            return False
-        if ('glass_or_fence_before_floor' in ended_reasons or 'serve_glass_or_fence' in ended_reasons) and rj == 0:
-            return True
-        if 'serve_volley' in ended_reasons:
-            return True
-        if 'comeback' in ended_reasons:
-            return True
-        if 'net' in ended_reasons or 'own_floor' in ended_reasons or 'out' in ended_reasons:
-            _, ry, _, _, _, _, _ = _pos_std(r_contact)
-            for ac in after_r:
-                ak = ac.get('kind')
-                if ak in ('net', 'body'):
-                    return True
-                _, ay, _, _, _, _, _ = _pos_std(ac)
-                if ry is not None and ay is not None and ((ry < NET_Y) != (ay < NET_Y)):
-                    return True
-            if rj == 0 and len(after_r) >= 2:
-                return True
-    return False
+    # A new serve that starts later in the list does not count (the serve restart handles it)
+    hits = [(j, p) for j, p in ((j, _kind_p(c, 'racket')) for j, c in enumerate(rest) if c.get('kind') == 'racket' and not c.get('is_serve')) if p > 0.0]
+    if not hits:
+        return 0.0
+
+    def none(ps):
+        return math.prod(1.0 - p for p in ps)
+
+    def two(ps):
+        return max(0.0, 1.0 - none(ps) - sum(p * none(ps[:i] + ps[i + 1:]) for i, p in enumerate(ps)))
+    out = two([p for _, p in hits])
+    for j, p in hits:                                        # only this one is real
+        alone = p * none([q for i, q in hits if i != j])
+        after_r = [(c, _kind_p(c, c['kind'])) for c in rest[j + 1:] if c.get('kind') in ('floor', 'glass', 'fence', 'net', 'body')]
+        any_after = 1.0 - none([q for _, q in after_r])
+        if ('glass_or_fence_before_floor' in ended_reasons or 'serve_glass_or_fence' in ended_reasons) and j == 0:
+            out += alone * any_after
+        elif 'serve_volley' in ended_reasons or 'comeback' in ended_reasons:
+            out += alone * any_after
+        elif 'net' in ended_reasons or 'own_floor' in ended_reasons or 'out' in ended_reasons:
+            ry = _pos_std(rest[j])[1]
+            across = []
+            for c, q in after_r:
+                ay = _pos_std(c)[1]
+                if c['kind'] in ('net', 'body') or (ry is not None and ay is not None and (ry < NET_Y) != (ay < NET_Y)):
+                    across.append(q)
+            out += alone * max(1.0 - none(across), two([q for _, q in after_r]) if j == 0 else 0.0)
+    return min(1.0, out)
 
 
 def _apply_exited_court(dist, allow_out_of_court, exit_via, miss_risk, miss_known, missing):
@@ -2057,7 +2089,9 @@ def _side_from_later_bounces(contacts, g):
 
 
 def _open_ends(dist, before, contacts, idx, g, look_on, at, missing):
-    """The distribution after contact idx (`before`: ahead of it), with each end that the later contacts contradict made unknown.
+    """The distribution after contact idx (`before`: ahead of it), with each end that the later contacts contradict made unknown,
+    as far as those contacts are real (`_has_rally_continuation`). It takes weight from one team and leaves the other as it is, so it can
+    turn a call: the walk may find another end later in the list.
 
     An end is looked at in the step that makes it, whatever is live beside it. A serve fault or a let is looked at only when hardly
     anything is live (then it is the main reading): beside a live rally the return of the serve has already made it less probable.
@@ -2094,12 +2128,16 @@ def _open_ends(dist, before, contacts, idx, g, look_on, at, missing):
         fy = _pos_std(c)[1]
         if fy is not None and any(s[0] == 'ended' and s[2] == 'two_bounces' and (g.team_end[s[1]] == 'near') == (fy < NET_Y) for s in ends):
             reasons.add('comeback')
-    if not _has_rally_continuation(contacts, idx, reasons):
+    goes_on = _has_rally_continuation(contacts, idx, reasons)
+    if goes_on <= 0.0:
         return dist
     out = {}
     for s, w in dist.items():
-        _add(out, AFTER_END if s in ends else s, w)
-    if sum(dist[s] for s in ends) > 0.05:                    # less than this is the small print of every stated doubt
+        if s in ends:
+            _add(out, AFTER_END, w * goes_on)
+            w *= 1.0 - goes_on
+        _add(out, s, w)
+    if goes_on * sum(dist[s] for s in ends) > 0.05:                    # less than this is the small print of every stated doubt
         missing.append(f'later rally contacts contradict point end at contact {idx} (possible missed contact)')
     return out
 
@@ -2429,7 +2467,8 @@ def _dead_before_exchange(before, eps1):
         unknown already when that end was seen counts as an end too (DARK_END), so a gap before an end does not remove the end;
       - an end that was seen keeps its winner, and a let, a fault, and a serve that touched the net and was played (a let) have none;
       - of what is unknown, eps1 stays, or all of it when that is less. So the forget never makes a doubt smaller than eps1.
-    eps1 counts as ONE_CONTACT_DOUBT at least: one answer is one contact, and no call may be sure because of it."""
+      - in all, `eps1` is the least that is not live, also when nothing was seen or unknown before k.
+    eps1 counts as ONE_CONTACT_DOUBT at least: one answer is one contact. And no call is sure because of it (`evaluate_point`)."""
     price = max(eps1, ONE_CONTACT_DOUBT)
     tot = sum(before.values()) or 1.0
     played_let = lambda s: s[0] == 'live' and s[2] == 'serve' and s[4] is not False
@@ -2441,7 +2480,7 @@ def _dead_before_exchange(before, eps1):
     if against <= 0.0:
         return {AFTER_END: 1.0}, 0.0
     dead_seen = n_seen * price / against
-    hidden = (1.0 - dead_seen) * min(price, unknown)
+    hidden = max((1.0 - dead_seen) * min(price, unknown), price - dead_seen)
     dead, named = {}, 0.0
     for s, w in seen.items():
         if s[0] == 'ended':
@@ -2612,7 +2651,7 @@ def _with_t_stop(contacts, g, evidence, missing):
 
     It says nothing about the contacts before it: they may be hits of a dead ball. A knock after it is a knock of a dead ball and
     does not say that play went on, with two exceptions. A hit that came while a ball that had bounced once could still be up may be its
-    return (`_was_down`). And where the contacts after it go on as a rally, t_stop itself is in doubt (`_stop_too_early`)."""
+    return (`_hit_back`). And where the contacts after it go on as a rally, t_stop itself is in doubt (`_stop_too_early`)."""
     ts, ok = _safe_float(g.point.get('t_stop'))
     sd, ok_s = _safe_float(g.point.get('t_stop_s'))
     if not ok:
@@ -2659,38 +2698,105 @@ def _with_t_stop(contacts, g, evidence, missing):
             end['followed_for'] = max(0.0, cut[0]['_t'] - kept[-1]['_t']) if kept and None not in (kept[-1].get('_t'), cut[0].get('_t')) else None
             for key in ('ball_left_picture', 'exited_court', 'post_link_p'):
                 end.pop(key, None)
-            before, later = _hits(kept), _hits(cut)
-            if before and later and _answer(contacts, before[-1], n + later[0], g)[0] > 0.0 and not _was_down(kept[before[-1] + 1:], cut[later[0]]):
-                end['played_on'] = True                      # a ball that was still live at the cut was hit back in time
-        d, k = _settle(kept, end, g, evidence, missing)
-        d = _one_contact_doubt(kept, k, end, d, g, missing)
-        for s, m in d.items():
-            _add(out, _mark_unsure(s) if timeless else s, w * m)
+        for share, q, back in _hit_back(kept, cut, g):
+            now = dict(end, played_on=True) if back else end  # a ball that was still live at the cut was hit back in time
+            d, k = _settle(q, now, g, evidence, missing)
+            d = _one_contact_doubt(q, k, now, d, g, missing)
+            for s, m in d.items():
+                _add(out, _mark_unsure(s) if timeless else s, w * share * m)
     if any(after(c) < 0.5 for c in contacts):
         evidence.append(f'contacts after play stopped ({ts:.2f} s) are left out')
     return out
 
 
-def _was_down(since, knock):
-    """True when the ball had bounced once after the last hit, and this later hit came so late that it must have bounced again before
-    (SECOND_BOUNCE_S): a knock of a dead ball, whatever it looks like. since: the contacts after the last hit. When the list itself has a
-    longer time between two of these contacts, it lacks a contact there, perhaps a hit, and then nothing is proven."""
-    floor = next((i for i, c in enumerate(since) if _kind_p(c, 'floor') >= 0.5 and c.get('_t') is not None), None)
-    if floor is None:
-        return False
-    times = [c['_t'] for c in since[floor:] if c.get('kind') != 'unseen' and c.get('_t') is not None]
-    return knock['_t'] - times[0] > SECOND_BOUNCE_S and all(b - a <= SECOND_BOUNCE_S for a, b in zip(times, times[1:]))
+def _hit_back(kept, cut, g):
+    """[(share, contacts, True when the ball may have been hit back)] for a list that t_stop cuts. A hit of the other team after the cut
+    may be the return, when it comes at most SECOND_BOUNCE_S after the first bounce that follows the last hit. Later than that the ball
+    must have bounced again: a knock of a dead ball, whatever it looks like. When the list has a longer time between two contacts after
+    that bounce, it lacks a contact there, perhaps a hit, and then a later hit may be the return as well.
+
+    Each hit after the cut is looked at, not only the first. One that is more probable than not counts in full, a weaker one as far as it
+    is real. Which bounce is the first real one can change the answer: then each case is read by itself, with its own chance."""
+    hits = _hits(kept)
+    if not hits:
+        return [(1.0, kept, False)]
+    a = kept[hits[-1]]
+    (by, p_by), (xa, ya) = _hitter(a, g), _pos_std(a)[:2]
+    knocks = []
+    for c in cut:
+        p, t = _kind_p(c, 'racket'), c.get('_t')
+        if p <= 0.0 or c.get('is_serve'):
+            continue
+        p, (x, y) = 1.0 if p >= 0.5 else p, _pos_std(c)[:2]
+        if ((by is not None and _hitter(c, g)[0] == by)      # the same team
+                or (None not in (t, a.get('_t'), xa, ya, x, y) and math.hypot(x - xa, y - ya) > VERIFIED_MAX_SPEED * (t - a['_t']))      # no ball is that fast
+                or (by is not None and y is not None and _own_side(c, other_team(by), g) <= 0.0 and _pos_std(c)[4] is not None)):         # the wrong side of the net
+            p *= 1.0 - _kind_p(a, 'racket') * (p_by if by else 1.0)       # no return of hit a; as far as a is not real it may return the hit before
+        if p > 1e-9:
+            knocks.append((p, t))
+    if not knocks:
+        return [(1.0, kept, False)]
+    down = [i for i in range(hits[-1] + 1, len(kept)) if _kind_p(kept[i], 'floor') > 0.0 and kept[i].get('_t') is not None]
+
+    def back(i):
+        """The chance of a return when bounce i is the first real one."""
+        no, sound = 1.0, _no_long_gap(kept[i:])
+        for p, t in knocks:
+            late = t is not None and t - kept[i]['_t'] > SECOND_BOUNCE_S
+            no *= 1.0 - (p * (1.0 - sound) if late else p)
+        return 1.0 - no
+    cases, free = [], 1.0                                    # (chance that bounce i is the first real one, i, chance of a return)
+    for i in down:
+        p = _kind_p(kept[i], 'floor')
+        cases.append((free * p, i, back(i)))
+        free *= 1.0 - p
+        if free <= 0.0:
+            break
+    up = 1.0 - math.prod(1.0 - p for p, _ in knocks)         # no bounce was seen: the ball may have been up all the time
+    lowest = min((r for _, _, r in cases), default=up)
+    if lowest >= up - 1e-9 or len(cases) == 1 and free <= 0.0:
+        return [(p, kept, b) for p, b in ((lowest, True), (1.0 - lowest, False)) if p > 0.0]
+    out, before = [], list(kept)
+    for w, i, r in cases:
+        q = list(before)
+        q[i] = dict(kept[i], kind='floor', kind_probs=None, conf=max(_kind_p(kept[i], 'floor'), 1.0 - ONE_CONTACT_DOUBT))
+        out += [(w * p, q, b) for p, b in ((r, True), (1.0 - r, False))]
+        before[i] = _not_a(kept[i], 'floor')
+    out += [(free * p, before, b) for p, b in ((up, True), (1.0 - up, False))]
+    return [x for x in out if x[0] > 1e-9]
+
+
+def _not_a(c, kind):
+    """This contact as it is when it is not real or not of this kind."""
+    p = _kind_p(c, kind)
+    kinds = {k: v for k, v in ((k, _kind_p(c, k)) for k in {c.get('kind'), *(c.get('kind_probs') or {})} if k != kind) if v > 1e-12}
+    if not kinds or p >= 1.0:
+        return dict(c, conf=0.0)
+    return dict(c, kind=max(kinds, key=kinds.get), kind_probs=kinds, conf=min(1.0, sum(kinds.values()) / (1.0 - p)))
+
+
+def _no_long_gap(row):
+    """The chance that no two real contacts in a row are more than SECOND_BOUNCE_S apart, when the first contact of the row is real."""
+    last = {row[0]['_t']: 1.0}                               # {time of the last real contact: chance}
+    for c in row[1:]:
+        t, p = c.get('_t'), 0.0 if c.get('kind') == 'unseen' else _kind_p(c, c.get('kind'))
+        if t is None or p <= 0.0:
+            continue
+        on = sum(w for t0, w in last.items() if t - t0 <= SECOND_BOUNCE_S) * p
+        last = {t0: w * (1.0 - p) for t0, w in last.items() if p < 1.0}
+        last[t] = last.get(t, 0.0) + on
+    return sum(last.values())
 
 
 def _stop_too_early(cut, g):
     """The chance that t_stop is wrong, from the contacts after it. A hit that the other team answered across the net is a rally that
-    went on, or two knocks of a dead ball that look like one: the chance of that is eps1 for each answer. Against it stands a t_stop that
-    is false, with ONE_CONTACT_DOUBT. With no eps1 nobody has measured such knocks, and the call stays open."""
+    went on, or two knocks of a dead ball that look like one: the chance of that is eps1. Against it stands a t_stop that is false, with
+    ONE_CONTACT_DOUBT. Two answers or more are a rally, whatever eps1 says. With no eps1 nobody has measured such knocks: open."""
     hits = _hits(cut)
     n = sum(_answer(cut, a, b, g)[0] > 0.0 for a, b in zip(hits, hits[1:]))
     if n == 0:
         return 0.0
-    return 1.0 if g.eps1 is None else ONE_CONTACT_DOUBT / (ONE_CONTACT_DOUBT + g.eps1 ** n)
+    return 1.0 if g.eps1 is None or n > 1 else ONE_CONTACT_DOUBT / (ONE_CONTACT_DOUBT + g.eps1)
 
 
 # ---------------------------------------------------------------- the bounce train of a dead ball
@@ -2699,96 +2805,158 @@ def _density(v, mean, sd):
 
 
 def _train_chance(row):
-    """The chance that nobody touched the ball between these floor contacts (three or more): how well the times and places fit one
-    ball that bounces lower and lower, against a ball that was hit somewhere between (TRAIN_OTHER_S, TRAIN_OTHER_M2). At most
-    1 - ONE_CONTACT_DOUBT: the film has too few trains to say more. 0 when a time is missing or the first time is too long."""
+    """How well the times and places of these floor contacts (three or more) fit one ball that nobody touched and that bounces lower and
+    lower, against a ball that was hit somewhere between (TRAIN_OTHER_S, TRAIN_OTHER_M2): a chance, as if each bounce is real. At most
+    1 - ONE_CONTACT_DOUBT: the film has too few trains to say more. It counts as far as each time is shorter than the one before it and all bounces
+    lie on one half. 0 when a time, a place or its error is missing, the first time is too long, or the ball rolls."""
     times = [b['_t'] - a['_t'] if None not in (a.get('_t'), b.get('_t')) else 0.0 for a, b in zip(row, row[1:])]
-    if len(row) < 3 or min(times) <= 0.0 or times[0] > TRAIN_FIRST_S:
+    P = [_pos_std(q) for q in row]
+    if len(row) < 3 or min(times) < TRAIN_SHORT_S or times[0] > TRAIN_FIRST_S or any(q[6] or None in (q[0], q[1], q[3], q[4]) for q in P):
         return 0.0
     odds = math.log(TRAIN_PRIOR / (1.0 - TRAIN_PRIOR))
     other_t, floor_ = math.log(1.0 / TRAIN_OTHER_S), 1e-300
+    near = [p_half(q[1], q[4], 'near') for q in P]
+    fits = max(math.prod(near), math.prod(1.0 - p for p in near))
     for a, dt in zip(row, times):                            # how high the ball went up says when it comes down
         up = _safe_float(a.get('vz_out'))[0]
         if up is not None:
             t = 2.0 * max(0.0, up) / GRAVITY
             odds += math.log(_density(dt, t, TRAIN_UP_SD[0] + TRAIN_UP_SD[1] * t) + floor_) - other_t
-    for (a, b, c), t1, t2 in zip(zip(row, row[1:], row[2:]), times, times[1:]):
+    for i, (t1, t2) in enumerate(zip(times, times[1:])):
+        a, b, c = P[i:i + 3]
+        fits *= norm_cdf((t1 - t2) / (TRAIN_TIME_SD * math.sqrt(6.0)))
         odds += math.log(_density(t2, TRAIN_RATIO * t1, math.hypot(TRAIN_RATIO_SD * t1, TRAIN_TIME_SD * math.sqrt(2.0 + 2.0 * TRAIN_RATIO + 2.0 * TRAIN_RATIO ** 2))) + floor_) - other_t
-        P = [_pos_std(q) for q in (a, b, c)]
-        if any(q[6] or None in (q[0], q[1], q[3], q[4]) for q in P):
-            continue                                         # no place: the times alone
-        step, q = math.hypot(P[1][0] - P[0][0], P[1][1] - P[0][1]), t2 / t1
-        for i in (0, 1):
-            d = P[1][i] - P[0][i]
-            sd = math.sqrt(P[2][3 + i] ** 2 + ((1.0 + TRAIN_KEEPS * q) * P[1][3 + i]) ** 2 + (TRAIN_KEEPS * q * P[0][3 + i]) ** 2 + (TRAIN_KEEPS_SD * q * step) ** 2 + 0.05 ** 2)
-            odds += math.log(_density(P[2][i], P[1][i] + TRAIN_KEEPS * q * d, sd) + floor_)
+        step, q = math.hypot(b[0] - a[0], b[1] - a[1]), t2 / t1
+        for k in (0, 1):
+            sd = math.sqrt(c[3 + k] ** 2 + ((1.0 + TRAIN_KEEPS * q) * b[3 + k]) ** 2 + (TRAIN_KEEPS * q * a[3 + k]) ** 2 + (TRAIN_KEEPS_SD * q * step) ** 2 + 0.05 ** 2)
+            odds += math.log(_density(c[k], b[k] + TRAIN_KEEPS * q * (b[k] - a[k]), sd) + floor_)
         odds += math.log(TRAIN_OTHER_M2)
-    return min(1.0 - ONE_CONTACT_DOUBT, 1.0 / (1.0 + math.exp(-max(-700.0, min(700.0, odds)))))
+    return fits * min(1.0 - ONE_CONTACT_DOUBT, 1.0 / (1.0 + math.exp(-max(-700.0, min(700.0, odds)))))
 
 
-def _train(contacts):
-    """(index of the first bounce, of the second, of the last, chance) of the first bounce train of this list, or None. Only unseen
-    stretches and contacts that may not be real can lie inside a row: such a contact breaks it as far as it is real."""
-    best = None
-    for i, c in enumerate(contacts):
-        if c.get('kind') != 'floor' or _kind_p(c, 'floor') < 0.5:
+def _train(contacts, g):
+    """The last row of bounces of the list -> {index of a bounce: the chance that no hit lies between it and the bounce before it}, or {}.
+
+    The chance of a row: `_train_chance`, times the chance that each of its bounces is a real bounce on the floor, times the chance that what
+    lies between them is none (another contact) or hides nothing (a stretch with no sight). A row that play follows is not the end of the
+    point (a first serve that bounced away; an invented bounce in a rally) and says nothing: a serve, an answered hit, or any hit when only
+    a serve lies before the row."""
+    n = len(contacts)
+    hits = _hits(contacts)
+    for last in range(n - 1, 1, -1):
+        if _kind_p(contacts[last], 'floor') < 0.5:           # this only chooses which bounces are looked at
             continue
-        row, whole, top = [i], 1.0, None
-        for j in range(i + 1, len(contacts)):
-            q = contacts[j]
-            if q.get('kind') == 'unseen':
-                continue
-            if q.get('kind') != 'floor' or _kind_p(q, 'floor') < 0.5:
-                conf = _safe_float(q.get('conf', 1.0))[0]
-                whole *= 1.0 - (0.5 if conf is None else min(1.0, max(0.0, conf)))
-                if whole < 0.05:
+        later = [i for i in hits if i > last]
+        if any(c.get('is_serve') is True for c in contacts[last + 1:]) or any(_answer(contacts, a, b, g)[0] > 0.0 for a, b in zip(later, later[1:])):
+            return {}
+        out, first, back, free = {}, last, last, 1.0
+        for i in range(last, -1, -1):                        # each part of the one row that ends at `last`
+            if _kind_p(contacts[i], 'floor') < 0.5:
+                free *= 1.0 if contacts[i].get('kind') == 'unseen' else 1.0 - _kind_p(contacts[i], contacts[i].get('kind'))
+                if free < 0.05:                              # another contact: the row starts after it
                     break
                 continue
-            row.append(j)
-            p = whole * _train_chance([contacts[k] for k in row])
-            if p > (top or (0, 0, 0, 0.0))[3]:
-                top = (i, row[1], j, p)
-            if len(row) >= 3 and p <= 0.0:
+            if None in (contacts[i]['_t'], contacts[back]['_t']) or contacts[back]['_t'] - contacts[i]['_t'] > TRAIN_FIRST_S:
                 break
-        if top and top[3] >= 0.5:
-            return top
-        if top and top[3] > (best or (0, 0, 0, 0.01))[3]:
-            best = top
-    return best
+            back = i
+            row, real = [i], _kind_p(contacts[i], 'floor')
+            for j in range(i + 1, last + 1):
+                c = contacts[j]
+                p = _kind_p(c, 'floor')
+                if c.get('kind') == 'unseen':
+                    real *= math.exp(-g.ulam * max(0.0, _safe_float(c.get('duration'))[0] or 0.0))
+                elif p < 0.5:
+                    conf = _safe_float(c.get('conf', 1.0))[0]
+                    real *= 1.0 - max(0.0, min(1.0, 0.5 if conf is None else conf) - p)
+                else:
+                    row.append(j)
+                    real *= p
+                if real < 0.05:
+                    break
+                if j == row[-1] and len(row) >= 3:
+                    p = real * _train_chance([contacts[k] for k in row])
+                    if p > 0.01:
+                        first = min(first, i)
+                        for k in row[1:]:
+                            out[k] = max(out.get(k, 0.0), p)
+        before = [i for i in hits if i < first]
+        if last in out:
+            if not before or (later and all(_may_be_serve(contacts, i, g) for i in before)):
+                return {}
+            return out
+    return {}
 
 
-def _with_train(contacts, g, evidence, missing):
-    """The outcome of the list, and as far as three or more bounces fit a ball that nobody touched (`_train`), of the list in which that
-    is a fact: no gap and no hit lies between them, the second one ended the play, and nothing after it counts. When only a serve
-    lies before the train, a second serve may follow it, so then the contacts after it stay."""
-    dist = _with_t_stop(contacts, g, evidence, missing)
-    train = _train(contacts)
-    hits = _hits(contacts[:train[0]]) if train else []
-    if not hits:
-        return dist
-    i, i2, end, p = train
-    over = any(not _may_be_serve(contacts, k, g) for k in hits)
-    inside, proven = range(i, (i2 if over else end) + 1), []
-    for j, c in enumerate(contacts[:i2 + 1] if over else contacts):
-        if j not in inside:
-            proven.append(c)
-        elif c.get('kind') == 'floor' and _kind_p(c, 'floor') >= 0.5:
-            proven.append(dict(c, conf=1.0, kind_probs=None, link_p=c.get('link_p') if j == i else 1.0))
-    point = dict(g.point)
-    if over:
-        for key in ('ball_left_picture', 'exited_court', 'post_link_p'):
-            point.pop(key, None)
-        point.update(link_p=1.0, followed_for=0.0)
-    h = g.but(point=point)
-    other = _with_t_stop(proven, h, evidence, missing)
-    g.used_eps1 = g.used_eps1 or h.used_eps1
-    evidence.append(f'the bounces from {contacts[i]["_t"]:.2f} s on are one ball that nobody touched (chance {p:.3f}): '
-                    + (f'play had stopped by the second one, at {contacts[i2]["_t"]:.2f} s' if over else 'no hit is hidden between them; a second serve may follow'))
-    out = {}
-    for share, d in ((1.0 - p, dist), (p, other)):
-        for s, w in d.items():
-            _add(out, s, w * share)
+def _with_train(contacts, row, g, evidence):
+    """The list with what a row of bounces proves (`_train`): inside the row no hit is hidden. So `link_p` of each bounce after the first one is
+    at least the chance of that. Nothing else changes: not the bounces themselves, not the time before the first one, and not what follows
+    the row. A `link_p` that says more stays."""
+    out, said = list(contacts), []
+    for j, p in sorted(row.items()):
+        risk, known = _stretch_miss_risk(contacts[j], ('racket',), g.mr_dict, [])
+        if known and p > 1.0 - risk:
+            out[j] = dict(contacts[j], link_p=p)
+            said.append((contacts[j]['_t'], p))
+    if said:
+        evidence.append(f'the bounces up to {said[-1][0]:.2f} s fit one ball that nobody touched: no hit is hidden before the bounces at '
+                        + ', '.join(f'{t:.2f} s (chance {p:.2f})' for t, p in said))
     return out
+
+
+def _at_most(dist, limit):
+    """This call, brought nearer to open until its leader has no more than in `limit`."""
+    def lean(d):
+        ended = sum(w for s, w in d.items() if s[0] not in ('let', 'first_serve_fault'))
+        return sum(w if s[1] == 'A' else -w for s, w in d.items() if s[0] == 'ended') / (ended or 1.0)
+    a, most = lean(dist), lean(limit)
+    a, most = abs(a), max(0.0, most if a > 0.0 else -most)
+    return _toward_unknown(dist, 1.0 - most / a) if a > most else dist
+
+
+# ---------------------------------------------------------------- a contact that must be missing
+def _missing_share(contacts, g, missing):
+    """The share of the call that goes to unknown because a contact must be missing (`_hidden_contacts`): as far as the contacts that say so are
+    real, and the ball was live there. It counts for the whole call and not for one branch of the walk, so it can only bring the call
+    nearer to open. A hit after it that was answered twice drops it as it drops every doubt from before (`_forget_start`), as far as those
+    answers are real. Two bounces of which `t_stop` cuts off the second one do not count."""
+    found = _hidden_contacts(contacts)
+    if not found:
+        return 0.0
+    ts, sd = (_safe_float(g.point.get(k))[0] for k in ('t_stop', 't_stop_s'))
+    start, healed, free = _forget_start(contacts, g) if g.eps is not None else None, 0.0, 1.0
+    if start:
+        (tm, p), (k, k1, k2) = _hitter(contacts[start[0]], g), start
+        healed = _kind_p(contacts[k], 'racket') * p * _answer(contacts, k, k1, g)[0] * _answer(contacts, k1, k2, g)[0]
+        healed *= _own_side(contacts[k], tm, g) * _own_side(contacts[k1], other_team(tm), g) * _own_side(contacts[k2], tm, g) * (1.0 - g.eps)
+    for i, j, p, why in found:
+        d = _tell(contacts[:i + 1], g.but(), [], [], look_on=False)[0]
+        p *= sum(w for s, w in d.items() if _is_live_or_init(s)) / (sum(d.values()) or 1.0)
+        if start and start[0] >= j:
+            p *= 1.0 - healed
+        if ts is not None and sd is not None and sd > 0.0 and contacts[j].get('kind') == contacts[i].get('kind') == 'floor' and j - i >= 1 and 'between two bounces' in why:
+            p *= norm_cdf((ts - contacts[j]['_t']) / sd)
+        if p > 0.01:
+            missing.append(f'{why} (on {p:.2f} of the weight)')
+        free *= 1.0 - p
+    return 1.0 - free
+
+
+def _toward_unknown(dist, share):
+    """This share of every outcome goes to unknown."""
+    if share <= 0.0:
+        return dist
+    out = {s: w * (1.0 - share) for s, w in dist.items() if share < 1.0}
+    _add(out, ('unknown',), share * sum(dist.values()))
+    return out
+
+
+def _proven(dist):
+    """(the outcome with the most proven weight, that weight): a team, a let or a first-serve fault with no missing statement."""
+    m = {}
+    for s, w in dist.items():
+        if s[0] in ('ended', 'let', 'first_serve_fault') and not s[-1]:
+            m[s[1] if s[0] == 'ended' else s[0]] = m.get(s[1] if s[0] == 'ended' else s[0], 0.0) + w
+    return max(m.items(), key=lambda x: x[1]) if m else (None, 0.0)
 
 
 # ---------------------------------------------------------------- public entrypoint
@@ -2887,7 +3055,10 @@ def evaluate_point(
         raw_contacts = []
 
     contacts, had_malformed = _preprocess_contacts(raw_contacts, fdt, players, missing)
-    _hidden_contacts(contacts, missing)
+    for key in ('t_stop', 't_stop_s'):
+        if not _safe_float(point.get(key))[1]:
+            had_malformed = True                             # a broken statement: nobody knows what it was, so no call is sure
+            missing.append(f'invalid {key} value')
     team_end = {ends['near']: 'near', ends['far']: 'far'}
     p_first, p_second = _resolve_serve_number(point, missing)
     _, srv_pA = _server_info(point, players)
@@ -2905,10 +3076,35 @@ def evaluate_point(
         first[('before_first_hit', 2)] = p_second
     eps_v = _parse_eps(eps if eps is not None else point.get('eps'), missing)
     eps1_v = _parse_eps(eps1 if eps1 is not None else point.get('eps1'), missing, 'eps1')
-    g = _Setup(point, ends, players, team_end, mr_dict, expected_srv_team, allow_out_of_court, ulam, fdt, ftau, first, eps_v, eps1_v)
+    had_malformed = had_malformed or (eps1_v is None and (eps1 is not None or point.get('eps1') is not None))
+    g = _Setup(point, ends, players, team_end, mr_dict, expected_srv_team, allow_out_of_court, ulam, fdt, ftau, first, eps_v)
     _side_from_later_bounces(contacts, g)
-    dist = _with_train(contacts, g, evidence, missing)
-    without = _reading(_with_train(contacts, g.but(eps1=None), [], [])) if g.used_eps1 else None
+    row = _train(contacts, g)
+    limit = [dict(c, link_p=1.0) if i in row else c for i, c in enumerate(contacts)] if row else None
+    contacts = _with_train(contacts, row, g, evidence)
+
+    def read(g, evidence, missing):
+        """The outcomes of the list. With a row of bounces no team gets more than when no hit is hidden inside the row for certain."""
+        d = _toward_unknown(_with_t_stop(contacts, g, evidence, missing), _missing_share(contacts, g, missing))
+        if limit is None:
+            return d
+        g = g.but()
+        return _at_most(d, _toward_unknown(_with_t_stop(limit, g, [], []), _missing_share(limit, g, [])))
+    said, lacks = [], []
+    dist, without = read(g, said, lacks), None
+    if eps1_v is not None:
+        g1, said1, lacks1 = g.but(eps1=eps1_v), [], []
+        dist1 = read(g1, said1, lacks1)
+        best, w = _proven(dist)
+        if g1.used_eps1 and w >= sure_threshold and _outcome(dist1)[0] == best:
+            said.append('eps1 is not used: the call is sure without it')
+        elif g1.used_eps1:                                   # one answer proves nothing: no call is sure because of it
+            without = _reading(dist)
+            dist, said, lacks = {}, said1, lacks1
+            for s, w in dist1.items():
+                _add(dist, _mark_unsure(s), w)
+    evidence += said
+    missing += lacks
 
     # Aggregate probabilities over outcomes and reasons
     reason_probs = {r: 0.0 for r in REASONS}

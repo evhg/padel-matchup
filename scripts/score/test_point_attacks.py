@@ -33,7 +33,7 @@ RALLIES = (0, 3, 8)
 EPS = (None, 0.002, 0.005, 0.02, 0.05)
 EPS1 = (None, 0.0, 0.11, 1.0)
 ENDS = {'near': 'A', 'far': 'B'}
-WRONG_AT_MOST = {'P': {'present': 0.55, 'extreme': 0.55}, 'Q': {'present': 0.94, 'extreme': 0.982}, 'R': {'present': 0.976, 'extreme': 0.986}}     # one missing contact at the end (`end_attacks`): the most that the wrong team may get
+WRONG_AT_MOST = {'P': {'present': 0.62, 'extreme': 0.55}, 'Q': {'present': 0.94, 'extreme': 0.982}, 'R': {'present': 0.976, 'extreme': 0.986}, 'S': {'present': 0.966, 'extreme': 0.986}}     # one missing contact at the end (`end_attacks`): the most that the wrong team may get
 
 
 def check(ok, msg):
@@ -441,7 +441,9 @@ def end_attacks():
             for kind in ('glass', 'fence'):
                 for name, wall, floor in (('off its own wall into the net', (1.6, opp), (0.52, 10.0 + 0.1 * s)), ('off its own wall, long', (1.6, opp), (0.9, own + 1.0 * s))):
                     q = cs + [con(t + wall[0], kind, 5, wall[1]), con(t + wall[0] + floor[0], 'floor', 5, floor[1])]
-                    add('P missing last hit, the wall shows it', f'{n} hits, {kind}, {name}, winner {win}', win, q, (None, q[-1]['t'] + 0.3))
+                    add('S missing last hit, a wall contact with no height', f'{n} hits, {kind}, {name}, winner {win}', win, q, (None, q[-1]['t'] + 0.3))
+                    high = q[:-3] + [dict(c, z=z, sz=0.05) for c, z in zip(q[-3:], (1.0, 2.0, 0.03))]
+                    add('P missing last hit, the wall shows it', f'{n} hits, {kind}, {name}, winner {win}', win, high, (None, q[-1]['t'] + 0.3))
                 for name, wall, floor in (('volley into its own wall', (1.0, opp), (0.6, opp - 4.0 * s)), ('volley over the wall of the hitter', (1.6, own), (0.5, own + 3.0 * s))):
                     q = cs + [con(t + wall[0], kind, 5, wall[1]), con(t + wall[0] + floor[0], 'floor', 5, floor[1])]
                     add('Q missing last hit, nothing shows it', f'{n} hits, {kind}, {name}, winner {win}', win, q, (None, q[-1]['t'] + 0.3))
@@ -655,6 +657,72 @@ def test_eps1_on_the_other_lists():
 
 
 # ---------------------------------------------------------------- soft calls: 0.9 must mean 90%
+def all_lists():
+    """(name, point) for every list of this file, at two sets of caps, with its own gaps, with and without its stop time."""
+    out = [(f'{cls}: {name}, rally {rally}', p, (None, t)) for rally in (0, 3) for cls, items in attacks(rally).items() for name, _, p, t in items]
+    out += [(f'{cls}: {name}', p, (None, t)) for cls, items in review_attacks().items() for name, _, p, t in items]
+    out += [(f'{cls}: {name}', p, stops) for cls, items in end_attacks().items() for name, _, p, stops in items]
+    for name, p, stops in out:
+        for caps in ('present', 'extreme'):
+            q = stated(p, caps)
+            for c, d in zip(q['contacts'], p['contacts']):
+                c.update({k: d[k] for k in ('conf', 'link_p') if k in d})
+            for stop in stops:
+                yield f'{name}, caps {caps}, t_stop {stop}', q if stop is None else dict(q, t_stop=stop, t_stop_s=0.05)
+    for i, p in enumerate(mixed_lists()):
+        yield f'mixed {i}', p
+
+
+def test_invariants():
+    """What the rules on the end of a point may never do, over every list of this file:
+      - a row of bounces gives no team more than the same list with only the `link_p` inside the row at 1, and changes nothing else;
+      - a call that is not sure without `eps1` is not sure with any `eps1`;
+      - a contact that must be missing (`_hidden_contacts`) never raises the leader and never puts the other team over 0.5."""
+    row, hidden, seen, fired = PR._with_train, PR._hidden_contacts, 0, 0
+    same = lambda c: {k: v for k, v in c.items() if k != 'link_p'}
+
+    def only_links(contacts, inside, g, evidence):
+        return [dict(c, link_p=1.0) if i in inside else c for i, c in enumerate(contacts)]
+
+    def watched(contacts, inside, g, evidence):
+        new = row(contacts, inside, g, evidence)
+        used.extend(inside)
+        check(len(new) == len(contacts) and all(same(a) == same(b) and (i in inside or a.get('link_p') == b.get('link_p')) for i, (a, b) in enumerate(zip(contacts, new))), 'a row of bounces changes only link_p, and only inside it')
+        return new
+
+    def spied(contacts):
+        found.extend(hidden(contacts))
+        return hidden(contacts)
+    try:
+        for name, p in all_lists():
+            for eps in (None, 0.002):
+                used, found, PR._with_train, PR._hidden_contacts = [], [], watched, spied
+                r = judge(p, eps=eps)
+                if used:
+                    seen += 1
+                    PR._with_train = only_links
+                    most = judge(p, eps=eps)['p_win']
+                    win = r['winner']
+                    check(win is None or r['p_win'][win] <= most[win] + 1e-9, f'{name}, eps {eps}: the row gives {r["p_win"]}, the links alone {most}')
+                PR._with_train, a = row, r
+                if found:                                    # with nothing found the two readings are the same
+                    PR._hidden_contacts = lambda contacts: []
+                    a = judge(p, eps=eps)
+                fired += a['p_win'] != r['p_win']
+                PR._hidden_contacts = hidden
+                for tm in ('A', 'B'):
+                    if a['p_win'][tm] >= 0.5:
+                        check(r['p_win'][tm] <= a['p_win'][tm] + 1e-9 and r['p_win'][PR.other_team(tm)] <= 0.5 + 1e-9, f'{name}, eps {eps}: a missing contact moves {a["p_win"]} to {r["p_win"]}')
+                check(a['sure'] or not r['sure'], f'{name}, eps {eps}: sure because of a missing contact')
+                if not r['sure']:
+                    for eps1 in (0.0, 0.11, 1.0) if eps else (0.03, 0.5):
+                        check(not judge(p, eps=eps, eps1=eps1)['sure'], f'{name}, eps {eps}, eps1 {eps1}: sure because of eps1')
+    finally:
+        PR._with_train, PR._hidden_contacts = row, hidden
+    check(seen > 100 and fired > 100, f'the lists must have rows of bounces and missing contacts: {seen}, {fired}')
+    print(f'  invariants: {seen} lists with a row of bounces, {fired} with a contact that must be missing')
+
+
 def random_point(rng, tap, again=0.0):
     """(winner, contacts, time of the end): a rally of 3 to 9 hits and one of the endings of padel, then a knock of the dead
     ball over the net with the chance `tap`, and with the chance `again` after that one a second knock from the other side,

@@ -89,40 +89,61 @@ exchange: hit `k`, and hit `k+1` by the other team, across the net, at most 3.5 
 
 - **`eps1` has no default.** It is the chance that two knocks of a dead ball look like an exchange. Not given: nothing changes.
 - **A first value is 0.11, and it is a guess.** Base: on 2 of 18 hand-labelled points of one film the other team answered a hit of
-  the dead ball. In the finder files of 17 points of the same film it is 1 of 17 (0.06). The result moves with the value:
-  on 19 points, the mean chance of the right team is 0.522 without it, 0.554 at 0.05, 0.548 at 0.11 and 0.534 at 0.2. On 12 long
-  rallies it is 0.503, 0.530, 0.522 and 0.510. Three of these rallies are also in the 19 points. So few points prove no gain.
-- It costs at least `ONE_CONTACT_DOUBT`, also when `eps1` is 0. So no call becomes `sure` because of it.
+  the dead ball. In the finder files of 17 points of the same film it is 1 of 17 (0.06). The result moves with the value. On 19 points
+  the mean chance of the right team is 0.513 without it, 0.538 at 0.05, 0.533 at 0.11 and 0.521 at 0.2. On 12 long rallies it is 0.502,
+  0.518, 0.512 and 0.501. Three of these rallies are also in the 19 points. So few points prove no gain.
+- **It costs at least `ONE_CONTACT_DOUBT` in every path**, also when `eps1` is 0, and also when nothing before `k` was seen or unknown.
+  So `eps1` 0.0 is not the same as "not given": at 0.0 the exchange is used, for 3%.
+- **No call is `sure` because of it.** Every outcome of a reading that uses it counts as unproven. When the call is `sure` without it,
+  the rules keep that reading and say so in `evidence`.
+- A value that is no number from 0 to 1 is broken input: it is not used, and the call is not `sure`.
 - An end that was seen before `k` stays in the sum (Bayes, by the factor `eps1`), and it keeps its winner. What was unknown when
   that end was seen counts as an end too. Half of what is unknown at `k` counts against the seen end.
 - `k` is never the serve, and never a hit that may be a serve.
 - `evidence` says that `eps1` was used, and `without_eps1` gives the reading without it.
-- **It makes the calls bolder, in both directions.** On the 19 points it also moves two or three calls to the wrong team, and on the 12 rallies three or four, most of all
-  when the last hit of the point is missing from the list.
+- **It makes the calls bolder, in both directions.** At 0.11 the calls that lean more than 0.01 to the wrong
+  team go from 1 to 4 on the 19 points, and from 0 to 3 on the 12 rallies, most of all when the last hit of the point is missing from
+  the list. The highest is 0.68 for the wrong team. The simulation does not show this error. Its finder is honest about what it misses, and its
+  test looks only at groups of 30 calls or more. Do not read these calls as good chances yet.
 
 ### A ball that bounces away (the bounce train)
 
-Three or more bounces that get shorter and shorter are one ball that nobody touched (`_train`). Then no hit lies between them, the
-second one ended the play, and nothing after it counts. The rules compare with a ball that was hit somewhere between:
+Three or more bounces that get shorter and shorter can be one ball that nobody touched (`_train`). **Such a row proves one thing: no hit is
+hidden inside it.** So the rules raise `link_p` of the bounces after the first one to the chance of the row, when the list says less.
+They change nothing else: no `conf`, no kind, not the doubt before the first bounce, not the one-contact doubt, and not what follows the
+row. The first bounce may still be the glass, or not be real. The call never gets more than the same list with only these `link_p` at 1.
 
-- each time is about 0.80 of the time before it (standard deviation 0.08);
-- the places lie on one line, with less speed after each bounce;
-- the finder's speed up after a bounce (`vz_out`) says when the ball comes down again (`2 v / g`).
+The chance is 0.97 at most. It is the product of:
 
-The answer is a chance, 0.97 at most. The rest of the weight reads the list as it is. Limits: the first time is at most 1.0 s, a hit
-lies before the train, and another contact inside breaks it as far as that contact is real. When only a serve lies before the train,
-the contacts after it stay, because a second serve may follow. Two bounces stay the ordinary case. Base: 10 dead balls of one film,
-32 of 36 ratios in 0.61 to 0.98. The widths are guesses. The test lives in the rules and not in the adapter, because it changes the
-meaning of the list (where play ended), and it must work for each finder.
+- the fit, against a ball that was hit somewhere between. Each time is about 0.80 of the time before it (standard deviation 0.163, from
+  all 38 ratios in the parts of 12 rows of one film that fit; 18 more ratios lie in parts that do not fit). The places lie on one line, with less
+  speed after each bounce. The finder's speed up after a bounce (`vz_out`) says when the ball comes down again (`2 v / g`);
+- the chance that each time is shorter than the one before it, so equal times get a half at most;
+- the chance that all bounces lie on one half of the court;
+- the chance that each bounce is a real bounce on the floor. Three bounces at 0.55 give 0.17 at most;
+- the chance that another contact inside the row is not real or is the floor, and that a stretch with no sight inside it hides nothing.
 
-**Two bounces in a row more than 2.5 s apart are no double bounce** (`SECOND_BOUNCE_S`). The ball would have been down before, so a
-contact between them is missing, whatever `link_p` says. The call opens there. Base: the fastest of 287 bounces of one film went up
-at 10.0 m/s and came down after 2.03 s.
+No row: a first time over 1.0 s, a time under 0.15 s (the ball rolls), or a bounce with no place or no error of it. Only the last row of the
+list counts, and only with a hit before it. When play goes on after it (a serve, an answered hit, or any hit when only a serve lies before the row), it
+says nothing: a ball also bounces away after a first-serve fault.
 
-**A ball does not leave a wall faster than it came** (`WALL_GAIN`). When it crosses the net, meets the glass or the fence and then goes
-more than 1.2 times as fast to a bounce or to the net, a hit is missing there. The call opens, whatever `link_p` says. Each distance
-is taken two standard deviations to the safe side. Base: 36 wall contacts of one film, 31 under 0.9 and five over 1.4. One lost hit
-(a rally of the development film) asked for this rule.
+### Contacts that must be missing
+
+Two signs show that the list lacks a contact:
+
+- **Two bounces in a row more than 2.5 s apart are no double bounce** (`SECOND_BOUNCE_S`). The ball would have been down before. Base: the
+  fastest of 287 bounces of one film went up at 10.0 m/s and came down after 2.03 s.
+- **A ball does not leave a wall faster than it came** (`WALL_GAIN`). When it crosses the net, meets the glass or the fence and then goes more
+  than 1.2 times as fast to a bounce or to the net, a hit is missing there. The whole speed counts, up and down too, because a high lob
+  turns its speed down into speed along the floor. The errors of the places decide how far the rule counts: 2 p - 1, with p the chance that
+  the ball was that fast. The rule says nothing when a height or its error is not stated, or when the ball flies more than 2.5 s after the wall.
+
+Then a share of the **whole call** goes to unknown: the chance that these contacts are real and of their kind (for the wall also that the ball was that
+fast), times the chance that the ball was live there. So the rule acts the same on every branch. It never raises the leader and never puts the other team over 0.5.
+On the 31 finder files of one film the wall rule fires in one file only: rally 1455 (weight 0.28), the rally that
+asked for it. Without `eps1` it moves no call by 0.001. With `eps1` 0.11 it moves rally 1455 from 0.73 to 0.69 for the wrong team. **A rule that acts on
+one known rally proves nothing.** The rule on two bounces reaches 0.2 in 10 files. Without `eps1` it moves one call by more than 0.01: point 3,
+from 0.556 to 0.542 for the wrong team.
 
 ### When play had stopped (`t_stop`, `t_stop_s`)
 
@@ -138,9 +159,24 @@ that looks at all four players in the same way. It does not say who won. It work
   (`SECOND_BOUNCE_S`), so a hit in that time may be the return, and the call stays open.
 - When it lies in a stretch where the ball is not seen, the doubt of the whole stretch stays: the end may have been cut off.
 - It proves nothing about the contacts **before** it. They may be hits of a dead ball.
-- It is not believed against the list. When the contacts after it go on as a rally across the net, the call stays open. With `eps1`
-  it opens only in part: a false `t_stop` (3%) stands against two knocks that look like an exchange (`eps1` for each answer).
-- With no `t_stop_s`, or one of 0 or less, it is not used, and `missing` says so (also on a `sure` call).
+- Which bounce was the first real one can change that. Then each case is read by itself, with its own chance. Every hit of the other team after the
+  stop is looked at, not only the first contact.
+- It is not believed against the list. When the contacts after it go on as a rally across the net, the call stays open. With `eps1`, one
+  answered hit opens it only in part: a false `t_stop` (3%) stands against two knocks that look like an exchange (`eps1`). Two answers open it in full.
+- With no `t_stop_s`, or one of 0 or less, it is not used, and `missing` says so (also on a `sure` call). A `t_stop` or `t_stop_s` that is no
+  number is broken input: the call is not `sure`.
+
+### Broken input
+
+A contact with no `kind`, a `conf` or `vz_out` that is no finite number, and two contacts of one kind at one time do not stop the rules. The call is then
+never `sure`, and `missing` names the contact.
+
+### Reading on after an end that was seen
+
+When the contacts after a supposed end show a rally that goes on, that end was an error, as far as those contacts are real. That share of the end
+becomes unknown, and the walk reads what is still live to the last contact. **This can turn a call.** It takes weight from the team that won by the
+false end, and the walk may find the true end later, for the other team. It cannot make weight for a team by itself, and a weak
+contact (0.50) counts only as far as it is real. It cannot see an end that the list lacks, and one knock after a double bounce does not contradict that end.
 
 ### What stays open by design
 
@@ -150,8 +186,9 @@ The outcome is the winner, a let, a first-serve fault, or "unknown", so this als
 the team that would win then, or to "unknown". A contact with no stated doubt (typed by hand) is taken as a fact. `missing`
 names the reason.
 
-**So today no list whose contacts all carry a stated doubt is ever `sure`**, at any `conf`: every ending rests on its last hit,
-and if that one hit is not real, nothing is known. What a finder gives are soft chances for `decode.py`. A `sure` call needs a
+**So a list whose contacts all carry a stated doubt should never be `sure`**, at any `conf`: every ending rests on its last hit,
+and if that one hit is not real, nothing is known. This is a design rule and not a proof: the first version of the bounce train
+broke it. No list of the attack suite breaks it now (counted over its 4,744 such lists). What a finder gives are soft chances for `decode.py`. A `sure` call needs a
 second witness for the last hit, which the input has no key for. The doubts are:
 
 | The call rests on | This doubt goes when |
@@ -197,13 +234,14 @@ one sure, and partner racket taps move nothing), and `change_of_ends` / `new_ser
   (`_forget_start`). More certain input never lowers a call there, but a call can jump at 0.5.
 - When one wrong contact would turn the outcome into a let or a first-serve fault, the 3% goes to "unknown" and not to
   that outcome.
-- A `t_stop` that is too early, just before one slow return (over 3.5 s after the hit), is not contradicted by the list. The same
-  holds for one hit more than 2.5 s after the first bounce. On point 93 of the development film this still gives a sure and
-  wrong call, when the stop lies 0.85 to 1.95 s before the event and every contact and gap is stated as certain.
+- A `t_stop` that is too early can still be wrong when one hit comes more than 2.5 s after the first bounce, because a knock then looks the same.
+  On point 93 of the development film this gives a sure and wrong call, when the stop lies 0.85 to 1.95 s before the event and
+  every contact and gap is stated as certain.
 - **A missing last hit can still turn the call.** `eps1` cannot see it: the last exchange in the list is then an earlier one. When a player
   volleys the ball into the own wall and that hit is missing, the list looks like a ball hit straight into the wall. The wrong team then
-  gets up to 0.94 at the present caps, and up to 0.98 when the finder states every contact as certain. In the same way a missing wall contact
-  before a row of bounces gives the wrong team up to 0.975 and 0.985. In these tests no such call is `sure`. A false statement that a
+  gets up to 0.94 at the present caps, and up to 0.98 when the finder states every contact as certain. When the wall contact has no
+  height, a missing hit that sends the ball off the wall gives up to 0.965 and 0.985. In the same way a missing wall contact
+  before a row of bounces gives the wrong team up to 0.96 and 0.985. In these tests no such call is `sure`. A false statement that a
   gap hides nothing (`link_p` 0.999 with certain contacts, put in by hand) did make such calls sure on two rallies of the film.
 - `eps1`, the train and `SECOND_BOUNCE_S` rest on one film. Measure them again on a second film.
 - The serve of the next point, when it is in the list and not marked as a serve, can count as an answer.
