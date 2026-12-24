@@ -713,6 +713,9 @@ python3 -I test_point_finder_rules.py                   # ok 40 checks (standard
 A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
 `--procs N` finds the bodies in N processes at once, each with its own detector and `--threads` threads. The film is still read once, by one ffmpeg, and the answer is the same.
 The default is one process. A process that dies, fails or hangs stops the run with an error, and no file is written: run it again, or with `--procs 1`.
+With several processes the read takes the time, so give ffmpeg more threads (`--read-threads`). On a busy Mac (16 cores, load 20) the pictures of that film took 276 s with one process
+and 4 threads, and 196 s with `--procs 3 --threads 2 --read-threads 4` (1.2 GB for all processes together). On the Mac: `POINT_PROCS=3 POINT_THREADS=2 POINT_READ_THREADS=4`.
+Another number of `--threads` can change the last digit of a box (0.01 pixel). The number of processes changes nothing.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
