@@ -25,8 +25,25 @@ Memory: pictures are kept as small tiles, and a tile is kept once for as long as
 each window and is gone (with the lock that stands before it) while this file computes.
 
 Output: {'film': {...}, 'ball': {...}, 'spans': [{'t0', 't1', 'frames': [{t, u, v, d, ends, conf, how}], 'contacts': [...],
-'link_after': {...}, 'unseen': [[t0, t1]]}]}. u, v are pixels of the whole frame. conf: the measured chance that the place
-is the ball (within 15 px at 3840 wide). A frame that is not listed: the ball was not seen. Tests: test_ball_exact.py"""
+'link_after': {...}, 'unseen': [[t0, t1]], 'no_camera': [[t0, t1]] (only when there is such a time)}]}. u, v are pixels of
+the whole frame. A frame that is not listed: the ball was not seen. Tests: test_ball_exact.py
+
+How to read it:
+  how        'coarse', 'guided', 'guided matte', 'contact search': measured in the picture of this frame. 'bridged': a gap of
+             one or two frames, the place comes from the flight, nothing was measured. 'held': the ball is in a hand and not in
+             flight.
+  conf       of a place: chance that it is the ball (within 15 px at 3840 wide). It was fitted on hand-labelled places of three
+             films of three courts, all 4K, 60 frames a second, HLG, and checked with each film left out. Another kind of film
+             is outside that check. It is at most .5 when the ball's colour is a guess, and at most .73 when the test
+             "does it move with a hand" could not be made.
+  link_p     of a contact: the chance that no contact hides between the one before and this one. THIS is the number for "was a
+             contact missed?": every gap in the places is priced in it. It rests on trials with a guess in them: 3 % of racket
+             contacts only graze the ball (1 % would give .999 at the top, 10 % .993). None: not known, 'link_why' has the reason.
+  unseen     the times without a measured place, for display and diagnosis. Do not count them against link_p once more. A single
+             frame that is bridged between sure places is not listed.
+  gain, dv, dv_err   of a contact: how much worse one single flight fits (chi-square), the change of speed (m/s), and its error.
+  reach_from 'height only': nobody said where the players stand (--players), so a racket contact is held against its height and
+             against the size of the change only."""
 import argparse, json, math, os, re, shlex, subprocess, sys, threading, time
 import numpy as np
 import cv2

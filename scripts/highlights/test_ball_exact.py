@@ -263,8 +263,6 @@ if not only or only in 'trials':          # link_p says what trials with a known
     # which way does the ball go at the wall? only a ball that flies at it can hit it
     at, off = flight((4., 17.6, 1.2), (.2, 9., 1.), 16), flight((4., 19.8, 1.2), (.2, -9., 1.), 16); a, b = (B.hidden(F, 0, 15 * f60)['odds'].get('glass far', 0.) for F in (at, off)); check(a > 100 * b, f'trials: a hidden contact with the far glass: {a:.5f} when the ball flies at it, {b:.7f} when it flies away')
 
-# (next case)
-
 # ---------------------------------------------------------------- 6. the program itself, on a small film
 if not only or only in 'program':
     ff = next((p for p in ('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/bin/ffmpeg') if os.path.exists(p)), 'ffmpeg'); small = cam_at(553., (5., .1, 1.75), 0., -.5, (1280, 720)); n = 60; tr, told = fly((4.2, 9., 1.2), (.8, -5., 1.8), n, f30); W, H = map(int, small.size)
