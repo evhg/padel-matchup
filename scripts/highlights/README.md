@@ -721,6 +721,10 @@ The method and its limits were chosen with both films in view, so also "not seen
 
 IMG_7826 is the longer film with twice as many points. A model that is taught on the shorter film alone is weak: more labelled films help more than any new rule.
 
+**A part that the builder never saw** (IMG_7826, 3781 to 5200 s, labels made blind, scored by somebody else): 47 of 51 points found, 4 are two points in one, none missed,
+3 finds that are no whole point, and 11 of the best 12 clips hold one whole rally. Of the 4 rallies of 15 s or more, 3 are found whole. The longest one (24 s) is joined with a
+short point 15 s before it into one point of 39 s, and is then not in the reel list. **A rally of 20 s or more is still the weak spot.** The stretch where the phone slid lost no point.
+
 - **The end is "the players stop"**, about 3 s after the ball is dead. Do not use it to say when a point was decided.
 - **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
 - **A very high lob can cut a rally.** All players stand still for 5 s, as before a serve. The late half is kept out of the reel (`SOON`, `NEW_SERVE`), so such a rally is missing, not wrong.
