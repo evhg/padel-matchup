@@ -236,7 +236,7 @@ def measure(seen):
     with np.errstate(all='ignore'):
         for far, nm in ((True, 'far'), (False, 'near')):
             X = fill(T, slots(T, S, far), known, far); x = X[:, :, 0]; way = np.abs(X[:, :, 1] - NET); d = np.minimum(way, DEEP); two = np.isfinite(d).all(1); b = (way[:, 1] > way[:, 0]).astype(int)
-            put = lambda k, v: M.__setitem__((slice(None), K[k]), np.where(two, v, np.nan))
+            put = lambda k, v: M.__setitem__((slice(None), K[k]), v)      # one of two not known: the number is not known
             put(nm + '_front', d.min(1)); put(nm + '_back', d.max(1)); put(nm + '_gap', np.abs(x[:, 0] - x[:, 1])); put(nm + '_mid', np.abs(x.mean(1) - 5))
             back[nm], front[nm] = np.where(two, x[r, b], np.nan), np.where(two, x[r, 1 - b], np.nan); put(nm + '_back_side', np.abs(back[nm] - 5))
             v = np.full((n, 2), np.nan); v[1:] = np.hypot(np.diff(x, axis=0), np.diff(d, axis=0) * (0.5 if far else 1.0)); v /= dt[:, None]; v[~(dt < 3)] = np.nan      # depth is read half as well at the far end
