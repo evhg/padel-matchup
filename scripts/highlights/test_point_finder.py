@@ -213,15 +213,25 @@ p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] =
 p, s, e = np.full(100, -2.0), np.full(100, np.nan), np.full(100, 0.0); p[20:26] = 1; check(pf.segments(p, s, e, open_=0.0) == [], 'odds of a serve that are not known are no serve')
 
 
-def best(p, s, e, i=0):
-    """The most that any set of points can earn, by trying all of them (steps of 1 s: 2 s or more long, 3 s between them)."""
+# two points in one: a short one, a pause in which the players do not stand still, and a long one that a clear serve opens
+p, s, e = np.full(120, -2.0), np.full(120, -6.0), np.full(120, -1.0); p[10:90] = .4; s[10] = 3; s[40] = 6; e[90] = 2; far = dict(open_=2.0, w_inside=1.0, inside_from=-1.0)
+check(pf.segments(p, s, e, open_=2.0) == [(10, 34), (40, 90)], 'a serve that earns more than the pause costs cuts by itself'); s[40] = -.5; check(pf.segments(p, s, e, open_=2.0) == [(10, 90)] == pf.segments(p, s, e, **far), 'a weak one does not, and costs next to nothing')
+s[39:42] = 0, 2.5, 1; w = dict(open_=5.5); check(pf.segments(p, s, e, **w) == [(10, 90)] and pf.segments(p, s, e, **dict(far, **w)) == [(10, 34), (40, 90)], f"a point pays for a clear serve that it runs over: the long rally begins at its own serve: {pf.segments(p, s, e, **dict(far, **w))}")
+s[39:42] = -6; s[11:18] = 3; check(pf.segments(p, s, e, **far) == [(10, 90)], f'the odds just after its own serve cost nothing: {pf.segments(p, s, e, **far)}')
+s[50:60] = np.nan; check(pf.segments(p, s, e, **far) == [(10, 90)], 'nor do odds that are not known')
+
+
+def best(p, s, e, i=0, win=0.0, th=0.0):
+    """The most that any set of points can earn, by trying all of them (steps of 1 s: 2 s or more long, 3 s between them; from 4 s after its start a point pays for a serve)."""
     if i >= len(p): return 0.0
-    return max([best(p, s, e, i + 1)] + [s[i] - 1 + p[i:j].sum() + (e[j] if j < len(p) else 0) + best(p, s, e, j + 3) for j in range(i + 2, len(p) + 1)])
+    return max([best(p, s, e, i + 1, win, th)] + [s[i] - 1 + p[i:j].sum() + (e[j] if j < len(p) else 0) - win * sum(max(0, x - th) for x in s[i + 4:j]) + best(p, s, e, j + 3, win, th) for j in range(i + 2, len(p) + 1)])
 
 
 for k in range(12):
     p, s, e = rng.normal(0, 2, 12), rng.normal(0, 2, 12), rng.normal(0, 2, 12); q = pf.segments(p, s, e, step=1.0, open_=1.0); v = sum(s[i] - 1 + p[i:j].sum() + (e[j] if j < 12 else 0) for i, j in q)
     check(abs(v - best(p, s, e)) < 1e-9 and all(c[0] - b[1] >= 3 for b, c in zip(q, q[1:])), f'no other set of points earns more: {q} {v} {best(p, s, e)}')
+    p = p + 1; q = pf.segments(p, s, e, step=1.0, open_=1.0, w_inside=.7, inside_from=-.5); v = sum(s[i] - 1 + p[i:j].sum() + (e[j] if j < 12 else 0) - .7 * sum(max(0, x + .5) for x in s[i + 4:j]) for i, j in q)
+    check(abs(v - best(p, s, e, 0, .7, -.5)) < 1e-9, f'nor with the price of the serves inside: {q} {v} {best(p, s, e, 0, .7, -.5)}')
 E = pf.evidence(np.arange(240) * .5, *world(W)[:2], W); i = {k: j for j, k in enumerate(pf.EVID)}
 check(E[1][i['length']] == 5 and E[1][i['gap_before']] == 10 and E[1][i['gap_after']] == 5 and E[0][i['gap_before']] == 10 and E[2][i['gap_after']] == 35 and E[0][i['serve']] == 3 and E[0][i['before']] == -2 and E[0][i['serve_inside']] == -4, f'the evidence of a point: {E[1]}')
 p, s, e = world([(20, 60)]); p[30:40] = -1; p[60:66] = 1; e[60] = 1.5; q = pf.evidence(np.arange(240) * .5, p, s, [(20, 60)], end=e)[0]; check((q[i['play_low']], q[i['before']], q[i['after']], q[i['end']], q[i['length']]) == (-1, -2, 1, 1.5, 20), f'the weakest 4 s, the time before, the time after, the end: {q}')
@@ -234,10 +244,11 @@ fl = near; on = lambda t: any(a <= t < a + 15 for a in range(20, 300, 40)); plac
 pics = [[float(t), [box(fl, t, *q) for q in places(t)]] for t in range(300)]
 pics[150][1] = None; pics[30].append([[1, 2, 3, 4]]); n = pf.names(); leaf = lambda f, th, lo, hi: dict(base=0.0, trees=[[[n.index(f), -1, -1], [th, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0], [0, lo, hi]]])
 flat = dict(base=2.0, w=[0.0] * NE, mean=[0.0] * NE, sd=[1.0] * NE); start = leaf('near_front[1.1,2.6]', 4.0, 1, -6); start['trees'] += leaf('near_front[-2.6,-1.1]', 4.0, -6, 1)['trees']
-model = dict(names=n, play=leaf('near_front[-1.1,0.05]', 4.0, 3, -3), serve=start, end=leaf('near_front[0.05,1.1]', 4.0, -3, 1), guard=dict(serve=-9.0, play=-9.0), shift=2.0, open=1.0, w_serve=1.0, w_end=1.0, bias=0.0, chance={k: flat for k in ('point', 'whole', 'serve', 'end')})
+model = dict(names=n, play=leaf('near_front[-1.1,0.05]', 4.0, 3, -3), serve=start, end=leaf('near_front[0.05,1.1]', 4.0, -3, 1), guard=dict(serve=-9.0, play=-9.0), shift=2.0, open=1.0, w_serve=1.0, w_end=1.0, bias=0.0, w_inside=0.0, inside_from=0.0, chance={k: flat for k in ('point', 'whole', 'serve', 'end')})
 look = json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics))); r = pf.find(look, court(), None, model); all7 = (20, 60, 100, 140, 180, 220, 260)
 right = lambda r, want: len(r['points']) == len(want) and all(abs(p['serve_t'] - a) <= 1 and abs(p['end_t'] - a - 15) <= 1 for p, a in zip(r['points'], want))
 check(right(r, all7), f"the points of a match of dots: {[(p['serve_t'], p['end_t']) for p in r['points']]}")
+g = pf.find(look, court(), None, dict(model, w_inside=99.0, inside_from=-99.0)); check(g['points'] and all(p['length_s'] <= pf.AGAIN for p in g['points']), f"the price of a serve inside a point comes from the model file: {[p['length_s'] for p in g['points']]}")
 check(not any(k['kind'] == 'no_camera' for k in r['not_play']) and r['points'][3]['evidence']['known'] < 1, 'one dark picture is no gap, and the point says that a picture is missing')
 check(len(r['reel']) == 7 and all(c['clip'][0] < c['serve_t'] < c['end_t'] < c['clip'][1] for c in r['reel']) and not any('cut_off' in p or 'camera' in p for p in r['points']), 'and a reel list')
 def without(lo, hi, L=look): return dict(L, pictures=[[q[0], None if lo <= q[0] <= hi else q[1]] for q in L['pictures']])
@@ -246,7 +257,7 @@ q = [p for p in g['points'] if 138 < p['serve_t'] < 150]; check(len(q) == 1 and 
 even = pf.find(without(118, 124), court(), None, model); mirror = [k for k in even['not_play'] if k['kind'] == 'no_camera'][0]; check(abs((mirror['from_s'] - 117) - (125 - mirror['to_s'])) <= .5, f'as much is unknown before a gap as after it: {mirror}')
 part = lambda lo, hi: dict(look, pictures=[q for q in look['pictures'] if lo <= q[0] <= hi]); g = pf.find(part(0, 268), court(), None, model); q = g['points'][-1]; check(q['serve_t'] > 258 and q['cut_off'] == ['end'] and q['confidence_whole'] == 0 and all(c['serve_t'] < 258 for c in g['reel']), f'a rally that the end of the film cuts: {q}')
 g = pf.find(part(26, 299), court(), None, model); q = g['points'][0]; check(q['serve_t'] < 30 and q['cut_off'] == ['start'] and q['confidence_whole'] == 0 == q['confidence_serve'] and q['confidence_end'] > .8, f'and one that its beginning cuts: {q}')
-g = pf.find(part(0, 278), court(), None, model); check(max(c['clip'][1] for c in g['reel']) <= 278 and any(258 < c['serve_t'] for c in g['reel']), 'a clip ends with the film'); g = pf.find(without(77, 90), court(), None, model); check(all(c['clip'][1] <= 78 for c in g['reel'] if 58 < c['serve_t'] < 62) and any(58 < c['serve_t'] < 62 for c in g['reel']), 'and does not run into a gap')
+g = pf.find(part(0, 277), court(), None, model); check(max(c['clip'][1] for c in g['reel']) <= 277 and any(258 < c['serve_t'] for c in g['reel']), 'a clip ends with the film'); g = pf.find(without(77, 90), court(), None, model); check(all(c['clip'][1] <= 78 for c in g['reel'] if 58 < c['serve_t'] < 62) and any(58 < c['serve_t'] < 62 for c in g['reel']), 'and does not run into a gap')
 half_ = dict(flat, base=0.0); g = pf.find(look, court(), None, dict(model, chance=dict(point=half_, whole=flat, serve=flat, end=half_))); check([g['points'][0][k] for k in ('confidence', 'confidence_whole', 'confidence_serve', 'confidence_end')] == [.5, .88, .88, .5], f"each confidence is its own answer, none is multiplied: {g['points'][0]}")
 mix = dict(look, pictures=look['pictures'][100:] + look['pictures'][:100] + look['pictures'][40:44]); check(pf.find(mix, court(), None, model)['points'] == r['points'], 'the order of the pictures does not matter, nor does one that comes twice')
 nobody = [[t, [] if 80 <= t < 135 else b] for t, b, *_ in look['pictures']]; blind = json.loads(json.dumps(model)); blind['play']['trees'][0][2] = [0, 0, 0]; g = pf.find(dict(look, pictures=nobody), court(), None, blind); check(any(k['kind'] == 'break' and k['court_empty'] > .8 for k in g['not_play']), f"a break with an empty court says so: {g['not_play']}")
