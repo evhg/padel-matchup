@@ -1,11 +1,13 @@
 """People in one frame: detect, keep those on the court, read the pose and the clothing colours, name them."""
 import os, json, subprocess, numpy as np, cv2
 from det import Yolox, detect
-from court import zone, TILES as _CT
+import court
+from court import TILES as _CT
 from rtmlib import RTMPose
 
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # models/, fonts/ and match/ live here
 TILES = _CT or [(480, 240, 640, 400), (800, 240, 640, 400), (0, 220, 640, 640), (1280, 220, 640, 640)]
+LOOSE_POSE = 0.2         # the least mean key point score of a near player whom a picture edge cuts (see Finder.frame), not 0.4 (0.35 in track.py)
 POSE = f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx'
 
 def med_lab(lab, poly):
@@ -77,12 +79,14 @@ class Finder:
         o = np.argsort(d)
         return int(o[0]), float(1 - d[o[0]] / (d[o[1]] + 1e-9))
 
-    def frame(self, img, t, min_score=0.45, far_score=0.45):
-        """-> list of people on the court: {box, zone, kp, col, ok, id, conf}."""
+    def frame(self, img, t, min_score=0.45, far_score=0.45, loose=False):
+        """-> list of people on the court: {box, zone, kp, col, ok, id, conf, loose}. t: the time in the clips' file (court.at).
+        loose (track.py asks for them), on an exact court only: a near player whom a picture edge cuts, with a weak pose (LOOSE_POSE to 0.4) or no clear shirt. Half a body
+        has half a pose, so the full rule lost a player who stood at the edge. Such a box says who is at that edge, and nothing about where the feet are."""
         d = detect(self.det, img, TILES, 0.3)
-        cand = []
+        cand = []; ct = court.at(t)
         for b in d:
-            zn = zone(b)
+            zn = ct.zone(b)
             if not zn: continue
             # a far player is small and behind the net: a weaker detection is still a player there
             if b[4] < (min_score if zn == 'near' else far_score): continue
@@ -92,10 +96,11 @@ class Finder:
         kps = self.poses(img, [c[0] for c in cand])
         out = []
         for (b, zn), kp in zip(cand, kps):
-            if kp[:, 2].mean() < 0.4: continue
+            edge = loose and ct.exact and zn == 'near' and court.cut_off(b) in court.FEET_CUT
+            if kp[:, 2].mean() < (LOOSE_POSE if edge else 0.4): continue
             col, ok = colours(img, kp, b)
             i, c = self.name(col, ok, zn, t) if self.m else (-1, 0.0)
-            out.append({'box': b[:5].tolist(), 'zone': zn, 'kp': kp, 'col': col, 'ok': ok, 'id': i, 'conf': c})
+            out.append({'box': b[:5].tolist(), 'zone': zn, 'kp': kp, 'col': col, 'ok': ok, 'id': i, 'conf': c, 'loose': edge and bool(kp[:, 2].mean() < 0.4 or not ok[0])})
         return out
 
 def read_frames(path, t0, dur, fps=None, size=(1920, 1080), vf=None):

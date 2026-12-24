@@ -39,6 +39,7 @@ SEX_W = 3.0              # the man/woman split: this many times the log of the m
 LOOK_0, COLOUR_0 = 0.05, 0.05   # a far voice inside this dead zone says nothing (the look, the colour of the shirt)
 SEX_GAP = 0.5            # the man/woman voice speaks for a far pair only when its two tracks differ this much at the near end
 SEX_0 = 0.3              # ... and inside this dead zone it says nothing
+CLEAR = (0.15, 0.15, 0.6)   # the look, the colour, man/woman: how far a voice must go to name a far pair alone (far_verdict, exact court only)
 FAR_W = 1.0              # pair first: the weight of the far pairs' looks against the near pairs'
 LOOK_W = 0.1             # the weight of the look (DINO) beside the clothes' colours, when people are grouped. The look
                          # follows the side of the court more than the person: on the film of 3 December 2026 the near
@@ -109,7 +110,7 @@ def pair_first(persons, pm, far=None, groups=None):
 def main():
     Z = os.environ['HL_HOME']; M = f'{Z}/match'
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from court import zone
+    import court
     REQ = json.load(open(sys.argv[1])); ANS = json.load(open(sys.argv[2])) if len(sys.argv) > 2 and os.path.exists(sys.argv[2]) else {}
     # the players: one list for all the matches of the upload, in the order the request names them
     players, team_of = [], []
@@ -130,10 +131,10 @@ def main():
     cuts = [a for a, b in STR] + [STR[-1][1]]
     t = np.array([T[int(str(n)[:6]) - 1] for n in names])[fr]
     st = np.searchsorted(cuts, t, side='right') - 1; st[(t >= cuts[-1])] = -1
-    zn = np.array([zone(b) or '' for b in box]); h = box[:, 3] - box[:, 1]; cx = (box[:, 0] + box[:, 2]) / 2; fy = box[:, 3]
+    CT = [court.at(x) for x in t]                          # the court of the film at each sighting's time (court.py)
+    zn = np.array([c.zone(b) or '' for c, b in zip(CT, box)]); h = box[:, 3] - box[:, 1]; cx = (box[:, 0] + box[:, 2]) / 2; fy = box[:, 3]
     # not people: a weak pose, a box in the same place in many frames, two boxes on one person (as ident3.py)
-    cell = np.stack([cx // 10, fy // 10, h // 10], 1).astype(int); _, inv, cnt = np.unique(cell, axis=0, return_inverse=True, return_counts=True)
-    static = cnt[inv] > 25
+    static, many = things(box, [c.proven(b) for c, b in zip(CT, box)])
     dup = np.zeros(N, bool)
     for f in np.unique(fr):
         g = sorted(np.where(fr == f)[0], key=lambda i: -box[i, 4])
@@ -240,7 +241,8 @@ def main():
             if woman and woman.ok and a in sexn and b in sexn and abs(sexn[a] - sexn[b]) >= SEX_GAP:
                 w0, w1 = (woman.share(f'{M}/kf', names, fr, box, far_crops(x, h)) for x in (s0, s1))
                 if w0 is not None and w1 is not None: w = (w0 - w1) * np.sign(sexn[a] - sexn[b]); v.append(w)
-            named, side = far_verdict(v)
+            alone = all(floor_share([CT[i].proven(box[i]) for i in x]) for x in (s0, s1))
+            named, side = far_verdict(v, alone)
             print(f'far c{s}: tracks {a},{b} look {v[0]:+.3f} colour {v[1]:+.3f} man/woman ' + (f'{w:+.2f}' if w is not None else 'silent') + f' -> {"names" if named else "no names"}')
             if named:
                 o = (a, b) if side > 0 else (b, a)
@@ -339,7 +341,7 @@ def main():
     json.dump({'clips': [{'a': a, 'b': b, 'match': clip_match[s] + 1, 'near': [best[k] for k in near_of[s]], 'far_named': s in far_clips, 'names_sure': names_sure[s]}
                          for s, (a, b) in enumerate(STR)],
                'far_named': bool(far_clips)}, open(f'{M}/clips.json', 'w'), indent=1)
-    ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, cnt, inv, h, STR, clip_match, near_of, best, far_clips, team_of, NP)
+    ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP)
     chosen = {}
     for k in range(K):
         if FT.get(str(k)): chosen[str(best[k])] = FT[str(k)][:1]
@@ -394,7 +396,7 @@ def edits(a, b):
     return row[-1]
 
 
-def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, cnt, inv, h, STR, clip_match, near_of, best, far_clips, team_of, NP):
+def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP):
     """ident-m<m>.json, -colours.json and -model.pkl for track.py, as ident3.py wrote them. "far_clips": the spans of the
     clips whose far players have names (track.py names a far player only there, from the labelled far sightings)."""
     far_named = bool(far_clips)
@@ -410,11 +412,7 @@ def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid,
         MODELS[zz] = (sc, clf)
         sel = np.where(person & (zn == zz))[0]; Q = np.full((len(sel), NP), 1e-3); Q[:, clf.classes_] = clf.predict_proba(sc.transform(feats(sel))); P[sel] = Q
         srt = np.sort(Q, 1); margin[sel] = np.log(srt[:, -1] + 1e-6) - np.log(srt[:, -2] + 1e-6)
-    static_boxes = []
-    for i in np.argsort(-cnt[inv]):
-        if not static[i]: break
-        if not any(min(box[i][2], sb[2]) - max(box[i][0], sb[0]) > 0.5 * (box[i][2] - box[i][0]) and min(box[i][3], sb[3]) - max(box[i][1], sb[1]) > 0.5 * h[i] for sb in static_boxes):
-            static_boxes.append([float(v) for v in box[i][:4]])
+    static_boxes = still_boxes(box, static, many)
     cn = []
     for k in range(NP):
         row = []
@@ -448,13 +446,41 @@ def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid,
         print('wrote', pre, 'pairs', pairs, 'clips', S0)
 
 
-def far_verdict(v):
+def things(box, proven, most=25):
+    """-> (which sightings are no person, how many pictures have a box at the place of each). No person: a box at the same place in more than `most` pictures. But on the exact court's floor nothing but people stands
+    (proven: `At.proven` of each box): a player who waits for eight seconds is no thing, and someone who waits behind the glass still is one. Pure."""
+    box = np.asarray(box, float); cell = np.stack([(box[:, 0] + box[:, 2]) / 2 // 10, box[:, 3] // 10, (box[:, 3] - box[:, 1]) // 10], 1).astype(int)
+    _, inv, cnt = np.unique(cell, axis=0, return_inverse=True, return_counts=True)
+    many = cnt[inv.ravel()]
+    return (many > most) & ~np.array(proven, bool), many
+
+
+def still_boxes(box, static, many):
+    """One box for each thing that `things` found, the most seen first: boxes that overlap by half in width and height are one thing. Pure."""
+    out = []
+    for i in np.argsort(-np.asarray(many)):
+        if not static[i]: continue      # not "break": on the exact court a player who waits can have the most pictures of all
+        b = box[i]
+        if not any(min(b[2], q[2]) - max(b[0], q[0]) > 0.5 * (b[2] - b[0]) and min(b[3], q[3]) - max(b[1], q[1]) > 0.5 * (b[3] - b[1]) for q in out): out.append([float(v) for v in b[:4]])
+    return out
+
+
+def floor_share(on, least=0.5):
+    """Whether one far person of a clip stands on the exact court: `At.proven` of each of their sightings. A sighting at a time without a camera (None)
+    proves nothing, so the whole clip is not proven then. Pure."""
+    return bool(on) and None not in on and sum(on) >= least * len(on)
+
+
+def far_verdict(v, alone=False):
     """One clip's far names from its voices, as (named, side): side > 0 keeps the split's order, < 0 swaps it. v holds the
     look and the colour, and the man/woman voice when it speaks. A voice inside its dead zone says nothing; the clip gets
-    names only when two voices or more speak and every one that speaks says the same. Pure."""
+    names only when two voices or more speak and every one that speaks says the same.
+    alone (both people of the clip are proven on the exact court's floor, `floor_share`): one voice is enough when it speaks clearly
+    (CLEAR) and the others say nothing. A voice that disagrees still takes the names away. Pure."""
     zones = [LOOK_0, COLOUR_0, SEX_0][:len(v)]
     said = [np.sign(x) for x, z in zip(v, zones) if abs(x) > z]
-    if len(said) < 2 or len(set(said)) != 1: return False, 0
+    clear = alone and len(said) == 1 and any(abs(x) > c for x, c in zip(v, CLEAR))
+    if len(set(said)) != 1 or not (len(said) >= 2 or clear): return False, 0
     return True, int(said[0])
 
 

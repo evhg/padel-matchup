@@ -306,9 +306,9 @@ ok('few_lines' in stop and 'no court lines' in stop, f'no court at all stops the
 class _Stop(Exception): pass
 
 
-def make_run(req, chosen=False, answer=_PASS, stuck=False):
-    """answer: what the wait gives (an exception is raised). stuck: cancel fails too."""
-    seen = {'spawn': [], 'timeout': None, 'cancel': 0}
+def make_run(req, chosen=False, answer=_PASS, stuck=False, go=False):
+    """answer: what the wait gives (an exception is raised). stuck: cancel fails too. go: the run goes on after the court, to the step that finds the players."""
+    seen = {'spawn': [], 'timeout': None, 'cancel': 0, 'order': []}
     with tempfile.TemporaryDirectory() as td:
         film = os.path.join(td, 'film.mov'); open(film, 'w').close(); os.makedirs(os.path.join(td, 'work', 'match'))
         open(os.path.join(td, 'work', 'clean4k.mp4'), 'w').close(); json.dump({'stretches': [[0, 5]]}, open(os.path.join(td, 'work', 'match', 'stretches.json'), 'w'))
@@ -324,8 +324,11 @@ def make_run(req, chosen=False, answer=_PASS, stuck=False):
         def court_of(req, M, exact=None):
             try: seen['exact'] = exact and exact()
             except Exception as e: seen['exact'] = e
-            raise _Stop()
-        new = {'court_exact': types.SimpleNamespace(spawn=spawn), 'court_of': court_of, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
+            seen['order'].append('court')
+            if not go: raise _Stop()
+            json.dump({'accuracy': 'exact'}, open(f'{M}/court.json', 'w'))
+        def find(W, req, ans): seen['order'].append('players, court ' + json.load(open(f'{W}/match/court.json'))['accuracy']); raise _Stop()
+        new = {'players': types.SimpleNamespace(remote=find), 'court_exact': types.SimpleNamespace(spawn=spawn), 'court_of': court_of, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
                'paths': lambda req: {'W': os.path.join(td, 'work'), 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': td, 'up': None}}
         keep = {k: getattr(fastreel, k, None) for k in new}
         for k, v in new.items(): setattr(fastreel, k, v)
@@ -342,6 +345,7 @@ for stuck in (False, True):
     m = make_run({'whole': True}, answer=TimeoutError('no answer'), stuck=stuck)
     ok(m['cancel'] == 1 and isinstance(m['exact'], TimeoutError), f'no answer in time: the call is cancelled, and court_of gets the reason: {m}')
 ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
+ok(make_run({'whole': True}, go=True)['order'] == ['court', 'players, court exact'], 'the court file is there before the step that finds the players: who.py and track.py read it')
 
 # court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
 def exact_run(frames, why):
