@@ -252,6 +252,10 @@ if not only or only in 'links':
     # a flight that comes before the first contact and does not join on: it may not be dropped in silence
     a, _ = fly((4., 4., 1.5), (.5, 8., 2.5), 24, f60); b, _ = fly((5.5, 9.5, 2.4), (-1., -3., -1.), 24, f60, [(.2, lambda P, V: (5., 12., 4.))]); con, *_ = tell(LOW, np.concatenate([a, b]), f60); c = near(con, (24 + 12) * f60, .05); check(c is not None and not given(c) and 'no contact was found' in c['link_why'], f"links: two flights before the first contact, nothing found between them: not given, with the reason ({c and (c['link_p'], c.get('link_why'))})")
 
+if not only or only in 'late cut':
+    # the cut near the end of the places: none of the cuts that are tried is near enough in time
+    k = np.r_[np.arange(10), 22, 23]; tr, _ = fly((4.2, 9., 1.6), (.8, -5., 2.2), 24, f60); uv = np.array([LOW.project(tuple(p)) for p in tr])[k]; D = np.array([LOW.f * B.BALL_D / LOW.to_cam(tuple(p))[2] for p in tr])[k] + B.EDGE; c = B.contact(LOW, k * f60, uv, D, 10, f60); check(c['cut'] == 10, 'late cut: two places after a gap of .2 s: a contact between them does not stop the program')
+
 # (next case)
 
 # ---------------------------------------------------------------- 6. the program itself, on a small film

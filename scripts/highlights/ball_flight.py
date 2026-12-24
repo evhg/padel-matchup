@@ -285,7 +285,7 @@ def contact(cam, t, uv, D, cut, dt, layout=LAYOUT, players=None, bonus=None, pad
     bonus: a surface that the picture already spoke for (it counts as much as the geometry).
     -> dict(kinds, name, t, err_t, P, cov, V1, V2, off, cut, A, B, pair)."""
     t, uv, D = (np.asarray(a, float) for a in (t, uv, D)); n = len(t); a, b = max(0, np.searchsorted(t, t[cut] - F_MAX)), min(n, np.searchsorted(t, t[cut - 1] + F_MAX)); S = Flights(cam, t[a:b], uv[a:b], D[a:b], dt); c = cut - a; m = b - a
-    J = np.array([j for j in range(max(4, c - 10), min(m - 4, c + 10) + 1) if abs(t[a + j] - t[cut]) < .12 or j == c]) if m >= 8 else np.array([], int)
+    J = np.array([j for j in range(max(4, c - 10), min(m - 4, c + 10) + 1) if abs(t[a + j] - t[cut]) < .12 or j == c], int) if m >= 8 else np.array([], int)
     if c not in J: J = np.append(J, c)
     chi = S.solve(np.zeros(len(J), int), J) + S.solve(J, np.full(len(J), m)); keep = [int(j) for j in J[chi - chi.min() < 14] if min(j, m - j) >= 3]; keep = keep or [c]; rows = []
     for j in sorted(keep, key=lambda j: chi[list(J).index(j)])[:9]:
