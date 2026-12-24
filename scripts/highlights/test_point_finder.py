@@ -359,14 +359,14 @@ class Eyes:
         if do == 'hang': time.sleep(30)
         r = [[[k + 1 / 3, c.p[4], c.size[0] + len(imgs), self.k + int(i.sum()) % 97, .9]] * (k % 3) for k, i, c in zip(n, imgs, cams)]; return r[1:] if do == 'short' else r
 """
-exec(FAKE); real = pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team; made = []; full = [0]; shown = []; closed = []
+exec(FAKE); real = pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team; made = []; full = [0]; shown = []; closed = []; reads = []
 class Seen(pf.Team):
     def __init__(self, *a): super().__init__(*a); made.append(self)
 pf.probe, pf.Bodies, pf.Team = lambda film: dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), Eyes, Seen
 pf.WORKER = pf.WORKER.replace('point_finder.work()', FAKE + 'Eyes.said = True; point_finder.Bodies = Eyes; point_finder.work()')
 def film(n, show=lambda t: room):
     def pictures(*a):
-        shown.clear()
+        shown.clear(); reads.append(a[2])
         try:
             for t in range(n):
                 i = show(t).copy(); i[0, 0, 0] = t; shown.append(t); full[0] = max(full[0], made[-1].given - made[-1].done if made else 0); yield float(t), i
@@ -397,6 +397,7 @@ with tempfile.TemporaryDirectory() as d:
     with contextlib.redirect_stderr(io.StringIO()):
         for k in (1, 3): made.clear(); pf.main(['x', j('court.json'), j(f'o{k}'), '--detector', det, '--procs', str(k), '--threads', '2', '--looked', j(f'l{k}')]); check([len(t.p) for t in made] == ([3] if k == 3 else []), f'--procs {k}: {k} processes'); outs[k] = pf.load(j(f'o{k}')), pf.load(j(f'l{k}'))
         check(all({k: v for k, v in outs[1][i].items() if k not in no} == {k: v for k, v in outs[3][i].items() if k not in no} and list(outs[1][i]) == list(outs[3][i]) for i, no in ((0, ('run_s', 'peak_gb')), (1, ('seconds',)))), 'both files are the same but for times and memory')
+        for o, want in (([], 2), (['--read-threads', '5'], 5)): made.clear(); pf.main(['x', j('court.json'), j('o5'), '--detector', det, '--procs', '2', '--threads', '2', *o, '--looked', j(f'l5{want}')]); check(reads[-1] == want and pf.load(j(f'l5{want}'))['pictures'] == outs[1][1]['pictures'] and len(made[0].p) == 2, f'the read has its own number of threads, or that of the detector: {reads[-1]}')
         check(set(outs[1][0]['peak_gb']) == {'python', 'ffmpeg'} and outs[3][0]['peak_gb']['bodies'] > .1, f"the file says the memory of the processes: {outs[3][0]['peak_gb']}")
         err = os.dup(2); os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
         try: pf.main(['x', j('court.json'), j('o'), '--detector', json.dumps(dict(note=note, do={4: 'die'})), '--procs', '3', '--looked', j('l')]); q = ''

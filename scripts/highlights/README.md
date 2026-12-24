@@ -704,8 +704,8 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
-~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 274 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 276 checks (made-up pictures and sounds; no film, no detector)
 python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
@@ -732,7 +732,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
-- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), and `CLEAN_WIDTH=2880` keeps full 4K
+- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.

@@ -558,13 +558,14 @@ def chance(c, E):
 
 # ---------------------------------------------------------------- the whole tool
 
-def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None, procs=1):
+def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None, procs=1, read_threads=None):
     """One read of the film -> what every picture shows: {size, focal, pictures: [[film time, boxes or None]], turned: [[film time, yaw, pitch, roll]]}. t0: the film time of the
     first picture of `film`, for a copy that begins later. Two small pictures are in memory at a time.
     Where the court file has no camera (the phone moved), the picture is held against the last good one (`still_things`): when the same scene is there, a little turned, its
     bodies are read with the nearest camera, turned as much. That is not good enough for a line call, but places to about a metre are all that this tool needs. A picture that
     does not show that scene, or that fits it alone (`not_alone`), has no bodies: None, a true gap.
-    procs: how many processes find bodies (`Team`). There is one read of the film, the pairs of pictures are the same, and so are the answers."""
+    procs: how many processes find bodies (`Team`). There is one read of the film, the pairs of pictures are the same, and so are the answers.
+    read_threads: of ffmpeg, when it is not `threads`. With several processes the read is what takes the time."""
     import cv2; cv2.setNumThreads(1)
     info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); team = Team(procs, court, size, model, threads) if procs > 1 else None; eyes = None if team else Bodies(model, floor, threads)
     f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, pair, turned, early = [], [], [], []; clock = dict(read=0.0, bodies=0.0); good = [None, -1e9]      # good: a picture that has a camera, and its time
@@ -582,7 +583,7 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
         cam = floor.cam(good[1]) if good[0] is not None else None; still = still_things(good[0], grey, size[0]) if cam else []; r = floor.turn(cam, still) if len(still) >= sum(GRID) else None
         if r is None: return None
         n = floor.nearest(t); by = floor.cam(good[1]).p[4:7] + r[0] - floor.cam(n).p[4:7]; return [round(float(v), 5) for v in by]
-    show = pictures(film, info, threads, wrap, None if a is None else a - t0, None if b is None else b - t0)
+    show = pictures(film, info, read_threads or threads, wrap, None if a is None else a - t0, None if b is None else b - t0)
     try:
         z = time.time()
         for t, img in show:
@@ -706,7 +707,7 @@ def save(doc, path, **how):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('film'); p.add_argument('court'); p.add_argument('out'); p.add_argument('--detector', default=os.path.join(os.environ.get('HL_HOME') or '.', 'models', 'yolox_s.onnx'))
-    p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=int, default=2, help='of ffmpeg, and of each process that finds bodies'); p.add_argument('--procs', type=int, default=1, help='processes that find bodies at once; the answer is the same')
+    p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=int, default=2, help='of ffmpeg, and of each process that finds bodies'); p.add_argument('--procs', type=int, default=1, help='processes that find bodies at once; the answer is the same'); p.add_argument('--read-threads', dest='read', type=int, help='of ffmpeg, when it is not --threads')
     p.add_argument('--t0', type=float, default=0.0, help='film time of the first picture of a copy that begins later')
     p.add_argument('--sound', help='the film to take the sound from, when `film` is a copy without it'); p.add_argument('--looked', help='keep what the pictures show in this file, or use it when it is there: then the film is not read')
     p.add_argument('--wrap', default='', help='a command to put before every ffmpeg that reads the film (a lock)'); p.add_argument('--from', dest='a', type=float); p.add_argument('--to', dest='b', type=float)
@@ -716,7 +717,7 @@ def main(argv=None):
     say = lambda *a: print(*a, file=sys.stderr, flush=True); T = {}; c = time.time()
     if z.looked and os.path.exists(z.looked): looked = load(z.looked)
     else:
-        try: looked = watch(z.film, court, z.detector, z.threads, z.wrap.split(), z.t0, z.a, z.b, say, **(dict(procs=z.procs) if z.procs > 1 else {}))
+        try: looked = watch(z.film, court, z.detector, z.threads, z.wrap.split(), z.t0, z.a, z.b, say, **(dict(procs=z.procs) if z.procs > 1 else {}), **(dict(read_threads=z.read) if z.read else {}))
         except Lost as e: raise SystemExit(str(e))
         T.update(looked['seconds']); crew = looked.pop('peak_gb', None)
         if z.looked: save(looked, z.looked)
