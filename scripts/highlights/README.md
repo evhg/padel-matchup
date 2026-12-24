@@ -57,6 +57,10 @@ sound of an audience.
 before each point. `balldbg.py` and `ballstrip.py` draw what
 the ball finder saw.
 
+`join_parts.py` puts the drawn parts of a reel in one file. The sound of each part starts with its own picture. (A plain copy put
+the sound 0.03 s later with each part: 0.26 s late at the eighth clip of the reel of 25 December 2026.) A part with no sound gets silence as long as
+the part, and a sound that starts later than its picture keeps that distance.
+
 Two small recorders on the fence of the court (one in each half) give clean sound. `tx_first.py` lines the two
 recordings up and measures their levels; `tx_tdoa.py` says for each sharp sound which recorder heard it first;
 `tx_listen.py` writes down the speech; `tx_compare.py` and `tx_score.py` compare ways to do that;
@@ -696,8 +700,8 @@ with no labels. Make new counts before a rule trusts these numbers on another fi
 The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` also looks at the picture. No person gives it anything.
 It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
 
-**It is not in the reel job yet.** It was taught on three films (IMG_7826, IMG_7788 and IMG_7679). The clean test is a film, or a part of one, that nobody used while the method was made.
-`point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
+**It is in the reel job behind a switch, and the switch is off.** `"plan": "points"` in the start request turns it on (below). It was taught on three films (IMG_7826, IMG_7788 and IMG_7679).
+The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
@@ -708,6 +712,26 @@ python3 -I test_point_finder_rules.py                   # ok 40 checks (standard
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
 A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
+
+**In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
+
+- The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
+  200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late on the films it knows,
+  so the clip ends about 3.5 s after the ball is dead. Do not add seconds to it.
+- A clip that cannot be right is left out, and the good ones stay: a time that is not a number, times in the wrong order, a rally outside the film, a clip longer than 200 s,
+  or a rally at the same time as a better one. A clip that only hangs over the start or the end of the film is cut there. `"bad_clips"` in `match/film-plan.json` and in the
+  job's clock says which and why.
+- `match/plan-points.json` gives `fast_points.py` the serve and the dead ball of each clip. No check of the sound or of the picture drops such a clip. `points_file` writes it,
+  takes it away, and commits it to the volume at once. It does so again when a work folder has its clips already: the file is there only when the switch is on now
+  **and** the clips are the finder's.
+- A planned clip never shows "Point 6": the job knows the number of the clip in the reel, not the number of the point in the match.
+- Its title is "Long rally" from 20 s on, and the rule of `rally_rank.py` checks that. It never says a number of seconds, because the found end can be 5 s late
+  on a film that the finder does not know, also when it is 0.79 sure of it. A shorter rally has no title.
+- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
+  machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
+  there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
+- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K
+  pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
 The labels of the ends are the moment when the ball is dead.

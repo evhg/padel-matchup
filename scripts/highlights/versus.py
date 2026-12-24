@@ -172,7 +172,7 @@ GO_AT = (W // 2, 205) if not TALL else (VS_AT[0], VS_AT[1] + 22)      # wide: ab
 T_A = fit_words(title_a.upper(), 104, MAXW, WHITE, INK); T_B = fit_words(title_b.upper(), 104, MAXW, WHITE, INK)
 _score_text = 'MATCH HIGHLIGHTS' if os.environ.get('NO_SCORE_SPOILER') == '1' else MT['score'].replace('   ', '  ·  ')
 _sc_size = 84 if not TALL else (54 if len(_score_text) > 10 else 66)
-SC = plate(_score_text, INK, LIME, _sc_size, pad=42, skew=24)
+SC = plate(_score_text, INK, LIME, _sc_size, pad=42, skew=24) if _score_text.strip() else None      # no score yet: no empty plate, and no sound for it
 META = words('  ·  '.join(x for x in (MT.get('venue'), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
 NAME = {k: plate(names[k].upper(), LIME if team[k] == 0 else BLUE, INK if team[k] == 0 else WHITE, 62) for k in range(4)}
 # A match where nobody said who is who has the team's name for each player: the title says it once, so no plate under the portrait.
@@ -213,8 +213,8 @@ def frame(t):
         put(c, v, VS_AT[0] - dw(v) / 2 + shake[0], VS_AT[1] - dh(v) / 2 + shake[1])
     k = e_out((t - T_SCORE) / 0.3)
     if k > 0:
-        s2 = SC.crop((0, 0, max(2, int(SC.width * k)), SC.height)); put(c, s2, W / 2 - dw(SC) / 2, SCORE_Y - dh(SC) / 2)
-        m = META.copy(); m.putalpha(m.split()[3].point(lambda v: int(v * e_out((t - T_SCORE - 0.25) / 0.3)))); put(c, m, W / 2 - dw(META) / 2, SCORE_Y + dh(SC) / 2 + 10)
+        if SC: s2 = SC.crop((0, 0, max(2, int(SC.width * k)), SC.height)); put(c, s2, W / 2 - dw(SC) / 2, SCORE_Y - dh(SC) / 2)
+        m = META.copy(); m.putalpha(m.split()[3].point(lambda v: int(v * e_out((t - T_SCORE - 0.25) / 0.3)))); put(c, m, W / 2 - dw(META) / 2, SCORE_Y + (dh(SC) / 2 + 10 if SC else -dh(META) / 2))
     if t >= T_GO:
         k = min(1.0, (t - T_GO) / 0.14); s = 2.6 - 1.6 * k
         g = GO.resize((int(GO.width * s), int(GO.height * s)), Image.BILINEAR); put(c, g, GO_AT[0] - dw(g) / 2 + shake[0], GO_AT[1] - dh(g) / 2 + shake[1])
@@ -260,7 +260,7 @@ def kick():
 add(whoosh(), 0.12, 0.8); add(whoosh(), 2.52, 0.8)
 for k in A + B: add(thump(), T_IN[k] + 0.22, 0.9)
 add(riser(), T_VS - 0.45, 0.8); add(boom(), T_VS, 1.0)
-add(whoosh(0.3), T_SCORE - 0.05, 0.5); add(thump(0.25, 220, 90), T_SCORE + 0.28, 0.5)
+if SC: add(whoosh(0.3), T_SCORE - 0.05, 0.5); add(thump(0.25, 220, 90), T_SCORE + 0.28, 0.5)
 add(boom(0.9), T_GO, 0.7); add(chord(), T_GO, 0.6)
 for b in np.arange(0.30, T_GO - 0.1, 60 / 140):                      # a quiet pulse under it all, 140 beats a minute
     if abs(b - T_VS) > 0.25: add(kick(), b, 0.28)
