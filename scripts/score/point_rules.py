@@ -945,6 +945,15 @@ def _apply_exited_court(dist, allow_out_of_court, exit_via, miss_risk, miss_know
     return nxt
 
 
+def _stays_though_played(net_touched, c, kind):
+    """The chance that a serve that touched the net did not cross it, although the receiver seems to have played it before
+    it bounced (`c`). A ball that stayed can only show such a contact when the contact is wrong; one contact is never
+    better than 1 - ONE_CONTACT_DOUBT. So a ball low on the net is a fault, and one at the tape is a let."""
+    stays = net_touched if isinstance(net_touched, float) else 0.0
+    real = min(_kind_p(c, kind), 1.0 - ONE_CONTACT_DOUBT)
+    return stays * (1.0 - real) / (stays * (1.0 - real) + (1.0 - stays) * max(real, 1e-9))
+
+
 def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dict, expected_srv_team,
                       is_first_racket, prev_hit_t, prev_any_t, seen_prior_in_court_bounce, allow_out_of_court,
                       unseen_lambda, evidence, missing):
@@ -1135,8 +1144,10 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
                 elif phase == 'serve' and bounces == 0 and tm == other_team(hitter):
                     if net_touched:
                         # Rule 9.1b: net serve hitting/played by receiver before bounce -> let
+                        p_stays = _stays_though_played(net_touched, c, 'racket')
                         mr_sv, mk_sv = _stretch_miss_risk(c, ('floor', 'fence'), mr_dict, missing)
-                        _add_with_miss(nxt, ('let', snum, u_flag), wt, mr_sv, mk_sv)
+                        _add_with_miss(nxt, ('let', snum, u_flag), wt * (1.0 - p_stays), mr_sv, mk_sv)
+                        _serve_fault_transition(nxt, wt * p_stays, hitter, snum, u_flag, mr_sv, mk_sv)
                     else:
                         # Rule 8.5: receiver volleyed a clean serve before bounce -> server wins
                         mr_sv, mk_sv = _stretch_miss_risk(c, ('floor', 'net'), mr_dict, missing)
@@ -1209,8 +1220,10 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
                 if phase == 'serve':
                     if bounces == 0 and net_touched:
                         # 2026 FIP Rule 9.1b: net serve hitting ANY player before bounce -> "net" (replay)
+                        p_stays = _stays_though_played(net_touched, c, 'body') if tm != hitter else 0.0
                         mr_b, mk_b = _stretch_miss_risk(c, ('floor',), mr_dict, missing)
-                        _add_with_miss(nxt, ('let', snum, u_flag or (not who_known)), wt, mr_b, mk_b)
+                        _add_with_miss(nxt, ('let', snum, u_flag or (not who_known)), wt * (1.0 - p_stays), mr_b, mk_b)
+                        _serve_fault_transition(nxt, wt * p_stays, hitter, snum, u_flag or (not who_known), mr_b, mk_b)
                     elif bounces == 0 and tm == hitter:
                         # B1 Case 1a (2026 FIP Rule 7.1d): serve hits server or partner -> service fault!
                         mr_b, mk_b = _stretch_miss_risk(c, ('racket', 'net'), mr_dict, missing)
@@ -1227,8 +1240,8 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
                         _add_with_miss(nxt, ('ended', other_team(tm), 'body', u_flag or (not who_known)), wt, tot_r, mk_b)
                 else:
                     # Rally body touch (Rule 13/14a): player's team loses
-                    vuln = ('glass', 'fence') if bounces == 0 else ()
-                    mr_b, mk_b = _stretch_miss_risk(c, vuln, mr_dict, missing) if vuln else (0.0, mr_dict is not None)
+                    vuln = ('glass', 'fence') if bounces == 0 else ('floor', 'racket')
+                    mr_b, mk_b = _stretch_miss_risk(c, vuln, mr_dict, missing)
                     tot_r = 1.0 - (1.0 - b1_risk) * (1.0 - mr_b)
                     _add_with_miss(nxt, ('ended', other_team(tm), 'body', u_flag or (not who_known)), wt, tot_r, mk_b)
         return nxt
@@ -1283,6 +1296,16 @@ def _step_single_kind(dist, kind, c, idx, point, ends, players, team_end, mr_dic
                     _add(nxt, ('unknown',), w)
             missing.append(f'floor bounce position (x, y) missing or invalid at contact {idx}')
             return nxt
+
+        back = c.get('_side_open') or 0.0                    # `_side_from_later_bounces`: a ball that may have spun back
+        if back > 0.0:
+            kept = {}
+            for st, w in dist.items():
+                share = back if st[0] == 'live' and st[3] == 0 and st[4] is not False else 0.0      # only after a net contact
+                _add(nxt, ('unknown',), w * share)
+                _add(kept, st, w * (1.0 - share))
+            dist = kept
+            missing.append(f'the bounce at contact {idx} after the net is on one side and a later bounce is on the other (it may have spun back, rules 14.1e and 14.1g)')
 
         std_missing = (sx is None or sy is None or 'sx' in bad_pos or 'sy' in bad_pos)
         if std_missing:
@@ -1894,15 +1917,18 @@ def _hitter(c, g):
 
 
 def _side_from_later_bounces(contacts, g):
-    """A ball that touched the net and bounced close to it: the later bounces say on which side it fell, because
-    it cannot cross the net again without a hit. Sets `_near_p` on the first bounce after a net contact.
+    """A ball that touched the net and bounced close to it: the later bounces say more clearly on which side it fell.
+    Sets `_near_p` on the first bounce after a net contact.
 
     The one bounce that is clearest about the side counts, not the product of all: their errors come from the
-    same camera. It counts as far as no hit is hidden before it (`link_p`, else the miss rate of a racket).
+    same camera. It counts as far as the net contact is real and no hit is hidden before it (`link_p`, else the miss
+    rate of a racket). When the first bounce itself leans to the other side than a later one, they prove nothing about it:
+    a ball that clips the net may bounce once and spin back over it (rules 14.1e, 14.1g). Then nothing is rewritten, and
+    `_side_open` is the chance that no hit lies between the two: that part of a ball that touched the net stays open.
     """
     for i in range(1, len(contacts)):
         c = contacts[i]
-        if c.get('kind') != 'floor' or contacts[i - 1].get('kind') != 'net':
+        if c.get('kind') != 'floor' or _kind_p(contacts[i - 1], 'net') <= 0.0:
             continue
         def near(q):
             _, y, _, _, sy, _, bad = _pos_std(q)
@@ -1910,7 +1936,7 @@ def _side_from_later_bounces(contacts, g):
         own = near(c)
         if own is None or c.get('_t') is None:
             continue
-        best, held, prev = own, 1.0, c
+        net, best, held, prev, back = _kind_p(contacts[i - 1], 'net'), own, 1.0, c, 0.0
         for q in contacts[i + 1:]:
             if q.get('kind') != 'floor' or q['_t'] is None or q['_t'] - prev['_t'] > NET_DROP_S:
                 break
@@ -1919,11 +1945,15 @@ def _side_from_later_bounces(contacts, g):
             if not known or p is None:
                 break
             held *= (1.0 - risk) * _kind_p(q, 'floor')
-            cand = held * p + (1.0 - held) * own
+            if (p - 0.5) * (own - 0.5) < 0.0:
+                back = max(back, held)
+            cand = held * net * p + (1.0 - held * net) * own
             if abs(cand - 0.5) > abs(best - 0.5):
                 best = cand
             prev = q
-        if best != own:
+        if back > 0.0:
+            c['_side_open'] = back
+        elif best != own:
             c['_near_p'] = best
 
 
