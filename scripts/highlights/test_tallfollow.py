@@ -872,8 +872,458 @@ srv_c4f = rq.check_server_framing(
 check(srv_c4f['ok'] and 360.0 <= vx_c4f[0] <= 640.0 and 360.0 <= vx_c4f[36] <= 640.0,
       f'AH128 c4 untracked far serve must frame far baseline [640,1280] (VX in [360,640]): vx0={vx_c4f[0]:.1f} vxs={vx_c4f[36]:.1f} srv={srv_c4f}')
 
+# ---------------------------------------------------------------------------------------------------------------------
+# 21. The window of play: near_hits (who hits), play_window (the path and the width), plan_play (one clip).
+#     Players: 0 and 1 are near, 7 is far. A flight is `{'pts': [[frame, x, y], ...]}`.
+
+
+def flight(f0, x0, y0, f1, x1, y1):
+    return {'pts': [[f, x0 + (x1 - x0) * (f - f0) / (f1 - f0), y0 + (y1 - y0) * (f - f0) / (f1 - f0)] for f in range(f0, f1 + 1)]}
+
+
+def still(n_f, **boxes):
+    return [{int(k[1:]): list(v) for k, v in boxes.items()} for _ in range(n_f)]
+
+
+def inside(plan, q, lo_x, hi_x, slack=2.0):
+    return plan[0][q] <= lo_x + slack and plan[0][q] + plan[1][q] >= hi_x - slack
+
+
+def limits_ok(plan, fps=30.0, view=920.0):
+    """The hard limits of every plan: both edges, the width, the picture."""
+    x0, x1, wd = plan[0], plan[0] + plan[1], plan[1]
+    e = 1e-3
+    return (all(np.abs(np.diff(x)).max() * fps <= tf.PLAY_SPEED + e and np.abs(np.diff(x, 2)).max() * fps ** 2 <= tf.PLAY_ACC + 1.0 for x in (x0, x1))
+            and np.abs(np.diff(wd)).max() * fps <= tf.PLAY_ZOOM + e and np.abs(np.diff(wd, 2)).max() * fps ** 2 <= tf.PLAY_ZOOM_ACC + 1.0
+            and x0.min() >= -e and x1.max() <= tf.W + e and wd.min() >= view - e and wd.max() <= tf.PLAY_WIDE + e)
+
+
+LEFT, RIGHT, FAR7 = (100.0, 500.0, 300.0, 1000.0), (1500.0, 500.0, 1700.0, 1000.0), (900.0, 250.0, 950.0, 380.0)
+two = still(150, p0=LEFT, p1=RIGHT, p7=FAR7)
+
+# a hard turn inside a flight is found once; a bow (a lob) and a slow ball are no turn
+turn = [[f, 100.0 + 20.0 * f, 500.0] for f in range(10)] + [[f, 280.0 - 20.0 * (f - 9), 500.0] for f in range(10, 20)]
+check(len(tf.flight_turns(turn)) == 1 and abs(tf.flight_turns(turn)[0] - 9) <= 1, tf.flight_turns(turn))
+check(tf.flight_turns([[f, 100.0 + 20.0 * f, 300.0 + 0.5 * (f - 10) ** 2] for f in range(20)]) == [], 'a bow is no turn')
+check(tf.flight_turns([[f, 100.0 + (f if f < 10 else 18 - f), 500.0] for f in range(20)]) == [], 'a slow ball is no turn')
+t2 = tf.flight_turns(turn + [[f + 20, 80.0 + 20.0 * f, 500.0] for f in range(10)])
+check(len(t2) == 2 and abs(t2[0] - 9) <= 1 and abs(t2[1] - 19) <= 1, t2)
+check(tf.flight_turns([]) == [] and tf.flight_turns([[3, p[1], p[2]] for p in turn]) == [], 'no points, or no time between them')
+
+# the ball starts at the left player: one hit, of that player, at that frame, with the ball's place
+h = tf.near_hits([flight(60, 250, 700, 80, 900, 300)], two, far=(7,))
+check([(q['f'], q['pid'], q['ball'], q['w']) for q in h] == [(60, 0, 250.0, tf.W_HIT)] and (h[0]['lo'], h[0]['hi']) == (100.0, 300.0), h)
+# it ends at the right player: a hit too; the far player is never one, whatever flies there
+h = tf.near_hits([flight(60, 920, 300, 80, 1600, 700)], two, far=(7,))
+check([(q['f'], q['pid']) for q in h] == [(80, 1)], h)
+check([q['pid'] for q in tf.near_hits([flight(60, 920, 300, 80, 1600, 700)], two)] == [7, 1], 'without the far list the far player counts')
+# the turn inside a flight is a hit
+tn = {'pts': [[60 + f, x - 100.0, y] for f, x, y in turn]}
+check(any(abs(q['f'] - 69) <= 1 and q['pid'] == 0 for q in tf.near_hits([tn], still(150, p0=(120.0, 400.0, 220.0, 1000.0), p1=RIGHT), far=(7,))), 'a turn next to a player is a hit')
+# too far to the side, over the head, under the feet, or too short a flight: no hit
+check(tf.near_hits([flight(60, 200 + 200 * tf.HIT_REACH + 5, 700, 80, 900, 300)], two, far=(7,)) == [], 'out of reach')
+check(len(tf.near_hits([flight(60, 200 + 200 * tf.HIT_REACH - 5, 700, 80, 900, 300)], two, far=(7,))) == 1, 'just in reach')
+check(tf.near_hits([flight(60, 200, 410, 80, 900, 300)], two, far=(7,)) == [], 'over the head')
+check(len(tf.near_hits([flight(60, 200, 430, 80, 900, 300)], two, far=(7,))) == 1, 'at the racket over the head')
+check(tf.near_hits([flight(60, 200, 1010, 80, 900, 300)], two, far=(7,)) == [], 'under the feet')
+check(tf.near_hits([flight(60, 250, 700, 62, 300, 650)], two, far=(7,)) == [], 'three points are no flight')
+# two players in reach: the nearer one hits
+close = still(150, p0=(400.0, 500.0, 600.0, 1000.0), p1=(560.0, 500.0, 760.0, 1000.0))
+check([q['pid'] for q in tf.near_hits([flight(60, 640, 700, 80, 1300, 300)], close)] == [1], 'the nearest player')
+# the clock of the ball file: another start and another rate than the clip
+h = tf.near_hits([flight(100, 250, 700, 140, 900, 300)], two, far=(7,), t0=10.0, bt0=9.0, fps=30.0, bfps=60.0)
+check([q['f'] for q in h] == [20], h)
+# two signs of one player within HIT_SAME_S are one hit; later, or of the other player, they are two
+sh = [flight(50, 900, 300, 60, 250, 700), flight(66, 260, 700, 80, 900, 300)]
+check([q['f'] for q in tf.near_hits(sh, two, far=(7,))] == [60], tf.near_hits(sh, two, far=(7,)))
+check([q['f'] for q in tf.near_hits([sh[0], flight(75, 260, 700, 90, 900, 300)], two, far=(7,))] == [60, 75], 'later: a second hit')
+check([(q['f'], q['pid']) for q in tf.near_hits([sh[0], flight(63, 1600, 700, 80, 900, 300)], two, far=(7,))] == [(60, 0), (63, 1)], 'two players')
+# after `last` nothing counts, before the first frame neither; the first frame itself does (a serve before the job's time)
+check(tf.near_hits(sh, two, far=(7,), last=59) == [] and [q['f'] for q in tf.near_hits(sh, two, far=(7,), last=60)] == [60], 'last')
+check([q['f'] for q in tf.near_hits([flight(0, 250, 700, 20, 900, 300)], two, far=(7,))] == [0], 'the first frame counts')
+check(tf.near_hits([flight(-3, 250, 700, 20, 900, 300)], two, far=(7,)) == [] and tf.near_hits([flight(155, 250, 700, 170, 900, 300)], two, far=(7,)) == [], 'outside the clip')
+check(tf.near_hits(None, None) == [] and tf.near_hits([flight(5, 1, 1, 9, 9, 9)], [{}] * 20) == [], 'nothing to read')
+# a box outside the picture is cut to it
+h = tf.near_hits([flight(60, 100, 700, 80, 900, 300)], still(150, p0=(-80.0, 500.0, 200.0, 1000.0)))
+check((h[0]['lo'], h[0]['hi']) == (0.0, 200.0), h)
+
+# the sound: the fastest near wrist hits, when it swings with a clear lead and the ball is not seen elsewhere
+S = tf.SWING
+hs = tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S, 1: S, 7: 9 * S}})
+check([(q['f'], q['pid'], q['ball']) for q in hs] == [(40, 0, None)] and abs(hs[0]['w'] - 2 * tf.W_SWING) < 1e-9, hs)
+check(tf.near_hits([], two, far=(7,), heard={40: {0: 0.9 * S, 1: 0.1 * S}}) == [], 'no swing')
+check(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S, 1: 2 * S / tf.SWING_LEAD * 1.02}}) == [], 'no clear lead')
+check(tf.near_hits([], two, far=(7,), heard={40: {7: 9 * S}}) == [] and tf.near_hits([], two, heard={40: {5: 9 * S}}) == [], 'a far wrist, or a player without a box')
+check(tf.near_hits([], two, heard={400: {0: 2 * S}}) == [] and tf.near_hits([], two, heard={40: {0: 2 * S}}, last=39) == [], 'after the end')
+check(tf.near_hits([], two, heard={40: {0: 90 * S}})[0]['w'] == tf.W_HIT, 'the weight has a top')
+bl = np.full(150, np.nan); bl[38:43] = 300.0 + tf.SWING_BALL + 10
+check(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S}}, ball=bl) == [], 'the ball is seen elsewhere, right of the player')
+bl[38:43] = 300.0 + tf.SWING_BALL - 10
+check(len(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S}}, ball=bl)) == 1, 'the ball is near enough')
+bl[38:43] = 1500.0 - tf.SWING_BALL - 10
+check(tf.near_hits([], two, far=(7,), heard={40: {1: 2 * S}}, ball=bl) == [], 'the ball is seen elsewhere, left of the player')
+bl[:] = np.nan; bl[30:36] = 1900.0
+check(len(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S}}, ball=bl)) == 1, 'a ball seen earlier says nothing')
+# heard and seen are one hit: the seen one (its frame, its ball, its weight)
+hm = tf.near_hits([flight(43, 250, 700, 60, 900, 300)], two, far=(7,), heard={40: {0: 1.1 * S}})
+check([(q['f'], q['ball'], q['w']) for q in hm] == [(43, 250.0, tf.W_HIT)], hm)
+
+# the ball's place where it is sure: a short gap is a line, a long one stays open, and a ball that left at a side waits there
+bw = np.full(150, np.nan); bw[10] = 600.0; bw[20] = 700.0; bw[60] = 900.0; bw[70] = 1800.0; bw[115] = 1700.0
+wb = tf._ball_wish(bw, 30.0)
+check(abs(wb[15] - 650.0) < 1e-6 and np.isnan(wb[40]) and abs(wb[92] - np.interp(92, [70, 115], [1800.0, 1700.0])) < 1e-6, wb[[15, 40, 92]])
+check(np.isnan(wb[5]) and np.isnan(wb[140]) and np.isnan(bw[15]), 'nothing before, nothing after, and the input stays')
+bw[70], bw[115] = 100.0, 1800.0
+check(np.isnan(tf._ball_wish(bw, 30.0)[92]), 'out at the left, back at the right: not sure')
+bw[70], bw[115] = 100.0, 200.0
+check(abs(tf._ball_wish(bw, 30.0)[92] - np.interp(92, [70, 115], [100.0, 200.0])) < 1e-6, 'the left side too')
+
+# who is next to hit: from AHEAD_S before it, from 0.4 s after the hit before; the last one is held for 1 s
+hh = [{'f': 80, 'pid': 0}, {'f': 120, 'pid': 1}]
+who = tf._hitter_ahead(hh, 200, 30.0)
+first0 = 80 - int(round(tf.AHEAD_S * 30))
+check(who[first0 - 1] is None and who[first0:81] == [0] * (81 - first0) and who[91] == 0 and who[92] == 1 and who[120] == 1 and who[150] == 1 and who[151] is None, who)
+check(tf._hitter_ahead([], 5, 30.0) == [None] * 5, 'no hits')
+
+# who runs out at a side: 180 columns in 0.7 s and a touch; standing there, or a slow walk, is no run
+def walk(xs, w_b=200.0):
+    return [{0: [x, 400.0, x + w_b, 1000.0]} for x in xs]
+run_l = walk([800.0] * 20 + list(np.linspace(800, -20, 40)) + [-20.0] * 30 + [40.0] * 5 + [90.0] * 20)
+rl = tf._runs_out(run_l, set(), 30.0)
+check(rl[0][0] >= 55 and [q for q, _ in rl] == list(range(rl[0][0], 95)) and {p for _, p in rl} == {0}, rl)      # until RUN_BACK inside again
+run_r = walk([900.0] * 20 + list(np.linspace(900, 1740, 40)) + [1740.0] * 30)
+check(tf._runs_out(run_r, set(), 30.0)[-1] == (89, 0) and tf._runs_out(run_r, {0}, 30.0) == [], 'the right side; a far player never')
+check(tf._runs_out(walk([0.0] * 60), set(), 30.0) == [] and tf._runs_out(walk(np.linspace(300, 0, 150)), set(), 30.0) == [], 'stands, or walks')
+check(tf._runs_out(walk(np.linspace(1200, 100, 60)), set(), 30.0) == [], 'a run that ends inside')
+lost = run_l[:62] + [{}] * 12 + run_l[74:]
+check(max(q for q, _ in tf._runs_out(lost, set(), 30.0)) == 61, 'not seen for more than 0.3 s: over')
+check(max(q for q, _ in tf._runs_out(run_l[:62] + [{}] * 4 + run_l[66:], set(), 30.0)) == 94, 'a short loss is no end')
+
+# the plan. A hit at the left at 2 s, one at the right at 4 s: both hitters are wholly inside, the ball too, and the limits hold
+hit = lambda f, pid, box, ball=None, w=tf.W_HIT: {'f': f, 'pid': pid, 'lo': box[0], 'hi': box[2], 'ball': ball, 'w': w}
+pl = tf.play_window(None, two, [hit(45, 0, LEFT, 60.0), hit(120, 1, RIGHT, 1750.0)], far=(7,))
+check(limits_ok(pl), 'the limits hold')
+check(all(inside(pl, q, 100, 300) for q in range(39, 54)) and inside(pl, 45, 60, 300), (pl[0][45], pl[1][45]))
+check(all(inside(pl, q, 1500, 1700) for q in range(114, 129)) and inside(pl, 120, 1500, 1750), (pl[0][120], pl[1][120]))
+check(pl[0][90] > pl[0][53] + 50, 'the window is on its way long before the hit')
+check(len(pl[0]) == len(pl[1]) == 150, 'a place and a width for each frame')
+# the hits are too close in time for the way: the limits hold all the same, and the width helps
+pk = tf.play_window(None, two, [hit(60, 0, LEFT), hit(85, 1, RIGHT)], far=(7,))
+check(limits_ok(pk) and pk[1].max() > 1150, (pk[1].max(),))
+# nothing to see at the sides: the narrow window, and it stands still; a far hit moves nothing when the far end is inside
+mid = still(150, p0=(800.0, 500.0, 950.0, 1000.0), p7=FAR7)
+bf = np.full(150, np.nan); bf[40:80] = np.linspace(850, 1050, 40)
+pm = tf.play_window(bf, mid, [], far=(7,))
+check(np.ptp(pm[0]) < 1.0 and pm[1].max() < 921.0 and inside(pm, 75, 800, 1050), (np.ptp(pm[0]), pm[1].max()))
+# a ball that is seen comes into the window when no hit asks for another place
+bs = np.full(150, np.nan); bs[60:100] = 1850.0
+pb = tf.play_window(bs, mid, [], far=(7,))
+check(inside(pb, 80, 1000, 1850) and limits_ok(pb), (pb[0][80], pb[1][80]))
+# a hit is worth more than the ball: hitter left, ball seen at the far right
+bh = np.full(150, np.nan); bh[70:81] = 1850.0
+ph = tf.play_window(bh, two, [hit(75, 0, LEFT)], far=(7,))
+check(inside(ph, 75, 100, 300), (ph[0][75], ph[1][75]))
+# the hitter ran out of the track at the hit: the place of the hit itself stands
+gone = [dict(b) for b in two]
+for q in range(68, 90):
+    gone[q].pop(0)
+pg = tf.play_window(None, gone, [hit(75, 0, LEFT)], far=(7,))
+check(inside(pg, 75, 100, 300), (pg[0][75], pg[1][75]))
+# the server is in the window from the first frame to half a second after the serve, with room; a far server that nobody tracks gives the far baseline
+ps = tf.play_window(None, two, [], far=(7,), serve_frame=40, server={'id': 1, 'x': 1600.0})
+check(all(inside(ps, q, 1500, 1700) for q in range(0, 56)), (ps[0][0], ps[0][55]))
+pf = tf.play_window(None, two, [], far=(7,), serve_frame=40, server={'id': None, 'untracked_far_serve': True})
+check(all(inside(pf, q, 640, 1280) for q in range(0, 56)), (pf[0][0], pf[1][0]))
+no0 = [{k: b for k, b in f.items() if k != 1} for f in two[:60]] + two[60:]
+pv = tf.play_window(None, no0, [], far=(7,), serve_frame=40, server={'id': 1, 'x': 1600.0, 'box': [1500.0, 500.0, 1700.0, 1000.0]})
+check(all(inside(pv, q, 1500, 1700) for q in range(0, 41)), 'a server without a track: the box of the serve')
+solo = still(150, p1=(900.0, 500.0, 1000.0, 1000.0))
+pr = tf.play_window(None, solo, [], serve_frame=40, server={'id': 1})
+check(pr[0][20] < 900 - 300 and pr[0][20] + pr[1][20] > 1000 + 300, 'room at both sides of the server')
+# a stir is worth more than the ball and less than a hit
+st_w = tf.play_window(bh, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
+check(inside(st_w, 75, 100, 300), (st_w[0][75], st_w[1][75]))
+sx = tf.play_window(None, two, [hit(75, 1, RIGHT)], far=(7,), stirs=[hit(75, 0, LEFT)])
+check(inside(sx, 75, 1500, 1700), (sx[0][75], sx[1][75]))
+# a player who runs out at the left is held while seen there, with no hit and no ball; not after the end of the point
+rn = [{**f, 1: list(RIGHT)} for f in run_l]
+hr = [hit(140, 1, RIGHT)]
+rn += [dict(rn[-1]) for _ in range(150 - len(rn))]
+pa = tf.play_window(None, rn, hr, far=(7,))
+po = tf.play_window(None, rn, hr, far=(7,), last=40)
+check(pa[0][85] < 8.0 and po[0][85] > 150.0, (pa[0][85], po[0][85]))
+# between hits the near player who hits next is in the window; with no hit ahead, the near player who is closest to it
+bc = np.full(150, np.nan); bc[0:10] = 960.0
+pn = tf.play_window(bc, two, [hit(110, 1, RIGHT)], far=(7,))
+check(inside(pn, 75, 1500, 1700), (pn[0][75], pn[1][75]))
+near2 = still(150, p0=(0.0, 500.0, 120.0, 1000.0), p1=(1480.0, 500.0, 1600.0, 1000.0))
+bc[:] = np.nan; bc[70:75] = 1400.0
+pc = tf.play_window(bc, near2, [])
+check(inside(pc, 72, 1400, 1600) and inside(pc, 140, 1480, 1600), (pc[0][72], pc[1][72]))
+# a player closer to the camera than the window is wide: the middle part of the box
+big = still(60, p0=(200.0, 200.0, 1500.0, 1080.0))
+pw = tf.play_window(None, big, [hit(30, 0, (200.0, 0, 1500.0))])
+check(abs(pw[0][30] + 0.5 * pw[1][30] - 850.0) < 25.0, (pw[0][30], pw[1][30]))
+# the width: a full-height crop keeps its own; `wide` sets another limit; a short clip or no frames has no plan
+p6 = tf.play_window(None, two, [hit(60, 0, LEFT), hit(85, 1, RIGHT)], view=608.0, far=(7,))
+check(np.ptp(p6[1]) == 0.0 and p6[1][0] == 608.0, 'a crop of the full height does not widen')
+p7 = tf.play_window(None, two, [hit(60, 0, LEFT), hit(85, 1, RIGHT)], far=(7,), wide=1000.0)
+check(950.0 < p7[1].max() <= 1000.0, p7[1].max())
+check(tf.play_window(None, two[:7], []) is None and tf.play_window(None, None, []) is None, 'too short')
+short_b = tf.play_window(np.full(20, 1800.0), mid, [], far=(7,))
+check(len(short_b[0]) == 150 and inside(short_b, 10, 1000, 1800), 'a ball list shorter than the clip')
+
+# plan_play: the flights off a body give the hits, those on a body the stirs, the serve its server; it stops at the end of the point
+kw = dict(fps=30.0, view=920.0, far=(7,), serve_frame=30, dead_frame=130)
+fa, fb, fc = flight(60, 1000, 400, 75, 130, 700), flight(125, 1600, 700, 140, 1000, 400), flight(142, 150, 700, 149, 160, 690)
+pp = tf.plan_play(None, two, [fa, fb], [fa, fb], **kw)
+check(inside(pp, 75, 100, 300) and inside(pp, 125, 1500, 1700) and limits_ok(pp), (pp[0][75], pp[0][125]))
+pq = tf.plan_play(None, two, [fb], [fb, fc], **kw)
+check(pq[0][142] > 400.0, 'what happens after the end of the point moves nothing')
+on_body = flight(60, 150, 700, 75, 160, 690)
+seen = np.full(150, np.nan); seen[55:80] = 1850.0
+check(inside(tf.plan_play(seen, two, [], [on_body], **kw), 60, 100, 300), 'a flight on a body is a stir')
+check(not inside(tf.plan_play(seen, two, [], [], **kw), 60, 100, 300), 'and without it the ball has the window')
+check(inside(tf.plan_play(None, two, [], [], heard={75: {0: 3 * S, 1: 0.1 * S}}, **kw), 75, 100, 300), 'a hit that is heard')
+early = tf.plan_play(None, two, [flight(8, 200, 700, 25, 900, 300)], [], **{**kw, 'serve_frame': 40}, players=[{'id': 7, 'x': 925.0, 'y': 380.0, 'far': True, 'wrist_spd': 0.2}])
+check(inside(early, 8, 100, 300), 'a near hit before the serve time of the job is the true serve')
+srv = tf.plan_play(None, two, [], [], players=[{'id': 1, 'x': 1600.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2}], **kw)
+check(all(inside(srv, q, 1500, 1700) for q in range(0, 46)), (srv[0][0], srv[1][0]))
+check(all(inside(tf.plan_play(None, two, [], [], serving_team=0, team_of={0: 1, 1: 1}, players=[{'id': 1, 'x': 1600.0, 'y': 1000.0, 'far': False}], **kw), q, 640, 1280) for q in (0, 30)), 'the serving team is far')
+wild = np.full(150, np.nan); wild[50] = 5.0; wild[90:95] = 1915.0
+calm = tf.plan_play(wild, mid, [], [], **kw)
+check(np.ptp(calm[0]) < 1.0, 'one lone point of the ball, or one at the very edge, is dropped')
+# no solver: no plan and no crash, so the drawer takes the old window
+_solve, said = tf._solve_play, []
+
+
+def _no_solver(*a, **k):
+    raise ImportError('no solver')
+
+
+tf._solve_play = _no_solver
+try:
+    check(tf.plan_play(None, two, [], [], **kw) is None, 'without a solver there is no plan')
+finally:
+    tf._solve_play = _solve
+check(tf.plan_play(None, two[:5], [], [], **kw) is None, 'a clip that is too short')
+check(tf._solve_play(150, [], 30.0, 3000.0, 3000.0) is None, 'a window wider than the picture has no answer')
+
+# a turn is a way back: a ball that bends by a right angle is none, and points without time between them divide nothing
+check(tf.flight_turns([[f, 100.0 + 20.0 * min(f, 10), 500.0 - 20.0 * max(0, f - 10)] for f in range(20)]) == [], 'a right angle')
+with np.errstate(all='raise'):
+    check(tf.flight_turns([[3, p[1], p[2]] for p in turn]) == [], 'no time between the points')
+bl[:] = np.nan; bl[37] = 1900.0
+check(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S}}, ball=bl) == [], 'a ball seen just before the sound counts too')
+bw[:] = np.nan; bw[10], bw[100] = 100.0, 200.0
+check(np.isnan(tf._ball_wish(bw, 30.0)[50]), 'away for 3 s: not sure, at the same side too')
+grow = [{0: [0.0, 400.0, 100.0 + 20.0 * q, 1000.0]} for q in range(30)]
+check(tf._runs_out(grow, set(), 30.0) == [], 'a player at the side who comes to the camera moves away from the side: no run')
+check(max(q for q, _ in tf._runs_out(run_l[:84] + [{}] * 4 + run_l[88:], set(), 30.0)) == 94, 'a short loss long after the run is no end')
+
+
+# the wishes themselves: what the solver is asked to hold, `{weight: {frame: (lo, hi)}}`
+def wishes_of(call, *a, answers=None, **k):
+    got, real = [], tf._solve_play
+
+    def spy(n, wishes, fps, view, wide):
+        got.append(list(wishes))
+        return real(n, wishes, fps, view, wide) if answers is None else answers[len(got) - 1]
+    tf._solve_play = spy
+    try:
+        plan = call(*a, **k)
+    finally:
+        tf._solve_play = real
+    by = {}
+    for q, lo, hi, w in got[-1]:
+        by.setdefault(round(w, 6), {}).setdefault(q, []).append((round(lo, 3), round(hi, 3)))
+    return by, plan, got
+
+
+runner = [{0: [100.0 + 5 * q, 500.0, 300.0 + 5 * q, 1000.0], 1: list(RIGHT)} for q in range(150)]
+by, _, _ = wishes_of(tf.play_window, None, runner, [hit(60, 0, (400.0, 0, 600.0), 390.0, w=17.0)])
+check(sorted(by[17.0]) == list(range(54, 69)) and all(by[17.0][q] == [(100.0 + 5 * q, 300.0 + 5 * q)] for q in by[17.0]), 'the hitter 0.2 s before to 0.27 s after, where the box is at each frame, with the weight of the hit')
+check(by[tf.W_HIT] == {60: [(390.0, 390.0)]}, by[tf.W_HIT])
+by, _, _ = wishes_of(tf.play_window, None, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
+check(sorted(by[tf.W_STIR]) == list(range(72, 79)) and by[tf.W_STIR][75] == [(100.0, 300.0)], by.get(tf.W_STIR))
+by, _, _ = wishes_of(tf.play_window, None, two, [], far=(7,), serve_frame=40, server={'id': 1})
+check(sorted(by[tf.W_SERVE]) == list(range(0, 56)) and by[round(tf.W_ROOM * tf.W_SERVE, 6)][0] == [(1500.0 - tf.ROOM_SERVE, 1920.0)], sorted(by[tf.W_SERVE]))
+by, _, _ = wishes_of(tf.play_window, None, still(150, p0=LEFT), [], serve_frame=40, server={'id': 1, 'box': RIGHT})
+check(sorted(by[tf.W_SERVE]) == list(range(0, 41)), 'the box of the serve stands only up to the serve')
+bs[:] = np.nan; bs[50:53] = 1000.0
+by, _, _ = wishes_of(tf.play_window, bs, two, [hit(75, 0, LEFT)], far=(7,))
+check(by[tf.W_BALL] == {q: [(1000.0, 1000.0)] for q in (50, 51, 52)} and by[round(tf.W_ROOM * tf.W_BALL, 6)][50] == [(1000.0 - tf.ROOM_BALL, 1000.0 + tf.ROOM_BALL)], by[tf.W_BALL])
+check(by[tf.W_FOCUS][20] == [(100.0, 300.0)] and by[round(tf.W_ROOM * tf.W_FOCUS, 6)][20] == [(100.0 - tf.ROOM_FOCUS, 300.0 + tf.ROOM_FOCUS)], 'the next hitter, with a little room')
+# a player wider than the window: its middle part, also when the ball pulls to one end
+bs[:] = np.nan; bs[10:50] = 210.0
+pw = tf.play_window(bs, big, [hit(30, 0, (200.0, 0, 1500.0))], wide=920.0)
+check(pw[0][30] > 360.0, pw[0][30])
+by, _, _ = wishes_of(tf.play_window, None, big, [hit(30, 0, (200.0, 0, 1500.0), w=17.0)])
+check(by[17.0][30] == [(410.0, 1290.0)], by[17.0][30])
+# only a far player in the picture: no near one to choose, and a plan all the same; one near player and nothing else: in the window
+check(tf.play_window(None, still(60, p7=FAR7), [], far=(7,)) is not None, 'nobody near')
+lone = tf.play_window(None, still(60, p1=RIGHT), [])
+check(all(inside(lone, q, 1500, 1700) for q in (0, 30, 59)), 'the one near player is in the window')
+# when the second plan fails, the first one stands
+first = (np.full(150, 700.0), np.full(150, 920.0))
+_, held, asks = wishes_of(tf.play_window, None, two, [], far=(7,), answers=[first, None])
+check(len(asks) == 2 and held is not None and held[0][5] == 240.0, 'the first plan stands')
+# plan_play: which sign goes where
+by, _, _ = wishes_of(tf.plan_play, None, two, [fa, fb], [fa, fb], **kw)
+check(tf.W_HIT in by and tf.W_STIR not in by, 'a flight that was kept is a hit, not a stir as well')
+by, _, _ = wishes_of(tf.plan_play, None, two, [fb], [fb, fc], **kw)
+check(tf.W_STIR not in by, 'a stir after the end of the point')
+by, _, _ = wishes_of(tf.plan_play, None, two, [fa, fb], [], **{**kw, 'dead_frame': None})
+check(125 in by[tf.W_HIT] and 75 in by[tf.W_HIT], 'no end known: every hit counts')
+h3 = {75: {0: 2.0 * S, 1: 0.1 * S}}
+by, _, _ = wishes_of(tf.plan_play, None, two, [], [], heard=h3, **kw)
+check(75 in by.get(2 * tf.W_SWING, {}), 'a hit that is heard is a wish')
+seen[:] = np.nan; seen[60:90] = 1500.0
+by, _, _ = wishes_of(tf.plan_play, seen, two, [], [], heard=h3, **kw)
+check(2 * tf.W_SWING not in by, 'unless the ball is elsewhere')
+by, _, _ = wishes_of(tf.plan_play, None, rn, [], [], **{**kw, 'dead_frame': 60})
+check(max(by.get(tf.W_RUN, {0: 0})) == 69, 'a run counts up to 0.3 s after the end of the point')
+
+# 22. The drawer: where a point of the match lands on the tall picture, for any place and width of the window (render.py is a
+#     script, so its own lines are read and run here on one small picture)
+import os
+import types
+
+import cv2
+
+_rs = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'render.py')).read()
+_part = _rs[_rs.index("TALL = os.environ.get('TALL') == '1'"):_rs.index('# where the standing graphics go')]
+
+
+def drawer(**env):
+    g = types.SimpleNamespace(reel_scale=lambda: 1, LIME=(1, 2, 3), tall_base=lambda *a: np.zeros((1920, 1080, 3), np.uint8), blit=None)
+    ns = {'os': types.SimpleNamespace(environ={'TALL': '1', **env}), 'np': np, 'cv2': cv2, 'gfx': g, 'seg': {}, 'W': 1920, 'H': 1080}
+    exec(_part, ns)
+    return ns
+
+
+mark = np.full((1080, 1920, 3), 60, np.uint8)
+cv2.rectangle(mark, (996, 536), (1004, 544), (255, 255, 255), -1)
+
+
+def middle(img):
+    ys, xs = np.nonzero(img[:, :, 0] > 160)
+    return float(xs.mean()), float(ys.mean())
+
+
+for fill in ('blur', 'plain'):
+    d = drawer(TALL_FILL=fill)
+    for x_w, w_w in ((500.0, 920.0), (700.4, 1000.0), (333.3, 1200.0), (720.0, 607.5)):
+        d['set_window'](x_w, w_w)
+        got = d['stage'](mark.copy())
+        s_w = 1080.0 / w_w
+        want_xy = ((1000.0 - x_w) * s_w, 960.0 + (540.0 - 540.0) * s_w)
+        mx, my = middle(got)
+        check(got.shape == (1920, 1080, 3) and abs(mx - want_xy[0]) < 1.6 and abs(my - want_xy[1]) < 1.6, (fill, x_w, w_w, mx, my, want_xy))
+        for f_name in ('pt', 'fire_px'):
+            fx, fy = d[f_name](1000.0, 540.0)
+            check(abs(fx - want_xy[0]) < 1e-6 and abs(fy - want_xy[1]) < 1e-6, (f_name, fx, fy))
+    d['set_window'](500.0, 1200.0)
+    got = d['stage'](mark.copy())
+    check(abs(d['VY'] - 474.0) < 1e-6 and abs(d['VH'] - 972.0) < 1e-6, (d['VY'], d['VH']))
+    check((got[480:1440].min() >= 55) and (got[:470].max() < 60 or fill == 'plain'), 'the picture fills its band, and the bands are darker')
+# half a column of way is a small way: the picture does not jump by whole pixels
+d = drawer()
+d['set_window'](500.0, 920.0); m0 = d['stage'](mark.copy()).astype(float)
+d['set_window'](500.3, 920.0); m1 = d['stage'](mark.copy()).astype(float)
+check(np.abs(m0 - m1).max() > 20.0, 'a part of a column is seen')
+# without a plan the old whole-pixel cut stays: the very same picture as before
+d0 = drawer()
+old = cv2.resize(mark[:, 500:1420], (1080, 1268), interpolation=cv2.INTER_AREA)
+check(d0['PLAY'] is None and np.array_equal(d0['stage'](mark.copy())[326:1594], old), 'the old cut')
+check("os.environ.get('TALL_PLAN') != 'ball'" in _rs and 'if played is not None else (tallfollow.window(' in _rs, 'TALL_PLAN=ball and a missing plan give the old window')
+
+# to a small part of a pixel: a soft spot lands where fire_px says, also when the picture fills the frame or its top is no whole pixel
+yy, xx = np.mgrid[0:1080, 0:1920]
+for w_w, x_w, y_s in ((607.5, 700.0, 540), (609.0, 700.0, 1000), (1000.0, 500.3, 300), (1200.0, 333.3, 540), (920.0, 700.7, 800)):
+    spot = np.repeat((200.0 * np.exp(-((xx - 1000) ** 2 + (yy - y_s) ** 2) / 72.0)).astype(np.uint8)[:, :, None], 3, 2)
+    d = drawer(TALL_FILL='plain')
+    d['set_window'](x_w, w_w)
+    g_s = d['stage'](spot)[:, :, 0].astype(float)
+    gx, gy = (g_s.sum(0) @ np.arange(1080)) / g_s.sum() + 0.5, (g_s.sum(1) @ np.arange(1920)) / g_s.sum() + 0.5
+    ex, ey = d['fire_px'](1000.5, y_s + 0.5)
+    check(abs(gx - ex) < 0.04 and abs(gy - (ey if d['VY'] > 0 else (y_s + 0.5) * 1920 / 1080)) < 0.04, (w_w, gx - ex, gy - ey))
+# no dark line at the edge of the picture
+for x_w, w_w in ((0.0, 1200.0), (720.0, 1200.0), (0.0, 920.0), (1000.0, 920.0), (0.0, 607.5)):
+    d = drawer(TALL_FILL='plain')
+    d['set_window'](x_w, w_w)
+    top = d['px'](d['VY'])
+    check(d['stage'](np.full((1080, 1920, 3), 60, np.uint8))[top:1920 - top].min() == 60, ('the edge has the colour of the picture', x_w, w_w))
+
+# 23. The drawer's own lines for one clip: what it asks the planner, what it writes, and what each picture gets
+import textwrap
+
+
+def lines_of(a, z, after=''):
+    i = _rs.index(a, _rs.index(after) if after else 0)
+    i = _rs.rindex('\n', 0, i) + 1
+    return textwrap.dedent(_rs[i:_rs.index(z, i)])
+
+
+plan_lines = lines_of('played = tallfollow.plan_play(', 'sp_str = [')
+json_lines = lines_of("json.dump({", '}, f_out)') + '}, f_out)'
+frame_lines = lines_of('if follow_w is not None:', 'fr = stage(img.copy())', after='for t, img in pictures(src, t0, t1 - t0):')
+
+
+def plan_of_drawer(env, played):
+    asked = {}
+
+    def one(name, give):
+        def f(*a, **k):
+            asked[name] = (a, k)
+            return give
+        return f
+    ns = {k: k for k in ('bx', 'frames_tr', 'fl', 'fl_raw', 'wrist_hits', 'FPS', 'TALL_VIEW', 'far', 't0', 'bt0', 'bfps', 'srv_f', 'dead_f', 'srv_players_xy',
+                         'ball_launch_xy', 'team_of_map', 'want', 'los', 'his', 'srv_players', 'hits_f')}
+    ns.update(os=types.SimpleNamespace(environ=env), seg={'serving_team': 'serving'}, tallfollow=types.SimpleNamespace(plan_play=one('play', played), window=one('window', 'old')))
+    exec(plan_lines, ns)
+    return asked, ns['follow'], ns['follow_w']
+
+
+asked, f_x, f_w = plan_of_drawer({}, ('x', 'w'))
+check((f_x, f_w) == ('x', 'w') and 'window' not in asked, 'the plan of play is the window')
+check(asked['play'] == (('bx', 'frames_tr', 'fl', 'fl_raw'), dict(heard='wrist_hits', fps='FPS', view='TALL_VIEW', far='far', t0='t0', bt0='bt0', bfps='bfps', serve_frame='srv_f', dead_frame='dead_f',
+      players='srv_players_xy', launch='ball_launch_xy', serving_team='serving', team_of='team_of_map')), asked)
+asked, f_x, f_w = plan_of_drawer({}, None)
+check((f_x, f_w) == ('old', None) and set(asked) == {'play', 'window'}, 'no plan of play: the older window, at its one width')
+asked, f_x, f_w = plan_of_drawer({'TALL_PLAN': 'ball'}, ('x', 'w'))
+check((f_x, f_w) == ('old', None) and set(asked) == {'window'}, 'TALL_PLAN=ball: the older window')
+
+
+def follow_file(xs, ws):
+    got = []
+    exec(json_lines, {'json': types.SimpleNamespace(dump=lambda d, f: got.append(d)), 'f_out': None, 't0': 1.0, 't1': 2.0, 'FPS': 30.0, 'TALL_VIEW': 920, 'srv_f': 5, 'follow': xs, 'follow_w': ws})
+    return got[0]
+
+
+check(follow_file([1.234, 5.678], [920.0, 921.239]) == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'serve_frame': 5, 'vx': [1.23, 5.68], 'views': [920.0, 921.24]}, 'the file has the width of each frame')
+check(follow_file([1.234, 5.678], None) == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'serve_frame': 5, 'vx': [1.2, 5.7]}, 'the older window writes the same file as before')
+for n_f, xw in ((0, (100.0, 920.0)), (1, (200.5, 1200.0)), (9, (200.5, 1200.0))):
+    d = drawer()
+    d.update(n=n_f, follow=[100.0, 200.5], follow_w=[920.0, 1200.0], fire_clip_y=None)
+    exec(frame_lines, d)
+    check(d['PLAY'] == xw and d['fire_clip_y'] == (d['px'](d['VY']), d['px'](d['VY'] + d['VH'])), (n_f, d['PLAY'], d['fire_clip_y']))
+    d = drawer()
+    d.update(n=n_f, follow=[100.0, 200.6], follow_w=None, fire_clip_y='as it was')
+    exec(frame_lines, d)
+    check(d['PLAY'] is None and d['VX'] == (100 if n_f == 0 else 201) and d['fire_clip_y'] == 'as it was', (n_f, d['VX']))
+# the ball of fire grows and shrinks with the picture, in both ways to draw it
+size = [q.split('* dp_f')[0].strip() for q in _rs.split('scale=')[1:] if q.startswith(('(FIRE_SCALE', 'FIRE_SCALE'))]
+d = drawer()
+check(len(size) == 2 and all(eval(q, d) == d['FIRE_SCALE'] for q in size), size)
+d['set_window'](300.0, 1200.0)
+check(all(abs(eval(q, d) - 0.9 * d['K']) < 1e-9 for q in size), size)
+
+# 24. The numbers of the plan of play. They were measured together on 15 clips of two films (README, "The window of the tall
+#     reel"). Who changes one measures the clips again, and then changes it here too.
+check((tf.PLAY_WIDE, tf.PLAY_SPEED, tf.PLAY_ACC, tf.PLAY_ZOOM, tf.PLAY_ZOOM_ACC) == (1200.0, 420.0, 1200.0, 110.0, 220.0), 'the limits')
+check((tf.HIT_REACH, tf.HIT_SAME_S, tf.SWING, tf.SWING_LEAD, tf.SWING_BALL, tf.AHEAD_S, tf.RUN_WAY, tf.RUN_BACK) == (1.3, 0.35, 0.045, 1.2, 280.0, 2.0, 180.0, 60.0), 'what a hit is, and a run')
+check((tf.W_HIT, tf.W_SWING, tf.W_SERVE, tf.W_BALL, tf.W_FOCUS, tf.W_ROOM, tf.W_STIR, tf.W_RUN) == (24.0, 10.0, 6.0, 1.0, 0.8, 0.3, 3.0, 6.0), 'the weights')
+check((tf.ROOM_SERVE, tf.ROOM_BALL, tf.ROOM_FOCUS, tf.C_WIDE, tf.C_WAY, tf.C_TURN) == (330.0, 200.0, 50.0, 0.05, 3.0, 40.0), 'the room and the costs')
+
 print('ok', CHECKS, 'checks')
-
-
-
-

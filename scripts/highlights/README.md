@@ -758,6 +758,62 @@ fell from 2.5 to -0.15 and points ran together. The main cause was the far depth
 25 m away for a phone at 1.5 m and 14 m for one at 3 m. Do not add a number that says what the view shows. Test each new number with `point_finder_views.py`, which shows the
 labelled film to other phones. It cannot copy the ball, another match, another sound, or the faults of the detector.
 
+## The window of the tall reel (`tallfollow.plan_play`, 25 December 2026)
+
+The tall reel shows a window of the wide picture. The rule of the owner: the picture follows the play smoothly, and
+keeps the player who hits in view. The older planner (`tallfollow.window`) follows the ball and knows only the hits that
+the sound gives. On two real films it lost the near player who hits in 20% and in 27% of the near hits.
+
+What the planner does now, when `TALL_FOLLOW=1`:
+
+1. **It finds the near hits** (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player,
+   and each hit in the sound for which one near wrist is clearly the fastest. A "flight" that lies on a body is only a
+   weak sign, because most of them are a logo, a wrist or a racket.
+2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
+   ball at a near hit; the server up to 0.5 s after the serve; a near player who ran to a side of the picture and is
+   still seen there; a player at a weak sign; the ball where it is seen; the near player who hits next.
+3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: one linear programme, 0.3 to
+   0.9 s a clip). The whole clip is known, so the window leaves before the hit, with no lead time to tune. The width goes
+   from 920 to 1200 columns only where 920 cannot hold what matters.
+4. **The limits are hard.** Each edge of the window moves at most 420 columns a second, and its speed changes by at most
+   1200 columns a second per second. The width changes by at most 110 columns a second. A plan cannot break them, so a
+   jump is not possible.
+
+In far play the window has no wish of its own for the far hitter. The ball brings it as far as needed, and it stands
+still when the far end is in it already (a window of 920 columns in the middle holds the whole far baseline).
+
+Measured on the 15 stored clips of two films, before and after. "Hitter out" means that the middle of the
+player's box is outside the window at the hit.
+
+| | film 1 before | film 1 now | film 2 before | film 2 now |
+|---|---|---|---|---|
+| hitter out, every sign of a near hit in the ball file | 39 of 146 (27%) | 18 of 146 (12%) | 28 of 141 (20%) | 4 of 141 (3%) |
+| ... only the flights that are not on a body | 6 of 59 (10%) | 2 of 59 (3%) | 3 of 73 (4%) | 0 of 73 |
+| ... only the hits seen by eye on the pictures | 7 of 32 | 2 of 32 | 5 of 40 | 0 of 40 |
+| ball out at a near hit (first row's signs) | 40 | 19 | 26 | 5 |
+| no near player in the window, one in the wide picture | 23.5% of the rally | 7.3% | 21.9% | 3.5% |
+| ball in the window, where it is seen | 86.6% | 89.3% | 88.3% | 96.8% |
+| largest speed, columns a second | 465 | 420 | 447 | 420 |
+| largest change of speed, columns a second per second | 2156 | 1200 | 2156 | 1200 |
+| turns in 10 s | 2.4 | 1.6 | 1.8 | 1.6 |
+
+The 18 and the 4 that remain in the first row were looked at one by one: none is a hit (a logo on shorts, a wrist, an
+elbow, the edge of a racket). In the 2 of 32 the hitter stands outside the wide film itself.
+
+`TALL_PLAN=ball` keeps the older planner. `local_finish.py` sets it, because its check before the drawing
+(`reel_qa.preflight_reel`) plans with the older one and wants the ball near the middle. The older planner also runs when
+the new plan cannot be made (no `scipy`, a clip of less than 8 frames). The follow file has the width of each frame in
+`views`, and `reel_qa.py` reads it.
+
+What the window still cannot do:
+
+- A player outside the wide film stays outside. Then the window waits at that side.
+- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s.
+- When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
+- A near hit with no ball in the file and no sound is not known. The run to the side catches some of these.
+- The strict check of a finished reel (`reel_qa.py --strict`) still wants the ball near the middle of the window. A reel
+  of the new planner does not pass that part, because it frames the hitter and not only the ball.
+
 ## What is not done
 
 - A whole film's stretches come from the sound alone, as the phone's do. A break where two players hit balls can be

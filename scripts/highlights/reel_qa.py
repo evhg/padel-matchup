@@ -44,6 +44,11 @@ PLACEHOLDER_TOKENS = {
 }
 
 
+def _view_at(view, k):
+    """The width of the window at frame `k`: `view` is one number, or one number for each frame (`tallfollow.plan_play`)."""
+    return float(view[min(max(int(k), 0), len(view) - 1)]) if isinstance(view, (list, tuple)) else float(view)
+
+
 def _is_num(v):
     return v is not None and not (isinstance(v, float) and math.isnan(v))
 
@@ -128,7 +133,6 @@ def check_ball_containment(
     n = min(len(vx_l), len(bx_l))
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx)))
-    vw = float(view)
     fps_f = max(1.0, float(fps))
     in_cnt = 0
     margin_cnt = 0
@@ -147,6 +151,7 @@ def check_ball_containment(
         det_cnt += 1
         bxf = float(bx)
         vxf = float(vx[k])
+        vw = _view_at(view, k)
         dist_edge = min(bxf - vxf, (vxf + vw) - bxf)
         if dist_edge < worst_margin:
             worst_margin = dist_edge
@@ -218,7 +223,7 @@ def check_ball_containment(
         elif b0 > (W_DESIGN - float(corner_px)) and v_in > 30.0 and b1 > (W_DESIGN - 750.0):
             min_vx = min(float(vx[k]) for k in range(i0, check_end))
             drift = float(vx[i0]) - min_vx
-            if drift > float(max_corner_drift) and min_vx < (W_DESIGN - vw - 320.0):
+            if drift > float(max_corner_drift) and min_vx < (W_DESIGN - _view_at(view, i0) - 320.0):
                 corner_abandons.append({
                     'side': 'right',
                     'frame0': i0,
@@ -294,7 +299,6 @@ def check_server_framing(
     """
     if vx is None or len(vx) == 0:
         return {'ok': False, 'failures': ['empty VX array']}
-    vw = float(view)
     n_vx = len(vx)
     s_idx = max(0, min(n_vx - 1, int(serve_idx)))
     plist_all = list(players_at_serve or [])
@@ -319,6 +323,8 @@ def check_server_framing(
     fps_f = max(float(fps), 1.0)
     post_idx = min(n_vx - 1, s_idx + max(1, int(round(0.80 * fps_f))))
     vx_post = float(vx[post_idx])
+    vw0, vw = _view_at(view, 0), _view_at(view, s_idx)      # the width at the first frame and at the serve
+    launch_lo, launch_hi = min(vxs, vx_post) - 10.0, max(vxs + vw, vx_post + _view_at(view, post_idx)) + 10.0
 
     if untracked_far_serve and server_id is None:
         # Far team is serving and YOLO/who.py only tracked the near receiving pair (AH128 c4 01:40):
@@ -330,24 +336,24 @@ def check_server_framing(
         sample_ks = sorted(set(list(range(0, post_idx + 1, step_k)) + [0, s_idx, post_idx]))
         worst_miss = None
         for k in sample_ks:
-            vxq = float(vx[k])
-            if vw >= (far_hi - far_lo):
+            vxq, vwq = float(vx[k]), _view_at(view, k)
+            if vwq >= (far_hi - far_lo):
                 miss_l = max(0.0, vxq - (far_lo + tol_px))
-                miss_r = max(0.0, (far_hi - tol_px) - (vxq + vw))
+                miss_r = max(0.0, (far_hi - tol_px) - (vxq + vwq))
                 miss = max(miss_l, miss_r)
             else:
-                miss = max(0.0, abs((vxq + 0.5 * vw) - 960.0) - 140.0)
+                miss = max(0.0, abs((vxq + 0.5 * vwq) - 960.0) - 140.0)
             if miss > 0.0 and (worst_miss is None or miss > worst_miss[0]):
-                worst_miss = (miss, k, vxq)
+                worst_miss = (miss, k, vxq, vwq)
         if worst_miss is not None:
-            _ms, wk, wvx = worst_miss
+            _ms, wk, wvx, wvw = worst_miss
             failures.append(
                 f"far team serving (serving_team={serving_team}, no tracked player on team {serving_team}) "
-                f"but crop [{wvx:.0f},{wvx + vw:.0f}] at +{wk / fps_f:.2f}s misses far baseline [640,1280]"
+                f"but crop [{wvx:.0f},{wvx + wvw:.0f}] at +{wk / fps_f:.2f}s misses far baseline [640,1280]"
             )
         if _is_num(first_ball_x):
             fbx = float(first_ball_x)
-            if not (min(vxs, vx_post) - 10.0 <= fbx <= max(vxs, vx_post) + vw + 10.0):
+            if not launch_lo <= fbx <= launch_hi:
                 failures.append(
                     f"serve launch ball (x={fbx:.0f}) OFF SCREEN at serve (crop=[{vxs:.0f},{vxs + vw:.0f}])"
                 )
@@ -361,9 +367,9 @@ def check_server_framing(
             'vx_start': round(vx0, 1),
             'vx_serve': round(vxs, 1),
             'vx_post': round(vx_post, 1),
-            'min_margin_px': round(min(960.0 - vx0, (vx0 + vw) - 960.0), 1),
+            'min_margin_px': round(min(960.0 - vx0, (vx0 + vw0) - 960.0), 1),
             'min_body_frac': 1.0 if not worst_miss else 0.0,
-            'worst_off_center_px': round(max(abs((vx0 + 0.5 * vw) - 960.0), abs((vxs + 0.5 * vw) - 960.0)), 1),
+            'worst_off_center_px': round(max(abs((vx0 + 0.5 * vw0) - 960.0), abs((vxs + 0.5 * vw) - 960.0)), 1),
             'edge_clipped_sensor': False,
             'players_at_serve': [
                 {
@@ -406,7 +412,7 @@ def check_server_framing(
 
     pid_c = int(chosen['id'])
     sx = float(chosen['x'])
-    dist0 = min(sx - vx0, (vx0 + vw) - sx)
+    dist0 = min(sx - vx0, (vx0 + vw0) - sx)
     dists = min(sx - vxs, (vxs + vw) - sx)
     min_dist = min(dist0, dists)
     eff_margin = min(float(margin_px), max(40.0, sx - 12.0), max(40.0, W_DESIGN - 12.0 - sx))
@@ -440,9 +446,9 @@ def check_server_framing(
         has_med_box and (float(med_box[0]) <= 15.0 or float(med_box[2]) >= W_DESIGN - 15.0)
     )
     if edge_clipped_sensor:
-        if float(med_box[2]) >= W_DESIGN - 15.0 and min(vx0, vxs) < (W_DESIGN - vw - 20.0):
+        if float(med_box[2]) >= W_DESIGN - 15.0 and min(vx0 + vw0, vxs + vw) < W_DESIGN - 20.0:
             failures.append(
-                f"right-edge sensor-clipped server P{pid_c} not pinned to right crop edge (VX={min(vx0, vxs):.0f} < {W_DESIGN - vw - 20.0:.0f})"
+                f"right-edge sensor-clipped server P{pid_c} not pinned to right crop edge (right edge {min(vx0 + vw0, vxs + vw):.0f} < {W_DESIGN - 20.0:.0f})"
             )
         if float(med_box[0]) <= 15.0 and max(vx0, vxs) > 20.0:
             failures.append(
@@ -451,7 +457,7 @@ def check_server_framing(
     step_k = max(1, int(round(fps_f / 10.0)))
     sample_ks = sorted(set(list(range(0, post_idx + 1, step_k)) + [0, s_idx, post_idx]))
     for k in sample_ks:
-        vxq = float(vx[k])
+        vxq, vwq = float(vx[k]), _view_at(view, k)
         bx_k = None
         if track_frames and k < len(track_frames):
             tf_k = track_frames[k] or {}
@@ -465,12 +471,12 @@ def check_server_framing(
         bx0 = max(0.0, float(bx_k[0]))
         bx1 = min(W_DESIGN, float(bx_k[2]))
         bw = max(1.0, bx1 - bx0)
-        ov = max(0.0, min(bx1, vxq + vw) - max(bx0, vxq))
+        ov = max(0.0, min(bx1, vxq + vwq) - max(bx0, vxq))
         frac = ov / bw
         if frac < min_body_frac:
             min_body_frac = frac
-            ideal_vx = max(0.0, min(W_DESIGN - vw, 0.5 * (bx0 + bx1) - 0.5 * vw))
-            ideal_ov = max(0.0, min(bx1, ideal_vx + vw) - max(bx0, ideal_vx)) / bw
+            ideal_vx = max(0.0, min(W_DESIGN - vwq, 0.5 * (bx0 + bx1) - 0.5 * vwq))
+            ideal_ov = max(0.0, min(bx1, ideal_vx + vwq) - max(bx0, ideal_vx)) / bw
             worst_body_info = (k, round(k / fps_f, 2), round(vxq, 1), round(ideal_vx, 1), ideal_ov)
     if worst_body_info is not None and min_body_frac < float(min_body_in_frac):
         wk, wt_s, wvx, wivx, wiov = worst_body_info
@@ -482,7 +488,7 @@ def check_server_framing(
 
     # Centering check: fail when server is pushed > max_center_offset_px off-center despite pan headroom (00:28)
     ideal_center_vx = max(0.0, min(W_DESIGN - vw, sx - 0.5 * vw))
-    worst_off_center = max(abs((vxq + 0.5 * vw) - sx) for vxq in (vx0, vxs))
+    worst_off_center = max(abs((vx0 + 0.5 * vw0) - sx), abs((vxs + 0.5 * vw) - sx))
     min_possible_off = abs((ideal_center_vx + 0.5 * vw) - sx)
     if worst_off_center > max(float(max_center_offset_px), min_possible_off + 60.0):
         failures.append(
@@ -493,7 +499,7 @@ def check_server_framing(
     # First serve ball visibility check (catches 01:18 & c0 ball off screen right at serve!)
     if _is_num(first_ball_x):
         fbx = float(first_ball_x)
-        if not (min(vxs, vx_post) - 10.0 <= fbx <= max(vxs, vx_post) + vw + 10.0):
+        if not launch_lo <= fbx <= launch_hi:
             failures.append(
                 f"serve launch ball (x={fbx:.0f}) OFF SCREEN at serve (crop=[{vxs:.0f},{vxs + vw:.0f}])"
             )
@@ -640,7 +646,6 @@ def check_empty_crop(
     tot = hi - lo
     if tot <= 0:
         return {'ok': True, 'empty_rate': 0.0, 'max_empty_s': 0.0, 'failures': []}
-    vw = float(view)
     fps_f = max(1.0, float(fps))
     fset = set(far_set or ())
     empty_cnt = 0
@@ -648,6 +653,7 @@ def check_empty_crop(
     max_streak = 0
     for k in range(lo, hi):
         vxf = float(vx[k])
+        vw = _view_at(view, k)
         bx = ball_x[k]
         has_ball = _is_num(bx) and (vxf <= float(bx) <= vxf + vw)
         has_near = False
@@ -906,6 +912,8 @@ def check_pan_smoothness(
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
     vx_l = [float(x) for x in ([] if vx is None else vx)]
+    if isinstance(view, (list, tuple)):      # a window that widens has two edges: judge the way of its middle
+        vx_l, view = [x + 0.5 * _view_at(view, k) for k, x in enumerate(vx_l)], 0.0
     n = len(vx_l)
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx)))
@@ -1106,7 +1114,6 @@ def check_hitter_in_frame(
     n = min(len(vx_l), len([] if track_frames is None else track_frames))
     lo = max(0, min(n, int(serve_idx)))
     hi = max(lo, min(n, int(dead_idx if dead_idx is not None else n)))
-    vw = float(view)
     fps_f = max(1.0, float(fps))
     bx_l = list([] if ball_x is None else ball_x)
     wbh = wrist_by_hit or {}
@@ -1178,6 +1185,7 @@ def check_hitter_in_frame(
         bx1 = min(W_DESIGN, float(box[2]))
         bw = max(1.0, bx1 - bx0)
         vxf = vx_l[hf_raw]
+        vw = _view_at(view, hf_raw)
         ov = max(0.0, min(bx1, vxf + vw) - max(bx0, vxf))
         frac = ov / bw
         # Check physical upper bound in [0, 1920] so edge-of-film players aren't unfairly penalized
@@ -2081,7 +2089,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         fps = float(fdoc.get('fps') or (30000.0 / 1001.0))
         t0 = float(fdoc.get('t0') or pt.get('start_t') or 0.0)
         end_t = float(fdoc.get('t1') or pt.get('end') or (t0 + len(vx) / fps))
-        vw = float(fdoc.get('view') or DEFAULT_TALL_VIEW)
+        vw = [float(x) for x in fdoc['views']] if fdoc.get('views') else float(fdoc.get('view') or DEFAULT_TALL_VIEW)
         srv_f = fdoc.get('serve_frame')
         if srv_f is None:
             srv_f = max(0, int(round((float(pt['serve_t']) - t0) * fps)))
