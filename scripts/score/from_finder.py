@@ -10,7 +10,7 @@ never a value of our own. `point['adapter']['not_given']` lists every such value
 meta, the facts of the point that do not come from the ball:
   near_team     'a' or 'b' (or ends={'near': .., 'far': ..}): who stands at y < 10 in this game
   server_team   'a' or 'b'; or server_end ('near' / 'far'), from which the team follows
-  serve_t       film time of the serve, serve_unc_s: its error (SERVE_UNC_S when it is not given)
+  serve_t       film time of the serve, serve_unc_s: its error (without it no contact is marked as the serve)
   optional and passed on as they are: serve_number, serve_side, played_on, t_stop, t_stop_s, eps, allow_out_of_court,
                 exited_court, exit_via, weak
 
@@ -26,16 +26,20 @@ What becomes what:
                 without it. So: every contact has its link_p -> miss_rate 1.0, the worst value there is (a stretch without
                 a link_p, such as the one after the last contact, is then surely missed). One contact without link_p -> not given.
   who           the chance of each team from y, its error and the reach over the net that the rules use (REACH_SIGMA_Y).
-  the serve     the racket contact at the server's end that is nearest to serve_t, within 3 errors of it, and that can be
-                a serve (_not_a_serve: a ball in the hand is not one). What the finder saw before it (the server bounces
-                the ball) is before the point and is left out. No such contact: nothing is marked as a serve, and the time
-                of the serve is a gap in the list. A refused
-                contact is no hit of the rally either: it is left out, and adapter['serve_refused'] says why.
+                Not given when the finder holds the contact for a bounce or a wall that may be a racket: its place then is a
+                place on that surface, and a ball in the air that is seen at the same pixel is somewhere else.
+  the serve     the racket contact nearest to serve_t, within 3 errors of it, that can be a serve (_no_serve): on the side of
+                the server and behind the service line, no hit of the point before it, not so late that a serve and its
+                return fit before it, and no ball in the hand. What the finder saw before it (the server bounces the ball) is
+                before the point and is left out. No such contact: nothing is marked as a serve, and the time of the serve is
+                a gap in the list. A ball in the hand is no hit of the rally either: it is left out, and its doubt goes on to
+                the next contact. adapter['serve_refused'] says why each one was refused.
   unseen        the stretches that the finder states and that no link_p prices: link_p already prices the time without a
-                place inside its own stretch, so a gap there is not told a second time. unseen='all' tells every one of
-                them, cut at the contacts inside it. One missed frame is not a gap: the places on
-                both sides of it are one flight or they are not, and that is what link_p says.
-  followed_for  from the last contact to the last sight of the ball (all: to the first stated gap after the contact).
+                place between its contact and the one before it in the finder's own list, so a gap there is not told a second
+                time. unseen='all' tells every one of them, cut at the contacts inside it. One missed frame is not a gap: the
+                places on both sides of it are one flight or they are not, and that is what link_p says.
+  followed_for  from the last contact to the last sight of the ball, or to the first gap after the contact that no link_p
+                prices (all: to the first stated gap).
   untouched_p   passed on from a contact that has it (the word of a gap solver; the finder has none today).
   ball_left_picture  True when the last two places, drawn on for one frame, leave the picture. Else not given.
 The finder says nothing on: played_on, exited_court, exit_via, body contacts. They stay not given.
@@ -55,8 +59,8 @@ for _p in (HIGHLIGHTS, HERE):
 import court_file
 import point_rules as PR
 
-SERVE_UNC_S = 0.4      # s: the largest error that the label file of IMG_7826 states for a serve time (0.1 to 0.4)
-SERVE_SIGMAS = 3.0     # how many of these errors the serve contact may be away
+SERVE_SIGMAS = 3.0     # how many errors of serve_t the serve contact may be away from it
+SERVE_LINE_M = 0.5     # m: how far in front of the service line a serve may seem to be hit (the margin of point_rules for the same)
 WORST_MISS = 1.0       # see miss_rate above: it can only make a call less sure
 TRACK_PX = 1.25        # px at 3840 wide: the finder's place error (94.5% within 3 px on its dev film = this per axis)
 BALL_R = 0.033         # m
@@ -64,6 +68,8 @@ SURFACE_SD = 0.01      # m: across a surface that was touched the place is known
 PASS_ON = ('serve_number', 'serve_side', 'played_on', 't_stop', 't_stop_s', 'eps', 'allow_out_of_court', 'exited_court', 'exit_via', 'weak', 'start', 'end', 'call', 'pause')
 UNSEEN_MODES = ('outside_links', 'all')
 ONE_FRAME = 2.2        # frames: one missed frame is a stretch of two frame times; 0.2 for the rounding of the times
+ONE_FRAME_S = 0.04     # s: ... and never longer than this (at 30 frames a second a bounce fits in two frame times)
+SIGHT_FRAMES = 3.0     # frames: two sights of the ball that are farther apart do not say where it goes next
 HELD = 'held'          # the word in `how` with which the finder marks a ball that a hand holds
 G = 9.81
 
@@ -182,25 +188,24 @@ def _contact(c, i, ends, court):
         out['wall_side'] = c['wall_side']
     out['is_serve'] = False
     if 'racket' in out['kind_probs']:
-        if ends and 'sy' in out:
+        if kind != 'racket':
+            out['who'] = {'A': 0.0, 'B': 0.0}                 # nobody knows; without the key the rules would take it from y
+        elif ends and 'sy' in out:
             p = PR.p_half(out['y'], math.hypot(out['sy'], PR.REACH_SIGMA_Y), 'near')
             out['who'] = {ends['near']: p, ends['far']: 1.0 - p}
-        elif kind == 'racket':
+        else:
             not_given.append(f'{tag}: which team hit')
     return out, not_given
 
 
-def _not_a_serve(c, after, end):
-    """Why this racket contact of the finder cannot be the serve from `end` ('near', 'far', or None), or None.
+def _in_the_hand(c, after, end):
+    """Why this racket contact of the finder is no hit at all but a ball in the hand of the server, or None.
     after: the contact that follows it. A serve flies to the net (rule 6.5); a ball in the hand, or one that the
     server drops or taps on the ground, comes down on the server's own half."""
     if HELD in str(c.get('how') or '').lower():
         return 'the finder says that a hand holds the ball'
-    if end is None:
-        return None
-    if after is not None and after.get('kind') == 'floor' and _three(after, 'P', 'pos'):
-        if (_three(after, 'P', 'pos')[1] < PR.NET_Y) == (end == 'near'):
-            return 'the next contact is a bounce on the half of the server'
+    if after is not None and after.get('kind') == 'floor' and _own_half(after, end):
+        return 'the next contact is a bounce on the half of the server'
     P, v = _three(c, 'P', 'pos'), _three(c, 'v_out')
     if P is not None and v is not None:
         fall = (v[2] + math.sqrt(v[2] ** 2 + 2 * G * max(0.0, P[2]))) / G
@@ -209,19 +214,65 @@ def _not_a_serve(c, after, end):
     return None
 
 
+def _own_half(c, end):
+    """True when this contact is known to be on the half at `end` (the net is on neither)."""
+    P = _three(c, 'P', 'pos')
+    return P is not None and c.get('kind') != 'net' and (P[1] < PR.NET_Y) == (end == 'near')
+
+
+def _no_serve(raw, k, first, serve_t, end):
+    """Why the racket contact raw[k] can be a hit of the rally but not the serve from `end`, or None. first: from when on the
+    finder's contacts may belong to the point."""
+    c, P = raw[k], _three(raw[k], 'P', 'pos')
+    if P is None or not _own_half(c, end):
+        return 'it is not known to be on the side of the server'
+    if (P[1] - PR.NEAR_SERVICE_Y if end == 'near' else PR.FAR_SERVICE_Y - P[1]) > SERVE_LINE_M:
+        return 'it is in front of the service line'
+    if c['t'] - serve_t > 2.0 * abs(PR.NET_Y - P[1]) / PR.VERIFIED_MAX_SPEED:
+        return 'it is so late after serve_t that a serve and its return fit before it'
+    for j in range(k - 1, -1, -1):                           # the server may tap the ball before the serve, on the own side
+        if raw[j]['t'] < first:
+            break
+        if not _own_half(raw[j], end) and any(q.get('kind') == 'racket' and q['t'] >= first for q in raw[:j + 1]):
+            return 'a racket hit of the point lies before it'
+    return None
+
+
 def _find_serve(contacts, raw, serve_t, unc, server, end):
-    """-> (index of the serve or None, [(finder index, why it is refused)]). The racket contact at the server's end nearest
-    to serve_t, within SERVE_SIGMAS errors, that can be a serve. raw: the contacts as the finder wrote them."""
-    refused = []
+    """-> (index of the serve or None, [(finder index, why it is refused)], the finder indices that are no hit at all). The
+    racket contact nearest to serve_t, within SERVE_SIGMAS errors, that can be a serve. raw: the contacts as the finder wrote them."""
+    refused, in_hand = [], set()
+    if unc is None or end is None:
+        return None, refused, in_hand
+    first = serve_t - SERVE_SIGMAS * unc
     for _, i in sorted((abs(c['t'] - serve_t), i) for i, c in enumerate(contacts) if c['kind'] == 'racket'):
         c, k = contacts[i], contacts[i]['finder_i']
         if abs(c['t'] - serve_t) > SERVE_SIGMAS * unc or (server is not None and (c.get('who') or {}).get(server, 0.0) < 0.5):
             continue
-        why = _not_a_serve(raw[k], raw[k + 1] if k + 1 < len(raw) else None, end)
+        why = _in_the_hand(raw[k], raw[k + 1] if k + 1 < len(raw) else None, end)
+        if why is not None:
+            in_hand.add(k)
+        else:
+            why = _no_serve(raw, k, first, serve_t, end)
         if why is None:
-            return i, refused
+            return i, refused, in_hand
         refused.append((k, why))
-    return None, refused
+    return None, refused, in_hand
+
+
+def _leave_out(every, dropped, tail_p):
+    """The contacts without the dropped ones -> (contacts, link_p after the last one). What the finder says of the stretch
+    before a dropped contact goes on to the next one, so that the doubt is not lost: both stretches must hide nothing."""
+    out, carry = [], 1.0                                     # carry: None when a stretch has no link_p
+    for c in every:
+        if c['finder_i'] in dropped:
+            carry = None if carry is None or 'link_p' not in c else carry * c['link_p']
+            continue
+        if carry != 1.0 and 'link_p' in c:
+            c = {k: v for k, v in c.items() if k != 'link_p'} if carry is None else dict(c, link_p=c['link_p'] * carry)
+        carry = 1.0
+        out.append(c)
+    return out, None if carry is None or tail_p is None else tail_p * carry
 
 
 def _less(gaps, covers):
@@ -249,11 +300,12 @@ def _gaps(span, start, times, shortest):
 def _leaves_picture(span, film):
     """True when the ball was last seen on its way out of the picture (its next place, drawn on, is outside)."""
     f, W, H = span.get('frames') or [], (film or {}).get('width'), (film or {}).get('height')
-    if len(f) < 2 or not W or not H or span['t1'] - f[-1]['t'] < 0.05:
+    near = SIGHT_FRAMES / (_num((film or {}).get('fps')) or 60.0)
+    if len(f) < 2 or not W or not H or span['t1'] - f[-1]['t'] < near:
         return False
     a, b = f[-2], f[-1]
     dt = b['t'] - a['t']
-    if not 0.0 < dt < 0.05:
+    if not 0.0 < dt < near:
         return False
     r = float(b.get('d') or 0.0) / 2
     u, v = 2 * b['u'] - a['u'], 2 * b['v'] - a['v']
@@ -267,7 +319,10 @@ def from_finder(finder, court, meta, unseen='outside_links'):
         raise ValueError(f'unseen is one of {UNSEEN_MODES}')
     finder, court, not_given = court_file.read(finder), court_file.read(court), []
     serve_t = float(meta['serve_t'])
-    unc = _num(meta.get('serve_unc_s')) or SERVE_UNC_S
+    unc = _num(meta.get('serve_unc_s'))
+    if unc is None or unc <= 0.0:
+        unc = None
+        not_given.append('serve_unc_s (without it no contact is marked as the serve)')
     ends = PR._parse_ends(meta)
     if ends is None:
         not_given.append('which team is at which end')
@@ -277,31 +332,33 @@ def from_finder(finder, court, meta, unseen='outside_links'):
     if server is None:
         not_given.append('the server')
     span = _span_of(finder, serve_t)
-    first = serve_t - SERVE_SIGMAS * unc
-    every = [_contact(c, i, ends, court) for i, c in enumerate(span.get('contacts') or [])]
+    raw = span.get('contacts') or []
+    first = serve_t - SERVE_SIGMAS * (unc or 0.0)
+    every = [_contact(c, i, ends, court) for i, c in enumerate(raw)]
     listed = [c for c, _ in every if c['t'] >= first]
     end = next((e for e, t in (ends or {}).items() if t == server), None) or meta.get('server_end')
-    k, refused = _find_serve(listed, span.get('contacts') or [], serve_t, unc, server, end)
+    k, refused, in_hand = _find_serve(listed, raw, serve_t, unc, server, end)
+    tail = span.get('link_after') or {}
+    tail_p = _num(tail.get('link_p'))
     if k is None:
-        not_given.append(f'the serve: no racket contact at the server\'s end within {SERVE_SIGMAS * unc:.1f} s of {serve_t:.2f} s')
-        listed = [c for c in listed if c['finder_i'] not in {i for i, _ in refused}]
+        not_given.append('the serve: no racket contact ' + (f'within {SERVE_SIGMAS * unc:.1f} s of {serve_t:.2f} s ' if unc else '') + 'that can be it')
+        listed, tail_p = _leave_out(listed, in_hand, tail_p)
     else:
-        listed = listed[k:]
+        listed, in_hand = listed[k:], set()
         listed[0]['is_serve'] = True
     used = {c['finder_i'] for c in listed}
     not_given += [w for c, notes in every if c['finder_i'] in used for w in notes]
 
     start = listed[0]['t'] if k is not None else serve_t
-    tail = span.get('link_after') or {}
-    tail_p = _num(tail.get('link_p'))
     fps = _num((finder.get('film') or {}).get('fps'))
-    shortest = ONE_FRAME / fps if fps else 0.0
+    shortest = min(ONE_FRAME / fps, ONE_FRAME_S) if fps else 0.0
     gaps = _gaps(span, start, [c['t'] for c in listed], shortest)
     seen_to = _num(tail.get('t1'))
     if unseen == 'outside_links':
-        covers = [(a['t'], b['t']) for a, b in zip(listed, listed[1:]) if 'link_p' in b]
-        if listed and tail_p is not None and seen_to is not None:
-            covers.append((listed[-1]['t'], seen_to))
+        # the finder's own neighbours: a contact that is left out must not hide the gap before it
+        covers = [(a['t'], b['t']) for i, (a, b) in enumerate(zip(raw, raw[1:]), 1) if i not in in_hand and _num(b.get('link_p')) is not None]
+        if raw and tail_p is not None and seen_to is not None:
+            covers.append((raw[-1]['t'], seen_to))
         gaps = _less(gaps, covers)
     rows = [{'t': a, 'kind': 'unseen', 'duration': b - a, 't_end': b} for a, b in gaps]
     if k is None and not any(a <= serve_t + unc and b >= serve_t - unc for a, b in gaps):
@@ -324,7 +381,7 @@ def from_finder(finder, court, meta, unseen='outside_links'):
         not_given.append('miss_rate (a contact has no link_p, or there is no contact)')
     if listed and seen_to is not None:
         last = listed[-1]['t']
-        stop = [a for a, b in _gaps(span, last, [last], shortest)] if unseen == 'all' else []
+        stop = [a for a, b in gaps if b > last + 1e-6]
         point['followed_for'] = max(0.0, min([seen_to, *stop]) - last)
     else:
         not_given.append('followed_for')

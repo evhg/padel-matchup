@@ -117,8 +117,9 @@ def test_unseen():
     check([c['kind'] for c in q['contacts']] == ['racket', 'floor', 'racket', 'glass'], 'the gap is left out')
     cs = rally()
     del cs[3]['link_p']
-    q, s = run(finder(cs, unseen=gap), unseen='outside_links')
-    check(any(c['kind'] == 'unseen' for c in q['contacts']) and not s['sure'], 'no link_p, so the gap stays')
+    for kw in ({}, dict(unseen='outside_links')):             # the default is outside_links
+        q, s = run(finder(cs, unseen=gap), **kw)
+        check(any(c['kind'] == 'unseen' for c in q['contacts']) and not s['sure'] and q['adapter']['unseen'] == 'outside_links', f'no link_p, so the gap stays {kw}')
     p, _ = run(finder(rally(), unseen=[(100.5, 100.7), (100.65, 100.8), (99.0, 99.9)]), unseen='all')
     g = [(round(c['t'], 3), round(c['t_end'], 3)) for c in p['contacts'] if c['kind'] == 'unseen']
     check(g == [(100.5, 100.6), (100.6, 100.8)], f'joined, cut at the contact inside, nothing before the serve: {g}')
@@ -220,6 +221,94 @@ def test_serve():
         check(True, '')
 
 
+def test_serve_place_and_time():
+    """A rally hit of the serving team near serve_t is not taken for the serve: as a serve it would make a fault of a winner."""
+    out = {'v_out': [-3.0, 14.0, 2.0]}
+    deep = [con(101.1, 'racket', 7.5, 2.0, 1.0, **out), con(101.8, 'floor', 2.5, 18.0, 0.033), con(102.5, 'floor', 2.5, 19.2, 0.033)]      # the third hit, a winner of A
+    wall = [con(101.1, 'racket', 7.5, 2.0, 1.0, **out), con(101.7, 'floor', 1.5, 14.0, 0.033), con(102.0, 'fence', 0.033, 15.0, 1.0, wall_side='left', surface='fence left'),
+            con(102.6, 'floor', 1.5, 16.0, 0.033)]
+    for name, cs in (('1A, 1B: deep', deep), ('1C: into the box and the fence', wall)):
+        for conf, kind, link in ((1.0, 1.0, 0.9999), (0.9999, 0.9999, 0.9999), (0.999, 0.999, 0.9995), (0.97, 0.98, 0.999)):
+            for n in (1, 2):
+                for played_on in (None, False):
+                    q = [dict(c, conf=conf, kind_p=kind, kind_probs={c['kind']: kind}, link_p=link) for c in cs]
+                    p, r = run(finder(q, after=link, t1=110.0), dict(META, serve_unc_s=0.4, serve_number=n, serve_side='R', played_on=played_on))
+                    check(p['adapter']['serve'] is None and p['adapter']['serve_refused'][0][0] == 0 and not r['sure'] and r['p_win']['B'] < 0.5, f'{name}, conf {conf}, serve {n}: {p["adapter"]} {r["p_win"]}')
+                    check(p['contacts'][1]['finder_i'] == 0 or p['contacts'][0]['finder_i'] == 0, 'it stays in the list as a hit')
+    # in front of the service line
+    for y, serve in ((3.4, 0), (3.7, None), (9.0, None)):
+        cs = rally()
+        cs[0]['P'][1] = y
+        check(run(finder(cs))[0]['adapter']['serve'] == serve, f'hit from y = {y}')
+    # a hit of the other team lies before it: the point was under way. The own taps before the serve do not count
+    meta = dict(META, serve_unc_s=0.4)
+    back = [con(99.4, 'racket', 2.5, 18.0, 1.0)]
+    p, r = run(finder(back + rally()), meta)
+    check(p['adapter']['serve'] is None and 'before it' in p['adapter']['serve_refused'][0][1] and not r['sure'], f'a hit of the point before it: {p["adapter"]}')
+    own = [con(99.4, 'racket', 7.5, 1.9, 0.9), con(99.7, 'floor', 7.5, 1.9, 0.033)]
+    p, r = run(finder(own + rally()), meta)
+    check(p['adapter']['serve'] == 2 and r['sure'], f'the server taps the ball first: {p["adapter"]}')
+    # no error of serve_t, or no place, or no end: no serve
+    for new in ({'serve_unc_s': None}, {'serve_unc_s': 0.0}, {'server_end': None}):
+        p, r = run(finder(rally()), dict(META, **new))
+        check(p['adapter']['serve'] is None and not any(c.get('is_serve') for c in p['contacts']) and not r['sure'], f'{new}: no contact is the serve')
+    check(any('serve_unc_s' in w for w in run(finder(rally()), dict(META, serve_unc_s=None))[0]['adapter']['not_given']), 'and it is listed')
+    cs = rally()
+    del cs[0]['P']
+    check(run(finder(cs))[0]['adapter']['serve'] is None, 'a hit with no place is not the serve')
+
+
+def test_left_out_contact():
+    """A ball in the hand is left out. What the finder says of the stretch before it must not get lost with it."""
+    meta = dict(META, serve_unc_s=0.4)
+    cs = [con(100.1, 'floor', 5.0, 5.0, 0.033), con(100.5, 'racket', 7.5, 2.0, 1.0, how='held', link_p=0.05), con(101.2, 'floor', 5.0, 15.0, 0.033)]
+    p, r = run(finder(cs, unseen=[(100.15, 100.45)]), meta)
+    gaps = [(c['t'], c['t_end']) for c in p['contacts'] if c['kind'] == 'unseen' and 't_end' in c]
+    check(gaps == [(100.15, 100.45)] and not r['sure'], f'the gap before it stays: {p["contacts"]}')
+    check(abs(p['contacts'][-1]['link_p'] - 0.05 * 0.9999) < 1e-9 and p['contacts'][0].get('link_p', 0.9999) == 0.9999, 'and its link_p goes on to the next contact, once')
+    p, _ = run(finder(cs, unseen=[(100.7, 101.0)]), meta)
+    check(not any('t_end' in c for c in p['contacts']), 'a gap after it has its own link_p')
+    del cs[1]['link_p']
+    p, _ = run(finder(cs), meta)
+    check('link_p' not in p['contacts'][-1] and 'miss_rate' not in p, 'no link_p before it: none for the longer stretch')
+    cs = [con(100.1, 'floor', 5.0, 5.0, 0.033), con(100.5, 'racket', 7.5, 2.0, 1.0, how='held', link_p=0.05)]
+    p, _ = run(finder(cs), meta)
+    check(len([c for c in p['contacts'] if c['kind'] != 'unseen']) == 1 and abs(p['link_p'] - 0.05 * 0.9999) < 1e-9, 'the last contact is left out: the stretch after the list')
+
+
+def test_followed_for():
+    """The ball is followed until the first gap that nothing prices."""
+    cs = rally()[:2]
+    f = finder(cs, unseen=[(100.7, 102.5)])
+    check(abs(run(f)[0]['followed_for'] - 2.0) < 1e-9, 'link_after has a link_p, which prices the gap')
+    f['spans'][0]['link_after']['link_p'] = None
+    for kw in ({}, dict(unseen='all')):
+        p, r = run(f, **kw)
+        check(abs(p['followed_for'] - 0.1) < 1e-9 and not r['sure'], f'no link_p: until the gap {kw}: {p["followed_for"]}')
+
+
+def test_short_gaps():
+    """One missed frame is no gap, at 60 frames a second. At 30 it is 0.067 s, in which a bounce fits."""
+    for fps, frames, gap in ((60.0, 2, False), (60.0, 3, True), (30.0, 2, True), (240.0, 2, False), (240.0, 3, True), (25.0, 2, True)):
+        f = finder(rally(), unseen=[(101.3, 101.3 + frames / fps)])
+        f['film']['fps'] = fps
+        p, _ = run(f, unseen='all')
+        check(any(c['kind'] == 'unseen' for c in p['contacts']) is gap, f'{frames} frame times at {fps}')
+    f = finder(rally(), unseen=[(101.3, 101.32)])
+    del f['film']['fps']
+    check(any(c['kind'] == 'unseen' for c in run(f, unseen='all')[0]['contacts']), 'no frame rate: every gap counts')
+
+
+def test_mixed_contact():
+    """A bounce that may be a racket: its place is a place on the floor, so nobody knows which team would have hit it."""
+    for err in ({}, {'err_m': None}):
+        cs = rally()
+        cs[2] = dict(con(101.0, 'floor', 5.0, 9.6, 0.033, p=0.5), kind_probs={'floor': 0.5, 'racket': 0.48}, **err)
+        p, r = run(finder(cs))
+        check(p['contacts'][2]['who'] == {'A': 0.0, 'B': 0.0} and not r['sure'], f'not told from the floor place: {p["contacts"][2]}')
+        check(PR._resolve_who(p['contacts'][2], p['ends'], None)[0]['unknown'] == 1.0, 'and the rules read it as unknown')
+
+
 def test_not_a_serve():
     """A ball in the hand is not a serve, and no hit of the rally either."""
     flies, drops = {'v_out': [-5.0, 15.0, 2.0]}, {'v_out': [0.0, 0.5, -0.6]}
@@ -250,6 +339,10 @@ def test_picture():
     check(run(finder(rally(), frames=fr(3700, 3790)))[0].get('ball_left_picture') is True, 'on its way out of the picture')
     check('ball_left_picture' not in run(finder(rally(), frames=fr(3790, 3700)))[0], 'on its way in')
     check('ball_left_picture' not in run(finder(rally(), frames=fr(1000, 1090)))[0], 'in the middle')
+    for fps, step, left in ((60.0, 1, True), (30.0, 1, True), (25.0, 2, True), (240.0, 1, True), (240.0, 4, False), (30.0, 4, False)):
+        f = finder(rally(), frames=[{'t': 103.0, 'u': 3700, 'v': 1000.0, 'd': 20.0}, {'t': 103.0 + step / fps, 'u': 3790, 'v': 1000.0, 'd': 20.0}])
+        f['film']['fps'] = fps
+        check((run(f)[0].get('ball_left_picture') is True) is left, f'two sights {step} frame times apart at {fps}')
 
 
 if __name__ == '__main__':
