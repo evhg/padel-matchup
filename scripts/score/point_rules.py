@@ -196,7 +196,7 @@ ONE_CONTACT_DOUBT = 0.03
 NOBODY_KNOWS_IF_PLAYED_ON = 0.5
 KIND_CONFUSIONS = {'floor': ('racket',), 'racket': ('floor',), 'net': ('fence',), 'fence': ('net', 'glass'), 'glass': ('fence',),
                    'body': ('racket',)}
-DUST = 1e-12              # live states that hold less than this are joined when only their miss risk differs (`_join_dust`; only for speed)
+DUST = 2.0                # live states that hold less than this are joined when only their miss risk differs (`_join_dust`). 2.0 joins all of them: weak contacts in a row otherwise double the states (60 of them filled 20 GB). 0 joins none, for the test that both give the same.
 NET_DROP_S = 1.2          # s between two bounces of a ball that dropped at the net (a rebound of 1.7 m; the tape is at 0.92 m)
 
 WEAK_MAX_STRENGTH = 0.78  # weak behaviour alone can never exceed this probability (never reaches 0.99)
@@ -790,10 +790,11 @@ def _add_with_miss(dist, st, w, miss_risk, miss_known):
 
 
 def _join_dust(dist):
-    """The same distribution with fewer states: a long list has thousands that hold next to nothing. No mass changes its
-    class, because the forget compares small masses (`_dead_before`). Live states under DUST that differ only in the
-    miss risk they carry become one, with their mean risk by weight. Every step is linear in that risk, so what follows is
-    the same. The other states are few and stay."""
+    """The same distribution with fewer states. No mass changes its class, because the forget compares small masses
+    (`_dead_before`). Live states under DUST (all of them, at its present value) that differ only in the miss risk they
+    carry become one, with their mean risk by weight. Every step is linear in that risk, so what follows is the same
+    (`test_dust` holds both ways to 1e-9). Without it each weak contact in a row doubles the states. The other states are
+    few and stay."""
     small = [s for s, w in dist.items() if w < DUST and s[0] == 'live']
     if len(small) < 2:
         return dist

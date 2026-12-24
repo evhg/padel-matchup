@@ -17,6 +17,7 @@ import math
 import os
 import random
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -470,6 +471,38 @@ def test_dust():
         PR.DUST = keep
 
 
+def test_many_weak_contacts():
+    """Weak contacts in a row, each with another link_p, must not double the states: 60 of them once filled 20 GB.
+    The list stays small and fast, and 12 of them give the same result as with no joining."""
+    def weak(k):
+        return bare([con(0.0, 'racket', 7.5, 1.5, 'A', is_serve=True, conf=1.0, link_p=1.0), con(0.6, 'floor', 2.5, 14.0, conf=1.0, link_p=1.0),
+                     con(1.2, 'racket', 2.5, 16.0, 'B', conf=1.0, link_p=1.0)]
+                    + [con(1.3 + 0.01 * i, 'net', 5.0, 10.0, conf=0.05, link_p=1.0 - 0.0001 * (i + 1)) for i in range(k)]
+                    + [con(3.0, 'floor', 5.0, 5.0, conf=1.0, link_p=1.0), con(3.6, 'floor', 5.0, 3.0, conf=1.0, link_p=1.0)], link_p=1.0, miss_rate=1.0)
+    size, walk = [0], PR._step_single_kind
+    def spy(dist, *a, **kw):
+        size[0] = max(size[0], len(dist))
+        return walk(dist, *a, **kw)
+    PR._step_single_kind = spy
+    try:
+        t = time.time()
+        r = PR.evaluate_point(weak(60), eps=0.0)
+        t = time.time() - t
+    finally:
+        PR._step_single_kind = walk
+    check(size[0] <= 2000 and t < 5.0, f'60 weak contacts in a row: {size[0]} states, {t:.1f} s')
+    check(abs(sum(r['p_win'].values()) - 1.0) < 1e-9, f'60 weak contacts: the chances do not sum to 1: {r["p_win"]}')
+    keep = PR.DUST
+    try:
+        a = PR.evaluate_point(weak(12), eps=0.0)
+        PR.DUST = 0.0
+        b = PR.evaluate_point(weak(12), eps=0.0)
+    finally:
+        PR.DUST = keep
+    d = max(abs(a['p_win'][k] - b['p_win'][k]) for k in a['p_win'])
+    check(d < 1e-9, f'12 weak contacts: joining moves the result by {d}')
+
+
 # ---------------------------------------------------------------- soft calls: 0.9 must mean 90%
 def random_point(rng, tap, again=0.0):
     """(winner, contacts, time of the end): a rally of 3 to 9 hits and one of the endings of padel, then a knock of the dead
@@ -594,7 +627,7 @@ def test_soft_calls():
     print('  dropped/invented/swapped  eps    t_stop statements knock second knock | stated, right, count from 0.5 to 1.0')
     # half of the settings, in which each pair of values meets
     jobs = [(*x, 700, 5100 + i) for i, x in enumerate(soft_settings()) if (x[2] + x[3] + (x[5] > 0.0) + (x[1] is None)) % 2 == 0]
-    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+    with concurrent.futures.ProcessPoolExecutor(3) as pool:
         results = list(pool.map(_soft, jobs))
     for (rates, eps, stop, say, tap, again, _, _), c in zip(jobs, results):
         print(f'  {str(rates):24s} {str(eps):6s} {str(stop):6s} {str(say):5s} {tap} {again} | ' + ' '.join(f'{t / n:.2f} {k / n:.2f} {n:3d};' if n else '-;' for n, k, t in c.values()))

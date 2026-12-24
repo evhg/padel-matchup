@@ -151,9 +151,9 @@ one sure, and partner racket taps move nothing), and `change_of_ends` / `new_ser
 - A racket contact so late after `serve_t` that a serve and its return fit before it can be the serve or the third hit.
   `from_finder.py` takes it for the serve when its place fits and no hit lies before it, with a gap before it, so the call is open.
 - A knock of the dead ball that bounces twice, after an end that was not seen, looks the same as a winner.
-- Weak contacts in a row, with no bounce or hit between them, each double the number of states when their `link_p` differ.
-  14 of them give 32,768 states (0.1 s); 60 filled 20 GB. Keep such a list short, or join all live states that differ only in
-  their miss risk (`_join_dust` does that under `DUST` only).
+- Weak contacts in a row, with no bounce or hit between them, each doubled the number of states when their `link_p` differ
+  (60 of them filled 20 GB). `_join_dust` now joins all live states that differ only in their miss risk (`DUST` 2.0), which
+  moves no result by 1e-9 (`test_dust`, `test_many_weak_contacts`). Other growth of the states is not ruled out.
 - When later contacts contradict an end, the call opens. For that, a reason counts however little of the list it holds, so
   a very small part can open a call. It never closes one.
 
