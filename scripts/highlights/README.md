@@ -172,9 +172,60 @@ What it needs on the store: `assets/models/` (yolox_s, rtmpose-m, dinov2_small, 
 court lines of the camera place, court.py). The player's choices are `uploads/<token>/choices.json`. Never in the
 repository: a video, a frame, a face picture, a gallery, a court file of a real place, a `match.json`.
 
-When `who.py` is not sure who is who, the job stops at "players" with `"waiting": "names"` in its progress, and writes
-`names.json` and `face-<track>.jpg` to `reels/<upload token>/`. The players answer with `POST /u/<upload token>/names`
-on the reel host (`serve.py`), and `resume` goes on from the step "players".
+### A reel with no sure names (24 December 2026)
+
+The job never waits for a person. A name under 90% (`SURE` in `who.py`) is left out: no name is better than a wrong name.
+`who.py` works out three shares from the same scores of all the ways to give the names: how sure each name is, how sure the
+team of each player is (`team_shares`; two partners can look alike while their team is sure), and, for an upload with more
+than one match, how sure the match of each clip is (`match_shares`). All three have the same limit.
+
+What the files say when a name is not sure (when all names, and the match of each clip, are sure, they have no new key):
+
+- `who.json`: `"state": "names"` as before, with `"goes_on": true`, and for each track `"sure"` and `"team_confidence"` (one number for each match).
+- `match-<m>.json`: `"names"` is `""` for each player who is not sure, and `"team"` has no entry for a player whose team is not
+  sure. `"roster"` has the full names and teams, only for text that points at nobody in the picture. A player's number
+  (`"0"` to `"3"`) then only keeps one person apart from the others.
+- `clips.json`: `"no_name"`, the players with no name, and `"match_sure": false` for a clip whose match is not sure. This is
+  checked for every upload with more than one match, also when all four names are sure: a clip whose near pair are partners
+  in two of the matches is of neither for sure.
+- `names.json` and `face-<track>.jpg` in `reels/<upload token>/`: the question, as before. Nobody has to answer it. A
+  player can still answer on the reel host, `POST /u/<upload token>/names` (`serve.py`), and `resume` makes the reel again with the names.
+  A run with the same input keeps the work of the run before, until there is an answer or a newer `gallery/faces.json` (the
+  same file time counts as newer), or the request says `ask_names`.
+
+What each reader does with it:
+
+| Reader | A name is not sure | The team is not sure |
+| --- | --- | --- |
+| rally times, ball, tracks (`fast_points.py`, `track.py`) | no change: they use the near pair, not the names | no change |
+| which rallies get a slow look (`fast_points.py`) | no change | no change: the two pairs take turns, whichever team each one is |
+| name over a player (`render.py`) | no name | no change |
+| slow look and close look (`reel_points.py`) | they stay, with no name | they stay |
+| opening (`versus.py`): titles, voice, name plates | they stay: the text of the match | they stay |
+| opening: a face | no face: a face always has its own name under it | no face |
+| portraits (`portrait.py`) | made for each player number, and not used | made, and not used |
+| the two teams and the score under the picture, "wins the point", the score box, the end card | they stay: they come from the match and the score, not from a face | they stay |
+| the tall picture that keeps the server in view (`"serving_team"`) | no change | left out: the window follows play without it |
+| tiles of one player: fastest hit, serve points won, distance, sprint, time at a place (`score_bridge.py`) | no tile for this player, also when another file has the full name and the match only the first name (of two players with one first name, both are out). A "most" tile, or the fastest hit, also goes when this player can have it or shows the same number | as with the name: a sure name has a sure team |
+| tiles of a pair or of the match | they stay | they stay: they come from the score |
+| a key's shot or reaction by name (`key-points.json`) | left out when that name is not sure | no change |
+| pulse of the watch | stays: the upload says whose watch it is | stays |
+| the match page | "Some players' names": the code `far_names_unsure` | the same |
+
+When the match of a clip is not sure (`"match_sure": false`), the clip has no pairs and no score under it, no score box
+(`scorebox.py`; nor has its replay), no "wins the point", "Point 3" and not "Match two", and no opening of a later match comes before it. A sure name stays over its player, in
+grey: the colour of a pair (`gfx.of_team`) is only for a pair that is known.
+
+**No face is better than a wrong face.** One track can hold pictures of two people (the test film of 24 December 2026: the
+largest face of one sure player was the partner). So a sure name is not enough for a face in the opening. The sighting must be
+sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `who.py` now works them out before it looks for
+faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's
+(`portrait_checks.own_face`). `portrait.py` checks this on the 4K faces, and `who.py` on its own choice (`faces-chosen.json`).
+A player with no such face has the name plate alone.
+
+`"ask_names": true` in the start request is the way before this day: with a name that is not sure, the job stops at
+"players" with `"waiting": "names"` in its progress, and `resume` goes on after the answer. It is off by default.
+`test_names.py` runs all of this on made-up people.
 
 ### The public version: `share.mp4` (26 November 2026)
 
@@ -270,7 +321,7 @@ from the same words).
 | `no_speed` | a whole film: no step measures the speed of a shot yet |
 | `court_not_found`, `phone_moved` | `court_find.py` was not sure of the film's lines (`phone_moved`: its reason was `moved`), so the job took `courts/<place>.json` (`court_of`, `"source": "place"`) |
 | `players_out_of_frame` | `fast_points.py` left a clip out (`held_share` under 0.25) or a close look out (`closeup.framed`): `points.json` `"left_out"` |
-| `far_names_unsure` | a clip of the reel has `"far_named": false` in `clips.json` (`who.py`) |
+| `far_names_unsure` | a clip of the reel has `"far_named": false` in `clips.json` (`who.py`), or a player has no name in the whole reel (`"no_name"`) |
 | `no_heart_rate` | no `hr.json` came with the upload |
 
 The music and the crowd are the player's choices, never a thing missing. `test_missing.py` checks the list on plans
@@ -1338,7 +1389,7 @@ labelled film to other phones. It cannot copy the ball, another match, another s
   or three-quarter, the head level. Then the best eight moments of each player again in the 4K file, every second
   frame of 0.4 s: sharp, no motion blur (the structure tensor of the face), the eyes open, the mouth not open in a
   shout, good light, the face like the player's other faces (SFace). Each test is a factor from 0 to 1, so no match
-  is left without a portrait. The portrait is cut from that 4K frame itself, so no second search for the face. On the
+  is left without a portrait (since 24 December 2026 one test is hard: the face must surely be the player's). The portrait is cut from that 4K frame itself, so no second search for the face. On the
   clips of 24 November three of four portraits became a smile to the camera; the fourth looks down. The faces are
   smaller (50 to 80 pixels wide in 4K against 130 to 160), so a portrait is a little softer. `PORTRAIT_SHEET` writes
   the candidates with their three weakest tests: look at it after a change of a weight.

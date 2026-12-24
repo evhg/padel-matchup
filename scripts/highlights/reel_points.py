@@ -52,7 +52,7 @@ import gfx, hdr, teams, closeup
 
 video, pointsf, matchf, work, out = sys.argv[1:6]
 P = json.load(open(pointsf)); MT = teams.fill(json.load(open(matchf)))
-names = [MT['names'][str(i)] for i in range(4)]; team = [MT['team'][str(i)] for i in range(4)]
+names = [MT['names'][str(i)] for i in range(4)]; team = [MT['team'].get(str(i)) for i in range(4)]      # who.py: '' and None where it is not sure
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.makedirs(work, exist_ok=True); os.environ['COUNTER'] = '0'
 TALL = os.environ.get('TALL') == '1'
@@ -74,7 +74,7 @@ def add(seg, name, mt=None):
     mt, tt = mt or (MT, TEAMS)
     seg['venue'] = mt.get('venue') or ''
     foot_score = '' if P.get('score_box') else mt['score']
-    seg['foot'] = [tt[0], tt[1], foot_score]
+    seg['foot'] = [tt[0], tt[1], foot_score] if tt else ['', '', '']
     p = f'{work}/{len(segs):02d}-{name}.json'
     # a segment file is written again only when it changed: the renderer makes a segment again when its file is newer
     new = json.dumps(seg, indent=1)
@@ -156,7 +156,9 @@ SERVING_BY_CLIP = _serving_team_map()
 for i, c in enumerate(P['points']):
     if c.get('file'):
         add({'kind': 'file', 'path': c['file'], 'path_tall': c.get('file_tall') or c['file']}, f'part{i}'); continue
-    mt, TEAMS_ = match_of(c); team = [mt['team'][str(k)] for k in range(4)]; M_ = (mt, TEAMS_)
+    mt, TEAMS_ = match_of(c); team = [mt['team'].get(str(k)) for k in range(4)]
+    if not c.get('match_sure', True): TEAMS_, team = None, [None] * 4      # who.py was not sure which match this is: no pairs and no score under it
+    M_ = (mt, TEAMS_)
     # who.py was not sure who is who in this clip (its near pair were not partners): no names at all, not a guess
     cn_ = names if c.get('names_sure', True) else [''] * len(names)
     trf = c['track']; t0 = round(c['start_t'] if c.get('start_t') else c['serve_t'] - LEAD, 2); dead = c.get('dead_t') or c['last_t'] + 1.0
@@ -168,12 +170,12 @@ for i, c in enumerate(P['points']):
            'sub': c.get('sub') or (f"late in a {int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}" if c.get('start_t') else f"{int(round(c['last_t'] - c['serve_t']))} s rally · {mmss(c['last_t'])}"), 'tags_until': 4.5, 'hits': []}
     if isinstance(c.get('hits'), list) and c['hits']:
         seg['hit_times'] = [round(float(h), 2) for h in c['hits'] if isinstance(h, (int, float))]
-    if str(c.get('id') or '') in SERVING_BY_CLIP:
+    if str(c.get('id') or '') in SERVING_BY_CLIP and None not in team:      # the window looks for the server in that team: not in a guess
         seg['serving_team'] = SERVING_BY_CLIP[str(c['id'])]
     if BADGE_LEFT: seg['score_box'] = True        # render.py keeps a number over a head out of that corner
     if P.get('meter'):
         seg['meter'] = {'label': P['meter']['label'], 'points': [q for q in P['meter']['series'] if t0 - 90 <= q[0] <= t1 + 90]}
-    if c.get('won') in (0, 1): seg['won'] = {'team': c['won'], 'name': TEAMS_[c['won']], 'at': dead, 'what': c.get('won_what')}
+    if c.get('won') in (0, 1) and TEAMS_: seg['won'] = {'team': c['won'], 'name': TEAMS_[c['won']], 'at': dead, 'what': c.get('won_what')}
     if c.get('says'): seg['says'] = c['says']
     if c.get('notes'): seg['notes'] = c['notes']
     seg['dead'] = dead

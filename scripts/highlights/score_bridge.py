@@ -458,6 +458,27 @@ def _names_of(match_doc):
     return names, teams
 
 
+PAIR_SEPS = (' & ', ' / ', ' + ', ' and ')      # between the two names of a pair
+
+
+def _hidden_names(match_doc):
+    """The players whom who.py was not sure of: {full name and first name, small letters}. match-1.json has no name for them, only its
+    "roster" has. A tile of one player is not for them, also when another file (the score) gives that name. Pure."""
+    full = ((match_doc or {}).get('roster') or {}).get('names') or {}
+    gone = {str(v).strip().lower() for k, v in full.items() if v and not (match_doc.get('names') or {}).get(k)}
+    return gone | {v.split()[0] for v in gone if v}
+
+
+def _is_hidden(who, hidden):
+    """True when a tile's name can be a player of `_hidden_names`: the whole name or its first word is there. One file can have the first
+    name and another file the full name, so of two players with one first name, both are hidden when one is. A pair's name is not a
+    player's. Pure."""
+    name = str(who or '').strip().lower()
+    if not name or any(sep in name for sep in PAIR_SEPS):
+        return False
+    return name in hidden or name.split()[0] in hidden
+
+
 def _read_match(match_dir):
     """-> (match-1.json or match.json, None), (None, None) without one, or (None, why): the file is malformed."""
     for fn in ('match-1.json', 'match.json'):
@@ -931,6 +952,8 @@ def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
     court, a court drawn by hand and the store's court of a place give no speed.
     There is no speed from the 2D ball: a ball in the air is not on the floor, so its place on the floor plane is wrong with any camera. With
     the exact cameras of four films (1.7 to 2.2 m high) a drive of 100 km/h, 1 m over the floor, reads 184 to 234 km/h there.
+    A shot of a player whom who.py was not sure of can be the fastest, or show the same number as the fastest: then nobody gets the
+    tile, not the next one. The order of the shots says nothing.
     refused: a list that gets (km/h, why) of each shot that does not count, or (0, why) when there is no shot to look at.
     """
     import court_file
@@ -953,7 +976,7 @@ def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
         refused.append((0.0, f'{BROKEN}: {exc}'))
         return None
     film_t = court_file.film_clock(match_dir)
-    best = None
+    best, top = None, {}           # top: the fastest raw speed of the players with a sure name (True) and of the others (False)
     for sh in b3_sum['shots']:
         if not isinstance(sh, dict):
             continue
@@ -963,15 +986,18 @@ def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
             refused.append((0.0, NO_3D_BALL + ': no flight that it measures well enough'))
             continue
         who = names.get(str(hid))
-        if not who:
+        if not who and str(hid) not in ((match_doc or {}).get('roster') or {}).get('names', {}):
             refused.append((kmh, f'{NO_NAME} who hit it'))
             continue
-        if best is not None and round(kmh, 1) <= best['kmh']:
+        if kmh <= top.get(bool(who), 0.0):
             continue
         share, why = _exact_shot_share(doc, film_t, match_dir, sh)
         margin = None if share is None else round(max(0.02, rms / 45.0) + share, 4)
         if margin is None or not margin <= 0.10:
             refused.append((kmh, why or OVER_LIMIT))
+            continue
+        top[bool(who)] = kmh
+        if not who:
             continue
         team = teams.get(str(hid))
         best = {
@@ -986,6 +1012,9 @@ def _compute_hardest_shot(match_dir, match_doc=None, refused=None):
             'n_obs': int(n_obs),
             'net_clear_m': sh.get('net_clear_m'),
         }
+    if False in top and round(top[False], 1) >= (best['kmh'] if best else 0.0):
+        refused.append((round(top[False], 1), f'{NO_NAME} who hit it'))
+        return None
     return best
 
 
@@ -1049,7 +1078,7 @@ def _resolve_player_roster(pair_names, match_doc=None, players=None):
         if tidx not in (0, 1):
             continue
         raw = str(pname or '')
-        for sep in (' & ', ' / ', ' + ', ' and '):
+        for sep in PAIR_SEPS:
             if sep in raw:
                 for part in raw.split(sep):
                     _add(part.strip(), tidx)
@@ -1234,6 +1263,7 @@ def build_proven_stats_card(
     """
     pair_names = list(pairs or (score_doc or {}).get('pairs') or (engine or {}).get('pairs') or ['Pair A', 'Pair B'])
     roster, lookup = _resolve_player_roster(pair_names, match_doc=match_doc, players=players)
+    hidden = _hidden_names(match_doc)
     for mv_name, mv_st in (movement_stats or {}).items():
         if isinstance(mv_st, dict) and mv_name.strip().lower() not in lookup:
             t_mv = mv_st.get('team') if mv_st.get('team') in (0, 1) else None
@@ -1266,7 +1296,7 @@ def build_proven_stats_card(
         pname, pteam = _resolve_server_player(raw_srv, lookup)
         s_team = (r.get('before') or {}).get('serving')
         w_pt = r.get('won')
-        if pname and w_pt in (0, 1):
+        if pname and not _is_hidden(pname, hidden) and w_pt in (0, 1):
             eff_team = pteam if pteam in (0, 1) else (s_team if s_team in (0, 1) else None)
             if eff_team in (0, 1) and (s_team is None or s_team == eff_team):
                 slot = per_player_srv.setdefault(pname, {'won': 0, 'tot': 0, 'team': eff_team})
@@ -1323,6 +1353,7 @@ def build_proven_stats_card(
     if qual_srv:
         bs_n, bs_t, bs_p, _ = qual_srv[0]
         superlatives.append([f'{bs_p}%', 'Serve pts won', bs_n, bs_t])
+    superlatives = [t for t in superlatives if not _is_hidden(t[2], hidden)]
 
     # Verified match highlights ONLY (never team Serve pts won, never Longest rally served).
     match_highlights = []
@@ -1556,7 +1587,9 @@ def prepare_fastreel_score(
             o2c = _read_json(os.path.join(match_dir, 'option2c-final.json')) or _read_json(os.path.join(match_dir, 'option2c-plan.json'))
             # its fastest shot, its metres and its time at the net come from movement.json, which names no film time and no place, so no
             # court can speak for them
-            tiles = [t for t in (o2c or {}).get('reel_card') or [] if t.get('label') not in ('Fastest shot', 'Distance run', 'Time at net')]
+            hidden = _hidden_names(_read_match(match_dir)[0])
+            tiles = [t for t in (o2c or {}).get('reel_card') or [] if t.get('label') not in ('Fastest shot', 'Distance run', 'Time at net')
+                     and not _is_hidden(t.get('who'), hidden)]
             if tiles:
                 proven_card = {
                     'title': card_title,

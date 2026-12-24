@@ -115,7 +115,15 @@ c_empty = pc.choose_portrait_with_fallback([], profile_photo_path='/vol/profiles
 ok(c_empty['source'] == 'profile_photo' and c_empty['reason'] == 'no_film_frame', f'empty candidates with profile photo failed: {c_empty}')
 ok(pc.choose_portrait_with_fallback([], profile_photo_path=None) is None, 'empty candidates without profile photo should be None')
 
-# 8. portrait.py itself compiles cleanly with zero syntax errors.
+# 8. No face is better than a wrong face (24 December 2026): the sighting is sure, and the face is the player's more than anybody else's.
+ok([pc.sure_sighting({'conf': c, 'margin': m}) for c, m in ((.9, 2.3), (.899, 9), (.99, 2.29), (.329, .71))] == [True, False, False, False], 'the limits of faces.py')
+A, B = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0); mixed = (.6, .8, 0.0)
+ok(pc.own_face(A, [A, A], [[B], []]) is True and pc.own_face(A, [A, None], [[None]]) is True, 'like the own faces, and nobody else is like it')
+ok(pc.own_face(mixed, [A, A], [[B, B]]) is False and pc.own_face(mixed, [A, A], [[]]) is True, 'over the limit to the own faces (0.6), but nearer to another player (0.8)')
+ok(pc.own_face((.36, 0.0, .93), [A], []) is False and pc.own_face((.37, 0.0, .93), [A], []) is True, 'the limit of SFace for one person')
+ok(pc.own_face(A, [], [[B]]) is False and pc.own_face(None, [A], [[B]]) is False, 'one face alone proves nothing, and a face with no numbers neither')
+
+# 9. portrait.py itself compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)
 ok(True, 'portrait.py compiles')
 

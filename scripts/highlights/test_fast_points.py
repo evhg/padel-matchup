@@ -103,6 +103,10 @@ check(fp.key_shot(small, {'0': 'Ana'}, {'t': 0.4, 'who': 'Ana'}) is None, 'the t
 rn = fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, {'0': 'Ana', '1': 'Bo'})
 check(rn is not None and rn['who'] == 1, rn)
 check(fp.key_reaction(two, [0], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, {'0': 'Ana', '1': 'Bo'}) is None, 'a named far player gets no close look')
+# who.py was not sure of a name: it is '' in match-<m>.json, and a key that names that player, or nobody, gets no look at a guess
+none = {'0': '', '1': 'Bo'}
+check(fp.key_shot(two, none, {'t': 2.0, 'who': 'Ana'}) is None and fp.key_shot(two, none, {'t': 2.0, 'who': ''}) is None and fp.key_shot(two, none, {'t': 2.0, 'who': 'Bo'})['who'] == 1, 'the shot of a player with no name')
+check(fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': ''}], 3.9, none) is None, 'the reaction of a player with no name')
 
 # Short 2.03 s set-winning point with 0-1 audio hits falls back cleanly to proven engine timing inside [a, b].
 sv, lst, dd, rh = fp.engine_timing_fallback(20.0, 31.03, [(23.52, 8.0), (29.0, 10.0)], {'serve_t': 23.5, 'last_t': 24.78, 'dead_t': 25.53, 'set_point': True})
