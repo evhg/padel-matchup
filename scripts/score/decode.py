@@ -107,6 +107,7 @@ DEFAULTS = dict(
     prune=1e-12,      # states with less weight than this (after each step the weights sum to 1) are dropped
     # pause before a point: lognormal (median seconds, sigma of the log) for each kind of gap
     pause_in_game=(20.0, 0.35), pause_new_game=(35.0, 0.35), pause_ends=(80.0, 0.35), pause_set=(150.0, 0.4),
+    pause_skip=None,            # True: a change of ends that is skipped has the pause of a new game. None: from the film alone
     pause_gap=(50.0, 0.6),      # a gap that holds a missed point
     pause_false=(12.0, 0.8),    # before a false point
     pause_broad=0.05,           # a broad part in every pause density (median 30 s, sigma 1.5): no pause is impossible
@@ -357,6 +358,7 @@ class Space:
         if P['max_sets'] is None: P['max_sets'] = 5 if self.open else 3
         if P['film_full'] is None: P['film_full'] = 0.5 if self.open and not self.final else 0.8
         if P['p_order'] is None: P['p_order'] = 0.02 if self.open and not self.final else 0.0
+        if P['pause_skip'] is None: P['pause_skip'] = self.open and not self.final
         if isinstance(P['p_end_skip'], (tuple, list)): P['p_end_skip'] = P['p_end_skip'][0]
         return P
 
@@ -530,6 +532,14 @@ class Space:
         return out
 
     # ------------------------------------------------------------ the evidence of one detected point
+    def pause_lik(self, pz):
+        """The density of the pause for each state. With `pause_skip` a change of ends that is due and skipped has the pause of
+        an ordinary new game: players who do not walk do not wait (the habit weighs the two; the ends that are seen do not)."""
+        P = self.P; g, n, c, s = (pause_density(pz, P[k], P) for k in ('pause_in_game', 'pause_new_game', 'pause_ends', 'pause_set'))
+        if P['pause_skip']: h = P['p_end_skip']; c = (1 - h) * c + h * n
+        pc = self.pclass.copy(); pc[pc < 0] = 1
+        return np.array([g, n, c, s])[pc]
+
     def lik(self, ob):
         """-> (e, f, pe, gap, pfl, evw): the likelihood of the point's evidence if it is real (e, by state and
         configuration) or false (f), of its pause (pe by state; gap after a missed point; pfl before a false point),
@@ -568,9 +578,7 @@ class Space:
             pe, gap, pfl = np.ones(self.S), 1.0, 1.0
         else:
             d = lambda m: pause_density(pz, m, P)
-            cls = np.array([d(P['pause_in_game']), d(P['pause_new_game']), d(P['pause_ends']), d(P['pause_set'])])
-            pc = self.pclass.copy(); pc[pc < 0] = 1
-            pe, gap, pfl = cls[pc], d(P['pause_gap']), d(P['pause_false'])
+            pe, gap, pfl = self.pause_lik(pz), d(P['pause_gap']), d(P['pause_false'])
         return e, f, pe, gap, pfl, winner_weights(ob, P['temper'])
 
     # ------------------------------------------------------------ the passes
@@ -932,7 +940,7 @@ class Space:
 def winner_weights(ob, temper):
     if ob.get('win') is None: return None
     p = min(max(float(ob['win']), 1e-4), 1 - 1e-4)
-    if temper != 1.0: p = 1 / (1 + math.exp(-temper * math.log(p / (1 - p))))
+    if temper != 1.0 and not ob.get('win_measured'): p = 1 / (1 + math.exp(-temper * math.log(p / (1 - p))))
     return np.array([2 * p, 2 * (1 - p)])
 
 
@@ -1042,7 +1050,9 @@ def read(obs, final, modes, tempers, P, open_, track):
         if (m, t, h) not in runs:
             sp = get_space(m, final, dict(P, temper=t, p_end_skip=h), open_, track)
             if m not in liks: liks[m] = [sp.lik(o) for o in obs]
-            lk = [x[:5] + (winner_weights(o, t),) for x, o in zip(liks[m], obs)]
+            redo = sp.P['pause_skip'] and len(habits) > 1      # only the pause depends on the habit
+            lk = [x[:2] + (sp.pause_lik(o['pause']) if redo and (o.get('pause') or 0) > 0 else x[2],) + x[3:5] + (winner_weights(o, t),)
+                  for x, o in zip(liks[m], obs)]
             keep = sum(r['alphas'] is not None for r in runs.values()) < KEEP
             z, alphas, end = sp.forward(obs, liks=lk, store=keep)
             if not keep: alphas = None
@@ -1106,7 +1116,8 @@ def decode(points, final=None, variant=None, params=None):
          near_team (the chance that TEAM A is at the near end; it needs no server),
          ends_changed (the chance that the teams changed ends since the last detected point; 0.5 says nothing. Give it
          only for a change that near_team does not already tell: the two count as two witnesses),
-         win (the chance that team A won), call (a heard score, the server's score first: '30-15', 'AD-40', '3-2'),
+         win (the chance that team A won), win_measured (True: this `win` comes from a reader that was measured on labelled
+         points, so the trust that the match gives to the other winner evidence does not touch it), call (a heard score, the server's score first: '30-15', 'AD-40', '3-2'),
          pause (seconds before the point; else from start and the last end),
          real (the chance that the detection is a real point, from a check of the point itself).
        final: the set scores from the app, e.g. [(6, 3), (4, 6), (7, 6)] or '6-3 4-6 7-6', 1 to 5 sets, the last one may be
@@ -1117,13 +1128,15 @@ def decode(points, final=None, variant=None, params=None):
     if isinstance(final, str): final = parse_final(final)
     final = valid_final(final) if final else None
     open_ = not two_or_three_sets(final)
+    if final:                   # one model for the reading with the typed score and for the free one beside it
+        P['p_order'] = P['p_order'] or 0.0; P['pause_skip'] = bool(P['pause_skip'])
     obs = prepare(points)
     if obs: obs[0].pop('ends_changed', None)
     track = any(o.get('ends_changed') is not None for o in obs)
     modes = [variant] if variant else ['adv', 'golden']
     calibrate = not final if P['calibrate'] is None else P['calibrate']
     tempers = [1.0, 0.6, 0.35] + ([] if final else [0.15]) if calibrate else [P['temper']]
-    if not any(o.get('win') is not None for o in obs): tempers = tempers[:1]      # nothing to trust or to doubt
+    if not any(o.get('win') is not None and not o.get('win_measured') for o in obs): tempers = tempers[:1]      # nothing to trust or to doubt
     runs, est = read(obs, final, modes, tempers, P, open_, track)
     lzs = {}
     for (m, t, _), z in est.items(): lzs.setdefault((m, t), []).append(z)

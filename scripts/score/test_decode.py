@@ -361,6 +361,8 @@ for (st, c), want in {((0, 0, 0, 'g', 0, 0), 0): True, ((0, 0, 0, 'g', 0, 0), 8)
 #     that is not seen does not move a game border. One habit of 0.02 is less sure of the same match.
 trh, _ = friends(games('ABABAABA' + 'BABAABBABB' + 'ABA'), skipped=(0, 4, 8, 12))
 obh = evidence(trh, q=0.8)
+for i, tp in enumerate(trh):                                 # nobody walks at a skipped change, so nobody waits
+    if i and tp['event'] == 'ends' and near_a(tp) == near_a(trh[i - 1]): obh[i]['pause'] = 35.0
 rh = D.decode(obh, None, 'golden')
 check(rh['end_skip'] == 0.4, f'the habit from the evidence: {rh["end_skip"]}')
 check([p['state'][:3] for p in rh['points']] == [tp['state'][:3] for tp in trh], 'every game score right with skipped changes')
@@ -453,7 +455,29 @@ wrong = lambda r: sum(p['games_sure'] and p['state'][:3] != tp['state'][:3] for 
 check(wrong(trust) == 0 and wrong(plain) > 0, f'sure and wrong: {wrong(trust)}, and {wrong(plain)} with full trust')
 check(D.decode(obu, '6-3 6-4', 'golden')['temper'] == 1.0, 'with a typed score the trust stays 1')
 
-# 23. a typed score of 2 or 3 finished sets with one habit of 0.02 gives the numbers of the decoder of 23 December 2026
+# 23. a second reader that was measured (win_measured): the doubt about the ball votes does not touch it. The votes are wrong at
+#     40% of the points and say 0.9; the measured reader names the winner of the last point of each game, and nothing else.
+trm, _ = friends([int(x) for x in np.random.default_rng(8).integers(0, 2, 110)], n_sets=2)
+obm = evidence(trm, q=0.9); rng = np.random.default_rng(9); ends_g = [i for i in range(len(trm) - 1) if trm[i]['state'][:3] != trm[i + 1]['state'][:3]]
+for o in obm: o['win'] = o['win'] if rng.random() < 0.6 else 1 - o['win']
+for i in ends_g: obm[i]['win'] = 0.99 if trm[i]['winner'] == 0 else 0.01
+mixed = D.decode(obm, None, 'golden')
+for i in ends_g: obm[i]['win_measured'] = True
+known = D.decode(obm, None, 'golden'); hits = lambda r: sum(p['state'][:3] == tp['state'][:3] for p, tp in zip(r['points'], trm))
+check(known['temper'] < 1.0 and hits(known) == len(trm) and known['games_expected'] > mixed['games_expected'] + 0.02,
+      f'measured: right {hits(known)} of {len(trm)}, expected {known["games_expected"]:.3f}; one trust for all: right {hits(mixed)}, expected {mixed["games_expected"]:.3f}')
+check(np.allclose(D.winner_weights(dict(win=0.99, win_measured=True), 0.15), [1.98, 0.02]) and D.winner_weights(dict(win=0.99), 0.15)[0] < 1.4, 'the trust does not touch a measured reader')
+only = D.decode([{k: v for k, v in o.items() if k != 'win' or i in ends_g} for i, o in enumerate(obm)], None, 'golden')
+check(only['temper'] == 1.0 and hits(only) == len(trm), f'the measured winners of the last points alone: right {hits(only)} of {len(trm)}')
+
+# 24. the pause at a skipped change of ends (pause_skip): from the film alone it is the pause of a new game with the chance of
+#     the habit. With a typed score nothing changes.
+sp_p = D.get_space('golden', None, dict(D.DEFAULTS, p_end_skip=0.4)); due = sp_p.index[(0, 1, 0, 'g', 0, 0)]
+den = lambda k, x: D.pause_density(x, D.DEFAULTS[k], D.DEFAULTS)
+check(abs(sp_p.pause_lik(20.0)[due] - (0.6 * den('pause_ends', 20.0) + 0.4 * den('pause_new_game', 20.0))) < 1e-15, 'the pause of a due change')
+check(sp_p.P['pause_skip'] is True and D.get_space('golden', ((6, 3), (6, 4)), D.DEFAULTS).P['pause_skip'] is False, 'only from the film alone')
+
+# 25. a typed score of 2 or 3 finished sets with one habit of 0.02 gives the numbers of the decoder of 23 December 2026
 rng = np.random.default_rng(21); truth, final = S.play(rng, 'golden')
 old_obs, _ = S.observe(rng, truth, dict(S.BASE, win=0.8))
 res = D.decode(old_obs, final, None, dict(p_end_skip=0.02))
@@ -462,7 +486,7 @@ for got, want in ((res['log_evidence'], OLD[0]), (res['expected_right'], OLD[1])
                   (sum(p['p_games'] for p in res['points']), OLD[3])):
     check(abs(got - want) < 1e-9 * max(1, abs(want)), f'the same as before: {got} and {want}')
 
-# 24. speed: a 200-point match in a few seconds
+# 26. speed: a 200-point match in a few seconds
 rng = np.random.default_rng(11)
 truth, final = S.play(rng, 'adv')
 while len(truth) < 200: truth, final = S.play(rng, 'adv')

@@ -29,7 +29,7 @@ class Match:
         self.order_break = order_break                     # the chance, after each game, that a team serves out of turn from now on
         self.si = 0; self.ga = self.gb = 0; self.a = self.b = 0; self.tb = False
         self.cfg = (t, pa, pb); self.near = near            # near: the team at the near end now
-        self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False
+        self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False; self.skipped = False
 
     def order(self):
         t, pa, pb = self.cfg
@@ -45,20 +45,22 @@ class Match:
         a, b = (D.tb_canon(self.a, self.b) if self.tb else D.game_canon(self.a, self.b, self.mode))
         sa, sb = (self.a, self.b) if steam == 0 else (self.b, self.a)
         return dict(state=(self.si, self.ga, self.gb, kind, a, b), server=server, steam=steam, side=k % 2,
-                    near=int(self.near == steam), call=D.call_label(sa, sb, kind), event=self.event)
+                    near=int(self.near == steam), call=D.call_label(sa, sb, kind), event=self.event, skipped=self.skipped)
 
     def point(self, w, rng=None, pcont=0.8, keep_order=0.7, third_after_2_0=False, end_skip=0.0, end_late=None):
         """Team w wins the next point. -> the game winner if a game ended, else None. end_skip: the chance that the
         players skip a change of ends that is due; end_late: that they change where none is due (None: the same chance)."""
         end_late = end_skip if end_late is None else end_late
         flips = lambda p: bool(p) and rng is not None and rng.random() < p
+        self.skipped = False                               # a change of ends was due before the next point and nobody walked
         if w == 0: self.a += 1
         else: self.b += 1
         k = self.a + self.b
         won = D.tb_over(self.a, self.b, self.tb_to) if self.tb else D.game_over(self.a, self.b, self.mode)
         if won is None:
             if self.tb and k % 6 == 0:
-                if not flips(end_skip): self.near ^= 1
+                self.skipped = flips(end_skip)
+                if not self.skipped: self.near ^= 1
                 self.event = 'ends'
             else: self.event = 'in_game'
             return None
@@ -74,7 +76,7 @@ class Match:
         if sw is None:
             if g % 2 == 1: self.near ^= 1; self.event = 'ends'
             else: self.event = 'new_game'
-            if flips(end_skip if g % 2 == 1 else end_late): self.near ^= 1
+            if flips(end_skip if g % 2 == 1 else end_late): self.near ^= 1; self.skipped = g % 2 == 1
             return won
         # the set is over
         if g % 2 == 1: self.near ^= 1

@@ -1,6 +1,6 @@
 """How good must the evidence be for a right GAME score (sets and games) from the film alone? No final score is given.
 
-usage: simulate_games.py run <out.json> [before] [n=300] [workers=2] [seconds=540] [decoder=<decode.py>] [set=sweep|safety|all] [only=<name part;name part>] [params=<JSON for decode>]
+usage: simulate_games.py run <out.json> [before] [n=300] [workers=2] [seconds=540] [decoder=<decode.py>] [set=sweep|safety|last|all] [only=<name part;name part>] [params=<JSON for decode>]
        simulate_games.py table <out.json> [<after.json>]        (prints Markdown; with two files: before and after)
 
 `before`: for the decoder of 23 December (it has no `near_team`, so it gets `near`, and it is told the habit in two more cells).
@@ -26,7 +26,8 @@ import simulate as S
 SEED = 20261224
 SURE = 0.99
 BASE = dict(world='club', win=0.8, win_on='all', overconf=1.0, server=('player', 0.85), server_says=None, side=0.9, side_on=0.5,
-            near=0.9, near_says=None, near_run=0, changed=None, win_lean=0.0, miss=0.03, false=0.03, skip=0.15, late=0.01, pause=True, order=0.0, P={})
+            near=0.9, near_says=None, near_run=0, changed=None, win_lean=0.0, miss=0.03, false=0.03, skip=0.15, late=0.01, pause=True, order=0.0, weak=None, weak_over=1.0,
+            measured=True, walk=False, P={})
 
 
 # ---------------------------------------------------------------- matches
@@ -57,13 +58,25 @@ def lean(c, k):
     return c if k == 1.0 or c in (0.5, 1.0) else min(0.999, 1 / (1 + math.exp(-k * math.log(c / (1 - c)))))
 
 
-def observe(rng, truth, C, near_key):
+def key_points(truth, mode):
+    """For each true point: does it end its game, and is it in the last game of its set (of a set that ends)?"""
+    won = game_winners(None, [(p['state'], p['winner']) for p in truth], mode); n = len(truth)
+    key = [p['state'][:3] for p in truth]; last = [key[i] in won and (i + 1 == n or key[i + 1] != key[i]) for i in range(n)]
+    ends = {key[i] for i in range(n) if last[i] and (key[i + 1][0] != key[i][0] if i + 1 < n
+            else RULES.set_over(key[i][1] + (won[key[i]] == 0), key[i][2] + (won[key[i]] == 1)) is not None)}
+    return last, [k in ends for k in key]
+
+
+def observe(rng, truth, C, near_key, mode='golden'):
     """-> (detected points, label of each: (real or not, the index of its true point; for a false one the next real one))."""
     obs, lab = [], []; prev_end = 0.0; last_near = None; run = 0
     lean_to = int(rng.integers(2)); U = rng.random((len(truth), 2, 16)); Z = rng.standard_normal((len(truth), 2))
     dur = 8.0 * np.exp(0.5 * Z[:, 1]); long_ = dur >= np.quantile(dur, 0.9)
+    last, set_last = key_points(truth, mode)
+    strong = {'last': lambda j: last[j], 'last2': lambda j: last[j] or (j + 1 < len(truth) and last[j + 1]), 'last+long': lambda j: last[j] or long_[j],
+              'last+last game of the set': lambda j: last[j] or set_last[j]}.get(C['win_on'])
 
-    def read(o, u, server, side, near_a, winner, is_long):
+    def read(o, u, server, side, near_a, winner, is_long, j=None):
         nonlocal last_near
         if C['server']:
             kind, q = C['server']; says = C['server_says'] or q; ok = u[0] < q
@@ -83,14 +96,20 @@ def observe(rng, truth, C, near_key):
             ch = (near_a != last_near) ^ (u[5] >= C['changed']); o['ends_changed'] = C['changed'] if ch else 1 - C['changed']
         last_near = near_a
         q = C['win']
-        if q and (C['win_on'] == 'all' or (C['win_on'] == 'half' and u[6] < 0.5) or (C['win_on'] == 'long' and is_long)):
+        if strong or C['win_on'] in ('seen', 'asked'):          # a strong reader at some points, and a weak one (or none) at the others
+            def says(q, k):
+                c = q + (2 * u[7] - 1) * 0.9 * min(q - 0.5, 1 - q); r = lean(c, k); return r if (winner == 0) == (u[8] < c) else 1 - r
+            if C['weak']: o['win'] = says(C['weak'], C['weak_over'])
+            o['_strong'] = says(q, C['overconf'])
+            if strong and j is not None and strong(j): o['win'] = o['_strong']; o['win_measured'] = C['measured']
+        elif q and (C['win_on'] == 'all' or (C['win_on'] == 'half' and u[6] < 0.5) or (C['win_on'] == 'long' and is_long)):
             c = q + (2 * u[7] - 1) * 0.9 * min(q - 0.5, 1 - q); r = lean(c, C['overconf'])
             says_a = (winner == 0) == (u[8] < c)
             if u[15] < C['win_lean']: says_a = lean_to == 0          # a reader that favours one team, and does not know it
             o['win'] = r if says_a else 1 - r
 
     for j, tp in enumerate(truth):
-        med, sg = S.PAUSE_SIM[tp['event']]; pz = med * math.exp(sg * Z[j, 0]) if j else 5.0
+        med, sg = S.PAUSE_SIM['new_game' if C['walk'] and tp['skipped'] else tp['event']]; pz = med * math.exp(sg * Z[j, 0]) if j else 5.0
         start = prev_end + pz; near_a = bool(tp['near']) == (tp['steam'] == 0); u, v = U[j]
         if v[9] < C['false']:
             fs = prev_end + pz * (0.3 + 0.45 * v[10]); fe = max(fs + 0.5, min(start - 0.5, fs + 1 + 3 * v[11])); o = dict(start=fs, end=fe)
@@ -102,12 +121,31 @@ def observe(rng, truth, C, near_key):
             if run == 0 and u[4] < (1 - C['near']) / C['near_run']: run = C['near_run']
             o['_bad'] = run > 0; run = max(0, run - 1)
         if u[9] >= C['miss']:
-            read(o, u, tp['server'], tp['side'], near_a, tp['winner'], bool(long_[j])); o.pop('_bad', None)
+            read(o, u, tp['server'], tp['side'], near_a, tp['winner'], bool(long_[j]), j); o.pop('_bad', None)
             obs.append(o); lab.append((True, j))
         prev_end = start + dur[j]
     if not C['pause']:
         for o in obs: o['pause'] = 0
+    if C['win_on'] == 'seen':
+        # the film shows the change of server without an error, and nothing else: the strong reader gets the last detected
+        # point (false or real) before the first detected point of a new game, and the last one of the film
+        real = [i for i, (r, _) in enumerate(lab) if r]
+        for a, b in zip(real, real[1:]):
+            if truth[lab[a][1]]['state'][:3] != truth[lab[b][1]]['state'][:3]: obs[b - 1].update(win=obs[b - 1]['_strong'], win_measured=C['measured'])
+        if obs: obs[-1].update(win=obs[-1]['_strong'], win_measured=C['measured'])
     return obs, lab, long_
+
+
+def ask(D, obs, P, measured, rounds=4):
+    """The real flow: decode, read the last point of each game of that decode with the strong reader, decode again, until no
+    new point is asked. -> (result, the points asked)."""
+    strong = [o.pop('_strong') for o in obs]; asked = set()
+    for r in range(rounds):
+        res = D.decode(obs, None, None, P)
+        new = {g['last'] for g in res['games'] if g['winner'] is not None and g['last'] is not None} - asked
+        if not new or r == rounds - 1: return res, asked
+        for i in new: obs[i].update(win=strong[i], win_measured=measured)
+        asked |= new
 
 
 # ---------------------------------------------------------------- one match
@@ -147,9 +185,15 @@ def run_match(a):
     k, C, path, near_key = a
     D = decoder(path); mode = ('golden', 'adv')[k % 2]
     truth = (play_friends if C['world'] == 'friends' else play_club)(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'], C['order'])
-    obs, lab, long_ = observe(np.random.default_rng([SEED, k, 1]), truth, C, near_key)
+    obs, lab, long_ = observe(np.random.default_rng([SEED, k, 1]), truth, C, near_key, mode)
     if not obs: return None
-    t0 = time.time(); res = D.decode(obs, None, None, C['P'] or None); dt = time.time() - t0
+    t0 = time.time()
+    if C['win_on'] == 'asked': res, asked = ask(D, obs, C['P'] or None, C['measured'])
+    else:
+        asked = sum('_strong' in o and o.get('win') == o['_strong'] for o in obs)
+        for o in obs: o.pop('_strong', None)
+        res = D.decode(obs, None, None, C['P'] or None)
+    dt = time.time() - t0
     m = dict(n=0, ok=0, pg=0.0, sure=0, sure_ok=0, nlong=0, long_ok=0, long_sure=0, long_sure_ok=0, secs=dt, det=len(obs), games=0, win_ok=0)
     share = {}; bins = [[0, 0.0, 0] for _ in range(7)]; edges = (0.5, 0.8, 0.9, 0.95, 0.99, 0.999)
     for p, (real, j) in zip(res['points'], lab):
@@ -175,7 +219,14 @@ def run_match(a):
         if got: m['win_ok'] += dw.get(max(sorted(set(got)), key=got.count)) == w
     m['sets_ok'] = bool(ds) and sets_of(ts, mode) == sets_of(ds, res['variant'])
     m['bins'] = bins; m['pass'] = bool(res['gate'].get('games_pass', m['pg'] / len(obs) >= SURE))
-    if 'games' in res:                                  # the list of games: is each stated chance true?
+    if 'games' in res:
+        ends = {}                                       # the last detected point of each true game, against the decoded ones
+        for i, (real, j) in enumerate(lab):
+            if real: ends[truth[j]['state'][:3]] = i
+        ends = {i for g, i in ends.items() if g in tw}; got = {g['last'] for g in res['games'] if g['winner'] is not None and g['last'] is not None}
+        m['ends'], m['ends_dec'], m['ends_ok'] = len(ends), len(got), len(ends & got)
+        m['asked'] = len(asked) if isinstance(asked, set) else int(asked)
+                                                        # the list of games: is each stated chance true?
         first = {}; end = {}
         for i, (real, j) in enumerate(lab):
             if real: first.setdefault(truth[j]['state'][:3], i); end[truth[j]['state'][:3]] = i
@@ -246,7 +297,36 @@ def safety_cells():
     out += [('likely soon', 'likely soon, over-confident, missed and false 8%', dict(s, overconf=2.0, miss=0.08, false=0.08)),
             ('like 18 November', 'winner right 0.59 and says 0.81, server 0.95, side 0.95, skip 40%, servers out of turn',
              dict(F, win=0.59, overconf=4.0, server=('player', 0.95), side=0.95, side_on=0.9, near=0.95, miss=0.03, false=0.03, skip=0.4, order=0.05))]
+    # a strong reader at the last points only: honest, and with the errors that hurt most
+    for tag, b in (('good', g), ('base', F)):
+        k = dict(b, win=0.99, win_on='last', weak=0.59); bad = dict(weak_over=4.0, miss=0.08, false=0.08, skip=0.4)
+        out += [('last points', f'last points, {tag}', k), ('last points', f'last points, {tag}, others say 0.81, 8% missed and false, skip 40%', dict(k, **bad)),
+                ('last points', f'last points, {tag}, the film finds them, the same', dict(k, win_on='asked', **bad)),
+                ('last points', f'last points, {tag}, the reader says 0.99 and is right 0.95', dict(k, win=0.95, overconf=math.log(99) / math.log(19))),
+                ('last points', f'last points, {tag}, the reader says 0.99 and is right 0.90', dict(k, win=0.90, overconf=math.log(99) / math.log(9))),
+                ('last points', f'last points, {tag}, no long pause at a skipped change, skip 40%', dict(k, walk=True, skip=0.4))]
     return [('safety: ' + a, 'safety: ' + n, ch) for a, n, ch in out]
+
+
+def last_cells():
+    """The winner of the last point of each game: how good must it be, and what else is needed? `weak` is the reader of the other points."""
+    perfect = dict(server=('player', 0.99), side=0.99, side_on=1.0, near=0.99, miss=0.0, false=0.0, skip=0.02)
+    good = {k: v for k, v in PROFILES[2][2].items() if k != 'win'}; rests = (('near perfect', perfect), ('good', good), ('base', {})); c = []
+    for on in ('last', 'asked', 'seen'):
+        for r, ch in rests:
+            for q in {'last': (0.99, 1.0, 0.97, 0.95, 0.90), 'asked': (0.99, 1.0, 0.95), 'seen': (0.99,)}[on]:
+                for w in (0.59, None) if on == 'last' else (0.59,):
+                    c.append((f'{on}, rest {r}', f'{on} {q}, others {w or "none"}, rest {r}', dict(ch, win=q, win_on=on, weak=w)))
+    for on in ('last2', 'last+long', 'last+last game of the set'):
+        for r, ch in rests: c.append(('a little more', f'{on} 0.99, others 0.59, rest {r}', dict(ch, win=0.99, win_on=on, weak=0.59)))
+    for n, ch in (('no server', dict(server=None)), ('server 0.7', dict(server=('player', 0.7))), ('server 0.95', dict(server=('player', 0.95))),
+                  ('server 0.99', dict(server=('player', 0.99))), ('no side', dict(side=None)), ('side 0.99 on all', dict(side=0.99, side_on=1.0)),
+                  ('no near end', dict(near=None)), ('near end 0.99', dict(near=0.99)), ('missed 0%', dict(miss=0.0)), ('false 0%', dict(false=0.0)),
+                  ('missed and false 0%', dict(miss=0.0, false=0.0)), ('missed and false 8%', dict(miss=0.08, false=0.08)),
+                  ('skip 2%', dict(skip=0.02)), ('skip 40%', dict(skip=0.4)), ('no pause', dict(pause=False)), ('others say 0.81', dict(weak_over=4.0)),
+                  ('no long pause at a skipped change', dict(walk=True, skip=0.4))):
+        c.append(('what else matters', f'last 0.99, others 0.59, base but {n}', dict(dict(win=0.99, win_on='last', weak=0.59), **ch)))
+    return c
 
 
 # ---------------------------------------------------------------- run and tables
@@ -261,6 +341,7 @@ def summary(ms):
     passed = [m for m in ms if m['pass']]; s['gate_n'] = len(passed)
     s['gate_right'] = r(sum(m['ok'] for m in passed), sum(m['n'] for m in passed))
     x = np.array([m['ok'] - s['right'] * m['n'] for m in ms]); s['right_se'] = float(math.sqrt((x ** 2).sum()) / T('n'))
+    if ms and 'ends' in ms[0]: s.update(ends_found=r(T('ends_ok'), T('ends')), ends_true=r(T('ends_ok'), T('ends_dec')), asked=r(T('asked'), len(ms)))
     gl = [g for m in ms for g in m.get('glist', [])]
     if gl:
         for name, i in (('gw', 0), ('gb', 2)):
@@ -272,7 +353,7 @@ def summary(ms):
 def run(out, n=300, workers=2, seconds=540, dec=None, which='sweep', only=None, before=False, params=None):
     dec = os.path.abspath(dec or RULES.__file__); near_key = 'near' if before else 'near_team'
     done = json.load(open(out)) if os.path.exists(out) else {}
-    todo = cells(before) if which != 'safety' else safety_cells()
+    todo = dict(sweep=lambda: cells(before), all=lambda: cells(before), safety=safety_cells, last=last_cells)[which]()
     if which == 'all': todo += safety_cells()
     todo = [c for c in todo if (not only or any(x in c[1] or x in c[0] for x in only.split(';'))) and c[1] not in done]
     t0 = time.time(); part_file = out + '.part'; step = 20 * workers; left = len(todo)
@@ -282,7 +363,7 @@ def run(out, n=300, workers=2, seconds=540, dec=None, which='sweep', only=None, 
             part = json.load(open(part_file)) if os.path.exists(part_file) else {}
             ms = part['rows'] if part.get('tag') == tag else []
             while len(ms) < n and time.time() - t0 < seconds:
-                ms += json.loads(json.dumps(pool.map(run_match, [(k, C, dec, near_key) for k in range(len(ms), min(n, len(ms) + step))], chunksize=5)))
+                ms += json.loads(json.dumps(pool.map(run_match, [(k, C, dec, near_key) for k in range(len(ms), min(n, len(ms) + step))], chunksize=1)))
                 json.dump(dict(tag=tag, rows=ms), open(part_file, 'w'))
             if len(ms) < n: print(f'{name}: {len(ms)} of {n} matches'); break
             s = summary(ms); left -= 1
