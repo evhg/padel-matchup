@@ -110,6 +110,7 @@ check(fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': ''}], 3.
 acc = {'0': 'Ana', '1': 'Jos\u00e9-Luis'}      # one normal form: no accent, small letters, a hyphen is a space
 check([(fp.key_shot(two, acc, {'t': 2.0, 'who': w}) or {}).get('who') for w in ('Jose\u0301 Luis', 'JOSE-LUIS.', 'Luis', 'Jo')] == [1, 1, None, None], 'the shot of a name with an accent')
 check(fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'jose luis'}], 3.9, acc)['who'] == 1, 'the reaction of a name with an accent')
+check([fp.key_shot(two, {'0': 'Ana', '1': n}, {'t': 2.0, 'who': 'Noemie'})['who'] for n in ('No\u00e9mie', 'Noe\u0301mie')] == [1, 1], 'an accent inside a name makes no second word')
 two_bo = {'0': 'Bo', '1': 'B\u00f6.'}
 check(fp.key_shot(two, two_bo, {'t': 2.0, 'who': 'Bo'}) is None and fp.key_reaction(two, [0, 1], [{'t': 1.2, 'what': 'laughs', 'who': 'Bo'}], 3.9, two_bo) is None, 'two players with one name: nobody knows which one')
 check(fp.key_shot(two, {'0': None, '1': 'Bo'}, {'t': 2.0, 'who': 'Bo'})['who'] == 1 and fp.key_shot(two, None, {'t': 2.0, 'who': 'Bo'}) is None, 'a file with no name')

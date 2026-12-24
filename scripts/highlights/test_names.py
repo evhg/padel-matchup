@@ -367,7 +367,7 @@ def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, k
             if d['kind'] == 'clip': serves[int(re.search(r'point(\d+)', f)[1])] = (d.get('serving_team'), d.get('won', {}).get('name'))
         assert p.returncode == 0 or pts.get('card'), p.stderr[-1500:]
         for f in os.listdir(f'{td}/work'): os.remove(f'{td}/work/{f}')
-        for i in range(len(clips)): json.dump({'kind': 'clip', 't0': 1003.0 + 20 * i, 'dead': 1010.0 + 20 * i}, open(f'{td}/work/{i:02d}-point{i}.json', 'w'))
+        for i in range(len(clips)): json.dump({'kind': 'clip', 't0': 1003.0 + 20 * i, 'dead': 1010.0 + 20 * i}, open(f'{td}/work/{2 * i:02d}-point{i}.json', 'w')); json.dump({'kind': 'replay'}, open(f'{td}/work/{2 * i + 1:02d}-replay{i}.json', 'w'))
         if doc:
             seen, out = set(), io.StringIO(); box = lambda names, *a: (seen.add(tuple(names)), np.zeros((9, 9, 4), np.uint8))[1]
             run_ = lambda c, **k: types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0')
@@ -375,7 +375,8 @@ def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, k
             os.environ.update(FILM=f'{td}/film.json', STRETCHES=f'{M}/stretches.json', MISSING='skip')
             try:
                 with contextlib.redirect_stdout(out): runpy.run_path(f'{HERE}/scorebox.py')
-                drawn = {int(float(a) // 10): seen for a in re.findall(r'^ *([\d.]+) - ', out.getvalue(), re.M)}      # each part is 10 s
+                parts = {int(float(a) // 10) for a in re.findall(r'^ *([\d.]+) - ', out.getvalue(), re.M)}; drawn = {k // 2: seen for k in parts}      # each part is 10 s: a point, then its replay
+                assert parts == {k for i in drawn for k in (2 * i, 2 * i + 1)}, f'a replay has the box of its point, or none: {parts}'
             except SystemExit: pass
             finally: subprocess.run, gfx.score_box, sys.argv = keep[:3]; os.environ.clear(); os.environ.update(keep[3])
         return drawn, pts, res['score'], doc, serves
@@ -393,7 +394,7 @@ tiles = {t for row in r[1]['card']['rows'] for t in row if isinstance(t, str) an
 r = film(three, '6-3', [(3, 1)], pairs=(0, 3, 1, 2)); check(r[0] == {0: A3}, f'the count of match three: {r[0]}')
 NONE = {'the pairs are of match two, the score is of match one': dict(final='6-4', pairs=(0, 2, 1, 3), clips=[(1, 1)]), 'the pairs are of no match': dict(final='6-4', pairs=(0, 1, 2, 4), clips=[(1, 1)]),
         'the two sides are the other way round': dict(final='6-4', pairs=(2, 3, 0, 1), clips=[(1, 1)]), 'a match and its rematch': dict(final='6-4', plays=(1, 2, 1), clips=[(1, 1)]),
-        'the count of all has the pairs of match two': dict(final='6-4 6-2 6-3', pairs=(0, 2, 1, 3), clips=two_by_two), 'no clip of the match is in the reel': dict(final='6-4 6-2 6-3', clips=[(2, 2), (3, 3)]),
+        'the count of all has the pairs of match two': dict(final='6-4 6-2 6-3', pairs=(0, 2, 1, 3), clips=two_by_two), 'the same, and every clip is of match two': dict(final='6-4 6-2 6-3', pairs=(0, 2, 1, 3), clips=[(2, 1), (2, 1)]), 'no clip of the match is in the reel': dict(final='6-4 6-2 6-3', clips=[(2, 2), (3, 3)]),
         'its only clip is not surely of it': dict(final='6-4 6-2 6-3', clips=[(1, 1), (2, 2)], sure=[False, True])}
 for what, k in NONE.items():
     r = film(three, **k); check(r[0] == {} and r[2]['shown'] is False and r[2]['why'] == 'no_winners' and r[2]['match'] is None and r[3] is None and not {'score_box', 'score_names', 'card'} & set(r[1]) and all('won' not in p for p in r[1]['points']), f'{what}: {r[0]} {r[2]}')
