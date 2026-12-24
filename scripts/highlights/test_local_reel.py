@@ -48,6 +48,7 @@ STUBS = {
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
 }
 _made = {}
+LIMIT = 240      # seconds: a runner that waits for ever is a fault, not a slow computer
 
 
 def engine():
@@ -73,9 +74,12 @@ def go(out, *more, brk='', cores=6, fast=True, plan=True, wrap=True):
     """One run of the runner -> (exit code, what it said, its lines, its folder)."""
     E = engine(); root = f"{E['d']}/{out}"; os.makedirs(root, exist_ok=True)
     env = dict(os.environ, LOG=f'{root}/drew.jsonl', LOCKDIR=f'{root}/held', BREAK=brk, PATH=f"{L.find_ffmpeg()}:{os.environ['PATH']}")
-    r = subprocess.run([sys.executable, f"{E['e']}/local_reel.py", E['film'], '--out', root, '--assets', E['assets'], '--cores', str(cores), '--width', '1280', '--disk', '1', *(['--plan', 'points'] if plan else []), *(['--fast'] if fast else []),
-                        *(['--wrap', f"{E['d']}/lock.sh"] if wrap else []), *more], capture_output=True, text=True, env=env)
-    return r.returncode, r.stdout + r.stderr, L.lines_of(f'{root}/times.jsonl'), root
+    r = subprocess.Popen([sys.executable, f"{E['e']}/local_reel.py", E['film'], '--out', root, '--assets', E['assets'], '--cores', str(cores), '--width', '1280', '--disk', '1', *(['--plan', 'points'] if plan else []), *(['--fast'] if fast else []),
+                        *(['--wrap', f"{E['d']}/lock.sh"] if wrap else []), *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    try: said = r.communicate(timeout=LIMIT)[0]
+    except subprocess.TimeoutExpired:      # SIGTERM: the runner stops its steps
+        r.terminate(); said = r.communicate(timeout=30)[0]; raise AssertionError(f'a run of a made-up film of 20 s hangs, after {LIMIT} s: {said[-900:]}')
+    return r.returncode, said, L.lines_of(f'{root}/times.jsonl'), root
 
 
 def steps(lines, name=None): return [x for x in lines if 'step' in x and not x.get('kept') and (name is None or x['step'] == name)]
@@ -210,7 +214,7 @@ def test_budget():
         B.give(c, gb)
     th = [threading.Thread(target=work, args=x) for x in [(1, 1.5, 3)] * 9 + [(2, 0.7, 5)] * 6 + [(4, 2.0, 1)] * 2 + [(3, 2.5, 0)] * 2]; [t.start() for t in th]; [t.join() for t in th]
     ok(max(c for c, _ in most) <= 4 and max(g for _, g in most) <= 6.0 + 1e-9 and max(c for c, _ in most) == 4 and len(most) == 19 and B.used == 0 and abs(B.used_gb) < 1e-9, f'the cores and the memory hold, and are used: {most}')
-    B = L.Budget(2, 1.0); B.take(1, 9.0); ok(B.used == 1, 'a step that needs more than all the memory goes alone'); w = L.Later(B.take, 1, 0.1); time.sleep(0.05); ok(w.out is None, 'and nothing beside it'); B.give(1, 9.0); w.get(); ok(B.used == 1, 'after it the next one'); B.give(1, 0.1)
+    B = L.Budget(2, 1.0); L.Later(B.take, 1, 9.0).t.join(5); ok(B.used == 1, 'a step that needs more than all the memory goes alone'); w = L.Later(B.take, 1, 0.1); time.sleep(0.05); ok(w.out is None, 'and nothing beside it'); B.give(1, 9.0); w.get(); ok(B.used == 1, 'after it the next one'); B.give(1, 0.1)
     B = L.Budget(1, 9); B.take(1, 1); got = []; a, b = [threading.Thread(target=lambda k=k: (B.take(1, 1, k), got.append(k), B.give(1, 1))) for k in (5, 1)]
     a.start(); time.sleep(0.05); b.start(); time.sleep(0.05); B.give(1, 1); a.join(); b.join(); ok(got == [1, 5], f'the place in the queue decides, not who came first: {got}')
     B = L.Budget(1, 9); B.take(1, 1); w = L.Later(B.take, 1, 1); time.sleep(0.05); B.end(L.StepFailed('x')); w.t.join(2); ok(isinstance(w.out[1], L.StepFailed), 'a run that stops wakes the steps that wait')
@@ -248,6 +252,7 @@ def types_of(argv):
 
 
 if __name__ == '__main__':
+    import faulthandler; faulthandler.dump_traceback_later(1500, exit=True)      # no test waits for ever
     want = sys.argv[1:] or [k for k in list(globals()) if k.startswith('test_')]
     try:
         for k in want: a = time.time(); globals()[k](); print(f'{k}: {time.time() - a:.1f} s', flush=True)
