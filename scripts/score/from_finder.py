@@ -29,10 +29,11 @@ What becomes what:
                 Not given when the finder holds the contact for a bounce or a wall that may be a racket: its place then is a
                 place on that surface, and a ball in the air that is seen at the same pixel is somewhere else.
   the serve     the racket contact nearest to serve_t, within 3 errors of it, that can be a serve (_no_serve): on the side of
-                the server and behind the service line, no hit of the point before it, not so late that a serve and its
-                return fit before it, and no ball in the hand. What the finder saw before it (the server bounces the ball) is
-                before the point and is left out. No such contact: nothing is marked as a serve, and the time of the serve is
-                a gap in the list. A ball in the hand is no hit of the rally either: it is left out, and its doubt goes on to
+                the server and behind the service line, no hit of the point before it, and no ball in the hand. What the
+                finder saw before it (the server bounces the ball) is before the point and is left out. When it is so late
+                after serve_t that a serve and its return fit before it, it may be the third hit of a rally: a gap of no known
+                length comes before it, and the call stays open until the rally went on. No such contact: nothing is marked
+                as a serve, and the time of the serve is a gap in the list. A ball in the hand is no hit of the rally either: it is left out, and its doubt goes on to
                 the next contact. adapter['serve_refused'] says why each one was refused.
   unseen        the stretches that the finder states and that no link_p prices: link_p already prices the time without a
                 place between its contact and the one before it in the finder's own list, so a gap there is not told a second
@@ -220,6 +221,17 @@ def _own_half(c, end):
     return P is not None and c.get('kind') != 'net' and (P[1] < PR.NET_Y) == (end == 'near')
 
 
+def _there_and_back(c):
+    """The shortest time in which a ball goes from here to the net and comes back: a serve and its return need more."""
+    return 2.0 * abs(PR.NET_Y - _three(c, 'P', 'pos')[1]) / PR.VERIFIED_MAX_SPEED
+
+
+def _late(c, serve_t):
+    """True when a serve at serve_t and its return fit before this contact. It can still be the serve, as far as the error of
+    serve_t goes (SERVE_SIGMAS), but it can as well be the third hit of a rally of which nothing was seen before it."""
+    return c['t'] - serve_t > _there_and_back(c)
+
+
 def _no_serve(raw, k, first, serve_t, end):
     """Why the racket contact raw[k] can be a hit of the rally but not the serve from `end`, or None. first: from when on the
     finder's contacts may belong to the point."""
@@ -228,8 +240,11 @@ def _no_serve(raw, k, first, serve_t, end):
         return 'it is not known to be on the side of the server'
     if (P[1] - PR.NEAR_SERVICE_Y if end == 'near' else PR.FAR_SERVICE_Y - P[1]) > SERVE_LINE_M:
         return 'it is in front of the service line'
-    if c['t'] - serve_t > 2.0 * abs(PR.NET_Y - P[1]) / PR.VERIFIED_MAX_SPEED:
-        return 'it is so late after serve_t that a serve and its return fit before it'
+    if _late(c, serve_t):
+        for j in range(k):
+            if (raw[j]['t'] >= first and raw[j].get('kind') == 'racket' and c['t'] - raw[j]['t'] > _there_and_back(c)
+                    and _in_the_hand(raw[j], raw[j + 1], end) is None):
+                return 'it is late after serve_t, and a racket hit lies before it with time for a return between them'
     for j in range(k - 1, -1, -1):                           # the server may tap the ball before the serve, on the own side
         if raw[j]['t'] < first:
             break
@@ -344,7 +359,7 @@ def from_finder(finder, court, meta, unseen='outside_links'):
         not_given.append('the serve: no racket contact ' + (f'within {SERVE_SIGMAS * unc:.1f} s of {serve_t:.2f} s ' if unc else '') + 'that can be it')
         listed, tail_p = _leave_out(listed, in_hand, tail_p)
     else:
-        listed, in_hand = listed[k:], set()
+        listed = listed[k:]
         listed[0]['is_serve'] = True
     used = {c['finder_i'] for c in listed}
     not_given += [w for c, notes in every if c['finder_i'] in used for w in notes]
@@ -356,12 +371,16 @@ def from_finder(finder, court, meta, unseen='outside_links'):
     seen_to = _num(tail.get('t1'))
     if unseen == 'outside_links':
         # the finder's own neighbours: a contact that is left out must not hide the gap before it
-        covers = [(a['t'], b['t']) for i, (a, b) in enumerate(zip(raw, raw[1:]), 1) if i not in in_hand and _num(b.get('link_p')) is not None]
+        # A link_p that `_leave_out` took away prices nothing: its gap stays
+        priced = {c['finder_i'] for c in listed if 'link_p' in c}
+        covers = [(a['t'], b['t']) for i, (a, b) in enumerate(zip(raw, raw[1:]), 1) if i in priced]
         if raw and tail_p is not None and seen_to is not None:
             covers.append((raw[-1]['t'], seen_to))
         gaps = _less(gaps, covers)
     rows = [{'t': a, 'kind': 'unseen', 'duration': b - a, 't_end': b} for a, b in gaps]
-    if k is None and not any(a <= serve_t + unc and b >= serve_t - unc for a, b in gaps):
+    if k is not None and _late(raw[listed[0]['finder_i']], serve_t):
+        rows.append({'t': serve_t, 'kind': 'unseen', 'why': 'a serve and its return fit between serve_t and the contact that is taken for the serve'})
+    if k is None and not any(a <= serve_t + (unc or 0.0) and b >= serve_t - (unc or 0.0) for a, b in gaps):
         rows.append({'t': serve_t, 'kind': 'unseen', 'why': 'the serve was not found here'})      # a gap of no known length
 
     point = {'contacts': sorted(listed + rows, key=lambda c: (c['t'], c['kind'] == 'unseen'))}

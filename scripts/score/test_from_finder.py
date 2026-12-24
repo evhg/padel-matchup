@@ -24,6 +24,7 @@ def check(ok, msg):
 
 COURT = {'accuracy': 'exact', 'accuracy_px': 6.0,
          'camera': {'f': 831.8, 'C': [5.0, 0.08, 1.75], 'ypr': [0.0, 0.0, 0.0], 'k1': 0.0, 'size': [1920, 1080]}}
+LATE = 'it is late after serve_t, and a racket hit lies before it with time for a return between them'
 META = {'near_team': 'a', 'server_end': 'near', 'serve_t': 100.0, 'serve_unc_s': 0.1}
 
 
@@ -222,7 +223,8 @@ def test_serve():
 
 
 def test_serve_place_and_time():
-    """A rally hit of the serving team near serve_t is not taken for the serve: as a serve it would make a fault of a winner."""
+    """A rally hit of the serving team near serve_t: as a serve it would make a fault of a winner. Nothing tells it from a real
+    serve that is late against serve_t when the finder saw nothing before it, so then the call stays open."""
     out = {'v_out': [-3.0, 14.0, 2.0]}
     deep = [con(101.1, 'racket', 7.5, 2.0, 1.0, **out), con(101.8, 'floor', 2.5, 18.0, 0.033), con(102.5, 'floor', 2.5, 19.2, 0.033)]      # the third hit, a winner of A
     wall = [con(101.1, 'racket', 7.5, 2.0, 1.0, **out), con(101.7, 'floor', 1.5, 14.0, 0.033), con(102.0, 'fence', 0.033, 15.0, 1.0, wall_side='left', surface='fence left'),
@@ -233,8 +235,32 @@ def test_serve_place_and_time():
                 for played_on in (None, False):
                     q = [dict(c, conf=conf, kind_p=kind, kind_probs={c['kind']: kind}, link_p=link) for c in cs]
                     p, r = run(finder(q, after=link, t1=110.0), dict(META, serve_unc_s=0.4, serve_number=n, serve_side='R', played_on=played_on))
-                    check(p['adapter']['serve'] is None and p['adapter']['serve_refused'][0][0] == 0 and not r['sure'] and r['p_win']['B'] < 0.5, f'{name}, conf {conf}, serve {n}: {p["adapter"]} {r["p_win"]}')
-                    check(p['contacts'][1]['finder_i'] == 0 or p['contacts'][0]['finder_i'] == 0, 'it stays in the list as a hit')
+                    check(p['adapter']['serve'] == 0 and not r['sure'] and r['p_win']['B'] <= 0.75, f'{name}, conf {conf}, serve {n}: {p["adapter"]} {r["p_win"]}')
+                    check(p['contacts'][0]['kind'] == 'unseen' and 'duration' not in p['contacts'][0] and p['contacts'][1]['finder_i'] == 0, 'a gap of no known length comes before it')
+                    # an earlier racket hit of the point is in the list, with time for a return between them: this one is not the serve
+                    for own in ([con(99.9, 'racket', 7.5, 2.0, 1.0)], [con(99.9, 'racket', 7.5, 2.0, 1.0), con(100.5, 'floor', 2.5, 14.0, 0.033)]):
+                        p, r = run(finder(own + q, after=link, t1=110.0), dict(META, serve_t=100.6, serve_unc_s=0.4, serve_number=n, serve_side='R', played_on=played_on))
+                        check(p['adapter']['serve'] == 0 and p['contacts'][0]['t'] == 99.9 and p['adapter']['serve_refused'] == [(len(own), LATE)]
+                              and not r['sure'], f'{name}, after a hit: {p["adapter"]} {r["p_win"]}')
+    # its place does not fit a serve: refused however late it is
+    p, r = run(finder([dict(deep[0], P=[7.5, 4.5, 1.0])] + deep[1:], t1=110.0), dict(META, serve_unc_s=0.4))
+    check(p['adapter']['serve'] is None and 'service line' in p['adapter']['serve_refused'][0][1] and not r['sure'], f'late and in front of the service line: {p["adapter"]}')
+    # a real serve that is late against serve_t, as far as the error of serve_t goes: the second fault is not lost, whatever
+    # is played after it. With an own tap before it (the ball comes down on the own half) it is the serve too
+    after = [con(101.6 + 0.6 * i, kind, 5.0, y, z) for i, (kind, y, z) in enumerate(
+        [('racket', 18.5, 1.0), ('floor', 5.0, 0.033), ('racket', 4.0, 1.0), ('floor', 15.0, 0.033), ('racket', 16.0, 1.0), ('floor', 5.0, 0.033), ('racket', 4.0, 1.0), ('floor', 15.0, 0.033), ('racket', 16.0, 1.0)])]
+    after += [con(106.8, 'net', 5.0, 10.0, 0.4), con(107.1, 'floor', 5.0, 11.0, 0.033)]
+    taps = [con(99.4, 'racket', 7.5, 1.9, 0.9), con(99.7, 'floor', 7.5, 1.9, 0.033)]
+    for late in (0.0, 0.2, 0.34, 0.36, 0.4, 0.8, 1.19):
+        for before in ([], taps):
+            for link in (1.0, 0.9999):
+                cs = [dict(c, link_p=link) for c in before + [con(100.0 + late, 'racket', 7.5, 2.0, 1.0, **out), con(100.64 + late, 'floor', 2.5, 18.0, 0.033)] + [dict(c, t=c['t'] + late) for c in after]]
+                p, r = run(finder(cs, after=link, t1=112.0), dict(META, serve_unc_s=0.4, serve_number=2, serve_side='R', played_on=False, eps=0.002))
+                check(p['adapter']['serve'] == len(before) and not (r['sure'] and r['winner'] == 'A') and r['p_win']['A'] < 0.6, f'second serve {late} s after serve_t, then played on: {p["adapter"]} {r["p_win"]}')
+                p, r = run(finder(cs[:len(before) + 2], after=link, t1=112.0), dict(META, serve_unc_s=0.4, serve_number=2, serve_side='R', played_on=False))
+                check(r['winner'] == 'B' and r['p_win']['B'] > 0.7 and r['sure'] is (late < 0.35), f'second serve {late} s after serve_t, long: {r["p_win"]}')
+    p, _ = run(finder([con(101.21, 'racket', 7.5, 2.0, 1.0, **out)], t1=110.0), dict(META, serve_unc_s=0.4))
+    check(p['adapter']['serve'] is None, 'over 3 errors after serve_t')
     # in front of the service line
     for y, serve in ((3.4, 0), (3.7, None), (9.0, None)):
         cs = rally()
@@ -252,6 +278,10 @@ def test_serve_place_and_time():
     for new in ({'serve_unc_s': None}, {'serve_unc_s': 0.0}, {'server_end': None}):
         p, r = run(finder(rally()), dict(META, **new))
         check(p['adapter']['serve'] is None and not any(c.get('is_serve') for c in p['contacts']) and not r['sure'], f'{new}: no contact is the serve')
+        for gap in ((100.7, 101.2), (99.5, 100.3), (99.2, 99.6)):
+            for mode in FF.UNSEEN_MODES:
+                p, r = run(finder(rally()[:2], unseen=[gap], after=None), dict(META, **new), unseen=mode)
+                check(p['adapter']['serve'] is None and any(c['kind'] == 'unseen' for c in p['contacts']) and not r['sure'], f'{new}, with a gap {gap}: {p["contacts"]}')
     check(any('serve_unc_s' in w for w in run(finder(rally()), dict(META, serve_unc_s=None))[0]['adapter']['not_given']), 'and it is listed')
     cs = rally()
     del cs[0]['P']
@@ -269,6 +299,9 @@ def test_left_out_contact():
     p, _ = run(finder(cs, unseen=[(100.7, 101.0)]), meta)
     check(not any('t_end' in c for c in p['contacts']), 'a gap after it has its own link_p')
     del cs[1]['link_p']
+    p, _ = run(finder(cs, unseen=[(100.15, 100.45), (100.7, 101.0)]), meta)
+    gaps = [(c['t'], c['t_end']) for c in p['contacts'] if 't_end' in c]
+    check(gaps == [(100.15, 100.45), (100.7, 101.0)], f'no link_p before it takes the one after it away too: both gaps stay: {gaps}')
     p, _ = run(finder(cs), meta)
     check('link_p' not in p['contacts'][-1] and 'miss_rate' not in p, 'no link_p before it: none for the longer stretch')
     cs = [con(100.1, 'floor', 5.0, 5.0, 0.033), con(100.5, 'racket', 7.5, 2.0, 1.0, how='held', link_p=0.05)]
