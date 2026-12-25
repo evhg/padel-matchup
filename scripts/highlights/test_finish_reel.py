@@ -1,12 +1,13 @@
 """A made-up reel of flat colours through the real `render_part` and `finish_layout` of modal/fastreel.py, with a folder in the place of the volume: an
 opening, two points with names, a score box and a clock, a replay, a card of numbers, an end card, crowd and music. Every picture of the
 result is looked at. Then jobs that go on after a break: older parts, one part missing, both kinds, broken files, a shorter plan.
-run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finish_reel.py [reel] [resume]      (ffmpeg with drawtext; about 60 seconds for each group)"""
+run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finish_reel.py [reel] [resume]      (ffmpeg with drawtext; about 60 seconds for each group; TEST_THREADS=2: a limit for each ffmpeg)"""
 import concurrent.futures as cf, hashlib, json, os, shutil, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
     for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash')):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
+import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of this test
 import cv2, numpy as np
 import gfx, join_parts, scorebox
 cv2.setNumThreads(1)

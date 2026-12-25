@@ -61,6 +61,11 @@ def track_grid(L, track):
     except (ValueError, IndexError, subprocess.SubprocessError) as e: print('LOOK_MIX no grid of the track:', type(e).__name__, str(e)[:200]); return {'file': name, 'seconds': len(LM.decode(track, 8000, 1)) / 8000}
 
 
+# The joined parts start 0.021 s after their sound (the lead-in of the sound of the first part), and the copy to whole pictures made that one picture: each cut and
+# each hit was seen 0.033 s after it was heard. The first picture belongs at 0.
+FROM_ZERO = 'setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS'
+
+
 def master(pre, out_wav, tmp):
     """The whole reel to -14 LUFS with its true peak under -1 dBTP: one gain, and a limiter on four times the samples. -> the report of each round."""
     g = LV['lufs'] - loud(pre)[0]; lim = 10 ** (-1.7 / 20); rep = []
@@ -117,7 +122,7 @@ def mix(reel, work, track, out):
         VL.append({'text': s, 'from_s': round(t, 3), 'to_s': round(t + e, 3), 'over_rest_db': round(lv + 20 * np.log10(g) - u, 1)})
     src += [{'source': 'effects made from numbers', 'speed': 1.0}, {'source': f'the announcer, {RS.VOICE}', 'speed': 1.0}]
     pre, wav = f'{tmp}/pre.wav', f'{tmp}/mix.wav'; sf.write(pre, film + music + fx + voice, SR, subtype='FLOAT'); rep = master(pre, wav, tmp)
-    subprocess.run([FF, '-v', 'error', '-nostdin', '-y', '-i', reel, '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-t', f'{dur:.4f}', '-movflags', '+faststart', out], check=True)
+    subprocess.run([FF, '-v', 'error', '-nostdin', '-y', '-i', reel, '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-bsf:v', FROM_ZERO, '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-t', f'{dur:.4f}', '-movflags', '+faststart', out], check=True)
     for f in (pre, wav, f'{tmp}/m.m4a'): os.remove(f) if os.path.exists(f) else None
     J = {'lufs': rep[-1]['lufs'], 'true_peak': rep[-1]['true_peak'], 'master': rep, 'lines_wanted': len(lines) if os.environ.get('VOICE', '1') == '1' else 0, 'lines_said': len(said), 'voice': sorted(VL, key=lambda q: q['from_s']), 'serves': [round(s, 3) for s in serves], 'music': plan, 'music_how': how, 'grid': G, 'sound_sources': src, 'seconds': round(dur, 3)}
     with open(out[:-4] + '-mix.json', 'w') as f: json.dump(J, f, indent=1, default=float)

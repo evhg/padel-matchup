@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); SOUND = ('look_mix.py', 'look
 
 
 def facts(f):
-    r = subprocess.run([RC.ffprobe_bin(), '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate', '-of', 'json', f], capture_output=True, text=True); s = json.loads(r.stdout or '{}').get('streams', [])
+    r = subprocess.run([RC.ffprobe_bin(), '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,start_time', '-of', 'json', f], capture_output=True, text=True); s = json.loads(r.stdout or '{}').get('streams', [])
     return next((x for x in s if x['codec_type'] == 'video'), {}), next((x for x in s if x['codec_type'] == 'audio'), {})
 
 
@@ -58,14 +58,17 @@ def judge(m):
 
     def titles():
         need(True, 'title_covers_a_player', ''); need(True, 'title_off_the_picture', '')
+        lost = '; '.join(f"{t['name']}: {t['lost']}" for t in m['titles'] if t.get('lost'))[:300]
         for t in m['titles']:
-            if t.get('lost'): raise Lost(f"{t['name']}: {t['lost']}")
+            if t.get('lost'): continue
             need(not t['covers'], 'title_covers_a_player', f"{t['name']}: {t['covers']}"); need(min(t['room']) >= EDGE, 'title_off_the_picture', f"{t['name']}: {min(t['room']):.0f} px from the side of the picture")
+        if lost: out.update({n: f'not judged: {lost}' for n in ('title_covers_a_player', 'title_off_the_picture')})         # a fault that was seen on another title stays a fault
     v, a = (dict.get(m, k) or {} for k in ('video', 'audio'))
     rows = [(('broken',), lambda: need(not m['broken'], 'broken', m['broken'])), (PLAN, plan),
             (('count_of_pictures',), lambda: need(m['pictures'] == m['planned'], 'count_of_pictures', f"{m['pictures']} pictures, the plan has {m['planned']}")),
             (('format',), lambda: need((v.get('width'), v.get('height')) in ((1920, 1080), (1080, 1920)) and v.get('pix_fmt') == 'yuv420p' and v.get('codec_name') == 'h264' and v.get('r_frame_rate') == '30000/1001' and a.get('codec_name') == 'aac', 'format', f'{v} {a}')),
             (('times_of_pictures',), lambda: need(m['longest_step'] <= 1.5 / LP.FPS and m['shortest_step'] >= 0.5 / LP.FPS, 'times_of_pictures', f"steps from {m['shortest_step']:.4f} to {m['longest_step']:.4f} s")),
+            (('picture_not_with_the_sound',), lambda: need(abs(m['late']) <= 0.5 / LP.FPS, 'picture_not_with_the_sound', f"the first picture comes {m['late']:.4f} s after the sound starts")),
             (('pictures_of_a_part',), lambda: need(not m['wrong_parts'], 'pictures_of_a_part', f"{m['wrong_parts']}")), (('black_pictures',), lambda: need(m['black'] == 0, 'black_pictures', f"{m['black']} pictures")),
             (('still_picture',), lambda: need(m['still_s'] <= 0.4, 'still_picture', f"{m['still_s']} s without movement in a clip, at {m['still_at']} s")),
             (('loudness',), lambda: need(abs(m['lufs'] + 14) <= 0.5, 'loudness', f"{m['lufs']} LUFS, wanted -14")), (('true_peak',), lambda: need(m['true_peak'] <= -1.0, 'true_peak', f"{m['true_peak']} dBTP")), (MIXED[:3], lines),
@@ -105,7 +108,7 @@ def slow_sound(text, name):
     """The words in a script of the sound that change the speed of a sound. render.py plays the sound of a slow replay with volume 0 when the reel has the look: such a line is
     silent. Its way of a "fast" part is not used by the automatic reel. Pure."""
     rows = text.splitlines()
-    if name == 'render.py': rows = [r for r in rows if 'chain' not in r and not r.strip().startswith('a' + 'tempo = ')] if 'volume={0 if LOOK else' in text else rows
+    if name == 'render.py': rows = [r for r in rows if 'chain' not in r and not r.strip().startswith('a' + 'tempo = ') and 'volume={0 if LOOK else' not in r] if 'volume={0 if LOOK else' in text else rows
     return [w for r in rows for w in RC.SPEED_WORDS if w in r]
 
 
@@ -138,7 +141,7 @@ def titles(reel, work, parts, starts):
     """Where the round titles are on the drawn reel: [{"name", "at": (x, y) of its band, "covers": what of a player is under it, "room": px to the sides}], or "lost" with the reason. The
     letters are looked for in the picture, so the plan is not believed. Then the moments of the title are laid there, beside the players of the same moments."""
     import gfx, look_place as PL, round_title as RT
-    keep = gfx.K, os.environ.get('SCALE'); os.environ['SCALE'] = '1'; out = []
+    gfx.S = os.environ.get('HL_HOME') or gfx.S; keep = gfx.K, os.environ.get('SCALE'); os.environ['SCALE'] = '1'; out = []
     try:
         for i, (row, n0) in enumerate(zip(parts, starts)):
             d = json.load(open(f"{work}/{i:02d}-{row['name']}.json")) if row['kind'] == 'clip' else {}; t = (d.get('look') or {}).get('title')
@@ -201,7 +204,7 @@ def measure(reel, work, mixf, matchf=None):
         ops = [o for o in map(look_mix.side, G['L']['parts']) if o]; files = [p for p in G['L']['parts'] if p['kind'] == 'file']; m['words'] = [o.get('words') for o in ops]
         return {'named': any(o.get('named') for o in ops) if len(ops) == len(files) else None, 'may_name': bool(matchf and os.path.exists(matchf) and fight_open.pairs_of(json.load(open(matchf))))}
     m.update(pictures=len(means), black=int((means < 6).sum()))
-    group(('longest_step', 'shortest_step'), steps); group(('plan_faults',), plan); group(('planned', 'wrong_parts'), parts); group(('still_s', 'still_at'), still); group(('lufs', 'true_peak'), lambda: dict(zip(('lufs', 'true_peak'), look_mix.loud(reel))))
+    group(('longest_step', 'shortest_step'), steps); group(('late',), lambda: {'late': float(t[0]) - float(a.get('start_time') or 0)}); group(('plan_faults',), plan); group(('planned', 'wrong_parts'), parts); group(('still_s', 'still_at'), still); group(('lufs', 'true_peak'), lambda: dict(zip(('lufs', 'true_peak'), look_mix.loud(reel))))
     group(('voice', 'serves', 'sources', 'lines'), mixed); group(('named', 'may_name', 'words'), opening); group(('speed_words',), lambda: {'speed_words': [w for s in SOUND for w in slow_sound(open(f'{HERE}/{s}').read(), s)] + [p['name'] for p in G['L']['parts'] if p['kind'] == 'fast']}); group(('titles',), lambda: {'titles': titles(reel, work, G['L']['parts'], G['at'])})
     for k, w in m.lost.items():
         if w.startswith('Lost: '): m.lost[k] = w[6:]

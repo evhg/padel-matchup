@@ -331,7 +331,7 @@ wav = out + '.f32'; np.stack([mix, mix], 1).astype(np.float32).tofile(wav)
 
 enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{px(W)}x{px(H)}', '-r', '30000/1001', '-i', '-',
                         '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p',
-                        '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2', '-shortest', '-movflags', '+faststart', out], stdin=subprocess.PIPE)
+                        '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2', *([] if LOOKED else ['-shortest']), '-movflags', '+faststart', out], stdin=subprocess.PIPE)
 n = int(round(DUR * FPS))
 for i in range(n): enc.stdin.write(np.ascontiguousarray(frame(i / FPS)).tobytes())
 enc.stdin.close(); enc.wait(); os.remove(wav); print('wrote', out, f'{n} frames')

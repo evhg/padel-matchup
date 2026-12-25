@@ -1,7 +1,9 @@
 """A made-up match through the look of the automatic reel, with the real functions of modal/fastreel.py: the beat of a made-up track, the opening without
 faces, the plan, the parts, the mix and the check, wide and tall. The finished reels are measured here a second time; then faults are planted, and each one
 must come back with its name.
-run: HL_HOME=<folder with fonts/> python scripts/highlights/test_look_reel.py      (ffmpeg with drawtext; about 3 minutes on two cores; no voice model)"""
+run: HL_HOME=<folder with fonts/> python scripts/highlights/test_look_reel.py      (ffmpeg with drawtext; about 3 minutes on two cores; no voice model;
+TEST_THREADS=2: a limit for each ffmpeg). The wide reel has the opening without faces, the tall reel the one with four names and portraits (versus.py).
+scripts/gate.sh runs it with GATE_LOOK=1."""
 import concurrent.futures as cf, copy, json, os, shutil, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.argv = [sys.argv[0], 'tools']
 import test_finish_reel as F                     # its tools only: the job with a folder in the place of the volume
@@ -34,9 +36,20 @@ def world(R):
     keep = RS.announcer_line
     def hum(text, models, cache=None): os.makedirs(os.path.dirname(cache), exist_ok=True); sf.write(cache, v, SR, subtype='FLOAT')
     RS.announcer_line = hum
-    for d in ('voices', 'voices-wide', 'voices-tall'): [FO.said(s, '', f'{R}/tmpa/{d}') for s in ('Saturday night!', 'One court, two teams!', 'Game on!', 'Round one!', 'Round two!', 'The final round!')]
+    for d in ('voices', 'voices-wide', 'voices-tall'): [FO.said(s, '', f'{R}/tmpa/{d}') for s in ('Saturday night!', 'One court, two teams!', 'Nora and Emil, together!', 'Versus! Tom and Ada!', 'Game on!', 'Round one!', 'Round two!', 'The final round!')]
     RS.announcer_line = keep
     return W, M
+
+
+def four(R, M):
+    """Every player gets a name and a portrait: a plain shape in one colour, no face. A stand-in for the model that cuts a person out."""
+    os.makedirs(f'{R}/stub'); os.makedirs(f'{M}/portraits', exist_ok=True); P = {}
+    with open(f'{R}/stub/rembg.py', 'w') as fh: fh.write("import numpy as np\ndef new_session(*a, **k): return None\ndef remove(im, session=None, **k): return np.dstack([im, np.where(im.min(2) > 225, 0, 255).astype(np.uint8)])\n")
+    for i, c in enumerate(((60, 170, 240), (90, 200, 120), (200, 120, 60), (150, 90, 190))):
+        im = np.full((900, 900, 3), 235, np.uint8); F.cv2.ellipse(im, (450, 230), (100, 130), 0, 0, 360, c, -1); F.cv2.rectangle(im, (250, 380), (650, 900), tuple(int(v * 0.7) for v in c), -1); F.cv2.imwrite(f'{M}/portraits/p{i}.png', im)
+        P[str(i)] = [{'f': '000001.jpg', 'score': 1.0, 'hi': {'file': f'portraits/p{i}.png', 't': 0.0, 'face': [350, 110, 200, 240]}}]
+    J(P, f'{M}/portraits.json'); J({'names': {'0': 'Nora', '1': 'Emil', '2': 'Tom', '3': 'Ada'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, 'pair_a': 'Nora & Emil', 'pair_b': 'Tom & Ada', 'title_a': 'Nora & Emil', 'title_b': 'Tom & Ada', 'score': '', 'date': '19 December 2026', 'venue': ''}, f'{M}/match-1.json')
+    os.environ['PYTHONPATH'] = f'{R}/stub' + os.pathsep + os.environ.get('PYTHONPATH', '')
 
 
 def sound(f, ch=1): return LM.decode(f, SR, ch)
@@ -49,12 +62,17 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     W, M = world(R); os.environ['PATH'] = f'{R}/bin:' + os.environ['PATH']; os.environ.setdefault('OPEN_JOBS', '2'); m = F.job(R, 'a')
     m.look_track(M, 'bounce'); G = json.load(open(f'{M}/look-music.json')); check(abs(G['bpm'] - BPM) < 0.02 and all(abs(G[k] - (FIRST + n * BEAT)) < 0.02 for k, n in (('drop', 40), ('drop2', 112))), ('the beat and both drops of the track', G))
     r = m.look_of(W); check(r['rounds'] == ['c0', 'c2', 'c1'], ('the longest rally is the last round', r))
-    for tall in (False, True): m.opening((W, 1, tall, F.SCALE, 'glass'))        # the plan wants both, as in run_make
+    ways = [m.opening((W, 1, tall, F.SCALE, 'glass'))[-1] for tall in (False, True)]; check(ways == ['card', 'card'], ('no names and no faces: the card', ways))        # the plan wants both, as in run_make
+    check(m.opening_is_new(M, 1, True), 'both openings are on the beat of this track')
     for tall in (False, True):
-        lay = 'tall' if tall else 'wide'; side = json.load(open(f'{M}/versus-m1-{lay}.json')); check(F.count(f'{M}/versus-m1-{lay}.mp4') == side['n'] == round(16 * BEAT * FPS), ('the opening has 16 beats', side))
-        check(not side['named'] and side['words']['a'] == 'ONE COURT' and side['words']['day'] == ['SATURDAY', 'NIGHT'], ('no name in the opening, and the day of the film', side['words']))
+        lay = 'tall' if tall else 'wide'
+        if tall: four(R, M); r = m.opening((W, 1, True, F.SCALE, 'glass')); check(r[-1] == 'faces', ('four names and four portraits', r))
+        side = json.load(open(f'{M}/versus-m1-{lay}.json')); check(F.count(f'{M}/versus-m1-{lay}.mp4') == side['n'] == round(16 * BEAT * FPS), ('the opening has 16 beats', side))
+        check(side['named'] == tall and (side['words']['a'] == 'Nora & Emil' if tall else side['words']['a'] == 'ONE COURT' and side['words']['day'] == ['SATURDAY', 'NIGHT']), ('no name in the opening without names, and the day of the film', side['words'])); check(abs(side['track_beat'] - BEAT) < 0.001 and [q['text'] for q in side['lines']][-1] == 'Game on!' and len(side['lines']) == 3, ('its beat and its lines', side))
+        own = sound(f'{M}/versus-m1-{lay}.mp4'); check(max(own[int(0.02 * SR):int(0.1 * SR)].max(), 0) < 0.9 and abs(len(own) / SR - side['n'] / FPS) < 0.08, 'the sound of the opening is as long as its pictures')
         work, segs = F.plan(m, W, tall); L = json.load(open(f'{work}/look.json')); check(LP.faults(L['parts']) == [], LP.faults(L['parts'])); [m.render_part((W, s, tall, F.SCALE)) for s in segs]
-        k, times, _ = m.finish_layout((W, tall, 'bounce', False, F.SCALE)); C = times['checks']['checks']; check(not [q for q, w in C.items() if w != 'pass' and not q.startswith('qa_')] and len(C) > 18, (lay, 'every check of a good reel passes', C)); check(C['qa_ending'] == 'pass' and ('qa_play' in C) == tall and all(w == 'pass' or w.startswith(('fail: ', 'not judged: ')) for w in C.values()), (lay, 'the house checks have their own verdicts', C)); reel = f'{W}/{lay}.mp4'; lens = [F.count(f'{s[:-5]}.mp4') for s in segs]
+        fonts, LD.gfx.S = LD.gfx.S, '/nowhere'; os.environ.pop('HL_HOME')           # the job itself does not know where the fonts are: only its scripts are told
+        k, times, _ = m.finish_layout((W, tall, 'bounce', False, F.SCALE)); os.environ['HL_HOME'] = LD.gfx.S = fonts; C = times['checks']['checks']; check(not [q for q, w in C.items() if w != 'pass' and not q.startswith('qa_')] and len(C) > 18, (lay, 'every check of a good reel passes', C)); check(C['qa_ending'] == 'pass' and ('qa_play' in C) == tall and all(w == 'pass' or w.startswith(('fail: ', 'not judged: ')) for w in C.values()), (lay, 'the house checks have their own verdicts', C)); reel = f'{W}/{lay}.mp4'; lens = [F.count(f'{s[:-5]}.mp4') for s in segs]
         # the pictures: as many as the plan, whatever title and wipe a part has
         check(lens == [p['to'] - p['from'] for p in L['parts']] and F.count(reel) == sum(lens), (lay, 'title and wipe change no count', lens, L['parts'])); at = np.cumsum([0] + lens); WW, HH = (1080, 1920) if tall else (1920, 1080)
         strip = F.pictures(reel, (0, HH // 2 + 300, WW, 4)).mean(1); colour = lambda i, c: float((np.abs(strip[i] - np.array(c, float)[::-1]).max(-1) < 60).mean()); lime, blue = LD.gfx.LIME, LD.gfx.BLUE; dark = tuple(v * 0.8 for v in lime), tuple(v * 0.8 for v in blue)
@@ -62,8 +80,9 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
             now = [colour(at[q] + d, (lime, blue)[c]) + colour(at[q] + d, dark[c]) for d in (-1, 0)]; off = [colour(at[q] + d, (lime, blue)[c]) for d in (-LD.HALF - 2, LD.HALF + 2)]; check(min(now) > 0.85, (lay, 'the wipe covers both pictures at the cut', q, now)); check(max(off) < 0.3 or q == 1, (lay, 'and it is over after 0.3 s', q, off))
         check(colour(at[4] - 1, lime) + colour(at[4] - 1, blue) < 0.1, (lay, 'no wipe to the end card'))
         import round_title as RT
-        y = LD.TITLE_Y[tall]; band = F.pictures(reel, ((WW - 900) // 2, y, 900, 170)); share = lambda i, c: float((np.abs(band[i] - np.array(c, float)[::-1]).max(-1) < 50).mean())
-        for q in (1, 2, 3): i = at[q] + 24; got = share(i, lime), share(i, blue); check((got[0] > 0.05) == (q == 3) and got[0] > 0.008, (lay, 'only the last clip has the title of the final round', q, got)); check(share(at[q] + 60, lime) + share(at[q] + 60, blue) < 0.003, (lay, 'the title is gone', q))
+        place = [json.load(open(f'{work}/{q:02d}-point{q - 1}.json'))['look']['title'] for q in (1, 2, 3)]; check(all(t['clear'] and t['room'] == WW for t in place), (lay, 'each title has a clear place', place))
+        def share(i, c, q): t = place[q - 1]; x = (WW - 900) // 2 + t['dx']; return float((np.abs(LC.picture(reel, i, WW, HH)[t['y']:t['y'] + 170, x:x + 900].astype(float) - np.array(c, float)).max(-1) < 50).mean())
+        for q in (1, 2, 3): i = at[q] + 24; got = share(i, lime, q), share(i, blue, q); check((got[0] > 0.05) == (q == 3) and got[0] > 0.008, (lay, 'only the last clip has the title of the final round', q, got)); check(share(at[q] + 60, lime, q) + share(at[q] + 60, blue, q) < 0.003, (lay, 'the title is gone', q))
         # the sound: the tone of the film is where its second is, so nothing is played slower, and the drop is on the serve
         X = json.load(open(f'{R}/tmpa/{lay}-m-mix.json')); x = sound(reel); check(abs(len(x) / SR - F.count(reel) / FPS) < 0.1, (lay, 'the sound is as long as the picture')); hits = 0
         for p, a in zip(L['parts'], at):
@@ -74,7 +93,13 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
         s0 = X['serves'][0]; low = [max(level(x, h, s0 + a, s0 + a + 0.12) for h in (55, 62, 70)) for a in (-2 * BEAT + 0.01, 0.01)]; check(low[1] > 2.5 * low[0], (lay, 'the bass comes in on the first serve', low))
         print(lay, F.count(reel), 'pictures', C, flush=True)
 
+        # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are
+        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; check(max(far) < (3.2 if tall else 2.6), (lay, 'the opening changes on its way into the reel', far))
+        # both sounds of a moment with a voice: the hits near it are lower
+        T = [q for q in X['voice'] if q['text'] in ('Round one!', 'Round two!', 'The final round!')]; check(len(T) == 3 and min(q['over_rest_db'] for q in T) >= 7.0, (lay, 'the line of a round is clear of the boom and of the hit of its title', T))
+
     # ---- planted faults, on the wide reel
+    J({'names': {str(i): '' for i in range(4)}, 'team': {}}, f'{M}/match-1.json')          # the match of the wide reel again
     work = f'{M}/reel'; reel = f'{W}/wide.mp4'; mixf = f'{R}/tmpa/wide-m-mix.json'; keep = {f: open(f, 'rb').read() for f in (f'{work}/look.json', mixf, f'{M}/versus-m1-wide.json', f'{work}/01-point0.mp4')}
     def planted(name, what, f=None, change=None, film=reel):
         if change: d = json.loads(keep[f]); change(d); J(d, f)
@@ -92,10 +117,20 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     # a sound that is slow in truth: the measure of this test sees it
     p = L['parts'][1]; a = p['from'] / FPS; one = sound(reel)[int(a * SR):]; slow = np.interp(np.arange(len(one)) * 0.9, np.arange(len(one)), one); s = int(np.ceil(p['now'][0] + 1.3)); t = s - p['now'][0]; check(level(one, 900, t + 0.01, t + 0.09) > 3 * level(one, 900, t - 0.11, t - 0.03) and not level(slow, 900, t + 0.01, t + 0.09) > 3 * level(slow, 900, t - 0.11, t - 0.03), 'planted: the sound of the film at 0.9 of its speed')
     ff('-i', reel, '-c:v', 'copy', '-af', 'volume=-8dB', '-c:a', 'aac', f'{R}/quiet.mp4'); planted('loudness', 'a reel 8 dB too quiet', film=f'{R}/quiet.mp4')
-    ff('-i', reel, '-t', '9', '-c', 'copy', f'{R}/short.mp4'); r = planted('broken', 'the end of the reel is missing', film=f'{R}/short.mp4'); check(r['broken'], r); open(f'{R}/none.mp4', 'w').close(); check(LC.check(f'{R}/none.mp4', work, mixf)['broken'], 'an empty file is a broken reel')
-    try: m.look_check(W, 'wide', f'{R}/short.mp4'); stopped = False
+    ff('-itsoffset', f'{1 / FPS:.5f}', '-i', reel, '-i', reel, '-map', '0:v', '-map', '1:a', '-c', 'copy', f'{R}/late.mp4'); planted('picture_not_with_the_sound', 'each picture one picture after its sound', film=f'{R}/late.mp4')
+    ff('-i', reel, '-t', '9', '-c', 'copy', f'{R}/short.mp4'); r = planted('count_of_pictures', 'the end of the reel is missing', film=f'{R}/short.mp4'); check(not r['broken'], ('a reel that plays is not a broken film', r));
+    open(f'{R}/none.mp4', 'w').close(); check(LC.check(f'{R}/none.mp4', work, mixf)['broken'], 'an empty file is a broken reel')
+    ff('-i', reel, '-an', '-c', 'copy', '-t', '3', f'{R}/mute.mp4'); open(f'{R}/text.mp4', 'w').write('no film ' * 999); check(LC.check(f'{R}/mute.mp4', work, mixf)['broken'] and LC.check(f'{R}/text.mp4', work, mixf)['broken'], 'no sound, or a file that cannot be decoded')
+    try: m.look_check(W, 'wide', f'{R}/text.mp4'); stopped = False
     except RuntimeError: stopped = True
-    check(stopped, 'a broken film stops the job'); J(dict(json.loads(keep[mixf]), voice=[dict(q, over_rest_db=1.0) for q in json.loads(keep[mixf])['voice']]), mixf); check(m.look_check(W, 'wide', reel)['failed'] == ['voice_not_over_the_music'], 'another failure is named, and the job goes on'); os.remove(mixf); check(LC.check(reel, work, mixf)['checks']['voice_not_over_the_music'].startswith('not judged'), 'no report of the mix: not judged')
+    check(stopped, 'a broken film stops the job'); J(dict(json.loads(keep[mixf]), voice=[dict(q, over_rest_db=1.0) for q in json.loads(keep[mixf])['voice']]), mixf); r = m.look_check(W, 'wide', reel); check([q for q in r['failed'] if not q.startswith('qa_')] == ['voice_not_over_the_music'] and r['failed'] == LC.failed(r['checks']), ('another failure is named, and the job goes on', r))
+    # a report that cannot be read is no fault of the film
+    mixed = set(LC.MIXED); open(mixf, 'w').write('{"voice": [{"te'); r = m.look_check(W, 'wide', reel)['checks']; check({q for q, w in r.items() if w.startswith('not judged') and not q.startswith('qa_')} == mixed and r['broken'] == 'pass' and r['loudness'] == 'pass', ('a mix.json that is cut off', r)); os.remove(openf); r = LC.check(reel, work, mixf)['checks']; check(r['names_the_match_does_not_have'].startswith('not judged') and r['black_pictures'] == 'pass', r)
+    keepl = open(lookf).read(); open(lookf, 'w').write('nothing'); r = LC.check(reel, work, mixf); check(not r['broken'] and r['checks']['cut_off_the_beat'].startswith('not judged') and r['checks']['true_peak'] == 'pass', r); open(lookf, 'w').write(keepl); open(openf, 'wb').write(keep[openf]); open(mixf, 'wb').write(keep[mixf])
+    # a title on a player, and one that hangs out of the picture: both are seen on the pictures of the reel, the plan says nothing
+    t = json.load(open(f'{work}/01-point0.json'))['look']['title']; who = f'{M}/c.json'; was = open(who).read(); x = 960 + t['dx']; J({'t0': 0.0, 'fps': FPS, 'far': [2], 'players': {'2': {'f': list(range(600)), 'box': [[x - 20, t['y'] + 150, x + 20, t['y'] + 260]] * 600}}}, who); r = planted('title_covers_a_player', 'a player under the title'); check('point0' in r['checks']['title_covers_a_player'], r); open(who, 'w').write(was)
+    ff('-i', reel, '-vf', 'crop=1330:1080:590:0,pad=1920:1080:0:0,setsar=1', '-t', '10', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'copy', f'{R}/side.mp4'); planted('title_off_the_picture', 'a title that hangs out of the picture', film=f'{R}/side.mp4')
+    os.remove(mixf); check(LC.check(reel, work, mixf)['checks']['voice_not_over_the_music'].startswith('not judged'), 'no report of the mix: not judged')
 V = LC.verdict; check([V({'ok': True}), V({'ok': False, 'failures': ['a', 'b']}), V({'verdict': 'PASS'}), V({'verdict': 'NOT JUDGED', 'reason': 'no track'}), V(None)] == ['pass', 'fail: a; b', 'pass', 'not judged: no track', 'not judged: this reel_qa.py gives no answer'] and V({'ok': None}).startswith('not judged'), 'the verdicts of reel_qa.py: what is not known is never a pass')
 check(LC.house('/nowhere', 'tall')['qa_play'].startswith('not judged'), 'no work folder: not judged')
 print('ok', F.n[0], 'checks')

@@ -75,13 +75,12 @@ recordings up and measures their levels; `tx_tdoa.py` says for each sharp sound 
 (through the `rtmlib` package) and DINOv2-small as ONNX. All three have the Apache 2.0 licence. The second
 reel added `realesr-general-x4v3.pth` (Real-ESRGAN, BSD), `yunet.onnx` (the OpenCV face detector, MIT) and
 `u2net_human_seg` (through the `rembg` package). The Python packages are numpy, opencv-python-headless,
-onnxruntime, scikit-learn, pillow, scipy, rtmlib, torch (processor build), rembg, piper-tts, kokoro-onnx,
+onnxruntime, scikit-learn, pillow, scipy, rtmlib, torch (processor build), rembg, kokoro-onnx,
 soundfile and faster-whisper.
 
 The voice is Kokoro (`models/kokoro/kokoro-v1.0.onnx` and `voices-v1.0.bin`, Apache 2.0: commercial use
-is permitted), 54 voices, `VOICE_NAME` selects one. Without those files `versus.py` uses the piper test
-voice (`models/voice/en_US-ryan-high.onnx`; its data has a non-commercial licence, so not for the public).
-Without both, the opening has no speech.
+is permitted), 54 voices, `VOICE_NAME` selects one (`am_onyx` is the announcer of every reel). Without those files
+the opening has no speech. There is no second voice.
 `VOICE_DIR` and `VOICE_PREFIX` give `versus.py` four lines made before by another voice service.
 
 ```bash
@@ -264,8 +263,7 @@ What `share.mp4` holds, and why:
   money), and the other files have no source recorded. The player keeps the chosen music and crowd in `tall.mp4`
   and `wide.mp4`.
 - **The opening keeps its sound.** `versus.py` makes every effect from numbers (no sample), and its voice is Kokoro
-  (Apache 2.0, commercial use permitted). The piper test voice (non-commercial data) is not in the Modal image, so
-  it never speaks in a fast reel.
+  (Apache 2.0, commercial use permitted).
 
 How it is made (`share.py`, called by `finish_layout` in `modal/fastreel.py`), with no part drawn again and no
 picture encoded twice:
@@ -336,21 +334,52 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 
 | Part of the look | File | Rule |
 | --- | --- | --- |
-| Opening without faces | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, VS, GAME ON. A match with no names shows no name and no stand-in. `versus.py` still draws the opening when all four names and portraits are known |
-| Best rally last | `look_plan.order` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND. The rest stays in film order |
+| Opening without faces | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
+| Opening with faces | `versus.py` | All four names and portraits are known: 16 beats too. It makes no music of its own, and it writes the same list of its lines as `fight_open.py` |
+| Best rally last | `look_plan.order`, `look_place.light` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND, when the light allows it. The rest stays in film order |
 | Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
-| Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round |
-| Round titles and wipes | `look_draw.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures |
+| Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
+| Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
 | Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
-| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. Only a broken film stops the job |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
 
 `look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
-cuts, and so do `local_finish.py` and the hand-made reels. `<work>/look.json` is the plan of one layout: each cut before and after the move, and its distance
-to the beat. Nothing plays slowly in a reel with the look: a slow replay has the music and one hit in the place of its own sound.
+cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it does not use a `match/look.json` at all (`LOOK=0`). `<work>/look.json` is the
+plan of one layout: each cut before and after the move, and its distance to the beat. Nothing plays slowly in a reel with the look: a slow replay has the
+music and one hit in the place of its own sound.
 
-`0.65` comes from two films only. A rally of 0.68 had the end of the hand-made reel, and one of 0.64 ended 5 s late. Look at it again with more films.
+Two options of the request:
 
-Checks: `test_look_plan.py` (the rules, on numbers) and `test_look_reel.py` (a made-up match through the real functions of the job), both with planted faults.
+- `"look": false` turns all of it off: the plain reel of before (`versus.py` with its own sound, `loudnorm`, `music.py`).
+- `"best_rally_last"`: `"auto"` (the default), `"always"` or `"never"`. `auto` measures the light of the best rally and of the clip that would be before it: the
+  part over the far wall, and the court. When one of the two changes by more than 1.5 times, the clips stay in the order of the film and the last one is the
+  final round. The result of the job has the numbers and the decision. On the first film the change is at most 1.13 times; on the second one, from
+  the evening back to the afternoon, it is 3.1 times.
+
+The track is fixed when the plan is made. A player who changes it while the reel is drawn keeps the first track (or no music) in this reel; the result says so in
+`"music_refused"`, and the next run uses the new track.
+
+**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". When the opening with names fails, the job makes the one
+without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
+and not said. The job image has the Noto and Thai fonts. A run on the Mac needs `HL_HOME/fonts` (Barlow Condensed) and three fonts that macOS has:
+Tahoma Bold (Thai, Cyrillic, Arabic), Hiragino Sans GB (Chinese, Japanese) and Arial Unicode (the rest).
+
+Numbers that come from two films only: `SURE = 0.65` (a rally of 0.68 had the end of the hand-made reel, one of 0.64 ended 5 s late) and the light limit 1.5. Look
+at both again with more films.
+
+Known limits, and work for later:
+
+- `look_checks.py` and `reel_qa.py` each decode the finished reel. One pass could serve both.
+- `look_mix.master()` encodes the sound two or three times until the level is right.
+- `finish_layout` copies the joined file once where a rename is enough.
+- The window of the tall reel can lose a player who hits near the side of the picture (`qa_play`; seen on the first clips of one film). It comes from
+  `tallfollow.py`, not from the look.
+- A reel WITHOUT the look (`"look": false`) shows each picture 0.033 s after its sound, as every reel since the parts went out in their final form. The join starts
+  the picture 0.021 s late and the copy to whole pictures (`GRID` in `modal/fastreel.py`) makes that one picture. `look_mix.py` sets it right (`FROM_ZERO`), and the
+  check `picture_not_with_the_sound` looks at it. The older path is left as it was: `PTS-STARTPTS` in `GRID` would set it right there too.
+
+Checks: `test_look_plan.py` (the rules, on numbers; in CI and the gate) and `test_look_reel.py` (a made-up match through the real functions of the job; in the gate with
+`GATE_LOOK=1`), both with planted faults. `TEST_THREADS=2` holds every ffmpeg of these tests, of `test_finalpart.py` and of `test_finish_reel.py` to 2 threads.
 
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 

@@ -680,4 +680,133 @@ for _tall in (False, True):
     drawn, cmds, _ = finishing(_tall, [_done], sets=True, request={'film_start': '2026-12-03T09:32:56+07:00'})
     ok(drawn['FINAL_SCORE'] == 'W/match/score-sets.json' and drawn['CLOCK_START'] == '2026-12-03T09:32:56+07:00' and 'W/match/score-sets.json' in [c for c in cmds if c[0] == 'scorebox.py'][0][1], 'the sets and the clock go to the drawing step and to the finish')
 
+# ---- the look of the automatic reel: the switch, the track, the opening, the best rally last, the check of the finished reel
+def look_job(f, sh=None, **mods):
+    """f(M, W, said) in a made-up work folder, with stand-ins: sh for the programs, mods for the modules of the engine. said: every command and its environment.
+    `fastreel` is a copy of the module here, with a folder of its own in the place of /tmp."""
+    global fastreel
+    with tempfile.TemporaryDirectory() as T:
+        W = f'{T}/work'; M = f'{W}/match'; A = f'{T}/assets'; os.makedirs(f'{M}/kf'); os.makedirs(f'{A}/trial'); os.makedirs(f'{T}/tmp'); said = []; real = fastreel
+        fastreel = types.ModuleType('fastreel'); fastreel.__file__ = real.__file__; exec(compile(open(real.__file__).read().replace('/tmp/', f'{T}/tmp/'), real.__file__, 'exec'), fastreel.__dict__)
+        for t in ('a.mp3', 'b.mp3', 'trial/c.mp3'): open(f'{A}/{t}', 'w').write('x' * len(t))
+        def run(cmd, env=None, check=True):
+            said.append((next((os.path.basename(x) for x in cmd if x.endswith('.py')), cmd[0]), [x.replace(T, 'T') for x in cmd], dict(env or {})))
+            if cmd[0] == 'cp': shutil.copy(cmd[1], cmd[2]) if os.path.exists(cmd[1]) else None; return 0.0, ''
+            return sh(cmd, dict(env or {}), T) if sh else (0.0, '')
+        new = {'sh': run, 'home': lambda W: {}, 'ASSETS': A, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'track_of': lambda n: ({'one': 'a.mp3', 'bounce': 'a.mp3', 'two': 'b.mp3', 'tryout': 'trial/c.mp3'}[n], {'BPM': '120', 'DROP': '4'})}
+        held = {k: sys.modules.get(k) for k in mods}; path = list(sys.path); [setattr(fastreel, k, v) for k, v in new.items()]; sys.modules.update(mods)
+        try: return f(M, W, said)
+        finally:
+            fastreel = real; sys.path[:] = path
+            for k, v in held.items(): sys.modules.pop(k); sys.modules.update({k: v} if v is not None else {})
+
+
+_J = lambda d, f: json.dump(d, open(f, 'w')); _R = lambda f: json.load(open(f)); _made = []
+_grid = types.SimpleNamespace(grid=lambda f, bpm, drop: _made.append(os.path.basename(f)) or {'file': os.path.basename(f), 'beat': 0.5, 'bpm': 120.0, 'drop': 4.0, 'drop2': 8.0, 'clear': 6.0})
+
+
+def _tracks(M, W, said):
+    f = f'{M}/look-music.json'; fastreel.look_track(M, 'one'); G = _R(f); ok(G['file'] == 'a.mp3' and G['choice'] == 'one' and G['beat'] == 0.5, f'the grid of the track: {G}')
+    fastreel.look_track(M, 'one'); ok(_made == ['a.mp3'], 'the same track is measured once')
+    fastreel.look_track(M, 'tryout'); fastreel.look_track(M, 'tryout'); ok(_R(f)['file'] == 'trial/c.mp3' and _made == ['a.mp3', 'c.mp3'], f'a track in a folder is measured once too: {_made}')
+    open(f'{fastreel.ASSETS}/trial/c.mp3', 'w').write('another file with this name'); fastreel.look_track(M, 'tryout'); ok(len(_made) == 3, 'another file with the same name is measured again')
+    # the choice changes while the reel is made: the cuts are on the beat of the first track
+    fastreel.look_track(M, 'one'); ok(fastreel.look_music_of(M, 'one') == ('one', None) and fastreel.look_music_of(M, 'none') == ('none', None) and fastreel.look_music_of(M, 'bounce') == ('bounce', None), 'the track of the plan, no music, and another name of the same file are fine')
+    got, why = fastreel.look_music_of(M, 'two'); ok(got == 'one' and 'two' in why and 'a.mp3' in why and 'next run' in why, f'another track is refused with a clear text: {got} {why}')
+    fastreel.look_track(M, 'none'); ok(fastreel.look_music_of(M, 'two')[0] == 'none' and fastreel.look_music_of(M, 'one') == ('one', None), 'a reel that was planned without music keeps no music, or gets the track of its beat')
+    fastreel.look_track(M, 'two'); ok(_R(f)['file'] == 'b.mp3', 'a new run makes the grid of the new track')
+    # the switch
+    _J({}, f'{M}/look.json'); fastreel.look_track(M, 'two', False); ok(not os.path.exists(f) and not os.path.exists(f'{M}/look.json'), 'the look is off: no beat and no plan of an earlier run stay'); ok(fastreel.look_music_of(M, 'one') == ('one', None), 'and every track is free')
+    _J({}, f'{M}/look.json'); _J({'points': [{'id': 'c0'}]}, f'{M}/points.json'); ok(fastreel.look_of(W) is None and not os.path.exists(f'{M}/look.json') and _R(f'{M}/points.json') == {'points': [{'id': 'c0'}]}, 'without a beat the points stay as they are, in the order of the film')
+
+
+look_job(_tracks, look_music=_grid, look_plan=types.SimpleNamespace())
+ok([fastreel.look_on(r) for r in ({}, {'look': True}, {'look': None}, {'look': False})] == [True, True, True, False], 'the look is on unless the request says false')
+
+
+def _mix(M, W, said):
+    os.makedirs(f'{M}/reel'); _J({'grid': {'file': 'trial/c.mp3', 'bpm': 124.99, 'drop': 9.5}}, f'{M}/reel/look.json')
+    _, track, _ = fastreel.look_finish(W, 'wide', 'in.mp4', 'two', {}); c = said[-1]; ok(track[0] == 'trial/c.mp3' and c[1][4].endswith('assets/trial/c.mp3') and (c[2]['BPM'], c[2]['DROP']) == ('124.99', '9.5'), f'the mix gets the track of the cuts, whatever the choice is now: {c}')
+    ok(fastreel.look_finish(W, 'wide', 'in.mp4', 'none', {})[1] == ['-', {}] and said[-1][1][4] == '-', 'no music stays no music')
+
+
+look_job(_mix)
+
+
+# the best rally last: only when the light of the two clips is near enough (auto), always, or never
+def _last(up, court):
+    def f(M, W, said):
+        _J({'FAR_TOP_Y': 300}, f'{M}/court.json'); lights = {10.0: {'up': 0.2, 'court': 0.3}, 50.0: {'up': up, 'court': court}}; place = types.SimpleNamespace(JUMP=1.5, light=lambda v, a, b, far: lights[a], jump=lambda p, q: max(max(p[k] / q[k], q[k] / p[k]) for k in p))
+        sys.modules['look_place'] = place; best, last = {'id': 'c0', 'serve_t': 50.0, 'dead_t': 60.0}, {'id': 'c1', 'serve_t': 10.0, 'last_t': 20.0}; out = {}
+        for how in ('auto', 'always', 'never', True, False, 'nonsense'): rows = []; out[how] = (fastreel.look_last(W, how, [], rows)(best, last), rows[0])
+        return out
+    return look_job(f, look_place=types.SimpleNamespace())
+
+
+_near, _far = _last(0.22, 0.29), _last(0.6, 0.29); ok([_near[k][0] for k in ('auto', 'always', 'never')] == [True, True, False] and [_far[k][0] for k in ('auto', 'always', 'never')] == [False, True, False], 'three values: a jump of the light keeps the order of the film, unless the request says always')
+ok(_far['auto'][1]['times'] > 2.9 and _far['auto'][1]['limit'] == 1.5 and _far['auto'][1]['moved'] is False and _far['auto'][1]['light_best']['up'] == 0.6, f"the numbers and the decision go into the result: {_far['auto'][1]}")
+ok((_far[True][1]['how'], _far[False][1]['how'], _far['nonsense'][1]['how']) == ('always', 'never', 'auto'), 'true and false work too, and any other word is auto')
+
+
+# the opening: each way that fails gives the next one, and the job goes on
+def _open(broken=(), full=False, tall=False, on=True, grid=True):
+    def sh(cmd, env, T):
+        way = 'faces' if 'versus.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
+        if way in broken: raise RuntimeError(f'{way}: no font here can draw it')
+        open(f'{T}/tmp/v.mp4', 'w').write(way); _J({'track_beat': float(env.get('BEAT') or 0)}, f'{T}/tmp/v.json') if env.get('BEAT') else None; return 1.0, 'wrote'
+    def f(M, W, said):
+        _J({'names': {str(i): f'P{i}' for i in range(4)} if full else {}}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x'}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
+        if grid: _J({'beat': 0.5, 'file': 'a.mp3'}, f'{M}/look-music.json')
+        v = f"{M}/versus-m1-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
+        r = fastreel.opening((W, 1, tall, 1.5, 'glass')); return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
+    return look_job(f, sh)
+
+
+for _full, _first in ((False, 'card'), (True, 'faces')):
+    ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open((_first,), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
+    r = _open((_first, 'card without names'), _full); ok(r[:3] == ('none', None, None) and len(r[3]) == 2, f'that fails too: no opening, no old file in its place, and no error: {r}')
+_c = _open(full=True)[3][0]; ok(_c[0] == 'versus.py' and _c[2]['BEAT'] == '0.5' and _c[2]['VOICES'] and _c[2]['SCALE'] == '1.5' and _c[2]['GRADE'] == 'glass', f'the opening with the faces is on the beat of the track: {_c}')
+_c = _open(full=True, tall=True, on=False, grid=False); ok(_c[0] == 'faces' and _c[2] is None and 'BEAT' not in _c[3][0][2] and _c[3][0][2]['TALL'] == '1' and len(_c[3]) == 1, f'the look is off: versus.py alone, with its own sound, and no list of an earlier opening: {_c}')
+ok(_open(full=False, on=False, grid=False)[3][0][0] == 'versus.py', 'and so for a match without faces')
+try: _open(('faces',), True, on=False, grid=False); _stop = False
+except RuntimeError: _stop = True
+ok(_stop, 'the old path stops as it did')
+
+
+def _pairs(M, W, said):
+    fs = [f'{M}/versus-m{m}-{k}.{x}' for m in (1, 2) for k in ('wide', 'tall') for x in ('mp4', 'json')]; [open(f, 'w').close() for f in fs]
+    r = fastreel.openings_as_pairs(M, [(1, False, 1.0, [], 'card'), (1, True, 1.0, [], 'none'), (2, False, 1.0, [], 'faces'), (2, True, 1.0, [], 'faces')])
+    ok(r == {'1': 'no opening: it could not be drawn', '2': {'wide': 'faces', 'tall': 'faces'}} and [os.path.exists(f) for f in fs] == [False] * 4 + [True] * 4, f'one layout without its opening: none for both, and the result says it: {r}')
+    said.clear(); fastreel.poster(M, W, 'wide', 'x', 'out.jpg'); ok('T/work/wide.mp4' in said[0][1], f'no opening: the poster comes from the reel: {said}'); said.clear(); open(f'{M}/versus-m1-tall.mp4', 'w').close(); fastreel.poster(M, W, 'tall', 'x', 'out.jpg'); ok('T/work/match/versus-m1-tall.mp4' in said[0][1], 'with an opening it comes from there')
+
+
+look_job(_pairs)
+
+
+def _new(M, W, said):
+    def put(f, t, d=None): _J(d or {}, f); os.utime(f, (t, t))
+    v = [f'{M}/versus-m1-{k}' for k in ('wide', 'tall')]; new = lambda on=True: fastreel.opening_is_new(M, 1, on); put(f'{M}/match-1.json', 100); ok(not new(), 'no files: draw it')
+    put(f'{M}/look-music.json', 100, {'beat': 0.5}); [(put(x + '.mp4', 200), put(x + '.json', 200, {'track_beat': 0.5})) for x in v]; ok(new(), 'both files are newer, on this beat: keep them')
+    put(f'{M}/look-music.json', 300, {'beat': 0.5}); ok(not new(), 'a newer look-music.json: draw it again'); put(f'{M}/look-music.json', 100, {'beat': 0.48}); ok(not new(), 'another beat: draw it again'); put(f'{M}/look-music.json', 100, {'beat': 0.5})
+    os.remove(v[1] + '.json'); ok(not new(), 'an opening without its list is of the plain reel'); os.remove(f'{M}/look-music.json'); ok(not new(False), 'the look is off now: the opening with a beat has no music, so draw the plain one'); os.remove(v[0] + '.json'); ok(new(False), 'a plain opening for a plain reel stays')
+    put(f'{M}/match-1.json', 300); ok(not new(False), 'newer names: draw it again')
+
+
+look_job(_new)
+
+
+# the check of the finished reel: "failed" has the house checks too, and only a broken film stops the job
+def _check(first, house):
+    LC = types.SimpleNamespace(check=lambda *a: {'checks': dict(first), 'failed': [k for k, v in first.items() if v.startswith('fail')], 'broken': first['broken'].startswith('fail')}, house=lambda W, k: dict(house), failed=lambda c: [k for k, v in c.items() if v.startswith('fail')])
+    return look_job(lambda M, W, said: fastreel.look_check(W, 'tall', 'x.mp4'), look_checks=LC)
+
+
+ok(_check({'broken': 'pass', 'loudness': 'fail: -18'}, {'qa_play': 'fail: c0', 'qa_ending': 'pass'})['failed'] == ['loudness', 'qa_play'], 'a failed house check is in the list')
+ok(_check({'broken': 'pass', 'loudness': 'not judged: no report'}, {})['failed'] == [], 'what is not judged is no failure, and the job goes on')
+try: _check({'broken': 'fail: it cannot be decoded'}, {}); _stop = False
+except RuntimeError as e: _stop = 'cannot be decoded' in str(e)
+ok(_stop, 'a broken film stops the job')
+# the fonts of a name in Thai, Cyrillic or Chinese are in the image of the job
+_src = open(fastreel.__file__).read(); _apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
+
 print(f'ok {checks} checks', file=_out)

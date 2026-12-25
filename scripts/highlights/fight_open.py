@@ -32,7 +32,7 @@ AND = re.compile(r'\s*[&+,]\s*|\s+and\s+', re.I)            # what stands betwee
 def stand_in(s):
     """Is this a word in the place of a name? The words that the app writes for somebody without a name ("Player", "Player 3", "Team A", "?", nothing) and those of
     the engine (reel_qa.py: "Pair A", "Unknown", "TBD"), with "Team" and a letter, a number or a colour. One word alone, "White", can be a name. Pure."""
-    s = ' '.join(str(s or '').split()); return not s or bool(re.fullmatch(rf'player([ _-]*[0-9]+)?|(team|pair)[ _-]*([0-9]+|[a-z]|{COLOURS})|unknown|tbd|\?+', s, re.I))
+    s = ' '.join(str(s or '').split()); return not s or bool(re.fullmatch(rf'player([ _-]*[0-9]+)?|(team|pair)([ _-]*[0-9]+|[ _-]+([a-z]|{COLOURS}))|unknown|tbd|\?+', s, re.I))
 
 
 def pairs_of(m):

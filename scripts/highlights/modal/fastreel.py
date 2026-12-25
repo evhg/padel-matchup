@@ -584,10 +584,11 @@ def look_on(req):
 def look_track(M, music, on=True):
     """match/look-music.json: the track of the reel with its beat and its drops, before the opening is drawn, so that its slams are on the beat. With no
     music the cuts keep the beat of the default track. It never stops a reel: without it the reel has the older plain cuts and sound, and so with `on` False."""
-    import sys; sys.path.insert(0, '/root/hl'); import look_music
+    import sys; sys.path.insert(0, '/root/hl')
     f = f'{M}/look-music.json'
     try:
         if not on: raise LookupError('the request turned the look off')
+        import look_music
         name, env = track_of(music if music != 'none' else 'bounce'); old = json.load(open(f)) if os.path.exists(f) else {}; size = os.path.getsize(f'{ASSETS}/{name}')
         if (old.get('file'), old.get('size')) != (name, size) or old.get('choice') != music:
             grid = old if (old.get('file'), old.get('size')) == (name, size) else look_music.grid(f'{ASSETS}/{name}', float(env['BPM']), float(env['DROP']))
@@ -651,7 +652,7 @@ def look_finish(W, k, src, music, env):
 
 def look_check(W, k, out):
     """The short check of a finished reel (look_checks.py, and what fits of reel_qa.py): each check by its name, with pass, fail or not judged. Only a broken film stops the job."""
-    import sys; sys.path.insert(0, '/root/hl'); import look_checks
+    import sys; sys.path.insert(0, '/root/hl'); os.environ['HL_HOME'] = '/work'; import look_checks          # in the job itself: the letters of a title need the fonts that home() put there
     M = f'{W}/match'; r = look_checks.check(out, f"{M}/{'reel-tall' if k == 'tall' else 'reel'}", f'/tmp/{k}-m-mix.json', f'{M}/match-1.json')
     if r['broken']: raise RuntimeError(f'the {k} reel is broken: {r["checks"]["broken"]}')
     r['checks'].update(look_checks.house(W, k)); r['failed'] = look_checks.failed(r['checks'])

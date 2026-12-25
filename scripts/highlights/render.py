@@ -194,7 +194,8 @@ def final_args(first, folder):
     # The colours in the old order: first the plain yuv of a drawn part, which carries no name of its colours, then the
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
     more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = '' if k == 1 else f'scale={OW}:{OH}:flags=lanczos'
-    g = [f'[0:v]scale=flags=bicubic,format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
+    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if LOOK and seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53)
+    g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
     """ffmpeg that takes raw BGR frames (feed) and the given audio input, and writes the mp4. speed: how fast that sound is played."""
