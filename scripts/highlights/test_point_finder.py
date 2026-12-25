@@ -333,6 +333,8 @@ if shutil.which(pf.ffbin('ffmpeg')):
     check(abs(int(np.abs(late2).argmax()) - 25 * pf.SR) < 400, f'and a sound that begins 2 s after the picture stays 2 s late: {np.abs(late2).argmax() / pf.SR}')
 else: print('no ffmpeg here: three checks of a real file are left out')
 x1 = rng.normal(0, .01, 60 * pf.SR).astype(np.float32); C1, L1 = pf.sound_rows(x1); x2 = x1.copy(); x2[30 * pf.SR:30 * pf.SR + pf.SR // 2] = 0; C2, L2 = pf.sound_rows(x2); check(pf.holes(x2).sum() == 50 and not pf.holes(x1).any() and C2[:, 2980:3070].max() < 8 and abs(L2[:, 2995:3055]).max() < 8 and np.allclose(C2[:, :2900], C1[:, :2900], atol=.01), f'a hole is no click and no quiet minute: {C2[:, 2980:3070].max()} {abs(L2[:, 2995:3055]).max()}')
+hum = (.3 * np.sin(2 * np.pi * 120 * np.arange(60 * pf.SR) / pf.SR) + rng.normal(0, .003, 60 * pf.SR)).astype(np.float32); hum[::pf.HOP] = 0; check(not pf.holes(hum).any(), 'one sample that is zero is no hole')
+hum = (.3 * np.sin(2 * np.pi * 120 * np.arange(60 * pf.SR) / pf.SR) + rng.normal(0, .003, 60 * pf.SR)).astype(np.float32); k = 30 * pf.SR + pf.SR // 480; hum[k:k + pf.SR // 2] = 0; C2 = pf.sound_rows(hum)[0][:, 2985:3065].max(); check(C2 < 6, f'a hole that cuts a loud hum in the middle of a block does not ring at its edges: {C2}')
 C2, L2 = pf.sound_rows(np.zeros(9 * pf.SR, np.float32)); check(np.isfinite(C2).all() and C2.max() < 1, 'a sound that is all silence is no crash')
 cuts = [int(s * pf.SR) for s in np.arange(24, 60, 3)]; filled = hits.copy(); mask = np.ones(len(hits), bool)
 for a in cuts: filled[a:a + pf.SR // 2] = 0; mask[a:a + pf.SR // 2] = False
@@ -356,6 +358,8 @@ check(len({p['evidence']['gap_before'] for p in g['points'][1:]}) == 1, f"and th
 p, s, e = np.full(120, -2.0), np.full(120, -6.0), np.full(120, -2.0); p[20:26] = 1; p[30:90] = 2; s[20] = 3; s[33:36] = 0, 1.5, 0; e[90] = 2; h = pf.EVID.index('serve_inside'); ev = lambda at, p=p, s=s: pf.evidence(tt, p, s, [(20, 90)], end=e, at=at)[0][h]
 check(ev(None) == 1.5 and ev((TT, still)) == -5 and ev((TT, changed4)) == -5 and ev((TT, {k: np.where(np.arange(60)[:, None, None] >= 15, v + 3, v) for k, v in still.items()})) == 1.5, 'the second serve of the same point is no sign of two points in one, unless somebody has moved')
 p2 = np.where((np.arange(120) > 25) & (np.arange(120) < 30), 1.0, p); s2 = s.copy(); s2[33:36] = -6; s2[70] = 1.5; check(ev((TT, still), p=p2) == 1.5 and ev((TT, still), s=s2) == 1.5, 'a serve in play that never dips counts, and so does one that comes too late to be a second serve'); check(s[34] == 1.5, 'the odds themselves stay')
+
+seen9 = []; keep = pf.evidence; pf.evidence = lambda *a, **k: (seen9.append(k.get('at', a[6] if len(a) > 6 else None)), keep(*a, **k))[1]; pf.find(look, court(), None, model); pf.evidence = keep; check(seen9[0] is not None and set(seen9[0][1]) == {True, False}, 'the tool asks where the four stood when it weighs a serve inside a point')
 
 # ---- the end that needs no benefit of the doubt
 p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] = 2; p[50:64] = -.4; e[50] = 1; e[64] = 1.2; check(pf.sure_ends(p, e, [(20, 64)]) == [50] and pf.sure_ends(p, e, [(20, 50)]) == [50], 'after a clear end, play that is less likely than not is not sure')

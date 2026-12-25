@@ -9,6 +9,11 @@ HOLE = 2.0                # s without a known picture that no number may bridge
 BREAK = 40.0              # s with no point: a break (change of ends, a drink, a knock-up). Between two points of a game it is 5 to 35 s
 
 
+def opens(p):
+    """The film time of the first serve of a point, also of one that did not count: nobody rests between that serve and the next one, so a break ends there."""
+    return p.get('first_serve_t', p['serve_t'])
+
+
 def warm_up_end(points, first=1200.0, margin=0.5, least=20.0, last=8, start=4.5):
     """The film time at which the match begins. In a knock-up the ball is in play as in a match, but the odds of its "points" (a serve, play, the weakest play) are lower than
     those of the points of the match, and a break ends it. So: of the breaks in the first `first` s, the one before which the points lack the most against the usual point of
@@ -18,8 +23,8 @@ def warm_up_end(points, first=1200.0, margin=0.5, least=20.0, last=8, start=4.5)
     v = [p['evidence']['serve'] + p['evidence']['play'] + p['evidence']['play_low'] for p in points]; late = [p['serve_t'] >= first for p in points]
     if sum(late) < 10: return 0.0            # too short a film to know what is usual
     usual = median([x for x, l in zip(v, late) if l]) - margin; c = [0.0, *accumulate(x - usual for x in v)]
-    k = min([0] + [k for k in range(1, len(points)) if not late[k] and points[k]['serve_t'] - points[k - 1]['end_t'] >= BREAK], key=lambda k: c[k])
-    return float(points[k]['serve_t']) if c[k] <= -least and c[k] < c[max(0, k - last)] and median(v[:min(6, k)]) <= usual + margin - start else 0.0
+    k = min([0] + [k for k in range(1, len(points)) if not late[k] and opens(points[k]) - points[k - 1]['end_t'] >= BREAK], key=lambda k: c[k])
+    return float(opens(points[k])) if c[k] <= -least and c[k] < c[max(0, k - last)] and median(v[:min(6, k)]) <= usual + margin - start else 0.0
 
 
 def not_play(points, dark, t0, t1, warm, empty):
@@ -28,7 +33,7 @@ def not_play(points, dark, t0, t1, warm, empty):
     if warm > t0 + 5: out.append(dict(from_s=round(t0, 1), to_s=round(warm, 1), kind='warm_up'))
     cur = max(t0, warm); dark = [d for d in dark if d[1] - d[0] >= HOLE]      # one dark picture does not part a break
     for p in [*points, dict(serve_t=t1, end_t=t1)]:
-        parts = [(cur, p['serve_t'])]
+        parts = [(cur, opens(p))]
         for a, b in dark: parts = [q for x, y in parts for q in ((x, min(y, a)), (max(x, b), y)) if q[1] > q[0]]
         out += [dict(from_s=round(a, 1), to_s=round(b, 1), kind='break', court_empty=round(empty(a, b), 2)) for a, b in parts if b - a >= BREAK]; cur = max(cur, p['end_t'])
     return sorted(out, key=lambda q: q['from_s'])

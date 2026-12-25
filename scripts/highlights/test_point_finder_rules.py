@@ -28,6 +28,8 @@ slow = [pt(100 + 20 * i, 112 + 20 * i, s=-0.5 + i % 2) for i in range(20)]; chec
 check(pr.warm_up_end(knock + [pt(505, 515), pt(530, 540)] + game) == 600, 'two good rallies at the end of a knock-up belong to it: it ends at the break')
 check(pr.warm_up_end(knock) == 0.0, 'too short a film: nothing is called a knock-up'); shift = lambda P, d: [dict(p, evidence=dict(p['evidence'], serve=p['evidence']['serve'] + d)) for p in P]
 check(pr.warm_up_end(shift(knock + game, -3)) == 600 and pr.warm_up_end(shift(knock + game, 3)) == 600 and pr.warm_up_end(shift(gap + game, -3)) == 0.0, 'the usual point of the film itself is the measure: a film where all odds are lower gives the same answer')
+first = lambda f: [dict(game[0], first_serve_t=f), *game[1:]]; check(pr.warm_up_end(knock + first(595.0)) == 595.0 and pr.warm_up_end(knock + first(knock[-1]['end_t'] + 39)) == 0.0, 'the match begins at the first serve of its first point, also at one that did not count; and a break ends there')
+q = pr.not_play([pt(10, 20), dict(pt(65, 90), first_serve_t=58)], [], 0.0, 100.0, 0.0, lambda a, b: 0.5); check(q == [], f'no break of 45 s when a first serve came after 38 s: {q}'); q = pr.not_play([pt(10, 20), dict(pt(72, 90), first_serve_t=65)], [], 0.0, 100.0, 0.0, lambda a, b: 0.5); check([(k['from_s'], k['to_s']) for k in q] == [(20, 65)], f'a break ends at that serve: {q}')
 q = pr.not_play([pt(600, 610), pt(625, 640), pt(740, 750)], [(660, 670)], 0.0, 900.0, 600.0, lambda a, b: 0.5)
 check([(k['from_s'], k['to_s'], k['kind']) for k in q] == [(0.0, 600.0, 'warm_up'), (660, 670, 'no_camera'), (670, 740, 'break'), (750, 900.0, 'break')], f'warm-up, breaks and no camera, each once: {q}')
 
