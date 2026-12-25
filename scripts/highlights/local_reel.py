@@ -223,11 +223,12 @@ def trace_python(times, step, every=1.0):
     return end
 
 
-def draws_ahead(m, req, report, plan):
+def draws_ahead(m, req, report, plan, info):
     """Whether the parts of a clip can be drawn as soon as it is cut: a court that needs no other clip, and the plan of the point finder (one from the sound looks at
-    all clips together). With the look, what a clip shows depends on the clips before it (the beat) and on which rally goes last (look_plan.py)."""
+    all clips together). With the look, what a clip shows depends on the clips before it (the beat) and on which rally goes last (look_plan.py). The colours of a clip of an HDR film are measured on all clips together (reel_colour.py)."""
+    import film_clips
     court = req.get('court') or report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'
-    return bool(court) and req.get('plan') == 'points' == plan.get('plan') and not m.look_on(req)
+    return bool(court) and req.get('plan') == 'points' == plan.get('plan') and not m.look_on(req) and info.get('trc') not in film_clips.TONE
 
 
 def clip_ready(m, n, jobs, parts, report, req, plan, V):
@@ -240,7 +241,7 @@ def clip_ready(m, n, jobs, parts, report, req, plan, V):
         for name, src in ((f'v4k-{i:02d}.mp4', f'vp-{i:02d}.mp4'), (f'vp-{i:02d}.mp4',) * 2, (f'a-{i:02d}.wav',) * 2):      # the 4K pieces are not joined here: the working copy stands in
             d = f'{V}/parts/{name}'
             if not os.path.lexists(d): os.symlink(f'{W}/parts/{src}', d)
-    draw = draws_ahead(m, req, report, plan); film = film_clips.join(V, S[:n + 1], info, parts[:n + 1], stills=draw)['film']
+    draw = draws_ahead(m, req, report, plan, info); film = film_clips.join(V, S[:n + 1], info, parts[:n + 1], stills=draw, look=False)['film']
     if draw: clip_piece(m, n, W, V)
     m.write_json(plan, f'{M}/film-plan.json')
     if not req.get('court') and not (report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'): return {'tracks': False, 'draw': False}
@@ -606,7 +607,7 @@ class Ahead:
         """Clip n is cut (parts: the answers of the clips so far)."""
         W = jobs[0][5]; M = f'{W}/match'; V = self.folder(n); plan = json.load(open(f'{M}/film-plan.json')); R = self.run
         def get_ready():
-            court = self.court(); return R.step('clip_ready', [n, jobs, parts, court, self.req, plan, V], n, keep=([], [f'{V}/proxy.mp4'] + [f'{V}/piece.mp4'] * draws_ahead(self.m, self.req, court, plan)))
+            court = self.court(); return R.step('clip_ready', [n, jobs, parts, court, self.req, plan, V], n, keep=([], [f'{V}/proxy.mp4'] + [f'{V}/piece.mp4'] * draws_ahead(self.m, self.req, court, plan, jobs[0][4])))
         ready = Later(get_ready)
         edge = lambda: json.load(open(f'{V}/match/stretches.json'))['stretches'][n]
         def one(name, out, job):
@@ -650,11 +651,12 @@ def seen(seg):
 
 
 def corner_of(m, seg):
-    """What stands in the corner of a part (scorebox.part_corner): the moment of the day that its clip shows, and the score. The drawing puts it into the part."""
+    """What stands in the corner of a part (scorebox.part_corner): the moment of the day that its clip shows, and the score. The drawing puts it into the part. And the colours
+    of its clip (reel_colour.py), which the drawing reads too."""
     W = seg.split('/match/')[0]; M = f'{W}/match'; name = os.path.basename(seg)[:-5].split('-', 1)[-1]; load = lambda f: json.load(open(f)) if os.path.exists(f) else {}
     P = load(f'{M}/points.json').get('points') or []; p = P[int(name[5:])] if name.startswith('point') and name[5:].isdigit() and int(name[5:]) < len(P) else {}
     n = int(str(p.get('id', 'c-1'))[1:]) if str(p.get('id', ''))[1:].isdigit() else -1; at = lambda L: L[n] if 0 <= n < len(L) else None; sets = m.score_sets(W)
-    return [m.film_start(M), n, at(load(f'{M}/stretches.json').get('stretches') or []), at(load(f'{W}/film.json').get('clips') or []), None if sets == '-' else [load(sets), P]]
+    return [m.film_start(M), n, at(load(f'{M}/stretches.json').get('stretches') or []), at(load(f'{W}/film.json').get('clips') or []), None if sets == '-' else [load(sets), P], at(load(f'{W}/look.json').get('clips') or [])]
 
 
 def follow_of(part):

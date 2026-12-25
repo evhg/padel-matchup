@@ -30,7 +30,8 @@ a frame or a `match.json`.
    match. `TALL=1` makes the vertical reel.
 8. A slow replay gets more detail and more frames: **`sr.py`** (an upscale model) at half strength, never
    on a head, and the `minterpolate` filter of ffmpeg for the frames in between.
-9. **`hdr.py`** turns an HDR recording (most phones) into normal video before anything is drawn.
+9. **`hdr.py`** turns an HDR recording (most phones) into normal video before anything is drawn. **`reel_colour.py`** gives each clip its own
+   colours and takes away the orange haze of a low sun, see "The colours of a clip".
 10. **`rally_shots.sh`** checks the shots of each selected rally: **`ball.py`** finds small yellow things that
     move, **`balllink.py`** joins them into flights, **`shotseq.py`** says of each sound what is sure: a
     shot of a pair (the ball at a racket with a moving arm), not of this ball (the ball flies on through
@@ -432,28 +433,28 @@ note desk made it by hand the night before (below). How it flows:
      phone's own plan (`planOf`) is unchanged and still held line for line to the phone's.
    - `film_stretch` decodes each stretch from the camera file on its own machine, and `film_join` writes what the
      step writes for clips (`film_clips.py`, the work that `fullclips.py` does by hand).
-     - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
-       3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
-       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts. Software also cuts a film that is **turned** (a display matrix
-       of 90, 180 or 270 degrees: ffmpeg turns the pictures upright in software, but not on the chip) and a PQ film (its table was never
-       compared on a real film). The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
+     - **Who cuts.** On a Mac the video chip reads the film and writes the files. The size (`scale`, lanczos) and the colours (`TONE`) between
+       them are software's own filters, the same words. `has_chip` asks ffmpeg, not the name of the machine. With no chip (Modal), or with
+       `CLEAN_CHIP=0`, software does all of it. Software also cuts a film that is **turned** (a display matrix of 90, 180 or 270 degrees).
+       The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
      - **Upright.** `probe` gives the size as a player shows it, and clean4k.mp4, proxy.mp4 and the key frames have upright pixels and no
        rotation tag.
      - **A damaged place in the film.** ffmpeg leaves out pictures that it cannot read, ends with code 0, and later pictures fill the
        number: the picture then runs ahead of the sound. So the chip stops at the first error (`-xerror`), and each cut writes down the
        film's time of each picture (`seen_times`); `out_of_step` wants the first one at the start and one steady step after another. When
        that fails, software cuts again and puts each picture at its own time (`fill`): the picture before a hole stays until the film goes on.
+       The clock of a phone is not exact either: after about 135 s the picture is more than 0.06 s from the sound (`DRIFT_MAX`; measured: 0.0134 s
+       in 30 s). Such a stretch is cut again in the same way (the chip, where it can), with each picture at its own time.
        Lost sound becomes silence (`cut_sound`). A hole of more than 2 s (`HOLE_MAX`) stops the job with the film time in the error. The
        result has the holes under `clock.film.damaged`.
-     - **The colours of the chip.** They are not the same bytes as software's, but stills side by side look the same. Measured on six clips of two
-       films (4K, HLG): Y, Cb and Cr are at most 0.08, 0.06 and 0.16 of a step of 255 away from software's on the mean. In bright places
-       (Y over 180), R, G and B are about 0.2 to 0.5 of a step lower. Before, it was up to 1.7: the table had the wrong sides (`tone_table`), and the
-       chip's scaler loses 0.2 of a 10 bit step in Cb and Cr, which the table gives back (`SCALER_LOSS`).
-       The chip's scaler also puts the picture 0.15 of a pixel to the right and down, and makes fine detail about 2% softer. That is why
-       the two files are only 39 to 43 dB alike in Y. With these two taken out, and before the encoders, it is 48 to 49 dB.
+     - **What the chip costs and gives.** Measured on six stretches of 10 s of two films (4K, 60 a second, HLG, to 2880x1620, 3 threads, a busy Mac),
+       against the same picture with no loss: 15 to 16 s for a stretch, and software 31 to 40 s. The chip's file is nearer to the film than software's
+       (Y 44.7 to 46.6 dB against 43.6 to 46.2; VMAF 97.6 to 99.3 against 97.1 to 98.8), and it is about twice as large. On the mean, Y, Cb and Cr
+       are 0.05 of a step of 255 from the film at most. Until 25 December 2026 the chip also made the picture smaller and a 3D table made the colours: that
+       was 23 to 25 s, 0.15 of a pixel to the right and down, and 2% less fine detail.
      - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
-       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves half of the cut on the chip: about
-       1.2 s of work for each second of play, on a busy Mac. The reel then has **no replays and no slow
+       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves almost half of the cut on the
+       chip (20 s of film on a busy Mac: 16 s and not 29 s). The reel then has **no replays and no slow
        reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). `render.py`
        takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it would invent
        every second picture. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,
@@ -468,6 +469,63 @@ note desk made it by hand the night before (below). How it flows:
    `"score": {"shown": false, "why": "no_score" | "few_points" | "no_winners", "found", "need"}`, the post of the
    reel carries `"noScore"`, and the match page shows the reason as a row of the fold under the reel (below).
    `share.mp4` is made as for every fast reel (`finish_layout`).
+
+### The colours of a clip (`reel_colour.py`, 25 December 2026)
+
+The cut gives every film one fixed curve, `TONE` (the house tone). The best reel made by hand has its own colours for each clip, and no orange
+haze. `reel_colour.py` is that work in the job, with no person and no number of one venue, phone or hour.
+
+- **Where.** `film_clips.join` (a whole film) and the step "clips" of `fastreel.py` (a phone's cut) call `measure` one time, where `clean4k.mp4`
+  is made. It reads the key pictures of `proxy.mp4` at 480 columns, 12 for each clip at most, and writes `look.json` (what each clip got, and why)
+  and `look/veil-NN.png`. **The files of the cut do not change**: the court, the ball, the players and the end of a point are found in the same
+  pictures as before. `render.py` puts the colours behind its read of the film (`coloured`): the wide reel, the tall reel and the replays, whoever
+  cut the film. A work folder without `look.json` is drawn as before, byte for byte.
+- **The grade.** `plain` and `undo` take back the last step of `TONE` (ffmpeg's `eq`), with the exact sum of ffmpeg: `eq` drops the rest behind the point
+  and makes every colour about one code too green. Then come the black, middle and white of the clip (0.5, 50 and 99% of the light, half the
+  film's and half the clip's), a soft S and 30% more colour. Skin gets almost no more colour, and orange skin comes back (`SKIN_MOST`). Strong grass gets
+  less. Cloth and walls keep their colour: a red or orange that is stronger than skin gets is let go. A colour that is too strong for its light gets weaker (`in_range`), so no side of it is cut off; a bright yellow gives light and not colour,
+  so the ball under a lamp stays yellow.
+- **The veil of a low sun.** The camera stands still, so the median picture of a clip is the empty court. Its dark things are compared with the same
+  dark things in the clearest third of the clips. A veil adds an even, warm light to them. It is taken away only when all of this is true: 3 clips or
+  more have the same view in a like light (`SAME`), the veil is strong (`LEAST`), it is warm and not white, and it explains the difference
+  (`LEFT`). If not, the clip keeps its haze, and `look.json` says why. Both signs decide together, and **both limits come from one film with haze**. A veil
+  is taken away when the first number (red light at the strongest place) is 0.45 or more and the second (what the veil does not explain) is 0.45 or less. All
+  69 clips that were measured (bold: taken away; –: under 3 clips with this view). The nearest misses are 0.43/0.90 and 0.22/0.45: each is held by the other sign.
+
+  | film | red at the most / left over, clip by clip |
+  |---|---|
+  | IMG_7826 (blue court, low sun) | **0.52/0.29**, **0.52/0.28**, **0.54/0.23**, 0.22/0.45, 0.19/0.59, 0.10/0.80, 0.09/0.87, 0.11/0.84, – |
+  | IMG_7705 (blue court, day to night) | 0.22/0.74, 0.23/0.77, 0.28/0.77, 0.26/0.74, 0.25/0.88, 0.29/0.86, 0.43/0.90, 0.21/0.82, 0.23/0.50, 0.16/0.55, 0.03/0.86, 0.03/0.84 |
+  | IMG_7788 (under a roof) | 0.15/0.84, 0.12/0.63, 0.12/0.91, 0.06/0.76, 0.09/0.73, 0.03/0.80, 0.04/0.81, 0.04/0.89, 0.06/0.78, 0.03/0.87, 0.04/0.84, 0.05/0.80 |
+  | IMG_7679 (blue court, clouds) | 0.02/0.87, 0.13/0.52, 0.03/0.97, 0.04/0.68, 0.00/0.99, 0.01/0.93, 0.00/0.99, 0.03/0.71, 0.00/1.00, 0.02/0.91, 0.17/0.86, 0.15/0.66 |
+  | a hall with a green court | 0.00/0.96, 0.03/1.40, 0.00/0.95, 0.00/0.98, 0.03/0.98, 0.00/0.99, 0.03/0.99, 0.02/0.73, 0.00/0.97, 0.01/0.89, 0.01/0.99, 0.00/1.00 |
+  | a grey court under a roof | 0.08/0.68, 0.10/0.59, 0.06/0.72, 0.03/0.86, 0.02/0.96, 0.02/0.92, 0.01/0.97, 0.03/0.89, 0.02/0.85, 0.04/0.92, 0.04/0.91, 0.06/0.97 |
+
+- **Never worse than before** (`pull`). The job measures 4 small pictures of each clip three ways: as shown without this file (the house tone and the far
+  light), with the full grade, and with the grade held back. In 9 x 16 tiles no tile may have over half a point more burnt pixels (245 and up). If one has, the bright end
+  comes down (`HELD`), in steps, until the clouds and what stands behind the glass have 90% of the form that this grade can give them. Then the ball: four colours of a
+  ball are laid on the middle colour of each tile, sharp and mixed with it (a fast or a small ball is a pale spot). The yellow of the ball gets stronger, by one step for the
+  whole film. A ball is harder to see where it has under 90% of the contrast of before and is not easy to see in any case. With more than 8% of such places the clip keeps the
+  house tone; one odd place decides nothing. The clips whose haze is taken away decide together, so a reel does not jump from orange to blue. The log line of the clip and `held`
+  in `look.json` give the numbers. A clip that lost its own grade says why, its haze "stays", and the grade that it did not get is in `tried`.
+- **Not sure.** Fewer than 4 pictures, almost no difference between dark and bright, a black or a white clip: the clip keeps the house tone. So does a film
+  that is not HDR (its phone has made its colours), and so does every clip when the measurement fails. It never stops a reel.
+- **A broken file.** `find` checks every number of `look.json` and the picture of the veil, and `sure` draws one small picture with the colours and without them. A
+  number that is no number, a file that is cut off or missing, a filter that ffmpeg does not have, a black or an even picture: the clip is drawn in the house tone, and
+  one line of the log names the cause.
+- **The far light.** Behind a dark court stands a bright sky, and `exposure.py` makes that upper half darker. On a clip with its own grade `exposure.py` is off, because a
+  sky that is made darker after the colours is grey. The clip gets its own far light (`far_light`) in its place: the same soft mask, on the picture before the colours, with a bend (`BEND`) that keeps the depth of the clouds. It is as strong
+  as needed, down to half the light (`FAR`), so that the far half is no brighter than without this file ("far" and "far half" in `look.json`). It also takes contrast from a ball in
+  front of the sky; more colour for pale yellow gives it back (`PALE`), as `exposure.py` does. With no far light the far half of film IMG_7826 was 45 of 255 brighter, and the
+  check `qa_exposure` of the reel failed.
+- **The dark end.** The dark half of the light is nowhere darker than the house tone shows it (`least` of `curve`), so dark clothes near the camera keep their folds.
+- **The cost.** The tall reel colours only the columns that it shows. For 3 s of film at SCALE=1.5 the colours take 3.5 to 4.8 CPU seconds in the
+  tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the far light adds 3 to 4 in the wide one and 1 to 3 in the tall one (measured on a busy Mac); the measurement takes about 2 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
+- **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. The guard
+  lays a ball on one picture of each place, so it does not see every place that a ball flies past. The clean clips of the video chip are about twice the size of the software ones, so a later read takes 29 to 39% more time. No film in PQ was at hand. Haze
+  was seen on one film only. The ffmpeg of the job image was not run with these filters: if it does not have them, the house tone stays and the log says so.
+
+Checks: `python scripts/highlights/test_reel_colour.py` (numpy, opencv, an ffmpeg with zscale; `HL_HOME` with `fonts/` for the drawing).
 
 ### A fast reel without names (`"reel": "fast"`, 25 December 2026)
 
@@ -525,7 +583,7 @@ to other machines). Each step is a process of its own.
 **What runs beside what.** With names, the clips are cut first and then go on together: the names need all of them. With `--fast` there are no names:
 each clip gets its ball and its tracks while the next clip is cut. This is possible because the clock of the reel is known before the first cut. The drawing waits: with the look, what a clip shows
 depends on the clips before it (the beat) and on the rally that goes last. The openings run beside the tracks; they need the track and a still of the clips. A plain reel (`"look": false` in the request)
-goes further ahead: its openings run beside the court step, and each clip is also drawn while the next one is cut. A part that was drawn ahead is used only when its plan, its tracks, its ball and its corner (the clock, the score) are the same as those of the job. Else the job
+goes further ahead: its openings run beside the court step, and each clip is also drawn while the next one is cut (not from an HDR film: the colours of a clip are measured on all clips together). A part that was drawn ahead is used only when its plan, its tracks, its ball and its corner (the clock, the score) are the same as those of the job. Else the job
 draws it again. The run asks once when the film began, so that no drawing waits for the film.
 
 **The time log**, `WORK/times.jsonl`: one line for each step, with `step`, `clip`, `start`, `end`, `seconds`, `lock_wait_s` (waiting for the film), `core_wait_s` (waiting for the
@@ -647,6 +705,7 @@ python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/cour
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
 python -m unittest scripts/highlights/test_court_find.py      # 107 tests, about 16 minutes (numpy, scipy, opencv)
 python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
+python scripts/highlights/test_reel_colour.py                 # the colours of a clip, about a minute (numpy, opencv, an ffmpeg with zscale, HL_HOME with fonts/)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:

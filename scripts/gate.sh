@@ -45,8 +45,8 @@ step "environment documented" node scripts/gen-docs.mjs --check
 # then never share a process, so nothing one file leaves behind can reach the next — which is exactly
 # the failure CI sees and the gate would not. Twenty-odd seconds here buys that whole class of red.
 step "unit tests" pnpm vitest run --no-file-parallelism
-# How many checks of the reel ran: without numpy half of them are left out, and that must be seen here.
-grep -oE 'test_(reel_qa|look_plan|fast_points).py: (ok|left out).*' "$log" | sed 's/^/· /'
+# How many checks of the reel ran: without numpy many of them are left out, and that must be seen here.
+grep -oE 'test_(reel_qa|look_plan|fast_points|film_clips|reel_colour).py: (ok|left out).*' "$log" | sed 's/^/· /'
 # A made-up match through the whole look of the automatic reel, with real ffmpeg: about three minutes, so only when asked. It needs the fonts and
 # an ffmpeg with drawtext (HL_HOME and PATH, see the test); TEST_THREADS holds it to a number of threads.
 if [ "${GATE_LOOK:-}" = "1" ]; then

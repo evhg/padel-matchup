@@ -47,7 +47,7 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         subprocess.run([*made, *code, '-movflags', '+faststart', f'{td}/whole.mp4'], check=True)
         size = os.path.getsize(f'{td}/whole.mp4'); open(f'{td}/cut.mp4', 'wb').write(open(f'{td}/whole.mp4', 'rb').read()[:int(size * 0.8)])      # it still says 4 s
         subprocess.run([*made[:-1], 'testsrc2=s=320x180:r=30:d=3.4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=4', *code, '-c:a', 'aac', f'{td}/sound.mkv'], check=True)      # its sound is longer, and the file says 4 s
-        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None)}
+        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None), 'reel_colour': types.SimpleNamespace(sure=lambda *a: None)}
         exec(SOURCE[SOURCE.index('from types import SimpleNamespace'):SOURCE.index('def pictures(')], ns)
         def hires(name, t1, start=0.0):
             json.dump({name: {'start': start}}, open(f'{td}/index.json', 'w'))
