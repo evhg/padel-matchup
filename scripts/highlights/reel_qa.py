@@ -774,7 +774,7 @@ def _window_moves(vx, vw, fps, hits):
 
 
 def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=(), fps=30.0, bfps=30.0,
-                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None):
+                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None, strong=()):
     """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
 
     1. At each hit of a near player (`tallfollow.known_play`, called as the planner calls it) the hitter is in the window: a
@@ -785,7 +785,10 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
        pictures from `PLAY_ROUND_HIT_S` before the hit to as long after it. The time of a hit that is worked out and not heard
        is about right only: there the hitter must be in the window at one moment within `PLAY_ABOUT_S`.
     2. Each other hit that is heard is judged too: by the ball, where its place is known, else by the players who
-       swing at that time (one of them is in the window). When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
+       swing at that time (one of them is in the window). A place that is only worked out is a weak sign, and the planner has the same: there
+       the players come first, a near one who clearly swings (not within `tallfollow.NEAR_APART_S` after a near hit that is heard), or the
+       side where a player left the picture (`tallfollow.unseen_hits`, with the ball that is seen only).
+       When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
     3. From the serve to the end of the point the ball is in the window, sideways, where its place is known: seen, a short
        gap, or worked out between two hits (`tallfollow.ball_road`). It may be outside for `PLAY_BALL_LOST_S` in all; a
        picture where it is not known does not end such a stretch, and does not make it longer. Only within
@@ -805,7 +808,7 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     `near_signs` is a number only: each start or end of a flight next to a near player, also of the flights that lie on a
     body, and how many of them have the middle of that player outside. Most of those that stay outside are no hit.
 
-    `vx`, `view`: the window for each frame; `track`: the track file; `flights`: all flights of the ball file;
+    `vx`, `view`: the window for each frame; `track`: the track file; `flights`: all flights of the ball file; `strong`: `tallfollow.strong_flights` of it;
     `body_free`: none of them lies on a body (a ball3d file); `hits_s`: the times of the hits that are heard; `width`:
     the columns of the wide picture. `ok` is True, False, or None = not judged, with the `reason`. Needs numpy."""
     import numpy as np
@@ -873,13 +876,13 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     kept = {id(fl) for fl in free}
     clean = tf._clean_flights(free, s)
     facts = tf.known_play(ball if free else None, boxes, clean, clean + tf._clean_flights([fl for fl in flights if id(fl) not in kept], s),
-                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame))
+                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame), strong=tf._clean_flights(strong, s))
     hits, wish = facts['hits'], np.where(np.isnan(facts['ball']), facts['road'], facts['ball'])
     if not any(k not in far for q in range(lo, hi) for k in boxes[q]):
         return stop('no near player is tracked in the point')
 
-    def seen(q, x):
-        return vx[q] <= x <= vx[q] + vw[q]
+    def seen(q, x):                             # a ball at the side of the picture is in a window at that side, whatever the last decimals say
+        return vx[q] - 1.0 <= x <= vx[q] + vw[q] + 1.0
 
     def middle(v):
         return 0.5 * (max(0.0, v[0]) + min(W_DESIGN, v[2]))
@@ -921,9 +924,19 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         if not lo <= q < hi or any(abs(q - h['f']) <= PLAY_SAME_HIT_S * fps for h in hits):
             continue
         others['count'] += 1
-        at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(0.13 * fps)) + 1)) if not np.isnan(wish[j])]
+        at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(tf.HIT_BALL_S * fps)) + 1)) if not np.isnan(wish[j])]
         swing = {k: v for k, v in (heard or {}).get(q, {}).items() if k in boxes[q] and v >= PLAY_SURE_SWING * tf.SWING}
-        if at:
+        # The ball was not seen then, only worked out, and that can be wrong: the players say more, a near one who swings clearly, or one who left the picture
+        # and must have hit it. Not so soon after a near hit that is heard too: the ball does not come back so fast (`near_hits`).
+        guess = bool(at) and all(np.isnan(facts['ball'][j]) for j in at)
+        soon = any(0 < q - h['f'] < tf.NEAR_APART_S * fps and any(abs(j - h['f']) <= PLAY_SAME_HIT_S * fps for j in heard_at) for h in hits)
+        gone = tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, after)
+        if guess and not soon and any(k not in far for k in swing):
+            at = []
+        if gone:
+            others['by_players'] += 1
+            good, what = seen(q, 0.5 * (gone[0]['lo'] + gone[0]['hi'])), 'the side where the hitter left the picture is'
+        elif at:
             others['by_ball'] += 1
             good, what = any(seen(j, wish[j]) for j in at), f'the ball (x={float(np.median(wish[at])):.0f}) is'
         elif swing:
@@ -1063,7 +1076,7 @@ def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment
         frames = (max(ends) - t0) * fps if ends else None
         hits = [float(h) for h in src.get('hit_times') or src.get('hits') or [] if isinstance(h, (int, float))]
         return check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=hits, fps=fps, bfps=bfps, width=width, frames=frames,
-                                  body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
+                                  strong=tallfollow.strong_flights(bf, width) if bf else (), body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
     except Exception as e:      # data that nobody thought of: say so, do not stop the report of the whole reel
         return _not_judged(f'{type(e).__name__}: {e}')
 

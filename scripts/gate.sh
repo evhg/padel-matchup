@@ -61,6 +61,9 @@ if [ "${GATE_RUNNER:-}" = 0 ] || { [ -z "${GATE_RUNNER:-}" ] && git diff --quiet
 else
   step "reel runner" "$reel_py" scripts/highlights/test_local_reel.py --together
   grep -o 'ok .* checks of the runner' "$log" | sed 's/^/· /'
+  # The rules of the tall window, on numbers (15 seconds): numpy only, so CI cannot run it.
+  step "tall window" "$reel_py" scripts/highlights/test_tallfollow.py
+  grep -o 'ok .* checks' "$log" | sed 's/^/· test_tallfollow.py: /'
 fi
 if [ -n "${GATE_E2E:-}" ]; then
   suites=$GATE_E2E

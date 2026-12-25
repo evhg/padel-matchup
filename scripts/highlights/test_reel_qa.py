@@ -839,9 +839,9 @@ if _np37:
     _alone39['players']['1'].update({k: v[:60] for k, v in _alone39['players']['1'].items()})
     _r39 = _play38([0.0] * _N38, track=_alone39)
     check(_r39['ok'] is False and _r39['hits']['checked'] == 1 and _r39['lost']['longest_s'] > 2.0, _r39)
-    # pictures where nothing is known do not end a stretch and do not count in it: 2.1 s with the ball outside, in two parts with a second of nothing between them
+    # pictures where nothing is known do not end a stretch and do not count in it: 2.07 s (62 pictures) with the ball outside, in two parts with a second of nothing between them; the ball that is 380 columns further in 0.07 s was not on the way there
     _r39 = _play38([0.0] * _N38, track=_alone39, flights=[_fly38(40, 420, 600, 920, 250), _fly38(72, 1300, 250, 1480, 265), _fly38(135, 1480, 265, 1300, 250)])
-    check(_r39['ok'] is False and _r39['lost']['longest_s'] == 2.1 and _r39['known'] < 0.5, _r39)
+    check(_r39['ok'] is False and _r39['lost']['longest_s'] == 2.07 and _r39['known'] < 0.5, _r39)
     # the ball is known and elsewhere: an idle near player in the window is no excuse (player 1 hits once, then the ball stays at the right)
     _right39 = [_fly38(40, 420, 600, 920, 250), _fly38(72, 920, 250, 1300, 265), _fly38(104, 1300, 265, 1100, 250), _fly38(136, 1100, 250, 1300, 265), _fly38(168, 1300, 265, 1100, 250)]
     _r39 = _play38([0.0] * _N38, flights=_right39)
@@ -917,7 +917,7 @@ if _np37:
 
     # 40. Faults that the tests did not see at first.
     # a "flight" on the body of a player is no hit; in a ball3d file it is one, because that file has none of them
-    _body40 = _fly38(50, 300, 700, 305, 705)
+    _body40 = _fly38(50, 300, 700, 340, 760)
     check(_play38(_good38, flights=_flights38() + [_body40])['hits']['checked'] == 4 and _play38(_good38, flights=_flights38() + [_body40], body_free=True)['hits']['checked'] > 4, 'a flight on a body')
 
     def _ball3d40(put, d):
@@ -947,6 +947,18 @@ if _np37:
         _np37.savez(os.path.join(d, 'match', 'ball', 'c0.npz'), flights=json.dumps(_fl38), t0=0.0, fps=30.0)
 
     check(_eval38(_wide40, vx=[1.25 * v for v in _good38], view=1150, width=2400.0)['checks']['play']['verdict'] == 'PASS' and _eval38(_wide40, vx=[1.25 * v for v in _good38], view=1150)['checks']['play']['verdict'] == 'FAIL', 'the width of the film')
+
+    # the ball file has sightings that its linker dropped: the check of the work folder reads them too (the ball stays at the right, the window is at the left)
+    _late40 = _np37.zeros((_N38, 14, 8))
+    for q in range(24):
+        _late40[104 + q, 0, :3] = 2.0 * (1300.0 + 16.0 * q), 2.0 * (600.0 - 14.0 * q), 230.0
+
+    def _cand40(more):
+        def put_it(put, d):
+            put('tracks/c0.json', _track38(k=2.0))
+            _np37.savez(os.path.join(d, 'match', 'ball', 'c0.npz'), flights=json.dumps([{**fl, 'pts': [[p[0], 2.0 * p[1], 2.0 * p[2]] for p in fl['pts']]} for fl in _flights38()[:1]]), t0=0.0, fps=30.0, **more)
+        return _eval38(put_it, vx=[0.0] * _N38, view=1840, width=3840.0)['checks']['clips']['c0']['play']['failures']
+    check([any('ball is outside the window for 0.8s from +3.5s' in f for f in _cand40(m)) for m in ({}, {'cand': _late40})] == [False, True], (_cand40({}), _cand40({'cand': _late40})))
 
     # the check before the drawing: a hitter whom the older planner loses is in the list of failures, and hits after the end do not count
     def _cross40(put, d):
@@ -990,6 +1002,16 @@ if _np37:
                                     flights=[_fly38(40, 420, 600, 700, 250), _fly38(72, 700, 250, 900, 250)], dead_frame=140)
     _r41 = [_swing41(80, 80 + k) for k in (15, 16)]
     check([(r['ball']['longest_out_s'], any('its place is known' in f for f in r['failures'])) for r in _r41] == [(0.5, False), (0.53, True)], _r41)
+    # a ball at the very side of the picture is in a window at that side, whatever the last decimals say; two columns further it is not
+    _side41 = [_play38([0.0] * _N38, view=1100.0 - k, flights=[_fly38(40, 420, 600, 1000, 250), {'pts': [[72 + q, 1100.0 - 3.0 * q, 250.0 - 5.0 * q] for q in range(31)], 'body': 0.0}], dead_frame=110)['ball']['inside'] for k in (0.001, 0.9, 2.0)]
+    check(_side41[0] == _side41[1] == 1.0 and _side41[2] < 1.0, _side41)
+    # the sure sightings that the linker of the ball file dropped (`strong`) are places of the ball: a window that does not go there fails
+    _late41 = {'pts': [[104 + q, 1480.0 + 10.0 * q, 600.0 - 12.0 * q] for q in range(31)], 'body': 0.0}
+    _r41 = [_play38([0.0] * _N38, flights=_flights38()[:1], dead_frame=140, strong=s) for s in ((), (_late41,))]
+    check(not any('its place is known' in f for f in _r41[0]['failures']) and any('its place is known' in f for f in _r41[1]['failures']), _r41)
+    _r41 = _play38([0.0] * _N38, view=1840.0, width=3840.0, track=_track38(k=2.0), flights=[{**fl, 'pts': [[p[0], 2.0 * p[1], 2.0 * p[2]] for p in fl['pts']]} for fl in _flights38()[:1]], dead_frame=140,
+                   strong=({**_late41, 'pts': [[p[0], 2.0 * p[1], 2.0 * p[2]] for p in _late41['pts']]},))
+    check(any('its place is known' in f for f in _r41['failures']), _r41)
     # from 0.3 s before the hit to 0.3 s after it: the hitter is wholly inside at the hit, and gone 0.1 s later
     _leave41 = lambda k: _play38(_way38((0, 0), (40 + k, 0), (41 + k, 390), (299, 390)), dead_frame=60, flights=_flights38()[:1])
     _r41 = [_leave41(k) for k in (3, 8)]
@@ -1004,9 +1026,38 @@ if _np37:
         check(_h41(_good38, 71 / 30.0) == {'count': 1, 'by_ball': 1, 'by_players': 0, 'outside': 0, 'not_judged': 0, 'not_judged_at_s': []}, _h41(_good38, 71 / 30.0))
         _r41 = _play38([1000.0] * _N38, hits_s=[71 / 30.0])
         check(_r41['heard']['outside'] == 1 and any('a hit is heard at +2.4s and the ball (x=9' in f for f in _r41['failures']), _r41)
+        # The ball is seen up to a floor bounce beside player 1 (1.3 s); after that its place is only worked out, near player 1. Player 2 swings clearly at
+        # 2.1 s: a window that stays with the worked-out ball misses that hit. (The planner once made that error, and the check had the same facts.)
+        _bounce42 = [{'pts': [[25 + q, 700.0 - 24.0 * q, 250.0 + 28.0 * q] for q in range(16)], 'body': 0.0}, _fly38(100, 920, 250, 420, 600)]
+        _r42 = lambda x, hits=(63 / 30.0,), who=None, track=None: (setattr(_tf41, 'wrist_speeds_at_hits', _swing_t(**(who or {'p1': 0.01, 'p2': 0.1, 'p7': 0.01}))),
+                                                                   _play38([x] * _N38, hits_s=list(hits), flights=_bounce42, dead_frame=130, track=track))[1]
+        _says42 = lambda r: [f for f in r['failures'] if 'a hit is heard' in f]
+        _h42 = _r42(0.0)
+        check([h['f'] for h in _tf41.near_hits(_bounce42[:1], [{1: [200, 500, 400, 1000]}] * _N38, far=(7,))] == [40] and _h42['heard']['by_players'] == 1
+              and _says42(_h42) == ['a hit is heard at +2.1s and the players who swing are outside the window 0..920'], _h42)
+        check(not _says42(_r42(1000.0)), 'the window has the player who swings')
+        check(_r42(0.0, who={'p1': 0.01, 'p2': 0.047, 'p7': 0.01})['heard']['by_ball'] == 1, 'hardly a swing: the worked-out ball is the better sign')
+        check(_r42(0.0, who={'p1': 0.01, 'p2': 0.01, 'p7': 0.2})['heard']['by_ball'] == 1, 'nor does a far player who swings say where the ball is')
+        _bounce42.append({'pts': [[52 + q, 600.0 + 10.0 * q, 300.0 + 6.0 * q] for q in range(20)], 'body': 0.0})
+        check(_r42(0.0)['heard']['by_ball'] == 1 and not _says42(_r42(0.0)), 'the ball is SEEN at that moment: it says where the play is')
+        _bounce42.pop()
+        # the first hit is heard too: the ball does not come back so soon, that swing is a hand that shades the eyes
+        check(not _says42(_r42(0.0, hits=(40 / 30.0, 63 / 30.0))), 'soon after a hit that is heard')
+        # nobody in the picture swings, and player 2 went out at the right: there the hit was, whatever the worked-out place is
+        _gone42 = _track38(((1, 200, 500, 400, 1000), (2, 1760, 500, 1920, 1000), (7, 900, 200, 940, 300)))
+        _gone42['players']['2'] = {k: v[:70] for k, v in _gone42['players']['2'].items()}
+        _r43 = [_r42(x, hits=(78 / 30.0,), who={'p1': 0.01, 'p7': 0.01}, track=_gone42) for x in (0.0, 1000.0)]
+        check([(r['heard']['by_players'], len(_says42(r))) for r in _r43] == [(1, 1), (1, 0)] and 'the side where the hitter left the picture is outside' in _says42(_r43[0])[0], _r43)
+        _tf41.wrist_speeds_at_hits = _swing_t(p7=0.2, p1=0.01, p2=0.01)
         _gap41 = _flights38(skip=(168, 200, 232))
         check([(_h41([x] * _N38, 8.0, flights=_gap41)['by_players'], _h41([x] * _N38, 8.0, flights=_gap41)['outside']) for x in (100.0, 1000.0)] == [(1, 0), (1, 1)], 'the far player swings, the ball is not known: that player is in the window')
         check(_h41(_good38, 40 / 30.0)['count'] == 0 and _h41(_good38, 0.5)['count'] == 0 and _h41(_good38, 9.5)['count'] == 0, 'a known hit, before the serve, after the end')
+        # the ball that is seen for the first time 0.1 s after the hit is on its way already: it does not say where the hit was, the player who swings does; 0.07 s after it, it does. At each rate of the film
+        _first41 = _flights38(skip=(40, 72, 104))
+        check([(h['by_ball'], h['by_players']) for h in (_h41([100.0] * _N38, (136 - k) / 30.0, flights=_first41) for k in (2, 3, 4))] == [(1, 0), (0, 1), (0, 1)], 'the ball of the return')
+        _fast41 = _track38()
+        _fast41.update(fps=60.0, players={k: {'f': list(range(2 * _N38)), 'box': [b for b in v['box'] for _ in (0, 1)], 'head': [b for b in v['head'] for _ in (0, 1)]} for k, v in _fast41['players'].items()})
+        check([(h['by_ball'], h['by_players']) for h in (_h41([100.0] * 2 * _N38, 136 / 30.0 - k / 60.0, flights=_first41, track=_fast41, fps=60.0, serve_frame=60, dead_frame=540) for k in (4, 6, 8))] == [(1, 0), (0, 1), (0, 1)], 'seconds, not pictures')
         _tf41.wrist_speeds_at_hits = _swing_t()
         check(_h41([100.0] * _N38, 8.0, flights=_gap41) == {'count': 1, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'not_judged': 1, 'not_judged_at_s': [8.0]}, 'nobody was measured, no ball: not judged, and it says so')
     finally:

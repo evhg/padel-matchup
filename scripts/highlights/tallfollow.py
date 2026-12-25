@@ -23,6 +23,7 @@ Pure: numbers in, numbers out.
 import json
 import math
 import time
+import zipfile
 import numpy as np
 
 W, VIEW = 1920, 1440
@@ -3303,12 +3304,14 @@ SWING, SWING_LEAD = 0.045, 1.2      # a hit that is heard: the fastest near wris
 SWING_LOW, SWING_ALONE = 0.027, 4.0     # a slower wrist counts too when it is so many times faster than every other wrist in the picture
 FAR_SWING = 1.5           # a far wrist is measured on few pixels: so many times `SWING` before it says that the far side hit
 SWING_CLEAR, FAR_TAKES = 1.5, 1.2       # a near wrist under so many times `SWING` is hardly a swing: a far wrist that is faster, and over so many times `SWING`, takes the hit
+END_HEARD_S, END_REACH = 0.15, 0.3       # the end of a flight from the far court is a hit: so near to the sound of it, or so near to the box of the player (a racket is 0.26 body heights long, and the ball)
 SWING_BALL = 280.0        # ... and no ball seen further than this from that player's box at that moment
 RUN_BEFORE_S = 1.5        # a player who ran to a side still has to reach the ball (0.3 s), and the next near hit is NEAR_APART_S later: a hit of another player that comes sooner takes the window
 AHEAD_S = 2.0             # so long before a hit the window waits for its hitter; earlier, another hit may be missing
 # What a column outside the window costs, for each frame
-W_HIT, W_SWING, W_SERVE, W_BALL, W_FOCUS = 24.0, 10.0, 6.0, 2.0, 0.8
+W_HIT, W_SWING, W_SERVE, W_BALL, W_FOCUS = 24.0, 10.0, 6.0, 5.0, 0.8
 W_ROOM = 0.3              # room round a thing, as a share of its own cost
+W_BOTH, ROOM_BOTH = .15, 50.0       # both near players with so much room at each side, at the times when that fits in the widest window
 ROOM_SERVE, ROOM_BALL, ROOM_FOCUS = 330.0, 200.0, 50.0       # ... and how much room at each side
 W_STIR = 3.0              # a stir (`near_hits` of the flights that lie on a body): a hand or a racket that moves, mostly no hit
 W_RUN = 6.0               # a near player who ran to a side of the picture and is still seen there
@@ -3327,12 +3330,27 @@ CROSS_S = 1.1             # from a far hit to the next near hit, when nothing in
 CROSS_LEAST_S, CROSS_MOST_S = 0.6, 2.0  # ... and the shortest and the longest that is believed
 ROAD_GAP_S = 2.5          # the longest gap between two sightings over which the way of the ball is worked out
 ROAD_SEEN_S = 1.0 / 3.0   # a flight that is seen for less than this says too little about where it goes: it makes no hit, and takes none away (real ones: 0.37 s and more)
+ROAD_DEEP = 2.0           # ... unless it was seen to come down so many far body heights past the far players' feet: then its end is near the camera already
+GOES_ON_S = 0.2           # the worked-out way begins with so many seconds at the speed that was seen last
+ROAD_GROWS, ROAD_FAST = 2.0, 4.0         # a flight comes near too when its way sideways gets so many times faster, and is over so many far body heights a second at its end
+STILL_SPEED = 0.62        # the box round a whole flight, in far body heights for each second of it, is smaller: no ball in play (50 clips: things that lie or hang there up to 0.57, balls from 0.66)
 ROAD_NEXT = W * 25.0 / 192.0             # the next sighting is the same ball when it starts so near to the end of the one before (columns)
 SERVE_LATE_S = 0.9        # so much too late the job's time of the serve can be (3 of 15 clips)
+HIT_BALL_S = 0.07         # so long after a hit the ball still says where the hit was: twice as long after it, it was half a court further (`reel_qa.py` uses this too)
 AWAY_S = 3.0              # a player who is out of the picture for longer can be anywhere
 EDGE_ROOM = W / 12.0      # a hitter who is not seen (outside the picture): so many columns round the place where the ball is hit
+BRIDGE_SPEED = 1.5 * W    # two sightings that need more columns a second than this between them are not one ball
 SIDE_CUT = W / 96.0       # a ball that is seen so near to a side of the picture is no sure place (columns)
-W_ROAD, W_UNSEEN = 1.0, 10.0            # the ball where its place is worked out; the hit of a player who is not seen
+W_ROAD, W_UNSEEN = 5.0, 10.0            # the ball where its place is worked out; the hit of a player who is not seen
+# A ball that comes near the camera gets faster and bounces: the linker of the ball file cuts or drops its track there, while the
+# detector saw it with its best score. `strong_flights` joins those sightings again, for the plan of the tall window only.
+SURE_PEAK, SURE_LOW = 200.0, 150.0       # the score (of 255) of a sighting that counts, and of one that a way with `SURE_POINTS` of those may also go through
+SURE_SPEED = 0.25         # as a way the ball goes so many picture widths a second at least (a hand and a shoe are slower) ...
+SURE_STEP = 0.1           # ... and its first step is not slower than this
+SURE_NOISE, SURE_GROWS, SURE_BEND = W / 480.0, 13.0, 0.6     # the next sighting is so near to where the last step points: columns, and a share of that step (so much for each second between the two, at most the last number)
+SURE_MOST, SURE_BODY = 10.0, W / 3.0     # no ball goes faster than so many body heights of a near player a second (29 clips: up to 8.4, near the camera): bright spots that flicker; and a height for the first look, before anybody is measured (`_sure_ways` has the real one)
+SURE_GAP_S = 0.07         # the longest time between two sightings of one way
+SURE_LEAST_S, SURE_POINTS = 0.12, 4      # a way is seen for so long and so many times; right after a bounce of another one the number is enough
 PLAN_SECONDS = 8.0             # the time for the whole plan of one clip; when it is over there is no plan
 TURN_S, TURN_APART_S, TURN_SPEED = 0.1, 0.2, 120.0      # a turn: the ways over this time before and after, turns so far apart, the ball this fast (columns a second)
 
@@ -3368,7 +3386,7 @@ def _clean_flights(flights, s=1.0):
     for fl in flights if flights is not None else []:
         pts = [[_num(x) for x in p[:3]] for p in (fl.get('pts') if isinstance(fl, dict) else None) or [] if p is not None]
         out.append({'pts': [[f, x * s, y * s] for f, x, y in (p for p in pts if len(p) == 3 and None not in p)],
-                    'body': (_num(fl.get('body')) if isinstance(fl, dict) else None) or 0.0})
+                    'body': (_num(fl.get('body')) if isinstance(fl, dict) else None) or 0.0, **({'after': True} if isinstance(fl, dict) and fl.get('after') else {})})
     return out
 
 
@@ -3424,7 +3442,8 @@ def flight_turns(pts, bfps=REF_FPS):
 def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0, heard=None, ball=None, last=None):
     """The hits of the near players: `[{'f', 'pid', 'lo', 'hi', 'ball', 'w'}, ...]` in the order of time.
 
-    From the ball: the start, the end and each hard turn of a flight next to a near player (`HIT_REACH`). Give only
+    From the ball: the start, the end and each hard turn of a flight next to a near player (`HIT_REACH`). Not the end of a
+    flight from the far court that still comes down there: beside the player on the floor, or on its way past the player, the ball was only seen last (`passes`). Give only
     flights that are not on a body (`filter_body_flights`): a "flight" on a shirt or a racket is no hit.
     From the sound: `heard` = `{frame: {player: wrist speed}}` of `wrist_speeds_at_hits`. A hit that is heard belongs to
     the near player with the fastest wrist, when that wrist swings (`SWING`; or `SWING_LOW` when every other wrist in the
@@ -3437,16 +3456,30 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
     ball = None if ball is None else _clean_ball(ball, n)
     last = n - 1 if last is None else min(int(last), n - 1)
     far = {int(k) for k in far}
-    signs = []
+    side_far, signs = _far_side(track_frames, far), []
+    # the moments when the ball is seen on the far side
+    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if side_far and p[2] <= side_far[0])
 
     def side(b):
         return max(0.0, float(b[0])), min(float(W), float(b[2]))
+
+    def passes(q, x, y, before, pid, b):
+        """Is the end of a flight from the far court only where the ball was seen last? It still comes down, no swing of that player is heard, and it is
+        not on their body: further than a racket reaches, or the next sound that is no far hit comes before the ball is seen on the far side again."""
+        off = max(float(b[0]) - x, x - float(b[2]), float(b[1]) - y)
+        if y <= before or off <= 0.0 or any(abs(h - q) <= END_HEARD_S * float(fps) and v.get(pid, 0.0) >= SWING for h, v in heard.items()):
+            return False
+        then = next((h for h, v in sorted(heard.items()) if END_HEARD_S * float(fps) < h - q <= CROSS_MOST_S * float(fps) and not _far_swings(v, far)), None)
+        return off > END_REACH * (float(b[3]) - float(b[1])) or (then is not None and not any(q + 1 < a < then for a in away))
 
     for fl in flights:
         pts = fl['pts']
         if len(pts) < 4:
             continue
-        for k in sorted({0, len(pts) - 1, *flight_turns(pts, bfps)}):
+        marks = sorted({len(pts) - 1 if fl.get('after') else 0, len(pts) - 1, *flight_turns(pts, bfps)})
+        for i, k in enumerate(marks):
+            if side_far and i + 1 < len(marks) and pts[k][2] <= side_far[0] + 0.3 * side_far[1] and max(p[2] for p in pts[k:marks[i + 1] + 1]) > side_far[0] + side_far[1]:
+                continue                        # from the far court it comes down to the near one: the far side hit it
             q = int(round((float(bt0) + float(pts[k][0]) / float(bfps) - float(t0)) * float(fps)))
             x, y = float(pts[k][1]), float(pts[k][2])
             if not 0 <= q <= last:
@@ -3458,7 +3491,7 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
                     continue
                 if best is None or off < best[0]:
                     best = (off, int(pid), b)
-            if best:
+            if best and not (k == len(pts) - 1 and side_far and pts[marks[i - 1] if i else 0][2] <= side_far[0] + 0.3 * side_far[1] and passes(q, x, y, pts[k - 2][2], best[1], best[2])):
                 signs.append((q, best[1], *side(best[2]), x, W_HIT))
     near_s = int(round(0.13 * float(fps)))
     for q, speeds in heard.items():
@@ -3487,9 +3520,6 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
         out.append({'f': q, 'pid': pid, 'lo': lo, 'hi': hi, 'ball': x, 'w': w})
     # A wrist alone, soon after a surer hit, and the ball was not seen on the far side between the two: it did not go there and
     # come back. It is a hand that shades the eyes, or a partner who gets ready.
-    low = [float(b[3]) for boxes in track_frames for k, b in boxes.items() if k in far]
-    feet = float(np.median(low)) if low else -math.inf
-    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if p[2] <= feet)
 
     def no_hit(h, surer):
         for g in surer if h['ball'] is None else ():
@@ -3507,10 +3537,17 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
     return sorted(keep, key=lambda h: (h['f'], h['pid']))
 
 
+def _same_place(a, b):
+    """Do two boxes lie on one person: more than half of the smaller one in the other? Pure."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return w > 0.0 and h > 0.0 and w * h > 0.5 * min((v[2] - v[0]) * (v[3] - v[1]) for v in (a, b))
+
+
 def unseen_hits(heard, track_frames, hits, ball, far=(), fps=30.0, last=None):
     """The heard hits that somebody outside the picture must have made, as hits with `pid` None (`near_hits`, `ball_road`).
 
-    Nobody who is seen swings (all near wrists are slower than `SWING`; a far one, measured on few pixels, than `FAR_SWING` times that), the ball is not seen at that moment, no known near hit is
+    Nobody who is seen swings (all near wrists are slower than `SWING`; a far one, measured on few pixels, than `FAR_SWING` times that), the ball is not known to be elsewhere at that moment (from 0.13 s before it to `HIT_BALL_S` after it: later it is the ball of the return,
+    far away already; elsewhere: further than `SWING_BALL` from the side where that player is), no known near hit is
     within `NEAR_APART_S`, and one near player at most is in the picture. The other one left the picture, or comes back, by
     one of its sides within `AWAY_S`: there the hit is. When that says both sides, or none, there is no such hit. Pure."""
     boxes, far, fps = _clean_boxes(track_frames), {int(k) for k in far or ()}, float(fps)
@@ -3525,9 +3562,10 @@ def unseen_hits(heard, track_frames, hits, ball, far=(), fps=30.0, last=None):
     for q, speeds in sorted(_clean_heard(heard).items()):
         if not 0 <= q <= last or any(v >= SWING * (FAR_SWING if k in far else 1.0) for k, v in speeds.items()):
             continue
-        a, b = max(0, q - int(round(0.13 * fps))), q + int(round(0.13 * fps)) + 1
+        a, b = max(0, q - int(round(0.13 * fps))), q + int(round(HIT_BALL_S * fps)) + 1
         here = {k for k in boxes[q] if k not in far}
-        if len(here) > 1 or (ball is not None and not np.isnan(ball[a:b]).all()) or any(abs(h['f'] - q) < NEAR_APART_S * fps for h in [*hits, *out]):
+        known = [] if ball is None else [j for j in range(a, min(b, n)) if not np.isnan(ball[j])]
+        if len(here) > 1 or any(abs(h['f'] - q) < NEAR_APART_S * fps for h in [*hits, *out]):
             continue
         sides = set()
         for k, way in seen.items():
@@ -3535,10 +3573,18 @@ def unseen_hits(heard, track_frames, hits, ball, far=(), fps=30.0, last=None):
                 continue
             gone, back = [w for w in way if w[0] < q][-1:], [w for w in way if w[0] > q][:1]
             for f, v in gone + back:
-                if abs(f - q) <= AWAY_S * fps:
+                if abs(f - q) <= AWAY_S * fps and not any(_same_place(v, boxes[f][p]) for p in here if p in boxes[f]):      # no second box of the player who is seen
                     sides |= {0.0} if v[0] <= RUN_BACK else {W - EDGE_ROOM} if v[2] >= W - RUN_BACK else set()
         if len(sides) == 1:
             lo = sides.pop()
+            if known:
+                j = max((k for k in known if k <= q), default=known[0])
+                x, step = float(ball[j]), float(ball[j + 1] - ball[j]) if j + 1 < n else math.nan
+                # seen only after the hit: it goes away from that side, and was in that half of the picture (near the camera it was faster)
+                if j > q and (step > 0.0) == (lo == 0.0) and (x - step * (j - q) < 0.5 * W) == (lo == 0.0):
+                    x = lo
+                if max(lo - x, x - lo - EDGE_ROOM) > SWING_BALL:
+                    continue
             out.append({'f': q, 'pid': None, 'lo': lo, 'hi': lo + EDGE_ROOM, 'ball': None, 'w': W_UNSEEN, 'road': True, 'way': 0.0 if lo == 0.0 else float(W)})
     return out
 
@@ -3557,11 +3603,13 @@ def split_riders(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=
     from point to point, not from the first to the last: a volley comes and goes back. Only a player whose box has points of the flight in it
     (`RIDE_POINTS`, `RIDE_PAD`) counts: somebody who runs elsewhere says nothing. Nor does a box that the side of the picture cuts:
     it does not go along with its player. Where no box is there to compare with, its own speed counts, in heights of a near player
-    who is seen whole. A rider proves no hit and no place of the ball. Pure."""
+    who is seen whole. A flight on the far court with no near player over it is judged in the same way against the far players: their
+    boxes and their height. Ten metres from the camera a ball makes a small way in the picture, and a near player is a wrong measure. Such a flight gets
+    `away`: True: it says where the ball is, but its end beside a near player is no hit of that player. A rider proves no hit and no place of the ball. Pure."""
     boxes = _clean_boxes(track_frames)
     far = {int(k) for k in far or ()}
     tall = [b[3] - b[1] for m in boxes for k, b in m.items() if k not in far]
-    high = _whole(tall)
+    high, side = _whole(tall), _far_side(boxes, far)
     free, ride = [], []
     for fl in flights or []:
         pts = [p for p in fl.get('pts') or []]
@@ -3577,19 +3625,165 @@ def split_riders(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=
             way = sum(math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip(xy[:-1], xy[1:]))
             return way / max((float(pts[ks[-1]][0]) - float(pts[ks[0]][0])) / float(bfps), 1e-6) / size
 
-        def on(k, b):
+        def on(k, b, cut=False):
             w, h = RIDE_PAD * (b[2] - b[0]), RIDE_PAD * (b[3] - b[1])
-            return SIDE_CUT < b[0] and b[2] < W - SIDE_CUT and b[0] - w <= float(pts[k][1]) <= b[2] + w and b[1] - h <= float(pts[k][2]) <= b[3] + h
+            return (cut or SIDE_CUT < b[0] and b[2] < W - SIDE_CUT) and b[0] - w <= float(pts[k][1]) <= b[2] + w and b[1] - h <= float(pts[k][2]) <= b[3] + h
 
-        against = []
-        for pid in {k for m in there for k in m if k not in far}:
-            ks = [k for k, m in enumerate(there) if pid in m and on(k, m[pid])]
-            if len(ks) >= RIDE_POINTS:
-                middle = lambda k, pid=pid: (0.5 * (there[k][pid][0] + there[k][pid][2]), 0.5 * (there[k][pid][1] + there[k][pid][3]))
-                against.append(speed(ks, middle, float(np.median([there[k][pid][3] - there[k][pid][1] for k in ks]))))
-        slow = min(against) if against else speed(range(len(pts)), lambda k: (0.0, 0.0), high)
-        (ride if slow < RIDE_SPEED else free).append(fl)
+        def against(players):
+            out = []
+            for pid in players:
+                ks = [k for k, m in enumerate(there) if pid in m and on(k, m[pid])]
+                if len(ks) >= RIDE_POINTS:
+                    middle = lambda k, pid=pid: (0.5 * (there[k][pid][0] + there[k][pid][2]), 0.5 * (there[k][pid][1] + there[k][pid][3]))
+                    out.append(speed(ks, middle, float(np.median([there[k][pid][3] - there[k][pid][1] for k in ks]))))
+            return out
+
+        here = {k for m in there for k in m}
+        still = lambda k: (0.0, 0.0)
+        found = against(here - far)
+        slow = min(found) if found else speed(range(len(pts)), still, high)
+        away = slow < RIDE_SPEED and side is not None and float(np.median([p[2] for p in pts])) <= side[0] + 0.3 * side[1]
+        # a box that the side of the picture cuts is no measure, but it says that a near player is there: the head of somebody who comes in
+        away = away and not any(on(k, b, True) for k, m in enumerate(there) for p, b in m.items() if p not in far)
+        if away:
+            slow = min(against(here & far) or [speed(range(len(pts)), still, side[1])])
+        if slow < RIDE_SPEED:
+            ride.append(fl)
+        else:
+            free.append({**fl, 'away': True} if away else fl)
     return free, ride
+
+
+def _bounced(a, b, fps):
+    """Do the points `b` begin where `a` ends: in `SURE_GAP_S`, and not further than the ball goes in that time? So it is after a bounce. Pure."""
+    step = lambda p, q: math.hypot(q[1] - p[1], q[2] - p[2]) / (q[0] - p[0])
+    return min(len(a), len(b)) >= 2 and 0 < b[0][0] - a[-1][0] <= SURE_GAP_S * float(fps) + 0.5 and step(a[-1], b[0]) <= SURE_NOISE + max(step(*a[-2:]), step(*b[:2]))
+
+
+def strong_ways(cand, fps, width=float(W)):
+    """The ways of a fast ball in the sightings `cand` of a ball file, `[frame][k] = (x, y, score, ...)`, as flights:
+    `[{'pts': [[frame, x, y], ...], 'body': 0.0}, ...]`. Only sure sightings count (`SURE_PEAK`); a way that has enough of them goes on through weaker ones (`SURE_LOW`). Each next one lies where the
+    step before it points; the room round that place grows with the speed and the time (`SURE_NOISE`, `SURE_GROWS`), so a ball that comes near and
+    gets faster stays one way, and a bounce ends it: the next way begins there. No step is faster than `SURE_MOST`. A sighting is in one way only: the one with the most points. `width`: the columns that `x` is in. Pure."""
+    k_w, fps = W / float(width), float(fps)
+    score = {(k, float(c[0]) * k_w, float(c[1]) * k_w): float(c[2]) for k, f in enumerate(cand) for c in f
+             if len(c) >= 3 and None not in (_num(c[0]), _num(c[1]), _num(c[2])) and float(c[2]) >= SURE_LOW}
+    seen = [[] for _ in cand]
+    for k, x, y in score:
+        seen[k].append((x, y))
+    top = {p for p, v in score.items() if v >= SURE_PEAK}
+    n, gap = len(seen), max(1, int(round(SURE_GAP_S * fps)))
+
+    def follow(way):
+        while True:
+            (k0, x0, y0), (k1, x1, y1) = way[-2:]
+            vx, vy = (x1 - x0) / (k1 - k0), (y1 - y0) / (k1 - k0)
+            for g in range(1, min(gap, n - 1 - k1) + 1):
+                room = SURE_NOISE + g * math.hypot(vx, vy) * min(SURE_BEND, SURE_GROWS * g / fps)
+                near = min(((math.hypot(x - x1 - g * vx, y - y1 - g * vy), x, y) for x, y in seen[k1 + g]), default=None)
+                if near is not None and near[0] <= room and math.hypot(near[1] - x1, near[2] - y1) * fps / g <= SURE_MOST * SURE_BODY:
+                    way.append((k1 + g, near[1], near[2]))
+                    break
+            else:
+                return way
+
+    ways = []
+    for k in range(n):
+        for g in range(1, min(gap, n - 1 - k) + 1):
+            for a in seen[k]:
+                for b in seen[k + g]:
+                    if (k, *a) in top and (k + g, *b) in top and SURE_STEP * W <= math.hypot(b[0] - a[0], b[1] - a[1]) * fps / g <= SURE_MOST * SURE_BODY:
+                        way = follow([(k, *a), (k + g, *b)])
+                        if sum(math.hypot(q[1] - p[1], q[2] - p[2]) for p, q in zip(way[:-1], way[1:])) >= SURE_SPEED * W * (way[-1][0] - k) / fps:
+                            ways.append(way)
+    used, keep = set(), []
+    for short in (False, True):
+        for way in sorted(ways, key=lambda w: w[0][0] if short else -len(w)):
+            way = [p for p in way if p not in used]
+            if sum(p in top for p in way) >= SURE_POINTS and (any(_bounced(old, way, fps) for old in keep) if short else (way[-1][0] - way[0][0]) / fps >= SURE_LEAST_S):
+                used.update(way)
+                keep.append(way)
+    return [{'pts': [[k, x / k_w, y / k_w] for k, x, y in way], 'body': 0.0} for way in sorted(keep)]
+
+
+def strong_flights(path, width=float(W)):
+    """`strong_ways` of a ball file, in the frames of its flights; [] when it has no sightings (ball_3d.py, ball_4k.py) or is broken."""
+    try:
+        with np.load(path) as d:
+            return strong_ways(d['cand'], float(d['fps']), width)
+    except (OSError, EOFError, KeyError, ValueError, TypeError, IndexError, zipfile.BadZipFile):
+        return []
+
+
+def _sure_ways(strong, boxes, far, t0, bt0, fps, bfps):
+    """The ways of `strong_ways` that are not on a near player: with half of its points in the box and `RIDE_PAD` round it, a way is a hand
+    or a racket, and tells nothing. Nor one with a step faster than `SURE_MOST`, in the height of a near player who is seen whole. Pure."""
+    most = SURE_MOST * (_whole([b[3] - b[1] for m in boxes for k, b in m.items() if k not in far]) or SURE_BODY) / float(bfps)
+    def on(p):
+        q = int(round((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps)))
+        for k, b in boxes[q].items() if 0 <= q < len(boxes) else ():
+            w, h = RIDE_PAD * (b[2] - b[0]), RIDE_PAD * (b[3] - b[1])
+            if k not in far and b[0] - w <= p[1] <= b[2] + w and b[1] - h <= p[2] <= b[3] + h:
+                return True
+        return False
+    return [way for way in strong if len(way['pts']) >= 2 and 2 * sum(map(on, way['pts'])) < len(way['pts'])
+            and all(math.hypot(b[1] - a[1], b[2] - a[2]) <= most * (b[0] - a[0]) for a, b in zip(way['pts'][:-1], way['pts'][1:]))]
+
+
+def _elsewhere(flight, ways):
+    """Is this flight far (`ROAD_NEXT`) from a sure way at two moments or more? There is one ball, and the sure way has it. Pure."""
+    at = {p[0]: p for p in flight['pts']}
+    return any(sum(p[0] in at and math.hypot(p[1] - at[p[0]][1], p[2] - at[p[0]][2]) > ROAD_NEXT for p in way['pts']) >= 2 for way in ways)
+
+
+def _goes_on(a, b, bfps):
+    """Do the points `b` begin where `a` ends: in `SURE_GAP_S`, and where its last step points to? Pure."""
+    g = b[0][0] - a[-1][0]
+    if len(a) < 2 or not 0 < g <= SURE_GAP_S * float(bfps) + 0.5:
+        return False
+    k = a[-1][0] - a[-2][0]
+    vx, vy = (a[-1][1] - a[-2][1]) / k, (a[-1][2] - a[-2][2]) / k
+    return math.hypot(b[0][1] - a[-1][1] - g * vx, b[0][2] - a[-1][2] - g * vy) <= SURE_NOISE + SURE_BEND * g * math.hypot(vx, vy)
+
+
+def _with_strong(free, ways, bfps):
+    """The flights `free`, longer or more by the sure ways: a way that has two sightings or more in common with a flight, or goes on
+    where it ends, or ends where it begins, gives it its other points; else it is a flight of its own. One that begins where another ended
+    (`_bounced`) gets `after`: True: its first point is a bounce and no hit; was it a hit, then the end of the other says so. Pure."""
+    out = [dict(fl) for fl in free]
+    for way in ways:
+        for fl in out:
+            has = {p[0]: p for p in fl['pts']}
+            if (sum(p[0] in has and math.hypot(p[1] - has[p[0]][1], p[2] - has[p[0]][2]) < RIDE_NEAR for p in way['pts']) >= 2
+                    or _goes_on(fl['pts'], way['pts'], bfps) or _goes_on(way['pts'], fl['pts'], bfps)):
+                fl['pts'] = sorted([*fl['pts'], *(p for p in way['pts'] if p[0] not in has)])
+                fl.pop('away', None)            # it was one of the far court only: not any more
+                break
+        else:
+            out.append({**way, 'after': True} if any(_bounced(fl['pts'], way['pts'], bfps) for fl in out) else way)
+    return out
+
+
+def _far_swings(speeds, far):
+    """Is a hit that is heard one of the far side? `speeds`: the wrist of each player then. A far wrist swings clearly
+    (`FAR_SWING` times `SWING`: it is measured on few pixels), and no near one swings. Pure."""
+    far = {int(k) for k in far}
+    return any(v >= FAR_SWING * SWING for k, v in speeds.items() if k in far) and not any(v >= SWING for k, v in speeds.items() if k not in far)
+
+
+def _far_side(track_frames, far):
+    """`(feet, height)`: the lowest line and the height of a far player (medians), or None when no far player is tracked. Pure."""
+    away = [b for m in track_frames for k, b in m.items() if k in far]
+    return (float(np.median([b[3] for b in away])), float(np.median([b[3] - b[1] for b in away]))) if away else None
+
+
+def _stands_still(flight, height, bfps):
+    """Is this "flight" a thing that lies or hangs somewhere? The box round all its points is smaller than `STILL_SPEED` far body
+    heights for each second. The box, not the steps added up: a place that shakes by one pixel makes a long way of small steps.
+    A ball in the air falls faster than that, at the far side too. A short flight (`ROAD_SEEN_S`) says nothing. Pure."""
+    a = np.array([p[:3] for p in flight['pts']], float).reshape(-1, 3)
+    took = (a[-1, 0] - a[0, 0]) / float(bfps) if len(a) > 1 else 0.0
+    return took >= ROAD_SEEN_S and float(np.hypot(*np.ptp(a[:, 1:], axis=0))) < STILL_SPEED * height * took
 
 
 def _off_riders(ball, free, ride, t0, bt0, fps, bfps):
@@ -3614,26 +3808,42 @@ def _off_riders(ball, free, ride, t0, bt0, fps, bfps):
     return b
 
 
-def known_play(ball, track_frames, flights, raw_flights=(), heard=None, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0, last=None, serve=None):
+def known_play(ball, track_frames, flights, raw_flights=(), heard=None, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0, last=None, serve=None, strong=()):
     """What the files say about a clip, for the planner and for the check of the finished reel (`reel_qa.check_play_framing`):
-    `{'ball', 'road', 'hits', 'stirs'}`. `ball`: its x where it is seen (`_ball_wish`), `road`: where it is worked out
-    (`ball_road`) and not seen, both nan elsewhere; `hits`: of `near_hits` and of `ball_road`; `stirs`: the hits of flights on a body.
+    `{'ball', 'road', 'hits', 'stirs', 'flights'}`. `ball`: its x where it is seen (`_ball_wish`), `road`: where it is worked out
+    (`ball_road`) and not seen, both nan elsewhere; `hits`: of `near_hits` and of `ball_road`; `stirs`: the hits of flights on a body;
+    `flights`: those of a ball in play: not on a body (`split_riders`) and not still (`_stands_still`).
+    `strong`: of `strong_flights`: more points for the flights, and a place of the ball where it has none.
     `flights`: after `filter_body_flights`; `raw_flights`: before it; `serve`: the frame of the serve, which can be `SERVE_LATE_S` late. All in the columns of a picture `W` wide. Pure."""
     boxes, heard = _clean_boxes(track_frames), _clean_heard(heard)
     kept = {id(q) for q in flights or []}
     stirred = _clean_flights([q for q in raw_flights or [] if id(q) not in kept])
     when = dict(far=far or (), t0=t0, bt0=bt0, fps=fps, bfps=bfps)
     free, ride = split_riders(_clean_flights(flights), boxes, **when)
-    seen = None if ball is None else _off_riders(_clean_ball(ball, len(boxes)), free, ride, t0, bt0, fps, bfps)
-    hits = near_hits(free, boxes, heard=heard, ball=seen, last=last, **when)
+    side = _far_side(boxes, {int(k) for k in far or ()})
+    still = [fl for fl in free if side and _stands_still(fl, side[1], bfps)]
+    sure = _sure_ways(_clean_flights(strong), boxes, when['far'], t0, bt0, fps, bfps)
+    still += [fl for fl in free if _elsewhere(fl, sure)]
+    free = [fl for fl in free if fl['pts'] and not any(fl is q for q in still)]
+    seen = None if ball is None else _off_riders(_clean_ball(ball, len(boxes)), free, ride + still, t0, bt0, fps, bfps)
+    if sure:
+        free = _with_strong(free, sure, bfps)
+        seen = np.full(len(boxes), np.nan) if seen is None else seen
+        for fl in free:
+            at = (float(bt0) + np.array([p[0] for p in fl['pts']], float) / float(bfps) - float(t0)) * float(fps)
+            qs = np.arange(max(0, math.ceil(at[0] - 0.5)), min(len(seen) - 1, math.floor(at[-1] + 0.5)) + 1)
+            blank = qs[np.isnan(seen[qs])]
+            seen[blank] = np.interp(blank, at, [p[1] for p in fl['pts']])
+    hits = near_hits([fl for fl in free if not fl.get('away')], boxes, heard=heard, ball=seen, last=last, **when)
     stirs = near_hits(stirred + ride, boxes, last=last, **when)
     clean = clean_ball_track(seen, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=SIDE_CUT, edge_hi=W - SIDE_CUT) if seen is not None else np.full(len(boxes), np.nan)
     wish = _ball_wish(clean, fps)
-    road, hits = ball_road(free, boxes, hits, sounds=sorted(heard), last=last, first=0 if serve is None else serve - SERVE_LATE_S * fps, **when)
+    sounds = [q for q, speeds in sorted(heard.items()) if not _far_swings(speeds, when['far'])]
+    road, hits = ball_road(free, boxes, hits, sounds=sounds, last=last, first=0 if serve is None else serve - SERVE_LATE_S * fps, **when)
     road[~np.isnan(wish)] = np.nan
     known = np.where(np.isnan(wish), road, wish)
     hits = sorted(hits + unseen_hits(heard, boxes, hits, known, far, fps, last), key=lambda h: h['f'])
-    return {'ball': wish, 'road': road, 'hits': hits, 'stirs': stirs}
+    return {'ball': wish, 'road': road, 'hits': hits, 'stirs': stirs, 'flights': free}
 
 
 def _on_the_way(u, x0, x1, depth):
@@ -3655,6 +3865,30 @@ def _heading(pts, t_hit, depth):
     return top / max(sum((u / depth) ** 2 for u, _ in way), 1e-9), x0, t0
 
 
+def _far_side_serves(flights, track_frames, far, serve, t0=0.0, bt0=0.0, fps=30.0, bfps=30.0):
+    """Does the ball say that the far side serves? The first flight that begins round the serve (from `SERVE_LATE_S` before the
+    frame `serve` to 0.3 s after it) begins at the far side and comes near. A near server's ball begins at the near side. Pure."""
+    side = _far_side(track_frames, {int(k) for k in far or ()})
+    when = lambda p: float(bt0) + p[0] / float(bfps) - float(t0) - serve / float(fps)
+    first = min((fl['pts'] for fl in flights if len(fl['pts']) >= 4 and -SERVE_LATE_S <= when(fl['pts'][0]) <= 0.3), key=lambda p: p[0][0], default=None)
+    if not side or not first:
+        return False
+    feet, high = side
+    return first[0][2] <= feet + 0.3 * high and first[-1][2] >= max(first[0][2] + 0.2 * high, feet - 0.2 * high)
+
+
+def _grows(way, height):
+    """Does a ball on the way `[(second, x, y), ...]` come to the camera at the height of the net or higher? It never gets low in
+    the picture then, and a high ball even goes up in it, but its way sideways gets `ROAD_GROWS` times faster, up to `ROAD_FAST` far body heights a second. Up and
+    down says nothing: each ball falls faster and faster. Pure."""
+    t, x = np.array([p[:2] for p in way], float).T
+    if t[-1] - t[0] < ROAD_SEEN_S:
+        return False
+    a, b = int(np.searchsorted(t, t[0] + TURN_S - 1e-6)), int(np.searchsorted(t, t[-1] - TURN_S + 1e-6, 'right')) - 1
+    first, end = (x[a] - x[0]) / (t[a] - t[0]), (x[-1] - x[b]) / (t[-1] - t[b])
+    return abs(end) >= ROAD_FAST * height and abs(end) >= ROAD_GROWS * abs(first) and first * end >= 0.0
+
+
 def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0, sounds=(), last=None, first=0):
     """What can be worked out between two sightings of the ball: `(road, hits)`.
 
@@ -3663,11 +3897,14 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     and its points say where. So for each such flight (`incoming`) this looks for the near hit that ends it:
       - a hit of `hits` in the time that a ball needs (`CROSS_LEAST_S` to `CROSS_MOST_S` after the far hit);
       - else a hit is worked out: at the first time in `sounds` (frames of heard hits) in that time, else `CROSS_S` after the
-        far hit, at the place where the flight goes (`_heading`). It belongs to the near player who stands there; when
+        far hit (a sound while the ball is well inside the picture, where no near player stands, is its bounce), at the place where the flight goes (`_heading`). It belongs to the near player who stands there; when
         nobody is seen there, to somebody outside the picture: `pid` is None and `lo`, `hi` are the columns at that side.
       - a hit that only a wrist shows, at the other side of the picture than where the ball goes, is no hit.
+    A flight that never gets past those feet counts too when it gets faster and faster sideways (`_grows`): a ball at the height of the
+    net, or a high one. While it still goes up only a time in `sounds` makes a hit of it: the time that it needs is not known.
     A flight that is seen for less than `ROAD_SEEN_S` does neither: a few columns of error at the far side are half a picture near
     the camera, and a ball that dies at the net or comes back from the side glass starts in the same way. Then a heard hit stays.
+    But a short one that comes down deep into the near court (`ROAD_DEEP`) is sure.
     `road` is the ball's x for the frames in which it is not seen but on such a way: from the flight to the hit, and from a
     near hit to the next sighting (at most `ROAD_GAP_S`); else nan. A flight that starts before the frame `first` is no play yet. The hits that are worked
     out have `road`: True, and `way`: the place of the ball at that moment, which can be outside the picture. Pure."""
@@ -3675,11 +3912,11 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     n, far = len(boxes), {int(k) for k in far or ()}
     road, hits = np.full(n, np.nan), [dict(h) for h in hits or []]
     last = n - 1 if last is None else min(int(last), n - 1)
-    away = [b for m in boxes for k, b in m.items() if k in far]
+    side = _far_side(boxes, far)
     close = [b for m in boxes for k, b in m.items() if k not in far]
-    if not away or not close:
+    if not side or not close:
         return road, hits
-    feet, high = float(np.median([b[3] for b in away])), float(np.median([b[3] - b[1] for b in away]))
+    feet, high = side
     depth = float(np.clip(_whole([b[3] - b[1] for b in close]) / max(high, 1.0), 2.0, 10.0))
     fps, bfps = float(fps), float(bfps)
     ways = []                                   # the sightings: [(second, x, y), ...], cut at each hard turn
@@ -3698,17 +3935,27 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     def where(h):
         return h['ball'] if h['ball'] is not None else h['way'] if h.get('road') else 0.5 * (h['lo'] + h['hi'])
 
-    since = None                                # the points (t, x) since the far hit, of a ball that comes near
+    def beside(q, x):
+        """The near player who can play a ball at the column `x`, or None."""
+        here = [(abs(0.5 * (b[0] + b[2]) - x) / (b[2] - b[0]), p) for p, b in boxes[q].items() if p not in far]
+        return min(here)[1] if here and min(here)[0] < HIT_REACH else None
+
+    def bounces(pts, t):
+        """Is the sound at the time `t` a bounce? The ball is well inside the picture then, and nobody stands there."""
+        x, q = _heading(pts, t, depth)[0], int(round(t * fps))
+        return EDGE_ROOM < x < W - EDGE_ROOM and 0 <= q < n and beside(q, x) is None
+
+    since, rises = None, False                  # the points (t, x) since the far hit, of a ball that comes near
     for k, w in enumerate(ways):
         (ta, xa, ya), (tb, xb, yb) = w[0], w[-1]
         if since is not None and ta - since[-1][0] <= 0.35 and abs(xa - since[-1][1]) <= ROAD_NEXT and ya > feet:
-            since = since + [(t, x) for t, x, _ in w]           # the same ball, seen again on its way (or after its bounce)
-        elif (ya <= feet + 0.3 * high and yb >= ya + 0.2 * high and w[-1][2] > w[-3][2]
-              and not any(abs(h['f'] / fps - ta) <= 0.2 for h in hits)):       # a near player at the net hits it high in the picture too
-            since = [(t, x) for t, x, _ in w]
+            since, rises = since + [(t, x) for t, x, _ in w], False           # the same ball, seen again on its way (or after its bounce)
+        elif (ya <= feet + 0.3 * high and ((yb >= ya + 0.2 * high and w[-1][2] > w[-3][2]) or _grows(w, high))
+              and not any(h['ball'] is not None and abs(h['f'] / fps - ta) <= 0.2 for h in hits)):      # a near player at the net hits it high in the picture too; a wrist alone does not say so
+            since, rises = [(t, x) for t, x, _ in w], yb < ya + 0.2 * high or w[-1][2] <= w[-3][2]
         else:
             since = None
-        if since is None or yb < feet - 0.2 * high or tb * fps > last:
+        if since is None or tb * fps > last or (yb < feet - 0.2 * high and not _grows(w, high)):
             continue
         start = since[0][0]
         nxt = ways[k + 1][0] if k + 1 < len(ways) else None
@@ -3719,12 +3966,15 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
             end = min(end, nxt[0] - 0.3)        # it is on the far side again: the near hit was before that
         end = max(end, tb)
         found = next((h for h in hits if tb - 0.2 <= h['f'] / fps <= end + 0.2), None)
-        t_hit = next((t for t in sounds if soon <= t <= end), None)
+        t_hit = next((t for t in sounds if soon <= t <= end and not bounces(since, max(t, tb + 1.0 / fps))), None)
+        heard = t_hit is not None
         t_hit = min(max(start + CROSS_S, tb + 0.1), end + 0.1) if t_hit is None else max(t_hit, tb + 1.0 / fps)
-        sure = tb - start >= ROAD_SEEN_S
-        if sure and found is not None and found['ball'] is None and found['w'] < W_HIT:
+        sure = (tb - start >= ROAD_SEEN_S or yb >= feet + ROAD_DEEP * high) and (heard or not rises)       # when a ball that still goes up is played, only a sound can say
+        if sure and found is not None and found['ball'] is None:
             goes = min(float(W), max(0.0, _heading(since, max(found['f'] / fps, tb + 1.0 / fps), depth)[0]))
-            if max(found['lo'] - goes, goes - found['hi']) > 2.0 * SWING_BALL:
+            off = lambda x: max(found['lo'] - x, x - found['hi'])
+            # a clear swing counts for more than where the ball goes, but not when the ball was seen over there already
+            if off(goes) > 2.0 * SWING_BALL and (found['w'] < W_HIT or off(xb) > 2.0 * SWING_BALL):
                 hits.remove(found)
                 found = None
         if found is None and not sure:
@@ -3735,8 +3985,7 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
             q = int(round(t_hit * fps))
             if not 0 <= q <= last:
                 continue
-            here = [(abs(0.5 * (b[0] + b[2]) - goes) / (b[2] - b[0]), p) for p, b in boxes[q].items() if p not in far]
-            pid = min(here)[1] if here and min(here)[0] < HIT_REACH else None
+            pid = beside(q, goes)
             lo, hi = (boxes[q][pid][0], boxes[q][pid][2]) if pid is not None else (goes - 0.5 * EDGE_ROOM, goes + 0.5 * EDGE_ROOM)
             if pid is None:                     # the whole of these columns, also at the side of the picture
                 lo = min(max(0.0, lo), W - EDGE_ROOM)
@@ -3745,8 +3994,16 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
             hits.append(found)
         th, x1, x0 = found['f'] / fps, where(found), since[0][1]
         if th > tb:
-            rest = xb - _on_the_way((tb - start) / (th - start), x0, x1, depth)         # the way starts where the ball was seen last
-            fill(tb, th, lambda t: _on_the_way((t - start) / (th - start), x0, x1, depth) + rest * (th - t) / (th - tb))
+            # nothing stops a ball in the air: it goes on as it was seen last, also out of the picture, when there is time before the hit
+            t1, x1b = since[-2]
+            go = GOES_ON_S if th - tb > 2.0 * GOES_ON_S else 0.0
+            speed = (xb - x1b) / (tb - t1)
+            far_on = lambda t: np.clip(xb + speed * (t - tb), 0.0, W)
+            if go:
+                fill(tb, tb + go, far_on)
+            ts, xs = tb + go, float(far_on(tb + go)) if go else xb
+            rest = xs - _on_the_way((ts - start) / (th - start), x0, x1, depth)         # the way starts where the ball was seen last
+            fill(ts, th, lambda t: _on_the_way((t - start) / (th - start), x0, x1, depth) + rest * (th - t) / (th - ts))
     hits.sort(key=lambda h: h['f'])
     for a, h in enumerate(hits):
         th = h['f'] / fps
@@ -3763,13 +4020,13 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
 
 
 def _ball_wish(ball, fps):
-    """The ball's x for the frames where the window should have it: seen, a gap of 0.5 s or less (a straight line), or a
+    """The ball's x for the frames where the window should have it: seen, a gap of 0.5 s or less (a straight line, not faster than `BRIDGE_SPEED`), or a
     gap of 2 s or less in which the ball left the picture and came back at the same side (it stays there). Pure."""
     b = np.asarray(ball, float).copy()
     ok = np.nonzero(~np.isnan(b))[0]
     for i, j in zip(ok[:-1], ok[1:]):
         same_side = (b[i] < 300.0 and b[j] < 300.0) or (b[i] > W - 300.0 and b[j] > W - 300.0)
-        if 1 < j - i <= (2.0 if same_side else 0.5) * fps:
+        if 1 < j - i <= (2.0 if same_side else 0.5) * fps and abs(b[j] - b[i]) * fps <= BRIDGE_SPEED * (j - i):
             b[i:j + 1] = np.interp(np.arange(i, j + 1), [i, j], [b[i], b[j]])
     return b
 
@@ -3880,9 +4137,11 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
          (the end of the point: after it people only walk away), but not in the last `RUN_BEFORE_S` before a hit of another player;
       4. at a stir (0.1 s before and after): the whole box of that player;
       5. where the ball is seen, or its place is sure (`_ball_wish`): the ball;
-         and, at half the price, where its place is worked out (`road`, of `ball_road`);
+         and, at the same price, where its place is worked out (`road`, of `ball_road`);
       6. at each frame: the near player who hits next; when no hit follows soon, the near player closest to the window;
-      7. a little room round the server, the ball and the hitter.
+      7. a little room round the server, the ball and the hitter;
+      8. both near players, whole, at the frames where both fit in the widest window (else one stands half cut at its edge), and with
+         them the ball, where its place is known: the ball goes before the partner who waits.
     A far hit is no wish of its own: the ball brings the window as far as needed, and it stands still when the far end
     is in the window already. Pure."""
     track_frames = _clean_boxes(track_frames)
@@ -3932,6 +4191,17 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
     way = np.full(n, np.nan) if road is None else np.where(np.isnan(b), _clean_ball(road, n), np.nan)
     for q in np.nonzero(~np.isnan(way))[0]:
         want(int(q), float(way[q]), float(way[q]), W_ROAD, ROOM_BALL)
+    for q, boxes in enumerate(track_frames):
+        near = [box(q, k) for k in boxes if int(k) not in far]
+        if len(near) == 2:
+            lo, hi = min(v[0] for v in near), max(v[1] for v in near)
+            at = b[q] if not np.isnan(b[q]) else way[q]
+            if max(hi, at) - min(lo, at) > wide:        # false for nan: the ball is known, and it does not fit in the window with the two
+                continue
+            room = min(ROOM_BOTH, 0.5 * (wide - (hi - lo)))
+            if room >= 0.0:
+                lo, hi = max(0.0, lo - room), min(float(W), hi + room)
+                wishes.append((q, lo, hi, W_BOTH))
     who = _hitter_ahead(hits or [], n, fps)
     for q, pid in _runs_out(track_frames, far, fps):
         if (last is None or q <= last) and (who[q] is None or who[q]['pid'] == pid or who[q]['f'] - q > RUN_BEFORE_S * fps):
@@ -3992,10 +4262,10 @@ def plan_faults(vx, vw, fps, view, wide, width=float(W), slack=1e-3):
 
 def plan_play(ball, track_frames, flights, raw_flights=(), heard=None, fps=30.0, view=920.0, far=(), t0=0.0, bt0=0.0, bfps=30.0,
               serve_frame=None, dead_frame=None, players=(), launch=None, serving_team=None, team_of=None, width=float(W), note=None,
-              seconds=PLAN_SECONDS):
+              seconds=PLAN_SECONDS, strong=()):
     """The window of one clip from what the job knows: `play_window` with the hits, the stirs and the server looked up.
 
-    `flights`: after `filter_body_flights`; `raw_flights`: before it (what the filter took out gives the stirs). `heard`:
+    `flights`: after `filter_body_flights`; `raw_flights`: before it (what the filter took out gives the stirs); `strong`: of `strong_flights`. `heard`:
     `wrist_speeds_at_hits`. `players`, `launch`: of the serve, as `window` takes them. The signs count from the first
     frame, not from the serve: on 3 of 15 clips the serve came 0.5 to 0.9 s before the job's time for it.
     `width`: the columns of the wide picture that all places above are in; the answer and the limits are in them too.
@@ -4005,7 +4275,7 @@ def plan_play(ball, track_frames, flights, raw_flights=(), heard=None, fps=30.0,
     said = {}
     try:
         plan = _plan_play(ball, track_frames, flights, raw_flights, heard, fps, view, far, t0, bt0, bfps, serve_frame, dead_frame,
-                          players, launch, serving_team, team_of, width, said, time.monotonic() + float(seconds))
+                          players, launch, serving_team, team_of, width, said, time.monotonic() + float(seconds), strong)
     except Exception as e:      # no solver on this machine, or data that nobody thought of: the reel is still made
         plan = _no_plan(said, f'{type(e).__name__}: {e}')
     if plan is None and note is None:
@@ -4016,7 +4286,7 @@ def plan_play(ball, track_frames, flights, raw_flights=(), heard=None, fps=30.0,
 
 
 def _plan_play(ball, track_frames, flights, raw_flights, heard, fps, view, far, t0, bt0, bfps, serve_frame, dead_frame,
-               players, launch, serving_team, team_of, width, note, until):
+               players, launch, serving_team, team_of, width, note, until, strong=()):
     """`plan_play` behind its door: clean the data, plan in the reference columns at about `PLAN_RATE`, and go back."""
     for name, v, low in (('fps', fps, 0.0), ('bfps', bfps, 0.0), ('view', view, 0.0), ('width', width, 0.0), ('t0', t0, -math.inf), ('bt0', bt0, -math.inf)):
         if _num(v) is None or not float(v) > low:
@@ -4061,8 +4331,13 @@ def _plan_play(ball, track_frames, flights, raw_flights, heard, fps, view, far, 
     hi = None if dead_frame is None else dead_frame + int(round(0.3 * rate))
     if time.monotonic() >= until:               # to clean the ball of a long clip takes long
         return _no_plan(note, 'the time for the plan was over')
-    play = known_play(None if ball is None else b, boxes, flights, flights + stirred, heard, far, t0, bt0, rate, bfps, hi, serve_frame)
+    play = known_play(None if ball is None else b, boxes, flights, flights + stirred, heard, far, t0, bt0, rate, bfps, hi, serve_frame, _clean_flights(strong, s))
     server = _select_server_record(at_serve, launch, serving_team=serving_team, team_of=team_of) if at_serve and serve_frame is not None else None
+    # the job can know which team serves: when that is the team of this near player, no ball says otherwise
+    named = server is not None and serving_team in (0, 1) and isinstance(team_of, dict) and team_of.get(server.get('id')) == serving_team
+    if server is not None and not server.get('far') and not named and _far_side_serves(play['flights'], boxes, far, serve_frame, t0, bt0, rate, bfps):
+        # the wrist of a near player who gets ready was the fastest, but the ball came from the far side
+        server = _select_server_record([p for p in at_serve if p.get('far')], launch, serving_team=serving_team, team_of=team_of)
     if time.monotonic() >= until:
         return _no_plan(note, 'the time for the plan was over')
     wide = _widest(view * s)
