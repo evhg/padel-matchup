@@ -259,8 +259,9 @@ if LOOK:
     for _, d in plan:
         if d['kind'] == 'file': d['n'] = share.frames(d['path_tall'] if TALL else d['path'])
     laid = look_plan.lay(plan, LOOK); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
-    opening = os.path.splitext(plan[0][1]['path_tall'] if TALL else plan[0][1]['path'])[0] + '.json' if plan and plan[0][1]['kind'] == 'file' else None
-    json.dump(dict(laid, grid=LOOK.get('grid'), opening=opening), open(f'{work}/look.json', 'w'), indent=1)
+    for row, (_, d) in zip(laid['parts'], plan):
+        if d['kind'] == 'file': row['side'] = os.path.splitext(d['path_tall'] if TALL else d['path'])[0] + '.json'      # what fight_open.py wrote beside its film
+    json.dump(dict(laid, grid=LOOK.get('grid')), open(f'{work}/look.json', 'w'), indent=1)
     for name, why in look_plan.faults(laid['parts']): print('LOOK', name, why)
 elif os.path.exists(f'{work}/look.json'): os.remove(f'{work}/look.json')
 

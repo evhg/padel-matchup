@@ -55,10 +55,11 @@ def words_of(m, start):
     """Every word of the card, and what the announcer says: {"day", "place", "hour", "a", "b", "named", "say": [(beat, line)]}. Pure."""
     w = when(start); P = pairs_of(m); venue = str(m.get('venue') or '').strip()
     day = list(w[:2]) if w else ['PADEL', 'TIME']; a, b = P or ('ONE COURT', 'TWO TEAMS')
-    said = lambda s: s.replace('&', 'and')
+    said = lambda s: re.sub(r'\s*&\s*', ' and ', s)
     speak = lambda s: bool(re.fullmatch(r"[A-Za-zÀ-ɏ0-9 '&.+,-]+", s))          # the voice reads Latin letters only: another script is shown and not said
     say = [(0.05, ' '.join(day).capitalize() + '!')] + ([(T['place'] + 0.1, f'At {venue}!')] if venue and speak(venue) else []) + \
-        (([(T['a'] + 0.1, said(a) + '!')] if speak(a) else []) + [(T['vs'] + 0.05, 'Versus!')] + ([(T['b'] + 0.35, said(b) + '!')] if speak(b) else []) if P else [(T['a'] + 0.1, 'One court!'), (T['vs'] + 0.15, 'Two teams!')]) + [(T['go'] + 0.02, 'Game on!')]
+        (([(T['a'] + 0.1, said(a) + (', together!' if ' and ' in said(a) else '!'))] if speak(a) else []) + [(T['vs'] + 0.05, f'Versus! {said(b)}!' if speak(b) else 'Versus!')] if P else [(T['vs'] - 0.8, 'One court, two teams!')]) + [(T['go'] + 0.02, 'Game on!')]
+    # whole phrases: two speech models heard "Versus!" and "Two teams!" alone, and a pair without "together", wrong; in these phrases they heard every word
     return {'day': day, 'place': venue.upper(), 'hour': w[2] if w else '', 'a': a.upper(), 'b': b.upper(), 'named': bool(P), 'say': say}
 
 
@@ -286,6 +287,15 @@ class Card:
 
 
 # ---------------------------------------------------------------- the sound
+def said(text, models, cache=None):
+    """One line of the announcer, or None when the voice cannot speak here: a reel without a line is better than no reel, and look_checks.py names the line. The file in the
+    cache has a sum of the text in its name: two names that differ only in their accents are two files."""
+    import hashlib, round_sound as RS
+    f = f"{cache}/{re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')}-{hashlib.md5(text.encode()).hexdigest()[:6]}.wav" if cache else None
+    try: return RS.announcer_line(text, models, cache=f)
+    except Exception as e: print('no announcer for', text, type(e).__name__, str(e)[:200]); return None
+
+
 def sound(words, beat, dur, models, cache=None):
     """-> (samples (n, 2), the lines [{"text", "from", "to"}]). The announcer is Kokoro am_onyx at its own speed; a line waits for the one before it."""
     import round_sound as RS
@@ -303,7 +313,9 @@ def sound(words, beat, dur, models, cache=None):
     u = FN.riser(rng, 2 * beat); put(S, u, at(T['go']) - len(u), RS.gain_to(u, LV['whoosh'] - 1)); fx(FN.sub_drop(1.6), T['vs'], LV['slam'] - 4)
     lines = []; free = 0
     for k, text in words['say'] if os.environ.get('VOICE', '1') == '1' else []:
-        f = f"{cache}/{re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-') or 'line'}.wav" if cache else None; v = RS.announcer_line(text, models, cache=f); a = max(at(k), free); e = a + int(RS.audible_end(v, 30) * SR); free = e + int(0.04 * SR)
+        v = said(text, models, cache)
+        if v is None: continue
+        a = max(at(k), free); e = a + int(RS.audible_end(v, 30) * SR); free = e + int(0.04 * SR)
         if e > n: v = v[:max(0, n - a)]; w = min(len(v), int(0.03 * SR)); v = np.r_[v[:len(v) - w], v[len(v) - w:] * np.linspace(1, 0, w)]
         g = RS.gain_to(v[:max(1, min(e, n) - a)], LV['voice']); put(V, v, a, g); lines.append({'text': text, 'from': round(a / SR, 3), 'to': round(min(e, n) / SR, 3), 'over_fx': None}); w0 = slice(max(0, a - int(0.03 * SR)), min(e, n))
         env = np.ones(n); env[w0] = 10 ** (-11 / 20); k0 = int(0.06 * SR); env = np.convolve(np.pad(env, k0, 'edge'), np.ones(2 * k0 + 1) / (2 * k0 + 1), 'valid')[:n]; S *= env; lines[-1]['over_fx'] = round(RS.loudness(V[w0]) - RS.loudness(S[w0]), 1)

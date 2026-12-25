@@ -38,8 +38,8 @@ def judge(m):
         for name in ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve'): need(True, name, '')
         for q in V: need(q['over_rest_db'] >= 6, 'voice_not_over_the_music', f"{q['text']} is {q['over_rest_db']:.1f} dB over the rest"); need(not any(q['from_s'] < s < q['to_s'] for s in m['serves']), 'line_over_a_serve', q['text'])
         for q, n in zip(V, V[1:]): need(q['to_s'] <= n['from_s'] + 0.02, 'two_lines_at_once', f"{q['text']} and {n['text']}")
-        need(all(s.get('speed') == 1.0 for s in m['sources']) and not m['speed_words'], 'sound_not_at_its_own_speed', f"{[s for s in m['sources'] if s.get('speed') != 1.0]} {m['speed_words']}")
-    else: out.update({k: 'not judged: the mix left no report' for k in ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'sound_not_at_its_own_speed')})
+        need(m['lines'][0] >= m['lines'][1], 'a_round_without_its_line', f"{m['lines'][0]} of {m['lines'][1]} lines"); need(all(s.get('speed') == 1.0 for s in m['sources']) and not m['speed_words'], 'sound_not_at_its_own_speed', f"{[s for s in m['sources'] if s.get('speed') != 1.0]} {m['speed_words']}")
+    else: out.update({k: 'not judged: the mix left no report' for k in ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'a_round_without_its_line', 'sound_not_at_its_own_speed')})
     if m['named'] is None: out['names_the_match_does_not_have'] = 'not judged: the opening left no list of its words'
     else: need(not m['named'] or m['may_name'], 'names_the_match_does_not_have', f"{m['words']}")
     return {**out, **{k: 'fail: ' + '; '.join(w) for k, w in bad.items()}}
@@ -67,12 +67,11 @@ def measure(reel, work, mixf, matchf=None):
     files = [l.strip()[6:-1] for l in open(f'{work}/list.txt') if l.strip().startswith("file '")]; got = [share.frames(f) for f in files]; at = np.r_[0, np.cumsum(got)]; diffs, means = RC.frame_diffs(reel); still = (0, 0)
     for row, n0, n1 in zip(L['parts'], at, at[1:]):
         if row['kind'] == 'clip': s, n = RC.longest_still(diffs, int(n0) + 1, min(len(diffs), int(n1))); still = max(still, (n, s))
-    step = np.diff(t) if len(t) > 1 else np.zeros(1); op = json.load(open(L['opening'])) if L.get('opening') and os.path.exists(L['opening']) else {}; import fight_open
-    import look_mix; LU = look_mix.loud(reel)
+    step = np.diff(t) if len(t) > 1 else np.zeros(1); import fight_open, look_mix; LU = look_mix.loud(reel); ops = [o for o in map(look_mix.side, L['parts']) if o]
     words = [w for s in SOUND for w in RC.SPEED_WORDS if w in open(f'{HERE}/{s}').read()]
     return {'video': v, 'audio': a, 'pictures': len(means), 'planned': int(at[-1]), 'wrong_parts': [[r['name'], int(g), r['to'] - r['from']] for r, g in zip(L['parts'], got) if r.get('to') is not None and r['to'] - r['from'] != g], 'longest_step': float(step.max()), 'shortest_step': float(step.min()),
             'black': int((means < 6).sum()), 'still_s': round((still[0] + 1) / LP.FPS, 2) if still[0] else 0.0, 'still_at': round(still[1] / LP.FPS, 2), 'plan_faults': LP.faults(L['parts']), 'lufs': LU[0], 'true_peak': LU[1], 'voice': X.get('voice', []), 'serves': X.get('serves', []), 'sources': X.get('sound_sources', []), 'speed_words': words,
-            'mixed': bool(X), 'named': op.get('named'), 'words': op.get('words'), 'may_name': bool(matchf and os.path.exists(matchf) and fight_open.pairs_of(json.load(open(matchf))))}
+            'mixed': bool(X), 'named': any(o.get('named') for o in ops) if ops else None, 'words': [o.get('words') for o in ops], 'lines': [X.get('lines_said', 0), X.get('lines_wanted', 0)], 'may_name': bool(matchf and os.path.exists(matchf) and fight_open.pairs_of(json.load(open(matchf))))}
 
 
 def check(reel, work, mixf, matchf=None):

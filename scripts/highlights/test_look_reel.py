@@ -6,7 +6,7 @@ import concurrent.futures as cf, copy, json, os, shutil, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.argv = [sys.argv[0], 'tools']
 import test_finish_reel as F                     # its tools only: the job with a folder in the place of the volume
 import numpy as np, soundfile as sf
-import look_checks as LC, look_draw as LD, look_mix as LX, look_music as LM, look_plan as LP, round_sound as RS
+import fight_open as FO, look_checks as LC, look_draw as LD, look_mix as LX, look_music as LM, look_plan as LP, round_sound as RS
 check, ff, J, FPS, SR = F.check, F.ff, F.J, F.FPS, 48000; BPM = 170.0; BEAT = 60 / BPM; FIRST = 0.21; LONG = 19.0
 RALLIES = [(2.4, 3.6), (8.4, 10.6), (14.4, 15.7)]           # serve and dead ball; the second one is the longest
 
@@ -27,13 +27,15 @@ def world(R):
     J({'clean4k.mp4': {'start': 0.0}}, f'{W}/index.json'); J({'clips': [[100.0, 106.0], [400.0, 406.0], [700.0, 707.0]]}, f'{W}/film.json'); J({'stretches': [[0.0, 6.0], [6.0, 12.0], [12.0, LONG]]}, f'{M}/stretches.json')
     J({'film_start': '2026-12-19T17:20:33+07:00', 'music': 'bounce'}, f'{M}/request.json'); J({'names': {str(i): '' for i in range(4)}, 'team': {}, 'pair_a': '', 'pair_b': '', 'score': '', 'date': '', 'venue': ''}, f'{M}/match-1.json'); J({}, f'{M}/portraits.json')
     J({'clips': [{'a': 6.0 * i, 'b': 6.0 * i + 6, 'match': 1} for i in range(3)]}, f'{M}/clips.json'); J({f'c{i}': {'serve_t': s, 'dead_t': d, 'sure': 0.9} for i, (s, d) in enumerate(RALLIES)}, f'{M}/plan-points.json')
-    J({'t0': 0.0, 'fps': FPS, 'far': [], 'players': {}}, f'{M}/c.json'); J({'points': [{'id': f'c{i}', 'start_t': 6.0 * i, 'serve_t': s, 'last_t': d - 0.7, 'dead_t': d, 'track': f'{M}/c.json', 'title': '', 'planned': True} for i, (s, d) in enumerate(RALLIES)], 'outro': 'Your match. Your highlights.'}, f'{M}/points.json')
+    J({'t0': 0.0, 'fps': FPS, 'far': [], 'players': {}}, f'{M}/c.json'); J({'points': [{'id': f'c{i}', 'start_t': 6.0 * i, 'serve_t': s, 'last_t': d - 0.7, 'dead_t': d, 'track': f'{M}/c.json', 'title': '', 'planned': True} for i, (s, d) in enumerate(RALLIES)], 'outro': {'line1': 'Your match', 'line2': 'Your highlights', 'dur': 4.0}}, f'{M}/points.json')
     with open(f'{M}/kf_times.txt', 'w') as fh: fh.write('0\n')
     F.cv2.imwrite(f'{M}/kf/000001.jpg', np.tile(np.linspace(60, 200, 1920, dtype=np.uint8)[None, :, None], (1080, 1, 3))); track(f'{A}/kicksmash-music-bounce.mp3'); J({'DROP': 7.2, 'BPM': BPM, 'BARS': 4}, f'{A}/kicksmash-music-bounce.json')
     v = np.sin(2 * np.pi * 440 * np.arange(int(0.7 * SR)) / SR) * np.hanning(int(0.7 * SR)) ** 0.2         # the announcer of this test: a hum of 0.7 s, so no voice model is needed
-    for d in ('voices', 'voices-wide', 'voices-tall'):
-        os.makedirs(f'{R}/tmpa/{d}')
-        for s in ('saturday-night', 'versus', 'game-on', 'one-court', 'two-teams', 'round-one', 'round-two', 'the-final-round', 'fight-night', 'match-night'): sf.write(f'{R}/tmpa/{d}/{s}.wav', v, SR, subtype='FLOAT')
+    keep = RS.announcer_line
+    def hum(text, models, cache=None): os.makedirs(os.path.dirname(cache), exist_ok=True); sf.write(cache, v, SR, subtype='FLOAT')
+    RS.announcer_line = hum
+    for d in ('voices', 'voices-wide', 'voices-tall'): [FO.said(s, '', f'{R}/tmpa/{d}') for s in ('Saturday night!', 'One court, two teams!', 'Game on!', 'Round one!', 'Round two!', 'The final round!')]
+    RS.announcer_line = keep
     return W, M
 
 
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     def early(d): d['parts'][2]['now'][0] = d['parts'][2]['film']['serve'] - 0.3
     planted('title_on_the_wrong_clip', 'two titles changed places', lookf, swap); planted('cut_into_the_rally', 'a cut before the dead ball', lookf, late); planted('cut_into_the_serve', 'a cut into the serve', lookf, early)
     planted('names_the_match_does_not_have', 'names shown when the match has none', openf, lambda d: d.update(named=True, words=dict(d['words'], a='PLAYER 1')))
-    planted('sound_not_at_its_own_speed', 'a source at 0.97 of its speed', mixf, lambda d: d['sound_sources'][-1].update(speed=0.97)); planted('voice_not_over_the_music', 'a line under the music', mixf, lambda d: d['voice'][-1].update(over_rest_db=2.0)); planted('line_over_a_serve', 'a line over a serve', mixf, lambda d: d['voice'][-1].update(to_s=d['serves'][-1] + 0.4))
+    planted('sound_not_at_its_own_speed', 'a source at 0.97 of its speed', mixf, lambda d: d['sound_sources'][-1].update(speed=0.97)); planted('voice_not_over_the_music', 'a line under the music', mixf, lambda d: d['voice'][-1].update(over_rest_db=2.0)); planted('a_round_without_its_line', 'the announcer is silent in one round', mixf, lambda d: d.update(lines_said=2)); planted('line_over_a_serve', 'a line over a serve', mixf, lambda d: d['voice'][-1].update(to_s=d['serves'][-1] + 0.4))
     # a wipe that makes a part longer: the same overlay without the count of its pictures, on a wipe that goes on
     ff('-i', part, '-loop', '1', '-framerate', '30000/1001', '-t', f'{(lens[1] + 4) / FPS + 0.01:.3f}', '-i', LD.wipe_picture(f'{R}/w.png', 'round', 1920, 1080, 1), '-filter_complex', f'[0:v][1:v]overlay=x=-3000:y=0:eof_action=repeat[v]', '-map', '[v]', '-map', '0:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'copy', f'{R}/long.mp4')
     check(F.count(f'{R}/long.mp4') > lens[1], 'the planted wipe adds pictures'); shutil.copy(f'{R}/long.mp4', part); r = planted('pictures_of_a_part', 'a wipe that changes the count of pictures'); check('broken' in r['failed'] or 'count_of_pictures' in r['failed'], r)
