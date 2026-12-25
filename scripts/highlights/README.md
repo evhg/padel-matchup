@@ -485,8 +485,12 @@ haze. `reel_colour.py` is that work in the job, with no person and no number of 
 - **A broken file.** `find` checks every number of `look.json` and the picture of the veil, and `sure` draws one small picture with the colours and without them. A
   number that is no number, a file that is cut off or missing, a filter that ffmpeg does not have, a black or an even picture: the clip is drawn in the house tone, and
   one line of the log names the cause.
-- **The far light.** `exposure.py` makes a bright far side darker. On a clip with its own grade it is off: the grade has set the light of the whole
-  picture, and the second change made the sky grey.
+- **The far light.** Behind a dark court stands a bright sky, and `exposure.py` makes that upper half darker. On a clip with its own grade `exposure.py` is off, because a
+  sky that is made darker after the colours is grey. The clip gets its own far light (`far_light`) in its place: the same soft mask, on the picture before the colours, with a bend (`BEND`) that keeps the depth of the clouds. It is as strong
+  as needed, down to half the light (`FAR`), so that the far half is no brighter than without this file ("far" and "far half" in `look.json`). It also takes contrast from a ball in
+  front of the sky; more colour for pale yellow gives it back (`PALE`), as `exposure.py` does. With no far light the far half of film IMG_7826 was 45 of 255 brighter, and the
+  check `qa_exposure` of the reel failed.
+- **The dark end.** The dark half of the light is nowhere darker than the house tone shows it (`least` of `curve`), so dark clothes near the camera keep their folds.
 - **The cost.** The tall reel colours only the columns that it shows. For 3 s of film at SCALE=1.5 the colours take 3.5 to 4.8 CPU seconds in the
   tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the measurement takes about 1.5 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
 - **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. The guard

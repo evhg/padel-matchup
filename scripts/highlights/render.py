@@ -286,7 +286,7 @@ def source(t0, t1, rate=FPS):
     return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.sure(d, t0, t1, video))
 def coloured(src, size, cut=None):
     """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
-    return [reel_colour.filters(src.look, size, cut)] if src.look else []
+    return [reel_colour.filters(src.look, size, cut, NET_Y_FRAC)] if src.look else []
 def pictures(src, t0, dur, fps=None, columns=None):
     """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH. columns: asked at the first picture, it gives the columns
     (from, to) that this part ever shows: with the clip's own colours only these are read and coloured, and the rest stays black."""
@@ -407,7 +407,7 @@ elif seg['kind'] == 'clip':
     smooth = {}
     hid_streak = {}
     src = source(t0, t1)
-    if src.look: GRAD_ND = False      # the grade has set the light of the whole picture: a second change of it makes the sky grey
+    if src.look: GRAD_ND = False      # the clip's own colours have the far light in them (`far_light` of reel_colour.py): a second one makes the sky grey
     # TALL_FOLLOW=1: the window of the vertical reel follows the play instead of standing in the middle: its place and its
     # width for each frame come from tallfollow.plan_play (the near player who hits, and the ball). When that plan cannot
     # be made, or with TALL_PLAN=ball (local_finish.py, whose check before the drawing knows only that planner),

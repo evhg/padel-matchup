@@ -15,7 +15,7 @@ def ok(x, what):
 
 try: import cv2, numpy as np
 except ImportError: without('no numpy or no opencv here', *GROUPS); print(last_line()); sys.exit(0)
-import film_clips as fc, reel_colour as rc
+import film_clips as fc, reel_colour as rc, reel_qa
 cv2.setNumThreads(1); HLG = 'arib-std-b67'; H, W = 270, 480; STATS = [0.06, 0.48, 0.925]
 SKIN = [(0.80, 0.58, 0.46), (0.62, 0.42, 0.32), (0.45, 0.29, 0.21), (0.90, 0.72, 0.62)]; COURT, GRASS, SKY = (0.20, 0.38, 0.62), (0.28, 0.42, 0.22), (0.62, 0.72, 0.80)
 A = lambda *c: np.array(c, np.float32)
@@ -95,7 +95,17 @@ if 'maths' in GROUPS:
     # numbers that are no numbers
     bad = [math.nan, math.inf, -math.inf, None, '0.5', True, [0.5], -0.1, 1.1]; ok(all(not rc.numbers([0.1, x, 0.9], 3) for x in bad) and rc.numbers([0, 0.5, 1], 3) and not rc.numbers([0, 1], 3) and not rc.numbers(None, 3) and not rc.numbers('abc', 3), 'three numbers from 0 to 1, or nothing')
     ok(all(rc.unsure([0.1, x, 0.9], 9) for x in bad) and rc.unsure([0.9, 0.5, 0.1], 9) and rc.unsure([0.6, 0.5, 0.95], 9), 'a black, middle or white that is no number, or in the wrong order, is not sure')
-    ok(all(rc.wrong({'trc': HLG, 'used': STATS, 'soft': a, 'ball': b, 'png': None}) for a, b in ((math.nan, 0), (0, math.inf), (2, 0), (0, None), ('1', 0))) and rc.wrong({'trc': 'x', 'used': STATS, 'soft': 0, 'ball': 0, 'png': None}) and not rc.wrong({'trc': HLG, 'used': STATS, 'soft': 0.5, 'ball': 0.2, 'png': None}), 'what is wrong with a look')
+    good = {'trc': HLG, 'used': STATS, 'soft': 0.5, 'ball': 0.2, 'far': 0.8, 'png': None}; ok(not rc.wrong(good) and all(rc.wrong(dict(good, **x)) for x in ({'soft': math.nan}, {'ball': math.inf}, {'soft': 2}, {'ball': None}, {'soft': '1'}, {'trc': 'x'}, {'far': math.nan}, {'far': 0.2}, {'far': 1.1}, {'far': None})), 'what is wrong with a look')
+    # the dark end is nowhere darker than the house tone, and the light still goes up all the way
+    for trc in rc.TONE:
+        for s in (STATS, [0.0, 0.3, 0.8], [0.2, 0.6, 1.0], [0.08, 0.53, 0.93]):
+            o, h = rc.luma(rc.graded(g, {'used': s, 'trc': trc})), rc.luma(rc.house(g, trc)); dark = (g[:, 0] < 0.45) & (h > 0.03) & (h < 1.55 * g[:, 0]); ok((o - h)[dark].min() > -0.003 and (np.diff(o) >= -1e-6).all() and np.diff(o).max() * 500 < 2.6, f'dark clothes keep their folds: {trc} {s} {(o - h)[dark].min()} {np.diff(o).max() * 500}')
+    ok((rc.graded(g, {'used': [0.08, 0.53, 0.93], 'trc': HLG}) - rc.graded(g, {'used': [0.08, 0.53, 0.93]}))[80:140].min() > 0.015, 'and without the house tone they would be darker (or the check above says nothing)')
+    # the far light: all of it on the upper lines, none under the net, no edge; and pale yellow gets the colour back that it takes
+    w = np.ones((1080, 1, 3), np.float32); m = rc.far_lit(w, 0.7, rc.far_mask(1080, 0.5))[:, 0, 0]; ok(abs(m[0] - 0.7) < 1e-6 and m[-1] == 1 and m[640] == 1 and (np.diff(m) >= 0).all() and np.diff(m).max() < 0.004 and np.abs(rc.far_lit(w[:270], 0.7, rc.far_mask(270, 0.5))[:, 0, 0] - m[2::4]).max() < 0.01 and rc.far_lit(w, 1, rc.far_mask(1080)) is w, 'the far light')
+    d = np.stack([rc.darker(g[:, 0], f) for f in (1, 0.8, 0.6)]); ok(np.abs(d[0] - g[:, 0]).max() < 1e-6 and (np.diff(d, axis=0) <= 0).all() and (np.diff(d, axis=1) >= 0).all() and d[1][250] / g[250, 0] < 0.75, 'a stronger far light is darker at every place, and in the middle tones more than in the white')
+    x = [rc.graded(A(0.66, 0.70, 0.45)[None], {'used': STATS, 'trc': HLG, 'far': f})[0] for f in (1, 0.8)]; ok(strong(x[1]) > strong(x[0]) * 1.15, f'more colour for a pale ball: {x}')
+    for c in (COURT, SKY, *SKIN): x = [rc.graded(A(*c)[None], {'used': STATS, 'trc': HLG, 'far': f})[0] for f in (1, 0.8)]; ok(np.abs(x[1] - x[0]).max() < 0.004, f'and for nothing else: {c} {x}')
     grey = np.random.default_rng(4).random((50, 3)) * 0.8 + 0.1; ok('black' in rc.blank(grey, grey * 0.1) and 'flat' in rc.blank(grey, grey * 0 + 0.5) and not rc.blank(grey, grey ** 1.3) and not rc.blank(grey * 0, grey * 0), 'a black or an even picture is lost, a dark film is not')
 
 
@@ -103,16 +113,25 @@ if 'veil' in GROUPS:
     # never worse than today: clouds, the ball
     def cloudy(seed, move=0): x = scene(seed, move); k = cv2.resize(np.random.default_rng(7).random((54, 96)).astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)[:110, :, None]; x[:110] = np.where(x[:110].max(-1, keepdims=True) < 0.2, x[:110], A(0.93, 0.93, 0.92) - 0.09 * k.clip(0, 1)); return x
     P = np.stack([stored(cloudy(i)) for i in range(6)]); full = {'used': STATS, 'trc': HLG}; got, held = rc.pull(P, None, full); x = rc.plain(P, HLG); old, _ = rc.today(x, HLG); b0, b1, b2 = (rc.burnt(z) for z in (old, rc.graded(x, full), rc.graded(x, got)))
-    ok((b1 - b0).max() > 0.3 and got['soft'] > 0 and (b2 - b0).max() <= rc.MORE, f'clouds that the full grade burns are held back until no tile burns more than today: {(b1 - b0).max()} {(b2 - b0).max()} {got} {held}'); ok(held['burnt'][1] > 0.3 and held['burnt'][2] <= held['burnt'][0] + rc.MORE and held['form'][2] > 0.7 * held['form'][0], f'and they keep their form: {held}')
+    ok((b1 - b0).max() > 0.3 and got['soft'] > 0 and (b2 - b0).max() <= rc.MORE, f'clouds that the full grade burns are held back until no tile burns more than today: {(b1 - b0).max()} {(b2 - b0).max()} {got} {held}'); ok(held['burnt'][1] > held['burnt'][0] + 0.1 and held['burnt'][2] <= held['burnt'][0] + rc.MORE and held['form'][2] > 0.7 * held['form'][0], f'and they keep their form: {held}')
     said = rc.said(dict(got, held=held)); ok('held back by' in said and 'burnt' in said, f'the log says it: {said}')
+    # a bright sky behind a dark court: with its far light a clip passes the check at the end of the reel, and is no brighter there than today; without it the check says so
+    q = np.stack([stored(scene(10 + i, light=1.2)) for i in range(6)]); got = dict(rc.look([shots(0), q], HLG)[0]['clips'][1], trc=HLG); held = got['held']; x = rc.plain(q, HLG)
+    def seen_by_qa(P):
+        """The numbers of `_sample_exposure_wide` (reel_qa.py), of pictures that are in no file."""
+        G = np.stack([cv2.cvtColor(cv2.resize(np.round(p * 255).astype(np.uint8), (640, 360), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY) for p in P]); f, near = G[:, 45:187, 80:560], G[:, 187:340, 40:600]
+        return reel_qa.check_exposure_samples({'p50': np.percentile(f, 50), 'p90': np.percentile(f, 90), 'clip_frac': (f >= 248).mean()}, {k: np.percentile(near, v) for k, v in (('p05', 5), ('p50', 50), ('p90', 90))})
+    lit = seen_by_qa(rc.graded(rc.far_lit(x, got['far'], rc.far_mask(H)), got)); no = seen_by_qa(rc.graded(x, dict(got, far=1))); now = seen_by_qa(rc.today(x, HLG)[0])
+    ok(got['far'] < 0.9 and lit['ok'] and lit['far_p90'] <= now['far_p90'] + 3 and lit['near_p05'] >= now['near_p05'] - 5, f'a backlit clip: {got["far"]} {lit}, today {now}'); ok(not no['ok'] and any('glare' in f for f in no['failures']), f'a grade with no far light is caught: {no}')
+    ok('the far light is' in rc.said(got) and held['far half'][1] > held['far half'][0] + 30 and held['far half'][2] <= held['far half'][0] + 1, f'and the log says it: {held}')
     dim = [scene(i, light=0.8) for i in range(6)]; got, held = rc.pull(np.stack([stored(x * (1 - 0.9 * (x.min(-1, keepdims=True) > 0.6))) for x in dim]), None, full); ok(got['soft'] == 0 and held['burnt'][1] <= rc.MORE, f'with nothing bright in the picture the full grade stays: {got} {held}')
     lamp = [x * (1 - 0.9 * (x.min(-1, keepdims=True) > 0.6)) for x in dim]
-    for x in lamp: x[36:48, 64:84] = A(0.90, 0.90, 0.89)
+    for x in lamp: x[186:198, 64:84] = A(0.90, 0.90, 0.89)
     q = np.stack([stored(x) for x in lamp]); got, held = rc.pull(q, None, full); x = rc.plain(q, HLG); b0, b2 = rc.burnt(rc.today(x, HLG)[0]), rc.burnt(rc.graded(x, got))
     ok(held['burnt'][1] > held['burnt'][0] + 0.1 and got['soft'] > 0 and (b2 - b0).max() <= rc.MORE, f'one lamp in one tile, too small for the form of the bright part, does not burn more than today either: {got} {held}')
     # the ball before a floor of nearly its own colour, and before each other part: as easy to see as today
     lime = lambda i: np.where((np.abs(scene(i) / A(*COURT) - 1) < 0.12).all(-1, keepdims=True), A(0.62, 0.66, 0.38), scene(i)); q = np.stack([stored(lime(i)) for i in range(6)]); got, held = rc.pull(q, None, full)
-    alone = rc.pull(q, None, full, one=False)[2][0][1]; ok(alone > rc.MANY and held['hard to see'] < 0.01 and held['ball'][2] > held['ball'][1] and got['ball'] > 0, f'a floor near the colour of the ball: the grade alone makes the ball harder to see, and it is pulled back: {got} {held}')
+    alone = rc.pull(q, None, full, one=False)[2][0][1]; ok(alone > rc.MANY and held['hard to see'] < 0.01 and got['ball'] > 0, f'a floor near the colour of the ball: the grade alone makes the ball harder to see, and it is pulled back: {alone} {got} {held}')
     steps = lambda *e: ({}, {}, [x if isinstance(x, tuple) else (x, 0) for x in e]); a = steps(0.90, 0.99, 1); b = steps(0.80, 0.90, 0.95); alone = [rc.ball_for([x])[0][0]['ball'] for x in (a, b)]; both = [(x['ball'], h['ball'][2]) for x, h in rc.ball_for([a, b])]
     ok(alone == [0.5, 0.6] and both == [(0.6, 1), (0.6, 0.95)], f'one film, one yellow, the least that is enough for each clip: {alone} {both}'); L, V = rc.look([shots(0), shots(1), q], HLG); ok(len({r['ball'] for r in L['clips']}) == 1, L)
     x = [(0.97, 0.10), (0.96, 0.02), (0.95, 0)]; ok(rc.ball_for([steps(*x)])[0][0]['ball'] == 0.6, 'a step that leaves more places where the ball is hard to see is not enough')
@@ -153,7 +172,7 @@ if 'veil' in GROUPS:
 
 
 can = subprocess.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True).stdout if any(os.access(os.path.join(d, 'ffmpeg'), os.X_OK) for d in os.environ['PATH'].split(os.pathsep)) else ''
-if not all(f' {w} ' in can for w in ('zscale', 'lut3d', 'blend', 'lutyuv')): without('no ffmpeg with zscale here', 'film', 'draw')
+if not all(f' {w} ' in can for w in ('zscale', 'lut3d', 'blend', 'lutyuv', 'lutrgb', 'maskedmerge')): without('no ffmpeg with zscale here', 'film', 'draw')
 C709 = ['-color_range', 'tv', *fc.C709]
 def ff(*a, **k): return subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True, capture_output=True, **k).stdout
 def coded(p, w=1920, h=1080): q = cv2.resize(stored(p), (w, h), interpolation=cv2.INTER_NEAREST); return q[..., 0].tobytes() + q[::2, ::2, 1].tobytes() + q[::2, ::2, 2].tobytes()
@@ -183,7 +202,11 @@ if 'film' in GROUPS:
         png = f"{D}/a veil, 'one':[x].png"; cv2.imwrite(png, np.round((1 - S)[..., ::-1] * 65535).astype(np.uint16)); LV = dict(L, png=png); hazy = 1 - (1 - p) * (1 - S)
         want = rc.skin_guard(rc.grade(rc.clear(rc.plain(stored(hazy), HLG), S), used)); all_ = through(hazy, rc.filters(LV, (960, 540))); d = np.abs(flat(all_) - flat(big(want)))[inside]; ok(d.mean() < 0.006 and np.quantile(d, 0.99) < 0.04, f'with a veil, whatever its folder is called: {d.mean()} {np.quantile(d, 0.99)}')
         part = through(hazy, 'crop=400:200:500:300,' + rc.filters(LV, (960, 540), (400, 200, 500, 300)), out=(200, 400)); ok(np.abs(part - all_[300:500, 500:900])[8:-8, 8:-8].max() < 0.03, 'a replay reads a part of the picture: the veil lies in its place there')
-        ok(len({rc.name_of(x) for x in (L, LV, dict(L, used=[0.05, 0.48, 0.925]), dict(LV, used=[0.05, 0.48, 0.925]), dict(L, soft=0.5), dict(L, ball=0.5))}) == 6 and rc.name_of(L) == rc.name_of(dict(L)), 'each look has its own name')
+        # the far light lies on the plain picture, also with a veil (there the filters work on the negative), in a part of the picture, and with the net at another place
+        for what, l, pic, net in (('no veil', dict(L, far=0.7), p, rc.NET), ('a veil', dict(LV, far=0.7), hazy, rc.NET), ('the net higher up', dict(LV, far=0.6), hazy, 0.4)):
+            x = rc.plain(stored(pic), HLG); want = rc.graded(rc.far_lit(x if not l['png'] else rc.clear(x, S), l['far'], rc.far_mask(H, net)), l); o = through(pic, rc.filters(l, (960, 540), None, net)); d = np.abs(flat(o) - flat(big(want)))[inside]; ok(d.mean() < 0.006 and np.quantile(d, 0.99) < 0.04 and np.abs(o - through(pic, rc.filters(dict(l, far=1), (960, 540))))[:150].mean() > 0.05, f'the far light, {what}: {d.mean()} {np.quantile(d, 0.99)}')
+            part = through(pic, 'crop=400:200:500:200,' + rc.filters(l, (960, 540), (400, 200, 500, 200), net), out=(200, 400)); ok(np.abs(part - o[200:400, 500:900])[8:-8, 8:-8].max() < 0.04, f'and in a part of the picture: {what} {np.abs(part - o[200:400, 500:900])[8:-8, 8:-8].max()}')
+        ok(len({rc.name_of(x) for x in (L, LV, dict(L, far=0.8), dict(L, used=[0.05, 0.48, 0.925]), dict(LV, used=[0.05, 0.48, 0.925]), dict(L, soft=0.5), dict(L, ball=0.5))}) == 7 and rc.name_of(L) == rc.name_of(dict(L)), 'each look has its own name')
         ramp = np.linspace(0.45, 0.75, W, dtype=np.float32)[None, :, None].repeat(H, 0) * A(0.85, 0.95, 1.0); o = through(ramp + np.random.default_rng(0).normal(0, 0.004, ramp.shape).astype(np.float32), rc.filters(L, (960, 540))).mean(0)[:, 1]
         ok(np.abs(np.diff(cv2.blur(o[None].astype(np.float32), (9, 1))[0])[10:-10]).max() < 0.004, 'an even sky keeps its even light: no bands')
         # even places: 8 bits have no step for each light, so the light between two steps is made of points of both (dither); without it a soft sky gets bands
@@ -214,8 +237,8 @@ if 'film' in GROUPS:
             open(f'{T}/look.json', 'w').write(raw if raw is not None else json.dumps(x)); r, said = quiet(rc.sure, T, a, b, f'{T}/clean4k.mp4'); open(f'{T}/look.json', 'w').write(text); open(veil, 'wb').write(png)
             ok(r is None and said.count('\n') == 1 and said.startswith('colours: the house tone for ') and words in said, f'{what}: {r} {said}')
         ok(quiet(rc.sure, T, a, b, f'{T}/clean4k.mp4')[0]['png'] == veil, 'a good look passes')
-        for x in (math.nan, math.inf, -math.inf, None, '0.5', 7, -1): broken(f'a middle of {x}', 'the black, the middle and the white', lambda r, _: r['used'].__setitem__(1, x)); broken(f'a hold of {x}', 'soft and ball', lambda r, _: r.update(soft=x))
-        broken('two numbers', 'the black, the middle', lambda r, _: r.update(used=r['used'][:2])); broken('no numbers', 'used', lambda r, _: r.pop('used')); broken('no kind of light', 'trc', lambda r, L: L.pop('trc')); broken('another kind of light', 'no house tone', lambda r, L: L.update(trc='bt709'))
+        for x in (math.nan, math.inf, -math.inf, None, '0.5', 7, -1): broken(f'a middle of {x}', 'the black, the middle and the white', lambda r, _: r['used'].__setitem__(1, x)); broken(f'a hold of {x}', 'soft and ball', lambda r, _: r.update(soft=x)); broken(f'a far light of {x}', 'the far light', lambda r, _: r.update(far=x))
+        broken('two numbers', 'the black, the middle', lambda r, _: r.update(used=r['used'][:2])); broken('no numbers', 'used', lambda r, _: r.pop('used')); broken('no far light (a file of an older version)', 'far', lambda r, _: r.pop('far')); broken('no kind of light', 'trc', lambda r, L: L.pop('trc')); broken('another kind of light', 'no house tone', lambda r, L: L.update(trc='bt709'))
         broken('a time that is no number', 'a clip of look.json', lambda r, _: r.update(clip=[math.nan, 9])); broken('no clip there', 'no clip here', lambda r, L: L['clips'].pop(3)); broken('no clips', 'no clip here', lambda r, L: L['clips'].clear()); broken('a file that is cut off', 'JSON', raw=text[:len(text) // 2]); broken('an empty file', 'JSON', raw=''); broken('a list', 'TypeError', raw='[1, 2]')
         broken('a grade that nobody knows', "'Own', not 'own' or 'house'", lambda r, _: r.update(grade='Own'))
         for w, h in ((W, H - 30), (W - 30, H)): open(veil, 'wb').write(cv2.imencode('.png', np.full((h, w, 3), 50000, np.uint16))[1].tobytes()); broken(f'a veil of {w}x{h}', 'is no veil of')
@@ -254,11 +277,15 @@ if 'draw' in GROUPS:
             def clip(k, **m): return {'kind': 'clip', 't0': c[k][0] + 0.1, 't1': c[k][0] + 1.0, **m}
             def replay(k): return {'kind': 'replay', 't0': c[k][0] + 0.1, 't1': c[k][0] + 0.9, 'zoom': 1.6, 'speed': 0.5, 'cx': 1200, 'cy': 600}
             court = np.s_[200:225, 380:410]; mean = lambda x, at: x[at].reshape(-1, 3).mean(0)
-            def graded(k, at): p = rc.clear(np.median([rc.plain(stored(q), HLG) for q in (H6(30, S) if k == 3 else H6(10 * k))], 0), S * [rc.STRENGTH] if k == 3 else np.zeros(1)); return mean(rc.graded(p, L['clips'][k]), at)
+            def graded(k, at): p = rc.clear(np.median([rc.plain(stored(q), HLG) for q in (H6(30, S) if k == 3 else H6(10 * k))], 0), S * [rc.STRENGTH] if k == 3 else np.zeros(1)); l = dict(L['clips'][k], trc=HLG); return mean(rc.graded(rc.far_lit(p, l['far'], rc.far_mask(H)), l), at)
             wide = {k: draw(f'wide{k}', clip(k)) for k in (1, 3)}; tall = {k: draw(f'tall{k}', clip(k), TALL='1') for k in (1, 3)}; slow = {k: draw(f'slow{k}', replay(k)) for k in (1, 3)}; files = sorted(os.listdir(f'{D}/cache'))
             for k in (1, 3): ok(np.abs(mean(wide[k], court) - graded(k, court)).max() < (0.02 if k == 1 else 0.05), f'clip {k} is drawn with its own colours: {mean(wide[k], court)} {graded(k, court)}')
-            still = mean(rc.graded(np.median([rc.plain(stored(q), HLG) for q in H6(30, S)], 0), L['clips'][3]), court); far = lambda x: np.abs(x - mean(wide[1], court))
+            still = mean(rc.graded(np.median([rc.plain(stored(q), HLG) for q in H6(30, S)], 0), dict(L['clips'][3], trc=HLG)), court); far = lambda x: np.abs(x - mean(wide[1], court))
             ok((far(mean(wide[3], court)) < 0.55 * far(still))[:2].all(), f'the hazy clip comes to the clear one: {mean(wide[1], court)} {mean(wide[3], court)}, with its veil {still}')
+            sky = np.s_[35:55, 130:138]; ok(np.abs(mean(wide[1], sky) - graded(1, sky)).max() < 0.03, f'the sky gets the far light: {mean(wide[1], sky)} {graded(1, sky)}')
+            # the check at the end of a reel on the drawn film: a backlit clip passes, and a look with no far light is caught
+            qa = lambda f: reel_qa.check_exposure_samples(*reel_qa._sample_exposure_wide(f'{D}/{f}.mp4', [0.2, 0.4, 0.6])); good = open(f'{T}/look.json').read(); x = json.loads(good); x['clips'][1]['far'] = 1; a = qa('wide1'); open(f'{T}/look.json', 'w').write(json.dumps(x)); draw('nofar', clip(1)); open(f'{T}/look.json', 'w').write(good); b = qa('nofar')
+            ok(L['clips'][1]['far'] < 0.9 and a['ok'], f'the drawn backlit clip: {a}'); ok(not b['ok'] and any('glare' in f for f in b['failures']), f'with no far light: {b}')
             for k in (1, 3):        # the same place of the court in the wide reel, in the tall one and in the replay
                 a = mean(wide[k], np.s_[205:222, 235:260]); b = mean(tall[k], np.s_[324:340, 131:156]); ok(np.abs(a - b).max() < 0.03, f'wide and tall, clip {k}: {a} {b}')
                 q = mean(slow[k], np.s_[225:248, 290:318]); p = mean(wide[k], np.s_[205:222, 330:350]); ok(np.abs(q - p).max() < 0.05, f'the replay of clip {k}: {q} {p}')

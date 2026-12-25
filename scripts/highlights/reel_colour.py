@@ -72,13 +72,15 @@ TOP = 0.99                # the most of red, green and blue: a little air for th
 HELD = 0.930              # and when the bright end is held back: under BURNT, with room for the sharpening of render.py
 
 
-def curve(y, black, mid, white, soft=0.0, s=0.20, to=0.49):
+def curve(y, black, mid, white, soft=0.0, s=0.20, to=0.49, least=None):
     """Light -> light: the black to 0.02 and the white to 0.97 (a stretch of 1.4 times at most), the middle near `to`, and a soft S round it. soft (0 to 1) holds
     the bright end back: its top comes down to HELD (all the way from 0.25 on), and step by step its S goes away and turns round, so the light between the
-    clouds and behind the glass gets more of the room. Pure."""
+    clouds and behind the glass gets more of the room. least: (k, m) of `back`, and the dark half (up to 0.45 of the light, less and less up to 0.75) is then nowhere darker than
+    the house tone shows it: dark clothes near the camera keep their folds. Pure."""
     b = min(black, 0.10); w = max(white, b + 0.72); x = np.clip((y - b) / (w - b), 0, 1)
     g = np.clip(np.log(to) / np.log(np.clip((mid - b) / (w - b), 0.05, 0.95)), 0.80, 1.15); x = x ** g; top = 1 - (1 - (HELD - 0.012) / 0.976) * np.minimum(1, 4 * soft)
-    return 0.012 + 0.976 * np.where(x < to, to * (x / to) ** (1 + s), to + (top - to) * (1 - ((1 - x) / (1 - to)) ** (1 + s * (1 - 1.75 * soft))))
+    o = 0.012 + 0.976 * np.where(x < to, to * (x / to) ** (1 + s), to + (top - to) * (1 - ((1 - x) / (1 - to)) ** (1 + s * (1 - 1.75 * soft))))
+    return o if least is None else o + np.maximum(((219 * y + 16 - least[1]) / least[0] - 16) / 219 - o, 0) * np.clip((0.75 - y) / 0.3, 0, 1)
 
 
 def hue_of(x): return np.degrees(np.arctan2(np.sqrt(3) * (x[..., 1] - x[..., 2]), 2 * x[..., 0] - x[..., 1] - x[..., 2]))
@@ -92,19 +94,25 @@ def in_range(y, c, TOP=TOP):
     real = 0.2 + 0.8 * np.clip(((x.max(-1) - x.min(-1)) / np.maximum(x.max(-1), 1e-4) - 0.15) / 0.2, 0, 1); return weaker + (darker - weaker) * (np.exp(-((hue_of(c) - 62) / 22) ** 4) * real)[..., None]
 
 
+def ball_hue(hue, up=20):
+    """How near a hue is to that of a ball: 1 in the middle, 0 outside. up: how far it reaches to the green. Pure."""
+    off = hue - 65; return np.exp(-(off / np.where(off > 0, up, 14)) ** 4)
+
+
 def yellow(x):
     """How much a colour is the yellow of a ball: 0 to 1. It reaches farther to the green, because a green court lights the ball. Pure."""
-    top = x.max(-1); off = hue_of(x) - 65; return np.exp(-(off / np.where(off > 0, 20, 14)) ** 4) * np.clip(((top - x.min(-1)) / np.maximum(top, 1e-4) - 0.42) / 0.12, 0, 1)
+    top = x.max(-1); return ball_hue(hue_of(x)) * np.clip(((top - x.min(-1)) / np.maximum(top, 1e-4) - 0.42) / 0.12, 0, 1)
 
 
-def grade(x, stats, soft=0.0, ball=0.0, more=1.30):
+def grade(x, stats, soft=0.0, ball=0.0, more=1.30, least=None, pale=0.0):
     """R, G, B of the plain picture -> graded. Weak colours get more; skin gets almost nothing, and grass that is strong already gets less. soft: see `curve`.
     ball: more colour and light for the yellow of a ball, and a little less colour for pale green, a floor that it flies past. Pale yellow gets no less: a fast or a small ball is
-    mixed with what is behind it and is pale too. Pure."""
-    y = luma(x); own = yellow(x); x = x * (np.minimum(curve(y, *stats, soft * (1 - own)) / np.maximum(y, 1e-4), 1.6) * (1 + 0.25 * ball * own))[..., None]       # the hue stays; dark points are not lifted more than 1.6 times
+    mixed with what is behind it and is pale too. pale: this much more colour for pale yellow, as the far light of `exposure.py` gives it. Pure."""
+    y = luma(x); own = yellow(x); x = x * (np.minimum(curve(y, *stats, soft * (1 - own), least=least) / np.maximum(y, 1e-4), 1.6) * (1 + 0.25 * ball * own))[..., None]       # the hue stays; dark points are not lifted more than 1.6 times
     y = luma(x)[..., None]; top = x.max(-1); strong = (top - x.min(-1)) / np.maximum(top, 1e-4); hue = hue_of(x)
     skin = np.exp(-((hue - 28) / 22) ** 2); grass = np.exp(-((hue - 105) / 32) ** 2) * np.clip((strong - 0.35) / 0.3, 0, 1)
     k = 1 + (more - 1) * (1.35 - 0.9 * np.clip(strong, 0, 1)) * (1 - 0.85 * skin) * (1 - grass) - 0.10 * grass
+    k = k * (1 + pale * ball_hue(hue, 27) * np.clip((strong - 0.08) / 0.08, 0, 1) * np.clip((top - 0.25) / 0.15, 0, 1))
     green = np.exp(-((hue - 100) / 22) ** 4) * (1 - np.clip((strong - 0.40) / 0.2, 0, 1)); k = k * (1 + ball * own) * (1 - 0.65 * min(ball, 0.2) * green); top = TOP + (HELD - TOP) * min(1, 4 * soft)
     return in_range(np.clip(y, 0, top), (x - y) * k[..., None], top)
 
@@ -120,8 +128,8 @@ def skin_guard(x, most=SKIN_MOST, to=25.0):
 
 
 def graded(x, look):
-    """The plain picture -> the picture of the clip. look: "used" (black, middle, white), and "soft" and "ball" of `grade`. Pure."""
-    return skin_guard(grade(x, look['used'], look.get('soft', 0), look.get('ball', 0)))
+    """The plain picture -> the picture of the clip. look: "used" (black, middle, white), "soft" and "ball" of `grade`, "trc" for its dark end, "far" for its pale yellow (the far light itself: `far_lit`). Pure."""
+    return skin_guard(grade(x, look['used'], look.get('soft', 0), look.get('ball', 0), least=back(look['trc'])[0] if look.get('trc') in TONE else None, pale=PALE * (1 - look.get('far', 1))))
 
 
 def table(look):
@@ -176,6 +184,50 @@ def veil_of(k, M, E):
 def clear(x, V): return np.clip(1 - (1 - x) / (1 - V), 0, 1)
 
 
+# ----- the far light: behind a dark court stands a bright sky, and the grade alone would leave the upper half of the picture brighter than `exposure.py` shows it today
+
+NET = 560 / 1080          # where the net stands in the picture when no court is known, as in render.py
+
+def far_mask(h, net=NET):
+    """Where the far light lies on a picture of `h` lines: 1 on the upper part, 0 under the net, and a soft step between them. Pure."""
+    import exposure; return exposure._vertical_mask(h, net)[..., 0]
+
+
+def darker(x, far):
+    """What the far light makes of plain light: `far` of the white, and of the middle a little less, so that clouds and the far court keep their depth. Pure."""
+    return far * np.clip(x, 0, 1) ** (1 + BEND * (1 - far))
+
+
+def far_lit(x, far, mask):
+    """Plain pictures with the far light on them. mask: `far_mask`, or the part of it that belongs to the lines of x. Pure."""
+    return x if far == 1 else x + (darker(x, far) - x) * mask[..., None].astype(np.float32)
+
+
+def far_p90(P):
+    """How bright the far half of pictures is, as `exposure.py` and the check at the end of a reel measure it: 90 of 100 points are under it (0 to 255)."""
+    import exposure; return float(np.median([exposure.measure_frame_exposure(p)[0]['p90'] for p in np.round(P[..., ::-1] * 255).astype(np.uint8)]))
+
+
+def far_half(x, look, far):
+    """How bright the far half of the pictures is with the grade and a far light. x: the plain pictures; each third point of the upper part is enough for it. Pure."""
+    h = x.shape[1]; x = x[:, ::3, ::3]; up = int(0.65 * x.shape[1]); o = graded(far_lit(x[:, :up], far, far_mask(h)[::3][:up]), dict(look, far=far))
+    return far_p90(np.concatenate([o, np.zeros_like(x[:, up:])], 1))
+
+
+def far_light(x, look, most):
+    """The least far light with which the far half of the graded pictures is no brighter than `most`: 1 is none, FAR is the most that there is. It lies on the plain picture, before
+    the colours: a sky that is made darker after them is grey."""
+    if far_half(x, look, 1.0) <= most + 3: return 1.0          # nobody sees 3 of 255
+    a, b = FAR, 1.0
+    for _ in range(7): m = (a + b) / 2; a, b = (a, m) if far_half(x, look, m) > most else (m, b)
+    return round(a, 3)
+
+
+FAR = 0.5                 # the most that the far light takes: half
+BEND = 1.0                # how much `darker` bends the light: 0.8 of the white goes with a gamma of 1.2, about what `exposure.py` has
+PALE = 1.4                # with the far light a ball before the far half loses contrast: more colour for pale yellow gives it back, this much for each part of the light that is gone
+
+
 # ----- never worse than the house tone: what burns out, what keeps its form, and the ball
 
 BURNT = 244.5 / 255       # a red, green or blue from here on is burnt: the form is gone
@@ -224,16 +276,17 @@ def pull(q, V, look, one=True):
     for `ball_for`, which then looks at all clips of the film. Pure."""
     q = q[np.unique(np.linspace(0, len(q) - 1, 4).round().astype(int))]; trc = look['trc']; seen = plain(q, trc); off = lambda x, V: x if V is None else clear(x, V); x = off(seen, V); old, plan = today(seen, trc)
     was, there = burnt(old), bright(x); there = there if there.mean() > 0.005 else None; shape = lambda o: float(np.median(form(o)[there])) if there is not None else 0.0
-    def light(v): o = graded(x, dict(look, soft=v)); b = burnt(o); return float((b - was).max()), shape(o), float(b.max())
+    most = far_p90(old); dim = lambda f: far_lit(x, f, far_mask(x.shape[1]))
+    def light(v): f = far_light(x, dict(look, soft=v), most); o = graded(dim(f), dict(look, soft=v, far=f)); b = burnt(o); return float((b - was).max()), shape(o), float(b.max()), f
     f0 = shape(old); R = [(v, *light(v)) for v in HOLD]; fine = [r for r in R if r[1] <= MORE] or R[-1:]
-    best = next(r for r in fine if r[2] >= FORM * min(f0, max(r[2] for r in fine))); L = dict(look, soft=best[0])
+    best = next(r for r in fine if r[2] >= FORM * min(f0, max(r[2] for r in fine))); L = dict(look, soft=best[0], far=best[4])
     # the ball: each tile is one colour, and a ball lies on it
     (a, b), (h, w) = TILES, x.shape[1:3]; m = np.median(seen, 0); T = np.stack([[np.median(m[h * i // a:h * (i + 1) // a, w * j // b:w * (j + 1) // b].reshape(-1, 3), 0) for j in range(b)] for i in range(a)])
     at = (slice(None), slice(h // a // 2, h // a * a, h // a), slice(w // b // 2, w // b * b, w // b)); v = None if V is None else V[at[1:]]
     C = [np.broadcast_to(c, T.shape) if v is None else 1 - (1 - c) * (1 - v) for c in BALLS]; put = np.stack([T] + [T + f * (c - T) for f in FAINT for c in C]).astype(np.float32)
-    apart = lambda o: np.linalg.norm(o[1:] - o[:1], axis=-1); d0 = apart(lab(today(put.repeat(h // a, 1).repeat(w // b, 2), trc, plan)[0][at])); put = off(put, v).astype(np.float32)
+    apart = lambda o: np.linalg.norm(o[1:] - o[:1], axis=-1); d0 = apart(lab(today(put.repeat(h // a, 1).repeat(w // b, 2), trc, plan)[0][at])); put = far_lit(off(put, v).astype(np.float32), best[4], far_mask(h)[at[1]])
     def eye(b): d = apart(lab(graded(put, dict(L, ball=b)))); return float(np.percentile(np.minimum(d, SEEN) / np.minimum(np.maximum(d0, 1), SEEN), 5)), float(((d < WEAK * d0) & (d < EASY)).mean())
-    r3 = lambda *x: [round(float(z), 3) for z in x]; held = {'burnt': r3(was.max(), R[0][3], best[3]), 'burns more': r3(best[1])[0], 'form': r3(f0, R[0][2], best[2])}
+    r3 = lambda *x: [round(float(z), 3) for z in x]; held = {'burnt': r3(was.max(), R[0][3], best[3]), 'burns more': r3(best[1])[0], 'form': r3(f0, R[0][2], best[2]), 'far half': r3(most, far_half(x, L, 1.0), far_half(x, L, best[4]))}
     row = L, held, [eye(b) for b in HELP]; return ball_for([row])[0] if one else row
 
 
@@ -284,7 +337,7 @@ def look(P, trc):
     own = [r['measured'] for r in rows if r['grade'] == 'own']; film = np.median(own, 0) if own else None
     at = [k for k, r in enumerate(rows) if r['grade'] == 'own']; used = lambda r: [round(float(x), 4) for x in 0.5 * film + 0.5 * np.array(r['measured'])]
     for k, (got, held) in zip(at, ball_for([pull(P[k], V[k], {'trc': trc, 'used': used(rows[k])}, one=False) for k in at])):
-        rows[k].update({x: got[x] for x in ('used', 'soft', 'ball')}, held=held)
+        rows[k].update({x: got[x] for x in ('used', 'soft', 'ball', 'far')}, held=held)
     hazy = [k for k in at if V[k] is not None]; many = lambda K: float(np.mean([rows[k]['held']['hard to see'] for k in K]))      # clips with the haze of one sun are one thing: all of them or none, or the reel jumps from orange to blue
     for k, hard in [(k, many(hazy if k in hazy else [k])) for k in at]:
         more = rows[k]['held']['burns more']; why = f'the bright end would burn {more:.1%} more of a tile than today' if more > MORE else f"the ball would be harder to see before {hard:.0%} of the places{' of the hazy clips' if k in hazy else ''}" if hard > MANY else ''
@@ -295,6 +348,7 @@ def look(P, trc):
 def said(r):
     """What `pull` did to a clip, for the log. Pure."""
     b, f, e = (r['held'][k] for k in ('burnt', 'form', 'ball')); t = []
+    if r['far'] < 1: a = r['held']['far half']; t.append(f"the far light is {r['far']:g} (the far half: today {a[0]:.0f}, with the grade alone {a[1]:.0f}, now {a[2]:.0f} of 255)")
     if r['soft']: t.append(f"the bright end is held back by {r['soft']:g} (burnt, the worst tile: today {b[0]:.1%}, the full grade {b[1]:.1%}, now {b[2]:.1%}; form of the bright part {f[0]}, {f[1]}, {f[2]})")
     if r['ball']: t.append(f"more yellow for the ball by {r['ball']:g}")
     if r['ball'] or e[2] < EYE: t.append(f"before the worst places the ball is {e[2]:.0%} as easy to see as today, {e[1]:.0%} with the grade alone; harder to see before {r['held']['hard to see']:.1%} of the places")
@@ -333,7 +387,7 @@ def find(W, t0, t1):
         if not r or min(t1, r['clip'][1]) <= max(t0, r['clip'][0]): raise ValueError('look.json has no clip here')
         if r['grade'] == 'house': return None                # it was not sure: `measure` has said why
         if r['grade'] != 'own': raise ValueError(f"the grade of the clip is {r['grade']!r}, not 'own' or 'house'")
-        look = {'trc': L['trc'], **{k: r[k] for k in ('used', 'soft', 'ball')}, 'png': os.path.join(W, 'look', r['png']) if r.get('png') else None, 'size': L.get('size')}
+        look = {'trc': L['trc'], **{k: r[k] for k in ('used', 'soft', 'ball', 'far')}, 'png': os.path.join(W, 'look', r['png']) if r.get('png') else None, 'size': L.get('size')}
         if 'veil' in r and not look['png']: raise ValueError('the clip has a veil and no picture of it')
         why = wrong(look)
         if why: raise ValueError(why)
@@ -346,6 +400,7 @@ def wrong(look):
     if look['trc'] not in TONE: return f"no house tone is known for {look['trc']!r}"
     if unsure(look['used'], FEW): return f"look.json: {unsure(look['used'], FEW)}"
     if not numbers([look['soft'], look['ball']], 2): return f"look.json: soft and ball are {look['soft'], look['ball']}"
+    if not numbers([look['far']], 1, FAR, 1): return f"look.json: the far light is {look['far']}"
     if look['png']:
         import cv2; v = cv2.imread(look['png'], cv2.IMREAD_UNCHANGED)
         if v is None: return f"{look['png']} is missing or broken"
@@ -380,23 +435,40 @@ def blank(old, new):
 def name_of(look):
     """A short name that changes with the look and with this file: for the names of files that were made with it."""
     veil = open(look['png'], 'rb').read() if look['png'] else b''
-    return hashlib.md5(json.dumps([look['used'], look.get('soft', 0), look.get('ball', 0), TONE[look['trc']]]).encode() + open(__file__, 'rb').read() + veil).hexdigest()[:12]
+    return hashlib.md5(json.dumps([look['used'], look.get('soft', 0), look.get('ball', 0), look.get('far', 1), TONE[look['trc']]]).encode() + open(__file__, 'rb').read() + veil).hexdigest()[:12]
 
 
 SCRATCH = []              # the folder of the colour tables of this run: it goes away with the run
 
+def scratch():
+    if not SCRATCH: SCRATCH.append(tempfile.mkdtemp(prefix='look-')); atexit.register(shutil.rmtree, SCRATCH[0], True)
+    return SCRATCH[0]
+
+
 def cube_of(look):
     """The colour table of a look as a file, made one time in a run."""
-    if not SCRATCH: SCRATCH.append(tempfile.mkdtemp(prefix='look-')); atexit.register(shutil.rmtree, SCRATCH[0], True)
-    f = os.path.join(SCRATCH[0], f'{name_of(look)}.cube')
+    f = os.path.join(scratch(), f'{name_of(look)}.cube')
     if not os.path.exists(f): t = table(look); write_cube(t[::-1, ::-1, ::-1] if look['png'] else t, f + '.part'); os.replace(f + '.part', f)       # with a veil the table starts from the negative; a full disk leaves no half table
     return f
 
 
-def filters(look, size, cut=None):
+def mask_file(net):
+    """`far_mask` as a picture for the filters, made one time in a run."""
+    import cv2; f = os.path.join(scratch(), f'far-{net:.4f}.png')
+    if not os.path.exists(f):
+        if not cv2.imwrite(f + '.part.png', np.round(far_mask(1080, net)[..., None] * 65535).astype(np.uint16).repeat(16, 1).repeat(3, 2)): raise OSError(f'{f} cannot be written')
+        os.replace(f + '.part.png', f)
+    return f
+
+
+def filters(look, size, cut=None, net=NET):
     """The filters that give the pictures of the file their colours, as normal R, G, B. size: (width, height) of the whole picture where the filters stand; cut: the
-    part (width, height, x, y) that is left of it there, so the veil lies in its place."""
+    part (width, height, x, y) that is left of it there, so the veil and the far light lie in their place. net: where the net is, as a share of the height."""
     end = f'lut3d=file={in_graph(cube_of(look))}:interp=tetrahedral,zscale=min=gbr:rin=pc:m=gbr:r=pc:d=ordered,format=gbrp'
-    if not look['png']: return f"{undo(look['trc'])},{end}"
-    veil = f"movie={in_graph(look['png'])},scale={size[0]}:{size[1]}:flags=bicubic,format=gbrp16le" + (',crop=%d:%d:%d:%d' % tuple(cut) if cut else '')
-    return f"{undo(look['trc'])},negate[lk0];{veil}[lk1];[lk0][lk1]blend=all_mode=divide,{end}"
+    lies = lambda f: f"movie={in_graph(f)},scale={size[0]}:{size[1]}:flags=bicubic,format=gbrp16le" + (',crop=%d:%d:%d:%d' % tuple(cut) if cut else ''); far = look.get('far', 1)
+    way = undo(look['trc'])
+    if look['png']: way += f",negate[lk0];{lies(look['png'])}[lk1];[lk0][lk1]blend=all_mode=divide"
+    if far < 1:           # `far_lit`; with a veil the picture is a negative here
+        v = '(1-val/65535)' if look['png'] else '(val/65535)'; new = f'{far}*pow({v},{1 + BEND * (1 - far):.5f})'; new = f"'65535*{f'(1-{new})' if look['png'] else new}'"
+        way += f"[lk2];[lk2]split[lk3][lk4];[lk4]lutrgb=r={new}:g={new}:b={new}[lk5];{lies(mask_file(net))}[lk6];[lk3][lk5][lk6]maskedmerge"
+    return f'{way},{end}'
