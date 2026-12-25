@@ -228,8 +228,9 @@ class StepFailed(BaseException):
 
 
 def finder_env(cores):
-    """The point finder in several processes (its answer is the same): 2 threads for each, the rest for the read of the film. One process when there are few cores. Pure."""
-    procs = max(1, min(3, (cores - 2) // 2)); return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(cores), 'POINT_READ_THREADS': str(cores - 2 * procs if procs > 1 else cores)}
+    """The point finder in several processes (its answer is the same): 2 threads for each, the rest for the read of the film. With few cores one process, and a third of the cores for the read. Pure."""
+    procs = max(1, min(3, (cores - 2) // 2)); read = cores - 2 * procs if procs > 1 else max(1, cores // 3)
+    return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(max(1, cores - read)), 'POINT_READ_THREADS': str(read)}
 
 
 def cost(name, cores, clip=None, width=2880):

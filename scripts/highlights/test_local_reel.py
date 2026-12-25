@@ -204,6 +204,14 @@ def test_people_in_the_budget():
     ok(all(1 <= p <= 4 and p * max(1, t // p) <= n for n, (p, t) in enumerate(T, 1)) and T[7] == (4, 8), f'never more than the cores: {T}'); shutil.rmtree(R.root)
 
 
+def test_one_read_at_a_time():
+    """Three reads that ask for the film together, with no lock command: the runner's own lock lets one through at a time."""
+    d = tempfile.mkdtemp(); read = f'mkdir {d}/reads || echo two > {d}/twice; sleep 0.4; rmdir {d}/reads'
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith('REEL_')}, 'REEL_LOCK': f'{d}/film.lock', 'REEL_TIMES': f'{d}/times.jsonl', 'REEL_STEP': 'x'}
+    P = [subprocess.Popen([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', '/bin/sh', '-c', read], env=env) for _ in range(3)]; codes = [p.wait() for p in P]
+    T = sorted(L.lines_of(f'{d}/times.jsonl'), key=lambda x: x['start']); ok(codes == [0, 0, 0] and not os.path.exists(f'{d}/twice') and len(T) == 3 and all(a['end'] <= b['start'] for a, b in zip(T, T[1:])), f'one read at a time: {codes} {T}'); shutil.rmtree(d)
+
+
 def test_one_run_in_a_folder():
     """Two runs never share a work folder, and a folder belongs to one film."""
     import fcntl
@@ -290,7 +298,7 @@ def test_budget():
     ok([L.cost('render_part', 8, c)[:2] for c in ('wide-c1', 'wide-00-versus', 'tall-c1')] == [(2, 2.5), (2, 2.5), (1, 2.5)] and L.cost('render_part', 1, 'wide-c1')[0] == 1, 'a drawing counts for what it was measured to use')
     ok([L.cost(k, 8, 'tall-c1', w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [2.5, 4.4, 2.1, 3.7, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
     for n in range(1, 17):
-        F = {k: int(v) for k, v in L.finder_env(n).items()}; ok(set(F) == {'POINT_PROCS', 'POINT_THREADS', 'POINT_READ_THREADS'} and min(F.values()) >= 1 and (F['POINT_PROCS'] == 1 or F['POINT_PROCS'] * F['POINT_THREADS'] + F['POINT_READ_THREADS'] == n), f'the finder stays inside {n} cores: {F}')
+        F = {k: int(v) for k, v in L.finder_env(n).items()}; ok(set(F) == {'POINT_PROCS', 'POINT_THREADS', 'POINT_READ_THREADS'} and min(F.values()) >= 1 and F['POINT_PROCS'] * F['POINT_THREADS'] + F['POINT_READ_THREADS'] == max(2, n), f'the finder stays inside {n} cores: {F}')
     ok([L.finder_env(n)['POINT_PROCS'] for n in (1, 3, 5, 6, 8, 10, 16)] == ['1', '1', '1', '2', '3', '3', '3'], 'several processes find the bodies where there are cores for them')
     for n in (1, 2, 3, 8, 10, 16):
         C = {k: L.cost(k, n) for k in ('court_exact', 'film_points', 'film_stretch', 'follow', 'ball', 'render_part', 'finish_layout', 'opening', 'film_join', 'anything')}; ok(all(1 <= c[0] <= n and c[1] > 0 and c[3] for c in C.values()), f'{n} cores: {C}')
