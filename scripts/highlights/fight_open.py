@@ -5,7 +5,8 @@ the net and the wire of a padel court, a racket and a ball. Every slam is on a b
     env: HL_HOME (fonts/, models/), TALL=1, BEAT (s, default 0.48), START (when the film began: ISO, the time at the court), PICTURE (a frame of the film)
 
 Only what the match data says is shown. Without the names of both pairs there is no name and no word in the place of one: the card then says "ONE COURT"
-and "TWO TEAMS", which is true of every match. Without a start there is no day line, without a venue no venue.
+and "TWO TEAMS", which is true of every match, with the ball in the place of VS. Without a start there is no day line, without a venue no venue.
+NAMES=0 makes that card for a match with names too: the job asks for it when the card with the names could not be made.
 It writes <out>.json too: the pictures, the beats, the lines of the announcer and where they are, "poster" (the moment with both pairs in the picture).
 The sound is made from numbers (fightnight.py) and by the announcer of round_sound.py, at their own speed. The music comes later (look_mix.py).
 """
@@ -24,9 +25,14 @@ LV = {'slam': -17.5, 'stamp': -18.0, 'whoosh': -21.0, 'hit': -18.0, 'voice': -15
 
 
 # ---------------------------------------------------------------- what the card says
+COLOURS = 'white|black|blue|red|green|yellow|orange|pink|purple|grey|gray|lime|navy'
+AND = re.compile(r'\s*[&+,]\s*|\s+and\s+', re.I)            # what stands between the two players of a pair
+
+
 def stand_in(s):
-    """Is this a word in the place of a name ("Player 1", "Team A", "Opponents")?"""
-    return bool(re.fullmatch(r'(the )?(player|team|pair|side|guest|opponent|unknown|someone|speler|tbd|n/?a|\?+)s?[ _-]*([0-9]+|[a-d])?', s.strip().lower())) if s and s.strip() else True
+    """Is this a word in the place of a name? The words that the app writes for somebody without a name ("Player", "Player 3", "Team A", "?", nothing) and those of
+    the engine (reel_qa.py: "Pair A", "Unknown", "TBD"), with "Team" and a letter, a number or a colour. One word alone, "White", can be a name. Pure."""
+    s = ' '.join(str(s or '').split()); return not s or bool(re.fullmatch(rf'player([ _-]*[0-9]+)?|(team|pair)[ _-]*([0-9]+|[a-z]|{COLOURS})|unknown|tbd|\?+', s, re.I))
 
 
 def pairs_of(m):
@@ -35,10 +41,25 @@ def pairs_of(m):
     names, team = m.get('names') or {}, m.get('team') or {}; out = []
     for side, key in enumerate(('title_a', 'title_b')):
         t = str(m.get(key) or '').strip(); two = [str(names[k] or '').strip() for k in sorted(names) if team.get(k) == side]
-        if t and not any(stand_in(x) for x in re.split(r'\s*(?:&|\+|,| and )\s*', t)): out.append(t)
+        if t and not stand_in(t) and not any(stand_in(x) for x in AND.split(t)): out.append(t)
         elif len(two) == 2 and not any(stand_in(x) for x in two): out.append(' & '.join(two))
         else: return None
     return out
+
+
+def can_draw(s):
+    """A name or a place as the fonts here can draw it in capitals: without its emoji, or '' when a letter has no font."""
+    import script_fonts as SF
+    house = f'{FN.HL}/fonts/BarlowCondensed-{IT}.ttf'; s = ' '.join(str(s or '').split())
+    if not s or not os.path.exists(house): return s          # no house font: the drawer says so
+    c = SF.drawable(s, house); return c if c and SF.drawable(c.upper(), house) == c.upper() else ''
+
+
+def pair_text(t):
+    """The words of a pair that can be drawn, or '' when one of its names cannot: half a pair is no pair."""
+    names = AND.split(t); seps = AND.findall(t); left = [can_draw(x) for x in names]
+    if not all(left): return ''
+    return can_draw(''.join(x + y for x, y in zip(left, [*seps, ''])))
 
 
 def when(start):
@@ -51,16 +72,31 @@ def when(start):
     return a, b, f"{d.day} {'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split()[d.month - 1]}  {d:%H:%M}"
 
 
-def words_of(m, start):
-    """Every word of the card, and what the announcer says: {"day", "place", "hour", "a", "b", "named", "say": [(beat, line)]}. Pure."""
-    w = when(start); P = pairs_of(m); venue = str(m.get('venue') or '').strip()
-    day = list(w[:2]) if w else ['PADEL', 'TIME']; a, b = P or ('ONE COURT', 'TWO TEAMS')
-    said = lambda s: re.sub(r'\s*&\s*', ' and ', s)
+def words_of(m, start, names=True):
+    """Every word of the card, and what the announcer says: {"day", "place", "hour", "a", "b", "named", "say": [(beat, line)], "else": {line: what to say when the
+    voice cannot say it}, "left_out": what no font can draw}. A side whose names cannot be drawn is "THE OTHER PAIR". names=False: a card without names and place."""
+    w = when(start); P = pairs_of(m) if names else None; venue = str(m.get('venue') or '').strip() if names else ''; lost = []
+
+    def keep(s, f):
+        c = f(s); lost.append(s) if c != ' '.join(s.split()) else None; return c
+    venue = keep(venue, can_draw) if venue else ''; sides = [keep(t, pair_text) for t in P] if P else ['', '']; named = any(sides); OTHER = 'The other pair'
+    day = list(w[:2]) if w else ['PADEL', 'TIME']; a, b = [t or OTHER for t in sides] if named else ('ONE COURT', 'TWO TEAMS')
     speak = lambda s: bool(re.fullmatch(r"[A-Za-zÀ-ɏ0-9 '&.+,-]+", s))          # the voice reads Latin letters only: another script is shown and not said
-    say = [(0.05, ' '.join(day).capitalize() + '!')] + ([(T['place'] + 0.1, f'At {venue}!')] if venue and speak(venue) else []) + \
-        (([(T['a'] + 0.1, said(a) + (', together!' if ' and ' in said(a) else '!'))] if speak(a) else []) + [(T['vs'] + 0.05, f'Versus! {said(b)}!' if speak(b) else 'Versus!')] if P else [(T['vs'] - 0.8, 'One court, two teams!')]) + [(T['go'] + 0.02, 'Game on!')]
+
+    def call(i):
+        """What is said for a side: its names, or the names that the voice can read, or which side it is."""
+        t = (a, b)[i]; two = AND.split(t); said = [x for x in two if speak(x)]
+        if len(said) == len(two): return ' and '.join(two)
+        return f"{' and '.join(said)}, and partner" if said else ('The first pair', 'The second pair')[i]
+    say = [(0.05, ' '.join(day).capitalize() + '!')]; other = {}
+    if venue: line = f'At {venue}!' if speak(venue) else 'At the court!'; say.append((T['place'] + 0.1, line)); other[line] = 'At the court!'
+    if named:
+        for i, at in ((0, T['a'] + 0.1), (1, T['vs'] + 0.05)):
+            s = call(i); line = ('Versus! ' if i else '') + s + (', together!' if not i and ' and ' in s and 'partner' not in s else '!'); say.append((at, line)); other[line] = ('The first pair!', 'Versus! The second pair!')[i]
+    else: say.append((T['vs'] - 0.8, 'One court, two teams!'))
+    say.append((T['go'] + 0.02, 'Game on!'))
     # whole phrases: two speech models heard "Versus!" and "Two teams!" alone, and a pair without "together", wrong; in these phrases they heard every word
-    return {'day': day, 'place': venue.upper(), 'hour': w[2] if w else '', 'a': a.upper(), 'b': b.upper(), 'named': bool(P), 'say': say}
+    return {'day': day, 'place': venue.upper(), 'hour': w[2] if w else '', 'a': a.upper(), 'b': b.upper(), 'named': named, 'say': say, 'else': other, 'left_out': lost}
 
 
 def two_lines(s):
@@ -205,7 +241,11 @@ class Card:
             if 0 <= v < 0.34: z = amp * self.u * (1 - v / 0.34) ** 2; x += z * math.sin(v * 110); y += z * math.cos(v * 88)
         return x, y
 
-    def slam(self, cv, sp, b, at, x, y, s0=1.6, s=1.0):
+    def middle(self):
+        """What lands on the net between the two sides, and its size: VS between two pairs, and the ball when there are no pairs to name."""
+        return (self.vs, 1.0) if self.w['named'] else (self.ball, 1.9)
+
+    def slam(self, cv, sp, s, b, at, x, y, s0=1.6):
         """Words that land on their beat: large and fast, then still."""
         k = clamp((b - at) * self.B / 0.16 + 1)
         if k <= 0: return
@@ -242,7 +282,7 @@ class Card:
             if self.duo is not None: z = 1 + 0.02 * b; h, w = self.duo.shape[:2]; cv = cv2.warpAffine(self.duo, np.float32([[z, 0, W / 2 - z * w / 2 - 12 * b * u], [0, z, H / 2 - z * h / 2]]), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             else: cv = self.field(t, 0)
             i1, i2 = self._ink(self.day[0]), self._ink(self.day[1]); gap = 58 * u; y0 = 0.5 * (H - i1[3] - i2[3] - gap) + 34 * u if not tall else H * 0.32; y1, y2 = y0 + i1[3] / 2, y0 + i1[3] + gap + i2[3] / 2
-            draw(cv, self.brand, mx + self.brand.w / 2 + sx, (y0 - 34 * u) / 2 + 10 * u + sy, 1); self.slam(cv, self.day[0], b, T['day1'] - 0.0, self.left(self.day[0], mx) + sx, self.mid(self.day[0], y1) + sy); self.slam(cv, self.day[1], b, T['day2'], self.left(self.day[1], mx) + sx, self.mid(self.day[1], y2) + sy)
+            draw(cv, self.brand, mx + self.brand.w / 2 + sx, (y0 - 34 * u) / 2 + 10 * u + sy, 1); self.slam(cv, self.day[0], 1, b, T['day1'] - 0.0, self.left(self.day[0], mx) + sx, self.mid(self.day[0], y1) + sy); self.slam(cv, self.day[1], 1, b, T['day2'], self.left(self.day[1], mx) + sx, self.mid(self.day[1], y2) + sy)
             row = [(s, T[k]) for s, k in ((self.place, 'place'), (self.hour, 'hour' if self.place else 'place')) if s is not None]
             for j, (s, at) in enumerate(row):
                 k = e_out(clamp((b - at + 0.30) * self.B / 0.24)); v = (1 - k) * W * 0.7
@@ -257,20 +297,21 @@ class Card:
                 c = self.field(t, i); self.tape(c, t); at, hit = (T['a'], T['a_hit']) if i == 0 else (T['b'], T['b_hit']); L = self.pair[i]; hs = [self._ink(q)[3] for q in L]; gap = 46 * u; full = sum(hs) + gap * (len(L) - 1)
                 self.swing(c, i, b, hit, (W * (0.80 if i == 0 else 0.20)) if not tall else W * 0.5, H * (0.40 if not tall else 0.25)); y = (self.band * 0.5 - full / 2) if not tall else H * 0.675 - full / 2
                 for j, q in enumerate(L):
-                    y0 = y + hs[j] / 2 + sy; y += hs[j] + gap; X = (self.left(q, mx) if i == 0 else self.right_(q, W - mx)) if not tall else W / 2 - ((q.ink()[0] + q.ink()[2]) / 2 - q.w / 2); self.slam(c, q, b, at + j * 0.75, X + sx, self.mid(q, y0))
+                    y0 = y + hs[j] / 2 + sy; y += hs[j] + gap; X = (self.left(q, mx) if i == 0 else self.right_(q, W - mx)) if not tall else W / 2 - ((q.ink()[0] + q.ink()[2]) / 2 - q.w / 2); self.slam(c, q, 1, b, at + j * 0.75, X + sx, self.mid(q, y0))
                 return c
             X = W + far + (W * 0.5 - W - far) * e_out(x_in) if b < T['b'] - 0.45 else W * 0.5 - (W * 0.5 + far) * e_in(x_out)
             if x_in <= 0: cv = scene(0)
             elif x_out >= 1: cv = scene(1)
             else: cv = scene(0); self.side(cv, scene(1), X, lean); self.net(cv, X, t, lean, wid)
-            if x_in > 0 and x_out < 1: self.slam(cv, self.vs, b, T['vs'], X + 14 * u + sx, H * 0.46 + sy, 1.9)
+            if x_in > 0 and x_out < 1: self.slam(cv, *self.middle(), b, T['vs'], X + 14 * u + sx, H * 0.46 + sy, 1.9)
             f = max(clamp(1 - (b - T['a']) * self.B / 0.10), clamp(1 - abs(b - T['vs']) * self.B / 0.09)); cv += (WHITE - cv) * (0.85 * f)
         else:                                              # both sides, VS, GAME ON
             k = e_out(clamp((b - T['both']) * self.B / 0.30)); cv, r = self.field(t, 0), self.field(t, 1); X = W * 0.5; v = (b - T['both']) * self.B; beat = 1 + 0.03 * math.exp(-((b % 1) * self.B) * 9)
             for i, c in ((0, cv), (1, r)):
                 d = -1 if i == 0 else 1; x, y = (W * (0.5 + d * 0.255), H * 0.40) if not tall else (W * (0.5 + d * 0.23), H * 0.40); x += d * (1 - k) * W * 0.6; sp, sil = self.rk[i]; z = (0.98 if not tall else 0.86) * beat; rot = -d * -20 + d * 3 * math.sin(b * 1.6)
                 draw(c, sil, x + 17 * u + sx, y + 15 * u + sy, z, rot, 0.30); draw(c, sp, x + sx, y + sy, z, rot, 1, blur=((1 - k) * 120 * u, 0))
-            self.side(cv, r, X, lean); self.tape(cv, t); self.net(cv, X, t, lean, wid * 0.72); y = (self.band + H) / 2 + 6 * u
+            self.side(cv, r, X, lean); y = (self.band + H) / 2 + 6 * u
+            for f in ((self.net, X, t, lean, wid * 0.72), (self.tape, t)) if tall or not self.names else ((self.tape, t), (self.net, X, t, lean, wid * 0.72)): f[0](cv, *f[1:])       # the mark stands in the middle of the tape: the seam ends above it
             dim = clamp((b - T['go'] + 0.1) / 0.25)
             if self.names:
                 for i, s in enumerate(self.names):
@@ -278,7 +319,7 @@ class Card:
                     if q > 0: draw(cv, s, float(np.clip(px, s.w / 2 + 20 * u, W - s.w / 2 - 20 * u)) + sx, py + (1 - q) * 300 * u + sy, 1)
             if tall or not self.names:
                 q = e_back(clamp((b - T['both'] - 0.3) * self.B / 0.24)); s = self.brand; draw(cv, s, W / 2 + sx, y + (1 - q) * 300 * u, min(1.35, W * 0.8 / s.w)) if q > 0 else None
-            if b < T['go'] - 0.05: z = 1 + 0.8 * (1 - e_out(clamp((b - T['both']) * self.B / 0.22))); draw(cv, self.vs, X + 10 * u + sx, H * (0.42 if not tall else 0.40) + sy, 0.82 * z * beat)
+            if b < T['go'] - 0.05: z = 1 + 0.8 * (1 - e_out(clamp((b - T['both']) * self.B / 0.22))); draw(cv, self.middle()[0], X + 10 * u + sx, H * (0.42 if not tall else 0.40) + sy, 0.82 * self.middle()[1] * z * beat)
             if dim > 0: cv *= 1 - 0.36 * dim
             if b > T['go'] - 0.32:
                 k = clamp((b - T['go'] + 0.32) / 0.32); v = (b - T['go']) * self.B; z = 1 + 2.2 * (1 - e_in(k)) if k < 1 else 1 + 0.05 * math.exp(-v * 8) * math.cos(v * 36) + 0.012 * (b - T['go']); draw(cv, self.go, W / 2 + sx, H * (0.44 if not tall else 0.41) + sy, z, 0, min(1, k * 2))
@@ -311,28 +352,41 @@ def sound(words, beat, dur, models, cache=None):
     for k in ('a_hit', 'b_hit'): fx(ball, T[k], LV['hit']); fx(hit, T[k], LV['hit'] - 5)
     for k in (T['a'] - 0.8, T['vs'] - 0.9, T['b'] - 0.7): fx(air, k, LV['whoosh'], 0)
     u = FN.riser(rng, 2 * beat); put(S, u, at(T['go']) - len(u), RS.gain_to(u, LV['whoosh'] - 1)); fx(FN.sub_drop(1.6), T['vs'], LV['slam'] - 4)
-    lines = []; free = 0
-    for k, text in words['say'] if os.environ.get('VOICE', '1') == '1' else []:
+    lines = speech(S, V, [(at(k), text) for k, text in words['say']], words.get('else') or {}, models, cache)
+    x = S + V; p = np.abs(x).max(); x = x * min(1.0, 0.89 / max(p, 1e-9)); return np.stack([x, x], 1).astype(np.float32), lines, min(1.0, 0.89 / max(p, 1e-9))
+
+
+def speech(S, V, say, other, models, cache=None):
+    """The lines of an opening: say [(sample, text)] into V, and S (the effects) goes down under each. A line that the voice cannot say has its other words, without
+    the name. -> [{"text", "from", "to", "over_fx": dB over the effects}]"""
+    import round_sound as RS
+    lines = []; free = 0; n = len(V)
+
+    def put(D, x, i, g): e = min(n, i + len(x)); D[i:e] += x[:e - i] * g
+    for start, text in say if os.environ.get('VOICE', '1') == '1' else []:
         v = said(text, models, cache)
+        if v is None and other.get(text, text) != text: text = other[text]; v = said(text, models, cache)
         if v is None: continue
-        a = max(at(k), free); e = a + int(RS.audible_end(v, 30) * SR); free = e + int(0.04 * SR)
+        a = max(start, free)
+        if a >= n: continue
+        e = a + int(RS.audible_end(v, 30) * SR); free = e + int(0.04 * SR)
         if e > n: v = v[:max(0, n - a)]; w = min(len(v), int(0.03 * SR)); v = np.r_[v[:len(v) - w], v[len(v) - w:] * np.linspace(1, 0, w)]
         g = RS.gain_to(v[:max(1, min(e, n) - a)], LV['voice']); put(V, v, a, g); lines.append({'text': text, 'from': round(a / SR, 3), 'to': round(min(e, n) / SR, 3), 'over_fx': None}); w0 = slice(max(0, a - int(0.03 * SR)), min(e, n))
         env = np.ones(n); env[w0] = 10 ** (-11 / 20); k0 = int(0.06 * SR); env = np.convolve(np.pad(env, k0, 'edge'), np.ones(2 * k0 + 1) / (2 * k0 + 1), 'valid')[:n]; S *= env; lines[-1]['over_fx'] = round(RS.loudness(V[w0]) - RS.loudness(S[w0]), 1)
-    x = S + V; p = np.abs(x).max(); x = x * min(1.0, 0.89 / max(p, 1e-9)); return np.stack([x, x], 1).astype(np.float32), lines, min(1.0, 0.89 / max(p, 1e-9))
+    return lines
 
 
 def beats(beat):
     """How the 16 beats of the card fit the tempo: a slow track counts two of them as one of its beats. -> the beat that the card is drawn with.
     The card stays between 5 and 10 s, and it always ends on a beat of the track."""
-    b = beat
+    b = beat if 0.05 <= beat <= 5 else 0.48          # no tempo of a track
     while 16 * b > 9.8: b /= 2
     while 16 * b < 5.2: b *= 2
     return b
 
 
 def main():
-    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'))
+    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'), os.environ.get('NAMES') != '0')
     import soundfile as sf
     pic = cv2.imread(os.environ['PICTURE']) if os.environ.get('PICTURE') and os.path.exists(os.environ['PICTURE']) else None; c = Card(w, W, H, beat, pic); n = round(16 * beat * FPS); dur = n / FPS
     x, lines, g = sound(w, beat, dur - 0.03, f'{FN.HL}/models', os.environ.get('VOICES')); sf.write(out + '.wav', x, SR, subtype='FLOAT')      # the sound ends a little before the picture, so the file is as long as its pictures
@@ -345,7 +399,7 @@ def main():
             for fr in ex.map(lambda j: c.frame(j / FPS), range(i, min(n, i + 2 * jobs))): p.stdin.write(fr.tobytes())
     p.stdin.close()
     if p.wait(): sys.exit('fight_open.py: ffmpeg failed')
-    os.remove(out + '.wav'); json.dump({'n': n, 'beat': beat, 'named': w['named'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round((T['go'] - 0.45) * beat, 3)}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False); print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names')
+    os.remove(out + '.wav'); json.dump({'n': n, 'beat': beat, 'track_beat': float(os.environ.get('BEAT') or 0), 'named': w['named'], 'left_out': w['left_out'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round((T['go'] - 0.45) * beat, 3)}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False); print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names', *(['| no font for', len(w['left_out']), 'of the texts, or for a part of them'] if w['left_out'] else []))
 
 
 if __name__ == '__main__': main()

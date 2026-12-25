@@ -4,6 +4,7 @@
 
 <workdir>/look.json is the plan (look_plan.py). The pictures are copied. Every sound plays at the speed that it was made at. The music plays under the opening;
 its drop is on the first serve and the second drop on the serve of the final round (look_music.py). It goes down under the announcer and during a rally.
+A hit within 0.4 s of a line is 7 dB lower: right after "Game on!" the first round had its line, the boom of the cut and the thump of the title at once.
 It writes <out>-mix.json: the level of each line of the announcer over the rest, the loudness, the pieces of the track, the speed of each sound.
 """
 import json, os, subprocess, sys
@@ -14,7 +15,7 @@ import fight_open as FO, fightnight as FN, look_music as LM, look_plan as LP, ro
 SR, FPS = 48000, LP.FPS
 # LUFS before the master, and dB. The numbers of the hand-made reel 5.1 (its lib/finish.py, LV), but under a line of the opening the music goes down 14 dB, not 10:
 # "Versus!" and "Game on!" have a slam under them too, and were 5 dB over the rest
-LV = {'match': -18.5, 'music_open': -12.0, 'music_bed': -24.5, 'music_up': -15.5, 'voice_over': 7.5, 'duck_card_db': -14.0, 'duck_db': -7.0, 'whoosh': -23.0, 'title': -20.0, 'boom': -17.5, 'impact': -15.0, 'lufs': -14.0, 'tp': -1.0}
+LV = {'match': -18.5, 'music_open': -12.0, 'music_bed': -24.5, 'music_up': -15.5, 'voice_over': 7.5, 'duck_card_db': -14.0, 'duck_db': -7.0, 'whoosh': -23.0, 'title': -20.0, 'boom': -17.5, 'hit_by_voice_db': -7.0, 'impact': -15.0, 'lufs': -14.0, 'tp': -1.0}
 T_VOICE, T_HIT, T_OUT, UP, RISE, DROP_UP = 0.10, 0.30, 1.34, 1.45, 1.0, 2.5       # s after a cut: the line, the hit of the title, the title leaves; the music up at a start, before an end, after a drop
 FF = os.environ.get('FFMPEG', 'ffmpeg')
 
@@ -37,8 +38,27 @@ def places(work, L):
 
 
 def side(row):
-    """What fight_open.py wrote beside an opening, or {} (versus.py writes nothing)."""
-    f = row.get('side'); return json.load(open(f)) if f and os.path.exists(f) else {}
+    """What fight_open.py or versus.py wrote beside an opening, or {}: an opening without it, or with one that cannot be read, still plays."""
+    f = row.get('side')
+    try: d = json.load(open(f)) if f else {}
+    except (OSError, ValueError): d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def near(t, spans, reach=0.4):
+    """Is a line of the announcer heard within `reach` seconds of t? spans: [(from, to)]. Pure."""
+    return any(a - reach <= t <= b + reach for a, b in spans)
+
+
+def track_grid(L, track):
+    """The grid that the cuts were laid on. Another track would put every cut off the beat, so that is an error with a clear text; a plan without a grid gets the
+    grid of the track, and a track that cannot be measured plays from its start (look_music.lay)."""
+    G = L.get('grid'); name = os.path.basename(track)
+    if G and G.get('file'):
+        if os.path.basename(G['file']) != name: raise SystemExit(f"look_mix.py: the cuts of this reel are on the beat of {os.path.basename(G['file'])}, not of {name}: make the plan again for that track")
+        return G
+    try: return LM.grid(track, float(os.environ.get('BPM') or 120), float(os.environ.get('DROP') or 0))
+    except (ValueError, IndexError, subprocess.SubprocessError) as e: print('LOOK_MIX no grid of the track:', type(e).__name__, str(e)[:200]); return {'file': name, 'seconds': len(LM.decode(track, 8000, 1)) / 8000}
 
 
 def master(pre, out_wav, tmp):
@@ -57,7 +77,11 @@ def mix(reel, work, track, out):
     tmp = out + '.tmp'; os.makedirs(tmp, exist_ok=True); L = json.load(open(f'{work}/look.json')); P = places(work, L); dur = P[-1][3]; N = int(round(dur * SR)); at = lambda t: int(round(t * SR)); models = f'{FN.HL}/models'; voices = os.environ.get('VOICES') or f'{tmp}/voices'
     film = LM.decode(reel, SR, 2).copy(); film = np.pad(film[:N], ((0, max(0, N - len(film))), (0, 0))); fx = np.zeros((N, 2), np.float32); rng = np.random.default_rng(3); src = []; edge = at(0.006); r = np.linspace(0, 1, edge)[:, None]
     def put(x, t, lv): x = np.asarray(x); x = x * RS.gain_to(x[:int(0.5 * SR)], lv); i = at(t); o = max(0, -i); i = max(0, i); j = min(N, i + len(x) - o); fx[i:j] += x[o:o + j - i, None].astype(np.float32) if j > i else 0
-    swoosh, down, boom, th = FN.whoosh(rng, 0.45), FN.whoosh(rng, 0.40, up=False), FN.impact(rng, 1.6, 1.0, 0.25, 0.6), RS.thump(); env = np.zeros(N); lines = []; clips = [q for q in P if q[0]['kind'] == 'clip']; serves = [a + q['serve'] - q['from'] / FPS for q, _, a, _ in clips if q.get('serve') is not None]
+    swoosh, down, boom, th = FN.whoosh(rng, 0.45), FN.whoosh(rng, 0.40, up=False), FN.impact(rng, 1.6, 1.0, 0.25, 0.6), RS.thump(); env = np.zeros(N); clips = [q for q in P if q[0]['kind'] == 'clip']; serves = [a + q['serve'] - q['from'] / FPS for q, _, a, _ in clips if q.get('serve') is not None]
+    OL = [dict(q, **{'from': q['from'] + t0, 'to': q['to'] + t0}) for row, _, t0, _ in P for q in side(row).get('lines', [])]      # the lines of each opening
+    lines = [(t0 + T_VOICE, d['look']['say']) for row, d, t0, _ in P if row['kind'] == 'clip' and d['look'].get('say')]
+    said = [(t, v, s) for t, s in lines for v in [FO.said(s, models, voices)] if v is not None] if os.environ.get('VOICE', '1') == '1' else []
+    talk = [(t, t + RS.audible_end(v, 30)) for t, v, _ in said] + [(q['from'], q['to']) for q in OL]; hit = lambda x, t, lv: put(x, t, lv + (LV['hit_by_voice_db'] if near(t, talk) else 0))
     ups, bed = 10 ** (LV['music_up'] / 20), 10 ** (LV['music_bed'] / 20)
     for i, (row, d, t0, t1) in enumerate(P):
         a, b, k = at(t0), min(N, at(t1)), row['kind']; first = clips and row is clips[0][0]; last = len(clips) > 1 and row is clips[-1][0]
@@ -67,21 +91,23 @@ def mix(reel, work, track, out):
             x = film[a:b]; lv = RS.loudness(x) if len(x) else -99; g = float(np.clip(10 ** ((LV['match'] - lv) / 20), 0.25, 5.0)); x *= g; x[:edge] *= r[:len(x)]; x[-edge:] *= r[::-1][-len(x):]; src.append({'source': f"{row['name']}: the sound of the match", 'speed': 1.0, 'gain_db': round(20 * np.log10(g), 1)})
             s = t0 + row['serve'] - row['from'] / FPS if row.get('serve') is not None else t0
             env[a:b] = bed; env[a:min(b, at(s + DROP_UP if first or last else t0 + UP))] = ups; env[max(a, b - at(RISE)):b] = ups * 0.75
-            say = d['look'].get('say')
-            if say: lines.append((t0 + T_VOICE, say)); put(th, t0 + T_HIT, LV['title']); put(down, t0 + T_OUT, LV['whoosh'] - 5)
-            if first or last: put(boom, t0 - 0.005, LV['boom'])
+            if d['look'].get('say'): hit(th, t0 + T_HIT, LV['title']); put(down, t0 + T_OUT, LV['whoosh'] - 5)
+            if first or last: hit(boom, t0 - 0.005, LV['boom'])
         elif k == 'replay': env[a:b] = ups; film[a:b] = 0; put(boom, (t0 + t1) / 2, LV['impact'])            # no slow sound of the match: the music and one hit
         else: env[a:b] = ups; src.append({'source': f"{row['name']}: a card", 'speed': 1.0})
         if d['look'].get('wipe_in'): put(swoosh, t0 - 0.36, LV['whoosh'])
-    music = np.zeros((N, 2), np.float32); plan = []; G = None; duck = np.ones(N); OL = [dict(q, **{'from': q['from'] + t0, 'to': q['to'] + t0}) for row, _, t0, _ in P for q in side(row).get('lines', [])]      # the lines of each opening
-    said = [(t, v, s) for t, s in lines for v in [FO.said(s, models, voices)] if v is not None] if os.environ.get('VOICE', '1') == '1' else []
+    music = np.zeros((N, 2), np.float32); plan = []; G = None; duck = np.ones(N); how = 'no music'
     spans = [(t, t + RS.audible_end(v, 30), LV['duck_db']) for t, v, _ in said] + [(q['from'], q['to'], LV['duck_card_db']) for q in OL]
     for a, b, g in spans: duck[max(0, at(a - 0.05)):at(b)] = 10 ** (g / 20)
     from scipy.signal import fftconvolve
     k = int(0.16 * SR); w = np.hanning(k); w /= w.sum(); smooth = lambda v: fftconvolve(np.pad(v, (k // 2, k - k // 2 - 1), 'edge'), w, 'valid')
     if track != '-':
-        G = L['grid'] if L.get('grid') and L['grid']['file'] == os.path.basename(track) else LM.grid(track, float(os.environ.get('BPM') or 120), float(os.environ.get('DROP') or 0))
-        s0 = serves[0] if serves else (clips[0][2] if clips else 0.0); plan = LM.pieces(G, s0, serves[-1] if len(serves) > 1 else None, dur); M = LM.render(track, plan, dur); q = plan[0]; ref = RS.loudness(M[at(s0):at(min(dur, s0 + 20))]); fo = min(N, at(1.3)); fade = np.ones(N); fade[N - fo:] = np.cos(np.linspace(0, np.pi / 2, fo)) ** 1.5; fi = at(0.02); fade[:fi] = np.linspace(0, 1, fi)
+        G = track_grid(L, track); s0 = serves[0] if serves else (clips[0][2] if clips else 0.0); plan, how = LM.lay(G, s0, serves[-1] if len(serves) > 1 else None, dur)
+    if plan:
+        M = LM.render(track, plan, dur); ref = RS.loudness(M[at(s0):at(min(dur, s0 + 20))])
+        if not ref > -60: plan, how = [], 'no music: the track is silent'
+    if plan:
+        fo = min(N, at(1.3)); fade = np.ones(N); fade[N - fo:] = np.cos(np.linspace(0, np.pi / 2, fo)) ** 1.5; fi = at(0.02); fade[:fi] = np.linspace(0, 1, fi)
         music = (M * (10 ** (-ref / 20) * smooth(env) * smooth(duck) * fade)[:, None]).astype(np.float32); src.append({'source': f"{os.path.basename(track)}: the track", 'speed': 1.0})
     voice = np.zeros((N, 2), np.float32); under = film + music + fx; VL = []
     for q in OL:       # the announcer of the opening is in its own sound: the level of the line from the whole, and the rest with the music
@@ -93,9 +119,9 @@ def mix(reel, work, track, out):
     pre, wav = f'{tmp}/pre.wav', f'{tmp}/mix.wav'; sf.write(pre, film + music + fx + voice, SR, subtype='FLOAT'); rep = master(pre, wav, tmp)
     subprocess.run([FF, '-v', 'error', '-nostdin', '-y', '-i', reel, '-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-t', f'{dur:.4f}', '-movflags', '+faststart', out], check=True)
     for f in (pre, wav, f'{tmp}/m.m4a'): os.remove(f) if os.path.exists(f) else None
-    J = {'lufs': rep[-1]['lufs'], 'true_peak': rep[-1]['true_peak'], 'master': rep, 'lines_wanted': len(lines) if os.environ.get('VOICE', '1') == '1' else 0, 'lines_said': len(said), 'voice': sorted(VL, key=lambda q: q['from_s']), 'serves': [round(s, 3) for s in serves], 'music': plan, 'grid': G, 'sound_sources': src, 'seconds': round(dur, 3)}
+    J = {'lufs': rep[-1]['lufs'], 'true_peak': rep[-1]['true_peak'], 'master': rep, 'lines_wanted': len(lines) if os.environ.get('VOICE', '1') == '1' else 0, 'lines_said': len(said), 'voice': sorted(VL, key=lambda q: q['from_s']), 'serves': [round(s, 3) for s in serves], 'music': plan, 'music_how': how, 'grid': G, 'sound_sources': src, 'seconds': round(dur, 3)}
     with open(out[:-4] + '-mix.json', 'w') as f: json.dump(J, f, indent=1, default=float)
-    print('LOOK_MIX', {k: J[k] for k in ('lufs', 'true_peak', 'seconds')}); [print(q) for q in J['voice']]; return J
+    print('LOOK_MIX', {k: J[k] for k in ('lufs', 'true_peak', 'seconds', 'music_how')}); [print(q) for q in J['voice']]; return J
 
 
 if __name__ == '__main__': mix(*sys.argv[1:5])

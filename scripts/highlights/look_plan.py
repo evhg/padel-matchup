@@ -1,7 +1,7 @@
 """The plan of the look of an automatic reel: which rally closes it, the round titles, and each cut on a beat of the music. Numbers in, numbers
 out: no picture and no sound is read here, so every rule of the look has a test (test_look_plan.py).
 
-    order(points, sure)          the longest sure rally goes last and is the FINAL ROUND; the rest stay in the order of the film
+    order(points, sure, may)     the longest sure rally goes last and is the FINAL ROUND, when `may` agrees; the rest stay in the order of the film
     lay(segs, look, first_n)     t0 and t1 of each clip, so that its serve and both of its cuts are on a beat; the titles; the wipes
     faults(segs, plan)           what is wrong with a plan: a cut inside a rally, a title on the wrong clip, a cut off the beat
 
@@ -29,14 +29,16 @@ def seconds(c):
     return float(c.get('dead_t') or c['last_t'] + 1.0) - float(c['serve_t'])
 
 
-def order(points, sure):
+def order(points, sure, may=None):
     """-> the points in the order of the reel, each with "round": {"n", "of", "final"}. sure: {id of the point: 0..1}, from the point finder. An item with a
     "file" (the opening of a second match) divides the reel: each match has its own rounds and its own final round. With no sure rally the
-    order stays, and the last clip is the final round all the same. Pure: the points are copies."""
+    order stays, and the last clip is the final round all the same. may(the best rally, the clip that would be before it) -> bool is asked before a rally
+    is moved (look_place.py: does the light jump?); None: always. Pure: the points are copies."""
     out, group = [], []
 
     def close():
         best = max((c for c in group if (sure.get(str(c.get('id'))) or 0) >= SURE), key=seconds, default=None)
+        if best is not None and best is not group[-1] and may is not None and not may(best, group[-1]): best = None
         rows = [c for c in group if c is not best] + ([best] if best is not None else [])
         out.extend(dict(c, round={'n': i + 1, 'of': len(rows), 'final': len(rows) > 1 and i == len(rows) - 1}) for i, c in enumerate(rows)); group.clear()
     for c in points:
@@ -89,7 +91,8 @@ def lay(segs, look, first_n=None):
                     n = round((s0 + i * beat) * FPS) - at; t = t0 + time(n)
                     if dead + least <= t <= end and n > 0: can.append((abs(t - t1), n))
                 if can: break
-            n = min(can)[1] if can else max(1, math.floor((min(t1, max(end, dead)) - t0) * FPS + 1e-6))
+            # no beat in the spare seconds: its own end, and never before the ball is dead (up to the next whole picture: down was 6 ms too early)
+            n = min(can)[1] if can else max(1, math.ceil((max(dead, min(t1, end)) - t0) * FPS - 1e-6))
             d['t0'], d['t1'] = round(t0, 4), round(t0 + time(n), 4); L['n'] = n; row.update(now=[d['t0'], d['t1']], dead=round(cut(dead), 3), film={'serve': d.get('serve_t'), 'dead': dead, 'until': round(end, 3)})
             if serve is not None: row['serve'] = round(cut(serve), 4)
             r = d.get('round')
@@ -127,7 +130,7 @@ def faults(parts):
     for p in clips:
         a, b = p['now']; s, dead = p['film']['serve'], p['film']['dead']
         if p.get('serve') is not None and not a + LEAD_MIN - 0.01 <= s: out.append(('cut_into_the_serve', f"{p['name']} starts at {a}, its serve is at {s}"))
-        if b < dead + min(TAIL_MIN, TAIL_MIN if p['film']['until'] >= dead + TAIL_MIN else TAIL_LESS[-1], max(0.0, p['was'][1] - dead)) - 2.5 / FPS: out.append(('cut_into_the_rally', f"{p['name']} ends at {b}, its ball is dead at {dead}"))
+        if b < dead - 1e-3 or b < dead + min(TAIL_MIN, TAIL_MIN if p['film']['until'] >= dead + TAIL_MIN else TAIL_LESS[-1], max(0.0, p['was'][1] - dead)) - 2.5 / FPS: out.append(('cut_into_the_rally', f"{p['name']} ends at {b}, its ball is dead at {dead}"))
         if p.get('on_beat') is False: out.append(('cut_off_the_beat', f"the end of {p['name']} is {p['off_beat_s']} s from a beat"))
     if parts and parts[0].get('on_beat') is False: out.append(('cut_off_the_beat', f"the end of the opening is {parts[0]['off_beat_s']} s from a beat"))
     for p in parts + [{'kind': 'file'}]:

@@ -3,16 +3,16 @@
     ins, filters, last = overlays(look, W, H, K, folder, first, last)
 
 look: the "look" of the part (look_plan.lay): "n" its pictures, "title" {"head", "sub", "final"}, "wipe_in" and "wipe_out" ("round" or "final").
-The title (round_title.py) lies over the moving film from the first picture of the clip. A wipe is one still picture, wider than the reel, that moves from
+The title (round_title.py) lies over the moving film from the first picture of the clip, where look_place.py found room. A wipe is one still picture, wider than the reel, that moves from
 left to right: its first half over the last pictures of one part, its second half over the first pictures of the next one. On the cut it covers everything.
 """
 import os, sys
 import numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx, look_plan                                   # noqa: E402
+import gfx, look_place, look_plan                       # noqa: E402
 
 HALF = int(round(look_plan.WIPE / 2 * look_plan.FPS))      # pictures of a wipe on each side of its cut
-TITLE_Y = {False: 100, True: 150}                          # design px from the top: under the corner (scorebox.py), over the court
+TITLE_Y = look_place.WANTED                                # a title without a place of its own (look_place.py gives each clip one)
 
 
 def wipe_size(OW, OH): lean = 160; return int(OW * 1.36) + lean, OH, lean
@@ -45,8 +45,8 @@ def overlays(look, OW, OH, K, folder, first, last):
     t = look.get('title')
     if t:
         import round_title as RT
-        d = os.path.join(folder, 'title'); m = RT.write_pngs(t['head'], t.get('sub') or None, d, final=t['final']); ins += ['-framerate', '30000/1001', '-start_number', '0', '-i', f'{d}/%03d.png']
-        g.append(f"[{last}][{k}:v]overlay={int((OW - RT.BAND_W) / 2 * K)}:{int(TITLE_Y[OH > OW] * K)}:eof_action=pass:enable='lt(n,{m})'[lt]"); last = 'lt'; k += 1
+        d = os.path.join(folder, 'title'); m = RT.write_pngs(t['head'], t.get('sub') or None, d, final=t['final'], z=t.get('z', 1.0), dx=t.get('dx', 0), room=OW); ins += ['-framerate', '30000/1001', '-start_number', '0', '-i', f'{d}/%03d.png']
+        g.append(f"[{last}][{k}:v]overlay={int((OW - RT.BAND_W) / 2 * K)}:{int(t.get('y', TITLE_Y[OH > OW]) * K)}:eof_action=pass:enable='lt(n,{m})'[lt]"); last = 'lt'; k += 1
     w, _, _ = wipe_size(OW, OH)
     for part in ('in', 'out'):
         c = look.get('wipe_' + part)

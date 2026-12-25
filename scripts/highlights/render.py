@@ -174,10 +174,11 @@ FINAL = os.environ.get('FINAL') or None
 FINAL_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
               '-color_range', 'tv', '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709']      # the names of the colours also in the stream, as local_finish.py: ffmpeg 9 leaves two of them out
 LOOK = seg.get('look') or None        # the round title, the wipes and the count of pictures of this part (look_plan.py)
-def look_layers(folder, first, last):
+def look_layers(folder, first, last, k=None):
+    """k: the size of the picture that they go on, when it is not the size of the drawing."""
     if not LOOK: return [], [], last
     import look_draw
-    return look_draw.overlays(LOOK, OW, OH, K, folder, first, last)
+    return look_draw.overlays(LOOK, OW, OH, k or K, folder, first, last)
 def own_length(audio):
     """The output words of the sound of a part with a look: it ends just before the picture, so that the file is as long as its pictures and the next part starts on its beat."""
     if not (LOOK and LOOK.get('n')): return audio, ['-shortest']
@@ -188,12 +189,12 @@ def own_length(audio):
 def final_args(first, folder):
     """-> (more inputs, the filter graph, the output arguments) of a FINAL part. first: the number of the first of these inputs."""
     import scorebox
-    ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', px(OW), px(OH), K, folder, first, 'p')
+    k = probe(seg['path_tall'] if TALL else seg['path'])[0] / OW if LOOK and seg['kind'] == 'file' else K      # an opening keeps the size that it was drawn at: 1080p made larger and small again is soft
+    ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', int(round(OW * k)), int(round(OH * k)), k, folder, first, 'p')
     # The colours in the old order: first the plain yuv of a drawn part, which carries no name of its colours, then the
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
-    more, h, last = look_layers(folder, first + ins.count('-i'), last)
-    size = f'{px(OW)}:{px(OH)}:' if LOOK and seg['kind'] == 'file' else ''       # the opening is drawn at the size of the reel, and a wipe at the size of the drawing
-    g = [f'[0:v]scale={size}flags=bicubic,format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f'[{last}]scale={OW}:{OH}:flags=lanczos[out]']; ins = [*ins, *more]
+    more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = '' if k == 1 else f'scale={OW}:{OH}:flags=lanczos'
+    g = [f'[0:v]scale=flags=bicubic,format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
     """ffmpeg that takes raw BGR frames (feed) and the given audio input, and writes the mp4. speed: how fast that sound is played."""

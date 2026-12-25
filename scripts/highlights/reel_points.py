@@ -107,7 +107,7 @@ def seen_from(trf, who, a, b):
 # The look of the automatic reel (modal/fastreel.py, look_of): a look.json beside the points file says the beat of the music. Then look_plan.py puts
 # each cut on a beat and gives the parts their round titles and wipes. Without that file nothing changes.
 LOOKF = os.path.join(os.path.dirname(os.path.abspath(pointsf)), 'look.json')
-LOOK = json.load(open(LOOKF)) if os.path.exists(LOOKF) else None
+LOOK = json.load(open(LOOKF)) if os.path.exists(LOOKF) and os.environ.get('LOOK') != '0' else None        # LOOK=0: a caller that does not make the sound of the look (local_finish.py)
 BADGE_LEFT = True      # the top right corner is the score box's and, on the tall reel, the mark's and the clock's (scorebox.py)
 
 vs = os.environ.get('VERSUS')
@@ -158,6 +158,7 @@ SERVING_BY_CLIP = _serving_team_map()
 
 for i, c in enumerate(P['points']):
     if c.get('file'):
+        if not all(os.path.exists(x) for x in (c['file'], c.get('file_tall') or c['file'])): print('no opening for this match:', os.path.basename(c['file'])); continue
         add({'kind': 'file', 'path': c['file'], 'path_tall': c.get('file_tall') or c['file']}, f'part{i}'); continue
     mt, TEAMS_ = match_of(c); team = [mt['team'].get(str(k)) for k in range(4)]
     if not c.get('match_sure', True): TEAMS_, team = None, [None] * 4      # who.py was not sure which match this is: no pairs and no score under it
@@ -254,11 +255,12 @@ if P.get('card') or P.get('outro'):
             break
 
 if LOOK:
-    import look_plan, share
+    import look_place, look_plan, share
     plan = [(os.path.basename(p)[3:-5], json.loads(TEXT[p])) for p in segs]
     for _, d in plan:
         if d['kind'] == 'file': d['n'] = share.frames(d['path_tall'] if TALL else d['path'])
-    laid = look_plan.lay(plan, LOOK); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
+    laid = look_plan.lay(plan, LOOK); courtf = f'{os.path.dirname(LOOKF)}/court.json'
+    look_place.titles(plan, json.load(open(courtf)) if os.path.exists(courtf) else None, TALL, os.path.exists(f'{os.path.dirname(LOOKF)}/score-sets.json')); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
     for row, (_, d) in zip(laid['parts'], plan):
         if d['kind'] == 'file': row['side'] = os.path.splitext(d['path_tall'] if TALL else d['path'])[0] + '.json'      # what fight_open.py wrote beside its film
     json.dump(dict(laid, grid=LOOK.get('grid')), open(f'{work}/look.json', 'w'), indent=1)

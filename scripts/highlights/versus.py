@@ -5,6 +5,8 @@ usage: versus.py <match.json> <faces.json> <frames_dir> <out.mp4> [still seconds
 An original design in Kicksmash colours: team A slides in from the left on lime, "VS" hits the middle, team B slides in
 from the right on blue, the score sets, "GAME ON". Every sound is made here from numbers (no samples): whooshes, thumps,
 a boom, a short chord. The announcer's lines are spoken by an offline voice when one is installed (VOICE=0 turns it off).
+With a look (BEAT, the beat of the track: modal/fastreel.py) every hit is on a beat, the opening is 16 beats long, it makes no pulse and no chord of its own (the
+track is the only music), and it writes <out>.json as fight_open.py does: the lines and where they are, so that the mix goes down under them.
 With times after the output name, it writes those frames as <out>.jpg and no video (to look before rendering).
 Environment: TALL=1 (the vertical reel). SCALE (K: the output is K times as large; 2 gives 3840x2160). KF4K (a folder of
 4K frames with the names of the sampled frames: a portrait whose frame is there is cut from it, so at SCALE=2 a face has
@@ -15,23 +17,26 @@ came from. <faces.json> of portrait.py: the first entry of each player is the po
 import sys, os, json, subprocess, tempfile, numpy as np, cv2
 from PIL import Image, ImageFilter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx
+import gfx, script_fonts as SF
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 matchf, facesf, frames, out = sys.argv[1:5]; stills = [float(x) for x in sys.argv[5:]]
 import teams; MT = teams.whole(json.load(open(matchf))); FACES = json.load(open(facesf))
 TALL = os.environ.get('TALL') == '1'
 W, H = (1080, 1920) if TALL else (1920, 1080)
 FPS = 30000 / 1001; DUR = 6.5
+LOOKED = bool(os.environ.get('BEAT'))         # the opening of a reel with the look: on the beat of its track
 LIME, INK, BLUE, WHITE = gfx.LIME, gfx.INK, (60, 110, 255), (255, 255, 255)
 # "roster": who.py was not sure of every name. The title and the plates are the text of the match, so they stay. A player
 # has a face here only when the name is sure: a face always has its own plate under it, and no plate is left over for it.
 ROSTER = MT.get('roster') or MT; NAMED = {k: 'roster' not in MT or bool(MT['names'][str(k)]) for k in range(4)}
-names = [ROSTER['names'][str(i)] for i in range(4)]; team = [ROSTER['team'].get(str(i)) for i in range(4)]
+HOUSE = f'{gfx.S}/fonts/BarlowCondensed-ExtraBoldItalic.ttf'
+def drawn(s): return SF.drawable(s, HOUSE) if s and os.path.exists(HOUSE) else s          # a name without the signs that no font here has
+names = [drawn(ROSTER['names'][str(i)]) for i in range(4)]; team = [ROSTER['team'].get(str(i)) for i in range(4)]
 A = sorted([k for k in range(4) if team[k] == 0], key=lambda k: names[k]); B = sorted([k for k in range(4) if team[k] == 1], key=lambda k: names[k])
 MT = teams.fill(dict(MT, **{q: ROSTER[q] for q in ('names', 'team')}))
 title_a = ('Team ' + MT['team_a']) if MT.get('team_a') else MT['pair_a']; title_b = ('Team ' + MT['team_b']) if MT.get('team_b') else MT['pair_b']
 # "title_a" and "title_b" in match.json: the whole title of a team as the players say it ("The girls"), with no "Team"
-title_a, title_b = MT.get('title_a') or title_a, MT.get('title_b') or title_b
+title_a, title_b = drawn(MT.get('title_a') or title_a), drawn(MT.get('title_b') or title_b)
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the vertical
 # reel: 1080x1920). SCALE=K makes the output K times as large. Only this block knows K: px() (a design number -> pixels
 # of the output), dw() and dh() (the design size of a picture that is drawn K times as large), sheet() and ital() (a
@@ -42,7 +47,10 @@ def px(v): return int(round(v * K))
 def dw(im): return im.width / K
 def dh(im): return im.height / K
 def sheet(size, mode='RGBA', colour=(0, 0, 0, 0)): return gfx._sheet(mode, size, colour)
-def ital(size): return gfx.font(size, 'ExtraBoldItalic')
+def ital(size, text=None):
+    """The house font, or for a name that it has no letters for (Thai, Cyrillic) the first font that has them all."""
+    if text is None or not os.path.exists(HOUSE) or SF.has_glyphs(HOUSE, text): return gfx.font(size, 'ExtraBoldItalic')
+    p, i = SF.pick(text, HOUSE); return SF.ScaledFont(p, i, size, K)
 
 # ---- the portraits: the best face of each player, cut out of its background ----
 KF4K = os.environ.get('KF4K')
@@ -131,17 +139,17 @@ def put(canvas, img, x, y):
 def tint(img, colour):
     a = img.split()[3]; s = Image.new('RGBA', img.size, colour + (255,)); s.putalpha(a); return s
 def plate(text, bg, fg, size, pad=26, skew=16):
-    f = ital(size); tw = int(f.getlength(text)); h = int(size * 1.18)
+    f = ital(size, text); text = SF.ltr(text); tw = int(f.getlength(text)); h = int(size * 1.18)
     im, d = sheet((tw + 2 * pad + skew, h))
     d.polygon([(skew, 0), (tw + 2 * pad + skew, 0), (tw + 2 * pad, h), (0, h)], fill=bg + (255,))
     d.text((pad + skew // 2, -int(size * 0.06)), text, font=f, fill=fg + (255,)); return im
 def words(text, size, fill, shadow=None, off=8):
-    f = ital(size); tw = int(f.getlength(text)); h = int(size * 1.2)
+    f = ital(size, text); text = SF.ltr(text); tw = int(f.getlength(text)); h = int(size * 1.2)
     im, d = sheet((tw + 40, h + 20))
     if shadow: d.text((10 + off, off), text, font=f, fill=shadow + (255,))
     d.text((10, 0), text, font=f, fill=fill + (255,)); return im
 def fit_words(text, size, maxw, fill, shadow=None):
-    while size > 44 and ital(size).getlength(text) > maxw: size -= 6
+    while size > 44 and ital(size, text).getlength(text) > maxw: size -= 6
     return words(text, size, fill, shadow, off=max(4, size // 14))
 def e_out(x): x = min(1.0, max(0.0, x)); return 1 - (1 - x) ** 3
 def e_back(x):
@@ -173,16 +181,20 @@ T_A = fit_words(title_a.upper(), 104, MAXW, WHITE, INK); T_B = fit_words(title_b
 _score_text = 'MATCH HIGHLIGHTS' if os.environ.get('NO_SCORE_SPOILER') == '1' else MT['score'].replace('   ', '  ·  ')
 _sc_size = 84 if not TALL else (54 if len(_score_text) > 10 else 66)
 SC = plate(_score_text, INK, LIME, _sc_size, pad=42, skew=24) if _score_text.strip() else None      # no score yet: no empty plate, and no sound for it
-META = words('  ·  '.join(x for x in (MT.get('venue'), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
+META = words('  ·  '.join(x for x in (drawn(MT.get('venue')), MT['date']) if x).upper(), 34, (200, 205, 212))      # a match can have no venue
 NAME = {k: plate(names[k].upper(), LIME if team[k] == 0 else BLUE, INK if team[k] == 0 else WHITE, 62) for k in range(4)}
 # A match where nobody said who is who has the team's name for each player: the title says it once, so no plate under the portrait.
 PLATE = {k: names[k].strip().lower() not in ('', str(MT.get('team_a', '')).lower(), str(MT.get('team_b', '')).lower()) for k in range(4)}
 
 # when things happen (seconds)
 T_IN = {A[0]: 0.30, A[1]: 0.52, B[0]: 2.70, B[1]: 2.92}; T_VS = 2.0; T_SCORE = 4.35; T_GO = 5.05
+if LOOKED:                              # the same order on the beats of the track: a name plate lands 0.22 s after its player comes in
+    import fight_open as FO
+    B_ = FO.beats(float(os.environ['BEAT'])); DUR = round(16 * B_ * FPS) / FPS; T_IN = {A[0]: B_ - 0.22, A[1]: 2 * B_ - 0.22, B[0]: 7 * B_ - 0.22, B[1]: 8 * B_ - 0.22}; T_VS, T_SCORE, T_GO = 5 * B_, 12 * B_, 14 * B_
+T_PA, T_PB = T_IN[A[0]] - 0.15, T_IN[B[0]] - 0.15          # the field of each team
 def frame(t):
     c = sheet((W, H), colour=INK + (255,))[0]
-    ka = e_out((t - 0.15) / 0.35); kb = e_out((t - 2.55) / 0.35)
+    ka = e_out((t - T_PA) / 0.35); kb = e_out((t - T_PB) / 0.35)
     shake = (0, 0)
     for t0, amp in ((T_VS, 16), (T_GO, 10)):
         if 0 <= t - t0 < 0.32: shake = (int(amp * np.sin((t - t0) * 95) * (1 - (t - t0) / 0.32)), int(amp * np.cos((t - t0) * 80) * (1 - (t - t0) / 0.32)))
@@ -201,7 +213,7 @@ def frame(t):
         if t >= T_IN[k] + 0.22 and PLATE[k]:
             pl = NAME[k]; s = 1.6 - 0.6 * n; q = pl.resize((int(pl.width * s), int(pl.height * s)), Image.BILINEAR) if s != 1 else pl
             put(c, q, SLOT[k][0] - dw(q) / 2 + shake[0], SLOT[k][1] - 8 - (dh(q) - dh(pl)) / 2 + shake[1])
-    for (x, y, al), img, t0 in ((TITLE_A, T_A, 0.75), (TITLE_B, T_B, 3.15)):
+    for (x, y, al), img, t0 in ((TITLE_A, T_A, T_IN[A[0]] + 0.45), (TITLE_B, T_B, T_IN[B[0]] + 0.45)):
         k = e_out((t - t0) / 0.3)
         if k > 0:
             im2 = img.copy(); im2.putalpha(im2.split()[3].point(lambda v: int(v * k)))
@@ -227,7 +239,7 @@ if stills:
     cv2.imwrite(out, (np.hstack if TALL else np.vstack)([cv2.resize(frame(t), (px(W) // 2, px(H) // 2)) for t in stills]), [cv2.IMWRITE_JPEG_QUALITY, 88]); sys.exit(0)
 
 # ---- the sound, made from numbers ----
-SR = 48000; N = int(DUR * SR); rng = np.random.default_rng(5); mix = np.zeros(N)
+SR = 48000; N = int((DUR - 0.03 * LOOKED) * SR); rng = np.random.default_rng(5); mix = np.zeros(N)
 from scipy.signal import butter, lfilter
 def band(x, lo, hi):
     b, a = butter(2, [lo / (SR / 2), min(0.99, hi / (SR / 2))], btype='band'); return lfilter(b, a, x)
@@ -257,24 +269,26 @@ def chord(d=0.9, notes=(110.0, 164.81, 220.0, 329.63)):
     return np.tanh(s * 0.35) * np.exp(-tt * 3.5) * 0.7
 def kick():
     n = int(0.22 * SR); tt = np.arange(n) / SR; f = 45 + 90 * np.exp(-tt * 35); return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-tt * 16)
-add(whoosh(), 0.12, 0.8); add(whoosh(), 2.52, 0.8)
+add(whoosh(), max(0.0, T_IN[A[0]] - 0.18), 0.8); add(whoosh(), T_IN[B[0]] - 0.18, 0.8)
 for k in A + B: add(thump(), T_IN[k] + 0.22, 0.9)
 add(riser(), T_VS - 0.45, 0.8); add(boom(), T_VS, 1.0)
 if SC: add(whoosh(0.3), T_SCORE - 0.05, 0.5); add(thump(0.25, 220, 90), T_SCORE + 0.28, 0.5)
-add(boom(0.9), T_GO, 0.7); add(chord(), T_GO, 0.6)
-for b in np.arange(0.30, T_GO - 0.1, 60 / 140):                      # a quiet pulse under it all, 140 beats a minute
-    if abs(b - T_VS) > 0.25: add(kick(), b, 0.28)
+add(boom(0.9), T_GO, 0.7)
+if not LOOKED:                          # the only music of the opening; a reel with the look has its track
+    add(chord(), T_GO, 0.6)
+    for b in np.arange(0.30, T_GO - 0.1, 60 / 140):                  # a quiet pulse under it all, 140 beats a minute
+        if abs(b - T_VS) > 0.25: add(kick(), b, 0.28)
 # the announcer
-lines = [(0.72, f"{' and '.join(names[k] for k in A) if not MT.get('team_a') else 'Team ' + MT['team_a']}!"), (T_VS - 0.02, 'Versus!'),
-         (3.12, f"{' and '.join(names[k] for k in B) if not MT.get('team_b') else 'Team ' + MT['team_b']}!"), (T_GO - 0.02, 'Game on!')]
-if MT.get('title_a'): lines[0] = (0.72, MT['title_a'].replace('&', 'and') + '!')
-if MT.get('title_b'): lines[2] = (3.12, MT['title_b'].replace('&', 'and') + '!')
+T_LA, T_LB = T_IN[A[0]] + 0.42, T_IN[B[0]] + 0.42
+lines = [(T_LA, f"{' and '.join(names[k] for k in A) if not MT.get('team_a') else 'Team ' + MT['team_a']}!"), (T_VS - 0.02, 'Versus!'),
+         (T_LB, f"{' and '.join(names[k] for k in B) if not MT.get('team_b') else 'Team ' + MT['team_b']}!"), (T_GO - 0.02, 'Game on!')]
+if MT.get('title_a'): lines[0] = (T_LA, MT['title_a'].replace('&', 'and') + '!')
+if MT.get('title_b'): lines[2] = (T_LB, MT['title_b'].replace('&', 'and') + '!')
 # ANNOUNCER=fight (the owner, 5 December 2026: a fight-night announcement, not a copy of any real person's voice): a
 # deeper voice, slower and lower, a bigger hall, and the fight call at the end
 FIGHT = os.environ.get('ANNOUNCER') == 'fight'
 if FIGHT: lines[3] = (T_GO - 0.02, "Let's get it on!")
-# The voice. First choice: Kokoro (Apache 2.0, commercial use permitted), voice VOICE_NAME. Second: the piper test voice
-# (its data is for non-commercial use). Neither there, or VOICE=0: the opening has no speech.
+# The voice: Kokoro (Apache 2.0, commercial use permitted), voice VOICE_NAME, at its own speed. It is not there, or VOICE=0: the opening has no speech.
 def speak_kokoro(text, td):
     from kokoro_onnx import Kokoro
     import soundfile as sf
@@ -286,9 +300,6 @@ def speak_kokoro(text, td):
     # like a recording played too slowly (the owner, 6 December 2026: "a voice that was played at 0.3x speed").
     a, sr = _kok.create(text, voice=name, speed=1.04, lang='en-us'); sf.write(f'{td}/a.wav', a, sr)
     return sr      # never played slower than it was made (the owner, 20 December 2026)
-def speak_piper(text, td):
-    subprocess.run([piper, '-m', voice, '-f', f'{td}/a.wav'], input=text.encode(), check=True, capture_output=True); return int(22050 * 0.92)
-voice = f'{S}/models/voice/en_US-ryan-high.onnx'; piper = os.path.join(os.path.dirname(sys.executable), 'piper')
 speak = None
 VOICE_DIR = os.environ.get('VOICE_DIR')        # lines made before by another voice service: <dir>/<VOICE_PREFIX>-a.mp3, -vs, -b, -go
 def speak_files(text, td):
@@ -296,19 +307,25 @@ def speak_files(text, td):
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', f"{VOICE_DIR}/{os.environ.get('VOICE_PREFIX', 'voice')}-{tag}.mp3", '-ar', '48000', f'{td}/a.wav'], check=True); return 48000
 if os.environ.get('VOICE', '1') == '1' and VOICE_DIR: speak = speak_files
 elif os.environ.get('VOICE', '1') == '1':
-    if os.path.exists(f'{S}/models/kokoro/kokoro-v1.0.onnx') and os.environ.get('VOICE_ENGINE', 'kokoro') == 'kokoro': speak = speak_kokoro
-    elif os.path.exists(voice) and os.path.exists(piper): speak = speak_piper
-if speak:
+    if os.path.exists(f'{S}/models/kokoro/kokoro-v1.0.onnx'): speak = speak_kokoro
+side = None
+if LOOKED:      # the levels, the voice and the list of its lines as in fight_open.py: look_mix.py lays the track under both in one way
+    import round_sound as RS
+    w0 = slice(int((T_VS - 0.01) * SR), int((T_VS + 0.5) * SR)); mix *= RS.gain_to(mix[w0], FO.LV['slam'] + 2); V = np.zeros(N)
+    w = FO.words_of({'title_a': title_a, 'title_b': title_b}, ''); other = dict(w['else']) if w['named'] else {}; first, second = [q for _, q in w['say'][1:3]] if w['named'] else ('The first pair!', 'Versus! The second pair!')
+    said = FO.speech(mix, V, [(int(t * SR), q) for t, q in ((T_LA, first), (T_VS - 0.02, second), (T_GO - 0.02, 'Game on!'))], other, f'{S}/models', os.environ.get('VOICES')); mix = mix + V; mix = mix * min(1.0, 0.89 / np.abs(mix).max())
+    side = {'n': int(round(DUR * FPS)), 'beat': B_, 'track_beat': float(os.environ['BEAT']), 'named': True, 'left_out': [], 'words': {'day': [], 'place': MT.get('venue') or '', 'hour': MT.get('date') or '', 'a': title_a, 'b': title_b}, 'lines': said, 'poster': round(T_GO - 0.45, 3)}
+elif speak:
     for t0, text in lines:
         with tempfile.TemporaryDirectory() as td:
-            rate = speak(text, td)
-            # a little slower and deeper, with a short hall behind it
+            speak(text, td)
+            # at the speed that it was spoken, with a short hall behind it
             hall = 'aecho=0.8:0.7:90|180|270:0.35|0.22|0.12' if FIGHT else 'aecho=0.8:0.6:70|140:0.22|0.12'
-            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{td}/a.wav', '-af', f'asetrate={rate},aresample=48000,{hall},acompressor=threshold=-18dB:ratio=4:makeup=4',
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{td}/a.wav', '-af', f'aresample=48000,{hall},acompressor=threshold=-18dB:ratio=4:makeup=4',
                                   '-ac', '1', '-f', 'f32le', '-'], capture_output=True, check=True).stdout
             v = np.frombuffer(raw, np.float32).astype(np.float64); v = v / (np.abs(v).max() + 1e-9)
             add(v, t0, 0.95); print(f'voice {t0:.2f} s  {len(v) / SR:.2f} s  "{text}"')
-mix = np.tanh(mix * 0.9); mix = mix / np.abs(mix).max() * 0.4                 # about -6 dB at the loudest moment: the court's own sound is quiet
+if not LOOKED: mix = np.tanh(mix * 0.9); mix = mix / np.abs(mix).max() * 0.4                 # about -6 dB at the loudest moment: the court's own sound is quiet
 mix[-int(0.05 * SR):] *= np.linspace(1, 0, int(0.05 * SR))
 wav = out + '.f32'; np.stack([mix, mix], 1).astype(np.float32).tofile(wav)
 
@@ -318,3 +335,4 @@ enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvid
 n = int(round(DUR * FPS))
 for i in range(n): enc.stdin.write(np.ascontiguousarray(frame(i / FPS)).tobytes())
 enc.stdin.close(); enc.wait(); os.remove(wav); print('wrote', out, f'{n} frames')
+if side: json.dump(side, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False)
