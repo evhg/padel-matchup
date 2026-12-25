@@ -263,9 +263,9 @@ def clean_stretch(video, i, start, end, info, W):
     return {'i': i, 'frames': want[0], 'by': how, 'seconds': took, **({'holes': gaps} if gaps else {}), **({'silence': lost} if lost else {})}
 
 
-def join(W, stretches, info, parts):
+def join(W, stretches, info, parts, stills=True):
     """The pieces into clean4k.mp4 and proxy.mp4 with the sound, 3 frames a second, and stretches.json (as the job's
-    join_clean), and film.json: where each clip sits in the film."""
+    join_clean), and film.json: where each clip sits in the film. stills=False: without the 3 frames a second (local_reel.py, when nothing reads them)."""
     n = len(stretches); fps = clean_fps(info); M = f'{W}/match'; kf = f'{M}/kf'; os.makedirs(kf, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='film-join-') as tmp:
         for kind in ('v4k', 'vp', 'a'):
@@ -279,7 +279,7 @@ def join(W, stretches, info, parts):
         dur = lambda p: float(sh(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p]).strip())
         d4, dp, fp = dur(f'{tmp}/clean4k.mp4'), dur(f'{tmp}/proxy.mp4'), probe(f'{tmp}/proxy.mp4')['fps']
         if abs(d4 - dp) > 0.1 or not 29 < fp < 31: raise RuntimeError(f'clean file {d4:.2f} s, working copy {dp:.2f} s at {fp:.2f} a second')
-        sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', f'{tmp}/proxy.mp4', '-vf', "select='not(mod(n,10))'", '-fps_mode', 'passthrough', '-q:v', '2', f'{kf}/%06d.jpg'])
+        if stills: sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', f'{tmp}/proxy.mp4', '-vf', "select='not(mod(n,10))'", '-fps_mode', 'passthrough', '-q:v', '2', f'{kf}/%06d.jpg'])
     json.dump({'clean4k.mp4': {'start': 0.0}}, open(f'{W}/index.json', 'w'))
     k = len([x for x in os.listdir(kf) if x.endswith('.jpg')])
     open(f'{M}/kf_times.txt', 'w').write(''.join(f'{i * 10 / fp:.3f}\n' for i in range(k)))
