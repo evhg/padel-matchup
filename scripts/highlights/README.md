@@ -705,8 +705,8 @@ The clean test is a film, or a part of one, that nobody used while the method wa
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 327 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 364 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 47 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
@@ -725,6 +725,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
   200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late on the films it knows,
   so the clip ends about 3.5 s after the ball is dead. Do not add seconds to it.
+  The length in the score is the sure one (`sure_s`): the end that pays most without the bonus for a long point. A short rally whose end was found late does not lead the reel then.
 - A clip that cannot be right is left out, and the good ones stay: a time that is not a number, times in the wrong order, a rally outside the film, a clip longer than 200 s,
   or a rally at the same time as a better one. A clip that only hangs over the start or the end of the film is cut there. `"bad_clips"` in `match/film-plan.json` and in the
   job's clock says which and why.
@@ -743,16 +744,19 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
 The labels of the ends are the moment when the ball is dead.
 
-| The film that the model does not know | IMG_7826, 942 to 5200 s | IMG_7788, 600 to 2100 s | IMG_7679, 1500 to 3000 s |
-|---|---|---|---|
-| points found | 135 of 153 | 51 of 54 | 43 of 46 |
-| pairs of points in one | 0 | 0 | 1 |
-| finds that are no whole point (part, fault, nothing) | 36 | 12 | 7 |
-| rallies of 15 s or more, whole and in the reel | 9 of 14 | 7 of 9 | 3 of 4 |
-| rallies of 20 s or more, whole and in the reel | 2 of 4 | 1 of 2 | 2 of 2 |
-| reel clips that hold one whole rally | 33 of 36 | 14 of 15 | 12 of 13 |
-| reel clips that run more than 6 s after the end | 6 | 4 | 2 |
-| end of a point: usual error, and 90% under | 0.1 s, 3.5 s | 0.6 s, 3.8 s | 0.8 s, 1.9 s |
+| The film that the model does not know | IMG_7826, 942 to 5200 s | IMG_7788, 600 to 2100 s | IMG_7679, 1500 to 3000 s | a fourth film, 1500 to 3000 s |
+|---|---|---|---|---|
+| points found | 135 of 153 | 51 of 54 | 43 of 46 | 52 of 54 |
+| pairs of points in one | 0 | 0 | 1 | 1 |
+| finds that are no whole point (part, fault, nothing) | 27 | 10 | 5 | 4 |
+| rallies of 15 s or more, whole and in the reel | 9 of 14 | 7 of 9 | 3 of 4 | 4 of 5 |
+| rallies of 20 s or more, whole and in the reel | 2 of 4 | 1 of 2 | 2 of 2 | 2 of 3 |
+| reel clips that hold one whole rally | 35 of 38 | 14 of 15 | 12 of 13 | 12 of 14 |
+| reel clips that run more than 6 s after the end | 7 | 4 | 2 | 4 |
+| end of a point: usual error, and 90% under | 0.1 s, 3.4 s | 0.6 s, 3.8 s | 0.8 s, 1.9 s | 1.0 s, 2.9 s |
+
+The fourth film (another day, a phone 2.4 m high) was never taught: it is read by the model in this folder. Its labels were open when the rules for a high phone, for damaged sound and
+for a faulted first serve were made. To teach it as well changed nothing that counts (265 for 263 of 307 points, but 18.4 for 18.6 long rallies in the reel), so it stays a test film.
 
 The model in this folder was taught on all three. On its own films it finds 250 of 253 points, joins none, and puts 26 of the 27 rallies of 15 s or more in the reel. That flatters.
 A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all points): more labelled films help more than any new rule.
@@ -760,14 +764,18 @@ A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all point
 **The clean test** (three parts of 25 minutes that no builder saw, labels made blind, scored by somebody else: two parts of a fourth film, IMG_7705, and the late part of IMG_7679;
 144 points): 139 found (the version before: 131), 2 are in a pair (10), 3 missed (all under 2 s), 29 finds that are no whole point (36). 26 of the 28 reel clips hold one whole
 rally. The end is at most 2.4 to 5.9 s late for 90% of the points (before: 6.9 to 8.0 s). Of the 5 rallies of 20 s or more, 4 are whole in the reel. The fifth (28.5 s) has a
-faulted first serve 9 s before its own serve: the tool still joins the two, calls the point not whole, and keeps it out of the reel.
+faulted first serve 9 s before its own serve: that version joined the two, called the point not whole, and kept it out of the reel. (`no_second`, below, was made for this case.)
 
 - **The end is the dead ball**, found from the players and the sound. The players stop about 2 s later. It is late when the players stay in place, or play the ball on, after the point:
   about one reel clip in five then runs 6 to 13 s after the end (26 s by the one join). Do not use it to say when a point was decided.
 - **A clear serve inside a point cuts it** (`w_inside`, `inside_from` in the model file), so a long rally starts at its own serve and the short point before it stands alone. A weak
   second serve, 11 s after a rally whose players do not walk away, still gives two points in one (one pair in 253 points).
 - **A rally of 15 s or more may be a little less sure** than a shorter one (`LONG_LESS`): a missing long rally is a larger fault than a clip that runs on for a few seconds.
-- **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
+- **A faulted first serve and its second serve are one point.** A find of 5 s or less, with the next serve within 11 s and all known players (three or more) in the same places, is a
+  serve that did not count (`second_serves`). The point starts at the second serve, `first_serve_t` keeps the first, and the clip starts 2 s before the second.
+  On films that the model does not know this holds for 57 of 73 faulted first serves (47 before the rule); 7 more are an extra short point, and 2 of the points are missed.
+  In the last 7 the find runs from the fault on, and the clip then starts 2 s before the FIRST serve. No rule could split them without cutting whole rallies (the best was right in 8 of 15).
+  Such a point no longer counts as two points in one (`no_second`), so it can be in the reel.
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
@@ -777,12 +785,20 @@ faulted first serve 9 s before its own serve: the tool still joins the two, call
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
   A picture that does not show the court again (the phone fell) is a true gap, and a match that stands alone between two such pictures counts as chance.
-- **A film without a sound works, but finds less**: 135 of 153, 47 of 54 and 45 of 46 points by unseen film, and 28 clips in place of 64 (a clip must be surer).
+- **A film without a sound works, but finds less**: 135 of 153, 46 of 54, 45 of 46 and 52 of 54 points by unseen film, and 40 clips in place of 80 (a clip must be surer).
 
 **A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies are too high or too low for the camera, the tape of the net is at a wrong height,
-the pictures show too few players, or the points are not like a match. The limits come from planted faults and virtual phones. It sees a focal length that is 12% wrong, a height that is
-0.5 m wrong, a tilt that is 3 degrees wrong, and 40% of the bodies missing. It does not see a turn of 4 degrees to the side or 25% of the bodies missing: the points are still good then.
+the pictures show too few players, or the points are not like a match. The height is asked twice: of all bodies, and of the far ones alone (`height_far`), because a wrong tilt or focal
+length shows there first. The tape is measured only where a low phone sees it hide the far feet. One thing that stands still (a chair, a banner behind the glass) can look like the tape:
+from a phone at 2.4 m it gave 1.22 m and 1.29 m, and stopped two good films. So what stays in one place is left out (`ONE`). From about 2.2 m up there is no tape to measure, and that is no fault.
+The limits come from planted faults and virtual phones. It sees a focal length that is 12% wrong, a height that is
+0.3 m wrong, a tilt that is 1 degree wrong, and 40% of the bodies missing. It does not see a tilt that is half a degree wrong on a high phone (52 of 54 points are still found), a turn of
+4 or 5 degrees to the side, a focal length 10% too long on a low phone, a camera that is 1 m off along or across the court, or 25% of the bodies missing. Most points are still good then: a turn of 5 degrees cost up to 19 of 68.
 **It does not always see a film that is only a knock-up.** In odds, a lively knock-up looks like a slow match. Such a film can still give a reel.
+
+**Damaged sound.** Two of five films had 8 and 11 damaged packets in the sound track, about half a second each. ffmpeg drops them and says so only on its error channel, so the sound after
+each one came half a second early: 5 s at the end of the film, and the tool then refused it. `sound_of` now keeps the time (`aresample=async=1:first_pts=0`), and a hole is no click. `sound_holes_s`
+in the output says how much is missing. `modal/fastreel.py`, `fast_points.py` and `run_all.sh` read the sound without this. A check that seeks in the film does not show the fault.
 
 **Why the numbers are so few** (`MEAS`). The first version also used how many bodies the picture shows, their sizes, the ball, and any depth. On the second film the usual serve odds
 fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is
