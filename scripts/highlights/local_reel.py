@@ -329,6 +329,11 @@ class Run:
     def step(self, name, args, clip=None, ident=None, keep=None, taken=None):
         """The answer of a step of the job. ident: its name in the log. keep: (files it reads, files it makes): the answer of an earlier start is good when it was for the same
         arguments and the same files, and what it made is there. taken: the cores that the caller holds for it already."""
+        import threading
+        if threading.current_thread() is not threading.main_thread(): return self.do(name, args, clip, ident, keep, taken)
+        return Later(self.do, name, args, clip, ident, keep, taken).get()      # a signal comes in the main thread: it must not cut off the end of a step, where its line is written
+
+    def do(self, name, args, clip, ident, keep, taken):
         import subprocess
         ident = ident or name + (f'-{clip}' if clip is not None else ''); ans = f'{self.root}/answers/{ident}.json'; key = keep is not None and key_of([name, args], keep[0])
         if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):

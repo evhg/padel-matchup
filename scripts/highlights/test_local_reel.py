@@ -181,15 +181,22 @@ def test_one_run_in_a_folder():
 
 
 def test_stopped():
-    """A run that is stopped by a signal: the step that ran has its line too, with what it waited for the film, and none of its processes stays."""
-    E = engine(); root = f"{E['d']}/stopped"; os.makedirs(root); open(f"{E['d']}/slow.sh", 'w').write('#!/bin/sh\nsleep 1\n"$@"\nr=$?\ntouch "$READ"\nexit $r\n'); os.chmod(f"{E['d']}/slow.sh", 0o755)
-    p = subprocess.Popen([sys.executable, f"{E['e']}/local_reel.py", E['film'], '--out', root, '--assets', E['assets'], '--cores', '4', '--width', '1280', '--disk', '1', '--plan', 'points', '--fast', '--wrap', f"{E['d']}/slow.sh"],
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, READ=f'{root}/read'))
-    a = time.time()
-    while not any(x.get('of') == 'court_exact' and x.get('reads') for x in L.lines_of(f'{root}/times.jsonl')) and time.time() - a < 120: time.sleep(0.05)
-    p.terminate(); said = p.communicate(timeout=60)[0]; T = L.lines_of(f'{root}/times.jsonl'); c = one(T, 'court_exact'); end = [x for x in T if 'ended' in x][0]
-    ok(p.returncode == 1 and 'stopped by a signal' in said and c['ok'] is False and c['lock_wait_s'] >= 0.9 and end['lock_wait_s'] >= 0.9 and end['ok'] is False, f'the stopped step is in the log: {c} {end} {said[-500:]}')
-    ok(subprocess.run(['pgrep', '-f', f'{root}/answers'], capture_output=True).stdout == b'', 'no step stays')
+    """A run that is stopped by a signal: the step that ran has its line too, with what it waited for the film, and none of its processes stays.
+    The court runs in a thread, the finder and the cut in the main thread of the runner, where the signal comes."""
+    E = engine(); open(f"{E['d']}/slow.sh", 'w').write('#!/bin/sh\nsleep 1\nexec "$@"\n'); os.chmod(f"{E['d']}/slow.sh", 0o755)
+    def stop(name):
+        root = f"{E['d']}/stopped-{name}"; os.makedirs(root)
+        p = subprocess.Popen([sys.executable, f"{E['e']}/local_reel.py", E['film'], '--out', root, '--assets', E['assets'], '--cores', '2', '--width', '1280', '--disk', '1', '--plan', 'points', '--fast', '--wrap', f"{E['d']}/slow.sh"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        a = time.time()
+        while not any(x.get('of') == name and x.get('reads') for x in L.lines_of(f'{root}/times.jsonl')) and time.time() - a < 120: time.sleep(0.02)
+        a = time.time(); p.terminate(); said = p.communicate(timeout=60)[0]; took[name] = time.time() - a, p.returncode, said, L.lines_of(f'{root}/times.jsonl'), root
+    took = {}; names = ('court_exact', 'film_stretch-0'); th = [threading.Thread(target=stop, args=(n,)) for n in names]; [t.start() for t in th]; [t.join() for t in th]
+    for n in names:
+        s, code, said, T, root = took[n]; c = [x for x in steps(T) if x['id'] == n]; end = [x for x in T if 'ended' in x][0]
+        ok(len(c) == 1 and c[0]['ok'] is False and c[0]['lock_wait_s'] >= 0.9 and end['lock_wait_s'] >= 0.9, f'the stopped step is in the log: {c} {end} {said[-500:]}')
+        ok(code == 1 and 'stopped by a signal' in said and end['ok'] is False and s < 12, f'the run ends soon: {s:.1f} s {said[-500:]}')
+        ok(subprocess.run(['pgrep', '-f', f'{root}/answers'], capture_output=True).stdout == b'', 'no step stays')
 
 
 def test_failures_with_a_second_way():
