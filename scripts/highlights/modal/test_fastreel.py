@@ -661,6 +661,18 @@ E_ = {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/asset
 ok([x[1:] for x in run_of(N_, 'reel_points.py')] == [[C_ + ['<T>/work/match/reel', '/tmp/x.mp4', 'plan'], E_], [C_ + ['<T>/work/match/reel-tall', '/tmp/x.mp4', 'plan'], dict(E_, TALL='1', TALL_FOLLOW='1')]], 'the commands of the parts, wide and tall')
 ok([x[1] for x in run_of(N_, 'render_part')] == [['<T>/work', f'<T>/work/match/{d}/{s}', d == 'reel-tall', 2] for d in ('reel', 'reel-tall') for s in ('00-versus.json', '01-point0.json')] and run_of(N_, 'openings starts')[0][1:] == ['<T>/work', '1', 2, 'glass'], 'the jobs of the drawing and of the openings')
 
+# the honest rules on the points (`refined`): once, after the serves, with every file that the job has; what they change is what the parts are planned from
+import score_bridge
+for reel_ in ({}, {'reel': 'fast'}):
+    asked = []; real = score_bridge.refine_fastreel_points
+    def rules(pts, **k): asked.append(json.loads(json.dumps([pts, k]))); pts['points'][0]['title'] = 'by the rules'; return {'ruled': 1}
+    score_bridge.refine_fastreel_points = rules; docs = {'score-engine.json': {'e': 1}, 'score-sets.json': {'s': 1}, 'option2c-plan.json': {'o': 1}}
+    try: got_ = full_run(files=docs, **reel_)[3]; full_run(files={**docs, 'option2c-final.json': {'o': 2}}, **reel_); full_run(**reel_)
+    finally: score_bridge.refine_fastreel_points = real
+    k = [x[1] for x in asked]; ok(len(asked) == 3 and [p['id'] for p in asked[0][0]['points']] == ['c0', 'c1'] and got_['points.json']['points'][0].get('title') == 'by the rules', f'the rules run once in a run, and points.json keeps what they say: {asked}')
+    ok(all(x['stretches'] == x['film'] == [[0, 5], [5, 9]] and x['req']['matches'][0]['code'] == 'M1' for x in k), f'the rules get the clips and the request: {k}')
+    ok([(x['engine'], x['score_doc'], x['option2c_doc']) for x in k] == [({'e': 1}, {'s': 1}, {'o': 1}), ({'e': 1}, {'s': 1}, {'o': 2}), (None, None, None)], f'and the files of the score, the final one before the plan: {k}')
+
 # "reel": "fast"
 COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
 ok(names_of(Q) == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', 'court', 'court_exact is waited for', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', *parts_steps],

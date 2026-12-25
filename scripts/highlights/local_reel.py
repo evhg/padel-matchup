@@ -1,11 +1,15 @@
 """A reel on this computer, from the film alone, with the steps of the reel job.
 
-    python local_reel.py <film> --out <folder> --assets <folder> [--plan points] [--fast] [--cores 10] [--memory 6] [--wrap "<lock command>"]
+    python local_reel.py <film> --out <folder> --assets <folder> [--plan points] [--cores 10] [--memory 6] [--wrap "<lock command>"] [--fast] [--width 2880]
 
 It runs `run_make` of modal/fastreel.py, the same code as on Modal. Only what Modal gives is made here: the store is a folder in --out, and each step
 runs in a process of its own with its own /tmp. The reel comes in <folder>/reel/. README: "The reel on this computer".
 
---fast     "reel": "fast": no names, no faces, no score box, and much sooner.
+Without the options below the reel has everything that the job makes: names where they are sure, faces, titles, and the parts drawn from a clean file of 3840.
+What runs beside what never changes the reel. Two options give up something for time, and both are off:
+--fast     "reel": "fast": no names, no faces, no score box.
+--width    2880: a smaller clean file. A little less sharp; about half the disk and the memory of a drawing.
+
 --plan     points: the point finder chooses the rallies, not the sound.
 --cores    the cores that all steps together may use. --memory: the same for memory, in GB. A step starts only when both are free (COST).
 --wrap     a command put before each read of the film, for example a lock that other jobs use too. One read of the film at a time, always.
@@ -222,16 +226,23 @@ class StepFailed(BaseException):
     broke is told, not gone round."""
 
 
-def cost(name, cores, clip=None):
+def finder_env(cores):
+    """The point finder in several processes (its answer is the same): 2 threads for each, the rest for the read of the film. One process when there are few cores. Pure."""
+    procs = max(1, min(3, (cores - 2) // 2)); return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(cores), 'POINT_READ_THREADS': str(cores - 2 * procs if procs > 1 else cores)}
+
+
+def cost(name, cores, clip=None, width=2880):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
-    width of 2880, one step alone, and rounded up. A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
+    width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels (not measured). A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (min(6, max(2, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
          'opening': (2, 1.5, 5, 'the match file'), 'render_part': (2 if str(clip).startswith('wide') else 1, 2.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
          'finish_layout': (half, 2.1, 1, 'the parts')}
-    c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder')); return min(c, cores), gb, turn, reads
+    c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder'))
+    if name in ('film_stretch', 'render_part', 'finish_layout') and width > 2880: gb = round(gb * (width / 2880) ** 2, 1)
+    return min(c, cores), gb, turn, reads
 
 
 class Budget:
@@ -296,8 +307,8 @@ def clone(a, b):
 
 class Run:
     """The steps of one run: each in its own process, inside the budget, with a line in times.jsonl."""
-    def __init__(self, root, film, cores, gb, wrap='', ff='', run_id=None):
-        self.root, self.film, self.budget, self.failed, self.live = root, os.path.realpath(film), Budget(cores, gb), None, set(); self.id = run_id or now(time.time())
+    def __init__(self, root, film, cores, gb, wrap='', ff='', run_id=None, width=2880):
+        self.width = width; self.root, self.film, self.budget, self.failed, self.live = root, os.path.realpath(film), Budget(cores, gb), None, set(); self.id = run_id or now(time.time())
         self.times, self.bin = f'{root}/times.jsonl', f'{root}/bin'
         for d in ('bin', 'answers', 'logs', 'box', 'vol'): os.makedirs(f'{root}/{d}', exist_ok=True)
         for name in ('ffmpeg', 'ffprobe', 'film-lock'): self.script(name, f'exec {sys.executable} -ES {os.path.abspath(__file__)} --tool {"lock" if name == "film-lock" else name} "$@"')
@@ -312,7 +323,7 @@ class Run:
     def step_env(self, ident, cores, writes=1):
         """The threads of a step. writes: how many files one ffmpeg of it encodes at once; they share the cores."""
         n = str(cores); each = str(max(1, cores // writes))
-        return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, POINT_THREADS=n, **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
+        return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, **finder_env(cores), **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
 
     def fail(self, ident, why, log=None):
         """The first step that fails names the error. The others stop."""
@@ -342,7 +353,7 @@ class Run:
         if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):
             note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, 'kept': True, **span(time.time(), time.time())}); return json.load(open(ans))
         if self.failed: raise self.failed
-        c, gb, turn, reads = cost(name, self.budget.cores, clip); waited = 0.0
+        c, gb, turn, reads = cost(name, self.budget.cores, clip, self.width); waited = 0.0
         if taken is None: waited = self.budget.take(c, gb, turn)
         try:
             ready_to_start(); a = time.time(); log = f'{self.root}/logs/{ident}.log'; spec = f'{self.root}/answers/{ident}.spec.json'
@@ -461,8 +472,17 @@ def same_plan(a, b):
 
 
 def seen(seg):
-    """The files that a part is drawn from: its plan, and the tracks and the ball that it names."""
-    t = json.load(open(seg)).get('track'); return [seg] + ([t, t.replace('/tracks/', '/ball/')[:-5] + '.npz'] if t else [])
+    """The files that a part is drawn from: its plan, the tracks and the ball, and every other file that it names (the opening, the end card)."""
+    P = json.load(open(seg)); t = P.get('track'); more = []
+    def walk(x):
+        if isinstance(x, (dict, list)): [walk(y) for y in (x.values() if isinstance(x, dict) else x)]
+        elif isinstance(x, str) and x.startswith('/') and x != t and os.path.isfile(x): more.append(x)
+    walk(P); return [seg] + ([t, t.replace('/tracks/', '/ball/')[:-5] + '.npz'] if t else []) + more
+
+
+def follow_of(part):
+    """Where render.py writes what the window of a tall part does. Pure."""
+    return f"{os.path.dirname(part)}/follow/{os.path.basename(part)[:-4]}.follow.json"
 
 
 def hook(run, m, ahead):
@@ -473,7 +493,7 @@ def hook(run, m, ahead):
     m.court_exact.spawn = court
     own('film_points', lambda *a: R.step('film_points', list(a), keep=([], [f'{a[2]}/point-finder.json'])))
     def cut(jobs):
-        c, gb, turn, _ = cost('film_stretch', R.budget.cores); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
+        c, gb, turn, _ = cost('film_stretch', R.budget.cores, None, R.width); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
         R.budget.take(c, gb, turn)      # held for all clips: the reading of the film is the long way, and no other step may push in between two clips
         try:
             for i, j in enumerate(jobs):
@@ -485,6 +505,7 @@ def hook(run, m, ahead):
     own('follow', first(ahead.follow, 'follow')); own('ball', first(ahead.ball, 'ball'))
     def part(job):
         W, seg, tall, _ = job; out = seg[:-5] + '.mp4'; clip = clip_of('render_part', job); got = ahead.part(job); ahead.drawn[clip] = bool(got)
+        if got and os.path.exists(follow_of(got[0])): clone(follow_of(got[0]), follow_of(out))
         if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r); return r
         return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out]))
     own('render_part', part)
@@ -542,8 +563,10 @@ def request_of(z, root):
     """The start request of the job for this film."""
     req = json.load(open(z.request)) if z.request else {'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B',
         'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}
-    music = [f for f in os.listdir(z.assets) if f.startswith('kicksmash-music-')]
-    req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(os.path.isdir(f'{z.assets}/cheers') and any(f.endswith('.mp3') for f in os.listdir(f'{z.assets}/cheers'))))
+    music = any(f.startswith('kicksmash-music-') for f in os.listdir(z.assets)); crowd = os.path.isdir(f'{z.assets}/cheers') and any(f.endswith('.mp3') for f in os.listdir(f'{z.assets}/cheers'))
+    if not crowd and req.get('crowd', True): print(f'no sounds of a crowd in {z.assets}/cheers: the reel has none', flush=True)
+    if not music and req.get('music') != 'none': print(f'no music in {z.assets}: the reel has none', flush=True)
+    req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(req.get('crowd', True) and crowd))
     if not music: req['music'] = 'none'
     for k, v in (('plan', z.plan), ('reel', 'fast' if z.fast else None)):
         if v: req[k] = v
@@ -555,8 +578,8 @@ def options(argv):
     import argparse
     p = argparse.ArgumentParser(prog='local_reel.py', description='A reel on this computer, from the film alone, with the steps of the reel job.')
     p.add_argument('film'); p.add_argument('--out', required=True, help='the work folder; the reel comes in <out>/reel'); p.add_argument('--assets', default=os.environ.get('REEL_ASSETS'))
-    p.add_argument('--plan', choices=['points']); p.add_argument('--fast', action='store_true'); p.add_argument('--cores', type=int, default=10); p.add_argument('--memory', type=float, default=6.0, help='GB for all steps together')
-    p.add_argument('--wrap', default='', help='a command before each read of the film (a lock)'); p.add_argument('--request'); p.add_argument('--width', type=int, default=2880, help='the width of the clean file')
+    p.add_argument('--plan', choices=['points']); p.add_argument('--fast', action='store_true', help='no names, no faces, no score box'); p.add_argument('--cores', type=int, default=10); p.add_argument('--memory', type=float, default=6.0, help='GB for all steps together')
+    p.add_argument('--wrap', default='', help='a command before each read of the film (a lock)'); p.add_argument('--request'); p.add_argument('--width', type=int, default=3840, help='the width of the clean file: 3840 as in the job; 2880 is quicker and a little less sharp')
     p.add_argument('--disk', type=float, default=10.0, help='the GB of disk that stay free')
     z = p.parse_args(argv); z.film, z.out = os.path.abspath(z.film), os.path.abspath(z.out)
     if not os.path.isfile(z.film): p.error(f'no film: {z.film}')
@@ -575,7 +598,7 @@ def main(argv):
     st = os.stat(z.film); film = {'film': os.path.realpath(z.film), 'bytes': st.st_size, 'changed': int(st.st_mtime), 'width': z.width}; f = f'{root}/film.json'
     if os.path.exists(f) and json.load(open(f)) != film: raise SystemExit(f'{root} is the work folder of another film or width: {open(f).read()}')
     with open(f, 'w') as h: json.dump(film, h)
-    os.environ['CLEAN_WIDTH'] = str(z.width); run = Run(root, z.film, z.cores, z.memory, z.wrap, find_ffmpeg()); run.disk = z.disk
+    os.environ['CLEAN_WIDTH'] = str(z.width); run = Run(root, z.film, z.cores, z.memory, z.wrap, find_ffmpeg(), width=z.width); run.disk = z.disk
     os.makedirs(f'{root}/vol/assets', exist_ok=True)
     for a, b in [(z.film, f'{root}/vol/film{os.path.splitext(z.film)[1]}')] + [(f'{z.assets}/{x}', f'{root}/vol/assets/{x}') for x in os.listdir(z.assets)]:
         if os.path.islink(b): os.remove(b)
@@ -586,7 +609,7 @@ def main(argv):
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     try:
         m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
-        note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'plan': z.plan})
+        note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan})
         res = m.run_make(req)
         for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')
         m.write_json(res, f'{root}/result.json'); code = 0

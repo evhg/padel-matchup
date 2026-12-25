@@ -335,14 +335,24 @@ makes today when no name is sure: no names on the players, no faces, no score bo
 One command makes the reel from the film alone, with no Modal machine:
 
 ```bash
-python local_reel.py FILM.MOV --out WORK --assets ASSETS --plan points --fast --cores 10 --wrap "/path/to/lock.sh"
+python local_reel.py FILM.MOV --out WORK --assets ASSETS --plan points --request MATCH.json --cores 10 --wrap "/path/to/lock.sh"
 ```
+
+**Without options the reel has everything that the job makes today:** names where they are sure, faces, titles, the score box when the score is sure, the same picture rate, and parts
+drawn from a clean file of 3840. What runs beside what never changes the reel. An option that gives up something for time is off until you ask for it:
+
+| Option | What the reel loses | What it saves |
+| --- | --- | --- |
+| `--fast` | No names on the players, no faces, no score box. The rest is the same | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks and the drawing of a clip also start before the last clip is cut |
+| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a little less sharp | The clean file has 44% fewer pixels: less to cut, to draw and to mark, and about half the memory of a drawing. The minutes are not measured |
+
+One thing of the job is not here: it reads the moment of the serve with a paid model (`read_serve`). The runner never pays, so a clip opens where the plan says.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.
 
-- `--out` is the work folder, with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
-- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`.
+- `--out` is the work folder of one film, one width and one version of the code (after a change of the code, take a new folder), with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
+- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Without the sounds in `cheers/` the reel has no crowd, and the run says so.
 - **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
 - **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. A step can use a little more or less than
