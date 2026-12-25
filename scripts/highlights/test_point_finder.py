@@ -2,7 +2,7 @@
 
 usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line is "ok <n> checks")
 """
-import json, math, os, sys
+import contextlib, io, json, math, os, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import point_finder as pf, point_finder_views as vw
@@ -346,22 +346,49 @@ FAKE = """
 class Eyes:
     'Its boxes say which pictures, cameras and threads it was given. model: where to note who worked, how slow it is, and which picture makes it go wrong'
     said = False
-    def __init__(self, model, floor, threads): self.m, self.k = model, threads
+    def __init__(self, model, floor, threads):
+        import atexit, os, time
+        self.m, self.k, start = model, threads, model.get('start')
+        with open(model['note'] + '.up', 'a') as f: f.write(f'{os.getpid()}\\n')
+        third = start and start[0] == '1' and [l.strip() for l in open(model['note'] + '.up')].index(str(os.getpid())) != 1      # '1 die': only the second process does it
+        if start and not third:
+            if 'die' in start: os._exit(7)
+            if 'fail' in start: raise RuntimeError('no detector')
+            if 'hang' in start: time.sleep(30)
+            if 'end' in start: atexit.register(os._exit, 5)
     def look(self, imgs, cams):
-        import os, time, resource
+        import cv2, os, time, resource
         n = [int(i[0, 0, 0]) for i in imgs]; do = {int(k): v for k, v in self.m.get('do', {}).items()}.get(n[0])
         if self.said: print('a word of a library, on the pipe of the answers', flush=True)
         time.sleep(.06 if n[0] % 3 == 0 else .004)
         with open(self.m['note'], 'a') as f: f.write(f'{os.getpid()} {n[0]}\\n')
+        if self.said:
+            with open(self.m['note'] + '.env', 'w') as f: f.write(' '.join([str(cv2.getNumThreads()), *(os.environ.get(k, '-') for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'))]))
         if do == 'die': os._exit(9)
         if do == 'kill': os.kill(os.getpid(), 9)
         if do == 'fail': raise ValueError('no such picture')
         if do == 'hang': time.sleep(30)
         r = [[[k + 1 / 3, c.p[4], c.size[0] + len(imgs), self.k + int(i.sum()) % 97, .9]] * (k % 3) for k, i, c in zip(n, imgs, cams)]; return r[1:] if do == 'short' else r
 """
-exec(FAKE); real = pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team; made = []; full = [0]; shown = []; closed = []; reads = []
+exec(FAKE)
+
+
+@contextlib.contextmanager
+def quiet():
+    """The words of a process that is made to fail do not belong in the output of the test."""
+    err = os.dup(2); no = os.open(os.devnull, os.O_WRONLY); os.dup2(no, 2); os.close(no)
+    try: yield
+    finally: os.dup2(err, 2); os.close(err)
+
+
+def lives(pid):
+    try: os.kill(pid, 0); return True
+    except OSError: return False
+
+
+real = pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team; made = []; full = [0]; shown = []; closed = []; reads = []
 class Seen(pf.Team):
-    def __init__(self, *a): super().__init__(*a); made.append(self)
+    def __init__(self, *a): made.append(self); super().__init__(*a)
 pf.probe, pf.Bodies, pf.Team = lambda film: dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), Eyes, Seen
 pf.WORKER = pf.WORKER.replace('point_finder.work()', FAKE + 'Eyes.said = True; point_finder.Bodies = Eyes; point_finder.work()')
 def film(n, show=lambda t: room):
@@ -379,32 +406,96 @@ with tempfile.TemporaryDirectory() as d:
         film(many, show); made.clear(); one = pf.watch('x', c, dict(note=note), 2); check(not made and 'peak_gb' not in one, 'one process is the tool itself, as before'); open(note, 'w').close(); w = pf.watch('x', c, dict(note=note), 2, procs=3)
         check(json.dumps(less(w)) == json.dumps(less(one)) and len(w['pictures']) == many, f'{many} pictures: three processes give what one gives, in the order of the film'); who = [l.split() for l in open(note)]
         if many == 60: check(len({p for p, _ in who}) == 3 and len(w['turned']) == 11 and sum(r[1] is None for r in w['pictures']) == 3, f"all three worked, also on pictures that were turned: {len(w['turned'])}"); check([int(k) for _, k in who] != sorted(int(k) for _, k in who) and full[0] <= 6, f'they were not ready in the order of the film, and few pictures waited: {full}')
-        if many == 7: check(sorted(int(k) for _, k in who) == [0, 2, 4, 6] and w['pictures'][6][1] == [], 'the pairs are those of one process, and the last picture is alone'); check(.12 < w['peak_gb'] < 3 and abs(w['peak_gb'] - sum(made[0].peak) / (1e9 if sys.platform == 'darwin' else 1e6)) < .01, f"the memory of all together: {w['peak_gb']}")
-        check(len(made) == 1 and all(p.poll() == 0 or p.poll() == -9 for p in made[0].p), 'no process stays')
+        if many == 7: check(sorted(int(k) for _, k in who) == [0, 2, 4, 6] and w['pictures'][6][1] == [], 'the pairs are those of one process, and the last picture is alone'); check(set(w['peak_gb']) == {'ffmpeg', 'workers'} and .12 < w['peak_gb']['workers'] < 3 and abs(w['peak_gb']['workers'] - sum(made[0].peak) / (1e9 if sys.platform == 'darwin' else 1e6)) < .01, f"the memory of all together: {w['peak_gb']}"); check(open(note + '.env').read() == '1 2 2 2', f"a process has the threads it was given, for every library, and OpenCV has one: {open(note + '.env').read()}")
+        check(len(made) == 1 and all(p.poll() == 0 for p in made[0].p) and not any(h.is_alive() for h in made[0].th) and all(p.stdin.closed and p.stdout.closed for p in made[0].p), 'each process ended by itself and well, and no thread and no pipe stays')
     for many, k, do, why in ((60, 20, 'die', 'code 9'), (7, 6, 'kill', 'code -9'), (60, 10, 'fail', 'code 1'), (60, 58, 'short', '1 answers for 2 pictures'), (60, 4, 'hang', 'no answer for 1 s')):
-        film(many); made.clear(); closed.clear(); pf.STUCK = 1.0 if do == 'hang' else 60.0; q = ''; err = os.dup(2); os.dup2(os.open(os.devnull, os.O_WRONLY), 2)      # the worker's own words
-        try: pf.watch('x', court(), dict(note=note, do={k: do}), 2, procs=3)
+        film(many, lambda t: (setattr(pf, 'STUCK', 1.0 if do == 'hang' else 60.0), room)[1]); made.clear(); closed.clear(); pf.STUCK = 60.0; q = ''      # the short limit begins when all are ready
+        try:
+            with quiet(): pf.watch('x', court(), dict(note=note, do={k: do}), 2, procs=3)
         except pf.Lost as e: q, ended = str(e), list(closed)
-        finally: os.dup2(err, 2)
-        check(why in q and 'nothing is written' in q and '--procs 1' in q, f'a process that is lost ({do} at picture {k} of {many}) stops the run with the reason: {q!r}'); check(all(p.poll() is not None for p in made[0].p) and ended == [many], 'its fellows and the read of the film stop too')
+        check(why in q and 'nothing is written' in q and '--procs 1' in q, f'a process that is lost ({do} at picture {k} of {many}) stops the run with the reason: {q!r}'); check(all(p.poll() is not None and p.stdin.closed and p.stdout.closed for p in made[0].p) and not any(h.is_alive() for h in made[0].th) and ended == [many], 'its fellows, their threads and the read of the film stop too')
         if do == 'die' and many == 60: check(len(shown) < 50, f'and soon: {len(shown)} pictures')
+    for many, start, big, why in ((0, 'die', 0, 'code 7'), (0, 'fail', 0, 'code 1'), (0, 'hang', 0, 'no answer for 1 s'), (2, '1 die', 0, 'code 7'), (0, '1 end', 0, 'code 5'), (7, 'end', 0, 'code 5'), (60, 'sleep', 200000, 'no answer for 1 s')):
+        film(many); made.clear(); shown.clear(); open(note + '.up', 'w').close(); pf.STUCK = 1.0 if start in ('hang', 'sleep') else 60.0; q = ''; word = pf.WORKER; z = time.time()
+        if start == 'sleep': pf.WORKER = word.replace('point_finder.work()', 'import time; time.sleep(30); point_finder.work()')      # it never takes what is too large for the pipe
+        try:
+            with quiet(): pf.watch('x', court(pad='x' * big), dict(note=note, start=start), 2, procs=3)
+        except pf.Lost as e: q = str(e)
+        pf.WORKER = word; check(why in q and 'nothing is written' in q and time.time() - z < 15, f'{many} pictures and a process that is lost before the first or after the last one ({start}): {q!r}')
+        check(all(p.poll() is not None and p.stdin.closed for p in made[0].p) and not any(h.is_alive() for h in made[0].th) and ('end' in start or not shown), f'nothing stays, and the film is not read when a process cannot start ({start}): {len(shown)}')
+    film(6, lambda t: (setattr(pf, 'STUCK', 60.0 if t < 2 else .6), time.sleep(.9 if t == 2 else 0), room)[2]); w = pf.watch('x', court(), dict(note=note), 2, procs=3); check(len(w['pictures']) == 6 and w['pictures'][5][1], 'a process that waits for work, from the start or after a picture, is not lost, however long the read takes'); pf.STUCK = 60.0
+    film(7); made.clear(); up = pf.threading.Thread.start; n_ = [0]
+    def boom(self): n_[0] += 1; (_ for _ in ()).throw(KeyboardInterrupt()) if n_[0] == 2 else up(self)
+    pf.threading.Thread.start = boom; q = ''
+    try: pf.watch('x', court(), dict(note=note), 2, procs=3)
+    except KeyboardInterrupt: q = 'stopped'
+    finally: pf.threading.Thread.start = up
+    check(q == 'stopped' and len(made[0].p) == 3 and all(p.poll() is not None for p in made[0].p), 'Ctrl-C while the processes start leaves none of them')
     t = pf.Team.__new__(pf.Team); t.p, t.th, t.t, t.lost, t.given, t.done, t.jobs = [], [], [], None, 3, 2, None
     try: t.finish(); q = ''
     except pf.Lost as e: q = str(e)
     check('2 answers for 3 jobs' in q, f'an answer that is missing without a reason is an error too: {q!r}')
-    pf.STUCK = 60.0; keep = pf.sound_of, pf.find, pf.load; pf.sound_of, pf.find = lambda film, wrap=(): None, lambda l, c, x, m, s0=0.0: dict(r, seen=l['pictures']); film(7); j = lambda n_: os.path.join(d, n_); pf.save(court(), j('court.json')); outs = {}
+    was = signal.getsignal(signal.SIGTERM); pf.STUCK = 60.0; keep = pf.sound_of, pf.find, pf.load; pf.sound_of, pf.find = lambda film, wrap=(): None, lambda l, c, x, m, s0=0.0: dict(r, seen=l['pictures']); film(7); j = lambda n_: os.path.join(d, n_); pf.save(court(), j('court.json')); outs = {}
     det = json.dumps(dict(note=note)); went = pf.watch; pf.watch = lambda *a, **k: went(a[0], a[1], json.loads(a[2]), *a[3:], **k)
     with contextlib.redirect_stderr(io.StringIO()):
         for k in (1, 3): made.clear(); pf.main(['x', j('court.json'), j(f'o{k}'), '--detector', det, '--procs', str(k), '--threads', '2', '--looked', j(f'l{k}')]); check([len(t.p) for t in made] == ([3] if k == 3 else []), f'--procs {k}: {k} processes'); outs[k] = pf.load(j(f'o{k}')), pf.load(j(f'l{k}'))
         check(all({k: v for k, v in outs[1][i].items() if k not in no} == {k: v for k, v in outs[3][i].items() if k not in no} and list(outs[1][i]) == list(outs[3][i]) for i, no in ((0, ('run_s', 'peak_gb')), (1, ('seconds',)))), 'both files are the same but for times and memory')
         for o, want in (([], 2), (['--read-threads', '5'], 5)): made.clear(); pf.main(['x', j('court.json'), j('o5'), '--detector', det, '--procs', '2', '--threads', '2', *o, '--looked', j(f'l5{want}')]); check(reads[-1] == want and pf.load(j(f'l5{want}'))['pictures'] == outs[1][1]['pictures'] and len(made[0].p) == 2, f'the read has its own number of threads, or that of the detector: {reads[-1]}')
-        check(set(outs[1][0]['peak_gb']) == {'python', 'ffmpeg'} and outs[3][0]['peak_gb']['bodies'] > .1, f"the file says the memory of the processes: {outs[3][0]['peak_gb']}")
-        err = os.dup(2); os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-        try: pf.main(['x', j('court.json'), j('o'), '--detector', json.dumps(dict(note=note, do={4: 'die'})), '--procs', '3', '--looked', j('l')]); q = ''
-        except SystemExit as e: q = str(e)
-        finally: os.dup2(err, 2)
-    check('was lost' in q and not os.path.exists(j('o')) and not os.path.exists(j('l')), f'a lost process ends the tool with the reason and leaves no file: {q!r}')
+        check(set(outs[1][0]['peak_gb']) == {'python', 'ffmpeg'} and set(outs[3][0]['peak_gb']) == {'python', 'ffmpeg', 'workers'} and outs[3][0]['peak_gb']['workers'] > .1, f"the file says the memory of the processes: {outs[3][0]['peak_gb']}")
+        for many, bad in ((7, dict(do={4: 'die'})), (0, dict(start='fail')), (0, dict(start='1 end'))):
+            film(many); open(note + '.up', 'w').close()
+            try:
+                with quiet(): pf.main(['x', j('court.json'), j('o'), '--detector', json.dumps(dict(note=note, **bad)), '--procs', '3', '--looked', j('l')]); q = ''
+            except SystemExit as e: q = str(e)
+            check('was lost' in q and not os.path.exists(j('o')) and not os.path.exists(j('l')), f'a lost process ends the tool with the reason and leaves no file, also with {many} pictures: {q!r}')
+        film(7); made.clear()
+        for o in ('--procs', '--threads', '--read-threads'):
+            for v in ('0', '-1', '99', '', 'two', '1.5'):
+                said = io.StringIO()
+                try:
+                    with contextlib.redirect_stderr(said): pf.main(['x', j('court.json'), j('o'), '--detector', det, f'{o}={v}', '--looked', j('l')]); q = 0
+                except SystemExit as e: q = e.code
+                check(q == 2 and o in said.getvalue() and 'a whole number from 1 to' in said.getvalue() and not os.path.exists(j('o')) and not made, f'{o} {v!r} is refused, with the reason: {q} {said.getvalue()[-90:]!r}')
+    film(3); th_ = threading.Thread(target=lambda: outs.update(aside=pf.main(['x', j('court.json'), j('o9'), '--looked', j('l1')]))); th_.start(); th_.join(); check(outs.get('aside') and os.path.exists(j('o9')), 'the tool also works away from the main thread')
     pf.watch = went; pf.sound_of, pf.find, pf.load = keep
+
+    # a real parent with real processes, killed in the middle of a picture, and one whose processes hang
+    TOOL = '''
+import json, sys, time; sys.path.insert(0, HERE)
+import numpy as np, point_finder as pf
+FAKE_; pf.WORKER = pf.WORKER.replace('point_finder.work()', CODE + 'Eyes.said = True; point_finder.Bodies = Eyes; point_finder.work()')
+def pictures(*a):
+    try:
+        for t in range(60): i = np.zeros((720, 1280, 3), np.uint8); i[0, 0, 0] = t; yield float(t), i
+    finally: open(NOTE + '.closed', 'w').close()
+pf.probe, pf.pictures, pf.sound_of = lambda film: dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), pictures, lambda *a: None
+went = pf.watch; pf.watch = lambda *a, **k: went(a[0], a[1], json.loads(a[2]), *a[3:], **k)
+pf.main(['x', COURT, NOTE + '.out', '--detector', json.dumps(dict(note=NOTE, do=DO)), '--procs', '3', '--looked', NOTE + '.looked'])
+'''
+    for sig, rc in ((signal.SIGTERM, 143), (signal.SIGKILL, -9), (signal.SIGINT, None)):
+        for hang in (True, False)[:1 if sig == signal.SIGINT else 2]:
+            mark = os.path.join(d, f'{sig.name}{hang}'); do = {k: 'hang' for k in range(0, 60, 2)} if hang else {}
+            code = TOOL.replace('FAKE_;', 'exec(CODE);').replace('CODE', repr(FAKE.replace('.06 if', '.3 if').replace('.004', '.3'))).replace('HERE', repr(pf.HERE)).replace('COURT', repr(j('court.json'))).replace('NOTE', repr(mark)).replace('DO)', repr(do) + ')')
+            p = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); z = time.time()
+            while time.time() - z < 30 and not (os.path.exists(mark) and len({l.split()[0] for l in open(mark)}) == 3): time.sleep(.02)
+            pids = {int(l.split()[0]) for l in open(mark)} if os.path.exists(mark) else set(); before = [lives(q) for q in pids]; p.send_signal(sig); code_ = p.wait(20); z = time.time()
+            while any(map(lives, pids)) and time.time() - z < 3: time.sleep(.02)
+            check(before == [True] * 3 and not any(map(lives, pids)), f'{sig.name} to the parent: no process stays, hung or not ({hang}): {before}, after {time.time() - z:.1f} s'); check((rc is None or code_ == rc) and not os.path.exists(mark + '.out') and not os.path.exists(mark + '.looked') and (sig == signal.SIGKILL or os.path.exists(mark + '.closed')), f'and the read is closed, the code says why, no file is written: {code_}')
+    mark = os.path.join(d, 'whole'); code = TOOL.replace('FAKE_;', 'exec(CODE);').replace('CODE', repr(FAKE)).replace('HERE', repr(pf.HERE)).replace('COURT', repr(j('court.json'))).replace('NOTE', repr(mark)).replace('DO)', '{})')
+    p = subprocess.run([sys.executable, '-c', code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); q = pf.load(mark + '.out') if p.returncode == 0 else {}
+    check(q.get('pictures') == 60 and q['peak_gb']['ffmpeg'] < .03 < .1 < q['peak_gb']['workers'], f"no ffmpeg ran, and the memory of the workers is not said to be its: {q.get('peak_gb')}")
+    check(signal.getsignal(signal.SIGTERM) == was, 'the handler of the caller is back after the tool')
+
+    # the read itself, stopped by a signal while it waits for a picture
+    def ring(*_): raise SystemExit(143)
+    old = signal.signal(signal.SIGALRM, ring); born = []; Popen = subprocess.Popen
+    class Kept(Popen):
+        def __init__(self, *a, **k): super().__init__(*a, **k); born.append(self)
+    pf.subprocess.Popen = Kept; signal.setitimer(signal.ITIMER_REAL, .5)
+    try: next(real[1]('x', dict(w=1280, h=720, key_gap=1.0), 2, [sys.executable, '-c', 'import time; time.sleep(60)'])); q = 0
+    except SystemExit as e: q = e.code
+    finally: pf.subprocess.Popen = Popen; signal.signal(signal.SIGALRM, old)
+    check(q == 143 and len(born) == 1 and born[0].poll() is not None and born[0].stdout.closed, f'a signal while the film is read ends ffmpeg too: {q}')
 pf.probe, pf.pictures, pf.Bodies, pf.WORKER, pf.STUCK, pf.Team = real
 
 # ---- a labelled film, shown to other phones
