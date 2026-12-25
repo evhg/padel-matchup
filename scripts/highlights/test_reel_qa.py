@@ -807,14 +807,19 @@ if _np37:
 check([qa._result(f, n, {})['verdict'] for f, n in (([], []), ([], ['x']), (['y'], ['x']), (['y'], []))] == ['PASS', 'NOT JUDGED', 'FAIL', 'FAIL'], 'the words')
 check([qa._result(f, n, {})['ok'] for f, n in (([], []), ([], ['x']), (['y'], []))] == [True, False, False], 'not judged is no pass')
 check(qa.verdict_line(qa._result([], ['x'], {})) == 'NOT JUDGED (1 reasons)' and qa.verdict_line(qa._result(['y'], ['x'], {})) == 'FAIL (1 issues)', 'the line of the log')
-_strict38, _keep38 = [], qa.evaluate_reel
+import contextlib
+import io
+_strict38, _lines38, _keep38 = [], [], qa.evaluate_reel
 for _args38 in (([], []), ([], ['x'])):
     qa.evaluate_reel = lambda *a, **k: qa._result(*_args38, {})
     try:
-        _strict38.append(qa.main(['--work', 'none', '--strict']))
+        with contextlib.redirect_stdout(io.StringIO()) as _said38:
+            _strict38.append(qa.main(['--work', 'none', '--strict']))
+        _lines38.append(_said38.getvalue())
     finally:
         qa.evaluate_reel = _keep38
 check(_strict38 == [0, 1], 'strict: not judged ends with 1')
+check(_lines38 == ['QA_VERDICT PASS\n', 'QA_VERDICT NOT JUDGED (1 reasons)\n  NOT JUDGED: x\n'], _lines38)
 
 print('ok', CHECKS, 'checks')
 
