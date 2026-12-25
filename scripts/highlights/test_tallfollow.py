@@ -1343,12 +1343,12 @@ check('ball-first' in log_line('ball', 'a reason', None) and 'a reason' in log_l
 
 def follow_file(xs, ws, planner='play', why=None):
     got = []
-    exec(json_lines, {'planner': planner, 'planner_why': why, 'json': types.SimpleNamespace(dump=lambda d, f: got.append(d)), 'f_out': None, 't0': 1.0, 't1': 2.0, 'FPS': 30.0, 'TALL_VIEW': 920, 'srv_f': 5, 'follow': xs, 'follow_w': ws})
+    exec(json_lines, {'planner': planner, 'planner_why': why, 'json': types.SimpleNamespace(dump=lambda d, f: got.append(d)), 'f_out': None, 't0': 1.0, 't1': 2.0, 'FPS': 30.0, 'TALL_VIEW': 920, 'srv_f': 5, 'follow': xs, 'follow_w': ws, 'columns': 1920.0})
     return got[0]
 
 
-check(follow_file([1.23456789, 5.678], [920.0, 921.23456789]) == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'serve_frame': 5, 'planner': 'play', 'planner_why': None, 'vx': [1.234568, 5.678], 'views': [920.0, 921.234568]}, 'the file has the width of each frame')
-check(follow_file([1.234, 5.678], None, 'ball', 'a reason') == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'serve_frame': 5, 'planner': 'ball', 'planner_why': 'a reason', 'vx': [1.2, 5.7]}, 'the older window: the numbers as before, and why')
+check(follow_file([1.23456789, 5.678], [920.0, 921.23456789]) == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'width': 1920.0, 'serve_frame': 5, 'planner': 'play', 'planner_why': None, 'vx': [1.234568, 5.678], 'views': [920.0, 921.234568]}, 'the file has the width of each frame')
+check(follow_file([1.234, 5.678], None, 'ball', 'a reason') == {'t0': 1.0, 't1': 2.0, 'fps': 30.0, 'view': 920, 'width': 1920.0, 'serve_frame': 5, 'planner': 'ball', 'planner_why': 'a reason', 'vx': [1.2, 5.7]}, 'the older window: the numbers as before, and why')
 # the stored plan keeps the limits at each rate: 0.1 columns a second (and a second per second) over them at most
 for f_s in (24.0, 25.0, 30000 / 1001, 30.0, 50.0, 60000 / 1001, 60.0, 120.0):
     n_s = int(5 * f_s)

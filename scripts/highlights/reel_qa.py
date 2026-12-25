@@ -7,9 +7,10 @@ Catches every failure mode found in v8e owner review plus adjacent unseen-4K-mat
 WITHOUT waiting for a human to watch the reel first:
   1. Ball-track coverage gate: catches 1080p/sun-glare blindness so a 30%-frame scorecard can
      never mask 70% off-screen play.
-  2. Ball containment & centering gate: catches balls hugging the crop edge or leaving view,
-     plus corner-abandonment (panning away from a corner dig onto an idle partner) and
-     opposite-direction pan drift.
+  2. Play gate of the tall reel (`check_play_framing`): at each proven near hit the hitter is in the
+     window, and no long stretch shows neither the ball nor a player in play. How near the ball is to
+     the middle (`check_ball_containment`) is only a number in the report. What cannot be judged for
+     lack of data is NOT JUDGED with the reason, and that is no pass.
   3. Server-in-frame opening gate: checks ALL 4 players (near + far) at `serve_t` so far
      servers are never off screen and clips never open on an idle non-server.
   4. Slow-mo replay merit & winner gate: rejects replays of the losing team or ordinary
@@ -703,6 +704,234 @@ def check_empty_crop(
     }
 
 
+PLAY_MIN_BODY = 0.75       # at a proven hit at least this share of what the planner wants of the hitter is in the window
+PLAY_MAX_LOST_S = 1.8      # so long the window may show neither the ball nor a player in play (crossing to the other side takes 0.5 to 1.7 s)
+PLAY_MIN_KNOWN = 0.5       # ... judged only when the ball or a player is known in this share of the rally
+
+
+def _not_judged(reason, **more):
+    """The answer of `check_play_framing` when it cannot say pass or fail: `ok` is None, never True."""
+    return {'ok': None, 'reason': reason, 'failures': [], **more}
+
+
+def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=(), fps=30.0, bfps=30.0,
+                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S):
+    """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
+
+    1. At each proven hit of a near player (`tallfollow.near_hits`, called as the planner calls it) the hitter is in the
+       window. The planner wants the whole visible box, with no room beside it; of a box wider than the narrowest window
+       less 40 columns it wants the middle part. A hit fails when less than `min_body` of that is in the window.
+    2. From the serve to the end of the point no stretch longer than `max_lost_s` shows neither the ball
+       (`tallfollow._ball_wish`: seen, or a short gap) nor a player in play. In play: the near player who hits next
+       (from `AHEAD_S` before the hit) and the one who hit in the last second; when no hit is near, each near player;
+       when no near player is tracked, each player. A player counts when the middle of the visible box is in the window.
+
+    `near_signs` is a number only: each start or end of a flight next to a near player, also of the flights that lie on a
+    body, and how many of them have the middle of that player outside. Most of those that stay outside are no hit.
+
+    `vx`, `view`: the window for each frame; `track`: the track file; `flights`: all flights of the ball file;
+    `body_free`: none of them lies on a body (a ball3d file); `hits_s`: the times of the hits that are heard; `width`:
+    the columns of the wide picture. `ok` is True, False, or None = not judged, with the `reason`. Needs numpy."""
+    import numpy as np
+    import tallfollow as tf
+    from closeup import track_at
+
+    vx = np.asarray([] if vx is None else vx, float).ravel()
+    n = len(vx)
+    vw = np.asarray([_view_at(view, k) for k in range(n)], float)
+    if not n or not np.isfinite(vx).all() or not np.isfinite(vw).all():
+        return _not_judged('the follow file has no window for each frame')
+    if serve_frame is None:
+        return _not_judged('the time of the serve is not known')
+    flights = list(flights or [])
+    if not any(len(fl.get('pts') or []) >= 4 for fl in flights):
+        return _not_judged('no ball data')
+    records = [(int(k), v) for k, v in ((track or {}).get('players') or {}).items()]
+    records += [(int(u.get('id', -1 - i)), u) for i, u in enumerate((track or {}).get('unlabelled') or [])]
+    if not any(rec.get('f') and rec.get('box') for _, rec in records):
+        return _not_judged('no tracks of the players')
+    fps, bfps, s = float(fps), float(bfps), W_DESIGN / float(width)
+    lo = max(0, min(n, int(serve_frame)))
+    hi = n if dead_frame is None else max(lo, min(n, int(dead_frame)))
+    if hi <= lo:
+        return _not_judged('the point has no length')
+
+    far = {int(k) for k in track.get('far') or []}
+    far |= {int(u.get('id', -1 - i)) for i, u in enumerate(track.get('unlabelled') or []) if u.get('zone') == 'far'}
+    boxes = tf.track_frames_with_unlabelled(track, int(round((t0 - float(track['t0'])) * fps)), n, track_at_fn=track_at)
+    free = flights if body_free else tf.filter_body_flights(flights, boxes, t0, bt0, fps=fps, bfps=bfps)
+    ball = tf.ball_x(free, n, int(round((t0 - bt0) * bfps)), fps=fps, bfps=bfps, serve_frame=serve_frame) if free else np.full(n, np.nan)
+    heard = tf.wrist_speeds_at_hits(track, [int(round((float(h) - t0) * fps)) for h in hits_s or []], t0, fps=fps) if hits_s else None
+    # from here on all columns are those of a picture 1920 wide, as in the planner
+    vx, vw, ball, boxes = vx * s, vw * s, tf._clean_ball(ball, n, s), tf._clean_boxes(boxes, s)
+    after = None if dead_frame is None else int(dead_frame) + int(round(0.3 * fps))
+    hits = tf.near_hits(tf._clean_flights(free, s), boxes, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, heard=heard, ball=ball, last=after)
+    if not any(k not in far for q in range(lo, hi) for k in boxes[q]):
+        return _not_judged('no near player is tracked in the point')
+
+    failures, cut = [], []
+    if float(np.median(vw[lo:hi])) >= 0.95 * W_DESIGN:
+        failures.append(f'the window is {float(np.median(vw[lo:hi])):.0f} of {W_DESIGN:.0f} columns: this is the wide picture, not a tall one')
+    narrow = float(vw.min())
+    missed = 0
+    for h in hits:
+        q, a, b = h['f'], h['lo'], h['hi']
+        if b - a > narrow - 40.0:
+            a, b = 0.5 * (a + b) - 0.5 * narrow + 20.0, 0.5 * (a + b) + 0.5 * narrow - 20.0
+        left, right = float(vx[q]), float(vx[q] + vw[q])
+        share = max(0.0, min(b, right) - max(a, left)) / max(b - a, 1e-6)
+        if share > 0.995:
+            continue
+        bad = share < float(min_body)
+        missed += bad
+        cut.append({'frame': int(q), 't_s': round(q / fps, 2), 'player': h['pid'], 'by': 'ball' if h['ball'] is not None else 'sound',
+                    'body_in': round(share, 2), 'missing_px': round(max(left - a, b - right, 0.0)), 'ok': not bad})
+        if bad:
+            failures.append(f"hitter outside at +{q / fps:.1f}s: {share:.0%} of player {h['pid']} (x={a:.0f}..{b:.0f}) is in the window "
+                            f"{left:.0f}..{right:.0f}; the hit is known from the {cut[-1]['by']}")
+
+    wish = tf._ball_wish(tf.clean_ball_track(ball, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0), fps)
+
+    def seen(q, x):
+        return vx[q] <= x <= vx[q] + vw[q]
+
+    lost, known, first, stretch, longest = 0, 0, None, 0, (0, None)
+    for q in range(lo, hi):
+        here = boxes[q]
+        ahead = next((h for h in hits if h['f'] >= q), None)
+        last = next((h for h in reversed(hits) if h['f'] <= q), None)
+        who = {h['pid'] for h, near_s, d in ((ahead, tf.AHEAD_S, -1), (last, 1.0, 1)) if h and d * (q - h['f']) <= near_s * fps}
+        play = [here[k] for k in who if k in here] or [v for k, v in here.items() if k not in far] or list(here.values())
+        has_ball = not np.isnan(wish[q])
+        known += bool(play or has_ball)
+        if (not play and not has_ball) or (has_ball and seen(q, wish[q])) or any(seen(q, 0.5 * (max(0.0, v[0]) + min(W_DESIGN, v[2]))) for v in play):
+            stretch = 0
+            continue
+        lost += 1
+        stretch, first = stretch + 1, q if stretch == 0 else first
+        longest = max(longest, (stretch, first), key=lambda v: v[0])
+    if longest[0] / fps > float(max_lost_s):
+        failures.append(f'neither the ball nor a player in play in the window for {longest[0] / fps:.1f}s from +{longest[1] / fps:.1f}s (limit {float(max_lost_s):.1f}s)')
+
+    signs, outside = _near_signs(flights, records, far, float(track['t0']), float(track.get('fps') or fps), t0, bt0, fps, bfps, lo, hi, vx, vw, s)
+    more = {'hits': {'checked': len(hits), 'outside': missed, 'cut': cut}, 'near_signs': {'count': signs, 'outside': outside},
+            'lost': {'longest_s': round(longest[0] / fps, 2), 'at_s': None if longest[1] is None else round(longest[1] / fps, 2),
+                     'share': round(lost / float(hi - lo), 4)}, 'known': round(known / float(hi - lo), 4)}
+    if not failures and known < PLAY_MIN_KNOWN * (hi - lo):
+        return _not_judged(f'the ball or a player is known in only {known / float(hi - lo):.0%} of the point', **more)
+    return {'ok': not failures, 'reason': None, 'failures': failures, **more}
+
+
+def _near_signs(flights, records, far, tr_t0, tr_fps, t0, bt0, fps, bfps, lo, hi, vx, vw, s):
+    """`(count, outside)`: the starts and ends of flights next to a near player, and those with the middle of the player outside
+    the window. This is the count "hitter out, every sign of a near hit in the ball file" in the README of `tallfollow`. Pure."""
+    near = {}
+    for pid, rec in records:
+        for f, b in zip(rec.get('f') or [], rec.get('box') or []) if pid not in far and rec.get('zone') != 'far' else ():
+            near.setdefault(int(round((float(f) / tr_fps + tr_t0 - t0) * fps)), []).append([float(v) * s for v in b[:4]])
+    count = outside = 0
+    before = None
+    for pts in (fl['pts'] for fl in flights if len(fl.get('pts') or []) >= 4):
+        for f, x, y in (pts[0][:3], pts[-1][:3]):
+            at = float(f) / bfps + bt0 - t0
+            q, x, y = int(round(at * fps)), float(x) * s, float(y) * s
+            if not lo / fps - 0.3 <= at <= hi / fps + 0.3 or not 0 <= q < len(vx) or (before is not None and abs(q - before) < 0.32 * fps):
+                continue
+            box = next((b for j in range(q - 3, q + 4) for b in near.get(j, ())
+                        if abs(0.5 * (b[0] + b[2]) - x) < 1.3 * (b[2] - b[0]) and b[1] - 80.0 < y < b[3]), None)
+            if box:
+                count, before = count + 1, q
+                outside += not vx[q] <= 0.5 * (box[0] + box[2]) <= vx[q] + vw[q]
+    return count, outside
+
+
+def _read_json(path):
+    """The object in a JSON file, or None when there is no such file or it is broken."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            doc = json.load(fh)
+    except (OSError, TypeError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment=None, width=W_DESIGN, dead_frame=None):
+    """`check_play_framing` for one clip, with the files that the drawing used. It never raises: what is missing or
+    broken gives "not judged". `segment`: the file that `render.py` drew the clip from (the point when there is none)."""
+    try:
+        import tallfollow
+        # the follow file has the rate with four decimals; 29.97 for 30000/1001 is enough to give a heard hit to another player
+        exact = round(fps * 1.001) * 1000.0 / 1001.0
+        fps = exact if abs(exact - fps) < 1e-3 else fps
+        src = segment or point or {}
+        paths = [p for p in (src.get('track'), (point or {}).get('track'), os.path.join(match_dir, 'tracks', f'{cid}.json')) if p]
+        trf = next((p for p in paths if os.path.isfile(p)), paths[-1])
+        track = _read_json(trf)
+        if track is None:
+            return _not_judged('no tracks of the players' if not os.path.isfile(trf) else 'the file of the tracks is broken')
+        bf = next((p for p in (tallfollow.prefer_ball_path(trf), os.path.join(match_dir, 'ball', f'{cid}.npz')) if os.path.isfile(p)), None)
+        try:
+            flights, bt0, bfps = tallfollow.flights_of(bf) if bf else ([], 0.0, 30.0)
+        except Exception as e:      # numpy tries a file that it does not know as a pickle
+            return _not_judged(f'the file of the ball is broken ({type(e).__name__})')
+        if serve_frame is None and src.get('serve_t') is not None:
+            serve_frame = max(0, int(round((float(src['serve_t']) - t0) * fps)))
+        dead_t = next((src[k] for k in ('dead', 'dead_t', 'last_t') if src.get(k) is not None), None)
+        if dead_frame is None and dead_t is not None and serve_frame is not None:
+            dead_frame = min(len(vx), max(serve_frame + 1, int(round((float(dead_t) - t0) * fps))))
+        hits = [float(h) for h in src.get('hit_times') or src.get('hits') or [] if isinstance(h, (int, float))]
+        return check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=hits, fps=fps, bfps=bfps, width=width,
+                                  body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
+    except Exception as e:      # data that nobody thought of: say so, do not stop the report of the whole reel
+        return _not_judged(f'{type(e).__name__}: {e}')
+
+
+def _number_only(res):
+    """The answer of a check that is kept as a number: what it would have said stays in `would_fail`, and nothing fails."""
+    return {**res, 'ok': None, 'would_fail': res['failures'], 'failures': []}
+
+
+def _play_summary(clips, failures, not_judged):
+    """The play check of all clips in one place: `verdict`, and the counts per clip and together."""
+    plays = {cid: c['play'] for cid, c in clips.items() if c.get('play')}
+    failed = sum(p['ok'] is False for p in plays.values())
+    wrong = [f for f in failures if f.split(']')[0].split(' ')[-1].strip('[') in ('play', 'tall')]
+    count = lambda *keys: sum(p.get(keys[0], {}).get(keys[1], 0) for p in plays.values())
+    return {
+        'verdict': 'FAIL' if wrong else 'PASS' if plays and not not_judged else 'NOT JUDGED',
+        'clips': len(plays), 'clips_failed': failed, 'clips_not_judged': sum(p['ok'] is None for p in plays.values()),
+        'hits': count('hits', 'checked'), 'hitter_outside': count('hits', 'outside'),
+        'near_signs': count('near_signs', 'count'), 'near_signs_outside': count('near_signs', 'outside'),
+        'longest_lost_s': max([p['lost']['longest_s'] for p in plays.values() if p.get('lost')], default=None),
+    }
+
+
+def _result(failures, not_judged, checks):
+    """The answer of the whole check. `ok` is True only when nothing failed AND everything could be judged."""
+    return {
+        'ok': not failures and not not_judged,
+        'verdict': 'FAIL' if failures else 'NOT JUDGED' if not_judged else 'PASS',
+        'failure_count': len(failures),
+        'failures': failures,
+        'not_judged': not_judged,
+        'checks': checks,
+    }
+
+
+def verdict_line(res):
+    """PASS, NOT JUDGED (n reasons) or FAIL (n issues) for the log."""
+    if res['failures']:
+        return f"FAIL ({res['failure_count']} issues)"
+    return f"NOT JUDGED ({len(res['not_judged'])} reasons)" if res.get('not_judged') else 'PASS'
+
+
+def play_line(play):
+    """The play check of a reel in one line for the log."""
+    return (f"{play['verdict']}: hitter outside {play['hitter_outside']} of {play['hits']} proven near hits "
+            f"({play['near_signs_outside']} of {play['near_signs']} signs of a near hit), {play['clips_failed']} clips failed, "
+            f"{play['clips_not_judged']} of {play['clips']} not judged, longest time without the ball and the players in play {play['longest_lost_s']} s")
+
+
 def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=0.14, min_winner_conf=0.70):
     """Reject replays of the losing team, uncertain winners, or non-decisive mid-rally groundstrokes. Pure."""
     rep = (point or {}).get('replay')
@@ -924,7 +1153,8 @@ def check_pan_smoothness(
     dir_thr=1.0,
 ):
     """Catch bang-bang stop-go jolts (`|Δv| > 2.5 px/f²`), 4-frame twitches, whip spikes (`> 16.5 px/f`),
-    dizzy back-and-forth panning (01:09), whip-pan overshoots (00:52, 01:03, 01:22), and poor ball centering.
+    dizzy back-and-forth panning (01:09), whip-pan overshoots (00:52, 01:03, 01:22), and poor ball centering
+    (`max_center_offset_px=None`: that distance is only reported).
 
     Pure stdlib — runs identically in CI, --preflight, and full --strict QA.
     """
@@ -1085,7 +1315,7 @@ def check_pan_smoothness(
             f"pan overshoot ({len(overshoots)}x, e.g. f={first_os['frame']} +{first_os['t_s']}s: "
             f"in={first_os['swing_in']}px out={first_os['swing_out']}px)"
         )
-    if mean_off is not None and mean_off > float(max_center_offset_px):
+    if mean_off is not None and max_center_offset_px is not None and mean_off > float(max_center_offset_px):
         failures.append(
             f'ball off-center mean {mean_off:.0f}px > {int(max_center_offset_px)}px (keep ball centered)'
         )
@@ -2030,7 +2260,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     """Run the full automated v8f/v9 QA gate on a built local reel work directory.
 
     Writes `<work_dir>/qa-report.json` (when `write_report=True`) and returns a structured dict with `'ok': bool`,
-    `'failures': [...]`, and per-check breakdown.
+    `'verdict'` (PASS, FAIL or NOT JUDGED), `'failures': [...]`, `'not_judged': [...]` (what could not be judged, with the
+    reason: never a pass), and per-check breakdown. `checks['play']` sums up what the tall picture shows.
     """
     import numpy as np
     here = os.path.dirname(os.path.abspath(__file__))
@@ -2064,14 +2295,24 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     serving_by_clip = _serving_teams_for_clips(pts_doc, score_rows, work_dir, match_dir)
     proven_games = _proven_games_for_clips(pts_doc, work_dir, match_dir, req=req, score_doc=score_doc)
 
-    all_failures = []
-    checks = {'clips': {}, 'replays': {}, 'exposure': None, 'ending': {}, 'integrity': None, 'titles_scorebox': None, 'v9': None}
+    all_failures, not_judged = [], []
+    checks = {'clips': {}, 'replays': {}, 'play': None, 'exposure': None, 'ending': {}, 'integrity': None, 'titles_scorebox': None, 'v9': None}
 
     tall_work = os.path.join(match_dir, 'reel-tall')
     wide_path = os.path.join(work_dir, 'wide.mp4')
     tall_path = os.path.join(work_dir, 'tall.mp4')
     wide_info = _probe_stream(wide_path) if 'wide' in layouts and os.path.isfile(wide_path) else None
-    tall_info = _probe_stream(tall_path) if 'tall' in layouts and os.path.isfile(tall_path) else None
+    tall_info = None
+    if 'tall' in layouts:
+        try:
+            tall_info = _probe_stream(tall_path)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+        if not tall_info or not tall_info['width'] or not tall_info['height']:
+            tall_info = None
+            not_judged.append('[tall] there is no tall.mp4 that can be read')
+        elif tall_info['width'] >= tall_info['height']:
+            all_failures.append(f"[tall] tall.mp4 is {tall_info['width']}x{tall_info['height']}: this is not a tall picture")
 
     # 1. Integrity check + honest titles / score-box games gate
     integ = check_reel_integrity(req, pts_doc, score_doc=score_doc, stream_info=tall_info or wide_info)
@@ -2088,8 +2329,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
 
     # 2. Per-clip tall tracking, ball coverage, pan smoothness, hitter framing, server framing, midpoint cut, & replay merit
     point_items = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
-    for p_idx, pt in enumerate(point_items):
-        cid = str(pt['id'])
+
+    def clip_checks(p_idx, pt, cid):
         rep_res = check_replay_merit(pt, team_of)
         checks['replays'][cid] = rep_res
         for f in rep_res['failures']:
@@ -2100,11 +2341,20 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         if not f_matches:
             if 'tall' in layouts:
                 all_failures.append(f'[{cid} tall] missing follow.json telemetry')
-            continue
+            return
         fdoc = json.load(open(f_matches[0]))
         vx = fdoc.get('vx') or []
         fps = float(fdoc.get('fps') or (30000.0 / 1001.0))
         t0 = float(fdoc.get('t0') or pt.get('start_t') or 0.0)
+        clip = checks['clips'][cid] = {}
+        if 'tall' in layouts:
+            seg = _read_json(os.path.join(tall_work, os.path.basename(f_matches[0])[:-len('.follow.json')] + '.json'))
+            view = fdoc.get('views') or fdoc.get('view') or DEFAULT_TALL_VIEW
+            clip['play'] = _play_of_clip(match_dir, cid, pt, vx, view, t0, fdoc.get('serve_frame'), fps, segment=seg, width=fdoc.get('width') or W_DESIGN)
+            for f in clip['play']['failures']:
+                all_failures.append(f'[{cid} play] {f}')
+            if clip['play']['ok'] is None:
+                not_judged.append(f"[{cid} play] {clip['play']['reason']}")
         end_t = float(fdoc.get('t1') or pt.get('end') or (t0 + len(vx) / fps))
         vw = [float(x) for x in fdoc['views']] if fdoc.get('views') else float(fdoc.get('view') or DEFAULT_TALL_VIEW)
         srv_f = fdoc.get('serve_frame')
@@ -2123,8 +2373,9 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         bx_list = [None if np.isnan(x) else float(x) for x in bx]
 
         cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)
-        cnt_res = check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
-        smooth_res = check_pan_smoothness(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
+        # the ball near the middle: a number to compare reels with, no pass or fail (the window follows the play: `play`)
+        cnt_res = _number_only(check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw))
+        smooth_res = check_pan_smoothness(vx, bx_list, srv_f, dead_f, fps=fps, view=vw, max_center_offset_px=None)
 
         # Server framing, hitter framing (non-circular), midpoint cut, empty-crop, & body-overlap checks
         srv_res = {'ok': True, 'failures': []}
@@ -2173,7 +2424,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         st_end = float(stretches[c_idx_s][1]) if (c_idx_s is not None and 0 <= c_idx_s < len(stretches)) else None
         midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks, stretch_end=st_end)
 
-        checks['clips'][cid] = {
+        clip.update({
             'coverage': cov_res,
             'containment': cnt_res,
             'smoothness': smooth_res,
@@ -2182,14 +2433,27 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
             'empty_crop': empty_res,
             'server': srv_res,
             'midpoint_cut': midcut_res,
-        }
+        })
         for tag, sub in (
-            ('coverage', cov_res), ('pan', cnt_res), ('smoothness', smooth_res),
+            ('coverage', cov_res), ('smoothness', smooth_res),
             ('hitter', hitter_res), ('body_ball', body_res), ('empty_crop', empty_res),
             ('serve', srv_res), ('midpoint_cut', midcut_res),
         ):
             for f in sub['failures']:
                 all_failures.append(f'[{cid} {tag}] {f}')
+
+    for p_idx, pt in enumerate(point_items):
+        cid = str(pt['id'])
+        try:
+            clip_checks(p_idx, pt, cid)
+        except Exception as e:      # a file or a value that is missing or broken: say so, and go on with the next clip
+            if 'tall' not in layouts:
+                raise
+            not_judged.append(f'[{cid} tall] the other checks of this clip stopped: {type(e).__name__}: {e}')
+    if 'tall' in layouts:
+        if not point_items:
+            not_judged.append('[tall] there are no points to judge')
+        checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
 
     # Match-wide mean ball coverage gate (honest zero-overlap 4K neural tracking after dead-tail & stray-bench-ball
     # removal: >= 52% mean across clips, still >13 pts above broken tracking like 38.8% while never penalizing clean trims)
@@ -2222,7 +2486,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         l_vid = tall_path if layout == 'tall' else wide_path
         l_info = tall_info if layout == 'tall' else wide_info
         o_info = wide_info if layout == 'tall' else tall_info
-        if not os.path.isfile(l_vid):
+        if not os.path.isfile(l_vid) or (layout == 'tall' and not tall_info):
             continue
         segs_meta = []
         at_s = 0.0
@@ -2231,7 +2495,10 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         for sf in sorted(glob.glob(os.path.join(l_work, '[0-9][0-9]-*.json'))):
             if sf.endswith('.follow.json'):
                 continue
-            d = json.load(open(sf))
+            d = _read_json(sf) if layout == 'tall' else json.load(open(sf))
+            if d is None:
+                not_judged.append(f'[tall] the file {os.path.basename(sf)} is broken')
+                d = {}
             mp4 = sf[:-5] + '.mp4'
             dur_s = (_probe_stream(mp4) or {}).get('format_dur_s', 0.0) if os.path.isfile(mp4) else float(d.get('dur') or 0.0)
             kind = d.get('kind')
@@ -2244,7 +2511,13 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         last_pt = point_items[-1] if point_items else None
         after_dead = (float(last_pt['end']) - float(last_pt['dead_t'])) if (last_pt and last_pt.get('end') and last_pt.get('dead_t')) else None
         mrep = ((report or {}).get('layouts') or {}).get(layout, {}).get('music')
-        tail_db = _tail_audio_dbfs(l_vid, tail_s=0.30)
+        try:
+            tail_db = _tail_audio_dbfs(l_vid, tail_s=0.30)
+        except subprocess.CalledProcessError:
+            if layout != 'tall':
+                raise
+            tail_db = None
+            not_judged.append('[tall ending] tall.mp4 has no sound that can be read')
 
         # Probe unintended black flashes around card transitions (catches v8e 02:40.5 & 02:46.3 flashes)
         bflashes = []
@@ -2349,12 +2622,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         if mean_conf_3d < 40.0:
             all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 40.0% across {len(fire_3d_rep)} clips')
 
-    result = {
-        'ok': len(all_failures) == 0,
-        'failure_count': len(all_failures),
-        'failures': all_failures,
-        'checks': checks,
-    }
+    result = _result(all_failures, not_judged, checks)
     if write_report:
         out_json = os.path.join(work_dir, 'qa-report.json')
         with open(out_json + '.tmp', 'w', encoding='utf-8') as fh:
@@ -2505,10 +2773,11 @@ def _serve_players_from_track(tr, frames_tr, srv_f, srv_t_abs, far_set, fps=3000
     return srv_players_xy, srv_players
 
 
-def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
+def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False, layouts=('wide', 'tall')):
     """Run 2-second dry-run QA v2 (pan simulation + coverage, containment, smoothness/dizzy/overshoot,
     hitter-in-frame, non-circular server box framing, midpoint cut, titles/scorebox, body overlap, empty crop,
-    replay merit, and v9 deliverables) BEFORE any 30-minute FFmpeg render."""
+    replay merit, and v9 deliverables) BEFORE any 30-minute FFmpeg render. The play check (`check_play_framing`) runs when
+    `layouts` has 'tall'. The window is the one of the older planner, as `local_finish.py` draws it."""
     import copy
     import numpy as np
     here = os.path.dirname(os.path.abspath(__file__))
@@ -2543,9 +2812,9 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     title_fixes = score_bridge.normalize_reel_titles(pts_doc)
     replays_rep = score_bridge.select_v8f_replays(pts_doc, match_dir, team_of) if team_of else {'kept': [], 'dropped': 0}
 
-    all_failures = []
+    all_failures, not_judged = [], []
     checks = {
-        'titles_scorebox': None, 'clips': {}, 'replays': {}, 'v9': None,
+        'play': None, 'titles_scorebox': None, 'clips': {}, 'replays': {}, 'v9': None,
         'trimmed_tails': trimmed_tails, 'extended_tails': extended_tails,
         'title_fixes': title_fixes, 'select_v8f_replays': replays_rep,
     }
@@ -2559,8 +2828,8 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
     fps = 30000.0 / 1001.0
     vw = float(view)
     point_items = [p for p in (pts_doc.get('points') or []) if isinstance(p, dict) and 'id' in p]
-    for pt in point_items:
-        cid = str(pt['id'])
+
+    def clip_checks(pt, cid):
         rep_res = check_replay_merit(pt, team_of)
         checks['replays'][cid] = rep_res
         for f in rep_res['failures']:
@@ -2632,8 +2901,9 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         )
         vx = [float(x) for x in vx_arr]
         cov_res = check_ball_coverage(bx_list, srv_f, dead_f, fps=fps)
-        cnt_res = check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
-        smooth_res = check_pan_smoothness(vx, bx_list, srv_f, dead_f, fps=fps, view=vw)
+        # the ball near the middle: a number to compare reels with, no pass or fail (the window follows the play: `play`)
+        cnt_res = _number_only(check_ball_containment(vx, bx_list, srv_f, dead_f, fps=fps, view=vw))
+        smooth_res = check_pan_smoothness(vx, bx_list, srv_f, dead_f, fps=fps, view=vw, max_center_offset_px=None)
         hitter_res = check_hitter_in_frame(
             vx, hits_f, frames_tr, wrist_by_hit=wrist_hits, ball_x=bx_list,
             serve_idx=srv_f, dead_idx=dead_f, fps=fps, view=vw,
@@ -2649,7 +2919,11 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         st_end = float(stretches[c_idx_s][1]) if (c_idx_s is not None and 0 <= c_idx_s < len(stretches)) else None
         midcut_res = check_midpoint_cut(hits_s, fl, bt0, bfps, end_t, dead_t=dead_t, tail_wrist_peaks=tail_peaks, stretch_end=st_end)
 
+        play_res = _play_of_clip(match_dir, cid, pt, vx, vw, t0, srv_f, fps, dead_frame=dead_f) if 'tall' in layouts else None
+        if play_res and play_res['ok'] is None:
+            not_judged.append(f"[{cid} play] {play_res['reason']}")
         checks['clips'][cid] = {
+            'play': play_res,
             'coverage': cov_res,
             'containment': cnt_res,
             'smoothness': smooth_res,
@@ -2663,12 +2937,23 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
             'vx_range': [round(min(vx), 1), round(max(vx), 1)],
         }
         for tag, sub in (
-            ('coverage', cov_res), ('pan', cnt_res), ('smoothness', smooth_res),
+            ('play', play_res or {'failures': []}), ('coverage', cov_res), ('smoothness', smooth_res),
             ('hitter', hitter_res), ('body_ball', body_res), ('empty_crop', empty_res),
             ('serve', srv_res), ('midpoint_cut', midcut_res),
         ):
             for f in sub['failures']:
                 all_failures.append(f'[{cid} {tag}] {f}')
+
+    for pt in point_items:
+        cid = str(pt['id'])
+        try:
+            clip_checks(pt, cid)
+        except Exception as e:      # a file or a value that is missing or broken: say so, and go on with the next clip
+            if 'tall' not in layouts:
+                raise
+            not_judged.append(f'[{cid}] the checks of this clip stopped: {type(e).__name__}: {e}')
+    if 'tall' in layouts:
+        checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
 
     clip_covs = [
         float(c['coverage']['coverage'])
@@ -2725,12 +3010,16 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False):
         if mean_conf_3d < 40.0:
             all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 40.0% across {len(fire_3d_rep)} clips')
 
-    return {
-        'ok': len(all_failures) == 0,
-        'failure_count': len(all_failures),
-        'failures': all_failures,
-        'checks': checks,
-    }
+    return _result(all_failures, not_judged, checks)
+
+
+def _print_reasons(res):
+    for f in res['failures']:
+        print('  FAIL:', f)
+    for f in res['not_judged']:
+        print('  NOT JUDGED:', f)
+    if res['checks'].get('play'):
+        print('TALL_PLAY', play_line(res['checks']['play']))
 
 
 def main(argv=None):
@@ -2740,13 +3029,13 @@ def main(argv=None):
     ap.add_argument('--preflight', action='store_true', help='2-second dry-run QA v2 before rendering')
     ap.add_argument('--v9', action='store_true', help='Enforce v9 3D physics & visible 3D improvement deliverables')
     ap.add_argument('--no-write', action='store_true', help='Do not overwrite <work>/qa-report.json')
-    ap.add_argument('--strict', action='store_true', help='Exit 1 if any QA check fails')
+    ap.add_argument('--strict', action='store_true', help='Exit 1 if any QA check fails or cannot be judged')
     args = ap.parse_args(argv)
+    layouts = [x.strip().lower() for x in args.layouts.split(',') if x.strip().lower() in ('wide', 'tall')]
     if args.preflight:
-        res = preflight_reel(args.work, require_v9=bool(args.v9))
-        print('PREFLIGHT_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
-        for f in res['failures']:
-            print('  FAIL:', f)
+        res = preflight_reel(args.work, require_v9=bool(args.v9), layouts=layouts or ('wide', 'tall'))
+        print('PREFLIGHT_VERDICT', verdict_line(res))
+        _print_reasons(res)
         print('PREFLIGHT_JSON', json.dumps({
             'mean_coverage': res['checks'].get('mean_coverage'),
             'titles_scorebox': res['checks'].get('titles_scorebox'),
@@ -2789,18 +3078,16 @@ def main(argv=None):
                     'empty': c['empty_crop'].get('empty_rate'),
                     'b_clean_dropped': c.get('b_clean_dropped'),
                 }
-                for cid, c in (res['checks'].get('clips') or {}).items()
+                for cid, c in (res['checks'].get('clips') or {}).items() if 'coverage' in c
             },
         }))
     else:
-        layouts = [x.strip().lower() for x in args.layouts.split(',') if x.strip().lower() in ('wide', 'tall')]
         res = evaluate_reel(
             args.work, layouts=layouts or ('wide', 'tall'),
             require_v9=bool(args.v9), write_report=not bool(args.no_write),
         )
-        print('QA_VERDICT', 'PASS' if res['ok'] else f"FAIL ({res['failure_count']} issues)")
-        for f in res['failures']:
-            print('  FAIL:', f)
+        print('QA_VERDICT', verdict_line(res))
+        _print_reasons(res)
     if args.strict and not res['ok']:
         return 1
     return 0

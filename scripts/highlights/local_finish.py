@@ -477,14 +477,17 @@ def run_local_finish(
             work_dir,
             view=tall_view if tall_view is not None else reel_qa.DEFAULT_TALL_VIEW,
             require_v9=bool(replay_trail or run_ball3d),
+            layouts=layouts,
         )
-        print('PRE_RENDER_PREFLIGHT', 'PASS' if pf_res['ok'] else f"FAIL ({pf_res['failure_count']} issues)", flush=True)
+        print('PRE_RENDER_PREFLIGHT', reel_qa.verdict_line(pf_res), flush=True)
         for pf_msg in pf_res['failures']:
             print('  PREFLIGHT_FAIL:', pf_msg, flush=True)
+        for pf_msg in pf_res['not_judged']:
+            print('  PREFLIGHT_NOT_JUDGED:', pf_msg, flush=True)
         if not pf_res['ok']:
             raise RuntimeError(
-                f"pre-render preflight failed ({pf_res['failure_count']} issues — aborted before FFmpeg render): "
-                + '; '.join(pf_res['failures'][:5])
+                f"pre-render preflight failed ({reel_qa.verdict_line(pf_res)} — aborted before FFmpeg render): "
+                + '; '.join((pf_res['failures'] + pf_res['not_judged'])[:5])
             )
 
     report = {
@@ -630,14 +633,18 @@ def run_local_finish(
             'ok': qa_res['ok'],
             'failure_count': qa_res['failure_count'],
             'failures': qa_res['failures'],
+            'verdict': qa_res['verdict'],
+            'not_judged': qa_res['not_judged'],
             'report_path': os.path.join(work_dir, 'qa-report.json'),
         }
-        print('QA_VERDICT', 'PASS' if qa_res['ok'] else f"FAIL ({qa_res['failure_count']} issues)", flush=True)
+        print('QA_VERDICT', reel_qa.verdict_line(qa_res), flush=True)
         for fail_msg in qa_res['failures']:
             print('  QA_FAIL:', fail_msg, flush=True)
+        for fail_msg in qa_res['not_judged']:
+            print('  QA_NOT_JUDGED:', fail_msg, flush=True)
         if strict_qa and not qa_res['ok']:
             print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
-            raise RuntimeError(f"v8f QA gate failed ({qa_res['failure_count']} issues): " + '; '.join(qa_res['failures'][:5]))
+            raise RuntimeError(f"v8f QA gate failed ({reel_qa.verdict_line(qa_res)}): " + '; '.join((qa_res['failures'] + qa_res['not_judged'])[:5]))
 
     print('LOCAL_DONE', json.dumps(report, indent=2), flush=True)
     return report
