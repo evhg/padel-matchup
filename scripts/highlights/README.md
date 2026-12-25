@@ -377,7 +377,7 @@ The track is fixed when the plan is made. A player who changes it while the reel
    `"no_shots"` with the reason.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, and
-`names_the_match_does_not_have` for each name plate. The portraits step needs 16 GB (the model that cuts a person out).
+`names_the_match_does_not_have` for each name plate. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
 
 **Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the players (`fight_card.py`) is made only
 when every player has a real name (`stand_in` in `fight_open.py`: "Player 1" is none) and one or more have a portrait. When it fails, or a font misses a letter of a name, the job makes the
@@ -508,7 +508,7 @@ to other machines). Each step is a process of its own.
   its number: `cores_used` in the log says what it used.
 - **The memory limit** (`--memory`, by default half of this computer) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
   does not stop a step that takes more. A step that needs more than the limit runs alone.
-  The largest is the opening with portraits: 6.6 GB for the model that cuts a player out. On a Mac it took 14.7 GB, because macOS keeps large blocks that a program gave back; `MallocLargeCache=0` ends that, with the same pictures.
+  The largest is the opening with portraits: 7 GB for the model that cuts a player out, and the search beside it. On a Mac it took 14.7 GB, because macOS keeps large blocks that a program gave back; `MallocLargeCache=0` ends that, with the same pictures.
 - **No step waits for ever**: a small step may go before a large one that does not fit yet, but after two minutes the step that waits longest is the next one.
 - **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too. With `--wrap` and a clean file wider than 2880 (the default is 3840) a drawing is a 4K read
   as well: it runs behind the same command, so one drawing at a time. So does the picture for the poster from an opening in 4K, and a whole finish with `"master4k"`. Without `--wrap` the drawings run beside each other.
