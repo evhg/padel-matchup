@@ -184,4 +184,9 @@ with tempfile.TemporaryDirectory() as _td:
     _tr = json.load(open(f'{_M}/tracks/c1.json')); check(fp.not_a_point(None, [], 22.0, 34.0) == 'few_flights' and fp.held_share(_tr, [0, 1], 22.0, 34.0) < 0.25 and fp.first_seen(_tr, [0, 1], 20.0, 34.0) == 26.0, 'each of the three rules would change clip 1')
     _p = _run(); _c = _p['points'][1]; check(len(_p['points']) == 7 and _p['left_out'] == [] and (_c['id'], _c['start_t'], _c['serve_t'], _c['dead_t'], _c['end']) == ('c1', 20.05, 22.0, 34.0, 39.0), ('a planned clip stays as it is planned', _p))
     os.remove(f'{_M}/plan-points.json'); _p = _run(); check(_p['points'] == [] and len(_p['left_out']) == 7, 'without the plan the sound decides, as before')
+    # a clip with eleven hits in its sound, and a tracker that holds a near player for one second only: out of the picture. "people": false (a fast reel: the tracker knows nobody) keeps it
+    os.remove(f'{_M}/ball/c1.npz'); _s = np.zeros(16000 * 140, np.int16); _t = np.arange(160)
+    for _k in range(11): _i = int((22 + 1.1 * _k) * 16000); _s[_i:_i + 160] = (20000 * np.exp(-_t / 40) * np.sin(_t * 1.2)).astype(np.int16)
+    _s.tofile(f'{_M}/sound16k.raw'); _p = _run(); check(_p['points'] == [] and [x for x in _p['left_out'] if x['id'] == 'c1'] == [{'id': 'c1', 'why': 'out_of_frame'}], ('the tracker does not see the players of clip 1', _p))
+    _C = json.load(open(f'{_M}/clips.json')); _C['clips'][1].update(people=False, near=[]); json.dump(_C, open(f'{_M}/clips.json', 'w')); _p = _run(); check([p['id'] for p in _p['points']] == ['c1'], ('nobody is known: the tracker cannot say who is out of the picture', _p))
 print('ok', CHECKS, 'checks')
