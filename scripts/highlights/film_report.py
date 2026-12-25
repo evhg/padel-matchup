@@ -45,7 +45,7 @@ import hdr
 FFMPEG, FFPROBE = cf._ffbin('ffmpeg'), cf._ffbin('ffprobe')      # FFBIN, else the Mac's ffmpeg-full, else the PATH (the reel job on Modal)
 W1, W_STEADY = 1920, 480
 STEADY_EVERY = 30.0          # seconds between steadiness samples
-KEEP_FREE_GB = 15.0          # a whole frame (25 MB for 4K) is kept for the exact court only while this much of the disk is free
+KEEP_FREE_GB = 15.0          # a whole frame (about 8 MB for 4K) is kept for the exact court only while this much of the disk is free
 N_BG = 27                    # frames for the background (and the court finder, and the players)
 PLAYER_H = 1.80              # metres: the player of the coverage map
 SVC_Y, NET_Y, FAR_SVC_Y, FAR_Y = cf.SVC_Y, cf.NET_Y, cf.FAR_SVC_Y, cf.FAR_Y
