@@ -61,7 +61,8 @@ Output (decode()):
   - `games_expected`, the mean p_games of the points that show a score, and `gate.games_pass`, true when that is at least
     `gate_games_share` (0.99);
   - for each point `p_right`: the posterior chance (forward-backward) that its winner AND its score are right, or, for a
-    point that is called false, that it is false; and `sure`, true from `gate_point` (0.99) when the point is not called false;
+    point that is called false, that it is false; and `sure`, true from `gate_point_film` (0.995; with a typed score
+    `gate_point`, 0.99) when the point is not called false;
   - `win_measured`: at each point, whether its winner evidence was taken as measured, and at the top the number of such points;
   - `super_tb_p`: the chance that the third set is a tie-break to 10; `super_tiebreak` marks that game in `games`;
   - `expected_right`: the mean p_right, the expected share of points with the right winner and score;
@@ -119,7 +120,9 @@ DEFAULTS = dict(
     film_full=None,   # the prior chance that the film stops at the end of the match (else at any point). None: 0.8, and from
                       # the film alone 0.5 that it stops at the end of a set, as nothing says which set is the last
     gate_share=0.99,  # the match gate passes when the expected share of right points (the mean p_right) reaches this
-    gate_point=0.99,  # a point is marked sure from this p_right
+    gate_point=0.99,  # a point is marked sure from this p_right when a final score is typed
+    gate_point_film=0.995,  # the same from the film alone. It is higher because a reader of the winner that is too sure of itself
+                      # still gets some of its way: at 0.99 such films gave 92 to 99% right, at 0.995 99% and more
     gate_games_point=0.99,  # the game score of a point is marked sure (games_sure) from this p_games
     gate_games_share=0.99,  # the gate of the game score passes when the mean p_games reaches this
     game_borders=True,  # False: p_borders of the games is left out (about a quarter faster)
@@ -1178,7 +1181,7 @@ def decode(points, final=None, variant=None, params=None):
     else:
         conf, mp, gp = (sum(wt * x[k] for (_, _, wt), x in zip(readings, parts)) for k in range(3))
     mp = min(float(mp), 1.0)
-    out = []
+    out = []; bar = P['gate_point'] if final else P['gate_point_film']
     for i, st in enumerate(steps_t):
         row = dict(i=i, false=st['kind'] == 'false',
                    missing_before=[dict(score=score_of(t), winner=TEAMS[w], rest_of_game=lost) for t, w, lost in st['missing']],
@@ -1186,7 +1189,7 @@ def decode(points, final=None, variant=None, params=None):
                    winner=None if st['winner'] is None else TEAMS[st['winner']],
                    p_right=float(conf[i, 0]), p_winner=float(conf[i, 1]), p_score=float(conf[i, 2]), p_false=float(conf[i, 3]),
                    p_games=float(conf[i, 4]), win_measured=bool(obs[i].get('win_measured')))
-        row['sure'] = bool(not row['false'] and row['p_right'] >= P['gate_point'])
+        row['sure'] = bool(not row['false'] and row['p_right'] >= bar)
         row['games_sure'] = bool(not row['false'] and row['p_games'] >= P['gate_games_point'])
         out.append(row)
     res['points'] = out
@@ -1199,7 +1202,7 @@ def decode(points, final=None, variant=None, params=None):
     res['expected_right'] = float(conf[:, 0].mean()) if shown else 0.0
     res['games_expected'] = float(conf[shown, 4].mean()) if shown else 0.0
     res['gate'] = {'pass': bool(res['expected_right'] >= P['gate_share'] and not conflict),
-                   'share_needed': P['gate_share'], 'point_p_needed': P['gate_point'],
+                   'share_needed': P['gate_share'], 'point_p_needed': bar,
                    'games_pass': bool(res['games_expected'] >= P['gate_games_share'] and not conflict),
                    'games_share_needed': P['gate_games_share'], 'games_point_p_needed': P['gate_games_point']}
     res['end_state'] = end_state(steps_t)

@@ -524,9 +524,12 @@ vals = lambda k: sorted(p[k] for r_ in mid for p in r_['points'] if not p['false
 check(any(0.85 < x < 0.99 for x in vals('p_games')) and any(0.8 < x < 0.99 for x in vals('p_right')), 'values just under the limit')
 for r_ in mid:
     check(r_['gate']['pass'] == (r_['expected_right'] >= 0.99) and r_['gate']['games_pass'] == (r_['games_expected'] >= 0.99), f'the gates: {r_["expected_right"]}, {r_["games_expected"]}')
-    check(all(p[flag] == (not p['false'] and p[k] >= 0.99) for p in r_['points'] for flag, k in (('sure', 'p_right'), ('games_sure', 'p_games'))), 'the flags')
+    check(all(p[flag] == (not p['false'] and p[k] >= bar) for p in r_['points'] for flag, k, bar in (('sure', 'p_right', 0.995), ('games_sure', 'p_games', 0.99))), 'the flags')
     check(all(g['game'] == sum(g['before']) + 1 for g in r_['games']) and r_['games'][0]['game'] == 1, 'the numbers of the games')
 check(any(0.8 < r_['expected_right'] < 0.99 for r_ in mid) and any(0.85 < r_['games_expected'] < 0.99 for r_ in mid), f'gates just under the limit: {[(r_["expected_right"], r_["games_expected"]) for r_ in mid]}')
+typed = D.decode(evidence(tru[:60], q=0.85), [tp['state'][1:3] for tp in tru[59:60]], 'golden')                        # with a typed score the bar of a point is 0.99
+check(any(0.8 < p['p_right'] < 0.99 for p in typed['points']) and all(p['sure'] == (not p['false'] and p['p_right'] >= 0.99) for p in typed['points']), 'the flag with a typed score')
+check((typed['gate']['point_p_needed'], mid[0]['gate']['point_p_needed']) == (0.99, 0.995), 'the gate names its bar')
 check(mid[-1]['gate']['games_pass'], f'and one over it: {mid[-1]["games_expected"]}')
 
 # 28. a conflict with the typed score: under 0.5, and it closes both gates, also when every single point is sure
