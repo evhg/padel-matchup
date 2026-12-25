@@ -505,7 +505,7 @@ elif seg['kind'] == 'clip':
         played = tallfollow.plan_play(
             bx, frames_tr, fl, fl_raw, heard=wrist_hits, fps=FPS, view=TALL_VIEW, far=far, t0=t0, bt0=bt0, bfps=bfps,
             serve_frame=srv_f, dead_frame=dead_f, players=srv_players_xy, launch=ball_launch_xy,
-            serving_team=seg.get('serving_team'), team_of=team_of_map, width=columns, note=note,
+            serving_team=seg.get('serving_team'), team_of=team_of_map, width=columns, note=note, strong=tallfollow.strong_flights(bf, columns),
         ) if os.environ.get('TALL_PLAN') != 'ball' else None
         follow, follow_w = played if played is not None else (tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,

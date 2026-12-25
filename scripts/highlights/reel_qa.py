@@ -774,7 +774,7 @@ def _window_moves(vx, vw, fps, hits):
 
 
 def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=(), fps=30.0, bfps=30.0,
-                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None):
+                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None, strong=()):
     """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
 
     1. At each hit of a near player (`tallfollow.known_play`, called as the planner calls it) the hitter is in the window: a
@@ -805,7 +805,7 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     `near_signs` is a number only: each start or end of a flight next to a near player, also of the flights that lie on a
     body, and how many of them have the middle of that player outside. Most of those that stay outside are no hit.
 
-    `vx`, `view`: the window for each frame; `track`: the track file; `flights`: all flights of the ball file;
+    `vx`, `view`: the window for each frame; `track`: the track file; `flights`: all flights of the ball file; `strong`: `tallfollow.strong_flights` of it;
     `body_free`: none of them lies on a body (a ball3d file); `hits_s`: the times of the hits that are heard; `width`:
     the columns of the wide picture. `ok` is True, False, or None = not judged, with the `reason`. Needs numpy."""
     import numpy as np
@@ -873,13 +873,13 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     kept = {id(fl) for fl in free}
     clean = tf._clean_flights(free, s)
     facts = tf.known_play(ball if free else None, boxes, clean, clean + tf._clean_flights([fl for fl in flights if id(fl) not in kept], s),
-                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame))
+                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame), strong=tf._clean_flights(strong, s))
     hits, wish = facts['hits'], np.where(np.isnan(facts['ball']), facts['road'], facts['ball'])
     if not any(k not in far for q in range(lo, hi) for k in boxes[q]):
         return stop('no near player is tracked in the point')
 
-    def seen(q, x):
-        return vx[q] <= x <= vx[q] + vw[q]
+    def seen(q, x):                             # a ball at the side of the picture is in a window at that side, whatever the last decimals say
+        return vx[q] - 1.0 <= x <= vx[q] + vw[q] + 1.0
 
     def middle(v):
         return 0.5 * (max(0.0, v[0]) + min(W_DESIGN, v[2]))
@@ -921,7 +921,7 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         if not lo <= q < hi or any(abs(q - h['f']) <= PLAY_SAME_HIT_S * fps for h in hits):
             continue
         others['count'] += 1
-        at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(0.13 * fps)) + 1)) if not np.isnan(wish[j])]
+        at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(tf.HIT_BALL_S * fps)) + 1)) if not np.isnan(wish[j])]
         swing = {k: v for k, v in (heard or {}).get(q, {}).items() if k in boxes[q] and v >= PLAY_SURE_SWING * tf.SWING}
         if at:
             others['by_ball'] += 1
@@ -1063,7 +1063,7 @@ def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment
         frames = (max(ends) - t0) * fps if ends else None
         hits = [float(h) for h in src.get('hit_times') or src.get('hits') or [] if isinstance(h, (int, float))]
         return check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=hits, fps=fps, bfps=bfps, width=width, frames=frames,
-                                  body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
+                                  strong=tallfollow.strong_flights(bf, width) if bf else (), body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
     except Exception as e:      # data that nobody thought of: say so, do not stop the report of the whole reel
         return _not_judged(f'{type(e).__name__}: {e}')
 
