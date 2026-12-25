@@ -89,13 +89,28 @@ def failed(checks):
     return [n for n, w in checks.items() if w.startswith('fail')]
 
 
-def house(work_dir, layout):
+def not_judged(checks):
+    """The names of the checks that could not be judged: no failure, and no pass. Pure."""
+    return [n for n, w in checks.items() if w.startswith('not judged')]
+
+
+def play_numbers(play, layout):
+    """What the one word of "qa_play" hides, also when it is "pass": how many heard hits nobody could judge, and the longest stretch of a point in which neither the ball nor a
+    hit is known, with its clip and its second. play: checks.play of reel_qa.py, or None. The same names for both layouts; a number that is not known is None. Pure."""
+    p = play if isinstance(play, dict) else {}; asked = layout == 'tall'
+    return {'asked': asked, 'verdict': str(p.get('verdict') or 'not judged').lower() if asked else 'not asked: the wide reel shows the whole picture', 'hits': p.get('hits'), 'heard_hits': p.get('heard_hits'),
+            'heard_not_judged': p.get('heard_not_judged'), 'clips': p.get('clips'), 'clips_not_judged': p.get('clips_not_judged'), 'longest_unknown': p.get('longest_blind')}
+
+
+def house(work_dir, layout, more=None):
     """The checks of reel_qa.py that need no ball and no hand-made answer, each with its own verdict: the end of the reel, the light, the words of the match, and for the
-    tall reel "play" (is the player who hits in the picture?). Its other checks read ball data that is not good enough yet, so they and its overall "ok" are not used."""
-    names = ('ending', 'exposure', 'integrity') if layout == 'wide' else ('ending', 'integrity', 'play')
+    tall reel "play" (is the player who hits in the picture?). Its other checks read ball data that is not good enough yet, so they and its overall "ok" are not used.
+    more: a dict that gets "play": play_numbers()."""
+    names = ('ending', 'exposure', 'integrity') if layout == 'wide' else ('ending', 'integrity', 'play'); more = {} if more is None else more; more['play'] = play_numbers(None, layout)
     try: import reel_qa; q = reel_qa.evaluate_reel(work_dir, layouts=(layout,), write_report=False); c = q['checks']
     except Exception as e: return {f'qa_{n}': f'not judged: reel_qa.py stopped: {type(e).__name__}: {str(e)[:200]}' for n in names}
-    if isinstance(c.get('play'), dict): c['play'] = dict(c['play'], reason='; '.join(f for f in [*q.get('failures', []), *q.get('not_judged', [])] if ' play] ' in f))          # its sum has the numbers, the list has the clips
+    more['play'] = play_numbers(c.get('play'), layout)
+    if isinstance(c.get('play'), dict): c['play'] = dict(c['play'], reason='; '.join(f for f in [*q.get('failures', []), *q.get('not_judged', [])] if reel_qa._tag(f) in ('play', 'tall')))          # its sum has the numbers, the list has the clips and the tall file itself
     return {f'qa_{n}': verdict((c.get('ending') or {}).get(layout) if n == 'ending' else c.get(n)) for n in names}
 
 

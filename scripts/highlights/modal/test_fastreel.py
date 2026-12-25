@@ -965,13 +965,22 @@ look_job(_new)
 
 
 # the check of the finished reel: "failed" has the house checks too, and only a broken film stops the job
+PLAY = {'asked': True, 'verdict': 'pass', 'heard_not_judged': 9, 'longest_unknown': {'clip': 'c4', 'longest_s': 3.44, 'at_s': 4.44}}
+
+
 def _check(first, house):
-    LC = types.SimpleNamespace(check=lambda *a: {'checks': dict(first), 'failed': [k for k, v in first.items() if v.startswith('fail')], 'broken': first['broken'].startswith('fail')}, house=lambda W, k: dict(house), failed=lambda c: [k for k, v in c.items() if v.startswith('fail')])
+    LC = types.SimpleNamespace(check=lambda *a: {'checks': dict(first), 'failed': [k for k, v in first.items() if v.startswith('fail')], 'broken': first['broken'].startswith('fail')}, house=lambda W, k, more=None: (more.update(play=dict(PLAY)) if more is not None else None, dict(house))[1],
+                               failed=lambda c: [k for k, v in c.items() if v.startswith('fail')], not_judged=lambda c: [k for k, v in c.items() if v.startswith('not judged')])
     return look_job(lambda M, W, said: fastreel.look_check(W, 'tall', 'x.mp4'), look_checks=LC)
 
 
 ok(_check({'broken': 'pass', 'loudness': 'fail: -18'}, {'qa_play': 'fail: c0', 'qa_ending': 'pass'})['failed'] == ['loudness', 'qa_play'], 'a failed house check is in the list')
 ok(_check({'broken': 'pass', 'loudness': 'not judged: no report'}, {})['failed'] == [], 'what is not judged is no failure, and the job goes on')
+# ... and reel.json has, for each layout, what a pass does not say: the names that nobody could judge, and the numbers of the play
+_r = _check({'broken': 'pass', 'loudness': 'not judged: no report'}, {'qa_play': 'pass'}); ok(_r['not_judged'] == ['loudness'] and _r['play'] == PLAY, f'what is hidden behind the words: {_r}')
+_j = fastreel.checks_of([('wide', {'checks': {'checks': {'broken': 'pass'}, 'failed': [], 'not_judged': [], 'play': {'asked': False}}}, 9.0), ('tall', {'checks': _r}, 9.0)])
+ok(_j == {'checks': {'wide': {'broken': 'pass'}, 'tall': _r['checks']}, 'not_judged': {'wide': [], 'tall': ['loudness']}, 'play': {'wide': {'asked': False}, 'tall': PLAY}}, f'both layouts: {_j}')
+ok(fastreel.checks_of([('wide', {}, 9.0), ('tall', {}, 9.0)]) == {} and '**judged,' in open(fastreel.__file__).read().split("reel.json.tmp', 'w')")[1][:1500], 'the plain reel has no checks; the file of the reel gets them')
 try: _check({'broken': 'fail: it cannot be decoded'}, {}); _stop = False
 except RuntimeError as e: _stop = 'cannot be decoded' in str(e)
 ok(_stop, 'a broken film stops the job')
