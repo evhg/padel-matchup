@@ -1041,16 +1041,20 @@ What the planner does now, when `TALL_FOLLOW=1`:
      1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
    - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
      second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball. The speed is the whole way from point
-     to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere;
+     to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere. A "flight" that hardly moves for 1/3 s or more (`STILL_SPEED`: under 0.65 heights of a far player a second) is a thing that lies or hangs there;
    - **the way of the ball where nobody sees it** (`ball_road`). The ball is seen in 14 to 43% of a point, and least near the
      camera and at the sides. But a flight that leaves the far side and comes down past the far players' feet must be played by a
      near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera. A flight
-     that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
+     that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. A ball that comes at the height of the net never gets past those feet in the picture. It counts too
+     when its way sideways gets twice as fast and ends above 4 heights of a far player a second (`_grows`). This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
    - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
    ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
    serve; a near player who ran to a side of the picture and is still seen there, but not in the last 1.5 s before a hit of another player; a
-   player at a weak sign; the ball where it is seen, and at half that price where its way is worked out; the near player who hits next.
+   player at a weak sign; the ball where it is seen, and at half that price where its way is worked out; the near player who hits next;
+   and, at the lowest price, **both near players, whole, whenever both fit in 1200 columns** (`W_BOTH`). Without it a partner stood
+   half cut at the edge of the window, or was left out, for 38% of the time in which there was room for both (50 clips); now for 10%.
+   The server is the player with the fastest wrist, but not a near player when the first ball round the serve comes from the far side (`_far_side_serves`).
    **When the play is wider than the window**, the window first opens to 1200 columns (larger bands above and below), and when that
    is not enough the ball and its hitter go before the partner who waits: that partner can be outside for 1 to 3 s.
 3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: a linear programme, solved

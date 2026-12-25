@@ -1922,4 +1922,62 @@ check(beside27(0.10) and not beside27(0.20), 'a racket just outside the box of a
 below27 = lambda out: rides27([[10 + k, 200.0 + 40.0 * (10 + k), 900.0 + out * 500.0] for k in range(10)], over27)
 check(below27(0.10) and not below27(0.20), 'and a shoe just below it')
 
+# 28. What two fresh reels showed: a ball that comes near at the height of the net, a thing that lies still and was taken for a ball,
+#     a near player who was taken for the server though the ball came from the far side, and a partner who was cut in half for nothing.
+# a ball at the height of the net is never low in the picture; that it comes near shows in its way sideways, which gets faster and faster
+net28 = lambda g: {'pts': [[60 + k, 1000.0 - 100.0 * (k / 10.0) - g * (k / 10.0) ** 3, 290.0 + 3.0 * k] for k in range(16)], 'body': 0.0}
+road28 = lambda fl, **k: [(h['pid'], h['lo']) for h in tf.ball_road([fl], only_r, [], far=(7,), last=175, **k)[1]]
+check(road28(net28(60.0)) == [(None, 0.0)], ('it is played at the left side, by the player who is not seen', road28(net28(60.0))))
+check(road28(net28(0.0)) == [] and road28({'pts': [[f, 1000.0 - 40.0 * (f - 60), 290.0 + 3.0 * (f - 60)] for f in range(60, 76)], 'body': 0.0}) == [], 'at one speed, slow or fast, it can stay at the far side')
+check(road28({'pts': [[60 + k, 1000.0 - 2.0 * k, 250.0 + 0.45 * k * k] for k in range(16)], 'body': 0.0}) == [], 'each ball falls faster and faster: that says nothing')
+grows28 = lambda xs, high=130.0, dt=1.0 / 30.0: tf._grows([(k * dt, x, 300.0) for k, x in enumerate(xs)], high)
+grow28 = [1000.0 - 100.0 * (k / 10.0) - 60.0 * (k / 10.0) ** 3 for k in range(16)]
+check(grows28(grow28) and not grows28(grow28[::-1]) and not grows28(grow28, high=3 * 130.0) and grows28([3.0 * x for x in grow28], high=3 * 130.0), 'faster, not slower, and in heights of a far player')
+check(grows28([x for a, b in zip(grow28, grow28[1:] + grow28[-1:]) for x in (a, (a + b) / 2.0)][:-1], dt=1.0 / 60.0), 'the same at twice the rate')
+fast28 = [1000.0 - 10.0 * k - 0.6 * k ** 3 for k in range(12)]
+check(grows28(fast28) and not grows28(fast28[:9]), 'a glimpse (0.27 s) says nothing, however fast')
+check((tf.ROAD_GROWS, tf.ROAD_FAST, tf.STILL_SPEED, tf.W_BOTH, tf.ROOM_BOTH) == (2.0, 4.0, 0.65, 0.15, 50.0), 'the numbers: measured on 50 clips of two films')
+
+# a thing that lies on the court beside a player, seen for 1.7 s, is no ball: no hit, no place of the ball
+lies28 = {'pts': [[40 + k, 1480.0 + 1.4 * k, 900.0 + (k % 2)] for k in range(51)], 'body': 0.0}
+seen28 = np.full(180, np.nan); seen28[40:91] = [p[1] for p in lies28['pts']]
+k28 = tf.known_play(seen28, only_r, [lies28], heard={}, far=(7,), last=175, serve=15)
+check(k28['hits'] == [] and k28['flights'] == [] and np.isnan(k28['ball'][42:89]).all(), ('still is no ball', k28['hits']))
+moves28 = {'pts': [[40 + k, 1480.0 + 1.4 * k, 900.0 - 4.0 * k] for k in range(51)], 'body': 0.0}
+check(len(tf.known_play(None, only_r, [moves28], heard={}, far=(7,), last=175, serve=15)['flights']) == 1, 'a slow ball is one')
+check(len(tf.known_play(None, only_r, [{**lies28, 'pts': lies28['pts'][:8]}], heard={}, far=(7,), last=175, serve=15)['flights']) == 1, 'a short sighting says nothing')
+check(len(tf.known_play(None, still(180, p1=RIGHT), [lies28], heard={}, last=175, serve=15)['flights']) == 1, 'with no far player there is no measure: it stays')
+
+# the server: the fastest wrist is of a near player who gets ready, but the first ball round the serve comes from the far side
+who28 = [{'id': 1, 'x': 1600.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.104, 'box': list(RIGHT)}, {'id': 7, 'x': 925.0, 'y': 380.0, 'far': True, 'wrist_spd': 0.083, 'box': list(FAR7)}]
+
+
+def server28(fls, serve=40):
+    """The boxes that the plan wants in the window as the server's."""
+    ws, _, _ = wishes_of(tf.plan_play, None, still(180, p1=RIGHT, p7=FAR7), fls, fls, far=(7,), serve_frame=serve, dead_frame=170, players=who28, note={})
+    return {v for q in ws[tf.W_SERVE].values() for v in q}
+
+
+near28, far28 = (RIGHT[0], RIGHT[2]), (FAR7[0], FAR7[2])
+from_far28, from_near28 = flight(18, 930, 290, 47, 500, 510), flight(38, 1600, 520, 50, 950, 300)
+check(server28([from_far28]) == {far28}, ('the ball comes from the far side: the far player serves', server28([from_far28])))
+check(server28([from_near28]) == {near28} and server28([]) == {near28}, 'from the near side, or no ball: the wrist says who')
+check(server28([flight(38, 1600, 520, 50, 1200, 900)]) == {near28}, 'a ball that begins low is not of the far side')
+check(server28([flight(60, 930, 290, 80, 500, 510)]) == {near28}, 'a ball seen first 0.7 s after the serve is the return')
+check(server28([from_near28, flight(48, 930, 290, 70, 500, 510)]) == {near28}, 'the return after a near serve')
+check(server28([flight(2, 930, 290, 11, 700, 510)]) == {near28}, 'a ball that is passed over long before the serve')
+check(server28([flight(20, 900, 300, 40, 1000, 260)]) == {near28}, 'a ball that stays at the far side')
+
+# both near players are wished for, whole, when both fit in the widest window: the room at the sides gets smaller first
+both28 = lambda a, b, **k: wishes_of(tf.play_window, None, still(90, p0=a, p1=b, p7=FAR7), [], far=(7,), **k)[0].get(tf.W_BOTH, {}).get(45)
+check(both28((400.0, 500.0, 600.0, 1000.0), (1200.0, 500.0, 1400.0, 1000.0)) == [(350.0, 1450.0)], both28((400.0, 500.0, 600.0, 1000.0), (1200.0, 500.0, 1400.0, 1000.0)))
+check(both28((400.0, 500.0, 600.0, 1000.0), (1380.0, 500.0, 1580.0, 1000.0)) == [(390.0, 1590.0)], 'as much room as there is')
+check(both28((400.0, 500.0, 600.0, 1000.0), (1410.0, 500.0, 1610.0, 1000.0)) is None, 'too far apart: the one who hits has the window')
+check(both28((10.0, 500.0, 200.0, 1000.0), (900.0, 500.0, 1100.0, 1000.0)) == [(0.0, 1150.0)], 'not over the side of the picture')
+alone28 = wishes_of(tf.play_window, None, still(90, p1=RIGHT, p7=FAR7), [], far=(7,))[0]
+check(tf.W_BOTH not in alone28, 'one near player: nothing to hold together')
+apart28 = still(150, p0=(420.0, 500.0, 620.0, 1000.0), p1=(1300.0, 500.0, 1500.0, 1000.0), p7=FAR7)
+vx28, vw28 = tf.play_window(None, apart28, [hit(75, 1, (1300.0, 500.0, 1500.0, 1000.0))], far=(7,))
+check(vx28[30:120].max() <= 420.5 and (vx28 + vw28)[30:120].min() >= 1499.5, ('both are whole at a hit of one of them', vx28[75], vw28[75]))
+
 print('ok', CHECKS, 'checks')
