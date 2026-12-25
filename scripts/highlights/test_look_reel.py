@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     m.look_track(M, 'bounce'); G = json.load(open(f'{M}/look-music.json')); check(abs(G['bpm'] - BPM) < 0.02 and all(abs(G[k] - (FIRST + n * BEAT)) < 0.02 for k, n in (('drop', 40), ('drop2', 112))), ('the beat and both drops of the track', G))
     r = m.look_of(W); check(r['rounds'] == ['c0', 'c2', 'c1'], ('the longest rally is the last round', r))
     ways = [m.opening((W, 1, tall, F.SCALE, 'glass'))[-1] for tall in (False, True)]; check(ways == ['card', 'card'], ('no names and no faces: the card', ways))        # the plan wants both, as in run_make
-    check(m.opening_is_new(M, 1, True), 'both openings are on the beat of this track'); got = m.opening_hits(W); check('starts with its title' in got[-1] and json.load(open(f'{M}/versus-m1-wide.json'))['shots'] == [], ('no player is followed: no hits, and the opening starts with its title', got))
+    check(m.opening_is_new(M, 1, True), 'both openings are on the beat of this track'); ops = [open(f'{M}/versus-m1-{k}.{e}', 'rb').read() for k in ('wide', 'tall') for e in ('mp4', 'json')]; got = m.opening_hits(W); check(got == 'no opening with the players: no shots' and ops == [open(f'{M}/versus-m1-{k}.{e}', 'rb').read() for k in ('wide', 'tall') for e in ('mp4', 'json')], ('the card has no hits before it: its files stay byte for byte', got))
     for tall in (False, True):
         lay = 'tall' if tall else 'wide'
         if tall:
