@@ -10,19 +10,20 @@ Segments (JSON, one per call):
 usage: render.py <video> <segment.json> <out.mp4>
 Environment: TALL=1 (the vertical reel). SCALE (K: the output is K times as large; 2 gives 3840x2160). HIRES (a folder
 of 4K pieces of the match with their index.json: a segment that lies inside one piece takes its pictures from it, and
-a replay at half speed then shows only real pictures). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
+a replay at half speed then shows only real pictures; its look.json has the colours of each clip, reel_colour.py). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
 counter). FIRE_BALL=1 (the ball on fire, fireball.py: on the real observed ball points of a clip, and on the
 3D-verified points of a replay instead of the lime trail). FINAL=<points.json> (the part as it goes out: with the corner of
 scorebox.py in it, at 1080p, in the setting of the delivered reel; the finish then only joins. FINAL_SCORE: the score file,
 or "-"; MARK, CLOCK_START, FILM, STRETCHES and MISSING as for scorebox.py). Each run prints one line that says where its pictures came from.
 The file is written beside its place (<out>.<process>.part.mp4) and takes its place only when it is whole.
 """
-import sys, os, json, atexit, itertools, subprocess, numpy as np, cv2
+import sys, os, json, atexit, subprocess, numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
 import hdr
 import exposure
+import reel_colour
 import court_file
 # where a player is at a frame, and where the window of a close look goes: one copy, which the plan's guard reads too
 from closeup import track_at, centres
@@ -280,16 +281,24 @@ def source(t0, t1, rate=FPS):
             if end > dur - 1.0 and end > pictures_end(f, end, fps) + 0.001: continue
             if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
-            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f))
+            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.sure(d, t0, t1, f, e['start']) if name == 'clean4k.mp4' else None)
     print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
-    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR)
-def pictures(src, t0, dur, fps=None):
-    """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH."""
+    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.sure(d, t0, t1, video))
+def coloured(src, size, cut=None):
+    """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
+    return [reel_colour.filters(src.look, size, cut, NET_Y_FRAC)] if src.look else []
+def pictures(src, t0, dur, fps=None, columns=None):
+    """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH. columns: asked at the first picture, it gives the columns
+    (from, to) that this part ever shows: with the clip's own colours only these are read and coloured, and the rest stays black."""
     if not src.hires:
-        for t, img in read_frames(video, t0, dur, fps=fps, vf=SDRVF): yield t, fit(img)
+        for t, img in read_frames(video, t0, dur, fps=fps, vf=','.join(coloured(src, (W, H))) or SDRVF): yield t, fit(img)
         return
     # the size first, the colours after it: this is the order in which the working video itself was made
-    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else [])
+    a, b = columns() if columns and src.look else (0, PW); cut = None if (a, b) == (0, PW) else (b - a, PH, a, 0)
+    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else []) + (['crop=%d:%d:%d:%d' % cut] if cut else []) + coloured(src, (PW, PH), cut)
+    if cut:
+        for t, part in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(b - a, PH), vf=','.join(vf)): img = np.zeros((PH, PW, 3), np.uint8); img[:, a:b] = part; yield t + src.shift, img
+        return
     for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf) or None): yield t + src.shift, img
 def count(path):
     """How many pictures a video file has; 0 for a file that cannot be read."""
@@ -398,12 +407,18 @@ elif seg['kind'] == 'clip':
     smooth = {}
     hid_streak = {}
     src = source(t0, t1)
+    if src.look: GRAD_ND = False      # the clip's own colours have the far light in them (`far_light` of reel_colour.py): a second one makes the sky grey
     # TALL_FOLLOW=1: the window of the vertical reel follows the play instead of standing in the middle: its place and its
     # width for each frame come from tallfollow.plan_play (the near player who hits, and the ball). When that plan cannot
     # be made, or with TALL_PLAN=ball (local_finish.py, whose check before the drawing knows only that planner),
     # tallfollow.window gives the place and the width stays TALL_VIEW. The log and the follow file say which one it was, and why.
     follow = follow_w = None
-    pics = pictures(src, t0, t1 - t0)
+    def shown():
+        """The columns of the picture that the window shows in this part, 32 more at each side, on whole 32: there the points of the dither lie as in the whole picture."""
+        if not TALL: return 0, PW
+        a, b = (VX, VX + TALL_VIEW) if follow is None else (min(follow), max(np.asarray(follow) + (TALL_VIEW if follow_w is None else follow_w)))
+        return max(0, int(a * K) // 32 - 1) * 32, min(PW, (-int(-b * K // 32) + 1) * 32)
+    pics = pictures(src, t0, t1 - t0, columns=shown)
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
         import tallfollow
         nf = int(np.ceil((t1 - t0) * FPS)) + 2
@@ -498,8 +513,7 @@ elif seg['kind'] == 'clip':
         dead_t_seg = seg.get('dead') if seg.get('dead') is not None else seg.get('dead_t')
         dead_f = min(nf, max((srv_f or 0) + 1, int(round((float(dead_t_seg) - t0) * FPS)))) if dead_t_seg is not None else None
         # the boxes and the ball are in the columns of the picture that is drawn: ask the first picture how many it has
-        head = next(pics, None)
-        pics = itertools.chain([] if head is None else [head], pics)
+        head = next(pictures(src, t0, 0.05), None)      # a read of its own: `pics` starts when the window is known (`shown`)
         columns = W if head is None else head[1].shape[1] / K
         note = {'why': 'TALL_PLAN=ball'}
         played = tallfollow.plan_play(
@@ -719,9 +733,10 @@ elif seg['kind'] == 'replay':
     # True slow motion: a 4K piece has 60 pictures a second, so at half speed every picture of the replay is a real one.
     # A piece with too few pictures for the speed is not used; then the working video and the interpolation do it as before.
     src = source(t0, t1, FPS * steps)
+    if src.look: GRAD_ND = False
     # the window follows the focus player (or the given point), smoothed
     cw, ch = int(W / zoom) // 2 * 2, int(H / zoom) // 2 * 2
-    frames = [] if src.hires else list(read_frames(video, t0, t1 - t0))
+    frames = [] if src.hires else list(read_frames(video, t0, t1 - t0, vf=','.join(coloured(src, (W, H))) or None))
     # Before the tracker has the player, the window waits where the player will be found, not at the middle of the
     # picture: a replay once opened on two seconds of empty grass, because the track began late. Where the tracker
     # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
@@ -782,6 +797,7 @@ elif seg['kind'] == 'replay':
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']
+    if src.look: key += [reel_colour.name_of(src.look)]
     cfile = os.path.join(cdir, 'replay-' + hashlib.md5(json.dumps(key).encode()).hexdigest()[:12] + '.mkv')
     CACHE_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-pix_fmt', 'yuv444p']
     views = []
@@ -796,7 +812,7 @@ elif seg['kind'] == 'replay':
             xs, ys = zip(*(origin(cc, r) for cc in c)); ux, uy = max(0, min(xs) - 4) // 2 * 2, max(0, min(ys) - 4) // 2 * 2
             uw, uh = min(src.w - ux, (max(xs) + cws - ux + 5) // 2 * 2), min(src.h - uy, (max(ys) + chs - uy + 5) // 2 * 2)
             # setpts: each picture of the piece exactly once (a phone does not keep the time between two pictures exactly even)
-            vf = ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(src.trc)] if src.trc else []) + ['setpts=N/FRAME_RATE/TB'])
+            vf = ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(src.trc)] if src.trc else []) + coloured(src, (src.w, src.h), (uw, uh, ux, uy)) + ['setpts=N/FRAME_RATE/TB'])
             wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{PW}x{PH}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
             for m, (t, img) in enumerate(read_frames(src.file, t0 - src.shift, t1 - t0, size=(uw, uh), vf=vf)):
                 x0, y0 = origin(centre(m / steps), r)

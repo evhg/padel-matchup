@@ -1,7 +1,7 @@
-"""Tests of film_clips.py: who cuts a stretch (the video chip or software), turned and damaged films, the clean file at half the rate, the colour table. Plain asserts, no
+"""Tests of film_clips.py: who cuts a stretch (the video chip or software), turned and damaged films, the clean file at half the rate. Plain asserts, no
 network and no match film. The first part runs no ffmpeg. The second part cuts a small drawn film; it needs numpy and an ffmpeg with zscale (FFBIN or the
 PATH), and says so when it cannot run; without a video chip it cuts by software only. A name (cuts, turned, damaged) runs one part of it."""
-import json, os, struct, subprocess, sys, tempfile, types
+import inspect, json, os, struct, subprocess, sys, tempfile, types
 
 if os.environ.get('FFBIN'): os.environ['PATH'] = os.environ['FFBIN'] + os.pathsep + os.environ.get('PATH', '')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,8 +45,8 @@ def before(tone, size, rate, rate2, half): return [
     '-map', '[a]', '-r', rate, '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-g', '60', '-pix_fmt', 'yuv420p', *C, '-an', 'big.mp4',
     '-map', '[p]', '-r', rate2, '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-g', '30', '-pix_fmt', 'yuv420p', *C, '-an', 'small.mp4']
 EVERY2 = "select='not(mod(n,2))',"
-def command(info, cube=None, width=2880, **more):
-    with put(fc, CLEAN_W=width): return fc.cut_command('film.mov', 5.0, 11.0, 358, info, 'big.mp4', 'small.mp4', 'seen.txt', cube, **more)
+def command(info, chip=False, width=2880, **more):
+    with put(fc, CLEAN_W=width): return fc.cut_command('film.mov', 5.0, 11.0, 358, info, 'big.mp4', 'small.mp4', 'seen.txt', chip, **more)
 
 
 ok(command(HLG) == before(TONE, 'scale=2880:-2:flags=lanczos,', '60000/1001', '30000/1001', EVERY2), f'an HLG film at 60: {command(HLG)}')
@@ -59,22 +59,23 @@ ok(command(dict(SDR30, half=True)) == command(SDR30), 'a film at 30 has no half'
 # 2. The clean file at half the rate: the pictures of the working copy, one for one.
 ok([fc.half_rate(dict(HLG, **x)) for x in ({}, {'half': False}, {'half': True})] == [False, False, True], 'only when it is asked')
 ok(fc.clean_fps(HLG) == HLG['fps'] and fc.clean_fps(dict(HLG, half=True)) == HLG['fps'] / 2 and fc.clean_fps(dict(SDR30, half=True)) == 30.0, 'the rate of the clean file')
-for cube in (None, 'x.cube'):
-    c = command(dict(HLG, half=True), cube); g = c[c.index('-filter_complex') + 1]
+for chip in (False, True):
+    c = command(dict(HLG, half=True), chip); g = c[c.index('-filter_complex') + 1]
     ok(g.startswith(f"[0:v]{SEEN}select='lt(n,358)*not(mod(n,2))',setpts=N/(30000/1001)/TB,"), f'every second picture, before the work: {g}')
     ok(g.count('select=') == 1 and [c[i + 1] for i, x in enumerate(c) if x == '-r'] == ['30000/1001'] * 2, f'and not halved again: {c}')
     ok([c[i + 1] for i, x in enumerate(c) if x == '-g'] == ['30', '30'], 'a key frame each second')
 
-# 3. The chip: it reads, makes smaller and writes. The colours go through the table, and a film in normal colours through none.
-c = command(HLG, 'x.cube'); g = c[c.index('-filter_complex') + 1]
+# 3. The chip: it reads and writes. The size and the colours come from software's own filters, word for word.
+c = command(HLG, True); g = c[c.index('-filter_complex') + 1]; soft = command(HLG); gs = soft[soft.index('-filter_complex') + 1]
 ok(c.index('-hwaccel') < c.index('-i') and c[c.index('-hwaccel') + 1] == 'videotoolbox' and c.count('h264_videotoolbox') == 2 and 'libx264' not in c, f'the chip reads and writes: {c}')
-ok(all(' '.join(x).count(' '.join(C)) == 2 for x in (c, command(SDR30, ''), command(HLG))), 'both files have the colour tags, by both ways: an untagged film would give untagged files')
-ok('scale_vt=2880:-2,hwdownload,format=p010le,' in g and 'lut3d=file=x.cube' in g and 'tonemap' not in g and ',scale=2880' not in g, f'the chip makes it smaller, then the table: {g}')
-ok("[b]select='not(mod(n,2))',scale=1920:-2" in g, 'the working copy: only the pictures that it keeps are made smaller')
-ok('scale_vt' not in command(HLG, 'x.cube', 3840)[c.index('-filter_complex') + 1], 'no scaling at the full size')
-g = command(SDR30, '')[c.index('-filter_complex') + 1]
-ok('lut3d' not in g and 'hwdownload,format=nv12,format=yuv420p' in g, f'a film in normal colours keeps its colours: {g}')
+ok(all(' '.join(x).count(' '.join(C)) == 2 for x in (c, command(SDR30, True), command(HLG))), 'both files have the colour tags, by both ways: an untagged film would give untagged files')
+for film in (HLG, dict(HLG, trc='smpte2084'), SDR30, dict(HLG, half=True)):
+    a, b = [x[x.index('-filter_complex') + 1].split(',split=2')[0] for x in (command(film, True), command(film))]; ok(a == b, f'the clean picture is made by the same filters: {a} {b}')
+ok("[b]select='not(mod(n,2))',scale=1920:-2" in g and "[b]scale=1920:-2:flags=lanczos,select=" in gs, 'the working copy of the chip: only the pictures that it keeps are made smaller')
+ok(c[c.index('-threads') + 1] == '0' and c.index('-threads') < c.index('-i'), 'the threads are said, as in software')
+ok([c[i + 1] for i, x in enumerate(c) if x == '-q:v'] == ['80', '80'], 'the quality of the chip: nearer to the film than the files of software')
 ok(c.index('-xerror') < c.index('-i') and '-xerror' not in command(HLG), 'the chip stops at the first error; software goes on')
+x = command(HLG, True, fill=True); ok('-xerror' in x and '-max_error_rate' not in x and ':start_time=0,' in x[x.index('-filter_complex') + 1], 'the chip with each picture at its own time still stops at an error')
 x = command(HLG, fill=True); g = x[x.index('-filter_complex') + 1]; ok(x.index('-max_error_rate') < x.index('-i') and '-max_error_rate' not in command(HLG), 'the second try goes on to the end')
 ok(g.startswith(f"[0:v]{SEEN}setpts='PTS-") and ",fps=fps=60000/1001:start_time=0,select='lt(n,358)'" in g, f'each picture at its own time, then the choice: {g}')
 for a, b in (('-ss', '5.000'), ('-t', '8.000')): ok(c[c.index(a) + 1] == b and c.index(a) < c.index('-i'), 'the same time of the film')
@@ -82,7 +83,7 @@ for a, b in (('-ss', '5.000'), ('-t', '8.000')): ok(c[c.index(a) + 1] == b and c
 # 4. The choice. ffmpeg is asked, not the name of the machine; CLEAN_CHIP=0 is always software.
 ok([fc.chip_asked(x) for x in (None, '', 'auto', ' AUTO ', '0')] == [True] * 4 + [False], 'the values of CLEAN_CHIP')
 ok(raised(fc.chip_asked, 'yes') and raised(fc.chip_asked, '1'), 'another value is an error, not a guess')
-SAID = {'-hwaccels': 'Hardware acceleration methods:\nvideotoolbox\n', '-filters': ' .. scale_vt  V->V  Scale', '-encoders': ' V....D h264_videotoolbox  VideoToolbox H.264'}
+SAID = {'-hwaccels': 'Hardware acceleration methods:\nvideotoolbox\n', '-encoders': ' V....D h264_videotoolbox  VideoToolbox H.264'}
 def chip_with(said):
     def sh(cmd):
         if isinstance(said, Exception): raise said
@@ -92,8 +93,8 @@ def chip_with(said):
     fc.has_chip.cache_clear(); return r
 
 
-ok(chip_with(SAID) is True, 'all three are there')
-for k in SAID: ok(chip_with(dict(SAID, **{k: 'vulkan h264_nvenc scale'})) is False, f'without {k}: software')
+ok(chip_with(SAID) is True, 'both are there')
+for k in SAID: ok(chip_with(dict(SAID, **{k: 'vulkan h264_nvenc'})) is False, f'without {k}: software')
 ok(chip_with(RuntimeError('no')) is False and chip_with(OSError('no ffmpeg')) is False, 'an ffmpeg that does not answer: software')
 
 
@@ -116,22 +117,21 @@ ok(fc.holes(T[:119] + T[179:], 358, F) == [[round(T[118], 3), round(T[179], 3)]]
 ok(fc.in_graph('/a/b.txt') == '/a/b.txt' and fc.in_graph("a:b,c'") == "a\\\\:b\\,c\\\\\\'", f'a path in a filter graph: {fc.in_graph("a:b,c" + chr(39))}')
 
 
-def stretch(info, chip=True, env=None, bad=None, lose=None, hole=None, sound_is=None, table=None):
+def stretch(info, chip=True, env=None, bad=None, lose=None, hole=None, sound_is=None, clock=1.0):
     """clean_stretch with no ffmpeg -> what it answered and the kinds of cut it ran. bad: the error of the chip's command; lose: the piece in which the chip loses a picture;
-    hole: (from, to), the pictures that the film does not give; sound_is: the lengths of the sound files, one after the other."""
-    ran = []; sound = []; stretch.lift = None; F = info['fps']; lens = list(sound_is or [])
+    hole: (from, to), the pictures that the film does not give; sound_is: the lengths of the sound files, one after the other; clock: how slow the clock of the film is."""
+    ran = []; sound = []; F = info['fps']; lens = list(sound_is or [])
     def sh(cmd):
         if '-filter_complex' in cmd:
-            ran.append('chip' if '-hwaccel' in cmd else 'filled' if 'start_time=0' in cmd[cmd.index('-filter_complex') + 1] else 'software')
-            if ran[-1] == 'chip' and bad: raise RuntimeError(bad)
+            ran.append(('chip ' if '-hwaccel' in cmd else '') + ('filled' if 'start_time=0' in cmd[cmd.index('-filter_complex') + 1] else '' if '-hwaccel' in cmd else 'software')); ran[-1] = ran[-1].strip(); ok(len(ran) < 5, f'the tries never end: {ran}')
+            if ran[-1].startswith('chip') and bad: raise bad if isinstance(bad, Exception) else RuntimeError(bad)
             tmp = os.path.dirname(cmd[-1]); a, b = hole or (0, 0); ok(os.path.dirname(tmp) == tempfile.tempdir, f'a private folder: {tmp}')
-            with open(f'{tmp}/seen.txt', 'w') as f: f.writelines(f'frame:{k} pts:{k} pts_time:{k / F:.6f}\nk=1\n' for k in range(480) if not a <= k < b)
+            with open(f'{tmp}/seen.txt', 'w') as f: f.writelines(f'frame:{k} pts:{k} pts_time:{k * clock / F:.6f}\nk=1\n' for k in range(480) if not a <= k < b)
         elif 'pcm_s16le' in cmd: sound.append(cmd)
         return ''
-    def plain(trc, path, lift): stretch.lift = lift; return path
     r = fc.Fraction(info['rate']); half = bool(info.get('half')) and r > 40
-    def frames(p): n = 358 if r > 40 else 178; small = p.endswith('pp.mp4'); lost = lose and p.endswith(lose) and ran[-1] == 'chip'; return (n // 2 if r > 40 and (small or half) else n) - (1 if lost else 0)
-    with put(fc, sh=sh, frames_of=frames, has_chip=lambda: chip, tone_table=table or plain, CLEAN_W=2880, sound_length=lambda p: lens.pop(0) if lens else 358 / HLG['fps'] if r > 40 else 178 / 30,
+    def frames(p): n = 358 if r > 40 else 178; small = p.endswith('pp.mp4'); lost = lose and p.endswith(lose) and ran[-1].startswith('chip'); return (n // 2 if r > 40 and (small or half) else n) - (1 if lost else 0)
+    with put(fc, sh=sh, frames_of=frames, has_chip=lambda: chip, CLEAN_W=2880, sound_length=lambda p: lens.pop(0) if lens else 358 / HLG['fps'] if r > 40 else 178 / 30,
              os=types.SimpleNamespace(makedirs=lambda *a, **k: None, path=os.path, environ={} if env is None else {'CLEAN_CHIP': env})):
         try: return fc.clean_stretch('film.mov', 3, 5.0, 10.98, info, 'W'), ran, sound
         except RuntimeError as e: return str(e), ran, sound        # the reason
@@ -140,19 +140,20 @@ def stretch(info, chip=True, env=None, bad=None, lose=None, hole=None, sound_is=
 
 r, ran, sound = stretch(HLG); ok(ran == ['chip'] and r['by'] == 'chip' and r['frames'] == 358 and r['i'] == 3, f'the chip where there is one: {r} {ran}')
 one = sound[0]; ok(len(sound) == 1 and one[one.index('-ss') + 1] == '5.000' and one[one.index('-t') + 1] == f'{358 / HLG["fps"]:.4f}', f'the sound of the whole stretch: {one}')
-ok(stretch.lift == fc.SCALER_LOSS > 0, 'the table gives back what the scaler of the chip loses'); stretch(dict(HLG, w=1920, h=1080)); ok(stretch.lift == 0, 'no scaler, no loss')
 r, ran, _ = stretch(HLG, chip=False); ok(ran == ['software'] and r['by'] == 'software', f'no chip: {ran}')
 r, ran, _ = stretch(HLG, env='0'); ok(ran == ['software'], f'CLEAN_CHIP=0: {ran}')
-r, ran, _ = stretch(dict(HLG, trc='smpte2084')); ok(ran == ['software'], f'a PQ film: software: {ran}')
+r, ran, _ = stretch(dict(HLG, trc='smpte2084')); ok(ran == ['chip'], f'a PQ film: the chip too, its colours are made by the same filters: {ran}')
 r, ran, _ = stretch(HLG, bad='no such surface'); ok(ran == ['chip', 'filled'] and r['by'] == 'software' and r['frames'] == 358, f'the chip cannot: software does: {ran}')
+r, ran, _ = stretch(HLG, bad=ValueError('no number of pictures')); ok(ran == ['chip', 'filled'] and r['by'] == 'software', f'the chip writes a file with nothing in it, which has no number: software does: {ran}')
 for piece in ('p4k.mp4', 'pp.mp4'): r, ran, _ = stretch(HLG, lose=piece); ok(ran == ['chip', 'filled'], f'the chip loses a picture of {piece}: software does: {ran}')
-def no_table(trc, path, lift): raise ValueError('this curve does not fit into the table')
-r, ran, _ = stretch(HLG, table=no_table); ok(ran == ['filled'] and r['by'] == 'software', f'a curve that the table cannot hold: software: {r} {ran}')
 r, ran, _ = stretch(dict(HLG, turned=True)); ok(ran == ['software'] and r['by'] == 'software', f'a turned film: software: {ran}')
 r, ran, _ = stretch(HLG, hole=(119, 179)); ok(ran == ['chip', 'filled'] and r['by'] == 'software' and [round(x * HLG['fps']) for x in r['holes'][0]] == [118, 179], f'the chip skips a place with no error: {r} {ran}')
 r, ran, _ = stretch(HLG, chip=False, hole=(119, 179)); ok(ran == ['software', 'filled'] and len(r['holes']) == 1, f'software skips it too: each picture at its own time: {r} {ran}')
+slow = 1 + 0.08 / 5.5; r, ran, _ = stretch(HLG, clock=slow); ok(ran == ['chip', 'chip filled'] and r['by'] == 'chip' and 'holes' not in r, f'a long stretch, the clock of the phone is too far off: the chip again, each picture at its own time: {r} {ran}')
+r, ran, _ = stretch(HLG, chip=False, clock=slow); ok(ran == ['software', 'filled'] and r['by'] == 'software', f'the same by software: {r} {ran}')
+r, ran, _ = stretch(HLG, hole=(100, 230)); ok(isinstance(r, str) and ran == ['chip', 'filled'], f'a hole that is too long is an error by the chip too: {r} {ran}')
 r, ran, _ = stretch(HLG, chip=False, hole=(100, 230)); ok(isinstance(r, str) and 'no pictures from 6.65 to 8.84 s' in r, f'more than 2 s: an error with the time in the film: {r}')
-whole = 358 / HLG['fps']; r, ran, s2 = stretch(HLG, sound_is=[whole - 0.5, whole]); ok(r['silence'] == 0.5 and len(s2) == 2 and 'aresample=async=1' in s2[1][s2[1].index('-af') + 1], f'lost sound: silence there: {r} {s2}')
+whole = 358 / HLG['fps']; r, ran, s2 = stretch(HLG, sound_is=[whole - 0.5, whole]); ok(r['silence'] == 0.5 and len(s2) == 2 and all(x in s2[1][s2[1].index('-af') + 1] for x in ('aresample=async=1', f'apad=whole_dur={whole:.4f}')), f'lost sound: silence there: {r} {s2}')
 r, ran, _ = stretch(HLG, sound_is=[whole - 0.5, whole - 0.5]); ok(isinstance(r, str) and 'the sound from 5.00 s' in r, f'and an error when that does not help: {r}')
 r, ran, s2 = stretch(dict(HLG, half=True)); ok(r['frames'] == 179 and s2[0][:-1] == sound[0][:-1], f'half the pictures, the same sound: {r}')
 r, ran, _ = stretch(dict(SDR30, half=True)); ok(r['frames'] == 178 and ran == ['chip'], f'a film at 30 keeps all: {r}')
@@ -164,7 +165,7 @@ def ffmpeg_can():
     except ImportError: return 'no numpy'
     try: said = subprocess.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True).stdout + subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
     except OSError: return 'no ffmpeg'
-    return next((f'no {w} in this ffmpeg' for w in ('zscale', 'libx264', 'libx265', 'lut3d') if w not in said), None)
+    return next((f'no {w} in this ffmpeg' for w in ('zscale', 'libx264', 'libx265') if w not in said), None)
 
 
 def drawn(path, seconds, trc):
@@ -208,9 +209,9 @@ def real():
         for (by, half), (big, small, st, where, wav, joins) in got.items():
             ok(st == full[2] and where == full[3] and wav == full[4], f'{by} half={half}: the same times of the clips and the same sound: {st} {where}')
             ok(json.load(open(f'{td}/{by}{half}/match/stretches.json')).get('half') is (True if half else None), 'the clean file says that it has half the pictures: the job then makes no replay'); ok(joins == [29 if half else 58], f'{by} half={half}: the join, in pictures of the clean file: {joins}')
-            want = grey[::2] if half else grey      # one picture on is 1.6 greys on; the chip's table is at most 2 off in one picture, and right in the mean
+            want = grey[::2] if half else grey      # one picture on is 1.6 greys on; the files of both ways are not the same bytes
             for im, w_, what in ((big[0], want, 'the clean file'), (small[0], grey[::2], 'the working copy, every second picture')):
-                d = np.abs(im - w_); ok(d.max() <= (0.6 if by == 'software' else 2.1) and d.mean() < 0.7 and abs((im - w_).mean()) < 0.35, f'{by} half={half}: {what}, picture for picture: {d.max()} {d.mean()} {(im - w_).mean()}')
+                d = np.abs(im - w_); ok(d.max() <= NEAR and d.mean() < 0.4 and abs((im - w_).mean()) < 0.35, f'{by} half={half}: {what}, picture for picture: {d.max()} {d.mean()} {(im - w_).mean()}')
             ok(np.abs(big[1].mean(0) - full[0][1].mean(0)).max() < 1.5, f'{by} half={half}: the colours of the patches: {np.abs(big[1].mean(0) - full[0][1].mean(0)).max(0)}')
         if fc.has_chip():        # the chip did one piece and software the other: the joined file reads like the others
             for half in (False, True):
@@ -221,31 +222,24 @@ def real():
                     finally: del os.environ['CLEAN_CHIP']
                 fc.join(W, [[0.4, 1.4], [1.8, 2.8]], dict(info, half=half), parts); want = grey[::2] if half else grey
                 for name, w_ in (('clean4k', want), ('proxy', grey[::2])):
-                    im, col = pictures(f'{W}/{name}.mp4'); ok(len(im) == len(w_) and np.abs(im - w_).max() <= 2.1 and np.abs(col.mean(0) - full[0][1].mean(0)).max() < 1.5, f'one piece by the chip, one by software, half={half}, {name}: {len(im)} {(im - w_).round(1).tolist()}')
+                    im, col = pictures(f'{W}/{name}.mp4'); ok(len(im) == len(w_) and np.abs(im - w_).max() <= NEAR and np.abs(col.mean(0) - full[0][1].mean(0)).max() < 1.5, f'one piece by the chip, one by software, half={half}, {name}: {len(im)} {(im - w_).round(1).tolist()}')
                 last = [float(im[40:200, 40:-40].mean()) for t, im in people.read_frames(f'{W}/clean4k.mp4', 1.5, 0.3, fps=30000 / 1001, size=(640, 360))]; k = [float(im[40:200, 40:-40].mean()) for t, im in people.read_frames(f'{td}/software{half}/clean4k.mp4', 1.5, 0.3, fps=30000 / 1001, size=(640, 360))]
-                ok(len(last) == len(k) and max(abs(x - y) for x, y in zip(last, k)) <= 2.1, f'and after a jump into the second piece: {last} {k}')
-        if fc.has_chip():        # what the scaler of the chip loses (SCALER_LOSS), on a picture with a little noise: when this fails on another Mac, its chip needs another number
-            rng = np.random.default_rng(1); vals = [np.kron(rng.integers(lo, hi, (9, 16)), np.ones((k, k))) for lo, hi, k in ((300, 700, 40), (440, 600, 20), (440, 600, 20))]; raw = b''.join(np.round(v + rng.normal(0, 3, v.shape)).astype('<u2').tobytes() for v in vals)
-            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', '640x360', '-r', '10', '-i', '-', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:qp=2:pools=2', f'{td}/noise.mov'], input=raw, check=True); mean = []
-            for size in ('', 'scale_vt=480:-2,'):
-                a = np.frombuffer(subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld', '-i', f'{td}/noise.mov', '-vf', size + 'hwdownload,format=p010le', '-f', 'rawvideo', '-'], capture_output=True).stdout, '<u2') / 64
-                a = a[len(a) * 2 // 3:]; mean.append((a[::2].mean(), a[1::2].mean()))
-            ok(all(abs(x - y - fc.SCALER_LOSS) < 0.1 for x, y in zip(*mean)), f'the scaler of the chip loses {[round(x - y, 3) for x, y in zip(*mean)]} of Cb and Cr')
+                ok(len(last) == len(k) and max(abs(x - y) for x, y in zip(last, k)) <= NEAR, f'and after a jump into the second piece: {last} {k}')
+        if fc.has_chip():        # a PQ film by both ways
+            pq = f'{td}/pq.mov'; drawn(pq, 1.4, 'smpte2084'); q = fc.probe(pq); ok(q['trc'] == 'smpte2084', f'a PQ film: {q}'); two = []
+            for by, env in (('software', '0'), ('chip', 'auto')):
+                W = f'{td}/pq-{by}'; os.makedirs(W); os.environ['CLEAN_CHIP'] = env
+                try: part = fc.clean_stretch(pq, 0, 0.2, 1.0, q, W)
+                finally: del os.environ['CLEAN_CHIP']
+                ok(part['by'] == by, f'PQ, cut by {part}'); two.append(pictures(f'{W}/parts/v4k-00.mp4'))
+            ok(np.abs(two[0][0] - two[1][0]).max() < NEAR and np.abs(two[0][1] - two[1][1]).max() < 1.5, f'the same greys and colours: {np.abs(two[0][0] - two[1][0]).max()} {np.abs(two[0][1] - two[1][1]).max()}')
         # the reader of the clean file (render.py asks for 30000/1001 a second) gets the same moments at both rates
         for t0 in (0.0, 0.31, 1.2):
             a, b = [[float(im[40:200, 40:-40].mean()) for t, im in people.read_frames(f'{td}/software{h}/clean4k.mp4', t0, 0.5, fps=30000 / 1001, size=(640, 360))] for h in (False, True)]
             d = [abs(x - y) for x, y in zip(a, b)]; ok(len(a) == len(b) and max(d) < 3.6 and sum(d) / len(d) < 2.2, f'from {t0}: about one film picture (1.8 greys) apart at most: {a} {b}')
-        # the table against the curve itself, on flat colours (a PQ film does not use it): dark, middle and bright places apart, up to the film's white
-        rng = np.random.default_rng(2); film_tags = 'setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc,'; table = fc.table_filters(fc.tone_table('arib-std-b67', f'{td}/t.cube'))
-        for what, lo, hi, c in (('dark', 64, 300, 40), ('middle', 300, 600, 90), ('bright', 600, 880, 60), ('near white', 880, 960, 12)):
-            px = [np.kron(rng.integers(a, b, (12, 20)), np.ones((32, 32), int)).astype('<u2') for a, b in ((lo, hi), (512 - c, 513 + c), (512 - c, 513 + c))]
-            def through(vf):
-                r = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'yuv444p10le', '-s', '640x384', '-i', '-', '-vf', 'format=yuv420p10le,' + film_tags + vf + ',format=yuv444p', '-f', 'rawvideo', '-'], input=np.stack(px).tobytes(), capture_output=True)
-                return np.frombuffer(r.stdout, np.uint8).reshape(3, 12, 32, 20, 32).astype(float)[:, :, 12:20, :, 12:20].mean((2, 4))
-            d = through(table) - through(fc.TONE['arib-std-b67']); ok(np.abs(d.mean((1, 2))).max() < 0.45 and np.percentile(np.abs(d), 95) < 1.8, f'{what}: mean {d.mean((1, 2)).round(2)}, 95% {np.percentile(np.abs(d), 95):.2f}')
-        hlg = fc.TONE['arib-std-b67']; new = f'{td}/new.cube'
-        for more in (hlg.partition('eq=')[0] + 'hue=h=20', hlg + ',hue=h=20'):
-            with put(fc, TONE={'arib-std-b67': more}): ok(raised(fc.tone_table, 'arib-std-b67', new) == 'this curve does not fit into the table' and not os.path.exists(new), 'a curve with a step that the table does not know is an error: software then')
+
+
+NEAR = 0.8      # greys between a picture of the chip's file and the same one of software's: the filters are the same, only the encoders are not
 
 
 def tags(path):
@@ -307,7 +301,7 @@ def damaged():
                 W = f'{td}/{name}-{env}'; parts, _ = cut_and_join(f'{td}/{name}.mov', S, info, W, env); ok(parts[0]['by'] == 'software' and parts[1]['by'] == ('chip' if env == 'auto' else 'software') and 'holes' not in parts[1], f'{name} {env}: only the damaged stretch goes to software: {parts}')
                 for x, r, f in zip(('clean4k', 'proxy'), ref, (info['fps'], info['fps'] / 2)):
                     im = pictures(f'{W}/{x}.mp4')[0]; t = 0.2 + np.arange(len(r)) / f; fine = (t < 0.95) | (t > 2.05)      # a key frame each second: after 2.0 s of the film all is well again
-                    ok(len(im) == len(r) and np.abs(im - r)[fine].max() <= 2.1, f'{name} {env} {x}: every picture at its own time: {np.abs(im - r)[fine].max()} {len(im)}')
+                    ok(len(im) == len(r) and np.abs(im - r)[fine].max() <= NEAR, f'{name} {env} {x}: every picture at its own time: {np.abs(im - r)[fine].max()} {len(im)}')
                 snd = read(f'{W}/parts/a-00.wav'); ok(len(snd) == len(tone), f'{name} {env}: the sound has its length: {len(snd)} {len(tone)}')
                 d = np.abs(snd - tone); ok(d[:int(.7 * 48000)].max() < 400 and d[int(1.25 * 48000):].max() < 400, f'{name} {env}: the sound after the place is at its own time: {d[int(1.25 * 48000):].max()}')
                 if name == 'gone':
@@ -316,7 +310,13 @@ def damaged():
         for env in ways:        # a stretch that starts inside the hole: its first picture waits for its own time
             W = f'{td}/inside-{env}'; parts, _ = cut_and_join(f'{td}/gone.mov', [[1.2, 2.8]], info, W, env); im = pictures(f'{W}/clean4k.mp4')[0]; t = 1.2 + np.arange(len(im)) / info['fps']
             flat_ = pictures(f'{td}/whole/clean4k.mp4')[0] if os.path.isdir(f'{td}/whole') else (cut_and_join(good, [[1.2, 2.8]], info, f'{td}/whole', '0'), pictures(f'{td}/whole/clean4k.mp4')[0])[1]
-            ok(parts[0]['holes'][0][0] == 0 and len(im) == len(flat_) and np.abs(im - flat_)[t > 2.05].max() <= 2.1, f'{env}: a start inside the hole: {parts} {np.abs(im - flat_)[t > 2.05].max()}')
+            ok(parts[0]['holes'][0][0] == 0 and len(im) == len(flat_) and np.abs(im - flat_)[t > 2.05].max() <= NEAR, f'{env}: a start inside the hole: {parts} {np.abs(im - flat_)[t > 2.05].max()}')
+        # a film whose clock is 4% slow (a real phone needs more than two minutes to be as far off): the pictures and the sound of the file are at the same times, and each picture goes there
+        subprocess.run(['ffmpeg', '-v', 'error', '-itsscale', '1.04', '-i', good, '-c', 'copy', f'{td}/slow.mov'], check=True); sinfo = dict(fc.probe(f'{td}/slow.mov'), rate=info['rate'], fps=info['fps'])
+        for env in ways:
+            W = f'{td}/slow-{env}'; parts, _ = cut_and_join(f'{td}/slow.mov', [[0.2, 3.2]], sinfo, W, env); ok(parts[0]['by'] == ('chip' if env == 'auto' else 'software') and 'holes' not in parts[0], f'{env}: the clock of the film is off, the same way cuts again: {parts}')
+            im = pictures(f'{W}/clean4k.mp4')[0]; t = 0.2 + np.arange(len(im)) / info['fps']; every = pictures(f'{td}/all/clean4k.mp4')[0] if os.path.isdir(f'{td}/all') else (cut_and_join(good, [[0.0, 4.0]], info, f'{td}/all', '0'), pictures(f'{td}/all/clean4k.mp4')[0])[1]
+            at = np.round(t / 1.04 * info['fps']).astype(int); d = np.min([np.abs(im - every[np.clip(at + k, 0, len(every) - 1)]) for k in (-1, 0, 1)], 0); ok(d.max() <= 1.2, f'{env}: each picture at the time of the film, to the end: {d.max()} {int(d.argmax())}')
         spoil(good, f'{td}/long.mov', 'v', 0.9, 3.4, 'gone')
         for env in ways:
             os.environ['CLEAN_CHIP'] = env; os.makedirs(f'{td}/long-{env}')
@@ -327,7 +327,8 @@ def damaged():
 
 PARTS = {'cuts': real, 'turned': turned, 'damaged': damaged}
 why = ffmpeg_can()
-if why: print(f'the cuts of a drawn film did not run: {why}', file=sys.stderr)
+left = ''
+if why: n = sum(inspect.getsource(f).count('ok(') for f in PARTS.values()); left = f' (the cuts of a drawn film did not run: {why}: {n} checks in {len(PARTS)} parts did not run)'
 else:
     for part in sys.argv[1:] or PARTS: PARTS[part]()
-print(f'ok {checks} checks', file=_out)
+print(f'ok {checks} checks{left}', file=_out)

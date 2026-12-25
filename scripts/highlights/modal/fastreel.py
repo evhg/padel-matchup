@@ -1467,6 +1467,7 @@ def run_make(req):
         cutsec = [0.0] + [(jn - gone(jn)) / fps for jn in joins] + [j['seconds']]
         json.dump({'stretches': [[round(cutsec[i], 3), round(cutsec[i + 1], 3)] for i in range(len(cutsec) - 1)], 'joins_raw': joins, 'flashes_raw': drop, 'fps': fps,
                    'scale': 2 if min(info['w'], info['h']) >= 2000 or max(info['w'], info['h']) >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
+        import sys; sys.path.insert(0, '/root/hl'); import film_clips; film_clips.colours(W, info['trc'])      # a whole film: film_clips.join does it
         vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
     # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place

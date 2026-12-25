@@ -399,12 +399,24 @@ def test_drawn_again():
     A = L.Ahead(None, m, {}); A.draw[4, False] = L.Later(lambda: (view, ['x', 9.0])); A.draw[1, False] = L.Later(lambda: 1 / 0)
     ok(A.part(job) == (f'{V}/reel/03-point2.mp4', ['x', 9.0]), 'the same plan, the same tracks: taken')
     ok(A.part((job[0], job[1], True, 1.5)) is None and A.part((job[0], f'{W}/reel/00-versus.json', False, 1.5)) is None, 'no such part ahead')
-    c = L.corner_of(m, job[1]); ok(c == ['17:00', 4, [4, 5], [36, 37], None], f'the corner of a part: when its clip was: {c}'); open(f'{W}/sets.json', 'w').write('{"s": 1}'); ok(A.part(job) is None, 'a score in the corner of the job, and none in the part: drawn again'); os.remove(f'{W}/sets.json')
+    c = L.corner_of(m, job[1]); ok(c == ['17:00', 4, [4, 5], [36, 37], None, None], f'the corner of a part: when its clip was: {c}'); json.dump({'clips': [{'grade': 'own', 'soft': k} for k in range(5)]}, open(f'{W}/../look.json', 'w')); ok(L.corner_of(m, job[1])[-1] == {'grade': 'own', 'soft': 4} and A.part(job) is None, 'the clip has its own colours in the job, and none in the part: drawn again'); os.remove(f'{W}/../look.json'); open(f'{W}/sets.json', 'w').write('{"s": 1}'); ok(A.part(job) is None, 'a score in the corner of the job, and none in the part: drawn again'); os.remove(f'{W}/sets.json')
     for f, t in ((f'{W}/stretches.json', json.dumps({'stretches': [[k, k + 2] for k in range(5)]})), (f'{W}/../film.json', json.dumps({'clips': [[k * 8, k * 8 + 1] for k in range(5)]})), (f'{W}/tracks/c4.json', '{"a": 1}'), (f'{W}/ball/c4.npz', 'c'), (f'{W}/reel/03-point2.json', json.dumps({'t0': 2, 'track': f'{W}/tracks/c4.json'}))):
         old = open(f).read(); open(f, 'w').write(t); ok(A.part(job) is None, f'{f} is not the same: drawn again'); open(f, 'w').write(old)
     ok(A.part(job), 'and taken again'); shutil.rmtree(d)
     three = threading.Barrier(3, timeout=20); ok(L.Stand(None, None, lambda j: (three.wait(), j)[1]).map([1, 2, 3]) == [1, 2, 3], 'the jobs of a map run beside each other, and their answers keep the order')
     ok(not L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/match/tracks/c2.json"}') and L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/x/match/tracks/c1.json"}'), 'another clip is another plan')
+
+
+def test_colours_ahead():
+    """The colours of a clip are measured on all clips together: a clip of an HDR film is not drawn ahead, and the folder of the first clips gets no look.json."""
+    import film_clips
+    m = types.SimpleNamespace(look_on=lambda req: False); report = {'status': 'ok', 'court': {'accuracy': 'exact'}}; ahead = lambda trc: L.draws_ahead(m, {'plan': 'points'}, report, {'plan': 'points'}, {'trc': trc})
+    ok(ahead('bt709') and ahead('') and not any(ahead(t) for t in film_clips.TONE) and film_clips.TONE, 'a film whose phone made the colours is drawn ahead, an HDR film is not')
+    seen, real = [], film_clips.join; film_clips.join = lambda *a, **k: seen.append(k) or {'film': []}
+    q = types.SimpleNamespace(write_json=lambda x, f: json.dump(x, open(f, 'w')), look_on=lambda req: True); d = tempfile.mkdtemp()
+    try: r = L.clip_ready(q, 0, [['v', 0, 1, 2, {'trc': 'arib-std-b67'}, d]], [{'frames': 1}], None, {}, {}, f'{d}/v')
+    finally: film_clips.join = real; shutil.rmtree(d)
+    ok(r == {'tracks': False, 'draw': False} and seen == [{'stills': False, 'look': False}], f'the folder of a clip measures no colours: {r} {seen}')
 
 
 def test_no_slow_parts_ahead():

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -365,6 +366,40 @@ for stuck in (False, True):
     ok(m['cancel'] == 1 and isinstance(m['exact'], TimeoutError), f'no answer in time: the call is cancelled, and court_of gets the reason: {m}')
 ok(make_run({'whole': True, 'court': drawn})['spawn'] == [] and make_run({'whole': True}, chosen=True)['spawn'] == [] and make_run({})['spawn'] == [], 'a drawn court, a court that is chosen, and a cut start no exact court')
 ok(make_run({'whole': True}, go=True)['order'] == ['court', 'players, court exact'], 'the court file is there before the step that finds the players: who.py and track.py read it')
+
+
+# A phone's cut: the step "clips" measures the colours of each clip (film_clips.colours), one time, when the clean files and the times of the clips are there.
+def cut_run(ready=False):
+    """run_make with a phone's cut, up to the court -> what `colours` got and what it found: [(is it the work folder, the kind of light, the clips, is the clean file there)], and "court" after them."""
+    seen = []
+    with tempfile.TemporaryDirectory() as td:
+        W = os.path.join(td, 'work'); M = os.path.join(W, 'match'); os.makedirs(M); film = os.path.join(td, 'film.mov'); open(film, 'w').close(); clean = os.path.join(W, 'clean4k.mp4')
+        def join(*a): open(clean, 'w').close(); return {'seconds': 10.0}
+        if ready: join(); json.dump({'stretches': [[0, 10]]}, open(f'{M}/stretches.json', 'w'))
+        def colours(w, trc): seen.append((w == W, trc, json.load(open(f'{M}/stretches.json'))['stretches'], os.path.exists(clean)))
+        def court_of(*a): seen.append('court'); raise _Stop()
+        import film_clips
+        new = {'probe': lambda v: {'w': 3840, 'h': 2160, 'fps': 60.0, 'trc': 'arib-std-b67'}, 'cuts': types.SimpleNamespace(remote=lambda v: {'fps': 60.0, 'flashes': [], 'frames': 600, 'joins': [240]}), 'clean_part': types.SimpleNamespace(map=lambda jobs: [1 for _ in jobs]),
+               'join_clean': types.SimpleNamespace(remote=join), 'court_of': court_of, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None),
+               'paths': lambda req: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': td, 'up': None}}
+        keep = {k: getattr(fastreel, k) for k in new}; real = film_clips.colours; film_clips.colours = colours
+        for k, v in new.items(): setattr(fastreel, k, v)
+        try: fastreel.run_make({'dry': True, 'matches': [{'code': 'M1', 'players': []}]})
+        except _Stop: pass
+        finally:
+            film_clips.colours = real
+            for k, v in keep.items(): setattr(fastreel, k, v)
+    return seen
+
+
+m = cut_run(); ok(m == [(True, 'arib-std-b67', [[0.0, 4.0], [4.0, 10.0]], True), 'court'], f"a phone's cut: the colours are measured once, on the finished clean files, before the court: {m}")
+m = cut_run(ready=True); ok(m == ['court'], f'the clips of an earlier run have their colours already: {m}')
+hand = open(os.path.join(os.path.dirname(os.path.abspath(fastreel.__file__)), 'fullclips.py')).read(); need = {'film_clips.py'}
+while True:         # what film_clips.py takes from this folder, and what that takes
+    more = {f'{x}.py' for f in need for x in re.findall(r'(?:^|\n|: ) *(?:import|from) (\w+)', open(os.path.join(fastreel.HL, f)).read()) if os.path.exists(os.path.join(fastreel.HL, f'{x}.py'))} | need
+    if more == need: break
+    need = more
+ok({'reel_colour.py', 'exposure.py'} <= need and all(f"'{f}'" in hand for f in need) and all(p in hand for p in fastreel.PY if p.startswith(('numpy', 'opencv'))), f'the cut by hand has all files and packages that the colours need, or its reel stays in the house tone: {need}')
 
 
 
