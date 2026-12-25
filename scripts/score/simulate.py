@@ -24,11 +24,13 @@ SEED = 20261220
 class Match:
     """The score and the serve of a match under the rules, independent of decode.py's tables."""
 
-    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7):
-        self.mode, self.tb_to = mode, tb_to
+    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7, n_sets=None, order_break=0.0, super_tb=False):
+        self.mode, self.tb_to, self.n_sets = mode, tb_to, n_sets     # n_sets: play just so many sets, whoever wins them
+        self.order_break = order_break                     # the chance, after each game, that a team serves out of turn from now on
+        self.super_tb = super_tb                           # the third set is one tie-break to 10 points
         self.si = 0; self.ga = self.gb = 0; self.a = self.b = 0; self.tb = False
         self.cfg = (t, pa, pb); self.near = near            # near: the team at the near end now
-        self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False
+        self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False; self.skipped = False
 
     def order(self):
         t, pa, pb = self.cfg
@@ -40,21 +42,27 @@ class Match:
         k = self.a + self.b
         pos = ((k + 1) // 2) % 4 if self.tb else (self.ga + self.gb) % 4
         server = self.order()[pos]; steam = server // 2
-        kind = 't' if self.tb else 'g'
+        kind = 's' if self.tb and self.super_tb and self.si == 2 else 't' if self.tb else 'g'
         a, b = (D.tb_canon(self.a, self.b) if self.tb else D.game_canon(self.a, self.b, self.mode))
         sa, sb = (self.a, self.b) if steam == 0 else (self.b, self.a)
         return dict(state=(self.si, self.ga, self.gb, kind, a, b), server=server, steam=steam, side=k % 2,
-                    near=int(self.near == steam), call=D.call_label(sa, sb, kind), event=self.event)
+                    near=int(self.near == steam), call=D.call_label(sa, sb, kind), event=self.event, skipped=self.skipped)
 
-    def point(self, w, rng=None, pcont=0.8, keep_order=0.7, third_after_2_0=False, end_skip=0.0):
-        """Team w wins the next point. -> the game winner if a game ended, else None."""
+    def point(self, w, rng=None, pcont=0.8, keep_order=0.7, third_after_2_0=False, end_skip=0.0, end_late=None):
+        """Team w wins the next point. -> the game winner if a game ended, else None. end_skip: the chance that the
+        players skip a change of ends that is due; end_late: that they change where none is due (None: the same chance)."""
+        end_late = end_skip if end_late is None else end_late
+        flips = lambda p: bool(p) and rng is not None and rng.random() < p
+        self.skipped = False                               # a change of ends was due before the next point and nobody walked
         if w == 0: self.a += 1
         else: self.b += 1
         k = self.a + self.b
-        won = D.tb_over(self.a, self.b, self.tb_to) if self.tb else D.game_over(self.a, self.b, self.mode)
+        big = self.tb and self.super_tb and self.si == 2
+        won = D.tb_over(self.a, self.b, 10 if big else self.tb_to) if self.tb else D.game_over(self.a, self.b, self.mode)
         if won is None:
             if self.tb and k % 6 == 0:
-                if not (end_skip and rng is not None and rng.random() < end_skip): self.near ^= 1
+                self.skipped = flips(end_skip)
+                if not self.skipped: self.near ^= 1
                 self.event = 'ends'
             else: self.event = 'in_game'
             return None
@@ -62,21 +70,22 @@ class Match:
         if won == 0: self.ga += 1
         else: self.gb += 1
         g = self.ga + self.gb
+        if flips(self.order_break): t, pa, pb = self.cfg; self.cfg = (t, pa ^ 1, pb) if rng.random() < 0.5 else (t, pa, pb ^ 1)
         if (self.ga, self.gb) == (6, 6):
-            if end_skip and rng is not None and rng.random() < end_skip: self.near ^= 1
+            if flips(end_late): self.near ^= 1
             self.tb = True; self.event = 'new_game'; return won
-        sw = D.set_over(self.ga, self.gb)
+        sw = won if big else D.set_over(self.ga, self.gb)
         if sw is None:
             if g % 2 == 1: self.near ^= 1; self.event = 'ends'
             else: self.event = 'new_game'
-            if end_skip and rng is not None and rng.random() < end_skip: self.near ^= 1
+            if flips(end_skip if g % 2 == 1 else end_late): self.near ^= 1; self.skipped = g % 2 == 1
             return won
         # the set is over
         if g % 2 == 1: self.near ^= 1
-        if end_skip and rng is not None and rng.random() < end_skip: self.near ^= 1
+        if flips(end_skip if g % 2 == 1 else end_late): self.near ^= 1
         self.sets.append((self.ga, self.gb)); self.won[sw] += 1
         n = len(self.sets)
-        if n == 3 or (max(self.won) == 2 and not (n == 2 and third_after_2_0)): self.over = True
+        if (n == self.n_sets if self.n_sets else n == 3 or (max(self.won) == 2 and not (n == 2 and third_after_2_0))): self.over = True
         t, pa, pb = self.cfg
         nt = t ^ (g % 2)
         if rng is not None:
@@ -84,22 +93,22 @@ class Match:
             if rng.random() > keep_order: pa ^= 1
             if rng.random() > keep_order: pb ^= 1
         self.cfg = (nt, pa, pb)
-        self.si += 1; self.ga = self.gb = 0; self.tb = False; self.event = 'set'
+        self.si += 1; self.ga = self.gb = 0; self.tb = self.super_tb and self.si == 2; self.event = 'set'
         return won
 
 
-def play(rng, mode, end_skip=0.0):
+def play(rng, mode, end_skip=0.0, end_late=None, order_break=0.0, super_tb=False):
     """A random match. -> (list of real points: dict(before..., winner), final set scores)."""
-    m = Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)))
+    m = Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)), order_break=order_break, super_tb=super_tb)
     ps = rng.uniform(0.55, 0.65); d = rng.uniform(-0.06, 0.06)      # serve advantage; team A a little stronger or weaker
-    third = rng.random() < 0.15                                      # a friendly third set after 2-0
+    third = rng.random() < 0.15 or super_tb                                      # a friendly third set after 2-0
     pts = []
     while not m.over:
         bf = m.before()
         p_a = (ps if bf['steam'] == 0 else 1 - ps) + d
         w = 0 if rng.random() < p_a else 1
         bf['winner'] = w
-        m.point(w, rng, third_after_2_0=third, end_skip=end_skip)
+        m.point(w, rng, third_after_2_0=third, end_skip=end_skip, end_late=end_late)
         pts.append(bf)
     return pts, m.sets
 
