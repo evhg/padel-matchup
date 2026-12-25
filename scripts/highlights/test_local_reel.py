@@ -1,7 +1,8 @@
 """Tests for local_reel.py and for the fast mode of modal/fastreel.py. No 4K, no model, no film of a person: a small made-up film goes through the
 job's own `run_make`, and small scripts stand in for the steps that need a model (they check that what they read is there).
 Run: python test_local_reel.py      python test_local_reel.py <name of a test> ... for some of them
-TEST_CORES: the cores that the runs may use together (2). With 6 or more the whole run also shows that the clips go on beside the cut."""
+TEST_CORES: the cores that the runs may use together (2). With 6 or more the whole run also shows that the clips go on beside the cut.
+--together: groups of tests beside each other, as many as there are cores for, and the cores shared between them: for the gate."""
 import json, os, types, shutil, signal, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); os.environ['PYTHONDONTWRITEBYTECODE'] = '1'; sys.dont_write_bytecode = True
 import local_reel as L
@@ -88,6 +89,7 @@ def go(out, *more, brk='', cores=CORES, fast=True, plan=True, wrap=True, prog='l
     try: said = r.communicate(timeout=LIMIT)[0]
     except subprocess.TimeoutExpired:      # SIGTERM: the runner stops its steps
         r.terminate(); said = r.communicate(timeout=30)[0]; raise AssertionError(f'a run of a made-up film of 20 s hangs, after {LIMIT} s: {said[-900:]}')
+    except BaseException: r.terminate(); r.communicate(timeout=30); raise
     return r.returncode, said, L.lines_of(f'{root}/times.jsonl'), root
 
 
@@ -156,7 +158,8 @@ def test_with_the_look():
     ok(J['openings'] == {'1': {'wide': 'card', 'tall': 'card'}} and J['checks'] == {k: {'broken': 'pass'} for k in ('wide', 'tall')}, f"the card for a reel without faces, and the check of the end: {J['openings']} {J['checks']}")
     ok(all(one(T, f'opening-1-{k}')['start'] >= one(T, 'film_join')['end'] for k in ('wide', 'tall')) and all('mix' in t and 'music' not in t for _, t, _ in J['finish_parts']), 'the openings come after the clips, and the sound is the one of the look')
     end = [x for x in T if 'ended' in x][0]; ok(not any(end['drawn_ahead'].values()) and not any(x['id'].startswith('draw-') or x['step'] == 'clip_plan' for x in steps(T)) and len(steps(T, 'render_part')) == 10, f'each part is drawn once: {end}')
-    ok(len(steps(T, 'ball')) == len(steps(T, 'follow')) == 3 and os.path.isdir(f'{root}/clips/02'), 'the ball and the tracks of each clip went ahead')
+    ok(len(steps(T, 'ball')) == len(steps(T, 'follow')) == 3 and os.path.isdir(f'{root}/clips/02'), 'the ball and the tracks of each clip went ahead'); C = [f'{root}/clips/{n:02d}' for n in range(3)]
+    ok(not any(os.path.exists(f'{c}/{x}') for c in C for x in ('piece.mp4', 'piece.txt')) and not any(os.listdir(f'{c}/match/kf') for c in C if os.path.isdir(f'{c}/match/kf')) and os.listdir(f'{M}/kf'), 'no 4K piece and no stills of a clip, which only a drawing ahead reads; the job has its stills')
     code, said, T2, _ = go('look', look=True); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']; ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
 
 
@@ -310,12 +313,21 @@ def test_nothing_stays():
     while not os.path.exists(f'{d}/up'): time.sleep(0.02)
     ok(os.path.exists(f'{d}/held'), 'it has the lock'); a = time.time(); R.fail('x', 'y'); R.busy.clear(); R.settle(0.5); th.t.join(5); left = subprocess.run(['pgrep', '-g', str(p.pid)], capture_output=True, text=True).stdout
     ok(left == '' and not os.path.exists(f'{d}/held') and time.time() - a < 8, f'killed after the wait, and the lock is free: {left} {time.time() - a:.1f} s'); T = L.lines_of(R.times); ok(len(T) == 1 and T[0]['of'] == 'deaf', f'its line is whole: {T}')
+    # the same with a command below it: when that is killed first, the deaf one has not asked for its end, so `ps` shows it still
+    deaf2 = [sys.executable, '-c', f'import signal, subprocess, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); subprocess.Popen([{sys.executable!r}, "-c", "import signal, subprocess, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); subprocess.Popen([\\"/bin/sleep\\", \\"60\\"]); open(\\"{d}/up2\\", \\"w\\").close(); time.sleep(60)"]); time.sleep(60)']
+    R = L.Run(f'{d}/f', __file__, 2, 4, wrap=f'{d}/lock.sh'); p = R.start('deaf', [sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', *deaf2], env=dict(R.env, REEL_STEP='deaf')); th = L.Later(R.wait, p, 'job', 'deaf')
+    while not os.path.exists(f'{d}/up2'): time.sleep(0.02)
+    R.fail('x', 'y'); R.busy.clear(); R.settle(0.5); th.t.join(5); left = subprocess.run(['pgrep', '-g', str(p.pid)], capture_output=True, text=True).stdout; free = not os.path.exists(f'{d}/held'); shutil.rmtree(f'{d}/held', ignore_errors=True); ok(left == '' and free, f'three layers, killed from the inside, and the lock is free: {left} {free}')
+    # a lock command that has the lock and is slow to start what it holds it for
+    open(f'{d}/slow.sh', 'w').write((LOCK % f'{d}/held').replace('"$@"', 'sleep 1\n"$@"')); os.chmod(f'{d}/slow.sh', 0o755); R = L.Run(f'{d}/g', __file__, 2, 4, wrap=f'{d}/slow.sh'); p = R.start('slow', [sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', *slow], env=dict(R.env, REEL_STEP='slow'))
+    while not os.path.exists(f'{d}/held'): time.sleep(0.01)
+    os.killpg(p.pid, signal.SIGTERM); p.wait(9); free = not os.path.exists(f'{d}/held'); shutil.rmtree(f'{d}/held', ignore_errors=True); ok(free, 'it gives its lock back: it is not killed between the two')
     # a signal to the one with the lock, and to the one that waits for it
     env = {**R.env, 'REEL_STEP': 'x', 'REEL_WRAP': f'{d}/lock.sh'}; tool = lambda lock: subprocess.Popen([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', *slow], env=dict(env, REEL_LOCK=lock), start_new_session=True)
     one_ = tool(f'{d}/1.lock')
     while not os.path.exists(f'{d}/held') or not [f for f in os.listdir(d) if f == f'1.lock.{one_.pid}']: time.sleep(0.02)
     two = tool(f'{d}/2.lock'); time.sleep(0.6); ok([f for f in os.listdir(d) if f.endswith('.asked')] == [f'2.lock.{two.pid}.asked'], 'who waits is written down')
-    a = time.time(); os.killpg(two.pid, signal.SIGTERM); two.wait(5); ok(alive(one_) and os.path.exists(f'{d}/held') and time.time() - a < 3, 'the one that waits goes, and the lock of the other stays')
+    a = time.time(); os.killpg(two.pid, signal.SIGTERM); two.wait(9); ok(alive(one_) and os.path.exists(f'{d}/held') and time.time() - a < 8, 'the one that waits goes, and the lock of the other stays')
     os.kill(one_.pid, signal.SIGTERM); one_.wait(5); ok(not os.path.exists(f'{d}/held') and one_.returncode == 143, f'a signal to the tool alone ends its command and frees the lock: {one_.returncode}'); time.sleep(0.2)
     one_ = tool(f'{d}/1.lock')
     while not [f for f in os.listdir(d) if f == f'1.lock.{one_.pid}']: time.sleep(0.02)
@@ -327,6 +339,17 @@ def test_limits_of_time():
     d = tempfile.mkdtemp(); keep = dict(L.LONGEST); R = L.Run(f'{d}/a', __file__, 2, 4); L.LONGEST['job'] = 0.4
     try:
         open(f"{R.env['REEL_LOCK']}.{os.getpid()}.asked", 'w').write('job'); ok(R.command(['/bin/sleep', '1.2'])[0] >= 1.2 and not R.failed, 'it waits for the lock: no work'); os.remove(f"{R.env['REEL_LOCK']}.{os.getpid()}.asked")
+        f = R.env['REEL_LOCK']; me = os.getpid(); other = subprocess.Popen(['/bin/sleep', '60']); say = lambda path, t: open(path, 'w').write(t); seen_ = []
+        for a_, h in ((None, None), ('job', None), ('job', 'job'), ('job', 'openings 2'), ('x', 'job')):      # who asks, who has it
+            for path, t in ((f'{f}.{me}.asked', a_), (f'{f}.{other.pid}', h and f'1.5 77 {h}')): os.path.exists(path) and os.remove(path); t and say(path, t)
+            seen_.append(R.waits('job'))
+        say(f'{f}.{me}.asked', 'job'); say(f'{f}.{other.pid}', '1.5 77 job'); other.kill(); other.wait(); seen_.append(R.waits('job')); os.remove(f'{f}.{me}.asked'); os.remove(f'{f}.{other.pid}')
+        ok(seen_ == [False, True, False, True, False, True], f'it waits when it asks and has not the lock itself; what a dead process left says nothing: {seen_}')
+        # two reads of one step: one has the lock and hangs, the other asks for it
+        tool = [sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', '/bin/sleep', '8']; R2 = L.Run(f'{d}/two', __file__, 2, 4); a = time.time()
+        try: R2.command([sys.executable, '-c', f'import subprocess; [p.wait() for p in [subprocess.Popen({tool!r}) for _ in range(2)]]'], env=R2.step_env('job', 2)); ok(False, 'it ended')
+        except L.StepFailed as e: ok('hangs' in str(e) and time.time() - a < 5, f'the one that has the lock works, whoever waits: {time.time() - a:.1f} s {e}')
+        R2.settle()
         a = time.time()
         try: R.command(['/bin/sleep', '60']); ok(False, 'it hangs')
         except L.StepFailed as e: ok('step sleep' in str(e) and 'hangs' in str(e) and time.time() - a < 5, f'{e}')
@@ -434,16 +457,47 @@ def test_budget():
         ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 6 or C['film_stretch'][0] <= n - 2) and C['film_stretch'][0] == min(4, n), f'{n} cores: both layouts fit beside each other, and from 6 cores a clip has room beside the cut: {C}')
 
 
+def test_together():
+    """The groups of the gate: never more cores than TEST_CORES together, and nothing stays when they are stopped. With a copy of this file in which each test only says that it runs."""
+    d = os.path.realpath(tempfile.mkdtemp()); s = open(__file__).read(); at = s.rindex("\nif __name__ ==") + 1; says = f"""
+def says():
+    p = subprocess.Popen(['/bin/sleep', os.environ['NAP']], start_new_session=True)
+    with open({d + '/log'!r}, 'a') as f: f.write(f'1 {{CORES}} {{p.pid}}\\n')
+    p.wait()
+    with open({d + '/log'!r}, 'a') as f: f.write(f'-1 {{CORES}} {{p.pid}}\\n')
+for k in [k for k in globals() if k.startswith('test_')]: globals()[k] = says
+HERE = {HERE!r}
+"""
+    open(f'{d}/copy.py', 'w').write(s[:at] + says + s[at:]); log = lambda: [[int(x) for x in l.split()] for l in open(f'{d}/log')] if os.path.exists(f'{d}/log') else []; most = []
+    start = lambda cores, nap: subprocess.Popen([sys.executable, f'{d}/copy.py', '--together'], stdout=subprocess.PIPE, text=True, env=dict(os.environ, TEST_CORES=str(cores), NAP=str(nap), PYTHONPATH=HERE))
+    for cores in (1, 2, 4, 6):
+        if os.path.exists(f'{d}/log'): os.remove(f'{d}/log')
+        p = start(cores, 0.1); said = p.communicate()[0]; now = top = 0
+        for up, c, _ in log(): now += up * c; top = max(top, now)
+        most.append(top); ok(p.returncode == 0 and 'checks of the runner' in said, f'{cores} cores: {said[-500:]}')
+    ok(most == [1, 2, 3, 6], f'with 1, 2, 4 and 6 cores the groups use {most} at once')
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        os.remove(f'{d}/log'); p = start(6, 60); end = time.time() + 20
+        while len(log()) < 3 and time.time() < end: time.sleep(0.05)
+        all_ = kin([p.pid]); ok(len(log()) == 3 and len(all_) >= 7, f'three groups, each with a command: {log()} {all_}'); p.send_signal(sig); end = time.time() + 30
+        while p.poll() is None and time.time() < end: time.sleep(0.05)
+        left = {k: v for k, v in kin(all_).items() if all_.get(k) == v}; [os.kill(k, signal.SIGKILL) for k in left]; p.communicate(); ok(p.returncode != 0 and left == {}, f'stopped by {sig.name}: nothing stays: {left}')
+    shutil.rmtree(d)
+
+
 def test_small_things():
     env = {'REEL_READ': '3', 'REEL_X264': '4', 'REEL_FF': '/ff'}
     ok(L.tool_args('ffmpeg', ['-threads', '0', '-i', 'a', '-c:v', 'libx264', 'o'], env) == ['/ff/ffmpeg', '-filter_threads', '3', '-filter_complex_threads', '3', '-threads', '3', '-i', 'a', '-c:v', 'libx264', '-threads', '4', 'o'], f"every core is not every core here: {L.tool_args('ffmpeg', ['-threads', '0', '-i', 'a', '-c:v', 'libx264', 'o'], env)}")
     chip = L.tool_args('ffmpeg', ['-hwaccel', 'videotoolbox', '-i', 'a', '-c:v', 'h264_videotoolbox', 'o'], {**env, 'REEL_THREADS': '7'}); ok(chip[1:7] == ['-filter_threads', '7', '-filter_complex_threads', '7', '-threads', '7'] and chip.count('-threads') == 1, f'a cut by the video chip has all threads of its step: {chip}')
-    ok(L.tool_args('ffmpeg', ['-i', 'a', 'o'], env)[5:] == ['-threads', '3', '-i', 'a', 'o'] and L.tool_args('ffmpeg', ['-threads', '2', '-i', 'a', 'o'], env)[5:] == ['-threads', '2', '-i', 'a', 'o'] and L.tool_args('ffprobe', ['x'], env) == ['/ff/ffprobe', 'x'], 'a call with its own number keeps it')
+    ok(L.tool_args('ffmpeg', ['-i', 'a', 'o'], env)[5:] == ['-threads', '3', '-i', 'a', 'o'] and L.tool_args('ffmpeg', ['-threads', '2', '-i', 'a', 'o'], env)[5:] == ['-threads', '2', '-i', 'a', 'o'] and L.tool_args('ffprobe', ['x'], env) == ['/ff/ffprobe', '-threads', '3', 'x'], 'a call with its own number keeps it, and ffprobe has the threads of its step')
     own = L.tool_args('ffmpeg', ['-y', '-threads', '2', '-i', 'a', '-threads', '0', 'o'], env); ok(own == ['/ff/ffmpeg', '-filter_threads', '2', '-filter_complex_threads', '2', '-y', '-threads', '2', '-i', 'a', '-threads', '3', 'o'], f'its filters have no more threads than it names: {own}')
     ok(L.tool_args('ffmpeg', ['-filter_threads', '9', '-threads', '9', '-i', 'a', '-threads', '9', 'o'], env) == ['/ff/ffmpeg', '-filter_threads', '3', '-filter_complex_threads', '3', '-filter_threads', '3', '-threads', '3', '-i', 'a', '-threads', '3', 'o'], 'and no number is above what the step has')
     R = L.Run(tempfile.mkdtemp(), __file__, 8, 6.0, wrap='x', width=3840); E = R.step_env('film_points', 8); ok([E[k] for k in ('POINT_PROCS', 'POINT_THREADS', 'POINT_READ_THREADS', 'REEL_READ', 'REEL_THREADS', 'OMP_NUM_THREADS')] == ['3', '2', '2', '2', '2', '2'], f'the point finder: 3 times 2, and 2 for the read, of 8: {E}')
     ok(R.wide and R.env['REEL_CLEAN'] == '1' and [L.Run(R.root, __file__, 8, 6.0, wrap=w, width=x).env['REEL_CLEAN'] for w, x in (('', 3840), ('x', 2880), ('x', 3840))] == ['', '', '1'], 'a wide clean file is a 4K read when there is a lock command')
-    ok([L.reads_clean(*x) for x in (('ffmpeg', ['-ss', '1', '-i', '/w/clean4k.mp4', 'o']), ('ffmpeg', ['-i', '/w/piece.mp4', 'o']), ('ffprobe', ['-v', 'error', '/w/parts/v4k-03.mp4']), ('ffmpeg', ['-i', '/w/proxy.mp4', '/w/clean4k.mp4']), ('ffmpeg', ['-i', '/w/film.mov', '/w/v4k-01.mp4']))] == [True, True, True, False, False], 'what reads the clean file, and what only writes it')
+    ok([L.reads_clean(*x) for x in (('ffmpeg', ['-ss', '1', '-i', '/w/clean4k.mp4', 'o']), ('ffmpeg', ['-i', '/w/piece.mp4', 'o']), ('ffprobe', ['-v', 'error', '/w/parts/v4k-03.mp4']), ('ffmpeg', ['-i', '/w/proxy.mp4', '/w/clean4k.mp4']), ('ffmpeg', ['-i', '/w/film.mov', '/w/v4k-01.mp4']), ('ffmpeg', ['-ss', '4.6', '-i', '/w/match/versus-m1-wide.mp4', '-frames:v', '1', 'v.jpg']), ('ffprobe', ['/w/match/versus-m1-wide.mp4']), ('ffmpeg', ['-i', '/w/wide.mp4', 'v.jpg']))] == [True, True, True, False, False, True, False, False], 'what reads the clean file or an opening, and what only writes it')
+    W = tempfile.mkdtemp(); os.makedirs(f'{W}/match'); job = [W, False, 'none', False, 2]; got = [L.works_in_4k('finish_layout', [job])]
+    for q in ({'master4k': True}, {}): json.dump(q, open(f'{W}/match/request.json', 'w')); got.append(L.works_in_4k('finish_layout', [job]))
+    json.dump({'master4k': True}, open(f'{W}/match/request.json', 'w')); got += [L.works_in_4k('finish_layout', [job[:4] + [1]]), L.works_in_4k('render_part', [[]]), L.works_in_4k('follow', [[]])]; shutil.rmtree(W); ok(got == [False, True, False, False, True, False], f'a finish with the 4K master is 4K work from start to end: {got}')
     ok([R.step_env(k, 2).get('MallocLargeCache') for k in ('openings', 'opening-1-wide', 'follow-1')] == ['0', '0', None], 'the cut of a portrait gives its memory back'); shutil.rmtree(R.root)
     d = os.path.realpath(tempfile.mkdtemp()); open(f'{d}/f.mov', 'w').close(); os.symlink(f'{d}/f.mov', f'{d}/l.mov')
     ok(L.reads_film(['-i', f'{d}/l.mov'], f'{d}/f.mov') and not L.reads_film(['-i', f'{d}/other.mov'], f'{d}/f.mov') and not L.reads_film(['f.mov'], f'{d}/f.mov'), 'the film is known by where it is, not by its name')
@@ -484,13 +538,47 @@ def types_of(argv):
     finally: sys.stderr.close(); sys.stderr = err
 
 
+def ended(*_): raise SystemExit(143)      # so that a test stops the run that it waits for (`go`), and its folder goes
+
+
+def kin(pids):
+    """These processes and all below them now -> {number: when it began}. The time tells a process from a later one with the same number."""
+    P = [l.split(None, 2) for l in subprocess.run(['ps', '-Ao', 'pid=,ppid=,lstart='], capture_output=True, text=True).stdout.splitlines()]; mine = {str(p) for p in pids}
+    while more := {p for p, up, _ in P if up in mine} - mine: mine |= more
+    return {int(p): began for p, _, began in P if p in mine}
+
+
+def together(G):
+    """Each group of tests in a process of its own, never more cores together than CORES: with 2 cores two groups at once with one core each, and the others after
+    them -> (the exit codes, what each said). When this ends early, by a signal or an error, the groups stop, and all that they started."""
+    n = min(3, len(G), CORES); P = []; out = [tempfile.TemporaryFile('w+') for _ in G]; both = (signal.SIGTERM, signal.SIGINT); was = [signal.signal(x, ended) for x in both]      # a shell starts a command in the background without SIGINT
+    try:
+        for g, f in zip(G, out):
+            while sum(p.poll() is None for p in P) >= n: time.sleep(0.1)
+            P.append(subprocess.Popen([sys.executable, os.path.abspath(__file__), *g], stdout=f, stderr=subprocess.STDOUT, env=dict(os.environ, TEST_CORES=str(CORES // n))))
+        [p.wait() for p in P]
+    except BaseException:
+        for x in both: signal.signal(x, signal.SIG_IGN)
+        live = [p for p in P if p.poll() is None]; all_ = kin([p.pid for p in live]) if live else {}; [p.terminate() for p in live]; end = time.time() + 40      # a run needs 15 s for a step that takes no signal
+        while any(p.poll() is None for p in live) and time.time() < end: time.sleep(0.1)
+        now = kin(all_) if all_ else {}
+        for p in all_:
+            if now.get(p) == all_[p]:
+                try: os.kill(p, signal.SIGKILL)
+                except ProcessLookupError: pass
+        raise
+    finally: [signal.signal(x, w) for x, w in zip(both, was)]
+    [f.seek(0) for f in out]; return [p.returncode for p in P], [f.read() for f in out]
+
+
 if __name__ == '__main__':
     import faulthandler; faulthandler.dump_traceback_later(1500, exit=True)      # no test waits for ever
-    if sys.argv[1:] == ['--together']:      # three groups beside each other, each with TEST_CORES cores: for the gate
-        T = [k for k in list(globals()) if k.startswith('test_')]; G = [['test_whole_run'], ['test_failures', 'test_stopped'], ['test_with_the_look', 'test_normal_mode']]; G[0] += [k for k in T if k not in sum(G, [])]
-        P = [subprocess.Popen([sys.executable, os.path.abspath(__file__), *g], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for g in G]; said = [p.communicate()[0] for p in P]; print(''.join(said))
-        if any(p.returncode for p in P): sys.exit(1)
+    if sys.argv[1:] == ['--together']:
+        T = [k for k in list(globals()) if k.startswith('test_')]; G = [['test_whole_run'], [], ['test_failures'], ['test_with_the_look']]; G[1] = [k for k in T if k not in sum(G, [])]
+        codes, said = together(G); print(''.join(said))
+        if any(codes): sys.exit(1)
         print(f"ok {sum(int(t.split()[-2]) for t in said)} checks of the runner"); sys.exit(0)
+    signal.signal(signal.SIGTERM, ended)
     want = sys.argv[1:] or [k for k in list(globals()) if k.startswith('test_')]
     try:
         for k in want: a = time.time(); globals()[k](); print(f'{k}: {time.time() - a:.1f} s', flush=True)

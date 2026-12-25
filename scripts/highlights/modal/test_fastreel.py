@@ -732,7 +732,10 @@ with tempfile.TemporaryDirectory() as td:
     ok(fastreel.score_files_aside(td, True) == [] and os.listdir(td) == [], 'nothing there: nothing made')
     for f in SURE: open(f'{td}/{f}', 'w').write('1')
     ok(set(fastreel.score_files_aside(td, True)) == set(SURE) and here() == {} and len(here('/score-aside')) == 4 and fastreel.score_files_aside(td, True) == [], 'aside, once'); open(f'{td}/score-sets.json', 'w').write('2')
-    ok(set(fastreel.score_files_aside(td, False)) == set(SURE) - {'score-sets.json'} and here() == {**{f: '1' for f in SURE}, 'score-sets.json': '2'}, f'a normal run has them back, and a newer one stays: {here()}')
+    ok(fastreel.score_files_aside(td, False) == [] and here() == {'score-sets.json': '2'} and here('/score-aside') == {}, f'a newer set of one file in match/: it wins, and the older set goes away whole: {here()} {here("/score-aside")}')
+    os.remove(f'{td}/score-sets.json'); [open(f'{td}/{f}', 'w').write('1') for f in SURE]; fastreel.score_files_aside(td, True); ok(set(fastreel.score_files_aside(td, False)) == set(SURE) and here() == {f: '1' for f in SURE} and here('/score-aside') == {}, f'a normal run has them all back: {here()}')
+    fastreel.score_files_aside(td, True); open(f'{td}/score-engine.json', 'w').write('2'); ok(fastreel.score_files_aside(td, True) == ['score-engine.json'] and here() == {} and here('/score-aside') == {'score-engine.json': '2'}, f'a newer set before the next fast reel: only that set waits: {here("/score-aside")}')
+    ok(fastreel.score_files_aside(td, False) == ['score-engine.json'] and here() == {'score-engine.json': '2'} == {**here(), **here('/score-aside')}, f'and only that one comes back: {here()}')
 
 with tempfile.TemporaryDirectory() as td:
     r = {'reel': 'fast', 'matches': two['matches'][:1]}; fastreel.nobody_known(r, td); names = sorted(os.listdir(td)); [os.utime(f'{td}/{x}', (1, 1)) for x in names]; fastreel.nobody_known(r, td)

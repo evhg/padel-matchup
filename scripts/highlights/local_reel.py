@@ -71,20 +71,31 @@ def tool_args(name, args, env):
         if last in ('-threads', '-filter_threads', '-filter_complex_threads') and x.isdigit(): x = few(x, most)
         out.append(x); last = x
         if x == 'libx264': out += ['-threads', env.get('REEL_X264', '2')]
-    lead = ['-filter_threads', each, '-filter_complex_threads', each] + ([] if own else ['-threads', each])
-    return [os.path.join(env['REEL_FF'], name), *(lead if name == 'ffmpeg' else []), *out]
+    lead = (['-filter_threads', each, '-filter_complex_threads', each] if name == 'ffmpeg' else []) + ([] if own else ['-threads', each])      # ffprobe opens a decoder too, with every core
+    return [os.path.join(env['REEL_FF'], name), *lead, *out]
 
 
 def reads_film(args, film): return any(x.startswith('/') and os.path.realpath(x) == film for x in args)
 
 
 def reads_clean(name, args):
-    """Whether a call reads the pictures of the clean file or of a piece of it: they are 4K too when the run is wider than WIDE. Pure."""
+    """Whether a call reads the pictures of the clean file, of a piece of it, or of an opening (versus.py draws it in 4K; the poster is a picture of it): they are
+    4K too when the run is wider than WIDE. Pure."""
     ins = [y for x, y in zip(args, args[1:]) if x == '-i'] if name == 'ffmpeg' else args
-    return any(os.path.basename(x) in ('clean4k.mp4', 'piece.mp4') or os.path.basename(x).startswith('v4k-') for x in ins)
+    return any(x in ('clean4k.mp4', 'piece.mp4') or x.startswith('v4k-') or name == 'ffmpeg' and x.startswith('versus-m') and x.endswith('.mp4') for x in map(os.path.basename, ins))
+
+
+def works_in_4k(name, args):
+    """Whether a step works on 4K pictures from its start to its end: a drawing, and a finish that keeps the 4K master ("master4k" in the request: scorebox.py, the
+    1080p file and share.py then decode the whole reel in 4K, from files that have the same names as those of 1080p)."""
+    if name != 'finish_layout': return name == 'render_part'
+    W, scale = args[0][0], args[0][4]
+    try: return scale >= 2 and bool(json.load(open(f'{W}/match/request.json')).get('master4k'))
+    except (OSError, ValueError): return False
 
 
 WIDE = 2880      # a clean file wider than this is a 4K read for the lock command (--wrap), as the film is
+SLOW = 4.0       # after a signal: the seconds that a lock command has to start what it holds the lock for. It may have the lock already, and a killed one never gives it back
 
 
 def tool(name, args):
@@ -95,7 +106,7 @@ def tool(name, args):
     cmd = args if name in ('lock', 'clean') else tool_args(name, args, env)
     if env.get('REEL_HELD') or (name not in ('lock', 'clean') and not clean_ and not reads_film(args, env.get('REEL_FILM'))): os.execv(cmd[0], cmd)
     import fcntl, shlex, signal, subprocess
-    asked = time.time(); got = f"{env['REEL_LOCK']}.{os.getpid()}"; both = (signal.SIGTERM, signal.SIGINT)
+    asked = time.time(); over = []; got = f"{env['REEL_LOCK']}.{os.getpid()}"; both = (signal.SIGTERM, signal.SIGINT)
     with open(got + '.asked', 'w') as f: f.write(env.get('REEL_STEP') or '')      # Run.waits: this time is no work
     lock = open(env['REEL_LOCK'], 'w'); fcntl.flock(lock, fcntl.LOCK_EX)
     def child(): [signal.signal(x, signal.SIG_IGN) for x in both]; signal.pthread_sigmask(signal.SIG_UNBLOCK, both)      # a shell that a signal ends does not run its own "give the lock back"; `held` takes signals again
@@ -103,7 +114,8 @@ def tool(name, args):
         try: return int(open(got).read().split()[1])
         except (OSError, ValueError, IndexError): return None
     def stop(*_):
-        end = time.time() + 0.3
+        if over: return
+        end = time.time() + SLOW
         while not command() and time.time() < end: time.sleep(0.02)
         if not command(): p.kill(); time.sleep(0.05)      # it waits for its lock still
         try: command() and os.kill(command(), signal.SIGTERM)
@@ -112,7 +124,7 @@ def tool(name, args):
     p = subprocess.Popen([*shlex.split(env.get('REEL_WRAP', '')), sys.executable, '-ES', os.path.abspath(__file__), '--held', got, *cmd], env=dict(env, REEL_HELD='1'), preexec_fn=child)
     for x in both: signal.signal(x, stop)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, both)
-    _, status, ru = os.wait4(p.pid, 0); end = time.time(); code = os.waitstatus_to_exitcode(status)
+    _, status, ru = os.wait4(p.pid, 0); over.append(1); end = time.time(); code = os.waitstatus_to_exitcode(status)
     try: start = float(open(got).read().split()[0]); os.remove(got)
     except (OSError, ValueError, IndexError): start = end      # the lock command failed: the read never began
     if os.path.exists(got + '.asked'): os.remove(got + '.asked')
@@ -124,7 +136,7 @@ def held(path, cmd):
     """Under the lock now: say when and who, then the command."""
     import signal
     for x in (signal.SIGTERM, signal.SIGINT): signal.signal(x, signal.SIG_DFL)
-    with open(path, 'w') as f: f.write(f'{time.time()!r} {os.getpid()}')
+    with open(path, 'w') as f: f.write(f"{time.time()!r} {os.getpid()} {os.environ.get('REEL_STEP') or ''}")      # Run.waits: this step has the lock
     if os.path.exists(path + '.asked'): os.remove(path + '.asked')
     os.execv(cmd[0], cmd)
 
@@ -204,28 +216,38 @@ def trace_python(times, step, every=1.0):
     return end
 
 
+def draws_ahead(m, req, report, plan):
+    """Whether the parts of a clip can be drawn as soon as it is cut: a court that needs no other clip, and the plan of the point finder (one from the sound looks at
+    all clips together). With the look, what a clip shows depends on the clips before it (the beat) and on which rally goes last (look_plan.py)."""
+    court = req.get('court') or report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'
+    return bool(court) and req.get('plan') == 'points' == plan.get('plan') and not m.look_on(req)
+
+
 def clip_ready(m, n, jobs, parts, report, req, plan, V):
     """A work folder that ends with clip n, made with the job's own functions: the working copy and the sound of the clips so far, on the clock that the whole reel
-    will have; the court, the clips and the plan of the finder; and the 4K piece of clip n, which render.py finds in index.json. Answers whether the tracks and the
-    drawing can start: the tracks need the court of this film and a file for each person, and a plan from the sound, or with the look, looks at all clips together."""
+    will have; the court, the clips and the plan of the finder. For a drawing also the stills and the 4K piece of clip n, which render.py finds in index.json: nothing
+    else reads them. Answers whether the tracks and the drawing can start: the tracks need the court of this film and a file for each person; the drawing: draws_ahead."""
     import film_clips; info, W = jobs[0][4], jobs[0][5]; M = f'{V}/match'; S = [[j[2], j[3]] for j in jobs]
     os.makedirs(f'{V}/parts', exist_ok=True); os.makedirs(M, exist_ok=True)
     for i in range(n + 1):
         for name, src in ((f'v4k-{i:02d}.mp4', f'vp-{i:02d}.mp4'), (f'vp-{i:02d}.mp4',) * 2, (f'a-{i:02d}.wav',) * 2):      # the 4K pieces are not joined here: the working copy stands in
             d = f'{V}/parts/{name}'
             if not os.path.lexists(d): os.symlink(f'{W}/parts/{src}', d)
-    film = film_clips.join(V, S[:n + 1], info, parts[:n + 1])['film']
-    start = json.load(open(f'{M}/stretches.json'))['stretches'][n][0]; piece = f'{W}/parts/v4k-{n:02d}.mp4'
-    # the piece, and its first second once more: a part can end with the last picture of its clip, and render.py asks that the pictures of the file go on to there
-    with open(f'{V}/piece.txt', 'w') as f: f.write(f"file '{piece}'\nfile '{piece}'\noutpoint 1.0\n")
-    m.sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{V}/piece.txt', '-map', '0:v', '-c', 'copy', f'{V}/piece.mp4'])
-    m.write_json({'piece.mp4': {'start': start}}, f'{V}/index.json')
+    draw = draws_ahead(m, req, report, plan); film = film_clips.join(V, S[:n + 1], info, parts[:n + 1], stills=draw)['film']
+    if draw: clip_piece(m, n, W, V)
     m.write_json(plan, f'{M}/film-plan.json')
     if not req.get('court') and not (report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'): return {'tracks': False, 'draw': False}
     m.court_of(req, M, lambda: report); m.points_file(req, V, M, film)
     m.nobody_known(req, M); m.nobody_in_clips(req, M)
-    # with the look, what a clip shows depends on the clips before it (the beat) and on which rally goes last (look_plan.py): its drawing waits for all of them
-    return {'tracks': True, 'draw': os.path.exists(f'{M}/plan-points.json') and not m.look_on(req)}
+    return {'tracks': True, 'draw': draw}
+
+
+def clip_piece(m, n, W, V):
+    """The 4K piece of clip n, and its first second once more: a part can end with the last picture of its clip, and render.py asks that the pictures of the file go on to there."""
+    start = json.load(open(f'{V}/match/stretches.json'))['stretches'][n][0]; piece = f'{W}/parts/v4k-{n:02d}.mp4'
+    with open(f'{V}/piece.txt', 'w') as f: f.write(f"file '{piece}'\nfile '{piece}'\noutpoint 1.0\n")
+    m.sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{V}/piece.txt', '-map', '0:v', '-c', 'copy', f'{V}/piece.mp4'])
+    m.write_json({'piece.mp4': {'start': start}}, f'{V}/index.json')
 
 
 def clip_plan(m, n, last, scale, V):
@@ -389,13 +411,16 @@ class Run:
             p = subprocess.Popen(cmd, start_new_session=True, **k); self.live.add(p); self.busy.add(ident); return p
 
     def waits(self, ident):
-        """Whether a read of this step waits for the lock of the film now."""
-        import glob
-        for f in glob.glob(glob.escape(self.env['REEL_LOCK']) + '.*.asked'):
-            try: os.kill(int(f.split('.')[-2]), 0); mine = open(f).read() == ident
-            except (OSError, ValueError): continue
-            if mine: return True
-        return False
+        """Whether this step waits for the lock of the film now: a read of it asks for the lock, and no other read of it has the lock. A step can read with more than one
+        thread (portrait.py): while one of its reads has the lock, that is work, whoever else waits."""
+        import glob; asks = has = False
+        for f in glob.glob(glob.escape(self.env['REEL_LOCK']) + '.*'):
+            asked = f.endswith('.asked')
+            try:
+                os.kill(int(f.split('.')[-2 if asked else -1]), 0); said = open(f).read(); mine = (said if asked else said.split(' ', 2)[2]) == ident
+            except (OSError, ValueError, IndexError): continue
+            asks |= mine and asked; has |= mine and not asked
+        return asks and not has
 
     def wait(self, p, name, ident, log=None, told=None):
         """Until the process ends -> (its exit code, what it used). One that works longer than LONGEST is told (as `told`) and stopped."""
@@ -423,7 +448,7 @@ class Run:
 
     def settle(self, seconds=15):
         """After a failure or a signal: no process of the run stays, and each step that was stopped has written its line. What does not end in `seconds` after SIGTERM is
-        killed, the innermost command first, so that a lock command around it can still give its lock back."""
+        killed, the innermost command first, one layer after the other, so that a lock command around it can still give its lock back."""
         import signal, subprocess
         def there():
             out = set()
@@ -436,10 +461,10 @@ class Run:
             while what() and time.time() < end: time.sleep(0.05)
             return what()
         until(seconds, there)
-        for last in (False, False, True):
+        for last in [False] * 8 + [True]:      # a drawing under the lock command is six processes deep
             if not there(): break
-            P = [[int(x) for x in l.split()] for l in subprocess.run(['ps', '-Ao', 'pid=,ppid=,pgid='], capture_output=True, text=True).stdout.splitlines()]
-            mine = [(pid, up) for pid, up, g in P if g in self.groups]; ups = {up for _, up in mine}
+            P = [l.split() for l in subprocess.run(['ps', '-Ao', 'pid=,ppid=,pgid=,stat='], capture_output=True, text=True).stdout.splitlines()]
+            mine = [(int(pid), int(up)) for pid, up, g, stat in P if int(g) in self.groups and stat[0] != 'Z']; ups = {up for _, up in mine}      # Z: it has ended, and only its parent does not know it
             for pid in [pid for pid, _ in mine if last or pid not in ups]:
                 try: os.kill(pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError): pass
@@ -492,7 +517,7 @@ class Run:
             with open(spec, 'w') as f: json.dump({'id': ident, 'name': name, 'args': args, 'root': self.root, 'answer': ans}, f)
             tmp = f'{self.root}/box/{ident}/tmp'; clean(tmp); os.makedirs(tmp)      # what a stopped start left there is not for this one
             a = time.time(); cmd = [sys.executable, '-u', os.path.abspath(__file__), '--step', spec]
-            if self.wide and name == 'render_part': cmd = [sys.executable, '-ES', os.path.abspath(__file__), '--tool', 'clean', *cmd]      # it reads the wide clean file from its first picture to its last
+            if self.wide and works_in_4k(name, args): cmd = [sys.executable, '-ES', os.path.abspath(__file__), '--tool', 'clean', *cmd]
             with open(log, 'w') as out: p = self.start(ident, cmd, env=dict(self.step_env(ident, taken or c, 2 if name in ('film_stretch', 'render_part') else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT)
             try:
                 _, ru = self.wait(p, name, ident, log); b = time.time()
@@ -572,7 +597,9 @@ class Ahead:
     def begin(self, n, jobs, parts):
         """Clip n is cut (parts: the answers of the clips so far)."""
         W = jobs[0][5]; M = f'{W}/match'; V = self.folder(n); plan = json.load(open(f'{M}/film-plan.json')); R = self.run
-        ready = Later(lambda: R.step('clip_ready', [n, jobs, parts, self.court(), self.req, plan, V], n, keep=([], [f'{V}/proxy.mp4', f'{V}/piece.mp4'])))
+        def get_ready():
+            court = self.court(); return R.step('clip_ready', [n, jobs, parts, court, self.req, plan, V], n, keep=([], [f'{V}/proxy.mp4'] + [f'{V}/piece.mp4'] * draws_ahead(self.m, self.req, court, plan)))
+        ready = Later(get_ready)
         edge = lambda: json.load(open(f'{V}/match/stretches.json'))['stretches'][n]
         def one(name, out, job):
             r = R.step(name, [job], n, keep=([f'{V}/match/court.json'] if name == 'follow' else [], [f'{V}/match/{out}'])); clone(f'{V}/match/{out}', f'{M}/{out}'); return r

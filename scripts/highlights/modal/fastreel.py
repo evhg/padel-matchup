@@ -197,11 +197,14 @@ SCORE_FILES = ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'o
 
 def score_files_aside(M, fast):
     """A fast reel has no score. The score files of an earlier run in this folder wait in match/score-aside/ while the folder makes fast reels, so that nothing
-    that looks for them (fast_points.py, reel_points.py, score_bridge.py, this file) finds them; a normal run puts them back. -> the files that moved."""
-    here, aside = (M, f'{M}/score-aside') if fast else (f'{M}/score-aside', M)
-    moved = [f for f in SCORE_FILES if os.path.exists(f'{here}/{f}') and (fast or not os.path.exists(f'{aside}/{f}'))]      # a newer file in the folder stays
-    if moved: os.makedirs(aside, exist_ok=True)
-    for f in moved: os.replace(f'{here}/{f}', f'{aside}/{f}')
+    that looks for them (fast_points.py, reel_points.py, score_bridge.py, this file) finds them; a normal run puts them back. The files are one set: when any of them
+    is in match/ again, that set is newer, and the whole set that waits goes away, so the files of two sets are never beside each other. -> the files that moved."""
+    aside = f'{M}/score-aside'; there = lambda d: [f for f in SCORE_FILES if os.path.exists(f'{d}/{f}')]; new, old = there(M), there(aside)
+    if new:
+        for f in old: os.remove(f'{aside}/{f}')
+    a, b, moved = (M, aside, new) if fast else (aside, M, [] if new else old)
+    if moved: os.makedirs(b, exist_ok=True)
+    for f in moved: os.replace(f'{a}/{f}', f'{b}/{f}')
     return moved
 
 

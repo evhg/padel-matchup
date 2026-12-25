@@ -89,7 +89,9 @@ describe("Python highlight pipeline CI guards", () => {
       writeSync(1, "test_fast_points.py: left out, python3 has no numpy or no scipy\n");
       return;
     }
-    expect(execFileSync(py, ["-I", "scripts/highlights/test_fast_points.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+    const line = execFileSync(py, ["-I", "scripts/highlights/test_fast_points.py"], { encoding: "utf8" }).trim().split("\n").pop() ?? "";
+    writeSync(1, `test_fast_points.py: ${line}\n`);
+    expect(line).toMatch(/^ok [1-9]\d* checks$/);
   });
 
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
