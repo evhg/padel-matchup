@@ -323,7 +323,7 @@ class Run:
     def step_env(self, ident, cores, writes=1):
         """The threads of a step. writes: how many files one ffmpeg of it encodes at once; they share the cores."""
         n = str(cores); each = str(max(1, cores // writes))
-        return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, **finder_env(cores), **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
+        return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, PEOPLE_PROCS=str(min(4, cores)), **finder_env(cores), **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
 
     def fail(self, ident, why, log=None):
         """The first step that fails names the error. The others stop."""
@@ -360,7 +360,7 @@ class Run:
             for f in (ans, ans + '.key'):
                 if os.path.exists(f): os.remove(f)
             with open(spec, 'w') as f: json.dump({'id': ident, 'name': name, 'args': args, 'root': self.root, 'answer': ans}, f)
-            tmp = f'{self.root}/box/{ident}/tmp'; os.makedirs(tmp, exist_ok=True)
+            tmp = f'{self.root}/box/{ident}/tmp'; clean(tmp); os.makedirs(tmp)      # what a stopped start left there is not for this one
             with open(log, 'w') as out:
                 p = subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__), '--step', spec], env=dict(self.step_env(ident, taken or c, 2 if name in ('film_stretch', 'render_part') else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             self.live.add(p)

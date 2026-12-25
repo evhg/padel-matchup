@@ -3,6 +3,7 @@ OpenCV on one thread (0: on a Mac it then also says 1), an onnxruntime model on 
 ffmpeg by its whole path gets the runner's ffmpeg instead: that one knows the threads and the lock of the film."""
 import concurrent.futures as cf, importlib.abc, importlib.util, os, subprocess, sys
 N = int(os.environ.get('REEL_THREADS') or 0); BIN = os.environ.get('REEL_BIN')
+if N and any(os.path.basename(x) == 'run_det.py' for x in sys.orig_argv): N = max(1, N // int(os.environ.get('PEOPLE_PROCS') or 4))      # several of these run beside each other (fastreel.players)
 
 
 class After(importlib.abc.MetaPathFinder):

@@ -143,6 +143,7 @@ def test_normal_mode():
     J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
     ok(len(steps(T, 'players')) == 1 and steps(T, 'film_points') == [] and one(T, 'openings')['start'] >= one(T, 'players')['end'], 'the people and the openings, as in the job')
     ok(one(T, 'ball-0')['start'] < one(T, 'film_join')['end'] and all(one(T, f'follow-{n}')['start'] >= one(T, 'players')['end'] for n in range(2)), 'the ball goes ahead, the tracks wait for the names')
+    F = [json.loads(l)['f'] for l in open(root + '/vol/job/work/match/dets.jsonl')]; ok(len(F) > 10 and F == sorted(set(F)), f'the detectors beside each other: each picture once, in order: {len(F)}')
     ok(steps(T, 'clip_plan') == [] and len(steps(T, 'ball')) == len(steps(T, 'follow')) == 2 and len(steps(T, 'render_part')) == 4 and all(not v for v in [x for x in T if 'ended' in x][0]['drawn_ahead'].values()), f"each once, and no part ahead (the made-up ball holds no rally, so there are only the opening and the end card, wide and tall): {[(x['step'], x['clip']) for x in steps(T)]} {T[-1]}")
     ok(all(x['lock_wait_s'] < 5 for x in steps(T)) and [x for x in T if x.get('reads') == 'the film' and 'part' in x], 'without a lock command the film still has the lock of the run')
 
@@ -155,7 +156,9 @@ def test_failures():
     bad = next(x for x in steps(T) if not x['ok']); ok(all(x['start'] <= bad['end'] for x in steps(T)), f'no step starts after the failure: {bad}')
     ok('no reel' in said and [x for x in T if 'ended' in x][0]['ok'] is False, 'the log says that the run failed')
     done = {x['id'] for x in steps(T) if x['ok'] and x['step'] != 'job'}; ok('film_stretch-1' in done, f'the clips were cut: {done}'); os.remove(f'{root}/vol/job/work/parts/a-01.wav')      # a file that a step made is gone: that step runs again
+    left = f'{root}/box/film_stretch-1/tmp/left'; os.makedirs(os.path.dirname(left), exist_ok=True); open(left, 'w').close()
     code, said, T2, _ = go('broken'); again = {x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job'}
+    ok('film_stretch-1' in again and not os.path.exists(left), f'a step begins with an empty /tmp, whatever a stopped start left there: {again} {os.path.exists(left)}')
     ok(not issubclass(L.StepFailed, Exception), 'no "except Exception" of the job answers a broken step with its second way')
     ok(code == 0 and 'film_stretch-1' in again and 'film_stretch-2' not in again - ({'film_stretch-2'} - done) and os.path.exists(root + '/reel/tall.mp4') and {'court_exact', 'film_points', 'film_stretch-0'} <= done and not (done & again & {'court_exact', 'film_points', 'film_stretch-0', 'follow-0', 'ball-0'}), f'the second start goes on: {again & done} {said[-800:]}')
 
@@ -173,7 +176,29 @@ def test_threads_of_a_step():
             'print(json.dumps([cv2.getNumThreads(), cf.ThreadPoolExecutor(64)._max_workers, cf.ThreadPoolExecutor()._max_workers, [s.o.intra_op_num_threads for s in S], sum((s.p for s in S), []), subprocess.run(["/x/ffmpeg", "-version"], capture_output=True, text=True).stdout.strip()]))')
     run = lambda code=code, **e: subprocess.run([sys.executable, '-c', code], env=dict(os.environ, PYTHONPATH=f'{HERE}/local_site:{d}', **e), capture_output=True, text=True)
     r = run(REEL_THREADS='3', REEL_BIN=f'{d}/bin'); ok(r.returncode == 0 and json.loads(r.stdout) == [1, 3, 3, [3, 3, 3], ['CPUExecutionProvider'] * 3, 'ours'], r.stdout + r.stderr[-600:])
+    open(f'{d}/run_det.py', 'w').write('import onnxruntime as o; print(o.InferenceSession("m").o.intra_op_num_threads)'); det = lambda **e: subprocess.run([sys.executable, f'{d}/run_det.py'], env=dict(os.environ, PYTHONPATH=f'{HERE}/local_site:{d}', REEL_BIN=f'{d}/bin', **e), capture_output=True, text=True).stdout.strip()
+    ok([det(REEL_THREADS='8', PEOPLE_PROCS='4'), det(REEL_THREADS='3', PEOPLE_PROCS='3'), det(REEL_THREADS='10')] == ['2', '1', '2'], 'the detectors beside each other share the threads of the step')
     r = run('import cv2, concurrent.futures as cf; print(cv2.getNumThreads() == 1 != __import__("os").cpu_count(), cf.ThreadPoolExecutor(64)._max_workers)'); ok(r.stdout.split() == ['False', '64'], f'without the runner nothing changes: {r.stdout}{r.stderr[-300:]}'); shutil.rmtree(d)
+
+
+def test_people_in_the_budget():
+    """The step "people and names" starts several detectors beside each other: four on Modal, as many as there are cores here, and together they have the threads of the step."""
+    import types
+    d = tempfile.mkdtemp(); mods = dict(sys.modules); keep = os.environ.pop('PEOPLE_PROCS', None); rows = {}
+    try:
+        for how in (None, '4', '3', '1'):
+            if how: os.environ['PEOPLE_PROCS'] = how
+            m = L.job_module(f'{d}/{how}', 'players', L.Direct); W = f'{d}/{how}/w'; M = W + '/match'; os.makedirs(M + '/kf'); cut = []
+            for i in range(10): open(f'{M}/kf/{i:06d}.jpg', 'w').close()
+            def det(cmd, **k): cut.append(sorted(os.listdir(cmd[3]))); open(cmd[4], 'w').write(''.join(json.dumps({'f': f, 'd': []}) + '\n' for f in cut[-1])); return types.SimpleNamespace(wait=lambda: 0)
+            m.subprocess = types.SimpleNamespace(Popen=det, DEVNULL=None); m.sh = lambda cmd, env=None, check=True: (1.0, ''); m.home = lambda W: {}; json.dump({}, open(f'{M}/who.json', 'w'))
+            m.players.f(W, {}, ''); rows[how] = open(f'{M}/dets.jsonl').read(); ok(len(cut) == int(how or 4) and max(map(len, cut)) - min(map(len, cut)) <= 1, f'{how}: the pictures are shared out: {cut}')
+    finally:
+        os.environ.pop('PEOPLE_PROCS', None); keep and os.environ.update(PEOPLE_PROCS=keep); shutil.rmtree(d)
+        for k in ('modal', 'film_clips'): sys.modules.pop(k, None); k in mods and sys.modules.__setitem__(k, mods[k])
+    ok(len(set(rows.values())) == 1 and [json.loads(l)['f'] for l in rows[None].splitlines()] == [f'{i:06d}.jpg' for i in range(10)], f'the same list whatever the number: {rows}')
+    R = L.Run(tempfile.mkdtemp(), __file__, 8, 6.0); T = [(int(R.step_env('players', n)['PEOPLE_PROCS']), int(R.step_env('players', n)['REEL_THREADS'])) for n in range(1, 17)]
+    ok(all(1 <= p <= 4 and p * max(1, t // p) <= n for n, (p, t) in enumerate(T, 1)) and T[7] == (4, 8), f'never more than the cores: {T}'); shutil.rmtree(R.root)
 
 
 def test_one_run_in_a_folder():

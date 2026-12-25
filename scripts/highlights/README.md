@@ -355,7 +355,7 @@ to other machines). Each step is a process of its own.
 - `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Without the sounds in `cheers/` the reel has no crowd, and the run says so.
 - **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
-- **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. A step can use a little more or less than
+- **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than
   its number: `cores_used` in the log says what it used.
 - **The memory limit** (`--memory`, 6 GB by default) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
   does not stop a step that takes more. A step that needs more than the limit runs alone.

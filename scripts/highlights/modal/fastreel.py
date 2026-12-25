@@ -513,15 +513,15 @@ def players(W, req, answer):
     """People in each frame (run_det.py, cands.py, feat2.py, feat.py), then who is who (who.py)."""
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
-        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order
-        a = time.time(); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
-        for q in range(4):
+        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
+        a = time.time(); many = int(os.environ.get('PEOPLE_PROCS') or 4); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
+        for q in range(many):
             d = f'/tmp/kf{q}'; os.makedirs(d, exist_ok=True)
-            for x in frames[q::4]: os.symlink(f'{M}/kf/{x}', f'{d}/{x}') if not os.path.exists(f'{d}/{x}') else None
+            for x in frames[q::many]: os.symlink(f'{M}/kf/{x}', f'{d}/{x}') if not os.path.exists(f'{d}/{x}') else None
             procs.append(subprocess.Popen(['python', '-u', f'{H}/run_det.py', d, f'/tmp/dets{q}.jsonl'], env=env, stdout=subprocess.DEVNULL, stderr=open(f'/tmp/det{q}.log', 'w')))
         for q, pr in enumerate(procs):
             if pr.wait() != 0: raise RuntimeError('run_det.py failed: ' + open(f'/tmp/det{q}.log').read()[-800:])
-        rows = [l for q in range(4) for l in open(f'/tmp/dets{q}.jsonl') if l.strip()]
+        rows = [l for q in range(many) for l in open(f'/tmp/dets{q}.jsonl') if l.strip()]
         open(f'{M}/dets.jsonl', 'w').write(''.join(sorted(rows, key=lambda l: json.loads(l)['f'])))
         times['people'] = round(time.time() - a)
         for name, cmd in (('on_court', ['cands.py', f'{M}/dets.jsonl', f'{M}/keep.json']),
