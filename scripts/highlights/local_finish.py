@@ -229,6 +229,7 @@ def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall
     if tall:
         env['TALL'] = '1'
         env['TALL_FOLLOW'] = '1'
+        env['TALL_PLAN'] = 'ball'       # the check before the drawing (reel_qa.preflight_reel) plans and judges with tallfollow.window
         if tall_view is not None:
             env['TALL_VIEW'] = str(int(tall_view))
         if tall_fill:
@@ -236,6 +237,7 @@ def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall
     else:
         env.pop('TALL', None)
         env.pop('TALL_FOLLOW', None)
+        env.pop('TALL_PLAN', None)
         env.pop('TALL_VIEW', None)
         env.pop('TALL_FILL', None)
     return env
