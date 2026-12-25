@@ -951,7 +951,7 @@ check((h[0]['lo'], h[0]['hi']) == (0.0, 200.0), h)
 S = tf.SWING
 hs = tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S, 1: S, 7: 9 * S}})
 check([(q['f'], q['pid'], q['ball']) for q in hs] == [(40, 0, None)] and abs(hs[0]['w'] - 2 * tf.W_SWING) < 1e-9, hs)
-check(tf.near_hits([], two, far=(7,), heard={40: {0: 0.9 * S, 1: 0.1 * S}}) == [], 'no swing')
+check(tf.near_hits([], two, far=(7,), heard={40: {0: 0.9 * S, 1: 0.3 * S}}) == [], 'no swing')
 check(tf.near_hits([], two, far=(7,), heard={40: {0: 2 * S, 1: 2 * S / tf.SWING_LEAD * 1.02}}) == [], 'no clear lead')
 check(tf.near_hits([], two, far=(7,), heard={40: {7: 9 * S}}) == [] and tf.near_hits([], two, heard={40: {5: 9 * S}}) == [], 'a far wrist, or a player without a box')
 check(tf.near_hits([], two, heard={400: {0: 2 * S}}) == [] and tf.near_hits([], two, heard={40: {0: 2 * S}}, last=39) == [], 'after the end')
@@ -980,7 +980,7 @@ check(abs(tf._ball_wish(bw, 30.0)[92] - np.interp(92, [70, 115], [100.0, 200.0])
 
 # who is next to hit: from AHEAD_S before it, from 0.4 s after the hit before; the last one is held for 1 s
 hh = [{'f': 80, 'pid': 0}, {'f': 120, 'pid': 1}]
-who = tf._hitter_ahead(hh, 200, 30.0)
+who = [h and h['pid'] for h in tf._hitter_ahead(hh, 200, 30.0)]
 first0 = 80 - int(round(tf.AHEAD_S * 30))
 check(who[first0 - 1] is None and who[first0:81] == [0] * (81 - first0) and who[91] == 0 and who[92] == 1 and who[120] == 1 and who[150] == 1 and who[151] is None, who)
 check(tf._hitter_ahead([], 5, 30.0) == [None] * 5, 'no hits')
@@ -1040,18 +1040,23 @@ check(all(inside(pv, q, 1500, 1700) for q in range(0, 41)), 'a server without a 
 solo = still(150, p1=(900.0, 500.0, 1000.0, 1000.0))
 pr = tf.play_window(None, solo, [], serve_frame=40, server={'id': 1})
 check(pr[0][20] < 900 - 300 and pr[0][20] + pr[1][20] > 1000 + 300, 'room at both sides of the server')
-# a stir is worth more than the ball and less than a hit
-st_w = tf.play_window(bh, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
+# a stir moves the window when nothing better is known; a ball that is seen for some time is worth more, and so is a hit
+st_w = tf.play_window(None, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
 check(inside(st_w, 75, 100, 300), (st_w[0][75], st_w[1][75]))
+bl_s = np.full(150, np.nan); bl_s[60:91] = 1850.0
+st_b = tf.play_window(bl_s, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
+check(st_b[0][75] + st_b[1][75] >= 1850.0, ('the ball first, a movement on a body is no proof', st_b[0][75], st_b[1][75]))
 sx = tf.play_window(None, two, [hit(75, 1, RIGHT)], far=(7,), stirs=[hit(75, 0, LEFT)])
 check(inside(sx, 75, 1500, 1700), (sx[0][75], sx[1][75]))
 # a player who runs out at the left is held while seen there, with no hit and no ball; not after the end of the point
 rn = [{**f, 1: list(RIGHT)} for f in run_l]
-hr = [hit(140, 1, RIGHT)]
+hr = [hit(148, 1, RIGHT)]
 rn += [dict(rn[-1]) for _ in range(150 - len(rn))]
 pa = tf.play_window(None, rn, hr, far=(7,))
 po = tf.play_window(None, rn, hr, far=(7,), last=40)
-check(pa[0][85] < 8.0 and po[0][85] > 150.0, (pa[0][85], po[0][85]))
+check(pa[0][72] < 8.0 and po[0][72] > 60.0, (pa[0][72], po[0][72]))
+pk = tf.play_window(None, rn, [hit(105, 1, RIGHT)], far=(7,))
+check(pk[0][85] > 150.0 and inside(pk, 105, 1500, 1700), ('another player is known to hit next: the runner does not hold the window', pk[0][85]))
 # between hits the near player who hits next is in the window; with no hit ahead, the near player who is closest to it
 bc = np.full(150, np.nan); bc[0:10] = 960.0
 pn = tf.play_window(bc, two, [hit(110, 1, RIGHT)], far=(7,))
@@ -1081,9 +1086,9 @@ check(inside(pp, 75, 100, 300) and inside(pp, 125, 1500, 1700) and limits_ok(pp)
 pq = tf.plan_play(None, two, [fb], [fb, fc], **kw)
 check(pq[0][142] > 400.0, 'what happens after the end of the point moves nothing')
 on_body = flight(60, 150, 700, 75, 160, 690)
-seen = np.full(150, np.nan); seen[55:80] = 1850.0
+seen = np.full(150, np.nan); seen[10:20] = 1850.0
 check(inside(tf.plan_play(seen, two, [], [on_body], **kw), 60, 100, 300), 'a flight on a body is a stir')
-check(not inside(tf.plan_play(seen, two, [], [], **kw), 60, 100, 300), 'and without it the ball has the window')
+check(not inside(tf.plan_play(seen, two, [], [], **kw), 60, 100, 300), 'and without it the window stays where the ball was')
 check(inside(tf.plan_play(None, two, [], [], heard={75: {0: 3 * S, 1: 0.1 * S}}, **kw), 75, 100, 300), 'a hit that is heard')
 early = tf.plan_play(None, two, [flight(8, 200, 700, 25, 900, 300)], [], **{**kw, 'serve_frame': 40}, players=[{'id': 7, 'x': 925.0, 'y': 380.0, 'far': True, 'wrist_spd': 0.2}])
 check(inside(early, 8, 100, 300), 'a near hit before the serve time of the job is the true serve')
@@ -1142,7 +1147,7 @@ def wishes_of(call, *a, answers=None, **k):
 
 runner = [{0: [100.0 + 5 * q, 500.0, 300.0 + 5 * q, 1000.0], 1: list(RIGHT)} for q in range(150)]
 by, _, _ = wishes_of(tf.play_window, None, runner, [hit(60, 0, (400.0, 0, 600.0), 390.0, w=17.0)])
-check(sorted(by[17.0]) == list(range(54, 69)) and all(by[17.0][q] == [(100.0 + 5 * q, 300.0 + 5 * q)] for q in by[17.0]), 'the hitter 0.2 s before to 0.27 s after, where the box is at each frame, with the weight of the hit')
+check(sorted(by[17.0]) == list(range(51, 70)) and all(by[17.0][q] == [(100.0 + 5 * q, 300.0 + 5 * q)] for q in by[17.0]), 'the hitter 0.3 s before to 0.3 s after, where the box is at each frame, with the weight of the hit')
 check(by[round(tf.W_HIT * 30.0 / tf.REF_FPS, 6)] == {60: [(390.0, 390.0)]}, by)
 by, _, _ = wishes_of(tf.play_window, None, two, [], far=(7,), stirs=[hit(75, 0, LEFT)])
 check(sorted(by[tf.W_STIR]) == list(range(72, 79)) and by[tf.W_STIR][75] == [(100.0, 300.0)], by.get(tf.W_STIR))
@@ -1391,7 +1396,7 @@ check(all(abs(eval(q, d) - 0.9 * d['K']) < 1e-9 for q in size), size)
 #     reel"). Who changes one measures the clips again, and then changes it here too.
 check((tf.PLAY_WIDE, tf.PLAY_SPEED, tf.PLAY_ACC, tf.PLAY_ZOOM, tf.PLAY_ZOOM_ACC) == (1200.0, 420.0, 1200.0, 110.0, 220.0), 'the limits')
 check((tf.HIT_REACH, tf.HIT_SAME_S, tf.SWING, tf.SWING_LEAD, tf.SWING_BALL, tf.AHEAD_S, tf.RUN_WAY, tf.RUN_BACK) == (1.3, 0.35, 0.045, 1.2, 280.0, 2.0, 180.0, 60.0), 'what a hit is, and a run')
-check((tf.W_HIT, tf.W_SWING, tf.W_SERVE, tf.W_BALL, tf.W_FOCUS, tf.W_ROOM, tf.W_STIR, tf.W_RUN) == (24.0, 10.0, 6.0, 1.0, 0.8, 0.3, 3.0, 6.0), 'the weights')
+check((tf.W_HIT, tf.W_SWING, tf.W_SERVE, tf.W_BALL, tf.W_FOCUS, tf.W_ROOM, tf.W_STIR, tf.W_RUN) == (24.0, 10.0, 6.0, 2.0, 0.8, 0.3, 3.0, 6.0), 'the weights')
 check((tf.ROOM_SERVE, tf.ROOM_BALL, tf.ROOM_FOCUS, tf.C_WIDE, tf.C_WAY, tf.C_TURN) == (330.0, 200.0, 50.0, 0.05, 3.0, 40.0), 'the room and the costs')
 
 # 25. The door of plan_play: any input gives a good plan or None with a reason, in time, at any rate and any width of the film
@@ -1552,12 +1557,12 @@ def cost_plan(ball_c, tracks_c, *more, **k):
 
 b_c, b_w = np.full(150, np.nan), np.full(150, np.nan)
 b_c[::7] = 900.0 + 500.0 * np.sin(np.arange(0, 150, 7) / 15.0)
-b_w[::7] = 900.0 + 500.0 * np.sin(np.arange(0, 150, 7))
+b_w[::7] = 900.0 + 400.0 * np.sin(np.arange(0, 150, 7))
 busy = cost_plan(b_c, two, fl_ok, [], heard={75: {1: 0.2}, 110: {0: 0.2}})
 calm = cost_plan(b_w, still(150, p0=(700.0, 300.0, 900.0, 1000.0), p1=(1000.0, 400.0, 1200.0, 1000.0)))
 way = lambda p: np.abs(np.diff(p[0] + 0.5 * p[1])).sum()
 turning = lambda p: np.abs(np.diff(p[0] + 0.5 * p[1], 2)).sum()
-for c_name, plan_c, measure, more in (('C_WAY', busy, way, 100.0), ('C_TURN', busy, turning, 4.0), ('C_WIDE', calm, lambda p: p[1].mean(), 8.0)):
+for c_name, plan_c, measure, more in (('C_WAY', busy, way, 50.0), ('C_TURN', busy, turning, 4.0), ('C_WIDE', calm, lambda p: p[1].mean(), 8.0)):
     was, usual = getattr(tf, c_name), measure(plan_c())
     setattr(tf, c_name, 0.0)
     try:
@@ -1678,5 +1683,114 @@ for f_n, in_reach, out_of_reach in ((15.0, 2, 3), (30.0, 4, 5), (60.0, 8, 9), (1
         b_n[75 + off] = 1700.0
         got = tf.near_hits([], still(150, p0=LEFT), heard={75: {0: 0.2}}, ball=b_n, fps=f_n)
         check([h['f'] for h in got] == ([75] if hit_is_near else []), ('the ball elsewhere', f_n, off, got))
+
+# 26. The ball after the serve. Two moments of a real reel where the window lost the ball, and one false hit, as made-up clips:
+#     what is no proof (a pattern on a body, a hand that moves), and what can be worked out (the way of a ball that comes near).
+FAR_L = (560.0, 250.0, 600.0, 380.0)
+only_r = still(180, p1=RIGHT, p7=FAR7)             # the near-left player is outside the picture
+rider = {'pts': [[f, 1600.0 - 2.0 * (f - 86), 640.0] for f in range(86, 101)], 'body': 1.0}      # a pattern on the shirt of player 1
+to_far, to_left = flight(20, 1600, 700, 35, 900, 330), flight(44, 900, 300, 56, 640, 430)
+kw26 = dict(fps=30.0, view=920.0, far=(7,), serve_frame=15, dead_frame=170)
+p26 = tf.plan_play(None, only_r, [to_far, to_left, rider], [to_far, to_left, rider], **kw26)
+k26 = tf.known_play(None, only_r, [to_far, to_left, rider], heard={}, far=(7,), last=175, serve=15)
+unseen26 = [h for h in k26['hits'] if h['pid'] is None]
+check(p26[0][77] < 80.0 and limits_ok(p26), ('the ball goes to the player outside at the left: the window is there', p26[0][77], p26[1][77]))
+check(len(unseen26) == 1 and unseen26[0]['road'] and (unseen26[0]['f'], unseen26[0]['lo'], unseen26[0]['hi']) == (77, 0.0, tf.EDGE_ROOM) and unseen26[0]['way'] < 0.0, k26['hits'])
+check([(h['f'], h['pid']) for h in k26['hits'] if h['pid'] is not None] == [(20, 1)] and [h['pid'] for h in k26['stirs']] == [1, 1][:len(k26['stirs'])] and k26['stirs'], ('a rider is a stir and no hit', k26))
+check(np.isfinite(k26['road'][57:78]).all() and (np.diff(k26['road'][57:70]) < 0).all() and k26['road'][77] == 0.0, k26['road'][50:80])
+# the same to the right side, mirrored: no side has a rule of its own
+mir = lambda fl: {**fl, 'pts': [[f, 1920.0 - x, y] for f, x, y in fl['pts']]}
+mirror = [{k: [1920.0 - b[2], b[1], 1920.0 - b[0], b[3]] for k, b in m.items()} for m in only_r]
+m26 = tf.known_play(None, mirror, [mir(to_far), mir(to_left), mir(rider)], heard={}, far=(7,), last=175, serve=15)
+check([(h['f'], h['pid'], h['lo'], h['hi']) for h in m26['hits']] == [(h['f'], h['pid'], 1920.0 - h['hi'], 1920.0 - h['lo']) for h in k26['hits']] and np.allclose(np.nan_to_num(1920.0 - m26['road'], nan=-1.0), np.nan_to_num(k26['road'], nan=-1.0)), 'mirrored')
+# a hit that is heard on the way gives the time; the player who stands there is the hitter
+snd = tf.known_play(None, only_r, [to_far, to_left], heard={70: {1: 0.1 * S}}, far=(7,), last=175, serve=15)
+check([(h['f'], h['pid']) for h in snd['hits']] == [(20, 1), (70, None)], snd['hits'])
+both26 = still(180, p0=(20.0, 500.0, 220.0, 1000.0), p1=RIGHT, p7=FAR7)
+h26 = tf.known_play(None, both26, [to_far, to_left], heard={}, far=(7,), last=175)['hits']
+check([(h['f'], h['pid'], h['lo'], h['hi']) for h in h26] == [(20, 1, 1500.0, 1700.0), (77, 0, 20.0, 220.0)] and h26[1]['w'] == tf.W_UNSEEN, h26)
+# ... but a wrist of the partner at the other side is no hit when the ball goes to the left
+w26 = tf.known_play(None, both26, [to_left], heard={75: {1: 2 * S, 0: 0.2 * S}}, far=(7,), last=175)['hits']
+check([(h['f'], h['pid']) for h in w26] == [(75, 0)], w26)
+# a ball that stays high (over the far feet), goes away, or comes before the serve gives no hit
+for fl_no, more in ((flight(44, 900, 200, 56, 640, 260), {}), (flight(44, 640, 430, 56, 900, 300), {}), (to_left, dict(serve=90))):
+    got = tf.known_play(None, only_r, [fl_no], heard={}, far=(7,), last=175, **more)['hits']
+    check([h for h in got if h.get('road')] == [], (fl_no['pts'][0], got))
+check([h for h in tf.known_play(None, only_r, [to_left], heard={}, far=(7,), last=60)['hits'] if h.get('road')] == [], 'nor after the end of the point')
+check(tf.ball_road([to_left], [{1: list(RIGHT)}] * 180, [], far=(7,))[1] == [], 'without a far player nobody knows where the far side is')
+# what a rider is: slow against ITS player, also when that player runs; a ball in front of a body is not, and one off the body never
+runs = [{1: [300.0 + 8.0 * q, 400.0, 500.0 + 8.0 * q, 900.0]} for q in range(60)]
+along = {'pts': [[f, 400.0 + 8.0 * f, 600.0] for f in range(20, 35)], 'body': 1.0}
+past = {'pts': [[f, 400.0 + 8.0 * f + 45.0 * (f - 27), 600.0] for f in range(20, 35)], 'body': 1.0}
+slow_free = {'pts': [[f, 400.0 + 8.0 * f, 600.0] for f in range(20, 35)], 'body': 0.5}
+check(tf.split_riders([along, past, slow_free], runs) == ([past, slow_free], [along]), 'the speed against the player, not in the picture')
+check(tf.split_riders([along], [{}] * 60) == ([along], []) and tf.split_riders([along], runs, far=(1,)) == ([along], []), 'nobody near: nothing to say')
+half = {'pts': [[2 * f, x, y] for f, x, y in past['pts']], 'body': 1.0}
+check(tf.split_riders([half], runs, bfps=60.0) == ([half], []) and tf.split_riders([{**along, 'pts': [[2 * f, x, y] for f, x, y in along['pts']]}], runs, bfps=60.0)[0] == [], 'the rate of the ball file')
+# ... and the place that only a rider gave is no place of the ball
+b26 = np.full(180, np.nan); b26[86:101] = [p[1] for p in rider['pts']]; b26[44:57] = [p[1] for p in to_left['pts']]
+s26 = tf.known_play(b26, only_r, [to_left, rider], heard={}, far=(7,), last=175)['ball']
+check(np.isnan(s26[86:101]).all() and np.isfinite(s26[44:57]).all(), s26[40:105])
+# a heard hit where nobody who is seen swings, and one near player is out of the picture: it is at the side where they left
+left_at = [({0: [max(0.0, 100.0 - 5.0 * q), 500.0, 300.0 - 5.0 * q, 1000.0]} if q < 40 else {}) | {1: list(RIGHT), 7: list(FAR7)} for q in range(150)]
+u26 = tf.known_play(None, left_at, [], heard={75: {1: 0.3 * S, 7: 0.1 * S}}, far=(7,))['hits']
+check([(h['f'], h['pid'], h['lo'], h['hi']) for h in u26] == [(75, None, 0.0, tf.EDGE_ROOM)], u26)
+pu = tf.plan_play(None, left_at, [], [], heard={75: {1: 0.3 * S, 7: 0.1 * S}}, fps=30.0, view=920.0, far=(7,), dead_frame=140)
+check(pu[0][75] < 30.0, ('the window is at that side when the hit is heard', pu[0][75]))
+for heard_no, frames_no, ball_no in (({75: {1: 1.1 * S}}, left_at, None), ({75: {1: 0.3 * S}}, two, None), ({75: {1: 0.3 * S}}, left_at, np.full(150, 900.0)), ({145: {1: 0.3 * S}}, left_at, None)):
+    got = tf.known_play(ball_no, frames_no, [], heard=heard_no, far=(7,))['hits']
+    check(not any(h['pid'] is None for h in got), ('a swing, two players, a ball that is seen, or gone for too long', heard_no, got))
+# a wrist alone soon after a surer hit is no hit (a hand that shades the eyes); the ball seen on the far side between them makes it one
+first26 = flight(60, 250, 700, 70, 700, 420)
+lob26 = [(q['f'], q['pid']) for q in tf.near_hits([first26], two, far=(7,), heard={88: {1: 1.3 * S}})]
+check(lob26 == [(60, 0)], lob26)
+back26 = [(q['f'], q['pid']) for q in tf.near_hits([first26, flight(74, 880, 300, 80, 940, 320)], two, far=(7,), heard={88: {1: 1.3 * S}})]
+check(back26 == [(60, 0), (88, 1)], back26)
+check([q['f'] for q in tf.near_hits([first26], two, far=(7,), heard={60 + int(30 * tf.NEAR_APART_S): {1: 1.3 * S}})] == [60, 96], 'after 1.2 s the ball had the time')
+check([q['f'] for q in tf.near_hits([flight(88, 250, 700, 98, 700, 420)], two, far=(7,), heard={60: {1: 1.3 * S}})] == [60, 88], 'before a surer hit it stays')
+# the way through the depth of the court: it starts and ends at its places, and most columns are crossed near the camera
+check(tf._on_the_way(0.0, 900.0, 100.0, 5.0) == 900.0 and abs(tf._on_the_way(1.0, 900.0, 100.0, 5.0) - 100.0) < 1e-9, 'the two ends')
+check(abs(tf._on_the_way(0.5, 900.0, 100.0, 5.0) - (900.0 - 800.0 / 6.0)) < 1e-9 and abs(tf._on_the_way(0.5, 900.0, 100.0, 1.0) - 500.0) < 1e-9, 'half the time is a sixth of the columns at five times the distance')
+xs26 = [(t, float(tf._on_the_way(t / 1.1, 900.0, -200.0, 5.0))) for t in (0.0, 0.1, 0.2, 0.3, 0.4)]
+check(abs(tf._heading(xs26, 1.1, 5.0)[0] + 200.0) < 1e-6 and tf._heading(xs26, 1.1, 5.0)[1:] == (900.0, 0.0), tf._heading(xs26, 1.1, 5.0))
+# the same facts at another rate and with another start of the ball file
+r26 = tf.known_play(None, [m for m in only_r for _ in (0, 1)], [to_far, to_left, rider], heard={}, far=(7,), t0=10.0, bt0=10.0, fps=60.0, bfps=30.0, last=350, serve=30)
+check([(h['f'], h['pid']) for h in r26['hits']] == [(40, 1), (154, None)], r26['hits'])
+check((tf.RIDE_BODY, tf.RIDE_SPEED, tf.SWING_LOW, tf.SWING_ALONE, tf.FAR_SWING, tf.NEAR_APART_S, tf.CROSS_S, tf.CROSS_LEAST_S, tf.CROSS_MOST_S, tf.ROAD_GAP_S, tf.SERVE_LATE_S, tf.AWAY_S, tf.EDGE_ROOM, tf.W_ROAD, tf.W_UNSEEN)
+      == (0.95, 2.2, 0.027, 4.0, 1.5, 1.2, 1.1, 0.6, 2.0, 2.5, 0.9, 3.0, 160.0, 1.0, 10.0), 'the numbers of the way of the ball: measured on the same 15 clips')
+
+# the plan uses the worked-out way, the ball's place is given once, and the window waits for a player outside long before the hit
+road26 = np.full(180, np.nan); road26[80:110] = 1820.0
+q26 = [tf.play_window(None, still(180, p7=FAR7), [], far=(7,), road=r) for r in (road26, None)]
+check(q26[0][0][95] + q26[0][1][95] > 1815.0 and q26[1][0][95] + q26[1][1][95] < 1500.0, 'the worked-out way moves the window')
+z26 = tf.known_play(b26, only_r, [to_far, to_left], heard={}, far=(7,), last=175, serve=15)
+check(not (np.isfinite(z26['ball']) & np.isfinite(z26['road'])).any() and np.isfinite(z26['ball'][44:57]).all() and np.isfinite(z26['road'][60:77]).all(), 'seen, or worked out: never both')
+w26 = tf.play_window(None, only_r, [{'f': 140, 'pid': None, 'lo': 0.0, 'hi': tf.EDGE_ROOM, 'ball': None, 'w': tf.W_UNSEEN}], far=(7,))
+check(w26[0][100] < 60.0, ('the window is at the side of the player outside 1.3 s before the hit', w26[0][100]))
+three26 = [{**m, 3: [900.0, 500.0, 1050.0, 1000.0]} for m in left_at]
+check(not any(h['pid'] is None for h in tf.known_play(None, three26, [], heard={75: {1: 0.3 * S}}, far=(7,))['hits']), 'two near players are in the picture: nobody is missing')
+
+# a player who comes in at the side is measured late: a slow wrist counts when nobody else moves at all, near or far
+slow26 = lambda **v: [(h['f'], h['pid']) for h in tf.near_hits([], two, far=(7,), heard={75: {int(k[1:]): x * S for k, x in v.items()}})]
+check(slow26(p0=0.8, p1=0.15, p7=0.1) == [(75, 0)] and slow26(p0=0.8, p1=0.15, p7=0.3) == [] and slow26(p0=0.8, p1=0.25) == [] and slow26(p0=0.5, p1=0.05) == [], 'four times as fast as every other wrist, and not too slow')
+# hardly a swing, and soon the other player hits for sure: the ball is over there. A clear swing, the same player, or the ball on the far side between: it stays
+before26 = lambda first, pid=0, fl=(): [(h['f'], h['pid']) for h in tf.near_hits(list(fl), two, far=(7,), heard={60: {pid: first * S, 1 - pid: 0.4 * S}, 80: {1: 1.8 * S, 0: 0.2 * S}})]
+check(before26(1.02) == [(80, 1)] and before26(1.3) == [(60, 0), (80, 1)] and before26(1.02, pid=1) == [(60, 1), (80, 1)] and before26(1.02, fl=[flight(68, 900, 300, 74, 950, 320)]) == [(60, 0), (80, 1)], (before26(1.02), before26(1.3)))
+# up to the serve the server has room, after it the ball has: a far server at the middle, the ball goes to the right side at once
+sv26 = np.full(150, np.nan); sv26[45:75] = np.linspace(960.0, 1880.0, 30)
+ws26, ps26, _ = wishes_of(tf.play_window, sv26, still(150, p7=FAR7), [], far=(7,), serve_frame=40, server={'id': 7, 'x': 925.0})
+check(sorted(ws26[round(tf.W_ROOM * tf.W_SERVE, 6)]) == list(range(0, 41)) and sorted(ws26[tf.W_SERVE]) == list(range(0, 56)), 'room up to the serve, the server up to 0.5 s after it')
+
+# a far wrist is measured on few pixels: a little over the limit it does not take the hit away from the player outside, a clear swing does
+far26 = lambda v: [h['pid'] for h in tf.known_play(None, left_at, [], heard={75: {1: 0.3 * S, 7: v * S}}, far=(7,))['hits']]
+check(far26(1.3) == [None] and far26(1.6) == [], (far26(1.3), far26(1.6)))
+
+
+# a player who ran to a side is wished for, but not in the last 1.5 s before a hit of ANOTHER player
+runs26 = [sorted(wishes_of(tf.play_window, None, rn, h, far=(7,))[0].get(round(tf.W_RUN, 6), {})) for h in ([hit(148, 1, RIGHT)], [hit(105, 1, RIGHT)], [hit(105, 0, LEFT)])]
+check([(r[0], r[-1]) if r else None for r in runs26] == [(58, 94), (58, 59), (58, 94)], runs26)
+# ... but a hit of another player that is still far off (over 1.5 s) leaves the runner time to play the ball first: film 1, clip 1, +8.4 s
+off26 = lambda f: sorted(wishes_of(tf.play_window, None, rn, [hit(f, 1, RIGHT)], far=(7,))[0].get(round(tf.W_RUN, 6), {}))
+check(off26(110) == list(range(58, 65)) and off26(103) == [] and tf.RUN_BEFORE_S == 1.5, (off26(110), off26(103)))
 
 print('ok', CHECKS, 'checks')

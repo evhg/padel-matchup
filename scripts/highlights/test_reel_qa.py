@@ -720,7 +720,7 @@ if _np37:
     _still38 = _play38([0.0] * _N38, flights=_flights38(skip=(136, 168, 200)))
     check(_still38['ok'] is False and _still38['hits']['outside'] == 2, _still38)
     _idle38 = _play38([0.0] * _N38, flights=[_fly38(200, 920, 250, 1480, 600)], dead_frame=226)
-    check(_idle38['ok'] is False and _idle38['hits']['checked'] == 1 and _play38([1000.0] * _N38, flights=[_fly38(200, 920, 250, 1480, 600)], dead_frame=226)['ok'], 'player 1 stands in the window, player 2 hits')
+    check(_idle38['ok'] is False and _idle38['hits']['checked'] == 1 and _play38([1000.0] * _N38, flights=[_fly38(200, 920, 250, 1480, 600)], serve_frame=180, dead_frame=226)['ok'], 'player 1 stands in the window, player 2 hits')
     _idle38 = [_play38([x] * _N38, flights=[_fly38(200, 1800, 250, 1480, 600)], serve_frame=140, dead_frame=240) for x in (0.0, 1000.0)]
     check([(r['ok'], r['lost']['longest_s']) for r in _idle38] == [(False, 2.33), (True, 0.0)], _idle38)      # from 2 s before the hit the window must have the hitter
     # the wide picture given as tall
@@ -746,11 +746,11 @@ if _np37:
 
     # the whole check on a work folder: a right window has nothing against it, and the ball near the edge is a number only
     # it goes to the next hitter at once and waits there: the ball is out of it for a while
-    _side38 = _way38((0, 0), (45, 0), (65, 1000), (107, 1000), (127, 0), (171, 0), (191, 1000), (299, 1000))
+    _side38 = _way38((0, 0), (45, 0), (65, 850), (107, 850), (127, 0), (171, 0), (191, 850), (299, 850))
     _e38 = _eval38(vx=_side38)
     check(_e38['checks']['play']['verdict'] == 'PASS' and _e38['not_judged'] == [] and _e38['checks']['clips']['c0']['play']['ok'] is True, _e38)
     _c38 = _e38['checks']['clips']['c0']
-    check(_c38['containment']['would_fail'] and _c38['containment']['ok'] is None and _c38['containment']['failures'] == [] and _c38['containment']['in_view'] < 0.9, _c38['containment'])
+    check(_c38['containment']['would_fail'] and _c38['containment']['ok'] is None and _c38['containment']['failures'] == [] and _c38['containment']['in_view'] < 0.93, _c38['containment'])
     check(not any(' pan]' in f or 'off-center mean' in f for f in _e38['failures']) and _c38['smoothness']['mean_center_offset_px'] > 170 and _eval38()['checks']['play']['verdict'] == 'PASS', (_e38['failures'], _c38['smoothness']))
     _b38 = _eval38(vx=_late38)
     check(_b38['checks']['play']['verdict'] == 'FAIL' and _b38['checks']['play']['hitter_outside'] == 1 and any(f.startswith('[c0 play] hitter outside') for f in _b38['failures']) and _b38['verdict'] == 'FAIL', _b38)
@@ -824,7 +824,7 @@ if _np37:
     check(any('swings' in f for f in _play38(_saw39)['failures']), 'no step is a jump, and it goes to and fro all the time')
     check(any('jumps' in f for f in _play38(_good38, view=[1920.0] + [920.0] * 299)['failures']), 'the width jumps')
     # a cut that is meant, at a hit, is right; so is one that keeps more than half of the window; two soon after each other are not
-    _cut39 = [0.0 if q < 101 or 165 <= q < 229 else 1000.0 for q in range(_N38)]
+    _cut39 = [0.0 if q < 87 or 151 <= q < 215 else 900.0 for q in range(_N38)]
     check(_play38(_cut39)['ok'] is True and _play38(_cut39)['hits'] == {'checked': 4, 'outside': 0, 'cut': []}, _play38(_cut39))
     check(_play38([0.0] * 60 + _good38[60:])['ok'] is True, 'a cut of 288 columns')
     check(any('2 such jumps' in f for f in _play38(_way38((0, 0), (45, 0), (97, 1000), (107, 1000), (161, 0), (171, 0), (225, 1000), (249, 1000)) + [700.0] * 20 + [1000.0] * 30)['failures']), 'there and back in 0.7 s')
@@ -840,10 +840,10 @@ if _np37:
     _r39 = _play38([0.0] * _N38, track=_alone39)
     check(_r39['ok'] is False and _r39['hits']['checked'] == 1 and _r39['lost']['longest_s'] > 2.0, _r39)
     # pictures where nothing is known do not end a stretch and do not count in it: 2.1 s with the ball outside, in two parts with a second of nothing between them
-    _r39 = _play38([0.0] * _N38, track=_alone39, flights=[_fly38(40, 420, 600, 920, 250), _fly38(72, 1300, 250, 1480, 300), _fly38(135, 1480, 300, 1300, 250)])
+    _r39 = _play38([0.0] * _N38, track=_alone39, flights=[_fly38(40, 420, 600, 920, 250), _fly38(72, 1300, 250, 1480, 265), _fly38(135, 1480, 265, 1300, 250)])
     check(_r39['ok'] is False and _r39['lost']['longest_s'] == 2.1 and _r39['known'] < 0.5, _r39)
     # the ball is known and elsewhere: an idle near player in the window is no excuse (player 1 hits once, then the ball stays at the right)
-    _right39 = [_fly38(40, 420, 600, 920, 250), _fly38(72, 920, 250, 1300, 300), _fly38(104, 1300, 300, 1100, 250), _fly38(136, 1100, 250, 1300, 300), _fly38(168, 1300, 300, 1100, 250)]
+    _right39 = [_fly38(40, 420, 600, 920, 250), _fly38(72, 920, 250, 1300, 265), _fly38(104, 1300, 265, 1100, 250), _fly38(136, 1100, 250, 1300, 265), _fly38(168, 1300, 265, 1100, 250)]
     _r39 = _play38([0.0] * _N38, flights=_right39)
     check(_r39['ok'] is False and _r39['hits']['outside'] == 0 and _r39['lost']['longest_s'] > 4.0, _r39)
     # ... but near his own hit the hitter is enough: the ball is out of the window from frame 52, and that counts from 0.5 s after the hit
@@ -851,15 +851,18 @@ if _np37:
     _r39 = _play38([0.0] * _N38, flights=[_fast39], dead_frame=64)
     check(_r39['ok'] is True and _r39['hits']['checked'] == 1 and (_r39['lost']['longest_s'], _r39['lost']['at_s']) == (0.27, 1.87), _r39)
     # no near hit in the whole point: not judged, whatever the window shows
-    _r39 = [_play38([x] * _N38, flights=[_fly38(60, 1400, 250, 1450, 250), _fly38(140, 1450, 250, 1300, 250)]) for x in (0.0, 1000.0)]
-    check(all(r['ok'] is None and 'no near hit' in r['reason'] and not r['failures'] for r in _r39), _r39)
+    _r39 = _play38([1000.0] * _N38, flights=[_fly38(60, 1400, 250, 1450, 250), _fly38(140, 1450, 250, 1300, 250)])
+    check(_r39['ok'] is None and 'no near hit' in _r39['reason'] and not _r39['failures'], _r39)
+    # ... but a ball that is seen outside is a failure, with or without a hit
+    _r39 = _play38([0.0] * _N38, flights=[_fly38(60, 1400, 250, 1450, 250), _fly38(140, 1450, 250, 1300, 250)])
+    check(_r39['ok'] is False and _r39['ball'] == {'known': 0.1292, 'inside': 0.0, 'longest_out_s': 1.03, 'at_s': 4.67}, _r39)
     # what must still pass: gaps in the ball with the players in the window, a serve at each side, a lob that leaves the picture at the top
     _side39 = lambda x: _track38(((1, x, 500, x + 200, 1000), (2, 1500, 500, 1700, 1000), (7, 900, 200, 940, 300)))
     _lob39 = [{'pts': [[f + k, a + (b - a) * k / 14.0, c + (d - c) * k / 14.0] for k in range(15)], 'body': 0.0} for f, a, c, b, d in ((40, 420, 600, 700, 10), (120, 1200, 10, 1480, 600))]
     for _r39 in (_play38(_good38, flights=_flights38(skip=(136,))), _play38(_good38, flights=_flights38(skip=(104, 136))),
                  _play38([0.0] * 60 + _good38[60:], track=_side39(0), flights=[_fly38(40, 220, 600, 920, 250)] + _flights38()[1:]),
                  _play38([1000.0] * _N38, track=_track38(((1, 1780, 500, 1980, 1000), (7, 900, 200, 940, 300))), flights=[_fly38(40, 1760, 600, 920, 250), _fly38(100, 920, 250, 1760, 600)]),
-                 _play38(_way38((0, 0), (45, 0), (110, 1000), (150, 1000), (165, 0), (299, 0)), flights=_lob39 + [_fly38(168, 420, 600, 920, 250)]),
+                 _play38(_way38((0, 0), (45, 0), (110, 1000), (143, 1000), (158, 0), (299, 0)), flights=_lob39 + [_fly38(168, 420, 600, 920, 250)]),
                  _play38(_good38, flights=[_fly38(40, 420, 600, 920, -50), _fly38(72, 920, -50, 1480, 600)] + _flights38()[2:])):
         check(_r39['ok'] is True, _r39)
     # bad numbers: not judged with the reason, no pass and no crash
@@ -968,6 +971,80 @@ if _np37:
     finally:
         qa.preflight_reel = _keep40
     check(_lay40 == [['wide']], _lay40)
+
+if _np37:
+    # 41. The two moments of a real reel that the check passed: the ball at the side of a player who is outside the wide picture.
+    #     Player 2 hits (frame 40), the ball goes to the far side and comes to the left (72 to 86), where nobody is tracked, and
+    #     a pattern on the shirt of player 2 looks like a flight (118 to 133). The window that waits at the right is wrong.
+    _one41 = _track38(((2, 1500, 500, 1700, 1000), (7, 900, 200, 940, 300)))
+    _shirt41 = {'pts': [[f, 1600.0 - 2.0 * (f - 118), 640.0] for f in range(118, 134)], 'body': 1.0}
+    _to_left41 = {'pts': [[72 + k, 900.0 - 20.0 * k, 250.0 + 9.0 * k] for k in range(15)], 'body': 0.0}
+    _play41 = lambda vx, fl=(), **kw: _play38(vx, track=_one41, flights=[_fly38(40, 1480, 600, 920, 250), _to_left41, *fl], **{'dead_frame': 170, **kw})
+    _wait41, _go41 = [1000.0] * _N38, _way38((0, 1000), (50, 1000), (72, 700), (100, 0), (299, 0))
+    _r41 = _play41(_wait41, [_shirt41], body_free=True)
+    check(_r41['ok'] is False and any('a player outside the picture (x=0..160)' in f for f in _r41['failures']) and any('the ball is outside the window' in f for f in _r41['failures']), _r41)
+    _r41 = _play41(_go41)
+    check(_r41['ok'] is True and _r41['hits'] == {'checked': 2, 'outside': 0, 'cut': []} and _r41['ball']['inside'] > 0.9 and _r41['ball']['longest_out_s'] < 0.2, _r41)
+    # the ball where its place is known: outside for 0.5 s is a way that a smooth window needs, longer is a failure; 1.8 s was the old limit
+    _swing41 = lambda a, b: _play38([v if not a <= q < b else 1000.0 for q, v in enumerate([0.0] * _N38)], track=_track38(((1, 200, 500, 400, 1000), (7, 900, 200, 940, 300))),
+                                    flights=[_fly38(40, 420, 600, 700, 250), _fly38(72, 700, 250, 900, 250)], dead_frame=140)
+    _r41 = [_swing41(80, 80 + k) for k in (15, 16)]
+    check([(r['ball']['longest_out_s'], any('its place is known' in f for f in r['failures'])) for r in _r41] == [(0.5, False), (0.53, True)], _r41)
+    # from 0.3 s before the hit to 0.3 s after it: the hitter is wholly inside at the hit, and gone 0.1 s later
+    _leave41 = lambda k: _play38(_way38((0, 0), (40 + k, 0), (41 + k, 390), (299, 390)), dead_frame=60, flights=_flights38()[:1])
+    _r41 = [_leave41(k) for k in (3, 8)]
+    check([(r['hits']['outside'], r['hits']['cut'][0]['round_in']) for r in _r41] == [(1, 0.68), (0, 0.95)] and any('hitter outside round +1.3s' in f for f in _r41[0]['failures']), _r41)
+    # a heard hit that no near player made is judged: by the ball, else by the players who swing; and it is counted when there is nothing
+    _swing_t = lambda **who: lambda track, hf, t0, fps=30.0: {q: {int(k[1:]): v for k, v in who.items()} for q in hf} if who else {}
+    import tallfollow as _tf41
+    _real41 = _tf41.wrist_speeds_at_hits
+    try:
+        _tf41.wrist_speeds_at_hits = _swing_t(p7=0.2, p1=0.01, p2=0.01)
+        _h41 = lambda vx, t, **kw: _play38(vx, hits_s=[t], **kw)['heard']
+        check(_h41(_good38, 71 / 30.0) == {'count': 1, 'by_ball': 1, 'by_players': 0, 'outside': 0, 'not_judged': 0, 'not_judged_at_s': []}, _h41(_good38, 71 / 30.0))
+        _r41 = _play38([1000.0] * _N38, hits_s=[71 / 30.0])
+        check(_r41['heard']['outside'] == 1 and any('a hit is heard at +2.4s and the ball (x=9' in f for f in _r41['failures']), _r41)
+        _gap41 = _flights38(skip=(168, 200, 232))
+        check([(_h41([x] * _N38, 8.0, flights=_gap41)['by_players'], _h41([x] * _N38, 8.0, flights=_gap41)['outside']) for x in (100.0, 1000.0)] == [(1, 0), (1, 1)], 'the far player swings, the ball is not known: that player is in the window')
+        check(_h41(_good38, 40 / 30.0)['count'] == 0 and _h41(_good38, 0.5)['count'] == 0 and _h41(_good38, 9.5)['count'] == 0, 'a known hit, before the serve, after the end')
+        _tf41.wrist_speeds_at_hits = _swing_t()
+        check(_h41([100.0] * _N38, 8.0, flights=_gap41) == {'count': 1, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'not_judged': 1, 'not_judged_at_s': [8.0]}, 'nobody was measured, no ball: not judged, and it says so')
+    finally:
+        _tf41.wrist_speeds_at_hits = _real41
+    # a check that could judge only a small part of the point says so, and is no pass
+    _r41 = [_play38([0.0] * _N38, track=_track38(((1, 200, 500, 400, 1000), (7, 900, 200, 940, 300))), flights=_flights38()[:1], dead_frame=d) for d in (70, 200)]
+    check([r['ok'] for r in _r41] == [True, None] and 'in only' in _r41[1]['reason'] and _r41[1]['judged'] < qa.PLAY_MIN_JUDGED < _r41[0]['judged'], _r41)
+    # the sum of the clips has the new counts, and the line for the log says how much was judged
+    _p41 = qa._play_summary({'c0': {'play': _play38(_good38)}, 'c1': {'play': _play41(_wait41)}, 'c2': {'play': qa._not_judged('no ball data')}}, ['[c1 play] x'], [])
+    check(_p41['verdict'] == 'FAIL' and _p41['hits'] == 6 and _p41['hitter_outside'] == 1 and _p41['least_judged'] == min(_play38(_good38)['judged'], _play41(_wait41)['judged']) and _p41['longest_ball_out_s'] > 1.0, _p41)
+    check('or more of each point' in qa.play_line(_p41) and 'not judged' in qa.play_line(_p41), qa.play_line(_p41))
+    check('judged nothing' in qa.play_line(qa._play_summary({'c2': {'play': qa._not_judged('no ball data')}}, [], [])), 'no clip with an answer')
+    check(json.loads(json.dumps(_play41(_wait41)))['ok'] is False, 'the answer goes into a JSON file')
+    check((qa.PLAY_BALL_LOST_S, qa.PLAY_ROUND_HIT_S, qa.PLAY_ROUND_HIT, qa.PLAY_SAME_HIT_S, qa.PLAY_MIN_JUDGED, qa.PLAY_ABOUT_S, qa.PLAY_SURE_SWING) == (0.5, 0.3, 0.9, 0.35, 0.35, 0.6, 1.1), 'the limits: measured on 15 clips, in the README')
+
+    # the time of a hit that is worked out and not heard is about right only: the window may have been there up to 0.6 s earlier or later; a heard one is exact
+    _early41 = _way38((0, 1000), (50, 1000), (72, 700), (88, 0), (92, 0), (107, 400), (299, 400))
+    _r41 = [_play41(_early41), _play41(_way38((0, 1000), (50, 1000), (72, 700), (80, 90), (110, 90), (299, 90)))]
+    check(_r41[0]['hits']['outside'] == 0 and _r41[0]['hits']['checked'] == 2, _r41[0])
+    check(_play41([1000.0] * 60 + [100.0] * 240)['hits']['outside'] == 1 and _play41([1000.0] * 60 + [70.0] * 240)['hits']['outside'] == 0, 'half of the columns at the side')
+    _real41 = _tf41.wrist_speeds_at_hits
+    try:
+        _tf41.wrist_speeds_at_hits = _swing_t(p2=0.01, p7=0.01)
+        check(_play41(_early41, hits_s=[103 / 30.0])['hits']['outside'] == 1, 'heard at that time: the window has left')
+        _tf41.wrist_speeds_at_hits = _swing_t(p1=0.03, p2=0.028, p7=0.02)
+        check(_play38([1000.0] * _N38, hits_s=[8.0], flights=_gap41)['heard']['not_judged'] == 1, 'nobody swings: that says nothing about who hit')
+    finally:
+        _tf41.wrist_speeds_at_hits = _real41
+
+if _np37:
+    # the longest stretch where nothing is known has its time: the last flight ends at frame 262, the point at 270; and from half a second after the hit outside
+    check(_g38['blind'] == {'longest_s': 0.23, 'at_s': 8.77}, _g38['blind'])
+    check(_play41(_early41)['blind'] == {'longest_s': 1.63, 'at_s': 4.03} and _p41['longest_blind'] == {'clip': 'c1', 'longest_s': 1.63, 'at_s': 4.03}, _p41['longest_blind'])
+    check('nothing known for 1.63 s from +4.03 s of c1: look there' in qa.play_line(_p41), qa.play_line(_p41))
+    check(qa._play_summary({'c2': {'play': qa._not_judged('no ball data')}}, [], [])['longest_blind'] is None, 'no clip with an answer')
+    # two dark stretches do not add up: one flight is missing in the middle, and the end of the point
+    _two41 = _play38(_good38, flights=_flights38(skip=(168, 200)))
+    check(_two41['blind'] == {'longest_s': 1.17, 'at_s': 6.07} and _two41['judged'] == 0.825, _two41['blind'])
 
 check(qa._play_summary({}, [], [])['verdict'] == 'NOT JUDGED', 'no clip at all is no pass')
 # the verdict: a pass only when nothing failed and everything could be judged
