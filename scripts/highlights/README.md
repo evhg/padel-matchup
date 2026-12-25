@@ -974,7 +974,7 @@ The 18 and the 4 that remain in the first row were looked at one by one: none is
 elbow, the edge of a racket). In the 2 of 32 the hitter stands outside the wide film itself.
 
 **Which planner ran.** `TALL_PLAN=ball` keeps the older planner (`window`). `local_finish.py` sets it, because its check
-before the drawing (`reel_qa.preflight_reel`) plans with the older one and wants the ball near the middle. The older
+before the drawing (`reel_qa.preflight_reel`) plans with the older one. The older
 planner also runs when there is no new plan: no `scipy`, the 8 s are over, a clip that is too long (above) or too short
 (less than 8 places of the plan: fewer than 8 frames at 30 a second, than 26 at 120), less than 9 frames a second, a rate or a
 width that is no number, or anything else that goes wrong. `plan_play` never raises: it gives a checked plan, or None with the
@@ -994,11 +994,48 @@ refuses other widths with an error before it draws a frame.
 What the window still cannot do:
 
 - A player outside the wide film stays outside. Then the window waits at that side.
-- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s.
+- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s (1.7 s once on the clips above).
 - When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
 - A near hit with no ball in the file and no sound is not known. The run to the side catches some of these.
-- The strict check of a finished reel (`reel_qa.py --strict`) still wants the ball near the middle of the window. A reel
-  of the new planner does not pass that part, because it frames the hitter and not only the ball.
+
+**The check of a finished tall reel** (`reel_qa.check_play_framing`) asks what the planner aims for, with the planner's own
+functions (`near_hits`, `_ball_wish`) on the ball and track files. It adds no measurement of its own.
+
+1. At each proven near hit at least 75% of what the planner wants of the hitter (the visible box) is in the window. Each hit
+   where something is cut is in the report, with the share.
+2. From the serve to the end of the point the window has the play, and more than 1.8 s without it fails. Where the place of the
+   ball is known, the ball must be in the window, sideways; only within 0.5 s of a hit the hitter in the window is enough. Where
+   it is not known, a player in play must be in it: the near player who hits next (from 2 s before) or who hit in the last
+   second; at other times each near player. A far player never counts: the far end is in nearly every window. A picture with no
+   ball and no near player is not known: it does not end a stretch without the play, and does not make it longer. On the clips
+   above the longest stretch is 1.77 s, a run to the other side, so the limit is just above that.
+3. The plan of the window is whole and can be watched. It fails when it ends before the point ends, or more than 0.25 s before
+   the clip ends; when the window lies outside the picture; when it is as wide as the film; when it jumps (an edge goes faster
+   than 3000 columns a second from one picture to the next); and when it swings (an edge goes more than 1500 columns in one
+   second). A jump is a cut, and right, when no other jump is within 1 s and it is within 0.5 s of a proven hit or keeps at
+   least half of the window. The planner makes no cuts, and stays at 420 columns a second.
+4. A `tall.mp4` that is not higher than wide fails.
+
+Not judged, with the reason, is a clip without a ball file, without tracks, without the time of the serve, without a near player
+in the tracks, without one proven near hit, with a number in the follow file that cannot be right, or with a list of widths
+that is not as long as the list of places. That is no pass: `ok` is false and `--strict` ends with 1. `checks.play` in
+`qa-report.json` has the verdict of this check alone and its counts, and `reel_qa.py` prints them in the line `TALL_PLAY`. It
+is made last, and it is a pass only when each clip and `tall.mp4` could be judged; another check that fails or stops does not
+change it. `near_signs` there is the first row of the table above ("every sign of a near hit"); it is a number, because most
+of its misses are no hit. How near the ball is to the middle (`containment`, `mean_center_offset_px`) is also only a number,
+to compare reels with.
+
+Known limit: a check of the wide reel only (`--layouts wide`) still reads the follow files of an earlier tall reel in
+`match/reel-tall/follow/` for its older checks (coverage, server, ways of the window). Take that folder away first when the clips have changed.
+
+| proven near hits with the hitter outside | film 1 | film 2 |
+|---|---|---|
+| the older planner | 22 of 87, 7 of 7 clips fail | 26 of 98, 7 of 8 clips fail |
+| the new planner | 1 of 87, 1 of 7 clips fails | 0 of 98, no clip fails |
+
+The other checks of `reel_qa.py` (the share of frames with a ball, the ways of the window, the server) are as before, and
+the 15 clips do not pass all of them. `local_finish.py` still draws with the older planner, and its check before the drawing
+judges that window by the same rules: it now stops a reel in which the older planner loses a hitter.
 
 ## What is not done
 

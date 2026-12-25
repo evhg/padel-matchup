@@ -44,6 +44,8 @@ step "environment documented" node scripts/gen-docs.mjs --check
 # then never share a process, so nothing one file leaves behind can reach the next — which is exactly
 # the failure CI sees and the gate would not. Twenty-odd seconds here buys that whole class of red.
 step "unit tests" pnpm vitest run --no-file-parallelism
+# How many checks of the reel ran: without numpy half of them are left out, and that must be seen here.
+grep -o 'test_reel_qa.py: ok .*' "$log" | sed 's/^/· /'
 if [ -n "${GATE_E2E:-}" ]; then
   suites=$GATE_E2E
   if [ "$suites" = "auto" ]; then
