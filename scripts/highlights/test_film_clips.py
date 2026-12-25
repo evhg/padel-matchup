@@ -123,8 +123,8 @@ def stretch(info, chip=True, env=None, bad=None, lose=None, hole=None, sound_is=
     ran = []; sound = []; F = info['fps']; lens = list(sound_is or [])
     def sh(cmd):
         if '-filter_complex' in cmd:
-            ran.append(('chip ' if '-hwaccel' in cmd else '') + ('filled' if 'start_time=0' in cmd[cmd.index('-filter_complex') + 1] else '' if '-hwaccel' in cmd else 'software')); ran[-1] = ran[-1].strip()
-            if ran[-1].startswith('chip') and bad: raise RuntimeError(bad)
+            ran.append(('chip ' if '-hwaccel' in cmd else '') + ('filled' if 'start_time=0' in cmd[cmd.index('-filter_complex') + 1] else '' if '-hwaccel' in cmd else 'software')); ran[-1] = ran[-1].strip(); ok(len(ran) < 5, f'the tries never end: {ran}')
+            if ran[-1].startswith('chip') and bad: raise bad if isinstance(bad, Exception) else RuntimeError(bad)
             tmp = os.path.dirname(cmd[-1]); a, b = hole or (0, 0); ok(os.path.dirname(tmp) == tempfile.tempdir, f'a private folder: {tmp}')
             with open(f'{tmp}/seen.txt', 'w') as f: f.writelines(f'frame:{k} pts:{k} pts_time:{k * clock / F:.6f}\nk=1\n' for k in range(480) if not a <= k < b)
         elif 'pcm_s16le' in cmd: sound.append(cmd)
@@ -144,6 +144,7 @@ r, ran, _ = stretch(HLG, chip=False); ok(ran == ['software'] and r['by'] == 'sof
 r, ran, _ = stretch(HLG, env='0'); ok(ran == ['software'], f'CLEAN_CHIP=0: {ran}')
 r, ran, _ = stretch(dict(HLG, trc='smpte2084')); ok(ran == ['chip'], f'a PQ film: the chip too, its colours are made by the same filters: {ran}')
 r, ran, _ = stretch(HLG, bad='no such surface'); ok(ran == ['chip', 'filled'] and r['by'] == 'software' and r['frames'] == 358, f'the chip cannot: software does: {ran}')
+r, ran, _ = stretch(HLG, bad=ValueError('no number of pictures')); ok(ran == ['chip', 'filled'] and r['by'] == 'software', f'the chip writes a file with nothing in it, which has no number: software does: {ran}')
 for piece in ('p4k.mp4', 'pp.mp4'): r, ran, _ = stretch(HLG, lose=piece); ok(ran == ['chip', 'filled'], f'the chip loses a picture of {piece}: software does: {ran}')
 r, ran, _ = stretch(dict(HLG, turned=True)); ok(ran == ['software'] and r['by'] == 'software', f'a turned film: software: {ran}')
 r, ran, _ = stretch(HLG, hole=(119, 179)); ok(ran == ['chip', 'filled'] and r['by'] == 'software' and [round(x * HLG['fps']) for x in r['holes'][0]] == [118, 179], f'the chip skips a place with no error: {r} {ran}')
