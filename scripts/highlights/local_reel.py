@@ -13,7 +13,7 @@ What runs beside what never changes the reel. Two options give up something for 
 --plan     points: the point finder chooses the rallies, not the sound.
 --cores    the cores that all steps together may use. --memory: the same for memory, in GB. A step starts only when both are free (COST).
 --wrap     a command put before each read of the film, for example a lock that other jobs use too. One read of the film at a time, always.
---assets   models/, fonts/, endcard/feedback.png, kicksmash-music-<name>.mp3, cheers/. Or the environment variable REEL_ASSETS.
+--assets   models/, fonts/, endcard/feedback.png, kicksmash-music-<name>.mp3, cheers/, gallery/faces.json. Or the environment variable REEL_ASSETS.
 --request  a JSON file with the start request of the job (the matches and their players). Without it: one match, Team A against Team B.
 
 A step that fails stops the run, with the name of the step and its log. The same command again goes on where the run stopped.
@@ -564,14 +564,22 @@ def request_of(z, root):
     req = json.load(open(z.request)) if z.request else {'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B',
         'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}
     music = any(f.startswith('kicksmash-music-') for f in os.listdir(z.assets)); crowd = os.path.isdir(f'{z.assets}/cheers') and any(f.endswith('.mp3') for f in os.listdir(f'{z.assets}/cheers'))
-    if not crowd and req.get('crowd', True): print(f'no sounds of a crowd in {z.assets}/cheers: the reel has none', flush=True)
-    if not music and req.get('music') != 'none': print(f'no music in {z.assets}: the reel has none', flush=True)
     req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(req.get('crowd', True) and crowd))
     if not music: req['music'] = 'none'
     for k, v in (('plan', z.plan), ('reel', 'fast' if z.fast else None)):
         if v: req[k] = v
         else: req.pop(k, None)
     return req
+
+
+def not_here(z, req, models=None):
+    """What the job on Modal has and this computer has not, for this reel: a line for each. The run says it, so that a poorer reel is never a surprise. models: is this module installed?"""
+    import importlib.util
+    has = models or (lambda name: importlib.util.find_spec(name) is not None); asked = json.load(open(z.request)) if z.request else {}
+    return [why for no, why in ((not req['crowd'] and asked.get('crowd', True), f'the sounds of a crowd ({z.assets}/cheers/*.mp3)'), (req.get('music') == 'none' and asked.get('music') != 'none', f'the music ({z.assets}/kicksmash-music-<name>.mp3)'),
+                                (not z.fast and not has('transformers'), 'the man/woman model of who.py (the Python package transformers): fewer names are sure'),
+                                (not z.fast and not os.path.exists(f'{z.assets}/gallery/faces.json'), f'the known faces of players ({z.assets}/gallery/faces.json): fewer names are sure'),
+                                (True, 'the paid reader of the serve: a clip opens where the plan says')) if no]
 
 
 def options(argv):
@@ -603,13 +611,15 @@ def main(argv):
     for a, b in [(z.film, f'{root}/vol/film{os.path.splitext(z.film)[1]}')] + [(f'{z.assets}/{x}', f'{root}/vol/assets/{x}') for x in os.listdir(z.assets)]:
         if os.path.islink(b): os.remove(b)
         os.path.lexists(b) or os.symlink(a, b)
+    if os.path.isdir(f'{z.assets}/gallery') and not os.path.lexists(f'{root}/vol/gallery'): os.symlink(f'{z.assets}/gallery', f'{root}/vol/gallery')      # the store has it beside assets/
     os.makedirs(f'{root}/vol/assets/cheers', exist_ok=True)      # no crowd sounds is fine, but the plan lists the folder
     os.environ.update(run.step_env('job', 2)); a = time.time(); watch(run)
     def stop(*_): raise run.fail('run', 'stopped by a signal')
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     try:
         m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
-        note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan})
+        gone = not_here(z, req); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone), flush=True)
+        note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan, 'not_here': gone})
         res = m.run_make(req)
         for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')
         m.write_json(res, f'{root}/result.json'); code = 0

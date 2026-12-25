@@ -344,15 +344,17 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 | Option | What the reel loses | What it saves |
 | --- | --- | --- |
 | `--fast` | No names on the players, no faces, no score box. The rest is the same | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks and the drawing of a clip also start before the last clip is cut |
-| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a little less sharp | The clean file has 44% fewer pixels: less to cut, to draw and to mark, and about half the memory of a drawing. The minutes are not measured |
+| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut, to draw and to mark, and about half the memory of a drawing. The minutes are not measured |
 
-One thing of the job is not here: it reads the moment of the serve with a paid model (`read_serve`). The runner never pays, so a clip opens where the plan says.
+The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
+(`gallery/faces.json`), the man/woman model (the Python package `transformers`; without it and without the faces fewer names are sure), and the paid reader of the serve. The runner never
+pays, so a clip opens where the plan says.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.
 
 - `--out` is the work folder of one film, one width and one version of the code (after a change of the code, take a new folder), with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
-- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Without the sounds in `cheers/` the reel has no crowd, and the run says so.
+- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Also `gallery/faces.json`, which the store has beside `assets/`.
 - **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
 - **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than

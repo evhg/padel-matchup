@@ -140,7 +140,7 @@ def test_normal_mode():
     """Without --fast the names step runs. The ball goes ahead; the tracks and the drawing need the names, so they come after them. The clips come from a request file."""
     d = engine()['d']; json.dump({'matches': [{'code': 'X', 'score': '6-4', 'players': [{'id': k, 'name': k, 'team': t} for k, t in zip('abcd', (1, 1, 2, 2))]}], 'stretches': [[2, 7], [8, 12.5]]}, open(f'{d}/request.json', 'w'))
     code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, wrap=False); ok(code == 0, f'a normal run: {said[-3000:]}')
-    J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    ok('Not on this computer' in said and [x for x in T if 'started' in x][0]['not_here'], 'the run says what this computer has not'); J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
     ok(len(steps(T, 'players')) == 1 and steps(T, 'film_points') == [] and one(T, 'openings')['start'] >= one(T, 'players')['end'], 'the people and the openings, as in the job')
     ok(one(T, 'ball-0')['start'] < one(T, 'film_join')['end'] and all(one(T, f'follow-{n}')['start'] >= one(T, 'players')['end'] for n in range(2)), 'the ball goes ahead, the tracks wait for the names')
     F = [json.loads(l)['f'] for l in open(root + '/vol/job/work/match/dets.jsonl')]; ok(len(F) > 10 and F == sorted(set(F)), f'the detectors beside each other: each picture once, in order: {len(F)}')
@@ -309,6 +309,8 @@ def test_small_things():
     a = types_of(['f.mov', '--out', f'{d}/o', '--assets', d]); os.makedirs(f'{d}/models'); open(f'{d}/kicksmash-music-x.mp3', 'w').close()
     ok(a != 0 and types_of([f'{d}/f.mov', '--out', f'{d}/o', '--assets', f'{d}/n']) != 0 and types_of([f'{d}/f.mov', '--out', f'{d}/o o', '--assets', d]) != 0 and types_of([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--cores', '0']) != 0, 'a wrong call is refused')
     z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d]); r = L.request_of(z, d); ok(z.width == 3840 and not z.fast and 'reel' not in r and r['whole'] and z.cores == 10 and z.memory == 6, f'without options: everything that the job makes, from the clean file of the job: {z} {r}')
+    said = lambda z, m=False: [x.split(' (')[0].split(':')[0] for x in L.not_here(z, L.request_of(z, d), lambda name: m)]; ok(said(z) == ['the sounds of a crowd', 'the man/woman model of who.py', 'the known faces of players', 'the paid reader of the serve'], f'what this computer has not: {said(z)}')
+    os.makedirs(f'{d}/gallery'); open(f'{d}/gallery/faces.json', 'w').close(); json.dump({'matches': [], 'crowd': False}, open(f'{d}/r.json', 'w')); z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']); ok(said(z, True) == ['the paid reader of the serve'], f'what is there or was not asked is not in the list: {said(z, True)}')
     r = L.request_of(L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--fast', '--plan', 'points']), d); ok(r['reel'] == 'fast' and r['plan'] == 'points', 'a fast reel only when it is asked')
     os.makedirs(f'{d}/cheers'); open(f'{d}/cheers/a.mp3', 'w').close(); got = []
     for how in ({}, {'crowd': False, 'music': 'dnb'}): json.dump({'matches': [], **how}, open(f'{d}/r.json', 'w')); r2 = L.request_of(L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']), d); got.append((r2['crowd'], r2.get('music')))
