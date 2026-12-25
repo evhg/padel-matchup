@@ -363,12 +363,12 @@ note desk made it by hand the night before (below). How it flows:
        that fails, software cuts again and puts each picture at its own time (`fill`): the picture before a hole stays until the film goes on.
        Lost sound becomes silence (`cut_sound`). A hole of more than 2 s (`HOLE_MAX`) stops the job with the film time in the error. The
        result has the holes under `clock.film.damaged`.
-     - **The colours of the chip.** They are not the same bytes as software's, but no eye sees the difference. Measured on six clips of two
+     - **The colours of the chip.** They are not the same bytes as software's, but stills side by side look the same. Measured on six clips of two
        films (4K, HLG): Y, Cb and Cr are at most 0.08, 0.06 and 0.16 of a step of 255 away from software's on the mean. In bright places
        (Y over 180), R, G and B are about 0.2 to 0.5 of a step lower. Before, it was up to 1.7: the table had the wrong sides (`tone_table`), and the
        chip's scaler loses 0.2 of a 10 bit step in Cb and Cr, which the table gives back (`SCALER_LOSS`).
        The chip's scaler also puts the picture 0.15 of a pixel to the right and down, and makes fine detail about 2% softer. That is why
-       the two files are only 39 to 43 dB alike in Y; without the 0.15 of a pixel, and before the encoders, it is 48 dB.
+       the two files are only 39 to 43 dB alike in Y. With these two taken out, and before the encoders, it is 48 to 49 dB.
      - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
        film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves half of the cut on the chip: about
        1.2 s of work for each second of play, on a busy Mac. The reel then has **no replays and no slow
@@ -487,7 +487,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 104 tests, about 16 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 107 tests, about 16 minutes (numpy, scipy, opencv)
 python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
 ```
 
