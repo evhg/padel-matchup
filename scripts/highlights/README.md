@@ -350,7 +350,7 @@ cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it
 plan of one layout: each cut before and after the move, and its distance to the beat. Nothing plays slowly in a reel with the look: a slow replay has the
 music and one hit in the place of its own sound.
 
-On a film of 94 minutes the search took 20 minutes on two cores of a Mac: 7 for the key pictures of the whole film, 9 for the best moments, and 4 for the cuts.
+On a film of 94 minutes the search took 11 minutes on about three cores of a Mac: 5 for the key pictures of the whole film (18 reads, so that the lock for 4K is free in between), 5 for the best moments, and 1 for the cuts.
 
 Two options of the request:
 
