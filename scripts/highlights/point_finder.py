@@ -9,8 +9,10 @@ What it writes (all times are film seconds):
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
-  sound      used, none, or the reason why it was not used. sound_holes_s: how much of it is missing in the file (damaged packets), when some is
+  sound      used, none, or the reason why it was not used. sound_holes_s: how much of it is missing between its first and its last second (damaged packets), when some is.
+             sound_from_to_s: the film seconds it covers, when it starts late or ends early; the points without it say sound: "none"
   strange_film   why the numbers of this film cannot be trusted, or null. Such a film gets no reel list
+  signs      what that was judged by. null: not measured. misfit: how far the bodies are from where players stand and how high they are, all measures together
 
 How it works
   1. ffmpeg gives the key frames only (about one a second), 1280 px wide. A film with few key frames is decoded whole at one picture a second.
@@ -25,7 +27,9 @@ How it works
   5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
   6. One exact pass picks the set of points that earns the most. A point pays for each clear serve that it runs over, so a long rally starts at its own serve. Small logistic models say how sure each one is.
      A very short point is taken as a first serve that did not count when the next serve comes soon and all players stand where they stood (`second_serves`): the two are one point.
-  7. The guard (point_finder_rules.strange) looks for a wrong camera, a detector that misses players, and points that are not like a match. Each has its own reason.
+     Two parts of a rally with a damaged place of the file between them are one (`mend`), and a point that starts at such a first serve is cut at the second (`late_starts`).
+  7. The guard (point_finder_rules.strange) looks for a wrong camera (`stance`: do the bodies stand where players stand, and are they as high?), a detector that misses players, and points that are not like
+     a match. Each has its own reason.
 The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, which must be beside this file.
 The model file (point_finder_model.json) was taught on three films (IMG_7826, 942 to 5200 s, IMG_7788, 600 to 2100 s, and IMG_7679, 1500 to 3000 s), as their own phones saw them and as
 virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
@@ -33,7 +37,7 @@ Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, 
 """
 import argparse, contextlib, json, math, os, queue, re, resource, signal, subprocess, sys, tempfile, threading, time
 import numpy as np
-from point_finder_rules import BREAK, HOLE, LEAD, REEL_MIN, REEL_QUIET, REEL_SURE, TAIL, not_play, reel, strange, warm_up_end, wrong_sound      # noqa: F401 (the callers of this file use them from here)
+from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, reel, strange, warm_up_end, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOK_W = 1280            # the pictures are read at this width (1/3 of 4K): a far player is 50 to 100 px high there
@@ -484,12 +488,23 @@ def sound_of(film, wrap=()):
     """The film's sound, one channel at 16 kHz (the picture is not decoded). A phone's file can hold damaged packets, half a second each time. The decoder drops them, and joined up
     the sound would run early by all that is gone, so each hole (and a late start) is filled with silence: sample k is film second k / SR. A sound without holes is the same, bit for bit."""
     b = subprocess.run([*wrap, ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-i', film, '-map', '0:a:0', '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', str(SR), '-f', 'f32le', '-'], capture_output=True)
-    return np.frombuffer(b.stdout, np.float32) if b.returncode == 0 and len(b.stdout) > SR * 8 else None
+    return np.frombuffer(b.stdout, np.float32) if b.returncode == 0 and len(b.stdout) >= SR * 8 * 4 else None
 
 
 def holes(x):
     """Which 10 ms of the sound are exact silence: a hole in the file that `sound_of` filled. A microphone never gives that."""
     n = len(x) // HOP; return ~np.any(np.reshape(x[:n * HOP], (n, HOP)), axis=1)
+
+
+def heard_in(x):
+    """-> (which 10 ms have sound, the first and the last second with sound, how many seconds are missing between them), or None for a sound track that is silent from end to end."""
+    on = ~holes(x); k = np.flatnonzero(on)
+    return (on, float(k[0] * HOP / SR), float((k[-1] + 1) * HOP / SR), float((~on[k[0]:k[-1]]).sum() * HOP / SR)) if len(k) else None
+
+
+def quiet(on, a, b):
+    """Is there no sound in more than a fifth of the time from second a to b? on: the 10 ms that have one (`heard_in`); after the end of the sound there is none."""
+    i, j = int(a * SR / HOP), int(b * SR / HOP); return float(on[max(i, 0):max(j, 0)].sum()) < .8 * (j - i)
 
 
 def sound_rows(x):
@@ -572,6 +587,25 @@ def segments(play, serve, end, step=STEP, open_=3.0, w_serve=1.0, w_end=1.0, bia
     return out[::-1]
 
 
+def damaged(T, gap, sound, s0=0.0):
+    """Where the file is damaged: [(from, to)] film seconds. A picture is missing (the next one comes later than usual, but not so late that nothing is known), or a hole is in the sound."""
+    d = np.diff(T); out = [(float(T[i]), float(T[i + 1])) for i in np.flatnonzero((d > 1.5 * gap) & (d <= max(HOLE, 2.2 * gap)))]
+    if sound is not None: e = np.diff(np.r_[0, holes(sound).astype(int), 0]); out += [(s0 + i * HOP / SR, s0 + j * HOP / SR) for i, j in zip(np.flatnonzero(e == 1), np.flatnonzero(e == -1)) if 20 <= j - i <= HOLE * SR / HOP]
+    return sorted(out)
+
+
+def mend(t, seg, serve, broken):
+    """A damaged part of a second must not end a rally: around it a hit and a step are missing, and what comes after a hole looks a little like a start. Two found points with such a place
+    at the seam are one, when the second comes within SOON s and nothing there looks like a serve (odds under NEW_SERVE, as for the reel)."""
+    out = []
+    for i, j in seg:
+        if out:
+            a, b = out[-1]; x, y = t[a] + (b - a) * STEP - 1, t[i] + 1
+            if (i - b) * STEP <= SOON and (j - a) * STEP <= MAX_POINT and not np.nanmax(serve[max(0, i - 1):i + 2]) >= NEW_SERVE and any(v >= x and u <= y for u, v in broken): out[-1] = (a, j); continue
+        out.append((i, j))
+    return out
+
+
 def sure_ends(play, end, seg, w_end=1.0):
     """For each point the end that needs no benefit of the doubt: `segments` gives play a bonus (`bias`) so that a quiet moment does not cut a rally in two, and so a dead ball that players
     knock on can belong to it. Here the odds count as they are. -> [j], never later than the found end, and 3 s after the start at the earliest."""
@@ -581,26 +615,61 @@ def sure_ends(play, end, seg, w_end=1.0):
     return out
 
 
-FAULT, SECOND, SAME = 5.0, 11.0, 1.7      # s: a first serve that did not count looks like a point this short at most, and the second serve comes this soon; m: all four stand where they stood
+FAULT, SECOND, SAME, DEEPER = 5.0, 11.0, 1.2, 1.5      # s: a first serve that did not count looks like a point this short at most, and the second serve comes this soon; m: nobody has moved further to the side; m: one of a pair is this much deeper: then we know who is at the back
+
+
+def stand(T, X, t):
+    """How the two of one half stand around the film time t (at a serve): (their x in metres, how far they are from the net), the one at the back first, or None when neither is known.
+    One who is not known is nan. Then how much deeper the first one is, and their x from left to right: when both stand about as deep, who is "the one at the back" changes from picture
+    to picture, and the middle of those x is a place where nobody stands."""
+    q = (T >= t - 1.3) & (T <= t + 0.4)
+    if not q.any() and len(T) and np.abs(T - t).min() <= HOLE: q = np.abs(T - t) == np.abs(T - t).min()      # a damaged place of the film: the nearest picture
+    x, d = X[q][:, :, 0], np.abs(X[q][:, :, 1] - NET); two = np.isfinite(x).all(1); one = np.isfinite(x)
+    if two.any(): x, d = x[two], d[two]; k = np.arange(len(x)); b = d.argmax(1); side = np.median(np.sort(x, 1), 0); x, d = np.median(np.c_[x[k, b], x[k, 1 - b]], 0), np.median(np.c_[d[k, b], d[k, 1 - b]], 0); return x, d, float(d[0] - d[1]), side
+    return (x1 := np.array([np.median(x[one]), np.nan]), np.array([np.median(d[one]), np.nan]), 0.0, x1) if one.any() else None
 
 
 def same_places(T, at, a, b):
-    """Do all four stand at time b where they stood at time a? After a fault the server serves again from the same corner, and all wait at the same places; for a new point the server and the
-    partner change sides, so somebody has moved by 3 m or more. Side places only (a serve is hit from the back), and at least three of the four must be known."""
-    def x(t): q = (T >= t - 1.3) & (T <= t + 0.4); return [np.sort(at[far][q][:, :, 0], 1) for far in (True, False)]
-    d = np.array([abs(np.median(u[np.isfinite(u)]) - np.median(v[np.isfinite(v)])) if np.isfinite(u).any() and np.isfinite(v).any() else np.nan for p, q in zip(x(a), x(b)) for u, v in zip(p.T, q.T)])
-    return bool(np.isfinite(d).sum() >= 3 and np.nanmax(d) <= SAME)
+    """Do all four stand at time b where they stood at time a? After a fault the server serves again from the same corner, and all wait at the same places. For a new point the server and the
+    partner change sides, and so do the jobs of the two receivers. The pair then fills the same two places again, so it is not enough that somebody stands at each place (SAME to the
+    side at most): in one half at least the one at the back must be at the same side as before, and the one in front too. That is known when one of the two is clearly deeper both times.
+    One half is enough: the depth of the far two is rough, and after a new point both halves have changed. Three of the four must be known both times."""
+    far, known, sure = [], 0, False
+    for half in (True, False):
+        p, q = stand(T, at[half], a), stand(T, at[half], b)
+        if p is None or q is None: continue
+        (x, d, deep, side), (y, e, deep2, side2) = p, q; n = min(np.isfinite(x).sum(), np.isfinite(y).sum()); known += n
+        if n == 2: far += [*np.abs(side - side2)]; sure |= min(deep, deep2) >= DEEPER and np.abs(x - y).max() <= SAME
+        else:      # one of them alone: the place of the one who is as deep
+            if np.isfinite(y).sum() < np.isfinite(x).sum(): (x, d), (y, e) = (y, e), (x, d)
+            far.append(abs(x[0] - y[int(np.nanargmin(np.abs(e - d[0])))]))
+    return bool(known >= 3 and sure and max(far) <= SAME)
 
 
 def second_serves(t, seg, T, at):
     """A point with a first serve that did not count is one point, and it starts at the serve that started play. The answers often hold the fault as a short point of its own, just before.
+    All that belongs to one serve lies within SECOND s before it: what is earlier stays a point.
     -> (the points without those, {place in that list: the time of the first serve})"""
-    out, first, f = [], {}, None
+    out, first = [], {}
+    for i, j in reversed(seg):
+        nx = out[-1] if out else None
+        if nx and (j - i) * STEP <= FAULT and (nx[0] - i) * STEP <= SECOND and same_places(T, at, t[i], t[nx[0]]): first[len(out) - 1] = float(t[i]); continue
+        out.append((i, j))
+    return out[::-1], {len(out) - 1 - k: first[k] for k in sorted(first, reverse=True)}
+
+
+CLEAR, REST = -0.5, 0.0  # log odds: a serve inside a found point that may be its real start is at least this likely, and play before it is no likelier than this
+
+
+def late_starts(t, seg, first, play, serve, T, at, broken=()):
+    """A found point can start at a first serve that did not count and run on through the second one. It is cut there when play had stopped before a likely serve AGAIN to SECOND s after the
+    start, and all stand where they stood at the start. Not over a damaged place of the file (`broken`), where play only seems to stop. The strict limits are on purpose: a wrong cut
+    takes the start of a rally away. -> (the points, {place: the time of the first serve})"""
+    out, first = [], dict(first)
     for q, (i, j) in enumerate(seg):
-        nx = seg[q + 1] if q + 1 < len(seg) else None
-        if nx and (j - i) * STEP <= FAULT and (nx[0] - i) * STEP <= SECOND and same_places(T, at, t[i], t[nx[0]]): f = float(t[i]) if f is None else f; continue
-        if f is not None: first[len(out)] = f
-        out.append((i, j)); f = None
+        u = [u for u in range(i + int(AGAIN / STEP) + 1, min(j - int(MIN_POINT / STEP), i + int(SECOND / STEP) + 1)) if q not in first and serve[u] >= max(CLEAR, max(serve[max(0, u - 3):u + 4])) and min(play[i + 2:u + 1]) <= REST and not any(b >= t[i] and a <= t[u] + 1 for a, b in broken) and same_places(T, at, t[i], t[u])]
+        if u: first[q] = float(t[i]); i = max(u, key=lambda u: serve[u])
+        out.append((i, j))
     return out, first
 
 
@@ -715,14 +784,34 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
     turned = not_alone(out, turned); return dict(size=size, focal=f, info=info, pictures=out, turned=turned, seconds={k: round(v, 1) for k, v in clock.items()}, **(dict(peak_gb=peak) if team else {}))
 
 
+def stance(T, S, points):
+    """Do the bodies stand where players stand, and are they as high as players are? Facts of the game that hold on every court, measured by the camera of the court file: a wrong camera
+    moves some of them. Medians, nan when too few are seen. Over the pictures of the match:
+      tall_near, tall_far   the height of the bodies whose feet are seen, against a body of TALL at that place
+      tall_front, tall_deep  the far bodies near the net against the near ones; all far ones against the near ones: a wrong tilt and a wrong height that cancel at one depth do not at another
+      tall_side    the far bodies at the left less those at the right (the camera lies on its side)
+    and in play, when both of a half are seen:
+      front_far, front_near  metres from the net to the one in front (with the net between them, one goes up and the other down when the camera moves)
+      mid_far, mid_near      where the middle of the pair is, from the left wall
+      pairs_far, pairs_near  the pictures that say so"""
+    med = lambda v, least=30: float(np.median(v)) if len(v) >= least else float('nan')
+    on = np.zeros(len(T), bool)
+    for p in points: on |= (T >= p['serve_t'] - 1.5) & (T <= p['end_t'])
+    B = np.array([(on[i], q[0], q[1], q[2]) for i, P in enumerate(S) for q in P or [] if not q[3] and not q[6]], float).reshape(-1, 4); far = B[:, 2] > NET; out = {}
+    near, deep, front = (med(B[k, 3], 50) for k in (~far, far, far & (B[:, 2] < 14.5))); out.update(tall_near=near, tall_far=deep, tall_front=front / near, tall_deep=deep / near); C = B[far & (B[:, 0] > 0)]
+    out['tall_side'] = med(C[C[:, 1] < 4, 3]) - med(C[C[:, 1] > 6, 3])
+    for k, half in (('far', True), ('near', False)):
+        X = slots(T, S, half); X = X[on & np.isfinite(X).all((1, 2))]; d = np.abs(X[:, :, 1] - NET).min(1); up = d[d < 6.5]; out['front_' + k] = med(up); out['mid_' + k] = med(X[:, :, 0].mean(1)); out['pairs_' + k] = float(len(up))
+    return out
+
+
 def signs(seen, t, X, play, model, points, warm):
-    """What tells that the numbers of this film cannot be trusted, for the match part (from `warm` on). far_seen, near_seen: the share of the two bodies of a half that the pictures show;
-    height: the usual height of a body whose feet are seen, against 1.75 m at its place (a wrong camera makes giants or dwarfs); height_far: the same for the far half alone, where a wrong
-    tilt or focal length shows the most (the near half hides it in `height`); play_on: the share of the time that is in play;
-    sound_lag: by how many s the sound must move to fit the play that the pictures alone show (nan: no sound), sound_fit: how much better it fits there than where it is."""
-    no = standers([u for u, _ in seen], [p for _, p in seen]); P = [[q for j, q in enumerate(p) if (i, j) not in no] for i, (u, p) in enumerate(seen) if p is not None and u >= warm]; H = [(q[2], q[1] > NET) for p in P for q in p if not q[3] and not q[6]]; n = len(SWIN) * 6; m = t >= warm; out = {}
+    """What tells that the numbers of this film cannot be trusted, for the match part (from `warm` on); nan: not measured. far_seen, near_seen: the share of the two bodies of a half that
+    the pictures show; the measures of `stance`; play_on: the share of the time that is in play;
+    sound_lag: by how many s the sound must move to fit the play that the pictures alone show, sound_fit: how much better it fits there than where it is."""
+    no = standers([u for u, _ in seen], [p for _, p in seen]); at = [(u, None if p is None else [q for j, q in enumerate(p) if (i, j) not in no]) for i, (u, p) in enumerate(seen) if u >= warm]; P = [p for _, p in at if p is not None]; n = len(SWIN) * 6; m = t >= warm; out = {}
     for far, k in ((True, 'far_seen'), (False, 'near_seen')): out[k] = float(np.mean([min(2, sum((q[1] > NET) == far for q in p)) / 2 for p in P])) if P else 0.0
-    for k, h in (('height', [v for v, _ in H]), ('height_far', [v for v, far in H if far])): out[k] = float(np.median(h)) if len(h) >= 50 else 1.0
+    out.update(stance(np.array([u for u, _ in at], float), [p for _, p in at], points))
     out['play_on'] = sum(p['end_t'] - p['serve_t'] for p in points) / max(1.0, m.sum() * STEP); out['sound_lag'] = out['sound_fit'] = float('nan'); S = X[:, -n:]
     if S.any():
         Y = X.copy(); Y[:, -n:] = 0; g = trees_answer(model['play'], Y); c = S[:, [k for k, w in enumerate(names()[-n:]) if w.startswith('click') and w.endswith(('[-1,0]', '[0,1]', '[1,3]'))]].mean(1); ok = np.isfinite(play) & m; L = int(60 / STEP)
@@ -731,6 +820,7 @@ def signs(seen, t, X, play, model, points, warm):
     return out
 
 
+BOXES = 200              # so many boxes must be left: with 114 of them (45 min of one film) the line lies 3 to 4 pixels too low, and one pixel is 2 cm there
 ONE = (.04, .08, 2.0)    # m of height, m to the side, px of width: boxes this close to each other are one thing that stays there
 
 
@@ -749,8 +839,10 @@ def tape_line(floor, shown):
             if n is None or not (-.5 <= n[0] <= 10.5 and .3 <= n[1] <= 1.6) or g is not None and .85 <= (b[3] - b[1]) * (g[1] - cy) / cam.f / TALL <= 1.15: continue
             Z.append((n[1], n[0], w))
     Z = np.array(Z, float).reshape(-1, 3); Z = Z[Z[:, 0].argsort()]; near = np.array([(np.abs(Z[i:j] - q) <= ONE).all(1).sum() for q, i, j in zip(Z, np.searchsorted(Z[:, 0], Z[:, 0] - ONE[0]), np.searchsorted(Z[:, 0], Z[:, 0] + ONE[0], 'right'))])
-    Z = Z[near < max(12, .03 * len(Z)), 0] if len(Z) else Z[:, 0]
-    if len(Z) < 100: return None
+    few = near < np.inf
+    while (one := few & (near >= max(12, .03 * few.sum()))).any(): few &= ~one      # again without those: a thing seen 5000 times must not hide one seen 120 times
+    Z = Z[few, 0]
+    if len(Z) < BOXES: return None
     lo = np.arange(.3, 1.5, .02); n = np.searchsorted(Z, lo + .1) - np.searchsorted(Z, lo); k = int(n.argmax()); return float(np.median(Z[(Z >= lo[k]) & (Z < lo[k] + .1)])) if n[k] >= SHARP * len(Z) else None
 
 
@@ -776,18 +868,22 @@ def find(looked, court, sound, model, s0=0.0):
     known = np.array([p is not None for _, p in seen]); a, b = float(R[0][0]), float(R[-1][0]); near = np.array(near)
     if known.mean() < .5: return nothing(f'the court file has no camera, or the picture no court, for {100 - 100 * known.mean():.0f} % of the film', a, b)
     if not any(p for _, p in seen): return nothing('no picture shows a body on the court: a wrong court file, or nobody plays')
-    at = places(seen); T, M = measure(seen, at); rows = sound_rows(sound) if sound is not None and len(sound) >= SR * 8 else None; t, X = moments(T, M, rows, a, b, s0); X = own_scale(X); heard = 'none' if rows is None else 'used'; gone_s = 0.0 if rows is None else float(holes(sound).sum() * HOP / SR)
+    at = places(seen); T, M = measure(seen, at); ears = heard_in(sound) if sound is not None and len(sound) >= SR * 8 else None; lo, hi = (int(ears[1] * SR) if ears[1] > 1 else 0, int(round(ears[2] * SR)) if ears[2] < len(sound) / SR - 1 else len(sound)) if ears else (0, 0)
+    rows = sound_rows(sound[lo:hi]) if ears else None; t, X = moments(T, M, rows, a, b, s0 + lo / SR); X = own_scale(X)      # before its first sound and after its last one the film says nothing: that is no quiet time
+    heard = 'used' if ears else 'not used: the sound track of the film is silent' if sound is not None and len(sound) >= SR * 8 else 'none'; about = {}
+    if ears and ears[3] >= .1: about['sound_holes_s'] = round(ears[3], 1)
+    if ears and (s0 + ears[1] > a + 1 or s0 + ears[2] < b - 1): about['sound_from_to_s'] = [round(s0 + v, 1) for v in ears[1:3]]
     play, serve, end = trees_answer(model['play'], X), trees_answer(model['serve'], X) + model['shift'], trees_answer(model['end'], X) + model['shift']
     K = T[known]; i = np.searchsorted(K, t); far = np.minimum(np.abs(K[np.minimum(i, len(K) - 1)] - t), np.abs(K[np.maximum(i - 1, 0)] - t)); gone = far > HOLE; play[gone] = serve[gone] = end[gone] = np.nan
     seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'], w_inside=model['w_inside'], inside_from=model['inside_from'])
-    seg, first = second_serves(t, seg, *at)
+    broken = damaged(T, gap, sound if ears else None, s0); seg, first = second_serves(t, mend(t, seg, serve, broken), *at); seg, first = late_starts(t, seg, first, play, serve, *at, broken)
     sure = sure_ends(play, end, seg, model['w_end']); E = evidence(t, play, serve, seg, K, end, at); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []; edge = np.r_[True, gone, True]
     for q, (i, j) in enumerate(seg):
         if E[q][EVID.index('known')] * max(gap, 1.0) < 0.5: continue      # most of it lies where no picture is: the edge of a gap, not a point
         s, e = float(t[i]), float(t[i] + (j - i) * STEP); c = {k: round(float(C[k][q]), 2) for k in C}; cut = [n for n, w in (('start', edge[max(0, i - 1):i + 1].any()), ('end', edge[j + 1:j + 3].any())) if w]
         if cut: c['whole'] = 0.0; c.update({dict(start='serve', end='end')[n]: 0.0 for n in cut})      # the film or the camera ends there: nobody can say that the rally is whole
         pts.append(dict(serve_t=round(s, 2), end_t=round(e, 2), **(dict(first_serve_t=round(first[q], 2)) if q in first else {}), length_s=round(e - s, 1), sure_s=round((sure[q] - i) * STEP, 1), confidence=c['point'], confidence_serve=c['serve'], confidence_end=c['end'], confidence_whole=c['whole'],
-                        **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
+                        **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), **(dict(sound='none') if ears and quiet(ears[0], s - s0, e - s0) else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
     warm = warm_up_end(pts)
     for p in pts:
         if p['serve_t'] < warm: p['warm_up'] = True
@@ -801,10 +897,10 @@ def find(looked, court, sound, model, s0=0.0):
     if spans and not gone[-1]: spans[-1][1] = b
     empty = lambda x, y: float(np.mean(n[(T >= x) & (T < y)] < 2)) if ((T >= x) & (T < y)).any() else 1.0
     match = [p for p in pts if not p.get('warm_up')]
-    sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, shown); sg['tape'] = None if h is None else round(h, 2); why = wrong_sound(model['guard'], sg)
+    sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, shown); sg['tape'] = None if h is None else round(h, 2); z = misfit(model['guard'], sg); sg['misfit'] = round(z[1], 2) if z[0] else None; why = wrong_sound(model['guard'], sg)
     if why: r = find(looked, court, None, model); r['sound'] = why; r.get('signs', {}).update(sound_lag=sg['sound_lag'], sound_fit=sg['sound_fit']); return r      # the pictures alone
     why = strange(match, model['guard'], sg)
-    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **(dict(sound_holes_s=round(gone_s, 1)) if gone_s >= .1 else {}), signs=sg)
+    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **about, signs=sg)
 
 
 def load(path):

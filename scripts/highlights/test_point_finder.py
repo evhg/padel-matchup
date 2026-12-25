@@ -288,15 +288,15 @@ check(bad, 'a model made for other measures is refused')
 
 # ---- what tells that the numbers cannot be trusted
 change = lambda f: dict(look, pictures=[[t, None if b is None else f(t, b)] for t, b, *_ in look['pictures']])
-sg = r['signs']; check(sg['far_seen'] > .9 and sg['near_seen'] > .9 and abs(sg['height'] - 1) < .05 and .3 < sg['play_on'] < .5 and sg['sound_lag'] is None, f'a good film of dots: {sg}')
-q = [pf.find(look, c, None, model)['signs']['height'] for c in (court(C=(5.0, 0.0, 2.6)), court(pitch=8.0), court(pitch=2.0))]; check(q[0] > 1.12 and q[1] < .9 and q[2] > 1.1, f'a camera that stands too high or is tilted too much makes giants or dwarfs: {q}')
+sg = r['signs']; check(sg['far_seen'] > .9 and sg['near_seen'] > .9 and abs(sg['tall_near'] - 1) < .05 and abs(sg['tall_far'] - 1) < .05 and abs(sg['tall_side']) < .05 and .3 < sg['play_on'] < .5 and sg['sound_lag'] is None, f'a good film of dots: {sg}')
+q = [pf.find(look, c, None, model)['signs']['tall_near'] for c in (court(C=(5.0, 0.0, 2.6)), court(pitch=8.0), court(pitch=2.0))]; check(q[0] > 1.12 and q[1] < .95 and q[2] > 1.05, f'a camera that stands too high or is tilted too much makes giants or dwarfs: {q}')
 q = pf.find(change(lambda t, b: b[1:]), court(), None, model)['signs']; check(q['far_seen'] == .5 and q['near_seen'] > .9, f'one far player that the detector never finds: {q}')
 q = pf.find(change(lambda t, b: b[1:] + [box(fl, t, 5, 19)]), court(), None, model)['signs']; check(q['far_seen'] == .5, f'one who stands still all the time does not take the place of a player: {q}')
 hits = rng.normal(0, .01, 300 * pf.SR).astype(np.float32)
 for t in np.arange(20.5, 300, .5):
     if on(t): i = int(t * pf.SR); hits[i:i + 320] += rng.normal(0, .3, 320) * np.exp(-np.arange(320) / 60)
 g = pf.find(look, court(), hits, model); lag = g['signs']['sound_lag']; check(g['sound'] == 'used' and abs(lag) <= 2, f'hits fall where play is: {lag}')
-def behind_net(h, d, **more): f = pf.Floor(vw.phone(h, d), (1280, 720)); g = pf.Floor(vw.phone(h, more.pop('down', d), **more), (1280, 720)); return pf.tape_line(g, [(g.cam(0), [hidden(f, 5 + 4 * math.sin(1.7 * t), y)]) for t, y in enumerate([13, 14, 15.5, 17, 18, 19.5] * 40)])
+def behind_net(h, d, **more): f = pf.Floor(vw.phone(h, d), (1280, 720)); g = pf.Floor(vw.phone(h, more.pop('down', d), **more), (1280, 720)); return pf.tape_line(g, [(g.cam(0), [hidden(f, 5 + 4 * math.sin(1.7 * t), y)]) for t, y in enumerate([13, 14, 15.5, 17, 18, 19.5] * 80)])
 q = [behind_net(1.3, 0), behind_net(1.3, 0, f=832 * .75), behind_net(1.3, 0, down=1.5), behind_net(1.3, 0, down=-1.5)]; check(abs(q[0] - pf.TAPE) < .06 and all(abs(v - pf.TAPE) > .1 for v in q[1:]), f'the line where the net hides the feet is at the tape, by the right camera only: {q}')
 f = pf.Floor(vw.phone(1.4, 0), (1280, 720)); c = f.cam(0); check(pf.tape_line(f, []) is None and pf.tape_line(f, [(c, [box(f, 0, 5 + 4 * math.sin(t), 13)]) for t in range(200)]) is None and pf.tape_line(f, [(c, [hidden(f, 5, 13)])] * 200) is None, 'whole bodies on one line of the floor, or one thing that never moves, are no tape')
 late = np.roll(hits, 17 * pf.SR); lim = dict(serve=-9.0, play=-9.0, sound_lag=[-3, 4], sound_fit=.03); q = pf.find(look, court(), late, dict(model, guard=lim)); check('17 s earlier' in q['sound'] or '18 s earlier' in q['sound'] or '16 s earlier' in q['sound'], f"a sound that begins at another time is not used, and the reason says so: {q['sound']} {q['signs']}"); check(q['points'] == pf.find(look, court(), None, dict(model, guard=lim))['points'], 'the pictures alone decide then')
@@ -306,17 +306,31 @@ check(pf.find(look, court(), late, dict(model, guard=lim), s0=-17.0)['sound'] ==
 sure7 = dict(flat, base=.8); q = [len(pf.find(look, court(), x, dict(model, chance=dict(point=flat, whole=sure7, serve=flat, end=flat)))['reel']) for x in (hits, None)]; check(q == [7, 0], f'without a sound a clip must be surer: {q}')
 
 # ---- the guard on a high phone with a wide lens: the far feet are in view over the tape, and a chair behind the far glass is taken for a body in some pictures
-LIM = json.load(open(pf.MODEL))['guard']; free = dict(LIM, play=-9.0, serve=-9.0); high = dict(C=(5.0, 0.0, 2.38), pitch=20.8, f=848.0); hf = pf.Floor(court(**high), (1280, 720)); hc = hf.cam(0)
+LIM = json.load(open(pf.MODEL))['guard']; free = dict(LIM, play=-9.0, serve=-9.0, fit=dict(LIM['fit'], front_far=[3.0, .7], front_near=[2.6, .8], mid_far=[5.25, .5], mid_near=[5.25, .5], tall_side=[0.0, .11])); high = dict(C=(5.0, 0.0, 2.38), pitch=20.8, f=848.0); hf = pf.Floor(court(**high), (1280, 720)); hc = hf.cam(0)
 seat = (lambda q: [q[0] - 9, q[1] - 35, q[0] + 9, q[1], .4])(hf.pixel(hc, [(7.0, pf.NET, 1.29)])[0][0]); rough = np.random.default_rng(5)
 crowd = [[float(t), [[v + d for v, d in zip(b, [*rough.normal(0, .5, 4), 0])] for b in [box(hf, t, *q) for q in places(t)] + [hidden(hf, 5 + 4 * math.sin(1.7 * t), 17.5)] * (t % 3 == 0) + [seat] * (t % 4 == 0)]] for t in range(600)]
 film9 = dict(size=[1280, 720], focal=565.0, pictures=crowd); g = pf.find(film9, court(**high), None, dict(model, guard=free))
-check(g['strange_film'] is None and g['signs']['tape'] is None and len(g['reel']) >= 7 and .95 < g['signs']['height_far'] < 1.05, f"a right film of a high phone is not refused, whatever stands behind the glass: {g['strange_film']} {g['signs']}")
+check(g['strange_film'] is None and g['signs']['tape'] is None and len(g['reel']) >= 7 and .95 < g['signs']['tall_far'] < 1.05, f"a right film of a high phone is not refused, whatever stands behind the glass: {g['strange_film']} {g['signs']}")
 check(pf.tape_line(hf, [(hc, [seat])] * 400) is None and pf.tape_line(hf, [(hc, b) for _, b in crowd]) is None, 'one thing in one place is no tape, however often it is found')
 f = pf.Floor(vw.phone(1.4, 0), (1280, 720)); c = f.cam(0); chair = (lambda q: [q[0] - 9, q[1] - 35, q[0] + 9, q[1], .4])(f.pixel(c, [(7.0, pf.NET, 1.29)])[0][0])
-q = pf.tape_line(f, [(c, [[v + d for v, d in zip(b, [*rough.normal(0, .5, 4), 0])] for b in [hidden(f, 5 + 4 * math.sin(1.7 * t), 13 + t % 7)] * (t % 2) + [chair] * (t % 2 == 0)]) for t in range(600)]); check(q is not None and abs(q - pf.TAPE) < .06, f'and it does not hide the true tape of a low phone: {q}')
+q = pf.tape_line(f, [(c, [[v + d for v, d in zip(b, [*rough.normal(0, .5, 4), 0])] for b in [hidden(f, 5 + 4 * math.sin(1.7 * t), 13 + t % 7)] * (t % 2) + [chair] * (t % 2 == 0)]) for t in range(1200)]); check(q is not None and abs(q - pf.TAPE) < .06, f'and it does not hide the true tape of a low phone: {q}')
 for more, why in ((dict(pitch=22.0), 'tilt'), (dict(pitch=19.6), 'tilt'), (dict(f=848 * .9), 'lens'), (dict(f=848 * 1.1), 'lens'), (dict(C=(5.0, 0.0, 2.08)), 'height'), (dict(C=(5.0, 0.0, 2.68)), 'height')):
     g = pf.find(film9, court(**{**high, **more}), None, dict(model, guard=free)); check(g['strange_film'] and 'does not fit' in g['strange_film'] and g['reel'] == [], f"the same film with a wrong {why} in the court file is refused: {more} {g['strange_film']} {g.get('signs')}")
-dwarfs = [[float(t), [box(hf, t, x, y, tall=1.45 if y > 10 else 1.75) for x, y in places(t)] + [box(hf, t, 5 + math.sin(t), 2.5)]] for t in range(300)]; g = pf.find(dict(film9, pictures=dwarfs), court(**high), None, dict(model, guard=free)); check(.9 < g['signs']['height'] and abs(g['signs']['height_far'] - 1.45 / 1.75) < .02 and 'the far bodies are 0.82 times' in (g['strange_film'] or ''), f"the far half alone can show it, when all bodies together look right: {g['strange_film']} {g['signs']}")
+dwarfs = [[float(t), [box(hf, t, x, y, tall=1.45 if y > 10 else 1.75) for x, y in places(t)] + [box(hf, t, 5 + math.sin(t), 2.5)]] for t in range(300)]; g = pf.find(dict(film9, pictures=dwarfs), court(**high), None, dict(model, guard=free)); check(abs(g['signs']['tall_near'] - 1) < .02 and abs(g['signs']['tall_far'] - 1.45 / 1.75) < .02 and 'the far bodies are 0.8' in (g['strange_film'] or ''), f"the far half alone can show it: {g['strange_film']} {g['signs']}")
+
+q = [[[v + d for v, d in zip(b, [*rough.normal(0, 1.0, 4), 0])] for b in [hidden(f, 5 + 4 * math.sin(1.7 * t), 13 + t % 7)] * (t % 3 == 0) + [chair]] for t in range(2100)]; q = pf.tape_line(f, [(c, b) for b in q]); check(q is not None and abs(q - pf.TAPE) < .06, f'nor when its box shakes by a pixel and comes three times as often as the tape: {q}')
+thing = lambda x, z, w: (lambda q: [q[0] - w / 2, q[1] - 35, q[0] + w / 2, q[1], .4])(hf.pixel(hc, [(x, pf.NET, z)])[0][0]); some = [thing(5 + 4 * math.sin(1.7 * t), .4 + 1.1 * (t * .618 % 1), 16 + 8 * (t * .37 % 1)) for t in range(260)]; big, medium = [thing(8.0, 1.10, 20)] * 4000, [thing(3.0, 1.35, 18)] * 130
+q = [pf.tape_line(hf, [(hc, [b]) for b in k]) for k in (some, some + medium, some + medium + big)]; check(q == [None] * 3, f'a thing that stands still counts as such however large another one is: {q}')
+two = [thing(3.0 + .3 * k, 1.27 + .04 * k, 18 + 4 * k) for t in range(150) for k in (0, 1)]; check(pf.tape_line(hf, [(hc, [b]) for b in some + two]) is None, 'nor are two chairs of about the same height, each in a quarter of the boxes')
+weak = np.random.default_rng(5); q = [[v + d for v, d in zip(thing(3.0, 1.35, 18), [*weak.normal(0, 1.0, 4), 0])] for _ in range(250)]; check(pf.tape_line(hf, [(hc, [b]) for b in some + q]) is None, 'nor is a chair that is not often found and whose box shakes by a pixel')
+low = [hidden(f, 5 + 4 * math.sin(1.7 * t), 13 + t % 7) for t in range(900)]; q = [pf.tape_line(f, [(c, [b]) for b in low[:k]]) for k in range(100, 901, 50)]; check(q[:2] == [None] * 2 and None not in q[-6:] and abs(q[-1] - pf.TAPE) < .06, f'too few boxes: the line is not measured: {q}')
+keep = pf.BOXES; pf.BOXES = 100; k = pf.tape_line(f, [(c, [b]) for b in low[:300]]); pf.BOXES = keep; check(k is not None and pf.tape_line(f, [(c, [b]) for b in low[:300]]) is None, f'a hundred boxes would give a line, but they are too few to trust it: {k}')
+yard = lambda n, far=1.0, near=1.0, dx=0.0: [[(3.0 + dx + .01 * (t % 5), 13.0, far, False, .9, .3, False), (7.0 + dx, 17.0, far, False, .9, .3, False), (2.5 + dx, 6.0, near, False, .9, .3, False), (7.5 + dx, 3.0, near, False, .9, .3, False)] for t in range(n)]; pt9 = [dict(serve_t=1.5, end_t=1e4)]
+q = pf.stance(np.arange(80.), yard(80, 1.1, 1.0, .5), pt9); check(abs(q['tall_far'] - 1.1) < 1e-9 and q['tall_near'] == 1 and abs(q['tall_deep'] - 1.1) < 1e-9 and abs(q['tall_front'] - 1.1) < 1e-9 and (q['front_far'], q['front_near']) == (3, 4) and abs(q['mid_far'] - 5.51) < .01 and q['mid_near'] == 5.5 and q['pairs_far'] == q['pairs_near'] == 80 and q['tall_side'] == 0, f'where the bodies stand and how high they are: {q}')
+q = pf.stance(np.arange(80.), [[(p[0], p[1], 1.1 if p[0] < 5 and p[1] > 10 else 1.0, *p[3:]) for p in P] for P in yard(80)], pt9); check(abs(q['tall_side'] - .1) < 1e-9, f'a camera that lies on its side: higher at the left than at the right: {q}')
+q = [pf.stance(np.arange(float(n)), [P[:1] + P[2:] for P in yard(n)], pt9)['tall_far'] for n in (49, 50)]; check(q[0] != q[0] and q[1] == 1, f'49 bodies are not measured, and that is said, not written as 1.0: {q}'); q = pf.stance(np.arange(80.), yard(80), [dict(serve_t=61.5, end_t=70.)]); check(q['pairs_far'] == 11 and q['front_far'] != q['front_far'] and q['tall_far'] == 1, 'where they stand counts in play only')
+hid = json.loads(json.dumps(dict(film9, pictures=[[float(t), [box(hf, t, *q) for q in places(t) if q[1] < 10 or t < 20]] for t in range(300)]))); g = pf.find(hid, court(**high), None, dict(model, guard=free)); check(g['signs']['tall_far'] is None and g['signs']['front_far'] is None, f"what was not measured is null in the output: {g['signs']}")
+check(r['signs']['misfit'] is None and pf.find(film9, court(**high), None, dict(model, guard=free))['signs']['misfit'] < 1.3, 'the output says how far the camera is off in all')
 
 # ---- a file with damaged sound packets: ffmpeg drops them; the rest must stay at its time
 said = []; keep_run = pf.subprocess.run; pf.subprocess.run = lambda c, **k: said.append(c) or type('R', (), dict(returncode=0, stdout=np.ones(9 * pf.SR, np.float32).tobytes()))()
@@ -341,23 +355,71 @@ for a in cuts: filled[a:a + pf.SR // 2] = 0; mask[a:a + pf.SR // 2] = False
 lim = dict(serve=-9.0, play=-9.0, sound_lag=[-3, 4], sound_fit=.03); q = [pf.find(look, court(), k, dict(model, guard=lim)) for k in (hits[mask], filled)]
 check('not used' in q[0]['sound'] and 'sound_holes_s' not in q[0] and q[1]['sound'] == 'used' and abs(q[1]['sound_holes_s'] - 6) < .2, f"a joined sound runs early and is refused; the filled one is used, and the file says how much is missing: {[(k['sound'], k.get('sound_holes_s'), k['signs']['sound_lag']) for k in q]}")
 
+q = pf.find(look, court(), np.zeros(300 * pf.SR, np.float32), dict(model, guard=lim)); n9 = pf.find(look, court(), None, dict(model, guard=lim)); check('silent' in q['sound'] and q['points'] == n9['points'] and q['signs']['sound_lag'] is None and 'sound_holes_s' not in q, f"a silent sound track is no sound: {q['sound']}")
+sure7 = dict(flat, base=.8); m9 = dict(model, chance=dict(point=flat, whole=sure7, serve=flat, end=flat)); check(pf.find(look, court(), np.zeros(300 * pf.SR, np.float32), m9)['reel'] == [], 'and a clip must then be as sure as without one')
+q = pf.find(look, court(), hits[:200 * pf.SR], m9); check(q['sound'] == 'used' and 'sound_holes_s' not in q and q['sound_from_to_s'] == [0.0, 200.0] and [p.get('sound') for p in q['points']] == [None] * 5 + ['none'] * 2 and sorted(k['serve_t'] < 200 for k in q['reel']) == [True] * 5, f"a sound that ends before the film has no holes: it ends there, and the rallies after it have none: {q.get('sound_from_to_s')} {[p.get('sound') for p in q['points']]}")
+z9 = hits.copy(); z9[:90 * pf.SR] = 0; q = [pf.find(look, court(), z9, m9), pf.find(look, court(), hits[90 * pf.SR:], m9, s0=90.0)]; check(all(k['sound_from_to_s'] == [90.0, 300.0] and 'sound_holes_s' not in k and [p.get('sound') for p in k['points']] == ['none'] * 2 + [None] * 5 for k in q), f"a sound that starts late, filled with silence or not: {[k.get('sound_from_to_s') for k in q]}"); check([p['evidence'] for p in q[0]['points']] == [p['evidence'] for p in q[1]['points']], 'the time before its start is not known, it is not quiet')
+long9 = pf.find(look, court(), np.r_[hits[:200 * pf.SR], np.zeros(100 * pf.SR, np.float32)], m9); check(long9['points'] == pf.find(look, court(), hits[:200 * pf.SR], m9)['points'] and json.loads(json.dumps(long9))['sound_from_to_s'] == [0.0, 200.0] and type(long9['sound_from_to_s'][0]) is float, 'nor is the time after its end')
+def told(x, s0=0.0):      # the measures that the trees get
+    got = []; m0 = pf.moments; pf.moments = lambda *a: got.append(m0(*a)) or got[-1]
+    try: pf.find(look, court(), x, m9, s0=s0)
+    finally: pf.moments = m0
+    return got[0][1]
+q = told(hits[90 * pf.SR:200 * pf.SR], 90.0); k = told(np.r_[np.zeros(90 * pf.SR, np.float32), hits[90 * pf.SR:200 * pf.SR], np.zeros(100 * pf.SR, np.float32)]); check(q.shape == k.shape and np.array_equal(q, k, equal_nan=True) and np.isnan(q).any() and not np.array_equal(q, told(hits), equal_nan=True), 'a file filled up with silence before and after its sound gives the trees the same as one that is not')
+z9[150 * pf.SR:152 * pf.SR] = 0; q = pf.find(look, court(), z9, m9); check(q['sound_holes_s'] == 2.0 and q['sound_from_to_s'] == [90.0, 300.0], f"only what is missing between its first and its last sound is a hole: {q.get('sound_holes_s')}")
+
 # ---- a first serve that did not count
-TT = np.arange(0, 60, 1.0); still = {True: np.tile([[3., 13.], [7., 16.]], (60, 1, 1)), False: np.tile([[2.5, 4.], [8., 3.]], (60, 1, 1))}; changed4 = {k: v.copy() for k, v in still.items()}; changed4[False][20:] = [[6., 4.], [8., 3.]]; tt = np.arange(0, 60, pf.STEP)
+TT = np.arange(0, 60, 1.0); still = {True: np.tile([[3., 13.], [7., 16.]], (60, 1, 1)), False: np.tile([[2.5, 5.], [8., 2.5]], (60, 1, 1))}; changed4 = {k: v.copy() for k, v in still.items()}; changed4[False][20:] = [[6., 5.], [8., 2.5]]; tt = np.arange(0, 60, pf.STEP)
 check(pf.same_places(TT, still, 10, 18) and not pf.same_places(TT, changed4, 10, 25) and pf.same_places(TT, changed4, 22, 30), 'the four stand where they stood, or the server has changed sides')
 swap = {k: v.copy() for k, v in still.items()}; swap[False][20:] = swap[False][20:, ::-1]; check(pf.same_places(TT, swap, 10, 25), 'who is who does not matter'); blind = {k: v.copy() for k, v in still.items()}; blind[True][:] = np.nan; check(not pf.same_places(TT, blind, 10, 18), 'two that are known are too few to say so'); blind = {k: v.copy() for k, v in still.items()}; blind[True][:, 1] = np.nan; check(pf.same_places(TT, blind, 10, 18), 'three are enough')
+jobs = lambda *halves: {k: np.where((np.arange(60)[:, None, None] >= 20) & (k in halves) & (np.arange(2) == 1), v[:, ::-1], v) for k, v in still.items()}      # after 20 s the one who was in front is at the back, at the same two places
+check(not pf.same_places(TT, jobs(True, False), 10, 25) and pf.same_places(TT, jobs(True), 10, 25) and pf.same_places(TT, jobs(True, False), 22, 30), 'a new point: the server and the partner have changed sides, and so have the receivers, but the same places are filled; the rough depth of one half alone does not say so')
+level = {k: np.stack([v[:, :, 0], np.full((60, 2), 13. if k else 7.)], 2) for k, v in still.items()}; check(not pf.same_places(TT, level, 10, 18), 'nobody can say who serves when all stand equally deep')
+lost = {k: v.copy() for k, v in still.items()}; q = (TT > 16) & (TT < 20); check(pf.same_places(TT[~q], {k: v[~q] for k, v in still.items()}, 10, 18.4), 'a missing picture at the serve: the nearest one is asked')
 fs = lambda seg, at=still: pf.second_serves(tt, seg, TT, at)
 check(fs([(20, 26), (36, 70)]) == ([(36, 70)], {0: 10.0}) and fs([(4, 15), (20, 26), (36, 70)], changed4)[1] == {1: 10.0}, f'a fault and the point after its second serve are one point: {fs([(20, 26), (36, 70)])}')
 check(fs([(20, 26), (50, 70)], changed4) == ([(20, 26), (50, 70)], {}) and fs([(20, 26), (43, 70)]) == ([(20, 26), (43, 70)], {}) and fs([(20, 31), (38, 70)]) == ([(20, 31), (38, 70)], {}), 'not when somebody changed sides, the next serve comes late, or the first was a rally')
-check(fs([(10, 14), (24, 28), (38, 70)]) == ([(38, 70)], {0: 5.0}) and fs([(20, 26)]) == ([(20, 26)], {}) and fs([]) == ([], {}) and fs([(20, 30), (42, 70)]) == ([(42, 70)], {0: 10.0}), 'two faults in a row; a last short point stays')
+check(fs([(14, 18), (24, 28), (36, 70)]) == ([(36, 70)], {0: 7.0}) and fs([(20, 26)]) == ([(20, 26)], {}) and fs([]) == ([], {}) and fs([(20, 30), (42, 70)]) == ([(42, 70)], {0: 10.0}), 'two faults in a row; a last short point stays')
+check(fs([(6, 10), (22, 26), (38, 70)]) == ([(6, 10), (38, 70)], {1: 11.0}) and fs([(4, 8), (18, 22), (32, 36), (46, 70)]) == ([(18, 22), (46, 70)], {0: 2.0, 1: 16.0}), f'all faults lie within 11 s of the serve that counts: no chain from fault to fault: {fs([(6, 10), (22, 26), (38, 70)])}')
+check(fs([(34, 40), (52, 70)], changed4) == ([(34, 40), (52, 70)], {}), 'a real short point, and the next one soon after it: the server has changed sides, so both stay')
 knock = lambda t: on(t) or any(a - 8 <= t < a - 5 for a in (60, 140)); pics2 = [[float(t), [box(fl, t, px + .6 * math.sin(1.7 * t + k), py) for k, (px, py) in enumerate([(3, 13), (7.5, 16), (3.5, 7), (7, 7.5)] if knock(t) else [(3, 13), (7.5, 16), (3.5, 4.4), (7, 4.2)])]] for t in range(300)]
 g = pf.find(json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics2))), court(), None, model); q = {p['serve_t']: p.get('first_serve_t') for p in g['points']}; c = {k['serve_t']: k for k in g['reel']}
 check(right(g, all7) and [k for k, v in q.items() if v] == [p['serve_t'] for p in g['points']][1:4:2] and all(abs(v - k + 8) <= 1.5 for k, v in q.items() if v), f'all of it: seven points, two with a first serve: {q}')
 check(all(abs(c[k]['clip'][0] - (k - pf.LEAD)) < .01 and c[k]['first_serve_t'] == v for k, v in q.items() if v) and all('first_serve_t' not in c[k] for k, v in q.items() if not v), f'the clip starts at the serve that started play: {c}')
 check(len({p['evidence']['gap_before'] for p in g['points'][1:]}) == 1, f"and the fault does not make the point look worse: {[p['evidence']['gap_before'] for p in g['points']]}")
+k = pf.segments; joined = []
+def as_one(*a, **o):      # the decoder takes the fault and its point for one
+    out = []
+    for i, j in k(*a, **o):
+        if out and (out[-1][1] - out[-1][0]) * pf.STEP <= pf.FAULT and (i - out[-1][0]) * pf.STEP <= pf.SECOND: out[-1] = (out[-1][0], j); joined.append(out[-1])
+        else: out.append((i, j))
+    return out
+pf.segments = as_one
+try: g1 = pf.find(json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics2))), court(), None, model)
+finally: pf.segments = k
+check(len(joined) == 2 and [p.get('first_serve_t') for p in g1['points']] == [p.get('first_serve_t') for p in g['points']] and all(abs(p['serve_t'] - o['serve_t']) <= 3 for p, o in zip(g1['points'], g['points'])), f"and so it is when the fault and the point were found as one: {[(p['serve_t'], p.get('first_serve_t')) for p in g1['points']]} {[(p['serve_t'], p.get('first_serve_t')) for p in g['points']]}")
 
 p, s, e = np.full(120, -2.0), np.full(120, -6.0), np.full(120, -2.0); p[20:26] = 1; p[30:90] = 2; s[20] = 3; s[33:36] = 0, 1.5, 0; e[90] = 2; h = pf.EVID.index('serve_inside'); ev = lambda at, p=p, s=s: pf.evidence(tt, p, s, [(20, 90)], end=e, at=at)[0][h]
 check(ev(None) == 1.5 and ev((TT, still)) == -5 and ev((TT, changed4)) == -5 and ev((TT, {k: np.where(np.arange(60)[:, None, None] >= 15, v + 3, v) for k, v in still.items()})) == 1.5, 'the second serve of the same point is no sign of two points in one, unless somebody has moved')
-p2 = np.where((np.arange(120) > 25) & (np.arange(120) < 30), 1.0, p); s2 = s.copy(); s2[33:36] = -6; s2[70] = 1.5; check(ev((TT, still), p=p2) == 1.5 and ev((TT, still), s=s2) == 1.5, 'a serve in play that never dips counts, and so does one that comes too late to be a second serve'); check(s[34] == 1.5, 'the odds themselves stay')
+p2 = np.where((np.arange(120) > 25) & (np.arange(120) < 30), 1.0, p); s2 = s.copy(); s2[33:36] = -6; s2[70] = 1.5; s3 = s.copy(); s3[33:36] = -6; s3[56] = 1.5; check(ev((TT, still), p=p2) == 1.5 and ev((TT, still), s=s2) == 1.5 and ev((TT, still), s=s3) == 1.5, 'a serve in play that never dips counts, and so does one that comes too late to be a second serve'); check(s[34] == 1.5, 'the odds themselves stay')
+
+ls = lambda at=still, p=p, s=s, seg=((20, 90),), first={}: pf.late_starts(tt, list(seg), first, p, s, TT, at)
+s4 = np.full(120, -6.0); s4[20] = 3; s4[33:36] = -1, 0, -1; check(ls(s=s4) == ([(34, 90)], {0: 10.0}) and [ls(who, p=np.roll(p, 8), s=np.roll(s4, 8), seg=((28, 98),)) for who in (still, jobs(True, False))] == [([(42, 98)], {0: 14.0}), ([(28, 98)], {})], f'a found point that starts at a fault is cut at the second serve, when all stand where they stood: {ls(s=s4)}')
+check(ls(p=p2, s=s4)[1] == {} and ls(s=np.where(s4 == 0, -.6, s4))[1] == {} and ls(s=np.where(np.arange(120) == 27, 1., np.where(s4 == 0, -6, s4)))[1] == {} and ls(s=np.where(np.arange(120) == 43, 1., np.where(s4 == 0, -6, s4)))[1] == {} and ls(s=s4, first={0: 5.0}) == ([(20, 90)], {0: 5.0}), 'not when play went on, no serve is likely, it comes at once or late, or the fault is known already')
+check(ls(s=s4, seg=((2, 10), (20, 90), (100, 110))) == ([(2, 10), (34, 90), (100, 110)], {1: 10.0}), 'the points beside it stay'); check(pf.late_starts(tt, [(20, 90)], {}, p, s4, TT, still, [(14., 15.)])[1] == {} and pf.late_starts(tt, [(20, 90)], {}, p, s4, TT, still, [(30., 31.)])[1] == {0: 10.0}, 'nor is a rally cut where the file is damaged')
+
+# ---- a damaged place in the file
+TD = np.r_[np.arange(0, 30.), np.arange(31., 60)]; xd = rng.normal(0, .01, 60 * pf.SR).astype(np.float32); xd[40 * pf.SR:40 * pf.SR + pf.SR // 2] = 0; xd[50 * pf.SR:50 * pf.SR + pf.SR // 10] = 0
+check(pf.damaged(TD, 1.0, xd) == [(29.0, 31.0), (40.0, 40.5)] and pf.damaged(TD, 1.0, xd, s0=5.0)[1] == (45.0, 45.5) and pf.damaged(np.r_[np.arange(0, 30.), np.arange(40., 60)], 1.0, None) == [], f'a missing picture and a hole in the sound; a tenth of a second is none, and a gap of 10 s is no camera: {pf.damaged(TD, 1.0, xd)}')
+md = lambda broken, s=-3.0, seg=((20, 44), (50, 90)): pf.mend(tt, list(seg), np.where(np.arange(120) == seg[-1][0], s, -5.0), broken)
+check(md([(22.4, 24.4)]) == [(20, 90)] and md([(22.4, 24.4)], s=1.4) == [(20, 90)] and md([(22.4, 24.4)], s=1.6) == [(20, 44), (50, 90)] and md([]) == [(20, 44), (50, 90)] and md([(15., 17.)]) == [(20, 44), (50, 90)] and md([(27., 28.)]) == [(20, 44), (50, 90)], 'a rally that is cut in two at a damaged place is one, unless a clear serve opens the second part or the place lies elsewhere')
+check(md([(24., 25.)], seg=((20, 44), (57, 90))) == [(20, 44), (57, 90)] and md([(24., 25.)], seg=((2, 10), (20, 44), (50, 90))) == [(2, 10), (20, 90)] and len(pf.mend(np.arange(240) * .5, [(0, 100), (104, 200)], np.full(240, -5.), [(51., 52.)])) == 2, 'not over a pause that a new point could need, nor into a point that is longer than any')
+torn = dict(look, pictures=[[t, b if not 65.4 < t < 68.6 else [box(fl, t, *q) for q in places(t, False)]] for t, b, *_ in look['pictures'] if t != 67.0]); keep = pf.mend; two = []; low9 = json.loads(json.dumps(model)); low9['serve']['trees'] = [leaf('near_front[1.1,2.6]', 4.0, -1, -6)['trees'][0]]
+for f9 in (keep, lambda t, seg, serve, broken: seg):
+    pf.mend = f9
+    try: two.append([(p['serve_t'], p['end_t']) for p in pf.find(torn, court(), None, low9)['points'] if 55 < p['serve_t'] < 80])
+    finally: pf.mend = keep
+check(len(two[0]) == 1 and len(two[1]) == 2 and two[0][0] == (two[1][0][0], two[1][1][1]), f'and the tool does so: the rally of 15 s with a picture lost in it stays one: {two}')
 
 seen9 = []; keep = pf.evidence; pf.evidence = lambda *a, **k: (seen9.append(k.get('at', a[6] if len(a) > 6 else None)), keep(*a, **k))[1]; pf.find(look, court(), None, model); pf.evidence = keep; check(seen9[0] is not None and set(seen9[0][1]) == {True, False}, 'the tool asks where the four stood when it weighs a serve inside a point')
 
@@ -366,7 +428,7 @@ p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] =
 check(pf.sure_ends(p, e, [(20, 64)], w_end=30.0) == [64] and pf.sure_ends(-abs(p), e * 0, [(20, 64)]) == [26] and pf.sure_ends(p, e, [(96, 100)]) == [100], f'the end odds count as in the points; at least 3 s; the last moment of a film: {pf.sure_ends(-abs(p), e * 0, [(20, 64)])}'); e[:] = np.nan; check(pf.sure_ends(p, e, [(20, 64)]) == [50], 'odds of an end that are not known say nothing')
 check(all(0 < p['sure_s'] <= p['length_s'] for p in r['points']), 'every point says it')
 
-bad = dict(model, guard=dict(height=[.9, 1.1], far_seen=.7)); q = pf.find(change(lambda t, b: b[1:]), court(), None, bad); check('50 % of the far players' in q['strange_film'] and q['reel'] == [] and len(q['points']) == 7, f"the guard says what is wrong: {q['strange_film']}")
+bad = dict(model, guard=dict(far_seen=.7)); q = pf.find(change(lambda t, b: b[1:]), court(), None, bad); check('50 % of the far players' in q['strange_film'] and q['reel'] == [] and len(q['points']) == 7, f"the guard says what is wrong: {q['strange_film']}")
 
 # ---- one read of a film, with a film and a detector that are made up
 class Eyes:
@@ -523,7 +585,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # a real parent with real processes, killed in the middle of a picture, and one whose processes hang
     TOOL = '''
-import json, sys, time; sys.path.insert(0, HERE)
+import json, signal, sys, time; sys.path.insert(0, HERE); signal.signal(signal.SIGINT, signal.default_int_handler)      # a shell that starts the tests with & has it ignored
 import numpy as np, point_finder as pf
 FAKE_; pf.WORKER = pf.WORKER.replace('point_finder.work()', CODE + 'Eyes.said = True; point_finder.Bodies = Eyes; point_finder.work()')
 def pictures(*a):
@@ -575,7 +637,7 @@ gone = [[body(2, 13), body(8, 15), body(3, 6)] + ([body(7, 5)] if not 20 <= i < 
 p = vw.phones(200, 3); h = [c['camera']['C'][2] for c in p]; check(1.5 <= min(h) < 1.6 and 2.9 < max(h) <= 3.0 and .2 < np.mean([c['camera']['C'][1] > 10 for c in p]) < .45, 'phones of all heights, some at the far glass')
 
 # ---- the model file of the repository fits the code
-m = json.load(open(pf.MODEL)); check(m['names'] == n and set(m['chance']) == {'point', 'whole', 'serve', 'end'} and all(len(c['w']) == len(pf.EVID) for c in m['chance'].values()), 'the model file is for these measures'); check(set(m['guard']) == {'play', 'serve', 'height', 'height_far', 'far_seen', 'near_seen', 'tape', 'sound_lag', 'sound_fit'} and m['guard']['height'][0] < 1 < m['guard']['height'][1], 'and it has the limits of the guard')
+m = json.load(open(pf.MODEL)); check(m['names'] == n and set(m['chance']) == {'point', 'whole', 'serve', 'end'} and all(len(c['w']) == len(pf.EVID) for c in m['chance'].values()), 'the model file is for these measures'); check(set(m['guard']) == {'play', 'serve', 'fit', 'fit_all', 'far_seen', 'near_seen', 'tape', 'sound_lag', 'sound_fit'} and set(m['guard']['fit']) == {k for k in pf.stance(np.zeros(0), [], []) if not k.startswith('pairs')} and all(abs(m['guard']['fit'][k][0] - 1) < .02 for k in ('tall_near', 'tall_far', 'tall_front', 'tall_deep')), 'and it has the limits of the guard')
 check(all(m['chance']['whole']['w'][pf.EVID.index(k)] <= 0 for k in ('before', 'after', 'serve_inside')) and all(m['chance']['whole']['w'][pf.EVID.index(k)] >= 0 for k in ('play', 'play_low', 'serve', 'length')), 'a quiet pause before the serve speaks for a whole rally, and so does its length')
 check(all(np.isfinite(pf.trees_answer(m[k], np.full((3, len(n)), np.nan))).all() for k in ('play', 'serve', 'end')), 'and it answers')
 
