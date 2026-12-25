@@ -613,6 +613,7 @@ def render_part(job):
     vol.reload(); env = home(W); out = seg[:-5] + '.mp4'
     env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0')
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
+    env.update(final_env(W, scale))
     t, log = sh(['python', '-u', '/root/hl/render.py', f'{W}/proxy.mp4', seg, '/tmp/part.mp4'], env=env)
     sh(['cp', '/tmp/part.mp4', out]); vol.commit()
     return os.path.basename(out), t
@@ -635,9 +636,51 @@ def film_start(M):
     return r.stdout.strip().split('\n')[0].strip()
 
 
+def corner_env(W):
+    """What the corner of each point needs (scorebox.py): the mark of the reel always (the owner, 6 December 2026: a clip taken
+    into TikTok or Instagram still says where it came from); the time of day when the film says when it began."""
+    return dict(MISSING='skip', MARK='1', CLOCK_START=film_start(f'{W}/match') or '', FILM=f'{W}/film.json', STRETCHES=f'{W}/match/stretches.json')
+
+
+def score_sets(W):
+    """The set box (5 December 2026) when the job has the sets: the score file, or '-'."""
+    return f'{W}/match/score-sets.json' if os.path.exists(f'{W}/match/score-sets.json') else '-'
+
+
+def master4k(W, scale): return scale >= 2 and bool(request_of(f'{W}/match').get('master4k'))
+
+
+def final_env(W, scale):
+    """The parts as they go out: render.py draws the corner and makes the 1080p picture in its one encode, and the finish only
+    joins them (25 December 2026: two more encodes of the whole reel took 400 of the 445 s of the finish). With a 4K master
+    asked for the parts stay at full size, and the finish encodes as before."""
+    return {} if master4k(W, scale) else dict(corner_env(W), FINAL=f'{W}/match/points.json', FINAL_SCORE=score_sets(W))
+
+
+DRAWN = 'corner drawn'       # the comment in a part that render.py made as it goes out (scorebox.TAG)
+GRID = 'setts=pts=round(PTS*TB*30000/1001)*1001/30000/TB:dts=round(DTS*TB*30000/1001)*1001/30000/TB'      # the times of a copied picture, on whole pictures
+
+
+def parts_final(work):
+    """Has every part of the join its corner and the size of the reel already?"""
+    parts = [l.strip()[6:-1] for l in open(f'{work}/list.txt') if l.strip().startswith("file '")]
+    tag = lambda p: subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags=comment', '-of', 'csv=p=0', p], capture_output=True, text=True).stdout
+    return bool(parts) and all(DRAWN in tag(p) for p in parts)
+
+
+def keeps_old(work):
+    """Are the parts on the volume all of the older way (at SCALE, no corner)? A job that began before 25 December 2026 has them, or one whose request
+    lost its "master4k". A part that is missing is then drawn the same way, and the finish encodes as before: that is less work than all
+    parts again on this one machine. One final part among them is enough for the new way: reel_points.py then draws the older ones again."""
+    tag = lambda p: subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width:format_tags=comment', '-of', 'csv=p=0', p], capture_output=True, text=True)
+    said = [r.stdout for r in (tag(f'{work}/{f}') for f in sorted(os.listdir(work)) if f[:2].isdigit() and f.endswith('.mp4') and '.part.' not in f) if not r.returncode and r.stdout.strip()]
+    return bool(said) and not any(DRAWN in x for x in said)
+
+
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=8192, timeout=1800, max_containers=2)
 def finish_layout(job):
-    """One layout: the parts joined (reel_points.py), the crowd, the level, the music, then 1080p. The tall layout also
+    """One layout: the parts joined (reel_points.py), the crowd, the level, the music. The parts come with their corner and at
+    1080p (final_env), so no picture is encoded here; older or full-size parts get both here. The tall layout also
     makes share.mp4, the public version (share.py): the pictures of tall.mp4 before the end card, copied and not encoded
     again, over the sound of the join (the match sound only), whatever music and crowd the player chose."""
     W, tall, music, crowd, scale = job
@@ -645,6 +688,7 @@ def finish_layout(job):
     work = f"{M}/{'reel-tall' if tall else 'reel'}"; times = {}
     env.update(SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', CHEER_AT='slowmo', COUNTER='0')
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
+    if not keeps_old(work): env.update(final_env(W, scale))       # a part that has to be drawn here comes out as the others
     # Every part was drawn by this job from the plan beside it; the code in the image can carry a newer time than the
     # part, and reel_points.py would then draw every part again on this one machine.
     now = time.time()
@@ -657,12 +701,8 @@ def finish_layout(job):
     times['level'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', f'/tmp/{k}-c.mp4', '-c:v', 'copy', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k',
                             '-movflags', '+faststart', f'/tmp/{k}-n.mp4'])
     src = f'/tmp/{k}-n.mp4'
-    # The corner of each point (scorebox.py), drawn before the music, at full size: the mark of the reel always (the
-    # owner, 6 December 2026: a clip taken into TikTok or Instagram still says where it came from); the time of day
-    # when the film says when it began; the set box (5 December 2026) when the job has the sets.
-    sets = f'{M}/score-sets.json' if os.path.exists(f'{M}/score-sets.json') else '-'
-    times['corner'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', sets, f'/tmp/{k}-s.mp4', '16'],
-                            env=dict(env, MISSING='skip', MARK='1', CLOCK_START=film_start(M) or '', FILM=f'{W}/film.json', STRETCHES=f'{M}/stretches.json'))
+    # The corner of each point, before the music. scorebox.py draws it at full size, or copies the pictures when every part has it.
+    times['corner'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', score_sets(W), f'/tmp/{k}-s.mp4', '16'], env=dict(env, **corner_env(W)))
     src = f'/tmp/{k}-s.mp4'
     if music != 'none':
         name, menv = track_of(music); times['track'] = [name, menv]
@@ -675,12 +715,15 @@ def finish_layout(job):
         import sys; sys.path.insert(0, H); import share
         if os.path.exists(f'{W}/share.mp4'): os.remove(f'{W}/share.mp4')      # a share.mp4 of an earlier run never passes for this one
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
-    times['1080p'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *enc, *keys, '-c:a', 'copy', '-movflags', '+faststart', f'/tmp/{k}-1080.mp4'])
+    # Final parts are the 1080p reel already, and each one starts with a key frame, so the end card does too. A part starts where the sound of the one
+    # before it ends, a piece of a picture late; the encode put each picture on the 1001/30000 s grid of the reel, and the copy does so with its times (GRID).
+    how = ['-c:v', 'copy', '-bsf:v', GRID] if parts_final(work) else [*enc, *keys]
+    times['1080p'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *how, '-c:a', 'copy', '-movflags', '+faststart', f'/tmp/{k}-1080.mp4'])
     out = f'{W}/{k}.mp4'; sh(['cp', f'/tmp/{k}-1080.mp4', out])
     # The 4K master, only when the request asks ("master4k"). The owner, 6 December 2026, after both: the faces are
     # sharp in the 1080p reel, and the 4K file (0.6 to 2.3 GB) adds little. The parts are still drawn at SCALE 2 from
     # the 4K film: that is where the sharp faces of the 1080p reel come from.
-    if scale >= 2 and request_of(M).get('master4k'):
+    if master4k(W, scale):
         times['4k'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, '-c', 'copy', '-movflags', '+faststart', f'/tmp/{k}-4k.mp4'])
         sh(['cp', f'/tmp/{k}-4k.mp4', f'{W}/{k}-4k.mp4'])
     elif os.path.exists(f'{W}/{k}-4k.mp4'): os.remove(f'{W}/{k}-4k.mp4')     # a master of an earlier run never passes for this one
