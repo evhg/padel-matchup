@@ -131,11 +131,11 @@ r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and 
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
 # ---- planted: ffmpeg gives no picture for any moment (the lock of the Mac did not find "ffmpeg"). The search says so in a line that the job shows
 import contextlib, io
-said_ = io.StringIO(); keep_ = PS.subprocess, PS.PT.models; PS.subprocess = types.SimpleNamespace(run=lambda cmd, **k: types.SimpleNamespace(stdout=b'', stderr=b'trace\nFileNotFoundError: no ffmpeg\n')); PS.PT.models = lambda: (0, 0)
+said_ = io.StringIO(); keep_ = PS.subprocess, PS.PT.models; PS.subprocess = types.SimpleNamespace(run=lambda cmd, **k: types.SimpleNamespace(stdout=b'', stderr=b'' if '19.500' in ' '.join(cmd) else b'trace\nFileNotFoundError: no ffmpeg\n')); PS.PT.models = lambda: (0, 0)
 try:
     with contextlib.redirect_stdout(said_): got_ = PS.bursts('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, [{'k': '2', 't': 10.0 + 5 * i, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []} for i in range(3)], refs, None, 1)
 finally: PS.subprocess, PS.PT.models = keep_
-line_ = [l for l in said_.getvalue().splitlines() if l.startswith('portrait')]; check(got_ == [] and line_ == ['portrait search: 3 of 3 moments of player 2 gave no picture of the film: trace FileNotFoundError: no ffmpeg'], f'planted: no picture of the film for any moment: one line that starts with "portrait", with what ffmpeg said: {said_.getvalue()[-300:]}')
+line_ = [l for l in said_.getvalue().splitlines() if l.startswith('portrait')]; check(got_ == [] and line_ == ['portrait search: 3 of 3 moments of player 2 gave no picture of the film: trace FileNotFoundError: no ffmpeg'], f'planted: no picture of the film for any moment: one line that starts with "portrait", with the last thing that ffmpeg said (the last read said nothing): {said_.getvalue()[-300:]}')
 def clip_eyes(open_, dark):
     keep = {(m, k): getattr(m, k) for m, k in ((PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (EO, 'openness'))}; cv2.imwrite(f'{T}/clip.png', np.zeros((50, 50, 3), np.uint8)); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: np.zeros(15); PS.PT.looks = lambda im, f: {'eyes_dark': dark}; EO.openness = lambda *a_: (open_, 0)
     try: return PS.clip_shut(f'{T}/clip.png', [10, 10, 20, 20])

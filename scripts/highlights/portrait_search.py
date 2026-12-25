@@ -207,7 +207,7 @@ def bursts(film, info, moments, refs, pose, threads):
         for i, o in enumerate(moments):
             got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
             if b: out.append(b)
-    if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join((none[-1] or b'').decode(errors='replace').split())[-300:]}", flush=True)
+    if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join(next((e for e in reversed(none) if e), b'').decode(errors='replace').split())[-300:]}", flush=True)
     return out
 
 

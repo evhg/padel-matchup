@@ -111,7 +111,7 @@ def tool(name, args):
     before it has given its lock back."""
     env = os.environ; clean_ = name == 'clean' or bool(env.get('REEL_CLEAN')) and reads_clean(name, args)
     cmd = args if name in ('lock', 'clean') else tool_args(name, args, env)
-    if env.get('REEL_HELD') or (name not in ('lock', 'clean') and not clean_ and not reads_film(args, env.get('REEL_FILM'))): os.execvp(cmd[0], cmd)
+    if env.get('REEL_HELD') or (name not in ('lock', 'clean') and not clean_ and not reads_film(args, env.get('REEL_FILM'))): (os.execvp if name in ('lock', 'clean') else os.execv)(cmd[0], cmd)      # a command after a lock can be a name alone; this run's own ffmpeg never is: with no REEL_FF it would find its own script again, for ever
     import fcntl, shlex, signal, subprocess
     asked = time.time(); over = []; got = f"{env['REEL_LOCK']}.{os.getpid()}"; both = (signal.SIGTERM, signal.SIGINT)
     with open(got + '.asked', 'w') as f: f.write(env.get('REEL_STEP') or '')      # Run.waits: this time is no work
