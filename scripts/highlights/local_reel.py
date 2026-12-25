@@ -221,10 +221,10 @@ class StepFailed(BaseException):
 
 def cost(name, cores):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
-    width of 2880, one step alone, and rounded up. Pure."""
+    width of 2880, one step alone, and rounded up. A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
-         'film_stretch': (min(6, max(1, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
+         'film_stretch': (min(6, max(2, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
          'opening': (2, 1.5, 5, 'the match file'), 'render_part': (1, 1.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
          'finish_layout': (half, 2.0, 1, 'the parts')}

@@ -232,7 +232,7 @@ def test_budget():
     B = L.Budget(1, 9); B.take(1, 1); w = L.Later(B.take, 1, 1); time.sleep(0.05); B.end(L.StepFailed('x')); w.t.join(2); ok(isinstance(w.out[1], L.StepFailed), 'a run that stops wakes the steps that wait')
     for n in (1, 2, 3, 8, 10, 16):
         C = {k: L.cost(k, n) for k in ('court_exact', 'film_points', 'film_stretch', 'follow', 'ball', 'render_part', 'finish_layout', 'opening', 'film_join', 'anything')}; ok(all(1 <= c[0] <= n and c[1] > 0 and c[3] for c in C.values()), f'{n} cores: {C}')
-        ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 3 or C['film_stretch'][0] <= n - 2), f'{n} cores: both layouts fit beside each other, and a clip has room beside the cut: {C}')
+        ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 4 or C['film_stretch'][0] <= n - 2) and C['film_stretch'][0] >= min(2, n), f'{n} cores: both layouts fit beside each other, a clip has room beside the cut, and a cut never counts for less than it uses: {C}')
 
 
 def test_small_things():
