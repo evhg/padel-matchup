@@ -87,7 +87,7 @@ operator secret of Kicksmash lives on Modal.
 Machines: processors only (no step was faster for a graphics card, measured 24 November 2026). Each function has its
 own processors, memory and time limit; see the decorators.
 """
-import modal, os, json, time, math, subprocess, secrets as pysecrets
+import modal, os, collections, json, time, math, subprocess, secrets as pysecrets
 
 HERE = os.path.dirname(os.path.abspath(__file__)); HL = os.path.dirname(HERE)
 SETTINGS = {'KICKSMASH_URL': os.environ.get('KICKSMASH_URL', 'https://kicksma.sh'),
@@ -157,9 +157,12 @@ def home(W):
 
 
 def probe(path):
-    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,color_transfer', '-of', 'json', path], capture_output=True, text=True).stdout
-    s = json.loads(out)['streams'][0]; n, d = s['r_frame_rate'].split('/')
-    return {'w': s['width'], 'h': s['height'], 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'trc': s.get('color_transfer', '')}
+    """As film_clips.probe: the upright size (a turned film has its sides changed), and "turned"."""
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
+    s = json.loads(out)['streams'][0]; n, d = s['r_frame_rate'].split('/'); w, h = s['width'], s['height']
+    turn = [x['rotation'] for x in s.get('side_data_list') or [] if 'rotation' in x]
+    if turn and round(float(turn[0])) % 180 == 90: w, h = h, w
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'trc': s.get('color_transfer', ''), 'turned': bool(turn)}
 
 
 def duration(path):
@@ -953,11 +956,12 @@ def whole_film(P, W, M, R, req=None, exact=None):
     S = cut_list(plan)
     print('film:', plan.get('plan'), plan.get('rallies'), 'points,', len(S), 'stretches,', round(sum(b - a_ for a_, b in S)), 's', flush=True)
     R.step('clips', pct=6)
-    info = probe(P['video']); sound = round(time.time() - a)
+    info = dict(probe(P['video']), half=req.get('clean_half') is True); sound = round(time.time() - a)      # clean_half: film_clips.half_rate
     parts = sorted(film_stretch.map([(P['video'], i, s, e, info, W) for i, (s, e) in enumerate(S)]), key=lambda p: p['i'])
     j = film_join.remote(W, S, info, parts)
     vol.reload(); points_file(req, W, M, j['film'])
-    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips') if k in plan}, 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
+    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips') if k in plan}, 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
+            **({'damaged': bad} if (bad := {p['i']: {k: p[k] for k in ('holes', 'silence') if k in p} for p in parts if p.get('holes') or p.get('silence')}) else {}), 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
 # How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 8 to
@@ -974,9 +978,10 @@ def court_exact(video):
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
     sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find, film_report
     vol.reload(); a = time.time(); log = lambda m: print(f'court {time.time() - a:4.0f} s {m}', flush=True)
-    with tempfile.TemporaryDirectory() as td: frames, why = film_report.exact_frames(video, td)
-    log(f'{len(frames)} frames of the steady range'); f = round(time.time() - a)
-    rep = court_find.find_court_exact(video, frames, log=log) if frames else {'status': 'not_sure', 'reason': 'no_frames', 'detail': why}
+    with tempfile.TemporaryDirectory() as td:      # it holds the whole frames of the steady check too: the drift track takes the same ones
+        frames, why = film_report.exact_frames(video, td, keep=td)
+        log(f'{len(frames)} frames of the steady range'); f = round(time.time() - a)
+        rep = court_find.find_court_exact(video, frames, log=log, kept=td) if frames else {'status': 'not_sure', 'reason': 'no_frames', 'detail': why}
     rep.pop('_whole', None)
     return json.loads(json.dumps(dict(rep, seconds=round(time.time() - a), frames_seconds=f), default=float))
 
@@ -1067,6 +1072,16 @@ def court_of(req, M, exact=None):
     return out
 
 
+def no_slow_parts(M):
+    """With "clean_half" clean4k.mp4 has 30 pictures a second, and a replay shows each second in two: render.py would have to invent every second
+    picture (5.8 times as slow, and two pictures short). So no replay and no slow reaction then -> what was left out and why; None: nothing to do."""
+    if not json.load(open(f'{M}/stretches.json')).get('half'): return None
+    pts = json.load(open(f'{M}/points.json')); out = {k: sum(1 for p in pts['points'] if isinstance(p, dict) and p.pop(k, None)) for k in ('replay', 'react')}
+    with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+    os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
+    return {'left_out': out, 'why': 'clean_half: clean4k.mp4 has too few pictures a second for slow parts'}
+
+
 def plan_used(req, M):
     """What became of "plan": "points": {"asked", "used", "why" (always, when it is not the point finder's)}, or None when nobody asked. It reads the
     volume, not the memory of this run: the clips of film-plan.json, and plan-points.json, without which fast_points.py goes by the sound."""
@@ -1123,7 +1138,7 @@ def run_make(req):
         gone = lambda f: sum(min(y, f) - x for x, y in drop if x < f)        # frames cut before frame f
         cutsec = [0.0] + [(jn - gone(jn)) / fps for jn in joins] + [j['seconds']]
         json.dump({'stretches': [[round(cutsec[i], 3), round(cutsec[i + 1], 3)] for i in range(len(cutsec) - 1)], 'joins_raw': joins, 'flashes_raw': drop, 'fps': fps,
-                   'scale': 2 if info['h'] >= 2000 or info['w'] >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
+                   'scale': 2 if min(info['w'], info['h']) >= 2000 or max(info['w'], info['h']) >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
         vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
     # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place
@@ -1209,6 +1224,8 @@ def run_make(req):
                            'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
                            'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]}
         print('serves', clock['serves'], flush=True)
+    slow = no_slow_parts(M)
+    if slow: clock['no_replays'] = slow; print('no replays:', slow, flush=True)
     if not CH['numbers']:       # the card of numbers (reel_points.py "card"): strip when the player turned numbers off
         pts = json.load(open(f'{M}/points.json')); pts.pop('card', None)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)

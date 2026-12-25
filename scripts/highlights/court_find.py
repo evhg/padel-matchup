@@ -1307,12 +1307,19 @@ def _ffwrap():
     return shlex.split(os.environ.get('COURT_FF_WRAP', ''))
 
 
+def kept_frame(folder, t):
+    """Where the whole decoded frame at film time t is kept, in a folder that belongs to one film (film_report.py writes it for the steady check, Film4K.grab
+    crops it for the drift samples: the same times, so the film is read once). The name is the time as ffmpeg gets it."""
+    return os.path.join(folder, f'{max(0.0, t):.3f}.mkv')
+
+
 class Film4K:
     """A film read at its own size, as crops: ffmpeg crops (and tone-maps an HDR film) and writes small PNGs; no
-    whole frame of the film comes into Python. t is the film time in seconds (pts, as ffmpeg seeks)."""
+    whole frame of the film comes into Python. t is the film time in seconds (pts, as ffmpeg seeks).
+    kept: a folder with frames of this film that were read before (kept_frame); a time that is not there is read from the film."""
 
-    def __init__(self, path, work):
-        self.path, self.work = path, work
+    def __init__(self, path, work, kept=None):
+        self.path, self.work, self.kept = path, work, kept; self.reads = 0      # reads: how often grab() read the film itself
         r = subprocess.run([_ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                             'format=duration:stream=width,height,color_transfer', '-of', 'json', path], capture_output=True, text=True)
         info = json.loads(r.stdout or '{}'); st = (info.get('streams') or [{}])[0]
@@ -1331,14 +1338,17 @@ class Film4K:
         g = [f'[0:v]split={n}' + ''.join(f'[s{i}]' for i in range(n))]
         for i, (x, y, w, h) in enumerate(boxes):
             g.append(f'[s{i}]crop={w}:{h}:{x}:{y}{self.tone()}[o{i}]')
-        cmd = _ffwrap() + [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '4', '-ss', f'{max(0.0, t):.3f}',
-                           '-i', self.path, '-filter_complex', ';'.join(g)]
-        for i, f in enumerate(files): cmd += ['-map', f'[o{i}]', '-frames:v', '1', f]
-        r = subprocess.run(cmd, capture_output=True)
-        if r.returncode or not all(os.path.isfile(f) for f in files):
+        film = _ffwrap() + [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path]
+        k = kept_frame(self.kept, t) if self.kept else None; ways = [film]
+        if k and os.path.isfile(k): ways.insert(0, [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '4', '-i', k])      # one frame, not the film: no lock
+        for way in ways:
+            self.reads += way is film; cmd = way + ['-filter_complex', ';'.join(g)]
+            for i, f in enumerate(files): cmd += ['-map', f'[o{i}]', '-frames:v', '1', f]
+            r = subprocess.run(cmd, capture_output=True); done = r.returncode == 0 and all(os.path.isfile(f) for f in files)
+            if done: break
             for f in files:
                 if os.path.isfile(f): os.remove(f)
-            return None
+        if not done: return None
         if keep: return files
         out = [cv2.imread(f) for f in files]
         for f in files: os.remove(f)
@@ -1572,6 +1582,37 @@ def edge_cands(p, o, lo, hi, sign, min_step, rel=0.3, sig=0.8):
     return out
 
 
+def _may_win(s, O, hyps, tol, span, eps=1e-4):
+    """The tracks of pick_track that can be the best one, in their order. It scores all of them at once, a little less
+    exactly than pick_track, and leaves out only a track that loses by more than `eps`: pick_track then tries the few that
+    are left, and its answer is the same as with all of them. (One by one, this was most of the time of the drift track.)"""
+    n = len(s); K = max(len(o) for o in O); Op = np.full((n, K), np.inf)
+    for i, o in enumerate(O): Op[i, :len(o)] = o
+    H = len(hyps); M = np.zeros((H, n)); far = np.ones(H, bool); sure = np.ones(H, bool); d = np.abs(np.diff(s)).max() if n > 1 else 0.0
+    for m in (1, 2, 3):
+        at = [k for k, h in enumerate(hyps) if len(h) == m]
+        if not at: continue
+        at = np.array(at); I = np.array([[i for i, _ in hyps[k]] for k in at]); x = s[I]; y = Op[I, np.array([[a for _, a in hyps[k]] for k in at])]
+        if m == 1: M[at] = y; continue
+        far[at] = np.ptp(x, 1) >= 0.1 * span                        # the same test as in pick_track, on the same numbers
+        gap = np.min([np.abs(x[:, a] - x[:, b]) for a in range(m) for b in range(a)], 0); sure[at] = gap > 1e-3 * (np.abs(s).max() + 1)
+        with np.errstate(all='ignore'):
+            for a in range(m):
+                w = np.ones((len(at), n))
+                for b in range(m):
+                    if b != a: w = w * (s[None] - x[:, b:b + 1]) / (x[:, a:a + 1] - x[:, b:b + 1])
+                M[at] += w * y[:, a:a + 1]
+    with np.errstate(all='ignore'):
+        long = np.array([len(h) > 1 for h in hyps]); over = np.zeros(H)
+        if n > 1: over = np.maximum(np.abs(np.diff(M, axis=1)).max(1) - 0.05 * d - 1e-9, np.ptp(M, 1) - 4 * tol - 0.02 * span)
+        over = np.where(long, over, -np.inf); r = np.abs(Op[None] - M[:, :, None]).min(2)
+        lo, hi = (r <= tol - eps).sum(1), (r <= tol + eps).sum(1); mean = np.where(r <= tol, np.abs(M), 0).sum(1) / np.maximum(hi, 1)
+    good = far & sure & (over < -eps); top = lo[good].max() if good.any() else 0
+    first = mean[good & (lo == hi) & (lo == top)].min(initial=np.inf)
+    out = far & (~sure | ((over <= eps) & (hi >= top) & ~((lo == hi) & (hi == top) & (mean > first + eps))))
+    return [h for h, k in zip(hyps, out) if k]
+
+
 def pick_track(s, cands, tol, n_hyp=400, seed=0):
     """Of the candidates of each sample (offsets across the predicted line, at places s along it), the ones that
     form one smooth track: the line (offset against s) through two candidates that most samples have a candidate
@@ -1591,7 +1632,7 @@ def pick_track(s, cands, tol, n_hyp=400, seed=0):
         if len(have) < m: continue
         pick = rng.choice(have, m, replace=False); hyps.append(tuple((int(i), int(rng.integers(len(O[i])))) for i in pick))
     span = max(np.ptp(s), 1.0)
-    for h in hyps:
+    for h in _may_win(s, O, hyps, tol, span):
         x = np.array([s[i] for i, _ in h]); y = np.array([O[i][a] for i, a in h])
         if len(h) == 1: model = np.full(n, y[0])
         else:
@@ -3240,17 +3281,17 @@ def _cam_doc(cam):
     return c
 
 
-def find_court_exact(path, frames=None, work=None, log=None, boot=EX_BOOT, step=EX_STEP):
+def find_court_exact(path, frames=None, work=None, log=None, boot=EX_BOOT, step=EX_STEP, kept=None):
     """The court of a film at its own resolution (see the top of this part). frames: the coarse finder's frames
     (1920 px, film order); without them they are read from the film. -> the report of find_court(), with 'exact'
     (what was measured and why it is sure or not), and, when sure, the court of the exact camera with 'camera_4k',
-    'uncertainty', 'drift' and 'usable_s' in it. When the exact camera is not sure the report is "not sure"
+    'uncertainty', 'drift' and 'usable_s' in it. kept: a folder with whole frames of this film (kept_frame). When the exact camera is not sure the report is "not sure"
     (reason exact_failed) and has no court."""
     log = log or (lambda *a: None)
     own = work is None; work = work or tempfile.mkdtemp(prefix='court_exact_')
     os.makedirs(work, exist_ok=True)
     try:
-        return _find_court_exact(path, frames, work, log, boot, step)
+        return _find_court_exact(path, frames, work, log, boot, step, kept)
     finally:
         if own: shutil.rmtree(work, ignore_errors=True)
         else: shutil.rmtree(os.path.join(work, 'median'), ignore_errors=True)
@@ -3292,7 +3333,7 @@ def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, l
     return r
 
 
-def _find_court_exact(path, frames, work, log, boot, step):
+def _find_court_exact(path, frames, work, log, boot, step, kept=None):
     if frames is None:
         frames, why = video_frames(path)
         if why: return dict(status='not_sure', reason='too_few_frames', detail=why, confidence=0.0, _whole=dict(camera=None))
@@ -3300,7 +3341,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     whole = rep.get('_whole') or {}
     if rep['status'] != 'ok' or whole.get('camera') is None:
         rep['exact'] = dict(status='not_run', why='the coarse court is not sure'); return rep
-    film = Film4K(path, work); size = film.size
+    film = Film4K(path, work, kept); size = film.size
     cam_c = rough_court(whole, size)
     small0 = background([_load(f) for f in frames[:: max(1, len(frames) // 15)]])
     high, floor = drift_boxes(cam_c, small0), floor_boxes(cam_c)
@@ -3313,6 +3354,7 @@ def _find_court_exact(path, frames, work, log, boot, step):
     if sum(c is not None for c in crops) < 5: ex['why'] = ['the film gives too few frames at its own size']; return _not_sure(rep)
     tl = timeline(times, crops, cam_c, high, step, film.dur)
     ex.update({k: tl[k] for k in ('usable_s', 'stretch_s', 'stretch_p2p_px', 'not_a_turn_s') if k in tl})
+    log(f'exact: {film.reads} of the {len(times)} drift samples were read from the film, the others were kept')
     if tl.get('why'): ex['why'] = [tl['why']]; return _not_sure(rep)
     # 2-5. the median of the stretch, features, fit, bootstrap, judge. A stretch whose picture does not give a sure camera
     #      (low sun on the lines, a wall in shadow) says nothing about the others: the next steadiest is tried

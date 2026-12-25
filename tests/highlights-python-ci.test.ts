@@ -52,6 +52,11 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_ball_3d.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
 
+  // With numpy and an ffmpeg that has zscale it makes real cuts of a small drawn film (about 45 s, more on a busy machine); without them it runs its first part.
+  it("passes the checks of the cut of the clips (scripts/highlights/test_film_clips.py)", { timeout: 300_000 }, () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_film_clips.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
     const out = execFileSync(
       "python3",
