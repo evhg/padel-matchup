@@ -341,7 +341,7 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 | Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
 | Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
 | Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
-| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. `"not_judged"` lists, for each layout, the names that could not be judged. `"play"` has the numbers behind `qa_play`, also when it passes: the hits that are heard and not judged (`heard_not_judged`) and the longest stretch where nothing is known (`longest_unknown`: clip, length, time). Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
 
 `look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
 cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it does not use a `match/look.json` at all (`LOOK=0`). `<work>/look.json` is the
@@ -961,12 +961,15 @@ What the planner does now, when `TALL_FOLLOW=1`:
 1. **It writes down what the files say about the play** (`known_play`; the check of the finished reel reads the same facts):
    - the near hits (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player, and each hit in
      the sound for which one near wrist is clearly the fastest. A wrist alone, less than 1.2 s after a surer hit and with no ball
-     on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready;
-   - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.2 body heights a
-     second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball;
+     on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready. Nor is a wrist under
+     1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
+   - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
+     second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball. The speed is the whole way from point
+     to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere;
    - **the way of the ball where nobody sees it** (`ball_road`). The ball is seen in 14 to 43% of a point, and least near the
      camera and at the sides. But a flight that leaves the far side and comes down past the far players' feet must be played by a
-     near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera;
+     near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera. A flight
+     that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
    - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
    ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
@@ -1035,19 +1038,19 @@ video chip and in software (their tracks differ a little):
 
 | | film 1 before | now | film 2 before | now | film 1, chip, before | now | film 1, software, before | now |
 |---|---|---|---|---|---|---|---|---|
-| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.5% | 97.6% | 99.6% | 98.2% | 99.7% |
-| ... where its way is worked out | 86.7% | 98.3% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 98.9% |
-| hits with the middle of the hitter in the window from 0.3 s before to 0.3 s after | 87 of 92 | 91 of 92 | 75 of 82 | 82 of 82 | 70 of 80 | 79 of 80 | 70 of 79 | 78 of 79 |
+| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.5% | 97.2% | 99.6% | 97.7% | 99.5% |
+| ... where its way is worked out | 86.5% | 98.3% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 98.9% |
+| hits with the middle of the hitter in the window from 0.3 s before to 0.3 s after | 85 of 90 | 89 of 90 | 73 of 80 | 80 of 80 | 70 of 80 | 79 of 80 | 70 of 80 | 79 of 80 |
 | clips that fail the check below | 5 of 8 | 0 | 4 of 7 | 0 | 5 of 7 | 0 | 4 of 7 | 0 |
-| mean speed, columns a second | 101 | 104 | 109 | 98 | 105 | 102 | 113 | 104 |
-| turns in 10 s | 1.35 | 1.30 | 1.61 | 1.18 | 1.62 | 1.37 | 1.87 | 1.52 |
+| mean speed, columns a second | 101 | 102 | 109 | 98 | 105 | 110 | 113 | 110 |
+| turns in 10 s | 1.35 | 1.30 | 1.61 | 1.18 | 1.62 | 1.47 | 1.87 | 1.62 |
 | clips with 3 turns or more in 3 s | 1 | 1 | 0 | 1 | 0 | 0 | 2 | 0 |
 | mean width of the window | 1042 | 1073 | 1059 | 1079 | 1068 | 1092 | 1076 | 1103 |
 
 The largest speed (420) and change of speed (1200) are the same: they are hard limits. The price of a turn (`C_TURN`) went from 40 to 120, because
 the window that follows the ball more closely also swung more for the last few columns; at 120 it turns less than before and is 2% wider. "Seen" and "worked out" use the new facts for
-both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed), 10 of 87 plans fail the check;
-with the plans of the older code 18 of 29 did.
+both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed) and 3% of the flights are left out, 7 of 87 plans fail the check
+(3 of 87 with all flights); with the plans of the older code 18 of 29 did.
 
 What the window still cannot do:
 

@@ -1768,7 +1768,7 @@ check(abs(tf._heading(xs26, 1.1, 5.0)[0] + 200.0) < 1e-6 and tf._heading(xs26, 1
 r26 = tf.known_play(None, [m for m in only_r for _ in (0, 1)], [to_far, to_left, rider], heard={}, far=(7,), t0=10.0, bt0=10.0, fps=60.0, bfps=30.0, last=350, serve=30)
 check([(h['f'], h['pid']) for h in r26['hits']] == [(40, 1), (154, None)], r26['hits'])
 check((tf.RIDE_BODY, tf.RIDE_SPEED, tf.SWING_LOW, tf.SWING_ALONE, tf.FAR_SWING, tf.NEAR_APART_S, tf.CROSS_S, tf.CROSS_LEAST_S, tf.CROSS_MOST_S, tf.ROAD_GAP_S, tf.SERVE_LATE_S, tf.AWAY_S, tf.EDGE_ROOM, tf.W_ROAD, tf.W_UNSEEN)
-      == (0.95, 2.2, 0.027, 4.0, 1.5, 1.2, 1.1, 0.6, 2.0, 2.5, 0.9, 3.0, 160.0, 1.0, 10.0), 'the numbers of the way of the ball: measured on the same 15 clips')
+      == (0.95, 2.1, 0.027, 4.0, 1.5, 1.2, 1.1, 0.6, 2.0, 2.5, 0.9, 3.0, 160.0, 1.0, 10.0), 'the numbers of the way of the ball: measured on the same 15 clips')
 
 # the plan uses the worked-out way, the ball's place is given once, and the window waits for a player outside long before the hit
 road26 = np.full(180, np.nan); road26[80:110] = 1820.0
@@ -1803,5 +1803,91 @@ check([(r[0], r[-1]) if r else None for r in runs26] == [(58, 94), (58, 59), (58
 # ... but a hit of another player that is still far off (over 1.5 s) leaves the runner time to play the ball first: film 1, clip 1, +8.4 s
 off26 = lambda f: sorted(wishes_of(tf.play_window, None, rn, [hit(f, 1, RIGHT)], far=(7,))[0].get(round(tf.W_RUN, 6), {}))
 check(off26(110) == list(range(58, 65)) and off26(103) == [] and tf.RUN_BEFORE_S == 1.5, (off26(110), off26(103)))
+
+# 27. What the review of the ball after the serve found: real balls that were taken for a pattern, hits that a glimpse of the ball
+#     made or took away, a far hit that was given to a near player who only runs, and numbers of one camera.
+P7 = [900.0, 200.0, 940.0, 300.0]
+rides27 = lambda pts, frames, **k: bool(tf.split_riders([{'pts': pts, 'body': 1.0}], frames, far=(7,), **k)[1])
+# a volley comes and goes back: the way counts, not the two ends
+volley27 = [[20 + k, 410.0 + 38.0 * k, 600.0] for k in range(7)] + [[27 + k, 638.0 - 36.0 * (k + 1), 600.0] for k in range(6)]
+check(not rides27(volley27, [{1: [400.0, 400.0, 650.0, 900.0], 7: P7}] * 100), 'out and back on one body is a ball')
+# a player who runs elsewhere at the speed of the ball says nothing about it (seen on a real clip: the ball that came to the hitter was dropped)
+over27 = [{0: [100.0 + 40.0 * q, 400.0, 300.0 + 40.0 * q, 900.0], 1: [1200.0, 400.0, 1750.0, 900.0], 7: P7} for q in range(40)]
+check(not rides27([[10 + k, 1220.0 + 40.0 * k, 600.0] for k in range(12)], over27), 'only a player whose box the points lie on')
+beside27 = [{0: [200.0 + 20.0 * q, 400.0, 450.0 + 20.0 * q, 900.0], 7: P7} for q in range(60)]
+check(not rides27([[10 + k, 220.0 + 50.0 * k, 600.0] for k in range(8)], beside27), 'a ball that overtakes a runner')
+# the box of a player who walks out of the picture stays at its side: it says nothing, the own speed of the pattern does
+out27 = [{3: [1812.0, 646.0, 1920.0, 971.0], 7: P7} | ({1: [600.0, 300.0, 850.0, 900.0]} if q < 5 or q > 30 else {}) for q in range(60)]
+check(rides27([[10 + k, 1750.0 + 22.0 * k, 830.0 + 20.0 * k] for k in range(6)], out27), 'a racket at the side')
+check(rides27([[10 + k, 1800.0 + 15.0 * k, 700.0 + 25.0 * k] for k in range(7)], out27), 'also when all of it lies on that box')
+check(not rides27([[10 + k, 1750.0 + 22.0 * k, 830.0 + 40.0 * k] for k in range(6)], out27), 'but a fast one is a ball')
+# ... and it is measured in heights of a player who is seen whole, however many small boxes there are
+small27 = [{1: [600.0, 300.0, 850.0, 900.0]} if q % 4 == 0 else {2: [1300.0, 500.0, 1400.0, 700.0]} for q in range(60)]
+check(rides27([[10 + k, 200.0 + 30.0 * k, 600.0] for k in range(8)], small27), 'the median of all boxes is no player')
+
+# a glimpse of the ball (0.13 s), a ball that comes back from the side glass, one that dies at the net: no hit is made from them
+court27 = [{0: [300.0, 500.0, 500.0, 1000.0], 1: [1400.0, 500.0, 1600.0, 1000.0], 7: P7}] * 180
+line27 = lambda n_p, x, dx, y, dy: {'pts': [[30 + k, x + dx * k, y + dy * k] for k in range(n_p)], 'body': 0.0}
+glimpse27 = line27(5, 900.0, -10.0, 280.0, 15.0)
+for fl27, why27 in ((glimpse27, 'a glimpse'), (line27(10, 900.0, -30.0, 260.0, 12.0), 'the side glass'), (line27(7, 900.0, 0.0, 270.0, 15.0), 'the net')):
+    check(tf.ball_road([fl27], court27, [], far=(7,))[1] == [], why27)
+heard27 = [{'f': 60, 'pid': 1, 'lo': 1400.0, 'hi': 1600.0, 'ball': None, 'w': 15.0}]
+check(tf.ball_road([glimpse27], court27, heard27, far=(7,))[1] == heard27, 'a hit that is heard is stronger than a glimpse')
+long27 = tf.ball_road([line27(12, 900.0, -10.0, 280.0, 15.0)], court27, heard27, far=(7,))[1]
+check([(h['pid'], h.get('road')) for h in long27] == [(0, True)] or [(h['pid'], h.get('road')) for h in long27] == [(None, True)], ('0.37 s of the same way is enough', long27))
+check(0.30 < tf.ROAD_SEEN_S < 0.366, 'between the side glass and the shortest real one')
+
+# a near player who only runs moves the wrist a little: the far wrist that is faster has the hit
+far27 = lambda near, far_v: [h['pid'] for h in tf.near_hits([], two, far=(7,), heard={75: {0: near * S, 1: 0.3 * S, 7: far_v * S}})]
+check(far27(1.02, 1.36) == [] and far27(1.22, 1.58) == [] and far27(1.13, 4.9) == [] and far27(1.11, 1.29) == [], 'the five far hits of the real clips')
+check(far27(1.49, 1.04) == [0] and far27(1.33, 1.2) == [0] and far27(1.09, 0.51) == [0] and far27(1.1, 1.15) == [0], 'the near hits that people saw')
+check(far27(1.8, 2.42) == [0], 'a clear swing of a near player stays, whatever the far side does')
+
+# the three parts of the worked-out way that no test asked for
+feet27 = [{1: list(RIGHT), 7: list(FAR7)}] * 180
+road27, hits27 = tf.ball_road([to_left], feet27, [], far=(7,), last=175)
+check(abs(road27[56] - 640.0) < 1e-6 and abs(road27[57] - 640.0) < 60.0 and [h['f'] for h in hits27] == [77], ('it starts where the ball was seen last', road27[55:59]))
+one27, two27 = flight(40, 900, 300, 48, 800, 378), flight(53, 770, 440, 60, 700, 520)
+road27, hits27 = tf.ball_road([one27, two27], feet27, [], far=(7,), last=175)
+check([(h['f'], h['pid']) for h in hits27] == [(73, None)] and np.isfinite(road27[61:74]).all() and np.isnan(road27[41:60]).all(), ('two sightings of one ball: the time runs from the first', hits27))
+hit27 = {'f': 60, 'pid': 1, 'lo': 1500.0, 'hi': 1700.0, 'ball': 1600.0, 'w': tf.W_HIT}
+road27, _ = tf.ball_road([flight(90, 900, 300, 100, 880, 280)], feet27, [hit27], far=(7,), last=175)
+want27 = tf._on_the_way(0.5, 900.0, 1600.0, 500.0 / 130.0)
+check(abs(road27[75] - want27) < 1e-6 and abs(want27 - 1250.0) > 150.0, ('back to the far side most columns go by near the camera', road27[75], want27))
+
+# a hit that is dropped takes no later hit with it, and the place of the far feet is worked out once
+drop27 = [(h['f'], h['pid']) for h in tf.near_hits([first26], two, far=(7,), heard={88: {1: 1.4 * S}, 110: {0: 1.2 * S}})]
+check(drop27 == [(60, 0), (110, 0)], drop27)
+count27, median27 = [], np.median
+try:
+    np.median = lambda *a, **k: (count27.append(1), median27(*a, **k))[1]
+    for fls27 in ([first26], [flight(60 + k, 250, 700, 70 + k, 700, 420) for k in range(6)]):
+        count27.append('|'); tf.near_hits(fls27, two, far=(7,))
+finally:
+    np.median = median27
+calls27 = ''.join(map(str, count27)).split('|')[1:]
+check(calls27[0] == calls27[1], ('not once more for each point of the ball', [len(c) for c in calls27]))
+
+# no number of one camera: in a picture twice as wide everything is twice as wide, and a track with twice the pictures says the same
+wide27 = types.ModuleType('tallfollow_wide'); wide27.__file__ = tf.__file__
+exec(compile(open(tf.__file__, encoding='utf-8').read().replace('W, VIEW = 1920, 1440', 'W, VIEW = 3840, 2880', 1), 'tallfollow_wide', 'exec'), wide27.__dict__)
+check(wide27.W == 3840 and all(getattr(wide27, k) == 2.0 * getattr(tf, k) for k in ('EDGE_ROOM', 'RIDE_NEAR', 'ROAD_NEXT', 'SIDE_CUT')), 'shares of the width')
+check(tf.EDGE_ROOM == 160.0 and tf.RIDE_NEAR == 30.0 and tf.SIDE_CUT == 20.0 and tf.ROAD_NEXT == 250.0, 'the same columns as before in a picture 1920 wide')
+big27 = lambda fl: {**fl, 'pts': [[f, 2.0 * x, 2.0 * y] for f, x, y in fl['pts']]}
+ball27 = np.full(180, np.nan); ball27[100:110] = 1890.0; ball27[120:130] = 1905.0; ball27[86:101] = [p[1] for p in rider['pts']]
+k27 = tf.known_play(ball27, only_r, [to_far, one27, two27, rider], heard={}, far=(7,), last=175, serve=15)
+w27 = wide27.known_play(2.0 * ball27, [{k: [2.0 * v for v in b] for k, b in m.items()} for m in only_r], [big27(q) for q in (to_far, one27, two27, rider)], heard={}, far=(7,), last=175, serve=15)
+check([(h['f'], h['pid'], 2.0 * h['lo'], 2.0 * h['hi']) for h in k27['hits']] == [(h['f'], h['pid'], h['lo'], h['hi']) for h in w27['hits']] and any(h['pid'] is None for h in k27['hits']), (k27['hits'], w27['hits']))
+check(all(np.allclose(2.0 * np.nan_to_num(k27[q], nan=-1.0), np.nan_to_num(w27[q], nan=-2.0)) for q in ('ball', 'road')) and np.isfinite(k27['ball'][102:109]).all() and np.isnan(k27['ball'][121:129]).all(), 'the ball too')
+
+
+def swing27(rate, spd=900.0):
+    """A track of `rate` pictures a second: a player 500 high whose wrist goes 900 columns a second."""
+    f = list(range(int(2 * rate)))
+    return {'fps': rate, 't0': 0.0, 'players': {'1': {'f': f, 'box': [[100.0, 400.0, 300.0, 900.0]] * len(f), 'kp': [[[200.0 + spd * q / rate, 600.0, 0.9]] * 17 for q in f]}}}
+
+
+w30, w60, w25 = (tf.wrist_speeds_at_hits(swing27(r), [30], 0.0)[30][1] for r in (tf.REF_FPS, 2.0 * tf.REF_FPS, 25.0))
+check(w30 == round(900.0 / tf.REF_FPS / 500.0, 3) and w60 == w30 and w25 == w30, ('one swing, one number, at each rate of the track', w30, w60, w25))
 
 print('ok', CHECKS, 'checks')

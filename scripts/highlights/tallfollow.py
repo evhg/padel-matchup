@@ -1234,7 +1234,8 @@ def track_frames_with_unlabelled(tr, off, nf, track_at_fn=None):
 
 
 def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
-    """Compute per-player pose wrist speed around each clip-relative hit frame (named + unlabelled tracklets). Pure."""
+    """Compute per-player pose wrist speed around each clip-relative hit frame (named + unlabelled tracklets), in body heights
+    per frame of `REF_FPS`: a track of another rate (its own `fps`) gives the same numbers for the same swing. Pure."""
     out = {}
     if not tr or not hits_frames:
         return out
@@ -1270,7 +1271,7 @@ def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
                     dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
                     sust = float(np.max(np.minimum(dw[:-1], dw[1:]))) if len(dw) >= 2 else float(dw[0])
                     ws_p = max(ws_p, sust / max(hgt_p, 1.0))
-            per_p[pid_i] = round(ws_p, 3)
+            per_p[pid_i] = round(ws_p * tr_fps / REF_FPS, 3)       # for 1/30 s, whatever the rate of the track is
         if per_p:
             out[hf] = per_p
     return out
@@ -3290,9 +3291,10 @@ PLAY_ZOOM = 110.0         # the width: columns a second, at most (920 -> 1200 ta
 PLAY_ZOOM_ACC = 220.0     # ... and columns a second per second
 HIT_REACH = 1.3           # a flight starts, ends or turns NEXT TO a player: within 1.3 body widths of the middle
 HIT_SAME_S = 0.35         # two signs of a hit by one player inside this time are one hit
-SWING, SWING_LEAD = 0.045, 1.2      # a hit that is heard: the fastest near wrist (body heights a frame), and its lead over the other's
+SWING, SWING_LEAD = 0.045, 1.2      # a hit that is heard: the fastest near wrist (body heights in 1 / REF_FPS s: 1.35 a second), and its lead over the other's
 SWING_LOW, SWING_ALONE = 0.027, 4.0     # a slower wrist counts too when it is so many times faster than every other wrist in the picture
 FAR_SWING = 1.5           # a far wrist is measured on few pixels: so many times `SWING` before it says that the far side hit
+SWING_CLEAR, FAR_TAKES = 1.5, 1.2       # a near wrist under so many times `SWING` is hardly a swing: a far wrist that is faster, and over so many times `SWING`, takes the hit
 SWING_BALL = 280.0        # ... and no ball seen further than this from that player's box at that moment
 RUN_BEFORE_S = 1.5        # a player who ran to a side still has to reach the ball (0.3 s), and the next near hit is NEAR_APART_S later: a hit of another player that comes sooner takes the window
 AHEAD_S = 2.0             # so long before a hit the window waits for its hitter; earlier, another hit may be missing
@@ -3309,14 +3311,19 @@ REF_FPS = 30000.0 / 1001.0     # the costs and weights above are for one frame a
 PLAN_RATE, PLAN_KNOTS = 30.0, 3000      # the plan has about 30 places a second, and never more places than this: a long clip gets fewer a second
 PLAN_RATE_LOW = 9.0            # fewer places a second than this are too few for a hit (0.3 s before to 0.3 s after): then there is no plan
 # What a flight tells when its points lie on a player, and what is worked out between two sightings of the ball (`ball_road`)
-RIDE_BODY, RIDE_SPEED = 0.95, 2.2       # a rider: this share of a flight on a body, and slower than so many body heights a second against that player
+RIDE_BODY, RIDE_SPEED = 0.95, 2.1       # a rider: this share of a flight on a body, and slower than so many body heights a second against that player (36 clips: patterns up to 2.00, balls from 2.21)
+RIDE_PAD, RIDE_POINTS = 0.15, 4         # ... whose box, with so much of its width and height round it, has at least so many of the points
+RIDE_NEAR = W / 64.0      # the ball's place is a rider's when it is so near to it (columns)
 NEAR_APART_S = 1.2        # the ball goes to the far side and back between two near hits: a hit that only a wrist shows, so near to a surer one, is none
 CROSS_S = 1.1             # from a far hit to the next near hit, when nothing in the sound says when
 CROSS_LEAST_S, CROSS_MOST_S = 0.6, 2.0  # ... and the shortest and the longest that is believed
 ROAD_GAP_S = 2.5          # the longest gap between two sightings over which the way of the ball is worked out
+ROAD_SEEN_S = 1.0 / 3.0   # a flight that is seen for less than this says too little about where it goes: it makes no hit, and takes none away (real ones: 0.37 s and more)
+ROAD_NEXT = W * 25.0 / 192.0             # the next sighting is the same ball when it starts so near to the end of the one before (columns)
 SERVE_LATE_S = 0.9        # so much too late the job's time of the serve can be (3 of 15 clips)
 AWAY_S = 3.0              # a player who is out of the picture for longer can be anywhere
-EDGE_ROOM = 160.0         # a hitter who is not seen (outside the picture): so many columns round the place where the ball is hit
+EDGE_ROOM = W / 12.0      # a hitter who is not seen (outside the picture): so many columns round the place where the ball is hit
+SIDE_CUT = W / 96.0       # a ball that is seen so near to a side of the picture is no sure place (columns)
 W_ROAD, W_UNSEEN = 1.0, 10.0            # the ball where its place is worked out; the hit of a player who is not seen
 PLAN_SECONDS = 8.0             # the time for the whole plan of one clip; when it is over there is no plan
 TURN_S, TURN_APART_S, TURN_SPEED = 0.1, 0.2, 120.0      # a turn: the ways over this time before and after, turns so far apart, the ball this fast (columns a second)
@@ -3413,8 +3420,8 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
     flights that are not on a body (`filter_body_flights`): a "flight" on a shirt or a racket is no hit.
     From the sound: `heard` = `{frame: {player: wrist speed}}` of `wrist_speeds_at_hits`. A hit that is heard belongs to
     the near player with the fastest wrist, when that wrist swings (`SWING`; or `SWING_LOW` when every other wrist in the
-    picture is `SWING_ALONE` times slower) with a clear lead (`SWING_LEAD`) and the
-    ball (`ball`: its x for each frame, or nan) is not seen elsewhere (`SWING_BALL`). Else it is a far hit, or unknown.
+    picture is `SWING_ALONE` times slower) with a clear lead (`SWING_LEAD`), no far wrist takes it (`FAR_TAKES`: a near player who
+    only runs moves the wrist a little too) and the ball (`ball`: its x for each frame, or nan) is not seen elsewhere (`SWING_BALL`). Else it is a far hit, or unknown.
     `lo`, `hi`: the sides of the player's box inside the picture. `ball`: the ball's x, or None. `w`: the weight of the
     hit in the plan: `W_HIT` when the ball shows it; from `W_SWING` up when only a wrist does, the faster the more. Pure."""
     track_frames, flights, heard = _clean_boxes(track_frames), _clean_flights(flights), _clean_heard(heard)
@@ -3455,6 +3462,8 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
         # a player who comes in at the side of the picture is measured late and slow: then nobody else moves at all
         if near[0][0] < SWING and any(near[0][0] < SWING_ALONE * float(v) for k, v in speeds.items() if int(k) != near[0][1]):
             continue
+        if near[0][0] < SWING_CLEAR * SWING and any(float(v) >= max(near[0][0], FAR_TAKES * SWING) for k, v in speeds.items() if int(k) in far):
+            continue
         lo, hi = side(track_frames[q][near[0][1]])
         seen = [] if ball is None else [float(v) for v in ball[max(0, q - near_s):q + near_s + 1] if not np.isnan(v)]
         if seen and max(lo - float(np.median(seen)), float(np.median(seen)) - hi) > SWING_BALL:
@@ -3471,17 +3480,23 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
     # A wrist alone, soon after a surer hit, and the ball was not seen on the far side between the two: it did not go there and
     # come back. It is a hand that shades the eyes, or a partner who gets ready.
     low = [float(b[3]) for boxes in track_frames for k, b in boxes.items() if k in far]
-    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if low and p[2] <= np.median(low))
+    feet = float(np.median(low)) if low else -math.inf
+    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if p[2] <= feet)
 
-    def no_hit(h):
-        for g in out if h['ball'] is None else ():
+    def no_hit(h, surer):
+        for g in surer if h['ball'] is None else ():
             (a, _), (b, _) = sorted(((g['f'], 0), (h['f'], 1)))
             # before a surer hit: only a wrist that is hardly a swing, of the other player
             goes = g['f'] < h['f'] or (g['pid'] != h['pid'] and h['w'] < 1.1 * W_SWING)
             if goes and 0 < b - a < NEAR_APART_S * float(fps) and g['w'] > h['w'] and not any(a + near_s < q < b for q in away):
                 return True
         return False
-    return [h for h in out if not no_hit(h)]
+    # the surest first: a hit that is dropped takes no other hit with it
+    keep = []
+    for h in sorted(out, key=lambda h: (-h['w'], h['f'])):
+        if not no_hit(h, keep):
+            keep.append(h)
+    return sorted(keep, key=lambda h: (h['f'], h['pid']))
 
 
 def unseen_hits(heard, track_frames, hits, ball, far=(), fps=30.0, last=None):
@@ -3520,15 +3535,25 @@ def unseen_hits(heard, track_frames, hits, ball, far=(), fps=30.0, last=None):
     return out
 
 
+def _whole(tall):
+    """The height of a near player who is seen whole, from the heights of all near boxes: many of the others are cut by the side
+    of the picture, or belong to somebody who stands at the net. 0 without a box. Pure."""
+    return float(np.percentile(tall, 90)) if tall else 0.0
+
+
 def split_riders(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0):
     """`(free, riders)`: a rider is a "flight" that goes along with a player: a pattern on a racket, a collar, a wrist.
 
     Its points lie on a body (`RIDE_BODY` of them), and against the box of that player it is slower than `RIDE_SPEED` body
-    heights a second. A ball that passes in front of a player lies on the body too, but it is faster. Where no box is there
-    to compare with, its own speed counts, in heights of a usual near player. A rider proves no hit and no place of the ball. Pure."""
+    heights a second. A ball that passes in front of a player lies on the body too, but it is faster. The speed is the whole way
+    from point to point, not from the first to the last: a volley comes and goes back. Only a player whose box has points of the flight in it
+    (`RIDE_POINTS`, `RIDE_PAD`) counts: somebody who runs elsewhere says nothing. Nor does a box that the side of the picture cuts:
+    it does not go along with its player. Where no box is there to compare with, its own speed counts, in heights of a near player
+    who is seen whole. A rider proves no hit and no place of the ball. Pure."""
     boxes = _clean_boxes(track_frames)
     far = {int(k) for k in far or ()}
     tall = [b[3] - b[1] for m in boxes for k, b in m.items() if k not in far]
+    high = _whole(tall)
     free, ride = [], []
     for fl in flights or []:
         pts = [p for p in fl.get('pts') or []]
@@ -3539,17 +3564,22 @@ def split_riders(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=
         at = [int(round((float(bt0) + float(p[0]) / float(bfps) - float(t0)) * float(fps))) for p in pts]
         there = [boxes[q] if 0 <= q < len(boxes) else {} for q in at]
 
-        def speed(ks, off, high):
-            (x0, y0), (x1, y1) = ((float(pts[k][1]) - off(k)[0], float(pts[k][2]) - off(k)[1]) for k in (ks[0], ks[-1]))
-            return math.hypot(x1 - x0, y1 - y0) / max((float(pts[ks[-1]][0]) - float(pts[ks[0]][0])) / float(bfps), 1e-6) / high
+        def speed(ks, off, size):
+            xy = [(float(pts[k][1]) - off(k)[0], float(pts[k][2]) - off(k)[1]) for k in ks]
+            way = sum(math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip(xy[:-1], xy[1:]))
+            return way / max((float(pts[ks[-1]][0]) - float(pts[ks[0]][0])) / float(bfps), 1e-6) / size
+
+        def on(k, b):
+            w, h = RIDE_PAD * (b[2] - b[0]), RIDE_PAD * (b[3] - b[1])
+            return SIDE_CUT < b[0] and b[2] < W - SIDE_CUT and b[0] - w <= float(pts[k][1]) <= b[2] + w and b[1] - h <= float(pts[k][2]) <= b[3] + h
 
         against = []
         for pid in {k for m in there for k in m if k not in far}:
-            ks = [k for k, m in enumerate(there) if pid in m]
-            if len(ks) >= 4:
+            ks = [k for k, m in enumerate(there) if pid in m and on(k, m[pid])]
+            if len(ks) >= RIDE_POINTS:
                 middle = lambda k, pid=pid: (0.5 * (there[k][pid][0] + there[k][pid][2]), 0.5 * (there[k][pid][1] + there[k][pid][3]))
                 against.append(speed(ks, middle, float(np.median([there[k][pid][3] - there[k][pid][1] for k in ks]))))
-        slow = min(against) if against else speed(range(len(pts)), lambda k: (0.0, 0.0), float(np.median(tall)))
+        slow = min(against) if against else speed(range(len(pts)), lambda k: (0.0, 0.0), high)
         (ride if slow < RIDE_SPEED else free).append(fl)
     return free, ride
 
@@ -3568,11 +3598,11 @@ def _off_riders(ball, free, ride, t0, bt0, fps, bfps):
     for fl in free:
         if fl['pts']:
             qs, xs = places(fl)
-            keep[qs[np.abs(b[qs] - xs) < 30.0]] = True
+            keep[qs[np.abs(b[qs] - xs) < RIDE_NEAR]] = True
     for fl in ride:
         if fl['pts']:
             qs, xs = places(fl)
-            b[qs[(np.abs(b[qs] - xs) < 30.0) & ~keep[qs]]] = np.nan
+            b[qs[(np.abs(b[qs] - xs) < RIDE_NEAR) & ~keep[qs]]] = np.nan
     return b
 
 
@@ -3589,7 +3619,7 @@ def known_play(ball, track_frames, flights, raw_flights=(), heard=None, far=(), 
     seen = None if ball is None else _off_riders(_clean_ball(ball, len(boxes)), free, ride, t0, bt0, fps, bfps)
     hits = near_hits(free, boxes, heard=heard, ball=seen, last=last, **when)
     stirs = near_hits(stirred + ride, boxes, last=last, **when)
-    clean = clean_ball_track(seen, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=20.0, edge_hi=1900.0) if seen is not None else np.full(len(boxes), np.nan)
+    clean = clean_ball_track(seen, fps=fps, min_run=2, max_tele_spd=1e9, edge_lo=SIDE_CUT, edge_hi=W - SIDE_CUT) if seen is not None else np.full(len(boxes), np.nan)
     wish = _ball_wish(clean, fps)
     road, hits = ball_road(free, boxes, hits, sounds=sorted(heard), last=last, first=0 if serve is None else serve - SERVE_LATE_S * fps, **when)
     road[~np.isnan(wish)] = np.nan
@@ -3628,6 +3658,8 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
         far hit, at the place where the flight goes (`_heading`). It belongs to the near player who stands there; when
         nobody is seen there, to somebody outside the picture: `pid` is None and `lo`, `hi` are the columns at that side.
       - a hit that only a wrist shows, at the other side of the picture than where the ball goes, is no hit.
+    A flight that is seen for less than `ROAD_SEEN_S` does neither: a few columns of error at the far side are half a picture near
+    the camera, and a ball that dies at the net or comes back from the side glass starts in the same way. Then a heard hit stays.
     `road` is the ball's x for the frames in which it is not seen but on such a way: from the flight to the hit, and from a
     near hit to the next sighting (at most `ROAD_GAP_S`); else nan. A flight that starts before the frame `first` is no play yet. The hits that are worked
     out have `road`: True, and `way`: the place of the ball at that moment, which can be outside the picture. Pure."""
@@ -3640,8 +3672,7 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     if not away or not close:
         return road, hits
     feet, high = float(np.median([b[3] for b in away])), float(np.median([b[3] - b[1] for b in away]))
-    # the tallest near boxes: the others are cut by the side of the picture, or belong to somebody who stands at the net
-    depth = float(np.clip(np.percentile([b[3] - b[1] for b in close], 90) / max(high, 1.0), 2.0, 10.0))
+    depth = float(np.clip(_whole([b[3] - b[1] for b in close]) / max(high, 1.0), 2.0, 10.0))
     fps, bfps = float(fps), float(bfps)
     ways = []                                   # the sightings: [(second, x, y), ...], cut at each hard turn
     for fl in flights or []:
@@ -3662,7 +3693,7 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     since = None                                # the points (t, x) since the far hit, of a ball that comes near
     for k, w in enumerate(ways):
         (ta, xa, ya), (tb, xb, yb) = w[0], w[-1]
-        if since is not None and ta - since[-1][0] <= 0.35 and abs(xa - since[-1][1]) <= 250.0 and ya > feet:
+        if since is not None and ta - since[-1][0] <= 0.35 and abs(xa - since[-1][1]) <= ROAD_NEXT and ya > feet:
             since = since + [(t, x) for t, x, _ in w]           # the same ball, seen again on its way (or after its bounce)
         elif (ya <= feet + 0.3 * high and yb >= ya + 0.2 * high and w[-1][2] > w[-3][2]
               and not any(abs(h['f'] / fps - ta) <= 0.2 for h in hits)):       # a near player at the net hits it high in the picture too
@@ -3673,7 +3704,7 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
             continue
         start = since[0][0]
         nxt = ways[k + 1][0] if k + 1 < len(ways) else None
-        if nxt is not None and nxt[0] - tb <= 0.35 and abs(nxt[1] - xb) <= 250.0 and nxt[2] > feet:
+        if nxt is not None and nxt[0] - tb <= 0.35 and abs(nxt[1] - xb) <= ROAD_NEXT and nxt[2] > feet:
             continue                            # the next sighting is the same ball
         soon, end = max(tb - 0.1, start + CROSS_LEAST_S), start + CROSS_MOST_S
         if nxt is not None and nxt[2] <= feet + 0.3 * high:
@@ -3682,11 +3713,14 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
         found = next((h for h in hits if tb - 0.2 <= h['f'] / fps <= end + 0.2), None)
         t_hit = next((t for t in sounds if soon <= t <= end), None)
         t_hit = min(max(start + CROSS_S, tb + 0.1), end + 0.1) if t_hit is None else max(t_hit, tb + 1.0 / fps)
-        if found is not None and found['ball'] is None and found['w'] < W_HIT:
+        sure = tb - start >= ROAD_SEEN_S
+        if sure and found is not None and found['ball'] is None and found['w'] < W_HIT:
             goes = min(float(W), max(0.0, _heading(since, max(found['f'] / fps, tb + 1.0 / fps), depth)[0]))
             if max(found['lo'] - goes, goes - found['hi']) > 2.0 * SWING_BALL:
                 hits.remove(found)
                 found = None
+        if found is None and not sure:
+            continue
         if found is None:
             way = min(2.0 * W, max(-1.0 * W, _heading(since, t_hit, depth)[0]))
             goes = min(float(W), max(0.0, way))
