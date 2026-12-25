@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
+import { existsSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** The Python for the tests that need numpy: HL_PYTHON (CI sets it), else the venv of the Mac, else python3. */
+function pythonWithNumpy(): string {
+  const venv = join(homedir(), "kicksmash/venv/bin/python");
+  return process.env.HL_PYTHON || (existsSync(venv) ? venv : "python3");
+}
 
 // Guard every pure-stdlib Python test suite that was previously unwired, plus syntax-check every
 // Python file under scripts/ so broken Modal/Mac pipeline scripts fail CI immediately.
@@ -33,7 +42,13 @@ describe("Python highlight pipeline CI guards", () => {
   });
 
   it("passes the automated v8f reel QA gate checks (scripts/highlights/test_reel_qa.py)", () => {
-    expect(execFileSync("python3", ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+    // Half of these checks (the tall window) need numpy. A Python without it passes and leaves them out, and says so in its line.
+    // Where a Python with numpy is named or found (HL_PYTHON, or the venv of the Mac: the gate), all checks must run: the short line.
+    // CI has no such Python until its workflow installs numpy and sets HL_PYTHON; there the half without numpy runs, and the gate holds the rest.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" });
+    writeSync(1, `test_reel_qa.py: ${out.trim()}\n`); // not console.log: vitest hides that for a test that passes when an agent runs it
+    expect(out).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok \d+ checks\n$/);
   });
 
   it("passes the v8f exposure, ending, and winning-replay checks (scripts/highlights/test_exposure.py)", () => {
