@@ -25,6 +25,8 @@ FPS = 30000 / 1001
 BAND_W, BAND_H = 1920, 300
 TIMES = {'slab': 0.22, 'text0': 0.10, 'hit': 0.30, 'sub0': 0.36, 'sub1': 0.60, 'out0': 1.34, 'out1': 1.60}
 BLUE = (60, 110, 255)
+TOP, SLAB_H, LEAN, SHAKE = 18, 196, 46, (11, 7)       # design px: the slab in its band, how far it leans, how far a hit shakes it
+MARGIN = 24                                            # px between a title and the side of the picture, at least
 
 
 def n_frames(fps=FPS):
@@ -39,20 +41,30 @@ def e_back(x):
 
 
 class Title:
-    def __init__(self, head, sub, final=False):
-        gfx.reel_scale(); self.K = gfx.K; self.final = final
-        self.col = BLUE if final else gfx.LIME
-        self.head = self._words(head, 158 if final else 150, gfx.LIME if final else gfx.WHITE, gfx.INK, 10)
-        self.sub = self._plate(sub, gfx.LIME, gfx.INK, 44) if sub else None
-        self.sw = max(self.head.width, self.sub.width if self.sub else 0) / self.K + 240
+    def __init__(self, head, sub, final=False, z=1.0, dx=0.0, room=BAND_W):
+        """z: how large (1 = the size of the design); dx: how far the middle stands from the middle of the picture; room: the width of the picture. A title that
+        does not fit in the room with MARGIN on each side, in its widest moment (the lean of the slab and the shake), is made smaller until it does."""
+        gfx.reel_scale(); self.K = gfx.K; self.final = final; self.dx = dx
+        self.col = BLUE if final else gfx.LIME; half = room / 2 - abs(dx) - MARGIN
+        for _ in range(12):
+            self.z = z; self.head = self._words(head, (158 if final else 150) * z, gfx.LIME if final else gfx.WHITE, gfx.INK, 10 * z); size = 44 * z; most = max(self.head.width / self.K, 2 * half * 0.7)
+            self.sub = self._plate(sub, gfx.LIME, gfx.INK, size, 26 * z, 16 * z) if sub else None
+            if self.sub and self.sub.width / self.K > most: k = max(0.6, most / (self.sub.width / self.K)); self.sub = self._plate(sub, gfx.LIME, gfx.INK, size * k, 26 * z * k, 16 * z * k)
+            self.sw = max(self.head.width, self.sub.width if self.sub else 0) / self.K + 240 * z; need = self.sw / 2 + (LEAN + SHAKE[0]) * z
+            if need <= half: break
+            z *= max(0.3, half / need * 0.995)
+
+    def box(self):
+        """The design box inside the band that the title needs in its widest moment: (x0, y0, x1, y1), x from the middle of the band."""
+        z = self.z; return (self.dx - self.sw / 2 - SHAKE[0] * z, TOP - SHAKE[1] * z, self.dx + self.sw / 2 + (LEAN + SHAKE[0]) * z, TOP + SLAB_H * z + (-26 * z + self.sub.height / self.K if self.sub else 0) + SHAKE[1] * z)
 
     @staticmethod
     def _font(size, text=None):
         """Barlow Condensed ExtraBold Italic; with text that it has no letters for (a Thai or Cyrillic name in the
         facts), the first font of script_fonts.FALLBACKS that has them, else ValueError: never a missing-glyph box."""
-        if text is None: return gfx.font(size, 'ExtraBoldItalic')
+        if text is None: return gfx.font(int(round(size)), 'ExtraBoldItalic')
         import script_fonts as SF
-        house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBoldItalic.ttf'
+        house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBoldItalic.ttf'; size = max(1, int(round(size)))
         if SF.has_glyphs(house, text): return gfx.font(size, 'ExtraBoldItalic')
         p, i = SF.pick(text, house)
         from PIL import ImageFont
@@ -61,7 +73,7 @@ class Title:
     def _words(self, text, size, fill, shadow, off):
         import script_fonts as SF
         f = self._font(size, text); text = SF.ltr(text); tw = int(f.getlength(text)); h = int(size * 1.2)
-        im, d = gfx._sheet('RGBA', (tw + 40, h + 20), (0, 0, 0, 0))
+        im, d = gfx._sheet('RGBA', (tw + 20 + int(2 * off), h + 20), (0, 0, 0, 0))
         d.text((10 + off, off), text, font=f, fill=shadow + (255,)); d.text((10, 0), text, font=f, fill=fill + (255,)); return im
 
     def _plate(self, text, bg, fg, size, pad=26, skew=16):
@@ -83,20 +95,20 @@ class Title:
         c, _ = gfx._sheet('RGBA', (BAND_W, BAND_H), (0, 0, 0, 0))
         out = e_in((t - T['out0']) / (T['out1'] - T['out0'])); fade = 1 - out
         if t < 0 or fade <= 0.001: return c
-        shake = (0.0, 0.0)
+        shake = (0.0, 0.0); z = self.z
         if T['hit'] <= t < T['hit'] + 0.24:
-            u = (t - T['hit']) / 0.24; shake = (11 * np.sin((t - T['hit']) * 95) * (1 - u), 7 * np.cos((t - T['hit']) * 80) * (1 - u))
-        cx = BAND_W / 2 + out * 2300 + shake[0]
-        ka = e_out(t / T['slab']); sw = self.sw; top, h = 18, 196
+            u = (t - T['hit']) / 0.24; shake = (SHAKE[0] * z * np.sin((t - T['hit']) * 95) * (1 - u), SHAKE[1] * z * np.cos((t - T['hit']) * 80) * (1 - u))
+        cx = BAND_W / 2 + self.dx + out * 2300 + shake[0]
+        ka = e_out(t / T['slab']); sw = self.sw; top, h = TOP, SLAB_H * z
         x0 = cx - sw / 2 - (1 - ka) * 1600
-        poly = [(x0 + 46, top), (x0 + sw + 46, top), (x0 + sw, top + h), (x0, top + h)]
+        poly = [(x0 + LEAN * z, top), (x0 + sw + LEAN * z, top), (x0 + sw, top + h), (x0, top + h)]
         slab, ds = gfx._sheet('RGBA', (BAND_W, BAND_H), (0, 0, 0, 0)); ds.polygon(poly, fill=gfx.INK + (226,))
         st, dst = gfx._sheet('RGBA', (BAND_W, BAND_H), (0, 0, 0, 0)); ph = (t * 140) % 80
         for x in range(int(x0) - 200, int(x0 + sw) + 200, 80):
             dst.polygon([(x + ph, top), (x + 30 + ph, top), (x - 30 + ph, top + h), (x - 60 + ph, top + h)], fill=self.col + (40,))
         mask, dm = gfx._sheet('L', (BAND_W, BAND_H), 0); dm.polygon(poly, fill=255)
         slab.alpha_composite(Image.composite(st, Image.new('RGBA', st.size, (0, 0, 0, 0)), mask))
-        gfx._pen(slab).polygon([(x0 + 46, top), (x0 + 62, top), (x0 + 16, top + h), (x0, top + h)], fill=self.col + (255,))
+        gfx._pen(slab).polygon([(x0 + LEAN * z, top), (x0 + (LEAN + 16) * z, top), (x0 + 16 * z, top + h), (x0, top + h)], fill=self.col + (255,))
         self._put(c, slab, 0, shake[1], fade)
         if t >= T['text0']:
             k = e_out((t - T['text0']) / (T['hit'] - T['text0']))
@@ -110,20 +122,20 @@ class Title:
                 self._put(c, fl, hx, hy, 0.85 * (1 - (t - T['hit']) / 0.14) * fade)
         if self.sub is not None and t >= T['sub0']:
             k = e_back((t - T['sub0']) / (T['sub1'] - T['sub0']))
-            self._put(c, self.sub, cx - self.sub.width / K / 2 + (1 - k) * 1400, top + h - 26 + shake[1], fade)
+            self._put(c, self.sub, cx - self.sub.width / K / 2 + (1 - k) * 1400, top + h - 26 * z + shake[1], fade)
         return c
 
 
-def write_pngs(head, sub, d, final=False, fps=FPS):
-    """The band of each frame as d/000.png ...; kept when d/key.json says the same title was made. -> frames."""
+def write_pngs(head, sub, d, final=False, fps=FPS, **place):
+    """The band of each frame as d/000.png ...; kept when d/key.json says the same title was made. place: z, dx and room of Title. -> frames."""
     os.makedirs(d, exist_ok=True); n = n_frames(fps)
-    want = {'head': head, 'sub': sub, 'final': bool(final), 'n': n, 'fps': float(fps), 'K': float(os.environ.get('SCALE') or 1), 'times': TIMES}
+    want = {'head': head, 'sub': sub, 'final': bool(final), 'n': n, 'fps': float(fps), 'K': float(os.environ.get('SCALE') or 1), 'times': TIMES, 'place': place}
     key = os.path.join(d, 'key.json')
     old = None
     if os.path.exists(key):
         with open(key) as f: old = json.load(f)
     if old == want and os.path.exists(os.path.join(d, f'{n - 1:03d}.png')): return n
-    T = Title(head, sub, final)
+    T = Title(head, sub, final, **place)
     if os.path.exists(key): os.remove(key)          # a write that stops halfway leaves no key: the next call writes again
     for j in range(n): T.frame(j / fps).save(os.path.join(d, f'{j:03d}.png'), compress_level=1)
     j = n
@@ -132,9 +144,9 @@ def write_pngs(head, sub, d, final=False, fps=FPS):
     return n
 
 
-def covered_box(head, sub, t, final=False):
+def covered_box(head, sub, t, final=False, **place):
     """The design box (x0, y0, x1, y1) inside the band where the band is not clear at time t, or None."""
-    a = np.array(Title(head, sub, final).frame(t))[:, :, 3]; K = gfx.K
+    a = np.array(Title(head, sub, final, **place).frame(t))[:, :, 3]; K = gfx.K
     ys, xs = np.where(a > 8)
     if not len(xs): return None
     return (xs.min() / K, ys.min() / K, (xs.max() + 1) / K, (ys.max() + 1) / K)

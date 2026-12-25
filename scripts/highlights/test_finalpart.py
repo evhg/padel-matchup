@@ -1,11 +1,12 @@
 """Tests of the fast drawing: the bands of the vertical reel from a small picture (render.py), and a part drawn as it goes out
 (FINAL): its corner, its size, and a finish that only joins. Made-up films, drawn by render.py itself and by the older steps.
-run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 50 seconds)"""
+run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 50 seconds; TEST_THREADS=2: a limit for each ffmpeg)"""
 import concurrent.futures as cf, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
     for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash')):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
+import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of this test
 import cv2, numpy as np
 import exposure, gfx, join_parts, scorebox, stamp
 PY = sys.executable

@@ -219,6 +219,7 @@ def build_layout_env(work_dir, tall, scale=2, endcard=None, clock_start='', tall
         'CLOCK_START': str(clock_start or ''),
         'FILM': os.path.join(work_dir, 'film.json'),
         'STRETCHES': os.path.join(match_dir, 'stretches.json'),
+        'LOOK': '0',        # this script lays its own music: a match/look.json of the job is not used at all (its titles and cuts belong to the sound of look_mix.py)
     })
     if endcard:
         env['ENDCARD'] = endcard
@@ -490,7 +491,10 @@ def run_local_finish(
                 + '; '.join((pf_res['failures'] + pf_res['not_judged'])[:5])
             )
 
+    if os.path.exists(os.path.join(match_dir, 'look.json')):
+        print('look: match/look.json of the job is not used: plain cuts, no round titles, the music of music.py', flush=True)
     report = {
+        'look': 'not used',
         'work': work_dir,
         'api_cost_usd': 0.0,
         'modal_compute': False,
