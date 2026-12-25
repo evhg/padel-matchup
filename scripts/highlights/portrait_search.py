@@ -1,0 +1,299 @@
+"""The portraits of the opening from the WHOLE film, cut out and ready for the card (fight_card.py).
+
+usage: portrait_search.py <match dir> <match.json> <portraits.json> [<film> <faces.json>]
+       portrait_search.py cut <match.json> <jobs.json>                            (its own second process: the model that cuts a person out)
+
+portrait.py looks only in the clips of the reel, where a player who is large is often in a stroke or looks away. The film is 30 times as long, and
+between the points a player walks to the camera. This tool looks there, with what the job has already:
+1. The key pictures of the film (one a second) in which the point finder saw a large body (match/point-looks.json): the face in its upper part (YuNet), and
+   who it is: the face must look like the proven faces of one player (<faces.json>, PORTRAIT_FACES of portrait.py) and more so than like those of any other (portrait_checks.own_face).
+2. The best MOMENTS of each player, a second of 4K film around each: ffmpeg cuts the window of the player, no whole 4K picture comes here. Each picture gets the
+   factors of portrait.py (to the camera, level, eyes, sharp, light, skin, size, hands down, upright, nobody in front), with the eyes open (eyes_open.py), and its name once more: the
+   picture itself AND the mean of its second must be the player's.
+3. The best CUTS of each player are cut out by the function of versus.py, one after the other in one process, and the cut itself is judged (whole, down to the
+   waist, no loose piece, no ball on the player). The best one that is left is the portrait.
+A player without proven faces is not looked for: no face is better than a wrong face. Without <film>, and for a player that the film does not give, the choice of portrait.py stays and is cut out.
+Out: <portraits.json> again, each first entry with "cut": {"file", "face", "open": [left, right]} (a PNG beside it; "open": the edge of the film cuts the player there) and "from": "film" or "clips".
+env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREADS (2), SEARCH_SEEN=<file.json> (keeps step 1 for a second run), SEARCH_SHEET=<file.jpg> (the cut-outs with their scores).
+"""
+import json, os, shlex, subprocess, sys, time
+import numpy as np, cv2
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
+import eyes_open as EO, portrait as PT, portrait_checks as PC          # noqa: E402
+
+S = os.environ.get('HL_HOME') or os.path.dirname(HERE)
+SEEN_W = 1920             # step 1 reads the film at this width
+BODY = 0.27               # a body lower than this share of the picture has a face under 75 pixels in 4K
+FACE_MIN = 26             # step 1, in pixels of SEEN_W: 52 in 4K
+MOMENTS, APART = 40, 4.0  # moments of each player for step 2, and the seconds between two
+HALF, STEP = 0.5, 3       # step 2: seconds on each side of a moment, and every third picture (20 a second at 60)
+WIN = (4.4, 2.3, 6.2)     # the window of step 2 in face sizes: to each side, above and below the middle of the face
+CUTS = 4                  # pictures of each player that are cut out
+WIDE = (1.22, 1.62)       # the cut is this much wider than the one of versus.py, so that no arm ends in a straight line; the second value when the first still cuts an arm
+FACE_FULL = 95            # a face of this many pixels in the film is large enough: the card shows it 220 high, and the best pictures of the hand-made reel had 92 to 101
+NEAR = 0.45               # a face of the film must be this near to the player's proven faces: strangers pass by here, in the clips they do not
+
+
+# ---------------------------------------------------------------- who
+def whose(e, refs, near=NEAR):
+    """The player whose face this surely is, or None. refs: {player: proven faces}. Pure."""
+    got = [k for k in refs if PC.own_face(e, refs[k], [refs[q] for q in refs if q != k])]
+    if len(got) != 1: return None
+    m = PC.mean_face(refs[got[0]]); return got[0] if sum(float(a) * b for a, b in zip(e, m)) >= near else None
+
+
+def face_print(rec, img, f):
+    """SFace's numbers of the face f (YuNet's row in img), length 1, or None."""
+    R = 1.2 * max(f[2], f[3]); x0, y0 = int(max(0, f[0] + f[2] / 2 - R)), int(max(0, f[1] + f[3] / 2 - R)); cr = img[y0:int(f[1] + f[3] / 2 + R), x0:int(f[0] + f[2] / 2 + R)]; g = np.array(f, np.float32); g[PT.XS] -= x0; g[PT.YS] -= y0
+    try: e = rec.feature(rec.alignCrop(cr, g))[0]
+    except cv2.error: return None
+    return e / (np.linalg.norm(e) + 1e-9)
+
+
+# ---------------------------------------------------------------- 1. the whole film, one picture a second
+def bodies(looks, least=BODY):
+    """{the time of a picture: [boxes of large bodies, as shares of the picture]} of point-looks.json. Pure."""
+    info = looks.get('info') or {}; w, h = looks.get('size') or (1280, 1280 * info.get('h', 9) / info.get('w', 16)); out = {}
+    for t, B in looks.get('pictures') or []:
+        B = B or []; big = [[b[0] / w, b[1] / h, b[2] / w, b[3] / h] for b in B if (b[3] - b[1]) / h >= least]
+        if big: out[round(float(t), 3)] = {'big': big, 'all': [[b[0] / w, b[1] / h, b[2] / w, b[3] / h] for b in B]}
+    return out
+
+
+def size_factor(px):
+    """portrait.py asks for a face of 140 pixels, because its card was 4K; here a calm face of FACE_FULL is as good as a large one. px: its width in the film. Pure."""
+    return min(1.0, px / FACE_FULL) ** 2
+
+
+def first_score(L, G, scale=2.0):
+    """How good a picture looks: the light parts of portrait.py's score, without its caps for one player, and without the ball: grass in the sun has its colour, so the cut is asked for it (ball_on). scale: film pixels for each pixel of L."""
+    f = PT.look_factors(L, {'sharp': 1200.0, 'eyes_dark': 0.3}); f['size'] = size_factor(scale * L['w']); f['ball'] = 1.0; return float(np.prod([*f.values(), *G.values()]))
+
+
+def seen(film, looks, refs, threads):
+    """Every face of step 1 that is surely one player's: [{"k", "t", "face" and "body" (shares of the picture), "s"}]."""
+    import point_finder as PF
+    PF.LOOK_W = SEEN_W; info = looks['info']; B = bodies(looks); det, rec = PT.models(); out = []; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', '')); n = 0
+    for t, img in PF.pictures(film, info, threads=threads, wrap=wrap):
+        P = B.get(round(float(t), 3))
+        if P is None: continue
+        H, W = img.shape[:2]
+        for b in P['big']:
+            x0, y0, x1, y1 = b[0] * W, b[1] * H, b[2] * W, b[3] * H; h = y1 - y0; m = 0.12 * h; X, Y = int(max(0, x0 - m)), int(max(0, y0 - m)); cr = img[Y:int(y0 + 0.5 * h), X:int(x1 + m)]; n += 1
+            if min(cr.shape[:2]) < 40: continue
+            q = min(1.0, 480 / max(cr.shape[:2])); sm = cv2.resize(cr, None, fx=q, fy=q, interpolation=cv2.INTER_AREA) if q < 1 else cr; det.setInputSize((sm.shape[1], sm.shape[0])); F = det.detect(sm)[1]
+            for f in ([] if F is None else F):
+                f = f.copy(); f[:14] /= q; f[PT.XS] += X; f[PT.YS] += Y
+                if f[14] < 0.7 or f[2] < FACE_MIN: continue
+                G = PT.face_score(f); L = PT.looks(img, f)
+                if L is None or min(G['yaw'], G['pitch'], G['roll']) < 0.15: continue
+                e = face_print(rec, img, f); k = whose(e, refs) if e is not None else None
+                if k is not None: out.append({'k': k, 't': float(t), 'face': [float(f[0]) / W, float(f[1]) / H, float(f[2]) / W, float(f[3]) / H], 'body': b, 'others': [o for o in P['all'] if o != b], 's': first_score(L, G, info['w'] / W)})
+    print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True); return out
+
+
+def best_moments(rows, n=MOMENTS, apart=APART):
+    """The best rows, each `apart` seconds from the others. Pure."""
+    took = []
+    for o in sorted(rows, key=lambda o: (-o['s'], o['t'])):
+        if len(took) >= n: break
+        if all(abs(o['t'] - q['t']) >= apart for q in took): took.append(o)
+    return took
+
+
+# ---------------------------------------------------------------- 2. a second of 4K around each
+def window(face, W, H):
+    """The window of the film (x, y, w, h: even, inside W x H) around a face given in shares of the picture. Pure."""
+    fw, fh = face[2] * W, face[3] * H; cx, cy = face[0] * W + fw / 2, face[1] * H + fh / 2; r = max(fw, fh)
+    x0, x1, y0, y1 = max(0, cx - WIN[0] * r), min(W, cx + WIN[0] * r), max(0, cy - WIN[1] * r), min(H, cy + WIN[2] * r); x0, y0 = int(x0) // 2 * 2, int(y0) // 2 * 2; return x0, y0, int(x1 - x0) // 2 * 2, int(y1 - y0) // 2 * 2
+
+
+def plain(tone):
+    """The house curve without the contrast that the reel gets on top (eq): on a large still it makes a dark shirt black and a face hard. Pure."""
+    return tone.partition(',eq=')[0]
+
+
+def burst(film, info, o, refs, pose, threads):
+    """The best picture of the second around o: {"img" (JPEG of the window), "face" (in it), "at" (the window), "t", "L", "G", "P", "e"}, or None."""
+    import film_clips as FC
+    det, rec = PT.models(); W, H = info['w'], info['h']; x, y, w, h = window(o['face'], W, H); t0 = max(0.0, o['t'] - HALF); fps = info['fps']; step = STEP if fps > 40 else 1 if fps < 26 else 2
+    tone = plain(FC.TONE.get(info['trc'], 'format=yuv420p')); wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
+    r = subprocess.run([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], capture_output=True)
+    n = w * h * 3; F = [np.frombuffer(r.stdout, np.uint8, n, i * n).reshape(h, w, 3) for i in range(len(r.stdout) // n)]
+    if not F: print('no picture at', round(o['t'], 2), r.stderr[-200:], flush=True); return None
+    fw = o['face'][2] * W; c0 = (o['face'][0] * W + fw / 2 - x, o['face'][1] * H + o['face'][3] * H / 2 - y); mid = int(round((o['t'] - t0) * fps / step)); rows = {}
+    for way in (range(min(mid, len(F) - 1), len(F)), range(min(mid, len(F) - 1) - 1, -1, -1)):      # from the moment of step 1 to both ends: the face is followed
+        cx, cy = c0; miss = 0
+        for i in way:
+            f = PT.detect_near(det, F[i], cx, cy, fw)
+            if f is None:
+                miss += 1
+                if miss > 3: break
+                continue
+            miss = 0; cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2; L = PT.looks(F[i], f)
+            if L is None: continue
+            rows[i] = {'i': i, 'f': f, 'L': L, 'G': PT.face_score(f), 'e': face_print(rec, F[i], f), 'c': (float(cx), float(cy))}
+    es = [q['e'] for q in rows.values() if q['e'] is not None]
+    if not es or whose(PC.mean_face(es), refs) != o['k']: return None          # the whole second must be this player
+    body = [o['body'][0] * W - x, o['body'][1] * H - y, o['body'][2] * W - x, o['body'][3] * H - y]; bh = body[3] - body[1]; others = [[b[0] * W - x, b[1] * H - y, b[2] * W - x, b[3] * H - y] for b in o['others']]; best = None
+    rows = [q for q in rows.values() if q['e'] is not None and whose(q['e'], refs) == o['k']]
+    for q in sorted(rows, key=lambda q: -first_score(q['L'], q['G'], 1.0))[:6]:
+        near = [p for p in rows if 0 < abs(p['i'] - q['i']) <= 3]; speed = float(np.median([np.hypot(p['c'][0] - q['c'][0], p['c'][1] - q['c'][1]) / abs(p['i'] - q['i']) for p in near])) * fps / step / bh if near else None
+        dx, dy = q['c'][0] - c0[0], q['c'][1] - c0[1]; bx = [body[0] + dx, body[1] + dy, body[2] + dx, body[3] + dy]; img = F[q['i']]; kp, sc = pose(img, bboxes=[bx]); kp = np.concatenate([kp[0], sc[0][:, None]], 1)
+        P = PT.pose_score(kp, bx, others, float(q['f'][2]), [float(v) for v in q['f'][:4]], w if x > 0 or x + w < W else W, h, speed)
+        P['open'] = 0.3 + 0.7 * EO.openness(img, q['f'][4:6], q['f'][6:8])[0]; P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H)
+        s = float(np.prod([*P.values(), first_score(q['L'], q['G'], 1.0)]))
+        if best is None or s > best['s']: best = {'k': o['k'], 't': round(t0 + q['i'] * step / fps, 3), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'G': q['G'], 'P': P, 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 's': s, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1]}
+    return best
+
+
+def room(face, x, y, W, H):
+    """Is there film around the player? 1 with 2 face sizes to each side, and with 3.2 below the middle of the face. The card can stand a player at its edge, so one short side is no end. Pure."""
+    fx, fy, fw, fh = face; r = max(fw, fh); cx, cy = x + fx + fw / 2, y + fy + fh / 2; side = min(1.0, min(cx, W - cx) / (2.0 * r)); low = min(1.0, (H - cy) / (3.2 * r)); top = min(1.0, cy / (0.95 * r)); return float(max(0.02, side ** 1.5 * low ** 4 * top ** 3))
+
+
+def scored(rows, refs):
+    """portrait.py's score for the rows of one player: each against the player's own best sharpness and eyes. Best first."""
+    top = {q: float(np.percentile([o['L'][q] for o in rows] or [1.0], 80)) for q in ('sharp', 'eyes_dark')}
+    for o in rows:
+        m = PC.mean_face(refs[o['k']]); cs = float(sum(float(a) * b for a, b in zip(o['e'], m))); o['like'] = round(cs, 3)
+        o['why'] = {**o['P'], **PT.look_factors(o['L'], top), 'size': size_factor(o['L']['w']), 'ball': 1.0, **o['G'], 'same': float(min(1.0, max(0.2, (cs - 0.25) / 0.4)))}; o['score'] = float(np.prod(list(o['why'].values())))
+    return sorted(rows, key=lambda o: -o['score'])
+
+
+# ---------------------------------------------------------------- 3. the cut
+def cutter(match):
+    """versus.py's own portrait(), with its model and its rules for loose pieces, and nothing of its card: the file up to its layout. -> its names"""
+    src = open(f'{HERE}/versus.py').read(); head, mark, _ = src.partition('# ---- the layout ----')
+    if not mark or 'def portrait(' not in head: raise RuntimeError('portrait_search.py: versus.py has no portrait() before its layout')
+    old = sys.argv; sys.argv = ['versus.py', match, os.devnull + '.json', '-', '-']; g = {'__name__': 'versus_cut', '__file__': f'{HERE}/versus.py'}
+    try: exec(compile(head.replace('json.load(open(facesf))', '{}'), f'{HERE}/versus.py', 'exec'), g)
+    finally: sys.argv = old
+    return g
+
+
+def asked(face, wide=WIDE[0]):
+    """The face box to ask versus.py for, so that its cut is `wide` times as large around the same top and middle. Pure."""
+    x, y, w, h = face; r = max(w, h); q = r * wide; return [x + w / 2 - q / 2, y - 1.1 * r + 1.1 * q, q, q]
+
+
+def cut_all(match, jobs):
+    """The second process: jobs [{"img", "face", "out"}] -> <out>.png with its alpha, and "at", where the cut stands in img. A picture that fails is said and left out."""
+    for k in ('BEAT', 'SCALE', 'TALL', 'GRADE', 'HDR', 'KF4K'): os.environ.pop(k, None)
+    os.environ['CUTOUT'] = 'birefnet-general-lite'; g = cutter(match); g['K'] = 1.0; done = []
+    for j in jobs:
+        try:
+            H, W = cv2.imread(j['img']).shape[:2]
+            for wide in WIDE:
+                f = asked(j['face'], wide); r = f[2]; cx = f[0] + r / 2; x0, x1, y0, y1 = int(max(0, cx - 2.1 * r)), int(min(W, cx + 2.1 * r)), int(max(0, f[1] - 1.1 * r)), int(min(H, f[1] + 3.9 * r))
+                g['facesf'] = j['img']; g['FACES']['0'] = [{'hi': {'file': os.path.basename(j['img']), 'face': f, 't': j.get('t', 0)}, 'score': j.get('score', 0)}]; a = time.time(); im, _ = g['portrait'](0, y1 - y0); a = time.time() - a
+                rgba = np.array(im); x, y, w, h = j['face']; near = [x - x0, y - y0, w, h]
+                if rgba.shape[:2] != (y1 - y0, x1 - x0): raise RuntimeError(f'the cut is {rgba.shape[:2]}, not {(y1 - y0, x1 - x0)}')
+                rgba[..., :3] = cv2.cvtColor(cv2.imread(j['img'])[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)      # versus.py's outline, the film's own pixels: it sharpens for its small card, fight_card.py does it once more
+                rgba = alone(unfade(rgba), near); at = [x0, y0, x1, y1]
+                if cut_factors(rgba, near, at, [W, H], j.get('whole', (True, True)))[0]['arms'] == 1.0 or (x0 == 0 and x1 == W): break
+            cv2.imwrite(j['out'], cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)); done.append(dict(j, at=at, size=[W, H], s=round(a, 1)))
+        except Exception as e: print('no cut of', j['out'], type(e).__name__, str(e)[:300], flush=True)
+    return done
+
+
+def unfade(rgba):
+    """versus.py lets the lowest 14% of a cut fade out. The card has its own edge there (the net), so the fade goes, and the rows that are nearly gone go too. Pure."""
+    h = rgba.shape[0]; n = int(h * 0.14); fade = np.ones(h, np.float32); fade[h - n:] = np.linspace(1, 0, n) ** 0.7; keep = int(np.count_nonzero(fade >= 0.3)); out = rgba[:keep].copy()
+    out[..., 3] = np.clip(np.round(out[..., 3] / fade[:keep, None]), 0, 255).astype(np.uint8); return out
+
+
+def alone(rgba, face):
+    """The cut without the people and things that stand apart from the player: a piece further than a third of a face from the body goes. Pure."""
+    a = (rgba[..., 3] > 60).astype(np.uint8); n, lab, st, _ = cv2.connectedComponentsWithStats(a, 8); x, y, w, h = [int(v) for v in face]; q = lab[max(0, y):y + h, max(0, x):x + w]; q = q[q > 0]
+    if n <= 2 or not q.size: return rgba
+    k = int(np.bincount(q).argmax()); d = max(3, int(0.33 * w)) | 1; near = cv2.dilate((lab == k).astype(np.uint8), np.ones((d, d), np.uint8)); keep = set(np.unique(lab[near > 0])) - {0}; out = rgba.copy(); out[..., 3][(lab > 0) & ~np.isin(lab, list(keep))] = 0; return out
+
+
+def cut_factors(rgba, face, at, size, whole):
+    """How good a cut is, each 0..1. face: in the cut's pixels; at: the cut in its picture; size: the size of that picture; whole: (left, right), True where the edge of the picture is the edge of the film.
+    -> (factors, [open on the left, open on the right])"""
+    a = rgba[..., 3] > 128; h, w = a.shape; fx, fy, fw, fh = face; cy = fy + fh / 2; rows = np.flatnonzero(a.sum(1) >= 0.7 * fw); low = (rows[-1] + 1 - cy) / fh if len(rows) else 0.0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(a.astype(np.uint8), 8); area = np.sort(st[1:, cv2.CC_STAT_AREA])[::-1] if n > 1 else np.array([0]); loose = float(area[1:].sum()) / max(1.0, float(area.sum()))
+    y0 = int(max(0, cy - fh)); side = [int(a[y0:, :2].any(1).sum()), int(a[y0:, -2:].any(1).sum())]; opened = [bool(side[i] > 0.12 * fh and whole[i] and (at[0] <= 1 if i == 0 else at[2] >= size[0] - 1)) for i in (0, 1)]
+    straight = [bool(side[i] > 0.12 * fh and not opened[i]) for i in (0, 1)]; face_in = a[int(max(0, fy + 0.1 * fh)):int(fy + 0.9 * fh), int(max(0, fx + 0.15 * fw)):int(fx + 0.85 * fw)]
+    top = np.flatnonzero(a.any(1)); head = bool(len(top) and top[0] <= 1)
+    return {'low': float(min(1.0, max(0.02, low / 2.45)) ** 3), 'one': float(max(0.1, 1 - 6 * loose)), 'arms': 0.25 if any(straight) else 1.0, 'edge': 0.05 if all(opened) else 0.6 if any(opened) else 1.0, 'face_in': float(min(1.0, (face_in.mean() if face_in.size else 0.0) / 0.97)) ** 4, 'head': 0.1 if head else 1.0}, opened
+
+
+def ball_on(bgra, face):
+    """portrait.py's factor for a ball, asked of the player alone: grass in the sun behind the player has the ball's colour. Pure."""
+    return PT.ball_factor(PT.ball_in_cut(bgra[..., :3] * (bgra[..., 3:] > 128).astype(np.uint8), face))
+
+
+def cut_out(M, match, rows):
+    """The cuts of the rows ({"img" (bytes or a file), "face", "at" ...}), in one second process. Each row that has a cut gets "cut" and "cut_why"."""
+    d = f'{M}/portraits'; os.makedirs(d, exist_ok=True); jobs = []
+    for i, o in enumerate(rows):
+        f = f'{d}/film-{o["k"]}-{i}.png'
+        with open(f, 'wb') as fh: fh.write(o['img'].tobytes() if hasattr(o['img'], 'tobytes') else open(o['img'], 'rb').read())
+        jobs.append({'i': i, 'img': f, 'face': o['face'], 'whole': [bool(v) for v in o.get('whole', (True, True))], 'out': f'{d}/cut-{o["k"]}-{i}.png', 't': o['t'], 'score': o['score']})
+    if not jobs: return
+    jf = f'{d}/cut-jobs.json'; json.dump(jobs, open(jf, 'w')); r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True); print((r.stdout + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
+    for j in json.load(open(jf + '.done')) if os.path.exists(jf + '.done') else []:
+        o = rows[j['i']]; im = cv2.imread(j['out'], cv2.IMREAD_UNCHANGED); x, y, w, h = o['face']; face = [x - j['at'][0], y - j['at'][1], w, h]; F, opened = cut_factors(im, face, j['at'], j['size'], o.get('whole', (True, True))); F['ball'] = ball_on(im, face)
+        o['cut'] = {'file': f'portraits/{os.path.basename(j["out"])}', 'face': [round(v, 1) for v in face], 'open': opened}; o['cut_why'] = F; o['file'] = f'portraits/{os.path.basename(j["img"])}'; o['total'] = o['score'] * float(np.prod(list(F.values())))
+
+
+def main():
+    M, match, outf = sys.argv[1:4]; film, facesf = (sys.argv[4:6] + ['', ''])[:2]; a0 = time.time(); D = json.load(open(outf)); threads = int(os.environ.get('SEARCH_THREADS') or 2); looksf = f'{M}/point-looks.json'; got = {}
+    refs = {k: v for k, v in (json.load(open(facesf)) if facesf and os.path.exists(facesf) else {}).items() if v}
+    if film and refs and os.path.exists(looksf):
+        looks = json.load(open(looksf)); keep = os.environ.get('SEARCH_SEEN')
+        if keep and os.path.exists(keep): R = json.load(open(keep))
+        else:
+            R = seen(film, looks, refs, threads)
+            if keep: json.dump(R, open(keep, 'w'))
+        a1 = time.time(); import film_clips as FC; from rtmlib import RTMPose
+        info = FC.probe(film); pose = RTMPose(f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx', model_input_size=(192, 256), backend='onnxruntime', device='cpu')
+        for k in refs:
+            rows = [b for b in (burst(film, info, o, refs, pose, threads) for o in best_moments([r for r in R if r['k'] == k])) if b]
+            for b in rows: b['whole'] = (b['at'][0] <= 1, b['at'][0] + b['at'][2] >= info['w'] - 1)
+            got[k] = scored(rows, refs)[:CUTS]
+        print(f'the film read in {a1 - a0:.0f} s, the best moments in 4K in {time.time() - a1:.0f} s', flush=True)
+    a2 = time.time(); clips = []
+    for k, lst in D.items():
+        hi = (lst or [{}])[0].get('hi')
+        if hi and not got.get(k): clips.append({'k': k, 'img': os.path.join(os.path.dirname(os.path.abspath(outf)), hi['file']), 'face': hi['face'], 't': hi['t'], 'score': lst[0].get('score') or 0.0, 'why': lst[0].get('why') or {}, 'clip': True})
+    allr = [o for v in got.values() for o in v] + clips; cut_out(M, match, allr); print(f'{len(allr)} pictures cut out in {time.time() - a2:.0f} s', flush=True)
+    for k in {o['k'] for o in allr}:
+        L = sorted((o for o in allr if o['k'] == k and o.get('cut') and o['total'] > 0), key=lambda o: -o['total'])
+        if not L: continue
+        o = L[0]
+        if o.get('clip'): D[k][0].update(cut=o['cut'], **{'from': 'clips'})
+        else: D[k] = [{'f': 'film', 't': q['t'], 'face': q['face'], 'sharp': round(q['L']['sharp'], 1), 'eyes': round(q['eyes'], 3), 'score': round(q['score'], 4), 'total': round(q['total'], 4), 'like': q['like'], 'px': round(q['face'][3]), 'why': {n: round(v, 3) for n, v in {**q['why'], **q['cut_why']}.items()},
+                       'hi': {'file': q['file'], 'face': q['face'], 't': q['t']}, 'cut': q['cut'], 'from': 'film'} for q in L]
+        print(f"portrait {k}: {'the clips' if o.get('clip') else 'the whole film'} at {o['t']:.2f} s, face {o['face'][3]:.0f} px, score {o['score']:.3f}, with its cut {o['total']:.3f}", flush=True)
+    with open(outf + '.tmp', 'w') as fh: json.dump(D, fh, default=float)
+    os.replace(outf + '.tmp', outf)
+    if os.environ.get('SEARCH_SHEET'): sheet(M, allr, os.environ['SEARCH_SHEET'])
+    print(f'portrait search in {time.time() - a0:.0f} s', flush=True)
+
+
+def sheet(M, rows, path):
+    """The cut-outs of each player on one row, on a flat colour, with their scores and their three weakest factors. To look at."""
+    out = []; ks = sorted({o['k'] for o in rows})
+    for k in ks:
+        tiles = []
+        for o in sorted((o for o in rows if o['k'] == k), key=lambda o: -o.get('total', 0)):
+            t = np.full((520, 420, 3), (60, 200, 170), np.uint8)
+            if o.get('cut'):
+                im = cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED).astype(np.float32); f = o['cut']['face']; s = 130 / f[3]; Z = np.float32([[s, 0, 210 - s * (f[0] + f[2] / 2)], [0, s, 150 - s * (f[1] + f[3] / 2)]]); a = im[..., 3:] / 255; q = cv2.warpAffine(np.concatenate([im[..., :3] * a, a], 2), Z, (420, 520), flags=cv2.INTER_AREA); t = (t * (1 - q[..., 3:]) + q[..., :3]).astype(np.uint8)
+            cv2.putText(t, f"{o['t']:.1f}s {o['face'][3]:.0f}px {o['score']:.3f}>{o.get('total', 0):.3f}", (6, 22), 0, .62, (0, 0, 0), 2)
+            for i, (n, v) in enumerate(sorted({**o['why'], **o.get('cut_why', {})}.items(), key=lambda q: q[1])[:4]): cv2.putText(t, f'{n} {v:.2f}', (6, 430 + 24 * i), 0, .62, (0, 0, 255), 2)
+            tiles.append(t)
+        out.append(tiles)
+    n = max(map(len, out)) if out else 0
+    if n: cv2.imwrite(path, np.vstack([np.hstack(t + [np.zeros((520, 420, 3), np.uint8)] * (n - len(t))) for t in out]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'cut':
+        done = cut_all(sys.argv[2], json.load(open(sys.argv[3])))
+        with open(sys.argv[3] + '.done', 'w') as fh: json.dump(done, fh)
+    else: main()

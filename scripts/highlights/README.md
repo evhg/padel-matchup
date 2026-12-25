@@ -23,7 +23,7 @@ a frame or a `match.json`.
    sightings together. **`shots.py`** finds whose hand moved at a shot.
 6. **`faces.py`** finds the largest sharp front faces of each player (for the names). **`portrait.py`** (the
    fast reel) chooses the portrait of each player for the opening: a flattering face, see "The portrait".
-   **`versus.py`** makes the opening from them: the two teams, "VS", the score, "GAME ON", with sound made
+   **`versus.py`** makes the opening of the plain reel from them (the reel with the look has `fight_card.py`): the two teams, "VS", the score, "GAME ON", with sound made
    from numbers and an offline voice.
 7. **`build.py`** writes the segments and **`render.py`** draws them (`gfx.py`): the opening, name tags, a
    shot counter, the long rally at six times the speed, one slow replay for each player, the numbers of the
@@ -334,8 +334,10 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 
 | Part of the look | File | Rule |
 | --- | --- | --- |
-| Opening without faces | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
-| Opening with faces | `versus.py` | All four names and portraits are known: 16 beats too. It makes no music of its own, and it writes the same list of its lines as `fight_open.py` |
+| Opening with the players | `fight_card.py` | Four real names and at least one portrait: 16 beats. The day, the place and the date, then the players one by one as cut-outs, each on a beat with the name, VS, all four, GAME ON. Wide: a pair side by side. Tall: one above the other. A player without a portrait has the racket of the side in the same place |
+| Its portraits | `portrait_search.py` | The best picture of each player in the whole film, not only in the clips: only faces that are surely the player's, then cut out |
+| Three hits before the opening | `opening_shots.py` | Six beats: three hard overheads of the clips, each contact on a beat with a flash and a shake. Fewer than three sure hits: the opening starts with its title |
+| Opening without portraits | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
 | Best rally last | `look_plan.order`, `look_place.light` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND, when the light allows it. The rest stays in film order |
 | Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
 | Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
@@ -348,6 +350,8 @@ cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it
 plan of one layout: each cut before and after the move, and its distance to the beat. Nothing plays slowly in a reel with the look: a slow replay has the
 music and one hit in the place of its own sound.
 
+On a film of 94 minutes the search took 20 minutes on two cores of a Mac: 7 for the key pictures of the whole film, 9 for the best moments, and 4 for the cuts.
+
 Two options of the request:
 
 - `"look": false` turns all of it off: the plain reel of before (`versus.py` with its own sound, `loudnorm`, `music.py`).
@@ -359,8 +363,24 @@ Two options of the request:
 The track is fixed when the plan is made. A player who changes it while the reel is drawn keeps the first track (or no music) in this reel; the result says so in
 `"music_refused"`, and the next run uses the new track.
 
-**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the four portraits (`versus.py`) is made only
-when every player has a portrait and a real name (`stand_in` in `fight_open.py`: "Player 1" is none). When it fails, or a font misses a letter of a name, the job makes the
+**The opening with the players** has the design of the hand-made reel of 19 December 2026. How it is made:
+
+1. `portrait.py` finds each player in the clips and writes the faces that it proved (`match/portraits-faces.json`).
+2. `portrait_search.py` reads the key pictures of the whole film (one a second, where the point finder saw a large body) and keeps a face only when it is like the proven faces
+   of one player (0.45 or more, `NEAR`) and more so than like those of any other. Around the 40 best moments of each player it reads one second in full size, asks again who it is, and
+   scores the pictures with the factors of `portrait.py`; closed and lowered eyes lose (`eyes_open.py`, the known eye detector of OpenCV on plain numbers, because the OpenCV of
+   the job does not have it; its data and licence are in `eyes_open.json`). The four best are cut out with the outline of `portrait()` of `versus.py` and the pixels of the film (without the contrast of the reel, which makes a dark shirt
+   black), and the cut is judged too, also for a ball on the player (before the cut, grass in the sun looks like one). A player with no proven
+   face, and a film that the job does not have whole, keep the picture of the clips. No face is better than a wrong face.
+3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow.
+4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. `<opening>.json` has `"shots"`, or
+   `"no_shots"` with the reason.
+
+`look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, and
+`names_the_match_does_not_have` for each name plate. The portraits step needs 16 GB (the model that cuts a person out).
+
+**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the players (`fight_card.py`) is made only
+when every player has a real name (`stand_in` in `fight_open.py`: "Player 1" is none) and one or more have a portrait. When it fails, or a font misses a letter of a name, the job makes the
 card with the names, then the card without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
 and not said. The job image has the Noto and Thai fonts. A run on the Mac needs `HL_HOME/fonts` (Barlow Condensed) and three fonts that macOS has:
 Tahoma Bold (Thai, Cyrillic, Arabic), Hiragino Sans GB (Chinese, Japanese) and Arial Unicode (the rest).
@@ -381,8 +401,8 @@ Known limits, and work for later:
 - The window of the tall reel can lose a player who hits near the side of the picture (`qa_play`; seen on the first clips of one film). It comes from
   `tallfollow.py`, not from the look.
 
-Checks: `test_look_plan.py` (the rules, on numbers; in CI and the gate) and `test_look_reel.py` (a made-up match through the real functions of the job; in the gate with
-`GATE_LOOK=1`), both with planted faults. `TEST_THREADS=2` holds every ffmpeg of these tests, of `test_finalpart.py` and of `test_finish_reel.py` to 2 threads.
+Checks: `test_look_plan.py` (the rules, on numbers) and `test_opening.py` (the opening with the players, its portraits and its hits), both in CI and the gate, and `test_look_reel.py` (a made-up match through the real functions of the job; in the gate with
+`GATE_LOOK=1`), all with planted faults. `TEST_THREADS=2` holds every ffmpeg of these tests, of `test_finalpart.py` and of `test_finish_reel.py` to 2 threads.
 
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 

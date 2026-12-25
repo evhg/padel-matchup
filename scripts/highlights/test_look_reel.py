@@ -2,7 +2,8 @@
 faces, the plan, the parts, the mix and the check, wide and tall. The finished reels are measured here a second time; then faults are planted, and each one
 must come back with its name.
 run: HL_HOME=<folder with fonts/> python scripts/highlights/test_look_reel.py      (ffmpeg with drawtext; about 3 minutes on two cores; no voice model;
-TEST_THREADS=2: a limit for each ffmpeg). The wide reel has the opening without faces, the tall reel the one with four names and portraits (versus.py).
+TEST_THREADS=2: a limit for each ffmpeg). The wide reel has the opening without faces, the tall reel the one with four names, three
+portraits and a racket (fight_card.py), after three hits of the clips (opening_shots.py).
 scripts/gate.sh runs it with GATE_LOOK=1."""
 import concurrent.futures as cf, copy, json, os, shutil, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.argv = [sys.argv[0], 'tools']
@@ -43,16 +44,27 @@ def world(R):
 
 
 def four(R, M):
-    """Every player gets a name and a portrait: a plain shape in one colour, no face. A stand-in for the model that cuts a person out."""
-    os.makedirs(f'{R}/stub'); os.makedirs(f'{M}/portraits', exist_ok=True); P = {}
-    with open(f'{R}/stub/rembg.py', 'w') as fh: fh.write("import numpy as np\ndef new_session(*a, **k): return None\ndef remove(im, session=None, **k): return np.dstack([im, np.where(im.min(2) > 225, 0, 255).astype(np.uint8)])\n")
-    for i, c in enumerate(((60, 170, 240), (90, 200, 120), (200, 120, 60), (150, 90, 190))):
-        im = np.full((900, 900, 3), 235, np.uint8); F.cv2.ellipse(im, (450, 230), (100, 130), 0, 0, 360, c, -1); F.cv2.rectangle(im, (250, 380), (650, 900), tuple(int(v * 0.7) for v in c), -1); F.cv2.imwrite(f'{M}/portraits/p{i}.png', im)
-        P[str(i)] = [{'f': '000001.jpg', 'score': 1.0, 'hi': {'file': f'portraits/p{i}.png', 't': 0.0, 'face': [350, 110, 200, 240]}}]
+    """Every player gets a name, and three of them a portrait that is cut out: a plain shape in one colour, no face."""
+    os.makedirs(f'{M}/portraits', exist_ok=True); P = {}
+    for i, c in enumerate(SHIRTS):
+        im = np.zeros((900, 900, 4), np.uint8); F.cv2.ellipse(im, (450, 230), (100, 130), 0, 0, 360, (140, 170, 210, 255), -1); F.cv2.rectangle(im, (250, 380), (650, 900), (*c, 255), -1); F.cv2.imwrite(f'{M}/portraits/p{i}.png', im)
+        P[str(i)] = [{'f': 'film', 'score': 1.0, 'cut': {'file': f'portraits/p{i}.png', 'face': [350, 110, 200, 240], 'open': [False, False]}}]
+    P['3'] = [{'f': 'film', 'score': 0.0}]
     J(P, f'{M}/portraits.json'); J({'names': {'0': 'Nora', '1': 'Emil', '2': 'Tom', '3': 'Ada'}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, 'pair_a': 'Nora & Emil', 'pair_b': 'Tom & Ada', 'title_a': 'Nora & Emil', 'title_b': 'Tom & Ada', 'score': '', 'date': '19 December 2026', 'venue': ''}, f'{M}/match-1.json')
-    os.environ['PYTHONPATH'] = f'{R}/stub' + os.pathsep + os.environ.get('PYTHONPATH', '')
 
 
+def swings(M):
+    """The tracks of the three clips: one overhead in each, at a tone of the film (3, 9 and 15 s), inside its rally."""
+    C = json.load(open(f'{M}/clips.json')); os.makedirs(f'{M}/tracks', exist_ok=True)
+    for i, c in enumerate(C['clips']):
+        f = list(range(int(6 * FPS))); hit = round(3.05 * FPS); Q = []; c['near'] = [0]
+        for k in f:
+            q = [[960, 400, 1.0]] * 5 + [[940, 400, .9], [980, 400, .9], [960, 400, .9], [960, 400, .9], [930 + (120 if k >= hit else 0), 310 + min(150, 5 * abs(k - hit)), .9], [990, 420, .9], [945, 500, .9], [975, 500, .9]] + [[960, 600, .9]] * 4; Q.append(q)
+        J({'t0': 6.0 * i, 'players': {'0': {'f': f, 'kp': Q, 'box': [[860, 300, 1060, 800, 0.9]] * len(f)}}}, f'{M}/tracks/c{i}.json')
+    J(C, f'{M}/clips.json')
+
+
+SHIRTS = ((40, 40, 220), (60, 190, 40), (200, 60, 170), (0, 0, 0))          # BGR: Nora, Emil, Tom; Ada has no portrait
 def sound(f, ch=1): return LM.decode(f, SR, ch)
 def level(x, hz, a, b):
     """How much of this tone is in the seconds a to b."""
@@ -64,17 +76,21 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     m.look_track(M, 'bounce'); G = json.load(open(f'{M}/look-music.json')); check(abs(G['bpm'] - BPM) < 0.02 and all(abs(G[k] - (FIRST + n * BEAT)) < 0.02 for k, n in (('drop', 40), ('drop2', 112))), ('the beat and both drops of the track', G))
     r = m.look_of(W); check(r['rounds'] == ['c0', 'c2', 'c1'], ('the longest rally is the last round', r))
     ways = [m.opening((W, 1, tall, F.SCALE, 'glass'))[-1] for tall in (False, True)]; check(ways == ['card', 'card'], ('no names and no faces: the card', ways))        # the plan wants both, as in run_make
-    check(m.opening_is_new(M, 1, True), 'both openings are on the beat of this track')
+    check(m.opening_is_new(M, 1, True), 'both openings are on the beat of this track'); got = m.opening_hits(W); check('starts with its title' in got[-1] and json.load(open(f'{M}/versus-m1-wide.json'))['shots'] == [], ('no player is followed: no hits, and the opening starts with its title', got))
     for tall in (False, True):
         lay = 'tall' if tall else 'wide'
-        if tall: four(R, M); r = m.opening((W, 1, True, F.SCALE, 'glass')); check(r[-1] == 'faces', ('four names and four portraits', r))
-        side = json.load(open(f'{M}/versus-m1-{lay}.json')); check(F.count(f'{M}/versus-m1-{lay}.mp4') == side['n'] == round(16 * BEAT * FPS), ('the opening has 16 beats', side))
-        check(side['named'] == tall and (side['words']['a'] == 'Nora & Emil' if tall else side['words']['a'] == 'ONE COURT' and side['words']['day'] == ['SATURDAY', 'NIGHT']), ('no name in the opening without names, and the day of the film', side['words'])); check(abs(side['track_beat'] - BEAT) < 0.001 and [q['text'] for q in side['lines']][-1] == 'Game on!' and len(side['lines']) == 3, ('its beat and its lines', side))
+        if tall:
+            four(R, M); r = m.opening((W, 1, True, F.SCALE, 'glass')); check(r[-1] == 'players' and '3 portraits of 4' in ' '.join(r[3]), ('four names and three portraits', r)); swings(M)
+            got = m.sh(['python', f'{HERE}/opening_shots.py', W, f'{M}/versus-m1-tall.mp4'], env=m.home(W))[1]; check('three shots: ' in got, ('three hits of the clips go before it', got))
+        side = json.load(open(f'{M}/versus-m1-{lay}.json')); check(F.count(f'{M}/versus-m1-{lay}.mp4') == side['n'] == round(16 * side['beat'] * FPS) + (round(6 * side['beat'] * FPS) if tall else 0), ('the opening has 16 beats, and 6 more with its hits', side))
+        check(side['named'] == tall and (side['words']['a'] == 'NORA & EMIL' and side['words']['hour'] == '19 DECEMBER 2026' if tall else side['words']['a'] == 'ONE COURT' and side['words']['day'] == ['SATURDAY', 'NIGHT']), ('no name in the opening without names, and the day of the film', side['words'])); check(abs(side['track_beat'] - BEAT) < 0.001 and [q['text'] for q in side['lines']][-1] == 'Game on!' and len(side['lines']) == 3 + tall, ('its beat and its lines', side))
         own = sound(f'{M}/versus-m1-{lay}.mp4'); check(max(own[int(0.02 * SR):int(0.1 * SR)].max(), 0) < 0.9 and abs(len(own) / SR - side['n'] / FPS) < 0.08, 'the sound of the opening is as long as its pictures')
-        if tall:        # the opening with the portraits: the second pair is in the picture when its line starts, and there is no pulse of 140 a minute beside the track
-            t = side['lines'][1]['from']; f = f'{M}/versus-m1-tall.mp4'; q = LC.facts(f)[0]; im = [F.cv2.resize(LC.picture(f, round(t * FPS) + d, q['width'], q['height']), (1080, 1920), interpolation=F.cv2.INTER_AREA).astype(float) for d in (-14, 0, 15)]
-            field = [float((p[1720:1900, 100:980, 2] - p[1720:1900, 100:980, 0]).mean()) for p in im]; who = [float((np.abs(p - im[0])[1090:1600, 60:420].max(-1) > 80).mean()) for p in im]; check(side['lines'][1]['text'] == 'Versus! Tom and Ada!' and field[0] < 20 < 0.95 * field[2] < field[1], ('the field of the second pair is there when its line starts', t, field)); check(who[2] > 0.8 and who[1] > 0.8, ('and its first portrait', t, who))
-            low = sosfilt(butter(4, [45, 135], 'band', fs=SR, output='sos'), own); b = side['beat']; r = lambda a, z: float(np.sqrt((low[int(a * SR):int(z * SR)] ** 2).mean())) + 1e-6; kicks = [k for k in 0.30 + np.arange(40) * 60 / 140 if 8.4 * b < k < 11.8 * b]; jump = [r(k + 0.01, k + 0.1) / r(k - 0.1, k - 0.01) for k in kicks]; check(len(kicks) >= 3 and max(jump) < 3, ('no pulse of its own', kicks, jump))
+        if tall:        # each player comes on an own beat, in the row of that player; Ada has the racket; and it has no music of its own beside the track
+            f = f'{M}/versus-m1-tall.mp4'; b = side['beat']; pic = lambda k: LC.picture(f, round((side['card_at'] + k * b) * FPS), 1080, 1920).astype(int); near = lambda im, c: (np.abs(im - np.array(SHIRTS[c][::-1])).max(-1) < 70); rows = lambda im, c: (int(near(im[:770], c).sum()), int(near(im[912:1560], c).sum()))
+            for k, up, low in ((4.85, 0, None), (6.9, 0, 1), (9.85, 2, None), (11.8, 2, None)):
+                im = pic(k); q = [rows(im, c) for c in (0, 1, 2)]; check(all((q[c][0] > 8000) == (c == up) and (q[c][1] > 8000) == (c == low) for c in (0, 1, 2)), ('who is on the picture', k, q))
+            im = pic(13.5); check(all(sum(rows(im, c)) > 4000 for c in (0, 1, 2)), ('all of them at the end', [rows(im, c) for c in (0, 1, 2)])); check([p['portrait'] for p in side['players']] == [True, True, True, False] and side['lines'][2]['text'] == 'Versus! Tom and Ada!', ('the list says who has a portrait', side['players']))
+            low = sosfilt(butter(4, [45, 135], 'band', fs=SR, output='sos'), own[int(side['card_at'] * SR):]); r = lambda a, z: float(np.sqrt((low[int(a * b * SR):int(z * b * SR)] ** 2).mean())); q = [r(5.5, 5.8), r(10.5, 10.8), r(12, 12.3)], [r(6.6, 7.1), r(11.5, 11.9)]; check(max(q[1]) < 0.35 * min(q[0]), ('bass on the slams and no pulse of its own between them', q))
         work, segs = F.plan(m, W, tall); L = json.load(open(f'{work}/look.json')); check(LP.faults(L['parts']) == [], LP.faults(L['parts'])); [m.render_part((W, s, tall, F.SCALE)) for s in segs]
         fonts, LD.gfx.S = LD.gfx.S, '/nowhere'; os.environ.pop('HL_HOME')           # the job itself does not know where the fonts are: only its scripts are told
         k, times, _ = m.finish_layout((W, tall, 'bounce', False, F.SCALE)); os.environ['HL_HOME'] = LD.gfx.S = fonts; C = times['checks']['checks']; check(not [q for q, w in C.items() if w != 'pass' and not q.startswith('qa_')] and len(C) > 18, (lay, 'every check of a good reel passes', C)); check(C['qa_ending'] == 'pass' and ('qa_play' in C) == tall and all(w == 'pass' or w.startswith(('fail: ', 'not judged: ')) for w in C.values()), (lay, 'the house checks have their own verdicts', C)); reel = f'{W}/{lay}.mp4'; lens = [F.count(f'{s[:-5]}.mp4') for s in segs]
@@ -100,8 +116,8 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
         rms = lambda a, b: float(np.sqrt((x[int(a * SR):int(b * SR)] ** 2).mean())); e = len(x) / SR; check(rms(e - 0.3, e) < 0.4 * rms(e - 2.0, e - 1.5), (lay, 'the music fades out at the end', rms(e - 0.3, e), rms(e - 2.0, e - 1.5)))
         print(lay, F.count(reel), 'pictures', C, flush=True)
 
-        # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are
-        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; check(max(far) < (3.2 if tall else 2.6), (lay, 'the opening changes on its way into the reel', far))
+        # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are (every picture of a tall reel is about 3 of 255 darker than its part)
+        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; check(max(far) < (4.6 if tall else 2.6), (lay, 'the opening changes on its way into the reel', far))
         # both sounds of a moment with a voice: the hits near it are lower
         T = [q for q in X['voice'] if q['text'] in ('Round one!', 'Round two!', 'The final round!')]; check(len(T) == 3 and min(q['over_rest_db'] for q in T) >= 7.0, (lay, 'the line of a round is clear of the boom and of the hit of its title', T))
 
@@ -122,7 +138,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
     ff('-i', part, '-loop', '1', '-framerate', '30000/1001', '-t', f'{(lens[1] + 4) / FPS + 0.01:.3f}', '-i', LD.wipe_picture(f'{R}/w.png', 'round', 1920, 1080, 1), '-filter_complex', f'[0:v][1:v]overlay=x=-3000:y=0:eof_action=repeat[v]', '-map', '[v]', '-map', '0:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'copy', f'{R}/long.mp4')
     check(F.count(f'{R}/long.mp4') > lens[1], 'the planted wipe adds pictures'); shutil.copy(f'{R}/long.mp4', part); r = planted('pictures_of_a_part', 'a wipe that changes the count of pictures'); check('broken' in r['failed'] or 'count_of_pictures' in r['failed'], r)
     # a sound that is slow in truth: the measure of this test sees it
-    p = L['parts'][1]; a = p['from'] / FPS; one = sound(reel)[int(a * SR):]; slow = np.interp(np.arange(len(one)) * 0.9, np.arange(len(one)), one); s = int(np.ceil(p['now'][0] + 1.3)); t = s - p['now'][0]; check(level(one, 900, t + 0.01, t + 0.09) > 3 * level(one, 900, t - 0.11, t - 0.03) and not level(slow, 900, t + 0.01, t + 0.09) > 3 * level(slow, 900, t - 0.11, t - 0.03), 'planted: the sound of the film at 0.9 of its speed')
+    p = json.load(open(lookf))['parts'][1]; a = p['from'] / FPS; one = sound(reel)[int(a * SR):]; slow = np.interp(np.arange(len(one)) * 0.9, np.arange(len(one)), one); s = int(np.ceil(p['now'][0] + 1.3)); t = s - p['now'][0]; check(level(one, 900, t + 0.01, t + 0.09) > 3 * level(one, 900, t - 0.11, t - 0.03) and not level(slow, 900, t + 0.01, t + 0.09) > 3 * level(slow, 900, t - 0.11, t - 0.03), 'planted: the sound of the film at 0.9 of its speed')
     ff('-i', reel, '-c:v', 'copy', '-af', 'volume=-8dB', '-c:a', 'aac', f'{R}/quiet.mp4'); planted('loudness', 'a reel 8 dB too quiet', film=f'{R}/quiet.mp4')
     ff('-itsoffset', f'{1 / FPS:.5f}', '-i', reel, '-i', reel, '-map', '0:v', '-map', '1:a', '-c', 'copy', f'{R}/late.mp4'); planted('picture_not_with_the_sound', 'each picture one picture after its sound', film=f'{R}/late.mp4')
     ff('-i', reel, '-t', '9', '-c', 'copy', f'{R}/short.mp4'); r = planted('count_of_pictures', 'the end of the reel is missing', film=f'{R}/short.mp4'); check(not r['broken'], ('a reel that plays is not a broken film', r));

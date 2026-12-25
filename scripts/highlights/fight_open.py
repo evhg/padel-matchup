@@ -385,21 +385,33 @@ def beats(beat):
     return b
 
 
-def main():
-    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'), os.environ.get('NAMES') != '0')
+def write_video(frame, n, W, H, x, out):
+    """The pictures frame(second) and the samples x, as one file."""
     import soundfile as sf
-    pic = cv2.imread(os.environ['PICTURE']) if os.environ.get('PICTURE') and os.path.exists(os.environ['PICTURE']) else None; c = Card(w, W, H, beat, pic); n = round(16 * beat * FPS); dur = n / FPS
-    x, lines, g = sound(w, beat, dur - 0.03, f'{FN.HL}/models', os.environ.get('VOICES')); sf.write(out + '.wav', x, SR, subtype='FLOAT')      # the sound ends a little before the picture, so the file is as long as its pictures
+    from concurrent.futures import ThreadPoolExecutor
+    sf.write(out + '.wav', x, SR, subtype='FLOAT')
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', '30000/1001', '-i', '-', '-i', out + '.wav', '-map', '0:v', '-map', '1:a', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
                           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-movflags', '+faststart', out], stdin=subprocess.PIPE)
-    from concurrent.futures import ThreadPoolExecutor
     cv2.setNumThreads(1); jobs = int(os.environ.get('OPEN_JOBS') or min(6, os.cpu_count() or 1))      # a few pictures at once, written in their order
     with ThreadPoolExecutor(jobs) as ex:
         for i in range(0, n, 2 * jobs):
-            for fr in ex.map(lambda j: c.frame(j / FPS), range(i, min(n, i + 2 * jobs))): p.stdin.write(fr.tobytes())
+            for fr in ex.map(lambda j: frame(j / FPS), range(i, min(n, i + 2 * jobs))): p.stdin.write(fr.tobytes())
     p.stdin.close()
-    if p.wait(): sys.exit('fight_open.py: ffmpeg failed')
-    os.remove(out + '.wav'); json.dump({'n': n, 'beat': beat, 'track_beat': float(os.environ.get('BEAT') or 0), 'named': w['named'], 'left_out': w['left_out'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round((T['go'] - 0.45) * beat, 3)}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False); print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names', *(['| no font for', len(w['left_out']), 'of the texts, or for a part of them'] if w['left_out'] else []))
+    if p.wait(): sys.exit('the opening: ffmpeg failed')
+    os.remove(out + '.wav')
+
+
+def write_list(out, n, beat, w, lines, poster, **more):
+    """<out>.json: what is in the opening, for look_mix.py, opening_shots.py and look_checks.py. more: "kind" ("card", "players"), "hits" (each slam and its beat of the card)."""
+    json.dump({'n': n, 'beat': beat, 'track_beat': float(os.environ.get('BEAT') or 0), 'named': w['named'], 'left_out': w['left_out'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round(poster, 3), **more}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False)
+
+
+def main():
+    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'), os.environ.get('NAMES') != '0')
+    pic = cv2.imread(os.environ['PICTURE']) if os.environ.get('PICTURE') and os.path.exists(os.environ['PICTURE']) else None; c = Card(w, W, H, beat, pic); n = round(16 * beat * FPS)
+    x, lines, g = sound(w, beat, n / FPS - 0.03, f'{FN.HL}/models', os.environ.get('VOICES'))      # the sound ends a little before the picture, so the file is as long as its pictures
+    write_video(c.frame, n, W, H, x, out); write_list(out, n, beat, w, lines, (T['go'] - 0.45) * beat, kind='card', hits=[{'beat': T[k], 'what': k} for k in ('day1', 'day2', 'a', 'vs', 'b', 'both', 'go')])
+    print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names', *(['| no font for', len(w['left_out']), 'of the texts, or for a part of them'] if w['left_out'] else []))
 
 
 if __name__ == '__main__': main()
