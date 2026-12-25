@@ -65,6 +65,10 @@ a game wins the game, so the game score needs the winner of the last point of ea
 - A tie-break to 10 points is known only as the third set, and only from the film alone.
 - A film of more than 7 sets does not fit, and its last scores are wrong.
 - A set always has a tie-break at 6-6. Players who stop a set at another score (5-5, or a set to 4) do not fit.
+- **`games_sure` holds only when the stated quality of each reader is honest.** With a reader that says more than it can do, less
+  than 99% of the sure points can be right. Two cases of the simulation (60 matches each) stay under it: a server reader that says
+  0.99, is right 0.85 and is wrong in runs of 6 points gives 98.64%, and a winner reader that says 0.99, is right 0.90 and has
+  `win_measured: True` gives 98.50%. **So measure each reader on labelled points before the decoder may trust its stated quality.**
 - The errors of a reader are taken as independent from point to point. A reader that is wrong in long runs, or that favours
   one team, is worse than its numbers say.
 - `p_games` counts a detected point that is false as "not right".
