@@ -321,6 +321,11 @@ class Run:
                 except (ProcessLookupError, PermissionError): pass
         return self.failed
 
+    def settle(self, seconds=15):
+        """After a failure: the steps that were stopped still write their line, with what they waited and used."""
+        end = time.time() + seconds
+        while self.live and time.time() < end: time.sleep(0.05)
+
     def step(self, name, args, clip=None, ident=None, keep=None, taken=None):
         """The answer of a step of the job. ident: its name in the log. keep: (files it reads, files it makes): the answer of an earlier start is good when it was for the same
         arguments and the same files, and what it made is there. taken: the cores that the caller holds for it already."""
@@ -341,9 +346,9 @@ class Run:
                 p = subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__), '--step', spec], env=dict(self.step_env(ident, taken or c, 2 if name == 'film_stretch' else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             self.live.add(p)
             if self.failed: self.fail(ident, 'stopped')
-            _, status, ru = os.wait4(p.pid, 0); p.returncode = os.waitstatus_to_exitcode(status); self.live.discard(p); b = time.time()
+            _, status, ru = os.wait4(p.pid, 0); p.returncode = os.waitstatus_to_exitcode(status); b = time.time()
             wait_s = round(sum(x.get('lock_wait_s', 0) for x in lines_of(self.times) if x.get('of') == ident and x['start'] >= now(a - 1)), 1)
-            note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, **span(a, b, ru), 'lock_wait_s': wait_s, 'core_wait_s': round(waited, 1), 'cores': taken or c, 'reads': reads, 'ok': p.returncode == 0})
+            note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, **span(a, b, ru), 'lock_wait_s': wait_s, 'core_wait_s': round(waited, 1), 'cores': taken or c, 'reads': reads, 'ok': p.returncode == 0}); self.live.discard(p)
             if self.failed: raise self.failed
             if p.returncode or not os.path.exists(ans): raise self.fail(ident, tail(log) or f'exit {p.returncode}', log)
             clean(tmp)
@@ -577,7 +582,7 @@ def main(argv):
         res = m.run_make(req)
         for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')
         m.write_json(res, f'{root}/result.json'); code = 0
-    except StepFailed as e: print(f'\n{e}', file=sys.stderr, flush=True); code = 1
+    except StepFailed as e: print(f'\n{e}', file=sys.stderr, flush=True); code = 1; run.settle()
     finally: run.over.set()
     mine = [x for x in lines_of(run.times) if x.get('run') == run.id and 'step' in x]; total = time.time() - a
     wait_s = sum(x.get('lock_wait_s') or 0 for x in mine)

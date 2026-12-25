@@ -180,6 +180,18 @@ def test_one_run_in_a_folder():
     code, said, T, _ = go('one'); ok(code == 1 and 'is the work folder of another film or width' in said and T == [], said[-600:])
 
 
+def test_stopped():
+    """A run that is stopped by a signal: the step that ran has its line too, with what it waited for the film, and none of its processes stays."""
+    E = engine(); root = f"{E['d']}/stopped"; os.makedirs(root); open(f"{E['d']}/slow.sh", 'w').write('#!/bin/sh\nsleep 1\n"$@"\nr=$?\ntouch "$READ"\nexit $r\n'); os.chmod(f"{E['d']}/slow.sh", 0o755)
+    p = subprocess.Popen([sys.executable, f"{E['e']}/local_reel.py", E['film'], '--out', root, '--assets', E['assets'], '--cores', '4', '--width', '1280', '--disk', '1', '--plan', 'points', '--fast', '--wrap', f"{E['d']}/slow.sh"],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, READ=f'{root}/read'))
+    a = time.time()
+    while not any(x.get('of') == 'court_exact' and x.get('reads') for x in L.lines_of(f'{root}/times.jsonl')) and time.time() - a < 120: time.sleep(0.05)
+    p.terminate(); said = p.communicate(timeout=60)[0]; T = L.lines_of(f'{root}/times.jsonl'); c = one(T, 'court_exact'); end = [x for x in T if 'ended' in x][0]
+    ok(p.returncode == 1 and 'stopped by a signal' in said and c['ok'] is False and c['lock_wait_s'] >= 0.9 and end['lock_wait_s'] >= 0.9 and end['ok'] is False, f'the stopped step is in the log: {c} {end} {said[-500:]}')
+    ok(subprocess.run(['pgrep', '-f', f'{root}/answers'], capture_output=True).stdout == b'', 'no step stays')
+
+
 def test_failures_with_a_second_way():
     """The job has a second way for a court or a finder that breaks. Here a step that breaks stops the run."""
     got = {}

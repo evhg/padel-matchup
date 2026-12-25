@@ -343,7 +343,7 @@ to other machines). Each step is a process of its own.
 
 - `--out` is the work folder, with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
 - `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`.
-- **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. The second ways of the job
+- **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
 - **The core budget** (`--cores`, 10 by default): a step starts only when its cores are free. The table is in `cost`. A step can use a little more or less than
   its number: `cores_used` in the log says what it used.
