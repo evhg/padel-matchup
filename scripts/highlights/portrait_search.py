@@ -198,14 +198,16 @@ def read_second(film, info, o, threads):
 
 
 def bursts(film, info, moments, refs, pose, threads):
-    """The best picture of each moment. The next second is read while this one is judged."""
+    """The best picture of each moment. The next second is read while this one is judged. Moments that ffmpeg gives no picture for are said in one line: the
+    job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture."""
     from concurrent.futures import ThreadPoolExecutor
-    out = []
+    out = []; none = []
     with ThreadPoolExecutor(1) as ex:
         nxt = ex.submit(read_second, film, info, moments[0], threads) if moments else None
         for i, o in enumerate(moments):
-            got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); del got
+            got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
             if b: out.append(b)
+    if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join((none[-1] or b'').decode(errors='replace').split())[-300:]}", flush=True)
     return out
 
 

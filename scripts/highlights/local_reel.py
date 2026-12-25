@@ -111,7 +111,7 @@ def tool(name, args):
     before it has given its lock back."""
     env = os.environ; clean_ = name == 'clean' or bool(env.get('REEL_CLEAN')) and reads_clean(name, args)
     cmd = args if name in ('lock', 'clean') else tool_args(name, args, env)
-    if env.get('REEL_HELD') or (name not in ('lock', 'clean') and not clean_ and not reads_film(args, env.get('REEL_FILM'))): os.execv(cmd[0], cmd)
+    if env.get('REEL_HELD') or (name not in ('lock', 'clean') and not clean_ and not reads_film(args, env.get('REEL_FILM'))): os.execvp(cmd[0], cmd)
     import fcntl, shlex, signal, subprocess
     asked = time.time(); over = []; got = f"{env['REEL_LOCK']}.{os.getpid()}"; both = (signal.SIGTERM, signal.SIGINT)
     with open(got + '.asked', 'w') as f: f.write(env.get('REEL_STEP') or '')      # Run.waits: this time is no work
@@ -140,12 +140,13 @@ def tool(name, args):
 
 
 def held(path, cmd):
-    """Under the lock now: say when and who, then the command."""
+    """Under the lock now: say when and who, then the command. A command given by its name alone ("ffmpeg") is searched on the PATH, as on the job machine:
+    there it is this run's own ffmpeg, with the threads of its step."""
     import signal
     for x in (signal.SIGTERM, signal.SIGINT): signal.signal(x, signal.SIG_DFL)
     with open(path, 'w') as f: f.write(f"{time.time()!r} {os.getpid()} {os.environ.get('REEL_STEP') or ''}")      # Run.waits: this step has the lock
     if os.path.exists(path + '.asked'): os.remove(path + '.asked')
-    os.execv(cmd[0], cmd)
+    os.execvp(cmd[0], cmd)
 
 
 # ---------------------------------------------------------------- the job's module, with the folders of this run

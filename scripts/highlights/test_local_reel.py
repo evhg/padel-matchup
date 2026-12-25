@@ -247,7 +247,9 @@ def test_one_read_at_a_time():
     d = tempfile.mkdtemp(); read = f'mkdir {d}/reads || echo two > {d}/twice; sleep 0.4; rmdir {d}/reads'
     env = {**{k: v for k, v in os.environ.items() if not k.startswith('REEL_')}, 'REEL_LOCK': f'{d}/film.lock', 'REEL_TIMES': f'{d}/times.jsonl', 'REEL_STEP': 'x'}
     P = [subprocess.Popen([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', '/bin/sh', '-c', read], env=env) for _ in range(3)]; codes = [p.wait() for p in P]
-    T = sorted(L.lines_of(f'{d}/times.jsonl'), key=lambda x: x['start']); ok(codes == [0, 0, 0] and not os.path.exists(f'{d}/twice') and len(T) == 3 and all(a['end'] <= b['start'] for a, b in zip(T, T[1:])), f'one read at a time: {codes} {T}'); shutil.rmtree(d)
+    T = sorted(L.lines_of(f'{d}/times.jsonl'), key=lambda x: x['start']); ok(codes == [0, 0, 0] and not os.path.exists(f'{d}/twice') and len(T) == 3 and all(a['end'] <= b['start'] for a, b in zip(T, T[1:])), f'one read at a time: {codes} {T}')
+    bare = subprocess.run([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', 'sh', '-c', f'echo bare > {d}/bare'], env=env, capture_output=True, text=True)      # portrait_search.py asks for "ffmpeg" so: on the job machine a name alone is enough
+    ok(bare.returncode == 0 and os.path.exists(f'{d}/bare') and len(L.lines_of(f'{d}/times.jsonl')) == 4, f'a command given by its name alone runs under the lock: {bare.returncode} {bare.stderr[-300:]}'); shutil.rmtree(d)
 
 
 def test_one_run_in_a_folder():
