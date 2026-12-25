@@ -1296,7 +1296,7 @@ def lines_of(a, z, after=''):
     return textwrap.dedent(_rs[i:_rs.index(z, i)])
 
 
-plan_lines = lines_of('head = next(pics, None)', 'sp_str = [')
+plan_lines = lines_of('head = next(pictures(src, t0, 0.05), None)', 'sp_str = [')
 log_lines = lines_of('wide_s = ', "if segf.endswith('.json')", after='follow, follow_w = played')
 json_lines = lines_of("json.dump({", '}, f_out)') + '}, f_out)'
 frame_lines = lines_of('if follow_w is not None:', '# the light after the window', after='for t, img in pics:')
@@ -1314,9 +1314,10 @@ def plan_of_drawer(env, played, first=None):
         return f
     ns = {k: k for k in ('bx', 'frames_tr', 'fl', 'fl_raw', 'wrist_hits', 'FPS', 'TALL_VIEW', 'far', 't0', 'bt0', 'bfps', 'srv_f', 'dead_f', 'srv_players_xy',
                          'ball_launch_xy', 'team_of_map', 'want', 'los', 'his', 'srv_players', 'hits_f', 'bf')}
-    ns.update(pics=iter([] if first is None else [first, 'second']), itertools=itertools, W=1920, K=2, os=types.SimpleNamespace(environ=env), seg={'serving_team': 'serving'}, tallfollow=types.SimpleNamespace(plan_play=one('play', played), window=one('window', 'old'), strong_flights=lambda path, width: ('strong', path, width)))
+    read = []
+    ns.update(pictures=lambda *a: read.append(a) or iter([] if first is None else [first, 'second']), src='src', itertools=itertools, W=1920, K=2, os=types.SimpleNamespace(environ=env), seg={'serving_team': 'serving'}, tallfollow=types.SimpleNamespace(plan_play=one('play', played), window=one('window', 'old'), strong_flights=lambda path, width: ('strong', path, width)))
     exec(plan_lines, ns)
-    check(list(ns['pics']) == ([] if first is None else [first, 'second']), 'the picture that was asked for its size is still drawn')
+    check(read == [('src', 't0', 0.05)], ('the size is asked with a short read of its own: the pictures of the clip start when the window is known', read))
     asked['said'] = (ns['planner'], ns['planner_why'])
     return asked, ns['follow'], ns['follow_w']
 
