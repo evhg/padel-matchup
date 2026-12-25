@@ -3304,6 +3304,7 @@ SWING, SWING_LEAD = 0.045, 1.2      # a hit that is heard: the fastest near wris
 SWING_LOW, SWING_ALONE = 0.027, 4.0     # a slower wrist counts too when it is so many times faster than every other wrist in the picture
 FAR_SWING = 1.5           # a far wrist is measured on few pixels: so many times `SWING` before it says that the far side hit
 SWING_CLEAR, FAR_TAKES = 1.5, 1.2       # a near wrist under so many times `SWING` is hardly a swing: a far wrist that is faster, and over so many times `SWING`, takes the hit
+END_HEARD_S, END_REACH = 0.15, 0.3       # the end of a flight from the far court is a hit: so near to the sound of it, or so near to the box of the player (a racket is 0.26 body heights long, and the ball)
 SWING_BALL = 280.0        # ... and no ball seen further than this from that player's box at that moment
 RUN_BEFORE_S = 1.5        # a player who ran to a side still has to reach the ball (0.3 s), and the next near hit is NEAR_APART_S later: a hit of another player that comes sooner takes the window
 AHEAD_S = 2.0             # so long before a hit the window waits for its hitter; earlier, another hit may be missing
@@ -3347,6 +3348,7 @@ SURE_PEAK, SURE_LOW = 200.0, 150.0       # the score (of 255) of a sighting that
 SURE_SPEED = 0.25         # as a way the ball goes so many picture widths a second at least (a hand and a shoe are slower) ...
 SURE_STEP = 0.1           # ... and its first step is not slower than this
 SURE_NOISE, SURE_GROWS, SURE_BEND = W / 480.0, 13.0, 0.6     # the next sighting is so near to where the last step points: columns, and a share of that step (so much for each second between the two, at most the last number)
+SURE_MOST, SURE_BODY = 10.0, W / 3.0     # no ball goes faster than so many body heights of a near player a second (29 clips: up to 8.4, near the camera): bright spots that flicker; and a height for the first look, before anybody is measured (`_sure_ways` has the real one)
 SURE_GAP_S = 0.07         # the longest time between two sightings of one way
 SURE_LEAST_S, SURE_POINTS = 0.12, 4      # a way is seen for so long and so many times; right after a bounce of another one the number is enough
 PLAN_SECONDS = 8.0             # the time for the whole plan of one clip; when it is over there is no plan
@@ -3440,7 +3442,8 @@ def flight_turns(pts, bfps=REF_FPS):
 def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.0, heard=None, ball=None, last=None):
     """The hits of the near players: `[{'f', 'pid', 'lo', 'hi', 'ball', 'w'}, ...]` in the order of time.
 
-    From the ball: the start, the end and each hard turn of a flight next to a near player (`HIT_REACH`). Give only
+    From the ball: the start, the end and each hard turn of a flight next to a near player (`HIT_REACH`). Not the end of a
+    flight from the far court that still comes down there: beside the player on the floor, or on its way past the player, the ball was only seen last (`passes`). Give only
     flights that are not on a body (`filter_body_flights`): a "flight" on a shirt or a racket is no hit.
     From the sound: `heard` = `{frame: {player: wrist speed}}` of `wrist_speeds_at_hits`. A hit that is heard belongs to
     the near player with the fastest wrist, when that wrist swings (`SWING`; or `SWING_LOW` when every other wrist in the
@@ -3454,9 +3457,20 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
     last = n - 1 if last is None else min(int(last), n - 1)
     far = {int(k) for k in far}
     side_far, signs = _far_side(track_frames, far), []
+    # the moments when the ball is seen on the far side
+    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if side_far and p[2] <= side_far[0])
 
     def side(b):
         return max(0.0, float(b[0])), min(float(W), float(b[2]))
+
+    def passes(q, x, y, before, pid, b):
+        """Is the end of a flight from the far court only where the ball was seen last? It still comes down, no swing of that player is heard, and it is
+        not on their body: further than a racket reaches, or the next sound that is no far hit comes before the ball is seen on the far side again."""
+        off = max(float(b[0]) - x, x - float(b[2]), float(b[1]) - y)
+        if y <= before or off <= 0.0 or any(abs(h - q) <= END_HEARD_S * float(fps) and v.get(pid, 0.0) >= SWING for h, v in heard.items()):
+            return False
+        then = next((h for h, v in sorted(heard.items()) if END_HEARD_S * float(fps) < h - q <= CROSS_MOST_S * float(fps) and not _far_swings(v, far)), None)
+        return off > END_REACH * (float(b[3]) - float(b[1])) or (then is not None and not any(q + 1 < a < then for a in away))
 
     for fl in flights:
         pts = fl['pts']
@@ -3477,7 +3491,7 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
                     continue
                 if best is None or off < best[0]:
                     best = (off, int(pid), b)
-            if best:
+            if best and not (k == len(pts) - 1 and side_far and pts[marks[i - 1] if i else 0][2] <= side_far[0] + 0.3 * side_far[1] and passes(q, x, y, pts[k - 2][2], best[1], best[2])):
                 signs.append((q, best[1], *side(best[2]), x, W_HIT))
     near_s = int(round(0.13 * float(fps)))
     for q, speeds in heard.items():
@@ -3506,9 +3520,6 @@ def near_hits(flights, track_frames, far=(), t0=0.0, bt0=0.0, fps=30.0, bfps=30.
         out.append({'f': q, 'pid': pid, 'lo': lo, 'hi': hi, 'ball': x, 'w': w})
     # A wrist alone, soon after a surer hit, and the ball was not seen on the far side between the two: it did not go there and
     # come back. It is a hand that shades the eyes, or a partner who gets ready.
-    low = [float(b[3]) for boxes in track_frames for k, b in boxes.items() if k in far]
-    feet = float(np.median(low)) if low else -math.inf
-    away = sorted((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps) for fl in flights for p in fl['pts'] if p[2] <= feet)
 
     def no_hit(h, surer):
         for g in surer if h['ball'] is None else ():
@@ -3653,7 +3664,7 @@ def strong_ways(cand, fps, width=float(W)):
     """The ways of a fast ball in the sightings `cand` of a ball file, `[frame][k] = (x, y, score, ...)`, as flights:
     `[{'pts': [[frame, x, y], ...], 'body': 0.0}, ...]`. Only sure sightings count (`SURE_PEAK`); a way that has enough of them goes on through weaker ones (`SURE_LOW`). Each next one lies where the
     step before it points; the room round that place grows with the speed and the time (`SURE_NOISE`, `SURE_GROWS`), so a ball that comes near and
-    gets faster stays one way, and a bounce ends it: the next way begins there. A sighting is in one way only: the one with the most points. `width`: the columns that `x` is in. Pure."""
+    gets faster stays one way, and a bounce ends it: the next way begins there. No step is faster than `SURE_MOST`. A sighting is in one way only: the one with the most points. `width`: the columns that `x` is in. Pure."""
     k_w, fps = W / float(width), float(fps)
     score = {(k, float(c[0]) * k_w, float(c[1]) * k_w): float(c[2]) for k, f in enumerate(cand) for c in f
              if len(c) >= 3 and None not in (_num(c[0]), _num(c[1]), _num(c[2])) and float(c[2]) >= SURE_LOW}
@@ -3670,7 +3681,7 @@ def strong_ways(cand, fps, width=float(W)):
             for g in range(1, min(gap, n - 1 - k1) + 1):
                 room = SURE_NOISE + g * math.hypot(vx, vy) * min(SURE_BEND, SURE_GROWS * g / fps)
                 near = min(((math.hypot(x - x1 - g * vx, y - y1 - g * vy), x, y) for x, y in seen[k1 + g]), default=None)
-                if near is not None and near[0] <= room:
+                if near is not None and near[0] <= room and math.hypot(near[1] - x1, near[2] - y1) * fps / g <= SURE_MOST * SURE_BODY:
                     way.append((k1 + g, near[1], near[2]))
                     break
             else:
@@ -3681,7 +3692,7 @@ def strong_ways(cand, fps, width=float(W)):
         for g in range(1, min(gap, n - 1 - k) + 1):
             for a in seen[k]:
                 for b in seen[k + g]:
-                    if (k, *a) in top and (k + g, *b) in top and math.hypot(b[0] - a[0], b[1] - a[1]) * fps / g >= SURE_STEP * W:
+                    if (k, *a) in top and (k + g, *b) in top and SURE_STEP * W <= math.hypot(b[0] - a[0], b[1] - a[1]) * fps / g <= SURE_MOST * SURE_BODY:
                         way = follow([(k, *a), (k + g, *b)])
                         if sum(math.hypot(q[1] - p[1], q[2] - p[2]) for p, q in zip(way[:-1], way[1:])) >= SURE_SPEED * W * (way[-1][0] - k) / fps:
                             ways.append(way)
@@ -3706,7 +3717,8 @@ def strong_flights(path, width=float(W)):
 
 def _sure_ways(strong, boxes, far, t0, bt0, fps, bfps):
     """The ways of `strong_ways` that are not on a near player: with half of its points in the box and `RIDE_PAD` round it, a way is a hand
-    or a racket, and tells nothing. Pure."""
+    or a racket, and tells nothing. Nor one with a step faster than `SURE_MOST`, in the height of a near player who is seen whole. Pure."""
+    most = SURE_MOST * (_whole([b[3] - b[1] for m in boxes for k, b in m.items() if k not in far]) or SURE_BODY) / float(bfps)
     def on(p):
         q = int(round((float(bt0) + p[0] / float(bfps) - float(t0)) * float(fps)))
         for k, b in boxes[q].items() if 0 <= q < len(boxes) else ():
@@ -3714,7 +3726,8 @@ def _sure_ways(strong, boxes, far, t0, bt0, fps, bfps):
             if k not in far and b[0] - w <= p[1] <= b[2] + w and b[1] - h <= p[2] <= b[3] + h:
                 return True
         return False
-    return [way for way in strong if len(way['pts']) >= 2 and 2 * sum(map(on, way['pts'])) < len(way['pts'])]
+    return [way for way in strong if len(way['pts']) >= 2 and 2 * sum(map(on, way['pts'])) < len(way['pts'])
+            and all(math.hypot(b[1] - a[1], b[2] - a[2]) <= most * (b[0] - a[0]) for a, b in zip(way['pts'][:-1], way['pts'][1:]))]
 
 
 def _elsewhere(flight, ways):
@@ -3744,6 +3757,7 @@ def _with_strong(free, ways, bfps):
             if (sum(p[0] in has and math.hypot(p[1] - has[p[0]][1], p[2] - has[p[0]][2]) < RIDE_NEAR for p in way['pts']) >= 2
                     or _goes_on(fl['pts'], way['pts'], bfps) or _goes_on(way['pts'], fl['pts'], bfps)):
                 fl['pts'] = sorted([*fl['pts'], *(p for p in way['pts'] if p[0] not in has)])
+                fl.pop('away', None)            # it was one of the far court only: not any more
                 break
         else:
             out.append({**way, 'after': True} if any(_bounced(fl['pts'], way['pts'], bfps) for fl in out) else way)
@@ -3810,7 +3824,7 @@ def known_play(ball, track_frames, flights, raw_flights=(), heard=None, far=(), 
     still = [fl for fl in free if side and _stands_still(fl, side[1], bfps)]
     sure = _sure_ways(_clean_flights(strong), boxes, when['far'], t0, bt0, fps, bfps)
     still += [fl for fl in free if _elsewhere(fl, sure)]
-    free = [fl for fl in free if not any(fl is q for q in still)]
+    free = [fl for fl in free if fl['pts'] and not any(fl is q for q in still)]
     seen = None if ball is None else _off_riders(_clean_ball(ball, len(boxes)), free, ride + still, t0, bt0, fps, bfps)
     if sure:
         free = _with_strong(free, sure, bfps)

@@ -2182,4 +2182,73 @@ check(not any(p[1] > 1000.0 for fl in c29['flights'] for p in fl['pts']) and np.
 check((tf.SURE_PEAK, tf.SURE_LOW, tf.SURE_SPEED, tf.SURE_STEP, tf.SURE_NOISE, tf.SURE_GROWS, tf.SURE_BEND, tf.SURE_GAP_S, tf.SURE_LEAST_S, tf.SURE_POINTS, tf.HIT_BALL_S, tf.ROAD_DEEP, tf.BRIDGE_SPEED, tf.GOES_ON_S)
       == (200.0, 150.0, 0.25, 0.1, 4.0, 13.0, 0.6, 0.07, 0.12, 4, 0.07, 2.0, 2880.0, 0.2), 'the numbers: measured on 50 clips of two films')
 
+# 30. The end of a joined way that is no hit, bright spots that flicker, and a flight that was `away` (the second review).
+P30 = (650.0, 300.0, 850.0, 800.0)                  # 500 high: a racket reaches 150 further
+two30 = still(180, p0=P30, p1=RIGHT, p7=FAR7)
+
+
+def ends30(x, y, heard=None, more=(), before=0.0, rate=30.0, frames=None):
+    """The near hits of a ball that comes from the far court for 0.5 s and is seen last at (x, y): (time, player)."""
+    fl = flight(int(rate), 900.0, 300.0, int(1.5 * rate), x, y)
+    if before:
+        fl['pts'][-3][2] = fl['pts'][-2][2] = y + before
+    frames = [m for m in frames or two30 for _ in range(int(rate / 30.0))]
+    return [(round(h['f'] / rate, 1), h['pid']) for h in tf.near_hits([fl, *more], frames, heard={int(round(t * rate)): v for t, v in (heard or {}).items()}, far=(7,), fps=rate, bfps=rate)]
+
+
+other30 = {2.3: {0: 0.01, 1: 0.12, 7: 0.02}}         # 0.8 s after the end the OTHER near player swings
+check(ends30(860.0, 700.0) == [(1.5, 0)] and ends30(995.0, 700.0) == [(1.5, 0)] and ends30(1005.0, 700.0) == [], 'on the racket it is a hit, on the floor beside the player it is none')
+over30 = lambda y: [h['f'] for h in tf.near_hits([flight(30, 900.0, 100.0, 45, 750.0, y)], still(180, p0=(650.0, 400.0, 850.0, 600.0), p1=RIGHT, p7=FAR7), far=(7,))]
+check(over30(345.0) == [45] and over30(330.0) == [], 'nor is one that is seen last over the player, higher than a racket reaches')
+check([ends30(940.0, 700.0, other30, rate=r) for r in (30.0, 60.0)] == [[(2.3, 1)]] * 2, 'the next hit is heard and the ball was not away: it only passed the racket')
+check(ends30(800.0, 700.0, other30)[0] == (1.5, 0), 'on the body it is a hit all the same')
+back30 = flight(54, 900.0, 200.0, 62, 1100.0, 320.0)  # ... and the ball is seen on the far side between the two
+check(ends30(940.0, 700.0, other30, (back30,)) == [(1.5, 0), (2.3, 1)] and ends30(1005.0, 700.0, other30, (back30,)) == [(2.3, 1)], 'it was away: a hit, when it is in reach')
+check(ends30(940.0, 700.0, {2.3: {0: 0.01, 1: 0.02, 7: 0.12}}) == [(1.5, 0)], 'the next sound is a hit of the far side: that was the answer')
+check(ends30(940.0, 700.0, {3.6: {0: 0.01, 1: 0.12, 7: 0.02}})[0] == (1.5, 0), 'a sound 2.1 s later says nothing about it')
+check(ends30(1005.0, 700.0, {1.6: {0: 0.12, 1: 0.01, 7: 0.02}}) == [(1.5, 0)] and ends30(1005.0, 700.0, {1.6: {0: 0.01, 1: 0.01, 7: 0.02}}) == [], 'a hit that is heard there with the swing of that player')
+check(ends30(1005.0, 700.0, before=8.0) == [(1.5, 0)], 'it goes up again at the end: a racket did that')
+turned30 = {'pts': [*flight(30, 900.0, 300.0, 45, 1005.0, 700.0)['pts'], *flight(46, 1018.0, 676.0, 60, 1200.0, 340.0)['pts']]}
+check([h['f'] for h in tf.near_hits([turned30], two30, heard={69: other30[2.3]}, far=(7,))] == [45, 69], 'a ball that is seen to turn there was hit')
+check([h['f'] for h in tf.near_hits([flight(30, 1300.0, 600.0, 45, 1005.0, 700.0)], two30, far=(7,))] == [45], 'a flight that did not come from the far court ends as before')
+# the end itself, seen high beside a player at the net, is no sighting of the ball after it, wherever the time falls between two pictures
+check([[h['f'] for h in tf.near_hits([flight(30, 1300.0, 300.0, 45, 940.0, 370.0)], two30, heard={69: other30[2.3]}, far=(7,), bt0=b)] for b in (0.0, 0.01, -0.01)] == [[69]] * 3, 'the time of the last point')
+rise30 = flight(45, 1005.0, 700.0, 60, 1200.0, 300.0)
+check([h['f'] for h in tf.near_hits([rise30], two30, far=(7,))] == [45], 'the start of a flight is a hit as before')
+# the whole of it: the floor bounce beside one player takes the window from the other, who hits
+lead30 = {'pts': [[30 + k, 900.0 + 6.0 * k, 300.0 + 26.0 * k] for k in range(16)], 'body': 0.0}
+ball30 = np.full(180, np.nan); ball30[30:46] = [p[1] for p in lead30['pts']]
+far30 = still(180, p0=(700.0, 500.0, 900.0, 1000.0), p1=(1650.0, 500.0, 1850.0, 1000.0), p7=FAR7)
+heard30 = {72: {0: 0.01, 1: 0.106, 7: 0.02}}
+plan30 = tf.plan_play(ball30, far30, [lead30], [lead30], heard=heard30, **{**kw26, 'serve_frame': 20})
+know30 = tf.known_play(ball30, far30, [lead30], heard=heard30, far=(7,), last=175, serve=20)
+check([(h['f'], h['pid']) for h in know30['hits']] == [(72, 1)] and inside(plan30, 72, 1650.0, 1850.0), (know30['hits'], plan30[0][72], plan30[1][72]))
+
+# bright spots side by side that flicker are no ball: nothing goes so fast, in the height of the players who are there
+spots30 = [{q: (x, 150.0, 230.0) for q in range(20, 32)} for x in (200.0, 600.0, 1000.0, 1400.0, 1800.0)]
+sure30 = lambda ways, k=1.0, boxes=two30: tf._sure_ways(ways, [{i: [k * v for v in b] for i, b in m.items()} for m in boxes], {7}, 0.0, 0.0, 30.0, 30.0)
+found30 = tf.strong_ways(cand29(spots30), 30.0)
+check(max((abs(b[1] - a[1]) / (b[0] - a[0]) for w in found30 for a, b in zip(w['pts'], w['pts'][1:])), default=0.0) * 30.0 <= tf.SURE_MOST * tf.SURE_BODY and sure30(found30) == [], found30)
+line30 = lambda v: [{'pts': [[20 + q, 100.0 + v / 30.0 * q, 150.0] for q in range(6)], 'body': 0.0}]
+check([len(sure30(line30(v))) for v in (4500.0, 4950.0, 5050.0)] == [1, 1, 0], '500 high: 10 heights a second')
+check([len(sure30(line30(2.0 * v), 2.0)) for v in (4950.0, 5050.0)] == [1, 0], 'the player is twice as high: so is the limit')
+check([len(sure30(line30(v), boxes=still(180, p7=FAR7))) for v in (6300.0, 6500.0)] == [1, 0], 'nobody near is measured')
+check([len(tf.strong_ways(cand29([{q: (100.0 + v / 60.0 * q, 150.0, 230.0) for q in range(12)}]), 60.0)) for v in (6300.0, 6500.0)] == [1, 0], 'the first look, at 60 pictures a second')
+slows30 = {20: (60.0, 150.0, 230.0), **{21 + q: (320.0 + 205.0 * q, 150.0, 230.0) for q in range(6)}}
+check([w['pts'][0][0] for w in tf.strong_ways(cand29([slows30]), 30.0)] == [21], 'nor does it start with one')
+turn30 = {q: (100.0 + 120.0 * q, 150.0, 230.0) for q in range(8)} | {q: (940.0 + 230.0 * (q - 7), 150.0, 230.0) for q in range(8, 12)}
+check([p[0] for w in tf.strong_ways(cand29([turn30]), 30.0) for p in w['pts']][:8] == list(range(8)) and all(b[1] - a[1] < 214.0 * (b[0] - a[0]) for w in tf.strong_ways(cand29([turn30]), 30.0) for a, b in zip(w['pts'], w['pts'][1:])), 'a way ends where the next step is too fast')
+
+# a flight of the far court that a sure way takes to a near player is not of the far court only: its end is a hit
+high30 = {'pts': [[40 + k, 700.0 - 15.0 * k, 300.0 + 8.0 * k] for k in range(10)], 'body': 1.0}
+on30 = {'pts': [[50 + k, 550.0 - 20.0 * k, 380.0 + 35.0 * k] for k in range(10)], 'body': 0.0}
+near30 = still(180, p0=(200.0, 500.0, 400.0, 1000.0), p1=RIGHT, p7=(900.0, 260.0, 960.0, 390.0))
+check(tf.split_riders([high30], near30, far=(7,))[0][0].get('away') is True, 'alone it is of the far court')
+know30 = tf.known_play(None, near30, [high30], [high30], far=(7,), serve=10, last=170, strong=[on30])
+check([(h['f'], h['pid']) for h in know30['hits']] == [(59, 0)] and [len(fl['pts']) for fl in know30['flights']] == [20] and 'away' not in know30['flights'][0], know30['hits'])
+# a flight without points says nothing, also when there are sure ways
+check(tf.known_play(None, near30, [{'pts': [], 'body': 0.0}, high30], [high30], far=(7,), serve=10, last=170, strong=[on30])['hits'] == know30['hits'], 'no crash')
+check(tf.plan_play(None, near30, [{'pts': []}, high30], [{'pts': []}, high30], strong=[on30], **kw26) is not None, 'and a plan')
+check((tf.END_HEARD_S, tf.END_REACH, tf.SURE_MOST, tf.SURE_BODY) == (0.15, 0.3, 10.0, 640.0), 'the numbers: measured on 50 clips of two films')
+
 print('ok', CHECKS, 'checks')

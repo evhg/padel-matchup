@@ -1026,6 +1026,29 @@ if _np37:
         check(_h41(_good38, 71 / 30.0) == {'count': 1, 'by_ball': 1, 'by_players': 0, 'outside': 0, 'not_judged': 0, 'not_judged_at_s': []}, _h41(_good38, 71 / 30.0))
         _r41 = _play38([1000.0] * _N38, hits_s=[71 / 30.0])
         check(_r41['heard']['outside'] == 1 and any('a hit is heard at +2.4s and the ball (x=9' in f for f in _r41['failures']), _r41)
+        # The ball is seen up to a floor bounce beside player 1 (1.3 s); after that its place is only worked out, near player 1. Player 2 swings clearly at
+        # 2.1 s: a window that stays with the worked-out ball misses that hit. (The planner once made that error, and the check had the same facts.)
+        _bounce42 = [{'pts': [[25 + q, 700.0 - 24.0 * q, 250.0 + 28.0 * q] for q in range(16)], 'body': 0.0}, _fly38(100, 920, 250, 420, 600)]
+        _r42 = lambda x, hits=(63 / 30.0,), who=None, track=None: (setattr(_tf41, 'wrist_speeds_at_hits', _swing_t(**(who or {'p1': 0.01, 'p2': 0.1, 'p7': 0.01}))),
+                                                                   _play38([x] * _N38, hits_s=list(hits), flights=_bounce42, dead_frame=130, track=track))[1]
+        _says42 = lambda r: [f for f in r['failures'] if 'a hit is heard' in f]
+        _h42 = _r42(0.0)
+        check([h['f'] for h in _tf41.near_hits(_bounce42[:1], [{1: [200, 500, 400, 1000]}] * _N38, far=(7,))] == [40] and _h42['heard']['by_players'] == 1
+              and _says42(_h42) == ['a hit is heard at +2.1s and the players who swing are outside the window 0..920'], _h42)
+        check(not _says42(_r42(1000.0)), 'the window has the player who swings')
+        check(_r42(0.0, who={'p1': 0.01, 'p2': 0.047, 'p7': 0.01})['heard']['by_ball'] == 1, 'hardly a swing: the worked-out ball is the better sign')
+        check(_r42(0.0, who={'p1': 0.01, 'p2': 0.01, 'p7': 0.2})['heard']['by_ball'] == 1, 'nor does a far player who swings say where the ball is')
+        _bounce42.append({'pts': [[52 + q, 600.0 + 10.0 * q, 300.0 + 6.0 * q] for q in range(20)], 'body': 0.0})
+        check(_r42(0.0)['heard']['by_ball'] == 1 and not _says42(_r42(0.0)), 'the ball is SEEN at that moment: it says where the play is')
+        _bounce42.pop()
+        # the first hit is heard too: the ball does not come back so soon, that swing is a hand that shades the eyes
+        check(not _says42(_r42(0.0, hits=(40 / 30.0, 63 / 30.0))), 'soon after a hit that is heard')
+        # nobody in the picture swings, and player 2 went out at the right: there the hit was, whatever the worked-out place is
+        _gone42 = _track38(((1, 200, 500, 400, 1000), (2, 1760, 500, 1920, 1000), (7, 900, 200, 940, 300)))
+        _gone42['players']['2'] = {k: v[:70] for k, v in _gone42['players']['2'].items()}
+        _r43 = [_r42(x, hits=(78 / 30.0,), who={'p1': 0.01, 'p7': 0.01}, track=_gone42) for x in (0.0, 1000.0)]
+        check([(r['heard']['by_players'], len(_says42(r))) for r in _r43] == [(1, 1), (1, 0)] and 'the side where the hitter left the picture is outside' in _says42(_r43[0])[0], _r43)
+        _tf41.wrist_speeds_at_hits = _swing_t(p7=0.2, p1=0.01, p2=0.01)
         _gap41 = _flights38(skip=(168, 200, 232))
         check([(_h41([x] * _N38, 8.0, flights=_gap41)['by_players'], _h41([x] * _N38, 8.0, flights=_gap41)['outside']) for x in (100.0, 1000.0)] == [(1, 0), (1, 1)], 'the far player swings, the ball is not known: that player is in the window')
         check(_h41(_good38, 40 / 30.0)['count'] == 0 and _h41(_good38, 0.5)['count'] == 0 and _h41(_good38, 9.5)['count'] == 0, 'a known hit, before the serve, after the end')

@@ -785,7 +785,10 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
        pictures from `PLAY_ROUND_HIT_S` before the hit to as long after it. The time of a hit that is worked out and not heard
        is about right only: there the hitter must be in the window at one moment within `PLAY_ABOUT_S`.
     2. Each other hit that is heard is judged too: by the ball, where its place is known, else by the players who
-       swing at that time (one of them is in the window). When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
+       swing at that time (one of them is in the window). A place that is only worked out is a weak sign, and the planner has the same: there
+       the players come first, a near one who clearly swings (not within `tallfollow.NEAR_APART_S` after a near hit that is heard), or the
+       side where a player left the picture (`tallfollow.unseen_hits`, with the ball that is seen only).
+       When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
     3. From the serve to the end of the point the ball is in the window, sideways, where its place is known: seen, a short
        gap, or worked out between two hits (`tallfollow.ball_road`). It may be outside for `PLAY_BALL_LOST_S` in all; a
        picture where it is not known does not end such a stretch, and does not make it longer. Only within
@@ -923,7 +926,17 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         others['count'] += 1
         at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(tf.HIT_BALL_S * fps)) + 1)) if not np.isnan(wish[j])]
         swing = {k: v for k, v in (heard or {}).get(q, {}).items() if k in boxes[q] and v >= PLAY_SURE_SWING * tf.SWING}
-        if at:
+        # The ball was not seen then, only worked out, and that can be wrong: the players say more, a near one who swings clearly, or one who left the picture
+        # and must have hit it. Not so soon after a near hit that is heard too: the ball does not come back so fast (`near_hits`).
+        guess = bool(at) and all(np.isnan(facts['ball'][j]) for j in at)
+        soon = any(0 < q - h['f'] < tf.NEAR_APART_S * fps and any(abs(j - h['f']) <= PLAY_SAME_HIT_S * fps for j in heard_at) for h in hits)
+        gone = tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, after)
+        if guess and not soon and any(k not in far for k in swing):
+            at = []
+        if gone:
+            others['by_players'] += 1
+            good, what = seen(q, 0.5 * (gone[0]['lo'] + gone[0]['hi'])), 'the side where the hitter left the picture is'
+        elif at:
             others['by_ball'] += 1
             good, what = any(seen(j, wish[j]) for j in at), f'the ball (x={float(np.median(wish[at])):.0f}) is'
         elif swing:

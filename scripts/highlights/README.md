@@ -1039,6 +1039,8 @@ What the planner does now, when `TALL_FOLLOW=1`:
      the sound for which one near wrist is clearly the fastest. A wrist alone, less than 1.2 s after a surer hit and with no ball
      on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready. Nor is a wrist under
      1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
+   - the end of a flight from the far court is often no hit: the ball bounces on the floor beside a player, or goes past, and is not seen any more. While it still comes down there it is a hit only on the body or
+     within a racket's reach of it (`END_REACH`: 0.3 body heights), or when that player is heard to swing at that time (`END_HEARD_S`). Beside the body it is no hit when the next sound that is no far hit comes before the ball is seen at the far side again;
    - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
      second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball. The speed is the whole way from point
      to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere. A "flight" that hardly moves for 1/3 s or more is a thing that lies or hangs there (`STILL_SPEED`: the box
@@ -1055,7 +1057,7 @@ What the planner does now, when `TALL_FOLLOW=1`:
      0.07 s after it (`HIT_BALL_S`): twice as long after it, the return is in the middle of the court already;
    - **the ball near the camera** (`strong_flights`). There the ball gets faster and bounces, and the linker of the ball file cuts or drops its track, while the detector saw it with its best score.
      The planner joins those sightings (`cand` in the ball file) again, for itself and its check only: sure ones, each where the step before it points, for 0.12 s or more, or right after the bounce of
-     another such way. A way on a near player is a hand or a racket and is not used. The detector, the linker and the ball file are as they were. A ball file without `cand` gives the plan without this part.
+     another such way. A way on a near player is a hand or a racket and is not used. Nor is a way with a step faster than 10 body heights a second (`SURE_MOST`; the fastest real ball on 29 clips: 8.4): spots that flicker. The detector, the linker and the ball file are as they were. A ball file without `cand` gives the plan without this part.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
    ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
    serve; a near player who ran to a side of the picture and is still seen there, but not in the last 1.5 s before a hit of another player; a
@@ -1157,6 +1159,10 @@ at the far end was taken for a pattern; the ball of the return hid a hit at the 
 | the same small shakes as above, 29 clips 6 times: plans that fail | 94 of 174 | 4 of 174 |
 | ... with 3% of the flights left out | 98 of 174 | 6 of 174 |
 
+A second review (26 December 2026) found two moments where the window turned to an empty court: the joined sightings had taken a flight on to its floor bounce, the bounce counted as a hit, and the real hit
+one second later, heard and with a clear swing, was dropped. The check had the same facts and passed. Now such an end is no hit, and the check believes the players before a place that is only worked out. On the 50 clips
+this took away 39 hits that were none (some moments are in more than one set of clips); in 22 of these places the swing that is heard 0.3 to 1.3 s later is a hit now.
+
 What the window still cannot do:
 
 - A lob that leaves the wide film at the top, or a ball beside it, is in no window.
@@ -1188,8 +1194,8 @@ be outside for 1.8 s. Now:
    and from 0.3 s before the hit to 0.3 s after it the middle of the hitter is (one picture may miss). For a player outside the wide picture
    half of 160 columns at that side is enough. The time of a worked-out hit that is not heard is about right only: there one moment within
    0.6 s is enough. Each hit where something is cut is in the report, with the share.
-2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. With neither it is
-   not judged, and it is counted (`heard.not_judged`, with the times).
+2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. Where the ball's place is only worked out, the players come first: a near one who clearly swings, or the side where
+   one left the picture. Only right after a near hit that is heard too, a swing is a hand that shades the eyes. With neither it is not judged, and it is counted (`heard.not_judged`, with the times).
 3. Where the place of the ball is known, seen or worked out, it may be outside for 0.5 s, and only within 0.5 s of a hit the hitter in
    the window is enough. The plans that lost the ball had 0.57 to 2.2 s, the plans of now 0.3 s at most.
    Where it is not known, a player in play must be in the window: the near player who hits next (from 2 s before) or who hit in the
