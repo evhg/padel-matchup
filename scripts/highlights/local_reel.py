@@ -191,8 +191,11 @@ def clip_ready(m, n, jobs, parts, report, req, plan, V):
 
 def clip_plan(m, n, last, scale, V):
     """The two parts of clip n, planned with the job's own functions. The end of the reel goes with its last clip only (the sound fades there)."""
-    M = f'{V}/match'; env = m.plan_env(V); m.points_of(V, env); P = json.load(open(f'{M}/points.json'))
+    M = f'{V}/match'; env = m.plan_env(V); m.points_of(V, env); P = json.load(open(f'{M}/points.json')); m.refined(P, V, M, json.load(open(f'{M}/request.json')))
     P['points'] = [p for p in P['points'] if p.get('id') == f'c{n}']
+    longest = max(b - a for a, b in json.load(open(f'{M}/film-plan.json'))['serves'])
+    for p in P['points']:      # one marathon in a reel, the longest rally: a longer one can still come
+        if p.get('title') == 'Marathon rally' and p['dead_t'] - p['serve_t'] < longest - 0.1: p['title'] = 'Long rally'
     if not last: P.pop('outro', None)
     m.write_json(P, f'{M}/points.json')
     return [list(x) for x in m.parts_of(V, scale, env) if '-point' in os.path.basename(x[1])]
@@ -219,15 +222,15 @@ class StepFailed(BaseException):
     broke is told, not gone round."""
 
 
-def cost(name, cores):
+def cost(name, cores, clip=None):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
     width of 2880, one step alone, and rounded up. A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (min(6, max(2, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
-         'opening': (2, 1.5, 5, 'the match file'), 'render_part': (1, 1.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
-         'finish_layout': (half, 2.0, 1, 'the parts')}
+         'opening': (2, 1.5, 5, 'the match file'), 'render_part': (2 if str(clip).startswith('wide') else 1, 2.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
+         'finish_layout': (half, 2.1, 1, 'the parts')}
     c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder')); return min(c, cores), gb, turn, reads
 
 
@@ -339,7 +342,7 @@ class Run:
         if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):
             note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, 'kept': True, **span(time.time(), time.time())}); return json.load(open(ans))
         if self.failed: raise self.failed
-        c, gb, turn, reads = cost(name, self.budget.cores); waited = 0.0
+        c, gb, turn, reads = cost(name, self.budget.cores, clip); waited = 0.0
         if taken is None: waited = self.budget.take(c, gb, turn)
         try:
             ready_to_start(); a = time.time(); log = f'{self.root}/logs/{ident}.log'; spec = f'{self.root}/answers/{ident}.spec.json'
@@ -348,7 +351,7 @@ class Run:
             with open(spec, 'w') as f: json.dump({'id': ident, 'name': name, 'args': args, 'root': self.root, 'answer': ans}, f)
             tmp = f'{self.root}/box/{ident}/tmp'; os.makedirs(tmp, exist_ok=True)
             with open(log, 'w') as out:
-                p = subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__), '--step', spec], env=dict(self.step_env(ident, taken or c, 2 if name == 'film_stretch' else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                p = subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__), '--step', spec], env=dict(self.step_env(ident, taken or c, 2 if name in ('film_stretch', 'render_part') else 1), TMPDIR=tmp), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             self.live.add(p)
             if self.failed: self.fail(ident, 'stopped')
             _, status, ru = os.wait4(p.pid, 0); p.returncode = os.waitstatus_to_exitcode(status); b = time.time()

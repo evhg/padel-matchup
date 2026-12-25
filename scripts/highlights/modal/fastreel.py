@@ -1106,6 +1106,18 @@ def points_of(W, env):
     M = f'{W}/match'; sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=dict(env, FILM=f'{W}/film.json'))
 
 
+def refined(pts, W, M, req):
+    """The honest rules of the reel on its points, in place (score_bridge.refine_fastreel_points): the titles, the ends, what stays."""
+    import sys; sys.path.insert(0, '/root/hl'); import score_bridge
+    eng_doc = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
+    sc_doc = json.load(open(f'{M}/score-sets.json')) if os.path.exists(f'{M}/score-sets.json') else None
+    str_doc = json.load(open(f'{M}/stretches.json')).get('stretches') if os.path.exists(f'{M}/stretches.json') else []
+    flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
+    o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
+               else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
+    return score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req)
+
+
 def parts_of(W, scale, env):
     """The parts of both layouts, from match/points.json (reel_points.py "plan"): the jobs of `render_part`."""
     M = f'{W}/match'; segs = []
@@ -1233,13 +1245,7 @@ def run_make(req):
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
         got, cached_n = cached_serve_reads(f'{M}/serves-cache.json', jobs, read_serve.map)
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
-        eng_doc = json.load(open(f'{M}/score-engine.json')) if os.path.exists(f'{M}/score-engine.json') else None
-        sc_doc = json.load(open(f'{M}/score-sets.json')) if os.path.exists(f'{M}/score-sets.json') else None
-        str_doc = json.load(open(f'{M}/stretches.json')).get('stretches') if os.path.exists(f'{M}/stretches.json') else []
-        flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
-        o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
-                   else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
-        clock['v8_refine'] = score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req)
+        clock['v8_refine'] = refined(pts, W, M, req)
         print('v8_refine', clock['v8_refine'], flush=True)
         with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')

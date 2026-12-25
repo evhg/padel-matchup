@@ -223,6 +223,20 @@ def test_drawn_again():
     ok(not L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/match/tracks/c2.json"}') and L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/x/match/tracks/c1.json"}'), 'another clip is another plan')
 
 
+def test_titles_ahead():
+    """The plan of one clip has the title that the job gives it when it looks at the whole reel: the honest rules, and one marathon, the longest rally."""
+    d = tempfile.mkdtemp(); V = f'{d}/v'; M = f'{V}/match'; os.makedirs(M); m = L.job_module(d, 't', L.Direct); W = lambda doc, f: json.dump(doc, open(f, 'w'))
+    long = [(20.0, 9, 'Long rally'), (15.0, 6, ''), (30.0, 20, 'Long rally'), (24.0, 20, 'Long rally'), (40.0, 25, 'Long rally')]; at = [60.0 * k for k in range(5)]      # seconds, hits, the title of fast_points.py
+    S = [[a, a + 50] for a in at]; W({'plan': 'points', 'serves': [[a + 2, a + 2 + x[0]] for a, x in zip(at, long)]}, f'{M}/film-plan.json'); W({'matches': [{'code': 'X'}]}, f'{M}/request.json')
+    def points(n): return {'outro': 1, 'points': [{'id': f'c{k}', 'match': 1, 'title': t, 'start_t': at[k], 'serve_t': at[k] + 2, 'last_t': at[k] + 1 + s, 'dead_t': at[k] + 2 + s, 'end': at[k] + 5 + s, 'hits': [at[k] + 2 + s * h / hits for h in range(hits)]} for k, (s, hits, t) in enumerate(long[:n + 1])]}
+    whole = points(4); W({'stretches': S}, f'{M}/stretches.json'); W({'clips': S}, f'{V}/film.json'); m.refined(whole, V, M, {'matches': [{'code': 'X'}]}); want = [p['title'] for p in whole['points']]
+    ok(want == ['', '', 'Long rally', 'Long rally', 'Marathon rally'], f'the titles of the job: {want}'); got = []
+    for n in range(5):
+        W({'stretches': S[:n + 1]}, f'{M}/stretches.json'); W({'clips': S[:n + 1]}, f'{V}/film.json'); m.plan_env = lambda V: {}; m.points_of = lambda V, env: W(points(n), f'{M}/points.json'); m.parts_of = lambda V, scale, env: [(V, f'{V}/match/reel/00-point0.json', False, scale), (V, 'match/reel/01-outro.json', False, scale)]
+        ok(L.clip_plan(m, n, n == 4, 2, V) == [[V, f'{V}/match/reel/00-point0.json', False, 2]], 'the parts of the clip, not the end card'); P = json.load(open(f'{M}/points.json')); got += [p['title'] for p in P['points']]; ok(('outro' in P) == (n == 4), 'the end of the reel goes with its last clip')
+    ok(got == want, f'made ahead: {got}, the job: {want}'); shutil.rmtree(d)
+
+
 def test_budget():
     B = L.Budget(4, 6.0); most = []; now = [0, 0.0]; lock = threading.Lock()
     def work(c, gb, turn):
@@ -237,6 +251,7 @@ def test_budget():
     B = L.Budget(1, 9); B.take(1, 1); got = []; a, b = [threading.Thread(target=lambda k=k: (B.take(1, 1, k), got.append(k), B.give(1, 1))) for k in (5, 1)]
     a.start(); time.sleep(0.05); b.start(); time.sleep(0.05); B.give(1, 1); a.join(); b.join(); ok(got == [1, 5], f'the place in the queue decides, not who came first: {got}')
     B = L.Budget(1, 9); B.take(1, 1); w = L.Later(B.take, 1, 1); time.sleep(0.05); B.end(L.StepFailed('x')); w.t.join(2); ok(isinstance(w.out[1], L.StepFailed), 'a run that stops wakes the steps that wait')
+    ok([L.cost('render_part', 8, c)[:2] for c in ('wide-c1', 'wide-00-versus', 'tall-c1')] == [(2, 2.5), (2, 2.5), (1, 2.5)] and L.cost('render_part', 1, 'wide-c1')[0] == 1, 'a drawing counts for what it was measured to use')
     for n in (1, 2, 3, 8, 10, 16):
         C = {k: L.cost(k, n) for k in ('court_exact', 'film_points', 'film_stretch', 'follow', 'ball', 'render_part', 'finish_layout', 'opening', 'film_join', 'anything')}; ok(all(1 <= c[0] <= n and c[1] > 0 and c[3] for c in C.values()), f'{n} cores: {C}')
         ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 4 or C['film_stretch'][0] <= n - 2) and C['film_stretch'][0] >= min(2, n), f'{n} cores: both layouts fit beside each other, a clip has room beside the cut, and a cut never counts for less than it uses: {C}')
