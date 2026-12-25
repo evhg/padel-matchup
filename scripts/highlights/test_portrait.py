@@ -131,8 +131,21 @@ sun, shade = (.97, .2431, 0.0), (.97, 0.0, .2431)      # one person in two track
 ok(pc.own_face(sun, [sun, sun], [[shade, shade]]) is False and pc.own_face(shade, [shade], [[sun]]) is False, 'one person in two tracks: no face over two plates')
 near = (.5, .8660, 0.0)      # as near to A as the means of one person (ONE_PERSON), and far enough away to pass own_face
 ok(pc.own_face(A, [A], [[near]]) is True and pc.own_face(near, [near], [[A]]) is True, 'own_face lets both of them go')
-ok([pc.two_of_one({0: [A, A], 1: [near], 2: [(0.0, 0.0, 1.0)]}, set(n)) for n in ((), (0, 1, 2), (0,), (1,), (2,))] == [{0, 1}, {0, 1}, {1}, {0}, {0, 1}], 'neither has a face, only the one with a sure name when it is alone')
+ok([pc.two_of_one({0: [A, A], 1: [near], 2: [(0.0, 0.0, 1.0)]}, set(n)) for n in ((), (0, 1, 2), (0,), (1,), (2,))] == [{0, 1}, set(), {1}, {0}, {0, 1}], 'neither has a face, only the one with a sure name when it is alone; two sure names at 0.50 are two people')
+ok([pc.two_of_one({0: [A], 1: [(c, (1 - c * c) ** .5, 0.0)]}, {0, 1}) for c in (.61, .59, .46)] == [{0, 1}, set(), set()] and pc.ONE_PERSON_SURE == 0.60, 'the limit for two sure names (two different players of a real film come to 0.460)')
 ok([pc.two_of_one({0: [A], 1: [(c, (1 - c * c) ** .5, 0.0)]}, ()) for c in (.46, .44, .384)] == [{0, 1}, set(), set()] and pc.ONE_PERSON == 0.45 and pc.two_of_one({0: [A], 1: [], 2: [None]}, ()) == set(), 'the limit for two means (two different players of a real film come to 0.384), and nobody to compare with')
+
+# four players whose names are all sure, with the likeness of a real film: 0 and 2 come to 0.460, and they are two people
+def alike(G):
+    """Made-up faces with the likeness G to each other (the rows of its Cholesky factor)."""
+    L = [[0.0] * len(G) for _ in G]
+    for i in range(len(G)):
+        for j in range(i + 1):
+            s = G[i][j] - sum(L[i][k] * L[j][k] for k in range(j)); L[i][j] = s ** .5 if i == j else s / L[j][j]
+    return {i: [tuple(r)] for i, r in enumerate(L)}
+film = alike([[1, .311, .460, .279], [.311, 1, .392, .213], [.460, .392, 1, .193], [.279, .213, .193, 1]]); like = sum(a * b for a, b in zip(film[0][0], film[2][0]))
+ok(abs(like - .460) < 1e-9 and pc.two_of_one(film, {0, 1, 2, 3}) == set(), 'four sure names of a real film: four faces')
+ok([pc.two_of_one(film, n) for n in ({0, 1, 3}, {1, 2, 3}, {1, 3}, set())] == [{2}, {0}, {0, 2}, {0, 2}], 'a pair with a name that is not sure keeps the limit of 0.45')
 
 # 9. portrait.py itself compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)

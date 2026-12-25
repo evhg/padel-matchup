@@ -1267,7 +1267,8 @@ def main():
             # the boxes see everyone on the court, the tracker only the players it could name (27 November 2026: a
             # 40 s rally with all four players left out, because the tracker had named the near pair wrongly)
             keep_set_pt = bool(eng_pt and eng_pt.get('set_point') and (not oc or oc.get('both', 1.0) >= 0.4))
-            if not plan and not keep_set_pt and held_share(tr_, c['near'], serve, dead) < 0.25 and not (oc and oc['three'] >= ON_COURT_KEEP):
+            if c.get('people', True) and not plan and not keep_set_pt and held_share(tr_, c['near'], serve, dead) < 0.25 and not (oc and oc['three'] >= ON_COURT_KEEP):
+                # ("people": false: a fast reel, fastreel.py. The tracker knows nobody then, so it cannot say who is out of the picture.)
                 # the near pair is out of the picture for most of the rally (25 November 2026: legs at the bottom
                 # edge and an empty court; the good clips held the pair 42 to 50% of each rally, this one 14%)
                 print(f'c{n} shows its players too little: left out'); pts.append(None); left.append({'id': f'c{n}', 'why': 'out_of_frame'}); continue
