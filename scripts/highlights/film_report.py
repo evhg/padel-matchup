@@ -183,8 +183,9 @@ class Film:
         if self.full: keep = None
         if keep: k = cf.kept_frame(keep, t); cmd += ['-map', '0:v:0', '-frames:v', '1', '-c:v', 'ffvhuff', '-threads', '4', '-f', 'matroska', '-y', k + '.part']
         r = subprocess.run(cmd, capture_output=True)
-        if keep and os.path.isfile(k + '.part'): os.replace(k + '.part', k) if r.returncode == 0 else os.remove(k + '.part')
-        if r.returncode or len(r.stdout) < W * H * 3: return None
+        good = r.returncode == 0 and len(r.stdout) >= W * H * 3
+        if keep and os.path.isfile(k + '.part'): os.replace(k + '.part', k) if good else os.remove(k + '.part')
+        if not good: return None
         return np.frombuffer(r.stdout[:W * H * 3], np.uint8).reshape(H, W, 3).copy()
 
 

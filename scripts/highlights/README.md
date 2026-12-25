@@ -311,13 +311,30 @@ note desk made it by hand the night before (below). How it flows:
      step writes for clips (`film_clips.py`, the work that `fullclips.py` does by hand).
      - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
        3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
-       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts with the same command as before. When the chip fails or
-       loses a picture, the step prints why, and software cuts that stretch. A PQ film always goes through software: no
-       real one has proved the table. The two ways give the same pictures at the same times.
-     - **`"clean_half": true` in the start request** (off by default): `clean4k.mp4` keeps every second picture of a film with more than 40 a
-       second. The times, the sound and the 1080p copy stay the same. Use it only for a fast reel **without replays**. `render.py`
-       takes a replay from the clean file only at 59.4 pictures a second or more. With less, it takes the 1080p copy, and the replay is softer.
-       `serve_reader.py`, `ball_4k.py`, `ball_wasb.py` and `ball_tracknet.py` also want all the pictures. Nothing in the job checks this.
+       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts. Software also cuts a film that is **turned** (a display matrix
+       of 90, 180 or 270 degrees: ffmpeg turns the pictures upright in software, but not on the chip) and a PQ film (its table was never
+       compared on a real film). The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
+     - **Upright.** `probe` gives the size as a player shows it, and clean4k.mp4, proxy.mp4 and the key frames have upright pixels and no
+       rotation tag.
+     - **A damaged place in the film.** ffmpeg leaves out pictures that it cannot read, ends with code 0, and later pictures fill the
+       number: the picture then runs ahead of the sound. So the chip stops at the first error (`-xerror`), and each cut writes down the
+       film's time of each picture (`seen_times`); `out_of_step` wants the first one at the start and one steady step after another. When
+       that fails, software cuts again and puts each picture at its own time (`fill`): the picture before a hole stays until the film goes on.
+       Lost sound becomes silence (`cut_sound`). A hole of more than 2 s (`HOLE_MAX`) stops the job with the film time in the error. The
+       result has the holes under `clock.film.damaged`.
+     - **The colours of the chip.** They are not the same bytes as software's, but no eye sees the difference. Measured on six clips of two
+       films (4K, HLG): Y, Cb and Cr are at most 0.08, 0.06 and 0.16 of a step of 255 away from software's on the mean. In bright places
+       (Y over 180), R, G and B are about 0.2 to 0.5 of a step lower. Before, it was up to 1.7: the table had the wrong sides (`tone_table`), and the
+       chip's scaler loses 0.2 of a 10 bit step in Cb and Cr, which the table gives back (`SCALER_LOSS`).
+       The chip's scaler also puts the picture 0.15 of a pixel to the right and down, and makes fine detail about 2% softer. That is why
+       the two files are only 39 to 43 dB alike in Y; without the 0.15 of a pixel, and before the encoders, it is 48 dB.
+     - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
+       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves half of the cut on the chip: about
+       1.2 s of work for each second of play, on a busy Mac. The reel then has **no replays and no slow
+       reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). `render.py`
+       takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it would invent
+       every second picture. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,
+       `ball_wasb.py` and `ball_tracknet.py` want all the pictures: do not use the option for them.
    The steps after it are the fast reel's, with the same progress on the match page (a first report at 6% once the
    sound is read).
 4. `honest.py` decides what the reel may claim. A score box, the winner of each point and the numbers go in only
@@ -430,7 +447,7 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
 python -m unittest scripts/highlights/test_court_find.py      # 104 tests, about 16 minutes (numpy, scipy, opencv)
-python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 20 s (numpy and an ffmpeg with zscale; without them, only the first part)
+python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:

@@ -1574,6 +1574,11 @@ class PickTrack(unittest.TestCase):
         self.assertEqual(cf._may_win(s, O, [((1, 0),), ((0, 1),), close, wide], 2.0, 500.0), [((1, 0),), close, wide])
         O[9] = np.array([8.0]); self.assertIn(close, cf._may_win(s, O, [((1, 0),), close], 2.0, 500.0))
 
+    def test_a_track_needs_a_tenth_of_the_line(self):
+        """Places 12% apart make a track, places 8% apart do not: the same limit as in pick_track."""
+        s = np.array([0.0, 40.0, 60.0, 500.0]); O = [np.zeros(1) for _ in s]
+        self.assertEqual(cf._may_win(s, O, [((0, 0), (1, 0)), ((0, 0), (2, 0))], 2.0, 500.0), [((0, 0), (2, 0))])
+
 
 class KeptFrames(unittest.TestCase):
     """A frame that the steady check kept gives the same crops as the film, and the film is not read again."""
@@ -1605,9 +1610,28 @@ class KeptFrames(unittest.TestCase):
             for x, y in zip(A, B): self.assertTrue((x == y).all(), name)
             C, D = old.grab(0.2, boxes), new.grab(0.2, boxes)          # a time that was not kept comes from the film
             self.assertEqual(new.reads, 1 + int(name == 'full')); self.assertTrue(all((x == y).all() for x, y in zip(C, D)) and not (A[1] == C[1]).all(), name)
-            open(cf.kept_frame(k, 0.7), 'w').write('broken'); r = new.reads; E = new.grab(0.7, boxes)
+            with open(cf.kept_frame(k, 0.7), 'w') as h: h.write('broken')
+            r = new.reads; E = new.grab(0.7, boxes)
             self.assertEqual(new.reads, r + 1, name); self.assertTrue(all((x == y).all() for x, y in zip(A, E)), 'a kept frame that does not decode: the film')
             self.assertIsNone(new.grab(9.0, boxes))
+
+    def test_only_a_whole_frame_is_kept(self):
+        """An ffmpeg that fails, or gives too few bytes, leaves nothing in the folder."""
+        import film_report as fr
+        film = fr.Film(self.film('small', 'yuv420p', '-c:v', 'libx264')); k = os.path.join(self.tmp, 'small-kept'); os.makedirs(k); W, H = film.size_for(480)
+        for code, size, there in ((1, W * H * 3, []), (0, W * H * 3 - 1, []), (0, W * H * 3, ['0.700.mkv'])):
+            def run(cmd, **kw):
+                with open(cmd[-1], 'w') as h: h.write('a part of a frame')
+                return subprocess.CompletedProcess(cmd, code, bytes(size), b'')
+            with unittest.mock.patch.object(fr.subprocess, 'run', run): got = film.frame(0.7, 480, k)
+            self.assertEqual((os.listdir(k), got is None), (there, not there), (code, size))
+
+    def test_a_full_range_film_keeps_nothing(self):
+        """Also when only the name of the pixel format says it."""
+        import film_report as fr
+        s = dict(codec_type='video', width=3840, height=2160, r_frame_rate='30/1', avg_frame_rate='30/1')
+        for more, full in (({}, False), ({'color_range': 'tv', 'pix_fmt': 'yuv420p'}, False), ({'color_range': 'pc', 'pix_fmt': 'yuv420p'}, True), ({'pix_fmt': 'yuvj420p'}, True)):
+            with unittest.mock.patch.object(fr, 'probe', lambda p: {'streams': [dict(s, **more)], 'format': {'duration': '9'}}): self.assertEqual(fr.Film('film.mov').full, full, more)
 
     def test_the_folder_goes_to_the_drift_track(self):
         got = {}
