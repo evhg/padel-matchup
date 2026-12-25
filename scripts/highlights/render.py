@@ -236,9 +236,10 @@ HDR = hdr.kind(video) if seg['kind'] in ('clip', 'fast', 'replay') else None; SD
 from types import SimpleNamespace
 def probe(path):
     """-> (width, height, pictures a second, seconds) of the video in a file."""
-    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration', '-of', 'json', path], capture_output=True, text=True)
-    s = json.loads(r.stdout)['streams'][0]; a, b = s['r_frame_rate'].split('/')
-    return s['width'], s['height'], float(a) / float(b), float(s.get('duration') or 0)
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration:format=duration', '-of', 'json', path], capture_output=True, text=True)
+    j = json.loads(r.stdout); s = j['streams'][0]; a, b = s['r_frame_rate'].split('/')
+    # a file kind that keeps no length with its video stream (mkv) has it with the file
+    return s['width'], s['height'], float(a) / float(b), float(s.get('duration') or j.get('format', {}).get('duration') or 0)
 def source(t0, t1, rate=FPS):
     """The source of the pictures of [t0, t1] of the match, and one line that says which it is.
     rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used."""
