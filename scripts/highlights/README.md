@@ -410,12 +410,12 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 
 | Option | What the reel loses | What it saves |
 | --- | --- | --- |
-| `--fast` | No names on the players, no faces, no score box. The rest is the same | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks and the drawing of a clip also start before the last clip is cut |
+| `--fast` | No names on the players, no faces, no score box. The rallies, the titles and the wide picture are the same. The window of the tall picture can move a little differently, because the tracker does not know who is who | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks and the drawing of a clip also start before the last clip is cut |
 | `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut and to draw, and about half the memory of a drawing. The minutes are not measured |
 | `"clean_half": true` in the request | No replays and no slow reactions ("Who cuts", above) | Half of the cut on the video chip: about 1.2 s for each second of play |
 
 On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
-detail is about 2% softer. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
+detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
 
 The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
 (`gallery/faces.json`), the man/woman model (the Python package `transformers`; without it and without the faces fewer names are sure), and the paid reader of the serve. The runner never
