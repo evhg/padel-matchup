@@ -1235,13 +1235,16 @@ def track_frames_with_unlabelled(tr, off, nf, track_at_fn=None):
 
 def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
     """Compute per-player pose wrist speed around each clip-relative hit frame (named + unlabelled tracklets), in body heights
-    per frame of `REF_FPS`: a track of another rate (its own `fps`) gives the same numbers for the same swing. Pure."""
+    per frame of `REF_FPS`. The lengths are times: it looks 8 pictures of `REF_FPS` (0.27 s) to each side of the hit, and the wrist must
+    be that fast in two steps of such a picture (0.07 s), so that a jump of the pose is no swing. A track with more pictures is read at
+    about that rate, so the same swing gives about the same number. Pure."""
     out = {}
     if not tr or not hits_frames:
         return out
     tr_fps = float(tr.get('fps') or fps)
     tr_t0 = float(tr.get('t0') or 0.0)
     fps_f = max(1.0, float(fps))
+    around, step = 8.0 * tr_fps / REF_FPS, max(1, int(round(tr_fps / REF_FPS)))       # in pictures of the track
     records = []
     for pid_s, pl_rec in ((tr.get('players') or {}).items()):
         if str(pid_s).lstrip('-').isdigit() and isinstance(pl_rec, dict) and pl_rec.get('kp') and pl_rec.get('f'):
@@ -1257,7 +1260,7 @@ def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
         per_p = {}
         for pid_i, pl_rec in records:
             fs_p = np.asarray(pl_rec['f'], float)
-            mk = np.abs(fs_p - fr_q) <= 8.0
+            mk = np.abs(fs_p - fr_q) <= around
             if int(mk.sum()) < 3:
                 continue
             kp_p = np.asarray(pl_rec['kp'], float)[mk]
@@ -1267,6 +1270,11 @@ def wrist_speeds_at_hits(tr, hits_frames, t0, fps=30000.0 / 1001.0):
             ws_p = 0.0
             for w_idx in (9, 10):
                 ok_w = kp_p[:, w_idx, 2] > 0.3
+                if step > 1:
+                    last_f = -math.inf
+                    for k in np.nonzero(ok_w)[0]:
+                        ok_w[k] = ff_p[k] - last_f >= step
+                        last_f = ff_p[k] if ok_w[k] else last_f
                 if int(ok_w.sum()) >= 3:
                     dw = np.linalg.norm(np.diff(kp_p[ok_w][:, w_idx, :2], axis=0), axis=1) / np.maximum(np.diff(ff_p[ok_w]), 1.0)
                     sust = float(np.max(np.minimum(dw[:-1], dw[1:]))) if len(dw) >= 2 else float(dw[0])

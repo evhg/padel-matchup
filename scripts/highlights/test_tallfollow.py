@@ -1890,4 +1890,36 @@ def swing27(rate, spd=900.0):
 w30, w60, w25 = (tf.wrist_speeds_at_hits(swing27(r), [30], 0.0)[30][1] for r in (tf.REF_FPS, 2.0 * tf.REF_FPS, 25.0))
 check(w30 == round(900.0 / tf.REF_FPS / 500.0, 3) and w60 == w30 and w25 == w30, ('one swing, one number, at each rate of the track', w30, w60, w25))
 
+
+def late27(rate, at, hold=0.14, spd=1000.0, jump=0.0):
+    """... whose wrist goes for `hold` seconds only, in the middle of them `at` seconds after the hit (at 1 s); or jumps once, by `jump` columns."""
+    f = list(range(int(3 * rate)))
+    x = [200.0 + spd * min(max(q / rate - (1.0 + at - hold / 2.0), 0.0), hold) + (jump if q / rate > 1.0 + at else 0.0) for q in f]
+    return {'fps': rate, 't0': 0.0, 'players': {'1': {'f': f, 'box': [[100.0, 400.0, 300.0, 900.0]] * len(f), 'kp': [[[v, 600.0, 0.9]] * 17 for v in x]}}}
+
+
+def at27(tr):
+    return tf.wrist_speeds_at_hits(tr, [30], 0.0, fps=30.0)[30][1]
+
+
+# the time round a hit is a time, at each rate of the track: a swing 0.18 s before or after the hit is found, one 0.4 s away is another one
+RATES27 = (25.0, tf.REF_FPS, 30.0, 50.0, 60.0, 120.0)
+for off27 in (-0.18, 0.0, 0.18):
+    got27 = [at27(late27(r, off27)) for r in RATES27]
+    check(min(got27) > S and max(got27) - min(got27) <= 0.003, ('one swing, one number, wherever it is round the hit', off27, got27))
+check([at27(late27(r, off27)) for r in RATES27 for off27 in (-0.4, 0.4)] == [0.0] * 12, 'too far from the hit')
+# ... and so is the time that the wrist must be fast: one jump of the pose is no swing, and nor is 0.03 s
+check([at27(late27(r, 0.1, spd=0.0, jump=90.0)) for r in RATES27] == [0.0] * 6, 'a pose that jumps')
+check(all(at27(late27(r, 0.1, hold=1.0 / 30.0, spd=2700.0)) < 0.7 * 2700.0 / tf.REF_FPS / 500.0 for r in (60.0, 120.0)), 'fast for one picture of 1/30 s only')
+odd27 = late27(60.0, 0.18)
+for k27 in ('f', 'box', 'kp'):
+    odd27['players']['1'][k27] = odd27['players']['1'][k27][1::2]
+check(at27(odd27) > S, 'a track with each second picture of 60')
+
+# a pattern beside the body (a racket in the hand) goes with the player: 10% of the box outside it still says whose it is, 20% does not
+beside27 = lambda out: rides27([[10 + k, 300.0 + 40.0 * (10 + k) + out * 200.0, 600.0 + 2.0 * (k % 2)] for k in range(10)], over27)
+check(beside27(0.10) and not beside27(0.20), 'a racket just outside the box of a player who runs')
+below27 = lambda out: rides27([[10 + k, 200.0 + 40.0 * (10 + k), 900.0 + out * 500.0] for k in range(10)], over27)
+check(below27(0.10) and not below27(0.20), 'and a shoe just below it')
+
 print('ok', CHECKS, 'checks')

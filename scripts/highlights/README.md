@@ -1061,6 +1061,12 @@ What the window still cannot do:
 - The time of a worked-out hit without a sound is a guess of 1.1 s after the far hit; it was up to 0.6 s wrong.
 - A near hit with no ball in the file, no sound and no swing is not known.
 - A wrist speed near the limit of a swing (0.045) can still go to either side of it.
+- **To measure again on a third film**, because two films leave little room: `ROAD_SEEN_S` (1/3 s; a ball that comes back from the side glass was seen for
+  0.30 s, the shortest real way for 0.37 s; 0.45 s breaks 8 of 36 plans) and `RIDE_SPEED` (2.1; patterns go up to 2.00, balls start at 2.21).
+- Known, not fixed, numbers of the picture: `SWING_BALL`, `TURN_SPEED`, the 80 above a box and the 300 at each side are columns of 1920. `plan_play` turns each picture to 1920 first, so only a direct
+  `known_play` at another width is wrong. And a film of 25 pictures a second gets a plan that is up to 130 columns elsewhere, from times that are rounded to whole pictures.
+- Known, not fixed, seen on made-up clips only: a slow ball beside a player who walks, or in front of a player whom the side of the picture cuts, counts as a pattern, and a logo that shakes counts as a ball;
+  a hitter outside the picture is missed when the ball is seen for 0.3 s only; a soft near block is lost to a far wrist that is a little faster; and a ball that comes back from the side glass can give its hit to the player it passed.
 
 **The check of a finished tall reel** (`reel_qa.check_play_framing`) asks what the planner aims for, with the same facts
 (`tallfollow.known_play`) from the ball and track files. It adds no measurement of its own: what the files do not show, it cannot see.
