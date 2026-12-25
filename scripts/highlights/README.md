@@ -401,16 +401,41 @@ haze. `reel_colour.py` is that work in the job, with no person and no number of 
 - **The grade.** `plain` and `undo` take back the last step of `TONE` (ffmpeg's `eq`), with the exact sum of ffmpeg: `eq` drops the rest behind the point
   and makes every colour about one code too green. Then come the black, middle and white of the clip (0.5, 50 and 99% of the light, half the
   film's and half the clip's), a soft S and 30% more colour. Skin gets almost no more colour, and orange skin comes back (`SKIN_MOST`). Strong grass gets
-  less. A colour that is too strong for its light gets weaker (`in_range`), so no side of it is cut off; a bright yellow gives light and not colour,
+  less. Cloth and walls keep their colour: a red or orange that is stronger than skin gets is let go. A colour that is too strong for its light gets weaker (`in_range`), so no side of it is cut off; a bright yellow gives light and not colour,
   so the ball under a lamp stays yellow.
 - **The veil of a low sun.** The camera stands still, so the median picture of a clip is the empty court. Its dark things are compared with the same
   dark things in the clearest third of the clips. A veil adds an even, warm light to them. It is taken away only when all of this is true: 3 clips or
   more have the same view in a like light (`SAME`), the veil is strong (`LEAST`), it is warm and not white, and it explains the difference
-  (`LEFT`: the real veils of one film left 23 to 30% of it, other light 41% and more, and the 41% was too weak for `LEAST` too). If not, the clip keeps its haze, and `look.json` says why.
+  (`LEFT`). If not, the clip keeps its haze, and `look.json` says why. Both signs decide together, and **both limits come from one film with haze**. A veil
+  is taken away when the first number (red light at the strongest place) is 0.45 or more and the second (what the veil does not explain) is 0.45 or less. All
+  69 clips that were measured (bold: taken away; –: under 3 clips with this view). The nearest misses are 0.43/0.90 and 0.22/0.45: each is held by the other sign.
+
+  | film | red at the most / left over, clip by clip |
+  |---|---|
+  | IMG_7826 (blue court, low sun) | **0.52/0.29**, **0.52/0.28**, **0.54/0.23**, 0.22/0.45, 0.19/0.59, 0.10/0.80, 0.09/0.87, 0.11/0.84, – |
+  | IMG_7705 (blue court, day to night) | 0.22/0.74, 0.23/0.77, 0.28/0.77, 0.26/0.74, 0.25/0.88, 0.29/0.86, 0.43/0.90, 0.21/0.82, 0.23/0.50, 0.16/0.55, 0.03/0.86, 0.03/0.84 |
+  | IMG_7788 (under a roof) | 0.15/0.84, 0.12/0.63, 0.12/0.91, 0.06/0.76, 0.09/0.73, 0.03/0.80, 0.04/0.81, 0.04/0.89, 0.06/0.78, 0.03/0.87, 0.04/0.84, 0.05/0.80 |
+  | IMG_7679 (blue court, clouds) | 0.02/0.87, 0.13/0.52, 0.03/0.97, 0.04/0.68, 0.00/0.99, 0.01/0.93, 0.00/0.99, 0.03/0.71, 0.00/1.00, 0.02/0.91, 0.17/0.86, 0.15/0.66 |
+  | a hall with a green court | 0.00/0.96, 0.03/1.40, 0.00/0.95, 0.00/0.98, 0.03/0.98, 0.00/0.99, 0.03/0.99, 0.02/0.73, 0.00/0.97, 0.01/0.89, 0.01/0.99, 0.00/1.00 |
+  | a grey court under a roof | 0.08/0.68, 0.10/0.59, 0.06/0.72, 0.03/0.86, 0.02/0.96, 0.02/0.92, 0.01/0.97, 0.03/0.89, 0.02/0.85, 0.04/0.92, 0.04/0.91, 0.06/0.97 |
+
+- **Never worse than before** (`pull`). The job measures 4 small pictures of each clip three ways: as shown without this file (the house tone and the far
+  light), with the full grade, and with the grade held back. In 9 x 16 tiles no tile may have over half a point more burnt pixels (245 and up). If one has, the bright end
+  comes down (`HELD`), in steps, until the clouds and what stands behind the glass have 90% of the form that this grade can give them. Then the ball: four colours of a
+  ball are laid on the middle colour of each tile. Where the ball is harder to see than before, its yellow gets stronger, by one step for the whole film. When it would still
+  be hard to see, the clip keeps the house tone. The log line of the clip and `held` in `look.json` give the numbers.
 - **Not sure.** Fewer than 4 pictures, almost no difference between dark and bright, a black or a white clip: the clip keeps the house tone. So does a film
   that is not HDR (its phone has made its colours), and so does every clip when the measurement fails. It never stops a reel.
+- **A broken file.** `find` checks every number of `look.json` and the picture of the veil, and `sure` draws one small picture with the colours and without them. A
+  number that is no number, a file that is cut off or missing, a filter that ffmpeg does not have, a black or an even picture: the clip is drawn in the house tone, and
+  one line of the log names the cause.
 - **The far light.** `exposure.py` makes a bright far side darker. On a clip with its own grade it is off: the grade has set the light of the whole
   picture, and the second change made the sky grey.
+- **The cost.** The tall reel colours only the columns that it shows. For 3 s of film at SCALE=1.5 the colours take 3.5 to 4.8 CPU seconds in the
+  tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the measurement takes about 1.5 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
+- **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. On the six films
+  above the ball was at most 4% less easy to see than before. The clean clips of the video chip are about twice the size of the software ones, so a later read takes 29 to 39% more time. No film in PQ was at hand. Haze
+  was seen on one film only. The ffmpeg of the job image was not run with these filters: if it does not have them, the house tone stays and the log says so.
 
 Checks: `python scripts/highlights/test_reel_colour.py` (numpy, opencv, an ffmpeg with zscale; `HL_HOME` with `fonts/` for the drawing).
 
@@ -516,7 +541,7 @@ python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/cour
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
 python -m unittest scripts/highlights/test_court_find.py      # 107 tests, about 16 minutes (numpy, scipy, opencv)
 python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
-python scripts/highlights/test_reel_colour.py                 # the colours of a clip, about 40 s (numpy, opencv, an ffmpeg with zscale, HL_HOME with fonts/)
+python scripts/highlights/test_reel_colour.py                 # the colours of a clip, about a minute (numpy, opencv, an ffmpeg with zscale, HL_HOME with fonts/)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:

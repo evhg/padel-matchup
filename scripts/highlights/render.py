@@ -17,7 +17,7 @@ scorebox.py in it, at 1080p, in the setting of the delivered reel; the finish th
 or "-"; MARK, CLOCK_START, FILM, STRETCHES and MISSING as for scorebox.py). Each run prints one line that says where its pictures came from.
 The file is written beside its place (<out>.<process>.part.mp4) and takes its place only when it is whole.
 """
-import sys, os, json, atexit, itertools, subprocess, numpy as np, cv2
+import sys, os, json, atexit, subprocess, numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
@@ -254,19 +254,24 @@ def source(t0, t1, rate=FPS):
             if t1 > e['start'] + dur - 0.1: continue
             if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
-            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.find(d, t0, t1) if name == 'clean4k.mp4' else None)
+            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.sure(d, t0, t1, f, e['start']) if name == 'clean4k.mp4' else None)
     print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
-    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.find(d, t0, t1))
+    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.sure(d, t0, t1, video))
 def coloured(src, size, cut=None):
     """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
     return [reel_colour.filters(src.look, size, cut)] if src.look else []
-def pictures(src, t0, dur, fps=None):
-    """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH."""
+def pictures(src, t0, dur, fps=None, columns=None):
+    """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH. columns: asked at the first picture, it gives the columns
+    (from, to) that this part ever shows: with the clip's own colours only these are read and coloured, and the rest stays black."""
     if not src.hires:
         for t, img in read_frames(video, t0, dur, fps=fps, vf=','.join(coloured(src, (W, H))) or SDRVF): yield t, fit(img)
         return
     # the size first, the colours after it: this is the order in which the working video itself was made
-    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else []) + coloured(src, (PW, PH))
+    a, b = columns() if columns and src.look else (0, PW); cut = None if (a, b) == (0, PW) else (b - a, PH, a, 0)
+    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else []) + (['crop=%d:%d:%d:%d' % cut] if cut else []) + coloured(src, (PW, PH), cut)
+    if cut:
+        for t, part in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(b - a, PH), vf=','.join(vf)): img = np.zeros((PH, PW, 3), np.uint8); img[:, a:b] = part; yield t + src.shift, img
+        return
     for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf) or None): yield t + src.shift, img
 def count(path):
     """How many pictures a video file has; 0 for a file that cannot be read."""
@@ -381,7 +386,12 @@ elif seg['kind'] == 'clip':
     # be made, or with TALL_PLAN=ball (local_finish.py, whose check before the drawing knows only that planner),
     # tallfollow.window gives the place and the width stays TALL_VIEW. The log and the follow file say which one it was, and why.
     follow = follow_w = None
-    pics = pictures(src, t0, t1 - t0)
+    def shown():
+        """The columns of the picture that the window shows in this part, 32 more at each side, on whole 32: there the points of the dither lie as in the whole picture."""
+        if not TALL: return 0, PW
+        a, b = (VX, VX + TALL_VIEW) if follow is None else (min(follow), max(np.asarray(follow) + (TALL_VIEW if follow_w is None else follow_w)))
+        return max(0, int(a * K) // 32 - 1) * 32, min(PW, (-int(-b * K // 32) + 1) * 32)
+    pics = pictures(src, t0, t1 - t0, columns=shown)
     if TALL and tr and os.environ.get('TALL_FOLLOW') == '1':
         import tallfollow
         nf = int(np.ceil((t1 - t0) * FPS)) + 2
@@ -476,8 +486,7 @@ elif seg['kind'] == 'clip':
         dead_t_seg = seg.get('dead') if seg.get('dead') is not None else seg.get('dead_t')
         dead_f = min(nf, max((srv_f or 0) + 1, int(round((float(dead_t_seg) - t0) * FPS)))) if dead_t_seg is not None else None
         # the boxes and the ball are in the columns of the picture that is drawn: ask the first picture how many it has
-        head = next(pics, None)
-        pics = itertools.chain([] if head is None else [head], pics)
+        head = next(pictures(src, t0, 0.05), None)      # a read of its own: `pics` starts when the window is known (`shown`)
         columns = W if head is None else head[1].shape[1] / K
         note = {'why': 'TALL_PLAN=ball'}
         played = tallfollow.plan_play(

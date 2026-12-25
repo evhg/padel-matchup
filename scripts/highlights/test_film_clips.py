@@ -1,7 +1,7 @@
 """Tests of film_clips.py: who cuts a stretch (the video chip or software), turned and damaged films, the clean file at half the rate. Plain asserts, no
 network and no match film. The first part runs no ffmpeg. The second part cuts a small drawn film; it needs numpy and an ffmpeg with zscale (FFBIN or the
 PATH), and says so when it cannot run; without a video chip it cuts by software only. A name (cuts, turned, damaged) runs one part of it."""
-import json, os, struct, subprocess, sys, tempfile, types
+import inspect, json, os, struct, subprocess, sys, tempfile, types
 
 if os.environ.get('FFBIN'): os.environ['PATH'] = os.environ['FFBIN'] + os.pathsep + os.environ.get('PATH', '')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -327,7 +327,8 @@ def damaged():
 
 PARTS = {'cuts': real, 'turned': turned, 'damaged': damaged}
 why = ffmpeg_can()
-if why: print(f'the cuts of a drawn film did not run: {why}', file=sys.stderr)
+left = ''
+if why: n = sum(inspect.getsource(f).count('ok(') for f in PARTS.values()); left = f' (the cuts of a drawn film did not run: {why}: {n} checks in {len(PARTS)} parts did not run)'
 else:
     for part in sys.argv[1:] or PARTS: PARTS[part]()
-print(f'ok {checks} checks', file=_out)
+print(f'ok {checks} checks{left}', file=_out)

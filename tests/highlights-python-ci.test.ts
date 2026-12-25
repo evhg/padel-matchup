@@ -10,6 +10,18 @@ function pythonWithNumpy(): string {
   return process.env.HL_PYTHON || (existsSync(venv) ? venv : "python3");
 }
 
+/** Runs a suite whose larger part needs numpy (and an ffmpeg with zscale). Where a Python with numpy is named or found (the gate on the Mac), every check
+ *  must run: a count of 1 or more, and nothing behind it. Without one (CI) the short count passes, and the printed line says how many checks did not run. */
+function wholeOrShort(script: string): void {
+  const py = pythonWithNumpy();
+  const full = "/opt/homebrew/opt/ffmpeg-full/bin"; // the ffmpeg of the Mac that has zscale
+  const env = { ...process.env, PATH: existsSync(full) ? `${full}:${process.env.PATH}` : process.env.PATH };
+  const out = execFileSync(py, ["-I", script], { encoding: "utf8", env });
+  const last = out.trim().split("\n").pop() ?? ""; // the lines before it are what the code under test printed
+  writeSync(1, `${script.split("/").pop()}: ${last}\n`);
+  expect(last).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks$/);
+}
+
 // Guard every pure-stdlib Python test suite that was previously unwired, plus syntax-check every
 // Python file under scripts/ so broken Modal/Mac pipeline scripts fail CI immediately.
 describe("Python highlight pipeline CI guards", () => {
@@ -69,12 +81,12 @@ describe("Python highlight pipeline CI guards", () => {
 
   // With numpy and an ffmpeg that has zscale it makes real cuts of a small drawn film (about 45 s, more on a busy machine); without them it runs its first part.
   it("passes the checks of the cut of the clips (scripts/highlights/test_film_clips.py)", { timeout: 300_000 }, () => {
-    expect(execFileSync("python3", ["-I", "scripts/highlights/test_film_clips.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+    wholeOrShort("scripts/highlights/test_film_clips.py");
   });
 
-  // With numpy, opencv and an ffmpeg that has zscale it colours small drawn films (about 40 s); without them it says so and checks what it can.
+  // With numpy, opencv and an ffmpeg that has zscale it colours small drawn films (about a minute); without them it says so and checks what it can.
   it("passes the checks of the colours of a clip (scripts/highlights/test_reel_colour.py)", { timeout: 300_000 }, () => {
-    expect(execFileSync("python3", ["-I", "scripts/highlights/test_reel_colour.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+    wholeOrShort("scripts/highlights/test_reel_colour.py");
   });
 
   it("compiles every .py file under scripts/ with zero syntax errors", () => {
