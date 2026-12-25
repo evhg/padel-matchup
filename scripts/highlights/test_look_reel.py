@@ -91,6 +91,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
                 t = a / FPS + s - p['now'][0]; hits += 1; on, before = level(x, 900, t + 0.01, t + 0.09), level(x, 900, t - 0.11, t - 0.03); check(on > 3 * before, (lay, 'the sound of the match is at its place and speed', p['name'], s, on, before))
         check(hits >= 9, hits); LU = LX.loud(reel); check(abs(LU[0] + 14) < 0.5 and LU[1] <= -1.0, (lay, 'loudness', LU)); check(len(X['serves']) == 3 and len(X['voice']) == 3 + len(side['lines']) and min(q['over_rest_db'] for q in X['voice']) >= 6, (lay, 'every line is over the rest', X['voice']))
         s0 = X['serves'][0]; low = [max(level(x, h, s0 + a, s0 + a + 0.12) for h in (55, 62, 70)) for a in (-2 * BEAT + 0.01, 0.01)]; check(low[1] > 2.5 * low[0], (lay, 'the bass comes in on the first serve', low))
+        rms = lambda a, b: float(np.sqrt((x[int(a * SR):int(b * SR)] ** 2).mean())); e = len(x) / SR; check(rms(e - 0.3, e) < 0.4 * rms(e - 2.0, e - 1.5), (lay, 'the music fades out at the end', rms(e - 0.3, e), rms(e - 2.0, e - 1.5)))
         print(lay, F.count(reel), 'pictures', C, flush=True)
 
         # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are

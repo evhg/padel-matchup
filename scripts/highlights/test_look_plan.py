@@ -193,6 +193,13 @@ for name, change in (('true_peak', dict(true_peak=-0.2)), ('two_lines_at_once', 
                      ('a_round_without_its_line', dict(lines=[1, 2])), ('sound_not_at_its_own_speed', dict(sources=[{'source': 'x', 'speed': 0.9}])), ('sound_not_at_its_own_speed', dict(speed_words=['atempo'])), ('names_the_match_does_not_have', dict(may_name=False)), ('cut_off_the_beat', dict(plan_faults=[['cut_off_the_beat', 'x']])),
                      ('title_covers_a_player', dict(titles=[{'name': 'p', 'covers': '40 px', 'room': [300, 300]}])), ('title_off_the_picture', dict(titles=[{'name': 'p', 'covers': '', 'room': [300, -12]}]))):
     J = LC.judge(dict(good, **change)); check(LC.failed(J) == [name] and J[name].startswith('fail: '), f'planted: {name}: {J}')
+V = LC.verdict; check([V(q) for q in ({'ok': True}, {'ok': False, 'failures': ['a', 'b']}, {'verdict': 'PASS'}, {'verdict': 'NOT JUDGED', 'reason': 'no track'}, {'verdict': 'not judged'}, None)] ==
+                      ['pass', 'fail: a; b', 'pass', 'not judged: no track', V({'verdict': 'not judged'}), 'not judged: this reel_qa.py gives no answer'] and V({'verdict': 'not judged'}).startswith('not judged'), 'a house check that is not judged is never a pass')
+check(LX.LV['lufs'] == -14.0 and LX.LV['tp'] <= -1.0 and LX.LV['voice_over'] >= 7.5, 'the level of the reel, and the voice over the rest')
+with tempfile.TemporaryDirectory() as d:          # the wipe before the last round is blue, the others are lime; and a part has the pictures of its plan
+    import cv2; mid = lambda c: cv2.imread(LD.wipe_picture(f'{d}/w.png', c, 480, 270, 1), cv2.IMREAD_UNCHANGED)[8]; near = lambda im, c: float((np.abs(im[:, 2::-1].astype(float) - np.array(c)).max(1) < 12).mean())
+    check(near(mid('round'), LD.gfx.LIME) > 0.3 > 0.01 > near(mid('round'), LD.gfx.BLUE) and near(mid('final'), LD.gfx.BLUE) > 0.3 > 0.01 > near(mid('final'), LD.gfx.LIME), 'lime for a round, blue for the final round')
+    _, g, last = LD.overlays({'n': 123}, 480, 270, 1, d, 1, 'p'); check(last != 'p' and 'tpad' in g[0] and 'trim=end_frame=123' in g[0], f'a part has as many pictures as its plan: {g}')
 # one title that is not found: not judged, but the fault of another title is still a fault
 two = lambda covers: LC.judge(dict(good, titles=[{'name': 'p', 'covers': covers, 'room': [300, 300]}, {'name': 'q', 'lost': 'no round title'}])); J = two(''); check(J['title_covers_a_player'] == J['title_off_the_picture'] == 'not judged: q: no round title' and LC.failed(J) == [], J)
 J = two('40 px'); check(LC.failed(J) == ['title_covers_a_player'] and J['title_off_the_picture'].startswith('not judged'), J)
