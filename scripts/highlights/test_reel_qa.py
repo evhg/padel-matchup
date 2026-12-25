@@ -917,7 +917,7 @@ if _np37:
 
     # 40. Faults that the tests did not see at first.
     # a "flight" on the body of a player is no hit; in a ball3d file it is one, because that file has none of them
-    _body40 = _fly38(50, 300, 700, 305, 705)
+    _body40 = _fly38(50, 300, 700, 340, 760)
     check(_play38(_good38, flights=_flights38() + [_body40])['hits']['checked'] == 4 and _play38(_good38, flights=_flights38() + [_body40], body_free=True)['hits']['checked'] > 4, 'a flight on a body')
 
     def _ball3d40(put, d):
