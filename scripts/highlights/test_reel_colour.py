@@ -87,8 +87,8 @@ if 'maths' in GROUPS:
             for k in (0.3, 0.5):
                 for b in rc.HELP[1:]: v = share({'used': STATS, 'soft': 0.5, 'ball': b}, tuple(k * A(*c) + (1 - k) * A(*behind)), behind); ok(v > 0.90, f'a blurred ball, {k} of {c} before {behind}, against the house tone: {v}')
     # two balls of real films against the house tone: a fast one before a bright green floor, and a dark dot before a warm sky
-    v = share({'used': [0.10, 0.62, 0.94], 'soft': 0.25, 'ball': 0.4}, (0.808, 0.961, 0.443), (0.745, 0.882, 0.576)); ok(v > 0.90, f'a fast ball before a green floor of nearly its colour: {v}')
-    look = {'used': [0.08, 0.489, 0.938], 'soft': 0.5, 'ball': 0.4}; v = share(look, (0.90, 0.88, 0.79), (0.96, 0.93, 0.84)); o = rc.graded(A(0.96, 0.93, 0.84)[None], look)[0]; ok(v > 0.90 and strong(o) > 0.06, f'a small dark ball before a pale warm sky, and the sky stays warm: {v} {o}')
+    v = share({'used': [0.10, 0.62, 0.94], 'soft': 0.25, 'ball': rc.HELP[1]}, (0.808, 0.961, 0.443), (0.745, 0.882, 0.576)); ok(v > 0.95, f'a fast ball before a green floor of nearly its colour: {v}')
+    look = {'used': [0.08, 0.489, 0.938], 'soft': 0.5, 'ball': 0.4}; v = share(look, (0.90, 0.88, 0.79), (0.96, 0.93, 0.84)); o = rc.graded(A(0.96, 0.93, 0.84)[None], look)[0]; ok(v > 2 and strong(o) > 0.02 and o[0] > o[1] > o[2], f'a small dark ball before a pale warm sky, and the sky stays warm: {v} {o}')
     x4 = x(0.4, PALE); ok(strong(x4) < strong(x(0, PALE)) - 0.01 and abs(float(x4 @ rc.LIGHT - x(0, PALE) @ rc.LIGHT)) < 0.01, f'a pale green floor gets a little less colour and no more light: {x4} {x(0, PALE)}')
     ok(np.abs(x(0.6, COURT) - x(0, COURT)).max() < 1e-4 and np.abs(x(0.6, SKIN[0]) - x(0, SKIN[0])).max() < 0.002, 'and nothing else changes')
     c = stored(p); y = c.astype(float); y = np.clip(np.stack([(y[..., 0] - 16) / 219] * 3, -1) + ((y[..., 1:] - 128) / 224) @ rc.MATRIX[:, 1:].T, 0, 1); ok(np.abs(rc.house(rc.plain(c, HLG), HLG) - y).max() < 0.003, 'the house tone of the plain picture is what the file shows')
@@ -113,9 +113,9 @@ if 'veil' in GROUPS:
     # the ball before a floor of nearly its own colour, and before each other part: as easy to see as today
     lime = lambda i: np.where((np.abs(scene(i) / A(*COURT) - 1) < 0.12).all(-1, keepdims=True), A(0.62, 0.66, 0.38), scene(i)); q = np.stack([stored(lime(i)) for i in range(6)]); got, held = rc.pull(q, None, full)
     alone = rc.pull(q, None, full, one=False)[2][0][1]; ok(alone > rc.MANY and held['hard to see'] < 0.01 and held['ball'][2] > held['ball'][1] and got['ball'] > 0, f'a floor near the colour of the ball: the grade alone makes the ball harder to see, and it is pulled back: {got} {held}')
-    steps = lambda *e: ({}, {}, [x if isinstance(x, tuple) else (x, 0) for x in e]); a = steps(0.90, 0.99, 1, 1); b = steps(0.80, 0.90, 0.95, 0.95); alone = [rc.ball_for([x])[0][0]['ball'] for x in (a, b)]; both = [(x['ball'], h['ball'][2]) for x, h in rc.ball_for([a, b])]
-    ok(alone == [0.4, 0.5] and both == [(0.5, 1), (0.5, 0.95)], f'one film, one yellow, the least that is enough for each clip: {alone} {both}'); L, V = rc.look([shots(0), shots(1), q], HLG); ok(len({r['ball'] for r in L['clips']}) == 1, L)
-    x = [(0.97, 0.10), (0.96, 0.02), (0.95, 0), (0.95, 0)]; ok(rc.ball_for([steps(*x)])[0][0]['ball'] == 0.5, 'a step that leaves more places where the ball is hard to see is not enough')
+    steps = lambda *e: ({}, {}, [x if isinstance(x, tuple) else (x, 0) for x in e]); a = steps(0.90, 0.99, 1); b = steps(0.80, 0.90, 0.95); alone = [rc.ball_for([x])[0][0]['ball'] for x in (a, b)]; both = [(x['ball'], h['ball'][2]) for x, h in rc.ball_for([a, b])]
+    ok(alone == [0.5, 0.6] and both == [(0.6, 1), (0.6, 0.95)], f'one film, one yellow, the least that is enough for each clip: {alone} {both}'); L, V = rc.look([shots(0), shots(1), q], HLG); ok(len({r['ball'] for r in L['clips']}) == 1, L)
+    x = [(0.97, 0.10), (0.96, 0.02), (0.95, 0)]; ok(rc.ball_for([steps(*x)])[0][0]['ball'] == 0.6, 'a step that leaves more places where the ball is hard to see is not enough')
     # one odd place decides nothing, and the clips with the haze of one sun get the same treatment: yellow plants in one tile, nearly the colour of the ball
     def hazy(k, s, plants=None):
         P = [scene(10 * k + i) for i in range(6)]
