@@ -1934,6 +1934,14 @@ grows28 = lambda xs, high=130.0, dt=1.0 / 30.0: tf._grows([(k * dt, x, 300.0) fo
 grow28 = [1000.0 - 100.0 * (k / 10.0) - 60.0 * (k / 10.0) ** 3 for k in range(16)]
 check(grows28(grow28) and not grows28(grow28[::-1]) and not grows28(grow28, high=3 * 130.0) and grows28([3.0 * x for x in grow28], high=3 * 130.0), 'faster, not slower, and in heights of a far player')
 check(grows28([x for a, b in zip(grow28, grow28[1:] + grow28[-1:]) for x in (a, (a + b) / 2.0)][:-1], dt=1.0 / 60.0), 'the same at twice the rate')
+# a high ball goes up in the picture while it comes near: it counts too, but only a sound can say when it is played
+up28 = {**net28(60.0), 'pts': [[f, x, 300.0 - 2.0 * (f - 60)] for f, x, _ in net28(60.0)['pts']]}
+lob28 = lambda **k: [(h['f'], h['pid'], h['lo']) for h in tf.ball_road([up28], only_r, [], far=(7,), last=175, **k)[1]]
+check(lob28(sounds=(98,)) == [(98, None, 0.0)] and lob28() == [] and lob28(sounds=(140,)) == [], (lob28(sounds=(98,)), lob28(), lob28(sounds=(140,))))
+wrong28 = {'f': 98, 'pid': 1, 'lo': 1500.0, 'hi': 1700.0, 'ball': None, 'w': tf.W_UNSEEN}
+check(tf.ball_road([up28], only_r, [wrong28], far=(7,), last=175)[1] == [wrong28], 'with no sound it takes no hit away')
+again28 = {'pts': [[78 + k, 540.0 - 25.0 * k, 420.0 + 20.0 * k] for k in range(6)], 'body': 0.0}
+check([h['pid'] for h in tf.ball_road([up28, again28], only_r, [], far=(7,), last=175)[1]] == [None], 'seen again on its way down: then the time is known well enough')
 fast28 = [1000.0 - 10.0 * k - 0.6 * k ** 3 for k in range(12)]
 check(grows28(fast28) and not grows28(fast28[:9]), 'a glimpse (0.27 s) says nothing, however fast')
 check((tf.ROAD_GROWS, tf.ROAD_FAST, tf.STILL_SPEED, tf.W_BOTH, tf.ROOM_BOTH) == (2.0, 4.0, 0.65, 0.15, 50.0), 'the numbers: measured on 50 clips of two films')

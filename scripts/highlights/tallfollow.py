@@ -3690,7 +3690,7 @@ def _far_side_serves(flights, track_frames, far, serve, t0=0.0, bt0=0.0, fps=30.
 
 def _grows(way, height):
     """Does a ball on the way `[(second, x, y), ...]` come to the camera at the height of the net or higher? It never gets low in
-    the picture then, but its way sideways gets `ROAD_GROWS` times faster, up to `ROAD_FAST` far body heights a second. Up and
+    the picture then, and a high ball even goes up in it, but its way sideways gets `ROAD_GROWS` times faster, up to `ROAD_FAST` far body heights a second. Up and
     down says nothing: each ball falls faster and faster. Pure."""
     t, x = np.array([p[:2] for p in way], float).T
     if t[-1] - t[0] < ROAD_SEEN_S:
@@ -3711,6 +3711,8 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
         far hit, at the place where the flight goes (`_heading`). It belongs to the near player who stands there; when
         nobody is seen there, to somebody outside the picture: `pid` is None and `lo`, `hi` are the columns at that side.
       - a hit that only a wrist shows, at the other side of the picture than where the ball goes, is no hit.
+    A flight that never gets past those feet counts too when it gets faster and faster sideways (`_grows`): a ball at the height of the
+    net, or a high one. While it still goes up only a time in `sounds` makes a hit of it: the time that it needs is not known.
     A flight that is seen for less than `ROAD_SEEN_S` does neither: a few columns of error at the far side are half a picture near
     the camera, and a ball that dies at the net or comes back from the side glass starts in the same way. Then a heard hit stays.
     `road` is the ball's x for the frames in which it is not seen but on such a way: from the flight to the hit, and from a
@@ -3743,14 +3745,14 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
     def where(h):
         return h['ball'] if h['ball'] is not None else h['way'] if h.get('road') else 0.5 * (h['lo'] + h['hi'])
 
-    since = None                                # the points (t, x) since the far hit, of a ball that comes near
+    since, rises = None, False                  # the points (t, x) since the far hit, of a ball that comes near
     for k, w in enumerate(ways):
         (ta, xa, ya), (tb, xb, yb) = w[0], w[-1]
         if since is not None and ta - since[-1][0] <= 0.35 and abs(xa - since[-1][1]) <= ROAD_NEXT and ya > feet:
-            since = since + [(t, x) for t, x, _ in w]           # the same ball, seen again on its way (or after its bounce)
-        elif (ya <= feet + 0.3 * high and yb >= ya + 0.2 * high and w[-1][2] > w[-3][2]
+            since, rises = since + [(t, x) for t, x, _ in w], False           # the same ball, seen again on its way (or after its bounce)
+        elif (ya <= feet + 0.3 * high and ((yb >= ya + 0.2 * high and w[-1][2] > w[-3][2]) or _grows(w, high))
               and not any(abs(h['f'] / fps - ta) <= 0.2 for h in hits)):       # a near player at the net hits it high in the picture too
-            since = [(t, x) for t, x, _ in w]
+            since, rises = [(t, x) for t, x, _ in w], yb < ya + 0.2 * high or w[-1][2] <= w[-3][2]
         else:
             since = None
         if since is None or tb * fps > last or (yb < feet - 0.2 * high and not _grows(w, high)):
@@ -3765,8 +3767,9 @@ def ball_road(flights, track_frames, hits, far=(), t0=0.0, bt0=0.0, fps=30.0, bf
         end = max(end, tb)
         found = next((h for h in hits if tb - 0.2 <= h['f'] / fps <= end + 0.2), None)
         t_hit = next((t for t in sounds if soon <= t <= end), None)
+        heard = t_hit is not None
         t_hit = min(max(start + CROSS_S, tb + 0.1), end + 0.1) if t_hit is None else max(t_hit, tb + 1.0 / fps)
-        sure = tb - start >= ROAD_SEEN_S
+        sure = tb - start >= ROAD_SEEN_S and (heard or not rises)       # when a ball that still goes up is played, only a sound can say
         if sure and found is not None and found['ball'] is None and found['w'] < W_HIT:
             goes = min(float(W), max(0.0, _heading(since, max(found['f'] / fps, tb + 1.0 / fps), depth)[0]))
             if max(found['lo'] - goes, goes - found['hi']) > 2.0 * SWING_BALL:

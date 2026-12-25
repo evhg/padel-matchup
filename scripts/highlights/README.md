@@ -1046,7 +1046,8 @@ What the planner does now, when `TALL_FOLLOW=1`:
      camera and at the sides. But a flight that leaves the far side and comes down past the far players' feet must be played by a
      near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera. A flight
      that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. A ball that comes at the height of the net never gets past those feet in the picture. It counts too
-     when its way sideways gets twice as fast and ends above 4 heights of a far player a second (`_grows`). This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
+     when its way sideways gets twice as fast and ends above 4 heights of a far player a second (`_grows`). When such a ball still goes up, only a
+     sound can say when it is played: without one it makes no hit. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
    - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
    ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
