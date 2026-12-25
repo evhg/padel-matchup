@@ -1289,7 +1289,7 @@ def nobody_known(req, M):
     """The files of the step "players" when it does not run: request.json, who.json, and for each match the match file, the ident files for track.py, and no portraits.
     They need the request only, so they can be there before the clips. The ident files have no model and no sighting: track.py then follows
     everyone on the court and gives nobody a number ("unlabelled"). Its "sure" says that no other pair is at the near end, not who the pair is."""
-    import pickle, sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import who
+    import pickle
     ids, names = [], []
     for m in req['matches']:
         for p in m['players']:
@@ -1301,7 +1301,8 @@ def nobody_known(req, M):
         pair = [' & '.join(names[k] for k in (ids.index(str(p.get('id') or p['name'])) for p in m['players'] if int(p['team']) == side)) for side in (0, 1)]
         mt = {'venue': req.get('venue') or '', 'date': '', 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
               'pair_a': pair[0], 'pair_b': pair[1], 'title_a': m.get('title_a') or pair[0], 'title_b': m.get('title_b') or pair[1]}
-        write_new(who.match_file(mt, [], []), f'{M}/match-{n}.json')
+        # as who.match_file(mt, [], []): no name and no team for anybody, and the roster as the match has it. Written here, because who.py needs numpy and cv2 and this step needs neither
+        write_new(dict(mt, names={j: '' for j in mt['names']}, team={}, roster={'names': mt['names'], 'team': mt['team']}), f'{M}/match-{n}.json')
         pre = f'{M}/ident-m{n}'; pairs = [[0, 1], [2, 3]]
         write_new({'near': [[0.0] * 9] * 4}, pre + '-colours.json'); write_new(pickle.dumps({'pca': None, 'models': {}, 'pairs': pairs}), pre + '-model.pkl')
         write_new({'pairs': pairs, 'bin': 1.0, 'near_pair': [0], 'sure': [True], 'static_boxes': [], 'far_named': False, 'far_clips': [], 'sightings': []}, pre + '.json')

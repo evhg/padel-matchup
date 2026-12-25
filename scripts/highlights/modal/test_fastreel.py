@@ -743,6 +743,12 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'clips': []}, open(f'{td}/clips.json', 'w')); ok(not fastreel.who_cache_valid(td, r) and 'ident-m1.json' in names, 'a normal run in this folder asks who.py')
     I = json.load(open(f'{td}/ident-m1.json')); import pickle; K = pickle.load(open(f'{td}/ident-m1-model.pkl', 'rb')); ok(I['sure'] == [True] and I['near_pair'] == [0] and I['sightings'] == [] and I['far_clips'] == [] and K['models'] == {} and I['pairs'] == [list(p) for p in K['pairs']], f'track.py: no model, so no name: {I}')
     r['matches'][0]['title_a'] = 'New'; fastreel.nobody_known(r, td); ok(os.path.getmtime(f'{td}/match-1.json') != 1 and os.path.getmtime(f'{td}/ident-m1.json') == 1, 'a new title: only the match file is new')
+    # the match file of nobody known: no name, no team, the roster whole; the step imports no who.py, so it runs where numpy and cv2 are not (the test of CI is such a place)
+    D = json.load(open(f'{td}/match-1.json')); ok(set(D['names'].values()) == {''} and len(D['names']) == 4 and D['team'] == {} and sorted(D['roster']['names'].values()) == sorted(p['name'] for p in r['matches'][0]['players']) and len(D['roster']['team']) == 4, f'nobody is named and the roster is whole: {D}')
+    src = open(os.path.join(os.path.dirname(os.path.abspath(fastreel.__file__)), 'fastreel.py')).read(); body = src[src.index('def nobody_known('):src.index('def nobody_in_clips(')]; ok('import who' not in body and 'who.' not in body.replace('who.json', '').replace('who.py', '').replace('who.match_file(mt, [], [])', ''), 'the step of a fast reel needs no who.py')
+    try:
+        import numpy, cv2; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(fastreel.__file__)))); import who as who_; ok(who_.match_file({**{k: v for k, v in D.items() if k != 'roster'}, **D['roster']}, [], []) == D, 'the same file as who.match_file gives when nobody is named')
+    except ImportError: pass
     # the openings that a run still needs
     open(f'{td}/match-2.json', 'w').close(); os.utime(f'{td}/match-1.json', (5, 5)); of = lambda clips=(): fastreel.openings_to_make(td, 2, [{'match': m} for m in clips], False)
     ok(of() == [1] and of((2,)) == [1, 2], 'the first match always, another one when a clip is of it')
