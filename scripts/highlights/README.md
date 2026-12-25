@@ -476,8 +476,10 @@ haze. `reel_colour.py` is that work in the job, with no person and no number of 
 - **Never worse than before** (`pull`). The job measures 4 small pictures of each clip three ways: as shown without this file (the house tone and the far
   light), with the full grade, and with the grade held back. In 9 x 16 tiles no tile may have over half a point more burnt pixels (245 and up). If one has, the bright end
   comes down (`HELD`), in steps, until the clouds and what stands behind the glass have 90% of the form that this grade can give them. Then the ball: four colours of a
-  ball are laid on the middle colour of each tile. Where the ball is harder to see than before, its yellow gets stronger, by one step for the whole film. When it would still
-  be hard to see, the clip keeps the house tone. The log line of the clip and `held` in `look.json` give the numbers.
+  ball are laid on the middle colour of each tile, sharp and mixed with it (a fast or a small ball is a pale spot). The yellow of the ball gets stronger, by one step for the
+  whole film. A ball is harder to see where it has under 90% of the contrast of before and is not easy to see in any case. With more than 8% of such places the clip keeps the
+  house tone; one odd place decides nothing. The clips whose haze is taken away decide together, so a reel does not jump from orange to blue. The log line of the clip and `held`
+  in `look.json` give the numbers. A clip that lost its own grade says why, its haze "stays", and the grade that it did not get is in `tried`.
 - **Not sure.** Fewer than 4 pictures, almost no difference between dark and bright, a black or a white clip: the clip keeps the house tone. So does a film
   that is not HDR (its phone has made its colours), and so does every clip when the measurement fails. It never stops a reel.
 - **A broken file.** `find` checks every number of `look.json` and the picture of the veil, and `sure` draws one small picture with the colours and without them. A
@@ -487,8 +489,8 @@ haze. `reel_colour.py` is that work in the job, with no person and no number of 
   picture, and the second change made the sky grey.
 - **The cost.** The tall reel colours only the columns that it shows. For 3 s of film at SCALE=1.5 the colours take 3.5 to 4.8 CPU seconds in the
   tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the measurement takes about 1.5 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
-- **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. On the six films
-  above the ball was at most 4% less easy to see than before. The clean clips of the video chip are about twice the size of the software ones, so a later read takes 29 to 39% more time. No film in PQ was at hand. Haze
+- **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. The guard
+  lays a ball on one picture of each place, so it does not see every place that a ball flies past. The clean clips of the video chip are about twice the size of the software ones, so a later read takes 29 to 39% more time. No film in PQ was at hand. Haze
   was seen on one film only. The ffmpeg of the job image was not run with these filters: if it does not have them, the house tone stays and the log says so.
 
 Checks: `python scripts/highlights/test_reel_colour.py` (numpy, opencv, an ffmpeg with zscale; `HL_HOME` with `fonts/` for the drawing).
