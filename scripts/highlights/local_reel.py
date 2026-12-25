@@ -79,10 +79,17 @@ def reads_film(args, film): return any(x.startswith('/') and os.path.realpath(x)
 
 
 def reads_clean(name, args):
-    """Whether a call reads the pictures of the clean file, of a piece of it, or of an opening (versus.py draws it in 4K; the poster is a picture of it): they are
-    4K too when the run is wider than WIDE. Pure."""
-    ins = [y for x, y in zip(args, args[1:]) if x == '-i'] if name == 'ffmpeg' else args
-    return any(x in ('clean4k.mp4', 'piece.mp4') or x.startswith('v4k-') or name == 'ffmpeg' and x.startswith('versus-m') and x.endswith('.mp4') for x in map(os.path.basename, ins))
+    """Whether a call reads the pictures of the clean file or of a piece of it: they are 4K too when the run is wider than WIDE. Or of an opening in 4K, for the
+    poster: versus.py draws in 4K, and the card of the look in 1080p, which waits for no lock."""
+    ins = [y for x, y in zip(args, args[1:]) if x == '-i'] if name == 'ffmpeg' else args; base = os.path.basename
+    return any(base(x) in ('clean4k.mp4', 'piece.mp4') or base(x).startswith('v4k-') for x in ins) or name == 'ffmpeg' and any(base(x).startswith('versus-m') and x.endswith('.mp4') and is_wide(x) for x in ins)
+
+
+def is_wide(f):
+    """Whether the long side of a video is more than WIDE; yes when it does not say."""
+    import subprocess
+    try: return max(int(x) for x in subprocess.run([os.path.join(os.environ.get('REEL_FF', ''), 'ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout.strip().split(',')[:2]) > WIDE
+    except (OSError, ValueError): return True
 
 
 def works_in_4k(name, args):

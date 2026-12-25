@@ -491,7 +491,7 @@ to other machines). Each step is a process of its own.
   The largest is the opening with portraits: 6.6 GB for the model that cuts a player out. On a Mac it took 14.7 GB, because macOS keeps large blocks that a program gave back; `MallocLargeCache=0` ends that, with the same pictures.
 - **No step waits for ever**: a small step may go before a large one that does not fit yet, but after two minutes the step that waits longest is the next one.
 - **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too. With `--wrap` and a clean file wider than 2880 (the default is 3840) a drawing is a 4K read
-  as well: it runs behind the same command, so one drawing at a time. So does the picture of the opening for the poster, and a whole finish with `"master4k"`. Without `--wrap` the drawings run beside each other.
+  as well: it runs behind the same command, so one drawing at a time. So does the picture for the poster from an opening in 4K, and a whole finish with `"master4k"`. Without `--wrap` the drawings run beside each other.
 - `--disk` (10 GB by default) stays free: the run looks every 10 seconds and stops when there is less.
 
 **What runs beside what.** With names, the clips are cut first and then go on together: the names need all of them. With `--fast` there are no names:
