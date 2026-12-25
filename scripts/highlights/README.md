@@ -350,28 +350,28 @@ note desk made it by hand the night before (below). How it flows:
      phone's own plan (`planOf`) is unchanged and still held line for line to the phone's.
    - `film_stretch` decodes each stretch from the camera file on its own machine, and `film_join` writes what the
      step writes for clips (`film_clips.py`, the work that `fullclips.py` does by hand).
-     - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
-       3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
-       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts. Software also cuts a film that is **turned** (a display matrix
-       of 90, 180 or 270 degrees: ffmpeg turns the pictures upright in software, but not on the chip) and a PQ film (its table was never
-       compared on a real film). The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
+     - **Who cuts.** On a Mac the video chip reads the film and writes the files. The size (`scale`, lanczos) and the colours (`TONE`) between
+       them are software's own filters, the same words. `has_chip` asks ffmpeg, not the name of the machine. With no chip (Modal), or with
+       `CLEAN_CHIP=0`, software does all of it. Software also cuts a film that is **turned** (a display matrix of 90, 180 or 270 degrees).
+       The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
      - **Upright.** `probe` gives the size as a player shows it, and clean4k.mp4, proxy.mp4 and the key frames have upright pixels and no
        rotation tag.
      - **A damaged place in the film.** ffmpeg leaves out pictures that it cannot read, ends with code 0, and later pictures fill the
        number: the picture then runs ahead of the sound. So the chip stops at the first error (`-xerror`), and each cut writes down the
        film's time of each picture (`seen_times`); `out_of_step` wants the first one at the start and one steady step after another. When
        that fails, software cuts again and puts each picture at its own time (`fill`): the picture before a hole stays until the film goes on.
+       The clock of a phone is not exact either: after about 135 s the picture is more than 0.06 s from the sound (`DRIFT_MAX`; measured: 0.0134 s
+       in 30 s). Such a stretch is cut again in the same way (the chip, where it can), with each picture at its own time.
        Lost sound becomes silence (`cut_sound`). A hole of more than 2 s (`HOLE_MAX`) stops the job with the film time in the error. The
        result has the holes under `clock.film.damaged`.
-     - **The colours of the chip.** They are not the same bytes as software's, but stills side by side look the same. Measured on six clips of two
-       films (4K, HLG): Y, Cb and Cr are at most 0.08, 0.06 and 0.16 of a step of 255 away from software's on the mean. In bright places
-       (Y over 180), R, G and B are about 0.2 to 0.5 of a step lower. Before, it was up to 1.7: the table had the wrong sides (`tone_table`), and the
-       chip's scaler loses 0.2 of a 10 bit step in Cb and Cr, which the table gives back (`SCALER_LOSS`).
-       The chip's scaler also puts the picture 0.15 of a pixel to the right and down, and makes fine detail about 2% softer. That is why
-       the two files are only 39 to 43 dB alike in Y. With these two taken out, and before the encoders, it is 48 to 49 dB.
+     - **What the chip costs and gives.** Measured on six stretches of 10 s of two films (4K, 60 a second, HLG, to 2880x1620, 3 threads, a busy Mac),
+       against the same picture with no loss: 15 to 16 s for a stretch, and software 31 to 40 s. The chip's file is nearer to the film than software's
+       (Y 44.7 to 46.6 dB against 43.6 to 46.2; VMAF 97.6 to 99.3 against 97.1 to 98.8), and it is about twice as large. On the mean, Y, Cb and Cr
+       are 0.05 of a step of 255 from the film at most. Until 25 December 2026 the chip also made the picture smaller and a 3D table made the colours: that
+       was 23 to 25 s, 0.15 of a pixel to the right and down, and 2% less fine detail.
      - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
-       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves half of the cut on the chip: about
-       1.2 s of work for each second of play, on a busy Mac. The reel then has **no replays and no slow
+       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves almost half of the cut on the
+       chip (20 s of film on a busy Mac: 16 s and not 29 s). The reel then has **no replays and no slow
        reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). `render.py`
        takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it would invent
        every second picture. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,

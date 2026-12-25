@@ -89,7 +89,7 @@ def clean_fps(info):
     return info['fps'] / 2 if half_rate(info) else info['fps']
 
 
-# ----- the video chip of a Mac (VideoToolbox): it reads the film, makes the picture smaller and writes H.264
+# ----- the video chip of a Mac (VideoToolbox): it reads the film and writes H.264. The size and the colours are software's own filters
 
 def chip_asked(text):
     """CLEAN_CHIP: nothing or "auto" (the chip where this ffmpeg has it), or "0" (always software). Pure."""
@@ -100,53 +100,10 @@ def chip_asked(text):
 
 @functools.lru_cache(maxsize=None)
 def has_chip():
-    """Whether this ffmpeg can read, scale and write with the video chip. It asks ffmpeg, not the name of the machine."""
-    try: said = [sh(['ffmpeg', '-hide_banner', x]).split() for x in ('-hwaccels', '-filters', '-encoders')]
+    """Whether this ffmpeg can read and write with the video chip. It asks ffmpeg, not the name of the machine."""
+    try: said = [sh(['ffmpeg', '-hide_banner', x]).split() for x in ('-hwaccels', '-encoders')]
     except (OSError, RuntimeError): return False
-    return all(w in s for w, s in zip(('videotoolbox', 'scale_vt', 'h264_videotoolbox'), said))
-
-
-TABLE_N = 41             # places on each side of the colour table: with 65 the cut takes 13% longer, and no eye sees the gain
-
-
-def _through(vf, planes, fmt, out_fmt):
-    """Three planes (numpy, height x width) through ffmpeg's own filters, as three planes."""
-    import numpy as np
-    h, w = planes[0].shape; t = {'yuv444p': np.uint8, 'yuv444p16le': '<u2'}
-    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'rawvideo', '-pix_fmt', fmt, '-s', f'{w}x{h}', '-i', '-', '-vf', vf, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', out_fmt, '-'],
-                       input=np.stack(planes).astype(t[fmt]).tobytes(), capture_output=True)
-    if r.returncode or len(r.stdout) != 3 * h * w * np.dtype(t[out_fmt]).itemsize: raise RuntimeError(f'the colour table failed: {r.stderr.decode()[-500:]}')
-    return np.frombuffer(r.stdout, t[out_fmt]).reshape(3, h, w)
-
-
-SCALER_LOSS = 0.2        # of a 10 bit step: the chip's scaler gives Cb and Cr back this much too low (0.19 to 0.23, at all sizes and colours, as soon as a picture has any noise)
-
-
-def tone_table(trc, path, lift=0.0):
-    """The curve TONE[trc] as one 3D table, a .cube file. The curve looks at one pixel at a time, so a table holds it. ffmpeg itself runs
-    a grid of colours through it. The table goes from the film's R, G, B (not yet light: the film's own curve) to the clean file's Y, Cb, Cr
-    (in the places G, B, R: `table_filters`). Its sides must be R, G, B: the curve takes the largest of the three, so it has a crease
-    where two are equal, and there the pieces of the table meet too. With the sides Y, Cb, Cr bright places came out 1 level too dark.
-    lift: what the pictures have lost in Cb and Cr before the table, in 10 bit steps (SCALER_LOSS)."""
-    import numpy as np
-    head, _, tail = TONE[trc].partition(',format=yuv420p'); tail = tail.strip(',')
-    if not head or (tail and (not tail.startswith('eq=') or ',' in tail)): raise ValueError('this curve does not fit into the table')
-    g = np.arange(TABLE_N) / (TABLE_N - 1); b_, g_, r_ = np.meshgrid(g, g, g, indexing='ij')      # the order of a .cube file: R is the fastest
-    y = 0.2627 * r_ + 0.678 * g_ + 0.0593 * b_; flat = lambda a: np.clip(np.round(a * 65472), 0, 65535).reshape(TABLE_N * TABLE_N, TABLE_N)       # BT.2020; 0 .. 1023 of 10 bits, in 16 bits (`table_filters`)
-    film = f'setparams=range=tv:color_primaries=bt2020:color_trc={trc}:colorspace=bt2020nc'
-    run = lambda c: _through(f'{film},{head},format=yuv444p16le', [flat(y), flat(c + (b_ - y) / 1.8814), flat(c + (r_ - y) / 1.4746)], 'yuv444p16le', 'yuv444p16le') / 256.0
-    out = run(512 / 1023)
-    if lift: out[1:] = run((512 + lift) / 1023)[1:]        # only Cb and Cr: in Y it would move the crease away from the places of the table
-    if tail:        # eq works on 8 bits and cuts the rest off: its steps, made smooth, give the same mean
-        x = np.arange(256); stairs = _through(tail, [np.tile(x, (16, 1))] * 3, 'yuv444p', 'yuv444p')[:, 0].astype(float)
-        smooth = [np.convolve(np.pad(s, 4, mode='edge'), np.ones(9) / 9, 'valid') for s in stairs]
-        for s, q in zip(stairs, smooth): q[:5], q[-5:] = s[:5], s[-5:]
-        out = np.stack([np.interp(o, x, q) for o, q in zip(out, smooth)])
-    out = np.clip((out * 16 + 0.5) / 4095, 0, 1)        # lut3d cuts off below its last bit (12 bits): half a step more
-    with open(path + '.part', 'w') as f:
-        f.write(f'LUT_3D_SIZE {TABLE_N}\n'); np.savetxt(f, np.stack([out[2], out[0], out[1]], -1).reshape(-1, 3), fmt='%.6f')
-    os.replace(path + '.part', path)
-    return path
+    return all(w in s for w, s in zip(('videotoolbox', 'h264_videotoolbox'), said))
 
 
 def in_graph(path):
@@ -155,18 +112,11 @@ def in_graph(path):
     return path
 
 
-def table_filters(cube):
-    """The filters from 10 bit pictures of an HDR film (p010) to the clean file's yuv420p through the table: to R, G, B with the matrix of
-    BT.2020, then the table, which gives Y, Cb, Cr in the places G, B, R; these only change their names. The first step reads the numbers as if
-    they used the full range (rin=pc). They do not, and the table knows it: this leaves room for colours brighter than white, which R, G, B would cut off."""
-    return (f'format=yuv420p10le,zscale=min=bt2020nc:rin=pc:m=gbr:r=pc,format=gbrp12le,lut3d=file={in_graph(cube)}:interp=tetrahedral,'
-            'mergeplanes=map0s=0:map0p=0:map1s=0:map1p=1:map2s=0:map2p=2:format=yuv444p12le,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p')
-
-
 # ----- the pictures of the film that are really there
 
 HOLE_MAX = 2.0           # seconds. A hole in the film up to this long shows the picture before it; a longer one stops the cut
-DRIFT_MAX = 0.06         # seconds. The clock of a phone is not exact: a good film was 0.027 s off after 28 s (measured on 25 December 2026)
+DRIFT_MAX = 0.06         # seconds that the picture may run away from the sound. The clock of a phone is not exact: 0.013 to 0.027 s in 30 s (25 December 2026)
+CLOCK = 'the clock of the film'
 
 
 def seen_times(path):
@@ -183,7 +133,7 @@ def out_of_step(times, n, fps):
     if not -0.5 < t[0] < 1.5: return f'the first picture is {times[0]:.2f} s after the start'
     for k in range(1, n):
         if not 0 < t[k] - t[k - 1] < 1.6: return f'after {times[k - 1]:.2f} s the next picture is {times[k] - times[k - 1]:.3f} s on'
-        if abs(t[k] - t[0] - k) > DRIFT_MAX * fps: return f'at {times[k]:.2f} s the pictures are {abs(t[k] - t[0] - k) / fps:.3f} s off'
+        if abs(t[k] - t[0] - k) > DRIFT_MAX * fps: return f'{CLOCK} is {abs(t[k] - t[0] - k) / fps:.3f} s off at {times[k]:.2f} s'
     return ''
 
 
@@ -193,20 +143,16 @@ def holes(times, n, fps):
     return [[round(a, 3), round(b, 3)] for a, b in zip(t, t[1:]) if (b - a) * fps > 2.5]
 
 
-def cut_command(video, start, end, n, info, big, prox, seen, cube=None, fill=False):
+def cut_command(video, start, end, n, info, big, prox, seen, chip=False, fill=False):
     """The ffmpeg command of one stretch: `n` pictures of the film from `start`, as the clean piece `big` and the 1080p piece `prox`. The file
-    `seen` gets the film's time of each picture that was read (`seen_times`). cube: the colour table ('' for a film in normal colours), and
-    then the video chip does the work, and stops at the first error (-xerror); None: software. fill (software): the pictures go to their
-    own time, and where the film has none the picture before stays; no share of errors stops it."""
-    chip = cube is not None; tone = TONE.get(info['trc'], 'format=yuv420p'); r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r; half = half_rate(info)
+    `seen` gets the film's time of each picture that was read (`seen_times`). chip: the video chip reads the film and writes the files, and
+    stops at the first error (-xerror); the size and the colours come from the same filters as in software. fill: the pictures go to their
+    own time, and where the film has none the picture before stays; in software no share of errors stops it then."""
+    tone = TONE.get(info['trc'], 'format=yuv420p'); r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r; half = half_rate(info)
     every = "*not(mod(n,2))" if half else ''; rate = f'{r2.numerator}/{r2.denominator}' if half else info['rate']
-    if chip:
-        size = f'scale_vt={CLEAN_W}:-2,' if info['w'] > CLEAN_W else ''
-        look = size + ('hwdownload,format=p010le,' + table_filters(cube) if cube else 'hwdownload,format=nv12,format=yuv420p')
-        read = ['-xerror', '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld']; enc = lambda q, sw: ['-c:v', 'h264_videotoolbox', '-q:v', str(q)]
-    else:
-        look = (f'scale={CLEAN_W}:-2:flags=lanczos,' if info['w'] > CLEAN_W else '') + tone
-        read = [*(['-max_error_rate', '1'] if fill else []), '-threads', '0']; enc = lambda q, sw: ['-c:v', 'libx264', '-preset', 'fast', '-crf', str(sw)]
+    look = (f'scale={CLEAN_W}:-2:flags=lanczos,' if info['w'] > CLEAN_W else '') + tone
+    if chip: read = ['-xerror', '-hwaccel', 'videotoolbox', '-threads', '0']; enc = lambda q, sw: ['-c:v', 'h264_videotoolbox', '-q:v', str(q)]
+    else: read = [*(['-max_error_rate', '1'] if fill else []), '-threads', '0']; enc = lambda q, sw: ['-c:v', 'libx264', '-preset', 'fast', '-crf', str(sw)]
     small = 'scale=1920:-2:flags=lanczos,'; second = "select='not(mod(n,2))'," if halve and not half else ''; small = second + small if chip else small + second     # first the choice, then the work
     times = f'metadata=mode=add:key=k:value=1,metadata=mode=print:file={in_graph(seen)},'
     first = f'STARTPTS*TB*({info["rate"]})'      # the first picture, in steps after the start: its part of a step is only where the start fell between two pictures
@@ -233,33 +179,38 @@ def cut_sound(video, start, seconds, path):
 
 def clean_stretch(video, i, start, end, info, W):
     """One stretch of the film as a 4K piece and a 1080p piece at half the frame rate, and its sound, in W/parts/. The video chip cuts it where
-    there is one; when the chip cannot (another kind of film, a damaged place), software does. A turned film goes to software: ffmpeg turns
-    its pictures upright there, and not on the chip. A PQ film too: its table was never compared on a real film.
+    there is one; when the chip cannot (another kind of film, a damaged place), software does. A turned film goes to software. A long stretch, where
+    the clock of the phone is too far off the sound, is cut again by the same way with each picture at its own time.
     Pictures or sound that the film has lost do not shorten the stretch (`cut_command` fill, `cut_sound`), or the two would part.
     info["half"]: the 4K piece at half the rate too."""
     import time
     a = time.time(); n = even_frames(start, end, info['fps']); half = half_rate(info); halve = Fraction(info['rate']) > 40
-    want = (n // 2 if half else n, n // 2 if halve else n); say = lambda text: print(f'stretch {i}: {text}', flush=True); gaps = []
-    chip = chip_asked(os.environ.get('CLEAN_CHIP')) and not info.get('turned') and info['trc'] != 'smpte2084' and has_chip()
+    want = (n // 2 if half else n, n // 2 if halve else n); say = lambda text: print(f'stretch {i}: {text}', flush=True)
+    chip = chip_asked(os.environ.get('CLEAN_CHIP')) and not info.get('turned') and has_chip()
     with tempfile.TemporaryDirectory(prefix='stretch-') as tmp:
         big, prox, seen = f'{tmp}/p4k.mp4', f'{tmp}/pp.mp4', f'{tmp}/seen.txt'
-        def cut(cube=None, fill=False):
-            sh(cut_command(video, start, end, n, info, big, prox, seen, cube, fill)); t = seen_times(seen); gaps = holes(t, n, info['fps']) if fill else []
+        def cut(chip, fill):
+            sh(cut_command(video, start, end, n, info, big, prox, seen, chip, fill)); t = seen_times(seen); gaps = holes(t, n, info['fps']) if fill else []
             for x, y in gaps:
                 if y - x > HOLE_MAX: raise RuntimeError(f'stretch {i}: the film gives no pictures from {start + x:.2f} to {start + y:.2f} s (a damaged place, or its end). One picture cannot stay for {y - x:.1f} s: choose a stretch without this place')
             got = frames_of(big), frames_of(prox); why = '' if fill else out_of_step(t, n, info['fps'])
             if got != want: raise RuntimeError(f'stretch {i}: {got[0]} pictures and {got[1]} in the working copy, {want[0]} and {want[1]} wanted')
             if why: raise RuntimeError(f'the pictures are not one after the other: {why}')
             return gaps
-        try: cut((tone_table(info['trc'], f'{tmp}/tone.cube', SCALER_LOSS if info['w'] > CLEAN_W else 0.0) if info['trc'] in TONE else '') if chip else None)
-        except (RuntimeError, ValueError) as e:
-            say(f'{"the video chip" if chip else "software"} did not do it, software puts each picture at its own time now: {str(e)[-300:]}'); chip = False; gaps = cut(fill=True)
+        who = lambda chip: 'the video chip' if chip else 'software'; ways = [(chip, False), (False, True)]
+        while True:
+            chip, fill = ways.pop(0)
+            try: gaps = cut(chip, fill); break
+            except (RuntimeError, ValueError) as e:
+                if chip and not fill and CLOCK in str(e): ways.insert(0, (True, True))
+                if not ways: raise
+                say(f'{who(chip)} did not do it, {who(ways[0][0])} puts each picture at its own time now: {str(e)[-300:]}')
         for x, y in gaps: say(f'the film gives no pictures from {start + x:.2f} to {start + y:.2f} s: the one before stays for {y - x:.2f} s')
         lost = cut_sound(video, start, n / info['fps'], f'{tmp}/a.wav')
         if lost: say(f'the film has lost {lost} s of sound here: silence takes its place')
         d = f'{W}/parts'; os.makedirs(d, exist_ok=True)
         for src, name in ((big, f'v4k-{i:02d}.mp4'), (prox, f'vp-{i:02d}.mp4'), (f'{tmp}/a.wav', f'a-{i:02d}.wav')): sh(['cp', src, f'{d}/{name}'])
-    how = 'chip' if chip else 'software'; took = round(time.time() - a, 1); say(f'{want[0]} pictures by {"the video chip" if chip else how} in {took} s')
+    how = 'chip' if chip else 'software'; took = round(time.time() - a, 1); say(f'{want[0]} pictures by {who(chip)} in {took} s')
     return {'i': i, 'frames': want[0], 'by': how, 'seconds': took, **({'holes': gaps} if gaps else {}), **({'silence': lost} if lost else {})}
 
 
