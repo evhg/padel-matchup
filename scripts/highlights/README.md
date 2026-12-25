@@ -715,13 +715,20 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
-~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 240 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 327 checks (made-up pictures and sounds; no film, no detector)
 python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
 A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
+`--procs N` finds the bodies in N processes at once, each with its own detector and `--threads` threads. The film is still read once, by one ffmpeg, and the answer is the same.
+The default is one process. The film is read only when every process has loaded its detector. A process that dies, fails or hangs, at the start, at a picture or at the end,
+stops the run with an error, and no file is written: run it again, or with `--procs 1`. SIGTERM stops the tool as Ctrl-C does (exit code 143). When the tool itself is killed, its processes end by themselves.
+`--threads` also caps the threads of numpy in each process. In `peak_gb`, `ffmpeg` is the read of the film and `workers` is all these processes together.
+With several processes the read takes the time, so give ffmpeg more threads (`--read-threads`). On a busy Mac (16 cores, load 20) the pictures of that film took 276 s with one process
+and 4 threads, and 196 s with `--procs 3 --threads 2 --read-threads 4` (1.2 GB for all processes together). On the Mac: `POINT_PROCS=3 POINT_THREADS=2 POINT_READ_THREADS=4`.
+Another number of `--threads` can change the last digit of a box (0.01 pixel). The number of processes changes nothing.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
@@ -741,7 +748,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
-- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K
+- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
@@ -792,6 +799,82 @@ the pictures show too few players, or the points are not like a match. The limit
 fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is
 25 m away for a phone at 1.5 m and 14 m for one at 3 m. Do not add a number that says what the view shows. Test each new number with `point_finder_views.py`, which shows the
 labelled film to other phones. It cannot copy the ball, another match, another sound, or the faults of the detector.
+
+## The window of the tall reel (`tallfollow.plan_play`, 25 December 2026)
+
+The tall reel shows a window of the wide picture. The rule of the owner: the picture follows the play smoothly, and
+keeps the player who hits in view. The older planner (`tallfollow.window`) follows the ball and knows only the hits that
+the sound gives. On two real films it lost the near player who hits in 20% and in 27% of the near hits.
+
+What the planner does now, when `TALL_FOLLOW=1`:
+
+1. **It finds the near hits** (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player,
+   and each hit in the sound for which one near wrist is clearly the fastest. A "flight" that lies on a body is only a
+   weak sign, because most of them are a logo, a wrist or a racket.
+2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
+   ball at a near hit; the server up to 0.5 s after the serve; a near player who ran to a side of the picture and is
+   still seen there; a player at a weak sign; the ball where it is seen; the near player who hits next.
+3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: a linear programme, solved
+   once, or twice when a near player can fill a view that would be empty). The whole clip is known, so the window leaves
+   before the hit, with no lead time to tune. The width goes from 920 to 1200 columns only where 920 cannot hold what
+   matters. With a `TALL_VIEW` below 700 the width stays what it is.
+4. **The limits are hard, in the plan and in the follow file.** Each edge of the window moves at most 420 columns a
+   second, and its speed changes by at most 1200 columns a second per second. The width changes by at most 110 columns a
+   second, and that speed by at most 220 a second per second. `plan_faults` checks each finished plan against them, with
+   0.1% of room for the numbers of the solver, and a plan that breaks one is not used. The follow file keeps six decimals,
+   so the stored numbers keep the limits too, at 24 to 120 frames a second.
+5. **The time is limited.** The plan has about 30 places a second whatever the rate of the film is, and the frames between
+   them lie on the mean of the lines between the places. It never has more than 3000 places: a long clip gets fewer a
+   second. Below 9 a second there is no plan; at 30 frames a second that is a clip of more than 5 minutes. A clip of this
+   reel takes 0.3 to 1 s, and a clip of 210 s took 1 to 3 s on a Mac. The whole plan gets 8 s (`PLAN_SECONDS`).
+
+In far play the window has no wish of its own for the far hitter. The ball brings it as far as needed, and it stands
+still when the far end is in it already (a window of 920 columns in the middle holds the whole far baseline).
+
+Measured on the 15 stored clips of two films, before and after. "Hitter out" means that the middle of the
+player's box is outside the window at the hit.
+
+| | film 1 before | film 1 now | film 2 before | film 2 now |
+|---|---|---|---|---|
+| hitter out, every sign of a near hit in the ball file | 39 of 146 (27%) | 18 of 146 (12%) | 28 of 141 (20%) | 4 of 141 (3%) |
+| ... only the flights that are not on a body | 6 of 59 (10%) | 2 of 59 (3%) | 3 of 73 (4%) | 0 of 73 |
+| ... only the hits seen by eye on the pictures | 7 of 32 | 2 of 32 | 5 of 40 | 0 of 40 |
+| ball out at a near hit (first row's signs) | 40 | 19 | 26 | 5 |
+| no near player in the window, one in the wide picture | 23.5% of the rally | 7.3% | 21.9% | 3.5% |
+| ball in the window, where it is seen | 86.6% | 89.3% | 88.3% | 96.8% |
+| largest speed, columns a second | 465 | 420 | 447 | 420 |
+| largest change of speed, columns a second per second | 2156 | 1200 | 2156 | 1200 |
+| turns in 10 s | 2.4 | 1.6 | 1.8 | 1.6 |
+
+The 18 and the 4 that remain in the first row were looked at one by one: none is a hit (a logo on shorts, a wrist, an
+elbow, the edge of a racket). In the 2 of 32 the hitter stands outside the wide film itself.
+
+**Which planner ran.** `TALL_PLAN=ball` keeps the older planner (`window`). `local_finish.py` sets it, because its check
+before the drawing (`reel_qa.preflight_reel`) plans with the older one and wants the ball near the middle. The older
+planner also runs when there is no new plan: no `scipy`, the 8 s are over, a clip that is too long (above) or too short
+(less than 8 places of the plan: fewer than 8 frames at 30 a second, than 26 at 120), less than 9 frames a second, a rate or a
+width that is no number, or anything else that goes wrong. `plan_play` never raises: it gives a checked plan, or None with the
+reason. The log says which planner made the window and why, and the follow file has the same in `planner` (`play` or
+`ball`) and `planner_why`. For the new planner the follow file also has the width of each frame in `views`, and
+`reel_qa.py` reads it.
+
+**The older planner does not keep the limits above.** It has soft limits only: on the two films below its window reached
+465 columns a second, and its speed changed by up to 2156 columns a second per second (2025 on a small test clip). A reel
+that fell back to it can move harder than this section says. Look at `planner` in the follow file.
+
+**The size of the film.** All limits are for a picture 1920 columns wide. `render.py` gives `plan_play` the width of the
+picture that it really draws (`width`), and the answer and the limits are in the columns of that picture. `TALL_VIEW` can
+be 606 to 1920: a narrower window would need more lines than the picture has, a wider one more columns. `render.py`
+refuses other widths with an error before it draws a frame.
+
+What the window still cannot do:
+
+- A player outside the wide film stays outside. Then the window waits at that side.
+- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s.
+- When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
+- A near hit with no ball in the file and no sound is not known. The run to the side catches some of these.
+- The strict check of a finished reel (`reel_qa.py --strict`) still wants the ball near the middle of the window. A reel
+  of the new planner does not pass that part, because it frames the hitter and not only the ball.
 
 ## What is not done
 

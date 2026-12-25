@@ -525,6 +525,106 @@ check(not r_h8_bad['ok'] and r_h8_bad['hits_framed'] == 6, f'6/8 hitter must FAI
 r_h7_bad = qa.check_hitter_in_frame(_vx36, _hits8[:7], _tf36, wrist_by_hit={h: _wbh8[h] for h in _hits8[:7]}, ball_x=_bx36, serve_idx=0, dead_idx=_n36, view=920.0)
 check(not r_h7_bad['ok'] and r_h7_bad['hits_checked'] == 7 and r_h7_bad['hits_framed'] == 6, f'6/7 hitter (n<8) must FAIL: {r_h7_bad}')
 
+# 37. A window with its own width at each frame (tallfollow.plan_play writes `views` beside `vx` in the follow file).
+_n37 = 90
+_v920, _wide37 = [920.0] * _n37, [920.0] * 30 + [1200.0] * 60
+_vx37 = [600.0 - 2.0 * k for k in range(_n37)]
+_bx37 = [1000.0 + 8.0 * k for k in range(_n37)]
+_tf37 = [{1: [700.0 + 9.0 * k, 500.0, 900.0 + 9.0 * k, 1000.0], 7: [900.0, 200.0, 940.0, 300.0]} for k in range(_n37)]
+_srv37 = [{'id': 1, 'x': 900.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [800.0, 500.0, 1000.0, 1000.0]}]
+_far37 = [{'id': 2, 'x': 1584.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.07, 'box': [1470.0, 500.0, 1700.0, 1000.0]}]
+_edge37 = [{'id': 1, 'x': 1800.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [1700.0, 500.0, 1919.0, 1000.0]}]
+_t37 = {1: 1, 2: 1}
+
+
+def _five37(view, vx=_vx37):
+    return [qa.check_ball_containment(vx, _bx37, 5, 85, view=view), qa.check_empty_crop(vx, _bx37, _tf37, 5, 85, far_set={7}, view=view),
+            qa.check_hitter_in_frame(vx, [10, 40, 60, 80], _tf37, wrist_by_hit={h: {1: 0.3} for h in (10, 40, 60, 80)}, ball_x=_bx37, serve_idx=5, dead_idx=85, view=view),
+            qa.check_server_framing(vx, 20, _srv37, track_frames=_tf37, first_ball_x=1300.0, view=view), qa.check_server_framing(vx, 20, _edge37, view=view),
+            qa.check_server_framing(vx, 20, _far37, serving_team=0, team_of=_t37, first_ball_x=1400.0, view=view)]
+
+
+check(_five37(_v920) == _five37(920.0), 'the same width at each frame gives the same answer as one number')
+check(_five37(_wide37) != _five37(920.0) and _five37([1200.0] * _n37) == _five37(1200.0), 'and another width another answer')
+# the ball at x 1500 is out of 500..1420 and in 500..1700; only the frames that are wide have it
+_c37 = qa.check_ball_containment([500.0] * _n37, [1500.0] * _n37, 0, _n37, view=_wide37, margin_px=80.0)
+check(_c37['in_view'] == round(60 / 90, 4) or abs(_c37['in_view'] - 60 / 90) < 0.01, _c37)
+_e37 = qa.check_empty_crop([500.0] * _n37, [None] * _n37, [{1: [1500.0, 500.0, 1600.0, 1000.0]}] * _n37, 0, _n37, view=_wide37)
+check(abs(_e37['empty_rate'] - 30 / 90) < 0.01, _e37)
+_h37 = [qa.check_hitter_in_frame([500.0] * _n37, [f], [{1: [1480.0, 500.0, 1600.0, 1000.0]}] * _n37, wrist_by_hit={f: {1: 0.3}}, ball_x=[1500.0] * _n37, serve_idx=0, dead_idx=_n37, view=_wide37)['hits_framed'] for f in (15, 50)]
+check(_h37 == [0, 1], _h37)
+# the server is cut only where the window is narrow: at the first frame, at the serve, or 0.8 s after it
+_box37 = [{1: [1450.0, 500.0, 1650.0, 1000.0]}] * _n37
+_s37 = [{'id': 1, 'x': 1550.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [1450.0, 500.0, 1650.0, 1000.0]}]
+_w37 = [qa.check_server_framing([700.0] * _n37, 20, _s37, track_frames=_box37, view=v) for v in ([1200.0] * _n37, [920.0] * 10 + [1200.0] * 80, [1200.0] * 15 + [920.0] * 10 + [1200.0] * 65, [1200.0] * 40 + [920.0] * 50)]
+check([r['min_body_frac'] > 0.99 for r in _w37] == [True, False, False, False] and _w37[0]['ok'] and not any(r['ok'] for r in _w37[1:]), _w37)
+_l37 = [qa.check_server_framing([700.0] * _n37, 20, _s37, first_ball_x=1800.0, view=v)['failures'] for v in ([1200.0] * _n37, [920.0] * _n37)]
+check(not any('launch ball' in f for f in _l37[0]) and any('launch ball' in f for f in _l37[1]), _l37)
+_r37 = [qa.check_server_framing([720.0] * _n37, 20, _edge37, view=v)['failures'] for v in ([1200.0] * _n37, [1000.0] * _n37)]
+check(not any('not pinned' in f for f in _r37[0]) and any('not pinned' in f for f in _r37[1]), _r37)
+_u37 = [qa.check_server_framing([350.0] * _n37, 20, _far37, serving_team=0, team_of=_t37, view=v)['ok'] for v in ([1200.0] * _n37, [600.0] * _n37)]
+check(_u37 == [True, False], _u37)
+# the far baseline: a window narrower than it stands in the middle of it, a wider one holds both its ends
+check([qa.check_server_framing([x] * _n37, 20, _far37, serving_team=0, team_of=_t37, view=[v] * _n37)['ok'] for x, v in ((660.0, 600.0), (50.0, 1240.0), (50.0, 1100.0))] == [True, True, False], 'far baseline')
+# the server's distance from the middle: with the width at the first frame, and with the width at the serve
+_mid37 = [{'id': 1, 'x': 1000.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [900.0, 500.0, 1100.0, 1000.0]}]
+_o37 = [qa.check_server_framing([400.0] * _n37, 20, _mid37, view=v)['worst_off_center_px'] for v in ([920.0] * 10 + [1200.0] * 80, [1200.0] * 10 + [920.0] * 80, [1200.0] * _n37)]
+check(_o37 == [140.0, 140.0, 0.0], _o37)
+# smoothness: a window that opens evenly at both sides does not pan; an uneven one pans with its middle
+_open37 = [920.0 + 3.0 * k for k in range(_n37)]
+_p37 = qa.check_pan_smoothness([500.0 - 1.5 * k for k in range(_n37)], [960.0] * _n37, 0, _n37, view=_open37)
+check(_p37['ok'] and _p37['mean_pxf'] < 0.01, _p37)
+_q37 = qa.check_pan_smoothness([500.0] * _n37, [960.0] * _n37, 0, _n37, view=_open37)
+check(abs(_q37['mean_pxf'] - 1.5) < 0.05, _q37)
+check(qa._view_at([1.0, 2.0], 9) == 2.0 and qa._view_at([1.0, 2.0], -3) == 1.0 and qa._view_at(7, 3) == 7.0, 'beyond the ends the end counts')
+check(qa._view_at([], 3) == qa.DEFAULT_TALL_VIEW, 'an empty list gives the usual width')
+import json
+import tempfile
+try:
+    import numpy as _np37
+except ImportError:      # as in 21: the file also runs where there is no numpy
+    _np37 = None
+if _np37:
+    check(_five37(_np37.array(_wide37)) == _five37(_wide37) and qa._view_at(_np37.float64(7.0), 3) == 7.0 and qa._view_at(_np37.array(7.0), 3) == 7.0, 'an array is as good as a list')
+    check(qa.check_pan_smoothness([500.0] * _n37, [960.0] * _n37, 0, _n37, view=_np37.array(_open37)) == _q37, 'for the way of the middle too')
+# a corner is left when the RIGHT edge goes away from it: not when the left edge alone moves, and also when only the width shrinks
+_bc37 = [1660.0 + 30.0 * k for k in range(5)] + [None] * 55 + [1780.0] * 20
+_ab37 = lambda x, v: [a['drift_px'] for a in qa.check_ball_containment(x, _bc37, 0, 80, view=v)['corner_abandons']]
+check(_ab37([1000.0] * 5 + [670.0] * 55 + [1000.0] * 20, [920.0] * 5 + [1200.0] * 55 + [920.0] * 20) == [], 'wider, 50 columns from the wall: not left')
+check(_ab37([720.0] * 80, [1200.0] * 5 + [850.0] * 55 + [1200.0] * 20) == [350.0], 'narrower, 350 columns from the wall: left')
+check(_ab37([1000.0] * 5 + [650.0] * 55 + [1000.0] * 20, 920.0) == [350.0] and _ab37([1000.0] * 5 + [720.0] * 55 + [1000.0] * 20, 920.0) == [], 'one width: as before')
+# the way of the window is the way of its middle, also against the way of the ball
+_op37 = lambda x, v: qa.check_ball_containment(x, [960.0 + 6.0 * k for k in range(60)], 0, 60, view=v)['opposite_dir']
+check(_op37([500.0 - 2.0 * k for k in range(60)], [920.0 + 5.0 * k for k in range(60)]) == 0.0, 'it widens round a middle that goes with the ball')
+check(_op37([500.0 - 2.0 * k for k in range(60)], [920.0 + 1.0 * k for k in range(60)]) == 1.0 and _op37([500.0 - 2.0 * k for k in range(60)], 920.0) == 1.0, 'and against it')
+# a server at the side: as near to the middle as each width allows, at the first frame and at the serve
+_sd37 = [{'id': 1, 'x': 1800.0, 'y': 1000.0, 'far': False, 'wrist_spd': 0.2, 'box': [1700.0, 500.0, 1900.0, 1000.0]}]
+check(qa.check_server_framing([720.0] * 10 + [1000.0] * 50, 20, _sd37, view=[1200.0] * 10 + [920.0] * 50)['ok'], 'pinned to the side with both widths')
+_so37 = [qa.check_server_framing(x, 20, _mid37, view=v)['failures'] for x, v in (([100.0] * 10 + [400.0] * 80, [1200.0] * _n37), ([400.0] * 15 + [100.0] * 75, [1200.0] * _n37))]
+check(all(any('off-center by 300px' in f for f in q) for q in _so37), _so37)
+check(any('(VX=950 < 980)' in f for f in qa.check_server_framing([950.0] * _n37, 20, _edge37, view=920.0)['failures']), 'the words of the failure are as before')
+# a far serve that nobody tracks: the distance at the first frame and at the serve, each with its own width
+_uf37 = [qa.check_server_framing([500.0] * _n37, 20, _far37, serving_team=0, team_of=_t37, view=v)['worst_off_center_px'] for v in ([920.0] * 10 + [1200.0] * 80, [1200.0] * 10 + [920.0] * 80, [920.0] * _n37)]
+check(_uf37 == [140.0, 140.0, 0.0], _uf37)
+
+
+# evaluate_reel itself, on a small work folder: the widths of the follow file count
+def _eval37(follow):
+    with tempfile.TemporaryDirectory() as d:
+        for sub in ('tracks', 'ball', 'reel-tall/follow'):
+            os.makedirs(os.path.join(d, 'match', sub))
+        put = lambda name, doc: json.dump(doc, open(os.path.join(d, 'match', name), 'w'))
+        put('points.json', {'points': [{'id': 'c0', 'start_t': 0.0, 'end': 3.0, 'serve_t': 0.5, 'dead_t': 2.8, 'hits': []}]})
+        put('tracks/c0.json', {'fps': 30.0, 't0': 0.0, 'far': [], 'players': {'1': {'f': list(range(90)), 'box': [[1450.0, 500.0, 1650.0, 1000.0]] * 90, 'head': [[1550.0, 520.0]] * 90}}})
+        _np37.savez(os.path.join(d, 'match', 'ball', 'c0.npz'), flights=json.dumps([{'pts': [[q * 30 + k, 1440.0 + 8.0 * k, 300.0 + 3.0 * k] for k in range(30)], 'body': 0.0} for q in range(3)]), t0=0.0, fps=30.0)
+        put('reel-tall/follow/01-point0.follow.json', {'t0': 0.0, 't1': 3.0, 'fps': 30.0, 'view': 920, 'serve_frame': 15, 'vx': [500.0] * 90, **follow})
+        return qa.evaluate_reel(d, layouts=('tall',), write_report=False)['checks']['clips']['c0']
+
+
+if _np37:
+    _e920, _e1200 = _eval37({}), _eval37({'views': [1200.0] * 90})
+    check([(e['containment']['in_view'], e['server']['min_body_frac'], e['empty_crop']['empty_rate']) for e in (_e920, _e1200)] == [(0.0, 0.0, 1.0), (1.0, 1.0, 0.0)], (_e920, _e1200))
+
 print('ok', CHECKS, 'checks')
 
 

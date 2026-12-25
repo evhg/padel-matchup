@@ -424,10 +424,10 @@ def film_sound(video):
 def film_points(video, court, M):
     """Every point of a whole film (point_finder.py) with the exact court: what it writes, its seconds, and the length of the film ("film_s"). What the pictures show is kept in
     match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court."""
-    vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS', '4')
+    vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS') or '4'
     t, log = sh(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
-                 '--threads', n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')],
-                env={'OPENBLAS_NUM_THREADS': n, 'OMP_NUM_THREADS': n, **os.environ})      # as court_exact: numpy counts the processors of the host, not ours
+                 '--threads', n, '--procs', os.environ.get('POINT_PROCS') or '1', '--read-threads', os.environ.get('POINT_READ_THREADS') or n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')],
+                env={'OPENBLAS_NUM_THREADS': n, 'OMP_NUM_THREADS': n, 'VECLIB_MAXIMUM_THREADS': n, **os.environ})      # as court_exact: numpy counts the processors of the host, not ours
     print(log.strip()[-600:], flush=True); vol.commit()
     return dict(json.load(open(f'{M}/point-finder.json')), seconds=t, film_s=film_length(video))
 
