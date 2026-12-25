@@ -608,19 +608,20 @@ ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 531
 import re as _re
 _hl = os.path.dirname(os.path.dirname(os.path.abspath(fastreel.__file__))); _box, _draw = open(f'{_hl}/scorebox.py').read(), open(f'{_hl}/render.py').read()
 ok(f"TAG = '{fastreel.DRAWN}'" in _box and 'comment={scorebox.TAG}' in _draw, 'the job looks for the comment that render.py writes')
-_last = _re.search(r'FINAL_X264 = (\[.*\])', _draw)[1]
+_last = _re.search(r'FINAL_X264 = (\[.*?\])', _draw, _re.S)[1]
 ok(all(x in eval(_last) for x in fastreel.C709) and eval(_last)[eval(_last).index('-pix_fmt') + 1] == 'yuv420p', 'a final part has the colours of the reel')
 
 
 def finishing(tall, tags, scale=1.5, request=None, sets=False, music='none', crowd=False):
-    """render_part and finish_layout with stand-ins for the programs. tags: the comment of each part. -> (the environment that render.py got, [(program, command, environment)] of the finish)"""
+    """render_part and finish_layout with stand-ins for the programs. tags: the comment of each part, None for a file that cannot be read. -> (the environment that render.py got, [(program, command, environment)] of the finish)"""
     with tempfile.TemporaryDirectory() as W:
         M = f'{W}/match'; work = f"{M}/{'reel-tall' if tall else 'reel'}"; os.makedirs(work); json.dump(request or {}, open(f'{M}/request.json', 'w'))
         if sets: open(f'{M}/score-sets.json', 'w').write('{}')
         parts = [f'{work}/{i:02d}-point{i}.mp4' for i in range(len(tags))]; [open(p, 'w').close() for p in parts]; open(f'{work}/list.txt', 'w').write(''.join(f"file '{p}'\n" for p in parts))
         cmds = []; name = lambda c: os.path.basename(c[1]) if c[0] == 'python' else c[0]
         def sh(cmd, env=None, check=True): cmds.append((next((os.path.basename(x) for x in cmd if x.endswith('.py')), cmd[0]), list(cmd), dict(env or {}))); return 0.0, ''
-        run = lambda cmd, **k: types.SimpleNamespace(stdout=(tags[parts.index(cmd[-1])] + '\n') if cmd[-1] in parts else '', stderr='', returncode=0)
+        wide = lambda cmd: '2880,' * any('stream=width' in x for x in cmd)
+        run = lambda cmd, **k: types.SimpleNamespace(stdout=(wide(cmd) + tags[parts.index(cmd[-1])] + '\n') if cmd[-1] in parts and tags[parts.index(cmd[-1])] is not None else '', stderr='', returncode=int(cmd[-1] in parts and tags[parts.index(cmd[-1])] is None))
         share = types.SimpleNamespace(body=lambda w: (7, True), key_args=lambda n: ['-force_key_frames', f'expr:eq(n,{n})'], cut=lambda *a: ('copied', 1.0))
         new = {'sh': sh, 'home': lambda W: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'duration': lambda p: 1.0, 'sheet': lambda *a: None,
                'subprocess': types.SimpleNamespace(run=run)}
@@ -644,6 +645,10 @@ for _tall in (False, True):
     for tags in ([_done, ''], ['', ''], []):      # an older part among them, only older parts, no part: the finish does its work as before
         last = [c for c in finishing(_tall, tags)[1] if c[0] == 'ffmpeg'][-1][1]
         ok('libx264' in last and any(x.startswith(size) for x in last) and ('expr:eq(n,7)' in last) == _tall, f'parts that are not final get the 1080p encode: {tags} {last}')
+    last = [c for c in cmds if c[0] == 'ffmpeg'][-1][1]; ok(last[last.index('-bsf:v') + 1] == fastreel.GRID, 'the copy puts each picture on the grid of the reel')
+    # a job that goes on: a part that is missing comes out as the parts that are there; one final part among them, and all become final
+    for tags, final in (([], True), ([_done, _done], True), (['', ''], False), (['', None], False), ([_done, ''], True), (['', _done], True), ([None, None], True), ([_done, None], True)):
+        ok(('FINAL' in finishing(_tall, tags)[1][0][2]) == final, f'the kind of a part that the finish has to draw: {tags}')
     drawn, cmds, _ = finishing(_tall, ['', ''], scale=2, request={'master4k': True})
     ok('FINAL' not in drawn and 'FINAL' not in cmds[0][2] and sum('libx264' in c[1] for c in cmds) == 1 and any(c[1][-1].endswith('-4k.mp4') for c in cmds), 'a 4K master: the parts stay at full size, and the reel is made as before')
     ok('FINAL' in finishing(_tall, [_done], scale=1.5, request={'master4k': True})[0] and 'FINAL' in finishing(_tall, [_done], scale=2)[0], 'the wish for a master counts only at the 4K scale, and the 4K scale alone is no wish')

@@ -305,16 +305,30 @@ A picture of the fast reel was encoded three times: the drawn part, the pass of 
 `final_env` in `modal/fastreel.py` gives `render_part` and `finish_layout` the same words. The finish then copies pictures only:
 the join, the level, the music. A final part has the comment "corner drawn" in its file:
 
-- `scorebox.py` never draws a second corner on such a part. When every part has the comment, it copies the reel. It refuses a
-  reel with parts of both kinds.
-- `finish_layout` leaves its 1080p encode out only when every part has the comment.
-- With `"master4k"` in the request (and a 4K scale) nothing of this is used: the parts stay at full size, as before.
+- `scorebox.py` asks each part, the opening and the cards too. When every part has the comment, it copies the reel; when none has
+  it, it draws the corner. It stops, with the names of the parts, when only some have it, when the parts have two sizes, and when a
+  part is missing or cannot be read.
+- `finish_layout` leaves its 1080p encode out only when every part has the comment. The copy moves each picture to the nearest place on the
+  1001/30000 s grid (`GRID`): a part starts where the sound of the part before it ends, which is a piece of a picture late.
+- With `"master4k"` in the request (and a 4K scale) there are no final parts: they stay at full size with no corner, and the finish
+  encodes as before. The faster bands and the light on the shown columns (below) are used there too.
 
-`local_finish.py` does not set `FINAL`. Its chain is as it was.
+A job that goes on after a break can find parts on the volume:
+
+- `reel_points.py` draws a part again when it is not of the kind and the size that the run makes, or cannot be read. So a join never has two kinds.
+- `finish_layout` looks at the parts first (`keeps_old`). All parts of the older way: a missing one is drawn the older way too, and
+  the finish encodes as before. That is less work than all parts again on that one machine. One final part among them: all become final.
+- `reel_points.py` removes the files of an earlier plan, and writes `list.txt`, before it gives the plan out (`plan`). The corner of a part
+  depends on the parts before it, and `scorebox.part_corner` reads only the parts in that list.
+- `render.py` writes `<part>.<process>.part.mp4` and moves it to its place when ffmpeg ended well and the file has the pictures of
+  its plan. A drawing that fails leaves the part that was there, or nothing.
+
+`local_finish.py` does not set `FINAL`. Its chain is as it was, with the faster bands.
 
 The bands of the vertical reel are blurred on a picture of a quarter of the design size (`band` in `render.py`), for every
 caller. At `SCALE=1.5` one tall picture took 257 ms on its stage, 245 of them in the blur; now it takes 12 ms. The light of
-`exposure.py` is changed only on the columns that the vertical window shows (33 ms, now 19). Checks: `test_finalpart.py`.
+`exposure.py` is changed only on the columns that the vertical window shows (33 ms, now 19). Checks: `test_finalpart.py`, and
+`test_finish_reel.py`: a made-up reel with every kind of part through the real `finish_layout`, and jobs that go on after a break.
 
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 

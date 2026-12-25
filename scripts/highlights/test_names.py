@@ -318,6 +318,7 @@ def portraits(faces, conf={}, chosen=None, own=True, frames={}, match=None):
 
 
 # scorebox.py on a made-up reel of two points, each with its replay: the box of which parts?
+PART = json.dumps({'streams': [{'width': 1920, 'height': 1080}], 'format': {'duration': '10.0'}})      # what ffprobe says of each part
 def boxes(*match_sure):
     """match_sure of each point (None: the key is not there). -> [(from, to)] of each box, in seconds of the reel; each part is 10 s."""
     with tempfile.TemporaryDirectory() as D:
@@ -325,7 +326,7 @@ def boxes(*match_sure):
             json.dump({'kind': 'clip', 't0': 0., 'dead': 6.}, open(f'{D}/{2 * i:02d}-point{i}.json', 'w')); json.dump({'kind': 'replay'}, open(f'{D}/{2 * i + 1:02d}-replay{i}.json', 'w'))
         json.dump({'points': [{'id': f'c{i}', 'serve_t': 100. * i, **({} if v is None else {'match_sure': v})} for i, v in enumerate(match_sure)]}, open(f'{D}/points.json', 'w'))
         st = {'sets': [0, 0], 'serving': 0}; json.dump({'verdict': 'agrees with the final score', 'pairs': ['a', 'b'], 'points': [{'serve_t': 100. * i, 'sure': True, 'before': st, 'after': st, 'won': 0} for i in range(len(match_sure))]}, open(f'{D}/s.json', 'w'))
-        cmds = []; run = lambda c, **k: (cmds.append(c), types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0'))[1]
+        cmds = []; run = lambda c, **k: (cmds.append(c), types.SimpleNamespace(returncode=0, stdout=PART if 'json' in c else '1920,1080' if 'stream=width,height' in c else '10.0'))[1]
         keep = subprocess.run, gfx.score_box, sys.argv; subprocess.run, gfx.score_box, sys.argv = run, lambda *a: np.zeros((9, 9, 4), np.uint8), ['scorebox.py', 'reel.mp4', D, f'{D}/points.json', f'{D}/s.json', 'out.mp4']
         try:
             with contextlib.redirect_stdout(io.StringIO()): runpy.run_path(f'{HERE}/scorebox.py', run_name='__main__')
@@ -385,7 +386,7 @@ def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, k
         if doc: J(doc, f'{M}/score-sets.json')
         p = subprocess.run([sys.executable, f'{HERE}/reel_points.py', 'none.mp4', f'{M}/points.json', f'{M}/match-1.json', f'{td}/work', 'none.mp4', 'plan'], capture_output=True, text=True, env={**os.environ, 'HL_HOME': td})
         drawn, serves = {}, {}
-        for f in sorted(os.listdir(f'{td}/work')) if p.returncode == 0 else ():
+        for f in sorted(x for x in os.listdir(f'{td}/work') if x.endswith('.json')) if p.returncode == 0 else ():
             d = json.load(open(f'{td}/work/{f}'))
             if d['kind'] == 'clip': serves[int(re.search(r'point(\d+)', f)[1])] = (d.get('serving_team'), d.get('won', {}).get('name'))
         assert p.returncode == 0 or pts.get('card'), p.stderr[-1500:]
@@ -393,7 +394,7 @@ def film(scores, final, clips, pairs=(0, 1, 2, 3), plays=(1, 2, 3), sure=None, k
         for i in range(len(clips)): json.dump({'kind': 'clip', 't0': 1003.0 + 20 * i, 'dead': 1010.0 + 20 * i}, open(f'{td}/work/{2 * i:02d}-point{i}.json', 'w')); json.dump({'kind': 'replay'}, open(f'{td}/work/{2 * i + 1:02d}-replay{i}.json', 'w'))
         if doc:
             seen, out = set(), io.StringIO(); box = lambda names, *a: (seen.add(tuple(names)), np.zeros((9, 9, 4), np.uint8))[1]
-            run_ = lambda c, **k: types.SimpleNamespace(stdout='1920,1080' if 'stream=width,height' in c else '10.0')
+            run_ = lambda c, **k: types.SimpleNamespace(returncode=0, stdout=PART if 'json' in c else '1920,1080' if 'stream=width,height' in c else '10.0')
             keep = subprocess.run, gfx.score_box, sys.argv, dict(os.environ); subprocess.run, gfx.score_box, sys.argv = run_, box, ['scorebox.py', 'reel.mp4', f'{td}/work', f'{M}/points.json', f'{M}/score-sets.json', 'out.mp4']
             os.environ.update(FILM=f'{td}/film.json', STRETCHES=f'{M}/stretches.json', MISSING='skip')
             try:

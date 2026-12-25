@@ -1,6 +1,6 @@
 """Tests of the fast drawing: the bands of the vertical reel from a small picture (render.py), and a part drawn as it goes out
 (FINAL): its corner, its size, and a finish that only joins. Made-up films, drawn by render.py itself and by the older steps.
-run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 40 seconds)"""
+run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 50 seconds)"""
 import concurrent.futures as cf, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
@@ -8,8 +8,9 @@ if not os.environ.get('HL_HOME'):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
 import cv2, numpy as np
 import exposure, gfx, join_parts, scorebox, stamp
+PY = sys.executable
 cv2.setNumThreads(1)
-n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'parts']
+n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'broken', 'parts']
 
 
 def check(ok, what):
@@ -89,6 +90,9 @@ def points(D, count=3, score=True, sure=(True, True, True)):
 ENV = lambda D, **k: {'MISSING': 'skip', 'MARK': '1', 'CLOCK_START': '2026-12-03T09:32:56+07:00', 'FILM': f'{D}/film.json', 'STRETCHES': f'{D}/stretches.json', **k}
 
 
+told = lambda w, h, secs, corner=False: json.dumps({'streams': [{'width': w, 'height': h}], 'format': {'duration': str(secs), 'tags': {'comment': scorebox.TAG} if corner else {}}})      # what ffprobe says of a part
+
+
 class env:
     """These words in the environment, for a while."""
     def __init__(self, **k): self.k = k
@@ -122,7 +126,7 @@ if 'plan' in GROUPS:
         # the same numbers as the reel's own pass, which has the times of the reel
         for (w, h) in ((2880, 1620), (1620, 2880), (1920, 1080), (2160, 3840)):
             k = max(w, h) / 1920; cmds = []; L = 10.0
-            def run(cmd, **kw): cmds.append(cmd); s = ' '.join(cmd); return types.SimpleNamespace(stdout=f'{w},{h}' if 'width,height' in s else '' if 'comment' in s else str(L), returncode=0)
+            def run(cmd, **kw): cmds.append(cmd); s = ' '.join(cmd); return types.SimpleNamespace(stdout=told(w, h, L) if 'json' in cmd else f'{w},{h}' if 'width,height' in s else str(L), returncode=0)
             real = scorebox.subprocess; scorebox.subprocess = types.SimpleNamespace(run=run)
             try:
                 with env(**ENV(D, SCALE=str(k))), contextlib.redirect_stdout(io.StringIO()): scorebox.main('reel.mp4', W, f'{D}/points.json', f'{D}/s.json', 'out.mp4')
@@ -132,6 +136,53 @@ if 'plan' in GROUPS:
             mine = [x for name, _ in plan for x in corner(name, w, h, k)['g']]; marks = [x for x in mine if f'overlay={int((40 if h > w else 48) * k)}:{int((36 if h > w else 40) * k)}:' in x]
             check(set(place(mine)) == set(place(g)) and len(marks) == 5, ('every part has the places of the reel', w, h, set(place(mine)) ^ set(place(g)), len(marks)))
         gfx.score_box = paint
+        # the clock on both reels, by its own words: which font, which size, where, from when to when
+        for w, h, x, y in ((2880, 1620, None, None), (1620, 2880, 'w-tw-72', '66')):
+            t = [x_ for x_ in corner('01-point0', w, h)['g'] if 'drawtext' in x_]
+            check(len(t) == 1 and 'BarlowCondensed-ExtraBold.ttf' in t[0] and ':fontsize=54:' in t[0] and "between(t,0.000," in t[0] and (x is None or f':x={x}:y={y}:' in t[0]), ('one clock on a point of each reel', w, h, t))
+        # "early" in the score file: the box changes that long before
+        s = json.load(open(f'{D}/s.json')); s['points'][0]['early'] = 0.3; J(s, f'{D}/early.json'); g = corner('01-point0', score='early.json')['g']
+        check("between(t,0.000,0.549)" in g[0] and "between(t,0.550," in g[1], ('a second, short point after the one that counts: the box changes earlier', g[:2]))
+        # an earlier, longer plan in the folder: its files are not parts of this reel
+        J({'kind': 'clip', 't0': 0.5, 'dead': 1.0}, f'{W}/07-point3.json'); before = corner('01-point0'); check(len(before['files']) == 4, 'a clip of a point that the points file does not have is no part of the reel')
+        J({'kind': 'clip', 't0': 0.5, 'dead': 1.0}, f'{W}/01-point1.json'); open(f'{W}/list.txt', 'w').write(''.join(f"file '/elsewhere/{name}.mp4'\n" for name, _ in plan if name != '04-point2'))
+        check([os.path.basename(x)[:-5] for x in scorebox.planned(W, {'points': [0] * 9})] == [name for name, _ in plan if name != '04-point2'], 'the list of the plan says which files are its parts')
+        check(corner('02-replay0')['g'][0] == r['g'][0], 'the score of a replay comes from its own point, not from a file that stayed')
+        try: corner('01-point1'); said = ''
+        except SystemExit as e: said = str(e)
+        check('01-point1.json is not in the plan' in said, ('a part that is not in the plan is not drawn', said))
+        os.remove(f'{W}/list.txt'); os.remove(f'{W}/01-point1.json'); os.remove(f'{W}/07-point3.json')
+        # what scorebox.py does with the parts: each one says itself what it is
+        def finish(kinds, last=10.0, score='s.json', work=W):
+            """kinds: (width, height, has it its corner) of each part, or None for a file that cannot be read. -> (what it said, the encode or the copy)"""
+            names = [name for name, _ in plan] if work == W else ['00-point0']; cmds = []
+            def run(cmd, **kw):
+                cmds.append(cmd); name = os.path.basename(cmd[-1])[:-4]
+                if 'json' in cmd: q = kinds[names.index(name)]; return types.SimpleNamespace(returncode=int(q is None), stdout=told(q[0], q[1], last if name == names[-1] else 10.0, q[2]) if q else '{}')
+                return types.SimpleNamespace(returncode=0, stdout='1920,1080' if 'width,height' in ' '.join(cmd) else '10.0')
+            real = scorebox.subprocess; scorebox.subprocess = types.SimpleNamespace(run=run); told_ = io.StringIO()
+            try:
+                with env(**ENV(D, SCALE='1')), contextlib.redirect_stdout(told_): scorebox.main('reel.mp4', work, f'{D}/points.json', f'{D}/{score}', 'out.mp4')
+            except SystemExit as e: return str(e), None
+            finally: scorebox.subprocess = real
+            return told_.getvalue(), cmds[-1]
+        new, old, big = (1920, 1080, True), (1920, 1080, False), (2880, 1620, False)
+        said, cmd = finish([new] * 7); check('are copied' in said and 'copy' in cmd and '-filter_complex' not in cmd, ('all parts have their corner: a copy', said))
+        said, cmd = finish([old] * 7); check('spans' in said and '-filter_complex' in cmd, ('no part has its corner: it is drawn', said))
+        said, cmd = finish([big] + [new] * 5 + [big]); check(cmd is None and '00-versus, 06-outro' in said and '5 of 7' in said and 'copied' not in said, ('an older opening and card, that show no corner, are parts of the other kind too', said))
+        said, cmd = finish([new] * 6 + [old]); check(cmd is None and 'these have none: 06-outro' in said, ('the same size does not make them one kind', said))
+        said, cmd = finish([big] + [old] * 6); check(cmd is None and '2 sizes' in said and '2880x1620: 00-versus' in said, ('parts of two sizes with no corner', said))
+        said, cmd = finish([new] * 6 + [(1080, 1920, True)]); check(cmd is None and '1080x1920: 06-outro' in said, ('parts of two sizes with a corner', said))
+        said, cmd = finish([new, None] + [new] * 5); check(cmd is None and 'missing or broken: 01-point0' in said, ('a part that cannot be read', said))
+        one = f'{D}/one'; os.makedirs(one); J({'kind': 'clip', 't0': 0.2, 'dead': 1.0}, f'{one}/00-point0.json')
+        said, cmd = finish([new], last=1.6, work=one); check('are copied' in said and cmd, ('a short last clip: the box would change back after its end, and that says nothing about the part', said))
+        # a clock with no font would come out in another one
+        with env(**ENV(D, MARK='0')):
+            keep, gfx.S = gfx.S, f'{D}/nothing'
+            try: scorebox.part_corner(f'{W}/01-point0.json', f'{D}/points.json', '-', 1920, 1080, 1, D, 2, 'p'); said = ''
+            except SystemExit as e: said = str(e)
+            finally: gfx.S = keep
+            check('no font for the clock' in said, 'no font: an error, not another font')
         # the box of the tall reel stands under the clock, also on a part that has no clock itself
         y = lambda name, **e: int(corner(name, 1080, 1920, 1, **e)['g'][0].split(':enable')[0].split(':')[-1]); check((y('01-point0'), y('02-replay0'), y('01-point0', CLOCK_START='')) == (88, 88, 36), ('the height of the box', y('01-point0'), y('02-replay0')))
 
@@ -143,6 +194,50 @@ def read(f):
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
 def psnr(a, b): return 10 * np.log10(255 ** 2 / max(1e-9, float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))))
 def coded(f): return hashlib.md5(subprocess.run(['ffmpeg', '-v', 'error', '-i', f, '-map', '0:v:0', '-c', 'copy', '-f', 'h264', '-'], capture_output=True, check=True).stdout).hexdigest()
+
+
+if 'broken' in GROUPS:
+    # A drawer that fails leaves nothing that looks like a part (25 December 2026): the encoder stops at once, in the middle, on its last
+    # picture, or ends well with too few pictures; the drawer itself stops in the middle.
+    import shutil, time
+    with tempfile.TemporaryDirectory() as D:
+        points(D, 1); film = f'{D}/film.mp4'; real = shutil.which('ffmpeg'); T = f'{D}/temp'; w = f'{D}/reel'; os.makedirs(T); os.makedirs(w)
+        ff('-f', 'lavfi', '-t', '2', '-i', 'color=0x305070:s=1920x1080:r=30000/1001', '-f', 'lavfi', '-t', '1.6', '-i', 'sine=f=700:r=48000', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', film)
+        clip = {'kind': 'clip', 't0': 0.2, 't1': 1.2, 'dead': 0.6, 'names': [], 'team': [], 'hits': []}; J(clip, f'{w}/00-point0.json')
+        def fake(name, body):
+            """An ffmpeg that does `body` when it is the encoder of a part, and is the real one for all else."""
+            d = f'{D}/bin-{name}'; os.makedirs(d); open(f'{d}/ffmpeg', 'w').write(f'#!/bin/bash\nR={real}; O="${{@: -1}}"\nif [[ "$*" == *"-i -"* ]]; then\n{body}\nfi\nexec $R "$@"\n'); os.chmod(f'{d}/ffmpeg', 0o755); return d
+        def draw(bin_='', seg=f'{w}/00-point0.json', final=True, out=f'{w}/00-point0.mp4', **e):
+            e = {**os.environ, **ENV(D, SCALE='1', COUNTER='0', CLOCK_START='', TMPDIR=T), **({'FINAL': f'{D}/points.json', 'FINAL_SCORE': '-'} if final else {}), 'PATH': f'{bin_}:' * bool(bin_) + os.environ['PATH'], **e}
+            r = subprocess.run([PY, f'{HERE}/render.py', film, seg, out], capture_output=True, text=True, env=e); return r.returncode, r.stdout + r.stderr
+        left = lambda: sorted(x for x in os.listdir(w) if x.endswith('.mp4')) + sorted(x for x in os.listdir(T) if x.startswith('corner-'))
+        count = lambda f: int(look(f, 'stream=nb_read_packets', '-count_packets'))
+        ways = {'start': ': > "$O"; exit 1', 'middle': 'head -c 20000000 > /dev/null; printf half > "$O"; exit 1', 'end': 'cat > /dev/null; printf "no moov" > "$O"; echo "No space left on device" >&2; exit 1',
+                'short': '$R "${@:1:$#-1}" -frames:v 9 "$O"; exit 0', 'empty': 'cat > /dev/null; : > "$O"; exit 0'}
+        for name, body in ways.items():
+            d = fake(name, body)
+            for final in (True, False):
+                rc, said = draw(d, final=final); check(rc != 0 and left() == [] and 'render.py: ' in said and '00-point0.mp4' in said, ('an encoder that breaks: an error, and no file', name, final, rc, left(), said[-300:]))
+        check('has 9 pictures and should have 29' in draw(f'{D}/bin-short')[1], 'the error says how many pictures are missing')
+        rc, said = draw(); check(rc == 0 and left() == ['00-point0.mp4'] and count(f'{w}/00-point0.mp4') == 29 and f'wrote {w}/00-point0.mp4' in said, ('a good part has its place, and nothing else stays', rc, left(), said[-300:]))
+        good = open(f'{w}/00-point0.mp4', 'rb').read(); draw(f'{D}/bin-end'); check(open(f'{w}/00-point0.mp4', 'rb').read() == good, 'a drawing that fails does not touch the part that was there')
+        os.remove(f'{w}/00-point0.mp4')
+        # the drawer stops in the middle: the encoder is stopped first, and only then its pictures go
+        d = fake('slow', f'cat > /dev/null; for a in "$@"; do case "$a" in *.png) [ -e "$a" ] || echo "$a" >> {D}/gone;; esac; done; exit 0')
+        J({**clip, 'meter': {'label': 'x', 'points': [[0.5]]}}, f'{w}/01-bad.json')      # a number with no value: the drawing of the first picture raises
+        rc, said = draw(d, seg=f'{w}/01-bad.json', out=f'{w}/01-bad.mp4'); time.sleep(0.7)
+        check(rc != 0 and 'Traceback' in said and left() == [] and not os.path.exists(f'{D}/gone'), ('the drawer stops: no part, no picture, and an encoder that did not miss its pictures', rc, left(), os.path.exists(f'{D}/gone'), said[-200:]))
+        # the sound of the film ends before the clip: the part ends with it, and that is no fault; a film that is over is one
+        J({**clip, 't0': 1.0, 't1': 2.0, 'dead': 1.3}, f'{w}/02-late.json'); rc, said = draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4'); check(rc == 0 and 16 <= count(f'{w}/02-late.mp4') <= 18, ('a clip at the end of the film', rc, said[-300:]))
+        J({**clip, 't0': 2.5, 't1': 3.5, 'dead': 2.8}, f'{w}/02-late.json'); os.remove(f'{w}/02-late.mp4'); check(draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4')[0] != 0 and left() == [], 'a clip after the end of the film is no part')
+        # a file made elsewhere, at 60 pictures a second and with no sound, and one of another size at SCALE=1
+        ff('-f', 'lavfi', '-t', '0.7', '-i', 'color=0x604030:s=1280x720:r=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f'{D}/elsewhere.mp4')
+        J({'kind': 'file', 'path': f'{D}/elsewhere.mp4', 'path_tall': f'{D}/elsewhere.mp4'}, f'{w}/03-part.json'); f = f'{w}/03-part.mp4'; many = []
+        for final in (True, False):
+            rc, said = draw(seg=f'{w}/03-part.json', out=f, final=final); many.append(count(f)); check(rc == 0 and look(f, 'stream=width,height,r_frame_rate') == '1920,1080,30000/1001' and 20 <= many[-1] <= 23 and scorebox.has_corner(f) == final, ('a file made elsewhere gets the size and the rate of the reel', final, look(f, 'stream=width,height,r_frame_rate'), count(f), said[-300:]))
+        check(many[0] == many[1], ('as many pictures as in the older way', many))
+        ff('-f', 'lavfi', '-t', '0.7', '-i', 'color=0x604030:s=1920x1080:r=30000/1001', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f'{D}/elsewhere.mp4')
+        rc, _ = draw(seg=f'{w}/03-part.json', out=f, final=False); check(rc == 0 and open(f, 'rb').read() == open(f'{D}/elsewhere.mp4', 'rb').read(), 'one that has the size already is taken as it is')
 
 
 if 'parts' in GROUPS:
@@ -177,7 +272,7 @@ if 'parts' in GROUPS:
             # 1. the new parts are the delivered picture
             new = [f'{D}/new-{lay}/{name}.mp4' for name, _ in PLAN]
             for p in new:
-                check(look(p, 'stream=width,height,pix_fmt,color_space') == f'{RW},{RH},yuv420p,bt709', ('the size and the colours of a final part', p, look(p, 'stream=width,height,pix_fmt,color_space')))
+                check(look(p, 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location') == f'{RW},{RH},yuv420p,tv,bt709,bt709,bt709,left', ('the size and the colours of a final part', p, look(p, 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location')))
                 check('K' in look(p, 'packet=flags', '-read_intervals', '%+#1').split('\n')[0] and scorebox.has_corner(p), ('a final part starts with a key frame and says that it has its corner', p))
             check(not any(scorebox.has_corner(p.replace('/new-', '/old-')) for p in new), 'a part of the older way does not say so')
             check(len({look(p, 'stream=profile,level,has_b_frames,r_frame_rate,time_base') for p in new}) == 1, 'all the parts of one kind, also the file and the card: a join by copy holds')
@@ -210,11 +305,5 @@ if 'parts' in GROUPS:
         w = f'{D}/mixed'; os.makedirs(w)
         for name, _ in PLAN: J(json.load(open(f'{D}/new-wide/{name}.json')), f'{w}/{name}.json'); os.symlink(f"{D}/{'old' if 'replay' in name else 'new'}-wide/{name}.mp4", f'{w}/{name}.mp4')
         r = box(w, f'{D}/new-wide.mp4', f'{D}/x.mp4'); check(r.returncode != 0 and 'draw the parts again' in r.stderr, ('parts of two kinds are refused', r.returncode, r.stderr[-300:]))
-        # 5. an encoder that fails is an error of the drawer, never a silent part: when it stops early, and when it fails on its last picture
-        r = subprocess.run([sys.executable, f'{HERE}/render.py', film, f'{D}/new-wide/03-outro.json', f'{D}/none/x.mp4'], capture_output=True, text=True, env={**os.environ, 'SCALE': '1'}); check(r.returncode != 0, 'a part that ffmpeg could not write must stop the drawer')
-        ns = {'out': 'x.mp4'}; exec(SOURCE[SOURCE.index('def finish(enc):'):SOURCE.index('def ease(x)')], ns); enc = lambda code: types.SimpleNamespace(stdin=types.SimpleNamespace(close=lambda: None), wait=lambda: code)
-        try: ns['finish'](enc(1)); said = ''
-        except SystemExit as e: said = str(e)
-        check('ffmpeg failed on x.mp4' in said and ns['finish'](enc(0)) is None and 'enc.wait()' not in SOURCE.replace('if enc.wait():', ''), 'every part waits for its encoder and looks at how it ended')
 
 print('ok', n[0], 'checks')

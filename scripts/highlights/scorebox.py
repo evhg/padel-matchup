@@ -31,7 +31,8 @@ changed the score, and the box changes that long before the dead moment of the c
 A part can also be drawn with its corner in it (render.py with FINAL=<points.json>; the fast reel does this, so that its
 finish only joins). `part_corner` gives render.py the pictures and the filter of one part: the same numbers as here, with
 the time counted from the start of the part. Such a part carries a tag, and this file never draws its corner again: when
-every part has the tag, the pictures of the reel are copied.
+every part has the tag, the pictures of the reel are copied. A reel with parts of two kinds or of two sizes, or with a part that
+cannot be read, is refused by the names of the parts: each part says itself what it is, its place in the reel says nothing.
 """
 import sys, os, glob, json, subprocess, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,8 +44,23 @@ TAG = 'corner drawn'          # the comment in the file of a part that has its c
 
 def probe(f, *what): return subprocess.run(['ffprobe', '-v', 'error', *what, '-of', 'csv=p=0', f], capture_output=True, text=True).stdout.strip()
 def length(f): return float(probe(f, '-show_entries', 'format=duration'))
-def has_corner(f): return TAG in probe(f, '-show_entries', 'format_tags=comment')
+def facts(f):
+    """What a part says about itself: -> (its size, has it its corner, its seconds), or None when it cannot be read."""
+    try:
+        r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration:format_tags=comment', '-of', 'json', f], capture_output=True, text=True); d = json.loads(r.stdout); v = d['streams'][0]
+        return None if r.returncode else ((v['width'], v['height']), TAG in d['format'].get('tags', {}).get('comment', ''), float(d['format']['duration']))
+    except (ValueError, KeyError, IndexError, TypeError): return None
+def has_corner(f): return bool((facts(f) or (0, False))[1])
 def segments(work): return [s for s in sorted(glob.glob(f'{work}/[0-9][0-9]-*.json')) if not s.endswith('.follow.json')]
+
+
+def planned(work, P):
+    """The segments of the plan that reel_points.py wrote last (its list.txt); a numbered file of an earlier plan is not one of them. With no
+    list: every numbered file, but no clip of a point that the points file does not have."""
+    segs = segments(work); stem = lambda f: os.path.splitext(os.path.basename(f))[0]
+    if os.path.exists(f'{work}/list.txt'):
+        names = {stem(l.strip()[6:-1]) for l in open(f'{work}/list.txt') if l.strip().startswith("file '")}; return [s for s in segs if stem(s) in names]
+    return [s for s in segs if not (stem(s)[3:8] == 'point' and stem(s)[8:].isdigit() and int(stem(s)[8:]) >= len(P['points']))]
 
 
 class Corner:
@@ -121,10 +137,12 @@ class Corner:
             mf = f'{folder}/mark.png'; cv2.imwrite(mf, mk); ins += ['-i', mf]
             on = '+'.join(f'between(t,{a:.3f},{b - 0.001:.3f})' for a, b in marks)
             g.append(f"[{last}][{len(files) + first}:v]overlay={int(edge * K)}:{int(top * K)}:enable='{on}'[vm]"); last = 'vm'
+        font = f'{gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf'
+        if clock and not os.path.isfile(font): sys.exit(f'no font for the clock: {font}')      # drawtext would take another one and say nothing
         fs = int(36 * K); pad = int(10 * K)
         cx, cy = (f'w-tw-{int((edge + 8) * K)}', int((top + 8) * K)) if TALL else (str(int(edge * K) + mw + int(12 * K) + pad), int(top * K) + (mh - fs) // 2 if mh else int((top + 8) * K))
         for k, (a, b, off) in enumerate(clock):
-            g.append(f"[{last}]drawtext=fontfile={gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf:text='%{{pts\\:gmtime\\:{off:.3f}\\:%H\\\\\\:%M\\\\\\:%S}}':fontsize={fs}:fontcolor=white:"
+            g.append(f"[{last}]drawtext=fontfile={font}:text='%{{pts\\:gmtime\\:{off:.3f}\\:%H\\\\\\:%M\\\\\\:%S}}':fontsize={fs}:fontcolor=white:"
                      f"box=1:boxcolor=0x14161A@0.9:boxborderw={pad}:x={cx}:y={cy}:enable='between(t,{a:.3f},{b - 0.001:.3f})'[c{k}]"); last = f'c{k}'
         return boxes, ins, g, last
 
@@ -133,7 +151,9 @@ def part_corner(seg, pointsf, scoref, W, H, K, folder, first, last):
     """The corner of one part of the reel, for the encoder of render.py: -> (the ffmpeg inputs, the filters, the last stream). The
     time counts from the start of the part. The parts before it are read too: a replay shows the score of its point, and
     on the tall reel the box stands lower when any clip has a clock."""
-    c = Corner(pointsf, scoref); segs = segments(os.path.dirname(os.path.abspath(seg))); i = [os.path.basename(s) for s in segs].index(os.path.basename(seg)); FAR = 36000.0
+    c = Corner(pointsf, scoref); segs = planned(os.path.dirname(os.path.abspath(seg)), c.P); have = [os.path.basename(s) for s in segs]; FAR = 36000.0
+    if os.path.basename(seg) not in have: sys.exit(f'{os.path.basename(seg)} is not in the plan of its folder (list.txt): make the plan again')
+    i = have.index(os.path.basename(seg))
     spans, marks, clock, said = c.lay(segs, [FAR] * len(segs)); a0 = i * FAR
     own = lambda rows: [(a - a0, b - a0, *rest) for a, b, *rest in rows if a0 <= a < a0 + FAR]
     clock_here = [(a, b, off + a0) for (a, b, off) in own(clock)]
@@ -143,15 +163,15 @@ def part_corner(seg, pointsf, scoref, W, H, K, folder, first, last):
 
 def main(reel, work, pointsf, scoref, out, crf='22'):
     K = gfx.reel_scale(); c = Corner(pointsf, scoref); RW, RH = map(int, probe(reel, '-select_streams', 'v:0', '-show_entries', 'stream=width,height').split(',')[:2])
-    segs = segments(work); lens = [length(s[:-5] + '.mp4') for s in segs]; done = []; at = 0.0
-    for s, ln in zip(segs, lens):
-        if has_corner(s[:-5] + '.mp4'): done.append((at, at + ln))
-        at += ln
-    spans, marks, clock, said = c.lay(segs, lens); low_box = bool(clock)
+    segs = segments(work); of = {os.path.basename(s)[:-5]: facts(s[:-5] + '.mp4') for s in segs}; again = 'draw the parts again, all in one way'
+    if not segs: sys.exit('no part in the folder of the reel')
+    lost = [n for n, f in of.items() if f is None]; done = [n for n, f in of.items() if f and f[1]]; bare = [n for n, f in of.items() if f and not f[1]]
+    if lost: sys.exit(f"these parts are missing or broken: {', '.join(lost)}: draw them again")
+    if done and bare: sys.exit(f"{len(done)} of {len(segs)} parts have their corner and these have none: {', '.join(bare)}: {again}")
+    sizes = {}; [sizes.setdefault('%dx%d' % f[0], []).append(n) for n, f in of.items()]
+    if len(sizes) > 1: sys.exit(f"parts of {len(sizes)} sizes: {'; '.join(f'{k}: ' + ', '.join(v) for k, v in sizes.items())}: {again}")
+    spans, marks, clock, said = c.lay(segs, [f[2] for f in of.values()])
     for line in said: print(line)
-    left = lambda rows: [r for r in rows if not any(a - 0.0005 <= r[0] < b - 0.0005 for a, b in done)]      # a part with its corner in it: never a second one
-    spans, marks, clock = left(spans), left(marks), left(clock)
-    if done and (spans or marks or clock): sys.exit(f'{len(done)} of {len(segs)} parts have their corner and the others not: draw the parts again, all in one way')
     if not done and not spans and not marks and not clock: sys.exit('no point of the reel has a score')
     # The sound of a joined reel is a little longer than its picture (each part ends on a whole block of sound). A player
     # shows black for that last half second, so the output stops with the last picture.
@@ -160,7 +180,7 @@ def main(reel, work, pointsf, scoref, out, crf='22'):
     if done:
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', reel, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', *end], check=True)
         print('SCOREBOX_DONE', 'every part has its corner: the pictures are copied'); return
-    boxes, ins, g, last = c.filters(spans, marks, clock, RW, RH, K, work, 1, '0:v', low_box)
+    boxes, ins, g, last = c.filters(spans, marks, clock, RW, RH, K, work, 1, '0:v', bool(clock))
     subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', reel, *ins, '-filter_complex', ';'.join(g), '-map', f'[{last}]', '-map', '0:a:0', '-c:v', 'libx264', '-preset', 'medium',
                     '-crf', crf, '-pix_fmt', 'yuv420p', *end], check=True)
     for a, b, f in boxes: print('%7.2f - %7.2f  %s' % (a, b, os.path.basename(f)))
