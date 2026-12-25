@@ -86,10 +86,10 @@ def hue_of(x): return np.degrees(np.arctan2(np.sqrt(3) * (x[..., 1] - x[..., 2])
 
 def in_range(y, c, TOP=TOP):
     """Light `y` (under TOP) with the colour `c` round it: a colour too strong for its light gets weaker, so no part is cut off and the hue stays. A bright
-    yellow keeps its colour and gives some light: the ball under a lamp stays yellow. A pale warm sky gives no light, or a small dark ball before it is gone. Pure."""
+    yellow keeps its colour and gives some light: the ball under a lamp stays yellow. A pale warm sky gives a fifth of that light only, or a small dark ball before it is gone. Pure."""
     c = c * np.minimum(1, y / np.maximum(-c.min(-1, keepdims=True), 1e-5)); x = y + c
     weaker = y + c * np.minimum(1, (TOP - y) / np.maximum(c.max(-1, keepdims=True), 1e-5)); darker = x * np.minimum(1, TOP / np.maximum(x.max(-1, keepdims=True), 1e-5))
-    real = np.clip(((x.max(-1) - x.min(-1)) / np.maximum(x.max(-1), 1e-4) - 0.15) / 0.2, 0, 1); return weaker + (darker - weaker) * (np.exp(-((hue_of(c) - 62) / 22) ** 4) * real)[..., None]
+    real = 0.2 + 0.8 * np.clip(((x.max(-1) - x.min(-1)) / np.maximum(x.max(-1), 1e-4) - 0.15) / 0.2, 0, 1); return weaker + (darker - weaker) * (np.exp(-((hue_of(c) - 62) / 22) ** 4) * real)[..., None]
 
 
 def yellow(x):
