@@ -214,9 +214,16 @@ def clean_stretch(video, i, start, end, info, W):
     return {'i': i, 'frames': want[0], 'by': how, 'seconds': took, **({'holes': gaps} if gaps else {}), **({'silence': lost} if lost else {})}
 
 
+def colours(W, trc):
+    """The colours of each clip, measured (reel_colour.py), for the drawing. Without numpy or opencv the house tone stays."""
+    try: import reel_colour
+    except ImportError as e: print(f'colours: not measured, the house tone stays: {e}', flush=True); return
+    reel_colour.measure(W, trc)
+
+
 def join(W, stretches, info, parts):
     """The pieces into clean4k.mp4 and proxy.mp4 with the sound, 3 frames a second, and stretches.json (as the job's
-    join_clean), and film.json: where each clip sits in the film."""
+    join_clean), film.json: where each clip sits in the film, and look.json: its colours (reel_colour.py)."""
     n = len(stretches); fps = clean_fps(info); M = f'{W}/match'; kf = f'{M}/kf'; os.makedirs(kf, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='film-join-') as tmp:
         for kind in ('v4k', 'vp', 'a'):
@@ -240,4 +247,5 @@ def join(W, stretches, info, parts):
                'scale': clip_scale(info), **({'half': True} if half_rate(info) else {})}, open(f'{M}/stretches.json', 'w'))
     film = [[round(s, 3), round(s + p['frames'] / fps, 3)] for (s, _), p in zip(stretches, parts)]
     json.dump({'clips': film}, open(f'{W}/film.json', 'w'))
+    colours(W, info['trc'])
     return {'clean4k': round(d4, 2), 'proxy': round(dp, 2), 'frames3': k, 'film': film}

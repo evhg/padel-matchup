@@ -30,7 +30,8 @@ a frame or a `match.json`.
    match. `TALL=1` makes the vertical reel.
 8. A slow replay gets more detail and more frames: **`sr.py`** (an upscale model) at half strength, never
    on a head, and the `minterpolate` filter of ffmpeg for the frames in between.
-9. **`hdr.py`** turns an HDR recording (most phones) into normal video before anything is drawn.
+9. **`hdr.py`** turns an HDR recording (most phones) into normal video before anything is drawn. **`reel_colour.py`** gives each clip its own
+   colours and takes away the orange haze of a low sun, see "The colours of a clip".
 10. **`rally_shots.sh`** checks the shots of each selected rally: **`ball.py`** finds small yellow things that
     move, **`balllink.py`** joins them into flights, **`shotseq.py`** says of each sound what is sure: a
     shot of a pair (the ball at a racket with a moving arm), not of this ball (the ball flies on through
@@ -387,6 +388,32 @@ note desk made it by hand the night before (below). How it flows:
    reel carries `"noScore"`, and the match page shows the reason as a row of the fold under the reel (below).
    `share.mp4` is made as for every fast reel (`finish_layout`).
 
+### The colours of a clip (`reel_colour.py`, 25 December 2026)
+
+The cut gives every film one fixed curve, `TONE` (the house tone). The best reel made by hand has its own colours for each clip, and no orange
+haze. `reel_colour.py` is that work in the job, with no person and no number of one venue, phone or hour.
+
+- **Where.** `film_clips.join` (a whole film) and the step "clips" of `fastreel.py` (a phone's cut) call `measure` one time, where `clean4k.mp4`
+  is made. It reads the key pictures of `proxy.mp4` at 480 columns, 12 for each clip at most, and writes `look.json` (what each clip got, and why)
+  and `look/veil-NN.png`. **The files of the cut do not change**: the court, the ball, the players and the end of a point are found in the same
+  pictures as before. `render.py` puts the colours behind its read of the film (`coloured`): the wide reel, the tall reel and the replays, whoever
+  cut the film. A work folder without `look.json` is drawn as before, byte for byte.
+- **The grade.** `plain` and `undo` take back the last step of `TONE` (ffmpeg's `eq`), with the exact sum of ffmpeg: `eq` drops the rest behind the point
+  and makes every colour about one code too green. Then come the black, middle and white of the clip (0.5, 50 and 99% of the light, half the
+  film's and half the clip's), a soft S and 30% more colour. Skin gets almost no more colour, and orange skin comes back (`SKIN_MOST`). Strong grass gets
+  less. A colour that is too strong for its light gets weaker (`in_range`), so no side of it is cut off; a bright yellow gives light and not colour,
+  so the ball under a lamp stays yellow.
+- **The veil of a low sun.** The camera stands still, so the median picture of a clip is the empty court. Its dark things are compared with the same
+  dark things in the clearest third of the clips. A veil adds an even, warm light to them. It is taken away only when all of this is true: 3 clips or
+  more have the same view in a like light (`SAME`), the veil is strong (`LEAST`), it is warm and not white, and it explains the difference
+  (`LEFT`: the real veils of one film left 23 to 30% of it, other light 41% and more, and the 41% was too weak for `LEAST` too). If not, the clip keeps its haze, and `look.json` says why.
+- **Not sure.** Fewer than 4 pictures, almost no difference between dark and bright, a black or a white clip: the clip keeps the house tone. So does a film
+  that is not HDR (its phone has made its colours), and so does every clip when the measurement fails. It never stops a reel.
+- **The far light.** `exposure.py` makes a bright far side darker. On a clip with its own grade it is off: the grade has set the light of the whole
+  picture, and the second change made the sky grey.
+
+Checks: `python scripts/highlights/test_reel_colour.py` (numpy, opencv, an ffmpeg with zscale; `HL_HOME` with `fonts/` for the drawing).
+
 ### What a reel could not do (`missing.py`, 27 November 2026)
 
 The owner: under every reel, fast and full, the match page says what the reel could not do, why, and what the player
@@ -489,6 +516,7 @@ python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/cour
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
 python -m unittest scripts/highlights/test_court_find.py      # 107 tests, about 16 minutes (numpy, scipy, opencv)
 python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
+python scripts/highlights/test_reel_colour.py                 # the colours of a clip, about 40 s (numpy, opencv, an ffmpeg with zscale, HL_HOME with fonts/)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:

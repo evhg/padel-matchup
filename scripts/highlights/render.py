@@ -10,7 +10,7 @@ Segments (JSON, one per call):
 usage: render.py <video> <segment.json> <out.mp4>
 Environment: TALL=1 (the vertical reel). SCALE (K: the output is K times as large; 2 gives 3840x2160). HIRES (a folder
 of 4K pieces of the match with their index.json: a segment that lies inside one piece takes its pictures from it, and
-a replay at half speed then shows only real pictures). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
+a replay at half speed then shows only real pictures; its look.json has the colours of each clip, reel_colour.py). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
 counter). FIRE_BALL=1 (the ball on fire, fireball.py: on the real observed ball points of a clip, and on the
 3D-verified points of a replay instead of the lime trail). FINAL=<points.json> (the part as it goes out: with the corner of
 scorebox.py in it, at 1080p, in the setting of the delivered reel; the finish then only joins. FINAL_SCORE: the score file,
@@ -23,6 +23,7 @@ import gfx
 from people import read_frames
 import hdr
 import exposure
+import reel_colour
 import court_file
 # where a player is at a frame, and where the window of a close look goes: one copy, which the plan's guard reads too
 from closeup import track_at, centres
@@ -253,16 +254,19 @@ def source(t0, t1, rate=FPS):
             if t1 > e['start'] + dur - 0.1: continue
             if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
-            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f))
+            return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.find(d, t0, t1) if name == 'clean4k.mp4' else None)
     print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
-    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR)
+    return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.find(d, t0, t1))
+def coloured(src, size, cut=None):
+    """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
+    return [reel_colour.filters(src.look, size, cut)] if src.look else []
 def pictures(src, t0, dur, fps=None):
     """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH."""
     if not src.hires:
-        for t, img in read_frames(video, t0, dur, fps=fps, vf=SDRVF): yield t, fit(img)
+        for t, img in read_frames(video, t0, dur, fps=fps, vf=','.join(coloured(src, (W, H))) or SDRVF): yield t, fit(img)
         return
     # the size first, the colours after it: this is the order in which the working video itself was made
-    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else [])
+    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else []) + coloured(src, (PW, PH))
     for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf) or None): yield t + src.shift, img
 def count(path):
     """How many pictures a video file has; 0 for a file that cannot be read."""
@@ -371,6 +375,7 @@ elif seg['kind'] == 'clip':
     smooth = {}
     hid_streak = {}
     src = source(t0, t1)
+    if src.look: GRAD_ND = False      # the grade has set the light of the whole picture: a second change of it makes the sky grey
     # TALL_FOLLOW=1: the window of the vertical reel follows the play instead of standing in the middle: its place and its
     # width for each frame come from tallfollow.plan_play (the near player who hits, and the ball). When that plan cannot
     # be made, or with TALL_PLAN=ball (local_finish.py, whose check before the drawing knows only that planner),
@@ -684,9 +689,10 @@ elif seg['kind'] == 'replay':
     # True slow motion: a 4K piece has 60 pictures a second, so at half speed every picture of the replay is a real one.
     # A piece with too few pictures for the speed is not used; then the working video and the interpolation do it as before.
     src = source(t0, t1, FPS * steps)
+    if src.look: GRAD_ND = False
     # the window follows the focus player (or the given point), smoothed
     cw, ch = int(W / zoom) // 2 * 2, int(H / zoom) // 2 * 2
-    frames = [] if src.hires else list(read_frames(video, t0, t1 - t0))
+    frames = [] if src.hires else list(read_frames(video, t0, t1 - t0, vf=','.join(coloured(src, (W, H))) or None))
     # Before the tracker has the player, the window waits where the player will be found, not at the middle of the
     # picture: a replay once opened on two seconds of empty grass, because the track began late. Where the tracker
     # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
@@ -747,6 +753,7 @@ elif seg['kind'] == 'replay':
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']
+    if src.look: key += [reel_colour.name_of(src.look)]
     cfile = os.path.join(cdir, 'replay-' + hashlib.md5(json.dumps(key).encode()).hexdigest()[:12] + '.mkv')
     CACHE_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-pix_fmt', 'yuv444p']
     views = []
@@ -761,7 +768,7 @@ elif seg['kind'] == 'replay':
             xs, ys = zip(*(origin(cc, r) for cc in c)); ux, uy = max(0, min(xs) - 4) // 2 * 2, max(0, min(ys) - 4) // 2 * 2
             uw, uh = min(src.w - ux, (max(xs) + cws - ux + 5) // 2 * 2), min(src.h - uy, (max(ys) + chs - uy + 5) // 2 * 2)
             # setpts: each picture of the piece exactly once (a phone does not keep the time between two pictures exactly even)
-            vf = ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(src.trc)] if src.trc else []) + ['setpts=N/FRAME_RATE/TB'])
+            vf = ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(src.trc)] if src.trc else []) + coloured(src, (src.w, src.h), (uw, uh, ux, uy)) + ['setpts=N/FRAME_RATE/TB'])
             wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{PW}x{PH}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
             for m, (t, img) in enumerate(read_frames(src.file, t0 - src.shift, t1 - t0, size=(uw, uh), vf=vf)):
                 x0, y0 = origin(centre(m / steps), r)
