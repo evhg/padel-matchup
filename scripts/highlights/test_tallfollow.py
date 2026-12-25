@@ -1292,7 +1292,7 @@ def lines_of(a, z, after=''):
 plan_lines = lines_of('head = next(pics, None)', 'sp_str = [')
 log_lines = lines_of('wide_s = ', "if segf.endswith('.json')", after='follow, follow_w = played')
 json_lines = lines_of("json.dump({", '}, f_out)') + '}, f_out)'
-frame_lines = lines_of('if follow_w is not None:', 'fr = stage(img.copy())', after='for t, img in pics:')
+frame_lines = lines_of('if follow_w is not None:', '# the light after the window', after='for t, img in pics:')
 
 
 def plan_of_drawer(env, played, first=None):
