@@ -427,7 +427,7 @@ check(max(abs(a['p_games'] - b['p_games']) for a, b in zip(half['points'], plain
 # 20. both gates of the game score
 weak = D.decode(evidence(tru, q=0.6), None, 'golden')
 for r_ in (weak, r4, rh):
-    check(all(p['games_sure'] == (not p['false'] and p['p_games'] >= 0.99) for p in r_['points']), 'games_sure is p_games at 0.99')
+    check(all(p['games_sure'] == (not p['false'] and p['p_games'] >= 0.995) for p in r_['points']), 'games_sure is p_games at 0.995')
     check(abs(r_['games_expected'] - np.mean([p['p_games'] for p in r_['points'] if not p['false']])) < 1e-12, 'games_expected is the mean p_games of the points with a score')
     check(r_['gate']['games_pass'] == (r_['games_expected'] >= 0.99), 'the gate of the game score')
 blind = D.decode([dict(start=o['start'], end=o['end']) for o in obu], None, 'golden')
@@ -524,11 +524,16 @@ vals = lambda k: sorted(p[k] for r_ in mid for p in r_['points'] if not p['false
 check(any(0.85 < x < 0.99 for x in vals('p_games')) and any(0.8 < x < 0.99 for x in vals('p_right')), 'values just under the limit')
 for r_ in mid:
     check(r_['gate']['pass'] == (r_['expected_right'] >= 0.99) and r_['gate']['games_pass'] == (r_['games_expected'] >= 0.99), f'the gates: {r_["expected_right"]}, {r_["games_expected"]}')
-    check(all(p[flag] == (not p['false'] and p[k] >= bar) for p in r_['points'] for flag, k, bar in (('sure', 'p_right', 0.995), ('games_sure', 'p_games', 0.99))), 'the flags')
+    check(all(p[flag] == (not p['false'] and p[k] >= bar) for p in r_['points'] for flag, k, bar in (('sure', 'p_right', 0.995), ('games_sure', 'p_games', 0.995))), 'the flags')
     check(all(g['game'] == sum(g['before']) + 1 for g in r_['games']) and r_['games'][0]['game'] == 1, 'the numbers of the games')
 check(any(0.8 < r_['expected_right'] < 0.99 for r_ in mid) and any(0.85 < r_['games_expected'] < 0.99 for r_ in mid), f'gates just under the limit: {[(r_["expected_right"], r_["games_expected"]) for r_ in mid]}')
-typed = D.decode(evidence(tru[:60], q=0.85), [tp['state'][1:3] for tp in tru[59:60]], 'golden')                        # with a typed score the bar of a point is 0.99
-check(any(0.8 < p['p_right'] < 0.99 for p in typed['points']) and all(p['sure'] == (not p['false'] and p['p_right'] >= 0.99) for p in typed['points']), 'the flag with a typed score')
+typed = D.decode(evidence(tru[:60], q=0.85), [tp['state'][1:3] for tp in tru[59:60]], 'golden')                        # with a typed score the bar is 0.99
+weak = D.decode(evidence(tru[:60], q=0.7), [tp['state'][1:3] for tp in tru[59:60]], 'golden')
+for k, low, flag in (('p_right', 0.8, 'sure'), ('p_games', 0.85, 'games_sure')):
+    ps = [p for r_ in (typed, weak) for p in r_['points']]
+    check(any(low < p[k] < 0.99 and not p['false'] for p in ps) and all(p[flag] == (not p['false'] and p[k] >= 0.99) for p in ps), f'{flag} with a typed score: {sorted(p[k] for p in ps)[:9]}')
+own = D.decode(evidence(tru[:60], q=0.75), None, 'golden', dict(gate_point=0.9, gate_games_point=0.95))                     # a caller's own bar holds
+check(all(p['sure'] == (not p['false'] and p['p_right'] >= 0.9) and p['games_sure'] == (not p['false'] and p['p_games'] >= 0.95) for p in own['points']), 'the bars of the caller')
 check((typed['gate']['point_p_needed'], mid[0]['gate']['point_p_needed']) == (0.99, 0.995), 'the gate names its bar')
 check(mid[-1]['gate']['games_pass'], f'and one over it: {mid[-1]["games_expected"]}')
 

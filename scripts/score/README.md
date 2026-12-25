@@ -40,7 +40,7 @@ is a row of up to 7 sets that may stop at any point.
 
 ### The game score and its gate
 
-- `p_games` of a point is the chance that its set and games score is right. `games_sure` is true from 0.99.
+- `p_games` of a point is the chance that its set and games score is right. `games_sure` is true from 0.995 (from 0.99 with a typed score).
 - `p_right` is the chance that its winner and its point score are right too. `sure` is true from 0.995 (from 0.99 with a typed score).
 - A detected point that the decoder calls false shows no score. It is never `games_sure` and never `sure`.
 - No point with a score (an empty film, thirty warm-up feeds): both shares are 0 and both gates fail.

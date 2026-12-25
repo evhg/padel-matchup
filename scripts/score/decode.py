@@ -53,7 +53,8 @@ Output (decode()):
   - a point that is called false shows no score, so it is never `sure` and never `games_sure`, and a film without one point that
     shows a score passes no gate;
   - for each point `p_games`, the chance that its set and games score is right (the points of the game aside), and
-    `games_sure`, true when that is at least `gate_games_point` (0.99) and the point is not called false;
+    `games_sure`, true when that is at least `gate_games_point` (0.995 from the film alone, 0.99 with a typed score) and the point is
+    not called false;
   - `games`: for each game of the sequence `set`, `game` (its number), `before` (the games before it), `first` and `last`
     (its first and last detected real point), `winner` (None when the film stops inside it), `p_winner` (the chance that
     this game was played at this score AND that this team won it) and `p_borders` (the chance that `first` and `last` are
@@ -61,8 +62,8 @@ Output (decode()):
   - `games_expected`, the mean p_games of the points that show a score, and `gate.games_pass`, true when that is at least
     `gate_games_share` (0.99);
   - for each point `p_right`: the posterior chance (forward-backward) that its winner AND its score are right, or, for a
-    point that is called false, that it is false; and `sure`, true from `gate_point_film` (0.995; with a typed score
-    `gate_point`, 0.99) when the point is not called false;
+    point that is called false, that it is false; and `sure`, true from `gate_point` (0.995 from the film alone, 0.99
+    with a typed score) when the point is not called false;
   - `win_measured`: at each point, whether its winner evidence was taken as measured, and at the top the number of such points;
   - `super_tb_p`: the chance that the third set is a tie-break to 10; `super_tiebreak` marks that game in `games`;
   - `expected_right`: the mean p_right, the expected share of points with the right winner and score;
@@ -120,10 +121,8 @@ DEFAULTS = dict(
     film_full=None,   # the prior chance that the film stops at the end of the match (else at any point). None: 0.8, and from
                       # the film alone 0.5 that it stops at the end of a set, as nothing says which set is the last
     gate_share=0.99,  # the match gate passes when the expected share of right points (the mean p_right) reaches this
-    gate_point=0.99,  # a point is marked sure from this p_right when a final score is typed
-    gate_point_film=0.995,  # the same from the film alone. It is higher because a reader of the winner that is too sure of itself
-                      # still gets some of its way: at 0.99 such films gave 92 to 99% right, at 0.995 99% and more
-    gate_games_point=0.99,  # the game score of a point is marked sure (games_sure) from this p_games
+    gate_point=0.99,  # a point is marked sure from this p_right. From the film alone FILM_SURE, when the caller gives no value
+    gate_games_point=0.99,  # the game score of a point is marked sure (games_sure) from this p_games. The same
     gate_games_share=0.99,  # the gate of the game score passes when the mean p_games reaches this
     game_borders=True,  # False: p_borders of the games is left out (about a quarter faster)
     prune=None,       # states with less weight than this (after each step the weights sum to 1) are dropped. None: 1e-12, and
@@ -138,6 +137,8 @@ DEFAULTS = dict(
 )
 
 FINDERS = ((0.01, 0.01), (0.03, 0.03), (0.1, 0.1))
+FILM_SURE = 0.995     # from the film alone a point needs more: a reader of the winner that is too sure of itself still gets some of its
+                      # way, and at 0.99 such films gave less than 99% right (simulation, 25 December 2026)
 
 
 # ---------------------------------------------------------------- the rules
@@ -1111,6 +1112,7 @@ def decode(points, final=None, variant=None, params=None):
     if final:                   # one model for the reading with the typed score and for the free one beside it
         P['p_order'] = P['p_order'] or 0.0; P['pause_skip'] = bool(P['pause_skip']); P['p_lost'] = P['p_lost'] or 0.0
     else:
+        for k in ('gate_point', 'gate_games_point'): P[k] = given.get(k, FILM_SURE)
         if P['finder'] is None and not ('pm' in given or 'pf' in given): P['finder'] = FINDERS
         if P['p_lost'] is None: P['p_lost'] = 0.0 if 'pm' in given else 0.002
         if P['super_tb'] is None: P['super_tb'] = True
@@ -1181,7 +1183,7 @@ def decode(points, final=None, variant=None, params=None):
     else:
         conf, mp, gp = (sum(wt * x[k] for (_, _, wt), x in zip(readings, parts)) for k in range(3))
     mp = min(float(mp), 1.0)
-    out = []; bar = P['gate_point'] if final else P['gate_point_film']
+    out = []
     for i, st in enumerate(steps_t):
         row = dict(i=i, false=st['kind'] == 'false',
                    missing_before=[dict(score=score_of(t), winner=TEAMS[w], rest_of_game=lost) for t, w, lost in st['missing']],
@@ -1189,7 +1191,7 @@ def decode(points, final=None, variant=None, params=None):
                    winner=None if st['winner'] is None else TEAMS[st['winner']],
                    p_right=float(conf[i, 0]), p_winner=float(conf[i, 1]), p_score=float(conf[i, 2]), p_false=float(conf[i, 3]),
                    p_games=float(conf[i, 4]), win_measured=bool(obs[i].get('win_measured')))
-        row['sure'] = bool(not row['false'] and row['p_right'] >= bar)
+        row['sure'] = bool(not row['false'] and row['p_right'] >= P['gate_point'])
         row['games_sure'] = bool(not row['false'] and row['p_games'] >= P['gate_games_point'])
         out.append(row)
     res['points'] = out
@@ -1202,7 +1204,7 @@ def decode(points, final=None, variant=None, params=None):
     res['expected_right'] = float(conf[:, 0].mean()) if shown else 0.0
     res['games_expected'] = float(conf[shown, 4].mean()) if shown else 0.0
     res['gate'] = {'pass': bool(res['expected_right'] >= P['gate_share'] and not conflict),
-                   'share_needed': P['gate_share'], 'point_p_needed': bar,
+                   'share_needed': P['gate_share'], 'point_p_needed': P['gate_point'],
                    'games_pass': bool(res['games_expected'] >= P['gate_games_share'] and not conflict),
                    'games_share_needed': P['gate_games_share'], 'games_point_p_needed': P['gate_games_point']}
     res['end_state'] = end_state(steps_t)
