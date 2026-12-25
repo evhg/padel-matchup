@@ -173,25 +173,44 @@ X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv
 FINAL = os.environ.get('FINAL') or None
 FINAL_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
               '-color_range', 'tv', '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709']      # the names of the colours also in the stream, as local_finish.py: ffmpeg 9 leaves two of them out
+LOOK = seg.get('look') or None        # the round title, the wipes and the count of pictures of this part (look_plan.py)
+def look_layers(folder, first, last, k=None):
+    """k: the size of the picture that they go on, when it is not the size of the drawing."""
+    if not LOOK: return [], [], last
+    import look_draw
+    return look_draw.overlays(LOOK, OW, OH, k or K, folder, first, last)
+def own_length(audio):
+    """The output words of the sound of a part with a look: it ends just before the picture, so that the file is as long as its pictures and the next part starts on its beat."""
+    if not (LOOK and LOOK.get('n')): return audio, ['-shortest']
+    cut = f"atrim=end={LOOK['n'] / FPS - 0.03:.4f}"; audio = list(audio)
+    if '-af' in audio: audio[audio.index('-af') + 1] += ',' + cut
+    else: audio += ['-af', cut]
+    return audio, []
 def final_args(first, folder):
     """-> (more inputs, the filter graph, the output arguments) of a FINAL part. first: the number of the first of these inputs."""
     import scorebox
-    ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', px(OW), px(OH), K, folder, first, 'p')
+    k = probe(seg['path_tall'] if TALL else seg['path'])[0] / OW if LOOK and seg['kind'] == 'file' else K      # an opening keeps the size that it was drawn at: 1080p made larger and small again is soft
+    ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', int(round(OW * k)), int(round(OH * k)), k, folder, first, 'p')
     # The colours in the old order: first the plain yuv of a drawn part, which carries no name of its colours, then the
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
-    g = ['[0:v]scale=flags=bicubic,format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, f'[{last}]scale={OW}:{OH}:flags=lanczos[out]']
+    more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = '' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos'
+    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if LOOK and seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53)
+    g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
     """ffmpeg that takes raw BGR frames (feed) and the given audio input, and writes the mp4. speed: how fast that sound is played."""
     cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{px(OW)}x{px(OH)}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-']
-    sound = ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2']; end = ['-shortest', '-movflags', '+faststart', out]
+    sound = ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2']; audio_args, stop = own_length(audio_args); end = [*stop, '-movflags', '+faststart', out]
     # what audio_args says after its input belongs to the output (-af), so more inputs stand before that
     k = audio_args.index('-i') + 2
     folder = None
+    if FINAL or LOOK: import tempfile
     if FINAL:
-        import tempfile
         folder = tempfile.TemporaryDirectory(prefix='corner-'); ins, graph, args = final_args(2, folder.name)
         cmd = [*cmd, *audio_args[:k], *ins, '-filter_complex', graph, *audio_args[k:], *args, '-map', '1:a:0', *sound, *end]
+    elif LOOK:       # a part at the full size, for a 4K master: the same title and wipes
+        folder = tempfile.TemporaryDirectory(prefix='look-'); ins, h, last = look_layers(folder.name, 2, '0:v')
+        cmd = [*cmd, *audio_args[:k], *ins, '-filter_complex', ';'.join([*h, f'[{last}]format=yuv420p[out]']), *audio_args[k:], '-map', '[out]', '-map', '1:a:0', *X264, *sound, *end]
     else: cmd = [*cmd, *audio_args, '-map', '0:v:0', '-map', '1:a:0', *X264, *sound, *end]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     p.pictures = folder       # the pictures of the corner live as long as the encoder
@@ -660,16 +679,22 @@ elif seg['kind'] == 'fast':
 elif seg['kind'] == 'file':
     # a part made elsewhere (the versus opening): taken as it is. versus.py makes it at the design size; at another
     # scale it is enlarged and encoded like every other segment, or the join of build.py would not hold.
-    import shutil; part = seg['path_tall'] if TALL else seg['path']; copied = not FINAL and probe(part)[:2] == (px(OW), px(OH))
+    import shutil, tempfile; part = seg['path_tall'] if TALL else seg['path']; copied = not FINAL and not LOOK and probe(part)[:2] == (px(OW), px(OH))
     if FINAL:
         print(f'source: the file {part}, at {OW}x{OH}')
-        ins, graph, args = final_args(1, None)
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, *ins, '-filter_complex', graph, *args, '-map', '0:a:0?', '-r', f'{FPS_N}/{FPS_D}', '-c:a', 'copy', '-movflags', '+faststart', out], check=True)
+        with tempfile.TemporaryDirectory(prefix='corner-') as folder:
+            ins, graph, args = final_args(1, folder); sound = [*own_length([])[0], '-c:a', 'aac', '-b:a', '256k'] if LOOK else ['-c:a', 'copy']
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, *ins, '-filter_complex', graph, *args, '-map', '0:a:0?', '-r', f'{FPS_N}/{FPS_D}', *sound, '-movflags', '+faststart', out], check=True)
+    elif LOOK:
+        print(f'source: the file {part}, enlarged {K} times')
+        with tempfile.TemporaryDirectory(prefix='look-') as folder:
+            ins, h, last = look_layers(folder, 1, 'p')
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, *ins, '-filter_complex', ';'.join([f'[0:v]scale={px(OW)}:{px(OH)}:flags=lanczos[p]', *h, f'[{last}]format=yuv420p[out]']), '-map', '[out]', '-map', '0:a:0?', '-r', f'{FPS_N}/{FPS_D}', *X264, *own_length([])[0], '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', out], check=True)
     elif copied: print('source: the file', part); shutil.copyfile(part, out)
     else:
         print(f'source: the file {part}, enlarged {K} times')
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, '-vf', f'scale={px(OW)}:{px(OH)}:flags=lanczos', '-r', f'{FPS_N}/{FPS_D}', *X264, '-c:a', 'copy', '-movflags', '+faststart', out], check=True)
-    place(count(part) if copied else int(probe(part)[3] * FPS))
+    place(count(part) if copied else LOOK['n'] if LOOK and LOOK.get('n') else int(probe(part)[3] * FPS))
 
 elif seg['kind'] == 'replay':
     t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
@@ -794,7 +819,7 @@ elif seg['kind'] == 'replay':
         slow = np.frombuffer(mi.stdout, np.uint8).reshape(-1, H, W, 3)
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, cfile], input=slow.tobytes())
     atempo = f'atempo={speed}' if speed >= 0.5 else f'atempo=0.5,atempo={speed / 0.5}'
-    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', f'{atempo},volume=0.45'], speed)
+    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', f'{atempo},volume={0 if LOOK else 0.45}'], speed)      # with a look no sound plays slowly: the music and one hit (look_mix.py)
     if not src.hires:
         if HDR: slow = hdr.sdr(np.ascontiguousarray(np.array(slow)), HDR)      # the cache holds the frames as read; the colours are made right here
         total = len(slow)
