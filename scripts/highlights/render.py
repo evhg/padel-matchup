@@ -490,11 +490,12 @@ elif seg['kind'] == 'clip':
         # the boxes and the ball are in the columns of the picture that is drawn: ask the first picture how many it has
         head = next(pics, None)
         pics = itertools.chain([] if head is None else [head], pics)
+        columns = W if head is None else head[1].shape[1] / K
         note = {'why': 'TALL_PLAN=ball'}
         played = tallfollow.plan_play(
             bx, frames_tr, fl, fl_raw, heard=wrist_hits, fps=FPS, view=TALL_VIEW, far=far, t0=t0, bt0=bt0, bfps=bfps,
             serve_frame=srv_f, dead_frame=dead_f, players=srv_players_xy, launch=ball_launch_xy,
-            serving_team=seg.get('serving_team'), team_of=team_of_map, width=W if head is None else head[1].shape[1] / K, note=note,
+            serving_team=seg.get('serving_team'), team_of=team_of_map, width=columns, note=note,
         ) if os.environ.get('TALL_PLAN') != 'ball' else None
         follow, follow_w = played if played is not None else (tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
@@ -526,6 +527,7 @@ elif seg['kind'] == 'clip':
                         't1': round(float(t1), 3),
                         'fps': round(float(FPS), 4),
                         'view': int(TALL_VIEW),
+                        'width': round(float(columns), 3),      # the columns of the wide picture that `vx` is in
                         'serve_frame': srv_f,
                         'planner': planner,
                         'planner_why': planner_why,
