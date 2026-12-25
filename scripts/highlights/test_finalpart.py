@@ -213,7 +213,8 @@ if 'broken' in GROUPS:
         left = lambda: sorted(x for x in os.listdir(w) if x.endswith('.mp4')) + sorted(x for x in os.listdir(T) if x.startswith('corner-'))
         count = lambda f: int(look(f, 'stream=nb_read_packets', '-count_packets'))
         ways = {'start': ': > "$O"; exit 1', 'middle': 'head -c 20000000 > /dev/null; printf half > "$O"; exit 1', 'end': 'cat > /dev/null; printf "no moov" > "$O"; echo "No space left on device" >&2; exit 1',
-                'short': '$R "${@:1:$#-1}" -frames:v 9 "$O"; exit 0', 'empty': 'cat > /dev/null; : > "$O"; exit 0'}
+                'short': '$R "${@:1:$#-1}" -frames:v 9 "$O"; exit 0', 'empty': 'cat > /dev/null; : > "$O"; exit 0',
+                'whole': '$R "$@"; exit 1'}      # every picture is in the file, and ffmpeg still says that something went wrong
         for name, body in ways.items():
             d = fake(name, body)
             for final in (True, False):
@@ -227,6 +228,8 @@ if 'broken' in GROUPS:
         J({**clip, 'meter': {'label': 'x', 'points': [[0.5]]}}, f'{w}/01-bad.json')      # a number with no value: the drawing of the first picture raises
         rc, said = draw(d, seg=f'{w}/01-bad.json', out=f'{w}/01-bad.mp4'); time.sleep(0.7)
         check(rc != 0 and 'Traceback' in said and left() == [] and not os.path.exists(f'{D}/gone'), ('the drawer stops: no part, no picture, and an encoder that did not miss its pictures', rc, left(), os.path.exists(f'{D}/gone'), said[-200:]))
+        ns = {}; exec(SOURCE[SOURCE.index('def drop(enc):'):SOURCE.index('def feed(')], ns); did = []; step = lambda x: lambda: did.append(x)
+        ns['drop'](types.SimpleNamespace(poll=lambda: None, kill=step('kill'), wait=step('wait'), pictures=types.SimpleNamespace(cleanup=step('pictures away')))); check(did == ['kill', 'wait', 'pictures away'], ('the order at the end', did))
         # the sound of the film ends before the clip: the part ends with it, and that is no fault; a film that is over is one
         J({**clip, 't0': 1.0, 't1': 2.0, 'dead': 1.3}, f'{w}/02-late.json'); rc, said = draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4'); check(rc == 0 and 16 <= count(f'{w}/02-late.mp4') <= 18, ('a clip at the end of the film', rc, said[-300:]))
         J({**clip, 't0': 2.5, 't1': 3.5, 'dead': 2.8}, f'{w}/02-late.json'); os.remove(f'{w}/02-late.mp4'); check(draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4')[0] != 0 and left() == [], 'a clip after the end of the film is no part')
