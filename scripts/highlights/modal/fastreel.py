@@ -12,7 +12,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
                 "players": [{"id": "<player id>", "name": "Ana", "team": 1, "sex": "m"}, ... four]}, ...],
                 (team: 1 and 2, 0 and 1, or "a" and "b"; `teams_from_zero` makes them 0 and 1, the engine's count)
    "music": "bounce"?,                                 the track when the player wrote no choices.json
-   "place": "<camera place>"?, "court": {court.json}?, "venue": ""?, "grade": "glass"?,     the court lines: court_of
+   "place": "<camera place>"?, "court": {court.json}?, "grade": "glass"?,     the court lines: court_of
+   "venue": "<its name>"?, "date": "2026-12-19T17:00"?,  the words of the opening: where, and when at the venue (no venue: the date alone)
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
    "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
    "plan": "points"?}                                  a whole film: the rallies come from the point finder (see "Plan")
@@ -56,7 +57,9 @@ Steps, and what Kicksmash hears after each (POST {KICKSMASH_URL}/api/reel/report
   follow   the players through each clip (track.py, one machine for each clip); beside it the ball of each clip (ball.py,
            balllink.py, one machine for each clip) and the openings
   replays  the plan (fast_points.py, reel_points.py) and every part drawn (render.py, one machine for each part)
-  opening  the openings are there (portrait.py once, then versus.py, one machine for each match and layout)
+  opening  the openings are there: portrait.py and portrait_search.py once (the best picture of each player in the whole
+           film, cut out), then one machine for each match and layout: fight_card.py when the players are known, else
+           fight_open.py; opening_shots.py puts three hard hits of the clips before it ("look": false: versus.py)
   music    the parts joined, the crowd (cheers.py), the level, the track (music.py)
   finish   1080p wide.mp4 and tall.mp4, share.mp4 (the public version: the tall layout without the end card, the match
            sound only; share.py), versus.jpg (1200x630), poster.jpg (720 wide, tall) and reel.json (its matches, and
@@ -709,23 +712,29 @@ def opening_is_new(M, m, on):
     return True
 
 
-def with_faces(mt, F):
-    """Has every player a portrait and a real name, by the rule of the card (fight_open.py)? "Player 1" under a face is not a name. An answer that cannot be given is no."""
+def four_names(mt):
+    """Has every player of this match a real name that can stand on a plate, by the rule of the card (fight_open.py)? "Player 1" under a face is not a name, and a name that who.py
+    was not sure of is empty. An answer that cannot be given is no."""
     try:
         import sys; sys.path.insert(0, '/root/hl'); import fight_open; names = mt.get('names') or {}
-        return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) for x in names.values()) and all(F.get(str(i)) for i in range(4))
+        return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) or not fight_open.can_draw(x) for x in names.values())
     except Exception as e: print(f'opening: the names cannot be judged, so the card: {type(e).__name__}: {str(e)[:200]}', flush=True); return False
 
 
-def open_with_look(W, m, tall, env, faces):
-    """The opening of a reel with the look, on the beat of its track: the faces (`faces()` draws them with versus.py) when every player has a real name and a portrait, else
-    the card with the names (fight_open.py). A name or a picture that makes one of them stop does not stop the job, the next one is made: faces, card, card without names, none.
-    -> (seconds, the log, which one: "faces", "card", "card without names", "none")"""
+def with_players(mt, F):
+    """Can the opening show the players: four names, and one or more portraits that are cut out (portrait_search.py)?"""
+    return any((F.get(str(i)) or [{}])[0].get('cut') for i in range(4)) and four_names(mt)
+
+
+def open_with_look(W, m, tall, env):
+    """The opening of a reel with the look, on the beat of its track: the players one by one (fight_card.py) when their names are known and there is a portrait; a player without
+    one has a racket there. Else the card with the names (fight_open.py). A name or a picture that makes one of them stop does not stop the job, the next one is made: players,
+    card, card without names, none. -> (seconds, the log, which one: "players", "card", "card without names", "none")"""
     M = f'{W}/match'; mt = json.load(open(f'{M}/match-{m}.json')); F = json.load(open(f'{M}/portraits.json')) if os.path.exists(f'{M}/portraits.json') else {}; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}"
     G = json.load(open(f'{M}/look-music.json')) if os.path.exists(f'{M}/look-music.json') else {}; kf = sorted(os.listdir(f'{M}/kf')) if os.path.isdir(f'{M}/kf') else []; pic = f'{M}/kf/{kf[len(kf) // 3]}' if kf else ''
     env = dict(env, BEAT=str(G.get('beat') or ''), START=film_start(M) or '', PICTURE=pic, VOICES='/tmp/voices', **({'TALL': '1'} if tall else {})); t0 = time.time()
     card = lambda **k: lambda: sh(['python', '/root/hl/fight_open.py', f'{M}/match-{m}.json', '/tmp/v.mp4'], env=dict(env, **k)); ways = [('card', card()), ('card without names', card(NAMES='0'))]
-    if with_faces(mt, F): ways.insert(0, ('faces', lambda: faces(env)))
+    if with_players(mt, F): ways.insert(0, ('players', lambda: sh(['python', '/root/hl/fight_card.py', f'{M}/match-{m}.json', f'{M}/portraits.json', '/tmp/v.mp4'], env=env)))
     for x in (out + '.mp4', out + '.json'):
         if os.path.exists(x): os.remove(x)
     for how, draw in ways:
@@ -735,7 +744,10 @@ def open_with_look(W, m, tall, env, faces):
             _, log = draw(); sh(['cp', '/tmp/v.mp4', out + '.mp4'])
             if os.path.exists('/tmp/v.json'): sh(['cp', '/tmp/v.json', out + '.json'])
             return round(time.time() - t0, 1), log, how
-        except Exception as e: print(f'opening: {how} failed, the job goes on with the next one:', f'{type(e).__name__}: {str(e)[-600:]}', flush=True)
+        except Exception as e:
+            print(f'opening: {how} failed, the job goes on with the next one:', f'{type(e).__name__}: {str(e)[-600:]}', flush=True)
+            for x in (out + '.mp4', out + '.json'):          # a copy that broke off is no opening
+                if os.path.exists(x): os.remove(x)
     return round(time.time() - t0, 1), '', 'none'
 
 
@@ -751,23 +763,48 @@ def openings_as_pairs(M, done):
     return {str(m): 'no opening: it could not be drawn' if 'none' in d.values() else d for m, d in got.items()}
 
 
-@app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=8192, timeout=1800)
+def portraits_of_film(W, env):
+    """The best picture of each player in the whole film, cut out (portrait_search.py), for the players that portrait.py proved in the clips. A film that the job does not have whole
+    gives the cuts of the clips alone. Without four sure names in the first match no opening can show a face, so nothing is searched. It never stops the job: without it the opening is the card. -> (seconds, the lines of its log)"""
+    M = f'{W}/match'; req = request_of(M)
+    if not four_names(json.load(open(f'{M}/match-1.json'))): return 0, ['portrait search: not needed, not every player of the first match has a sure name']
+    film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
+    try: t, log = sh(['python', '-u', '/root/hl/portrait_search.py', M, f'{M}/match-1.json', f'{M}/portraits.json', *([film, f'{M}/portraits-faces.json'] if film else [])], env=dict(env, SEARCH_THREADS=os.environ.get('POINT_READ_THREADS') or '8'))
+    except Exception as e: print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped']
+    return t, [l for l in log.splitlines() if l.startswith(('portrait', 'whole film', 'the film read'))]
+
+
+@app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=3600)
 def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
-    """The portrait of each player (portrait.py, once for all openings), then each opening on its own machine.
+    """The portrait of each player (portrait.py and portrait_search.py, once for all openings), then each opening on its own machine.
     work: the work folder; matches: the matches that get an opening, "1,2"; scale: times 1080p (1.5 with CLEAN_WIDTH=2880). Runs beside `follow`. Alone:
     modal run fastreel.py::openings --work /vol/<work folder> --matches 1,2."""
     W = work
     vol.reload(); env = home(W); M = f'{W}/match'
     idents = sorted(f'{M}/{x}' for x in os.listdir(M) if x.startswith('ident-m') and x.endswith('.json') and x[7:-5].isdigit())
-    t, log = sh(['python', '-u', '/root/hl/portrait.py', M, f'{W}/clean4k.mp4', f'{M}/portraits.json', *idents], env=dict(env, PORTRAIT_FALLBACK=f'{M}/faces-chosen.json'))
+    t, log = sh(['python', '-u', '/root/hl/portrait.py', M, f'{W}/clean4k.mp4', f'{M}/portraits.json', *idents], env=dict(env, PORTRAIT_FALLBACK=f'{M}/faces-chosen.json', PORTRAIT_FACES=f'{M}/portraits-faces.json')); said = [l for l in log.splitlines() if l.startswith('portrait')]
+    if look_on(request_of(M)): t2, more = portraits_of_film(W, env); t += t2; said += more
     vol.commit()
     done = list(opening.map([(W, int(m), tall, scale, grade) for m in matches.split(',') if m for tall in (False, True)])); vol.reload(); which = openings_as_pairs(M, done); vol.commit()
-    return {'portraits': t, 'log': [l for l in log.splitlines() if l.startswith('portrait')], 'openings': done, 'which': which}
+    return {'portraits': t, 'log': said, 'openings': done, 'which': which}
+
+
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800)
+def opening_hits(work: str):
+    """Three hard hits of the clips before the opening of the reel, when the job is sure of three (opening_shots.py). It needs the tracks and the points, so it runs after `follow`.
+    It never stops the job: the opening then starts with its title. Only the opening with the players gets them: the card stays as it is. -> what it did"""
+    W = work; vol.reload(); env = home(W); files = [f'{W}/match/versus-m1-{k}.mp4' for k in ('wide', 'tall')]
+    if not all(os.path.exists(f) and os.path.exists(f[:-4] + '.json') for f in files): return 'no opening with a list of its beats'
+    try:
+        if not all(json.load(open(f[:-4] + '.json')).get('kind') == 'players' for f in files): return 'no opening with the players: no shots'
+        _, log = sh(['python', '/root/hl/opening_shots.py', W, *files], env=env)
+    except Exception as e: print('opening: the shots failed, it starts with its title:', str(e)[-600:], flush=True); return f'no shots: {type(e).__name__}: {str(e)[-200:]}'
+    vol.commit(); return [l[6:] for l in log.splitlines() if l.startswith('SHOTS ')]
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=1800, max_containers=8)
 def opening(job):
-    """One opening for one match and one layout, with the voice: with the look on the way of open_with_look, else versus.py alone, in 4K, from the portraits of portrait.py."""
+    """One opening for one match and one layout, with the voice: with the look on the way of open_with_look, else versus.py, in 4K, from the portraits of portrait.py."""
     W, m, tall, scale, grade = job
     vol.reload(); env = home(W); M = f'{W}/match'; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}.mp4"
 
@@ -781,7 +818,7 @@ def opening(job):
                     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-ss', f"{T[int(o['f'][:6]) - 1]:.3f}", '-i', f'{W}/clean4k.mp4', '-frames:v', '1', '-q:v', '2', p])
         env = dict(env, CUTOUT='birefnet-general-lite', KF4K=kf4k, SCALE=str(scale), **({'GRADE': grade} if grade else {}), **({'TALL': '1'} if tall else {}))
         return sh(['python', '/root/hl/versus.py', f'{M}/match-{m}.json', f'{M}/portraits.json', f'{M}/kf', '/tmp/v.mp4'], env=env)
-    if look_on(request_of(M)): t, log, how = open_with_look(W, m, tall, env, faces)
+    if look_on(request_of(M)): t, log, how = open_with_look(W, m, tall, env)
     else:
         t, log = faces(env); how = 'faces'; sh(['cp', '/tmp/v.mp4', out])
         if os.path.exists(out[:-4] + '.json'): os.remove(out[:-4] + '.json')          # the list of an opening with the look
@@ -1308,7 +1345,7 @@ def nobody_known(req, M):
         # the players of this match only, from 0 (versus.py and reel_points.py read 0 to 3): nobody is known, so no number has to be the same in two matches
         own = sorted((ids.index(str(p.get('id') or p['name'])), int(p['team'])) for p in m['players'])
         pair = [' & '.join(names[k] for k in (ids.index(str(p.get('id') or p['name'])) for p in m['players'] if int(p['team']) == side)) for side in (0, 1)]
-        mt = {'venue': req.get('venue') or '', 'date': '', 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
+        mt = {'venue': req.get('venue') or '', 'date': '', **({'played': req['date']} if req.get('date') else {}), 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
               'pair_a': pair[0], 'pair_b': pair[1], 'title_a': m.get('title_a') or pair[0], 'title_b': m.get('title_b') or pair[1]}
         # as who.match_file(mt, [], []): no name and no team for anybody, and the roster as the match has it. Written here, because who.py needs numpy and cv2 and this step needs neither
         write_new(dict(mt, names={j: '' for j in mt['names']}, team={}, roster={'names': mt['names'], 'team': mt['team']}), f'{M}/match-{n}.json')
@@ -1523,6 +1560,7 @@ def run_make(req):
         vol.reload()
     else:
         clock['portraits'] = 0; print('openings cached: skipping portrait/opening render', flush=True)
+    if look_on(req): clock['opening_hits'] = opening_hits.remote(W); vol.reload(); print('opening', clock['opening_hits'], flush=True)
     clock['opening_wait'] = round(time.time() - a)
     clock['look'] = look_of(W); print('look', clock['look'], flush=True)
     segs = parts_of(W, scale, env)

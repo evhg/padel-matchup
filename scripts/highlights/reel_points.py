@@ -258,7 +258,9 @@ if LOOK:
     import look_place, look_plan, share
     plan = [(os.path.basename(p)[3:-5], json.loads(TEXT[p])) for p in segs]
     for _, d in plan:
-        if d['kind'] == 'file': d['n'] = share.frames(d['path_tall'] if TALL else d['path'])
+        if d['kind'] == 'file':
+            f = d['path_tall'] if TALL else d['path']; d['n'] = share.frames(f); own = os.path.splitext(f)[0] + '.json'
+            if os.path.exists(own) and json.load(open(own)).get('kind') == 'players': d['own_end'] = True      # fight_card.py ends in its own zoom and flash
     laid = look_plan.lay(plan, LOOK); courtf = f'{os.path.dirname(LOOKF)}/court.json'
     look_place.titles(plan, json.load(open(courtf)) if os.path.exists(courtf) else None, TALL, os.path.exists(f'{os.path.dirname(LOOKF)}/score-sets.json')); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
     for row, (_, d) in zip(laid['parts'], plan):

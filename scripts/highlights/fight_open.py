@@ -72,10 +72,18 @@ def when(start):
     return a, b, f"{d.day} {'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split()[d.month - 1]}  {d:%H:%M}"
 
 
+def day_of(m, start):
+    """-> (the start that the card shows, has it a clock?). The day of the match ("played", of the request) goes before the day of the film: a phone can lose the date of its film, or give the day of a
+    copy. The same day: the clock of the film. Without "played" it is the start of the film as it is. Pure."""
+    played, start = str(m.get('played') or '').strip(), str(start or '').strip()
+    if when(played) and not (when(start) and start[:10] == played[:10]): start = played
+    return start, bool(re.match(r'\d{4}-\d\d-\d\d[T ]\d', start))
+
+
 def words_of(m, start, names=True):
     """Every word of the card, and what the announcer says: {"day", "place", "hour", "a", "b", "named", "say": [(beat, line)], "else": {line: what to say when the
     voice cannot say it}, "left_out": what no font can draw}. A side whose names cannot be drawn is "THE OTHER PAIR". names=False: a card without names and place."""
-    w = when(start); P = pairs_of(m) if names else None; venue = str(m.get('venue') or '').strip() if names else ''; lost = []
+    start, clock = day_of(m, start); w = when(start); P = pairs_of(m) if names else None; venue = str(m.get('venue') or '').strip() if names else ''; lost = []
 
     def keep(s, f):
         c = f(s); lost.append(s) if c != ' '.join(s.split()) else None; return c
@@ -88,7 +96,8 @@ def words_of(m, start, names=True):
         t = (a, b)[i]; two = AND.split(t); said = [x for x in two if speak(x)]
         if len(said) == len(two): return ' and '.join(two)
         return f"{' and '.join(said)}, and partner" if said else ('The first pair', 'The second pair')[i]
-    say = [(0.05, ' '.join(day).capitalize() + '!')]; other = {}
+    hour = w[2] if w else ''; say = [(0.05, ' '.join(day).capitalize() + '!')]; other = {}
+    if w and not clock: say = [(0.05, f'{day[0].capitalize()} padel!')]; day = [day[0], 'PADEL']; hour = hour.split('  ')[0]          # a day without a clock is no night and no morning
     if venue: line = f'At {venue}!' if speak(venue) else 'At the court!'; say.append((T['place'] + 0.1, line)); other[line] = 'At the court!'
     if named:
         for i, at in ((0, T['a'] + 0.1), (1, T['vs'] + 0.05)):
@@ -96,7 +105,7 @@ def words_of(m, start, names=True):
     else: say.append((T['vs'] - 0.8, 'One court, two teams!'))
     say.append((T['go'] + 0.02, 'Game on!'))
     # whole phrases: two speech models heard "Versus!" and "Two teams!" alone, and a pair without "together", wrong; in these phrases they heard every word
-    return {'day': day, 'place': venue.upper(), 'hour': w[2] if w else '', 'a': a.upper(), 'b': b.upper(), 'named': named, 'say': say, 'else': other, 'left_out': lost}
+    return {'day': day, 'place': venue.upper(), 'hour': hour, 'a': a.upper(), 'b': b.upper(), 'named': named, 'say': say, 'else': other, 'left_out': lost}
 
 
 def two_lines(s):
@@ -385,21 +394,33 @@ def beats(beat):
     return b
 
 
-def main():
-    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'), os.environ.get('NAMES') != '0')
+def write_video(frame, n, W, H, x, out):
+    """The pictures frame(second) and the samples x, as one file."""
     import soundfile as sf
-    pic = cv2.imread(os.environ['PICTURE']) if os.environ.get('PICTURE') and os.path.exists(os.environ['PICTURE']) else None; c = Card(w, W, H, beat, pic); n = round(16 * beat * FPS); dur = n / FPS
-    x, lines, g = sound(w, beat, dur - 0.03, f'{FN.HL}/models', os.environ.get('VOICES')); sf.write(out + '.wav', x, SR, subtype='FLOAT')      # the sound ends a little before the picture, so the file is as long as its pictures
+    from concurrent.futures import ThreadPoolExecutor
+    sf.write(out + '.wav', x, SR, subtype='FLOAT')
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', '30000/1001', '-i', '-', '-i', out + '.wav', '-map', '0:v', '-map', '1:a', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
                           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-movflags', '+faststart', out], stdin=subprocess.PIPE)
-    from concurrent.futures import ThreadPoolExecutor
     cv2.setNumThreads(1); jobs = int(os.environ.get('OPEN_JOBS') or min(6, os.cpu_count() or 1))      # a few pictures at once, written in their order
     with ThreadPoolExecutor(jobs) as ex:
         for i in range(0, n, 2 * jobs):
-            for fr in ex.map(lambda j: c.frame(j / FPS), range(i, min(n, i + 2 * jobs))): p.stdin.write(fr.tobytes())
+            for fr in ex.map(lambda j: frame(j / FPS), range(i, min(n, i + 2 * jobs))): p.stdin.write(fr.tobytes())
     p.stdin.close()
-    if p.wait(): sys.exit('fight_open.py: ffmpeg failed')
-    os.remove(out + '.wav'); json.dump({'n': n, 'beat': beat, 'track_beat': float(os.environ.get('BEAT') or 0), 'named': w['named'], 'left_out': w['left_out'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round((T['go'] - 0.45) * beat, 3)}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False); print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names', *(['| no font for', len(w['left_out']), 'of the texts, or for a part of them'] if w['left_out'] else []))
+    if p.wait(): sys.exit('the opening: ffmpeg failed')
+    os.remove(out + '.wav')
+
+
+def write_list(out, n, beat, w, lines, poster, **more):
+    """<out>.json: what is in the opening, for look_mix.py, opening_shots.py and look_checks.py. more: "kind" ("card", "players"), "hits" (each slam and its beat of the card)."""
+    json.dump({'n': n, 'beat': beat, 'track_beat': float(os.environ.get('BEAT') or 0), 'named': w['named'], 'left_out': w['left_out'], 'words': {k: w[k] for k in ('day', 'place', 'hour', 'a', 'b')}, 'lines': lines, 'poster': round(poster, 3), **more}, open(os.path.splitext(out)[0] + '.json', 'w'), indent=1, ensure_ascii=False)
+
+
+def main():
+    match, out = sys.argv[1:3]; tall = os.environ.get('TALL') == '1'; W, H = (1080, 1920) if tall else (1920, 1080); beat = beats(float(os.environ.get('BEAT') or 0.48)); m = json.load(open(match)); w = words_of(m, os.environ.get('START'), os.environ.get('NAMES') != '0')
+    pic = cv2.imread(os.environ['PICTURE']) if os.environ.get('PICTURE') and os.path.exists(os.environ['PICTURE']) else None; c = Card(w, W, H, beat, pic); n = round(16 * beat * FPS)
+    x, lines, g = sound(w, beat, n / FPS - 0.03, f'{FN.HL}/models', os.environ.get('VOICES'))      # the sound ends a little before the picture, so the file is as long as its pictures
+    write_video(c.frame, n, W, H, x, out); write_list(out, n, beat, w, lines, (T['go'] - 0.45) * beat, kind='card', hits=[{'beat': T[k], 'what': k} for k in ('day1', 'day2', 'a', 'vs', 'b', 'both', 'go')])
+    print('wrote', out, n, 'pictures', 'names' if w['named'] else 'no names', *(['| no font for', len(w['left_out']), 'of the texts, or for a part of them'] if w['left_out'] else []))
 
 
 if __name__ == '__main__': main()

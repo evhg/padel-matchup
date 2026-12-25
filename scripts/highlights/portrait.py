@@ -10,6 +10,8 @@ Out: <out.json>: {"<player>": [{"f", "t", "face", "sharp", "eyes", "hi": {"file"
      cuts the portrait from that frame. PORTRAIT_SHEET=<file.jpg>: a sheet of the best faces of each player, with
      their scores and their three weakest tests, to look at. PORTRAIT_FALLBACK=<faces-chosen.json of who.py>: the
      choice for a player who has no face here. PORTRAIT_DEBUG=<file.json>: the scores of both passes.
+     PORTRAIT_FACES=<file.json>: the proven faces of each player whose name is sure (128 numbers for each moment), for
+     portrait_search.py, which looks for the same players in the whole film.
 
 The old rule (faces.py, then versus.py) took the largest sharp face that looks to the camera. A large face is a
 player near the camera, and a player near the camera is often in a stroke: the opening of 24 November 2026 showed a
@@ -165,6 +167,11 @@ def ball_in_cut(img, f):
     return float(max([st[i, cv2.CC_STAT_AREA] for i in range(1, n)] or [0]) / max(1.0, w * h))
 
 
+def ball_factor(share):
+    """1 without a ball in the cut, 0.2 with one. share: of ball_in_cut."""
+    return 1.0 - 0.8 * min(1.0, max(0.0, (share - 0.14) / 0.08))
+
+
 def look_factors(m, top):
     """The factors of looks(): each 0..1, 1 is good. top: the player's highest sharpness and eye darkness of all
     moments (a face's own light and skin set both numbers, so a player is measured against the player)."""
@@ -176,7 +183,7 @@ def look_factors(m, top):
             'smile': 0.85 + 0.15 * min(1.0, max(0.0, (m['smile'] - 0.78) / 0.15)),
             'light': bell(m['light'] - 135, 45, 40) * (1 - min(0.8, 3 * m['burnt'])) * bell(m['half'], 0.2, 0.25),
             'size': size_f, 'skin': min(1.0, m['skin'] / 0.45) ** 1.5,
-            'ball': 1.0 - 0.8 * min(1.0, max(0.0, (m.get('ball', 0.0) - 0.14) / 0.08)),
+            'ball': ball_factor(m.get('ball', 0.0)),
             'mesh': float(m.get('mesh_factor', 1.0)), 'reflection': float(m.get('reflection_factor', 1.0))}
 
 
@@ -318,6 +325,9 @@ def main():
     for k in _pc.two_of_one(proved, sure_names(M, players)):
         if best[k]: print(f'portrait {k}: no face, another player has the face of the same person', flush=True)
         best[k] = []; refused.add(k)
+    if os.environ.get('PORTRAIT_FACES'):
+        sure = sure_names(M, players)
+        with open(os.environ['PORTRAIT_FACES'], 'w') as fh: json.dump({str(k): proved[k] for k in players if k in sure and best[k]}, fh, default=float)
     os.makedirs(os.path.dirname(os.path.abspath(outf)) or '.', exist_ok=True)
     pdir = os.path.join(os.path.dirname(os.path.abspath(outf)), 'portraits'); os.makedirs(pdir, exist_ok=True)
     chosen = {}
