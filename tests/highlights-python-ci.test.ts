@@ -73,6 +73,16 @@ describe("Python highlight pipeline CI guards", () => {
     expect(line).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks$/);
   });
 
+  it("passes the checks of the opening with the players (scripts/highlights/test_opening.py)", { timeout: 120_000 }, () => {
+    // As above. Where a Python is named or found and ffmpeg is there, all of them must run.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_opening.py"], { encoding: "utf8" });
+    const line = out.trim().split("\n").pop() ?? "";
+    writeSync(1, `test_opening.py: ${line}\n`);
+    expect(line).toMatch(/^ok \d+ checks/);
+    if (py !== "python3") expect(line).not.toMatch(/^ok 0 /);
+  });
+
   it("passes the v8f exposure, ending, and winning-replay checks (scripts/highlights/test_exposure.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_exposure.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });

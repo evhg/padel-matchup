@@ -63,6 +63,20 @@ describe("the start of a fast reel", () => {
     expect(await readReelReport(start?.report, KEYS.pub, NOW)).toEqual([second.code, first.code]);
   });
 
+  it("says where and when for the opening: the venue's own name and the start on its clock, and no venue when the match has none", async () => {
+    const [ana, bo, cy, di] = await four("where");
+    // 23:30 in Bangkok on the 23rd; in UTC it is still the afternoon.
+    const at = { startsAt: new Date("2026-11-23T16:30:00Z"), tz: "Asia/Bangkok", durationMinutes: 60, sets: [{ sideA: 6, sideB: 3 }], now: NOW };
+    const named = await recordPlayedMatch(db, { ...at, venueName: "Court House, Hall 2", teamA: [ana.id, bo.id], teamB: [cy.id, di.id] });
+    const start = await fastReelStart(db, named.code, KEYS, NOW);
+    expect(start).toMatchObject({ venue: "Court House, Hall 2", date: "2026-11-23T23:30" });
+    expect(start?.place).not.toBe(start?.venue);
+    const [e, f, g, h] = await four("nowhere");
+    const bare = await fastReelStart(db, (await recordPlayedMatch(db, { ...at, startsAt: new Date("2026-11-22T17:30:00Z"), teamA: [e.id, f.id], teamB: [g.id, h.id] })).code, KEYS, NOW);
+    expect(bare?.date).toBe("2026-11-23T00:30");
+    expect(bare && "venue" in bare).toBe(false);
+  });
+
   it("makes no start for a match without two pairs of two", () => {
     expect(fastReelMatch("AB12", [{ eventId: "e", playerId: "p", team: "a", name: "Ana" }], [])).toBeNull();
   });

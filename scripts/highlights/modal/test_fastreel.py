@@ -690,7 +690,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
         def cut(P, W_, M_, R, req=None, exact=None): say('clips'); open(f'{W}/clean4k.mp4', 'w').close(); J({'stretches': clips, 'scale': 2}, 'stretches.json'); json.dump({'clips': clips}, open(f'{W}/film.json', 'w')); return {'plan': 'x'}
         info = {'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0, 'trc': ''}; clipmod = types.SimpleNamespace(clip_scale=lambda i: 2, probe=lambda p: (say('probe', p), info)[1])
         new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
-               'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, [], 'card']), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
+               'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, [], 'card']), 'opening_hits': step('opening_hits', lambda *a: ['no shots']), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
                'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
                'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
                'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
@@ -712,7 +712,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
 names_of = lambda run: [x[0] if x[0] != 'run' else os.path.basename(x[1][1]) if x[1][0] == 'python' else x[1][0] for x in run if x[0] != 'post']
 plan_steps = ['fast_points.py', 'read_serve', 'read_serve']; parts_steps = ['reel_points.py', 'reel_points.py'] + ['render_part'] * 4 + ['finish_layout'] * 2 + ['cp', 'cp', 'ffmpeg', 'ffmpeg']
 N_, answer, reel, files = full_run()
-ok(names_of(N_) == ['court_exact starts', 'clips', 'court', 'court_exact is waited for', 'players', 'cp', 'openings starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'openings is waited for', *parts_steps],
+ok(names_of(N_) == ['court_exact starts', 'clips', 'court', 'court_exact is waited for', 'players', 'cp', 'openings starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'openings is waited for', 'opening_hits', *parts_steps],
    f'the normal job: its steps and their order: {names_of(N_)}')
 ok('names' not in reel and 'names' not in answer, f'the normal job says nothing new: {reel}')
 run_of = lambda run, name: [x for x in run if x[0] == name or x[0] == 'run' and name in str(x[1])]
@@ -735,9 +735,9 @@ for reel_ in ({}, {'reel': 'fast'}):
 
 # "reel": "fast"
 COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
-LATE_ = ['court', 'court_exact is waited for']; ok(names_of(Q) == ['court_exact starts', 'clips', *LATE_, 'opening starts', 'opening starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', *parts_steps],
+LATE_ = ['court', 'court_exact is waited for']; ok(names_of(Q) == ['court_exact starts', 'clips', *LATE_, 'opening starts', 'opening starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', 'opening_hits', *parts_steps],
    f'a fast reel: no step for the people; the openings beside the tracks, when the stills of the clips are there: {names_of(Q)}')
-COMMITS.clear(); Q0 = full_run(reel='fast', look=False)[0]; ok(names_of(Q0)[:7] == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', *LATE_] and names_of(Q0).count('opening starts') == 2 and sorted(names_of(Q0)) == sorted(names_of(Q) + ['probe']), f'the plain openings need the match file only, so they start beside the court: {names_of(Q0)}')
+COMMITS.clear(); Q0 = full_run(reel='fast', look=False)[0]; ok(names_of(Q0)[:7] == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', *LATE_] and names_of(Q0).count('opening starts') == 2 and sorted(names_of(Q0) + ['opening_hits']) == sorted(names_of(Q) + ['probe']), f'the plain openings need the match file only, so they start beside the court: {names_of(Q0)}')
 ok(any('match-1.json' in f and 'opening starts' not in n for n, f in COMMITS), f'and the match file is on the volume before: {COMMITS}')
 said = [x[1] for x in run_of(Q, 'post') if 'token' in x[1]]; ok(reel['names'] == {'shown': False, 'why': 'fast_reel'} == answer['names'] == said[0].get('names') and 'far_names_unsure' not in reel['missing'] + said[0]['missing'], f'it says that the names are left out, and why, also to the app; no name was unsure: {reel} {said}')
 ok(all('names' not in x[1] for x in run_of(N_, 'post')) and 'far_names_unsure' in [x[1] for x in run_of(N_, 'post') if 'token' in x[1]][0]['missing'], 'the normal job posts what it did')
@@ -777,6 +777,7 @@ with tempfile.TemporaryDirectory() as td:
     ok([x for x in names if os.path.getmtime(f'{td}/{x}') != 1] == [] and sorted(os.listdir(td)) == names, 'the same files are not written again: the tracks of an earlier start stay good')
     json.dump({'clips': []}, open(f'{td}/clips.json', 'w')); ok(not fastreel.who_cache_valid(td, r) and 'ident-m1.json' in names, 'a normal run in this folder asks who.py')
     I = json.load(open(f'{td}/ident-m1.json')); import pickle; K = pickle.load(open(f'{td}/ident-m1-model.pkl', 'rb')); ok(I['sure'] == [True] and I['near_pair'] == [0] and I['sightings'] == [] and I['far_clips'] == [] and K['models'] == {} and I['pairs'] == [list(p) for p in K['pairs']], f'track.py: no model, so no name: {I}')
+    ok('played' not in json.load(open(f'{td}/match-1.json')) and json.load(open(f'{td}/match-1.json'))['venue'] == '', 'no date and no venue in the request: none in the match'); os.makedirs(f'{td}/2'); fastreel.nobody_known(dict(r, venue='Court House', date='2030-01-05T19:00'), f'{td}/2'); q = json.load(open(f'{td}/2/match-1.json')); ok((q['venue'], q['played'], q['date']) == ('Court House', '2030-01-05T19:00', ''), f'the place and the time of the match go to the opening: {q}')
     r['matches'][0]['title_a'] = 'New'; fastreel.nobody_known(r, td); ok(os.path.getmtime(f'{td}/match-1.json') != 1 and os.path.getmtime(f'{td}/ident-m1.json') == 1, 'a new title: only the match file is new')
     # the match file of nobody known: no name, no team, the roster whole; the step imports no who.py, so it runs where numpy and cv2 are not (the test of CI is such a place)
     D = json.load(open(f'{td}/match-1.json')); ok(set(D['names'].values()) == {''} and len(D['names']) == 4 and D['team'] == {} and sorted(D['roster']['names'].values()) == sorted(p['name'] for p in r['matches'][0]['players']) and len(D['roster']['team']) == 4, f'nobody is named and the roster is whole: {D}')
@@ -935,33 +936,43 @@ ok((_far[True][1]['how'], _far[False][1]['how'], _far['nonsense'][1]['how']) == 
 # the opening: each way that fails gives the next one, and the job goes on. The rule for a real name is the one of fight_open.py, taken from its file: this test has no numpy
 def _words():
     import ast, re; f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'fight_open.py'); m = types.ModuleType('fight_open'); m.re = re; want = {'COLOURS', 'AND', 'stand_in', 'pairs_of'}
-    rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); return m
+    rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); m.can_draw = lambda s: ''.join(c for c in s if ord(c) < 0x2000).strip(); return m
 
 
 _REAL, _STAND = ('Nora', 'Emil', 'Tom', 'Ada'), ('Player 1', 'Player 2', 'Player 3', 'Player 4')
-def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None):
+def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None, cut=4):
     def sh(cmd, env, T):
-        way = 'faces' if 'versus.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
+        way = 'faces' if 'versus.py' in cmd[1] else 'players' if 'fight_card.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
         if way in broken: raise RuntimeError(f'{way}: no font here can draw it')
         open(f'{T}/tmp/v.mp4', 'w').write(way); _J({'track_beat': float(env.get('BEAT') or 0)}, f'{T}/tmp/v.json') if env.get('BEAT') else None; return 1.0, 'wrote'
     def f(M, W, said):
-        _J({'names': {str(i): names[i] for i in range(4)} if full else {}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, **({'title_a': title, 'title_b': title} if title else {})}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x'}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
+        _J({'names': {str(i): names[i] for i in range(4)} if full else {}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, **({'title_a': title, 'title_b': title} if title else {})}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x', **({'cut': {'file': 'c.png'}} if i < cut else {})}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
         if grid: _J({'beat': 0.5, 'file': 'a.mp3'}, f'{M}/look-music.json')
         v = f"{M}/versus-m1-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
+        if 'copy' in broken:          # the disk is full: a copy leaves the half of a file
+            was = fastreel.sh
+            def half(cmd, **k):
+                if cmd[0] == 'cp': open(cmd[2], 'w').write('half'); raise RuntimeError('no space left')
+                return was(cmd, **k)
+            fastreel.sh = half
         r = fastreel.opening((W, 1, tall, 1.5, 'glass')); return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
     return look_job(f, sh, fight_open=words or _words())
 
 
-for _full, _first in ((False, 'card'), (True, 'faces')):
-    ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open(('faces', 'card'), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
+for _full, _first in ((False, 'card'), (True, 'players')):
+    ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open(('players', 'card'), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
     r = _open((_first, 'card', 'card without names'), _full); ok(r[:3] == ('none', None, None) and len(r[3]) == 2 + _full, f'that fails too: no opening, no old file in its place, and no error: {r}')
-r = _open(('faces',), True); ok(r[:3] == ('card', 'card', {'track_beat': 0.5}) and [c[0] for c in r[3]] == ['versus.py', 'fight_open.py'] and r[3][1][2].get('NAMES') != '0', f'the portraits fail: the card with the names, and the result says so: {r}')
+r = _open(('players',), True); ok(r[:3] == ('card', 'card', {'track_beat': 0.5}) and [c[0] for c in r[3]] == ['fight_card.py', 'fight_open.py'] and r[3][1][2].get('NAMES') != '0', f'the portraits fail: the card with the names, and the result says so: {r}')
 # four portraits, and no real name for each player: the card, which has the words for that
 for _names, _title in ((_STAND, None), (_STAND, 'The girls'), (('Nora', 'Emil', 'Tom', 'Player'), None), (('Nora', 'Emil', 'Tom', 'Player'), 'The girls'), (('Nora', '?', 'Tom', 'Ada'), None), (('Nora', '', 'Tom', 'Ada'), None)):
     r = _open(full=True, names=_names, title=_title); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'], f'a word in the place of a name: no portraits: {_names} {_title} {r}')
-ok(_open(full=True, title='The girls')[0] == 'faces' and _open(full=True, title='Team A')[0] == 'faces', 'real names, with a title or a word in its place: the portraits')
+ok(_open(full=True, title='The girls')[0] == 'players' and _open(full=True, title='Team A')[0] == 'players', 'real names, with a title or a word in its place: the portraits')
+ok([_open(full=True, cut=k)[0] for k in (4, 3, 1, 0)] == ['players'] * 3 + ['card'], 'a player without a portrait gets a racket on the same card; with no portrait at all it is the card with the names')
+ok(_open(full=True, names=('Nora \U0001F3BE', 'Emil', 'Tom', 'Ada'))[0] == 'players' and _open(full=True, names=('\U0001F3BE', 'Emil', 'Tom', 'Ada'))[0] == 'card', 'an emoji beside a name takes nothing away; a name of an emoji alone is none')
+r = _open(('copy',), True); ok(r[:3] == ('none', None, None), f'planted: every copy breaks off: no opening, and no half of one in its place: {r}')
 ok(_open(full=True, words=types.ModuleType('fight_open'))[0] == 'card', 'the names cannot be judged: the card, and the job goes on')
-_c = _open(full=True)[3][0]; ok(_c[0] == 'versus.py' and _c[2]['BEAT'] == '0.5' and _c[2]['VOICES'] and _c[2]['SCALE'] == '1.5' and _c[2]['GRADE'] == 'glass', f'the opening with the faces is on the beat of the track: {_c}')
+_c = _open(full=True)[3]; ok(len(_c) == 1 and _c[0][0] == 'fight_card.py' and _c[0][1][3].endswith('portraits.json') and _c[0][2]['BEAT'] == '0.5' and _c[0][2]['VOICES'] and 'TALL' not in _c[0][2], f'the opening with the players is on the beat of the track, and versus.py is not in it: {_c}')
+ok(_open(full=True, tall=True)[3][0][2]['TALL'] == '1', 'the tall one is told so')
 _c = _open(full=True, tall=True, on=False, grid=False); ok(_c[0] == 'faces' and _c[2] is None and 'BEAT' not in _c[3][0][2] and _c[3][0][2]['TALL'] == '1' and len(_c[3]) == 1, f'the look is off: versus.py alone, with its own sound, and no list of an earlier opening: {_c}')
 ok(_open(full=False, on=False, grid=False)[3][0][0] == 'versus.py', 'and so for a match without faces')
 try: _open(('faces',), True, on=False, grid=False); _stop = False
@@ -971,8 +982,8 @@ ok(_stop, 'the old path stops as it did')
 
 def _pairs(M, W, said):
     fs = [f'{M}/versus-m{m}-{k}.{x}' for m in (1, 2) for k in ('wide', 'tall') for x in ('mp4', 'json')]; [open(f, 'w').close() for f in fs]
-    r = fastreel.openings_as_pairs(M, [(1, False, 1.0, [], 'card'), (1, True, 1.0, [], 'none'), (2, False, 1.0, [], 'faces'), (2, True, 1.0, [], 'faces')])
-    ok(r == {'1': 'no opening: it could not be drawn', '2': {'wide': 'faces', 'tall': 'faces'}} and [os.path.exists(f) for f in fs] == [False] * 4 + [True] * 4, f'one layout without its opening: none for both, and the result says it: {r}')
+    r = fastreel.openings_as_pairs(M, [(1, False, 1.0, [], 'card'), (1, True, 1.0, [], 'none'), (2, False, 1.0, [], 'players'), (2, True, 1.0, [], 'players')])
+    ok(r == {'1': 'no opening: it could not be drawn', '2': {'wide': 'players', 'tall': 'players'}} and [os.path.exists(f) for f in fs] == [False] * 4 + [True] * 4, f'one layout without its opening: none for both, and the result says it: {r}')
     said.clear(); fastreel.poster(M, W, 'wide', 'x', 'out.jpg'); ok('T/work/wide.mp4' in said[0][1], f'no opening: the poster comes from the reel: {said}'); said.clear(); open(f'{M}/versus-m1-tall.mp4', 'w').close(); fastreel.poster(M, W, 'tall', 'x', 'out.jpg'); ok('T/work/match/versus-m1-tall.mp4' in said[0][1], 'with an opening it comes from there')
 
 
@@ -997,6 +1008,39 @@ def _new(M, W, said):
 
 
 look_job(_new)
+
+
+# the search for the portraits in the whole film, and the three hits before the opening: neither stops the job
+def _film(whole=True, there=True, broken=False, on=True, names=_REAL):
+    def sh(cmd, env, T):
+        if broken and 'portrait_search.py' in cmd[2]: raise RuntimeError('no memory')
+        return 2.0, 'wrote\nportrait 0: the clips\nwhole film: 9 pictures\nother'
+    def f(M, W, said):
+        _J({'video': 'f.mov', 'whole': whole, **({} if on else {'look': False})}, f'{M}/request.json'); _J({'names': {str(i): x for i, x in enumerate(names)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}, f'{M}/match-1.json')
+        fastreel.paths = lambda r, T=os.path.dirname(os.path.dirname(M)): {'video': f'{T}/f.mov'}
+        if there: open(f'{os.path.dirname(os.path.dirname(M))}/f.mov', 'w').close()
+        fastreel.opening = types.SimpleNamespace(map=lambda jobs: [(j[1], j[2], 1.0, [], 'none') for j in jobs]); r = fastreel.openings(W, '1'); return r, [c for c in said if c[0].startswith('portrait')]
+    return look_job(f, sh, fight_open=_words())
+
+
+r, _c = _film(); ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] and _c[0][2]['PORTRAIT_FACES'].endswith('portraits-faces.json') and _c[1][1][6].endswith('f.mov') and os.path.basename(_c[1][1][7]) == os.path.basename(_c[0][2]['PORTRAIT_FACES']), f'the proven faces of the clips go to the search in the whole film: {_c}')
+ok(r['portraits'] == 4.0 and r['log'][1:] == ['portrait 0: the clips', 'whole film: 9 pictures'], f'and its lines are in the result: {r}')
+ok([len(_film(*a)[1][1][1]) for a in ((False, True), (True, False))] == [6, 6], 'a film that is not whole, or is not there: the portraits of the clips are cut out, and nothing is searched')
+for _names in (('Nora', '', '', ''), ('Nora', 'Emil', 'Tom', ''), ('', '', '', ''), _STAND, ('Nora', 'Emil', 'Tom', '\U0001F3BE')): r, _c = _film(names=_names); ok([c[0] for c in _c] == ['portrait.py'] and 'not needed' in r['log'][-1], f'without four sure names no opening can show a face: nothing is searched: {_names} {r["log"]}')
+r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
+
+
+def _shots(files, broken=False, kind='players'):
+    def sh(cmd, env, T):
+        if broken: raise RuntimeError('no picture')
+        return 1.0, 'x\nSHOTS {"sure": 4}\nSHOTS wide three shots'
+    def f(M, W, said): [_J({'kind': kind}, f'{M}/versus-m1-{k}') for k in files]; return fastreel.opening_hits(W), said
+    return look_job(f, sh)
+
+
+_all = ('wide.mp4', 'wide.json', 'tall.mp4', 'tall.json'); r, _c = _shots(_all); ok(r == ['{"sure": 4}', 'wide three shots'] and _c[0][0] == 'opening_shots.py' and [os.path.basename(x) for x in _c[0][1][3:]] == ['versus-m1-wide.mp4', 'versus-m1-tall.mp4'], f'the shots go before both openings, from one choice: {r} {_c}')
+ok(all(isinstance(_shots([x for x in _all if x != k])[0], str) and not _shots([x for x in _all if x != k])[1] for k in _all), 'an opening or its list is missing: no shots, no error'); ok(_shots(_all, True)[0].startswith('no shots: RuntimeError'), 'it stops: the opening starts with its title')
+ok(_shots(_all, kind='card') == ('no opening with the players: no shots', []) == _shots(_all, kind=None), 'planted: the card with the names is the one of before: no shot goes before it')
 
 
 # the check of the finished reel: "failed" has the house checks too, and only a broken film stops the job

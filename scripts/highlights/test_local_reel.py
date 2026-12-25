@@ -49,8 +49,9 @@ STUBS = {
               '    w({"state": "sure", "ask": []}, "who.json"); w({"clips": [{"a": a, "b": b, "match": 1, "near": [0, 1], "far_named": True, "names_sure": True} for a, b in T]}, "clips.json"); open(M + "/ident-m1-model.pkl", "w").close(); w({}, "ident-m1.json")\n'
               '    w({"names": {"0": "", "1": "", "2": "", "3": ""}, "team": {"0": 0, "1": 0, "2": 1, "3": 1}}, "match-1.json")\n',
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
+    'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
     'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
-                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0}, open(A[1][:-4] + ".json", "w"))\n',
+                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
@@ -161,6 +162,9 @@ def test_with_the_look():
     ok(len(steps(T, 'ball')) == len(steps(T, 'follow')) == 3 and os.path.isdir(f'{root}/clips/02'), 'the ball and the tracks of each clip went ahead'); C = [f'{root}/clips/{n:02d}' for n in range(3)]
     ok(not any(os.path.exists(f'{c}/{x}') for c in C for x in ('piece.mp4', 'piece.txt')) and not any(os.listdir(f'{c}/match/kf') for c in C if os.path.isdir(f'{c}/match/kf')) and os.listdir(f'{M}/kf'), 'no 4K piece and no stills of a clip, which only a drawing ahead reads; the job has its stills')
     code, said, T2, _ = go('look', look=True); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']; ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
+    ok(len(steps(T, 'opening_hits')) == 1 and one(T, 'opening_hits')['start'] >= max(x['end'] for x in steps(T, 'follow')) and J['opening_hits'] == ['versus-m1-wide.mp4 none', 'versus-m1-tall.mp4 none'], f"the shots of the opening come after the tracks: {J['opening_hits']}")
+    f = f'{M}/versus-m1-tall.json'; D = json.load(open(f)); D.pop('shots'); json.dump(D, open(f, 'w')); code, said, T3, _ = go('look', look=True); new = [x['id'] for x in steps(T3[len(T2):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' in new and 'shots' in json.load(open(f)), f'an opening that is new gets its shots: {new}')
+    D = json.load(open(f)); D.pop('shots'); D['kind'] = 'card'; json.dump(D, open(f, 'w')); code, said, T4, _ = go('look', look=True); new = [x['id'] for x in steps(T4[len(T3):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' not in new and 'shots' not in json.load(open(f)), f'the card with the names has no shots, and does not ask for them again: {new}')
 
 
 def test_normal_mode():
@@ -458,7 +462,7 @@ def test_budget():
     th = [threading.Thread(target=job, args=('big', 4, 0))]; th[0].start(); time.sleep(0.05)
     for i in range(12): th.append(threading.Thread(target=job, args=(i, 1, 4))); th[-1].start(); time.sleep(0.06)
     B.give(1, 1); [t.join() for t in th]; ok(0 < order.index('big') < 8 and len(order) == 13 and B.asked == {} and L.Budget.PATIENCE >= 60, f'small ones pass a big one for a time, and then it is the next: {order}')
-    ok(L.cost('render_part', 8, 3840)[1] >= 2.7 and L.cost('openings', 8)[1] >= 6.6 and L.cost('opening', 8)[1] >= 1.4 and L.cost('finish_layout', 8)[1] >= 2.1, 'and so do a drawing from 3840, the cut of the portraits, the card and the sound of the look')
+    ok(L.cost('render_part', 8, 3840)[1] >= 2.7 and L.cost('openings', 8)[1] >= 7.6 and L.cost('opening_hits', 8)[:2] == (2, 2.6) and L.cost('opening', 8)[1] >= 1.4 and L.cost('finish_layout', 8)[1] >= 2.1, 'and so do a drawing from 3840, the cut of the portraits, the card and the sound of the look')
     ok(L.cost('render_part', 8)[:2] == (2, 1.6) and L.cost('render_part', 1)[0] == 1, 'a drawing counts for what it was measured to use')
     ok([L.cost(k, 8, w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [1.6, 2.8, 2.3, 4.1, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
     for n in range(1, 17):

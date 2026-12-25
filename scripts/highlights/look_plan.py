@@ -111,8 +111,9 @@ def lay(segs, look, first_n=None):
         at += L['n']; row['to'] = at; parts.append(row)
         if s0 is not None: row['off_beat_s'] = round(time(at) - (s0 + round((time(at) - s0) / beat) * beat), 4); row['on_beat'] = abs(row['off_beat_s']) <= eps + 1e-4
     for (n0, a), (n1, b) in zip(segs, segs[1:]):
+        # an opening that ends in its own zoom and flash ("own_end") goes straight into the first rally: a wipe would cover them
         colour = 'final' if (b.get('round') or {}).get('final') else 'round'
-        if a['kind'] in MOVING and b['kind'] in MOVING: a['look']['wipe_out'] = b['look']['wipe_in'] = colour
+        if a['kind'] in MOVING and b['kind'] in MOVING and not a.get('own_end'): a['look']['wipe_out'] = b['look']['wipe_in'] = colour
     if parts and parts[0]['kind'] == 'file' and s0 is not None and parts[0]['to'] is not None:      # the first cut is before the first serve: now its beat is known
         off = time(parts[0]['to']) - s0; parts[0]['off_beat_s'] = round(off - round(off / beat) * beat, 4); parts[0]['on_beat'] = abs(parts[0]['off_beat_s']) <= eps + 1e-4
     return {'beat': beat, 'serve0': s0, 'parts': parts}

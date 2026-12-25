@@ -335,7 +335,7 @@ def main():
     near = [near_of[s] for s in range(len(STR))]; clip_match = clip_matches(best, near, team_of)
     match_sure = [v >= SURE for v in match_shares(w, [p for _, p in ways], best, near, team_of)]
     for mi, m in enumerate(REQ['matches']):
-        tm = team_of[mi]; mt = {'venue': REQ.get('venue') or '', 'date': '', 'score': m.get('score') or '',
+        tm = team_of[mi]; mt = {'venue': REQ.get('venue') or '', 'date': '', **({'played': REQ['date']} if REQ.get('date') else {}), 'score': m.get('score') or '',
                                'names': {str(j): players[j]['name'] for j in range(NP)}, 'team': {str(j): tm.get(j, 0) for j in range(NP)}}
         ta = ' & '.join(players[j]['name'] for j in range(NP) if tm.get(j) == 0); tb = ' & '.join(players[j]['name'] for j in range(NP) if tm.get(j) == 1)
         mt.update({'pair_a': ta, 'pair_b': tb, 'title_a': m.get('title_a') or ta, 'title_b': m.get('title_b') or tb})

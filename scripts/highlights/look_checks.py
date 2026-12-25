@@ -11,17 +11,26 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import look_plan as LP, reel_checks as RC                                                    # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__)); SOUND = ('look_mix.py', 'look_music.py', 'fight_open.py', 'round_sound.py', 'versus.py', 'render.py')
+HERE = os.path.dirname(os.path.abspath(__file__)); SOUND = ('look_mix.py', 'look_music.py', 'fight_open.py', 'fight_card.py', 'opening_shots.py', 'round_sound.py', 'versus.py', 'render.py')
 
 
 def facts(f):
-    r = subprocess.run([RC.ffprobe_bin(), '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,start_time', '-of', 'json', f], capture_output=True, text=True); s = json.loads(r.stdout or '{}').get('streams', [])
+    r = subprocess.run([RC.ffprobe_bin(), '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,start_time,duration', '-of', 'json', f], capture_output=True, text=True); s = json.loads(r.stdout or '{}').get('streams', [])
     return next((x for x in s if x['codec_type'] == 'video'), {}), next((x for x in s if x['codec_type'] == 'audio'), {})
+
+
+def apart(v, a):
+    """How much earlier (-) or later (+) the sound of a file ends than its pictures, s. v, a: of facts(). Pure."""
+    if not all(x.get('duration') not in (None, 'N/A') for x in (v, a)): raise Lost('the file does not say how long its picture and its sound are')
+    return round(sum(k * (float(x['duration']) + float(x.get('start_time') or 0)) for k, x in ((1, a), (-1, v))), 3)
 
 
 PLAN = ('cut_into_the_serve', 'cut_into_the_rally', 'cut_off_the_beat', 'title_on_the_wrong_clip')
 MIXED = ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'a_round_without_its_line', 'sound_not_at_its_own_speed')
 TITLES = ('title_covers_a_player', 'title_off_the_picture', 'title_without_a_free_place')
+OPENING = ('opening_hit_off_the_beat', 'opening_hit_not_seen', 'opening_hit_without_its_sound')
+APART = 0.15       # s: a sound may end this much before or after its picture. The openings have 0.03 s on purpose, a finished reel 0.00
+STILL = 0.4        # s without any movement in a clip, or in an opening: no scene of a card stands still, its net and its light always move
 EDGE = 12          # px of the picture that a title stays away from its sides, at least
 
 
@@ -56,6 +65,14 @@ def judge(m):
     def names():
         if m['named'] is None: raise Lost('the opening left no list of its words')
         need(not m['named'] or m['may_name'], 'names_the_match_does_not_have', f"{m['words']}")
+        need(not m['strange'], 'names_the_match_does_not_have', f"on a plate of the opening: {m['strange']}")
+
+    def opening():
+        for name in OPENING: need(True, name, '')
+        for h in m['opening_hits']:
+            if h['got'] is None: need(False, 'opening_hit_not_seen', f"{h['what']}: no flash within {REACH} pictures of picture {h['want']}"); continue
+            need(abs(h['got'] - h['want']) <= 1, 'opening_hit_off_the_beat', f"{h['what']}: picture {h['got']}, planned {h['want']}"); need(abs(h['off_s']) <= 1.01 / LP.FPS, 'opening_hit_off_the_beat', f"{h['what']}: {h['off_s']:.3f} s from the beat of the track")
+            if 'sound_s' in h: need(h['sound_s'] is not None and abs(h['sound_s']) <= 1.5 / LP.FPS, 'opening_hit_without_its_sound', f"{h['what']}: " + ('no sharp sound there' if h['sound_s'] is None else f"the sound is {h['sound_s']:.3f} s from the picture"))
 
     def titles():
         for name in TITLES: need(True, name, '')
@@ -72,11 +89,13 @@ def judge(m):
             (('times_of_pictures',), lambda: need(m['longest_step'] <= 1.5 / LP.FPS and m['shortest_step'] >= 0.5 / LP.FPS, 'times_of_pictures', f"steps from {m['shortest_step']:.4f} to {m['longest_step']:.4f} s")),
             (('picture_not_with_the_sound',), lambda: need(abs(m['late']) <= 0.5 / LP.FPS, 'picture_not_with_the_sound', f"the first picture comes {m['late']:.4f} s after the sound starts")),
             (('pictures_of_a_part',), lambda: need(not m['wrong_parts'], 'pictures_of_a_part', f"{m['wrong_parts']}")), (('black_pictures',), lambda: need(m['black'] == 0, 'black_pictures', f"{m['black']} pictures")),
-            (('still_picture',), lambda: need(m['still_s'] <= 0.4, 'still_picture', f"{m['still_s']} s without movement in a clip, at {m['still_at']} s")),
+            (('still_picture',), lambda: need(m['still_s'] <= STILL, 'still_picture', f"{m['still_s']} s without movement in a clip, at {m['still_at']} s")),
+            (('still_picture_in_the_opening',), lambda: need(m['open_still_s'] <= STILL, 'still_picture_in_the_opening', f"{m['open_still_s']} s without movement, at {m['open_still_at']} s")),
+            (('sound_not_as_long_as_the_picture',), lambda: [need(abs(d) <= APART, 'sound_not_as_long_as_the_picture', f"{what}: the sound ends {abs(d):.2f} s {'before' if d < 0 else 'after'} the picture") for what, d in m['apart']]),
             (('loudness',), lambda: need(abs(m['lufs'] + 14) <= 0.5, 'loudness', f"{m['lufs']} LUFS, wanted -14")), (('true_peak',), lambda: need(m['true_peak'] <= -1.0, 'true_peak', f"{m['true_peak']} dBTP")), (MIXED[:3], lines),
             (MIXED[3:4], lambda: need(m['lines'][0] >= m['lines'][1], 'a_round_without_its_line', f"{m['lines'][0]} of {m['lines'][1]} lines")),
             (MIXED[4:], lambda: need(bool(m['sources']) and all(s.get('speed') == 1.0 for s in m['sources']) and not m['speed_words'], 'sound_not_at_its_own_speed', f"{[s for s in m['sources'] if s.get('speed') != 1.0]} {m['speed_words']}")),
-            (('names_the_match_does_not_have',), names), (TITLES, titles)]
+            (('names_the_match_does_not_have',), names), (OPENING, opening), (TITLES, titles)]
     for what, f in rows:
         try: f()
         except Exception as e:          # an answer that is not known is never a pass, and it takes no other check with it
@@ -182,6 +201,32 @@ def titles(reel, work, parts, starts):
     return out
 
 
+REACH = 5           # pictures on each side of a planned hit where its flash is looked for
+
+
+def hits_of(D, start, means, beat, serve0, sound=None):
+    """Where the hits of an opening are on the drawn reel. D: the list of the opening; start: its first picture on the reel; means: the mean grey of each picture of the reel; sound: [(s, dB)] of the sharp
+    sounds in the file of the opening. A hit of the film and the slams FLASHED have a white flash: its picture is the lightest one near the plan. -> [{"what", "want", "got" (pictures), "off_s": from the
+    nearest half beat of the track, counted from the first serve, "sound_s": how far the sound is from the picture}]. Pure."""
+    rows = [('hit of ' + h['clip'], h['at'], True) for h in D.get('shots') or []] + [(h['what'], (D.get('card_at') or 0) + h['beat'] * D['beat'], False) for h in D.get('hits') or [] if h['what'] in FLASHED]; out = []
+    for what, t, film in rows:
+        want = start + int(round(t * LP.FPS)); a, b = max(0, want - REACH), min(len(means), want + REACH + 1); q = np.asarray(means[a:b], float); i = int(q.argmax()) if len(q) else 0
+        got = a + i if len(q) and q[i] - np.percentile(q, 25) >= 12 else None; half = min(beat, D['beat']) / 2; off = (got if got is not None else want) / LP.FPS - serve0; row = {'what': what, 'want': want, 'got': got, 'off_s': round(off - round(off / half) * half, 4)}
+        if film: near = [(d, s) for s, d in sound or [] if abs(s - t) <= 0.12]; row['sound_s'] = round(max(near)[1] - ((got if got is not None else want) - start) / LP.FPS, 4) if near else None
+        out.append(row)
+    return out
+
+
+FLASHED = ('a', 'a1', 'vs', 'both', 'go')
+
+
+def strange_names(D, match):
+    """The players of an opening that the match data does not have with this name on this side, or whose name is not sure. A plate has the part of a name that the fonts can draw. Pure but for the fonts."""
+    import fight_open
+    names, team = match.get('names') or {}, match.get('team') or {}; full = lambda p: ' '.join(str(names.get(str(p['id'])) or '').split()); sure = match.get('roster') is None or all(names.get(k) for k in names)
+    return [p['name'] for p in D.get('players') or [] if not sure or p['name'] not in (full(p), fight_open.can_draw(full(p))) or team.get(str(p['id'])) != p['side']]
+
+
 def measure(reel, work, mixf, matchf=None):
     """Every number that judge() needs. The film itself first: only what is wrong with the file is "broken". Then each group of numbers alone: an error in one, a report
     that is missing or cannot be read, leaves the others."""
@@ -208,11 +253,15 @@ def measure(reel, work, mixf, matchf=None):
         files = [l.strip()[6:-1] for l in open(f'{work}/list.txt') if l.strip().startswith("file '")]; got = [share.frames(f) for f in files]; G['at'] = np.r_[0, np.cumsum(got)]
         return {'planned': int(G['at'][-1]), 'wrong_parts': [[r['name'], int(g), r['to'] - r['from']] for r, g in zip(G['L']['parts'], got) if r.get('to') is not None and r['to'] - r['from'] != g]}
 
-    def still():
+    def still(kind, name):
         best = (0, 0)
         for row, n0, n1 in zip(G['L']['parts'], G['at'], G['at'][1:]):
-            if row['kind'] == 'clip': s, n = RC.longest_still(diffs, int(n0) + 1, min(len(diffs), int(n1))); best = max(best, (n, s))
-        return {'still_s': round((best[0] + 1) / LP.FPS, 2) if best[0] else 0.0, 'still_at': round(best[1] / LP.FPS, 2)}
+            if row['kind'] == kind: s, n = RC.longest_still(diffs, int(n0) + 1, min(len(diffs), int(n1))); best = max(best, (n, s))
+        return {f'{name}_s': round((best[0] + 1) / LP.FPS, 2) if best[0] else 0.0, f'{name}_at': round(best[1] / LP.FPS, 2)}
+
+    def lengths():
+        """The reel, and each opening in its own file: the mix fills a sound that is too short with silence, so the reel alone does not show it."""
+        return {'apart': [('the reel', apart(v, a)), *((os.path.basename(f), apart(*facts(f))) for f in (os.path.splitext(p['side'])[0] + '.mp4' for p in G['L']['parts'] if p['kind'] == 'file' and p.get('side')))]}
 
     def mixed():
         if not os.path.exists(mixf): raise Lost('the mix left no report')
@@ -220,10 +269,22 @@ def measure(reel, work, mixf, matchf=None):
 
     def opening():
         ops = [o for o in map(look_mix.side, G['L']['parts']) if o]; files = [p for p in G['L']['parts'] if p['kind'] == 'file']; m['words'] = [o.get('words') for o in ops]
-        return {'named': any(o.get('named') for o in ops) if len(ops) == len(files) else None, 'may_name': bool(matchf and os.path.exists(matchf) and fight_open.pairs_of(json.load(open(matchf))))}
+        match = json.load(open(matchf)) if matchf and os.path.exists(matchf) else {}
+        return {'named': any(o.get('named') for o in ops) if len(ops) == len(files) else None, 'may_name': bool(fight_open.pairs_of(match)), 'strange': [n for o in ops for n in strange_names(o, match)]}
+
+    def hits():
+        import hits as HT, opening_shots as OS
+        out = []; L = G['L']
+        for row, n0 in zip(L['parts'], G['at']):
+            if row['kind'] != 'file': continue
+            D = look_mix.side(row)
+            if not D: raise Lost('the opening left no list of its hits')
+            f = os.path.splitext(row['side'])[0] + '.mp4'
+            on = [(o[0], o[1]) for o in HT.onsets(*HT.onset_series(OS.sound_of(f)))] if D.get('shots') else None; out += hits_of(D, int(n0), means, float(L['beat']), float(L['serve0'] or 0), on)
+        return {'opening_hits': out}
     m.update(pictures=len(means), black=int((means < 6).sum()))
-    group(('longest_step', 'shortest_step'), steps); group(('late',), lambda: {'late': float(t[0]) - float(a.get('start_time') or 0)}); group(('plan_faults',), plan); group(('planned', 'wrong_parts'), parts); group(('still_s', 'still_at'), still); group(('lufs', 'true_peak'), lambda: dict(zip(('lufs', 'true_peak'), look_mix.loud(reel))))
-    group(('voice', 'serves', 'sources', 'lines'), mixed); group(('named', 'may_name', 'words'), opening); group(('speed_words',), lambda: {'speed_words': [w for s in SOUND for w in slow_sound(open(f'{HERE}/{s}').read(), s)] + [p['name'] for p in G['L']['parts'] if p['kind'] == 'fast']}); group(('titles',), lambda: {'titles': titles(reel, work, G['L']['parts'], G['at'])})
+    group(('longest_step', 'shortest_step'), steps); group(('late',), lambda: {'late': float(t[0]) - float(a.get('start_time') or 0)}); group(('plan_faults',), plan); group(('planned', 'wrong_parts'), parts); group(('still_s', 'still_at'), lambda: still('clip', 'still')); group(('open_still_s', 'open_still_at'), lambda: still('file', 'open_still')); group(('apart',), lengths); group(('lufs', 'true_peak'), lambda: dict(zip(('lufs', 'true_peak'), look_mix.loud(reel))))
+    group(('voice', 'serves', 'sources', 'lines'), mixed); group(('named', 'may_name', 'words', 'strange'), opening); group(('opening_hits',), hits); group(('speed_words',), lambda: {'speed_words': [w for s in SOUND for w in slow_sound(open(f'{HERE}/{s}').read(), s)] + [p['name'] for p in G['L']['parts'] if p['kind'] == 'fast']}); group(('titles',), lambda: {'titles': titles(reel, work, G['L']['parts'], G['at'])})
     for k, w in m.lost.items():
         if w.startswith('Lost: '): m.lost[k] = w[6:]
     return m
@@ -233,7 +294,7 @@ def check(reel, work, mixf, matchf=None):
     """-> {"checks": {name: verdict}, "failed": the names that failed, "broken": is the film itself broken, and a few of the numbers}. It never raises."""
     try: m = measure(reel, work, mixf, matchf); out = judge(m)
     except Exception as e: m = Measured(broken=''); out = {'checks': f'not judged: {type(e).__name__}: {str(e)[:300]}'}
-    return {'checks': out, 'failed': failed(out), 'broken': bool(m['broken']), **{k: m[k] for k in ('pictures', 'lufs', 'true_peak', 'still_s', 'titles') if k in m}}
+    return {'checks': out, 'failed': failed(out), 'broken': bool(m['broken']), **{k: m[k] for k in ('pictures', 'lufs', 'true_peak', 'still_s', 'titles', 'opening_hits') if k in m}}
 
 
 if __name__ == '__main__':
