@@ -72,10 +72,18 @@ def when(start):
     return a, b, f"{d.day} {'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split()[d.month - 1]}  {d:%H:%M}"
 
 
+def day_of(m, start):
+    """-> (the start that the card shows, has it a clock?). The day of the match ("played", of the request) goes before the day of the film: a phone can lose the date of its film, or give the day of a
+    copy. The same day: the clock of the film. Without "played" it is the start of the film as it is. Pure."""
+    played, start = str(m.get('played') or '').strip(), str(start or '').strip()
+    if when(played) and not (when(start) and start[:10] == played[:10]): start = played
+    return start, bool(re.match(r'\d{4}-\d\d-\d\d[T ]\d', start))
+
+
 def words_of(m, start, names=True):
     """Every word of the card, and what the announcer says: {"day", "place", "hour", "a", "b", "named", "say": [(beat, line)], "else": {line: what to say when the
     voice cannot say it}, "left_out": what no font can draw}. A side whose names cannot be drawn is "THE OTHER PAIR". names=False: a card without names and place."""
-    w = when(start); P = pairs_of(m) if names else None; venue = str(m.get('venue') or '').strip() if names else ''; lost = []
+    start, clock = day_of(m, start); w = when(start); P = pairs_of(m) if names else None; venue = str(m.get('venue') or '').strip() if names else ''; lost = []
 
     def keep(s, f):
         c = f(s); lost.append(s) if c != ' '.join(s.split()) else None; return c
@@ -88,7 +96,8 @@ def words_of(m, start, names=True):
         t = (a, b)[i]; two = AND.split(t); said = [x for x in two if speak(x)]
         if len(said) == len(two): return ' and '.join(two)
         return f"{' and '.join(said)}, and partner" if said else ('The first pair', 'The second pair')[i]
-    say = [(0.05, ' '.join(day).capitalize() + '!')]; other = {}
+    hour = w[2] if w else ''; say = [(0.05, ' '.join(day).capitalize() + '!')]; other = {}
+    if w and not clock: say = [(0.05, f'{day[0].capitalize()} padel!')]; day = [day[0], 'PADEL']; hour = hour.split('  ')[0]          # a day without a clock is no night and no morning
     if venue: line = f'At {venue}!' if speak(venue) else 'At the court!'; say.append((T['place'] + 0.1, line)); other[line] = 'At the court!'
     if named:
         for i, at in ((0, T['a'] + 0.1), (1, T['vs'] + 0.05)):
@@ -96,7 +105,7 @@ def words_of(m, start, names=True):
     else: say.append((T['vs'] - 0.8, 'One court, two teams!'))
     say.append((T['go'] + 0.02, 'Game on!'))
     # whole phrases: two speech models heard "Versus!" and "Two teams!" alone, and a pair without "together", wrong; in these phrases they heard every word
-    return {'day': day, 'place': venue.upper(), 'hour': w[2] if w else '', 'a': a.upper(), 'b': b.upper(), 'named': named, 'say': say, 'else': other, 'left_out': lost}
+    return {'day': day, 'place': venue.upper(), 'hour': hour, 'a': a.upper(), 'b': b.upper(), 'named': named, 'say': say, 'else': other, 'left_out': lost}
 
 
 def two_lines(s):

@@ -29,20 +29,44 @@ def stops(f):
 E = np.eye(128); face = lambda k, own=0.8, i=9: (lambda v: v / np.linalg.norm(v))(own * E[k] + 0.3 * E[20 + i])
 refs = {str(k): [face(k, i=i).tolist() for i in range(3)] for k in range(4)}
 check([PS.whose(face(k), refs) for k in range(4)] == ['0', '1', '2', '3'], 'each face goes to its player'); check(PS.whose(E[50], refs) is None, 'planted: a stranger has no name')
-check(PS.whose((E[0] + E[1]) / math.sqrt(2), refs) is None, 'planted: a face that is as near to two players has no name'); weak = 0.46 * E[0] + math.sqrt(1 - 0.46 ** 2) * E[60]
-check(PS.whose(weak, refs) is None and PS.whose(weak, refs, near=0.0) == '0', 'planted: a face that is a little like a player: a passer-by, no name'); check(PS.whose(face(0), {'1': refs['1']}) is None, 'a player without proven faces is not looked for'); check(PS.whose(face(0), {}) is None, 'no faces, no names')
+check(PS.whose((E[0] + E[1]) / math.sqrt(2), refs) is None, 'planted: a face that is as near to two players has no name'); weak = 0.5 * E[0] + math.sqrt(1 - 0.5 ** 2) * E[60]
+check(PS.whose(weak, refs) is None and PS.whose(weak, refs, near=0.45) == '0', 'planted: a face that is a little like a player: a passer-by, no name'); check(PS.whose(face(0), {'1': refs['1']}) is None, 'a player without proven faces is not looked for'); check(PS.whose(face(0), {}) is None, 'no faces, no names')
 three = {k: refs[k] for k in '012'}; of3 = lambda a, b: (lambda v: v / np.linalg.norm(v))(a * E[0] + b * E[1] + math.sqrt(max(0.0, 1 - a * a - b * b)) * E[60])
-check(PS.whose(of3(0.55, 0.05), refs) == '0' and PS.whose(of3(0.55, 0.05), three) is None, 'planted: a face at 0.51 of a player, with one player who has no proven faces: it can be that one, so no name'); check(PS.whose(of3(0.75, 0.05), three) == '0', 'a clear face has its name with three players too')
+check(PS.whose(of3(0.55, 0.05), refs) == '0' and PS.whose(of3(0.55, 0.05), three) is None, 'planted: a face at 0.54 of a player, with one player who has no proven faces: it can be that one, so no name'); check(PS.whose(of3(0.75, 0.05), three) == '0', 'a clear face has its name with three players too')
 check(PS.whose(of3(0.75, 0.62), refs) == '0' and PS.whose(of3(0.75, 0.62), three) is None, 'planted: with three players the next one must be further away')
 # ---- the bodies of the key pictures
 looks = {'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[1.0, [[100, 200, 200, 500], [600, 300, 640, 400]]], [2.0, None], [3.0, [[600, 300, 640, 400]]]]}
 B = PS.bodies(looks); check(list(B) == [1.0] and len(B[1.0]['big']) == 1 and len(B[1.0]['all']) == 2 and abs(B[1.0]['big'][0][3] - 500 / 720) < 1e-9, f'only a picture with a large body is read: {B}'); check(PS.bodies({}) == {}, 'nothing seen is no error')
+# ---- only who stands on the court: a made-up camera at the near glass. A player at 4.7 m and at 2 m, one who sits beside the court, one on the next court
+court_ = {'accuracy': 'exact', 'camera': {'f': 830.0, 'C': [8.0, 0.0, 1.8], 'ypr': [0.0, 5.0, 0.0], 'k1': -0.002, 'size': [1920, 1080]}}; import point_finder as PF
+
+
+def stands(x, y, tall=1.75):
+    """The detector's box of a body on the place (x, y) of the court, as it is in the picture of 1280."""
+    fl = PF.Floor(court_, (1280, 720)); (u, v), (_, top) = fl.pixel(fl.cam(1.0), [(x, y, 0), (x, y, tall)])[0]; w = 0.2 * (v - top); return [float(u - w), float(max(0, top)), float(u + w), float(min(720, v)), 0.9]
+
+
+walk_, close_, beside_, next_ = stands(6.5, 4.7), stands(7.5, 2.0), stands(10.8, 4.6), stands(12.0, 4.5); looks_ = {'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[1.0, [walk_, beside_]], [2.0, [beside_, next_]], [3.0, [close_]]]}
+check(all((b_[3] - b_[1]) / 720 >= PS.BODY for b_ in (walk_, close_, beside_, next_)) and close_[3] == 720 and len(PS.bodies(looks_)) == 3, 'four bodies that are large enough, one of them so near that the picture cuts the feet off'); on_ = PS.on_court(looks_, court_); B = PS.bodies(looks_, on=on_)
+check(list(B) == [1.0, 3.0] and len(B[1.0]['big']) == 1 and abs(B[1.0]['big'][0][0] - walk_[0] / 1280) < 1e-9 and len(B[1.0]['all']) == 2, f'planted: a bystander beside the court and one on the next court: nobody looks at their faces; the player beside whom one stands knows of it: {B}')
+moved_ = dict(court_, no_camera_s=[[0.5, 1.5, 'the phone moved']]); check(list(PS.bodies(looks_, on=PS.on_court(looks_, moved_))) == [1.0, 3.0], 'a time without its own camera has the nearest one'); check(stops(lambda: PS.on_court(looks_, None)) and stops(lambda: PS.on_court(looks_, {})), 'no exact court: it says so')
+
+
+def whole_film(e, court=court_):
+    """The search in a made-up film: every body has a face with the numbers e. -> (what portraits.json has, the players for whom moments were read in 4K)"""
+    d_ = tempfile.mkdtemp(dir=T); json.dump({}, open(f'{d_}/p.json', 'w')); json.dump(refs, open(f'{d_}/f.json', 'w')); json.dump(looks_, open(f'{d_}/point-looks.json', 'w')); json.dump({'court': court}, open(f'{d_}/court-exact.json', 'w')); asks_ = []; import film_clips as FCL
+    det_ = types.SimpleNamespace(setInputSize=lambda s_: None, detect=lambda im: (0, np.array([[20, 20, 60, 70, 35, 45, 65, 45, 50, 60, 38, 75, 62, 75, 0.95]], np.float32))); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'wanted'), (PS, 'face_print'), (PS, 'bursts'), (PS.PT, 'models'), (PS.PT, 'looks'), (PS.PT, 'face_score'), (FCL, 'probe'))}
+    PS.wanted = lambda film, info, times, threads, wrap: ((t_, np.zeros((1080, 1920, 3), np.uint8)) for t_ in times); PS.face_print = lambda *a_: e; PS.bursts = lambda film, info, moments, *a_: asks_.extend(o['k'] for o in moments) or []; PS.PT.models = lambda: (det_, 0); PS.PT.looks = lambda im, f: dict(L); PS.PT.face_score = lambda f: dict(G0); FCL.probe = lambda f: {'w': 3840, 'h': 2160, 'fps': 60, 'trc': ''}
+    was_, argv_ = sys.modules.get('rtmlib'), sys.argv; sys.modules['rtmlib'] = types.SimpleNamespace(RTMPose=lambda *a_, **k_: None); sys.argv = ['x', d_, f'{d_}/m.json', f'{d_}/p.json', 'film', f'{d_}/f.json']
+    try: PS.main(); return json.load(open(f'{d_}/p.json')), asks_
+    finally: [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_)
+
+
 # ---- the film in parts: each picture once, the long stretches without a large body left out, no part longer than PART
-tt = [1.0, 2.0, 3.0, 100.0, 101.0, *np.arange(200.0, 1500.0, 1.0)]; pt_ = PS.parts(tt); check(sorted(x for _, _, q in pt_ for x in q) == sorted(tt) and max(b - a for a, b, _ in pt_) <= PS.PART + 1 and pt_[0][:2] == (0.6, 3.4) and len(pt_) == 5 and all(x[1] < y[0] for x, y in zip(pt_, pt_[1:])), f'the parts of the film: {[(a, b, len(q)) for a, b, q in pt_]}')
-import point_finder as PF
-def films(gap, times, slip=0.0, stop=None):
-    """What wanted() asks of the point finder's reader and what it gives. The film has a picture each second; slip: how far a time differs when a read starts later."""
-    asked_, old = [], PF.pictures
+tt = [1.0, 2.0, 3.0, 100.0, 101.0, *np.arange(200.0, 1500.0, 1.0)]; pt_ = PS.parts(tt); check(sorted(x for _, _, q in pt_ for x in q) == sorted(tt) and max(b - a for a, b, _ in pt_) <= PS.PART + 1 and pt_[0][:2] == (0.6, 3.4) and len(pt_) == 8 and all(x[1] < y[0] for x, y in zip(pt_, pt_[1:])), f'the parts of the film: {[(a, b, len(q)) for a, b, q in pt_]}')
+def films(gap, times, slip=0.0, stop=None, before=lambda a: a):
+    """What wanted() asks of the point finder's reader and what it gives. The film has a picture each second; slip: how far a time differs when a read starts later; before: where the key frame before a time is."""
+    asked_, old, old_k = [], PF.pictures, PS.key_before; PS.key_before = lambda film, a, wrap: before(a)
     def fake(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
         asked_.append((a, b))
         for t in range(0, 1600):
@@ -50,8 +74,9 @@ def films(gap, times, slip=0.0, stop=None):
             if stop is not None and t == stop: raise RuntimeError('ffmpeg failed')
     PF.pictures = fake
     try: return asked_, [(t, int(im[0, 0, 0])) for t, im in PS.wanted('film', {'key_gap': gap}, times, 1, ())]
-    finally: PF.pictures = old
-one_, three_ = films(9.0, tt), films(1.0, tt, slip=0.004); check(one_[0] == [(None, None)] and len(three_[0]) == 5 and one_[1] == three_[1] == [(t, int(t) % 251) for t in tt], 'in parts or in one piece: the same pictures under the same times'); check(films(1.0, []) == ([], []), 'nobody is large: nothing is read')
+    finally: PF.pictures, PS.key_before = old, old_k
+one_, three_ = films(9.0, tt), films(1.0, tt, slip=0.004); check(len(three_[0]) == 8 and one_[1] == three_[1] == [(t, int(t) % 251) for t in tt], 'near or far key frames: the same pictures under the same times'); check(len(one_[0]) > 60 and all(a is not None and a == int(a) and b - a <= PS.PART_ALL + 1 for a, b in one_[0]) and PS.PART_ALL + PS.KEY_FAR + 1 <= 31, f'planted: a film with far key frames is never read in one piece; each part starts at a whole second, where its pictures are counted from: {one_[0][:4]}')
+far_ = films(99.0, tt, before=lambda a: 0.0); check([t for t, _ in far_[1]] == [1.0, 2.0, 3.0] and all(a < PS.KEY_FAR for a, _ in far_[0]), f'planted: a film with one key frame, at its start: a later part would decode all of the film before it, so it is left out: {far_[0]}'); check(films(1.0, []) == ([], []), 'nobody is large: nothing is read')
 try: films(1.0, tt, stop=250); broke = False
 except RuntimeError: broke = True
 check(broke, 'planted: a read that fails is not a film without players')
@@ -69,6 +94,9 @@ L = {'w': 100.0, 'sharp': 1000.0, 'aniso': 0.5, 'eyes_dark': 0.3, 'mouth_dark': 
 Z = PS.scored([{'k': '0', 'L': {**L, **c}, 'G': dict(G0, **g), 'P': {'upright': u}, 'e': face(0), 'n': n_} for n_, c, g, u in (('closed eyes', {'eyes_dark': 0.0}, {}, 1.0), ('good', {}, {}, 1.0), ('looks away', {}, {'yaw': 0.2}, 1.0), ('in a stroke', {}, {}, 0.3), ('soft', {'sharp': 200.0}, {}, 1.0))], refs)
 check(Z[0]['n'] == 'good' and Z[0]['score'] > 0.9 and all(o['score'] < 0.62 for o in Z[1:]), f"the calm face to the camera wins: {[(o['n'], round(o['score'], 2)) for o in Z]}")
 Z = PS.scored([{'k': '0', 'L': {**L, 'eyes_dark': d_}, 'G': dict(G0), 'P': {'open': o_} if o_ else {}, 'e': face(0)} for d_, o_ in ((0.3, 1.0), (0.3, 1.0), (0.3, 1.0), (0.0, 0.8), (0.0, 0))], refs); by = {(o['L']['eyes_dark'], o['P'].get('open')): o for o in Z}
+q = PS.scored([{'k': '0', 'L': {**L, 'w': 70.0, 'h': 95.0}, 'G': dict(G0), 'P': {}, 'e': face(0)}], refs)[0]; check(q['why']['size'] == 1.0, f"planted: a narrow face of 95 pixels in height is as large as a wide one, here too: {q['why']['size']}")
+near_, weak_ = whole_film(face(0)), whole_film(weak); check(near_[1] == ['0'] and weak_ == ({}, []), f'planted: a bystander who looks like a player (0.5): no moment, no portrait, so the job takes the card with the names: {near_} {weak_}')
+check(whole_film(face(0), None) == ({}, []), 'no exact court: nobody is looked for in the film')
 check('eyes' not in by[0.0, 0.8]['why'] and abs(by[0.0, 0.8]['score'] / by[0.3, 1.0]['score'] - 0.8) < 1e-6 and abs(by[0.0, None]['score'] / by[0.3, 1.0]['score'] - 0.5) < 1e-6, 'light eyes that are open lose nothing twice; where nobody looked at the lids, their darkness counts')
 check(PS.first_score({**L, 'eyes_dark': 0.0}, G0, eyes=False) == PS.first_score(L, G0, eyes=False) > PS.first_score({**L, 'eyes_dark': 0.0}, G0), 'and so in the choice of one picture of a second')
 # ---- open eyes: the detector on numbers
@@ -89,13 +117,16 @@ if hasattr(cv2, 'CascadeClassifier') and os.path.exists(os.path.join(getattr(cv2
     cc = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye_tree_eyeglasses.xml'); g, eyes = EO.levelled(drawn(True), (300, 300), (400, 300)); r_, _ = cc.detectMultiScale2(g, 1.05, 0, minSize=(24, 24), maxSize=(64, 64)); k_ = sum(abs(x + w / 2 - ex) < 12 and abs(y + h / 2 - ey) < 12 for x, y, w, h in r_ for ex, ey in eyes); check(0.8 * k_ <= EO.hits(g, eyes) <= 4 * k_, f'the hits of OpenCV: {k_}, here {EO.hits(g, eyes)}')
 # ---- a second of the film: who it is, asked twice, and the picture with the open eyes. The models and ffmpeg have stand-ins; each picture is one grey value
 asked_, opened_ = [], []
-def second(who, eyes, first='0', dark=0.3):
-    """who: whose face is in each of 20 pictures; eyes: in which ones they are open. -> what burst() gives for player 0"""
+def second(who, eyes, first='0', dark=0.3, wide=200):
+    """who: whose face is in each of 20 pictures; eyes: in which ones they are open; wide: the shoulders in pixels, the face has 108. -> what burst() gives for player 0"""
+    KP = np.zeros((1, 17, 2)); KP[0, 5, 0] = wide
     import types; seen_ = types.SimpleNamespace(run=lambda cmd, **k: asked_.append(' '.join(cmd)) or types.SimpleNamespace(stdout=b''.join(bytes([10 + i]) * (w_ * h_ * 3) for i in range(20)), stderr=b'')); o = {'k': first, 't': 10.0, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []}; w_, h_ = PS.window(o['face'], 3840, 2160)[2:]
     i_of = lambda im: int(im[0, 0, 0]) - 10; row = np.array([400, 200, 96, 108, 425, 240, 470, 240, 448, 262, 430, 285, 466, 285, 0.9], np.float32); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'subprocess'), (PS, 'face_print'), (PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (PS.PT, 'pose_score'), (EO, 'openness'))}
     PS.subprocess = seen_; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
-    try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (np.zeros((1, 17, 2)), np.ones((1, 17))), 1)
+    try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (KP, np.ones((1, 17))), 1)
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]
+q_ = second('0' * 20, {3}, wide=84); r = second('0' * 20, {3}); check(r['P']['front'] == 1.0 and abs(q_['P']['front'] - (84 / 108 / PS.SHOULDERS) ** 1.5) < 1e-6 and abs(q_['s'] / r['s'] - q_['P']['front']) < 1e-6, f"planted: a body that is turned to the side: {q_['P']['front']}")
+kp_ = np.zeros((17, 3)); kp_[5], kp_[6] = (300, 0, 0.9), (280, 0, 0.2); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0, 'shoulders that are not seen say nothing'); kp_[6] = (100, 0, 0.9); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0 and 0.3 < PS.front(kp_, [0, 0, 180, 250]) < 0.4, 'against the larger side of the face')
 r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and r['P']['open'] == 1.0, f"the picture with the open eyes, though three are sharper: {r['t']}"); check(second('0' * 20, set()) is None, 'planted: eyes that are closed all the time: no picture of this second'); r = second('0' * 20, set(), dark=0.9); check(r and r['P']['open'] == 0.3, 'a dark glass is no closed eye'); opened_.clear(); r = second('0' * 20, set(range(20))); check(abs(r['t'] - 9.5) < 0.01 and len(opened_) == 1, f'a picture that cannot win any more is not looked at: {opened_}')
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
 def clip_eyes(open_, dark):
@@ -162,6 +193,8 @@ for what, m in (('a word in the place of a name', {**M, 'names': {**names, '2': 
 check(FC.words_for(M, '2026-12-19T17:20:00+0700')['hour'] == '19 DECEMBER 2026' and FC.words_for(M, None)['hour'] == '', 'the whole date, and none when the film does not say'); w = FC.words_for(M, '2026-12-19T17:20:00+0700'); say = ' '.join(t for _, t in w['say']); check('Saturday' in say and 'Court House' in say, f'the voice says the day and the place: {say}')
 e_ = {**M, 'names': {**names, '2': 'Tom \U0001F3BE'}}; q = FC.players_of(e_, {}); check(q and q[1][0]['name'] == 'Tom', f'an emoji in a name: the plate has the rest of it, and the players stay: {q}'); check(LC.strange_names({'players': [{'id': '2', 'name': 'Tom', 'side': 1}]}, e_) == [] and LC.strange_names({'players': [{'id': '2', 'name': 'Tim', 'side': 1}]}, e_) == ['Tim'], 'and the check of the reel knows it as the name of the match')
 for start_, played_, day_, hour_ in (('2026-12-19T17:20:00+0700', '2026-12-19T16:30', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), (None, '2026-12-19T18:00', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('', '2026-12-19', ['SATURDAY', 'PADEL'], '19 DECEMBER 2026'), ('2026-12-22T09:00:00+0700', '2026-12-19T18:00', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('2026-12-19T17:20:00+0700', None, ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('2026-12-19T17:20:00+0700', 'soon', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), (None, None, ['PADEL', 'TIME'], '')):
+    o_ = FO.words_of({**M, 'played': played_}, start_); short_ = {'19 DECEMBER 2026': '19 DEC'}.get(hour_, ''); clock_ = '' if not hour_ or day_[1] == 'PADEL' else '  17:20' if (start_ or '').startswith('2026-12-19') else '  18:00'
+    check((o_['day'], o_['hour']) == (day_, short_ + clock_) and ('night' in o_['say'][0][1]) == ('NIGHT' in day_) and (not hour_ or 'Saturday' in o_['say'][0][1]), f'the card without the players has the same day: film {start_}, match {played_}: {o_["day"], o_["hour"], o_["say"][0]}')
     q = FC.words_for({**M, 'played': played_}, start_); check((q['day'], q['hour']) == (day_, hour_) and (not hour_ or 'Saturday' in q['say'][0][1]) and ('night' in q['say'][0][1]) == ('NIGHT' in q['day']), f'the day of the match, then of the film, then none: film {start_}, match {played_}: {q["day"], q["hour"], q["say"][0]}')
 # ---- the beats
 T0 = FC.T; check(all(abs(T0[k] * 2 - round(T0[k] * 2)) < 1e-9 for k in FC.SLAMS), 'each slam is on a beat or a half beat'); check([T0[k] for k in FC.SLAMS] == sorted(T0[k] for k in FC.SLAMS) and T0['end'] == 16 and FO.T['end'] == T0['end'] if 'end' in FO.T else True, 'in their order, and as long as the other card')

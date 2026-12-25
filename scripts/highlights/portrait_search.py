@@ -5,10 +5,10 @@ usage: portrait_search.py <match dir> <match.json> <portraits.json> [<film> <fac
 
 portrait.py looks only in the clips of the reel, where a player who is large is often in a stroke or looks away. The film is 30 times as long, and
 between the points a player walks to the camera. This tool looks there, with what the job has already:
-1. The key pictures of the film (one a second) in which the point finder saw a large body (match/point-looks.json): the face in its upper part (YuNet), and
+1. The pictures of the film (one a second) in which the point finder saw a large body on this court (match/point-looks.json and court-exact.json): the face in its upper part (YuNet), and
    who it is: the face must look like the proven faces of one player (<faces.json>, PORTRAIT_FACES of portrait.py) and more so than like those of any other (portrait_checks.own_face).
 2. The best MOMENTS of each player, a second of 4K film around each: ffmpeg cuts the window of the player, no whole 4K picture comes here. Each picture gets the
-   factors of portrait.py (to the camera, level, eyes, sharp, light, skin, size, hands down, upright, nobody in front), with the eyes open (eyes_open.py), and its name once more: the
+   factors of portrait.py (to the camera, level, eyes, sharp, light, skin, size, hands down, upright, nobody in front), with the shoulders to the camera and the eyes open (eyes_open.py), and its name once more: the
    picture itself AND the mean of its second must be the player's.
 3. The best CUTS of each player are cut out by the function of versus.py, one after the other in one process, and the cut itself is judged (whole, down to the
    waist, no loose piece, no ball on the player). The best one that is left is the portrait.
@@ -16,7 +16,7 @@ A player without proven faces is not looked for: no face is better than a wrong 
 Out: <portraits.json> again, each first entry with "cut": {"file", "face", "open": [left, right]} (a PNG beside it; "open": the edge of the film cuts the player there) and "from": "film" or "clips".
 env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREADS (2), SEARCH_SEEN=<file.json> (keeps step 1 for a second run), SEARCH_SHEET=<file.jpg> (the cut-outs with their scores).
 """
-import json, os, shlex, subprocess, sys, time
+import json, math, os, shlex, subprocess, sys, time
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import eyes_open as EO, portrait as PT, portrait_checks as PC          # noqa: E402
@@ -31,11 +31,13 @@ WIN = (4.4, 2.3, 6.2)     # the window of step 2 in face sizes: to each side, ab
 CUTS = 4                  # pictures of each player that are cut out
 WIDE = (1.22, 1.62)       # the cut is this much wider than the one of versus.py, so that no arm ends in a straight line; the second value when the first still cuts an arm
 FACE_FULL = 95            # a face of this many pixels in the film is large enough: the card shows it 220 high, and the best pictures of the hand-made reel had 92 to 101
-NEAR = 0.45               # a face of the film must be this near to the player's proven faces: strangers pass by here, in the clips they do not
-NEAR_FEW, LEAD_FEW = 0.55, 0.15      # the same, and the lead over the next player, when not all four have proven faces: the one without can stand here, and two different players come to 0.495 (portrait_checks.py)
+NEAR = 0.52               # a face of the film must be this near to the player's proven faces: strangers pass by here, in the clips they do not, and two different people come to 0.495 (portrait_checks.py)
+NEAR_FEW, LEAD_FEW = 0.55, 0.15      # the same, and the lead over the next player, when not all four have proven faces: the one without can stand here
+SHOULDERS = 1.55          # shoulders as wide as this many faces: the body stands to the camera
 SHUT = 0.15               # eyes_open.py under this: the eyes are closed. No face of a player with closed eyes goes on the card
 GLASSES = 0.6             # the share of dark pixels at the eyes (portrait.looks): so dark is no closed eye, it is a dark glass
-PART, GAP = 500.0, 20.0   # step 1 reads at most so many seconds of the film in one command (about 40 s), and leaves out a stretch of GAP seconds in which nobody is large: the lock of the film is free between two
+PART, GAP = 240.0, 20.0   # step 1 reads at most so many seconds of the film in one command (key pictures alone: 500 s took 118 s on a busy Mac), and leaves out a stretch of GAP seconds in which nobody is large: the lock of the film is free between two
+PART_ALL, KEY_FAR = 20.0, 10.0       # the same for a film with far key frames: there every picture is decoded, in 4K at 60 a second up to 3.6 s for each second of film with 2 threads; KEY_FAR: so many seconds it may decode before its first picture
 
 
 # ---------------------------------------------------------------- who
@@ -56,11 +58,26 @@ def face_print(rec, img, f):
 
 
 # ---------------------------------------------------------------- 1. the whole film, one picture a second
-def bodies(looks, least=BODY):
-    """{the time of a picture: [boxes of large bodies, as shares of the picture]} of point-looks.json. Pure."""
+def on_court(looks, court):
+    """-> f(time, box): does this body stand on the court of the match? By point_finder.py's own rule, with the camera as its find() has it: who sits beside the court, or plays on the next one, is
+    nobody whose face is looked at. SystemExit when the court has no camera."""
+    import point_finder as PF
+    floor = PF.Floor(court, tuple(looks['size'])); by = {q[0]: q[1:] for q in looks.get('turned') or []}
+
+    def ok(t, box):
+        c = floor.cam(t)
+        if c is None:
+            n = floor.nearest(t); c = None if n is None else floor.cam(n)
+            if c is not None and t in by: c = floor.turned(c, by[t])
+        return c is not None and bool(PF.bodies_on_court(floor, c, [box]))
+    return ok
+
+
+def bodies(looks, least=BODY, on=None):
+    """{the time of a picture: [boxes of large bodies, as shares of the picture]} of point-looks.json. on: on_court(), without it every box counts. Pure."""
     info = looks.get('info') or {}; w, h = looks.get('size') or (1280, 1280 * info.get('h', 9) / info.get('w', 16)); out = {}
     for t, B in looks.get('pictures') or []:
-        B = B or []; big = [[b[0] / w, b[1] / h, b[2] / w, b[3] / h] for b in B if (b[3] - b[1]) / h >= least]
+        B = B or []; big = [[b[0] / w, b[1] / h, b[2] / w, b[3] / h] for b in B if (b[3] - b[1]) / h >= least and (on is None or on(t, b))]
         if big: out[round(float(t), 3)] = {'big': big, 'all': [[b[0] / w, b[1] / h, b[2] / w, b[3] / h] for b in B]}
     return out
 
@@ -87,9 +104,17 @@ def parts(times, part=PART, gap=GAP):
     return [(max(0.0, q[0] - 0.4), q[-1] + 0.4, q) for q in out]
 
 
+def key_before(film, a, wrap):
+    """The time of the key frame from which ffmpeg decodes when it starts at a (one packet is read), or a when nobody can say."""
+    import point_finder as PF
+    r = subprocess.run([*wrap, PF.ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', f'{a:.3f}%+#1', film], capture_output=True, text=True).stdout.split(',')[0]
+    try: return min(a, float(r))
+    except ValueError: return a
+
+
 def wanted(film, info, times, threads, wrap):
-    """(time, picture) of the film for each of the times, which are the point finder's own. A film with near key frames is read in parts; one without them is
-    read in one piece, because its pictures are counted from the start. A thread of its own reads, so the film (and its lock) is free as soon as the pictures are out of it."""
+    """(time, picture) of the film for each of the times, which are the point finder's own. The film is read in parts, never in one piece. Where the key frames are far apart, the pictures are those of whole seconds,
+    so a part starts at one. A thread of its own reads, so the film (and its lock) is free as soon as the pictures are out of it."""
     import point_finder as PF, queue, threading
     key = info['key_gap'] <= PF.KEY_MAX_S; Q = queue.Queue(24); stop = threading.Event()
 
@@ -101,8 +126,11 @@ def wanted(film, info, times, threads, wrap):
 
     def read():
         try:
-            for a, b, T in parts(times) if key else [(None, None, sorted(times))]:
+            for a, b, T in parts(times, PART if key else PART_ALL):
                 i = 0
+                if not key:
+                    a, b = float(math.floor(T[0] + 0.05)), T[-1] + 1.0
+                    if a - key_before(film, a, wrap) > KEY_FAR: continue          # it would decode the film from far before: these pictures are left out
                 for t, img in PF.pictures(film, info, threads=threads, wrap=wrap, a=a, b=b):
                     while i < len(T) and T[i] < t - 0.05: i += 1          # ffmpeg says a time with six digits, so it differs a little when a read starts later
                     if i < len(T) and abs(T[i] - t) <= 0.05:
@@ -118,10 +146,10 @@ def wanted(film, info, times, threads, wrap):
     finally: stop.set(); th.join(30)
 
 
-def seen(film, looks, refs, threads):
+def seen(film, looks, refs, threads, on=None):
     """Every face of step 1 that is surely one player's: [{"k", "t", "face" and "body" (shares of the picture), "s"}]."""
     import point_finder as PF
-    PF.LOOK_W = SEEN_W; info = looks['info']; B = bodies(looks); det, rec = PT.models(); out = []; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', '')); n = 0
+    PF.LOOK_W = SEEN_W; info = looks['info']; B = bodies(looks, on=on); det, rec = PT.models(); out = []; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', '')); n = 0
     for t, img in wanted(film, info, list(B), threads, wrap):
         P = B[t]; H, W = img.shape[:2]
         for b in P['big']:
@@ -214,10 +242,15 @@ def burst(film, info, o, refs, pose, threads, got=None):
         near = [p for p in rows if 0 < abs(p['i'] - q['i']) <= 3]; speed = float(np.median([np.hypot(p['c'][0] - q['c'][0], p['c'][1] - q['c'][1]) / abs(p['i'] - q['i']) for p in near])) * fps / step / bh if near else None
         dx, dy = q['c'][0] - c0[0], q['c'][1] - c0[1]; bx = [body[0] + dx, body[1] + dy, body[2] + dx, body[3] + dy]; img = F[q['i']]; kp, sc = pose(img, bboxes=[bx]); kp = np.concatenate([kp[0], sc[0][:, None]], 1)
         P = PT.pose_score(kp, bx, others, float(q['f'][2]), [float(v) for v in q['f'][:4]], w if x > 0 or x + w < W else W, h, speed)
-        P['open'] = 0.3 + 0.7 * wide; P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H)
+        P['front'] = front(kp, q['f']); P['open'] = 0.3 + 0.7 * wide; P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H)
         s = float(np.prod([*P.values(), look]))
         if best is None or s > best['s']: best = {'k': o['k'], 't': round(t0 + q['i'] * step / fps, 3), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'G': q['G'], 'P': P, 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 's': s, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1]}
     return best
+
+
+def front(kp, face):
+    """Does the body stand to the camera? 1 with shoulders of SHOULDERS faces, less when it is turned to the side; 1 when the shoulders are not seen, which is no proof. Pure."""
+    a, b = kp[5], kp[6]; return float(min(1.0, abs(a[0] - b[0]) / max(face[2], face[3]) / SHOULDERS) ** 1.5) if min(a[2], b[2]) > 0.3 else 1.0
 
 
 def room(face, x, y, W, H):
@@ -338,7 +371,9 @@ def main():
         looks = json.load(open(looksf)); keep = os.environ.get('SEARCH_SEEN')
         if keep and os.path.exists(keep): R = json.load(open(keep))
         else:
-            R = seen(film, looks, refs, threads)
+            try: on = on_court(looks, json.load(open(f'{M}/court-exact.json')).get('court'))
+            except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None
+            R = seen(film, looks, refs, threads, on) if on else []
             if keep: json.dump(R, open(keep, 'w'))
         a1 = time.time(); import film_clips as FC; from rtmlib import RTMPose
         info = FC.probe(film); pose = RTMPose(f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx', model_input_size=(192, 256), backend='onnxruntime', device='cpu')

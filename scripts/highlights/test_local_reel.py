@@ -51,7 +51,7 @@ STUBS = {
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
     'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
-                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0}, open(A[1][:-4] + ".json", "w"))\n',
+                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
@@ -164,6 +164,7 @@ def test_with_the_look():
     code, said, T2, _ = go('look', look=True); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']; ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
     ok(len(steps(T, 'opening_hits')) == 1 and one(T, 'opening_hits')['start'] >= max(x['end'] for x in steps(T, 'follow')) and J['opening_hits'] == ['versus-m1-wide.mp4 none', 'versus-m1-tall.mp4 none'], f"the shots of the opening come after the tracks: {J['opening_hits']}")
     f = f'{M}/versus-m1-tall.json'; D = json.load(open(f)); D.pop('shots'); json.dump(D, open(f, 'w')); code, said, T3, _ = go('look', look=True); new = [x['id'] for x in steps(T3[len(T2):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' in new and 'shots' in json.load(open(f)), f'an opening that is new gets its shots: {new}')
+    D = json.load(open(f)); D.pop('shots'); D['kind'] = 'card'; json.dump(D, open(f, 'w')); code, said, T4, _ = go('look', look=True); new = [x['id'] for x in steps(T4[len(T3):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' not in new and 'shots' not in json.load(open(f)), f'the card with the names has no shots, and does not ask for them again: {new}')
 
 
 def test_normal_mode():

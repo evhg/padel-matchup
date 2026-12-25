@@ -995,16 +995,17 @@ for _names in (('Nora', '', '', ''), ('Nora', 'Emil', 'Tom', ''), ('', '', '', '
 r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
 
 
-def _shots(files, broken=False):
+def _shots(files, broken=False, kind='players'):
     def sh(cmd, env, T):
         if broken: raise RuntimeError('no picture')
         return 1.0, 'x\nSHOTS {"sure": 4}\nSHOTS wide three shots'
-    def f(M, W, said): [open(f'{M}/versus-m1-{k}', 'w').close() for k in files]; return fastreel.opening_hits(W), said
+    def f(M, W, said): [_J({'kind': kind}, f'{M}/versus-m1-{k}') for k in files]; return fastreel.opening_hits(W), said
     return look_job(f, sh)
 
 
 _all = ('wide.mp4', 'wide.json', 'tall.mp4', 'tall.json'); r, _c = _shots(_all); ok(r == ['{"sure": 4}', 'wide three shots'] and _c[0][0] == 'opening_shots.py' and [os.path.basename(x) for x in _c[0][1][3:]] == ['versus-m1-wide.mp4', 'versus-m1-tall.mp4'], f'the shots go before both openings, from one choice: {r} {_c}')
 ok(all(isinstance(_shots([x for x in _all if x != k])[0], str) and not _shots([x for x in _all if x != k])[1] for k in _all), 'an opening or its list is missing: no shots, no error'); ok(_shots(_all, True)[0].startswith('no shots: RuntimeError'), 'it stops: the opening starts with its title')
+ok(_shots(_all, kind='card') == ('no opening with the players: no shots', []) == _shots(_all, kind=None), 'planted: the card with the names is the one of before: no shot goes before it')
 
 
 # the check of the finished reel: "failed" has the house checks too, and only a broken film stops the job

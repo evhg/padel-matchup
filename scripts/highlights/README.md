@@ -336,7 +336,7 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 | --- | --- | --- |
 | Opening with the players | `fight_card.py` | Four real names and at least one portrait: 16 beats. The day, the place and the date, then the players one by one as cut-outs, each on a beat with the name, VS, all four, GAME ON. Wide: a pair side by side. Tall: one above the other, with every face and every name plate between the rows 250 and 1570 of 1920 (`SAFE`), because a phone puts its own words over the rest. It ends in its own zoom and flash, straight into the first rally: no wipe there. A player without a portrait has the racket of the side in the same place |
 | Its portraits | `portrait_search.py` | The best picture of each player in the whole film, not only in the clips: only faces that are surely the player's, then cut out |
-| Three hits before the opening | `opening_shots.py` | Six beats: three hard overheads of the clips of the first match, each contact on a beat with a flash and a shake. Fewer than three sure hits: the opening starts with its title |
+| Three hits before the opening | `opening_shots.py` | Only before the opening with the players. Six beats: three hard overheads of the clips of the first match, each contact on a beat with a flash and a shake. Fewer than three sure hits: the opening starts with its title |
 | Opening without portraits | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
 | Best rally last | `look_plan.order`, `look_place.light` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND, when the light allows it. The rest stays in film order |
 | Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
@@ -350,7 +350,7 @@ cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it
 plan of one layout: each cut before and after the move, and its distance to the beat. Nothing plays slowly in a reel with the look: a slow replay has the
 music and one hit in the place of its own sound.
 
-On a film of 94 minutes the search took 11 minutes on about three cores of a Mac: 5 for the key pictures of the whole film (18 reads, so that the lock for 4K is free in between), 5 for the best moments, and 1 for the cuts.
+On a film of 94 minutes the search took 11 minutes on about three cores of a Mac: 5 for the key pictures of the whole film (in parts, so that the lock for 4K is free in between), 5 for the best moments, and 1 for the cuts.
 
 Two options of the request:
 
@@ -366,13 +366,13 @@ The track is fixed when the plan is made. A player who changes it while the reel
 **The opening with the players** has the design of the hand-made reel of 19 December 2026. How it is made:
 
 1. `portrait.py` finds each player in the clips and writes the faces that it proved (`match/portraits-faces.json`).
-2. `portrait_search.py` reads the key pictures of the whole film (one a second, where the point finder saw a large body) and keeps a face only when it is like the proven faces
-   of one player (0.45 or more, `NEAR`) and more so than like those of any other. Around the 40 best moments of each player it reads one second in full size, asks again who it is, and
-   scores the pictures with the factors of `portrait.py`; lowered eyes lose, and a picture with closed eyes is never a portrait, also not one of the clips (`eyes_open.py`, the known eye detector of OpenCV on plain numbers, because the OpenCV of
+2. `portrait_search.py` reads the key pictures of the whole film (one a second, where the point finder saw a large body on the court of the match, by `bodies_on_court` of `point_finder.py`; without an exact
+   court nobody is looked for) and keeps a face only when it is like the proven faces of one player (0.52 or more, `NEAR`: two different people came to 0.495) and more so than like those of any other. Around the 40 best moments of each player it reads one second in full size, asks again who it is, and
+   scores the pictures with the factors of `portrait.py`; lowered eyes lose, a body that is turned to the side loses (`front`: shoulders narrower than 1.55 faces), and a picture with closed eyes is never a portrait, also not one of the clips (`eyes_open.py`, the known eye detector of OpenCV on plain numbers, because the OpenCV of
    the job does not have it; its data and licence are in `eyes_open.json`). The four best are cut out with the outline of `portrait()` of `versus.py` and the pixels of the film (without the contrast of the reel, which makes a dark shirt
    black), and the cut is judged too, also for a ball on the player (before the cut, grass in the sun looks like one). A player with no proven
    face, and a film that the job does not have whole, keep the picture of the clips. No face is better than a wrong face: with proven faces of fewer than four players, a face of the film
-   can be the player who has none, so it must then be nearer (0.55, `NEAR_FEW`) and clearly nearer than to the next one (0.15, `LEAD_FEW`). The search runs only when all four players of the
+   can be the player who has none, so it must then be nearer still (0.55, `NEAR_FEW`) and clearly nearer than to the next one (0.15, `LEAD_FEW`). The search runs only when all four players of the
    first match have a sure name (`four_names` in the job): without them no opening shows a face.
 3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow.
 4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. `<opening>.json` has `"shots"`, or
@@ -381,8 +381,8 @@ The track is fixed when the plan is made. A player who changes it while the reel
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
 `sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) and `names_the_match_does_not_have` for each name plate. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
 
-**The place and the date.** The app sends the name of the venue and the start of the match on the venue's clock (`"venue"`, `"date"`: `fastReelStart.ts`). The opening with the players shows the day of the
-match, with the clock of the film when that is the same day; without a day of the match it is the day of the film, and without both it says "PADEL TIME" and no date. A match without a venue has the date alone.
+**The place and the date.** The app sends the name of the venue and the start of the match on the venue's clock (`"venue"`, `"date"`: `fastReelStart.ts`). Both cards show the day of the
+match (`day_of` in `fight_open.py`), with the clock of the film when that is the same day; without a day of the match it is the day of the film, and without both they say "PADEL TIME" and no date. A match without a venue has the date alone.
 
 **More than one match in a film.** The opening is for the first match only (the one that the film was sent for): its names, its faces, and hits of its clips alone (`"match": 1` in `match/clips.json`).
 Clips of a second match are in the reel, without an opening of their own.

@@ -10,7 +10,7 @@ It is fight_open.py's card (the court, the net, the title, the voice, the list <
 Wide: the two players of a pair stand beside each other. Tall: one above the other, each on an own tape of the net, so a face is as large as in the wide picture; all four stand in two rows with the net between the pairs.
 A phone puts its own words over the top and the bottom of a tall film: every face (forehead to chin) and every name plate stays inside SAFE. Hair, shoulders and the small brand may go over it.
 """
-import json, math, os, re, subprocess, sys
+import json, math, os, subprocess, sys
 import numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fightnight as FN, fight_open as FO                                       # noqa: E402
@@ -223,12 +223,9 @@ class Card(FO.Card):
 
 # ---------------------------------------------------------------- the words and the sound
 def words_for(m, start):
-    """fight_open.py's words, with the whole date in the place of the hour. The day of the match ("played", of the request) goes before the day of the film: a phone can lose the date of its film, or give the day of a copy."""
+    """fight_open.py's words, with the whole date in the place of the hour."""
     from datetime import datetime
-    played, start = str(m.get('played') or '').strip(), str(start or '').strip()
-    if FO.when(played) and not (FO.when(start) and start[:10] == played[:10]): start = played          # the same day: the clock of the film
-    w = FO.words_of(m, start); clock = bool(re.match(r'\d{4}-\d\d-\d\d[T ]\d', start))
-    if w['hour'] and not clock: w['say'][0] = (w['say'][0][0], f"{w['day'][0].capitalize()} padel!"); w['day'] = [w['day'][0], 'PADEL']          # a day without a clock is no night and no morning
+    w = FO.words_of(m, start); start, _ = FO.day_of(m, start)
     if w['hour']: d = datetime.fromisoformat(start[:10]); w['hour'] = f"{d.day} {'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split()[d.month - 1]} {d.year}"
     return w
 

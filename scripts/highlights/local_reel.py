@@ -686,9 +686,9 @@ def hook(run, m, ahead):
         if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r, corner_of(m, seg)); return r
         return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out], corner_of(m, seg)))
     own('render_part', part)
-    def hits(W):      # kept while the rallies and the tracks are the same; an opening that is new has no "shots" in its list yet
+    def hits(W):      # kept while the rallies and the tracks are the same; an opening with the players that is new has no "shots" in its list yet
         import glob; M = f'{W}/match'; made = sorted(glob.glob(glob.escape(M) + '/versus-m*.json')); ans = f'{R.root}/answers/opening_hits.json'
-        if os.path.exists(ans) and not all('shots' in json.load(open(x)) for x in made): os.remove(ans)
+        if os.path.exists(ans) and any(d.get('kind') == 'players' and 'shots' not in d for d in (json.load(open(x)) for x in made)): os.remove(ans)
         return R.step('opening_hits', [W], keep=([f'{M}/clips.json', f'{M}/points.json', *sorted(glob.glob(glob.escape(M) + '/tracks/*.json'))], made))
     own('opening_hits', hits)
     own('read_serve', lambda job: (job[0], {'result': None, 'sheets': 0, 'usage': None, 'cost': 0.0, 'provider': None, 'failures': []}))

@@ -792,10 +792,12 @@ def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800)
 def opening_hits(work: str):
     """Three hard hits of the clips before the opening of the reel, when the job is sure of three (opening_shots.py). It needs the tracks and the points, so it runs after `follow`.
-    It never stops the job: the opening then starts with its title. -> what it did"""
+    It never stops the job: the opening then starts with its title. Only the opening with the players gets them: the card stays as it is. -> what it did"""
     W = work; vol.reload(); env = home(W); files = [f'{W}/match/versus-m1-{k}.mp4' for k in ('wide', 'tall')]
     if not all(os.path.exists(f) and os.path.exists(f[:-4] + '.json') for f in files): return 'no opening with a list of its beats'
-    try: _, log = sh(['python', '/root/hl/opening_shots.py', W, *files], env=env)
+    try:
+        if not all(json.load(open(f[:-4] + '.json')).get('kind') == 'players' for f in files): return 'no opening with the players: no shots'
+        _, log = sh(['python', '/root/hl/opening_shots.py', W, *files], env=env)
     except Exception as e: print('opening: the shots failed, it starts with its title:', str(e)[-600:], flush=True); return f'no shots: {type(e).__name__}: {str(e)[-200:]}'
     vol.commit(); return [l[6:] for l in log.splitlines() if l.startswith('SHOTS ')]
 
