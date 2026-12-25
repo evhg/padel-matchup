@@ -295,8 +295,8 @@ def test_budget():
     B = L.Budget(1, 9); B.take(1, 1); got = []; a, b = [threading.Thread(target=lambda k=k: (B.take(1, 1, k), got.append(k), B.give(1, 1))) for k in (5, 1)]
     a.start(); time.sleep(0.05); b.start(); time.sleep(0.05); B.give(1, 1); a.join(); b.join(); ok(got == [1, 5], f'the place in the queue decides, not who came first: {got}')
     B = L.Budget(1, 9); B.take(1, 1); w = L.Later(B.take, 1, 1); time.sleep(0.05); B.end(L.StepFailed('x')); w.t.join(2); ok(isinstance(w.out[1], L.StepFailed), 'a run that stops wakes the steps that wait')
-    ok([L.cost('render_part', 8, c)[:2] for c in ('wide-c1', 'wide-00-versus', 'tall-c1')] == [(2, 2.5), (2, 2.5), (1, 2.5)] and L.cost('render_part', 1, 'wide-c1')[0] == 1, 'a drawing counts for what it was measured to use')
-    ok([L.cost(k, 8, 'tall-c1', w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [2.5, 4.4, 2.1, 3.7, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
+    ok(L.cost('render_part', 8)[:2] == (2, 1.4) and L.cost('render_part', 1)[0] == 1, 'a drawing counts for what it was measured to use')
+    ok([L.cost(k, 8, w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [1.4, 2.5, 2.1, 3.7, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
     for n in range(1, 17):
         F = {k: int(v) for k, v in L.finder_env(n).items()}; ok(set(F) == {'POINT_PROCS', 'POINT_THREADS', 'POINT_READ_THREADS'} and min(F.values()) >= 1 and F['POINT_PROCS'] * F['POINT_THREADS'] + F['POINT_READ_THREADS'] == max(2, n), f'the finder stays inside {n} cores: {F}')
     ok([L.finder_env(n)['POINT_PROCS'] for n in (1, 3, 5, 6, 8, 10, 16)] == ['1', '1', '1', '2', '3', '3', '3'], 'several processes find the bodies where there are cores for them')

@@ -233,14 +233,14 @@ def finder_env(cores):
     return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(max(1, cores - read)), 'POINT_READ_THREADS': str(read)}
 
 
-def cost(name, cores, clip=None, width=2880):
+def cost(name, cores, width=2880):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
     width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels (not measured). A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (min(6, max(2, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
-         'opening': (2, 1.5, 5, 'the match file'), 'render_part': (2 if str(clip).startswith('wide') else 1, 2.5, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
+         'opening': (2, 1.5, 5, 'the match file'), 'render_part': (2, 1.4, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
          'finish_layout': (half, 2.1, 1, 'the parts')}
     c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder'))
     if name in ('film_stretch', 'render_part', 'finish_layout') and width > 2880: gb = round(gb * (width / 2880) ** 2, 1)
@@ -355,7 +355,7 @@ class Run:
         if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):
             note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, 'kept': True, **span(time.time(), time.time())}); return json.load(open(ans))
         if self.failed: raise self.failed
-        c, gb, turn, reads = cost(name, self.budget.cores, clip, self.width); waited = 0.0
+        c, gb, turn, reads = cost(name, self.budget.cores, self.width); waited = 0.0
         if taken is None: waited = self.budget.take(c, gb, turn)
         try:
             ready_to_start(); a = time.time(); log = f'{self.root}/logs/{ident}.log'; spec = f'{self.root}/answers/{ident}.spec.json'
@@ -503,7 +503,7 @@ def hook(run, m, ahead):
     m.court_exact.spawn = court
     own('film_points', lambda *a: R.step('film_points', list(a), keep=([], [f'{a[2]}/point-finder.json'])))
     def cut(jobs):
-        c, gb, turn, _ = cost('film_stretch', R.budget.cores, None, R.width); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
+        c, gb, turn, _ = cost('film_stretch', R.budget.cores, R.width); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
         R.budget.take(c, gb, turn)      # held for all clips: the reading of the film is the long way, and no other step may push in between two clips
         try:
             for i, j in enumerate(jobs):
