@@ -46,6 +46,15 @@ step "environment documented" node scripts/gen-docs.mjs --check
 step "unit tests" pnpm vitest run --no-file-parallelism
 # How many checks of the reel ran: without numpy half of them are left out, and that must be seen here.
 grep -o 'test_reel_qa.py: ok .*' "$log" | sed 's/^/· /'
+# The runner of the reel on this computer: a small made-up film through the job's own steps, about a minute. It needs numpy and an ffmpeg with zscale, so CI
+# cannot run it. It runs when the branch touches the reel, or with GATE_RUNNER=1; GATE_RUNNER=0 leaves it out, and the line says so.
+reel_py=${HL_PYTHON:-$HOME/kicksmash/venv/bin/python}; [ -x "$reel_py" ] || reel_py=python3
+if [ "${GATE_RUNNER:-}" = 0 ] || { [ -z "${GATE_RUNNER:-}" ] && git diff --quiet origin/main... -- scripts/highlights 2>/dev/null && [ -z "$(git status --porcelain -- scripts/highlights)" ]; }; then
+  echo "· the reel runner was not tested (no change in scripts/highlights, or GATE_RUNNER=0)"
+else
+  step "reel runner" "$reel_py" scripts/highlights/test_local_reel.py --together
+  grep -o 'ok .* checks of the runner' "$log" | sed 's/^/· /'
+fi
 if [ -n "${GATE_E2E:-}" ]; then
   suites=$GATE_E2E
   if [ "$suites" = "auto" ]; then

@@ -232,7 +232,7 @@ HDR = hdr.kind(video) if seg['kind'] in ('clip', 'fast', 'replay') else None; SD
 # Where the pictures come from: the working video (1920x1080, 30 pictures a second), or a 4K piece of the same match.
 # HIRES names the folder of the pieces. Its index.json says for each file at which second of the match its first
 # picture is ("start"): the picture of the match time t is at the time t - start of the piece. A piece is used only
-# when it holds the whole window of the segment. If none does, the working video is read as before and enlarged.
+# when the whole window of the segment can be read from it. If none does, the working video is read as before and enlarged.
 from types import SimpleNamespace
 def probe(path):
     """-> (width, height, pictures a second, seconds) of the video in a file."""
@@ -240,6 +240,12 @@ def probe(path):
     j = json.loads(r.stdout); s = j['streams'][0]; a, b = s['r_frame_rate'].split('/')
     # a file kind that keeps no length with its video stream (mkv) has it with the file
     return s['width'], s['height'], float(a) / float(b), float(s.get('duration') or j.get('format', {}).get('duration') or 0)
+def pictures_end(path, near, fps):
+    """Where the pictures of a file end that can really be read, in seconds from its start: its last pictures, from a second before `near`, are decoded.
+    0.0 when there is none. The length that a file states can be longer: its sound's, or that of a file that was cut off."""
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{max(0.0, near - 1):.3f}%', '-show_entries', 'frame=best_effort_timestamp_time:format=start_time', '-of', 'json', path], capture_output=True, text=True)
+    j = json.loads(r.stdout or '{}'); first = j.get('format', {}).get('start_time'); T = [float(f['best_effort_timestamp_time']) for f in j.get('frames') or [] if f.get('best_effort_timestamp_time') not in (None, 'N/A')]
+    return max(T) + 1 / fps - (float(first) if first not in (None, 'N/A') else 0.0) if T else 0.0
 def source(t0, t1, rate=FPS):
     """The source of the pictures of [t0, t1] of the match, and one line that says which it is.
     rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used."""
@@ -250,7 +256,9 @@ def source(t0, t1, rate=FPS):
             f = os.path.join(d, name)
             if not (e['start'] <= t0 and os.path.exists(f)): continue
             w, h, fps, dur = probe(f)
-            if t1 > e['start'] + dur - 0.1: continue
+            # near the end of the piece the stated length is no proof, and a clip ends 0.05 s after its part: the last pictures are read
+            end = t1 - e['start']
+            if end > dur - 1.0 and end > pictures_end(f, end, fps) + 0.001: continue
             if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
             return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f))

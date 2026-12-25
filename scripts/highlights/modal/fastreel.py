@@ -191,6 +191,19 @@ def paths(req):
             'up': f'/vol/uploads/{up}' if up else None}
 
 
+SCORE_FILES = ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'option2c-plan.json')
+
+
+def score_files_aside(M, fast):
+    """A fast reel has no score. The score files of an earlier run in this folder wait in match/score-aside/ while the folder makes fast reels, so that nothing
+    that looks for them (fast_points.py, reel_points.py, score_bridge.py, this file) finds them; a normal run puts them back. -> the files that moved."""
+    here, aside = (M, f'{M}/score-aside') if fast else (f'{M}/score-aside', M)
+    moved = [f for f in SCORE_FILES if os.path.exists(f'{here}/{f}') and (fast or not os.path.exists(f'{aside}/{f}'))]      # a newer file in the folder stays
+    if moved: os.makedirs(aside, exist_ok=True)
+    for f in moved: os.replace(f'{here}/{f}', f'{aside}/{f}')
+    return moved
+
+
 def seed_score_dir(req, match_dir):
     """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent or newer."""
     raw = str((req or {}).get('score_dir') or '').strip()
@@ -199,7 +212,7 @@ def seed_score_dir(req, match_dir):
     if not os.path.isdir(src_dir): return []
     copied = []
     os.makedirs(match_dir, exist_ok=True)
-    for fn in ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'option2c-plan.json'):
+    for fn in SCORE_FILES:
         src = os.path.join(src_dir, fn); dst = os.path.join(match_dir, fn)
         if os.path.isfile(src) and (not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst)):
             with open(src, 'rb') as rf, open(dst + '.tmp', 'wb') as wf: wf.write(rf.read())
@@ -517,7 +530,7 @@ def players(W, req, answer):
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
         # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
-        a = time.time(); many = int(os.environ.get('PEOPLE_PROCS') or 4); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
+        a = time.time(); many = max(1, int(os.environ.get('PEOPLE_PROCS') or 4)); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
         for q in range(many):
             d = f'/tmp/kf{q}'; os.makedirs(d, exist_ok=True)
             for x in frames[q::many]: os.symlink(f'{M}/kf/{x}', f'{d}/{x}') if not os.path.exists(f'{d}/{x}') else None
@@ -950,7 +963,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
     if asked and (plan or {}).get('plan') != 'points':
         R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact)
         if not plan: print('point finder not used, the sound plan instead:', why, flush=True); plan = dict(film_sound.remote(P['video']), points_why=why)
-    if not plan or plan.get('plan') not in ('longest', 'scored', 'request', *(['points'] if asked else [])):
+    if not plan or plan.get('plan') not in ('longest', 'request', *([] if is_fast(req) else ['scored']), *(['points'] if asked else [])):
         plan = film_sound.remote(P['video'])      # an older plan was the phone's
     json.dump(plan, open(fp, 'w')); vol.commit()
     S = cut_list(plan)
@@ -1120,9 +1133,10 @@ def nobody_known(req, M):
             i = str(p.get('id') or p['name'])
             if i not in ids: ids.append(i); names.append(p['name'])
     for n, m in enumerate(req['matches'], 1):
-        team = {str(ids.index(str(p.get('id') or p['name']))): int(p['team']) for p in m['players']}
-        pair = [' & '.join(names[int(k)] for k, t in team.items() if t == side) for side in (0, 1)]
-        mt = {'venue': req.get('venue') or '', 'date': '', 'score': m.get('score') or '', 'names': {str(k): x for k, x in enumerate(names)}, 'team': {str(k): team.get(str(k), 0) for k in range(len(names))},
+        # the players of this match only, from 0 (versus.py and reel_points.py read 0 to 3): nobody is known, so no number has to be the same in two matches
+        own = sorted((ids.index(str(p.get('id') or p['name'])), int(p['team'])) for p in m['players'])
+        pair = [' & '.join(names[k] for k in (ids.index(str(p.get('id') or p['name'])) for p in m['players'] if int(p['team']) == side)) for side in (0, 1)]
+        mt = {'venue': req.get('venue') or '', 'date': '', 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
               'pair_a': pair[0], 'pair_b': pair[1], 'title_a': m.get('title_a') or pair[0], 'title_b': m.get('title_b') or pair[1]}
         write_new(who.match_file(mt, [], []), f'{M}/match-{n}.json')
         pre = f'{M}/ident-m{n}'; pairs = [[0, 1], [2, 3]]
@@ -1199,7 +1213,7 @@ def run_make(req):
         if bad:
             raise RuntimeError(f'refusing to render reel with placeholder names: {bad}')
     fast = is_fast(req)
-    seeded = [] if fast else seed_score_dir(req, M)      # a fast reel has no score
+    score_files_aside(M, fast); seeded = [] if fast else seed_score_dir(req, M)      # a fast reel has no score
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
     clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
@@ -1319,13 +1333,13 @@ def run_make(req):
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
     score = None
     if whole:       # a score, a winner of each point and numbers only when the engine is sure (honest.py + score_bridge.py)
-        scored = fast and any(os.path.exists(f'{M}/score-{x}.json') for x in ('engine', 'sets'))      # of an earlier run in this folder: not in a fast reel
-        score = {'shown': False, 'why': 'no_score'} if scored else apply_whole_film_score(M, req, include_numbers=CH['numbers'])
+        score = apply_whole_film_score(M, req, include_numbers=CH['numbers'])
         clock['score'] = score; print('score', score, flush=True)
     # What the reel could not do, and why (missing.py): codes only; the match page has the words and a tip for each.
     import sys; sys.path.insert(0, '/root/hl'); import missing
     heart = bool(P.get('up')) and os.path.exists(f"{P['up']}/hr.json")
-    gaps = missing.missing_of(whole, score, json.load(open(f'{M}/points.json')), C, heart, clock.get('court'))
+    # in a fast reel no name is unsure: nobody looked. Its reason goes with the finished reel ("names": NO_NAMES)
+    gaps = missing.missing_of(whole, score, json.load(open(f'{M}/points.json')), [] if fast else C, heart, clock.get('court'))
     clock['missing'] = gaps; print('missing', gaps, flush=True)
     if ops is not None:
         op = ops.get(); clock['portraits'] = op['portraits']; print('\n'.join(op['log']), flush=True)
@@ -1373,7 +1387,7 @@ def run_make(req):
     vol.commit()
     clock['all'] = round(time.time() - t0)
     no_score = {'noScore': score['why']} if score and not score['shown'] else {}
-    published = {m['code']: R.post({'code': m['code'], 'host': os.environ['REELS_HOST'], 'token': token, **no_score, 'missing': gaps}) for m in req['matches']}
+    published = {m['code']: R.post({'code': m['code'], 'host': os.environ['REELS_HOST'], 'token': token, **no_score, **no_names, 'missing': gaps}) for m in req['matches']}
     if req.get('dry'):
         with open(f'{W}/clock.json.tmp', 'w') as fh: json.dump({'clock': clock, 'reel': d}, fh, indent=1)
         os.replace(f'{W}/clock.json.tmp', f'{W}/clock.json')

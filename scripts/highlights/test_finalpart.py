@@ -10,7 +10,7 @@ import cv2, numpy as np
 import exposure, gfx, join_parts, scorebox, stamp
 PY = sys.executable
 cv2.setNumThreads(1)
-n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'broken', 'parts']
+n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts']
 
 
 def check(ok, what):
@@ -39,6 +39,22 @@ def exact(crop, h, k, top):
     return cv2.GaussianBlur(b, (0, 0), 22.0 * k) * 0.42
 def edges(d): return d['px'](d['VY']), d['px'](d['VY'] + d['VH'])
 
+
+if 'ends' in GROUPS:      # which file the pictures of a part come from, when the part ends near the end of the 4K piece
+    with tempfile.TemporaryDirectory() as td:
+        made = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '1', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=4']; code = ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-pix_fmt', 'yuv420p']
+        subprocess.run([*made, *code, '-movflags', '+faststart', f'{td}/whole.mp4'], check=True)
+        size = os.path.getsize(f'{td}/whole.mp4'); open(f'{td}/cut.mp4', 'wb').write(open(f'{td}/whole.mp4', 'rb').read()[:int(size * 0.8)])      # it still says 4 s
+        subprocess.run([*made[:-1], 'testsrc2=s=320x180:r=30:d=3.4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=4', *code, '-c:a', 'aac', f'{td}/sound.mkv'], check=True)      # its sound is longer, and the file says 4 s
+        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None)}
+        exec(SOURCE[SOURCE.index('from types import SimpleNamespace'):SOURCE.index('def pictures(')], ns)
+        def hires(name, t1, start=0.0):
+            json.dump({name: {'start': start}}, open(f'{td}/index.json', 'w'))
+            with contextlib.redirect_stdout(io.StringIO()): return ns['source'](start + 1.0, start + t1).hires
+        check([hires('whole.mp4', t) for t in (2.0, 3.85, 3.95, 4.0, 4.05, 9.0)] == [True, True, True, True, False, False], 'a part that ends 0.05 s before the piece is drawn from it, and one that ends after it is not')
+        check(hires('whole.mp4', 3.95, 7.3) and not hires('whole.mp4', 4.05, 7.3), 'on the clock of the match')
+        check([hires('cut.mp4', t) for t in (2.0, 3.85, 3.95)] == [True, False, False] and ns['probe'](f'{td}/cut.mp4')[3] == 4.0, 'a file that says 4 s and whose last pictures are gone: the working video')
+        check([hires('sound.mkv', t) for t in (3.35, 3.6, 3.85)] == [True, False, False] and ns['probe'](f'{td}/sound.mkv')[3] > 3.9, 'and one whose sound is longer than its pictures')
 
 if 'bands' in GROUPS:
     at_one = {}

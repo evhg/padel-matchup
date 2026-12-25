@@ -643,7 +643,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
         for n, doc in (files or {}).items(): J(doc, n)
         def sh(cmd, env=None, check=True):
             say('run', cmd, {k: v for k, v in (env or {}).items() if k not in os.environ or os.environ[k] != v}); name = os.path.basename(cmd[1]) if len(cmd) > 1 else ''
-            if name == 'fast_points.py': J({'points': [{'id': f'c{n}', 'last_t': b - 1, 'serve_t': a + 1, 'dead_t': b - 0.5, 'start_t': a, 'end': b} for n, (a, b) in enumerate(clips)], 'left_out': []}, 'points.json')
+            if name == 'fast_points.py': J({'points': [{'id': f'c{n}', 'last_t': b - 1, 'serve_t': a + 1, 'dead_t': b - 0.5, 'start_t': a, 'end': b} for n, (a, b) in enumerate(clips)], 'left_out': [], 'card': {'tiles': []}}, 'points.json')
             return 1.0, '  00-versus.json\n  01-point0.json\nsegments' if name == 'reel_points.py' else ''
         def step(name, out):
             def one(*a): say(name, *a); return out(*a)
@@ -696,27 +696,41 @@ for reel_ in ({}, {'reel': 'fast'}):
     finally: score_bridge.refine_fastreel_points = real
     k = [x[1] for x in asked]; ok(len(asked) == 3 and [p['id'] for p in asked[0][0]['points']] == ['c0', 'c1'] and got_['points.json']['points'][0].get('title') == 'by the rules', f'the rules run once in a run, and points.json keeps what they say: {asked}')
     ok(all(x['stretches'] == x['film'] == [[0, 5], [5, 9]] and x['req']['matches'][0]['code'] == 'M1' for x in k), f'the rules get the clips and the request: {k}')
-    ok([(x['engine'], x['score_doc'], x['option2c_doc']) for x in k] == [({'e': 1}, {'s': 1}, {'o': 1}), ({'e': 1}, {'s': 1}, {'o': 2}), (None, None, None)], f'and the files of the score, the final one before the plan: {k}')
+    ok([(x['engine'], x['score_doc'], x['option2c_doc']) for x in k] == ([(None, None, None)] * 3 if reel_ else [({'e': 1}, {'s': 1}, {'o': 1}), ({'e': 1}, {'s': 1}, {'o': 2}), (None, None, None)]), f'and the files of the score, the final one before the plan; a fast reel has none: {k}')
 
 # "reel": "fast"
 COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
 ok(names_of(Q) == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', 'court', 'court_exact is waited for', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', *parts_steps],
    f'a fast reel: no step for the people, the openings beside the court: {names_of(Q)}')
-ok(reel['names'] == {'shown': False, 'why': 'fast_reel'} == answer['names'] and 'far_names_unsure' in reel['missing'], f'it says that the names are left out, and why: {reel}')
+said = [x[1] for x in run_of(Q, 'post') if 'token' in x[1]]; ok(reel['names'] == {'shown': False, 'why': 'fast_reel'} == answer['names'] == said[0].get('names') and 'far_names_unsure' not in reel['missing'] + said[0]['missing'], f'it says that the names are left out, and why, also to the app; no name was unsure: {reel} {said}')
+ok(all('names' not in x[1] for x in run_of(N_, 'post')) and 'far_names_unsure' in [x[1] for x in run_of(N_, 'post') if 'token' in x[1]][0]['missing'], 'the normal job posts what it did')
 ok([x[1] for x in run_of(Q, 'opening starts')] == [['<T>/work', 1, t, 2, 'glass'] for t in (False, True)] and [x[1] for x in run_of(Q, 'follow')] == [['<T>/work', 0, 0, 5, 1], ['<T>/work', 1, 5, 9, 1]], 'the jobs of the openings and of the tracks')
 ok(run_of(Q, 'post') and [x[1].get('progress') for x in run_of(Q, 'post') if 'progress' in x[1]] == [x[1].get('progress') for x in run_of(N_, 'post') if 'progress' in x[1]], 'the page hears the same steps')
 ok(any('match-1.json' in f and 'opening starts' not in n for n, f in COMMITS), f'the match file is on the volume before another machine makes an opening from it: {COMMITS}')
 mt = files['match-1.json']; ok(set(mt['names'].values()) == {''} and mt['team'] == {} and mt['roster'] == {'names': {str(k): f'N{k}' for k in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}} and mt['title_a'] == 'N0 & N1' and mt['pair_b'] == 'N2 & N3', f'the match file of a match in which nobody is known: {mt}')
 ok(files['clips.json']['clips'][1] == {'a': 5, 'b': 9, 'match': 1, 'near': [], 'far_named': False, 'names_sure': False, 'no_name': [0, 1, 2, 3], 'people': False} and files['portraits.json'] == {} and files['request.json']['reel'] == 'fast', f"the clips: {files['clips.json']}")
 two = {'matches': [{'code': f'M{m}', 'title_a': 'X', 'players': [{'id': f'p{m}{k}', 'name': f'N{m}{k}', 'team': k // 2} for k in range(4)]} for m in (1, 2)]}
-_, _, _, files = full_run(reel='fast', **two); c = files['clips.json']['clips'][0]; ok(c['match_sure'] is False and c['no_name'] == list(range(8)) and files['match-2.json']['roster']['team']['4'] == 0 and files['match-2.json']['title_a'] == 'X' and set(files) >= {'ident-m1.json', 'ident-m2.json'}, f'two matches: nobody knows which match a clip is of: {c}')
+_, _, _, files = full_run(reel='fast', **two); c = files['clips.json']['clips'][0]; ok(c['match_sure'] is False and c['no_name'] == list(range(8)) and [files[f'match-{m}.json']['roster'] for m in (1, 2)] == [{'names': {str(k): f'N{m}{k}' for k in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}} for m in (1, 2)] and files['match-2.json']['pair_b'] == 'N22 & N23' and files['match-2.json']['title_a'] == 'X' and set(files) >= {'ident-m1.json', 'ident-m2.json'}, f'two matches: each has its own four players, and nobody knows which match a clip is of: {c}')
+same = {'matches': [{'code': f'M{m}', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': t} for k, t in enumerate(T)]} for m, T in ((1, (0, 0, 1, 1)), (2, (0, 1, 1, 0)))]}; _, _, _, files = full_run(reel='fast', **same)
+ok([files[f'match-{m}.json']['roster']['team'] for m in (1, 2)] == [{'0': 0, '1': 0, '2': 1, '3': 1}, {'0': 0, '1': 1, '2': 1, '3': 0}] and files['match-2.json']['pair_a'] == 'N0 & N3', 'the same four in other pairs')
 ok(names_of(full_run(reel='full')[0]) == names_of(N_), 'only "fast" is the fast reel')
 with tempfile.TemporaryDirectory() as td:
     json.dump({'points': []}, open(f'{td}/score-engine.json', 'w')); ok('score-engine.json' in full_run(score_dir=td)[3] and 'score-engine.json' not in full_run(reel='fast', score_dir=td)[3], 'a fast reel takes no score from the store')
 real_score = fastreel.apply_whole_film_score; fastreel.apply_whole_film_score = lambda M, req, include_numbers=False: {'shown': True, 'why': 'ok'}
-ok(full_run(files={'score-sets.json': {}})[2]['score']['shown'] is True and full_run(files={'score-sets.json': {}}, reel='fast')[2]['score'] == {'shown': False, 'why': 'no_score'}, 'a score that a normal run would show is not in a fast reel'); fastreel.apply_whole_film_score = real_score
-for doc in ('score-engine.json', 'score-sets.json'):
-    _, answer, reel, _ = full_run(files={doc: {'points': [], 'sets': []}}, reel='fast'); ok(reel['score']['shown'] is False and reel['score']['why'] == 'no_score', f'a score of an earlier run in the folder is not in a fast reel: {reel}')
+ok(full_run(files={'score-sets.json': {}})[2]['score']['shown'] is True and 'score-sets.json' not in full_run(files={'score-sets.json': {}}, reel='fast')[3], 'the score files of a normal run are out of sight for a fast reel'); fastreel.apply_whole_film_score = real_score
+# a folder with the score files of an earlier run gives the same fast reel as a fresh one: every step, every file, what the app hears
+SURE = {'score-engine.json': {'ok': True, 'pairs': ['A', 'B'], 'final': '6-4 6-3', 'points': [{'serve_t': 1.0, 'dead_t': 4.5, 'won': 0, 'confidence': 1.0, 'set': 0, 'before': {'sets': [0, 0], 'games': [0, 0]}}]},
+        'score-sets.json': {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}, 'option2c-plan.json': {'camera_calls': []}, 'option2c-final.json': {'camera_calls': []}}
+typed = {'matches': [{'code': 'M1', 'score': '6-4 6-3', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]}]}
+fresh = full_run(reel='fast', **typed); ok(fresh[2]['score']['why'] == 'no_winners' == [x[1] for x in run_of(fresh[0], 'post') if 'token' in x[1]][0]['noScore'], f"the match has a score, and nobody knows the winners: {fresh[2]['score']}")
+for doc in ({k: SURE[k]} for k in SURE): ok(full_run(files=doc, reel='fast', **typed) == fresh, f'{list(doc)} of an earlier run in the folder')
+ok(full_run(files=SURE, reel='fast', **typed) == fresh and 'card' not in fresh[3]['points.json'] and not any('engine' in str(k) or k in ('serve_source', 'won', 'won_confidence') for p in fresh[3]['points.json']['points'] for k in p), f"all of them: {fresh[3]['points.json']}")
+with tempfile.TemporaryDirectory() as td:
+    here = lambda d='': {f: open(f'{td}{d}/{f}').read() for f in SURE if os.path.exists(f'{td}{d}/{f}')}
+    ok(fastreel.score_files_aside(td, True) == [] and os.listdir(td) == [], 'nothing there: nothing made')
+    for f in SURE: open(f'{td}/{f}', 'w').write('1')
+    ok(set(fastreel.score_files_aside(td, True)) == set(SURE) and here() == {} and len(here('/score-aside')) == 4 and fastreel.score_files_aside(td, True) == [], 'aside, once'); open(f'{td}/score-sets.json', 'w').write('2')
+    ok(set(fastreel.score_files_aside(td, False)) == set(SURE) - {'score-sets.json'} and here() == {**{f: '1' for f in SURE}, 'score-sets.json': '2'}, f'a normal run has them back, and a newer one stays: {here()}')
 
 with tempfile.TemporaryDirectory() as td:
     r = {'reel': 'fast', 'matches': two['matches'][:1]}; fastreel.nobody_known(r, td); names = sorted(os.listdir(td)); [os.utime(f'{td}/{x}', (1, 1)) for x in names]; fastreel.nobody_known(r, td)
