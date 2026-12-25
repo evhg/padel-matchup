@@ -44,7 +44,7 @@ SOON, NEW_SERVE = 6.0, 1.5        # a "point" that starts within this many s of 
 
 
 def reel(points, length=REEL_MIN, sure=REEL_SURE, spans=((0.0, 1e9),)):
-    """The best long rallies, best first. Only points that are `sure` enough: a wrong clip is worse than none. A clip never reaches into the point beside it, nor out of the
+    """The best long rallies, best first: by the confidence and the length that is sure (`sure_s`), because a short rally that is found too long would lead the reel. Only points that are `sure` enough: a wrong clip is worse than none. A clip never reaches into the point beside it, nor out of the
     stretch of `spans` (the film, less the times without a camera) that holds it. A point that the edge of such a stretch cuts is never in, nor one that looks like the
     second half of the rally before it (a very high lob: all stand still for some seconds, and the odds of play fall)."""
     out = []
@@ -55,7 +55,7 @@ def reel(points, length=REEL_MIN, sure=REEL_SURE, spans=((0.0, 1e9),)):
         a, b = p['serve_t'] - LEAD, p['end_t'] + TAIL; lo, hi = next((q for q in spans if q[0] <= p['serve_t'] <= q[1]), (p['serve_t'], p['end_t'])); a, b = max(a, lo), min(b, hi)
         if k: a = max(a, min(points[k - 1]['end_t'] + 0.5, p['serve_t'] - 0.5))
         if k + 1 < len(points): b = min(b, max(points[k + 1]['serve_t'] - 1.0, p['end_t'] + 0.5))
-        out.append(dict(serve_t=p['serve_t'], end_t=p['end_t'], length_s=round(n, 1), clip=[round(a, 2), round(b, 2)], confidence=p['confidence_whole'], score=round(n * p['confidence_whole'], 2)))
+        out.append(dict(serve_t=p['serve_t'], end_t=p['end_t'], length_s=round(n, 1), clip=[round(a, 2), round(b, 2)], confidence=p['confidence_whole'], score=round(p.get('sure_s', n) * p['confidence_whole'], 2), **{k: p[k] for k in ('first_serve_t',) if k in p}))
     return sorted(out, key=lambda r: -r['score'])
 
 
@@ -63,12 +63,15 @@ def strange(points, guard, signs=None):
     """Can the numbers of this film be trusted? -> the reasons in words, or None. A film that fails gets no reel list: its confidences come from films that the model knows, so
     they say nothing here. guard: the limits (point_finder_model.json; they come from films with planted faults and from virtual phones); signs: see point_finder.signs.
       height               the bodies are higher or lower than the camera of the court file says: a wrong focal length, height or tilt
+      height_far           the same for the far half alone, where a wrong tilt or focal length shows the most. It is the witness for a high phone, which sees the far feet over the tape
       tape                 the net hides the feet of many far bodies: their boxes end at the tape, 0.9 m high. By a wrong camera that line is at another height
       far_seen, near_seen  the pictures show too few of the players
       play, serve          the usual odds of the points are low: another kind of view, a knock-up, no match"""
     if not points: return 'no point was found'
-    out, signs = [], signs or {}; h = signs.get('height')
-    if h is not None and 'height' in guard and not guard['height'][0] <= h <= guard['height'][1]: out.append(f'the camera of the court file does not fit: the bodies are {h:.2f} times as high as it says ({guard["height"][0]:.2f} to {guard["height"][1]:.2f} is right)')
+    out, signs = [], signs or {}
+    for k, w in (('height', 'the bodies'), ('height_far', 'the far bodies')):
+        h = signs.get(k)
+        if h is not None and k in guard and not guard[k][0] <= h <= guard[k][1]: out.append(f'the camera of the court file does not fit: {w} are {h:.2f} times as high as it says ({guard[k][0]:.2f} to {guard[k][1]:.2f} is right)'); break
     h = signs.get('tape')
     if h is not None and 'tape' in guard and not guard['tape'][0] <= h <= guard['tape'][1]: out.append(f'the camera of the court file does not fit: by it the tape of the net, where the feet of the far players disappear, is {h:.2f} m high (0.90 is right)')
     for k, w in (('far_seen', 'far'), ('near_seen', 'near')):
