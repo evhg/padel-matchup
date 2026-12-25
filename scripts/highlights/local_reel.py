@@ -304,7 +304,8 @@ def cost(name, cores, width=2880):
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (4, 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
-         'job': (2, 1.0, 0, 'files of the work folder'), 'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 6.8, 1, 'the match file, single pictures of the clean file'),
+         'job': (2, 1.0, 0, 'files of the work folder'), 'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 8.0, 1, 'the film: its key pictures, and a second around the best faces'),
+         'opening_hits': (2, 2.6, 1, 'the clean file, tracks and sound'),
          'opening': (2, 1.5, 5, 'the match file, a still'), 'render_part': (2, 1.6, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
          'finish_layout': (half, 2.3, 1, 'the parts')}
     c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder'))
@@ -685,6 +686,11 @@ def hook(run, m, ahead):
         if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r, corner_of(m, seg)); return r
         return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out], corner_of(m, seg)))
     own('render_part', part)
+    def hits(W):      # kept while the rallies and the tracks are the same; an opening with the players that is new has no "shots" in its list yet
+        import glob; M = f'{W}/match'; made = sorted(glob.glob(glob.escape(M) + '/versus-m*.json')); ans = f'{R.root}/answers/opening_hits.json'
+        if os.path.exists(ans) and any(d.get('kind') == 'players' and 'shots' not in d for d in (json.load(open(x)) for x in made)): os.remove(ans)
+        return R.step('opening_hits', [W], keep=([f'{M}/clips.json', f'{M}/points.json', *sorted(glob.glob(glob.escape(M) + '/tracks/*.json'))], made))
+    own('opening_hits', hits)
     own('read_serve', lambda job: (job[0], {'result': None, 'sheets': 0, 'usage': None, 'cost': 0.0, 'provider': None, 'failures': []}))
     m.sh = R.command
 
