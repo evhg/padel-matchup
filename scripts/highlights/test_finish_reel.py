@@ -1,12 +1,13 @@
 """A made-up reel of flat colours through the real `render_part` and `finish_layout` of modal/fastreel.py, with a folder in the place of the volume: an
 opening, two points with names, a score box and a clock, a replay, a card of numbers, an end card, crowd and music. Every picture of the
 result is looked at. Then jobs that go on after a break: older parts, one part missing, both kinds, broken files, a shorter plan.
-run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finish_reel.py [reel] [resume]      (ffmpeg with drawtext; about 60 seconds for each group)"""
+run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finish_reel.py [reel] [resume]      (ffmpeg with drawtext; about 60 seconds for each group; TEST_THREADS=2: a limit for each ffmpeg)"""
 import concurrent.futures as cf, hashlib, json, os, shutil, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
     for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash')):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
+import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of this test
 import cv2, numpy as np
 import gfx, join_parts, scorebox
 cv2.setNumThreads(1)
@@ -154,6 +155,11 @@ if 'reel' in GROUPS:
             join_parts.join(parts, f'{work}/list.txt', f'{R}/again.mp4'); check([coded(f'{R}/again.mp4', s) for s in 'va'] == [coded(f'{R}/tmp{"ab"[k]}/{lay}.mp4', s) for s in 'va'], ('join_parts.py is what joins the parts', lay))
             stamps = [float(x.split(',')[0]) for x in told(reel, 'packet=pts_time', 'v:0').split()]; gaps = np.diff(sorted(stamps)); check(gaps.min() > 0.03 and gaps.max() < 0.08, ('no picture is twice there or missing', lay, float(gaps.min()), float(gaps.max())))
             check(np.abs(np.array(stamps) * FPS - np.round(np.array(stamps) * FPS)).max() < 0.01, ('each picture is on the grid of the reel', lay))
+            # the reel starts at 0, picture and sound: the last copy changes no picture, no count and no sound of the file that it copies, and each picture goes to the place next to its own time
+            src = f'{R}/tmp{"ab"[k]}/{lay}-m.mp4'; new, old = (np.array([[float(v) for v in x.split(',')[:2]] for x in told(f, 'packet=pts_time,dts_time', 'v:0').split()]) for f in (reel, src)); first = [float(told(reel, 'stream=start_time', s)) for s in ('v:0', 'a:0')]
+            check(abs(min(stamps)) < 0.001 and max(map(abs, first)) < 0.001 < old[:, 0].min(), ('the first picture of the reel is at 0, as its sound', lay, min(stamps), first, old[:, 0].min())); far = (new[:, 0] - (old[:, 0] - old[:, 0].min())) * FPS
+            check(len(new) == len(old) == sum(lens) and np.abs(far).max() < 0.51, ('as many pictures, each at most half a picture from its own time', lay, len(new), len(old), float(far.min()), float(far.max())))
+            check((new[:, 1] <= new[:, 0] + 1e-6).all() and (np.diff(new[:, 1]) > 0).all(), ('the pictures can be decoded in their order', lay)); check([coded(reel, s) for s in 'va'] == [coded(src, s) for s in 'va'], ('the copy changes no picture and no sound', lay))
             # the sound starts with its picture: the tone of the film is at each whole second of it
             joined = f'{R}/tmp{"ab"[k]}/{lay}.mp4'; raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', joined, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], capture_output=True, check=True).stdout; x = np.abs(np.frombuffer(raw, np.float32))
             order = sorted(stamps)

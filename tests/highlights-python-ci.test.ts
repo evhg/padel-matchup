@@ -63,6 +63,16 @@ describe("Python highlight pipeline CI guards", () => {
     expect(out).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok \d+ checks\n$/);
   });
 
+  it("passes the rules of the look of the automatic reel (scripts/highlights/test_look_plan.py)", { timeout: 60_000 }, () => {
+    // It needs numpy, scipy, opencv, pillow and soundfile. As above: a Python without them leaves the checks out and says so in its line,
+    // and where a Python is named or found, all of them must run.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_look_plan.py"], { encoding: "utf8" });
+    const line = out.trim().split("\n").pop() ?? "";
+    writeSync(1, `test_look_plan.py: ${line}\n`);
+    expect(line).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks$/);
+  });
+
   it("passes the v8f exposure, ending, and winning-replay checks (scripts/highlights/test_exposure.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_exposure.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
   });
