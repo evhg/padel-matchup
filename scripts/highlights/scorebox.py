@@ -62,6 +62,7 @@ class Corner:
         """The corner of the parts `segs`, one after the other, with the lengths `lens`: -> (spans [(from, to, score, the row
         that won)] of the score box, marks [(from, to)], clock [(from, to, what to add to the time)], lines to print)."""
         P, SC, at, cur, spans, marks, clips, said = self.P, self.SC, 0.0, None, [], [], [], []
+        STR, FILM = self.stretches, self.film
         for s, ln in zip(segs, lens):
             d = json.load(open(s)); n = os.path.basename(s)[3:-5]
             if d['kind'] in ('clip', 'replay') and self.mark: marks.append((at, at + ln))
@@ -76,9 +77,9 @@ class Corner:
                     said.append(f"no box on the point served at {c['serve_t']}: the score is not known to be of its match"); cur = None; at += ln; continue
                 cid = str(c.get('id', ''))
                 clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
-                row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, self.stretches, self.film)
+                row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
                 if row is None and c.get('engine_serve_t') is not None:
-                    row, _, matched_t = stamp.match_score_row(SC['points'], c['engine_serve_t'], clip_idx, self.stretches, self.film)
+                    row, _, matched_t = stamp.match_score_row(SC['points'], c['engine_serve_t'], clip_idx, STR, FILM)
                 if row is None:
                     if os.environ.get('MISSING') != 'skip': sys.exit(f"no score box: the point served at {matched_t} is not in the log")
                     said.append(f"no box on the point served at {matched_t}: the log does not hold it"); cur = None; at += ln; continue
@@ -90,7 +91,7 @@ class Corner:
             elif d['kind'] == 'replay' and cur: spans.append((at, at + ln, cur['after'], None))
             else: cur = None
             at += ln
-        ends = {a: b for a, b in marks}; offs = stamp.clock_offsets(clips, self.stretches, self.film, self.start); clock = []
+        ends = {a: b for a, b in marks}; offs = stamp.clock_offsets(clips, STR, FILM, self.start); clock = []
         for a, off in offs:       # the time of day of each point: the reel's time plus the clip's place in the film
             b = next((y for x, y in ends.items() if abs(x - a) < 0.01), None)
             clock.append((a, b if b is not None else next((x for x, _ in offs if x > a), a + 600), off))
