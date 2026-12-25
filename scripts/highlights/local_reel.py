@@ -202,7 +202,7 @@ def clip_plan(m, n, last, scale, V):
     for p in P['points']:      # one marathon in a reel, the longest rally: a longer one can still come
         if p.get('title') == 'Marathon rally' and p['dead_t'] - p['serve_t'] < longest - 0.1: p['title'] = 'Long rally'
     if not last: P.pop('outro', None)
-    m.write_json(P, f'{M}/points.json')
+    m.write_json(P, f'{M}/points.json'); m.no_slow_parts(M)
     return [list(x) for x in m.parts_of(V, scale, env) if '-point' in os.path.basename(x[1])]
 
 

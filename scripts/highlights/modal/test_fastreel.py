@@ -407,8 +407,8 @@ ok(n['openings'] == '1,2', f'the first match always has its opening, the poster 
 # court_exact gives the tool the frames that the film report picks (film_report.exact_frames), and does not run it without them.
 def exact_run(frames, why):
     seen = {'film_report': None, 'tool': None}
-    def pick(path, out): seen['film_report'] = path; return frames, why
-    def tool(path, fr=None, work=None, log=None): seen['tool'] = (path, fr); return dict(_PASS, _whole={'camera': object()})
+    def pick(path, out, keep=None): seen['film_report'] = path; seen['kept'] = [keep, os.path.isdir(keep)]; return frames, why
+    def tool(path, fr=None, work=None, log=None, kept=None): seen['tool'] = (path, fr); seen['given'] = [kept, os.path.isdir(kept)]; return dict(_PASS, _whole={'camera': object()})
     new = {'film_report': types.SimpleNamespace(exact_frames=pick), 'court_find': types.SimpleNamespace(find_court_exact=tool)}
     keep = {k: sys.modules.get(k) for k in new}; sys.modules.update(new); v = fastreel.vol; fastreel.vol = types.SimpleNamespace(reload=lambda: None)
     try: return fastreel.court_exact('film.mov'), seen
@@ -420,7 +420,8 @@ def exact_run(frames, why):
 
 
 rep, seen = exact_run(['f1', 'f2'], None)
-ok(seen == {'film_report': 'film.mov', 'tool': ('film.mov', ['f1', 'f2'])} and rep['court'] == _EXACT and '_whole' not in rep and 'frames_seconds' in rep, f'the frames of the film report: {seen} {rep}')
+ok(seen['kept'] == seen['given'] and seen['kept'][1] and not os.path.exists(seen['kept'][0]), f'the whole frames of the steady check go to the tool, still there, and are gone after it: {seen}')
+ok((seen['film_report'], seen['tool']) == ('film.mov', ('film.mov', ['f1', 'f2'])) and rep['court'] == _EXACT and '_whole' not in rep and 'frames_seconds' in rep, f'the frames of the film report: {seen} {rep}')
 rep, seen = exact_run([], 'the film is 1920 px wide')
 ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool does not run: {seen}')
 r = court_run({}, rep)
@@ -472,10 +473,10 @@ ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 17.0, 'sure': 0.8}, 'c1': {'serve_t':
           'c2': {'serve_t': 47.0, 'dead_t': 59.0, 'sure': 0.7}}, f'film time to clip time: {cp}')
 
 
-def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]]):
+def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]], cuts=None):
     """whole_film with made-up steps -> what it did. rep: the report of court_exact (an exception is raised); found: the point finder's output; heard: the
     stretches of the sound plan. "clips" and "used" are read from the last commit: what a job that starts again finds."""
-    did = {'sound': 0, 'finder': [], 'cut': None, 'cancel': 0}
+    did = {'sound': 0, 'finder': [], 'cut': None, 'cancel': 0, 'half': []}
     def exact():
         if isinstance(rep, Exception): raise rep
         return rep
@@ -489,12 +490,12 @@ def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]]):
         return types.SimpleNamespace(get=get, cancel=cancel)
     def sound(video): did['sound'] += 1; return {'plan': 'longest', 'rallies': 9, 'stretches': heard}
     def join(W, S, info, parts):
-        did['cut'] = [list(x) for x in S]; at = 0.0; st = []
+        did['cut'] = [list(x) for x in S]; did['half'].append(info.get('half')); at = 0.0; st = []
         for a, b in S: st.append([at, at + b - a]); at += b - a
         json.dump({'stretches': st}, open(f'{W}/match/stretches.json', 'w')); return {'clean4k': 1, 'proxy': 1, 'frames3': 1, 'film': did['cut']}
     def commit(): shutil.rmtree(f'{td}/disk', ignore_errors=True); shutil.copytree(M, f'{td}/disk')
     new = {'vol': types.SimpleNamespace(reload=lambda: None, commit=commit), 'film_points': types.SimpleNamespace(spawn=points), 'film_sound': types.SimpleNamespace(remote=sound),
-           'film_stretch': types.SimpleNamespace(map=lambda jobs: [{'i': j[1], 'seconds': 1} for j in jobs]), 'film_join': types.SimpleNamespace(remote=join), 'probe': lambda v: {}}
+           'film_stretch': types.SimpleNamespace(map=lambda jobs: [did['half'].append(j[4].get('half')) or {'i': j[1], 'seconds': 1, **(cuts[j[1]] if cuts else {})} for j in jobs]), 'film_join': types.SimpleNamespace(remote=join), 'probe': lambda v: {}}
     keep = {k: getattr(fastreel, k) for k in new}
     with tempfile.TemporaryDirectory() as td:
         M = f'{td}/match'; os.makedirs(M)
@@ -510,6 +511,29 @@ def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]]):
 EXACT_REP = {'status': 'ok', 'court': {'accuracy': 'exact'}}; FOUND = {'points': [{'serve_t': k} for k in range(5)], 'strange_film': None, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8)], 'seconds': 7}
 f = film_run({}, EXACT_REP, FOUND)
 ok(f['sound'] == 1 and not f['finder'] and f['clips'] is None and f['used'] is None and f['out']['plan'] == 'longest', f'without the switch nothing changes: {f}')
+ok([film_run(r, EXACT_REP, FOUND)['half'] for r in ({}, {'clean_half': False}, {'clean_half': 'false'}, {'clean_half': True})] == [[False] * 2] * 3 + [[True] * 2], 'clean_half goes to each cut and to the join; a word is not true')
+CUTS = [{'by': 'chip'}, {'by': 'software', 'holes': [[1.0, 2.0]], 'silence': 0.5}, {'by': 'chip'}]
+f = film_run({}, EXACT_REP, FOUND, heard=[[10, 20], [30, 40], [50, 60]], cuts=CUTS)['out']
+ok(f['by'] == {'chip': 2, 'software': 1} and f['damaged'] == {1: {'holes': [[1.0, 2.0]], 'silence': 0.5}}, f'the result says who cut and what the film has lost: {f}')
+f = film_run({}, EXACT_REP, FOUND)['out']; ok(f['by'] == {'?': 1} and 'damaged' not in f, f'an older cut does not say it: {f}')
+
+# clean_half: no replay and no slow reaction, and the result says why
+with tempfile.TemporaryDirectory() as td:
+    P_ = {'card': 1, 'points': [{'id': 'c0', 'replay': {'t': 1}, 'react': {'t0': 1}}, {'id': 'c1', 'replay': {'t': 2}}, None, {'id': 'c2'}]}
+    for st_, want in (({'fps': 59.94}, None), ({'fps': 29.97, 'half': True}, {'replay': 2, 'react': 1})):
+        json.dump(st_, open(f'{td}/stretches.json', 'w')); json.dump(P_, open(f'{td}/points.json', 'w')); r_ = fastreel.no_slow_parts(td); now = json.load(open(f'{td}/points.json'))
+        ok((r_ is None and now == P_) if want is None else (r_['left_out'] == want and 'clean_half' in r_['why'] and now == {'card': 1, 'points': [{'id': 'c0'}, {'id': 'c1'}, None, {'id': 'c2'}]}), f'the slow parts: {st_} {r_} {now}')
+src_ = open(fastreel.__file__).read().split('\ndef run_make(')[1]; ok(src_.index('points_of(W, env)') < src_.index('refined(pts, W, M, req)') < src_.index('slow = no_slow_parts(M)') < src_.index('parts_of(W, scale, env)'), 'after the points are made, before the parts are planned')
+
+# the size of a turned film, as film_clips.probe gives it
+def probed(side):
+    run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'color_transfer': 'arib-std-b67', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}
+    fastreel.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({'streams': [s_]}), returncode=0)
+    try: return [fastreel.probe('film.mov'), film_clips.probe('film.mov')]
+    finally: fastreel.subprocess.run = run_
+import film_clips
+for side, want in ((None, (3840, 2160, False)), ([], (3840, 2160, False)), ([{'rotation': -90}], (2160, 3840, True)), ([{'rotation': 90}], (2160, 3840, True)), ([{'rotation': 270}], (2160, 3840, True)), ([{'rotation': 180}], (3840, 2160, True))):
+    a_, b_ = probed(side); ok(a_ == b_ and (a_['w'], a_['h'], a_['turned']) == want, f'{side}: {a_} {b_}')
 f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
 ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 118], [298, 323]] and f['clips']['c1']['serve_t'] == 22.0 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
 ok(f['wait'] == fastreel.POINTS_WAIT < 5400 - fastreel.EXACT_WAIT - 1800 and f['cancel'] == 0, f'the finder has a limit in time that leaves the job 30 minutes: {f}')
@@ -595,7 +619,8 @@ for text in ('0', '20', '-1920'):
     ok(stop, f'CLEAN_WIDTH={text} is an error')
 def cut_width(clean, film):
     """The `scale` filters of clean_stretch for the clean file and for the working copy; no ffmpeg runs."""
-    cmds = []; new = {'sh': lambda cmd: cmds.append(cmd) or '', 'frames_of': lambda p: 30 if p.endswith('pp.mp4') else 60, 'CLEAN_W': clean, 'os': types.SimpleNamespace(makedirs=lambda *a, **k: None)}
+    cmds = []; new = {'sh': lambda cmd: cmds.append(cmd) or '', 'frames_of': lambda p: 30 if p.endswith('pp.mp4') else 60, 'CLEAN_W': clean, 'seen_times': lambda p: [k / 60 for k in range(60)],
+                       'sound_length': lambda p: 1.0, 'os': types.SimpleNamespace(makedirs=lambda *a, **k: None, path=os.path, environ={'CLEAN_CHIP': '0'})}
     keep = {k: getattr(film_clips, k) for k in new}; [setattr(film_clips, k, v) for k, v in new.items()]
     try: film_clips.clean_stretch('film.mov', 0, 5.0, 6.0, {'w': film, 'h': film * 9 // 16, 'rate': '60/1', 'fps': 60.0, 'trc': ''}, 'W')
     finally: [setattr(film_clips, k, v) for k, v in keep.items()]

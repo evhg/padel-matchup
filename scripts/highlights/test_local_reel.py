@@ -18,9 +18,9 @@ def ok(cond, msg):
 HEAD = 'import json, os, sys, time, subprocess\nHL = os.environ.get("HL_HOME", ""); A = sys.argv[1:]\nif os.environ.get("BREAK") == os.path.basename(__file__): sys.exit("broken on purpose")\n'
 FF = 'def video(out, s, size="192x108", tag=""): subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d={s}", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={s}", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-metadata", "comment=" + tag, out], check=True)\n'
 STUBS = {
-    'film_report.py': 'import subprocess, os, shlex\ndef exact_frames(path, d):\n    if os.environ.get("BREAK") == "court": raise RuntimeError("broken on purpose")\n'
+    'film_report.py': 'import subprocess, os, shlex\ndef exact_frames(path, d, keep=None):\n    if os.environ.get("BREAK") == "court": raise RuntimeError("broken on purpose")\n'
                       '    subprocess.run([*shlex.split(os.environ["COURT_FF_WRAP"]), os.environ["FFBIN"] + "/ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1", d + "/a.png"], check=True); return [d + "/a.png"], None\n',
-    'court_find.py': 'import time\ndef slow_part():\n    t = time.time()\n    while time.time() - t < 2.6: pass\ndef find_court_exact(path, frames, work=None, log=None):\n    log("one"); slow_part()\n    return {"status": "ok", "court": {"accuracy": "exact", "H": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "NET_FOOT_Y": 570}}\n',
+    'court_find.py': 'import time\ndef slow_part():\n    t = time.time()\n    while time.time() - t < 2.6: pass\ndef find_court_exact(path, frames, work=None, log=None, kept=None):\n    log("one"); slow_part()\n    return {"status": "ok", "court": {"accuracy": "exact", "H": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "NET_FOOT_Y": 570}}\n',
     'point_finder.py': HEAD + 'assert json.load(open(A[1]))["accuracy"] == "exact"\nassert "--wrap" in A and os.path.exists(A[A.index("--wrap") + 1])\n'
                        'R = [{"serve_t": s, "end_t": s + 2.5, "clip": [s - 1, s + 3.5], "confidence": 0.9, "score": 2.0 + s / 100} for s in (3, 9, 15)]\njson.dump({"points": R, "reel": R}, open(A[2], "w"))\n',
     'track.py': HEAD + 'v, pre, a, b, out = A\nassert json.load(open(HL + "/match/court.json"))["accuracy"] == "exact" and os.path.exists(pre + "-model.pkl")\nT = json.load(open(HL + "/match/stretches.json"))["stretches"]\n'
@@ -161,6 +161,7 @@ def test_failures():
     ok(bad['id'].startswith('draw-0-') and os.path.isdir(f"{root}/box/{bad['id']}/tmp") and not os.path.exists(f"{root}/box/{bad['id']}/tmp/left"), f'a step begins with an empty /tmp: {bad}')
     ok('no reel' in said and [x for x in T if 'ended' in x][0]['ok'] is False, 'the log says that the run failed')
     done = {x['id'] for x in steps(T) if x['ok'] and x['step'] != 'job'}; ok('film_stretch-1' in done, f'the clips were cut: {done}'); os.remove(f'{root}/vol/job/work/parts/a-01.wav')      # a file that a step made is gone: that step runs again
+    if os.path.exists(f'{root}/vol/job/work/clean4k.mp4'): os.remove(f'{root}/vol/job/work/clean4k.mp4')      # as if it stopped before the join: a fast cut is joined before the failure comes
     code, said, T2, _ = go('broken'); again = {x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job'}
     ok(not issubclass(L.StepFailed, Exception), 'no "except Exception" of the job answers a broken step with its second way')
     ok(code == 0 and 'film_stretch-1' in again and 'film_stretch-2' not in again - ({'film_stretch-2'} - done) and os.path.exists(root + '/reel/tall.mp4') and {'court_exact', 'film_points', 'film_stretch-0'} <= done and not (done & again & {'court_exact', 'film_points', 'film_stretch-0', 'follow-0', 'ball-0'}), f'the second start goes on: {again & done} {said[-800:]}')
@@ -265,6 +266,16 @@ def test_drawn_again():
     ok(A.part(job), 'and taken again'); shutil.rmtree(d)
     three = threading.Barrier(3, timeout=20); ok(L.Stand(None, None, lambda j: (three.wait(), j)[1]).map([1, 2, 3]) == [1, 2, 3], 'the jobs of a map run beside each other, and their answers keep the order')
     ok(not L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/match/tracks/c2.json"}') and L.same_plan('{"track": "/a/match/tracks/c1.json"}', '{"track": "/b/x/match/tracks/c1.json"}'), 'another clip is another plan')
+
+
+def test_no_slow_parts_ahead():
+    """With "clean_half" the job takes the replays out of its plan; the plan of a clip that is drawn ahead loses them too, before its parts are made."""
+    d = tempfile.mkdtemp(); M = f'{d}/match'; os.makedirs(M); p = {'id': 'c0', 'serve_t': 2, 'dead_t': 9, 'replay': {'t0': 5}}; write = lambda x, f: json.dump(x, open(f, 'w'))
+    for x, f in (({'points': [p]}, 'points'), ({}, 'request'), ({'serves': [[2, 9]]}, 'film-plan'), ({'half': True}, 'stretches')): write(x, f'{M}/{f}.json')
+    m = L.job_module(d, 'x', L.Direct); m.plan_env = lambda V: {}; m.points_of = m.refined = lambda *a: None; m.write_json = write; m.parts_of = lambda V, s, e: [('w', '01-point0.json', json.load(open(f'{M}/points.json'))['points'])]
+    ok('replay' not in L.clip_plan(m, 0, True, 2, d)[0][2][0], 'no replay in a part drawn ahead of a clean file of half the pictures'); write({}, f'{M}/stretches.json'); write({'points': [p]}, f'{M}/points.json')
+    ok('replay' in L.clip_plan(m, 0, True, 2, d)[0][2][0], 'and with all the pictures it stays'); shutil.rmtree(d)
+    for k in ('modal', 'film_clips'): sys.modules.pop(k, None)
 
 
 def test_titles_ahead():
