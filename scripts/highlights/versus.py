@@ -36,7 +36,12 @@ A = sorted([k for k in range(4) if team[k] == 0], key=lambda k: names[k]); B = s
 MT = teams.fill(dict(MT, **{q: ROSTER[q] for q in ('names', 'team')}))
 title_a = ('Team ' + MT['team_a']) if MT.get('team_a') else MT['pair_a']; title_b = ('Team ' + MT['team_b']) if MT.get('team_b') else MT['pair_b']
 # "title_a" and "title_b" in match.json: the whole title of a team as the players say it ("The girls"), with no "Team"
-title_a, title_b = drawn(MT.get('title_a') or title_a), drawn(MT.get('title_b') or title_b)
+title_a, title_b = MT.get('title_a') or title_a, MT.get('title_b') or title_b
+if LOOKED:                              # no empty plate and no half pair: then the job makes the card, which has words for such a pair (open_with_look)
+    import fight_open as FO
+    gone = [s for s in (ROSTER['names'][str(i)] for i in range(4)) if s and not FO.can_draw(s)] + [s for s in (title_a, title_b) if not FO.pair_text(s or '')]
+    if gone: sys.exit(f'versus.py: no font here can draw {len(gone)} of the names and titles: no opening with portraits')
+title_a, title_b = drawn(title_a), drawn(title_b)
 # The scale. Every position and size in this file is a design number: it belongs to the 1920x1080 picture (the vertical
 # reel: 1080x1920). SCALE=K makes the output K times as large. Only this block knows K: px() (a design number -> pixels
 # of the output), dw() and dh() (the design size of a picture that is drawn K times as large), sheet() and ital() (a
@@ -188,9 +193,8 @@ PLATE = {k: names[k].strip().lower() not in ('', str(MT.get('team_a', '')).lower
 
 # when things happen (seconds)
 T_IN = {A[0]: 0.30, A[1]: 0.52, B[0]: 2.70, B[1]: 2.92}; T_VS = 2.0; T_SCORE = 4.35; T_GO = 5.05
-if LOOKED:                              # the same order on the beats of the track: a name plate lands 0.22 s after its player comes in
-    import fight_open as FO
-    B_ = FO.beats(float(os.environ['BEAT'])); DUR = round(16 * B_ * FPS) / FPS; T_IN = {A[0]: B_ - 0.22, A[1]: 2 * B_ - 0.22, B[0]: 7 * B_ - 0.22, B[1]: 8 * B_ - 0.22}; T_VS, T_SCORE, T_GO = 5 * B_, 12 * B_, 14 * B_
+if LOOKED:                              # the same order on the beats of the track: a name plate lands 0.22 s after its player comes in. The line of a team starts with its first plate
+    B_ = FO.beats(float(os.environ['BEAT'])); DUR = round(16 * B_ * FPS) / FPS; T_IN = {A[0]: B_ - 0.22, A[1]: 2 * B_ - 0.22, B[0]: 6 * B_ - 0.22, B[1]: 7 * B_ - 0.22}; T_VS, T_SCORE, T_GO = 5 * B_, 12 * B_, 14 * B_
 T_PA, T_PB = T_IN[A[0]] - 0.15, T_IN[B[0]] - 0.15          # the field of each team
 def frame(t):
     c = sheet((W, H), colour=INK + (255,))[0]
@@ -313,7 +317,7 @@ if LOOKED:      # the levels, the voice and the list of its lines as in fight_op
     import round_sound as RS
     w0 = slice(int((T_VS - 0.01) * SR), int((T_VS + 0.5) * SR)); mix *= RS.gain_to(mix[w0], FO.LV['slam'] + 2); V = np.zeros(N)
     w = FO.words_of({'title_a': title_a, 'title_b': title_b}, ''); other = dict(w['else']) if w['named'] else {}; first, second = [q for _, q in w['say'][1:3]] if w['named'] else ('The first pair!', 'Versus! The second pair!')
-    said = FO.speech(mix, V, [(int(t * SR), q) for t, q in ((T_LA, first), (T_VS - 0.02, second), (T_GO - 0.02, 'Game on!'))], other, f'{S}/models', os.environ.get('VOICES')); mix = mix + V; mix = mix * min(1.0, 0.89 / np.abs(mix).max())
+    said = FO.speech(mix, V, [(int(t * SR), q) for t, q in ((T_LA, first), (T_IN[B[0]] + 0.22, second), (T_GO - 0.02, 'Game on!'))], other, f'{S}/models', os.environ.get('VOICES')); mix = mix + V; mix = mix * min(1.0, 0.89 / np.abs(mix).max())
     side = {'n': int(round(DUR * FPS)), 'beat': B_, 'track_beat': float(os.environ['BEAT']), 'named': True, 'left_out': [], 'words': {'day': [], 'place': MT.get('venue') or '', 'hour': MT.get('date') or '', 'a': title_a, 'b': title_b}, 'lines': said, 'poster': round(T_GO - 0.45, 3)}
 elif speak:
     for t0, text in lines:

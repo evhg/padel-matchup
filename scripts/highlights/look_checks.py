@@ -21,6 +21,7 @@ def facts(f):
 
 PLAN = ('cut_into_the_serve', 'cut_into_the_rally', 'cut_off_the_beat', 'title_on_the_wrong_clip')
 MIXED = ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'a_round_without_its_line', 'sound_not_at_its_own_speed')
+TITLES = ('title_covers_a_player', 'title_off_the_picture', 'title_without_a_free_place')
 EDGE = 12          # px of the picture that a title stays away from its sides, at least
 
 
@@ -57,12 +58,13 @@ def judge(m):
         need(not m['named'] or m['may_name'], 'names_the_match_does_not_have', f"{m['words']}")
 
     def titles():
-        need(True, 'title_covers_a_player', ''); need(True, 'title_off_the_picture', '')
+        for name in TITLES: need(True, name, '')
+        for t in m['titles']: need(t.get('clear', True), 'title_without_a_free_place', f"{t['name']}: a player, the ball or the corner is under it in the plan")
         lost = '; '.join(f"{t['name']}: {t['lost']}" for t in m['titles'] if t.get('lost'))[:300]
         for t in m['titles']:
             if t.get('lost'): continue
             need(not t['covers'], 'title_covers_a_player', f"{t['name']}: {t['covers']}"); need(min(t['room']) >= EDGE, 'title_off_the_picture', f"{t['name']}: {min(t['room']):.0f} px from the side of the picture")
-        if lost: out.update({n: f'not judged: {lost}' for n in ('title_covers_a_player', 'title_off_the_picture')})         # a fault that was seen on another title stays a fault
+        if lost: out.update({n: f'not judged: {lost}' for n in TITLES[:2]})         # a fault that was seen on another title stays a fault
     v, a = (dict.get(m, k) or {} for k in ('video', 'audio'))
     rows = [(('broken',), lambda: need(not m['broken'], 'broken', m['broken'])), (PLAN, plan),
             (('count_of_pictures',), lambda: need(m['pictures'] == m['planned'], 'count_of_pictures', f"{m['pictures']} pictures, the plan has {m['planned']}")),
@@ -74,7 +76,7 @@ def judge(m):
             (('loudness',), lambda: need(abs(m['lufs'] + 14) <= 0.5, 'loudness', f"{m['lufs']} LUFS, wanted -14")), (('true_peak',), lambda: need(m['true_peak'] <= -1.0, 'true_peak', f"{m['true_peak']} dBTP")), (MIXED[:3], lines),
             (MIXED[3:4], lambda: need(m['lines'][0] >= m['lines'][1], 'a_round_without_its_line', f"{m['lines'][0]} of {m['lines'][1]} lines")),
             (MIXED[4:], lambda: need(bool(m['sources']) and all(s.get('speed') == 1.0 for s in m['sources']) and not m['speed_words'], 'sound_not_at_its_own_speed', f"{[s for s in m['sources'] if s.get('speed') != 1.0]} {m['speed_words']}")),
-            (('names_the_match_does_not_have',), names), (('title_covers_a_player', 'title_off_the_picture'), titles)]
+            (('names_the_match_does_not_have',), names), (TITLES, titles)]
     for what, f in rows:
         try: f()
         except Exception as e:          # an answer that is not known is never a pass, and it takes no other check with it
@@ -138,7 +140,7 @@ def under(al, bx, by, boxes):
 
 
 def titles(reel, work, parts, starts):
-    """Where the round titles are on the drawn reel: [{"name", "at": (x, y) of its band, "covers": what of a player is under it, "room": px to the sides}], or "lost" with the reason. The
+    """Where the round titles are on the drawn reel: [{"name", "clear", "at": (x, y) of its band, "covers": what of a player is under it, "room": px to the sides}], or "lost" with the reason. The
     letters are looked for in the picture, so the plan is not believed. Then the moments of the title are laid there, beside the players of the same moments."""
     import gfx, look_place as PL, round_title as RT
     gfx.S = os.environ.get('HL_HOME') or gfx.S; keep = gfx.K, os.environ.get('SCALE'); os.environ['SCALE'] = '1'; out = []
@@ -146,11 +148,12 @@ def titles(reel, work, parts, starts):
         for i, (row, n0) in enumerate(zip(parts, starts)):
             d = json.load(open(f"{work}/{i:02d}-{row['name']}.json")) if row['kind'] == 'clip' else {}; t = (d.get('look') or {}).get('title')
             if not t: continue
+            who = {'name': row['name'], 'clear': t.get('clear') is not False}          # did the plan find a place that nothing is under?
             T = RT.Title(t['head'], t.get('sub') or None, t['final'], z=t.get('z', 1.0), dx=t.get('dx', 0), room=t.get('room', RT.BAND_W)); tall = t.get('room') == PL.OW; W, H = (1080, 1920) if tall else (1920, 1080); J = round(0.85 * LP.FPS)
             im = picture(reel, n0 + J, W, H); bx, by, far = find(im, np.array(T.frame(J / LP.FPS))) if im is not None else (0, 0, 999); F = None; fol = f"{work}/follow/{i:02d}-{row['name']}.follow.json"
-            if far > 45: out.append({'name': row['name'], 'lost': f'no round title in the picture ({far:.0f} levels away)'}); continue
+            if far > 45: out.append({**who, 'lost': f'no round title in the picture ({far:.0f} levels away)'}); continue
             if tall:
-                if not os.path.exists(fol): out.append({'name': row['name'], 'lost': 'the window of the tall reel left no list'}); continue
+                if not os.path.exists(fol): out.append({**who, 'lost': 'the window of the tall reel left no list'}); continue
                 F = json.load(open(fol))
             track = json.load(open(d['track'])); covers = (0, 0); room = []
             for j in range(round(RT.TIMES['slab'] * LP.FPS) + 1, int(RT.TIMES['out0'] * LP.FPS) + 1, 3):
@@ -158,7 +161,7 @@ def titles(reel, work, parts, starts):
                 if F: k = min(j, len(F['vx']) - 1); w = PL.window(F['views'][k] if F.get('views') else F['view'], F['vx'][k]); boxes = [w(b) for b in boxes]
                 covers = max(covers, (under(al, bx, by, boxes), j))
                 if j / LP.FPS > RT.TIMES['hit']: slab = np.where(al[int(RT.TOP + 0.5 * RT.SLAB_H * T.z)])[0]; lean = RT.LEAN / 2 * T.z; room += [float(slab.min() - lean + bx), float(W - (slab.max() + 1 + lean + bx))]         # its middle row, and half of the lean
-            out.append({'name': row['name'], 'at': [round(float(bx), 1), round(float(by), 1)], 'covers': f'{covers[0]} px of a player from the head down, {covers[1]} pictures after the cut' if covers[0] else '', 'room': [round(min(room[::2]), 1), round(min(room[1::2]), 1)]})
+            out.append({**who, 'at': [round(float(bx), 1), round(float(by), 1)], 'covers': f'{covers[0]} px of a player from the head down, {covers[1]} pictures after the cut' if covers[0] else '', 'room': [round(min(room[::2]), 1), round(min(room[1::2]), 1)]})
     finally:
         os.environ.pop('SCALE') if keep[1] is None else os.environ.update(SCALE=keep[1]); gfx.reel_scale(); gfx.K = keep[0]
     return out

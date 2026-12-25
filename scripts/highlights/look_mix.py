@@ -78,8 +78,14 @@ def master(pre, out_wav, tmp):
     return rep
 
 
+class NoParts(ValueError):
+    """There is nothing to mix."""
+
+
 def mix(reel, work, track, out):
-    tmp = out + '.tmp'; os.makedirs(tmp, exist_ok=True); L = json.load(open(f'{work}/look.json')); P = places(work, L); dur = P[-1][3]; N = int(round(dur * SR)); at = lambda t: int(round(t * SR)); models = f'{FN.HL}/models'; voices = os.environ.get('VOICES') or f'{tmp}/voices'
+    tmp = out + '.tmp'; os.makedirs(tmp, exist_ok=True); L = json.load(open(f'{work}/look.json')); P = places(work, L)
+    if not P: raise NoParts(f'{work}/list.txt names no part of a reel: there is nothing to mix')
+    dur = P[-1][3]; N = int(round(dur * SR)); at = lambda t: int(round(t * SR)); models = f'{FN.HL}/models'; voices = os.environ.get('VOICES') or f'{tmp}/voices'
     film = LM.decode(reel, SR, 2).copy(); film = np.pad(film[:N], ((0, max(0, N - len(film))), (0, 0))); fx = np.zeros((N, 2), np.float32); rng = np.random.default_rng(3); src = []; edge = at(0.006); r = np.linspace(0, 1, edge)[:, None]
     def put(x, t, lv): x = np.asarray(x); x = x * RS.gain_to(x[:int(0.5 * SR)], lv); i = at(t); o = max(0, -i); i = max(0, i); j = min(N, i + len(x) - o); fx[i:j] += x[o:o + j - i, None].astype(np.float32) if j > i else 0
     swoosh, down, boom, th = FN.whoosh(rng, 0.45), FN.whoosh(rng, 0.40, up=False), FN.impact(rng, 1.6, 1.0, 0.25, 0.6), RS.thump(); env = np.zeros(N); clips = [q for q in P if q[0]['kind'] == 'clip']; serves = [a + q['serve'] - q['from'] / FPS for q, _, a, _ in clips if q.get('serve') is not None]
@@ -129,4 +135,6 @@ def mix(reel, work, track, out):
     print('LOOK_MIX', {k: J[k] for k in ('lufs', 'true_peak', 'seconds', 'music_how')}); [print(q) for q in J['voice']]; return J
 
 
-if __name__ == '__main__': mix(*sys.argv[1:5])
+if __name__ == '__main__':
+    try: mix(*sys.argv[1:5])
+    except NoParts as e: sys.exit(f'look_mix.py: {e}')

@@ -130,7 +130,7 @@ def faults(parts):
     for p in clips:
         a, b = p['now']; s, dead = p['film']['serve'], p['film']['dead']
         if p.get('serve') is not None and not a + LEAD_MIN - 0.01 <= s: out.append(('cut_into_the_serve', f"{p['name']} starts at {a}, its serve is at {s}"))
-        if b < dead - 1e-3 or b < dead + min(TAIL_MIN, TAIL_MIN if p['film']['until'] >= dead + TAIL_MIN else TAIL_LESS[-1], max(0.0, p['was'][1] - dead)) - 2.5 / FPS: out.append(('cut_into_the_rally', f"{p['name']} ends at {b}, its ball is dead at {dead}"))
+        if b < dead - 1e-3 or b < dead + min(TAIL_MIN, TAIL_MIN if p['film']['until'] >= dead + TAIL_MIN else TAIL_LESS[-1], max(0.0, min(p['was'][1], p['film']['until']) - dead)) - 2.5 / FPS: out.append(('cut_into_the_rally', f"{p['name']} ends at {b}, its ball is dead at {dead}"))
         if p.get('on_beat') is False: out.append(('cut_off_the_beat', f"the end of {p['name']} is {p['off_beat_s']} s from a beat"))
     if parts and parts[0].get('on_beat') is False: out.append(('cut_off_the_beat', f"the end of the opening is {parts[0]['off_beat_s']} s from a beat"))
     for p in parts + [{'kind': 'file'}]:

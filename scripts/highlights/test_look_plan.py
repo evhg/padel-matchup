@@ -2,7 +2,7 @@
 look_checks.py), on made-up numbers, with planted faults. It needs numpy, scipy, opencv, pillow and soundfile, and no ffmpeg. A Python without them leaves everything out,
 and says so in its line: tests/highlights-python-ci.test.ts reads that line.
 run: python scripts/highlights/test_look_plan.py"""
-import atexit, copy, json, math, os, shutil, sys, tempfile
+import atexit, copy, json, math, os, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 try: import cv2, numpy as np, PIL, scipy.signal, soundfile          # noqa: F401
 except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the look of the reel was not checked'); sys.exit(0)
@@ -62,6 +62,10 @@ X = copy.deepcopy(base); X[2]['now'][1] = X[2]['film']['dead'] - 0.006; X[2]['wa
 for k in range(60):
     d = 22.0 + k * 0.0017; one = [('versus', {'kind': 'file', 'n': 230}), ('point0', {'kind': 'clip', 't0': 8.05, 't1': d + 0.2, 'serve_t': 10.0, 'dead': d, 'title': None, 'sub': None, 'room': [8.0, d + 0.2], 'next_serve_t': d + 0.5, 'round': {'n': 1, 'of': 1, 'final': False}})]
     q1 = LP.lay(one, {'beat': 0.48})['parts'][1]; check(q1['now'][1] >= d - 1e-4 and q1['now'][1] < d + 2 / FPS, f"the end {q1['now'][1]} is before the dead ball at {d}")
+# the next serve 0.5 s after the dead ball: the cut that lay() gives is the best there is, so it is no fault; one that is before the dead ball still is
+tight = [('versus', {'kind': 'file', 'n': 230}), ('point0', {'kind': 'clip', 't0': 8.05, 't1': 24.6, 'serve_t': 10.0, 'dead': 22.0, 'title': None, 'sub': None, 'room': [8.0, 25.0], 'next_serve_t': 22.5, 'round': {'n': 1, 'of': 1, 'final': False}})]
+q1 = LP.lay(tight, {'beat': 0.48})['parts']; check(22.0 <= q1[1]['now'][1] < 22.07 and q1[1]['film']['until'] == 21.5 and names(q1) == {'cut_off_the_beat'}, f'the next serve is near, and no beat falls before it: {q1[1]} {LP.faults(q1)}')
+X = copy.deepcopy(q1); X[1]['now'][1] = 21.95; check('cut_into_the_rally' in names(X), 'planted: before the dead ball, and the next serve is near'); X = copy.deepcopy(base); X[2]['now'][1] = X[2]['film']['dead'] + 0.3; check(names(X) == {'cut_into_the_rally'}, 'planted: no hold after the ball where the film has room for it')
 # clips with little room, a serve before the clip, the next serve near
 T = segs(q, room=(1.0, 0.6), tail=0.6); L = LP.lay(T, {'beat': 0.48}); c = L['parts'][1]; check(c['now'][0] >= c['film']['serve'] - 1.95 - 1e-6 and c['now'][1] <= c['film']['dead'] + 0.61, 'no room: the clip keeps its own cuts'); check('cut_into_the_rally' not in names(L['parts']), 'and it does not end before its ball is dead')
 T = segs(q, room=(2.0, 1.4)); L = LP.lay(T, {'beat': 0.48}); check(names(L['parts']) == set() and all(p['now'][1] >= p['film']['dead'] + 0.7 for p in L['parts'] if p['kind'] == 'clip'), f'a film that ends 1.4 s after the ball: a shorter hold, on a beat: {LP.faults(L["parts"])}')
@@ -179,6 +183,14 @@ ball = ([{'pts': [[i, 1000.0, 180.0] for i in range(60)]}], 0.0, FPS); p, q = PL
 check((q['y'], q['dx'], q['z']) != (p['y'], p['dx'], p['z']) and not (q['y'] + b[1] < 180 < q['y'] + b[3] and 960 + q['dx'] + b[0] < 1000 < 960 + q['dx'] + b[2]), f'the ball flies where the title was: it goes away: {p} {q}')
 check(PL.place({'t0': 0.0, 'fps': FPS, 'players': {}}, CT, None, 0.0, TT, False)['clear'], 'no player was found: it keeps away from the far court'); p = PL.place(film(370), CT, None, 0.0, dict(TT, head='FINAL ROUND', final=True), True); check(p['room'] == 1080 and p['clear'] and p['z'] < 1, f'the tall reel: {p}')
 full = {'t0': 0.0, 'fps': FPS, 'players': {str(i): {'f': fr, 'box': [[i * 200, 0, i * 200 + 190, 1080]] * 200} for i in range(10)}}; p = PL.place(full, CT, None, 0.0, TT, False); check(p['clear'] is False, f'players everywhere: a place all the same, and it says that it is not clear: {p}')
+# a far player that the tracker lost: the title stays off the far court. A line of the court at 0, the edge of the picture, is a line too
+top_of = lambda p: p['y'] + RT.Title(TT['head'], None, False, z=p['z'], dx=p['dx'], room=p['room']).box()[3]; none = {'t0': 0.0, 'fps': FPS, 'players': {}}; one = {'t0': 0.0, 'fps': FPS, 'players': {'2': film(330, 100)['players']['2']}}          # one far player, at the side and lower
+for low, track_ in ((230, none), (230, one), (190, none)):
+    C2 = dict(CT, FAR_TOP_Y=low + 104); p, q = PL.place(track_, C2, None, 0.0, TT, False), PL.place(track_, None, None, 0.0, TT, False); check(p['clear'] and top_of(p) <= low < top_of(PL.place(none, None, None, 0.0, TT, False)), f'the court from {low}: the title ends at {top_of(p)}, and without a court at {top_of(q)}')
+for k in ('FAR_L0', 'FAR_TOP_Y'): C2 = dict(CT, **{'FAR_TOP_Y': 334, k: 0}); rows = PL.in_the_way(none, C2, None, 0.0, False)[0]; check(len(rows) == 1 and rows[0][3] == 470, f'{k} is 0: the far court still counts: {rows}')
+check(PL.in_the_way(none, {k: v for k, v in CT.items() if k != 'FAR_L0'}, None, 0.0, False)[0] == [], 'a court without one of its lines is no court')
+# the ball or the corner gives way: a place all the same, and it says so
+wall = [(0, 0, 1920, 1080)]; B1 = {1.0: (-200, 0, 200, 170), 0.52: (-100, 40, 100, 130)}; ways = [PL.choose([], b, f, B1, False)['clear'] for b, f in (([], []), (wall, []), ([], wall), (wall, wall))]; check(ways == [True, False, False, False], f'nothing, the ball, the corner, both in every place: {ways}')
 check(PL.jump({'up': 0.5, 'court': 0.3}, {'up': 0.45, 'court': 0.31}) < 1.2 and PL.jump({'up': 0.19, 'court': 0.3}, {'up': 0.58, 'court': 0.28}) > PL.JUMP and PL.jump({'up': 0.5, 'court': 0.3}, {'up': 0.5, 'court': 0.1}) == 3.0 == PL.jump({'up': 0.5, 'court': 0.1}, {'up': 0.5, 'court': 0.3}), 'how many times the light changes, up or down')
 check([c['id'] for c in LP.order(P, sure, lambda best, last: False)] == ['c0', 'c1', 'c2', 'c3', 'c4'] and LP.order(P, sure, lambda *a: False)[-1]['round']['final'], 'the light jumps: the order of the film, and its last clip is the final round')
 seen = []; LP.order(P, sure, lambda best, last: seen.append((best['id'], last['id'])) or True); check(seen == [('c1', 'c4')], f'the best rally is asked against the clip that is last in time: {seen}')
@@ -186,12 +198,13 @@ seen = []; LP.order(P, sure, lambda best, last: seen.append((best['id'], last['i
 # ---- the verdicts of the check, on the numbers of a good reel, and each of them planted wrong
 good = dict(broken='', plan_faults=[], video={'width': 1920, 'height': 1080, 'pix_fmt': 'yuv420p', 'codec_name': 'h264', 'r_frame_rate': '30000/1001'}, audio={'codec_name': 'aac'}, pictures=900, planned=900, longest_step=1 / FPS, shortest_step=1 / FPS, late=0.0, wrong_parts=[], black=0, still_s=0.1, still_at=4.0, lufs=-14.1, true_peak=-1.3,
             voice=[{'text': 'a', 'from_s': 1.0, 'to_s': 2.0, 'over_rest_db': 8.0}, {'text': 'b', 'from_s': 2.5, 'to_s': 3.0, 'over_rest_db': 8.0}], serves=[4.0], lines=[2, 2], sources=[{'source': 'x', 'speed': 1.0}], speed_words=[], named=True, may_name=True, words=['x'], titles=[{'name': 'point0', 'covers': '', 'room': [300, 300]}])
-J = LC.judge(good); check(len(J) == 22 and set(J.values()) == {'pass'}, f'a good reel passes each check: {J}')
+J = LC.judge(good); check(len(J) == 23 and set(J.values()) == {'pass'}, f'a good reel passes each check: {J}')
 line = lambda *v: [{'text': t, 'from_s': a, 'to_s': b, 'over_rest_db': d} for t, a, b, d in v]
 for name, change in (('true_peak', dict(true_peak=-0.2)), ('two_lines_at_once', dict(voice=line(('a', 1, 2, 8), ('b', 1.5, 2.5, 8)))), ('black_pictures', dict(black=3)), ('still_picture', dict(still_s=1.2, still_at=10.0)), ('times_of_pictures', dict(longest_step=0.2)), ('times_of_pictures', dict(shortest_step=0.001)), ('picture_not_with_the_sound', dict(late=1 / FPS)), ('format', dict(video=dict(good['video'], pix_fmt='yuv444p'))),
                      ('format', dict(audio={'codec_name': 'mp3'})), ('loudness', dict(lufs=-18.0)), ('broken', dict(broken='it cannot be decoded')), ('count_of_pictures', dict(pictures=898)), ('pictures_of_a_part', dict(wrong_parts=[['x', 1, 2]])), ('voice_not_over_the_music', dict(voice=line(('a', 1, 2, 5.9)))), ('line_over_a_serve', dict(serves=[1.5])),
                      ('a_round_without_its_line', dict(lines=[1, 2])), ('sound_not_at_its_own_speed', dict(sources=[{'source': 'x', 'speed': 0.9}])), ('sound_not_at_its_own_speed', dict(speed_words=['atempo'])), ('names_the_match_does_not_have', dict(may_name=False)), ('cut_off_the_beat', dict(plan_faults=[['cut_off_the_beat', 'x']])),
-                     ('title_covers_a_player', dict(titles=[{'name': 'p', 'covers': '40 px', 'room': [300, 300]}])), ('title_off_the_picture', dict(titles=[{'name': 'p', 'covers': '', 'room': [300, -12]}]))):
+                     ('title_covers_a_player', dict(titles=[{'name': 'p', 'covers': '40 px', 'room': [300, 300]}])), ('title_off_the_picture', dict(titles=[{'name': 'p', 'covers': '', 'room': [300, -12]}])),
+                     ('title_without_a_free_place', dict(titles=[{'name': 'p', 'covers': '', 'room': [300, 300], 'clear': False}]))):
     J = LC.judge(dict(good, **change)); check(LC.failed(J) == [name] and J[name].startswith('fail: '), f'planted: {name}: {J}')
 V = LC.verdict; check([V(q) for q in ({'ok': True}, {'ok': False, 'failures': ['a', 'b']}, {'verdict': 'PASS'}, {'verdict': 'NOT JUDGED', 'reason': 'no track'}, {'verdict': 'not judged'}, None)] ==
                       ['pass', 'fail: a; b', 'pass', 'not judged: no track', V({'verdict': 'not judged'}), 'not judged: this reel_qa.py gives no answer'] and V({'verdict': 'not judged'}).startswith('not judged'), 'a house check that is not judged is never a pass')
@@ -202,10 +215,11 @@ with tempfile.TemporaryDirectory() as d:          # the wipe before the last rou
     _, g, last = LD.overlays({'n': 123}, 480, 270, 1, d, 1, 'p'); check(last != 'p' and 'tpad' in g[0] and 'trim=end_frame=123' in g[0], f'a part has as many pictures as its plan: {g}')
 # one title that is not found: not judged, but the fault of another title is still a fault
 two = lambda covers: LC.judge(dict(good, titles=[{'name': 'p', 'covers': covers, 'room': [300, 300]}, {'name': 'q', 'lost': 'no round title'}])); J = two(''); check(J['title_covers_a_player'] == J['title_off_the_picture'] == 'not judged: q: no round title' and LC.failed(J) == [], J)
+check(LC.judge(dict(good, titles=[{'name': 'q', 'lost': 'no round title', 'clear': False}]))['title_without_a_free_place'].startswith('fail: q: '), 'the plan says it, also when the title is not found')
 J = two('40 px'); check(LC.failed(J) == ['title_covers_a_player'] and J['title_off_the_picture'].startswith('not judged'), J)
 # a number that is missing leaves its own checks not judged, and no other
-for lost, names_ in ((('true_peak',), {'true_peak'}), (('voice', 'serves', 'sources', 'lines'), {'voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'a_round_without_its_line', 'sound_not_at_its_own_speed'}), (('titles',), {'title_covers_a_player', 'title_off_the_picture'}), (('named',), {'names_the_match_does_not_have'}), (('plan_faults',), set(LC.PLAN))):
-    m = LC.Measured({k: v for k, v in good.items() if k not in lost}, lost={k: 'the report cannot be read' for k in lost}); J = LC.judge(m); check({k for k, v in J.items() if v == 'not judged: the report cannot be read'} == names_ and LC.failed(J) == [] and len(J) == 22, f'{lost} is missing: {J}')
+for lost, names_ in ((('true_peak',), {'true_peak'}), (('voice', 'serves', 'sources', 'lines'), {'voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', 'a_round_without_its_line', 'sound_not_at_its_own_speed'}), (('titles',), set(LC.TITLES)), (('named',), {'names_the_match_does_not_have'}), (('plan_faults',), set(LC.PLAN))):
+    m = LC.Measured({k: v for k, v in good.items() if k not in lost}, lost={k: 'the report cannot be read' for k in lost}); J = LC.judge(m); check({k for k, v in J.items() if v == 'not judged: the report cannot be read'} == names_ and LC.failed(J) == [] and len(J) == 23, f'{lost} is missing: {J}')
 J = LC.judge(dict(good, voice='no list')); check(J['voice_not_over_the_music'].startswith('not judged') and J['loudness'] == 'pass', 'a report with nonsense in it stops nothing'); check(LC.judge(dict(good, named=None))['names_the_match_does_not_have'].startswith('not judged'), 'an opening without its list is not a pass')
 check('versus.py' in LC.SOUND and 'render.py' in LC.SOUND and all(LC.slow_sound(open(f'{HERE}/{f}').read(), f) == [] for f in LC.SOUND), 'no script of the sound plays anything slower than it is, versus.py and render.py too'); word = 'ase' + 'trate=44100*0.9'; check(LC.slow_sound(f"x = '{word}'", 'versus.py') and LC.slow_sound(f"x = '{word}'", 'render.py'), 'planted: the slowed voice of before')
 B = np.zeros((100, 400), bool); B[20:80, 100:300] = True; check(LC.under(B, 0, 0, [(150, 60, 190, 200)]) == 20 and LC.under(B, 0, 0, [(320, 60, 360, 200)]) == 0 and LC.under(B, 0, -50, [(150, 60, 190, 200)]) == 0, 'how much of a player is under a title, from the head down')
@@ -215,4 +229,15 @@ for OW, OH in ((1920, 1080), (1080, 1920)):
     w, _, lean = LD.wipe_size(OW, OH); x = lambda part, i: eval(LD.wipe_x(part, OW, w, 1, 300).replace('n', str(i)))
     check(all(x(p, i) + lean <= 0 and x(p, i) + w - lean >= OW for p, i in (('out', 299), ('in', 0))), 'nothing of the film shows on the two pictures at the cut'); check(x('out', 300 - LD.HALF) + w < OW * 0.25 and x('in', LD.HALF - 1) > OW * 0.75, 'it comes from the left and leaves to the right')
     xs = [x('out', i) for i in range(300 - LD.HALF, 300)] + [x('in', i) for i in range(LD.HALF)]; check(np.ptp(np.diff(xs)) < 0.2 + 1e-9, 'it moves evenly over the cut')
+# ---- the opening with the portraits (versus.py): with a name or a title that no font can draw it stops before it draws, and the job makes the card
+with tempfile.TemporaryDirectory() as d:
+    def versus(names, pair='Tom & Ada', **env):
+        json.dump({'names': dict(zip('0123', names)), 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, 'title_a': ' & '.join(names[:2]), 'title_b': pair, 'pair_a': '', 'pair_b': '', 'score': '', 'date': '', 'venue': ''}, open(f'{d}/m.json', 'w')); json.dump({}, open(f'{d}/f.json', 'w')); out = f'{d}/o.jpg'; os.path.exists(out) and os.remove(out)
+        r = subprocess.run([sys.executable, f'{HERE}/versus.py', f'{d}/m.json', f'{d}/f.json', d, out, '1.0'], env={**{k: v for k, v in os.environ.items() if k not in ('BEAT', 'TALL', 'SCALE')}, **env}, capture_output=True, text=True); return r.returncode, os.path.exists(out), r.stderr
+    r = versus(('Nora', 'Emil', 'Tom', 'Ada'), BEAT='0.48'); check(r[:2] == (0, True), f'four names: the opening is drawn: {r}'); r = versus(('Nora \U0001F3BE', 'Emil', 'Tom', 'Ada'), BEAT='0.48'); check(r[:2] == (0, True), f'a name without its emoji: {r}')
+    for who, pair in ((('\U0001F3BE\U0001F525', 'Emil', 'Tom', 'Ada'), 'Tom & Ada'), (('Nora', 'Emil', 'Tom', 'Ada'), '\U0001F3BE & Ada')): r = versus(who, pair, BEAT='0.48'); check(r[0] == 1 and not r[1] and 'no font here can draw' in r[2] and 'Traceback' not in r[2], f'an empty plate never shows: {r}')
+    r = versus(('\U0001F3BE', 'Emil', 'Tom', 'Ada')); check(r[:2] == (0, True), f'without the look it draws as before: {r}')
+# ---- a reel with no part: the mix says so
+    os.makedirs(f'{d}/w'); open(f'{d}/w/list.txt', 'w').close(); json.dump({'beat': 0.48, 'serve0': None, 'parts': []}, open(f'{d}/w/look.json', 'w')); r = subprocess.run([sys.executable, f'{HERE}/look_mix.py', f'{d}/none.mp4', f'{d}/w', '-', f'{d}/x.mp4'], capture_output=True, text=True)
+    check(r.returncode == 1 and 'names no part of a reel' in r.stderr and 'Traceback' not in r.stderr, f'no part: a clear text: {r.stderr[-300:]}')
 print(f'ok {n[0]} checks')

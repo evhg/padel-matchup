@@ -307,7 +307,7 @@ the join, the level, the music. A final part has the comment "corner drawn" in i
   it, it draws the corner. It stops, with the names of the parts, when only some have it, when the parts have two sizes, and when a
   part is missing or cannot be read.
 - `finish_layout` leaves its 1080p encode out only when every part has the comment. The copy moves each picture to the nearest place on the
-  1001/30000 s grid (`GRID`): a part starts where the sound of the part before it ends, which is a piece of a picture late.
+  1001/30000 s grid, with the first one at 0 (`GRID`): a part starts where the sound of the part before it ends, which is a piece of a picture late.
 - With `"master4k"` in the request (and a 4K scale) there are no final parts: they stay at full size with no corner, and the finish
   encodes as before. The faster bands and the light on the shown columns (below) are used there too.
 
@@ -359,13 +359,19 @@ Two options of the request:
 The track is fixed when the plan is made. A player who changes it while the reel is drawn keeps the first track (or no music) in this reel; the result says so in
 `"music_refused"`, and the next run uses the new track.
 
-**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". When the opening with names fails, the job makes the one
-without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
+**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the four portraits (`versus.py`) is made only
+when every player has a portrait and a real name (`stand_in` in `fight_open.py`: "Player 1" is none). When it fails, or a font misses a letter of a name, the job makes the
+card with the names, then the card without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
 and not said. The job image has the Noto and Thai fonts. A run on the Mac needs `HL_HOME/fonts` (Barlow Condensed) and three fonts that macOS has:
 Tahoma Bold (Thai, Cyrillic, Arabic), Hiragino Sans GB (Chinese, Japanese) and Arial Unicode (the rest).
 
 Numbers that come from two films only: `SURE = 0.65` (a rally of 0.68 had the end of the hand-made reel, one of 0.64 ended 5 s late) and the light limit 1.5. Look
 at both again with more films.
+
+**Without the look** (`"look": false`) a reel is what it was before the look, and only the times of its pictures differ. The join starts the picture 0.021 s after the sound,
+and the last copy made that one whole picture (0.033 s). `GRID` now counts from the first picture, so the reel starts at 0, as `look_mix.py` does for a reel with the
+look (`FROM_ZERO`). The coded pictures, their count and the sound are the same. The parts of such a reel are not whole pictures long, so some pictures move by one and
+others keep their time: on two real reels each picture was 6 to 34 ms after its sound, and is now at most 17 ms from it.
 
 Known limits, and work for later:
 
@@ -374,9 +380,6 @@ Known limits, and work for later:
 - `finish_layout` copies the joined file once where a rename is enough.
 - The window of the tall reel can lose a player who hits near the side of the picture (`qa_play`; seen on the first clips of one film). It comes from
   `tallfollow.py`, not from the look.
-- A reel WITHOUT the look (`"look": false`) shows each picture 0.033 s after its sound, as every reel since the parts went out in their final form. The join starts
-  the picture 0.021 s late and the copy to whole pictures (`GRID` in `modal/fastreel.py`) makes that one picture. `look_mix.py` sets it right (`FROM_ZERO`), and the
-  check `picture_not_with_the_sound` looks at it. The older path is left as it was: `PTS-STARTPTS` in `GRID` would set it right there too.
 
 Checks: `test_look_plan.py` (the rules, on numbers; in CI and the gate) and `test_look_reel.py` (a made-up match through the real functions of the job; in the gate with
 `GATE_LOOK=1`), both with planted faults. `TEST_THREADS=2` holds every ffmpeg of these tests, of `test_finalpart.py` and of `test_finish_reel.py` to 2 threads.

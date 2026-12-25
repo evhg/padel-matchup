@@ -748,23 +748,35 @@ ok(_far['auto'][1]['times'] > 2.9 and _far['auto'][1]['limit'] == 1.5 and _far['
 ok((_far[True][1]['how'], _far[False][1]['how'], _far['nonsense'][1]['how']) == ('always', 'never', 'auto'), 'true and false work too, and any other word is auto')
 
 
-# the opening: each way that fails gives the next one, and the job goes on
-def _open(broken=(), full=False, tall=False, on=True, grid=True):
+# the opening: each way that fails gives the next one, and the job goes on. The rule for a real name is the one of fight_open.py, taken from its file: this test has no numpy
+def _words():
+    import ast, re; f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'fight_open.py'); m = types.ModuleType('fight_open'); m.re = re; want = {'COLOURS', 'AND', 'stand_in', 'pairs_of'}
+    rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); return m
+
+
+_REAL, _STAND = ('Nora', 'Emil', 'Tom', 'Ada'), ('Player 1', 'Player 2', 'Player 3', 'Player 4')
+def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None):
     def sh(cmd, env, T):
         way = 'faces' if 'versus.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
         if way in broken: raise RuntimeError(f'{way}: no font here can draw it')
         open(f'{T}/tmp/v.mp4', 'w').write(way); _J({'track_beat': float(env.get('BEAT') or 0)}, f'{T}/tmp/v.json') if env.get('BEAT') else None; return 1.0, 'wrote'
     def f(M, W, said):
-        _J({'names': {str(i): f'P{i}' for i in range(4)} if full else {}}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x'}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
+        _J({'names': {str(i): names[i] for i in range(4)} if full else {}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, **({'title_a': title, 'title_b': title} if title else {})}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x'}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
         if grid: _J({'beat': 0.5, 'file': 'a.mp3'}, f'{M}/look-music.json')
         v = f"{M}/versus-m1-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
         r = fastreel.opening((W, 1, tall, 1.5, 'glass')); return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
-    return look_job(f, sh)
+    return look_job(f, sh, fight_open=words or _words())
 
 
 for _full, _first in ((False, 'card'), (True, 'faces')):
-    ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open((_first,), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
-    r = _open((_first, 'card without names'), _full); ok(r[:3] == ('none', None, None) and len(r[3]) == 2, f'that fails too: no opening, no old file in its place, and no error: {r}')
+    ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open(('faces', 'card'), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
+    r = _open((_first, 'card', 'card without names'), _full); ok(r[:3] == ('none', None, None) and len(r[3]) == 2 + _full, f'that fails too: no opening, no old file in its place, and no error: {r}')
+r = _open(('faces',), True); ok(r[:3] == ('card', 'card', {'track_beat': 0.5}) and [c[0] for c in r[3]] == ['versus.py', 'fight_open.py'] and r[3][1][2].get('NAMES') != '0', f'the portraits fail: the card with the names, and the result says so: {r}')
+# four portraits, and no real name for each player: the card, which has the words for that
+for _names, _title in ((_STAND, None), (_STAND, 'The girls'), (('Nora', 'Emil', 'Tom', 'Player'), None), (('Nora', 'Emil', 'Tom', 'Player'), 'The girls'), (('Nora', '?', 'Tom', 'Ada'), None), (('Nora', '', 'Tom', 'Ada'), None)):
+    r = _open(full=True, names=_names, title=_title); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'], f'a word in the place of a name: no portraits: {_names} {_title} {r}')
+ok(_open(full=True, title='The girls')[0] == 'faces' and _open(full=True, title='Team A')[0] == 'faces', 'real names, with a title or a word in its place: the portraits')
+ok(_open(full=True, words=types.ModuleType('fight_open'))[0] == 'card', 'the names cannot be judged: the card, and the job goes on')
 _c = _open(full=True)[3][0]; ok(_c[0] == 'versus.py' and _c[2]['BEAT'] == '0.5' and _c[2]['VOICES'] and _c[2]['SCALE'] == '1.5' and _c[2]['GRADE'] == 'glass', f'the opening with the faces is on the beat of the track: {_c}')
 _c = _open(full=True, tall=True, on=False, grid=False); ok(_c[0] == 'faces' and _c[2] is None and 'BEAT' not in _c[3][0][2] and _c[3][0][2]['TALL'] == '1' and len(_c[3]) == 1, f'the look is off: versus.py alone, with its own sound, and no list of an earlier opening: {_c}')
 ok(_open(full=False, on=False, grid=False)[3][0][0] == 'versus.py', 'and so for a match without faces')

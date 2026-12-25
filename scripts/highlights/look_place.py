@@ -46,7 +46,7 @@ def in_the_way(track, court, balls, a, tall, tags=False):
             if k is None or abs(P[k][-1][0] - b[0]) + abs(P[k][-1][3] - b[3]) > 90: k = len(P); P[k] = []
             P[k].append(b)
     rows = [(min(b[0] for b in q) - PAD, min(b[1] for b in q) - (TAG if tags else PAD), max(b[2] for b in q) + PAD, max(b[3] for b in q) + PAD) for q in P.values()]
-    if court and all(court.get(k) for k in ('FAR_TOP_Y', 'NET_FOOT_Y', 'FAR_L0', 'FAR_R0')) and sum(b[3] < court['NET_FOOT_Y'] + 20 for b in rows) < 2:
+    if court and all(court.get(k) is not None for k in ('FAR_TOP_Y', 'NET_FOOT_Y', 'FAR_L0', 'FAR_R0')) and sum(b[3] < court['NET_FOOT_Y'] + 20 for b in rows) < 2:
         rows.append((court['FAR_L0'] - 20, court['FAR_TOP_Y'] - 1.3 * float(court.get('FAR_H0') or 75), court['FAR_R0'] + 20, court['NET_FOOT_Y']))          # a far player that the tracker does not have: where one stands
     for fl in balls[0] if balls else []:
         for f, x, y, *_ in fl['pts']:
@@ -64,8 +64,8 @@ def corner(tall, score):
 
 def choose(players, ball, fixed, boxes, tall):
     """boxes: {size: the box of the title in its band, from the middle}. -> {"y", "z", "dx", "clear"}: the cheapest place that touches nothing. Smaller costs
-    more than aside, and under the heads of the far players costs most. Is there no such place, the ball gives way first; then the least covered place is
-    taken, and "clear" is False. Pure."""
+    more than aside, and under the heads of the far players costs most. Is there no such place, the ball gives way first, then the corner; then the least
+    covered place is taken. "clear" is True only when the title touches none of them. Pure."""
     from round_title import MARGIN
     RW, RH = (OW, OH) if tall else (W, H); head = min((b[1] for b in players), default=RH); want = WANTED[tall]; C = []
     for z, (x0, y0, x1, y1) in boxes.items():
@@ -80,7 +80,7 @@ def choose(players, ball, fixed, boxes, tall):
         i = np.where(bad <= 0)[0]
         if len(i): k = int(i[0]); break
     else: k, clear = int(np.argmin(p)), False
-    return {'y': int(C[k, 3]), 'z': float(C[k, 1]), 'dx': int(C[k, 2]), 'clear': clear}
+    return {'y': int(C[k, 3]), 'z': float(C[k, 1]), 'dx': int(C[k, 2]), 'clear': clear and bool(f[k] + o[k] <= 0)}
 
 
 def place(track, court, balls, a, title, tall, score=False, tags=False):

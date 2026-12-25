@@ -684,15 +684,23 @@ def opening_is_new(M, m, on):
     return True
 
 
+def with_faces(mt, F):
+    """Has every player a portrait and a real name, by the rule of the card (fight_open.py)? "Player 1" under a face is not a name. An answer that cannot be given is no."""
+    try:
+        import sys; sys.path.insert(0, '/root/hl'); import fight_open; names = mt.get('names') or {}
+        return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) for x in names.values()) and all(F.get(str(i)) for i in range(4))
+    except Exception as e: print(f'opening: the names cannot be judged, so the card: {type(e).__name__}: {str(e)[:200]}', flush=True); return False
+
+
 def open_with_look(W, m, tall, env, faces):
-    """The opening of a reel with the look, on the beat of its track: the faces (`faces()` draws them with versus.py) when every player has a name and a portrait, else
-    fight_open.py. A name or a picture that makes one of them stop does not stop the job: then the card without names, and then no opening.
+    """The opening of a reel with the look, on the beat of its track: the faces (`faces()` draws them with versus.py) when every player has a real name and a portrait, else
+    the card with the names (fight_open.py). A name or a picture that makes one of them stop does not stop the job, the next one is made: faces, card, card without names, none.
     -> (seconds, the log, which one: "faces", "card", "card without names", "none")"""
-    M = f'{W}/match'; mt = json.load(open(f'{M}/match-{m}.json')); F = json.load(open(f'{M}/portraits.json')) if os.path.exists(f'{M}/portraits.json') else {}; names = mt.get('names') or {}; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}"
+    M = f'{W}/match'; mt = json.load(open(f'{M}/match-{m}.json')); F = json.load(open(f'{M}/portraits.json')) if os.path.exists(f'{M}/portraits.json') else {}; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}"
     G = json.load(open(f'{M}/look-music.json')) if os.path.exists(f'{M}/look-music.json') else {}; kf = sorted(os.listdir(f'{M}/kf')) if os.path.isdir(f'{M}/kf') else []; pic = f'{M}/kf/{kf[len(kf) // 3]}' if kf else ''
     env = dict(env, BEAT=str(G.get('beat') or ''), START=film_start(M) or '', PICTURE=pic, VOICES='/tmp/voices', **({'TALL': '1'} if tall else {})); t0 = time.time()
     card = lambda **k: lambda: sh(['python', '/root/hl/fight_open.py', f'{M}/match-{m}.json', '/tmp/v.mp4'], env=dict(env, **k)); ways = [('card', card()), ('card without names', card(NAMES='0'))]
-    if len(names) == 4 and all(names.values()) and all(F.get(str(i)) for i in range(4)): ways[0] = ('faces', lambda: faces(env))
+    if with_faces(mt, F): ways.insert(0, ('faces', lambda: faces(env)))
     for x in (out + '.mp4', out + '.json'):
         if os.path.exists(x): os.remove(x)
     for how, draw in ways:
@@ -808,7 +816,7 @@ def final_env(W, scale):
 
 
 DRAWN = 'corner drawn'       # the comment in a part that render.py made as it goes out (scorebox.TAG)
-GRID = 'setts=pts=round(PTS*TB*30000/1001)*1001/30000/TB:dts=round(DTS*TB*30000/1001)*1001/30000/TB'      # the times of a copied picture, on whole pictures
+GRID = 'setts=pts=round((PTS-STARTPTS)*TB*30000/1001)*1001/30000/TB:dts=round((DTS-STARTPTS)*TB*30000/1001)*1001/30000/TB'      # the times of a copied picture, on whole pictures, the first one at 0
 
 
 def parts_final(work):
@@ -870,6 +878,7 @@ def finish_layout(job):
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
     # Final parts are the 1080p reel already, and each one starts with a key frame, so the end card does too. A part starts where the sound of the one
     # before it ends, a piece of a picture late; the encode put each picture on the 1001/30000 s grid of the reel, and the copy does so with its times (GRID).
+    # The join starts its first picture 0.021 s after the sound: counted from that picture, the reel starts at 0 (it was one whole picture late, 0.033 s).
     how = ['-c:v', 'copy', '-bsf:v', GRID] if parts_final(work) else [*enc, *keys]
     times['1080p'], _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', src, *how, '-c:a', 'copy', '-movflags', '+faststart', f'/tmp/{k}-1080.mp4'])
     out = f'{W}/{k}.mp4'; sh(['cp', f'/tmp/{k}-1080.mp4', out])
