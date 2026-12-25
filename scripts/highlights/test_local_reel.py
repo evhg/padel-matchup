@@ -290,6 +290,12 @@ def test_nothing_stays():
     ok(late.returncode is not None and 'step a failed: first' in str(R.failed), 'a process that joined after the failure is stopped too, and the first error stays')
     try: R.start('b', ['/usr/bin/touch', f'{d}/began']); ok(False, 'it started')
     except L.StepFailed: ok(not os.path.exists(f'{d}/began'), 'nothing starts after the failure')
+    # what a step started itself is stopped with it at once, not only when `settle` kills
+    R = L.Run(f'{d}/e', __file__, 2, 4); p = R.start('s', ['/bin/sh', '-c', f'sleep 60 & echo up > "{d}/child"; wait'])
+    while not os.path.exists(f'{d}/child'): time.sleep(0.02)
+    group = lambda: subprocess.run(['pgrep', '-g', str(p.pid)], capture_output=True, text=True).stdout.split(); ok(len(group()) == 2, f'the step and its command: {group()}'); R.fail('x', 'y'); p.wait(5); end = time.time() + 3
+    while group() and time.time() < end: time.sleep(0.05)
+    ok(group() == [], f'the command of a step stops with it: {group()}')
     # many starts, and the failure among them
     R = L.Run(f'{d}/b', __file__, 2, 4); P = []; go_ = threading.Barrier(9)
     def starts():
