@@ -133,6 +133,32 @@ def pick(text, house, fallbacks=None):
                      f'{"".join(missing(house, text))!r}')
 
 
+def drawable(text, house, fallbacks=None):
+    """The part of a text that a font of this machine can draw, or '' when that is nothing: the whole text when one font has all of it, else the text
+    without the signs that no font has (an emoji), else also without the other symbols, so that one font can draw what is left. A letter is
+    never taken out of a name: a name with a letter that no font has comes back as ''."""
+    text = ' '.join(str(text or '').split())
+
+    def ok(t):
+        try: pick(t, house, fallbacks); return bool(t)
+        except (ValueError, OSError, struct.error): return False
+    if ok(text): return text
+    fonts = [(house, 0)] + [f for f in (FALLBACKS if fallbacks is None else fallbacks) if os.path.exists(f[0])]
+
+    def has(ch):
+        for p, i in fonts:
+            try:
+                if has_glyphs(p, ch, i): return True
+            except (OSError, ValueError, struct.error): continue
+        return False
+    joins = {'\u200d', '\ufe0e', '\ufe0f', '\u20e3'}          # what holds the parts of an emoji together
+    symbol = lambda ch: ch in joins or unicodedata.category(ch) in ('So', 'Sk', 'Cs', 'Co', 'Cn')
+    for gone in (lambda ch: ch in joins or symbol(ch) and not has(ch), symbol):
+        left = ' '.join(''.join(ch for ch in text if not gone(ch)).split())
+        if any(ch.isalnum() for ch in left) and ok(left): return left
+    return ''
+
+
 def truetype(text, house, size, fallbacks=None):
     """The ImageFont that draws every letter of text at `size` pixels (pick)."""
     from PIL import ImageFont

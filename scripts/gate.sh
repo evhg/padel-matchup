@@ -4,6 +4,7 @@
 #   GATE_E2E=auto bash scripts/gate.sh   the same, then a build and the browser suites this change can break
 #   GATE_E2E=levels bash scripts/gate.sh the same, but that one suite (a list works too: telegram,coach)
 #   GATE_E2E=all bash scripts/gate.sh    the same, with every suite
+#   GATE_LOOK=1 bash scripts/gate.sh     also draws a small reel with the whole look (scripts/highlights/test_look_reel.py)
 # The Claude Code hook in .claude/settings.json runs this before any `git push` and blocks the push when it fails.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -45,7 +46,13 @@ step "environment documented" node scripts/gen-docs.mjs --check
 # the failure CI sees and the gate would not. Twenty-odd seconds here buys that whole class of red.
 step "unit tests" pnpm vitest run --no-file-parallelism
 # How many checks of the reel ran: without numpy half of them are left out, and that must be seen here.
-grep -o 'test_reel_qa.py: ok .*' "$log" | sed 's/^/· /'
+grep -oE 'test_(reel_qa|look_plan).py: ok .*' "$log" | sed 's/^/· /'
+# A made-up match through the whole look of the automatic reel, with real ffmpeg: about three minutes, so only when asked. It needs the fonts and
+# an ffmpeg with drawtext (HL_HOME and PATH, see the test); TEST_THREADS holds it to a number of threads.
+if [ "${GATE_LOOK:-}" = "1" ]; then
+  py=${HL_PYTHON:-$HOME/kicksmash/venv/bin/python}; [ -x "$py" ] || py=python3
+  step "look of the reel" "$py" scripts/highlights/test_look_reel.py
+fi
 # The runner of the reel on this computer: a small made-up film through the job's own steps, about a minute. It needs numpy and an ffmpeg with zscale, so CI
 # cannot run it. It runs when the branch touches the reel, or with GATE_RUNNER=1; GATE_RUNNER=0 leaves it out, and the line says so.
 reel_py=${HL_PYTHON:-$HOME/kicksmash/venv/bin/python}; [ -x "$reel_py" ] || reel_py=python3

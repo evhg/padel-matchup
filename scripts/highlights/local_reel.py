@@ -207,7 +207,7 @@ def trace_python(times, step, every=1.0):
 def clip_ready(m, n, jobs, parts, report, req, plan, V):
     """A work folder that ends with clip n, made with the job's own functions: the working copy and the sound of the clips so far, on the clock that the whole reel
     will have; the court, the clips and the plan of the finder; and the 4K piece of clip n, which render.py finds in index.json. Answers whether the tracks and the
-    drawing can start: the tracks need the court of this film and a file for each person, and a plan from the sound looks at all clips together."""
+    drawing can start: the tracks need the court of this film and a file for each person, and a plan from the sound, or with the look, looks at all clips together."""
     import film_clips; info, W = jobs[0][4], jobs[0][5]; M = f'{V}/match'; S = [[j[2], j[3]] for j in jobs]
     os.makedirs(f'{V}/parts', exist_ok=True); os.makedirs(M, exist_ok=True)
     for i in range(n + 1):
@@ -216,7 +216,7 @@ def clip_ready(m, n, jobs, parts, report, req, plan, V):
             if not os.path.lexists(d): os.symlink(f'{W}/parts/{src}', d)
     film = film_clips.join(V, S[:n + 1], info, parts[:n + 1])['film']
     start = json.load(open(f'{M}/stretches.json'))['stretches'][n][0]; piece = f'{W}/parts/v4k-{n:02d}.mp4'
-    # the piece, and its first second once more: render.py leaves a file that ends less than 0.1 s after the part, and a part can end 0.05 s before its clip
+    # the piece, and its first second once more: a part can end with the last picture of its clip, and render.py asks that the pictures of the file go on to there
     with open(f'{V}/piece.txt', 'w') as f: f.write(f"file '{piece}'\nfile '{piece}'\noutpoint 1.0\n")
     m.sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', f'{V}/piece.txt', '-map', '0:v', '-c', 'copy', f'{V}/piece.mp4'])
     m.write_json({'piece.mp4': {'start': start}}, f'{V}/index.json')
@@ -224,7 +224,8 @@ def clip_ready(m, n, jobs, parts, report, req, plan, V):
     if not req.get('court') and not (report and report.get('status') == 'ok' and report['court'].get('accuracy') == 'exact'): return {'tracks': False, 'draw': False}
     m.court_of(req, M, lambda: report); m.points_file(req, V, M, film)
     m.nobody_known(req, M); m.nobody_in_clips(req, M)
-    return {'tracks': True, 'draw': os.path.exists(f'{M}/plan-points.json')}
+    # with the look, what a clip shows depends on the clips before it (the beat) and on which rally goes last (look_plan.py): its drawing waits for all of them
+    return {'tracks': True, 'draw': os.path.exists(f'{M}/plan-points.json') and not m.look_on(req)}
 
 
 def clip_plan(m, n, last, scale, V):
@@ -268,14 +269,15 @@ def finder_env(cores):
 
 def cost(name, cores, width=2880):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
-    width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels (not measured). A cut by the video chip needs 5.6 seconds
+    width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels: a drawing from one of 3840 takes 2.0 GB wide and
+    2.7 GB tall, all its processes together (25 December 2026). A cut by the video chip needs 5.6 seconds
     of one core for a second of play (5.5 s with 1 thread, 3.3 s with 2, 2.3 s with 3), so it gets every core up to 4. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (4, 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'job': (2, 1.0, 0, 'files of the work folder'), 'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 6.8, 1, 'the match file, single pictures of the clean file'),
-         'opening': (2, 1.1, 5, 'the match file'), 'render_part': (2, 1.4, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
-         'finish_layout': (half, 2.1, 1, 'the parts')}
+         'opening': (2, 1.5, 5, 'the match file, a still'), 'render_part': (2, 1.6, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
+         'finish_layout': (half, 2.3, 1, 'the parts')}
     c, gb, turn, reads = T.get(name, (1, 1.0, 1, 'files of the work folder'))
     if name in ('film_stretch', 'render_part', 'finish_layout') and width > 2880: gb = round(gb * (width / 2880) ** 2, 1)
     return min(c, cores), gb, turn, reads

@@ -33,7 +33,7 @@ STUBS = {
                       'if os.environ["REEL_STEP"] == "job": open(os.environ["LOG"] + ".env", "a").write(json.dumps([os.environ.get(k) for k in ("REEL_THREADS", "OMP_NUM_THREADS", "TMPDIR")]) + "\\n")\ndef add(d, name):\n    f = f"{work}/{len(segs):02d}-{name}.json"; t = json.dumps(d); segs.append(f)\n    if not os.path.exists(f) or open(f).read() != t: open(f, "w").write(t)\n'
                       'if os.path.exists(os.environ["VERSUS"] + "-wide.mp4"): add({"kind": "file", "path": os.environ["VERSUS"] + "-wide.mp4", "path_tall": os.environ["VERSUS"] + "-tall.mp4"}, "versus")\n'
                       'for i, c in enumerate(P["points"]): add({"kind": "clip", "t0": c["start_t"], "t1": c["end"], "track": c["track"], "serve": c["serve_t"], **({"fade": 1} if i == len(P["points"]) - 1 and P.get("outro") else {})}, f"point{i}")\n'
-                      'if P.get("outro"): add({"kind": "card"}, "outro")\nprint("segments", len(segs)); [print(" ", os.path.basename(s)) for s in segs]\nopen(work + "/list.txt", "w").writelines("file \'" + s[:-5] + ".mp4\'\\n" for s in segs)\n'
+                      'if P.get("outro"): add({"kind": "card"}, "outro")\nL = os.path.dirname(pf) + "/look.json"\nif os.path.exists(L): json.dump(json.load(open(L)), open(work + "/look.json", "w"))\nprint("segments", len(segs)); [print(" ", os.path.basename(s)) for s in segs]\nopen(work + "/list.txt", "w").writelines("file \'" + s[:-5] + ".mp4\'\\n" for s in segs)\n'
                       'if A[5:] == ["plan"]: sys.exit(0)\nassert all(os.path.exists(s[:-5] + ".mp4") for s in segs)\nvideo(out, 3)\n',
     'render.py': HEAD + FF + 'v, seg, out = A; s = json.load(open(seg)); time.sleep(0.2)\n'
                  'if s["kind"] == "clip":\n    t = json.load(open(s["track"])); assert abs(t["t0"] - s["t0"]) < 0.2, (t["t0"], s["t0"]); assert os.path.exists(s["track"].replace("/tracks/", "/ball/")[:-5] + ".npz")\n'
@@ -48,6 +48,10 @@ STUBS = {
               '    w({"state": "sure", "ask": []}, "who.json"); w({"clips": [{"a": a, "b": b, "match": 1, "near": [0, 1], "far_named": True, "names_sure": True} for a, b in T]}, "clips.json"); open(M + "/ident-m1-model.pkl", "w").close(); w({}, "ident-m1.json")\n'
               '    w({"names": {"0": "", "1": "", "2": "", "3": ""}, "team": {"0": 0, "1": 0, "2": 1, "3": 1}}, "match-1.json")\n',
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
+    'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
+                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0}, open(A[1][:-4] + ".json", "w"))\n',
+    'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
+    'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k: {}\nfailed = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
 }
 _made = {}
@@ -74,9 +78,10 @@ def engine():
     return _made
 
 
-def go(out, *more, brk='', cores=CORES, fast=True, plan=True, wrap=True, prog='local_reel.py'):
-    """One run of the runner -> (exit code, what it said, its lines, its folder)."""
+def go(out, *more, brk='', cores=CORES, fast=True, plan=True, wrap=True, prog='local_reel.py', look=False):
+    """One run of the runner -> (exit code, what it said, its lines, its folder). look: a reel with the look; without it the parts of a fast reel are drawn ahead."""
     E = engine(); root = f"{E['d']}/{out}"; os.makedirs(root, exist_ok=True)
+    if not look and '--request' not in more: json.dump({'look': False, 'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B', 'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}, open(f'{root}/plain.json', 'w')); more += ('--request', f'{root}/plain.json')
     env = dict(os.environ, LOG=f'{root}/drew.jsonl', LOCKDIR=f'{root}/held', BREAK=brk, PATH=f"{L.find_ffmpeg()}:{os.environ['PATH']}")
     r = subprocess.Popen([sys.executable, f"{E['e']}/{prog}", E['film'], '--out', root, '--assets', E['assets'], '--cores', str(cores), '--memory', '6', '--width', '1280', '--disk', '1', *(['--plan', 'points'] if plan else []), *(['--fast'] if fast else []),
                         *(['--wrap', f"{E['d']}/lock.sh"] if wrap else []), *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
@@ -142,6 +147,17 @@ def test_whole_run():
     ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
     engine(); other = f"{_made['d']}/other.mov"; shutil.copy(_made['film'], other); os.utime(other, (1, 1)); r = subprocess.run([sys.executable, f"{_made['e']}/local_reel.py", other, '--out', root, '--assets', _made['assets']], capture_output=True, text=True)
     ok(r.returncode != 0 and 'another film' in r.stderr, f'the folder of another film is refused: {r.stderr[-300:]}')
+
+
+def test_with_the_look():
+    """A fast reel with the look: the openings wait for the track and a still, the ball and the tracks go ahead, and no part is drawn before the order of the rallies is known."""
+    code, said, T, root = go('look', look=True); ok(code == 0, f'a run: {said[-3000:]}'); M = f'{root}/vol/job/work/match'; J = json.load(open(root + '/result.json'))['clock']
+    P = json.load(open(M + '/points.json'))['points']; ok(J['look'] and sorted(p['round']['n'] for p in P) == [1, 2, 3] and P[-1]['round']['final'] and J['look']['track'] == 'kicksmash-music-bounce.mp3', f"the rounds and the track: {J['look']} {P}")
+    ok(J['openings'] == {'1': {'wide': 'card', 'tall': 'card'}} and J['checks'] == {k: {'broken': 'pass'} for k in ('wide', 'tall')}, f"the card for a reel without faces, and the check of the end: {J['openings']} {J['checks']}")
+    ok(all(one(T, f'opening-1-{k}')['start'] >= one(T, 'film_join')['end'] for k in ('wide', 'tall')) and all('mix' in t and 'music' not in t for _, t, _ in J['finish_parts']), 'the openings come after the clips, and the sound is the one of the look')
+    end = [x for x in T if 'ended' in x][0]; ok(not any(end['drawn_ahead'].values()) and not any(x['id'].startswith('draw-') or x['step'] == 'clip_plan' for x in steps(T)) and len(steps(T, 'render_part')) == 10, f'each part is drawn once: {end}')
+    ok(len(steps(T, 'ball')) == len(steps(T, 'follow')) == 3 and os.path.isdir(f'{root}/clips/02'), 'the ball and the tracks of each clip went ahead')
+    code, said, T2, _ = go('look', look=True); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']; ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
 
 
 def test_normal_mode():
@@ -401,8 +417,9 @@ def test_budget():
     th = [threading.Thread(target=job, args=('big', 4, 0))]; th[0].start(); time.sleep(0.05)
     for i in range(12): th.append(threading.Thread(target=job, args=(i, 1, 4))); th[-1].start(); time.sleep(0.06)
     B.give(1, 1); [t.join() for t in th]; ok(0 < order.index('big') < 8 and len(order) == 13 and B.asked == {} and L.Budget.PATIENCE >= 60, f'small ones pass a big one for a time, and then it is the next: {order}')
-    ok(L.cost('render_part', 8)[:2] == (2, 1.4) and L.cost('render_part', 1)[0] == 1, 'a drawing counts for what it was measured to use')
-    ok([L.cost(k, 8, w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [1.4, 2.5, 2.1, 3.7, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
+    ok(L.cost('render_part', 8, 3840)[1] >= 2.7 and L.cost('openings', 8)[1] >= 6.6 and L.cost('opening', 8)[1] >= 1.4 and L.cost('finish_layout', 8)[1] >= 2.1, 'and so do a drawing from 3840, the cut of the portraits, the card and the sound of the look')
+    ok(L.cost('render_part', 8)[:2] == (2, 1.6) and L.cost('render_part', 1)[0] == 1, 'a drawing counts for what it was measured to use')
+    ok([L.cost(k, 8, w)[1] for k in ('render_part', 'finish_layout', 'film_stretch', 'follow') for w in (2880, 3840)] == [1.6, 2.8, 2.3, 4.1, 2.5, 4.4, 0.7, 0.7], 'a wider clean file needs more memory, and only where it is read')
     for n in range(1, 17):
         F = {k: int(v) for k, v in L.finder_env(n).items()}; ok(set(F) == {'POINT_PROCS', 'POINT_THREADS', 'POINT_READ_THREADS'} and min(F.values()) >= 1 and F['POINT_PROCS'] * F['POINT_THREADS'] + F['POINT_READ_THREADS'] == max(2, n), f'the finder stays inside {n} cores: {F}')
     ok([L.finder_env(n)['POINT_PROCS'] for n in (1, 3, 5, 6, 8, 10, 16)] == ['1', '1', '1', '2', '3', '3', '3'], 'several processes find the bodies where there are cores for them')
@@ -464,7 +481,7 @@ def types_of(argv):
 if __name__ == '__main__':
     import faulthandler; faulthandler.dump_traceback_later(1500, exit=True)      # no test waits for ever
     if sys.argv[1:] == ['--together']:      # three groups beside each other, each with TEST_CORES cores: for the gate
-        T = [k for k in list(globals()) if k.startswith('test_')]; first = [['test_whole_run'], ['test_failures']]; G = first + [[k for k in T if [k] not in first]]
+        T = [k for k in list(globals()) if k.startswith('test_')]; G = [['test_whole_run'], ['test_failures', 'test_stopped'], ['test_with_the_look', 'test_normal_mode']]; G[0] += [k for k in T if k not in sum(G, [])]
         P = [subprocess.Popen([sys.executable, os.path.abspath(__file__), *g], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for g in G]; said = [p.communicate()[0] for p in P]; print(''.join(said))
         if any(p.returncode for p in P): sys.exit(1)
         print(f"ok {sum(int(t.split()[-2]) for t in said)} checks of the runner"); sys.exit(0)
