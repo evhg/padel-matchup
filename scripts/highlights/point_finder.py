@@ -5,6 +5,7 @@ usage: python point_finder.py film.MOV court.json out.json --detector yolox_s.on
 
 What it writes (all times are film seconds):
   points     serve_t, end_t (the ball is dead; the players stop about 2 s later), a confidence for the point, its serve, its end and "one whole rally", and the evidence.
+             first_serve_t: a first serve that did not count came before it, at that time; serve_t is then the second serve. sure_s: how long it surely is (the reel goes by it).
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
@@ -19,9 +20,11 @@ How it works
      the phone's place: no number says them.
      Where the court file has no camera because the phone moved a little, the picture is held against the last good one, and the nearest camera is used, turned as much.
   4. The sound gives clicks (each against its own half second) and level (against its own half minute), scaled against its own film. It is a weak witness, but it parts points.
-     A sound that does not fit the pictures (another film, another start) is not used: the pictures alone decide, and a clip must then be surer.
+     A sound that does not fit the pictures (another film, another start) is not used: the pictures alone decide, and a clip must then be surer. Damaged packets are kept as silence of
+     the right length, so the sound after them stays in step.
   5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
   6. One exact pass picks the set of points that earns the most. A point pays for each clear serve that it runs over, so a long rally starts at its own serve. Small logistic models say how sure each one is.
+     A very short point is taken as a first serve that did not count when the next serve comes soon and all players stand where they stood (`second_serves`): the two are one point.
   7. The guard (point_finder_rules.strange) looks for a wrong camera, a detector that misses players, and points that are not like a match. Each has its own reason.
 The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, which must be beside this file.
 The model file (point_finder_model.json) was taught on three films (IMG_7826, 942 to 5200 s, IMG_7788, 600 to 2100 s, and IMG_7679, 1500 to 3000 s), as their own phones saw them and as
@@ -622,12 +625,25 @@ def trees_answer(m, X):
 EVID = ('play', 'play_low', 'serve', 'before', 'after', 'length', 'gap_before', 'gap_after', 'serve_inside', 'known', 'end')
 
 
-def evidence(t, play, serve, seg, T=None, end=None):
+DIP, SECOND_IN = 0.3, (3.5, 16.0)       # log odds of play that a pause between two serves falls under; s after the start of a found point in which its second serve can be
+
+
+def no_second(t, play, serve, i, j, at):
+    """The odds of a serve without those that may be the second serve of the same point: a found point sometimes starts at a first serve that did not count and holds the pause and the
+    second serve. Such a point is no two points in one, so that serve must not count against it. A peak may be one when all four stand where they stood at the start and play has dipped before."""
+    out = serve.copy(); own = i + int(AGAIN / STEP)
+    for u in range(i + int(SECOND_IN[0] / STEP), min(j - 2, i + int(SECOND_IN[1] / STEP))):
+        if serve[u] >= max(serve[max(0, u - 3):u + 4]) and min(play[i + 2:u + 1]) <= DIP and same_places(*at, t[i], t[u]): out[max(own, u - 3):u + 4] = -5.0
+    return out
+
+
+def evidence(t, play, serve, seg, T=None, end=None, at=None):
     """One row of EVID a found point (i, j): the log odds of its moments, of its serve, of the 3 s before and after it, its length, the pauses beside it (to the next point, or to the
-    end of what is known), the best serve INSIDE it (two points in one?), the share of its time with a picture, and the odds of its end. What is not known counts as 0: even odds."""
+    end of what is known), the best serve INSIDE it (two points in one?), the share of its time with a picture, and the odds of its end. at: what `places` gave; then a
+    possible second serve of the same point is no serve inside it (`no_second`). What is not known counts as 0: even odds."""
     out = []; k3 = int(3 / STEP); n = len(t); mean = lambda a: float(np.mean(a[np.isfinite(a)])) if np.isfinite(a).any() else 0.0; dark = np.r_[-1, np.flatnonzero(~np.isfinite(play)), n]
     for q, (i, j) in enumerate(seg):
-        p = play[i:j]; w = max(1, int(4 / STEP)); low = min(p[k:k + w].mean() for k in range(0, max(1, len(p) - w + 1))); inside = serve[i + int(AGAIN / STEP):j]; inside = inside[np.isfinite(inside)]
+        p = play[i:j]; w = max(1, int(4 / STEP)); low = min(p[k:k + w].mean() for k in range(0, max(1, len(p) - w + 1))); inside = (serve if at is None else no_second(t, play, serve, i, j, at))[i + int(AGAIN / STEP):j]; inside = inside[np.isfinite(inside)]
         g0 = i - max(seg[q - 1][1] if q else 0, dark[dark < i].max() + 1); g1 = min(seg[q + 1][0] if q + 1 < len(seg) else n, dark[dark >= j].min()) - j
         kn = 1.0 if T is None else min(1.0, float(((T >= t[i]) & (T < t[i] + (j - i) * STEP)).sum()) / max(1.0, (j - i) * STEP))
         out.append([mean(p), float(low), float(np.nanmax(serve[max(0, i - 1):i + 2])), mean(play[max(0, i - k3):i]), mean(play[j:j + k3]), (j - i) * STEP, min(g0 * STEP, 60), min(g1 * STEP, 60), float(inside.max()) if len(inside) else -5.0, kn,
@@ -765,7 +781,7 @@ def find(looked, court, sound, model, s0=0.0):
     K = T[known]; i = np.searchsorted(K, t); far = np.minimum(np.abs(K[np.minimum(i, len(K) - 1)] - t), np.abs(K[np.maximum(i - 1, 0)] - t)); gone = far > HOLE; play[gone] = serve[gone] = end[gone] = np.nan
     seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'], w_inside=model['w_inside'], inside_from=model['inside_from'])
     seg, first = second_serves(t, seg, *at)
-    sure = sure_ends(play, end, seg, model['w_end']); E = evidence(t, play, serve, seg, K, end); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []; edge = np.r_[True, gone, True]
+    sure = sure_ends(play, end, seg, model['w_end']); E = evidence(t, play, serve, seg, K, end, at); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []; edge = np.r_[True, gone, True]
     for q, (i, j) in enumerate(seg):
         if E[q][EVID.index('known')] * max(gap, 1.0) < 0.5: continue      # most of it lies where no picture is: the edge of a gap, not a point
         s, e = float(t[i]), float(t[i] + (j - i) * STEP); c = {k: round(float(C[k][q]), 2) for k in C}; cut = [n for n, w in (('start', edge[max(0, i - 1):i + 1].any()), ('end', edge[j + 1:j + 3].any())) if w]

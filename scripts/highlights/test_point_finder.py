@@ -353,6 +353,10 @@ check(right(g, all7) and [k for k, v in q.items() if v] == [p['serve_t'] for p i
 check(all(abs(c[k]['clip'][0] - (k - pf.LEAD)) < .01 and c[k]['first_serve_t'] == v for k, v in q.items() if v) and all('first_serve_t' not in c[k] for k, v in q.items() if not v), f'the clip starts at the serve that started play: {c}')
 check(len({p['evidence']['gap_before'] for p in g['points'][1:]}) == 1, f"and the fault does not make the point look worse: {[p['evidence']['gap_before'] for p in g['points']]}")
 
+p, s, e = np.full(120, -2.0), np.full(120, -6.0), np.full(120, -2.0); p[20:26] = 1; p[30:90] = 2; s[20] = 3; s[33:36] = 0, 1.5, 0; e[90] = 2; h = pf.EVID.index('serve_inside'); ev = lambda at, p=p, s=s: pf.evidence(tt, p, s, [(20, 90)], end=e, at=at)[0][h]
+check(ev(None) == 1.5 and ev((TT, still)) == -5 and ev((TT, changed4)) == -5 and ev((TT, {k: np.where(np.arange(60)[:, None, None] >= 15, v + 3, v) for k, v in still.items()})) == 1.5, 'the second serve of the same point is no sign of two points in one, unless somebody has moved')
+p2 = np.where((np.arange(120) > 25) & (np.arange(120) < 30), 1.0, p); s2 = s.copy(); s2[33:36] = -6; s2[70] = 1.5; check(ev((TT, still), p=p2) == 1.5 and ev((TT, still), s=s2) == 1.5, 'a serve in play that never dips counts, and so does one that comes too late to be a second serve'); check(s[34] == 1.5, 'the odds themselves stay')
+
 # ---- the end that needs no benefit of the doubt
 p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] = 2; p[50:64] = -.4; e[50] = 1; e[64] = 1.2; check(pf.sure_ends(p, e, [(20, 64)]) == [50] and pf.sure_ends(p, e, [(20, 50)]) == [50], 'after a clear end, play that is less likely than not is not sure')
 check(pf.sure_ends(p, e, [(20, 64)], w_end=30.0) == [64] and pf.sure_ends(-abs(p), e * 0, [(20, 64)]) == [26] and pf.sure_ends(p, e, [(96, 100)]) == [100], f'the end odds count as in the points; at least 3 s; the last moment of a film: {pf.sure_ends(-abs(p), e * 0, [(20, 64)])}'); e[:] = np.nan; check(pf.sure_ends(p, e, [(20, 64)]) == [50], 'odds of an end that are not known say nothing')
