@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +90,18 @@ describe("Python highlight pipeline CI guards", () => {
   // With numpy and an ffmpeg that has zscale it makes real cuts of a small drawn film (about 45 s, more on a busy machine); without them it runs its first part.
   it("passes the checks of the cut of the clips (scripts/highlights/test_film_clips.py)", { timeout: 300_000 }, () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_film_clips.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
+  // It needs numpy: a Python without it cannot run it, so there it is left out, and the line says so.
+  it("passes the checks of the points of a fast reel (scripts/highlights/test_fast_points.py)", { timeout: 60_000 }, () => {
+    const py = pythonWithNumpy();
+    if (py === "python3" && spawnSync(py, ["-I", "-c", "import numpy, scipy"]).status !== 0) {
+      writeSync(1, "test_fast_points.py: left out, python3 has no numpy or no scipy\n");
+      return;
+    }
+    const line = execFileSync(py, ["-I", "scripts/highlights/test_fast_points.py"], { encoding: "utf8" }).trim().split("\n").pop() ?? "";
+    writeSync(1, `test_fast_points.py: ${line}\n`);
+    expect(line).toMatch(/^ok [1-9]\d* checks$/);
   });
 
   it("compiles every .py file under scripts/ with zero syntax errors", () => {

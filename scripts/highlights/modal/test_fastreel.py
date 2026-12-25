@@ -523,7 +523,7 @@ with tempfile.TemporaryDirectory() as td:
     for st_, want in (({'fps': 59.94}, None), ({'fps': 29.97, 'half': True}, {'replay': 2, 'react': 1})):
         json.dump(st_, open(f'{td}/stretches.json', 'w')); json.dump(P_, open(f'{td}/points.json', 'w')); r_ = fastreel.no_slow_parts(td); now = json.load(open(f'{td}/points.json'))
         ok((r_ is None and now == P_) if want is None else (r_['left_out'] == want and 'clean_half' in r_['why'] and now == {'card': 1, 'points': [{'id': 'c0'}, {'id': 'c1'}, None, {'id': 'c2'}]}), f'the slow parts: {st_} {r_} {now}')
-src_ = open(fastreel.__file__).read(); ok(src_.index('/root/hl/fast_points.py') < src_.index('slow = no_slow_parts(M)') < src_.index('/root/hl/reel_points.py'), 'after the points are made, before the parts are planned')
+src_ = open(fastreel.__file__).read().split('\ndef run_make(')[1]; ok(src_.index('points_of(W, env)') < src_.index('refined(pts, W, M, req)') < src_.index('slow = no_slow_parts(M)') < src_.index('parts_of(W, scale, env)'), 'after the points are made, before the parts are planned')
 
 # the size of a turned film, as film_clips.probe gives it
 def probed(side):
@@ -628,6 +628,155 @@ def cut_width(clean, film):
 
 
 ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 5312))] == [['scale=1920'], ['scale=2880', 'scale=1920'], ['scale=1920'], ['scale=3840', 'scale=1920']], 'only a film that is wider than the clean file is made smaller')
+
+
+COMMITS = []      # of the last runs: (the steps so far, the files of the match) at each commit of the volume
+
+
+# The whole job from the start to reel.json, with every step and every command written down instead of run.
+def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
+    """-> (every step, command and post in its order, the answer, reel.json, the files that later steps read). The folder of the run reads as <T>."""
+    seen, back, near = [], {}, 1
+    with tempfile.TemporaryDirectory() as td:
+        W = os.path.join(td, 'work'); M = os.path.join(W, 'match'); os.makedirs(os.path.join(M, 'names')); film = os.path.join(td, 'film.mov'); open(film, 'w').close(); J = lambda doc, name: json.dump(doc, open(os.path.join(M, name), 'w'))
+        say = lambda *x: seen.append(json.loads(json.dumps(x, default=str).replace(td, '<T>')))
+        for n, doc in (files or {}).items(): J(doc, n)
+        def sh(cmd, env=None, check=True):
+            say('run', cmd, {k: v for k, v in (env or {}).items() if k not in os.environ or os.environ[k] != v}); name = os.path.basename(cmd[1]) if len(cmd) > 1 else ''
+            if name == 'fast_points.py': J({'points': [{'id': f'c{n}', 'last_t': b - 1, 'serve_t': a + 1, 'dead_t': b - 0.5, 'start_t': a, 'end': b} for n, (a, b) in enumerate(clips)], 'left_out': [], 'card': {'tiles': []}}, 'points.json')
+            return 1.0, '  00-versus.json\n  01-point0.json\nsegments' if name == 'reel_points.py' else ''
+        def step(name, out):
+            def one(*a): say(name, *a); return out(*a)
+            def later(*a): say(name + ' starts', *a); r = out(*a); return types.SimpleNamespace(get=lambda timeout=None: (say(name + ' is waited for'), r)[1], cancel=lambda: None)
+            return types.SimpleNamespace(remote=one, spawn=later, map=lambda jobs: [one(j) for j in jobs])
+        def find(W_, req_, ans):
+            J(req_, 'request.json'); J({'state': 'names', 'goes_on': True}, 'who.json'); J({'clips': [{'a': a, 'b': b, 'match': near, 'near': [0, 1], 'far_named': False, 'no_name': [0, 1, 2, 3]} for a, b in clips]}, 'clips.json')
+            [J({}, f'{k}-m{m}.json') for k in ('ident',) for m in (1, 2)]; [J({}, f'match-{m}.json') for m in (1, 2)]; J({}, 'names/names.json'); return {'who': {'state': 'names', 'ask': [0, 1]}, 'times': {'who': 1}, 'log': 'who'}
+        def cut(P, W_, M_, R, req=None, exact=None): say('clips'); open(f'{W}/clean4k.mp4', 'w').close(); J({'stretches': clips, 'scale': 2}, 'stretches.json'); json.dump({'clips': clips}, open(f'{W}/film.json', 'w')); return {'plan': 'x'}
+        info = {'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0, 'trc': ''}; clipmod = types.SimpleNamespace(clip_scale=lambda i: 2, probe=lambda p: (say('probe', p), info)[1])
+        new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
+               'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, [], 'card']), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
+               'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
+               'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
+               'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
+        os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(job, k) for k in new}; post = job.Report.post; job.Report.post = lambda self, body, **k: say('post', {k: v if k != 'progress' else v['step'] for k, v in body.items()})
+        was = sys.modules.get('film_clips'); sys.modules['film_clips'] = clipmod
+        for k, v in new.items(): setattr(job, k, v)
+        try: got = job.run_make({'dry': True, 'whole': True, 'matches': [{'code': 'M1', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]}], **req})
+        finally:
+            job.Report.post = post
+            for k, v in keep.items(): setattr(job, k, v)
+            if was is None: del sys.modules['film_clips']
+            else: sys.modules['film_clips'] = was
+        reel = json.load(open(os.path.join(td, 'reels', 'token', 'reel.json'))); reel.pop('made'); got.pop('clock')
+        for n in sorted(os.listdir(M)):
+            if n.endswith('.json'): back[n] = json.loads(open(os.path.join(M, n)).read().replace(td, '<T>'))
+    return seen, json.loads(json.dumps(got).replace(td, '<T>')), reel, back
+
+
+names_of = lambda run: [x[0] if x[0] != 'run' else os.path.basename(x[1][1]) if x[1][0] == 'python' else x[1][0] for x in run if x[0] != 'post']
+plan_steps = ['fast_points.py', 'read_serve', 'read_serve']; parts_steps = ['reel_points.py', 'reel_points.py'] + ['render_part'] * 4 + ['finish_layout'] * 2 + ['cp', 'cp', 'ffmpeg', 'ffmpeg']
+N_, answer, reel, files = full_run()
+ok(names_of(N_) == ['court_exact starts', 'clips', 'court', 'court_exact is waited for', 'players', 'cp', 'openings starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'openings is waited for', *parts_steps],
+   f'the normal job: its steps and their order: {names_of(N_)}')
+ok('names' not in reel and 'names' not in answer, f'the normal job says nothing new: {reel}')
+run_of = lambda run, name: [x for x in run if x[0] == name or x[0] == 'run' and name in str(x[1])]
+ok(run_of(N_, 'fast_points.py')[0][1:] == [['python', '/root/hl/fast_points.py', '<T>/work/proxy.mp4', '<T>/work/match/request.json', '<T>/work/match/points.json'], {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/assets/endcard/feedback.png', 'FILM': '<T>/work/film.json'}], 'the command of the plan')
+E_ = {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/assets/endcard/feedback.png', 'SCALE': '2', 'HIRES': '<T>/work', 'VERSUS': '<T>/work/match/versus-m1', 'COUNTER': '0'}; C_ = ['python', '/root/hl/reel_points.py', '<T>/work/proxy.mp4', '<T>/work/match/points.json', '<T>/work/match/match-1.json']
+ok([x[1:] for x in run_of(N_, 'reel_points.py')] == [[C_ + ['<T>/work/match/reel', '/tmp/x.mp4', 'plan'], E_], [C_ + ['<T>/work/match/reel-tall', '/tmp/x.mp4', 'plan'], dict(E_, TALL='1', TALL_FOLLOW='1')]], 'the commands of the parts, wide and tall')
+ok([x[1] for x in run_of(N_, 'render_part')] == [['<T>/work', f'<T>/work/match/{d}/{s}', d == 'reel-tall', 2] for d in ('reel', 'reel-tall') for s in ('00-versus.json', '01-point0.json')] and run_of(N_, 'openings starts')[0][1:] == ['<T>/work', '1', 2, 'glass'], 'the jobs of the drawing and of the openings')
+
+# the honest rules on the points (`refined`): once, after the serves, with every file that the job has; what they change is what the parts are planned from
+import score_bridge
+for reel_ in ({}, {'reel': 'fast'}):
+    asked = []; real = score_bridge.refine_fastreel_points
+    def rules(pts, **k): asked.append(json.loads(json.dumps([pts, k]))); pts['points'][0]['title'] = 'by the rules'; return {'ruled': 1}
+    score_bridge.refine_fastreel_points = rules; docs = {'score-engine.json': {'e': 1}, 'score-sets.json': {'s': 1}, 'option2c-plan.json': {'o': 1}}
+    try: got_ = full_run(files=docs, **reel_)[3]; full_run(files={**docs, 'option2c-final.json': {'o': 2}}, **reel_); full_run(**reel_)
+    finally: score_bridge.refine_fastreel_points = real
+    k = [x[1] for x in asked]; ok(len(asked) == 3 and [p['id'] for p in asked[0][0]['points']] == ['c0', 'c1'] and got_['points.json']['points'][0].get('title') == 'by the rules', f'the rules run once in a run, and points.json keeps what they say: {asked}')
+    ok(all(x['stretches'] == x['film'] == [[0, 5], [5, 9]] and x['req']['matches'][0]['code'] == 'M1' for x in k), f'the rules get the clips and the request: {k}')
+    ok([(x['engine'], x['score_doc'], x['option2c_doc']) for x in k] == ([(None, None, None)] * 3 if reel_ else [({'e': 1}, {'s': 1}, {'o': 1}), ({'e': 1}, {'s': 1}, {'o': 2}), (None, None, None)]), f'and the files of the score, the final one before the plan; a fast reel has none: {k}')
+
+# "reel": "fast"
+COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
+LATE_ = ['court', 'court_exact is waited for']; ok(names_of(Q) == ['court_exact starts', 'clips', *LATE_, 'opening starts', 'opening starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', *parts_steps],
+   f'a fast reel: no step for the people; the openings beside the tracks, when the stills of the clips are there: {names_of(Q)}')
+COMMITS.clear(); Q0 = full_run(reel='fast', look=False)[0]; ok(names_of(Q0)[:7] == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', *LATE_] and names_of(Q0).count('opening starts') == 2 and sorted(names_of(Q0)) == sorted(names_of(Q) + ['probe']), f'the plain openings need the match file only, so they start beside the court: {names_of(Q0)}')
+ok(any('match-1.json' in f and 'opening starts' not in n for n, f in COMMITS), f'and the match file is on the volume before: {COMMITS}')
+said = [x[1] for x in run_of(Q, 'post') if 'token' in x[1]]; ok(reel['names'] == {'shown': False, 'why': 'fast_reel'} == answer['names'] == said[0].get('names') and 'far_names_unsure' not in reel['missing'] + said[0]['missing'], f'it says that the names are left out, and why, also to the app; no name was unsure: {reel} {said}')
+ok(all('names' not in x[1] for x in run_of(N_, 'post')) and 'far_names_unsure' in [x[1] for x in run_of(N_, 'post') if 'token' in x[1]][0]['missing'], 'the normal job posts what it did')
+ok([x[1] for x in run_of(Q, 'opening starts')] == [['<T>/work', 1, t, 2, 'glass'] for t in (False, True)] and [x[1] for x in run_of(Q, 'follow')] == [['<T>/work', 0, 0, 5, 1], ['<T>/work', 1, 5, 9, 1]], 'the jobs of the openings and of the tracks')
+ok(run_of(Q, 'post') and [x[1].get('progress') for x in run_of(Q, 'post') if 'progress' in x[1]] == [x[1].get('progress') for x in run_of(N_, 'post') if 'progress' in x[1]], 'the page hears the same steps')
+ok(any('match-1.json' in f and 'opening starts' not in n for n, f in COMMITS), f'the match file is on the volume before another machine makes an opening from it: {COMMITS}')
+mt = files['match-1.json']; ok(set(mt['names'].values()) == {''} and mt['team'] == {} and mt['roster'] == {'names': {str(k): f'N{k}' for k in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}} and mt['title_a'] == 'N0 & N1' and mt['pair_b'] == 'N2 & N3', f'the match file of a match in which nobody is known: {mt}')
+ok(files['clips.json']['clips'][1] == {'a': 5, 'b': 9, 'match': 1, 'near': [], 'far_named': False, 'names_sure': False, 'no_name': [0, 1, 2, 3], 'people': False} and files['portraits.json'] == {} and files['request.json']['reel'] == 'fast', f"the clips: {files['clips.json']}")
+two = {'matches': [{'code': f'M{m}', 'title_a': 'X', 'players': [{'id': f'p{m}{k}', 'name': f'N{m}{k}', 'team': k // 2} for k in range(4)]} for m in (1, 2)]}
+_, _, _, files = full_run(reel='fast', **two); c = files['clips.json']['clips'][0]; ok(c['match_sure'] is False and c['no_name'] == list(range(8)) and [files[f'match-{m}.json']['roster'] for m in (1, 2)] == [{'names': {str(k): f'N{m}{k}' for k in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}} for m in (1, 2)] and files['match-2.json']['pair_b'] == 'N22 & N23' and files['match-2.json']['title_a'] == 'X' and set(files) >= {'ident-m1.json', 'ident-m2.json'}, f'two matches: each has its own four players, and nobody knows which match a clip is of: {c}')
+same = {'matches': [{'code': f'M{m}', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': t} for k, t in enumerate(T)]} for m, T in ((1, (0, 0, 1, 1)), (2, (0, 1, 1, 0)))]}; _, _, _, files = full_run(reel='fast', **same)
+ok([files[f'match-{m}.json']['roster']['team'] for m in (1, 2)] == [{'0': 0, '1': 0, '2': 1, '3': 1}, {'0': 0, '1': 1, '2': 1, '3': 0}] and files['match-2.json']['pair_a'] == 'N0 & N3', 'the same four in other pairs')
+ok(names_of(full_run(reel='full')[0]) == names_of(N_), 'only "fast" is the fast reel')
+with tempfile.TemporaryDirectory() as td:
+    json.dump({'points': []}, open(f'{td}/score-engine.json', 'w')); ok('score-engine.json' in full_run(score_dir=td)[3] and 'score-engine.json' not in full_run(reel='fast', score_dir=td)[3], 'a fast reel takes no score from the store')
+real_score = fastreel.apply_whole_film_score; fastreel.apply_whole_film_score = lambda M, req, include_numbers=False: {'shown': True, 'why': 'ok'}
+ok(full_run(files={'score-sets.json': {}})[2]['score']['shown'] is True and 'score-sets.json' not in full_run(files={'score-sets.json': {}}, reel='fast')[3], 'the score files of a normal run are out of sight for a fast reel'); fastreel.apply_whole_film_score = real_score
+# a folder with the score files of an earlier run gives the same fast reel as a fresh one: every step, every file, what the app hears
+SURE = {'score-engine.json': {'ok': True, 'pairs': ['A', 'B'], 'final': '6-4 6-3', 'points': [{'serve_t': 1.0, 'dead_t': 4.5, 'won': 0, 'confidence': 1.0, 'set': 0, 'before': {'sets': [0, 0], 'games': [0, 0]}}]},
+        'score-sets.json': {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}, 'option2c-plan.json': {'camera_calls': []}, 'option2c-final.json': {'camera_calls': []}}
+typed = {'matches': [{'code': 'M1', 'score': '6-4 6-3', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]}]}
+fresh = full_run(reel='fast', **typed); ok(fresh[2]['score']['why'] == 'no_winners' == [x[1] for x in run_of(fresh[0], 'post') if 'token' in x[1]][0]['noScore'], f"the match has a score, and nobody knows the winners: {fresh[2]['score']}")
+for doc in ({k: SURE[k]} for k in SURE): ok(full_run(files=doc, reel='fast', **typed) == fresh, f'{list(doc)} of an earlier run in the folder')
+ok(full_run(files=SURE, reel='fast', **typed) == fresh and 'card' not in fresh[3]['points.json'] and not any('engine' in str(k) or k in ('serve_source', 'won', 'won_confidence') for p in fresh[3]['points.json']['points'] for k in p), f"all of them: {fresh[3]['points.json']}")
+with tempfile.TemporaryDirectory() as td:
+    here = lambda d='': {f: open(f'{td}{d}/{f}').read() for f in SURE if os.path.exists(f'{td}{d}/{f}')}
+    ok(fastreel.score_files_aside(td, True) == [] and os.listdir(td) == [], 'nothing there: nothing made')
+    for f in SURE: open(f'{td}/{f}', 'w').write('1')
+    ok(set(fastreel.score_files_aside(td, True)) == set(SURE) and here() == {} and len(here('/score-aside')) == 4 and fastreel.score_files_aside(td, True) == [], 'aside, once'); open(f'{td}/score-sets.json', 'w').write('2')
+    ok(fastreel.score_files_aside(td, False) == [] and here() == {'score-sets.json': '2'} and here('/score-aside') == {}, f'a newer set of one file in match/: it wins, and the older set goes away whole: {here()} {here("/score-aside")}')
+    os.remove(f'{td}/score-sets.json'); [open(f'{td}/{f}', 'w').write('1') for f in SURE]; fastreel.score_files_aside(td, True); ok(set(fastreel.score_files_aside(td, False)) == set(SURE) and here() == {f: '1' for f in SURE} and here('/score-aside') == {}, f'a normal run has them all back: {here()}')
+    fastreel.score_files_aside(td, True); open(f'{td}/score-engine.json', 'w').write('2'); ok(fastreel.score_files_aside(td, True) == ['score-engine.json'] and here() == {} and here('/score-aside') == {'score-engine.json': '2'}, f'a newer set before the next fast reel: only that set waits: {here("/score-aside")}')
+    ok(fastreel.score_files_aside(td, False) == ['score-engine.json'] and here() == {'score-engine.json': '2'} == {**here(), **here('/score-aside')}, f'and only that one comes back: {here()}')
+
+with tempfile.TemporaryDirectory() as td:
+    r = {'reel': 'fast', 'matches': two['matches'][:1]}; fastreel.nobody_known(r, td); names = sorted(os.listdir(td)); [os.utime(f'{td}/{x}', (1, 1)) for x in names]; fastreel.nobody_known(r, td)
+    ok([x for x in names if os.path.getmtime(f'{td}/{x}') != 1] == [] and sorted(os.listdir(td)) == names, 'the same files are not written again: the tracks of an earlier start stay good')
+    json.dump({'clips': []}, open(f'{td}/clips.json', 'w')); ok(not fastreel.who_cache_valid(td, r) and 'ident-m1.json' in names, 'a normal run in this folder asks who.py')
+    I = json.load(open(f'{td}/ident-m1.json')); import pickle; K = pickle.load(open(f'{td}/ident-m1-model.pkl', 'rb')); ok(I['sure'] == [True] and I['near_pair'] == [0] and I['sightings'] == [] and I['far_clips'] == [] and K['models'] == {} and I['pairs'] == [list(p) for p in K['pairs']], f'track.py: no model, so no name: {I}')
+    r['matches'][0]['title_a'] = 'New'; fastreel.nobody_known(r, td); ok(os.path.getmtime(f'{td}/match-1.json') != 1 and os.path.getmtime(f'{td}/ident-m1.json') == 1, 'a new title: only the match file is new')
+    # the match file of nobody known: no name, no team, the roster whole; the step imports no who.py, so it runs where numpy and cv2 are not (the test of CI is such a place)
+    D = json.load(open(f'{td}/match-1.json')); ok(set(D['names'].values()) == {''} and len(D['names']) == 4 and D['team'] == {} and sorted(D['roster']['names'].values()) == sorted(p['name'] for p in r['matches'][0]['players']) and len(D['roster']['team']) == 4, f'nobody is named and the roster is whole: {D}')
+    src = open(os.path.join(os.path.dirname(os.path.abspath(fastreel.__file__)), 'fastreel.py')).read(); body = src[src.index('def nobody_known('):src.index('def nobody_in_clips(')]; ok('import who' not in body and 'who.' not in body.replace('who.json', '').replace('who.py', '').replace('who.match_file(mt, [], [])', ''), 'the step of a fast reel needs no who.py')
+    try:
+        import numpy, cv2; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(fastreel.__file__)))); import who as who_; ok(who_.match_file({**{k: v for k, v in D.items() if k != 'roster'}, **D['roster']}, [], []) == D, 'the same file as who.match_file gives when nobody is named')
+    except ImportError: pass
+    # the openings that a run still needs
+    open(f'{td}/match-2.json', 'w').close(); os.utime(f'{td}/match-1.json', (5, 5)); of = lambda clips=(): fastreel.openings_to_make(td, 2, [{'match': m} for m in clips], False)
+    ok(of() == [1] and of((2,)) == [1, 2], 'the first match always, another one when a clip is of it')
+    for k in ('wide', 'tall'): open(f'{td}/versus-m1-{k}.mp4', 'w').close(); os.utime(f'{td}/versus-m1-{k}.mp4', (5, 5)); ok(of((2,)) == ([1, 2] if k == 'wide' else [2]), 'both files are there: not again')
+    os.utime(f'{td}/versus-m1-tall.mp4', (4, 4)); ok(of() == [1], 'older than the match file: again')
+
+
+def one_step(name, job, files):
+    """A step of the job with its commands written down: the commands and their environments."""
+    seen = []
+    with tempfile.TemporaryDirectory() as td:
+        [(os.makedirs(f'{td}/match/{k}'), open(f'{td}/match/{k}/list.txt', 'w').close()) for k in ('reel', 'reel-tall')]
+        for n, doc in files.items(): (json.dump(doc, open(f'{td}/match/{n}', 'w')) if n.endswith('.json') else open(f'{td}/match/{n}', 'w').write(doc))
+        keep = {k: getattr(fastreel, k) for k in ('sh', 'home', 'vol', 'duration')}; new = {'sh': lambda c, env=None, check=True: (seen.append((c, env)), (1.0, ''))[1], 'home': lambda W: {}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'duration': lambda f: 1.0}
+        for k, v in new.items(): setattr(fastreel, k, v)
+        mv = os.replace; os.replace = lambda a, b: None
+        try: getattr(fastreel, name)((td, *job))
+        finally:
+            os.replace = mv
+            for k, v in keep.items(): setattr(fastreel, k, v)
+    return seen
+
+
+face = {'0': [{'f': '000002.jpg'}]}
+ok([c[0] for c, _ in one_step('opening', (1, False, 2, 'glass'), {'portraits.json': {}, 'request.json': {'look': False}})] == ['python', 'cp'], 'an opening with no face needs no stills')
+s = one_step('opening', (1, False, 2, 'glass'), {'portraits.json': face, 'kf_times.txt': '0.0\n0.333\n', 'request.json': {'look': False}}); ok(s[0][0][0] == 'ffmpeg' and '0.333' in s[0][0], f'an opening with a face reads its picture at its time: {s[0]}')
+for how, want in (({}, 'score-sets.json'), ({'reel': 'fast'}, '-')):
+    s = one_step('finish_layout', (False, 'none', False, 1), {'score-sets.json': {}, 'request.json': how}); c = next(c for c, _ in s if 'scorebox.py' in str(c)); ok(os.path.basename(c[5]) == want, f'the score box, {how}: {c}')
 
 # The parts as they go out (25 December 2026): render.py draws the corner and the 1080p picture, and the finish only joins.
 import re as _re
@@ -795,6 +944,14 @@ def _pairs(M, W, said):
 
 
 look_job(_pairs)
+def _fast_pairs(M, W, said):      # a fast reel starts its openings without the step "openings": the same rule for both layouts
+    fs = [f'{M}/versus-m1-{k}.mp4' for k in ('wide', 'tall')]; [open(f, 'w').close() for f in fs]
+    for how in ('none', 'card'):
+        fastreel.opening = types.SimpleNamespace(spawn=lambda j: types.SimpleNamespace(get=lambda: [j[1], j[2], 1.0, [], how if j[2] else 'card']))
+        r = fastreel.openings_of({'reel': 'fast'}, W, [1], 2).get(); ok(r['which'] == {'1': {'wide': 'card', 'tall': 'card'} if how == 'card' else 'no opening: it could not be drawn'} and [os.path.exists(f) for f in fs] == [how == 'card'] * 2, f'{r}'); [open(f, 'w').close() for f in fs]
+
+
+look_job(_fast_pairs)
 
 
 def _new(M, W, said):

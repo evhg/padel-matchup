@@ -233,8 +233,8 @@ sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `w
 faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's, by
 more than 0.10 (`portrait_checks.own_face`; just 0.10 is not enough). One person can also be in two tracks. When the means of
 two players' faces are one person (a cosine of 0.45 or more: on two real films two different players come to 0.384 at most, and
-the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it
-(`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
+the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it.
+Two sure names are one person only from 0.60: on a third film two different players come to 0.460 (`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
 marked `"own"`: `portrait.py` takes no choice without the mark).
 A player with no such face has the name plate alone.
 
@@ -460,6 +460,82 @@ note desk made it by hand the night before (below). How it flows:
    `"score": {"shown": false, "why": "no_score" | "few_points" | "no_winners", "found", "need"}`, the post of the
    reel carries `"noScore"`, and the match page shows the reason as a row of the fold under the reel (below).
    `share.mp4` is made as for every fast reel (`finish_layout`).
+
+### A fast reel without names (`"reel": "fast"`, 25 December 2026)
+
+`"reel": "fast"` in the start request leaves out the step "people and names" (315 seconds on the film of 25 December). The reel is then the one that the job
+makes today when no name is sure: no names on the players, no faces, no score box. The opening keeps the team titles of the request: they point at nobody in the picture.
+
+- `reel.json` and the answer of the job say it: `"names": {"shown": false, "why": "fast_reel"}`. `clock` has `"names_left_out": "fast_reel"`.
+- The openings start beside the court step, because they need nothing from the film.
+- The texts of the app do not know this reason yet. The app shows its text for "not sure who was who".
+- Without `"reel": "fast"` nothing changes.
+
+### The reel on this computer (`local_reel.py`, 25 December 2026)
+
+One command makes the reel from the film alone, with no Modal machine:
+
+```bash
+python local_reel.py FILM.MOV --out WORK --assets ASSETS --plan points --request MATCH.json --wrap "/path/to/lock.sh"
+```
+
+**Without options the reel has everything that the job makes today:** names where they are sure, faces, titles, the score box when the score is sure, the same picture rate, and parts
+drawn from a clean file of 3840. What runs beside what never changes the reel. An option that gives up something for time is off until you ask for it:
+
+| Option | What the reel loses | What it saves |
+| --- | --- | --- |
+| `--fast` | No names on the players, no faces, no score box. The rallies, the titles and the wide picture are the same. The window of the tall picture can move a little differently, because the tracker does not know who is who | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks of a clip also start before the last clip is cut. The answer and the post to the app say why the names are not there (`names.why`: `fast_reel`) |
+| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut and to draw, and two drawings can run beside each other with `--wrap`. The minutes are not measured |
+| `"clean_half": true` in the request | No replays and no slow reactions ("Who cuts", above) | Half of the cut on the video chip: about 1.2 s for each second of play |
+
+On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
+detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
+
+The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
+(`gallery/faces.json`), the man/woman model (the Python package `transformers` and the weights in `ASSETS/clip-vit-base-patch32/`; without it and without the faces fewer names are sure), the question to the
+players who is who (`ask_names` in the request), and the paid reader of the serve. The runner never pays, so a clip opens where the plan says. It also never downloads in a run.
+
+It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
+to other machines). Each step is a process of its own.
+
+- `--out` is the work folder of one film, one width and one version of the code (after a change of the code, take a new folder), with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
+- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Also `gallery/faces.json`, which the store has beside `assets/`. Another folder than last time takes the place of the old one, with nothing left of it.
+- **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. No process of the run
+  stays after a failure or a signal: each is asked to stop (SIGTERM) and killed 15 seconds later, the innermost first, and the lock is given back. The second ways of the job
+  (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
+- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps. That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
+- **The core budget** (`--cores`, by default three quarters of this computer): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than
+  its number: `cores_used` in the log says what it used.
+- **The memory limit** (`--memory`, by default half of this computer) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
+  does not stop a step that takes more. A step that needs more than the limit runs alone.
+  The largest is the opening with portraits: 6.6 GB for the model that cuts a player out. On a Mac it took 14.7 GB, because macOS keeps large blocks that a program gave back; `MallocLargeCache=0` ends that, with the same pictures.
+- **No step waits for ever**: a small step may go before a large one that does not fit yet, but after two minutes the step that waits longest is the next one.
+- **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too. With `--wrap` and a clean file wider than 2880 (the default is 3840) a drawing is a 4K read
+  as well: it runs behind the same command, so one drawing at a time. So does the picture for the poster from an opening in 4K, and a whole finish with `"master4k"`. Without `--wrap` the drawings run beside each other.
+- `--disk` (10 GB by default) stays free: the run looks every 10 seconds and stops when there is less.
+
+**What runs beside what.** With names, the clips are cut first and then go on together: the names need all of them. With `--fast` there are no names:
+each clip gets its ball and its tracks while the next clip is cut. This is possible because the clock of the reel is known before the first cut. The drawing waits: with the look, what a clip shows
+depends on the clips before it (the beat) and on the rally that goes last. The openings run beside the tracks; they need the track and a still of the clips. A plain reel (`"look": false` in the request)
+goes further ahead: its openings run beside the court step, and each clip is also drawn while the next one is cut. A part that was drawn ahead is used only when its plan, its tracks, its ball and its corner (the clock, the score) are the same as those of the job. Else the job
+draws it again. The run asks once when the film began, so that no drawing waits for the film.
+
+**The time log**, `WORK/times.jsonl`: one line for each step, with `step`, `clip`, `start`, `end`, `seconds`, `lock_wait_s` (waiting for the film), `core_wait_s` (waiting for the
+budget), `cores` (given), `cores_used`, `gb` and `reads`. A line with `part` is one command inside the step `of`. The court step does much of its work in
+Python: those lines have `"part": "python"` and the function. `WORK/load.jsonl` has the load of the computer every 10 seconds. The runner prints the table at the end.
+
+```bash
+python test_local_reel.py              # a made-up film of 20 seconds and stand-ins for the slow steps: about three minutes
+python test_local_reel.py --together   # groups beside each other: about two minutes with 2 cores, less with 3. scripts/gate.sh runs this when a branch changes scripts/highlights
+```
+
+`TEST_CORES` is the number of cores of a run in the test (2). `--together` shares them between its groups. Without it, 6 or more cores also show that the clips go on beside the cut.
+
+**A fast reel in a folder that had a normal run.** A fast reel has no score. `run_make` puts the score files of the earlier run aside (`match/score-aside/`), so the fast reel is the same as in a new
+folder, and the next normal run puts them back (`score_files_aside`). They are one set: when the folder has got newer score files in between, those stay and the older set goes away. This holds on Modal too.
+
+**The last clip.** `render.py` draws a part from the clean file when the pictures that can be read there go on to the end of the part (`pictures_end`). It asks this of the file, not of the length that
+the file states. Before 25 December 2026 a part that ended less than 0.1 s before the end of the file, as the last clip does, was drawn from the enlarged 1080p copy.
 
 ### What a reel could not do (`missing.py`, 27 November 2026)
 
