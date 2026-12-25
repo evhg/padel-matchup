@@ -731,13 +731,20 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
-~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 240 checks (made-up pictures and sounds; no film, no detector)
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 327 checks (made-up pictures and sounds; no film, no detector)
 python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
 A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
+`--procs N` finds the bodies in N processes at once, each with its own detector and `--threads` threads. The film is still read once, by one ffmpeg, and the answer is the same.
+The default is one process. The film is read only when every process has loaded its detector. A process that dies, fails or hangs, at the start, at a picture or at the end,
+stops the run with an error, and no file is written: run it again, or with `--procs 1`. SIGTERM stops the tool as Ctrl-C does (exit code 143). When the tool itself is killed, its processes end by themselves.
+`--threads` also caps the threads of numpy in each process. In `peak_gb`, `ffmpeg` is the read of the film and `workers` is all these processes together.
+With several processes the read takes the time, so give ffmpeg more threads (`--read-threads`). On a busy Mac (16 cores, load 20) the pictures of that film took 276 s with one process
+and 4 threads, and 196 s with `--procs 3 --threads 2 --read-threads 4` (1.2 GB for all processes together). On the Mac: `POINT_PROCS=3 POINT_THREADS=2 POINT_READ_THREADS=4`.
+Another number of `--threads` can change the last digit of a box (0.01 pixel). The number of processes changes nothing.
 The top of the file has the method. It reads the key frames of the 4K film (about one a second) at 1280 px wide, and the sound.
 
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
@@ -757,7 +764,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
-- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, and `CLEAN_WIDTH=2880` keeps full 4K
+- On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
