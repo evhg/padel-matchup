@@ -52,8 +52,10 @@ def chance(points, mode, habit, late, keep, won=None, P=None, prune=0.0):
                     for n2, pn in ((n ^ 1, flip), (n, 1 - flip)):
                         if pn and pt: k = (nx, t2, n2, old, ok, has2); out[k] = out.get(k, 0.0) + q * pt * pn
         return out
-    two = lambda q, yes: 2 * q if yes else 2 * (1 - q)
+    # no single reading counts for more than 0.999, as in decode.py
+    two = lambda q, yes: 2 * min(max(q, 1e-3), 1 - 1e-3) if yes else 2 * (1 - min(max(q, 1e-3), 1 - 1e-3))
     for i, ob in enumerate(points):
+        if ob.get('server') is not None: sv = [max(x, 1e-3) for x in ob['server']]; ob = dict(ob, server=[x / sum(sv) for x in sv])
         before, lev = dict(cur), cur
         for _ in range(P['max_missing']):
             lev = play(lev, (1.0, 1.0), P['pm'])

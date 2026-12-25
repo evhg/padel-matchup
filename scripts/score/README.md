@@ -28,16 +28,24 @@ team A won), `call` (a heard score, server first: `30-15`, `AD-40`, `3-2` in a t
 40-40 is `adv`, `golden` or `star` (the names of `scripts/highlights/score_engine.py`), or `None` to choose from the
 evidence. `win_measured: True` says that this `win` comes from a reader that was measured on labelled points: the doubt that the
 match gives to the other winner evidence (the ball votes) does not touch it. Give it only with a chance that was really
-measured, because the decoder believes it. A chance of 0.5 says nothing. Do not give the same observation in two keys: the decoder counts it twice.
+measured, because the decoder believes it: with a reader that says 0.99 and is right 0.90, `games_sure` is under 99% right. The output
+repeats it at each point (`win_measured`) and counts it at the top. A chance of 0.5 says nothing. Do not give the same observation in two keys: the decoder counts it twice.
+
+**Bad input is an error.** A chance that is no number from 0 to 1 (also NaN, a string, `True`), a `server` that is not four chances with
+the sum 1, a time that is no number, or a `win_measured` that is not a real `True` or `False` gives a `ValueError` with the number of the
+point and the name of the field. Nothing is repaired and nothing is dropped in silence. `None` is the same as no key.
 
 `final` is `None` (the film alone) or 1 to 5 typed sets, of which the last may be unfinished. From the film alone the film
-is a row of up to 5 sets that may stop at any point.
+is a row of up to 7 sets that may stop at any point.
 
 ### The game score and its gate
 
 - `p_games` of a point is the chance that its set and games score is right. `games_sure` is true from 0.99.
+- `p_right` is the chance that its winner and its point score are right too. `sure` is true from 0.99.
+- A detected point that the decoder calls false shows no score. It is never `games_sure` and never `sure`.
+- No point with a score (an empty film, thirty warm-up feeds): both shares are 0 and both gates fail.
 - `games` lists the games of the decoded sequence, with the chance that the winner is right and that the borders are.
-- `games_expected` is the mean `p_games`. `gate.games_pass` is true from 0.99.
+- `games_expected` is the mean `p_games` of the points that show a score. `gate.games_pass` is true from 0.99.
 - `gate.pass` is the gate of the point score. It did not change.
 
 What the evidence must be, and how safe `games_sure` is, stands in `handoff/analysis/game-score-reader/report.md` on the Mac.
@@ -47,14 +55,19 @@ a game wins the game, so the game score needs the winner of the last point of ea
 
 - From the film alone, a change of ends that players skip has the pause of an ordinary new game (`pause_skip`). On the film of
   18 November each pause with a change of ends was 52 to 100 seconds, and 18 of the 19 others were 14 to 23 seconds.
+- From the film alone the decoder also chooses, by the evidence, between three qualities of the point finder (`finder`: 1%, 3% or 10%
+  missed and false), and between an ordinary third set and one tie-break to 10 points (`super_tb`; the state kind is then `s`, the game has
+  `super_tiebreak: True`, and `super_tb_p` is the chance). The rest of a game can be missing as a whole (`p_lost`), but only in a long
+  pause. A caller who gives `pm` gets exactly that `pm`, and no missing game.
 
 ### Known limits of the decoder
 
-- A "super tie-break" to 10 points in place of a third set is not in the model. The decoder reads it as an ordinary set.
+- A tie-break to 10 points is known only as the third set, and only from the film alone.
+- A film of more than 7 sets does not fit, and its last scores are wrong.
 - A set always has a tie-break at 6-6. Players who stop a set at another score (5-5, or a set to 4) do not fit.
 - The errors of a reader are taken as independent from point to point. A reader that is wrong in long runs, or that favours
   one team, is worse than its numbers say.
-- `p_games` counts a detected point that is false as "not right". At a false point no score is shown.
+- `p_games` counts a detected point that is false as "not right".
 
 ## Point-end rules (`point_rules.py`)
 

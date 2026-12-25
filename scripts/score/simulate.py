@@ -24,9 +24,10 @@ SEED = 20261220
 class Match:
     """The score and the serve of a match under the rules, independent of decode.py's tables."""
 
-    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7, n_sets=None, order_break=0.0):
+    def __init__(self, mode, t=0, pa=0, pb=0, near=0, tb_to=7, n_sets=None, order_break=0.0, super_tb=False):
         self.mode, self.tb_to, self.n_sets = mode, tb_to, n_sets     # n_sets: play just so many sets, whoever wins them
         self.order_break = order_break                     # the chance, after each game, that a team serves out of turn from now on
+        self.super_tb = super_tb                           # the third set is one tie-break to 10 points
         self.si = 0; self.ga = self.gb = 0; self.a = self.b = 0; self.tb = False
         self.cfg = (t, pa, pb); self.near = near            # near: the team at the near end now
         self.sets = []; self.won = [0, 0]; self.event = 'start'; self.over = False; self.skipped = False
@@ -41,7 +42,7 @@ class Match:
         k = self.a + self.b
         pos = ((k + 1) // 2) % 4 if self.tb else (self.ga + self.gb) % 4
         server = self.order()[pos]; steam = server // 2
-        kind = 't' if self.tb else 'g'
+        kind = 's' if self.tb and self.super_tb and self.si == 2 else 't' if self.tb else 'g'
         a, b = (D.tb_canon(self.a, self.b) if self.tb else D.game_canon(self.a, self.b, self.mode))
         sa, sb = (self.a, self.b) if steam == 0 else (self.b, self.a)
         return dict(state=(self.si, self.ga, self.gb, kind, a, b), server=server, steam=steam, side=k % 2,
@@ -56,7 +57,8 @@ class Match:
         if w == 0: self.a += 1
         else: self.b += 1
         k = self.a + self.b
-        won = D.tb_over(self.a, self.b, self.tb_to) if self.tb else D.game_over(self.a, self.b, self.mode)
+        big = self.tb and self.super_tb and self.si == 2
+        won = D.tb_over(self.a, self.b, 10 if big else self.tb_to) if self.tb else D.game_over(self.a, self.b, self.mode)
         if won is None:
             if self.tb and k % 6 == 0:
                 self.skipped = flips(end_skip)
@@ -72,7 +74,7 @@ class Match:
         if (self.ga, self.gb) == (6, 6):
             if flips(end_late): self.near ^= 1
             self.tb = True; self.event = 'new_game'; return won
-        sw = D.set_over(self.ga, self.gb)
+        sw = won if big else D.set_over(self.ga, self.gb)
         if sw is None:
             if g % 2 == 1: self.near ^= 1; self.event = 'ends'
             else: self.event = 'new_game'
@@ -91,15 +93,15 @@ class Match:
             if rng.random() > keep_order: pa ^= 1
             if rng.random() > keep_order: pb ^= 1
         self.cfg = (nt, pa, pb)
-        self.si += 1; self.ga = self.gb = 0; self.tb = False; self.event = 'set'
+        self.si += 1; self.ga = self.gb = 0; self.tb = self.super_tb and self.si == 2; self.event = 'set'
         return won
 
 
-def play(rng, mode, end_skip=0.0, end_late=None):
+def play(rng, mode, end_skip=0.0, end_late=None, order_break=0.0, super_tb=False):
     """A random match. -> (list of real points: dict(before..., winner), final set scores)."""
-    m = Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)))
+    m = Match(mode, t=int(rng.integers(2)), pa=int(rng.integers(2)), pb=int(rng.integers(2)), near=int(rng.integers(2)), order_break=order_break, super_tb=super_tb)
     ps = rng.uniform(0.55, 0.65); d = rng.uniform(-0.06, 0.06)      # serve advantage; team A a little stronger or weaker
-    third = rng.random() < 0.15                                      # a friendly third set after 2-0
+    third = rng.random() < 0.15 or super_tb                                      # a friendly third set after 2-0
     pts = []
     while not m.over:
         bf = m.before()

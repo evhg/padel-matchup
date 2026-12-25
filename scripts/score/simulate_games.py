@@ -12,6 +12,9 @@ It differs from simulate.py in four ways:
   - half of the matches have a golden point and half have advantage, and the decoder is not told which;
   - it measures the game score: the share of points with the right set and games, `p_games`, and what is "sure".
 
+The count is strict: a "sure" is right only at a real point whose set and games are the true ones. Until 25 December 2026 a false point
+that the decoder called real counted as right when its games were right; `sure_old` still gives that number, to compare.
+
 Two kinds of match: 'club' (2 or 3 sets, as simulate.play) and 'friends' (2 to 5 sets, no rule that the match is over
 at two sets, one pair often much better, and half of the films stop somewhere in the last set).
 """
@@ -27,7 +30,7 @@ SEED = 20261224
 SURE = 0.99
 BASE = dict(world='club', win=0.8, win_on='all', overconf=1.0, server=('player', 0.85), server_says=None, side=0.9, side_on=0.5,
             near=0.9, near_says=None, near_run=0, changed=None, win_lean=0.0, miss=0.03, false=0.03, skip=0.15, late=0.01, pause=True, order=0.0, weak=None, weak_over=1.0,
-            measured=True, walk=False, P={})
+            measured=True, walk=False, super_tb=False, drop=None, P={})
 
 
 # ---------------------------------------------------------------- matches
@@ -46,9 +49,9 @@ def play_friends(rng, mode, skip, late, order=0.0):
     return pts
 
 
-def play_club(rng, mode, skip, late, order=0.0):
-    pts, _ = S.play(rng, mode, end_skip=skip, end_late=late)
-    if rng.random() < 0.2: pts = pts[:max(8, int(len(pts) * rng.uniform(0.3, 1.0)))]
+def play_club(rng, mode, skip, late, order=0.0, super_tb=False):
+    pts, _ = S.play(rng, mode, end_skip=skip, end_late=late, order_break=order, super_tb=super_tb)
+    if not super_tb and rng.random() < 0.2: pts = pts[:max(8, int(len(pts) * rng.uniform(0.3, 1.0)))]
     return pts
 
 
@@ -61,7 +64,7 @@ def lean(c, k):
 def key_points(truth, mode):
     """For each true point: does it end its game, and is it in the last game of its set (of a set that ends)?"""
     won = game_winners(None, [(p['state'], p['winner']) for p in truth], mode); n = len(truth)
-    key = [p['state'][:3] for p in truth]; last = [key[i] in won and (i + 1 == n or key[i + 1] != key[i]) for i in range(n)]
+    key = [RULES.game_key(p['state']) for p in truth]; last = [key[i] in won and (i + 1 == n or key[i + 1] != key[i]) for i in range(n)]
     ends = {key[i] for i in range(n) if last[i] and (key[i + 1][0] != key[i][0] if i + 1 < n
             else RULES.set_over(key[i][1] + (won[key[i]] == 0), key[i][2] + (won[key[i]] == 1)) is not None)}
     return last, [k in ends for k in key]
@@ -72,7 +75,11 @@ def observe(rng, truth, C, near_key, mode='golden'):
     obs, lab = [], []; prev_end = 0.0; last_near = None; run = 0
     lean_to = int(rng.integers(2)); U = rng.random((len(truth), 2, 16)); Z = rng.standard_normal((len(truth), 2))
     dur = 8.0 * np.exp(0.5 * Z[:, 1]); long_ = dur >= np.quantile(dur, 0.9)
-    last, set_last = key_points(truth, mode)
+    last, set_last = key_points(truth, mode); gone = set()
+    if C['drop']:                                         # the film misses a stretch: `drop` = (how many games or points, 'games' or 'points')
+        many, what = C['drop']; r = np.random.default_rng(int(1e9 * U[0, 0, 0])); keys = [RULES.game_key(p['state']) for p in truth]; g = list(dict.fromkeys(keys))
+        if what == 'games' and len(g) > many + 3: x = int(r.integers(2, len(g) - many)); gone = {j for j, q in enumerate(keys) if q in g[x:x + many]}
+        if what == 'points' and len(truth) > many + 16: x = int(r.integers(8, len(truth) - many - 7)); gone = set(range(x, x + many))
     strong = {'last': lambda j: last[j], 'last2': lambda j: last[j] or (j + 1 < len(truth) and last[j + 1]), 'last+long': lambda j: last[j] or long_[j],
               'last+last game of the set': lambda j: last[j] or set_last[j]}.get(C['win_on'])
 
@@ -120,7 +127,7 @@ def observe(rng, truth, C, near_key, mode='golden'):
         if C['near_run']:                                 # errors of the end reader come in runs of `near_run` points
             if run == 0 and u[4] < (1 - C['near']) / C['near_run']: run = C['near_run']
             o['_bad'] = run > 0; run = max(0, run - 1)
-        if u[9] >= C['miss']:
+        if u[9] >= C['miss'] and j not in gone:
             read(o, u, tp['server'], tp['side'], near_a, tp['winner'], bool(long_[j]), j); o.pop('_bad', None)
             obs.append(o); lab.append((True, j))
         prev_end = start + dur[j]
@@ -131,7 +138,7 @@ def observe(rng, truth, C, near_key, mode='golden'):
         # point (false or real) before the first detected point of a new game, and the last one of the film
         real = [i for i, (r, _) in enumerate(lab) if r]
         for a, b in zip(real, real[1:]):
-            if truth[lab[a][1]]['state'][:3] != truth[lab[b][1]]['state'][:3]: obs[b - 1].update(win=obs[b - 1]['_strong'], win_measured=C['measured'])
+            if RULES.game_key(truth[lab[a][1]]['state']) != RULES.game_key(truth[lab[b][1]]['state']): obs[b - 1].update(win=obs[b - 1]['_strong'], win_measured=C['measured'])
         if obs: obs[-1].update(win=obs[-1]['_strong'], win_measured=C['measured'])
     return obs, lab, long_
 
@@ -159,32 +166,38 @@ def decoder(path):
     return _DEC[path]
 
 
+def ends_game(s, w, mode):
+    a, b = s[4] + (w == 0), s[5] + (w == 1)
+    return (RULES.game_over(a, b, mode) if s[3] == 'g' else RULES.tb_over(a, b, 10 if s[3] == 's' else 7)) is not None
+
+
 def sets_of(seq, mode):
     """[(state, winner)] in order -> the games of each set at the end of the sequence ([..., [4, 5]])."""
     st, w = seq[-1]; out = {}
     for s, _ in seq: out[s[0]] = [s[1], s[2]]
     for (s, sw), (n, _) in zip(seq, seq[1:]):
         if n[0] != s[0]: out[s[0]][sw] += 1
-    a, b = st[4] + (w == 0), st[5] + (w == 1)
-    if (RULES.tb_over(a, b) if st[3] == 't' else RULES.game_over(a, b, mode)) is not None: out[st[0]][w] += 1
+    if ends_game(st, w, mode): out[st[0]][w] += 1
     return [out[k] for k in sorted(out)]
 
 
 def game_winners(keys, seq, mode):
-    """The winner of each game (set, ga, gb) of a sequence [(state, winner)]: the winner of its last point, None if it goes on."""
+    """The winner of each game (decode.game_key) of a sequence [(state, winner)]: the winner of its last point. A game that goes
+    on is left out. keys: only these games (None: all)."""
     out = {}
     for i, (s, w) in enumerate(seq):
-        g = s[:3]
-        if i + 1 < len(seq): over = seq[i + 1][0][:3] != g
-        else: over = (RULES.tb_over if s[3] == 't' else lambda a, b: RULES.game_over(a, b, mode))(s[4] + (w == 0), s[5] + (w == 1)) is not None
-        if over: out[g] = w
+        g = RULES.game_key(s)
+        if i + 1 < len(seq): over = RULES.game_key(seq[i + 1][0]) != g
+        else: over = ends_game(s, w, mode)
+        if over and (keys is None or g in keys): out[g] = w
     return out
 
 
 def run_match(a):
     k, C, path, near_key = a
     D = decoder(path); mode = ('golden', 'adv')[k % 2]
-    truth = (play_friends if C['world'] == 'friends' else play_club)(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'], C['order'])
+    if C['super_tb']: truth = play_club(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'], C['order'], True)
+    else: truth = (play_friends if C['world'] == 'friends' else play_club)(np.random.default_rng([SEED, k]), mode, C['skip'], C['late'], C['order'])
     obs, lab, long_ = observe(np.random.default_rng([SEED, k, 1]), truth, C, near_key, mode)
     if not obs: return None
     t0 = time.time()
@@ -194,19 +207,22 @@ def run_match(a):
         for o in obs: o.pop('_strong', None)
         res = D.decode(obs, None, None, C['P'] or None)
     dt = time.time() - t0
-    m = dict(n=0, ok=0, pg=0.0, sure=0, sure_ok=0, nlong=0, long_ok=0, long_sure=0, long_sure_ok=0, secs=dt, det=len(obs), games=0, win_ok=0)
+    m = dict(n=0, ok=0, pg=0.0, sure=0, sure_ok=0, sure_len=0, psure=0, psure_ok=0, shown=0, shown_ok=0, nlong=0, long_ok=0, long_sure=0, long_sure_ok=0, secs=dt, det=len(obs), games=0, win_ok=0)
     share = {}; bins = [[0, 0.0, 0] for _ in range(7)]; edges = (0.5, 0.8, 0.9, 0.95, 0.99, 0.999)
     for p, (real, j) in zip(res['points'], lab):
-        g = truth[j]['state'][:3]; ok = (not p['false']) and tuple(p['state'][:3]) == g; pg = p['p_games']
+        # right is strict: the detection is a real point, it is not called false, and its game is the true one
+        tp = truth[j]; g = RULES.game_key(tp['state']); same = (not p['false']) and RULES.game_key(tuple(p['state'])) == g; ok = real and same; pg = p['p_games']
         m['pg'] += pg
+        if p['sure']: m['psure'] += 1; m['psure_ok'] += (not real) if p['false'] else real and tuple(p['state']) == tp['state'] and p['winner'] == 'AB'[tp['winner']]
         if real:
             m['n'] += 1; m['ok'] += ok
             if long_[j]: m['nlong'] += 1; m['long_ok'] += ok
-            if not p['false']: share.setdefault(g, []).append(tuple(p['state'][:3]))
+            if not p['false']: share.setdefault(g, []).append(RULES.game_key(tuple(p['state'])))
         if p['false']: continue                       # the decoder shows no score at a point that it calls false
+        m['shown'] += 1; m['shown_ok'] += ok
         b = bins[sum(pg >= e for e in edges)]; b[0] += 1; b[1] += pg; b[2] += ok
         if p.get('games_sure', pg >= SURE):
-            m['sure'] += 1; m['sure_ok'] += ok
+            m['sure'] += 1; m['sure_ok'] += ok; m['sure_len'] += same          # same: as rounds 1 and 2 counted, a false point too
             if real and long_[j]: m['long_sure'] += 1; m['long_sure_ok'] += ok
     last = max((j for r, j in lab if r), default=0)
     ts = [(tp['state'], tp['winner']) for tp in truth[:last + 1]]; ds = []
@@ -222,16 +238,17 @@ def run_match(a):
     if 'games' in res:
         ends = {}                                       # the last detected point of each true game, against the decoded ones
         for i, (real, j) in enumerate(lab):
-            if real: ends[truth[j]['state'][:3]] = i
+            if real: ends[RULES.game_key(truth[j]['state'])] = i
         ends = {i for g, i in ends.items() if g in tw}; got = {g['last'] for g in res['games'] if g['winner'] is not None and g['last'] is not None}
         m['ends'], m['ends_dec'], m['ends_ok'] = len(ends), len(got), len(ends & got)
         m['asked'] = len(asked) if isinstance(asked, set) else int(asked)
                                                         # the list of games: is each stated chance true?
         first = {}; end = {}
         for i, (real, j) in enumerate(lab):
-            if real: first.setdefault(truth[j]['state'][:3], i); end[truth[j]['state'][:3]] = i
-        m['glist'] = [(g['p_winner'], g['winner'] is not None and tw.get(tuple(g['key'])) == 'AB'.index(g['winner']), g['p_borders'] or 0.0,
-                       first.get(tuple(g['key'])) == g['first'] and end.get(tuple(g['key'])) == g['last']) for g in res['games'] if g['winner']]
+            if real: q = RULES.game_key(truth[j]['state']); first.setdefault(q, i); end[q] = i
+        key = lambda g: tuple(g['key']) + (('s',) if g.get('super_tiebreak') else ())
+        m['glist'] = [(g['p_winner'], g['winner'] is not None and tw.get(key(g)) == 'AB'.index(g['winner']), g['p_borders'] or 0.0,
+                       first.get(key(g)) == g['first'] and end.get(key(g)) == g['last']) for g in res['games'] if g['winner']]
     return m
 
 
@@ -305,6 +322,9 @@ def safety_cells():
                 ('last points', f'last points, {tag}, the reader says 0.99 and is right 0.95', dict(k, win=0.95, overconf=math.log(99) / math.log(19))),
                 ('last points', f'last points, {tag}, the reader says 0.99 and is right 0.90', dict(k, win=0.90, overconf=math.log(99) / math.log(9))),
                 ('last points', f'last points, {tag}, no long pause at a skipped change, skip 40%', dict(k, walk=True, skip=0.4))]
+    out += [('match kinds', f'{tag}, {n}', dict(b, **ch)) for tag, b in (('good', g), ('very good', v), ('base', F)) for n, ch in (
+        ('one game not on the film', dict(drop=(1, 'games'))), ('two games not on the film', dict(drop=(2, 'games'))), ('four points in a row missed', dict(drop=(4, 'points'))),
+        ('the third set is a tie-break to 10', dict(super_tb=True)), ('the third set is a tie-break to 10, all three', dict(super_tb=True, overconf=2.0, miss=0.08, false=0.08, skip=0.4)))]
     return [('safety: ' + a, 'safety: ' + n, ch) for a, n, ch in out]
 
 
@@ -335,12 +355,13 @@ def summary(ms):
     ms = [m for m in ms if m]; T = lambda k: sum(m[k] for m in ms); r = lambda a, b: a / b if b else None
     bins = [[sum(m['bins'][i][j] for m in ms) for j in range(3)] for i in range(7)]
     s = dict(matches=len(ms), points=T('n'), right=r(T('ok'), T('n')), mean_pg=r(T('pg'), T('det')), sure=r(T('sure'), T('det')),
-             sure_n=T('sure'), sure_wrong=T('sure') - T('sure_ok'), sure_right=r(T('sure_ok'), T('sure')),
+             sure_n=T('sure'), sure_wrong=T('sure') - T('sure_ok'), sure_right=r(T('sure_ok'), T('sure')), sure_old=r(T('sure_len'), T('sure')),
+             psure=r(T('psure'), T('det')), psure_n=T('psure'), psure_wrong=T('psure') - T('psure_ok'), psure_right=r(T('psure_ok'), T('psure')),
              sure_bad_matches=sum(m['sure'] > m['sure_ok'] for m in ms), sure_matches=sum(m['sure'] > 0 for m in ms),
              long_right=r(T('long_ok'), T('nlong')), long_sure=r(T('long_sure'), T('nlong')), winners=r(T('win_ok'), T('games')),
              sets=r(T('sets_ok'), len(ms)), gate=r(T('pass'), len(ms)), secs=r(T('secs'), len(ms)), secs_max=max(m['secs'] for m in ms), bins=bins)
     passed = [m for m in ms if m['pass']]; s['gate_n'] = len(passed)
-    s['gate_right'] = r(sum(m['ok'] for m in passed), sum(m['n'] for m in passed))
+    s['gate_right'] = r(sum(m['shown_ok'] for m in passed), sum(m['shown'] for m in passed))      # of the points with a score, in the matches that pass
     x = np.array([m['ok'] - s['right'] * m['n'] for m in ms]); s['right_se'] = float(math.sqrt((x ** 2).sum()) / T('n'))
     if ms and 'ends' in ms[0]: s.update(ends_found=r(T('ends_ok'), T('ends')), ends_true=r(T('ends_ok'), T('ends_dec')), asked=r(T('asked'), len(ms)))
     gl = [g for m in ms for g in m.get('glist', [])]
@@ -385,11 +406,11 @@ def table(a, b=None):
         s = A.get(n); t = (B or {}).get(n); g = (s or t)['group']
         if g != group:
             group = g; L += ['', f'### {g}', '']
-            if B is None: L += ['| cell | points right ± 1.96 se | mean p_games | sure points | right of sure (wrong) | matches with a wrong sure | 10% longest right | game winners right | all set scores right |', '|---|---|---|---|---|---|---|---|---|']
+            if B is None: L += ['| cell | points right ± 1.96 se | mean p_games | sure points | right of sure (wrong) | a false point counted as right | matches with a wrong sure | point score sure | right of it (wrong) | 10% longest right | game winners right | all set scores right |', '|---|---|---|---|---|---|---|---|---|---|---|---|']
             else: L += ['| cell | points right: before → after | mean p_games | sure points | right of sure (wrong points) | game winners | all set scores |', '|---|---|---|---|---|---|---|']
         sr = lambda x: '-' if not x else f'{pct(x["sure_right"], 2)} ({x["sure_wrong"]})'
         if B is None:
-            L.append(f'| {n} | {pct(s["right"])} ± {pct(1.96 * s["right_se"])} | {pct(s["mean_pg"])} | {pct(s["sure"])} | {sr(s)} | {s["sure_bad_matches"]} of {s["sure_matches"]} | {pct(s["long_right"])} | {pct(s["winners"])} | {pct(s["sets"])} |')
+            L.append(f'| {n} | {pct(s["right"])} ± {pct(1.96 * s["right_se"])} | {pct(s["mean_pg"])} | {pct(s["sure"])} | {sr(s)} | {pct(s.get("sure_old"), 2)} | {s["sure_bad_matches"]} of {s["sure_matches"]} | {pct(s.get("psure"))} | {pct(s.get("psure_right"), 2)} ({s.get("psure_wrong", "-")}) | {pct(s["long_right"])} | {pct(s["winners"])} | {pct(s["sets"])} |')
         else:
             f = lambda k: f'{pct(s[k]) if s else "-"} → {pct(t[k]) if t else "-"}'
             L.append(f'| {n} | {f("right")} | {f("mean_pg")} | {f("sure")} | {sr(s)} → {sr(t)} | {f("winners")} | {f("sets")} |')
