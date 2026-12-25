@@ -313,12 +313,13 @@ def test_budget():
     ok([L.finder_env(n)['POINT_PROCS'] for n in (1, 3, 5, 6, 8, 10, 16)] == ['1', '1', '1', '2', '3', '3', '3'], 'several processes find the bodies where there are cores for them')
     for n in (1, 2, 3, 8, 10, 16):
         C = {k: L.cost(k, n) for k in ('court_exact', 'film_points', 'film_stretch', 'follow', 'ball', 'render_part', 'finish_layout', 'opening', 'film_join', 'anything')}; ok(all(1 <= c[0] <= n and c[1] > 0 and c[3] for c in C.values()), f'{n} cores: {C}')
-        ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 4 or C['film_stretch'][0] <= n - 2) and C['film_stretch'][0] >= min(2, n), f'{n} cores: both layouts fit beside each other, a clip has room beside the cut, and a cut never counts for less than it uses: {C}')
+        ok(2 * C['finish_layout'][0] <= max(2, n) and (n < 6 or C['film_stretch'][0] <= n - 2) and C['film_stretch'][0] == min(4, n), f'{n} cores: both layouts fit beside each other, and from 6 cores a clip has room beside the cut: {C}')
 
 
 def test_small_things():
     env = {'REEL_READ': '3', 'REEL_X264': '4', 'REEL_FF': '/ff'}
     ok(L.tool_args('ffmpeg', ['-threads', '0', '-i', 'a', '-c:v', 'libx264', 'o'], env) == ['/ff/ffmpeg', '-filter_threads', '3', '-filter_complex_threads', '3', '-threads', '3', '-i', 'a', '-c:v', 'libx264', '-threads', '4', 'o'], f"every core is not every core here: {L.tool_args('ffmpeg', ['-threads', '0', '-i', 'a', '-c:v', 'libx264', 'o'], env)}")
+    chip = L.tool_args('ffmpeg', ['-hwaccel', 'videotoolbox', '-i', 'a', '-c:v', 'h264_videotoolbox', 'o'], {**env, 'REEL_THREADS': '7'}); ok(chip[1:7] == ['-filter_threads', '7', '-filter_complex_threads', '7', '-threads', '7'] and chip.count('-threads') == 1, f'a cut by the video chip has all threads of its step: {chip}')
     ok(L.tool_args('ffmpeg', ['-i', 'a', 'o'], env)[5:] == ['-threads', '3', '-i', 'a', 'o'] and L.tool_args('ffmpeg', ['-threads', '4', '-i', 'a', 'o'], env)[5:] == ['-threads', '4', '-i', 'a', 'o'] and L.tool_args('ffprobe', ['x'], env) == ['/ff/ffprobe', 'x'], 'a call with its own number keeps it')
     d = os.path.realpath(tempfile.mkdtemp()); open(f'{d}/f.mov', 'w').close(); os.symlink(f'{d}/f.mov', f'{d}/l.mov')
     ok(L.reads_film(['-i', f'{d}/l.mov'], f'{d}/f.mov') and not L.reads_film(['-i', f'{d}/other.mov'], f'{d}/f.mov') and not L.reads_film(['f.mov'], f'{d}/f.mov'), 'the film is known by where it is, not by its name')

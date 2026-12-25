@@ -58,14 +58,15 @@ def short(cmd):
 # ---------------------------------------------------------------- the tools: ffmpeg and ffprobe of every step (python local_reel.py --tool <name> ...)
 
 def tool_args(name, args, env):
-    """The real command of a call: few threads for the filters, the reader and each x264. "-threads 0" is every core on Modal. Pure."""
+    """The real command of a call: few threads for the filters, the reader and each x264. "-threads 0" is every core on Modal.
+    A cut by the video chip has all threads of its step: there is no x264 to share with, and the colour table is its slow part. Pure."""
+    each = env.get('REEL_THREADS' if 'h264_videotoolbox' in args else 'REEL_READ', '2')
     out, last = [], None
     for x in args:
-        if last == '-threads' and x == '0': x = env.get('REEL_READ', '2')
+        if last == '-threads' and x == '0': x = each
         out.append(x); last = x
         if x == 'libx264': out += ['-threads', env.get('REEL_X264', '2')]
-    n = env.get('REEL_READ', '2')
-    lead = ['-filter_threads', n, '-filter_complex_threads', n] + ([] if '-threads' in out[:out.index('-i') if '-i' in out else 0] else ['-threads', n])
+    lead = ['-filter_threads', each, '-filter_complex_threads', each] + ([] if '-threads' in out[:out.index('-i') if '-i' in out else 0] else ['-threads', each])
     return [os.path.join(env['REEL_FF'], name), *(lead if name == 'ffmpeg' else []), *out]
 
 
@@ -235,10 +236,11 @@ def finder_env(cores):
 
 def cost(name, cores, width=2880):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
-    width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels (not measured). A cut uses 2 cores with one thread for each part of ffmpeg, so it never counts for less. Pure."""
+    width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels (not measured). A cut by the video chip needs 5.6 seconds
+    of one core for a second of play (5.5 s with 1 thread, 3.3 s with 2, 2.3 s with 3), so it gets every core up to 4. Pure."""
     half = max(1, cores // 2)
     T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
-         'film_stretch': (min(6, max(2, cores - 2)), 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
+         'film_stretch': (4, 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 1.5, 1, 'the match file, single pictures of the clean file'),
          'opening': (2, 1.5, 5, 'the match file'), 'render_part': (2, 1.4, 3, 'the clean file, tracks and ball'), 'ball': (1, 0.4, 4, 'the working copy'), 'follow': (2, 0.7, 5, 'the working copy, the court'),
          'finish_layout': (half, 2.1, 1, 'the parts')}
