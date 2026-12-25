@@ -150,15 +150,15 @@ def test_normal_mode():
 
 def test_failures():
     """A step that fails stops the run, with its name; the next start goes on from there."""
+    for k in ('wide', 'tall'): os.makedirs(f"{engine()['d']}/broken/box/draw-0-{k}/tmp"); open(f"{engine()['d']}/broken/box/draw-0-{k}/tmp/left", 'w').close()      # as a stopped start leaves it
     code, said, T, root = go('broken', brk='render.py')
     ok(code == 1 and 'failed: render.py failed' not in said and 'draw-0-' in said and 'broken on purpose' in said and f'{root}/logs/draw-' in said and 'goes on from here' in said, f'the error names the step, the reason and the log: {said[-1500:]}')
     ok(steps(T, 'finish_layout') == [] and not os.path.exists(root + '/reel') and not os.path.exists(root + '/result.json'), 'nothing after it, and no reel')
     bad = next(x for x in steps(T) if not x['ok']); ok(all(x['start'] <= bad['end'] for x in steps(T)), f'no step starts after the failure: {bad}')
+    ok(bad['id'].startswith('draw-0-') and os.path.isdir(f"{root}/box/{bad['id']}/tmp") and not os.path.exists(f"{root}/box/{bad['id']}/tmp/left"), f'a step begins with an empty /tmp: {bad}')
     ok('no reel' in said and [x for x in T if 'ended' in x][0]['ok'] is False, 'the log says that the run failed')
     done = {x['id'] for x in steps(T) if x['ok'] and x['step'] != 'job'}; ok('film_stretch-1' in done, f'the clips were cut: {done}'); os.remove(f'{root}/vol/job/work/parts/a-01.wav')      # a file that a step made is gone: that step runs again
-    left = f'{root}/box/film_stretch-1/tmp/left'; os.makedirs(os.path.dirname(left), exist_ok=True); open(left, 'w').close()
     code, said, T2, _ = go('broken'); again = {x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job'}
-    ok('film_stretch-1' in again and not os.path.exists(left), f'a step begins with an empty /tmp, whatever a stopped start left there: {again} {os.path.exists(left)}')
     ok(not issubclass(L.StepFailed, Exception), 'no "except Exception" of the job answers a broken step with its second way')
     ok(code == 0 and 'film_stretch-1' in again and 'film_stretch-2' not in again - ({'film_stretch-2'} - done) and os.path.exists(root + '/reel/tall.mp4') and {'court_exact', 'film_points', 'film_stretch-0'} <= done and not (done & again & {'court_exact', 'film_points', 'film_stretch-0', 'follow-0', 'ball-0'}), f'the second start goes on: {again & done} {said[-800:]}')
 
