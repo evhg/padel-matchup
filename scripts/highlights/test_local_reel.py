@@ -163,11 +163,11 @@ def test_full_disk():
 def test_threads_of_a_step():
     """local_site/sitecustomize.py: every Python of a step has few threads, and an ffmpeg with its whole path is the runner's."""
     d = tempfile.mkdtemp(); os.makedirs(f'{d}/bin'); open(f'{d}/bin/ffmpeg', 'w').write('#!/bin/sh\necho ours\n'); os.chmod(f'{d}/bin/ffmpeg', 0o755)
-    open(f'{d}/onnxruntime.py', 'w').write('class SessionOptions: intra_op_num_threads = 0; inter_op_num_threads = 0\nclass InferenceSession:\n    def __init__(self, model, sess_options=None, providers=None): self.o, self.p = sess_options, providers\n')
-    code = ('import cv2, json, subprocess, onnxruntime as o, concurrent.futures as cf\nbig = o.SessionOptions(); big.intra_op_num_threads = 16\nS = [o.InferenceSession("m"), o.InferenceSession("m", big)]\n'
-            'print(json.dumps([cv2.getNumThreads(), cf.ThreadPoolExecutor(64)._max_workers, cf.ThreadPoolExecutor()._max_workers, [s.o.intra_op_num_threads for s in S], S[0].p, subprocess.run(["/x/ffmpeg", "-version"], capture_output=True, text=True).stdout.strip()]))')
+    open(f'{d}/onnxruntime.py', 'w').write('class SessionOptions: intra_op_num_threads = 0; inter_op_num_threads = 0\nclass InferenceSession:\n    def __init__(self, path_or_bytes, sess_options=None, providers=None): self.o, self.p = sess_options, providers\n')
+    code = ('import cv2, json, subprocess, onnxruntime as o, concurrent.futures as cf\nbig = o.SessionOptions(); big.intra_op_num_threads = 16\nS = [o.InferenceSession("m"), o.InferenceSession("m", big), o.InferenceSession(path_or_bytes="m", sess_options=big, providers=["X"])]\n'
+            'print(json.dumps([cv2.getNumThreads(), cf.ThreadPoolExecutor(64)._max_workers, cf.ThreadPoolExecutor()._max_workers, [s.o.intra_op_num_threads for s in S], sum((s.p for s in S), []), subprocess.run(["/x/ffmpeg", "-version"], capture_output=True, text=True).stdout.strip()]))')
     run = lambda code=code, **e: subprocess.run([sys.executable, '-c', code], env=dict(os.environ, PYTHONPATH=f'{HERE}/local_site:{d}', **e), capture_output=True, text=True)
-    r = run(REEL_THREADS='3', REEL_BIN=f'{d}/bin'); ok(r.returncode == 0 and json.loads(r.stdout) == [1, 3, 3, [3, 3], ['CPUExecutionProvider'], 'ours'], r.stdout + r.stderr[-600:])
+    r = run(REEL_THREADS='3', REEL_BIN=f'{d}/bin'); ok(r.returncode == 0 and json.loads(r.stdout) == [1, 3, 3, [3, 3, 3], ['CPUExecutionProvider'] * 3, 'ours'], r.stdout + r.stderr[-600:])
     r = run('import cv2, concurrent.futures as cf; print(cv2.getNumThreads() == 1 != __import__("os").cpu_count(), cf.ThreadPoolExecutor(64)._max_workers)'); ok(r.stdout.split() == ['False', '64'], f'without the runner nothing changes: {r.stdout}{r.stderr[-300:]}'); shutil.rmtree(d)
 
 

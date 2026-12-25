@@ -20,10 +20,10 @@ class After(importlib.abc.MetaPathFinder):
 
 def few_threads(ort):
     real = ort.InferenceSession
-    def session(model, sess_options=None, *a, **k):
+    def session(path_or_bytes, sess_options=None, *a, **k):      # the names of onnxruntime: rtmlib calls it with them
         so = sess_options or ort.SessionOptions(); so.intra_op_num_threads = min(so.intra_op_num_threads or N, N); so.inter_op_num_threads = 1
         if not a: k['providers'] = ['CPUExecutionProvider']
-        return real(model, so, *a, **k)
+        return real(path_or_bytes, so, *a, **k)
     ort.InferenceSession = session
 
 
