@@ -53,7 +53,7 @@ STUBS = {
     'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
                      '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
-    'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k: {}\nfailed = lambda c: []\n',
+    'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
 }
 _made = {}

@@ -209,6 +209,18 @@ for name, change in (('true_peak', dict(true_peak=-0.2)), ('two_lines_at_once', 
     J = LC.judge(dict(good, **change)); check(LC.failed(J) == [name] and J[name].startswith('fail: '), f'planted: {name}: {J}')
 V = LC.verdict; check([V(q) for q in ({'ok': True}, {'ok': False, 'failures': ['a', 'b']}, {'verdict': 'PASS'}, {'verdict': 'NOT JUDGED', 'reason': 'no track'}, {'verdict': 'not judged'}, None)] ==
                       ['pass', 'fail: a; b', 'pass', 'not judged: no track', V({'verdict': 'not judged'}), 'not judged: this reel_qa.py gives no answer'] and V({'verdict': 'not judged'}).startswith('not judged'), 'a house check that is not judged is never a pass')
+check(LC.not_judged({'a': 'pass', 'b': 'not judged: x', 'c': 'fail: y'}) == ['b'] and LC.failed({'a': 'pass', 'b': 'not judged: x', 'c': 'fail: y'}) == ['c'], 'not judged has its own list')
+import reel_qa as RQ                              # the house checks, with the answer of reel_qa.py made up
+def housed(play, fails=(), open_=(), layout='tall'):
+    keep = RQ.evaluate_reel; more = {}; RQ.evaluate_reel = lambda *a, **k: {'checks': {'ending': {layout: {'ok': True}}, 'integrity': {'ok': True}, 'play': play}, 'failures': list(fails), 'not_judged': list(open_)}
+    try: return LC.house('x', layout, more), more['play']
+    finally: RQ.evaluate_reel = keep
+blind_ = {'clip': 'c4', 'longest_s': 3.44, 'at_s': 4.44}; good_ = {'verdict': 'PASS', 'hits': 92, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_blind': blind_}; H_, N_ = housed(good_)
+check(H_['qa_play'] == 'pass' and N_ == {'asked': True, 'verdict': 'pass', 'hits': 92, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_unknown': blind_}, f'a pass still says what nobody could judge: {N_}')
+H_, N_ = housed(dict(good_, verdict='FAIL'), fails=['[tall] tall.mp4 is not higher than wide', '[c0 coverage] few balls', '[c1 play] hitter outside']); check(H_['qa_play'] == 'fail: [tall] tall.mp4 is not higher than wide; [c1 play] hitter outside', f'the lines of the tall file itself are there, those of other checks are not: {H_}')
+H_, N_ = housed(dict(good_, verdict='NOT JUDGED'), open_=['[tall] there are no points to judge']); check(H_['qa_play'] == 'not judged: [tall] there are no points to judge' and N_['verdict'] == 'not judged', f'{H_}')
+H_, N_ = housed(None, layout='wide'); check(set(N_) == set(housed(good_)[1]) and not N_['asked'] and N_['heard_not_judged'] is None and 'qa_play' not in H_, f'the wide reel has the same names, and says that it was not asked: {N_}')
+more_ = {}; LC.house('/nowhere', 'tall', more_); check(more_['play']['asked'] and more_['play']['verdict'] == 'not judged' and more_['play']['longest_unknown'] is None, f'nothing to read: {more_}')
 check(LX.LV['lufs'] == -14.0 and LX.LV['tp'] <= -1.0 and LX.LV['voice_over'] >= 7.5, 'the level of the reel, and the voice over the rest')
 with tempfile.TemporaryDirectory() as d:          # the wipe before the last round is blue, the others are lime; and a part has the pictures of its plan
     import cv2; mid = lambda c: cv2.imread(LD.wipe_picture(f'{d}/w.png', c, 480, 270, 1), cv2.IMREAD_UNCHANGED)[8]; near = lambda im, c: float((np.abs(im[:, 2::-1].astype(float) - np.array(c)).max(1) < 12).mean())
