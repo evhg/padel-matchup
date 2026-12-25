@@ -185,6 +185,9 @@ if 'resume' in GROUPS:
         # 4. it began after the change: one part missing, one empty, one cut off
         new = stamp_of(work); size = os.path.getsize(f'{work}/01-point1.mp4'); os.remove(f'{work}/00-point0.mp4'); open(f'{work}/01-point1.mp4', 'wb').write(b'\0' * size); open(f'{work}/02-outro.mp4', 'w').close()
         fin(); check(stamp_of(work) == new, ('a missing, a broken and an empty part of a new job', sizes(work))); look(f'{W}/wide.mp4', work, False, T, 'new parts, broken')
+        # and one that says it is final but has another size: a join of two sizes is a broken film
+        f = f'{work}/01-point1.mp4'; ff('-i', f, '-vf', 'scale=1280:720', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'copy', f'{R}/small.mp4'); os.replace(f'{R}/small.mp4', f); check(sizes(work)['point1'] == ('1280', True), sizes(work))
+        fin(); check(stamp_of(work) == new, ('a final part of another size', sizes(work)))
         # 5. a request that now wants the 4K master: the parts at full size again
         keep = m.master4k; m.master4k = lambda *a: True; back = lambda: setattr(m, 'master4k', keep); fin(); back(); check(set(sizes(work).values()) == {OLD}, ('full-size parts for the master', sizes(work)))
         # 6. a shorter plan than before: what is left of the longer one goes before a part is drawn

@@ -277,6 +277,7 @@ if 'parts' in GROUPS:
             for p in new:
                 check(look(p, 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location') == f'{RW},{RH},yuv420p,tv,bt709,bt709,bt709,left', ('the size and the colours of a final part', p, look(p, 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location')))
                 check('K' in look(p, 'packet=flags', '-read_intervals', '%+#1').split('\n')[0] and scorebox.has_corner(p), ('a final part starts with a key frame and says that it has its corner', p))
+            asked = SOURCE[SOURCE.index('FINAL_X264 = ['):SOURCE.index('def final_args(')]; check("'-color_range', 'tv'" in asked, 'the range is asked for by name: the ffmpeg of this test writes it also without the word')
             check(not any(scorebox.has_corner(p.replace('/new-', '/old-')) for p in new), 'a part of the older way does not say so')
             check(len({look(p, 'stream=profile,level,has_b_frames,r_frame_rate,time_base') for p in new}) == 1, 'all the parts of one kind, also the file and the card: a join by copy holds')
             pk = [int(look(p, 'stream=nb_read_packets', '-count_packets')) for p in new]; old_pk = [int(look(p.replace('/new-', '/old-'), 'stream=nb_read_packets', '-count_packets')) for p in new]
