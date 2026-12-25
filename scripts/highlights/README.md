@@ -981,15 +981,18 @@ video chip and in software (their tracks differ a little):
 
 | | film 1 before | now | film 2 before | now | film 1, chip, before | now | film 1, software, before | now |
 |---|---|---|---|---|---|---|---|---|
-| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.7% | 97.6% | 99.7% | 98.2% | 99.8% |
-| ... where its way is worked out | 86.7% | 98.2% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 99.0% |
+| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.5% | 97.6% | 99.6% | 98.2% | 99.7% |
+| ... where its way is worked out | 86.7% | 98.3% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 98.9% |
 | hits with the middle of the hitter in the window from 0.3 s before to 0.3 s after | 87 of 92 | 91 of 92 | 75 of 82 | 82 of 82 | 70 of 80 | 79 of 80 | 70 of 79 | 78 of 79 |
 | clips that fail the check below | 5 of 8 | 0 | 4 of 7 | 0 | 5 of 7 | 0 | 4 of 7 | 0 |
-| mean speed, columns a second | 101 | 105 | 109 | 108 | 105 | 106 | 113 | 109 |
-| turns in 10 s | 1.35 | 1.41 | 1.61 | 1.66 | 1.62 | 1.57 | 1.87 | 1.82 |
+| mean speed, columns a second | 101 | 104 | 109 | 98 | 105 | 102 | 113 | 104 |
+| turns in 10 s | 1.35 | 1.30 | 1.61 | 1.18 | 1.62 | 1.37 | 1.87 | 1.52 |
+| clips with 3 turns or more in 3 s | 1 | 1 | 0 | 1 | 0 | 0 | 2 | 0 |
+| mean width of the window | 1042 | 1073 | 1059 | 1079 | 1068 | 1092 | 1076 | 1103 |
 
-The largest speed (420) and change of speed (1200) are the same: they are hard limits. "Seen" and "worked out" use the new facts for
-both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed), 9 of 87 plans fail the check;
+The largest speed (420) and change of speed (1200) are the same: they are hard limits. The price of a turn (`C_TURN`) went from 40 to 120, because
+the window that follows the ball more closely also swung more for the last few columns; at 120 it turns less than before and is 2% wider. "Seen" and "worked out" use the new facts for
+both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed), 10 of 87 plans fail the check;
 with the plans of the older code 18 of 29 did.
 
 What the window still cannot do:

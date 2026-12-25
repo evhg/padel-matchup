@@ -1397,7 +1397,7 @@ check(all(abs(eval(q, d) - 0.9 * d['K']) < 1e-9 for q in size), size)
 check((tf.PLAY_WIDE, tf.PLAY_SPEED, tf.PLAY_ACC, tf.PLAY_ZOOM, tf.PLAY_ZOOM_ACC) == (1200.0, 420.0, 1200.0, 110.0, 220.0), 'the limits')
 check((tf.HIT_REACH, tf.HIT_SAME_S, tf.SWING, tf.SWING_LEAD, tf.SWING_BALL, tf.AHEAD_S, tf.RUN_WAY, tf.RUN_BACK) == (1.3, 0.35, 0.045, 1.2, 280.0, 2.0, 180.0, 60.0), 'what a hit is, and a run')
 check((tf.W_HIT, tf.W_SWING, tf.W_SERVE, tf.W_BALL, tf.W_FOCUS, tf.W_ROOM, tf.W_STIR, tf.W_RUN) == (24.0, 10.0, 6.0, 2.0, 0.8, 0.3, 3.0, 6.0), 'the weights')
-check((tf.ROOM_SERVE, tf.ROOM_BALL, tf.ROOM_FOCUS, tf.C_WIDE, tf.C_WAY, tf.C_TURN) == (330.0, 200.0, 50.0, 0.05, 3.0, 40.0), 'the room and the costs')
+check((tf.ROOM_SERVE, tf.ROOM_BALL, tf.ROOM_FOCUS, tf.C_WIDE, tf.C_WAY, tf.C_TURN) == (330.0, 200.0, 50.0, 0.05, 3.0, 120.0), 'the room and the costs')
 
 # 25. The door of plan_play: any input gives a good plan or None with a reason, in time, at any rate and any width of the film
 nan, inf = float('nan'), float('inf')
@@ -1569,6 +1569,17 @@ for c_name, plan_c, measure, more in (('C_WAY', busy, way, 50.0), ('C_TURN', bus
         check(measure(plan_c()) > usual + more, (c_name, measure(plan_c()), usual))
     finally:
         setattr(tf, c_name, was)
+# a ball that goes a little further than the widest window, to and fro: the window does not swing with it; one that it can hold stays in
+def swinging(side):
+    b_s = 960.0 + side * np.sin(2.0 * np.pi * np.arange(300) / 42.0)
+    x_s, w_s = tf.play_window(b_s, [{} for _ in range(300)], [], 30.0, 920.0)[:2]
+    step = np.diff((x_s + 0.5 * w_s)[20:-20])
+    way_s = np.sign(step[np.abs(step) > 1.0])
+    return int((np.diff(way_s) != 0).sum()), int(((b_s < x_s - 0.5) | (b_s > x_s + w_s + 0.5)).sum())
+
+
+check(swinging(700.0)[0] <= 1, ('the window swings with the ball', swinging(700.0)))
+check(swinging(560.0) == (0, 0), ('a ball that the window can hold stays in it', swinging(560.0)))
 # _between: the frames between the places keep the limits, start and end at the places, and one step changes nothing
 rough = np.cumsum(np.cumsum(rng.uniform(-1.0, 1.0, 40)))
 for k_b in (1, 2, 3, 4, 5):

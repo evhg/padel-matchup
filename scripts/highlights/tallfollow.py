@@ -3304,7 +3304,7 @@ W_STIR = 3.0              # a stir (`near_hits` of the flights that lie on a bod
 W_RUN = 6.0               # a near player who ran to a side of the picture and is still seen there
 RUN_WAY, RUN_BACK = 180.0, 60.0     # ... a run: so many columns to it in 0.7 s; back again: so many columns inside it
 # What the window's own work costs: a column wider than `view` for a frame, a column of way, a change of speed (columns a frame)
-C_WIDE, C_WAY, C_TURN = 0.05, 3.0, 40.0
+C_WIDE, C_WAY, C_TURN = 0.05, 3.0, 120.0       # at 40 the window swung back and forth for the last few columns (3 turns in 3 s in 9 of 36 clips, at 120 in 2, with the same hits); from 160 it does not get narrow again after a quiet moment
 REF_FPS = 30000.0 / 1001.0     # the costs and weights above are for one frame at this rate; `_solve_play` turns them to the rate of the plan
 PLAN_RATE, PLAN_KNOTS = 30.0, 3000      # the plan has about 30 places a second, and never more places than this: a long clip gets fewer a second
 PLAN_RATE_LOW = 9.0            # fewer places a second than this are too few for a hit (0.3 s before to 0.3 s after): then there is no plan
