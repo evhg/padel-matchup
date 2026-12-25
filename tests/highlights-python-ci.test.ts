@@ -42,10 +42,13 @@ describe("Python highlight pipeline CI guards", () => {
   });
 
   it("passes the automated v8f reel QA gate checks (scripts/highlights/test_reel_qa.py)", () => {
-    // Half of these checks (the tall window) need numpy. A Python without it passes and leaves them out, so ask for the short line.
-    const out = execFileSync(pythonWithNumpy(), ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" });
+    // Half of these checks (the tall window) need numpy. A Python without it passes and leaves them out, and says so in its line.
+    // Where a Python with numpy is named or found (HL_PYTHON, or the venv of the Mac: the gate), all checks must run: the short line.
+    // CI has no such Python until its workflow installs numpy and sets HL_PYTHON; there the half without numpy runs, and the gate holds the rest.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" });
     writeSync(1, `test_reel_qa.py: ${out.trim()}\n`); // not console.log: vitest hides that for a test that passes when an agent runs it
-    expect(out).toMatch(/^ok \d+ checks\n$/);
+    expect(out).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok \d+ checks\n$/);
   });
 
   it("passes the v8f exposure, ending, and winning-replay checks (scripts/highlights/test_exposure.py)", () => {
