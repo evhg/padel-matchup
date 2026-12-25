@@ -247,7 +247,16 @@ def test_one_read_at_a_time():
     d = tempfile.mkdtemp(); read = f'mkdir {d}/reads || echo two > {d}/twice; sleep 0.4; rmdir {d}/reads'
     env = {**{k: v for k, v in os.environ.items() if not k.startswith('REEL_')}, 'REEL_LOCK': f'{d}/film.lock', 'REEL_TIMES': f'{d}/times.jsonl', 'REEL_STEP': 'x'}
     P = [subprocess.Popen([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', '/bin/sh', '-c', read], env=env) for _ in range(3)]; codes = [p.wait() for p in P]
-    T = sorted(L.lines_of(f'{d}/times.jsonl'), key=lambda x: x['start']); ok(codes == [0, 0, 0] and not os.path.exists(f'{d}/twice') and len(T) == 3 and all(a['end'] <= b['start'] for a, b in zip(T, T[1:])), f'one read at a time: {codes} {T}'); shutil.rmtree(d)
+    T = sorted(L.lines_of(f'{d}/times.jsonl'), key=lambda x: x['start']); ok(codes == [0, 0, 0] and not os.path.exists(f'{d}/twice') and len(T) == 3 and all(a['end'] <= b['start'] for a, b in zip(T, T[1:])), f'one read at a time: {codes} {T}')
+    bare = subprocess.run([sys.executable, '-ES', f'{HERE}/local_reel.py', '--tool', 'lock', 'sh', '-c', f'echo bare > {d}/bare'], env=env, capture_output=True, text=True)      # portrait_search.py asks for "ffmpeg" so: on the job machine a name alone is enough
+    ok(bare.returncode == 0 and os.path.exists(f'{d}/bare') and len(L.lines_of(f'{d}/times.jsonl')) == 4, f'a command given by its name alone runs under the lock: {bare.returncode} {bare.stderr[-300:]}')
+    # the whole way of a read of portrait_search.py: the lock, then "ffmpeg" by its name, which is the run's own script, which gives the real ffmpeg the threads of the step
+    os.makedirs(f'{d}/bin'); os.makedirs(f'{d}/ff'); tool = f'exec {sys.executable} -ES {HERE}/local_reel.py --tool'
+    for f, text in ((f'{d}/bin/ffmpeg', f'{tool} ffmpeg "$@"'), (f'{d}/bin/film-lock', f'{tool} lock "$@"'), (f'{d}/ff/ffmpeg', f'echo "$@" > {d}/asked')): open(f, 'w').write(f'#!/bin/sh\n{text}\n'); os.chmod(f, 0o755)
+    env2 = dict(env, PATH=f"{d}/bin:{os.environ['PATH']}", REEL_FF=f'{d}/ff', REEL_READ='2'); two = subprocess.run([f'{d}/bin/film-lock', 'ffmpeg', '-v', 'error', '-threads', '8', '-i', 'film', '-'], env=env2, capture_output=True, text=True)
+    asked = open(f'{d}/asked').read().split() if os.path.exists(f'{d}/asked') else None; ok(two.returncode == 0 and asked == ['-filter_threads', '2', '-filter_complex_threads', '2', '-v', 'error', '-threads', '2', '-i', 'film', '-'], f'behind the lock, "ffmpeg" by its name is the real one with the threads of the step: {two.returncode} {asked} {two.stderr[-300:]}')
+    again = subprocess.run([f'{d}/bin/film-lock', 'sh', '-c', f'echo in > {d}/in'], env=dict(env2, REEL_HELD='1'), capture_output=True, text=True); ok(again.returncode == 0 and os.path.exists(f'{d}/in'), f'a lock asked under the lock runs the name alone too: {again.returncode} {again.stderr[-300:]}')
+    none = subprocess.run([f'{d}/bin/film-lock', 'ffmpeg', '-v', 'error'], env=dict(env2, REEL_FF=''), capture_output=True, text=True); ok(none.returncode != 0 and 'FileNotFoundError' in none.stderr and none.stderr.count('Traceback') == 1, f'planted: no folder of the real ffmpeg: one error, the script does not find itself again: {none.returncode} {none.stderr[-300:]}'); shutil.rmtree(d)
 
 
 def test_one_run_in_a_folder():
