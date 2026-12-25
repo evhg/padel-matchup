@@ -492,7 +492,7 @@ haze. `reel_colour.py` is that work in the job, with no person and no number of 
   check `qa_exposure` of the reel failed.
 - **The dark end.** The dark half of the light is nowhere darker than the house tone shows it (`least` of `curve`), so dark clothes near the camera keep their folds.
 - **The cost.** The tall reel colours only the columns that it shows. For 3 s of film at SCALE=1.5 the colours take 3.5 to 4.8 CPU seconds in the
-  tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the measurement takes about 1.5 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
+  tall reel (6.7 to 9.0 with all columns) and 5.4 to 8.1 in the wide one; the far light adds 3 to 4 in the wide one and 1 to 3 in the tall one (measured on a busy Mac); the measurement takes about 2 s per clip. The steps are not one table: that moves some pixels by 5 to 20 of 255.
 - **Known limits.** The job measures the burnt pixels before `render.py` sharpens the picture: thin net lines before a bright sky can get a few more. The guard
   lays a ball on one picture of each place, so it does not see every place that a ball flies past. The clean clips of the video chip are about twice the size of the software ones, so a later read takes 29 to 39% more time. No film in PQ was at hand. Haze
   was seen on one film only. The ffmpeg of the job image was not run with these filters: if it does not have them, the house tone stays and the log says so.
