@@ -8,8 +8,9 @@ The design is the one of the hand-made reel of 19 December 2026 (version 5.1), f
 missing face does not break the picture. Without four real names, or with a name that no font here can draw, or with no portrait at all, the tool stops: the job then makes fight_open.py's card.
 It is fight_open.py's card (the court, the net, the title, the voice, the list <out>.json) with other scenes from the fourth beat on.
 Wide: the two players of a pair stand beside each other. Tall: one above the other, each on an own tape of the net, so a face is as large as in the wide picture; all four stand in two rows with the net between the pairs.
+A phone puts its own words over the top and the bottom of a tall film: every face (forehead to chin) and every name plate stays inside SAFE. Hair, shoulders and the small brand may go over it.
 """
-import json, math, os, subprocess, sys
+import json, math, os, re, subprocess, sys
 import numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fightnight as FN, fight_open as FO                                       # noqa: E402
@@ -18,16 +19,17 @@ from fight_open import FPS, SR, IT, LIME, INK, WHITE, BLUE_D, LV, poly, fit_slab
 
 # the beats: 16 of them, as fight_open.py. The first four are its title
 T = {'day1': 0, 'day2': 1, 'place': 2, 'hour': 3, 'a': 4, 'a1': 4, 'a2': 5.5, 'seam_in': 7.35, 'vs': 8, 'seam_out': 8.75, 'b1': 9, 'b2': 10.5, 'both': 12, 'go': 14, 'out': 15.6, 'end': 16}
+SAFE = (250, 1570)            # the rows of a 1080 x 1920 picture that no phone app covers
 SLAMS = ('day1', 'day2', 'a1', 'a2', 'vs', 'b1', 'b2', 'both', 'go')            # each has a hit in the sound and a move in the picture on its beat
 
 
 # ---------------------------------------------------------------- who
 def players_of(m, portraits):
-    """-> [[player, player], [player, player]]: {"id", "name", "side", "cut"} of each side, or None when not all four have a real name that can be drawn: a name that who.py was not sure of is empty. Pure but for the fonts."""
+    """-> [[player, player], [player, player]]: {"id", "name", "side", "cut"} of each side, or None when not all four have a real name of which a part can be drawn (an emoji goes, as on the other card): a name that who.py was not sure of is empty. Pure but for the fonts."""
     names, team = m.get('names') or {}, m.get('team') or {}; out = [[], []]
     for k in sorted(names):
-        n = ' '.join(str(names[k] or '').split())
-        if FO.stand_in(n) or team.get(k) not in (0, 1) or not FO.can_draw(n) or FO.can_draw(n) != n: return None
+        full = ' '.join(str(names[k] or '').split()); n = FO.can_draw(full)
+        if FO.stand_in(full) or not n or FO.stand_in(n) or team.get(k) not in (0, 1): return None
         first = ((portraits or {}).get(k) or [{}])[0]; out[team[k]].append({'id': k, 'name': n, 'side': team[k], 'cut': first.get('cut')})
     return out if [len(s) for s in out] == [2, 2] else None
 
@@ -96,22 +98,26 @@ class Card(FO.Card):
             return rk[int(h), side]
         if not tall:
             self.floor, self.band = int(780 * u), int(856 * u); self.fy = {'duo': 350 * u, 'four': 430 * u}; sizes = {'duo': (220 * u, self.band - 350 * u + 12 * u), 'four': (161 * u, self.band - 430 * u + 12 * u)}
-        else:          # two rows: the tape of the first in the middle of the picture, the tape of the second over the place where a phone puts its own words
-            self.floor, self.band = int(1470 * u), int(1560 * u); self.mid1, self.strip = int(770 * u), int(142 * u); self.ry = (356 * u, 1172 * u); self.fr = (356 * u, 1180 * u); below = self.band - self.ry[1] + 12 * u
-            sizes = {'duo': (276 * u, below), 'four': (190 * u, self.band - self.fr[1] + 12 * u)}
+        else:          # two rows: the tape of the first in the middle of the picture, the tape of the second so high that its plates are over the words of a phone (SAFE)
+            self.band = int(1410 * u); self.floor = self.band - int(90 * u); self.mid1, self.strip = int(740 * u), int(130 * u); self.ry = (396 * u, 1086 * u); self.fr = (372 * u, 1134 * u)
+            sizes = {'duo': (250 * u, max(self.mid1 - self.ry[0], self.band - self.ry[1]) + 12 * u), 'four': (195 * u, max(self.mid1 - self.fr[0], self.band - self.fr[1]) + 12 * u)}
         self.pl = [[Player(p, folder, sizes, u, racket) for p in s] for s in sides]; self.order = [s[::-1] if flipped(*s, 'duo') else s for s in self.pl]
-        room = W / 2 - 40 * u if not tall else W * 0.6; self.big = {p.name: fit_slab(p.name.upper(), 150 * u if not tall else 140 * u, room, *((LIME, INK), (WHITE, INK))[p.side]) for s in self.pl for p in s}
-        room = W / 4 - 26 * u if not tall else W / 2 - 210 * u; z = 95 * u; self.small = {p.name: fit_slab(p.name.upper(), z, room, *((LIME, INK), (WHITE, INK))[p.side]) for s in self.pl for p in s}
+        for p in (p for s in self.pl for p in s):          # the plates belong to the player, not to the name: two players can have one first name
+            c = ((LIME, INK), (WHITE, INK))[p.side]; p.big = fit_slab(p.name.upper(), 150 * u if not tall else 126 * u, W / 2 - 40 * u if not tall else W * 0.6, *c); p.small = fit_slab(p.name.upper(), 95 * u, W / 4 - 26 * u if not tall else W / 2 - 210 * u, *c)
         if not tall: self.xduo = [row(s, 'duo', 0, W, W, 30 * u, u) for s in self.order]; self.xfour = [row(self.order[0], 'four', 0, W / 2 - 20 * u, W, -1, u), row(self.order[1], 'four', W / 2 + 20 * u, W, W, -1, u)]
         else:
             place = lambda p, left: float(np.clip(W * (0.40 if left else 0.60), min(p.ext['duo']['arms'][0] * 0.9, W * 0.5), W - min(p.ext['duo']['arms'][1] * 0.9, W * 0.5))) if not any(p.open) else (p.ext['duo']['arms'][0] - 13 * u if p.open[0] else W - p.ext['duo']['arms'][1] + 13 * u)
             self.xduo = [tuple(place(p, i == 0) for i, p in enumerate(s)) for s in self.pl]; self.xfour = [row(s, 'four', 0, W, W, 10 * u, u) for s in self.order]
-        chin = (self.fy['four'] if not tall else self.fr[0]) + max(p.ext['four']['face'][1] for p in (self.pl[0] + self.pl[1] if not tall else self.pl[0])); size = 450 * u if not tall else 400 * u; low = (self.band if not tall else self.mid1) - 6 * u
+        chin = max((self.fy['four'] if not tall else self.under(p, 'four', self.fr[0])) + p.ext['four']['face'][1] for p in (self.pl[0] + self.pl[1] if not tall else self.pl[0])); size = 450 * u if not tall else 400 * u; low = (self.band if not tall else self.mid1) - 6 * u
         while True:                                     # GAME ON goes under the lowest chin and over the tape
             self.go = flat_text('GAME ON', min(size, fit_size('GAME ON', size, W * 0.90, IT, -0.005)), LIME, IT, -0.005, outline=INK, ow=0.04, shadow=INK, sh=(0.03, 0.03)); i = self.go.ink(); h = i[3] - i[1]
             if chin + 17 * u + h <= low or size < 200 * u: break
             size -= 10 * u
         self.go_y = (chin + 17 * u + h / 2 if not tall else low - 8 * u - h / 2) + self.go.h / 2 - (i[1] + i[3]) / 2; self.chin, self.lap = chin, h
+
+    def under(self, p, tag, y):
+        """The place of a face in the upper row of the tall card: y, or lower when this face is so large that its forehead would go over SAFE (it also grows a little and shakes)."""
+        return max(y, SAFE[0] * self.u + 1.035 * p.ext[tag]['face'][1] + 19 * self.u) if p.has else y
 
     def shake(self, b):
         x = y = 0.0
@@ -146,16 +152,23 @@ class Card(FO.Card):
             names = []
             for i in (0, 1):
                 p = self.pl[side][i]; j = self.order[side].index(p); x = self.xduo[side][j]; go = -(x + 1.06 * p.ext['duo']['all'][1] + 40 * u) * out; q = self.arrive(cv, p, b, at[i], x + sx, self.fy['duo'] + sy, -1 if j == 0 else 1, go)
-                if q is not None: n = self.big[p.name]; names.append((n, float(np.clip(x, n.w / 2 + 30 * u, W - n.w / 2 - 30 * u)) + go + sx, (self.band + H) / 2 + 4 * u + (1 - q) * 210 * u + sy))
+                if q is not None: n = p.big; names.append((n, float(np.clip(x, n.w / 2 + 30 * u, W - n.w / 2 - 30 * u)) + go + sx, (self.band + H) / 2 + 4 * u + (1 - q) * 210 * u + sy))
             self.tape(cv, t)
             for n in names: draw(cv, *n)
             return cv
         for i in (0, 1):                                # the upper row first; its tape goes over it, and the lower row stands in front of nothing
-            p = self.pl[side][i]; x = self.xduo[side][i]; go = -(x + 1.06 * p.ext['duo']['all'][1] + 40 * u) * out; roomy = cv[:self.mid1 + 2] if i == 0 else cv; q = self.arrive(roomy, p, b, at[i], x + sx, self.ry[i] + sy, -1 if i == 0 else 1, go); n = self.big[p.name]
+            p = self.pl[side][i]; x = self.xduo[side][i]; go = -(x + 1.06 * p.ext['duo']['all'][1] + 40 * u) * out; roomy = cv[:self.mid1 + 2] if i == 0 else cv; q = self.arrive(roomy, p, b, at[i], x + sx, (self.under(p, 'duo', self.ry[0]) if i == 0 else self.ry[1]) + sy, -1 if i == 0 else 1, go); n = p.big
             if i == 0: self.strip_of(cv, t, self.mid1, self.strip); y = self.mid1 + self.strip / 2 + 3 * u
-            else: self.tape(cv, t); y = self.band + 98 * u
-            if q is not None: c = cv[self.mid1 - int(12 * u):self.mid1 + self.strip + int(30 * u)] if i == 0 else cv; draw(c, n, float(np.clip(x, n.w / 2 + 30 * u, W - n.w / 2 - 30 * u)) + go + sx, y + (1 - q) * 200 * u + sy - (self.mid1 - int(12 * u) if i == 0 else 0))
+            else: self.tape(cv, t); y = self.band + 76 * u
+            if q is None: continue
+            X = float(np.clip(x, n.w / 2 + 30 * u, W - n.w / 2 - 30 * u)) + go + sx
+            if i == 0: o = self.mid1 - int(12 * u); draw(cv[o:self.mid1 + self.strip + int(30 * u)], n, X, y + (1 - q) * 200 * u + sy - o)
+            else: draw(cv, n, X + self.beside(q, n, 1), y + sy)
         return cv
+
+    def beside(self, q, n, d):
+        """How far a plate of the lower row is from its place: it comes from the side d, because under its place a phone has its own words."""
+        return d * (1 - q) * (self.W * 0.5 + n.w if q < 1 else 200 * self.u)
 
     def four(self, t, b):
         """All four: wide with the net between the pairs, tall in two rows with the net across the middle."""
@@ -165,10 +178,10 @@ class Card(FO.Card):
             if self.tall:
                 if side == 0: c = cv[:self.mid1 + 2]
             for i in ((1, 0) if side == 0 else (0, 1)):          # the inner one first: an arm goes behind the partner
-                p = pls[i]; d = (-1 if side == 0 else 1) if not self.tall else (-1 if i == 0 else 1); x = xs[i] + d * (1 - k) * 750 * u + (0 if any(p.open) else d * 7 * u * clamp((b - T['both']) / 4)); y = self.fy['four'] if not self.tall else self.fr[side]; p.draw(c, 'four', x + sx, y + sy, 1.0 + (0 if any(p.open) else 0.008) * (b - T['both']), blur=blur, sh=(13, 11))
-                q = e_back(clamp((b - T['both'] - 0.25 - 0.12 * (2 * side + i)) * B / 0.24)); n = self.small[p.name]
+                p = pls[i]; d = (-1 if side == 0 else 1) if not self.tall else (-1 if i == 0 else 1); x = xs[i] + d * (1 - k) * 750 * u + (0 if any(p.open) else d * 7 * u * clamp((b - T['both']) / 4)); y = self.fy['four'] if not self.tall else self.under(p, 'four', self.fr[0]) if side == 0 else self.fr[1]; p.draw(c, 'four', x + sx, y + sy, 1.0 + (0 if any(p.open) else 0.008) * (b - T['both']), blur=blur, sh=(13, 11))
+                q = e_back(clamp((b - T['both'] - 0.25 - 0.12 * (2 * side + i)) * B / 0.24)); n = p.small
                 lo, hi = (0, W) if not self.tall or side else (0, W / 2 - 170 * u) if i == 0 else (W / 2 + 185 * u, W)          # beside VS, not under it
-                if q > 0: names.append((side, n, float(np.clip(xs[i], lo + n.w / 2 + 20 * u, hi - n.w / 2 - 20 * u)) + sx, q))
+                if q > 0: names.append((side, n, float(np.clip(xs[i], lo + n.w / 2 + 20 * u, hi - n.w / 2 - 20 * u)) + sx + (self.beside(q, n, -1 if i == 0 else 1) if self.tall and side else 0), q))
         X, beat = W * 0.5, 1 + 0.03 * math.exp(-((b % 1) * B) * 9); vs = 0.62 * (1 + 0.8 * (1 - e_out(clamp((b - T['both']) * B / 0.22)))) * beat
         if not self.tall:
             self.side(cv, r, X, 95 * u); self.tape(cv, t); self.net(cv, X, t, 95 * u, 48 * u)
@@ -178,8 +191,8 @@ class Card(FO.Card):
             y0 = self.mid1 + self.strip; cv[y0:] = r[y0:]; self.tape(cv, t); self.strip_of(cv, t, self.mid1, self.strip); q = int(15 * u); cv[y0 - q:y0 + q] = WHITE; cv[y0 + q - int(5 * u):y0 + q] *= 0.86
             for side, n, x, q in names:
                 if side == 0: o = self.mid1 - int(12 * u); draw(cv[o:y0 - int(10 * u)], n, x, self.strip / 2 + 8 * u + (1 - q) * 190 * u + sy)
-                else: draw(cv, n, x, self.band + 90 * u + (1 - q) * 200 * u + sy)
-            at = (X + 8 * u + sx, y0 + sy); s = self.brand; draw(cv, s, W / 2, self.band + 235 * u, 1)
+                else: draw(cv, n, x, self.band + 78 * u + sy)
+            at = (X + 8 * u + sx, y0 + sy); s = self.brand; draw(cv, s, W / 2, self.band + 270 * u, 1)
         if b < T['go'] - 0.05: draw(cv, self.vs, *at, vs)
         return cv
 
@@ -210,10 +223,13 @@ class Card(FO.Card):
 
 # ---------------------------------------------------------------- the words and the sound
 def words_for(m, start):
-    """fight_open.py's words, with the whole date in the place of the hour."""
+    """fight_open.py's words, with the whole date in the place of the hour. The day of the match ("played", of the request) goes before the day of the film: a phone can lose the date of its film, or give the day of a copy."""
     from datetime import datetime
-    w = FO.words_of(m, start)
-    if w['hour']: d = datetime.fromisoformat(str(start).strip()[:10]); w['hour'] = f"{d.day} {'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split()[d.month - 1]} {d.year}"
+    played, start = str(m.get('played') or '').strip(), str(start or '').strip()
+    if FO.when(played) and not (FO.when(start) and start[:10] == played[:10]): start = played          # the same day: the clock of the film
+    w = FO.words_of(m, start); clock = bool(re.match(r'\d{4}-\d\d-\d\d[T ]\d', start))
+    if w['hour'] and not clock: w['say'][0] = (w['say'][0][0], f"{w['day'][0].capitalize()} padel!"); w['day'] = [w['day'][0], 'PADEL']          # a day without a clock is no night and no morning
+    if w['hour']: d = datetime.fromisoformat(start[:10]); w['hour'] = f"{d.day} {'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split()[d.month - 1]} {d.year}"
     return w
 
 

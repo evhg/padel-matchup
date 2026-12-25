@@ -742,6 +742,7 @@ with tempfile.TemporaryDirectory() as td:
     ok([x for x in names if os.path.getmtime(f'{td}/{x}') != 1] == [] and sorted(os.listdir(td)) == names, 'the same files are not written again: the tracks of an earlier start stay good')
     json.dump({'clips': []}, open(f'{td}/clips.json', 'w')); ok(not fastreel.who_cache_valid(td, r) and 'ident-m1.json' in names, 'a normal run in this folder asks who.py')
     I = json.load(open(f'{td}/ident-m1.json')); import pickle; K = pickle.load(open(f'{td}/ident-m1-model.pkl', 'rb')); ok(I['sure'] == [True] and I['near_pair'] == [0] and I['sightings'] == [] and I['far_clips'] == [] and K['models'] == {} and I['pairs'] == [list(p) for p in K['pairs']], f'track.py: no model, so no name: {I}')
+    ok('played' not in json.load(open(f'{td}/match-1.json')) and json.load(open(f'{td}/match-1.json'))['venue'] == '', 'no date and no venue in the request: none in the match'); os.makedirs(f'{td}/2'); fastreel.nobody_known(dict(r, venue='Court House', date='2030-01-05T19:00'), f'{td}/2'); q = json.load(open(f'{td}/2/match-1.json')); ok((q['venue'], q['played'], q['date']) == ('Court House', '2030-01-05T19:00', ''), f'the place and the time of the match go to the opening: {q}')
     r['matches'][0]['title_a'] = 'New'; fastreel.nobody_known(r, td); ok(os.path.getmtime(f'{td}/match-1.json') != 1 and os.path.getmtime(f'{td}/ident-m1.json') == 1, 'a new title: only the match file is new')
     # the match file of nobody known: no name, no team, the roster whole; the step imports no who.py, so it runs where numpy and cv2 are not (the test of CI is such a place)
     D = json.load(open(f'{td}/match-1.json')); ok(set(D['names'].values()) == {''} and len(D['names']) == 4 and D['team'] == {} and sorted(D['roster']['names'].values()) == sorted(p['name'] for p in r['matches'][0]['players']) and len(D['roster']['team']) == 4, f'nobody is named and the roster is whole: {D}')
@@ -900,7 +901,7 @@ ok((_far[True][1]['how'], _far[False][1]['how'], _far['nonsense'][1]['how']) == 
 # the opening: each way that fails gives the next one, and the job goes on. The rule for a real name is the one of fight_open.py, taken from its file: this test has no numpy
 def _words():
     import ast, re; f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'fight_open.py'); m = types.ModuleType('fight_open'); m.re = re; want = {'COLOURS', 'AND', 'stand_in', 'pairs_of'}
-    rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); return m
+    rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); m.can_draw = lambda s: ''.join(c for c in s if ord(c) < 0x2000).strip(); return m
 
 
 _REAL, _STAND = ('Nora', 'Emil', 'Tom', 'Ada'), ('Player 1', 'Player 2', 'Player 3', 'Player 4')
@@ -913,6 +914,12 @@ def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, ti
         _J({'names': {str(i): names[i] for i in range(4)} if full else {}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, **({'title_a': title, 'title_b': title} if title else {})}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x', **({'cut': {'file': 'c.png'}} if i < cut else {})}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({} if on else {'look': False}, f'{M}/request.json')
         if grid: _J({'beat': 0.5, 'file': 'a.mp3'}, f'{M}/look-music.json')
         v = f"{M}/versus-m1-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
+        if 'copy' in broken:          # the disk is full: a copy leaves the half of a file
+            was = fastreel.sh
+            def half(cmd, **k):
+                if cmd[0] == 'cp': open(cmd[2], 'w').write('half'); raise RuntimeError('no space left')
+                return was(cmd, **k)
+            fastreel.sh = half
         r = fastreel.opening((W, 1, tall, 1.5, 'glass')); return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
     return look_job(f, sh, fight_open=words or _words())
 
@@ -926,6 +933,8 @@ for _names, _title in ((_STAND, None), (_STAND, 'The girls'), (('Nora', 'Emil', 
     r = _open(full=True, names=_names, title=_title); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'], f'a word in the place of a name: no portraits: {_names} {_title} {r}')
 ok(_open(full=True, title='The girls')[0] == 'players' and _open(full=True, title='Team A')[0] == 'players', 'real names, with a title or a word in its place: the portraits')
 ok([_open(full=True, cut=k)[0] for k in (4, 3, 1, 0)] == ['players'] * 3 + ['card'], 'a player without a portrait gets a racket on the same card; with no portrait at all it is the card with the names')
+ok(_open(full=True, names=('Nora \U0001F3BE', 'Emil', 'Tom', 'Ada'))[0] == 'players' and _open(full=True, names=('\U0001F3BE', 'Emil', 'Tom', 'Ada'))[0] == 'card', 'an emoji beside a name takes nothing away; a name of an emoji alone is none')
+r = _open(('copy',), True); ok(r[:3] == ('none', None, None), f'planted: every copy breaks off: no opening, and no half of one in its place: {r}')
 ok(_open(full=True, words=types.ModuleType('fight_open'))[0] == 'card', 'the names cannot be judged: the card, and the job goes on')
 _c = _open(full=True)[3]; ok(len(_c) == 1 and _c[0][0] == 'fight_card.py' and _c[0][1][3].endswith('portraits.json') and _c[0][2]['BEAT'] == '0.5' and _c[0][2]['VOICES'] and 'TALL' not in _c[0][2], f'the opening with the players is on the beat of the track, and versus.py is not in it: {_c}')
 ok(_open(full=True, tall=True)[3][0][2]['TALL'] == '1', 'the tall one is told so')
@@ -967,21 +976,22 @@ look_job(_new)
 
 
 # the search for the portraits in the whole film, and the three hits before the opening: neither stops the job
-def _film(whole=True, there=True, broken=False, on=True):
+def _film(whole=True, there=True, broken=False, on=True, names=_REAL):
     def sh(cmd, env, T):
         if broken and 'portrait_search.py' in cmd[2]: raise RuntimeError('no memory')
         return 2.0, 'wrote\nportrait 0: the clips\nwhole film: 9 pictures\nother'
     def f(M, W, said):
-        _J({'video': 'f.mov', 'whole': whole, **({} if on else {'look': False})}, f'{M}/request.json')
+        _J({'video': 'f.mov', 'whole': whole, **({} if on else {'look': False})}, f'{M}/request.json'); _J({'names': {str(i): x for i, x in enumerate(names)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}, f'{M}/match-1.json')
         fastreel.paths = lambda r, T=os.path.dirname(os.path.dirname(M)): {'video': f'{T}/f.mov'}
         if there: open(f'{os.path.dirname(os.path.dirname(M))}/f.mov', 'w').close()
         fastreel.opening = types.SimpleNamespace(map=lambda jobs: [(j[1], j[2], 1.0, [], 'none') for j in jobs]); r = fastreel.openings(W, '1'); return r, [c for c in said if c[0].startswith('portrait')]
-    return look_job(f, sh)
+    return look_job(f, sh, fight_open=_words())
 
 
 r, _c = _film(); ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] and _c[0][2]['PORTRAIT_FACES'].endswith('portraits-faces.json') and _c[1][1][6].endswith('f.mov') and os.path.basename(_c[1][1][7]) == os.path.basename(_c[0][2]['PORTRAIT_FACES']), f'the proven faces of the clips go to the search in the whole film: {_c}')
 ok(r['portraits'] == 4.0 and r['log'][1:] == ['portrait 0: the clips', 'whole film: 9 pictures'], f'and its lines are in the result: {r}')
 ok([len(_film(*a)[1][1][1]) for a in ((False, True), (True, False))] == [6, 6], 'a film that is not whole, or is not there: the portraits of the clips are cut out, and nothing is searched')
+for _names in (('Nora', '', '', ''), ('Nora', 'Emil', 'Tom', ''), ('', '', '', ''), _STAND, ('Nora', 'Emil', 'Tom', '\U0001F3BE')): r, _c = _film(names=_names); ok([c[0] for c in _c] == ['portrait.py'] and 'not needed' in r['log'][-1], f'without four sure names no opening can show a face: nothing is searched: {_names} {r["log"]}')
 r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
 
 

@@ -12,7 +12,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
                 "players": [{"id": "<player id>", "name": "Ana", "team": 1, "sex": "m"}, ... four]}, ...],
                 (team: 1 and 2, 0 and 1, or "a" and "b"; `teams_from_zero` makes them 0 and 1, the engine's count)
    "music": "bounce"?,                                 the track when the player wrote no choices.json
-   "place": "<camera place>"?, "court": {court.json}?, "venue": ""?, "grade": "glass"?,     the court lines: court_of
+   "place": "<camera place>"?, "court": {court.json}?, "grade": "glass"?,     the court lines: court_of
+   "venue": "<its name>"?, "date": "2026-12-19T17:00"?,  the words of the opening: where, and when at the venue (no venue: the date alone)
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
    "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
    "plan": "points"?}                                  a whole film: the rallies come from the point finder (see "Plan")
@@ -711,13 +712,18 @@ def opening_is_new(M, m, on):
     return True
 
 
-def with_players(mt, F):
-    """Has every player a real name, by the rule of the card (fight_open.py), and has one or more of them a portrait that is cut out (portrait_search.py)? "Player 1" under a
-    face is not a name. An answer that cannot be given is no."""
+def four_names(mt):
+    """Has every player of this match a real name that can stand on a plate, by the rule of the card (fight_open.py)? "Player 1" under a face is not a name, and a name that who.py
+    was not sure of is empty. An answer that cannot be given is no."""
     try:
         import sys; sys.path.insert(0, '/root/hl'); import fight_open; names = mt.get('names') or {}
-        return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) for x in names.values()) and any((F.get(str(i)) or [{}])[0].get('cut') for i in range(4))
+        return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) or not fight_open.can_draw(x) for x in names.values())
     except Exception as e: print(f'opening: the names cannot be judged, so the card: {type(e).__name__}: {str(e)[:200]}', flush=True); return False
+
+
+def with_players(mt, F):
+    """Can the opening show the players: four names, and one or more portraits that are cut out (portrait_search.py)?"""
+    return any((F.get(str(i)) or [{}])[0].get('cut') for i in range(4)) and four_names(mt)
 
 
 def open_with_look(W, m, tall, env):
@@ -738,7 +744,10 @@ def open_with_look(W, m, tall, env):
             _, log = draw(); sh(['cp', '/tmp/v.mp4', out + '.mp4'])
             if os.path.exists('/tmp/v.json'): sh(['cp', '/tmp/v.json', out + '.json'])
             return round(time.time() - t0, 1), log, how
-        except Exception as e: print(f'opening: {how} failed, the job goes on with the next one:', f'{type(e).__name__}: {str(e)[-600:]}', flush=True)
+        except Exception as e:
+            print(f'opening: {how} failed, the job goes on with the next one:', f'{type(e).__name__}: {str(e)[-600:]}', flush=True)
+            for x in (out + '.mp4', out + '.json'):          # a copy that broke off is no opening
+                if os.path.exists(x): os.remove(x)
     return round(time.time() - t0, 1), '', 'none'
 
 
@@ -756,8 +765,10 @@ def openings_as_pairs(M, done):
 
 def portraits_of_film(W, env):
     """The best picture of each player in the whole film, cut out (portrait_search.py), for the players that portrait.py proved in the clips. A film that the job does not have whole
-    gives the cuts of the clips alone. It never stops the job: without it the opening is the card. -> (seconds, the lines of its log)"""
-    M = f'{W}/match'; req = request_of(M); film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
+    gives the cuts of the clips alone. Without four sure names in the first match no opening can show a face, so nothing is searched. It never stops the job: without it the opening is the card. -> (seconds, the lines of its log)"""
+    M = f'{W}/match'; req = request_of(M)
+    if not four_names(json.load(open(f'{M}/match-1.json'))): return 0, ['portrait search: not needed, not every player of the first match has a sure name']
+    film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
     try: t, log = sh(['python', '-u', '/root/hl/portrait_search.py', M, f'{M}/match-1.json', f'{M}/portraits.json', *([film, f'{M}/portraits-faces.json'] if film else [])], env=dict(env, SEARCH_THREADS=os.environ.get('POINT_READ_THREADS') or '8'))
     except Exception as e: print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped']
     return t, [l for l in log.splitlines() if l.startswith(('portrait', 'whole film', 'the film read'))]
@@ -1332,7 +1343,7 @@ def nobody_known(req, M):
         # the players of this match only, from 0 (versus.py and reel_points.py read 0 to 3): nobody is known, so no number has to be the same in two matches
         own = sorted((ids.index(str(p.get('id') or p['name'])), int(p['team'])) for p in m['players'])
         pair = [' & '.join(names[k] for k in (ids.index(str(p.get('id') or p['name'])) for p in m['players'] if int(p['team']) == side)) for side in (0, 1)]
-        mt = {'venue': req.get('venue') or '', 'date': '', 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
+        mt = {'venue': req.get('venue') or '', 'date': '', **({'played': req['date']} if req.get('date') else {}), 'score': m.get('score') or '', 'names': {str(i): names[k] for i, (k, _) in enumerate(own)}, 'team': {str(i): t for i, (_, t) in enumerate(own)},
               'pair_a': pair[0], 'pair_b': pair[1], 'title_a': m.get('title_a') or pair[0], 'title_b': m.get('title_b') or pair[1]}
         # as who.match_file(mt, [], []): no name and no team for anybody, and the roster as the match has it. Written here, because who.py needs numpy and cv2 and this step needs neither
         write_new(dict(mt, names={j: '' for j in mt['names']}, team={}, roster={'names': mt['names'], 'team': mt['team']}), f'{M}/match-{n}.json')

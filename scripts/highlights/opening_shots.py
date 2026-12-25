@@ -2,7 +2,7 @@
 
     python opening_shots.py <work folder> <opening.mp4> [<opening.mp4> ...]          (the wide and the tall opening of the first match; each has its list <opening>.json)
 
-It runs when the clips are followed (match/tracks, match/points.json): the openings are drawn before that. A hit counts only when three things agree, all of them of what the job has:
+It runs when the clips are followed (match/tracks, match/points.json): the openings are drawn before that. Only the clips of the first match count: the opening names its players. A hit counts only when three things agree, all of them of what the job has:
 - the body: the wrist of a near player goes over the shoulders (an overhead), the partner's does not, and no side of the film cuts the player;
 - the sound: hits.py hears a sharp sound of J_SURE dB or more in that swing;
 - the point: the hit is inside the point that the reel shows.
@@ -51,10 +51,10 @@ def swings(tr, near):
     return out
 
 
-def sure(swing, sounds, point, beat, clip):
-    """The hit of a swing, or None: {"t": the contact, "jump", ...}. sounds: [(s, dB)]; point: of points.json; clip: (a, b), the film that is there. Pure."""
+def sure(swing, sounds, point, beat, clip, wide=1920):
+    """The hit of a swing, or None: {"t": the contact, "jump", ...}. sounds: [(s, dB)]; point: of points.json; clip: (a, b), the film that is there; wide: the columns of the picture that the boxes are measured in. Pure."""
     b = swing['box']; h = b[3] - b[1]; got = [(d, t) for t, d in sounds if d >= J_SURE and -LATE <= swing['t'] - t <= EARLY]
-    if not got or h < TALL_PX or b[0] < 4 or b[2] > 1916: return None
+    if not got or h < TALL_PX or b[0] < 4 or b[2] > wide - 4: return None
     d, t = max(got); t -= AIR; end = point.get('dead_t') or point.get('last_t')
     if point.get('serve_t') is None or end is None or not point['serve_t'] - 0.3 <= t <= end + 0.3 or t - beat - 0.05 < clip[0] or t + beat + 0.05 > clip[1]: return None
     return {**swing, 't': t, 'jump': d, 'score': swing['over'] * min(1, swing['peak'] / 9) * min(1, h / 450) * min(1.2, d / 14)}
@@ -77,16 +77,21 @@ def sound_of(f, a=None, n=None):
     return x if n is None else np.pad(x[:n], ((0, max(0, n - len(x))), (0, 0)))
 
 
+def size_of(f):
+    """(width, height) of the pictures of a file."""
+    s = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', f], capture_output=True, text=True, check=True).stdout)['streams'][0]; return s['width'], s['height']
+
+
 def find(W, beat):
-    """-> (the three hits, how many sure hits there are)."""
+    """-> (the three hits, how many sure hits there are), of the clips of the first match."""
     import hits as HT
-    M = f'{W}/match'; C = json.load(open(f'{M}/clips.json'))['clips']; P = {p['id']: p for p in json.load(open(f'{M}/points.json'))['points']}; x = sound_of(f'{W}/proxy.mp4'); on = [(o[0], o[1]) for o in HT.onsets(*HT.onset_series(x))]; got = []
+    M = f'{W}/match'; C = json.load(open(f'{M}/clips.json'))['clips']; P = {p['id']: p for p in json.load(open(f'{M}/points.json'))['points']}; x = sound_of(f'{W}/proxy.mp4'); wide = size_of(f'{W}/proxy.mp4')[0]; on = [(o[0], o[1]) for o in HT.onsets(*HT.onset_series(x))]; got = []
     for n, c in enumerate(C):
         f = f'{M}/tracks/c{n}.json'; p = P.get(f'c{n}')
-        if p is None or not os.path.exists(f) or not c.get('near'): continue
+        if p is None or not os.path.exists(f) or not c.get('near') or c.get('match', 1) != 1: continue
         tr = json.load(open(f))
         for s in swings(tr, {int(v) for v in c['near']}):
-            h = sure(s, on, p, beat, (c['a'], c['b']))
+            h = sure(s, on, p, beat, (c['a'], c['b']), wide)
             if h: got.append({**h, 'id': f'c{n}', 'who': (c.get('match'), h['k'])})
     return choose(got), len(got)
 
@@ -111,8 +116,8 @@ def path_of(tr, k, t0, n, scale):
 def shot(W, hit, span, tall):
     """The pictures of one shot as they stand in the opening (RGB), at the real speed of the film."""
     a, c, e = span; n = e - a; t0 = hit['t'] - (c - a) / FPS; clean = f'{W}/clean4k.mp4'
-    s = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', clean], capture_output=True, text=True, check=True).stdout)['streams'][0]; FW, FH = s['width'], s['height']
-    OW, OH = (1080, 1920) if tall else (1920, 1080); tr = json.load(open(f"{W}/match/tracks/{hit['id']}.json")); box = path_of(tr, hit['k'], t0, n, FW / 1920); at = np.array(hit['box']) * FW / 1920; size = view(at, FW, FH, tall)[3]; V = []
+    FW, FH = size_of(clean); wide = size_of(f'{W}/proxy.mp4')[0]          # the tracks are measured in the small film
+    OW, OH = (1080, 1920) if tall else (1920, 1080); tr = json.load(open(f"{W}/match/tracks/{hit['id']}.json")); box = path_of(tr, hit['k'], t0, n, FW / wide); at = np.array(hit['box']) * FW / wide; size = view(at, FW, FH, tall)[3]; V = []
     for i in range(n):          # the size of the window is the one of the contact, so the picture does not breathe; it closes in from 1.22 times as wide until the hit
         z = 1 + 0.22 * (1 - min(1, i / max(1, c - a))) ** 2; b = box[i]; w = view((b[0], b[3] - size / HIGH[tall], b[2], b[3]), FW, FH, tall); z = min(z, FW / w[2], FH / w[3]); w2, h2 = w[2] * z, w[3] * z; V.append((float(np.clip(w[0] - (w2 - w[2]) / 2, 0, FW - w2)), float(np.clip(w[1] - (h2 - w[3]) / 2, 0, FH - h2)), w2, h2))
     V = np.array(V); X0, Y0 = int(V[:, 0].min()) // 2 * 2, int(V[:, 1].min()) // 2 * 2; X1, Y1 = min(FW, int(np.ceil((V[:, 0] + V[:, 2]).max() / 2)) * 2), min(FH, int(np.ceil((V[:, 1] + V[:, 3]).max() / 2)) * 2); k = min(1.0, OW / V[:, 2].min()); w, h = int((X1 - X0) * k) // 2 * 2, int((Y1 - Y0) * k) // 2 * 2
@@ -146,12 +151,19 @@ def sound(W, shots_, spans, n):
 # ---------------------------------------------------------------- before the opening
 def add(W, opening, shots_, total):
     """The shots before one opening, in its file and its list."""
-    import fight_open as FO
     side = os.path.splitext(opening)[0] + '.json'; D = json.load(open(side)); beat = D['beat']
     if D.get('shots'): return 'the shots are in it'
     if not shots_: D.update(shots=[], card_at=0.0, no_shots=f'{total} sure hits of 3: the opening starts with its title'); _write(D, side); return D['no_shots']
-    spans, n = frames_at(beat); r = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', opening], capture_output=True, text=True, check=True).stdout)['streams'][0]; tall = r['height'] > r['width']; W2, H2 = r['width'], r['height']
-    base = os.path.splitext(opening)[0] + '-shots'; now = [None, None]
+    base = os.path.splitext(opening)[0] + '-shots'
+    try: return _join(W, opening, side, D, shots_, beat, base)
+    finally:          # also when a step fails: the opening is whole then, and nothing of the join is left beside it
+        for e in ('.mp4', '.wav', '.txt', '-0.mp4', '-1.mp4', '-all.mp4'):
+            if os.path.exists(base + e): os.remove(base + e)
+
+
+def _join(W, opening, side, D, shots_, beat, base):
+    import fight_open as FO
+    spans, n = frames_at(beat); W2, H2 = size_of(opening); tall = H2 > W2
 
     def frame(t):
         i = int(round(t * FPS)); j = next(j for j, s in enumerate(spans) if i < s[2])
@@ -171,7 +183,6 @@ def add(W, opening, shots_, total):
     D.pop('no_shots', None)
     for q in D['lines']: q['from'], q['to'] = round(q['from'] + at, 3), round(q['to'] + at, 3)
     os.replace(base + '-all.mp4', opening); _write(D, side)
-    for e in ('.mp4', '.wav', '.txt', '-0.mp4', '-1.mp4'): os.remove(base + e)
     return f"three shots: {', '.join(h['id'] for h in shots_)}"
 
 

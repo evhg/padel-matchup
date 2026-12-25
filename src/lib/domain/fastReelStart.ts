@@ -1,6 +1,7 @@
 import { and, asc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { Db } from "@/db";
 import { events, players, scores, slots } from "@/db/schema";
+import { utcToZonedParts } from "@/lib/dates";
 import { firstName } from "@/lib/domain/result";
 import { pairName } from "@/lib/domain/reelChoices";
 import { signReelReport } from "@/lib/domain/matchReel";
@@ -18,7 +19,8 @@ import { signReelReport } from "@/lib/domain/matchReel";
  * its near pair. The uploaded match is first: the team names the player chose are for it.
  */
 export type FastReelMatch = { code: string; title_a: string; title_b: string; score: string; players: { id: string; name: string; team: 1 | 2 }[] };
-export type FastReelStart = { matches: FastReelMatch[]; place: string | null; report: string; whole?: true };
+/** `place` is the key of the camera's place; `venue` (the name people read) and `date` (the start on the venue's own clock, no offset) are the words of the opening. */
+export type FastReelStart = { matches: FastReelMatch[]; place: string | null; venue?: string; date: string; report: string; whole?: true };
 
 /** The minutes the bar first shows: the job's own first estimate (`Report` in fastreel.py: 25 for clips, 30 for a film). */
 export const startMinutes = (start: Pick<FastReelStart, "whole">): number => (start.whole ? 30 : 25);
@@ -59,7 +61,7 @@ export function fastReelMatch(code: string, seats: readonly Seat[], sets: readon
  * the whole film, not the phone's clips.
  */
 export async function fastReelStart(db: Db, code: string, keys: { priv: string; pub: string }, now: Date, opts: { whole?: boolean } = {}): Promise<FastReelStart | null> {
-  const [ev] = await db.select({ id: events.id, code: events.code, startsAt: events.startsAt, venueSlug: events.venueSlug }).from(events).where(eq(events.code, code)).limit(1);
+  const [ev] = await db.select({ id: events.id, code: events.code, startsAt: events.startsAt, tz: events.tz, venueSlug: events.venueSlug, venueName: events.venueName }).from(events).where(eq(events.code, code)).limit(1);
   if (!ev) return null;
   const own = await seatsOf(db, [ev.id]);
   const ids = own.flatMap((s) => (s.playerId ? [s.playerId] : []));
@@ -107,5 +109,7 @@ export async function fastReelStart(db: Db, code: string, keys: { priv: string; 
     return made ? [made] : [];
   });
   if (matches.length === 0 || matches[0].code !== ev.code) return null;
-  return { matches, place: ev.venueSlug, report: await signReelReport(matches.map((m) => m.code), keys, now), ...(opts.whole ? { whole: true as const } : {}) };
+  const at = utcToZonedParts(ev.startsAt, ev.tz);
+  const venue = ev.venueName?.trim();
+  return { matches, place: ev.venueSlug, ...(venue ? { venue } : {}), date: `${at.date}T${at.time}`, report: await signReelReport(matches.map((m) => m.code), keys, now), ...(opts.whole ? { whole: true as const } : {}) };
 }

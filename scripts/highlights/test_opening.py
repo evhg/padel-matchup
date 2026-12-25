@@ -31,9 +31,30 @@ refs = {str(k): [face(k, i=i).tolist() for i in range(3)] for k in range(4)}
 check([PS.whose(face(k), refs) for k in range(4)] == ['0', '1', '2', '3'], 'each face goes to its player'); check(PS.whose(E[50], refs) is None, 'planted: a stranger has no name')
 check(PS.whose((E[0] + E[1]) / math.sqrt(2), refs) is None, 'planted: a face that is as near to two players has no name'); weak = 0.46 * E[0] + math.sqrt(1 - 0.46 ** 2) * E[60]
 check(PS.whose(weak, refs) is None and PS.whose(weak, refs, near=0.0) == '0', 'planted: a face that is a little like a player: a passer-by, no name'); check(PS.whose(face(0), {'1': refs['1']}) is None, 'a player without proven faces is not looked for'); check(PS.whose(face(0), {}) is None, 'no faces, no names')
+three = {k: refs[k] for k in '012'}; of3 = lambda a, b: (lambda v: v / np.linalg.norm(v))(a * E[0] + b * E[1] + math.sqrt(max(0.0, 1 - a * a - b * b)) * E[60])
+check(PS.whose(of3(0.55, 0.05), refs) == '0' and PS.whose(of3(0.55, 0.05), three) is None, 'planted: a face at 0.51 of a player, with one player who has no proven faces: it can be that one, so no name'); check(PS.whose(of3(0.75, 0.05), three) == '0', 'a clear face has its name with three players too')
+check(PS.whose(of3(0.75, 0.62), refs) == '0' and PS.whose(of3(0.75, 0.62), three) is None, 'planted: with three players the next one must be further away')
 # ---- the bodies of the key pictures
 looks = {'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[1.0, [[100, 200, 200, 500], [600, 300, 640, 400]]], [2.0, None], [3.0, [[600, 300, 640, 400]]]]}
 B = PS.bodies(looks); check(list(B) == [1.0] and len(B[1.0]['big']) == 1 and len(B[1.0]['all']) == 2 and abs(B[1.0]['big'][0][3] - 500 / 720) < 1e-9, f'only a picture with a large body is read: {B}'); check(PS.bodies({}) == {}, 'nothing seen is no error')
+# ---- the film in parts: each picture once, the long stretches without a large body left out, no part longer than PART
+tt = [1.0, 2.0, 3.0, 100.0, 101.0, *np.arange(200.0, 1500.0, 1.0)]; pt_ = PS.parts(tt); check(sorted(x for _, _, q in pt_ for x in q) == sorted(tt) and max(b - a for a, b, _ in pt_) <= PS.PART + 1 and pt_[0][:2] == (0.6, 3.4) and len(pt_) == 5 and all(x[1] < y[0] for x, y in zip(pt_, pt_[1:])), f'the parts of the film: {[(a, b, len(q)) for a, b, q in pt_]}')
+import point_finder as PF
+def films(gap, times, slip=0.0, stop=None):
+    """What wanted() asks of the point finder's reader and what it gives. The film has a picture each second; slip: how far a time differs when a read starts later."""
+    asked_, old = [], PF.pictures
+    def fake(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
+        asked_.append((a, b))
+        for t in range(0, 1600):
+            if a is None or a <= t <= b: yield t + (slip if a else 0.0), np.full((2, 2, 3), t % 251, np.uint8)
+            if stop is not None and t == stop: raise RuntimeError('ffmpeg failed')
+    PF.pictures = fake
+    try: return asked_, [(t, int(im[0, 0, 0])) for t, im in PS.wanted('film', {'key_gap': gap}, times, 1, ())]
+    finally: PF.pictures = old
+one_, three_ = films(9.0, tt), films(1.0, tt, slip=0.004); check(one_[0] == [(None, None)] and len(three_[0]) == 5 and one_[1] == three_[1] == [(t, int(t) % 251) for t in tt], 'in parts or in one piece: the same pictures under the same times'); check(films(1.0, []) == ([], []), 'nobody is large: nothing is read')
+try: films(1.0, tt, stop=250); broke = False
+except RuntimeError: broke = True
+check(broke, 'planted: a read that fails is not a film without players')
 # ---- the best moments, apart from each other
 R = [{'s': s, 't': t} for s, t in ((0.9, 10.0), (0.8, 11.0), (0.7, 14.0), (0.6, 13.0), (0.5, 40.0))]; check([o['t'] for o in PS.best_moments(R)] == [10.0, 14.0, 40.0] and [o['t'] for o in PS.best_moments(R, n=1)] == [10.0], 'moments of one second are not two moments')
 # ---- the window of the film
@@ -42,10 +63,14 @@ for f in ([0.5, 0.4, 0.03, 0.07], [0.0, 0.0, 0.05, 0.1], [0.96, 0.9, 0.04, 0.1],
 # ---- room around the player
 mid = PS.room([900, 500, 100, 100], 0, 0, 3840, 2160); check(mid == 1.0, 'room to all sides'); check(PS.room([900, 1950, 100, 100], 0, 0, 3840, 2160) < 0.3, 'planted: only a head over the lower edge'); check(PS.room([900, 0, 100, 100], 0, 0, 3840, 2160) < 0.3, 'planted: the hair is cut off'); check(0.2 < PS.room([50, 500, 100, 100], 0, 0, 3840, 2160) < 0.6, 'near one side: weaker, still possible')
 # ---- the score is the one of portrait.py: every factor, against the player's own best
+check(PS.first_score({**{'w': 70.0, 'h': 95.0}, **{k: v for k, v in dict(sharp=1000.0, aniso=0.5, eyes_dark=0.3, mouth_dark=0.1, smile=0.95, light=135.0, burnt=0.0, half=0.1, skin=0.6).items()}}, {'yaw': 1.0}, 1.0) > 0.99, 'a narrow face of 95 pixels in height is as large as a wide one')
 check(PS.size_factor(95) == PS.size_factor(240) == 1.0 and 0.5 < PS.size_factor(70) < 0.6 and PS.size_factor(40) < 0.3, 'a calm face of 95 pixels is as good as a large one; a small one is not')
 L = {'w': 100.0, 'sharp': 1000.0, 'aniso': 0.5, 'eyes_dark': 0.3, 'mouth_dark': 0.1, 'smile': 0.95, 'light': 135.0, 'burnt': 0.0, 'half': 0.1, 'skin': 0.6}; G0 = {'yaw': 1.0, 'pitch': 1.0, 'roll': 1.0}
 Z = PS.scored([{'k': '0', 'L': {**L, **c}, 'G': dict(G0, **g), 'P': {'upright': u}, 'e': face(0), 'n': n_} for n_, c, g, u in (('closed eyes', {'eyes_dark': 0.0}, {}, 1.0), ('good', {}, {}, 1.0), ('looks away', {}, {'yaw': 0.2}, 1.0), ('in a stroke', {}, {}, 0.3), ('soft', {'sharp': 200.0}, {}, 1.0))], refs)
 check(Z[0]['n'] == 'good' and Z[0]['score'] > 0.9 and all(o['score'] < 0.62 for o in Z[1:]), f"the calm face to the camera wins: {[(o['n'], round(o['score'], 2)) for o in Z]}")
+Z = PS.scored([{'k': '0', 'L': {**L, 'eyes_dark': d_}, 'G': dict(G0), 'P': {'open': o_} if o_ else {}, 'e': face(0)} for d_, o_ in ((0.3, 1.0), (0.3, 1.0), (0.3, 1.0), (0.0, 0.8), (0.0, 0))], refs); by = {(o['L']['eyes_dark'], o['P'].get('open')): o for o in Z}
+check('eyes' not in by[0.0, 0.8]['why'] and abs(by[0.0, 0.8]['score'] / by[0.3, 1.0]['score'] - 0.8) < 1e-6 and abs(by[0.0, None]['score'] / by[0.3, 1.0]['score'] - 0.5) < 1e-6, 'light eyes that are open lose nothing twice; where nobody looked at the lids, their darkness counts')
+check(PS.first_score({**L, 'eyes_dark': 0.0}, G0, eyes=False) == PS.first_score(L, G0, eyes=False) > PS.first_score({**L, 'eyes_dark': 0.0}, G0), 'and so in the choice of one picture of a second')
 # ---- open eyes: the detector on numbers
 import eyes_open as EO
 at_, wt_, turned_, stages_ = EO.model(); check(len(at_) == 2553 and len(stages_) == 30 and turned_.sum() == 577 and at_.min() >= 0 and at_.max() < 441, 'the detector is there, whole')
@@ -63,16 +88,26 @@ q_, p0 = EO.levelled(turn, *p_)[0].astype(int), EO.levelled(drawn(True), (300, 3
 if hasattr(cv2, 'CascadeClassifier') and os.path.exists(os.path.join(getattr(cv2, 'data', None) and cv2.data.haarcascades or '/nowhere', 'haarcascade_eye_tree_eyeglasses.xml')):          # only a large build of OpenCV has it: the same windows pass there
     cc = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye_tree_eyeglasses.xml'); g, eyes = EO.levelled(drawn(True), (300, 300), (400, 300)); r_, _ = cc.detectMultiScale2(g, 1.05, 0, minSize=(24, 24), maxSize=(64, 64)); k_ = sum(abs(x + w / 2 - ex) < 12 and abs(y + h / 2 - ey) < 12 for x, y, w, h in r_ for ex, ey in eyes); check(0.8 * k_ <= EO.hits(g, eyes) <= 4 * k_, f'the hits of OpenCV: {k_}, here {EO.hits(g, eyes)}')
 # ---- a second of the film: who it is, asked twice, and the picture with the open eyes. The models and ffmpeg have stand-ins; each picture is one grey value
-asked_ = []
-def second(who, eyes, first='0'):
+asked_, opened_ = [], []
+def second(who, eyes, first='0', dark=0.3):
     """who: whose face is in each of 20 pictures; eyes: in which ones they are open. -> what burst() gives for player 0"""
     import types; seen_ = types.SimpleNamespace(run=lambda cmd, **k: asked_.append(' '.join(cmd)) or types.SimpleNamespace(stdout=b''.join(bytes([10 + i]) * (w_ * h_ * 3) for i in range(20)), stderr=b'')); o = {'k': first, 't': 10.0, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []}; w_, h_ = PS.window(o['face'], 3840, 2160)[2:]
     i_of = lambda im: int(im[0, 0, 0]) - 10; row = np.array([400, 200, 96, 108, 425, 240, 470, 240, 448, 262, 430, 285, 466, 285, 0.9], np.float32); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'subprocess'), (PS, 'face_print'), (PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (PS.PT, 'pose_score'), (EO, 'openness'))}
-    PS.subprocess = seen_; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im)); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: (float(i_of(im) in eyes), 0)
+    PS.subprocess = seen_; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
     try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (np.zeros((1, 17, 2)), np.ones((1, 17))), 1)
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]
-r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and r['P']['open'] == 1.0, f"the picture with the open eyes, though three are sharper: {r['t']}"); r = second('0' * 20, set()); check(r['P']['open'] == 0.3 and abs(r['t'] - 9.5) < 0.01, 'eyes that are closed all the time: the picture loses, it is not refused')
+r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and r['P']['open'] == 1.0, f"the picture with the open eyes, though three are sharper: {r['t']}"); check(second('0' * 20, set()) is None, 'planted: eyes that are closed all the time: no picture of this second'); r = second('0' * 20, set(), dark=0.9); check(r and r['P']['open'] == 0.3, 'a dark glass is no closed eye'); opened_.clear(); r = second('0' * 20, set(range(20))); check(abs(r['t'] - 9.5) < 0.01 and len(opened_) == 1, f'a picture that cannot win any more is not looked at: {opened_}')
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
+def clip_eyes(open_, dark):
+    keep = {(m, k): getattr(m, k) for m, k in ((PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (EO, 'openness'))}; cv2.imwrite(f'{T}/clip.png', np.zeros((50, 50, 3), np.uint8)); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: np.zeros(15); PS.PT.looks = lambda im, f: {'eyes_dark': dark}; EO.openness = lambda *a_: (open_, 0)
+    try: return PS.clip_shut(f'{T}/clip.png', [10, 10, 20, 20])
+    finally: [setattr(m, k, v) for (m, k), v in keep.items()]
+check(clip_eyes(0.0, 0.1) and not clip_eyes(0.6, 0.1) and not clip_eyes(0.0, 0.9) and not PS.clip_shut(f'{T}/no.png', [1, 1, 2, 2]), 'the picture of the clips has the same rule: closed eyes are no portrait')
+m_ = f'{T}/shut'; os.makedirs(m_); cv2.imwrite(f'{m_}/a.png', np.zeros((50, 50, 3), np.uint8)); json.dump({'0': [{'hi': {'file': 'a.png', 'face': [1, 1, 9, 9], 't': 1.0}, 'score': 0.5}]}, open(f'{m_}/p.json', 'w')); old_, argv_ = (PS.clip_shut, PS.cut_out), sys.argv; cut_ = []
+PS.clip_shut = lambda *a_: True; PS.cut_out = lambda M_, k_, rows_: cut_.extend(rows_); sys.argv = ['x', m_, f'{m_}/m.json', f'{m_}/p.json']
+try: PS.main()
+finally: (PS.clip_shut, PS.cut_out), sys.argv = old_, argv_
+check(cut_ == [] and 'cut' not in json.load(open(f'{m_}/p.json'))['0'][0], 'planted: a player whose only picture has closed eyes: no portrait, so the racket stands there')
 # ---- the cut
 g = PS.asked([100, 100, 50, 60]); r = 60; check(abs(g[2] - r * PS.WIDE[0]) < 1e-9 and abs((g[0] + g[2] / 2) - 125) < 1e-9 and abs((g[1] - 1.1 * g[2]) - (100 - 1.1 * r)) < 1e-9, 'the wider cut has the same top and the same middle')
 a = np.zeros((100, 40, 4), np.uint8); a[..., 3] = 200; q = a.copy(); fade = np.ones(100); fade[86:] = np.linspace(1, 0, 14) ** 0.7; q[..., 3] = (200 * fade[:, None]).astype(np.uint8); u = PS.unfade(q); check(90 < len(u) < 100 and int(u[..., 3].min()) >= 196 and int(u[..., 3].max()) <= 204, f'the fade of the old card is gone: {len(u)} {u[..., 3].min()} {u[..., 3].max()}')
@@ -92,8 +127,10 @@ with tempfile.TemporaryDirectory() as td:
     def fake_portrait(k, h_):
         o_ = g_['FACES']['0'][0]['hi']['face']; r_ = o_[2]; c_ = o_[0] + r_ / 2; X0, X1 = int(max(0, c_ - 2.1 * r_)), int(min(700, c_ + 2.1 * r_)); im_ = np.full((h_, X1 - X0, 4), 7, np.uint8); im_[..., 3] = 0; im_[60:, 60:-60, 3] = 255; return im_, None
     g_ = {'FACES': {}, 'portrait': fake_portrait}; old_c = PS.cutter; PS.cutter = lambda m_: g_
-    try: done_ = PS.cut_all('m.json', [{'i': 0, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/o.png'}])
+    try:
+        two_ = PS.cut_all('m.json', [{'i': i_, 'k': k_, 'score': s_, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/c{i_}.png'} for i_, (k_, s_) in enumerate((('0', 0.9), ('0', 0.89), ('0', 1e-9), ('1', 1e-9)))]); done_ = PS.cut_all('m.json', [{'i': 0, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/o.png'}])
     finally: PS.cutter = old_c
+    check(2 not in [j_['i'] for j_ in two_] and {0, 3} <= {j_['i'] for j_ in two_}, f'a picture whose score is under the best cut of its player is not cut, and each player has a cut: {[j_["i"] for j_ in two_]}')
     x0_, y0_, x1_, y1_ = done_[0]['at']; o_ = cv2.imread(f'{td}/o.png', -1); q_ = o_[..., 3] > 250; check(q_.any() and (o_[..., :3][q_] == src_[y0_:y0_ + o_.shape[0], x0_:x1_][q_]).all(), 'the cut has the pixels of the film, not the ones that versus.py made sharper')
 check(asked_ and all('tonemap' in c_ and 'eq=' not in c_ for c_ in asked_), f'the film is read with the house curve and without the contrast: {asked_[:1]}'); check(PS.MOMENTS >= 40, 'the best picture of a player was number 21 in the first look: 20 moments are too few')
 GR = (40, 200, 190)      # the ball's yellow-green, BGR: also the colour of grass in the sun
@@ -120,9 +157,12 @@ src = open(f'{HERE}/versus.py').read(); head = src.partition('# ---- the layout 
 names = {'0': 'Nora', '1': 'Emil', '2': 'Tom', '3': 'Ada'}; team = {'0': 0, '1': 0, '2': 1, '3': 1}; M = {'names': names, 'team': team, 'venue': 'Court House'}
 S = FC.players_of(M, {'1': [{'cut': {'file': 'x'}}], '2': [{}], '3': []}); check([[p['name'] for p in s] for s in S] == [['Nora', 'Emil'], ['Tom', 'Ada']] and [bool(p['cut']) for s in S for p in s] == [False, True, False, False], f'a player without a portrait stays in the opening: {S}')
 for what, m in (('a word in the place of a name', {**M, 'names': {**names, '2': 'Player 3'}}), ('a name that is not known', {**M, 'names': {**names, '2': ''}}), ('three players', {**M, 'names': {k: v for k, v in names.items() if k != '3'}}), ('three on one side', {**M, 'team': {**team, '2': 0}}), ('no names', {}),
-                ('no letter of a name can be drawn', {**M, 'names': {**names, '2': '\U0001F3BE'}}), ('who.py was not sure of a name', {**M, 'roster': ['a'], 'names': {**names, '2': None}})):
+                ('a stand-in with an emoji', {**M, 'names': {**names, '2': 'Player 3 \U0001F3BE'}}), ('no letter of a name can be drawn', {**M, 'names': {**names, '2': '\U0001F3BE'}}), ('who.py was not sure of a name', {**M, 'roster': ['a'], 'names': {**names, '2': None}})):
     check(FC.players_of(m, {}) is None, f'planted: {what}: not this card')
 check(FC.words_for(M, '2026-12-19T17:20:00+0700')['hour'] == '19 DECEMBER 2026' and FC.words_for(M, None)['hour'] == '', 'the whole date, and none when the film does not say'); w = FC.words_for(M, '2026-12-19T17:20:00+0700'); say = ' '.join(t for _, t in w['say']); check('Saturday' in say and 'Court House' in say, f'the voice says the day and the place: {say}')
+e_ = {**M, 'names': {**names, '2': 'Tom \U0001F3BE'}}; q = FC.players_of(e_, {}); check(q and q[1][0]['name'] == 'Tom', f'an emoji in a name: the plate has the rest of it, and the players stay: {q}'); check(LC.strange_names({'players': [{'id': '2', 'name': 'Tom', 'side': 1}]}, e_) == [] and LC.strange_names({'players': [{'id': '2', 'name': 'Tim', 'side': 1}]}, e_) == ['Tim'], 'and the check of the reel knows it as the name of the match')
+for start_, played_, day_, hour_ in (('2026-12-19T17:20:00+0700', '2026-12-19T16:30', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), (None, '2026-12-19T18:00', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('', '2026-12-19', ['SATURDAY', 'PADEL'], '19 DECEMBER 2026'), ('2026-12-22T09:00:00+0700', '2026-12-19T18:00', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('2026-12-19T17:20:00+0700', None, ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), ('2026-12-19T17:20:00+0700', 'soon', ['SATURDAY', 'NIGHT'], '19 DECEMBER 2026'), (None, None, ['PADEL', 'TIME'], '')):
+    q = FC.words_for({**M, 'played': played_}, start_); check((q['day'], q['hour']) == (day_, hour_) and (not hour_ or 'Saturday' in q['say'][0][1]) and ('night' in q['say'][0][1]) == ('NIGHT' in q['day']), f'the day of the match, then of the film, then none: film {start_}, match {played_}: {q["day"], q["hour"], q["say"][0]}')
 # ---- the beats
 T0 = FC.T; check(all(abs(T0[k] * 2 - round(T0[k] * 2)) < 1e-9 for k in FC.SLAMS), 'each slam is on a beat or a half beat'); check([T0[k] for k in FC.SLAMS] == sorted(T0[k] for k in FC.SLAMS) and T0['end'] == 16 and FO.T['end'] == T0['end'] if 'end' in FO.T else True, 'in their order, and as long as the other card')
 line = 'Nora and Emil, together!'; k = FC.name_on(line, 4.1, 4.9, 5.5, 1.8, 0.48); check(4.1 <= k <= 4.9 and FC.name_on('Nora!', 4.1, 4.9, 5.5, 1.8, 0.48) == 4.1, 'the second name comes with its player, inside the free time'); check(FC.name_on(line, 4.1, 4.9, 99, 1.8, 0.48) == 4.9, 'the line never starts later than its last beat')
@@ -150,8 +190,44 @@ for W, H in ((1280, 720), (720, 1280)):
     check(c.go_y - c.go.h / 2 >= 0 and c.lap > 30 * c.u and c.chin < (c.band if not tall else c.mid1), f'{W}x{H}: GAME ON has its place under the faces')
     for s in c.pl:
         for p in s:
-            for z in (c.big[p.name], c.small[p.name]): check(z.w < W * 0.62, f'{W}x{H}: a plate is not wider than its place')
-long = FC.Card(w, [[dict(p, name='Alexandrina Maximiliana', cut=None) for p in sides[0]], sides[1]], T, 1280, 720, beat); check(long.big['Alexandrina Maximiliana'].w <= 0.5 * 1280 + 2 and long.frame(5 * beat).shape == (720, 1280, 3), 'a long name gets smaller')
+            for z in (p.big, p.small): check(z.w < W * 0.62, f'{W}x{H}: a plate is not wider than its place')
+long = FC.Card(w, [[dict(p, name='Alexandrina Maximiliana', cut=None) for p in sides[0]], sides[1]], T, 1280, 720, beat); check(long.pl[0][0].big.w <= 0.5 * 1280 + 2 and long.frame(5 * beat).shape == (720, 1280, 3), 'a long name gets smaller')
+# ---- one first name on both sides, and twice in one pair: each plate has the colour of its own side
+twins = FC.Card(w, [[dict(p, name='Sam', cut=None) for p in s] for s in sides], T, 1280, 720, beat)
+def plates_of(card, b):
+    """The plates that are drawn in the picture at the beat b: [(the sprite, its place x, y)]"""
+    out_, old = [], FC.draw; mine = {id(z): (s_, i_) for s_, side_ in enumerate(card.pl) for i_, p_ in enumerate(side_) for z in (p_.big, p_.small)}
+    def spy(cv_, sp_, x_, y_, *a_, **k_):
+        if id(sp_) in mine: out_.append((mine[id(sp_)], sp_, x_, y_, cv_.shape[0]))
+        return old(cv_, sp_, x_, y_, *a_, **k_)
+    FC.draw = spy
+    try: card.frame(b * card.B)
+    finally: FC.draw = old
+    return out_
+flat_ = lambda z: np.median(z.a[z.a[..., 3] > 0.99][:, :3], 0); check(all(np.allclose(flat_(z), (FO.LIME, FO.WHITE)[k_], atol=0.02) for k_, side_ in enumerate(twins.pl) for p_ in side_ for z in (p_.big, p_.small)), 'lime plates for the first side, white ones for the second')
+for b_, want_ in ((7.2, {(0, 0), (0, 1)}), (11.8, {(1, 0), (1, 1)}), (13.8, {(0, 0), (0, 1), (1, 0), (1, 1)})): got_ = plates_of(twins, b_); check({q_[0] for q_ in got_} == want_ and len(got_) == len(want_), f'two or four players with one name: each has an own plate at beat {b_}: {[q_[0] for q_ in got_]}')
+# ---- the tall card on a phone: no face and no plate where the app has its own words, in every picture
+lo_, hi_ = FC.SAFE; check((lo_, hi_) == (250, 1570), 'the rows that a phone leaves free')
+for short in (False, True):          # short: a portrait that ends at the chest, so the body must be made larger to reach the tape
+    im, fb = body(down=262 if short else 600); os.makedirs(f'{T}/{short}/portraits'); [cv2.imwrite(f'{T}/{short}/portraits/{k_}.png', im) for k_ in '0123']; D4 = {k_: [{'cut': {'file': f'portraits/{k_}.png', 'face': fb, 'open': [False, False]}}] for k_ in '0123'}
+    c = FC.Card(w, FC.players_of(M, D4), f'{T}/{short}', 720, 1280, beat); u_ = c.u; mine = {id(p_): p_ for s_ in c.pl for p_ in s_}; rows_, worst = [], {}; old_d, old_p = FC.draw, FC.Player.draw; at_b = [0.0]
+    plates = {id(z) for p_ in mine.values() for z in (p_.big, p_.small)}
+    def spy_d(cv_, sp_, x_, y_, s_=1.0, *a_, **k_):
+        if id(sp_) in plates: i_ = sp_.ink(); rows_.append(('plate', at_b[0], cv_, y_ + (i_[1] - sp_.ay) * s_, y_ + (i_[3] - sp_.ay) * s_, x_ + (i_[2] - sp_.ax), x_ - (sp_.ax - i_[0])))
+        return old_d(cv_, sp_, x_, y_, s_, *a_, **k_)
+    def spy_p(p_, cv_, tag, x_, y_, s_=1.0, **k_): f_ = p_.ext[tag]['face'][1] * s_; rows_.append(('face', at_b[0], cv_, y_ - f_, y_ + f_, 1e9, -1e9)); return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+    FC.draw, FC.Player.draw = spy_d, spy_p
+    try:
+        for i_ in range(int(4 * beat * FPS), int(16 * beat * FPS), 2 if not short else 5):
+            at_b[0] = i_ / FPS / beat; k0 = len(rows_); c.frame(i_ / FPS)
+            for j_ in range(k0, len(rows_)):          # a part of the picture (the tape of the first row) has its own first row
+                what_, b_, cv_, y0_, y1_, x1_, x0_ = rows_[j_]; full_ = cv_
+                while full_.base is not None and isinstance(full_.base, np.ndarray) and full_.base.ndim == 3 and full_.base.shape[1:] == full_.shape[1:]: full_ = full_.base
+                o_ = (cv_.__array_interface__['data'][0] - full_.__array_interface__['data'][0]) / cv_.strides[0]; rows_[j_] = (what_, b_, (y0_ + o_) / u_, (min(y1_, cv_.shape[0]) + o_) / u_, x1_ > 0 and x0_ < 720)
+    finally: FC.draw, FC.Player.draw = old_d, old_p
+    for what_ in ('face', 'plate'):
+        q_ = [r_ for r_ in rows_ if r_[0] == what_ and r_[4]]; top_, low_ = min(q_, key=lambda r_: r_[2]), max(q_, key=lambda r_: r_[3]); check(len(q_) > 40 and top_[2] >= lo_ and low_[3] <= hi_, f'tall: every {what_} between {lo_} and {hi_}, also while it comes in and shakes: rows {top_[2]:.0f} at beat {top_[1]:.1f} to {low_[3]:.0f} at beat {low_[1]:.1f}')
+    if not short: check(max(r_[3] - r_[2] for r_ in rows_ if r_[0] == 'face') >= 240, 'and the faces are still large')
 # ---- the tool stops, so the job makes the other card
 J = lambda d, f: json.dump(d, open(f, 'w')); keep = sys.argv; J(M, f'{T}/m.json'); J({**M, 'names': {**names, '0': 'Player 1'}}, f'{T}/m2.json'); J({}, f'{T}/p0.json'); J({'2': D['2']}, f'{T}/p2.json')
 for a in ((f'{T}/m2.json', f'{T}/p0.json'), (f'{T}/m.json', f'{T}/p0.json'), (f'{T}/m.json', f'{T}/p2.json')): sys.argv = ['x', *a, f'{T}/o.mp4', '1']; check(stops(FC.main), f'planted: no names, no portrait, or none that can be read: it stops: {a}')
@@ -174,6 +250,7 @@ check(OS.swings(track(over=DOWN), {0, 1}) == [], 'planted: a forehand is no over
 pt = {'serve_t': 99.0, 'dead_t': 103.0}; cl = (97.0, 106.0); snd = [(hit_t - 0.05, 12.0)]; h = OS.sure(s, snd, pt, 0.48, cl); check(h and abs(h['t'] - (hit_t - 0.05 - OS.AIR)) < 1e-6 and h['jump'] == 12.0, f'the sound says when: {h}')
 for what, a in (('no sound', (s, [], pt, 0.48, cl)), ('a soft sound', (s, [(hit_t, 5.0)], pt, 0.48, cl)), ('a sound after the swing', (s, [(hit_t + 0.13, 12.0)], pt, 0.48, cl)), ('a sound long before the swing', (s, [(hit_t - 0.3, 12.0)], pt, 0.48, cl)), ('before the serve', (s, snd, {'serve_t': 102.0, 'dead_t': 103.0}, 0.48, cl)), ('after the point', (s, snd, {'serve_t': 97.0, 'dead_t': 100.0}, 0.48, cl)),
                 ('a point without an end', (s, snd, {'serve_t': 97.0}, 0.48, cl)), ('the clip has no beat before it', (s, snd, pt, 0.48, (101.2, 106.0))), ('the clip has no beat after it', (s, snd, pt, 0.48, (97.0, 101.7))), ('a small player', ({**s, 'box': [900, 300, 960, 480]}, snd, pt, 0.48, cl)), ('the edge of the film cuts the player', ({**s, 'box': [0, 300, 200, 800]}, snd, pt, 0.48, cl))): check(OS.sure(*a) is None, f'planted: {what}: not sure')
+big_ = {**s, 'box': [1800, 300, 2000, 800]}; check(OS.sure(big_, snd, pt, 0.48, cl) is None and OS.sure(big_, snd, pt, 0.48, cl, 2560) and OS.sure({**s, 'box': [1000, 300, 1278, 800]}, snd, pt, 0.48, cl, 1280) is None, 'the edge of the film is the edge of the picture that the track was measured in')
 Hh = [{'id': i, 'who': w_, 'score': v, 't': j} for j, (i, w_, v) in enumerate((('c0', 'a', .9), ('c0', 'b', .95), ('c1', 'b', .8), ('c2', 'b', .7), ('c3', 'a', .5), ('c4', 'c', .1)))]
 c3 = OS.choose(Hh); check([q['id'] for q in c3] == ['c3', 'c4', 'c0'] and len({q['who'] for q in c3}) == 3, f'three points, three players, the best one last: {c3}'); check(OS.choose(Hh[:3]) == [] and OS.choose([]) == [], 'planted: two points are not three hits'); check(len(OS.choose([{**q, 'who': 'a'} for q in Hh])) == 3, 'one player only: still three points')
 for b in (0.40, 0.48000384, 0.55):
@@ -196,12 +273,13 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
     W = f'{T}/work'; os.makedirs(f'{W}/match/tracks'); run = lambda *a: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True); SR = 48000; at = [2.0, 6.0, 10.0]; x = np.random.default_rng(1).normal(0, 0.002, (12 * SR, 2))
     for t in at: i = int((t + OS.AIR) * SR); q = np.arange(int(0.05 * SR)) / SR; x[i:i + len(q)] += (0.6 * np.exp(-q * 90) * np.sin(2 * np.pi * 1500 * q))[:, None]
     sf.write(f'{T}/x.wav', x, SR)          # the film is dark, and one picture of 1/60 s is green at each contact: the reel must show it in the flash
-    lit = '+'.join(f'between(t,{t - 0.004},{t + 0.029})' for t in at); run('-f', 'lavfi', '-i', 'color=0x303030:s=960x540:r=60000/1001:d=12', '-i', f'{T}/x.wav', '-vf', f"drawbox=c=0x20C020:t=fill:enable='{lit}'", '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', f'{W}/clean4k.mp4'); shutil.copy(f'{W}/clean4k.mp4', f'{W}/proxy.mp4')
+    lit = '+'.join(f'between(t,{t - 0.004},{t + 0.029})' for t in at); run('-f', 'lavfi', '-i', 'color=0x303030:s=960x540:r=60000/1001:d=12', '-i', f'{T}/x.wav', '-vf', f"drawbox=c=0x20C020:t=fill:enable='{lit}'", '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', f'{W}/clean4k.mp4'); run('-i', f'{W}/clean4k.mp4', '-vf', 'scale=1920:1080:flags=neighbor', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'copy', f'{W}/proxy.mp4')          # the tracks are measured in the picture of the small film, 1920 wide
     J({'clips': [{'a': 4.0 * i, 'b': 4.0 * i + 4, 'near': [0, 1], 'match': 1} for i in range(3)]}, f'{W}/match/clips.json'); J({'points': [{'id': f'c{i}', 'serve_t': 4.0 * i + 0.5, 'dead_t': 4.0 * i + 3.5} for i in range(3)]}, f'{W}/match/points.json')
     for i in range(3): q = track(n=int(4 * OS.SH.FPS), hit=int(2.05 * OS.SH.FPS)); q['t0'] = 4.0 * i; J(q, f'{W}/match/tracks/c{i}.json')
     beat = 0.48; n0 = round(16 * beat * FPS); outs = []
     for k, z in (('wide', '192x108'), ('tall', '108x192')): f = f'{T}/v-{k}.mp4'; outs.append(f); run('-f', 'lavfi', '-i', f'color=0x2040A0:s={z}:r=30000/1001', '-f', 'lavfi', '-i', 'sine=300:r=48000', '-frames:v', str(n0), '-t', f'{n0 / FPS:.4f}', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', f); J({'n': n0, 'beat': beat, 'poster': 6.0, 'lines': [{'text': 'a', 'from': 1.0, 'to': 2.0}], 'hits': []}, f[:-4] + '.json')
     S3, total = OS.find(W, beat); check(total == 3 and len(S3) == 3 and all(min(abs(h['t'] - t) for t in at) < 0.02 for h in S3), f'the three hits of the film: {S3}')
+    J({'clips': [{'a': 4.0 * i, 'b': 4.0 * i + 4, 'near': [0, 1], 'match': 1 + (i == 1)} for i in range(3)]}, f'{W}/match/clips.json'); check(OS.find(W, beat)[1] == 2, 'planted: a hit of the second match of the film is not in the opening of the first'); J({'clips': [{'a': 4.0 * i, 'b': 4.0 * i + 4, 'near': [0, 1]} for i in range(3)]}, f'{W}/match/clips.json'); check(OS.find(W, beat)[1] == 3, 'clips without a match are of the only one')
     sp3, n3 = OS.frames_at(beat); y = OS.sound(W, S3, sp3, n3).mean(1); low = scipy.signal.sosfilt(scipy.signal.butter(4, 160, fs=SR, output='sos'), y); e = lambda t: float(np.sqrt((low[max(0, int(t * SR)):int((t + 0.1) * SR)] ** 2).mean())); q = [(e(c_ / FPS), e(c_ / FPS - 0.2)) for _, c_, _ in sp3]; check(all(b_ > 3 * a_ and b_ > 0.03 for b_, a_ in q) and np.abs(y).max() <= 0.9, f'an impact is laid under each contact, and nothing is too loud: {q}')
     OS.add(W, outs[0], [], 2); q = json.load(open(outs[0][:-4] + '.json')); check(q['shots'] == [] and q['card_at'] == 0 and '2 sure hits' in q['no_shots'] and q['n'] == n0 and q['lines'][0]['from'] == 1.0, f'too few hits: the opening starts with its title, and says so: {q}')
     for f, tall in zip(outs, (False, True)):
@@ -212,6 +290,12 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
         r = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,start_time', '-of', 'json', f], capture_output=True, text=True, check=True).stdout)['streams']; check(all(abs(float(q_['start_time'])) < 1e-4 for q_ in r), f'picture and sound start together: {r}')
         r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=dts_time', '-of', 'csv=p=0', f], capture_output=True, text=True, check=True).stdout; q_ = np.diff([float(l.strip(',')) for l in r.split()]); check(len(q_) == q['n'] - 1 and np.abs(q_ - 1 / FPS).max() < 1e-4, f'no jump in the times at the join: {q_.min()} {q_.max()}')
         snd = OS.sound_of(f); check(abs(len(snd) / OS.SR - q['n'] / FPS) < 0.08, 'the sound is as long as the pictures'); rows = LC.hits_of(q, 0, V.mean(1), beat, q['n'] / FPS, [(o[0], o[1]) for o in __import__('hits').onsets(*__import__('hits').onset_series(snd))]); check(len(rows) == 3 and all(o['got'] == o['want'] and abs(o['off_s']) <= 1 / FPS and o['sound_s'] is not None and abs(o['sound_s']) < 0.05 for o in rows), f'and the check of the reel finds them on the beat, with their sound: {rows}')
+        check(not [x_ for x_ in os.listdir(T) if '-shots' in x_], f'nothing is left of the join: {os.listdir(T)}')
         again = open(f, 'rb').read(); check('in it' in OS.add(W, f, S3, total) and open(f, 'rb').read() == again, 'a second run adds nothing')
+    f = outs[0]; q = json.load(open(f[:-4] + '.json')); q.pop('shots'); J(q, f[:-4] + '.json'); import share; old_f, share.frames = share.frames, lambda f_: 1; was = open(f, 'rb').read()          # the join comes out wrong
+    try: OS.add(W, f, S3, total); broke = False
+    except RuntimeError: broke = True
+    finally: share.frames = old_f
+    check(broke and open(f, 'rb').read() == was and not [x_ for x_ in os.listdir(T) if '-shots' in x_], 'planted: a join that fails leaves the opening as it was, and no part files')
 else: left = ', WITHOUT ffmpeg: no hit was cut out of a film'
 print(f'ok {n[0]} checks{left}')
