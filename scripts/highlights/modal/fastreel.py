@@ -667,13 +667,22 @@ def look_finish(W, k, src, music, env):
 
 
 def look_check(W, k, out):
-    """The short check of a finished reel (look_checks.py, and what fits of reel_qa.py): each check by its name, with pass, fail or not judged. Only a broken film stops the job."""
+    """The short check of a finished reel (look_checks.py, and what fits of reel_qa.py): each check by its name, with pass, fail or not judged. Only a broken film stops the job.
+    "failed" and "not_judged" have the names; "play" has what a pass does not say (look_checks.play_numbers)."""
     import sys; sys.path.insert(0, '/root/hl'); os.environ['HL_HOME'] = '/work'; import look_checks          # in the job itself: the letters of a title need the fonts that home() put there
     M = f'{W}/match'; r = look_checks.check(out, f"{M}/{'reel-tall' if k == 'tall' else 'reel'}", f'/tmp/{k}-m-mix.json', f'{M}/match-1.json')
     if r['broken']: raise RuntimeError(f'the {k} reel is broken: {r["checks"]["broken"]}')
-    r['checks'].update(look_checks.house(W, k)); r['failed'] = look_checks.failed(r['checks'])
+    more = {}; r['checks'].update(look_checks.house(W, k, more)); r['failed'] = look_checks.failed(r['checks']); r['not_judged'] = look_checks.not_judged(r['checks']); r['play'] = more.get('play')
     for n, w in r['checks'].items(): print('CHECK', k, n, w, flush=True)
+    print('PLAY', k, json.dumps(r['play']), flush=True)
     return r
+
+
+def checks_of(parts):
+    """What reel.json says about the checks of the finished reel, from the answers of finish_layout: for each layout the verdicts ("checks"), the names that could not be
+    judged ("not_judged") and the numbers of the play ("play"). {} when no layout was checked (the plain reel). Pure."""
+    C = {k: t['checks'] for k, t, _ in parts if t.get('checks')}
+    return {'checks': {k: c['checks'] for k, c in C.items()}, 'not_judged': {k: c.get('not_judged', []) for k, c in C.items()}, 'play': {k: c.get('play') for k, c in C.items()}} if C else {}
 
 
 def poster_s(M, k):
@@ -1528,7 +1537,7 @@ def run_make(req):
     if said: clock['music_refused'] = said; print(said, flush=True)
     clock['finish_parts'] = list(finish_layout.map([(W, False, CH['music'], CH['crowd'], scale), (W, True, CH['music'], CH['crowd'], scale)]))
     vol.reload(); clock['music'] = round(time.time() - a); R.step('music')
-    clock['checks'] = {k: t['checks']['checks'] for k, t, _ in clock['finish_parts'] if t.get('checks')}; print('checks', clock['checks'], flush=True)
+    judged = checks_of(clock['finish_parts']); clock['checks'] = judged.get('checks', {}); print('checks', judged, flush=True)
 
     # 6. finish: the files under a new token, then the match pages. "finish" goes BEFORE the reel's address: a progress
     # line takes a shown reel off the page (`setReelProgress`), so on 25 November 2026 the job's own last "100%" hid the
@@ -1553,7 +1562,7 @@ def run_make(req):
     used = plan_used(req, M) if whole else None      # "plan": "points" was asked: which plan it was, and why not the point finder's
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}), **({'checks': clock['checks']} if clock['checks'] else {}), **no_names,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}), **judged, **no_names,
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()

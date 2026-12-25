@@ -342,7 +342,7 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 | Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
 | Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
 | Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
-| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. `"not_judged"` lists, for each layout, the names that could not be judged. `"play"` has the numbers behind `qa_play`, also when it passes: the hits that are heard and not judged (`heard_not_judged`) and the longest stretch where nothing is known (`longest_unknown`: clip, length, time). Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
 
 `look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
 cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it does not use a `match/look.json` at all (`LOOK=0`). `<work>/look.json` is the
@@ -1089,12 +1089,25 @@ the sound gives. On two real films it lost the near player who hits in 20% and i
 
 What the planner does now, when `TALL_FOLLOW=1`:
 
-1. **It finds the near hits** (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player,
-   and each hit in the sound for which one near wrist is clearly the fastest. A "flight" that lies on a body is only a
-   weak sign, because most of them are a logo, a wrist or a racket.
+1. **It writes down what the files say about the play** (`known_play`; the check of the finished reel reads the same facts):
+   - the near hits (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player, and each hit in
+     the sound for which one near wrist is clearly the fastest. A wrist alone, less than 1.2 s after a surer hit and with no ball
+     on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready. Nor is a wrist under
+     1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
+   - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
+     second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball. The speed is the whole way from point
+     to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere;
+   - **the way of the ball where nobody sees it** (`ball_road`). The ball is seen in 14 to 43% of a point, and least near the
+     camera and at the sides. But a flight that leaves the far side and comes down past the far players' feet must be played by a
+     near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera. A flight
+     that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
+   - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
-   ball at a near hit; the server up to 0.5 s after the serve; a near player who ran to a side of the picture and is
-   still seen there; a player at a weak sign; the ball where it is seen; the near player who hits next.
+   ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
+   serve; a near player who ran to a side of the picture and is still seen there, but not in the last 1.5 s before a hit of another player; a
+   player at a weak sign; the ball where it is seen, and at half that price where its way is worked out; the near player who hits next.
+   **When the play is wider than the window**, the window first opens to 1200 columns (larger bands above and below), and when that
+   is not enough the ball and its hitter go before the partner who waits: that partner can be outside for 1 to 3 s.
 3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: a linear programme, solved
    once, or twice when a near player can fill a view that would be empty). The whole clip is known, so the window leaves
    before the hit, with no lead time to tune. The width goes from 920 to 1200 columns only where 920 cannot hold what
@@ -1148,33 +1161,73 @@ picture that it really draws (`width`), and the answer and the limits are in the
 be 606 to 1920: a narrower window would need more lines than the picture has, a wider one more columns. `render.py`
 refuses other widths with an error before it draws a frame.
 
+**The ball after the serve (25 December 2026).** The owner saw two moments where the window lost the ball for 2 s, and the check had
+passed both. The cause was the same: the ball went to a player outside the wide picture, so nobody was tracked there, and at the
+same time a pattern on the shirt or the racket of the partner looked like a flight. That was a "proven hit" of the wrong player,
+and the window waited there. Measured before and after, on the 15 clips of two films, and on 7 clips of film 1 that were cut by the
+video chip and in software (their tracks differ a little):
+
+| | film 1 before | now | film 2 before | now | film 1, chip, before | now | film 1, software, before | now |
+|---|---|---|---|---|---|---|---|---|
+| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.5% | 97.2% | 99.6% | 97.7% | 99.5% |
+| ... where its way is worked out | 86.5% | 98.3% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 98.9% |
+| hits with the middle of the hitter in the window from 0.3 s before to 0.3 s after | 85 of 90 | 89 of 90 | 73 of 80 | 80 of 80 | 70 of 80 | 79 of 80 | 70 of 80 | 79 of 80 |
+| clips that fail the check below | 5 of 8 | 0 | 4 of 7 | 0 | 5 of 7 | 0 | 4 of 7 | 0 |
+| mean speed, columns a second | 101 | 102 | 109 | 98 | 105 | 110 | 113 | 110 |
+| turns in 10 s | 1.35 | 1.30 | 1.61 | 1.18 | 1.62 | 1.47 | 1.87 | 1.62 |
+| clips with 3 turns or more in 3 s | 1 | 1 | 0 | 1 | 0 | 0 | 2 | 0 |
+| mean width of the window | 1042 | 1073 | 1059 | 1079 | 1068 | 1092 | 1076 | 1103 |
+
+The largest speed (420) and change of speed (1200) are the same: they are hard limits. The price of a turn (`C_TURN`) went from 40 to 120, because
+the window that follows the ball more closely also swung more for the last few columns; at 120 it turns less than before and is 2% wider. "Seen" and "worked out" use the new facts for
+both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed) and 3% of the flights are left out, 7 of 87 plans fail the check
+(3 of 87 with all flights); with the plans of the older code 18 of 29 did.
+
 What the window still cannot do:
 
-- A player outside the wide film stays outside. Then the window waits at that side.
-- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s (1.7 s once on the clips above).
+- A player outside the wide film stays outside. Then the window waits at that side, and its near half can be empty for 2 to 3 s.
+- From a hit at one side to a hit at the other side the window needs about 2 s. A ball needs about 1.1 s to come back, so for up to
+  0.3 s on the clips above the ball can be outside.
 - When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
-- A near hit with no ball in the file and no sound is not known. The run to the side catches some of these.
+- The time of a worked-out hit without a sound is a guess of 1.1 s after the far hit; it was up to 0.6 s wrong.
+- A near hit with no ball in the file, no sound and no swing is not known.
+- A wrist speed near the limit of a swing (0.045) can still go to either side of it.
+- **To measure again on a third film**, because two films leave little room: `ROAD_SEEN_S` (1/3 s; a ball that comes back from the side glass was seen for
+  0.30 s, the shortest real way for 0.37 s; 0.45 s breaks 8 of 36 plans) and `RIDE_SPEED` (2.1; patterns go up to 2.00, balls start at 2.21).
+- Known, not fixed, numbers of the picture: `SWING_BALL`, `TURN_SPEED`, the 80 above a box and the 300 at each side are columns of 1920. `plan_play` turns each picture to 1920 first, so only a direct
+  `known_play` at another width is wrong. And a film of 25 pictures a second gets a plan that is up to 130 columns elsewhere, from times that are rounded to whole pictures.
+- Known, not fixed, seen on made-up clips only: a slow ball beside a player who walks, or in front of a player whom the side of the picture cuts, counts as a pattern, and a logo that shakes counts as a ball;
+  a hitter outside the picture is missed when the ball is seen for 0.3 s only; a soft near block is lost to a far wrist that is a little faster; and a ball that comes back from the side glass can give its hit to the player it passed.
 
-**The check of a finished tall reel** (`reel_qa.check_play_framing`) asks what the planner aims for, with the planner's own
-functions (`near_hits`, `_ball_wish`) on the ball and track files. It adds no measurement of its own.
+**The check of a finished tall reel** (`reel_qa.check_play_framing`) asks what the planner aims for, with the same facts
+(`tallfollow.known_play`) from the ball and track files. It adds no measurement of its own: what the files do not show, it cannot see.
 
-1. At each proven near hit at least 75% of what the planner wants of the hitter (the visible box) is in the window. Each hit
-   where something is cut is in the report, with the share.
-2. From the serve to the end of the point the window has the play, and more than 1.8 s without it fails. Where the place of the
-   ball is known, the ball must be in the window, sideways; only within 0.5 s of a hit the hitter in the window is enough. Where
-   it is not known, a player in play must be in it: the near player who hits next (from 2 s before) or who hit in the last
-   second; at other times each near player. A far player never counts: the far end is in nearly every window. A picture with no
-   ball and no near player is not known: it does not end a stretch without the play, and does not make it longer. On the clips
-   above the longest stretch is 1.77 s, a run to the other side, so the limit is just above that.
-3. The plan of the window is whole and can be watched. It fails when it ends before the point ends, or more than 0.25 s before
+Why it passed the two moments above: it believed the same false hits, so "the hitter" was in the window; a heard hit without a known
+hitter was skipped and not counted; where the ball was not seen it was not asked, and any near player who hit next was enough; and the play could
+be outside for 1.8 s. Now:
+
+1. At each near hit, also a worked-out one, at least 75% of what the planner wants of the hitter (the visible box) is in the window,
+   and from 0.3 s before the hit to 0.3 s after it the middle of the hitter is (one picture may miss). For a player outside the wide picture
+   half of 160 columns at that side is enough. The time of a worked-out hit that is not heard is about right only: there one moment within
+   0.6 s is enough. Each hit where something is cut is in the report, with the share.
+2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. With neither it is
+   not judged, and it is counted (`heard.not_judged`, with the times).
+3. Where the place of the ball is known, seen or worked out, it may be outside for 0.5 s, and only within 0.5 s of a hit the hitter in
+   the window is enough. The plans that lost the ball had 0.57 to 2.2 s, the plans of now 0.3 s at most.
+   Where it is not known, a player in play must be in the window: the near player who hits next (from 2 s before) or who hit in the
+   last second; at other times each near player; more than 1.8 s without one fails. This is the weak part of the check. A far player
+   never counts: the far end is in nearly every window.
+   **`judged` says for which share of the point the ball or a hit is known** (46 to 83% on the clips above). Below 35% the clip is not judged.
+   `blind` gives the longest stretch where neither is known (1.1 to 5.6 s): the play line of the job names it, for a person to look at.
+4. The plan of the window is whole and can be watched. It fails when it ends before the point ends, or more than 0.25 s before
    the clip ends; when the window lies outside the picture; when it is as wide as the film; when it jumps (an edge goes faster
    than 3000 columns a second from one picture to the next); and when it swings (an edge goes more than 1500 columns in one
    second). A jump is a cut, and right, when no other jump is within 1 s and it is within 0.5 s of a proven hit or keeps at
    least half of the window. The planner makes no cuts, and stays at 420 columns a second.
-4. A `tall.mp4` that is not higher than wide fails.
+5. A `tall.mp4` that is not higher than wide fails.
 
 Not judged, with the reason, is a clip without a ball file, without tracks, without the time of the serve, without a near player
-in the tracks, without one proven near hit, with a number in the follow file that cannot be right, or with a list of widths
+in the tracks, without one known near hit, with less than 35% of the point judged, with a number in the follow file that cannot be right, or with a list of widths
 that is not as long as the list of places. That is no pass: `ok` is false and `--strict` ends with 1. `checks.play` in
 `qa-report.json` has the verdict of this check alone and its counts, and `reel_qa.py` prints them in the line `TALL_PLAY`. It
 is made last, and it is a pass only when each clip and `tall.mp4` could be judged; another check that fails or stops does not
@@ -1184,11 +1237,6 @@ to compare reels with.
 
 Known limit: a check of the wide reel only (`--layouts wide`) still reads the follow files of an earlier tall reel in
 `match/reel-tall/follow/` for its older checks (coverage, server, ways of the window). Take that folder away first when the clips have changed.
-
-| proven near hits with the hitter outside | film 1 | film 2 |
-|---|---|---|
-| the older planner | 22 of 87, 7 of 7 clips fail | 26 of 98, 7 of 8 clips fail |
-| the new planner | 1 of 87, 1 of 7 clips fails | 0 of 98, no clip fails |
 
 The other checks of `reel_qa.py` (the share of frames with a ball, the ways of the window, the server) are as before, and
 the 15 clips do not pass all of them. `local_finish.py` still draws with the older planner, and its check before the drawing
