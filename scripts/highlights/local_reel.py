@@ -118,6 +118,7 @@ def job_module(root, name, stand_in):
     for mod, path in (('film_clips', f'{HERE}/film_clips.py'), ('fastreel', f'{HERE}/modal/fastreel.py')):
         m = types.ModuleType(mod); m.__file__ = path; exec(compile(here(open(path).read(), vol, f'{box}/home', f'{box}/tmp'), path, 'exec'), m.__dict__); got.append(m)
         if mod == 'film_clips': sys.modules[mod] = m
+    if 'REEL_BEGAN' in os.environ: got[1].film_start = lambda M: os.environ['REEL_BEGAN']      # main has asked already: each drawing would wait for the film to read it again
     return got[1]
 
 
@@ -290,9 +291,9 @@ class Later:
     def cancel(self): pass
 
 
-def key_of(args, files=()):
-    """What an answer that is kept belongs to: the arguments, and the content of the files that the step reads."""
-    import hashlib; h = hashlib.sha1(json.dumps(args, sort_keys=True, default=str).encode())
+def key_of(args, files=(), more=None):
+    """What an answer that is kept belongs to: the arguments, the content of the files that the step reads, and `more`."""
+    import hashlib; h = hashlib.sha1(json.dumps([args, more] if more else args, sort_keys=True, default=str).encode())
     for f in files: h.update(open(f, 'rb').read() if os.path.exists(f) else b'none')
     return h.hexdigest()
 
@@ -341,7 +342,7 @@ class Run:
         while self.live and time.time() < end: time.sleep(0.05)
 
     def step(self, name, args, clip=None, ident=None, keep=None, taken=None):
-        """The answer of a step of the job. ident: its name in the log. keep: (files it reads, files it makes): the answer of an earlier start is good when it was for the same
+        """The answer of a step of the job. ident: its name in the log. keep: (files it reads, files it makes, what else it depends on): the answer of an earlier start is good when it was for the same
         arguments and the same files, and what it made is there. taken: the cores that the caller holds for it already."""
         import threading
         if threading.current_thread() is not threading.main_thread(): return self.do(name, args, clip, ident, keep, taken)
@@ -349,7 +350,7 @@ class Run:
 
     def do(self, name, args, clip, ident, keep, taken):
         import subprocess
-        ident = ident or name + (f'-{clip}' if clip is not None else ''); ans = f'{self.root}/answers/{ident}.json'; key = keep is not None and key_of([name, args], keep[0])
+        ident = ident or name + (f'-{clip}' if clip is not None else ''); ans = f'{self.root}/answers/{ident}.json'; key = keep is not None and key_of([name, args], *keep[0:1], *keep[2:])
         if keep is not None and os.path.exists(ans) and os.path.exists(ans + '.key') and open(ans + '.key').read() == key and all(os.path.exists(f) for f in keep[1]):
             note(self.times, {'step': name, 'clip': clip, 'id': ident, 'run': self.id, 'kept': True, **span(time.time(), time.time())}); return json.load(open(ans))
         if self.failed: raise self.failed
@@ -377,10 +378,10 @@ class Run:
         finally:
             if taken is None: self.budget.give(c, gb)
 
-    def remember(self, name, args, clip, files, answer):
+    def remember(self, name, args, clip, files, answer, more=None):
         """The answer of a step that was made in another way: the next start finds it as if the step had run."""
         ans = f'{self.root}/answers/{name}-{clip}.json'
-        for f, t in ((ans, json.dumps(answer)), (ans + '.key', key_of([name, args], files))):
+        for f, t in ((ans, json.dumps(answer)), (ans + '.key', key_of([name, args], files, more))):
             with open(f, 'w') as h: h.write(t)
 
 
@@ -448,7 +449,7 @@ class Ahead:
         def draw(tall):
             if not ready.get()['draw']: return None
             seg = next((x for x in planned.get() if x[2] == tall), None)
-            return seg and (seg, R.step('render_part', [seg], f"{'tall' if tall else 'wide'}-c{n}", ident=f"draw-{n}-{'tall' if tall else 'wide'}", keep=(seen(seg[1]), [seg[1][:-5] + '.mp4'])))
+            return seg and (seg, R.step('render_part', [seg], f"{'tall' if tall else 'wide'}-c{n}", ident=f"draw-{n}-{'tall' if tall else 'wide'}", keep=(seen(seg[1]), [seg[1][:-5] + '.mp4'], corner_of(self.m, seg[1]))))
         def plan_it():
             if not ready.get()['draw']: return []
             self.ball[n].get(); self.follow[n].get(); return R.step('clip_plan', [n, n == len(jobs) - 1, json.load(open(f'{V}/match/stretches.json'))['scale'], V], n)
@@ -460,7 +461,7 @@ class Ahead:
         W, seg, tall, _ = job; name = os.path.basename(seg)[:-5].split('-', 1)[-1]
         if not name.startswith('point'): return None
         point = json.load(open(f'{W}/match/points.json'))['points'][int(name[5:])]; n = int(str(point.get('id', 'c-1'))[1:]); got = self.draw.get((n, tall)) and self.draw[n, tall].get()
-        return (got[0][1][:-5] + '.mp4', got[1]) if got and same_plan(open(seg).read(), open(got[0][1]).read()) and seen(seg)[1:] and [open(x, 'rb').read() for x in seen(seg)[1:]] == [open(x, 'rb').read() for x in seen(got[0][1])[1:]] else None
+        return (got[0][1][:-5] + '.mp4', got[1]) if got and same_plan(open(seg).read(), open(got[0][1]).read()) and corner_of(self.m, seg) == corner_of(self.m, got[0][1]) and seen(seg)[1:] and [open(x, 'rb').read() for x in seen(seg)[1:]] == [open(x, 'rb').read() for x in seen(got[0][1])[1:]] else None
 
 
 def same_plan(a, b):
@@ -478,6 +479,14 @@ def seen(seg):
         if isinstance(x, (dict, list)): [walk(y) for y in (x.values() if isinstance(x, dict) else x)]
         elif isinstance(x, str) and x.startswith('/') and x != t and os.path.isfile(x): more.append(x)
     walk(P); return [seg] + ([t, t.replace('/tracks/', '/ball/')[:-5] + '.npz'] if t else []) + more
+
+
+def corner_of(m, seg):
+    """What stands in the corner of a part (scorebox.part_corner): the moment of the day that its clip shows, and the score. The drawing puts it into the part."""
+    W = seg.split('/match/')[0]; M = f'{W}/match'; name = os.path.basename(seg)[:-5].split('-', 1)[-1]; load = lambda f: json.load(open(f)) if os.path.exists(f) else {}
+    P = load(f'{M}/points.json').get('points') or []; p = P[int(name[5:])] if name.startswith('point') and name[5:].isdigit() and int(name[5:]) < len(P) else {}
+    n = int(str(p.get('id', 'c-1'))[1:]) if str(p.get('id', ''))[1:].isdigit() else -1; at = lambda L: L[n] if 0 <= n < len(L) else None; sets = m.score_sets(W)
+    return [m.film_start(M), n, at(load(f'{M}/stretches.json').get('stretches') or []), at(load(f'{W}/film.json').get('clips') or []), None if sets == '-' else [load(sets), P]]
 
 
 def follow_of(part):
@@ -506,8 +515,8 @@ def hook(run, m, ahead):
     def part(job):
         W, seg, tall, _ = job; out = seg[:-5] + '.mp4'; clip = clip_of('render_part', job); got = ahead.part(job); ahead.drawn[clip] = bool(got)
         if got and os.path.exists(follow_of(got[0])): clone(follow_of(got[0]), follow_of(out))
-        if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r); return r
-        return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out]))
+        if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r, corner_of(m, seg)); return r
+        return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out], corner_of(m, seg)))
     own('render_part', part)
     own('read_serve', lambda job: (job[0], {'result': None, 'sheets': 0, 'usage': None, 'cost': 0.0, 'provider': None, 'failures': []}))
     sh = m.sh
@@ -572,6 +581,11 @@ def request_of(z, root):
     return req
 
 
+def film_began(m, req, root):
+    """When the film began ('' when nobody knows), as the job finds it, asked once in a run."""
+    d = f'{root}/box/job/began'; os.makedirs(d, exist_ok=True); m.write_json(req, f'{d}/request.json'); return m.film_start(d)
+
+
 def not_here(z, req, models=None):
     """What the job on Modal has and this computer has not, for this reel: a line for each. The run says it, so that a poorer reel is never a surprise. models: is this module installed?"""
     import importlib.util
@@ -618,6 +632,7 @@ def main(argv):
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     try:
         m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
+        run.env['REEL_BEGAN'] = began = film_began(m, req, root); m.film_start = lambda M: began
         gone = not_here(z, req); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone), flush=True)
         note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan, 'not_here': gone})
         res = m.run_make(req)

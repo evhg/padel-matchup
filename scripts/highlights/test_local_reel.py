@@ -1,7 +1,7 @@
 """Tests for local_reel.py and for the fast mode of modal/fastreel.py. No 4K, no model, no film of a person: a small made-up film goes through the
 job's own `run_make`, and small scripts stand in for the steps that need a model (they check that what they read is there).
 Run: python test_local_reel.py      python test_local_reel.py <name of a test> ... for some of them"""
-import json, os, shutil, subprocess, sys, tempfile, threading, time
+import json, os, types, shutil, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); os.environ['PYTHONDONTWRITEBYTECODE'] = '1'; sys.dont_write_bytecode = True
 import local_reel as L
 n_ok = 0
@@ -16,7 +16,7 @@ def ok(cond, msg):
 # ---------------------------------------------------------------- a copy of the engine with small stand-ins for what needs a model
 
 HEAD = 'import json, os, sys, time, subprocess\nHL = os.environ.get("HL_HOME", ""); A = sys.argv[1:]\nif os.environ.get("BREAK") == os.path.basename(__file__): sys.exit("broken on purpose")\n'
-FF = 'def video(out, s, size="192x108"): subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d={s}", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={s}", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out], check=True)\n'
+FF = 'def video(out, s, size="192x108", tag=""): subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d={s}", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={s}", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-metadata", "comment=" + tag, out], check=True)\n'
 STUBS = {
     'film_report.py': 'import subprocess, os, shlex\ndef exact_frames(path, d):\n    if os.environ.get("BREAK") == "court": raise RuntimeError("broken on purpose")\n'
                       '    subprocess.run([*shlex.split(os.environ["COURT_FF_WRAP"]), os.environ["FFBIN"] + "/ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1", d + "/a.png"], check=True); return [d + "/a.png"], None\n',
@@ -32,14 +32,15 @@ STUBS = {
                       'def add(d, name):\n    f = f"{work}/{len(segs):02d}-{name}.json"; t = json.dumps(d); segs.append(f)\n    if not os.path.exists(f) or open(f).read() != t: open(f, "w").write(t)\n'
                       'if os.path.exists(os.environ["VERSUS"] + "-wide.mp4"): add({"kind": "file", "path": os.environ["VERSUS"] + "-wide.mp4", "path_tall": os.environ["VERSUS"] + "-tall.mp4"}, "versus")\n'
                       'for i, c in enumerate(P["points"]): add({"kind": "clip", "t0": c["start_t"], "t1": c["end"], "track": c["track"], "serve": c["serve_t"], **({"fade": 1} if i == len(P["points"]) - 1 and P.get("outro") else {})}, f"point{i}")\n'
-                      'if P.get("outro"): add({"kind": "card"}, "outro")\nprint("segments", len(segs)); [print(" ", os.path.basename(s)) for s in segs]\n'
+                      'if P.get("outro"): add({"kind": "card"}, "outro")\nprint("segments", len(segs)); [print(" ", os.path.basename(s)) for s in segs]\nopen(work + "/list.txt", "w").writelines("file \'" + s[:-5] + ".mp4\'\\n" for s in segs)\n'
                       'if A[5:] == ["plan"]: sys.exit(0)\nassert all(os.path.exists(s[:-5] + ".mp4") for s in segs)\nvideo(out, 3)\n',
     'render.py': HEAD + FF + 'v, seg, out = A; s = json.load(open(seg)); time.sleep(0.2)\n'
                  'if s["kind"] == "clip":\n    t = json.load(open(s["track"])); assert abs(t["t0"] - s["t0"]) < 0.2, (t["t0"], s["t0"]); assert os.path.exists(s["track"].replace("/tracks/", "/ball/")[:-5] + ".npz")\n'
                  '    I = json.load(open(os.environ["HIRES"] + "/index.json")); (name, e), = I.items(); f = os.environ["HIRES"] + "/" + name\n'
                  '    d = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", f], capture_output=True, text=True).stdout); assert name != "piece.mp4" or e["start"] <= s["t0"] and s["t1"] <= e["start"] + d - 0.1, (e, s, d)\n'
                  '    if os.environ.get("TALL"): os.makedirs(os.path.dirname(seg) + "/follow", exist_ok=True); json.dump({"t0": s["t0"]}, open(os.path.dirname(seg) + "/follow/" + os.path.basename(seg)[:-5] + ".follow.json", "w"))\n'
-                 'video(out, 0.2); open(os.environ["LOG"], "a").write(json.dumps({"drew": os.path.basename(seg), "with": os.environ["HIRES"].split("/")[-1], "tall": os.environ.get("TALL")}) + "\\n")\n',
+                 'assert os.path.exists(os.environ["FINAL"]) and os.path.exists(os.environ["STRETCHES"]) and os.path.exists(os.environ["FILM"])\n'
+                 'video(out, 0.2, tag="corner drawn"); open(os.environ["LOG"], "a").write(json.dumps({"began": os.environ["CLOCK_START"], "drew": os.path.basename(seg), "with": os.environ["HIRES"].split("/")[-1], "tall": os.environ.get("TALL")}) + "\\n")\n',
     'scorebox.py': HEAD + 'import shutil; assert A[3] == "-"; shutil.copy(A[0], A[4])\n', 'music.py': HEAD + 'import shutil; shutil.copy(A[0], A[4])\n',
     'run_det.py': HEAD + 'open(A[1], "w").write("".join(json.dumps({"f": f, "d": []}) + "\\n" for f in sorted(os.listdir(A[0]))))\n', 'cands.py': HEAD + 'open(A[1], "w").write("{}")\n', 'feat2.py': HEAD + 'open(A[2], "w").close()\n', 'feat.py': HEAD + 'open(A[2], "w").close()\n',
     'who.py': 'from who_real import match_file\n' + HEAD + 'if __name__ == "__main__":\n    M = HL + "/match"; w = lambda d, n: json.dump(d, open(f"{M}/{n}", "w")); T = json.load(open(M + "/stretches.json"))["stretches"]; assert os.path.exists(M + "/feat-dino.npz")\n'
@@ -64,7 +65,7 @@ def engine():
         a = f'{d}/assets'; os.makedirs(a + '/models'); os.makedirs(a + '/fonts'); ff = f'{L.find_ffmpeg()}/ffmpeg'
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'aevalsrc=sin(2*PI*200*t)*lt(mod(t\\,0.6)\\,0.1):d=24', a + '/kicksmash-music-bounce.mp3'], check=True)
         subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=60:d=20', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=20', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
-                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', f'{d}/film.mov'], check=True)
+                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', 'use_metadata_tags', '-metadata', 'com.apple.quicktime.creationdate=2026-12-25T17:00:00+0700', f'{d}/film.mov'], check=True)
         # a lock command as other jobs have it: it says when it holds the film, and it holds nothing twice
         open(f'{d}/lock.sh', 'w').write('#!/bin/sh\nmkdir "$LOCKDIR" || { echo two reads at once >> "$LOG.twice"; }\nsleep 0.05\n"$@"\nr=$?\nrmdir "$LOCKDIR"\nexit $r\n'); os.chmod(f'{d}/lock.sh', 0o755)
         _made.update(d=d, e=e, film=f'{d}/film.mov', assets=a)
@@ -111,6 +112,8 @@ def test_whole_run():
     drew = [json.loads(l) for l in open(root + '/drew.jsonl')]; ok(len(drew) == 10 and sum(d['with'] != 'work' for d in drew) == 6, f'six parts of clips drawn ahead, and the opening and the end card after the plan: {drew}')
     end = [x for x in T if 'ended' in x][0]; ok(end['drawn_ahead'] == {f'{k}-{n:02d}-{p}': p.startswith('point') for k in ('wide', 'tall') for n, p in enumerate(['versus', 'point0', 'point1', 'point2', 'outro'])}, f'the log says which: {end}')
     ok([json.load(open(f'{M}/reel-tall/follow/{n + 1:02d}-point{n}.follow.json'))['t0'] for n in range(3)] == [json.load(open(f'{M}/reel-tall/{n + 1:02d}-point{n}.json'))['t0'] for n in range(3)], 'the follow file of a tall part comes with it')
+    ok({d['began'] for d in drew} == {'2026-12-25T17:00:00+0700'} and len([x for x in T if x.get('part', '').startswith('ffprobe') and x.get('of') == 'job']) == 3, f'the moment when the film began is asked once, by the run (and the kind and the length of the film), and each drawing knows it: {[x for x in T if x.get("of") == "job" and "part" in x]}')
+    ok([x for x in T if x.get('of') == 'finish_layout-wide' and x.get('part', '').startswith('ffmpeg')] != [] and all(x.get('reads') != 'the film' for x in T if x.get('of', '').startswith(('draw-', 'render_part', 'finish'))), 'no drawing and no finish reads the film')
     # one read of the film at a time, under the lock command
     R = sorted((x for x in T if x.get('reads') == 'the film' and 'part' in x), key=lambda x: x['start'])
     ok(len(R) >= 6 and all(a['end'] <= b['start'] for a, b in zip(R, R[1:])) and not os.path.exists(root + '/drew.jsonl.twice'), f'one read at a time: {R}')
@@ -242,11 +245,14 @@ def test_drawn_again():
     """A part drawn ahead is not taken when its plan, its tracks or its ball are not those of the job."""
     d = tempfile.mkdtemp(); V, W = f'{d}/v/match', f'{d}/w/match'
     for r in (V, W): [os.makedirs(f'{r}/{k}') for k in ('tracks', 'ball', 'reel')]; open(f'{r}/tracks/c4.json', 'w').write('{}'); open(f'{r}/ball/c4.npz', 'w').write('b'); json.dump({'t0': 1, 'track': f'{r}/tracks/c4.json'}, open(f'{r}/reel/03-point2.json', 'w'))
-    json.dump({'points': [{'id': 'c0'}, {'id': 'c1'}, {'id': 'c4'}]}, open(f'{W}/points.json', 'w')); job = (f'{d}/w', f'{W}/reel/03-point2.json', False, 1.5); view = [f'{d}/v', f'{V}/reel/03-point2.json', False, 1.5]
-    A = L.Ahead(None, None, {}); A.draw[4, False] = L.Later(lambda: (view, ['x', 9.0])); A.draw[1, False] = L.Later(lambda: 1 / 0)
+    m = types.SimpleNamespace(film_start=lambda M: '17:00', score_sets=lambda W: f'{W}/match/sets.json' if os.path.exists(f'{W}/match/sets.json') else '-')
+    for r in (V, W): json.dump({'points': [{'id': 'c0'}, {'id': 'c1'}, {'id': 'c4'}]}, open(f'{r}/points.json', 'w')); json.dump({'stretches': [[k, k + 1] for k in range(5)]}, open(f'{r}/stretches.json', 'w')); json.dump({'clips': [[k * 9, k * 9 + 1] for k in range(5)]}, open(f'{r}/../film.json', 'w'))
+    job = (f'{d}/w', f'{W}/reel/03-point2.json', False, 1.5); view = [f'{d}/v', f'{V}/reel/03-point2.json', False, 1.5]
+    A = L.Ahead(None, m, {}); A.draw[4, False] = L.Later(lambda: (view, ['x', 9.0])); A.draw[1, False] = L.Later(lambda: 1 / 0)
     ok(A.part(job) == (f'{V}/reel/03-point2.mp4', ['x', 9.0]), 'the same plan, the same tracks: taken')
     ok(A.part((job[0], job[1], True, 1.5)) is None and A.part((job[0], f'{W}/reel/00-versus.json', False, 1.5)) is None, 'no such part ahead')
-    for f, t in ((f'{W}/tracks/c4.json', '{"a": 1}'), (f'{W}/ball/c4.npz', 'c'), (f'{W}/reel/03-point2.json', json.dumps({'t0': 2, 'track': f'{W}/tracks/c4.json'}))):
+    c = L.corner_of(m, job[1]); ok(c == ['17:00', 4, [4, 5], [36, 37], None], f'the corner of a part: when its clip was: {c}'); open(f'{W}/sets.json', 'w').write('{"s": 1}'); ok(A.part(job) is None, 'a score in the corner of the job, and none in the part: drawn again'); os.remove(f'{W}/sets.json')
+    for f, t in ((f'{W}/stretches.json', json.dumps({'stretches': [[k, k + 2] for k in range(5)]})), (f'{W}/../film.json', json.dumps({'clips': [[k * 8, k * 8 + 1] for k in range(5)]})), (f'{W}/tracks/c4.json', '{"a": 1}'), (f'{W}/ball/c4.npz', 'c'), (f'{W}/reel/03-point2.json', json.dumps({'t0': 2, 'track': f'{W}/tracks/c4.json'}))):
         old = open(f).read(); open(f, 'w').write(t); ok(A.part(job) is None, f'{f} is not the same: drawn again'); open(f, 'w').write(old)
     ok(A.part(job), 'and taken again'); shutil.rmtree(d)
     three = threading.Barrier(3, timeout=20); ok(L.Stand(None, None, lambda j: (three.wait(), j)[1]).map([1, 2, 3]) == [1, 2, 3], 'the jobs of a map run beside each other, and their answers keep the order')
@@ -300,7 +306,7 @@ def test_small_things():
     s = L.here("a = '/work'; b = f'/work/x'; c = '/tmp/y'; d = '/vol/z'; e = '/root/hl/rf-core.js'; f = '/root/hl'", '/V', '/H', '/T'); x = {}; exec(s, x)
     ok((x['a'], x['b'], x['c'], x['d'], x['f']) == ('/H', '/H/x', '/T/y', '/V/z', HERE) and os.path.isfile(x['e']), f'the fixed folders of the job: {s}')
     left = [w for w in ('/vol', '/root/hl', "'/work", '"/tmp', "'/tmp") if w in L.here(open(f'{HERE}/modal/fastreel.py').read(), 'V', 'H', 'T') + L.here(open(f'{HERE}/film_clips.py').read(), 'V', 'H', 'T')]; ok(left == [], f'no fixed folder of Modal is left in the source: {left}')
-    k = L.key_of(['a', [1, 2.0]]); open(f'{d}/x', 'w').write('1'); k1 = L.key_of(['a'], [f'{d}/x']); open(f'{d}/x', 'w').write('2'); ok(k == L.key_of(['a', [1, 2.0]]) != L.key_of(['a', [1, 2.1]]) and k1 != L.key_of(['a'], [f'{d}/x']) and L.key_of(['a'], [f'{d}/none']), 'an answer belongs to its arguments and to the files it reads')
+    k = L.key_of(['a', [1, 2.0]]); open(f'{d}/x', 'w').write('1'); k1 = L.key_of(['a'], [f'{d}/x']); open(f'{d}/x', 'w').write('2'); ok(k == L.key_of(['a', [1, 2.0]]) != L.key_of(['a', [1, 2.1]]) and k1 != L.key_of(['a'], [f'{d}/x']) and L.key_of(['a'], (), ['17:00']) != L.key_of(['a'], (), ['18:00']) != L.key_of(['a']) and L.key_of(['a'], [f'{d}/none']), 'an answer belongs to its arguments and to the files it reads')
     os.utime(f'{d}/x', (1, 1)); L.clone(f'{d}/x', f'{d}/n/y'); ok(open(f'{d}/n/y').read() == '2' and time.time() - os.path.getmtime(f'{d}/n/y') < 60 and os.listdir(f'{d}/n') == ['y'], 'a copy has a new time: the job skips a file that is newer than what it is made from')
     T = [L.now(1000005 + x) for x in (0.0, 0.9994, 0.9996, 1.0, 1.25)]; ok(T == sorted(T) and [t[-4:] for t in T] == ['.000', '.999', '.999', '.000', '.250'] and T[2][:-4] == T[0][:-4] != T[3][:-4], f'a time never goes back: {T}')
     line = lambda i, a, s, **k: dict({'step': i, 'id': i, 'start': f'2026-01-01T00:00:{a}.000', 'end': '2026-01-01T00:01:00.000', 'seconds': s, 'cores': 2, 'cores_used': 1.5, 'gb': 0.4, 'reads': 'x'}, **k)
