@@ -8,7 +8,8 @@ WITHOUT waiting for a human to watch the reel first:
   1. Ball-track coverage gate: catches 1080p/sun-glare blindness so a 30%-frame scorecard can
      never mask 70% off-screen play.
   2. Play gate of the tall reel (`check_play_framing`): at each proven near hit the hitter is in the
-     window, and no long stretch shows neither the ball nor a player in play. How near the ball is to
+     window, the play is never outside it for long, and the window neither jumps nor leaves the
+     picture nor ends before the clip. How near the ball is to
      the middle (`check_ball_containment`) is only a number in the report. What cannot be judged for
      lack of data is NOT JUDGED with the reason, and that is no pass.
   3. Server-in-frame opening gate: checks ALL 4 players (near + far) at `serve_t` so far
@@ -46,8 +47,8 @@ PLACEHOLDER_TOKENS = {
 
 
 def _each_view(view):
-    """Whether `view` has a width for each frame (a list or an array, also an empty one), and is not one number."""
-    return hasattr(view, '__len__') and getattr(view, 'ndim', 1) > 0
+    """Whether `view` has a width for each frame (a list or an array, also an empty one), and is not one number. Text is no list."""
+    return hasattr(view, '__len__') and not isinstance(view, (str, bytes)) and getattr(view, 'ndim', 1) > 0
 
 
 def _view_at(view, k):
@@ -705,8 +706,13 @@ def check_empty_crop(
 
 
 PLAY_MIN_BODY = 0.75       # at a proven hit at least this share of what the planner wants of the hitter is in the window
-PLAY_MAX_LOST_S = 1.8      # so long the window may show neither the ball nor a player in play (crossing to the other side takes 0.5 to 1.7 s)
+PLAY_MAX_LOST_S = 1.8      # so long the ball (or, where its place is not known, each player in play) may be outside: crossing to the other side takes up to 1.8 s
+PLAY_NEAR_HIT_S = 0.5      # ... and so near a hit the hitter in the window is enough, wherever the ball is
 PLAY_MIN_KNOWN = 0.5       # ... judged only when the ball or a player is known in this share of the rally
+PLAY_JUMP_SPEED = 3000.0   # columns/s of an edge of the window from one picture to the next: more is a jump (the planner's limit is 420, the older one reached 465)
+PLAY_ALONE_S = 1.0         # a jump with another one so near is no cut
+PLAY_MAX_WAY = 1500.0      # columns that an edge may go in one second, there and back counted, cuts not counted
+PLAY_MIN_VIEW = 240.0      # a window of fewer columns (of 1920) is a broken number: the full height of a 16:9 film gives 607
 
 
 def _not_judged(reason, **more):
@@ -714,17 +720,68 @@ def _not_judged(reason, **more):
     return {'ok': None, 'reason': reason, 'failures': [], **more}
 
 
+def _is_real(v, above=None):
+    """Whether `v` is a finite number, not text and not a truth value; with `above`: and larger than that."""
+    try:
+        return not isinstance(v, (bool, str, bytes)) and math.isfinite(v) and (above is None or v > above)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _numbers(v):
+    """A list as a row of floats, or None when something in it is not a number (text that looks like one is none)."""
+    import numpy as np
+    try:
+        row = np.asarray([] if v is None else v)
+    except ValueError:
+        return None
+    return row.astype(float) if row.ndim == 1 and row.dtype.kind in 'iuf' else None
+
+
+def _window_moves(vx, vw, fps, hits):
+    """What is wrong with the way of the window from picture to picture, in words. `vx`, `vw`: of a picture 1920 wide.
+
+    A jump is a step faster than `PLAY_JUMP_SPEED`. It is a cut, and right, when no other jump is within `PLAY_ALONE_S` and
+    it is near a proven hit (`PLAY_NEAR_HIT_S`) or keeps at least half of the window. Without the cuts no edge goes more than
+    `PLAY_MAX_WAY` columns in one second: a window that swings to and fro does. Pure."""
+    import numpy as np
+    step = np.maximum(np.abs(np.diff(vx)), np.abs(np.diff(vx + vw)))
+    jumps = [int(q) + 1 for q in np.flatnonzero(step * fps > PLAY_JUMP_SPEED)]
+    out, bad = [], []
+    for q in jumps:
+        alone = not any(j != q and abs(j - q) < PLAY_ALONE_S * fps for j in jumps)
+        near = any(abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps for h in hits)
+        if alone and (near or step[q - 1] <= 0.5 * min(vw[q - 1], vw[q])):
+            step[q - 1] = 0.0
+        else:
+            bad.append(q)
+    if bad:
+        out.append(f'the window jumps {step[bad[0] - 1]:.0f} columns in one picture at +{bad[0] / fps:.1f}s ({len(bad)} such jumps)')
+    k = max(1, int(round(fps)))
+    total = np.concatenate([[0.0], np.cumsum(step)])
+    way = total[k:] - total[:-k] if len(total) > k else total[-1:]
+    if not bad and len(way) and way.max() > PLAY_MAX_WAY:
+        out.append(f'the window goes {way.max():.0f} columns in one second from +{int(way.argmax()) / fps:.1f}s (limit {PLAY_MAX_WAY:.0f}): it swings')
+    return out
+
+
 def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=(), fps=30.0, bfps=30.0,
-                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S):
+                       width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None):
     """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
 
     1. At each proven hit of a near player (`tallfollow.near_hits`, called as the planner calls it) the hitter is in the
        window. The planner wants the whole visible box, with no room beside it; of a box wider than the narrowest window
        less 40 columns it wants the middle part. A hit fails when less than `min_body` of that is in the window.
-    2. From the serve to the end of the point no stretch longer than `max_lost_s` shows neither the ball
-       (`tallfollow._ball_wish`: seen, or a short gap) nor a player in play. In play: the near player who hits next
-       (from `AHEAD_S` before the hit) and the one who hit in the last second; when no hit is near, each near player;
-       when no near player is tracked, each player. A player counts when the middle of the visible box is in the window.
+    2. From the serve to the end of the point no stretch longer than `max_lost_s` is without the play. Where the place of the
+       ball is known (`tallfollow._ball_wish`: seen, or a short gap) the ball must be in the window, sideways; only within
+       `PLAY_NEAR_HIT_S` of a hit the hitter in the window is enough. Where it is not known a player in play must be in it: the
+       near player who hits next (from `AHEAD_S` before the hit) and the one who hit in the last second; when no hit is near,
+       each near player. A player counts when the middle of the visible box is in the window. A far player never counts. A
+       picture with no ball and no near player is not known: it does not end a stretch, and it does not make it longer.
+    3. The window is a tall one inside the picture, there is one for each picture to the end of the point (and for `frames`
+       pictures, when that is given), and it does not jump or swing (`_window_moves`). This fails also without a hit.
+
+    A point with no proven near hit is not judged: a rally without a hit is no rally that this can judge.
 
     `near_signs` is a number only: each start or end of a flight next to a near player, also of the flights that lie on a
     body, and how many of them have the middle of that player outside. Most of those that stay outside are no hit.
@@ -736,25 +793,55 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     import tallfollow as tf
     from closeup import track_at
 
-    vx = np.asarray([] if vx is None else vx, float).ravel()
-    n = len(vx)
-    vw = np.asarray([_view_at(view, k) for k in range(n)], float)
+    for name, v, above in (('rate of the pictures', fps, 0), ('rate of the ball file', bfps, 0), ('width of the picture', width, 0),
+                           ('start of the clip', t0, None), ('start of the ball file', bt0, None)):
+        if not _is_real(v, above):
+            return _not_judged(f'the {name} is not a right number: {v!r}')
+    vx, each = _numbers(vx), _each_view(view)
+    n = 0 if vx is None else len(vx)
+    vw = _numbers(view) if each else np.full(n, float(view)) if _is_real(view) else None
+    if vx is None or vw is None:
+        return _not_judged('the window is not a row of numbers')
+    if n and len(vw) != n:
+        return _not_judged(f'the follow file has {len(vw)} widths for {n} pictures')
     if not n or not np.isfinite(vx).all() or not np.isfinite(vw).all():
         return _not_judged('the follow file has no window for each frame')
+    fps, bfps, s = float(fps), float(bfps), W_DESIGN / float(width)
+    # from here on all columns are those of a picture 1920 wide, as in the planner
+    vx, vw = vx * s, vw * s
+    if vw.min() < PLAY_MIN_VIEW:
+        return _not_judged(f'a window of {vw.min():.0f} of {W_DESIGN:.0f} columns is no window')
     if serve_frame is None:
         return _not_judged('the time of the serve is not known')
+    if not _is_real(serve_frame) or serve_frame < 0 or not (dead_frame is None or _is_real(dead_frame)):
+        return _not_judged(f'the serve or the end of the point is not a right number: {serve_frame!r}, {dead_frame!r}')
+
+    # what is wrong with the plan itself: it fails whatever the other data says
+    failures, cut = [], []
+    lo = min(n, int(serve_frame))
+    hi = n if dead_frame is None else max(lo, min(n, int(dead_frame)))
+    need = max(int(serve_frame) + 1, 0 if dead_frame is None else int(dead_frame))
+    if n < need:
+        failures.append(f'the plan of the window has {n} pictures and ends {(need - n) / fps:.1f}s before the end of the point')
+    elif frames is not None and n < frames - 0.25 * fps:
+        failures.append(f'the plan of the window has {n} pictures, the clip has {frames:.0f}')
+    if vx.min() < -1.0 or (vx + vw).max() > W_DESIGN + 1.0:
+        failures.append(f'the window lies outside the picture: it goes from {vx.min():.0f} to {(vx + vw).max():.0f} of 0..{W_DESIGN:.0f} columns')
+    if float(np.median(vw[lo:hi] if hi > lo else vw)) >= 0.95 * W_DESIGN:
+        failures.append(f'the window is {float(np.median(vw[lo:hi] if hi > lo else vw)):.0f} of {W_DESIGN:.0f} columns: this is the wide picture, not a tall one')
+
+    def stop(reason):
+        return {'ok': False, 'reason': reason, 'failures': failures} if failures else _not_judged(reason)
+
+    if hi <= lo:
+        return stop('the point has no length')
     flights = list(flights or [])
     if not any(len(fl.get('pts') or []) >= 4 for fl in flights):
-        return _not_judged('no ball data')
+        return stop('no ball data')
     records = [(int(k), v) for k, v in ((track or {}).get('players') or {}).items()]
     records += [(int(u.get('id', -1 - i)), u) for i, u in enumerate((track or {}).get('unlabelled') or [])]
     if not any(rec.get('f') and rec.get('box') for _, rec in records):
-        return _not_judged('no tracks of the players')
-    fps, bfps, s = float(fps), float(bfps), W_DESIGN / float(width)
-    lo = max(0, min(n, int(serve_frame)))
-    hi = n if dead_frame is None else max(lo, min(n, int(dead_frame)))
-    if hi <= lo:
-        return _not_judged('the point has no length')
+        return stop('no tracks of the players')
 
     far = {int(k) for k in track.get('far') or []}
     far |= {int(u.get('id', -1 - i)) for i, u in enumerate(track.get('unlabelled') or []) if u.get('zone') == 'far'}
@@ -762,16 +849,13 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     free = flights if body_free else tf.filter_body_flights(flights, boxes, t0, bt0, fps=fps, bfps=bfps)
     ball = tf.ball_x(free, n, int(round((t0 - bt0) * bfps)), fps=fps, bfps=bfps, serve_frame=serve_frame) if free else np.full(n, np.nan)
     heard = tf.wrist_speeds_at_hits(track, [int(round((float(h) - t0) * fps)) for h in hits_s or []], t0, fps=fps) if hits_s else None
-    # from here on all columns are those of a picture 1920 wide, as in the planner
-    vx, vw, ball, boxes = vx * s, vw * s, tf._clean_ball(ball, n, s), tf._clean_boxes(boxes, s)
+    ball, boxes = tf._clean_ball(ball, n, s), tf._clean_boxes(boxes, s)
     after = None if dead_frame is None else int(dead_frame) + int(round(0.3 * fps))
     hits = tf.near_hits(tf._clean_flights(free, s), boxes, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, heard=heard, ball=ball, last=after)
     if not any(k not in far for q in range(lo, hi) for k in boxes[q]):
-        return _not_judged('no near player is tracked in the point')
+        return stop('no near player is tracked in the point')
 
-    failures, cut = [], []
-    if float(np.median(vw[lo:hi])) >= 0.95 * W_DESIGN:
-        failures.append(f'the window is {float(np.median(vw[lo:hi])):.0f} of {W_DESIGN:.0f} columns: this is the wide picture, not a tall one')
+    failures += _window_moves(vx, vw, fps, hits)
     narrow = float(vw.min())
     missed = 0
     for h in hits:
@@ -801,22 +885,31 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         ahead = next((h for h in hits if h['f'] >= q), None)
         last = next((h for h in reversed(hits) if h['f'] <= q), None)
         who = {h['pid'] for h, near_s, d in ((ahead, tf.AHEAD_S, -1), (last, 1.0, 1)) if h and d * (q - h['f']) <= near_s * fps}
-        play = [here[k] for k in who if k in here] or [v for k, v in here.items() if k not in far] or list(here.values())
         has_ball = not np.isnan(wish[q])
-        known += bool(play or has_ball)
-        if (not play and not has_ball) or (has_ball and seen(q, wish[q])) or any(seen(q, 0.5 * (max(0.0, v[0]) + min(W_DESIGN, v[2]))) for v in play):
+        if has_ball:
+            who = {h['pid'] for h in hits if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps}
+        play = [here[k] for k in who if k in here]
+        if not has_ball and not play:
+            play = [v for k, v in here.items() if k not in far]
+            if not play:
+                continue
+        known += 1
+        if (has_ball and seen(q, wish[q])) or any(seen(q, 0.5 * (max(0.0, v[0]) + min(W_DESIGN, v[2]))) for v in play):
             stretch = 0
             continue
         lost += 1
         stretch, first = stretch + 1, q if stretch == 0 else first
         longest = max(longest, (stretch, first), key=lambda v: v[0])
-    if longest[0] / fps > float(max_lost_s):
-        failures.append(f'neither the ball nor a player in play in the window for {longest[0] / fps:.1f}s from +{longest[1] / fps:.1f}s (limit {float(max_lost_s):.1f}s)')
+    if hits and longest[0] / fps > float(max_lost_s):
+        failures.append(f'the play is outside the window for {longest[0] / fps:.1f}s from +{longest[1] / fps:.1f}s (limit {float(max_lost_s):.1f}s): '
+                        'neither the ball nor, where its place is not known, a player in play is in it')
 
     signs, outside = _near_signs(flights, records, far, float(track['t0']), float(track.get('fps') or fps), t0, bt0, fps, bfps, lo, hi, vx, vw, s)
     more = {'hits': {'checked': len(hits), 'outside': missed, 'cut': cut}, 'near_signs': {'count': signs, 'outside': outside},
             'lost': {'longest_s': round(longest[0] / fps, 2), 'at_s': None if longest[1] is None else round(longest[1] / fps, 2),
                      'share': round(lost / float(hi - lo), 4)}, 'known': round(known / float(hi - lo), 4)}
+    if not failures and not hits:
+        return _not_judged('no near hit is proven in the point', **more)
     if not failures and known < PLAY_MIN_KNOWN * (hi - lo):
         return _not_judged(f'the ball or a player is known in only {known / float(hi - lo):.0%} of the point', **more)
     return {'ok': not failures, 'reason': None, 'failures': failures, **more}
@@ -855,9 +948,10 @@ def _read_json(path):
     return doc if isinstance(doc, dict) else None
 
 
-def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment=None, width=W_DESIGN, dead_frame=None):
+def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment=None, width=W_DESIGN, dead_frame=None, end_t=None):
     """`check_play_framing` for one clip, with the files that the drawing used. It never raises: what is missing or
-    broken gives "not judged". `segment`: the file that `render.py` drew the clip from (the point when there is none)."""
+    broken gives "not judged". `segment`: the file that `render.py` drew the clip from (the point when there is none).
+    `end_t`: the end of the clip in the follow file; the plan must reach that, and the end in `segment`."""
     try:
         import tallfollow
         # the follow file has the rate with four decimals; 29.97 for 30000/1001 is enough to give a heard hit to another player
@@ -878,9 +972,11 @@ def _play_of_clip(match_dir, cid, point, vx, view, t0, serve_frame, fps, segment
             serve_frame = max(0, int(round((float(src['serve_t']) - t0) * fps)))
         dead_t = next((src[k] for k in ('dead', 'dead_t', 'last_t') if src.get(k) is not None), None)
         if dead_frame is None and dead_t is not None and serve_frame is not None:
-            dead_frame = min(len(vx), max(serve_frame + 1, int(round((float(dead_t) - t0) * fps))))
+            dead_frame = max(serve_frame + 1, int(round((float(dead_t) - t0) * fps)))
+        ends = [float(e) for e in (end_t, (segment or {}).get('t1')) if e is not None]
+        frames = (max(ends) - t0) * fps if ends else None
         hits = [float(h) for h in src.get('hit_times') or src.get('hits') or [] if isinstance(h, (int, float))]
-        return check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=hits, fps=fps, bfps=bfps, width=width,
+        return check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=hits, fps=fps, bfps=bfps, width=width, frames=frames,
                                   body_free=os.path.basename(os.path.dirname(bf or '')) == 'ball3d')
     except Exception as e:      # data that nobody thought of: say so, do not stop the report of the whole reel
         return _not_judged(f'{type(e).__name__}: {e}')
@@ -891,11 +987,26 @@ def _number_only(res):
     return {**res, 'ok': None, 'would_fail': res['failures'], 'failures': []}
 
 
+def _broken_follow(doc):
+    """The first number of a follow file that is there and cannot be right, in words, or None."""
+    for key, above in (('fps', 0), ('width', 0), ('view', 0), ('t0', None), ('t1', None), ('serve_frame', None)):
+        if doc.get(key) is not None and not _is_real(doc[key], above):
+            return f'{key} in the follow file is not a right number: {doc[key]!r}'
+    return None
+
+
+def _tag(line):
+    """The last word of the mark that a line begins with: `play` of "[c0 play] ...", `tall` of "[tall] ..."."""
+    return line.split(']')[0].split(' ')[-1].strip('[')
+
+
 def _play_summary(clips, failures, not_judged):
-    """The play check of all clips in one place: `verdict`, and the counts per clip and together."""
+    """The play check of all clips and the tall file itself in one place: `verdict`, and the counts per clip and together.
+    Of the two lists only the lines marked `play` or `tall` count: another check that fails or stops says nothing about the play."""
     plays = {cid: c['play'] for cid, c in clips.items() if c.get('play')}
     failed = sum(p['ok'] is False for p in plays.values())
-    wrong = [f for f in failures if f.split(']')[0].split(' ')[-1].strip('[') in ('play', 'tall')]
+    wrong = [f for f in failures if _tag(f) in ('play', 'tall')]
+    not_judged = [f for f in not_judged if _tag(f) in ('play', 'tall')] or [k for k, p in plays.items() if p['ok'] is None]
     count = lambda *keys: sum(p.get(keys[0], {}).get(keys[1], 0) for p in plays.values())
     return {
         'verdict': 'FAIL' if wrong else 'PASS' if plays and not not_judged else 'NOT JUDGED',
@@ -2341,16 +2452,23 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         if not f_matches:
             if 'tall' in layouts:
                 all_failures.append(f'[{cid} tall] missing follow.json telemetry')
+                checks['clips'][cid] = {'play': {'ok': False, 'reason': 'there is no follow file', 'failures': ['there is no follow file']}}
             return
-        fdoc = json.load(open(f_matches[0]))
+        fdoc = _read_json(f_matches[0]) if 'tall' in layouts else json.load(open(f_matches[0]))
+        broken = _broken_follow(fdoc) if fdoc is not None else 'the follow file is broken'
+        if broken and 'tall' in layouts:
+            checks['clips'][cid] = {'play': _not_judged(broken)}
+            not_judged.append(f'[{cid} play] {broken}')
+            return
         vx = fdoc.get('vx') or []
         fps = float(fdoc.get('fps') or (30000.0 / 1001.0))
-        t0 = float(fdoc.get('t0') or pt.get('start_t') or 0.0)
+        t0 = float(fdoc['t0'] if fdoc.get('t0') is not None else pt.get('start_t') or 0.0)
         clip = checks['clips'][cid] = {}
         if 'tall' in layouts:
             seg = _read_json(os.path.join(tall_work, os.path.basename(f_matches[0])[:-len('.follow.json')] + '.json'))
-            view = fdoc.get('views') or fdoc.get('view') or DEFAULT_TALL_VIEW
-            clip['play'] = _play_of_clip(match_dir, cid, pt, vx, view, t0, fdoc.get('serve_frame'), fps, segment=seg, width=fdoc.get('width') or W_DESIGN)
+            view = fdoc['views'] if fdoc.get('views') is not None else fdoc.get('view') or DEFAULT_TALL_VIEW
+            clip['play'] = _play_of_clip(match_dir, cid, pt, vx, view, t0, fdoc.get('serve_frame'), fps, segment=seg, end_t=fdoc.get('t1') or pt.get('end'),
+                                         width=fdoc.get('width') or W_DESIGN)
             for f in clip['play']['failures']:
                 all_failures.append(f'[{cid} play] {f}')
             if clip['play']['ok'] is None:
@@ -2449,11 +2567,14 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         except Exception as e:      # a file or a value that is missing or broken: say so, and go on with the next clip
             if 'tall' not in layouts:
                 raise
-            not_judged.append(f'[{cid} tall] the other checks of this clip stopped: {type(e).__name__}: {e}')
-    if 'tall' in layouts:
-        if not point_items:
-            not_judged.append('[tall] there are no points to judge')
-        checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
+            stopped = f'the checks of this clip stopped: {type(e).__name__}: {e}'
+            if not checks['clips'].setdefault(cid, {}).get('play'):
+                checks['clips'][cid]['play'] = _not_judged(stopped)
+                not_judged.append(f'[{cid} play] {stopped}')
+            else:
+                not_judged.append(f'[{cid} other] {stopped}')
+    if 'tall' in layouts and not point_items:
+        not_judged.append('[tall] there are no points to judge')
 
     # Match-wide mean ball coverage gate (honest zero-overlap 4K neural tracking after dead-tail & stray-bench-ball
     # removal: >= 52% mean across clips, still >13 pts above broken tracking like 38.8% while never penalizing clean trims)
@@ -2622,6 +2743,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
         if mean_conf_3d < 40.0:
             all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 40.0% across {len(fire_3d_rep)} clips')
 
+    if 'tall' in layouts:      # last, so that a broken file that the ending found counts too
+        checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
     result = _result(all_failures, not_judged, checks)
     if write_report:
         out_json = os.path.join(work_dir, 'qa-report.json')
@@ -2951,8 +3074,15 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False, layouts=(
         except Exception as e:      # a file or a value that is missing or broken: say so, and go on with the next clip
             if 'tall' not in layouts:
                 raise
-            not_judged.append(f'[{cid}] the checks of this clip stopped: {type(e).__name__}: {e}')
+            stopped = f'the checks of this clip stopped: {type(e).__name__}: {e}'
+            if not checks['clips'].setdefault(cid, {}).get('play'):
+                checks['clips'][cid]['play'] = _not_judged(stopped)
+                not_judged.append(f'[{cid} play] {stopped}')
+            else:
+                not_judged.append(f'[{cid} other] {stopped}')
     if 'tall' in layouts:
+        if not point_items:
+            not_judged.append('[tall] there are no points to judge')
         checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
 
     clip_covs = [

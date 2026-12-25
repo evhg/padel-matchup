@@ -947,17 +947,30 @@ functions (`near_hits`, `_ball_wish`) on the ball and track files. It adds no me
 
 1. At each proven near hit at least 75% of what the planner wants of the hitter (the visible box) is in the window. Each hit
    where something is cut is in the report, with the share.
-2. From the serve to the end of the point the window shows the ball or a player in play. More than 1.8 s without both
-   fails. In play is the near player who hits next (from 2 s before) or who hit in the last second; at other times each near
-   player. A far player does not count: the far end is in nearly every window. Crossing an empty near court takes 0.5 to
-   1.7 s on the clips above, so the limit is just above that.
-3. A window as wide as the film, or a `tall.mp4` that is not higher than wide, fails.
+2. From the serve to the end of the point the window has the play, and more than 1.8 s without it fails. Where the place of the
+   ball is known, the ball must be in the window, sideways; only within 0.5 s of a hit the hitter in the window is enough. Where
+   it is not known, a player in play must be in it: the near player who hits next (from 2 s before) or who hit in the last
+   second; at other times each near player. A far player never counts: the far end is in nearly every window. A picture with no
+   ball and no near player is not known: it does not end a stretch without the play, and does not make it longer. On the clips
+   above the longest stretch is 1.77 s, a run to the other side, so the limit is just above that.
+3. The plan of the window is whole and can be watched. It fails when it ends before the point ends, or more than 0.25 s before
+   the clip ends; when the window lies outside the picture; when it is as wide as the film; when it jumps (an edge goes faster
+   than 3000 columns a second from one picture to the next); and when it swings (an edge goes more than 1500 columns in one
+   second). A jump is a cut, and right, when no other jump is within 1 s and it is within 0.5 s of a proven hit or keeps at
+   least half of the window. The planner makes no cuts, and stays at 420 columns a second.
+4. A `tall.mp4` that is not higher than wide fails.
 
-Without a ball file, without tracks, without the time of the serve or without a near player in the tracks a clip is NOT
-JUDGED, with the reason. That is no pass: `ok` is false and `--strict` ends with 1. `checks.play` in `qa-report.json` has the
-verdict of this check alone and its counts, and `reel_qa.py` prints them in the line `TALL_PLAY`. `near_signs` there is the first row
-of the table above ("every sign of a near hit"); it is a number, because most of its misses are no hit. How near the ball is
-to the middle (`containment`, `mean_center_offset_px`) is also only a number, to compare reels with.
+Not judged, with the reason, is a clip without a ball file, without tracks, without the time of the serve, without a near player
+in the tracks, without one proven near hit, with a number in the follow file that cannot be right, or with a list of widths
+that is not as long as the list of places. That is no pass: `ok` is false and `--strict` ends with 1. `checks.play` in
+`qa-report.json` has the verdict of this check alone and its counts, and `reel_qa.py` prints them in the line `TALL_PLAY`. It
+is made last, and it is a pass only when each clip and `tall.mp4` could be judged; another check that fails or stops does not
+change it. `near_signs` there is the first row of the table above ("every sign of a near hit"); it is a number, because most
+of its misses are no hit. How near the ball is to the middle (`containment`, `mean_center_offset_px`) is also only a number,
+to compare reels with.
+
+Known limit: a check of the wide reel only (`--layouts wide`) still reads the follow files of an earlier tall reel in
+`match/reel-tall/follow/` for its older checks (coverage, server, ways of the window). Take that folder away first when the clips have changed.
 
 | proven near hits with the hitter outside | film 1 | film 2 |
 |---|---|---|
