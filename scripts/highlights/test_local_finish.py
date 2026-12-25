@@ -50,6 +50,7 @@ check(env_t['TALL'] == '1' and env_t['TALL_FOLLOW'] == '1', env_t)
 check(env_t['TALL_PLAN'] == 'ball', 'the drawer plans with the window that the check before the drawing judged')
 check([lf.build_layout_env('/tmp/my-match', tall=True, tall_view=v, tall_fill=f)['TALL_PLAN'] for v, f in ((608, None), (920, 'blur'), (None, 'plain'))] == ['ball'] * 3, 'with each width and each fill')
 os.environ['TALL_PLAN'] = 'ball'
+check(lf.build_layout_env('/tmp/my-match', tall=False)['LOOK'] == '0' == lf.build_layout_env('/tmp/my-match', tall=True)['LOOK'], 'a match/look.json of the job is not used at all: its titles and cuts belong to the sound of look_mix.py')
 check('TALL_PLAN' not in lf.build_layout_env('/tmp/my-match', tall=False), 'the wide film has no tall plan')
 del os.environ['TALL_PLAN']
 

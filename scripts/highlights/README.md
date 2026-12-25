@@ -75,13 +75,12 @@ recordings up and measures their levels; `tx_tdoa.py` says for each sharp sound 
 (through the `rtmlib` package) and DINOv2-small as ONNX. All three have the Apache 2.0 licence. The second
 reel added `realesr-general-x4v3.pth` (Real-ESRGAN, BSD), `yunet.onnx` (the OpenCV face detector, MIT) and
 `u2net_human_seg` (through the `rembg` package). The Python packages are numpy, opencv-python-headless,
-onnxruntime, scikit-learn, pillow, scipy, rtmlib, torch (processor build), rembg, piper-tts, kokoro-onnx,
+onnxruntime, scikit-learn, pillow, scipy, rtmlib, torch (processor build), rembg, kokoro-onnx,
 soundfile and faster-whisper.
 
 The voice is Kokoro (`models/kokoro/kokoro-v1.0.onnx` and `voices-v1.0.bin`, Apache 2.0: commercial use
-is permitted), 54 voices, `VOICE_NAME` selects one. Without those files `versus.py` uses the piper test
-voice (`models/voice/en_US-ryan-high.onnx`; its data has a non-commercial licence, so not for the public).
-Without both, the opening has no speech.
+is permitted), 54 voices, `VOICE_NAME` selects one (`am_onyx` is the announcer of every reel). Without those files
+the opening has no speech. There is no second voice.
 `VOICE_DIR` and `VOICE_PREFIX` give `versus.py` four lines made before by another voice service.
 
 ```bash
@@ -234,8 +233,8 @@ sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `w
 faces). And the face must look like the player's other faces (SFace, 0.363 or more) and more so than like any other player's, by
 more than 0.10 (`portrait_checks.own_face`; just 0.10 is not enough). One person can also be in two tracks. When the means of
 two players' faces are one person (a cosine of 0.45 or more: on two real films two different players come to 0.384 at most, and
-the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it
-(`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
+the two halves of one player's faces to 0.508 at least), neither has a face; when just one of the two names is sure, that player keeps it.
+Two sure names are one person only from 0.60: on a third film two different players come to 0.460 (`portrait_checks.two_of_one`). `portrait.py` checks this on the 4K faces, where each moment counts once, and `who.py` on its own choice (`faces-chosen.json`,
 marked `"own"`: `portrait.py` takes no choice without the mark).
 A player with no such face has the name plate alone.
 
@@ -264,15 +263,16 @@ What `share.mp4` holds, and why:
   money), and the other files have no source recorded. The player keeps the chosen music and crowd in `tall.mp4`
   and `wide.mp4`.
 - **The opening keeps its sound.** `versus.py` makes every effect from numbers (no sample), and its voice is Kokoro
-  (Apache 2.0, commercial use permitted). The piper test voice (non-commercial data) is not in the Modal image, so
-  it never speaks in a fast reel.
+  (Apache 2.0, commercial use permitted).
 
 How it is made (`share.py`, called by `finish_layout` in `modal/fastreel.py`), with no part drawn again and no
 picture encoded twice:
 
 1. `share.body` counts the pictures of the parts before the end card (`list.txt` of `reel_points.py`; the end card is
    the last part, `NN-outro.mp4`).
-2. The 1080p encode of `tall.mp4` takes `share.key_args`: each picture once, at its own time, and the first picture
+2. The parts are the delivered 1080p picture already ("The drawing step makes the final part" below), and each part starts with
+   a key frame, so the end card does too. Where the finish still makes the 1080p picture (a 4K master is asked for, or the
+   parts are older), its encode of `tall.mp4` takes `share.key_args`: each picture once, at its own time, and the first picture
    of the end card as a key frame. Without `-fps_mode passthrough`, ffmpeg copies a picture at a small gap between
    two parts (the sound of a part is a little longer than its picture), and picture n of the encode is then not
    picture n of the join. So `tall.mp4` now has no such copied pictures.
@@ -288,6 +288,101 @@ Checked on 26 November 2026 here, with no Modal run: `finish_layout` itself (a s
 parts, music and crowd on) gave a `share.mp4` whose pictures are the first 421 of `tall.mp4`, picture for picture
 (frame checksums), whose last picture is the last of the clip and not the end card, with the opening's 440 Hz and
 the match's 660 Hz in its sound and the 200 Hz "music" 57 dB down, and `instagram.py check` passed.
+
+### The drawing step makes the final part (25 December 2026)
+
+A picture of the fast reel was encoded three times: the drawn part, the pass of `scorebox.py` over the whole reel, and the
+1080p copy. On a film of 188 seconds of clips the last two took 400 of the 445 seconds of the finish. Now `render.py` with
+`FINAL=<points.json>` makes each part as it goes out, in one encode:
+
+1. The picture is drawn at `SCALE` as before.
+2. ffmpeg puts the corner on it at that size: the mark, the clock and the score box. The numbers come from
+   `scorebox.part_corner`, which is the code of `scorebox.py`, with the time counted from the start of the part.
+3. ffmpeg makes it 1080p with the filter that made the whole reel 1080p, and encodes it once (`FINAL_X264`).
+
+`final_env` in `modal/fastreel.py` gives `render_part` and `finish_layout` the same words. The finish then copies pictures only:
+the join, the level, the music. A final part has the comment "corner drawn" in its file:
+
+- `scorebox.py` asks each part, the opening and the cards too. When every part has the comment, it copies the reel; when none has
+  it, it draws the corner. It stops, with the names of the parts, when only some have it, when the parts have two sizes, and when a
+  part is missing or cannot be read.
+- `finish_layout` leaves its 1080p encode out only when every part has the comment. The copy moves each picture to the nearest place on the
+  1001/30000 s grid, with the first one at 0 (`GRID`): a part starts where the sound of the part before it ends, which is a piece of a picture late.
+- With `"master4k"` in the request (and a 4K scale) there are no final parts: they stay at full size with no corner, and the finish
+  encodes as before. The faster bands and the light on the shown columns (below) are used there too.
+
+A job that goes on after a break can find parts on the volume:
+
+- `reel_points.py` draws a part again when it is not of the kind and the size that the run makes, or cannot be read. So a join never has two kinds.
+- `finish_layout` looks at the parts first (`keeps_old`). All parts of the older way: a missing one is drawn the older way too, and
+  the finish encodes as before. That is less work than all parts again on that one machine. One final part among them: all become final.
+- `reel_points.py` removes the files of an earlier plan, and writes `list.txt`, before it gives the plan out (`plan`). The corner of a part
+  depends on the parts before it, and `scorebox.part_corner` reads only the parts in that list.
+- `render.py` writes `<part>.<process>.part.mp4` and moves it to its place when ffmpeg ended well and the file has the pictures of
+  its plan. A drawing that fails leaves the part that was there, or nothing.
+
+`local_finish.py` does not set `FINAL`. Its chain is as it was, with the faster bands.
+
+The bands of the vertical reel are blurred on a picture of a quarter of the design size (`band` in `render.py`), for every
+caller. At `SCALE=1.5` one tall picture took 257 ms on its stage, 245 of them in the blur; now it takes 12 ms. The light of
+`exposure.py` is changed only on the columns that the vertical window shows (33 ms, now 19). Checks: `test_finalpart.py`, and
+`test_finish_reel.py`: a made-up reel with every kind of part through the real `finish_layout`, and jobs that go on after a break.
+
+### The look of the automatic reel (`look_plan.py`, 25 December 2026)
+
+The job puts the look of the best hand-made reel on every automatic reel, as far as it needs no new data. The parts are:
+
+| Part of the look | File | Rule |
+| --- | --- | --- |
+| Opening without faces | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
+| Opening with faces | `versus.py` | All four names and portraits are known: 16 beats too. It makes no music of its own, and it writes the same list of its lines as `fight_open.py` |
+| Best rally last | `look_plan.order`, `look_place.light` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND, when the light allows it. The rest stays in film order |
+| Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
+| Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
+| Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
+| Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. `"not_judged"` lists, for each layout, the names that could not be judged. `"play"` has the numbers behind `qa_play`, also when it passes: the hits that are heard and not judged (`heard_not_judged`) and the longest stretch where nothing is known (`longest_unknown`: clip, length, time). Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
+
+`look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
+cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it does not use a `match/look.json` at all (`LOOK=0`). `<work>/look.json` is the
+plan of one layout: each cut before and after the move, and its distance to the beat. Nothing plays slowly in a reel with the look: a slow replay has the
+music and one hit in the place of its own sound.
+
+Two options of the request:
+
+- `"look": false` turns all of it off: the plain reel of before (`versus.py` with its own sound, `loudnorm`, `music.py`).
+- `"best_rally_last"`: `"auto"` (the default), `"always"` or `"never"`. `auto` measures the light of the best rally and of the clip that would be before it: the
+  part over the far wall, and the court. When one of the two changes by more than 1.5 times, the clips stay in the order of the film and the last one is the
+  final round. The result of the job has the numbers and the decision. On the first film the change is at most 1.13 times; on the second one, from
+  the evening back to the afternoon, it is 3.1 times.
+
+The track is fixed when the plan is made. A player who changes it while the reel is drawn keeps the first track (or no music) in this reel; the result says so in
+`"music_refused"`, and the next run uses the new track.
+
+**Names.** An emoji is left out of a name. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the four portraits (`versus.py`) is made only
+when every player has a portrait and a real name (`stand_in` in `fight_open.py`: "Player 1" is none). When it fails, or a font misses a letter of a name, the job makes the
+card with the names, then the card without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
+and not said. The job image has the Noto and Thai fonts. A run on the Mac needs `HL_HOME/fonts` (Barlow Condensed) and three fonts that macOS has:
+Tahoma Bold (Thai, Cyrillic, Arabic), Hiragino Sans GB (Chinese, Japanese) and Arial Unicode (the rest).
+
+Numbers that come from two films only: `SURE = 0.65` (a rally of 0.68 had the end of the hand-made reel, one of 0.64 ended 5 s late) and the light limit 1.5. Look
+at both again with more films.
+
+**Without the look** (`"look": false`) a reel is what it was before the look, and only the times of its pictures differ. The join starts the picture 0.021 s after the sound,
+and the last copy made that one whole picture (0.033 s). `GRID` now counts from the first picture, so the reel starts at 0, as `look_mix.py` does for a reel with the
+look (`FROM_ZERO`). The coded pictures, their count and the sound are the same. The parts of such a reel are not whole pictures long, so some pictures move by one and
+others keep their time: on two real reels each picture was 6 to 34 ms after its sound, and is now at most 17 ms from it.
+
+Known limits, and work for later:
+
+- `look_checks.py` and `reel_qa.py` each decode the finished reel. One pass could serve both.
+- `look_mix.master()` encodes the sound two or three times until the level is right.
+- `finish_layout` copies the joined file once where a rename is enough.
+- The window of the tall reel can lose a player who hits near the side of the picture (`qa_play`; seen on the first clips of one film). It comes from
+  `tallfollow.py`, not from the look.
+
+Checks: `test_look_plan.py` (the rules, on numbers; in CI and the gate) and `test_look_reel.py` (a made-up match through the real functions of the job; in the gate with
+`GATE_LOOK=1`), both with planted faults. `TEST_THREADS=2` holds every ffmpeg of these tests, of `test_finalpart.py` and of `test_finish_reel.py` to 2 threads.
 
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 
@@ -309,6 +404,32 @@ note desk made it by hand the night before (below). How it flows:
      phone's own plan (`planOf`) is unchanged and still held line for line to the phone's.
    - `film_stretch` decodes each stretch from the camera file on its own machine, and `film_join` writes what the
      step writes for clips (`film_clips.py`, the work that `fullclips.py` does by hand).
+     - **Who cuts.** On a Mac the video chip reads the film, makes the picture smaller and writes the files, and the HDR curve is one
+       3D table (`tone_table`: ffmpeg runs a grid of colours through `TONE` itself). `has_chip` asks ffmpeg, not the name of the
+       machine. With no chip (Modal), or with `CLEAN_CHIP=0`, software cuts. Software also cuts a film that is **turned** (a display matrix
+       of 90, 180 or 270 degrees: ffmpeg turns the pictures upright in software, but not on the chip) and a PQ film (its table was never
+       compared on a real film). The log says for each stretch who made it, and the job's result has the numbers (`clock.film.by`).
+     - **Upright.** `probe` gives the size as a player shows it, and clean4k.mp4, proxy.mp4 and the key frames have upright pixels and no
+       rotation tag.
+     - **A damaged place in the film.** ffmpeg leaves out pictures that it cannot read, ends with code 0, and later pictures fill the
+       number: the picture then runs ahead of the sound. So the chip stops at the first error (`-xerror`), and each cut writes down the
+       film's time of each picture (`seen_times`); `out_of_step` wants the first one at the start and one steady step after another. When
+       that fails, software cuts again and puts each picture at its own time (`fill`): the picture before a hole stays until the film goes on.
+       Lost sound becomes silence (`cut_sound`). A hole of more than 2 s (`HOLE_MAX`) stops the job with the film time in the error. The
+       result has the holes under `clock.film.damaged`.
+     - **The colours of the chip.** They are not the same bytes as software's, but stills side by side look the same. Measured on six clips of two
+       films (4K, HLG): Y, Cb and Cr are at most 0.08, 0.06 and 0.16 of a step of 255 away from software's on the mean. In bright places
+       (Y over 180), R, G and B are about 0.2 to 0.5 of a step lower. Before, it was up to 1.7: the table had the wrong sides (`tone_table`), and the
+       chip's scaler loses 0.2 of a 10 bit step in Cb and Cr, which the table gives back (`SCALER_LOSS`).
+       The chip's scaler also puts the picture 0.15 of a pixel to the right and down, and makes fine detail about 2% softer. That is why
+       the two files are only 39 to 43 dB alike in Y. With these two taken out, and before the encoders, it is 48 to 49 dB.
+     - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
+       film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves half of the cut on the chip: about
+       1.2 s of work for each second of play, on a busy Mac. The reel then has **no replays and no slow
+       reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). `render.py`
+       takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it would invent
+       every second picture. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,
+       `ball_wasb.py` and `ball_tracknet.py` want all the pictures: do not use the option for them.
    The steps after it are the fast reel's, with the same progress on the match page (a first report at 6% once the
    sound is read).
 4. `honest.py` decides what the reel may claim. A score box, the winner of each point and the numbers go in only
@@ -319,6 +440,82 @@ note desk made it by hand the night before (below). How it flows:
    `"score": {"shown": false, "why": "no_score" | "few_points" | "no_winners", "found", "need"}`, the post of the
    reel carries `"noScore"`, and the match page shows the reason as a row of the fold under the reel (below).
    `share.mp4` is made as for every fast reel (`finish_layout`).
+
+### A fast reel without names (`"reel": "fast"`, 25 December 2026)
+
+`"reel": "fast"` in the start request leaves out the step "people and names" (315 seconds on the film of 25 December). The reel is then the one that the job
+makes today when no name is sure: no names on the players, no faces, no score box. The opening keeps the team titles of the request: they point at nobody in the picture.
+
+- `reel.json` and the answer of the job say it: `"names": {"shown": false, "why": "fast_reel"}`. `clock` has `"names_left_out": "fast_reel"`.
+- The openings start beside the court step, because they need nothing from the film.
+- The texts of the app do not know this reason yet. The app shows its text for "not sure who was who".
+- Without `"reel": "fast"` nothing changes.
+
+### The reel on this computer (`local_reel.py`, 25 December 2026)
+
+One command makes the reel from the film alone, with no Modal machine:
+
+```bash
+python local_reel.py FILM.MOV --out WORK --assets ASSETS --plan points --request MATCH.json --wrap "/path/to/lock.sh"
+```
+
+**Without options the reel has everything that the job makes today:** names where they are sure, faces, titles, the score box when the score is sure, the same picture rate, and parts
+drawn from a clean file of 3840. What runs beside what never changes the reel. An option that gives up something for time is off until you ask for it:
+
+| Option | What the reel loses | What it saves |
+| --- | --- | --- |
+| `--fast` | No names on the players, no faces, no score box. The rallies, the titles and the wide picture are the same. The window of the tall picture can move a little differently, because the tracker does not know who is who | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks of a clip also start before the last clip is cut. The answer and the post to the app say why the names are not there (`names.why`: `fast_reel`) |
+| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut and to draw, and two drawings can run beside each other with `--wrap`. The minutes are not measured |
+| `"clean_half": true` in the request | No replays and no slow reactions ("Who cuts", above) | Half of the cut on the video chip: about 1.2 s for each second of play |
+
+On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
+detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
+
+The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
+(`gallery/faces.json`), the man/woman model (the Python package `transformers` and the weights in `ASSETS/clip-vit-base-patch32/`; without it and without the faces fewer names are sure), the question to the
+players who is who (`ask_names` in the request), and the paid reader of the serve. The runner never pays, so a clip opens where the plan says. It also never downloads in a run.
+
+It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
+to other machines). Each step is a process of its own.
+
+- `--out` is the work folder of one film, one width and one version of the code (after a change of the code, take a new folder), with no space, quote or `{}$` in its path. The reel comes in `WORK/reel/`, the answer of the job in `WORK/result.json`.
+- `--assets` has the same folders as `assets/` on the store: `models/`, `fonts/`, `endcard/feedback.png`, `kicksmash-music-<name>.mp3`, `cheers/`. Also `gallery/faces.json`, which the store has beside `assets/`. Another folder than last time takes the place of the old one, with nothing left of it.
+- **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. No process of the run
+  stays after a failure or a signal: each is asked to stop (SIGTERM) and killed 15 seconds later, the innermost first, and the lock is given back. The second ways of the job
+  (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
+- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps. That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
+- **The core budget** (`--cores`, by default three quarters of this computer): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than
+  its number: `cores_used` in the log says what it used.
+- **The memory limit** (`--memory`, by default half of this computer) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
+  does not stop a step that takes more. A step that needs more than the limit runs alone.
+  The largest is the opening with portraits: 6.6 GB for the model that cuts a player out. On a Mac it took 14.7 GB, because macOS keeps large blocks that a program gave back; `MallocLargeCache=0` ends that, with the same pictures.
+- **No step waits for ever**: a small step may go before a large one that does not fit yet, but after two minutes the step that waits longest is the next one.
+- **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too. With `--wrap` and a clean file wider than 2880 (the default is 3840) a drawing is a 4K read
+  as well: it runs behind the same command, so one drawing at a time. So does the picture for the poster from an opening in 4K, and a whole finish with `"master4k"`. Without `--wrap` the drawings run beside each other.
+- `--disk` (10 GB by default) stays free: the run looks every 10 seconds and stops when there is less.
+
+**What runs beside what.** With names, the clips are cut first and then go on together: the names need all of them. With `--fast` there are no names:
+each clip gets its ball and its tracks while the next clip is cut. This is possible because the clock of the reel is known before the first cut. The drawing waits: with the look, what a clip shows
+depends on the clips before it (the beat) and on the rally that goes last. The openings run beside the tracks; they need the track and a still of the clips. A plain reel (`"look": false` in the request)
+goes further ahead: its openings run beside the court step, and each clip is also drawn while the next one is cut. A part that was drawn ahead is used only when its plan, its tracks, its ball and its corner (the clock, the score) are the same as those of the job. Else the job
+draws it again. The run asks once when the film began, so that no drawing waits for the film.
+
+**The time log**, `WORK/times.jsonl`: one line for each step, with `step`, `clip`, `start`, `end`, `seconds`, `lock_wait_s` (waiting for the film), `core_wait_s` (waiting for the
+budget), `cores` (given), `cores_used`, `gb` and `reads`. A line with `part` is one command inside the step `of`. The court step does much of its work in
+Python: those lines have `"part": "python"` and the function. `WORK/load.jsonl` has the load of the computer every 10 seconds. The runner prints the table at the end.
+
+```bash
+python test_local_reel.py              # a made-up film of 20 seconds and stand-ins for the slow steps: about three minutes
+python test_local_reel.py --together   # groups beside each other: about two minutes with 2 cores, less with 3. scripts/gate.sh runs this when a branch changes scripts/highlights
+```
+
+`TEST_CORES` is the number of cores of a run in the test (2). `--together` shares them between its groups. Without it, 6 or more cores also show that the clips go on beside the cut.
+
+**A fast reel in a folder that had a normal run.** A fast reel has no score. `run_make` puts the score files of the earlier run aside (`match/score-aside/`), so the fast reel is the same as in a new
+folder, and the next normal run puts them back (`score_files_aside`). They are one set: when the folder has got newer score files in between, those stay and the older set goes away. This holds on Modal too.
+
+**The last clip.** `render.py` draws a part from the clean file when the pictures that can be read there go on to the end of the part (`pictures_end`). It asks this of the file, not of the length that
+the file states. Before 25 December 2026 a part that ended less than 0.1 s before the end of the file, as the last clip does, was drawn from the enlarged 1080p copy.
 
 ### What a reel could not do (`missing.py`, 27 November 2026)
 
@@ -420,7 +617,8 @@ confidence. When it cannot be sure, it says "not sure" with a reason and writes 
 ```bash
 python court_find.py 'match/kf/*.jpg' --out match/court.json --report match/court-find.json --debug match/court-find.jpg
 python court_find.py --video film.mp4 --report r.json        # 27 frames read from the film by seeking
-python -m unittest scripts/highlights/test_court_find.py      # 100 tests, about 16 minutes (numpy, scipy, opencv)
+python -m unittest scripts/highlights/test_court_find.py      # 107 tests, about 16 minutes (numpy, scipy, opencv)
+python scripts/highlights/test_film_clips.py                  # the cut of the clips, about 45 s (numpy and an ffmpeg with zscale; without them, only the first part)
 ```
 
 **In the reel job** (`fastreel.py` `court_of`, right after the step "clips"). `match/court-source.json` says which court the job took and why:
@@ -430,7 +628,8 @@ The step `court_exact` is built into `fastreel.py` and tested on the Mac, with t
 1. **`request`**: a court in the start request wins (a person drew it). No tool runs. It never counts as exact.
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
-   frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
+   frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The film's single frames are read once: the steady check keeps each whole
+   frame (`court_find.kept_frame`, about 8 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
    most (`EXACT_WAIT`), then cancels it. `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
@@ -705,8 +904,8 @@ The clean test is a film, or a part of one, that nobody used while the method wa
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 327 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 40 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 398 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 63 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
@@ -725,6 +924,8 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
   200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late on the films it knows,
   so the clip ends about 3.5 s after the ball is dead. Do not add seconds to it.
+  The length in the score is the sure one (`sure_s`): the end that pays most by the odds of play and of an end alone. The lift that every moment of play gets when the points are
+  chosen (`bias`) is left out there; the end is at least 3 s after the serve. A short rally whose end was found late does not lead the reel then.
 - A clip that cannot be right is left out, and the good ones stay: a time that is not a number, times in the wrong order, a rally outside the film, a clip longer than 200 s,
   or a rally at the same time as a better one. A clip that only hangs over the start or the end of the film is cut there. `"bad_clips"` in `match/film-plan.json` and in the
   job's clock says which and why.
@@ -743,16 +944,19 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
 The labels of the ends are the moment when the ball is dead.
 
-| The film that the model does not know | IMG_7826, 942 to 5200 s | IMG_7788, 600 to 2100 s | IMG_7679, 1500 to 3000 s |
-|---|---|---|---|
-| points found | 135 of 153 | 51 of 54 | 43 of 46 |
-| pairs of points in one | 0 | 0 | 1 |
-| finds that are no whole point (part, fault, nothing) | 36 | 12 | 7 |
-| rallies of 15 s or more, whole and in the reel | 9 of 14 | 7 of 9 | 3 of 4 |
-| rallies of 20 s or more, whole and in the reel | 2 of 4 | 1 of 2 | 2 of 2 |
-| reel clips that hold one whole rally | 33 of 36 | 14 of 15 | 12 of 13 |
-| reel clips that run more than 6 s after the end | 6 | 4 | 2 |
-| end of a point: usual error, and 90% under | 0.1 s, 3.5 s | 0.6 s, 3.8 s | 0.8 s, 1.9 s |
+| The film that the model does not know | IMG_7826, 942 to 5200 s | IMG_7788, 600 to 2100 s | IMG_7679, 1500 to 3000 s | a fourth film, 1500 to 3000 s |
+|---|---|---|---|---|
+| points found | 135 of 153 | 51 of 54 | 43 of 46 | 52 of 54 |
+| pairs of points in one | 0 | 0 | 1 | 1 |
+| finds that are no whole point (part, fault, nothing) | 29 | 12 | 6 | 4 |
+| rallies of 15 s or more, whole and in the reel | 9 of 14 | 7 of 9 | 3 of 4 | 4 of 5 |
+| rallies of 20 s or more, whole and in the reel | 2 of 4 | 1 of 2 | 2 of 2 | 2 of 3 |
+| reel clips that hold one whole rally | 31 of 34 | 14 of 15 | 12 of 13 | 12 of 14 |
+| reel clips that run more than 6 s after the end | 6 | 4 | 2 | 4 |
+| end of a point: usual error, and 90% under | 0.1 s, 3.4 s | 0.6 s, 3.8 s | 0.8 s, 1.9 s | 1.0 s, 2.9 s |
+
+The fourth film (another day, a phone 2.4 m high) was never taught: it is read by the model in this folder. Its labels were open when the rules for a high phone, for damaged sound and
+for a faulted first serve were made. To teach it as well changed nothing that counts (265 for 263 of 307 points, but 18.4 for 18.6 long rallies in the reel), so it stays a test film.
 
 The model in this folder was taught on all three. On its own films it finds 250 of 253 points, joins none, and puts 26 of the 27 rallies of 15 s or more in the reel. That flatters.
 A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all points): more labelled films help more than any new rule.
@@ -760,14 +964,25 @@ A shorter film to learn from gives a weaker model (IMG_7826 has 60% of all point
 **The clean test** (three parts of 25 minutes that no builder saw, labels made blind, scored by somebody else: two parts of a fourth film, IMG_7705, and the late part of IMG_7679;
 144 points): 139 found (the version before: 131), 2 are in a pair (10), 3 missed (all under 2 s), 29 finds that are no whole point (36). 26 of the 28 reel clips hold one whole
 rally. The end is at most 2.4 to 5.9 s late for 90% of the points (before: 6.9 to 8.0 s). Of the 5 rallies of 20 s or more, 4 are whole in the reel. The fifth (28.5 s) has a
-faulted first serve 9 s before its own serve: the tool still joins the two, calls the point not whole, and keeps it out of the reel.
+faulted first serve 9 s before its own serve: that version joined the two, called the point not whole, and kept it out of the reel. (`no_second` and `late_starts`, below, were made for this case.)
 
 - **The end is the dead ball**, found from the players and the sound. The players stop about 2 s later. It is late when the players stay in place, or play the ball on, after the point:
   about one reel clip in five then runs 6 to 13 s after the end (26 s by the one join). Do not use it to say when a point was decided.
 - **A clear serve inside a point cuts it** (`w_inside`, `inside_from` in the model file), so a long rally starts at its own serve and the short point before it stands alone. A weak
   second serve, 11 s after a rally whose players do not walk away, still gives two points in one (one pair in 253 points).
 - **A rally of 15 s or more may be a little less sure** than a shorter one (`LONG_LESS`): a missing long rally is a larger fault than a clip that runs on for a few seconds.
-- **A faulted first serve can open a clip.** The clip then starts 5 to 7 s before the serve that counts.
+- **A faulted first serve and its second serve are one point.** A find of 5 s or less, with the serve that counts at most 11 s after it, is a serve that did not count (`second_serves`) when
+  all stand where they stood (`same_places`): three or more of the four known, nobody more than 1.2 m to the side, and in one half at least the player at the back is at the same side as
+  before, and the one in front too. After a real point the server and the partner change sides and fill the same two places, so a list of places alone is not enough: it took 3 real points
+  out on the labelled parts, and this rule takes out none (with and without the sound). All faults of one point lie within those 11 s: there is no chain from fault to fault.
+  The point starts at the second serve, `first_serve_t` keeps the first, and the clip starts 2 s before the second. On films that the model does not know the start is right for 57 of 73
+  faulted first serves; 10 more have the fault as an extra short point, in 4 the find still runs from the fault on, and 2 of the points are missed.
+- **A find that starts at the fault is cut at the second serve** (`late_starts`) when play had stopped, a serve is likely 4 to 11 s after the start, and all stand where they stood. The limits are strict:
+  it was right 3 times with the sound and once without it, never wrong, on the labelled parts. That is a small number. Where it does not cut, the clip starts 2 s before the FIRST serve, and
+  the serve inside does not count against the clip (`no_second`).
+- **A damaged place in the film does not end a rally** (`mend`). Where a picture is missing or a hole of 0.2 s or more is in the sound, two finds are one when the second comes within 6 s and no clear
+  serve opens it. With one picture and half a second of sound taken out of 73 rallies, at three places each, 11 of 219 were cut in two without this rule and 4 with it.
+- **A break ends at a first serve that did not count**, but only when at least 35 s have passed (`PAUSE`): a ball that somebody passes back looks like such a serve.
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
@@ -777,12 +992,34 @@ faulted first serve 9 s before its own serve: the tool still joins the two, call
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
   A picture that does not show the court again (the phone fell) is a true gap, and a match that stands alone between two such pictures counts as chance.
-- **A film without a sound works, but finds less**: 135 of 153, 47 of 54 and 45 of 46 points by unseen film, and 28 clips in place of 64 (a clip must be surer).
+- **A film without a sound works, but finds less**: 135 of 153, 47 of 54, 45 of 46 and 53 of 54 points by unseen film, and 39 clips in place of 76 (a clip must be surer).
 
-**A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies are too high or too low for the camera, the tape of the net is at a wrong height,
-the pictures show too few players, or the points are not like a match. The limits come from planted faults and virtual phones. It sees a focal length that is 12% wrong, a height that is
-0.5 m wrong, a tilt that is 3 degrees wrong, and 40% of the bodies missing. It does not see a turn of 4 degrees to the side or 25% of the bodies missing: the points are still good then.
+**A strange film** (`guard` in the model file) gets no reel list, and `strange_film` says why: the bodies do not fit the camera of the court file, the tape of the net is at a wrong height,
+the pictures show too few players, or the points are not like a match.
+
+*Is the camera right?* Players stand in the same way on every court, so a wrong camera shows in nine measures (`stance`, all in `signs`): the height of the near bodies, of the far ones, of the far ones at the
+net against the near ones, of all far ones against the near ones, and at the left against the right; how far from the net the front player stands, in each half; where the middle of the pair is, in each half.
+`fit` holds the usual value and the limit of each. `misfit` is all of them together (1 is the limit of one; `fit_all` the limit of the sum). With fewer than 250 pictures of a pair in play the limits are wider.
+The usual values are the mean of five right films. Five films is few: a film with other habits (children, beginners who stay at the back) can be refused.
+
+- The five right films have a misfit of 0.5 to 0.9 (the same when a film is judged by the values of the other four); the limit is 1.3. Of 20 quarters of those films, 19 pass.
+- Of 243 wrong cameras (59 for each of five films) that lose more than 5% of the points, 235 are refused (the guard before this: 143). Among them: a tilt of 0.8 degrees or more, a height that is 0.25 m wrong, a
+  focal length that is 10% wrong, a turn of 3 degrees to the side, a camera that lies 5 degrees on its side, one that is 1 m off to the side, and pairs of errors that cancel in the height of the bodies.
+- **What it cannot see for sure**: a tilt of half a degree, a height that is 0.15 m wrong, a focal length that is 5% wrong, a camera that lies 3 degrees on its side, a camera 1 m off along the court, and a tilt of 1.5 degrees with a focal length 12% off that hides it. On some films these lie as close to the usual values as a right
+  camera does (misfit 0.7 to 1.3), and they lose 5 to 12% of the points. So do not read "not strange" as "the camera is right to a hand".
+- `null` means not measured (fewer than 50 bodies, or 50 pictures of a pair). A film with no height, no depth or no side measured gets no reel, because then nobody can say that the camera is right.
+- Virtual phones (`point_finder_views.py`) at the near glass, 1.5 to 3 m high, all pass. From the far glass 3 of 15 do not: no real film from there was at hand.
+
+*The tape* is measured only where a low phone sees it hide the far feet, with 200 boxes or more. One thing that stands still (a chair, a banner behind the glass) can look like the tape:
+from a phone at 2.4 m it gave 1.22 m and 1.29 m, and stopped two good films. So what stays in one place is left out (`ONE`), one thing after the other, so that a large one does not hide a smaller one.
+With 114 boxes the line of a right film was 0.83 m, 0.03 m from the limit, and one pixel is 0.02 m there: that was luck, so 100 boxes are no longer enough. From about 2.2 m up there is no tape to measure, and that is no fault.
+It also sees 40% of the bodies missing, not 25%.
 **It does not always see a film that is only a knock-up.** In odds, a lively knock-up looks like a slow match. Such a film can still give a reel.
+
+**Damaged sound.** Two of five films had 8 and 11 damaged packets in the sound track, about half a second each. ffmpeg drops them and says so only on its error channel, so the sound after
+each one came half a second early: 5 s at the end of the film, and the tool then refused it. `sound_of` now keeps the time (`aresample=async=1:first_pts=0`), and a hole is no click. `sound_holes_s`
+in the output says how many seconds are missing between the first and the last sound of the film (from 0.1 s on). A sound that starts late or ends early is another thing: `sound_from_to_s` gives
+the film seconds it covers, and points without it say `sound: "none"` and need the sureness of a film without a sound. The time without sound is unknown to the finder, not quiet: a file filled up with silence gives the same points as one that is not. A track that is silent from end to end counts as no sound, and `sound` says so. `modal/fastreel.py`, `fast_points.py` and `run_all.sh` read the sound without this. A check that seeks in the film does not show the fault.
 
 **Why the numbers are so few** (`MEAS`). The first version also used how many bodies the picture shows, their sizes, the ball, and any depth. On the second film the usual serve odds
 fell from 2.5 to -0.15 and points ran together. The main cause was the far depth: the box of a far player often ends at the tape of the net, and the floor behind that line is
@@ -797,12 +1034,25 @@ the sound gives. On two real films it lost the near player who hits in 20% and i
 
 What the planner does now, when `TALL_FOLLOW=1`:
 
-1. **It finds the near hits** (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player,
-   and each hit in the sound for which one near wrist is clearly the fastest. A "flight" that lies on a body is only a
-   weak sign, because most of them are a logo, a wrist or a racket.
+1. **It writes down what the files say about the play** (`known_play`; the check of the finished reel reads the same facts):
+   - the near hits (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player, and each hit in
+     the sound for which one near wrist is clearly the fastest. A wrist alone, less than 1.2 s after a surer hit and with no ball
+     on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready. Nor is a wrist under
+     1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
+   - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
+     second against that player) is a logo, a collar or a racket. It proves no hit and no place of the ball. The speed is the whole way from point
+     to point (a volley comes and goes back), and only a player whose box has points of the flight in it is asked, not one who runs elsewhere;
+   - **the way of the ball where nobody sees it** (`ball_road`). The ball is seen in 14 to 43% of a point, and least near the
+     camera and at the sides. But a flight that leaves the far side and comes down past the far players' feet must be played by a
+     near player, and its points say where. The columns go by in perspective: slowly at the far side, fast near the camera. A flight
+     that is seen for less than 1/3 s (`ROAD_SEEN_S`) makes no hit and takes no heard hit away. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
+   - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side.
 2. **It writes down what must be in the picture at each frame**, each thing with a weight. The order: the hitter and the
-   ball at a near hit; the server up to 0.5 s after the serve; a near player who ran to a side of the picture and is
-   still seen there; a player at a weak sign; the ball where it is seen; the near player who hits next.
+   ball at a near hit (0.3 s before to 0.3 s after); the server up to 0.5 s after the serve, with room round them only up to the
+   serve; a near player who ran to a side of the picture and is still seen there, but not in the last 1.5 s before a hit of another player; a
+   player at a weak sign; the ball where it is seen, and at half that price where its way is worked out; the near player who hits next.
+   **When the play is wider than the window**, the window first opens to 1200 columns (larger bands above and below), and when that
+   is not enough the ball and its hitter go before the partner who waits: that partner can be outside for 1 to 3 s.
 3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: a linear programme, solved
    once, or twice when a near player can fill a view that would be empty). The whole clip is known, so the window leaves
    before the hit, with no lead time to tune. The width goes from 920 to 1200 columns only where 920 cannot hold what
@@ -839,7 +1089,7 @@ The 18 and the 4 that remain in the first row were looked at one by one: none is
 elbow, the edge of a racket). In the 2 of 32 the hitter stands outside the wide film itself.
 
 **Which planner ran.** `TALL_PLAN=ball` keeps the older planner (`window`). `local_finish.py` sets it, because its check
-before the drawing (`reel_qa.preflight_reel`) plans with the older one and wants the ball near the middle. The older
+before the drawing (`reel_qa.preflight_reel`) plans with the older one. The older
 planner also runs when there is no new plan: no `scipy`, the 8 s are over, a clip that is too long (above) or too short
 (less than 8 places of the plan: fewer than 8 frames at 30 a second, than 26 at 120), less than 9 frames a second, a rate or a
 width that is no number, or anything else that goes wrong. `plan_play` never raises: it gives a checked plan, or None with the
@@ -856,14 +1106,86 @@ picture that it really draws (`width`), and the answer and the limits are in the
 be 606 to 1920: a narrower window would need more lines than the picture has, a wider one more columns. `render.py`
 refuses other widths with an error before it draws a frame.
 
+**The ball after the serve (25 December 2026).** The owner saw two moments where the window lost the ball for 2 s, and the check had
+passed both. The cause was the same: the ball went to a player outside the wide picture, so nobody was tracked there, and at the
+same time a pattern on the shirt or the racket of the partner looked like a flight. That was a "proven hit" of the wrong player,
+and the window waited there. Measured before and after, on the 15 clips of two films, and on 7 clips of film 1 that were cut by the
+video chip and in software (their tracks differ a little):
+
+| | film 1 before | now | film 2 before | now | film 1, chip, before | now | film 1, software, before | now |
+|---|---|---|---|---|---|---|---|---|
+| ball in the window, where it is seen | 99.7% | 100% | 95.4% | 99.5% | 97.2% | 99.6% | 97.7% | 99.5% |
+| ... where its way is worked out | 86.5% | 98.3% | 96.6% | 99.5% | 91.0% | 98.5% | 92.4% | 98.9% |
+| hits with the middle of the hitter in the window from 0.3 s before to 0.3 s after | 85 of 90 | 89 of 90 | 73 of 80 | 80 of 80 | 70 of 80 | 79 of 80 | 70 of 80 | 79 of 80 |
+| clips that fail the check below | 5 of 8 | 0 | 4 of 7 | 0 | 5 of 7 | 0 | 4 of 7 | 0 |
+| mean speed, columns a second | 101 | 102 | 109 | 98 | 105 | 110 | 113 | 110 |
+| turns in 10 s | 1.35 | 1.30 | 1.61 | 1.18 | 1.62 | 1.47 | 1.87 | 1.62 |
+| clips with 3 turns or more in 3 s | 1 | 1 | 0 | 1 | 0 | 0 | 2 | 0 |
+| mean width of the window | 1042 | 1073 | 1059 | 1079 | 1068 | 1092 | 1076 | 1103 |
+
+The largest speed (420) and change of speed (1200) are the same: they are hard limits. The price of a turn (`C_TURN`) went from 40 to 120, because
+the window that follows the ball more closely also swung more for the last few columns; at 120 it turns less than before and is 2% wider. "Seen" and "worked out" use the new facts for
+both plans. When all boxes, wrists and ball points are moved a little at random (1.5 columns, 5% of a wrist speed) and 3% of the flights are left out, 7 of 87 plans fail the check
+(3 of 87 with all flights); with the plans of the older code 18 of 29 did.
+
 What the window still cannot do:
 
-- A player outside the wide film stays outside. Then the window waits at that side.
-- When two hits follow each other at the two sides, the window crosses an empty near court for 0.5 to 1 s.
+- A player outside the wide film stays outside. Then the window waits at that side, and its near half can be empty for 2 to 3 s.
+- From a hit at one side to a hit at the other side the window needs about 2 s. A ball needs about 1.1 s to come back, so for up to
+  0.3 s on the clips above the ball can be outside.
 - When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
-- A near hit with no ball in the file and no sound is not known. The run to the side catches some of these.
-- The strict check of a finished reel (`reel_qa.py --strict`) still wants the ball near the middle of the window. A reel
-  of the new planner does not pass that part, because it frames the hitter and not only the ball.
+- The time of a worked-out hit without a sound is a guess of 1.1 s after the far hit; it was up to 0.6 s wrong.
+- A near hit with no ball in the file, no sound and no swing is not known.
+- A wrist speed near the limit of a swing (0.045) can still go to either side of it.
+- **To measure again on a third film**, because two films leave little room: `ROAD_SEEN_S` (1/3 s; a ball that comes back from the side glass was seen for
+  0.30 s, the shortest real way for 0.37 s; 0.45 s breaks 8 of 36 plans) and `RIDE_SPEED` (2.1; patterns go up to 2.00, balls start at 2.21).
+- Known, not fixed, numbers of the picture: `SWING_BALL`, `TURN_SPEED`, the 80 above a box and the 300 at each side are columns of 1920. `plan_play` turns each picture to 1920 first, so only a direct
+  `known_play` at another width is wrong. And a film of 25 pictures a second gets a plan that is up to 130 columns elsewhere, from times that are rounded to whole pictures.
+- Known, not fixed, seen on made-up clips only: a slow ball beside a player who walks, or in front of a player whom the side of the picture cuts, counts as a pattern, and a logo that shakes counts as a ball;
+  a hitter outside the picture is missed when the ball is seen for 0.3 s only; a soft near block is lost to a far wrist that is a little faster; and a ball that comes back from the side glass can give its hit to the player it passed.
+
+**The check of a finished tall reel** (`reel_qa.check_play_framing`) asks what the planner aims for, with the same facts
+(`tallfollow.known_play`) from the ball and track files. It adds no measurement of its own: what the files do not show, it cannot see.
+
+Why it passed the two moments above: it believed the same false hits, so "the hitter" was in the window; a heard hit without a known
+hitter was skipped and not counted; where the ball was not seen it was not asked, and any near player who hit next was enough; and the play could
+be outside for 1.8 s. Now:
+
+1. At each near hit, also a worked-out one, at least 75% of what the planner wants of the hitter (the visible box) is in the window,
+   and from 0.3 s before the hit to 0.3 s after it the middle of the hitter is (one picture may miss). For a player outside the wide picture
+   half of 160 columns at that side is enough. The time of a worked-out hit that is not heard is about right only: there one moment within
+   0.6 s is enough. Each hit where something is cut is in the report, with the share.
+2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. With neither it is
+   not judged, and it is counted (`heard.not_judged`, with the times).
+3. Where the place of the ball is known, seen or worked out, it may be outside for 0.5 s, and only within 0.5 s of a hit the hitter in
+   the window is enough. The plans that lost the ball had 0.57 to 2.2 s, the plans of now 0.3 s at most.
+   Where it is not known, a player in play must be in the window: the near player who hits next (from 2 s before) or who hit in the
+   last second; at other times each near player; more than 1.8 s without one fails. This is the weak part of the check. A far player
+   never counts: the far end is in nearly every window.
+   **`judged` says for which share of the point the ball or a hit is known** (46 to 83% on the clips above). Below 35% the clip is not judged.
+   `blind` gives the longest stretch where neither is known (1.1 to 5.6 s): the play line of the job names it, for a person to look at.
+4. The plan of the window is whole and can be watched. It fails when it ends before the point ends, or more than 0.25 s before
+   the clip ends; when the window lies outside the picture; when it is as wide as the film; when it jumps (an edge goes faster
+   than 3000 columns a second from one picture to the next); and when it swings (an edge goes more than 1500 columns in one
+   second). A jump is a cut, and right, when no other jump is within 1 s and it is within 0.5 s of a proven hit or keeps at
+   least half of the window. The planner makes no cuts, and stays at 420 columns a second.
+5. A `tall.mp4` that is not higher than wide fails.
+
+Not judged, with the reason, is a clip without a ball file, without tracks, without the time of the serve, without a near player
+in the tracks, without one known near hit, with less than 35% of the point judged, with a number in the follow file that cannot be right, or with a list of widths
+that is not as long as the list of places. That is no pass: `ok` is false and `--strict` ends with 1. `checks.play` in
+`qa-report.json` has the verdict of this check alone and its counts, and `reel_qa.py` prints them in the line `TALL_PLAY`. It
+is made last, and it is a pass only when each clip and `tall.mp4` could be judged; another check that fails or stops does not
+change it. `near_signs` there is the first row of the table above ("every sign of a near hit"); it is a number, because most
+of its misses are no hit. How near the ball is to the middle (`containment`, `mean_center_offset_px`) is also only a number,
+to compare reels with.
+
+Known limit: a check of the wide reel only (`--layouts wide`) still reads the follow files of an earlier tall reel in
+`match/reel-tall/follow/` for its older checks (coverage, server, ways of the window). Take that folder away first when the clips have changed.
+
+The other checks of `reel_qa.py` (the share of frames with a ball, the ways of the window, the server) are as before, and
+the 15 clips do not pass all of them. `local_finish.py` still draws with the older planner, and its check before the drawing
+judges that window by the same rules: it now stops a reel in which the older planner loses a hitter.
 
 ## What is not done
 

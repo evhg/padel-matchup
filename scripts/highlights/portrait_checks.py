@@ -20,6 +20,8 @@ SAME_FACE = 0.363            # SFace calls two faces one person from this cosine
 OWN_LEAD = 0.10              # a face is nearer to its own player than to each other one by more than this (41 real faces: 0.146 or more)
 ONE_PERSON = 0.45            # two players whose mean faces are this near are one person. Means are steadier than one face: on two real films
                              # two different players come to 0.384 at most, and the two halves of one player's faces to 0.508 at least
+ONE_PERSON_SURE = 0.60       # the same for two players whose names are both sure: something else has told them apart. On a third film two different players come to
+                             # 0.460 (0.495 on small faces), and the two halves of one player's faces to 0.71 at least
 SURE_CONF, SURE_MARGIN = 0.9, 2.3      # a sighting is surely the player's from here (faces.py has the same limits)
 MIN_CLEAN_SCORE = 0.22
 MIN_OCCLUSION_FACTOR = 0.45
@@ -54,9 +56,9 @@ def own_face(face, own, others):
 def two_of_one(faces, named):
     """The players who get no face because another player has the face of the same person (one person can be in two tracks). faces: {player:
     the faces that own_face proved, or all its faces when it proved none}; named: the players whose name is sure. Two means that are one person
-    (ONE_PERSON): neither has a face, but when just one of the two has a sure name, that one keeps it. Pure."""
+    (ONE_PERSON): neither has a face, but when just one of the two has a sure name, that one keeps it. Two sure names need more to be one person (ONE_PERSON_SURE). Pure."""
     M = {k: m for k, m in ((k, mean_face(v)) for k, v in faces.items()) if m is not None}
-    return {k for k in M for j in M if j != k and sum(a * b for a, b in zip(M[k], M[j])) >= ONE_PERSON and (k not in named or j in named)}
+    return {k for k in M for j in M if j != k and sum(a * b for a, b in zip(M[k], M[j])) >= (ONE_PERSON_SURE if k in named and j in named else ONE_PERSON) and (k not in named or j in named)}
 
 
 def _as_grid(patch):

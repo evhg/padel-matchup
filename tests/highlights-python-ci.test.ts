@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** The Python for the tests that need numpy: HL_PYTHON (CI sets it), else the venv of the Mac, else python3. */
+function pythonWithNumpy(): string {
+  const venv = join(homedir(), "kicksmash/venv/bin/python");
+  return process.env.HL_PYTHON || (existsSync(venv) ? venv : "python3");
+}
 
 // Guard every pure-stdlib Python test suite that was previously unwired, plus syntax-check every
 // Python file under scripts/ so broken Modal/Mac pipeline scripts fail CI immediately.
@@ -33,7 +42,23 @@ describe("Python highlight pipeline CI guards", () => {
   });
 
   it("passes the automated v8f reel QA gate checks (scripts/highlights/test_reel_qa.py)", () => {
-    expect(execFileSync("python3", ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+    // Half of these checks (the tall window) need numpy. A Python without it passes and leaves them out, and says so in its line.
+    // Where a Python with numpy is named or found (HL_PYTHON, or the venv of the Mac: the gate), all checks must run: the short line.
+    // CI has no such Python until its workflow installs numpy and sets HL_PYTHON; there the half without numpy runs, and the gate holds the rest.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_reel_qa.py"], { encoding: "utf8" });
+    writeSync(1, `test_reel_qa.py: ${out.trim()}\n`); // not console.log: vitest hides that for a test that passes when an agent runs it
+    expect(out).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok \d+ checks\n$/);
+  });
+
+  it("passes the rules of the look of the automatic reel (scripts/highlights/test_look_plan.py)", { timeout: 60_000 }, () => {
+    // It needs numpy, scipy, opencv, pillow and soundfile. As above: a Python without them leaves the checks out and says so in its line,
+    // and where a Python is named or found, all of them must run.
+    const py = pythonWithNumpy();
+    const out = execFileSync(py, ["-I", "scripts/highlights/test_look_plan.py"], { encoding: "utf8" });
+    const line = out.trim().split("\n").pop() ?? "";
+    writeSync(1, `test_look_plan.py: ${line}\n`);
+    expect(line).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks$/);
   });
 
   it("passes the v8f exposure, ending, and winning-replay checks (scripts/highlights/test_exposure.py)", () => {
@@ -50,6 +75,23 @@ describe("Python highlight pipeline CI guards", () => {
 
   it("passes the v9 3D ball physics solver checks (scripts/highlights/test_ball_3d.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_ball_3d.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
+  // With numpy and an ffmpeg that has zscale it makes real cuts of a small drawn film (about 45 s, more on a busy machine); without them it runs its first part.
+  it("passes the checks of the cut of the clips (scripts/highlights/test_film_clips.py)", { timeout: 300_000 }, () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_film_clips.py"], { encoding: "utf8" })).toMatch(/^ok \d+ checks/);
+  });
+
+  // It needs numpy: a Python without it cannot run it, so there it is left out, and the line says so.
+  it("passes the checks of the points of a fast reel (scripts/highlights/test_fast_points.py)", { timeout: 60_000 }, () => {
+    const py = pythonWithNumpy();
+    if (py === "python3" && spawnSync(py, ["-I", "-c", "import numpy, scipy"]).status !== 0) {
+      writeSync(1, "test_fast_points.py: left out, python3 has no numpy or no scipy\n");
+      return;
+    }
+    const line = execFileSync(py, ["-I", "scripts/highlights/test_fast_points.py"], { encoding: "utf8" }).trim().split("\n").pop() ?? "";
+    writeSync(1, `test_fast_points.py: ${line}\n`);
+    expect(line).toMatch(/^ok [1-9]\d* checks$/);
   });
 
   it("compiles every .py file under scripts/ with zero syntax errors", () => {

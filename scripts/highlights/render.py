@@ -12,9 +12,12 @@ Environment: TALL=1 (the vertical reel). SCALE (K: the output is K times as larg
 of 4K pieces of the match with their index.json: a segment that lies inside one piece takes its pictures from it, and
 a replay at half speed then shows only real pictures). SRMIX and CACHE (replays). COUNTER=0 (a clip without the shot
 counter). FIRE_BALL=1 (the ball on fire, fireball.py: on the real observed ball points of a clip, and on the
-3D-verified points of a replay instead of the lime trail). Each run prints one line that says where its pictures came from.
+3D-verified points of a replay instead of the lime trail). FINAL=<points.json> (the part as it goes out: with the corner of
+scorebox.py in it, at 1080p, in the setting of the delivered reel; the finish then only joins. FINAL_SCORE: the score file,
+or "-"; MARK, CLOCK_START, FILM, STRETCHES and MISSING as for scorebox.py). Each run prints one line that says where its pictures came from.
+The file is written beside its place (<out>.<process>.part.mp4) and takes its place only when it is whole.
 """
-import sys, os, json, itertools, subprocess, numpy as np, cv2
+import sys, os, json, atexit, itertools, subprocess, numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
@@ -37,7 +40,11 @@ def _court_net_y_frac():
     return 560.0 / 1080.0
 NET_Y_FRAC = _court_net_y_frac()
 
-video, segf, out = sys.argv[1], sys.argv[2], sys.argv[3]
+video, segf, target = sys.argv[1], sys.argv[2], sys.argv[3]
+# A file that a broken encoder leaves has a fresh time, and the next run took it for a finished part (25 December 2026). So
+# the part is written under another name and moved (place) when it is whole; however this run ends, the other name is gone.
+out = f'{os.path.splitext(target)[0]}.{os.getpid()}.part.mp4'
+atexit.register(lambda: os.path.exists(out) and os.remove(out))
 seg = json.load(open(segf))
 FPS_N, FPS_D = 30000, 1001
 FPS = FPS_N / FPS_D
@@ -88,6 +95,30 @@ def set_window(x, w):
     PLAY = (float(x), float(w)); VX = float(x); VS = 1080.0 / float(w)
     VH = OH if H * VS >= OH - 6 else H * VS
     VY = 0.5 * (OH - VH); YS = VH / float(H)
+def window_columns():
+    """The columns of the output-size picture that the stage shows in this frame, 4 more at each side for the resampling, out to a
+    whole 32: OpenCV works on 16 at a time, and what is left over at the end of a row comes out one level different."""
+    if not TALL: return 0, PW
+    x, w = PLAY if PLAY is not None else (VX, TALL_VIEW)
+    return max(0, int(np.floor(x * K)) - 4) // 32 * 32, min(PW, -(-(int(np.ceil((x + w) * K)) + 4) // 32) * 32)
+def far_light(img, plan):
+    """exposure.py on the columns that the stage shows: the rest of a wide picture never gets to the vertical reel."""
+    a, b = window_columns()
+    if (a, b) == (0, PW): return exposure.apply_graduated_nd(img, plan, net_y_frac=NET_Y_FRAC)
+    img = img.copy(); img[:, a:b] = exposure.apply_graduated_nd(img[:, a:b], plan, net_y_frac=NET_Y_FRAC)
+    return img
+# The bands of the vertical reel: a mirror of the court, darkened and with a blur of 22 design pixels. After such a blur a quarter
+# of the design size holds everything, so the blur is made there: at SCALE=1.5 3 ms for one band and not 120 to 170.
+BAND, BAND_BLUR, BAND_LIGHT = 4, 22.0, 0.42
+def band(strip, h):
+    """The band from the lines of the picture beside it: strip -> h lines, as wide as the strip. Its small picture has the same
+    size at every SCALE. The light is taken off when it is large again, from float: no steps in a dark even part."""
+    n, w = strip.shape[:2]; sw, sh = max(8, int(round(w / K / BAND))), max(2, int(round(h / K / BAND)))
+    # half the size first, when that is exact: the mean of 2 x 2 pixels costs almost nothing, any other size does
+    if n % 2 == 0 and w % 2 == 0 and n >= 4 * sh and w >= 4 * sw: strip = cv2.resize(strip, (w // 2, n // 2), interpolation=cv2.INTER_AREA)
+    small = cv2.flip(cv2.resize(strip, (sw, sh), interpolation=cv2.INTER_AREA), 0).astype(np.float32)
+    small = cv2.GaussianBlur(small, (0, 0), BAND_BLUR * K * sw / w, sigmaY=BAND_BLUR * K * sh / h)
+    return cv2.convertScaleAbs(cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR), alpha=BAND_LIGHT, beta=-0.5)      # -0.5: rounded down, as always
 BASE = gfx.tall_base(seg.get('venue', ''), *seg.get('foot', ['', '', ''])) if TALL else None
 def stage(fr, frame=False):
     """The picture (PW x PH) on its stage: itself (wide), or cropped and set into the vertical frame."""
@@ -111,15 +142,9 @@ def stage(fr, frame=False):
         bot_y = top_h + crop_h
         bot_h = px(OH) - bot_y
         if top_h > 0:
-            src_t = cv2.flip(crop[:min(crop.shape[0], top_h * 2)], 0)
-            src_t = cv2.resize(src_t, (px(OW), top_h), interpolation=cv2.INTER_LINEAR)
-            src_t = cv2.GaussianBlur(src_t, (0, 0), max(12.0, 22.0 * K))
-            c[:top_h] = (src_t.astype(np.float32) * 0.42).astype(np.uint8)
+            c[:top_h] = band(crop[:min(crop.shape[0], top_h * 2)], top_h)
         if bot_h > 0:
-            src_b = cv2.flip(crop[max(0, crop.shape[0] - bot_h * 2):], 0)
-            src_b = cv2.resize(src_b, (px(OW), bot_h), interpolation=cv2.INTER_LINEAR)
-            src_b = cv2.GaussianBlur(src_b, (0, 0), max(12.0, 22.0 * K))
-            c[bot_y:] = (src_b.astype(np.float32) * 0.42).astype(np.uint8)
+            c[bot_y:] = band(crop[max(0, crop.shape[0] - bot_h * 2):], bot_h)
         c[top_h:bot_y] = crop
     else:
         c = BASE.copy()
@@ -141,11 +166,83 @@ LT = (48, 900) if not TALL else (40, 1650 if VY <= 0 else 1700)
 def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 36) if y is None else y)
 
 X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p']      # one setting for every segment: build.py joins them with a stream copy
-def encoder(out, audio_args):
-    """ffmpeg that takes raw BGR frames on stdin and the given audio input, and writes the mp4."""
-    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{px(OW)}x{px(OH)}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *audio_args,
-           '-map', '0:v:0', '-map', '1:a:0', *X264, '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2', '-shortest', '-movflags', '+faststart', out]
-    return subprocess.Popen(cmd, stdin=subprocess.PIPE)
+# FINAL: every part as it goes out (modal/fastreel.py, final_env). The parts are drawn at SCALE as before, get their corner at that
+# size, and are made small by the filter that made the whole reel small. One encode in place of three: against the picture
+# without loss it is about 1 dB nearer than the reel of three encodes (veryfast 19, medium 16, medium 20), for a third of the
+# time that medium 20 takes, and the file is about 15% larger (25 December 2026).
+FINAL = os.environ.get('FINAL') or None
+FINAL_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+              '-color_range', 'tv', '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709']      # the names of the colours also in the stream, as local_finish.py: ffmpeg 9 leaves two of them out
+LOOK = seg.get('look') or None        # the round title, the wipes and the count of pictures of this part (look_plan.py)
+def look_layers(folder, first, last, k=None):
+    """k: the size of the picture that they go on, when it is not the size of the drawing."""
+    if not LOOK: return [], [], last
+    import look_draw
+    return look_draw.overlays(LOOK, OW, OH, k or K, folder, first, last)
+def own_length(audio):
+    """The output words of the sound of a part with a look: it ends just before the picture, so that the file is as long as its pictures and the next part starts on its beat."""
+    if not (LOOK and LOOK.get('n')): return audio, ['-shortest']
+    cut = f"atrim=end={LOOK['n'] / FPS - 0.03:.4f}"; audio = list(audio)
+    if '-af' in audio: audio[audio.index('-af') + 1] += ',' + cut
+    else: audio += ['-af', cut]
+    return audio, []
+def final_args(first, folder):
+    """-> (more inputs, the filter graph, the output arguments) of a FINAL part. first: the number of the first of these inputs."""
+    import scorebox
+    k = probe(seg['path_tall'] if TALL else seg['path'])[0] / OW if LOOK and seg['kind'] == 'file' else K      # an opening keeps the size that it was drawn at: 1080p made larger and small again is soft
+    ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', int(round(OW * k)), int(round(OH * k)), k, folder, first, 'p')
+    # The colours in the old order: first the plain yuv of a drawn part, which carries no name of its colours, then the
+    # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
+    more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = '' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos'
+    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if LOOK and seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53)
+    g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
+    return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
+def encoder(out, audio_args, speed=1.0):
+    """ffmpeg that takes raw BGR frames (feed) and the given audio input, and writes the mp4. speed: how fast that sound is played."""
+    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{px(OW)}x{px(OH)}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-']
+    sound = ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2']; audio_args, stop = own_length(audio_args); end = [*stop, '-movflags', '+faststart', out]
+    # what audio_args says after its input belongs to the output (-af), so more inputs stand before that
+    k = audio_args.index('-i') + 2
+    folder = None
+    if FINAL or LOOK: import tempfile
+    if FINAL:
+        folder = tempfile.TemporaryDirectory(prefix='corner-'); ins, graph, args = final_args(2, folder.name)
+        cmd = [*cmd, *audio_args[:k], *ins, '-filter_complex', graph, *audio_args[k:], *args, '-map', '1:a:0', *sound, *end]
+    elif LOOK:       # a part at the full size, for a 4K master: the same title and wipes
+        folder = tempfile.TemporaryDirectory(prefix='look-'); ins, h, last = look_layers(folder.name, 2, '0:v')
+        cmd = [*cmd, *audio_args[:k], *ins, '-filter_complex', ';'.join([*h, f'[{last}]format=yuv420p[out]']), *audio_args[k:], '-map', '[out]', '-map', '1:a:0', *X264, *sound, *end]
+    else: cmd = [*cmd, *audio_args, '-map', '0:v:0', '-map', '1:a:0', *X264, *sound, *end]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    p.pictures = folder       # the pictures of the corner live as long as the encoder
+    p.sound = (audio_args[k - 1], float(audio_args[audio_args.index('-ss') + 1]) if '-ss' in audio_args else 0.0, float(audio_args[audio_args.index('-t') + 1]), speed)
+    atexit.register(drop, p)      # after the folder was made: what is registered last runs first, so the encoder ends before its pictures go
+    return p
+def drop(enc):
+    """The end of an encoder, however this run ends: it is stopped if it still runs, and only then its pictures are removed."""
+    if enc.poll() is None: enc.kill(); enc.wait()
+    if enc.pictures: enc.pictures.cleanup()
+def feed(enc, frame):
+    """One more picture for the encoder. It can end before the pictures do, with success, when the sound of the film is over: `finish` counts."""
+    if enc.stdin.closed: return
+    try: enc.stdin.write(frame.tobytes())
+    except BrokenPipeError: shut(enc)
+def shut(enc):
+    try: enc.stdin.close()
+    except BrokenPipeError: pass      # it has ended already: its code says how
+def finish(enc, lost=0):
+    """The last picture is in: wait for the file, and stop with an error when ffmpeg could not make it, or when it is shorter than the plan of the
+    part. Only a film that ends before the part explains a short one. lost: pictures that the way of drawing takes off the end."""
+    shut(enc)
+    if enc.wait(): raise SystemExit(f'render.py: ffmpeg failed on {target}')
+    source, at, secs, speed = enc.sound; want = lambda s: int(s / speed * FPS) - lost
+    if count(out) < want(secs) - SLACK and source == video: secs = min(secs, max(0.0, min(sound_end(video), probe(video)[3] or 1e9) - at))
+    place(want(secs))
+SLACK = 2      # pictures: the last block of the sound
+def place(want):
+    """The part is written: it takes its place when it has the pictures that it should have."""
+    got = count(out)
+    if got < max(1, want - SLACK): raise SystemExit(f'render.py: {target} has {got} pictures and should have {want}: not kept')
+    os.replace(out, target)
 
 def ease(x): x = min(1.0, max(0.0, x)); return x * x * (3 - 2 * x)
 
@@ -154,13 +251,20 @@ HDR = hdr.kind(video) if seg['kind'] in ('clip', 'fast', 'replay') else None; SD
 # Where the pictures come from: the working video (1920x1080, 30 pictures a second), or a 4K piece of the same match.
 # HIRES names the folder of the pieces. Its index.json says for each file at which second of the match its first
 # picture is ("start"): the picture of the match time t is at the time t - start of the piece. A piece is used only
-# when it holds the whole window of the segment. If none does, the working video is read as before and enlarged.
+# when the whole window of the segment can be read from it. If none does, the working video is read as before and enlarged.
 from types import SimpleNamespace
 def probe(path):
     """-> (width, height, pictures a second, seconds) of the video in a file."""
-    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration', '-of', 'json', path], capture_output=True, text=True)
-    s = json.loads(r.stdout)['streams'][0]; a, b = s['r_frame_rate'].split('/')
-    return s['width'], s['height'], float(a) / float(b), float(s.get('duration') or 0)
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration:format=duration', '-of', 'json', path], capture_output=True, text=True)
+    j = json.loads(r.stdout); s = j['streams'][0]; a, b = s['r_frame_rate'].split('/')
+    # a file kind that keeps no length with its video stream (mkv) has it with the file
+    return s['width'], s['height'], float(a) / float(b), float(s.get('duration') or j.get('format', {}).get('duration') or 0)
+def pictures_end(path, near, fps):
+    """Where the pictures of a file end that can really be read, in seconds from its start: its last pictures, from a second before `near`, are decoded.
+    0.0 when there is none. The length that a file states can be longer: its sound's, or that of a file that was cut off."""
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{max(0.0, near - 1):.3f}%', '-show_entries', 'frame=best_effort_timestamp_time:format=start_time', '-of', 'json', path], capture_output=True, text=True)
+    j = json.loads(r.stdout or '{}'); first = j.get('format', {}).get('start_time'); T = [float(f['best_effort_timestamp_time']) for f in j.get('frames') or [] if f.get('best_effort_timestamp_time') not in (None, 'N/A')]
+    return max(T) + 1 / fps - (float(first) if first not in (None, 'N/A') else 0.0) if T else 0.0
 def source(t0, t1, rate=FPS):
     """The source of the pictures of [t0, t1] of the match, and one line that says which it is.
     rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used."""
@@ -171,7 +275,9 @@ def source(t0, t1, rate=FPS):
             f = os.path.join(d, name)
             if not (e['start'] <= t0 and os.path.exists(f)): continue
             w, h, fps, dur = probe(f)
-            if t1 > e['start'] + dur - 0.1: continue
+            # near the end of the piece the stated length is no proof, and a clip ends 0.05 s after its part: the last pictures are read
+            end = t1 - e['start']
+            if end > dur - 1.0 and end > pictures_end(f, end, fps) + 0.001: continue
             if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
             return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f))
@@ -186,9 +292,13 @@ def pictures(src, t0, dur, fps=None):
     vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else [])
     for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf) or None): yield t + src.shift, img
 def count(path):
-    """How many pictures a video file has."""
+    """How many pictures a video file has; 0 for a file that cannot be read."""
     r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path], capture_output=True, text=True)
-    return int(r.stdout.strip().strip(','))
+    return int(r.stdout.strip().strip(',') or 0) if not r.returncode else 0
+def sound_end(path):
+    """Where the sound of a file ends, in seconds."""
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=duration:format=duration', '-of', 'default=nw=1:nk=1', path], capture_output=True, text=True)
+    return next((float(x) for x in r.stdout.split() if x != 'N/A'), 0.0)
 
 bugimg = Art(gfx.bug(seg.get('venue', '')))
 COUNTER = os.environ.get('COUNTER') != '0'       # COUNTER=0: a clip without the shot counter (build.py then leaves "N shots" out of its sub-title)
@@ -224,8 +334,8 @@ if seg['kind'] == 'card':
     for i in range(n):
         # the last card of a reel stays to its last picture and eases gently in from a soft dim (no black flash!)
         a = floor_a + (1.0 - floor_a) * ease(i / 6) if seg.get('hold_end') else min(ease(i / 8), ease((n - 1 - i) / 8))
-        enc.stdin.write(cv2.addWeighted(img, a, black, 1 - a, 0).tobytes() if a < 1 else img.tobytes())
-    enc.stdin.close(); enc.wait()
+        feed(enc, cv2.addWeighted(img, a, black, 1 - a, 0) if a < 1 else img)
+    finish(enc)
 
 elif seg['kind'] == 'stats_card':
     import cards
@@ -264,8 +374,8 @@ elif seg['kind'] == 'stats_card':
         # Ease from/to 0.38 dimmed canvas (never pitch black!) so clip->stats_card->outro has zero black flash.
         a_raw = min(ease(i / fade_in_f), ease((n - 1 - i) / fade_out_f))
         a_fade = 0.38 + 0.62 * a_raw
-        enc.stdin.write(cv2.addWeighted(fr, a_fade, black, 1 - a_fade, 0).tobytes() if a_fade < 1.0 else fr.tobytes())
-    enc.stdin.close(); enc.wait()
+        feed(enc, cv2.addWeighted(fr, a_fade, black, 1 - a_fade, 0) if a_fade < 1.0 else fr)
+    finish(enc)
 
 elif seg['kind'] == 'clip':
     t0, t1 = seg['t0'], seg['t1']
@@ -390,11 +500,12 @@ elif seg['kind'] == 'clip':
         # the boxes and the ball are in the columns of the picture that is drawn: ask the first picture how many it has
         head = next(pics, None)
         pics = itertools.chain([] if head is None else [head], pics)
+        columns = W if head is None else head[1].shape[1] / K
         note = {'why': 'TALL_PLAN=ball'}
         played = tallfollow.plan_play(
             bx, frames_tr, fl, fl_raw, heard=wrist_hits, fps=FPS, view=TALL_VIEW, far=far, t0=t0, bt0=bt0, bfps=bfps,
             serve_frame=srv_f, dead_frame=dead_f, players=srv_players_xy, launch=ball_launch_xy,
-            serving_team=seg.get('serving_team'), team_of=team_of_map, width=W if head is None else head[1].shape[1] / K, note=note,
+            serving_team=seg.get('serving_team'), team_of=team_of_map, width=columns, note=note,
         ) if os.environ.get('TALL_PLAN') != 'ball' else None
         follow, follow_w = played if played is not None else (tallfollow.window(
             want, bx, FPS, los, his, view=TALL_VIEW, ball_first=True,
@@ -426,6 +537,7 @@ elif seg['kind'] == 'clip':
                         't1': round(float(t1), 3),
                         'fps': round(float(FPS), 4),
                         'view': int(TALL_VIEW),
+                        'width': round(float(columns), 3),      # the columns of the wide picture that `vx` is in
                         'serve_frame': srv_f,
                         'planner': planner,
                         'planner_why': planner_why,
@@ -481,13 +593,13 @@ elif seg['kind'] == 'clip':
                 nd_params = exposure.plan_exposure_from_frames([img], net_y_frac=NET_Y_FRAC)
                 if nd_params.get('active'):
                     print(f"graduated ND active: gain={nd_params['gain_top']} gamma={nd_params['gamma_top']} yellow_boost={nd_params['yellow_boost']} delta_p90={nd_params['delta_p90']}")
-            if nd_params.get('active'):
-                img = exposure.apply_graduated_nd(img, nd_params, net_y_frac=NET_Y_FRAC)
         if follow_w is not None:
             q = min(n, len(follow) - 1); set_window(follow[q], follow_w[q])
             fire_clip_y = (px(VY), px(VY + VH))
         elif follow is not None: VX = int(round(follow[min(n, len(follow) - 1)]))
-        fr = stage(img.copy()); s = n / FPS
+        # the light after the window: it is changed only where the window is
+        if GRAD_ND and nd_params.get('active'): img = far_light(img, nd_params)
+        fr = stage(img if TALL or img.flags.writeable else img.copy()); s = n / FPS      # the wide stage is the picture itself: it is drawn on
         if fire_b3d is not None and fire_cam is not None:
             trail_f, st_f, dp_f = fireball.fire_trail_3d(fire_b3d, t, play_t0=fire_t0, play_t1=fire_t1, cam=fire_cam)
             if trail_f:
@@ -551,8 +663,8 @@ elif seg['kind'] == 'clip':
             put(fr, im, x, y, a)
         if COUNTER: draw_counter(fr, seg.get('hits'), t0 + s)
         draw_meter(fr, seg.get('meter'), t0 + s)
-        enc.stdin.write(fr.tobytes()); n += 1
-    enc.stdin.close(); enc.wait()
+        feed(enc, fr); n += 1
+    finish(enc)
 
 elif seg['kind'] == 'fast':
     # the long middle of a rally at several times the speed, with the counter racing
@@ -560,7 +672,7 @@ elif seg['kind'] == 'fast':
     chain = []; r = float(sp)
     while r > 2.0: chain.append('atempo=2.0'); r /= 2.0
     chain.append(f'atempo={r:.4f}')
-    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', ','.join(chain) + ',volume=0.6'])
+    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', ','.join(chain) + ',volume=0.6'], sp)
     ff = Art(gfx.badge(f'x{sp}', gfx.INK, gfx.LIME, 44)); lt = Art(gfx.lower_third(seg['title'], seg.get('sub'))) if seg.get('title') else None
     n = 0
     for t, img in pictures(source(t0, t1), t0, t1 - t0, fps=FPS / sp):
@@ -569,17 +681,28 @@ elif seg['kind'] == 'fast':
         if lt is not None and s < 4.5:
             a = min(ease((s - 0.2) / 0.4), ease((4.5 - s) / 0.5)); put(fr, lt, LT[0], LT[1], a)
         draw_counter(fr, seg.get('hits'), t, calm=True)
-        enc.stdin.write(fr.tobytes()); n += 1
-    enc.stdin.close(); enc.wait()
+        feed(enc, fr); n += 1
+    finish(enc)
 
 elif seg['kind'] == 'file':
     # a part made elsewhere (the versus opening): taken as it is. versus.py makes it at the design size; at another
     # scale it is enlarged and encoded like every other segment, or the join of build.py would not hold.
-    import shutil; part = seg['path_tall'] if TALL else seg['path']
-    if K == 1 or probe(part)[:2] == (px(OW), px(OH)): print('source: the file', part); shutil.copyfile(part, out)
+    import shutil, tempfile; part = seg['path_tall'] if TALL else seg['path']; copied = not FINAL and not LOOK and probe(part)[:2] == (px(OW), px(OH))
+    if FINAL:
+        print(f'source: the file {part}, at {OW}x{OH}')
+        with tempfile.TemporaryDirectory(prefix='corner-') as folder:
+            ins, graph, args = final_args(1, folder); sound = [*own_length([])[0], '-c:a', 'aac', '-b:a', '256k'] if LOOK else ['-c:a', 'copy']
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, *ins, '-filter_complex', graph, *args, '-map', '0:a:0?', '-r', f'{FPS_N}/{FPS_D}', *sound, '-movflags', '+faststart', out], check=True)
+    elif LOOK:
+        print(f'source: the file {part}, enlarged {K} times')
+        with tempfile.TemporaryDirectory(prefix='look-') as folder:
+            ins, h, last = look_layers(folder, 1, 'p')
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, *ins, '-filter_complex', ';'.join([f'[0:v]scale={px(OW)}:{px(OH)}:flags=lanczos[p]', *h, f'[{last}]format=yuv420p[out]']), '-map', '[out]', '-map', '0:a:0?', '-r', f'{FPS_N}/{FPS_D}', *X264, *own_length([])[0], '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', out], check=True)
+    elif copied: print('source: the file', part); shutil.copyfile(part, out)
     else:
         print(f'source: the file {part}, enlarged {K} times')
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', part, '-vf', f'scale={px(OW)}:{px(OH)}:flags=lanczos', '-r', f'{FPS_N}/{FPS_D}', *X264, '-c:a', 'copy', '-movflags', '+faststart', out], check=True)
+    place(count(part) if copied else LOOK['n'] if LOOK and LOOK.get('n') else int(probe(part)[3] * FPS))
 
 elif seg['kind'] == 'replay':
     t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
@@ -704,7 +827,7 @@ elif seg['kind'] == 'replay':
         slow = np.frombuffer(mi.stdout, np.uint8).reshape(-1, H, W, 3)
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, cfile], input=slow.tobytes())
     atempo = f'atempo={speed}' if speed >= 0.5 else f'atempo=0.5,atempo={speed / 0.5}'
-    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', f'{atempo},volume=0.45'])
+    enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', f'{atempo},volume={0 if LOOK else 0.45}'], speed)      # with a look no sound plays slowly: the music and one hit (look_mix.py)
     if not src.hires:
         if HDR: slow = hdr.sdr(np.ascontiguousarray(np.array(slow)), HDR)      # the cache holds the frames as read; the colours are made right here
         total = len(slow)
@@ -741,7 +864,7 @@ elif seg['kind'] == 'replay':
             if nd_rep is None:
                 nd_rep = exposure.plan_exposure_from_frames([pic_fit], net_y_frac=NET_Y_FRAC)
             if nd_rep.get('active'):
-                pic_fit = exposure.apply_graduated_nd(pic_fit, nd_rep, net_y_frac=NET_Y_FRAC)
+                pic_fit = far_light(pic_fit, nd_rep)
         if b3d_mod is not None:
             t_cur = t0 + nf / FPS
             raw_trail = b3d_mod.verified_replay_trail_points(fl_trail, t_cur, bt0_trail, bfps=bfps_trail)
@@ -775,6 +898,6 @@ elif seg['kind'] == 'replay':
         if lt is not None:
             s = m / FPS; a2 = min(ease((s - 0.2) / 0.4), ease((total / FPS - s) / 0.5))
             put(fr, lt, LT[0], LT[1], a2)
-        enc.stdin.write(fr.tobytes())
-    enc.stdin.close(); enc.wait()
-print('wrote', out)
+        feed(enc, fr)
+    finish(enc, 0 if src.hires else 2 * steps - 2)      # the pictures between two real ones stop at the last real one
+print('wrote', target)
