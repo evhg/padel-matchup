@@ -385,7 +385,7 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 | Option | What the reel loses | What it saves |
 | --- | --- | --- |
 | `--fast` | No names on the players, no faces, no score box. The rest is the same | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks and the drawing of a clip also start before the last clip is cut |
-| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut, to draw and to mark, and about half the memory of a drawing. The minutes are not measured |
+| `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut and to draw, and about half the memory of a drawing. The minutes are not measured |
 
 The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
 (`gallery/faces.json`), the man/woman model (the Python package `transformers`; without it and without the faces fewer names are sure), and the paid reader of the serve. The runner never
@@ -405,9 +405,10 @@ to other machines). Each step is a process of its own.
 - **One read of the film at a time**, always. `--wrap` puts a command before each read, for example a lock that other jobs use too.
 - `--disk` (10 GB by default) stays free: the run looks every 10 seconds and stops when there is less.
 
-**What runs beside what.** The openings run beside the court step. Each clip gets its ball, its tracks and its drawing as soon as it is cut, while the next clip is cut.
-This is possible because the clock of the reel is known before the first cut. A part that was drawn ahead is used only when its plan, its tracks and its ball
-are the same as those of the job. Else the job draws it again.
+**What runs beside what.** Each clip gets its ball as soon as it is cut, while the next clip is cut. The tracks and the drawing wait for the names. With `--fast` there are no names:
+the openings run beside the court step, and each clip also gets its tracks and its drawing while the next clip is cut. This is possible because the clock of the reel is known
+before the first cut. A part that was drawn ahead is used only when its plan, its tracks, its ball and its corner (the clock, the score) are the same as those of the job. Else the job
+draws it again. The run asks once when the film began, so that no drawing waits for the film.
 
 **The time log**, `WORK/times.jsonl`: one line for each step, with `step`, `clip`, `start`, `end`, `seconds`, `lock_wait_s` (waiting for the film), `core_wait_s` (waiting for the
 budget), `cores` (given), `cores_used`, `gb` and `reads`. A line with `part` is one command inside the step `of`. The court step does much of its work in
