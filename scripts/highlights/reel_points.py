@@ -104,6 +104,10 @@ def seen_from(trf, who, a, b):
     return float(f[m][0]) if m.any() else None
 
 
+# The look of the automatic reel (modal/fastreel.py, look_of): a look.json beside the points file says the beat of the music. Then look_plan.py puts
+# each cut on a beat and gives the parts their round titles and wipes. Without that file nothing changes.
+LOOKF = os.path.join(os.path.dirname(os.path.abspath(pointsf)), 'look.json')
+LOOK = json.load(open(LOOKF)) if os.path.exists(LOOKF) else None
 BADGE_LEFT = True      # the top right corner is the score box's and, on the tall reel, the mark's and the clock's (scorebox.py)
 
 vs = os.environ.get('VERSUS')
@@ -179,6 +183,7 @@ for i, c in enumerate(P['points']):
     if c.get('notes'): seg['notes'] = c['notes']
     seg['dead'] = dead
     seg['serve_t'] = c['serve_t']
+    if LOOK: seg.update({k: c[k] for k in ('room', 'round', 'next_serve_t') if c.get(k)})
     add(seg, f'point{i}', M_)
     r = c.get('react')
     if r:   # the player who reacts, close and slow, with the name and no "Replay" badge: it is the same moment, seen closer
@@ -248,6 +253,17 @@ if P.get('card') or P.get('outro'):
             sd['fade_audio_out'] = 0.8; TEXT[sf] = json.dumps(sd, indent=1)
             break
 
+if LOOK:
+    import look_plan, share
+    plan = [(os.path.basename(p)[3:-5], json.loads(TEXT[p])) for p in segs]
+    for _, d in plan:
+        if d['kind'] == 'file': d['n'] = share.frames(d['path_tall'] if TALL else d['path'])
+    laid = look_plan.lay(plan, LOOK); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
+    opening = os.path.splitext(plan[0][1]['path_tall'] if TALL else plan[0][1]['path'])[0] + '.json' if plan and plan[0][1]['kind'] == 'file' else None
+    json.dump(dict(laid, grid=LOOK.get('grid'), opening=opening), open(f'{work}/look.json', 'w'), indent=1)
+    for name, why in look_plan.faults(laid['parts']): print('LOOK', name, why)
+elif os.path.exists(f'{work}/look.json'): os.remove(f'{work}/look.json')
+
 # A segment file is written once, and only when it changed: the renderer makes a segment again when its file is newer. The last clip was written
 # twice (without its fade and with it), so every run drew it again.
 for sf, new in TEXT.items():
@@ -270,7 +286,7 @@ if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py', 'ball_4k.py', 'ball_3d.py') + (('scorebox.py', 'stamp.py', 'honest.py') if os.environ.get('FINAL') else ()))      # a FINAL part has its corner in it
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py', 'ball_4k.py', 'ball_3d.py') + (('scorebox.py', 'stamp.py', 'honest.py') if os.environ.get('FINAL') else ()) + (('look_draw.py', 'round_title.py') if LOOK else ()))      # a FINAL part has its corner in it
 def as_wanted(mp4):
     """Is this file a whole part of the kind that this run makes: a FINAL part (1080p, with its corner), or a part at SCALE without one? A join copies the
     pictures, so parts of two kinds make a broken film; a job that goes on after a change of the code, or with another wish, can have them."""

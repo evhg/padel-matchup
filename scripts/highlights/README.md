@@ -330,6 +330,28 @@ caller. At `SCALE=1.5` one tall picture took 257 ms on its stage, 245 of them in
 `exposure.py` is changed only on the columns that the vertical window shows (33 ms, now 19). Checks: `test_finalpart.py`, and
 `test_finish_reel.py`: a made-up reel with every kind of part through the real `finish_layout`, and jobs that go on after a break.
 
+### The look of the automatic reel (`look_plan.py`, 25 December 2026)
+
+The job puts the look of the best hand-made reel on every automatic reel, as far as it needs no new data. The parts are:
+
+| Part of the look | File | Rule |
+| --- | --- | --- |
+| Opening without faces | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, VS, GAME ON. A match with no names shows no name and no stand-in. `versus.py` still draws the opening when all four names and portraits are known |
+| Best rally last | `look_plan.order` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND. The rest stays in film order |
+| Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
+| Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round |
+| Round titles and wipes | `look_draw.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures |
+| Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. Only a broken film stops the job |
+
+`look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
+cuts, and so do `local_finish.py` and the hand-made reels. `<work>/look.json` is the plan of one layout: each cut before and after the move, and its distance
+to the beat. Nothing plays slowly in a reel with the look: a slow replay has the music and one hit in the place of its own sound.
+
+`0.65` comes from two films only. A rally of 0.68 had the end of the hand-made reel, and one of 0.64 ended 5 s late. Look at it again with more films.
+
+Checks: `test_look_plan.py` (the rules, on numbers) and `test_look_reel.py` (a made-up match through the real functions of the job), both with planted faults.
+
 ### A whole film, with no person (`modal/fastreel.py`, "whole", 27 November 2026)
 
 The owner's stage A: a player who sends the whole film ("Full reel") gets the fast reel's job with no person, as the
