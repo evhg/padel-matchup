@@ -53,12 +53,28 @@ if hasattr(sys, 'stdlib_module_names'):
     N = R.needs(); check(set(N) == {'image', 'who_image', 'reader_image', 'sound_image'}, sorted(N)); check('transformers' in N['who_image'][1] and 'anthropic' in N['reader_image'][1] and not N['sound_image'][1] and {'cv2', 'numpy', 'rembg', 'kokoro_onnx'} <= set(N['image'][1]) and 'film_clips' in N['image'][0], N)
     check({(i, f) for i, (_, p) in N.items() if i == 'image' for m, fs in p.items() if m.split('.')[0] in ('torch', 'transformers', 'anthropic') for f in fs} == set(R.NOT_THERE), 'every file that asks the image of the pictures for torch, transformers or anthropic is known, with its reason')
     bad = R.needs(src + "\n\n@app.function(image=image)\ndef new(x):\n    return helper(x)\ndef helper(x):\n    import torch.nn\n"); check('fastreel.py' in bad['image'][1]['torch.nn'] and ('image', 'fastreel.py') not in R.NOT_THERE, 'a new function that imports torch on the image that has none')
+    top = R.needs(src.replace('\nimport modal, os', '\nimport numpy\ntry: import nosuch.part\nexcept ImportError: pass\nimport modal, os', 1)); check(all(top[i][1][m] >= {'fastreel.py'} for i in top for m in ('numpy', 'nosuch.part')) and not any('modal' in p for _, p in top.values()), ('what fastreel.py imports at its top every image needs, but for modal', top['sound_image']))
+    cls = R.needs(src.replace('\nclass Report:\n', '\nclass Report:\n    import torch.nn\n', 1)); check('fastreel.py' in cls['image'][1]['torch.nn'] and 'fastreel.py' not in N['image'][1]['torch.nn'], 'a class of fastreel.py that a function uses')
+    check(N['image'][1].get('PIL.features') == {'script_fonts.py'}, 'from PIL import features: a module of its own')
+    keep = R.HL
+    with tempfile.TemporaryDirectory() as d:      # a file of local_site: what it imports counts, a program whose name it knows is not started
+        os.makedirs(f'{d}/local_site'); open(f'{d}/local_site/sitecustomize.py', 'w').write("import nosuch\nx = 'other.py'\n"); open(f'{d}/other.py', 'w').write('import torch\n'); R.HL = d
+        try: got = R.needs("@app.function(image=sound_image)\ndef f(): return 'local_site/sitecustomize.py'\n")
+        finally: R.HL = keep
+    check(got == {'sound_image': (set(), {'nosuch': {'sitecustomize.py'}})}, got)
     keep = R.needs
     with tempfile.TemporaryDirectory() as d:      # a real Python for the one image that has no package: no net
         for packs, code, words in (({'nosuchpackage': {'a.py'}}, 1, 'sound_image cannot import nosuchpackage (a.py): ModuleNotFoundError'), ({'json': {'a.py'}}, 0, 'ok each image')):
             R.needs = lambda: {'sound_image': (set(), packs)}; r = heard(R.images, d, ('sound_image',)); check(r[0] == code and words in r[1], r)
     R.needs = keep
 else: later = ' (one Python for each image: not here, this Python is older than 3.10)'
+
+import json      # what runs in the Python of an image
+def tried(d, *names): r = subprocess.run([sys.executable, '-c', R.TRY, d, json.dumps(names)], capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1')); check(r.returncode == 0, r); return json.loads(r.stdout.splitlines()[-1])
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(f'{d}/pack'); open(f'{d}/pack/__init__.py', 'w').write('word = 1\n'); open(f'{d}/pack/part.py', 'w').write(''); open(f'{d}/pack/torn.py', 'w').write('import nosuch\n')
+    got = tried(d, 'json', 'pack.part', 'pack.word', 'pack.none', 'pack.torn', 'nosuch.part'); check(set(got) == {'pack.none', 'pack.torn', 'nosuch.part'} and "'nosuch'" in got['pack.torn'], ('a module of a package, a name in it, and neither', got))
+    open(f'{d}/cv2.py', 'w').write(''); check(list(tried(d, 'json')) == ['cv2.ximgproc'], 'an image with OpenCV has its contrib modules'); open(f'{d}/cv2.py', 'w').write('ximgproc = 1\n'); check(tried(d, 'json') == {}, 'and this one has')
 
 # ---------------------------------------------------------------- the packages that the checks run with
 with tempfile.TemporaryDirectory() as d:

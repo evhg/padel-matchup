@@ -62,23 +62,26 @@ NOT_THERE = {('image', 'sr.py'): 'render.py imports it only when SRMIX is over 0
 
 
 def imports_and_files(tree):
-    """-> (the modules that a piece of code imports, also inside its functions; the files of this folder that it names, as "x.py" or ".../x.py")."""
+    """-> (the modules that a piece of code imports, also inside its functions, and for "from a import b" also a.b: b can be a module of its own; the files of this folder that it names, as "x.py" or ".../x.py")."""
     mods, files = set(), set()
     for x in ast.walk(tree):
         if isinstance(x, ast.Import): mods |= {a.name for a in x.names}
-        elif isinstance(x, ast.ImportFrom) and x.module: mods.add(x.module)
+        elif isinstance(x, ast.ImportFrom) and x.module: mods |= {x.module, *(f'{x.module}.{a.name}' for a in x.names if a.name != '*')}
         elif isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) < 200: files |= set(re.findall(r'(?:^|/)(\w+)\.py$', x.value))
     return mods, files
 
 
 def needs(src=None):
     """What the functions of each image import. -> {image: (the modules of this folder that fastreel.py itself imports there, {module of a package: the files that import it})}. A function of
-    fastreel.py counts with every function of it that it calls on the same machine, and with every file of this folder that these import or start."""
-    tree = ast.parse(src or open(f'{HERE}/fastreel.py').read()); defs = {d.name: d for d in tree.body if isinstance(d, ast.FunctionDef)}; std = sys.stdlib_module_names; read = {}
+    fastreel.py counts with every function and class of it that it uses on the same machine, and with every file of this folder that these import or start. What fastreel.py imports outside its
+    functions and classes every image needs, but for `modal`, which Modal brings itself."""
+    tree = ast.parse(src or open(f'{HERE}/fastreel.py').read()); defs = {d.name: d for d in tree.body if isinstance(d, (ast.FunctionDef, ast.ClassDef))}; top = imports_and_files(ast.Module([x for x in tree.body if x not in defs.values()], []))[0] - {'modal'}; std = sys.stdlib_module_names; read = {}
     def image_of(d): return next((k.value.id for c in d.decorator_list if isinstance(c, ast.Call) for k in c.keywords if k.arg == 'image'), None)
     def own(m): return any(os.path.exists(f'{HL}/{p}{m}.py') for p in ('', 'local_site/'))
     def file(m):
-        if m not in read: read[m] = imports_and_files(ast.parse(open(f'{HL}/{m}.py').read())) if os.path.exists(f'{HL}/{m}.py') else (set(), set())
+        if m not in read:
+            f = next((f for f in (f'{HL}/{m}.py', f'{HL}/local_site/{m}.py') if os.path.exists(f)), None); mods, files = imports_and_files(ast.parse(open(f).read())) if f else (set(), set())
+            read[m] = mods, files if f and 'local_site' not in f[len(HL):] else set()      # sitecustomize.py names a program to know it, and starts none
         return read[m]
     got = {}
     for name in [n for n, d in defs.items() if image_of(d)]:
@@ -86,7 +89,7 @@ def needs(src=None):
         while todo:
             a = todo.pop()
             if a in seen: continue
-            seen.add(a); mods, files = imports_and_files(defs[a]); start |= {m.split('.')[0] for m in mods} | files; direct |= {m for m in mods if own(m)}
+            seen.add(a); mods, files = imports_and_files(defs[a]); mods |= top; start |= {m.split('.')[0] for m in mods} | files; direct |= {m for m in mods if own(m)}
             for m in mods:
                 if not own(m.split('.')[0]) and m.split('.')[0] not in std: packs.setdefault(m, set()).add('fastreel.py')
             todo += [x.id for x in ast.walk(defs[a]) if isinstance(x, ast.Name) and x.id in defs and not image_of(defs[x.id])]      # one with an image of its own runs on another machine
@@ -101,10 +104,17 @@ def needs(src=None):
     return got
 
 
-TRY = """import importlib, json, sys; sys.path[:0] = [sys.argv[1]]; bad = {}
-for m in json.loads(sys.argv[2]):
+TRY = """import importlib.util, json, sys; sys.path[:0] = [sys.argv[1]]; bad = {}
+def load(m):
     try: importlib.import_module(m)
+    except ModuleNotFoundError as e:      # "from a import b": b is no module, so it has to be a name in a
+        a, _, b = m.rpartition('.')
+        if e.name != m or not a: raise
+        getattr(importlib.import_module(a), b)
+for m in json.loads(sys.argv[2]):
+    try: load(m)
     except BaseException as e: bad[m] = f'{type(e).__name__}: {e}'[:300]
+if importlib.util.find_spec('cv2') and not hasattr(importlib.import_module('cv2'), 'ximgproc'): bad['cv2.ximgproc'] = 'OpenCV has no contrib modules: the plain package lies over the other one'
 print('\\n' + json.dumps(bad))"""
 
 
