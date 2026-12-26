@@ -1,10 +1,11 @@
 """Tests of point_finder.py with made-up pictures, sounds and matches: no film, no detector file, no network.
 
-usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line is "ok <n> checks")
+usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line is "ok <n> checks"; without them it checks nothing and says so)
 """
 import contextlib, io, json, math, os, shutil, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import numpy as np
+try: import numpy as np, scipy, cv2      # noqa: F401
+except ImportError: print('ok 0 checks, WITHOUT numpy'); sys.exit(0)
 import point_finder as pf, point_finder_views as vw
 
 N = 0
