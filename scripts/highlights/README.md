@@ -395,6 +395,9 @@ The track is fixed when the plan is made. A player who changes it while the reel
    The clips can have few and poor faces of a player: on one film 2 and 4 proven faces found 8 of 41 and 6 of 68 good pictures. So the search asks twice (`again`, 26 December 2026). The faces that it found, one for each moment
    of 4 seconds, go to the proven ones, and all measured faces are asked once more with the same limits. It does not read the film again, and it does not ask a third time (that took a wrong face). When two players of the larger
    set look like one person (`two_of_one`), the first answer stays. The search runs only when the opening can show the players: four sure names in the first match (`four_names` in the job), or the proof below.
+   No portrait ends in a straight line (`mended`, 26 December 2026). The second in full size is read in a window that stands still, so a player who walks can leave it. When the outline of the portrait that won runs along a side of its picture, the
+   same picture of the film is read once more with the window around the face. The moment does not change, and a portrait that is whole is not touched. When the film itself ends in the body, the player gets the best other moment with
+   a whole body; when there is none, the cut stays, the list of the ways out says it, and the check below fails.
 3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow.
 4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. `<opening>.json` has `"shots"`, or
    `"no_shots"` with the reason.
@@ -412,7 +415,7 @@ The card has the same scenes and beats. It has no plate and no tape that waits f
 what happened: `"names": {"shown": false, "why"}` when the opening has no names (a tag in the reel can still have a sure one), and `"portraits": {"shown", "why"}` in each reel with the look and in each fast reel.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
-`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) and `names_the_match_does_not_have` for each name plate. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
+`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs). The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
 
 **The place and the date.** The app sends the name of the venue and the start of the match on the venue's clock (`"venue"`, `"date"`: `fastReelStart.ts`). Both cards show the day of the
 match (`day_of` in `fight_open.py`), with the clock of the film when that is the same day; without a day of the match it is the day of the film, and without both they say "PADEL TIME" and no date. A match without a venue has the date alone.

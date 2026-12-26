@@ -2,7 +2,7 @@
 drawn pictures, with planted faults. It needs numpy, scipy, opencv, pillow and soundfile, and no model. With an ffmpeg it also cuts three hits out of a small drawn film.
 A Python without them leaves everything out, and says so in its line: tests/highlights-python-ci.test.ts reads that line.
 run: python scripts/highlights/test_opening.py"""
-import atexit, copy, json, math, os, shutil, subprocess, sys, tempfile, types
+import atexit, copy, json, math, os, re, shutil, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 try: import cv2, numpy as np, PIL, scipy.signal, soundfile as sf          # noqa: F401
 except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the opening was not checked'); sys.exit(0)
@@ -185,7 +185,7 @@ def second(who, eyes, first='0', dark=0.3, wide=200):
     PS.subprocess = seen_; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
     try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (KP, np.ones((1, 17))), 1)
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]
-q_ = second('0' * 20, {3}, wide=84); r = second('0' * 20, {3}); check(r['P']['front'] == 1.0 and abs(q_['P']['front'] - (84 / 108 / PS.SHOULDERS) ** 1.5) < 1e-6 and abs(q_['s'] / r['s'] - q_['P']['front']) < 1e-6, f"planted: a body that is turned to the side: {q_['P']['front']}")
+q_ = second('0' * 20, {3}, wide=84); r = second('0' * 20, {3}); check(r['nth'] == (9.5, 9) and abs(r['nth'][0] + r['nth'][1] / 60 - r['t']) < 0.001, f"which picture of the second it is, to read it again: {r['nth']} {r['t']}"); check(r['P']['front'] == 1.0 and abs(q_['P']['front'] - (84 / 108 / PS.SHOULDERS) ** 1.5) < 1e-6 and abs(q_['s'] / r['s'] - q_['P']['front']) < 1e-6, f"planted: a body that is turned to the side: {q_['P']['front']}")
 kp_ = np.zeros((17, 3)); kp_[5], kp_[6] = (300, 0, 0.9), (280, 0, 0.2); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0, 'shoulders that are not seen say nothing'); kp_[6] = (100, 0, 0.9); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0 and 0.3 < PS.front(kp_, [0, 0, 180, 250]) < 0.4, 'against the larger side of the face')
 r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and r['P']['open'] == 1.0, f"the picture with the open eyes, though three are sharper: {r['t']}"); check(second('0' * 20, set()) is None, 'planted: eyes that are closed all the time: no picture of this second'); r = second('0' * 20, set(), dark=0.9); check(r and r['P']['open'] == 0.3, 'a dark glass is no closed eye'); opened_.clear(); r = second('0' * 20, set(range(20))); check(abs(r['t'] - 9.5) < 0.01 and len(opened_) == 1, f'a picture that cannot win any more is not looked at: {opened_}')
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
@@ -269,6 +269,68 @@ with tempfile.TemporaryDirectory() as td:
     late_ = lambda c, **k: (fake_cut(c), types.SimpleNamespace(stdout='cut', stderr='killed', returncode=-6))[1]; r_ = cut_says(late_); check([(w_['step'], w_['why']) for w_ in r_] == [('portrait candidates', 'the program that cuts stopped with -6: killed')], f'the program stopped after its answer: the cuts are there: {r_}')
     r_ = cut_says(lambda c, **k: types.SimpleNamespace(stdout='', stderr='killed', returncode=-9)); check([(w_['step'], w_['why']) for w_ in r_] == [('portraits', 'the program that cuts stopped with -9: killed')] and not os.path.exists(f'{td}/portraits/cut-jobs.json.done'), f'the program that cuts stopped, and the answer of an earlier run is not taken for its own: {r_}')
     check(rows_[0]['cut_why']['ball'] == 1.0 and abs(rows_[1]['cut_why']['ball'] - 0.2) < 1e-6 and abs(rows_[1]['total'] - 0.2 * rows_[0]['total']) < 0.02, f'the cut with a ball on the player loses its place: {[r_["total"] for r_ in rows_]}')
+# ---- a cut that ends in a straight line: the player walked out of the window that was read, or the film ends in the body
+_b, _f = body(); check([PS.straight(x_, f_) for x_, f_ in (body(), body(left=True), (body(left=True)[0][:, ::-1], _f), (_b[90:], [_f[0], 10, *_f[2:]]))] == [[], ['left'], ['right'], ['top']], 'planted: an arm in the left side, in the right side, and a head in the upper side; the lower side is behind the net')
+_s = _b.copy(); _s[300:300 + int(PS.EDGE * 100), 0, 3] = 255; check(PS.straight(_s, _f) == [], 'a short touch is no line'); _s[300:302 + int(PS.EDGE * 100), 0, 3] = 255; check(PS.straight(_s, _f) == ['left'], 'planted: just longer than that')
+film_ = cv2.resize(np.random.default_rng(5).integers(0, 255, (108, 192, 3)).astype(np.uint8), (1920, 1080), interpolation=cv2.INTER_CUBIC); info_ = {'w': 1920, 'h': 1080, 'fps': 60, 'trc': ''}; reads_ = []
+def from_film(cmd, **k):
+    """ffmpeg's stand-in: the window of crop= out of film_, and another picture when another one is asked."""
+    c_ = ' '.join(cmd); reads_.append(c_); w_, h_, x_, y_ = map(int, re.search(r'crop=(\d+):(\d+):(\d+):(\d+)', c_).groups()); im = film_ if 'eq(n,21)' in c_ else film_[::-1]; return types.SimpleNamespace(stdout=im[y_:y_ + h_, x_:x_ + w_].tobytes(), stderr=b'')
+def again_of(face_, at_, nth=(9.5, 21), film=film_):
+    x_, y_, w_, h_ = at_; o_ = {'k': '3', 't': 9.85, 'score': 0.4, 'nth': nth, 'at': at_, 'face': face_, 'img': cv2.imencode('.png', film[y_:y_ + h_, x_:x_ + w_])[1], 'cut': {'file': 'old'}, 'total': 0.1, 'whole': (False, False)}; keep_ = PS.subprocess; PS.subprocess = types.SimpleNamespace(run=from_film)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): return PS.read_again('film', info_, o_, 1)
+    finally: PS.subprocess = keep_
+r = again_of([5.0, 100.0, 60.0, 70.0], (700, 200, 500, 600)); x_, y_, w_, h_ = r['at']; i_ = cv2.imdecode(r['img'], 1)
+check((i_ == film_[y_:y_ + h_, x_:x_ + w_]).all() and [r['face'][0] + x_, r['face'][1] + y_] == [705, 300] and r['face'][2:] == [60.0, 70.0] and min(r['face'][0], w_ - r['face'][0] - 60) > 4 * 60, f'the same picture, the same face, and room on both sides of it: {r["at"]} {r["face"]}')
+check((r['k'], r['t'], r['score'], r['nth'], r['whole']) == ('3', 9.85, 0.4, (9.5, 21), (False, False)) and not {'cut', 'total', 'file'} & set(r), 'the row stays the row, without its old cut'); check('-ss 9.500 -t 1.000' in reads_[-1] and '-frames:v 1' in reads_[-1] and '-threads 1' in reads_[-1], f'one picture of the same second is read: {reads_[-1]}')
+check(again_of([5.0, 100.0, 60.0, 70.0], (700, 200, 500, 600), (9.5, 24)) is None, 'planted: ffmpeg gives another picture: it is not taken'); check(again_of([5.0, 100.0, 60.0, 70.0], (0, 200, 500, 600))['whole'] == (True, False), 'the edge of the film is known')
+def mending(cuts, spare=(), clip=False):
+    """mended() with drawn cuts. cuts: {player: [(total, the cut now, the cut when it is read again)]}, best first or not; a cut is "" (whole) or the side that it touches, None: no cut comes. -> (what it gives, the ways out, what was read again, the calls of cut_out)"""
+    d_ = tempfile.mkdtemp(dir=T); pic = {'': body()[0], 'left': body(left=True)[0], 'right': body(left=True)[0][:, ::-1]}; rows = []; read = []; calls = []
+    def row(k, n, tot, now, then): return {'k': k, 't': float(n), 'score': tot, 'then': then, 'now': now, **({'clip': True} if clip else {})}
+    def cut(M_, m_, R, more=''):
+        calls.append((more, [(o['k'], o['t']) for o in R]))
+        for o in R:
+            if o['now'] is None: continue
+            n_ = f"c{o['k']}-{o['t']:.0f}{more}.png"; cv2.imwrite(f'{d_}/{n_}', pic[o['now']]); o['cut'] = {'file': n_, 'face': _f}; o['total'] = o['score']
+    def again(film, info, o, n): read.append((o['k'], o['t'])); return None if o['then'] == 'nothing' else {**{q: v for q, v in o.items() if q not in ('cut', 'total')}, 'now': o['then']}
+    rows = [row(k, n, *c) for k, q in cuts.items() for n, c in enumerate(q)]; cut(d_, '', rows); calls.clear(); extra = {}
+    for n, (k, *c) in enumerate(spare): extra.setdefault(k, []).append(row(k, 50 + n, *c))
+    keep_ = PS.cut_out, PS.read_again; PS.cut_out, PS.read_again = cut, again
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as f_: got = PS.mended(d_, 'm', 'film', info_, rows, extra, 1)
+    finally: PS.cut_out, PS.read_again = keep_
+    return {k: [(o['t'], o['cut']['file'].partition('-')[2].partition('-')[2]) for o in q if o.get('cut')] for k, q in got.items()}, ways(f_.getvalue()), read, calls
+check(mending({'0': [(0.9, '', None)], '1': [(0.5, '', 'left'), (0.4, 'left', '')]}) == ({}, [], [], []), 'whole portraits: nothing is read and nothing is cut, also when a picture that did not win is cut off')
+check(mending({'0': [(0.9, '', None)], '3': [(0.1, '', ''), (0.4, 'left', '')]}) == ({'3': [(1.0, 'again.png'), (0.0, '')]}, [], [('3', 1.0)], [('-again', [('3', 1.0)])]), 'planted: the best one is cut off: the same moment is read again, and only that one; the choice stays')
+r = mending({'3': [(0.4, 'left', 'left'), (0.2, '', ''), (0.3, '', 'right')]}, [('3', 0.25, None, ''), ('3', 0.05, None, '')]); check(r[0] == {'3': [(50.0, 'other.png'), (1.0, 'other.png'), (51.0, 'other.png')]} and r[1] == [] and [c_[0] for c_ in r[3]] == ['-again', '-other'], f'planted: the edge of the film is in the body: the best other moment with a whole body: {r}')
+r = mending({'3': [(0.4, 'left', 'left'), (0.3, '', 'right')]}); check(r[0] == {} and [(w_['step'], w_['used']) for w_ in r[1]] == [('portrait candidates', 'a cut-out that ends in a straight line')] and r[1][0]['why'].startswith('player 3 at 0.00 s: left'), f'planted: no moment has a whole body: the cut stays, and the list says it: {r}')
+r = mending({'3': [(0.4, 'left', 'nothing')]}, [('3', 0.1, None, None)]); check(r[0] == {} and len(r[1]) == 1, f'planted: ffmpeg gives nothing: the cut stays, and the list says it: {r}'); r = mending({'3': [(0.4, 'left', '')]}, clip=True); check(r[0] == {} and len(r[1]) == 1 and r[2] == [], f'the picture of the clips is the whole film picture already: {r}')
+check(len(mending({'3': [(0.4, 'left', 'left')]}, [('3', 0.1, None, 'left')] * 20)[2]) == 1 + PS.OTHERS, 'not every moment of the film is cut out')
+with tempfile.TemporaryDirectory() as td:          # the second call of cut_out: each row is cut, also wider, and no file of the first call goes
+    old_run = PS.subprocess.run; seen_j = []
+    def fake_more(c, **k): seen_j.append((os.path.basename(c[-1]), json.load(open(c[-1])))); return types.SimpleNamespace(stdout='', stderr='x', returncode=1)
+    PS.subprocess.run = fake_more; rows_ = [{'k': '0', 't': 1.0, 'score': 0.5, 'face': _f, 'img': cv2.imencode('.png', _b[..., :3])[1]}]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as f_: PS.cut_out(td, 'm.json', rows_); PS.cut_out(td, 'm.json', rows_, '-again')
+    finally: PS.subprocess.run = old_run
+    (n0, j0), (n1, j1) = seen_j; check((n0, n1) == ('cut-jobs.json', 'cut-jobs-again.json') and 'wides' not in j0[0] and j0[0]['k'] == '0' and 'k' not in j1[0] and j1[0]['wides'] == [*PS.WIDE, PS.WIDER] and j0[0]['img'] != j1[0]['img'] and j0[0]['out'] != j1[0]['out'], f'{seen_j}')
+    check([(w_['step'], w_['used']) for w_ in ways(f_.getvalue())] == [('portraits', 'no cut-out of any player'), ('portrait candidates', 'the cut-outs of before')], 'the second call that breaks takes no portrait away')
+json.dump({'0': [{'hi': {'file': 'a.png', 'face': [1, 1, 9, 9], 't': 1.0}, 'score': 0.5}]}, open(f'{m_}/q.json', 'w')); old_, argv_ = (PS.clip_shut, PS.cut_out, PS.mended), sys.argv; sys.argv = ['x', m_, f'{m_}/m.json', f'{m_}/q.json']; PS.clip_shut = lambda *a_: False
+PS.cut_out = lambda M_, k_, rows_: rows_[0].update(cut={'file': 'c.png', 'face': _f, 'open': [False, False]}, total=0.5)
+try:
+    with contextlib.redirect_stdout(io.StringIO()) as f_: PS.mended = lambda *a_: 1 / 0; PS.main(); had_ = json.load(open(f'{m_}/q.json')); PS.mended = lambda *a_: {'0': [dict(a_[4][0], cut={'file': 'new.png'})]}; PS.main(); now_ = json.load(open(f'{m_}/q.json'))
+finally: (PS.clip_shut, PS.cut_out, PS.mended), sys.argv = old_, argv_
+check(had_['0'][0]['cut']['file'] == 'c.png' and [(w_['step'], w_['used']) for w_ in ways(f_.getvalue())][0] == ('portrait candidates', 'the cut-outs of before'), 'planted: an error in the second look: the portrait of before stays, and the list says it'); check(now_['0'][0]['cut']['file'] == 'new.png', 'and what it gives is the portrait')
+# the check on the finished reel looks at the files itself
+edge_ = f'{T}/edges'; os.makedirs(edge_); [cv2.imwrite(f'{edge_}/{n_}.png', x_) for n_, x_ in (('ok', _b), ('l', body(left=True)[0]), ('r', body(left=True)[0][:, ::-1]), ('t', _b[90:]), ('s', _s))]; cv2.imwrite(f'{edge_}/bad.png', _b[..., :3])
+def edges_(*names_, faces=True): json.dump({str(i): [{'cut': {'file': f'{n_}.png', 'face': [155, 100, 90, 100]}}] for i, n_ in enumerate(names_)}, open(f'{edge_}/portraits.json', 'w')); return LC.cut_edges({'players': [{'id': str(i), 'portrait': faces} for i in range(len(names_))]}, edge_)
+check(edges_('ok', 'ok') == [] and [w_.split(':')[0] + w_.split('the')[1] for w_ in edges_('ok', 'l', 'r', 't')] == ['player 1 left side, ', 'player 2 right side, ', 'player 3 upper side, '], f'planted: a cut-out at each side of its picture: {edges_("ok", "l", "r", "t")}')
+check(edges_('l', faces=False) == [] and LC.cut_edges({'kind': 'card'}, '/nowhere') == [] and len(edges_('s')) == 1 and LC.longest([0, 1, 1, 0, 1]) == 2 and LC.longest([]) == 0, 'a racket and the plain card have no cut-out; it is the longest piece that counts')
+for n_ in ('bad', 'none'):
+    try: edges_(n_); check(False, 'a file that cannot be read is no pass')
+    except LC.Lost: check(True, '')
 whole = (True, True); at = [500, 0, 900, 600]; F = lambda b, at=at, size=(3840, 2160): PS.cut_factors(b[0], b[1], at, size, whole); good, side = F(body()); check(all(v > 0.99 for v in good.values()) and side == [False, False], f'a good cut loses nothing: {good}')
 check(F(body(loose=True))[0]['one'] < 0.7, 'planted: a loose piece beside the player'); check(F(body(down=280))[0]['low'] < 0.3, 'planted: a cut that ends at the chest')
 arm = body(left=1); check(F(arm)[0]['arms'] == 0.25 and F(arm)[1] == [False, False], 'planted: an arm that ends in a straight line in the middle of the film'); f, o = F(arm, [0, 0, 400, 600]); check(f['arms'] == 1.0 and o == [True, False] and f['edge'] == 0.6, 'the edge of the film cuts the arm: the card stands this player at its edge')
