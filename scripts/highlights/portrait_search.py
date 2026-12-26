@@ -474,7 +474,7 @@ def mended(M, match, film, info, rows, spare, refs, threads):
     side = lambda o: straight(cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED), o['cut']['face']); L = {k: q for k in {o['k'] for o in rows} if (q := best_first(rows, k))}; bad = {k: s for k, q in sorted(L.items()) if (s := side(q[0]))}; out = {}
     def once_more(todo, word): new = [r for o in todo if (r := read_again(film, info, o, refs, threads))]; cut_out(M, match, new, word); return [o for o in new if o.get('cut') and o['total'] > 0]
     if not bad: return out
-    in_time(); new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
+    new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
     for k in [k for k in bad if k in new and not side(new[k])]: out[k] = [new[k], *L[k][1:]]; print(f"portrait {k}: the cut-out at {new[k]['t']:.2f} s ended in a straight line ({', '.join(bad.pop(k))}): the window of the film was too small, the same picture was read again", flush=True)
     rest = once_more([o for k in bad for o in [*(q for q in rows if q['k'] == k and q is not L[k][0]), *spare.get(k, [])][:OTHERS] if not o.get('clip')], '-other') if bad else []
     for k in bad:

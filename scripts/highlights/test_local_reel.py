@@ -194,6 +194,8 @@ def test_normal_mode():
     ok([json.loads(l)[:2] for l in open(root + '/drew.jsonl.env')] == [['1', '1']] * 2 and [x for x in T if 'ended' in x][0]['most_cores'] == 1, 'one core is one thread, also for the commands between the steps')
     F = [json.loads(l)['f'] for l in open(root + '/vol/job/work/match/dets.jsonl')]; ok(len(F) > 10 and F == sorted(set(F)), f'the detectors beside each other: each picture once, in order: {len(F)}')
     ok(steps(T, 'clip_plan') == [] and len(steps(T, 'ball')) == len(steps(T, 'follow')) == 2 and len(steps(T, 'render_part')) == 4 and all(not v for v in [x for x in T if 'ended' in x][0]['drawn_ahead'].values()), f"each once, and no part ahead (the made-up ball holds no rally, so there are only the opening and the end card, wide and tall): {[(x['step'], x['clip']) for x in steps(T)]} {T[-1]}")
+    code, said, T2, _ = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py', brk='card'); J2 = json.load(open(root + '/reel/reel.json')); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']
+    ok(code == 0 and 'openings' not in new and not any('earlier_run' in J[k] for k in ('names', 'portraits')) and [(J2[k]['shown'], J2[k].get('earlier_run')) for k in ('names', 'portraits')] == [(False, True)] * 2, f'planted: a second start has the opening of the first one in its reel: reel.json says that it is of an earlier run: {new} {J2} {said[-600:]}')
 
 
 def test_failures():
@@ -377,12 +379,12 @@ def test_limits_of_time():
         except L.StepFailed as e: ok('hangs' in str(e) and time.time() - a < 5, f'the one that has the lock works, whoever waits: {time.time() - a:.1f} s {e}')
         R2.settle()
         # the openings with four sure names have an hour, and without names (portrait.py wrote portraits-sure.json) three
-        hour, L.HOUR = L.HOUR, 0.4; L.LONGEST['openings'] = 1.6; L.LONGEST['job'] = 0.4; f = f'{d}/three/vol/job/work/match'; os.makedirs(f); worked = []
+        hour, L.HOUR = L.HOUR, 0.4; L.LONGEST['openings'] = 3.6; L.LONGEST['job'] = 0.4; f = f'{d}/three/vol/job/work/match'; os.makedirs(f); worked = []
         try:
             for bare in (False, True):
                 R3 = L.Run(f'{d}/three', __file__, 2, 4); open(f'{f}/portraits-sure.json', 'w').close() if bare else None; p = R3.start('openings', ['/bin/sleep', '9']); a = time.time(); R3.wait(p, 'openings', 'openings'); worked.append(time.time() - a); ok('hangs' in str(R3.failed), 'it is stopped'); R3.settle()
         finally: L.HOUR = hour
-        ok(worked[0] < 2.5 and worked[1] > worked[0] and L.LONGEST['openings'] == 1.6, f'planted: openings that hang: with names they are stopped after the hour, without names after their own limit: {worked}')
+        ok(worked[0] < 3.4 < 3.6 < worked[1] and L.LONGEST['openings'] == 3.6, f'planted: openings that hang: with names they are stopped after the hour, without names after their own limit: {worked}')
         a = time.time()
         try: R.command(['/bin/sleep', '60']); ok(False, 'it hangs')
         except L.StepFailed as e: ok('step sleep' in str(e) and 'hangs' in str(e) and time.time() - a < 5, f'{e}')
