@@ -16,8 +16,8 @@ import modal, os, json
 HL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 app = modal.App(os.environ.get('FULLCLIPS_APP', 'kicksmash-fullclips'))
 vol = modal.Volume.from_name('kicksmash-matches')
-image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'libglib2.0-0')
-         .pip_install('numpy==2.4.6', 'opencv-python-headless==5.0.0.93'))       # as fastreel.py: `join` measures the colours of each clip (reel_colour.py)
+image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0')
+         .pip_install('numpy==2.3.5', 'opencv-contrib-python==5.1.0.95'))       # as fastreel.py: `join` measures the colours of each clip (reel_colour.py)
 for f in ('film_clips.py', 'reel_colour.py', 'exposure.py'): image = image.add_local_file(f'{HL}/{f}', f'/root/hl/{f}')
 
 

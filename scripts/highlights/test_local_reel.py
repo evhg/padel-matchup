@@ -22,7 +22,7 @@ FF = 'def video(out, s, size="192x108", tag=""): subprocess.run(["ffmpeg", "-v",
 STUBS = {
     'film_report.py': 'import subprocess, os, shlex\ndef exact_frames(path, d, keep=None):\n    if os.environ.get("BREAK") == "court": raise RuntimeError("broken on purpose")\n'
                       '    subprocess.run([*shlex.split(os.environ["COURT_FF_WRAP"]), os.environ["FFBIN"] + "/ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1", d + "/a.png"], check=True); return [d + "/a.png"], None\n',
-    'court_find.py': 'import time\ndef slow_part():\n    t = time.time()\n    while time.time() - t < 2.6: pass\ndef find_court_exact(path, frames, work=None, log=None, kept=None):\n    log("one"); slow_part()\n    return {"status": "ok", "court": {"accuracy": "exact", "H": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "NET_FOOT_Y": 570}}\n',
+    'court_find.py': 'import time\ndef slow_part():\n    t = time.time()\n    while time.time() - t < 2.6: pass\ndef find_court_exact(path, frames, work=None, log=None, kept=None):\n    log("one"); slow_part()\n    return {"status": "ok", "court": {"accuracy": "exact", "FAR_TOP_Y": 300, "H": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "NET_FOOT_Y": 570}}\n',
     'point_finder.py': HEAD + 'assert json.load(open(A[1]))["accuracy"] == "exact"\nassert "--wrap" in A and os.path.exists(A[A.index("--wrap") + 1])\n'
                        'R = [{"serve_t": s, "end_t": s + 2.5, "clip": [s - 1, s + 3.5], "confidence": 0.9, "score": 2.0 + s / 100} for s in (3, 9, 15)]\njson.dump({"points": R, "reel": R}, open(A[2], "w"))\n',
     'track.py': HEAD + 'v, pre, a, b, out = A\nassert json.load(open(HL + "/match/court.json"))["accuracy"] == "exact" and os.path.exists(pre + "-model.pkl")\nT = json.load(open(HL + "/match/stretches.json"))["stretches"]\n'
@@ -50,7 +50,7 @@ STUBS = {
               '    w({"names": {"0": "", "1": "", "2": "", "3": ""}, "team": {"0": 0, "1": 0, "2": 1, "3": 1}}, "match-1.json")\n',
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
-    'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
+    'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    if os.environ.get("BREAK") == "draw": sys.exit("broken on purpose")\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
                      '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
@@ -106,6 +106,7 @@ def test_whole_run():
     J = json.load(open(root + '/reel/reel.json')); M = f'{root}/vol/job/work/match'
     ok(J['names'] == {'shown': False, 'why': 'fast_reel'} and J['plan'] == {'asked': 'points', 'used': 'points'} and J['score']['shown'] is False, f'reel.json says what is not in the reel: {J}')
     ok(json.load(open(root + '/result.json'))['names'] == J['names'] and json.load(open(root + '/result.json'))['clock']['names_left_out'] == 'fast_reel', 'the answer of the job says it too')
+    ok(J['fallbacks'] == json.load(open(root + '/result.json'))['fallbacks'] == [] and said.rstrip().splitlines()[-1].startswith('ways out: none'), f"every step did its own work, and the last line says it: {J['fallbacks']} {said[-300:]}")
     ok(steps(T, 'players') == [] and not os.path.exists(M + '/dets.jsonl'), 'the step "people and names" does not run')
     P = json.load(open(M + '/points.json'))['points']; ok([p['serve_t'] for p in P] == [1.0, 5.5, 10.0], f'the three rallies: {P}')
     long = lambda f: float(subprocess.run([f'{L.find_ffmpeg()}/ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout)
@@ -165,6 +166,16 @@ def test_with_the_look():
     ok(len(steps(T, 'opening_hits')) == 1 and one(T, 'opening_hits')['start'] >= max(x['end'] for x in steps(T, 'follow')) and J['opening_hits'] == ['versus-m1-wide.mp4 none', 'versus-m1-tall.mp4 none'], f"the shots of the opening come after the tracks: {J['opening_hits']}")
     f = f'{M}/versus-m1-tall.json'; D = json.load(open(f)); D.pop('shots'); json.dump(D, open(f, 'w')); code, said, T3, _ = go('look', look=True); new = [x['id'] for x in steps(T3[len(T2):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' in new and 'shots' in json.load(open(f)), f'an opening that is new gets its shots: {new}')
     D = json.load(open(f)); D.pop('shots'); D['kind'] = 'card'; json.dump(D, open(f, 'w')); code, said, T4, _ = go('look', look=True); new = [x['id'] for x in steps(T4[len(T3):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' not in new and 'shots' not in json.load(open(f)), f'the card with the names has no shots, and does not ask for them again: {new}')
+
+
+def test_ways_out():
+    """The program that draws the opening is broken. It runs in a process of its own, so here too the job goes on without an opening: the list and the last lines say it, and "strict" stops the run."""
+    code, said, T, root = go('ways', brk='draw', look=True); ok(code == 0, f'a run: {said[-3000:]}'); J = json.load(open(root + '/reel/reel.json'))['fallbacks']
+    ok({x['step'] for x in J} == {'opening'} and [x['used'] for x in J] == ['card without names', 'no opening, in both layouts'] * 2 and 'broken on purpose' in J[0]['why'], f'the list: {J}')
+    end = said.rstrip().splitlines()[-1 - len(J):]; ok(end[0] == f'ways out: {len(J)}' and all(l.startswith('- opening: ') for l in end[1:]), f'the last lines of the run: {end}')
+    json.dump({'strict': True, 'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B', 'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}, open(f'{root}/strict.json', 'w'))
+    code, said, _, _ = go('ways', '--request', f'{root}/strict.json', brk='draw', look=True); ok(code != 0 and 'strict: the step "opening" failed: match 1' in said and 'no reel' in said, f'strict: {said[-1500:]}')
+    code, said, _, _ = go('ways', '--request', f'{root}/strict.json', look=True); ok(code == 0 and json.load(open(root + '/result.json'))['fallbacks'] == [], f'the program works again: the opening is drawn, and nothing stops: {said[-1500:]}')
 
 
 def test_normal_mode():
@@ -381,6 +392,7 @@ def test_commands_of_the_job():
     d = tempfile.mkdtemp(); R = L.Run(f'{d}/a', __file__, 2, 4); R.budget.take(2, 1.0); w = L.Later(R.command, ['/bin/sh', '-c', 'echo out; echo err >&2']); time.sleep(0.3)
     ok(w.out is None and L.Later(R.command, ['/bin/cp', '/dev/null', f'{d}/x']).get()[1] == '', 'it waits for its cores, and a copy does not'); R.budget.give(2, 1.0); s, said = w.get(); ok(said == 'out\nerr\n' and R.budget.used == 0 and s < 5, said)
     ok(R.command(['/bin/sh', '-c', 'echo bad; exit 3'], check=False)[1] == 'bad\n' and not R.failed, 'a failure that the job looks at itself')
+    ok(R.command(['/bin/sh', '-c', 'printf "WAY OUT {}"; echo err >&2'])[1] == 'WAY OUT {}\nerr\n', 'the errors begin on a line of their own, as in `both` of the job')
     try: R.command(['/bin/sh', '-c', 'echo bad; exit 3']); ok(False, 'no error')
     except L.StepFailed as e: ok('step sh' in str(e) and 'bad' in str(e) and R.failed, str(e))
     shutil.rmtree(d)
@@ -543,16 +555,21 @@ def test_small_things():
     real = os.cpu_count, os.sysconf; got = []
     for n, gb in ((16, 48), (8, 16), (1, 2)): os.cpu_count, os.sysconf = lambda: n, lambda k: 4096 if k == 'SC_PAGE_SIZE' else gb * 2 ** 18; got.append(L.of_this_computer())
     os.cpu_count, os.sysconf = real; ok(got == [(12, 24.0), (6, 8.0), (1, 2.0)], f'three quarters of the cores and half of the memory: {got}')
-    said = lambda z, m=False: [x.split(' (')[0].split(':')[0] for x in L.not_here(z, L.request_of(z, d), lambda name: m)]; ok(said(z) == ['the sounds of a crowd', 'the man/woman model of who.py', 'the known faces of players', 'the paid reader of the serve'], f'what this computer has not: {said(z)}')
-    os.makedirs(f'{d}/gallery'); open(f'{d}/gallery/faces.json', 'w').close(); json.dump({'matches': [], 'crowd': False}, open(f'{d}/r.json', 'w')); z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']); ok(said(z, True) == ['the man/woman model of who.py', 'the paid reader of the serve'] and 'CLIP' not in L.model_env(z), f'the package without the weights is no model: {said(z, True)}')
-    os.makedirs(f'{d}/{L.CLIP}'); ok(said(z, True) == ['the paid reader of the serve'] and L.model_env(z) == {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1', 'CLIP': f'{d}/{L.CLIP}'}, f'what is there or was not asked is not in the list: {said(z, True)}')
+    said = lambda z, m=False: [x.split(' (')[0].split(':')[0] for x in L.not_here(z, L.request_of(z, d), lambda name: m)]; ok(said(z) == ['the man/woman model of who.py', 'the known faces of players'], f'what this computer has not: {said(z)}')
+    os.makedirs(f'{d}/gallery'); open(f'{d}/gallery/faces.json', 'w').close(); json.dump({'matches': [], 'crowd': False}, open(f'{d}/r.json', 'w')); z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']); ok(said(z, True) == ['the man/woman model of who.py'] and 'CLIP' not in L.model_env(z), f'the package without the weights is no model: {said(z, True)}')
+    os.makedirs(f'{d}/{L.CLIP}'); ok(said(z, True) == [] and L.model_env(z) == {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1', 'CLIP': f'{d}/{L.CLIP}'}, f'what is there or was not asked is not in the list: {said(z, True)}')
     json.dump({'matches': [], 'crowd': False, 'ask_names': True}, open(f'{d}/r.json', 'w')); ok('ask_names' not in L.request_of(z, d) and 'the question to the players who is who' in said(z, True), 'nobody answers here who is who: the reel is made, and the run says it')
+    for how, want in ((True, ['the paid reader of the serve']), ('true', []), (False, [])): json.dump({'matches': [], 'crowd': False, 'read_serves': how}, open(f'{d}/r.json', 'w')); ok(said(z, True) == want and L.request_of(z, d)['read_serves'] == how, f'the paid reader is missing here only when the request asks for it: {how} {said(z, True)}')
+    m = types.SimpleNamespace(**{k: (lambda *a: 1 / 0) for k in ('court_exact', 'film_points', 'film_stretch', 'follow', 'ball', 'render_part', 'opening_hits', 'read_serve')}, sh=None, is_fast=lambda r: False); [setattr(getattr(m, k), '__name__', k) for k in ('read_serve',)]
+    m.court_exact = L.Stand(None, m.court_exact); L.hook(types.SimpleNamespace(command=None), m, types.SimpleNamespace(follow={}, ball={})); got = dict(m.read_serve.map([['c0', 'x', 0, 1, 1]])); ok(got['c0']['result'] is None and got['c0']['cost'] == 0.0, f'and nobody is asked here, also when the request wants the reader: {got}')
     other = f'{d}/other'; [os.makedirs(f'{other}/{x}') for x in ('models', 'fonts')]; z2 = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', other]); link = lambda x: os.path.realpath(f'{d}/o/vol/{x}'); os.makedirs(f'{d}/o/vol')
     L.store(z, f'{d}/o'); L.store(z, f'{d}/o'); a = [link(x) for x in ('gallery', 'assets/models', 'assets/kicksmash-music-x.mp3')]; L.store(z2, f'{d}/o'); ok(a == [f'{d}/gallery', f'{d}/models', f'{d}/kicksmash-music-x.mp3'] and link('assets/models') == f'{other}/models' and not os.path.lexists(f'{d}/o/vol/gallery') and not os.path.lexists(f'{d}/o/vol/assets/kicksmash-music-x.mp3'), f'the links are of the assets of this start: {a}')
     r = L.request_of(L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--fast', '--plan', 'points']), d); ok(r['reel'] == 'fast' and r['plan'] == 'points', 'a fast reel only when it is asked')
     os.makedirs(f'{d}/cheers'); open(f'{d}/cheers/a.mp3', 'w').close(); got = []
-    for how in ({}, {'crowd': False, 'music': 'dnb'}): json.dump({'matches': [], **how}, open(f'{d}/r.json', 'w')); r2 = L.request_of(L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']), d); got.append((r2['crowd'], r2.get('music')))
-    shutil.rmtree(f'{d}/cheers'); ok(r['crowd'] is False and got == [(True, None), (False, 'dnb')], f'the crowd is there when its sounds are, and a request can leave it out: {got}')
+    for how in ({}, {'crowd': False, 'music': 'dnb'}, {'crowd': True}): json.dump({'matches': [], **how}, open(f'{d}/r.json', 'w')); r2 = L.request_of(L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']), d); got.append((r2['crowd'], r2.get('music')))
+    shutil.rmtree(f'{d}/cheers'); ok(r['crowd'] is False and got == [(False, None), (False, 'dnb'), (True, None)], f'no cheers when nobody asks; a wish goes on to the job, which leaves them out and says so, as on Modal: {got}')
+    wish = lambda how, there: (json.dump({'matches': [], **how}, open(f'{d}/r.json', 'w')), there and (os.makedirs(f'{d}/cheers', exist_ok=True), open(f'{d}/cheers/a.mp3', 'w').close()), z3 := L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--request', f'{d}/r.json']), q := L.request_of(z3, d, True), (q['crowd'], any('crowd' in x for x in L.not_here(z3, q, cheers=True))))[-1]
+    a = [wish(h, False) for h in ({}, {'crowd': False}, {'crowd': True})], [wish(h, True) for h in ({}, {'crowd': False}, {'crowd': True})]; shutil.rmtree(f'{d}/cheers'); ok(a == ([(False, True), (False, False), (False, True)], [(True, False), (False, False), (True, False)]), f'when the timing is proven: the crowd is there when its sounds are, and else the run says so: {a}')
     z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d]); r = L.request_of(z, d); ok('reel' not in r and 'plan' not in r and r['dry'] and r['whole'] and r['video'] == 'film.mov' and not r['crowd'] and len(r['matches'][0]['players']) == 4, f'the request of a film alone: {r}')
     z = L.options([f'{d}/f.mov', '--out', f'{d}/o', '--assets', d, '--fast', '--plan', 'points']); r = L.request_of(z, d); ok(r['reel'] == 'fast' and r['plan'] == 'points', f'{r}'); shutil.rmtree(d)
 

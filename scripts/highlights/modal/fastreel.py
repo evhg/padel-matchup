@@ -1,7 +1,7 @@
 """The fast reel, with no person: a player's clips in, a reel of the eighth reel's kind out, on the match page.
 
 deploy: modal deploy fastreel.py           (the reel host `serve.py` starts it; see "Start" below)
-test:   modal run fastreel.py --request req.json --dry      (writes under the request's "out" folder,
+test:   modal run --detach fastreel.py --request req.json --dry      (goes on when this computer sleeps; writes under the request's "out" folder,
         prints each progress line instead of posting it, and posts nothing to Kicksmash)
 
 Start. `assemble` in serve.py joins a player's upload and tells Kicksmash (POST /api/reel/upload). When Kicksmash's
@@ -16,7 +16,10 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "venue": "<its name>"?, "date": "2026-12-19T17:00"?,  the words of the opening: where, and when at the venue (no venue: the date alone)
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
    "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
-   "plan": "points"?}                                  a whole film: the rallies come from the point finder (see "Plan")
+   "plan": "points"?,                                  a whole film: the rallies come from the point finder (see "Plan")
+   "read_serves": true?,                               ask the paid reader where each clip's serve is (`read_serve`). Off: no paid call, no key, and no clip start moves
+   "strict": true?,                                    stop at the first way out that gives the player another reel (see "Ways out")
+   "need_names": true?}                                with "strict": stop also when fewer than four names are sure
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -33,6 +36,11 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   error of the finder: the job uses the sound plan as before, and "plan" in its result and in reel.json says why. Without
   the switch nothing changes: the point finder is not accepted for production yet.
 
+  Ways out (26 December 2026). When a step fails, the job often goes on with something poorer. Each time it does, reel.json
+  and the job's answer say it in "fallbacks": [{"step", "used", "why"}], and the last lines of the log print the list ([]:
+  nothing failed). With "strict": true the job stops at the first one of STRICT_STEPS: the court, the point finder, the
+  portraits, the opening, a part from the 1080p copy ("4K source"); with "need_names": true also when a name is not sure ("players"). The error names the step and the reason. The others are in the list only.
+
   An upload may hold more than one match of the same four players (24 November 2026: two matches, other pairs). The
   job finds the match of each clip from its near pair. "sex" is optional: with it the man/woman split is evidence.
 
@@ -40,9 +48,9 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   music, because the player can change the track while the reel is made:
   {"teams": [nameA | null, nameB | null], "crowd": bool, "numbers": bool, "music": "bounce" | "dnb" | "bigscreen" |
    "sunrise" | "none", "at": seconds}. teams: the titles of the upload's own match (the first one), null for the
-  first names of the pair. crowd false: no cheers. numbers false: no card of numbers (the fast reel has none yet).
+  first names of the pair. crowd: the cheers; they stay off for now, also with true (CHEERS_TIMING_PROVEN). numbers false: no card of numbers (the fast reel has none yet).
   music: assets/kicksmash-music-<name>.mp3 or .m4a (.mp3 takes precedence; a paid kicksmash-music-bounce.mp3 overrides
-  warm-bounce.m4a), "none": the match sound only. No file: all on, and "bounce".
+  warm-bounce.m4a), "none": the match sound only. No file: the numbers on, and "bounce".
 
   A player's watch: uploads/<token>/hr.json, {"player": "Ana", "zone": "Asia/Bangkok", "rows": [{"t": "10:24", "bpm": 171}]},
   one value a minute (read from a screenshot of the watch's graph). With the clip times of meta.json ("times": the place
@@ -90,7 +98,7 @@ operator secret of Kicksmash lives on Modal.
 Machines: processors only (no step was faster for a graphics card, measured 24 November 2026). Each function has its
 own processors, memory and time limit; see the decorators.
 """
-import modal, os, collections, json, time, math, subprocess, secrets as pysecrets
+import modal, os, collections, json, re, time, math, subprocess, secrets as pysecrets
 
 HERE = os.path.dirname(os.path.abspath(__file__)); HL = os.path.dirname(HERE)
 SETTINGS = {'KICKSMASH_URL': os.environ.get('KICKSMASH_URL', 'https://kicksma.sh'),
@@ -102,23 +110,29 @@ vol = modal.Volume.from_name('kicksmash-matches')
 # place): the operator's, or an empty one for a dry run.
 SECRETS = [modal.Secret.from_dict(SETTINGS)]
 
-PY = ['numpy==2.4.6', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'opencv-python-headless==5.0.0.93', 'rtmlib==0.0.16', 'scipy==1.17.1',
-      'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1']
+# The Python (3.12) and the packages of the Mac that makes the reels every day (26 December 2026); each one has a ready wheel for x86-64 Linux. The second line: what they
+# bring that computes a picture or a voice. rtmlib asks for both OpenCV packages, and both write the folder cv2: the last one wins. On the Mac that is the contrib one, so `base` lays it once more, last.
+PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0.16', 'scipy==1.18.1', 'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1', 'opencv-python==5.1.0.95', 'opencv-contrib-python==5.1.0.95',
+      'scikit-image==0.26.0', 'pymatting==1.1.16', 'numba==0.68.1', 'llvmlite==0.50.0', 'phonemizer==3.6.0', 'espeakng-loader==0.2.4', 'joblib==1.6.0']
 # the fonts of script_fonts.py for a name or a venue that the house font has no letters for; raqm and fribidi put Thai marks and Arabic in their places
-base = modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY)
+base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
-reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
+# It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
-sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'nodejs')
+sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'nodejs')
                .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
                .add_local_file(f'{HL}/film_plan.js', '/root/hl/film_plan.js')
                .add_local_file(f'{os.path.dirname(os.path.dirname(HL))}/public/lab/rf-core.js', '/root/hl/rf-core.js'))
 # who.py's man/woman split: an open image-text model (CLIP, MIT licence), in the image so a run downloads nothing
-who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytorch.org/whl/cpu').pip_install('transformers==4.57.1')
+who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytorch.org/whl/cpu').pip_install('transformers==5.27.1', 'tokenizers==0.23.3', 'safetensors==0.8.0', 'huggingface-hub==2.5.0')
+             .run_commands("python -c \"from transformers import CLIPModel, CLIPProcessor as P; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); P.from_pretrained('openai/clip-vit-base-patch32')\"")
+             # from here on nothing asks the model hub, as on the Mac (local_reel.model_env). The second command loads the model that way: a build that did not keep it stops here, not in a run
+             .env({'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})
              .run_commands("python -c \"from transformers import CLIPModel, CLIPProcessor as P; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); P.from_pretrained('openai/clip-vit-base-patch32')\"")
              .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 
@@ -127,7 +141,14 @@ GALLERY = '/vol/gallery/faces.json'          # face templates of players (galler
 # The player's track (choices.json): assets/kicksmash-music-<name>.mp3 (from epidemic.py, preferred) or .m4a.
 # "bounce" defaults to warm-bounce.m4a (36 s, 7.2 s, 100 bpm) unless a paid kicksmash-music-bounce.mp3 is fetched.
 TRACKS = {'bounce': ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})}
-CHOICES = {'teams': [None, None], 'crowd': True, 'numbers': True, 'music': 'bounce'}
+# The cheers stay off, whatever the request or the player's choices say, until their timing is proven (the owner, 26 December 2026: "only on if you are certain the timing is
+# appropriate"). Set this to True when the job can prove, for each rally of a reel, that the cheer falls on the end of that rally: the moment when the point is over is measured in the
+# film, and a check of the finished reel compares the cheer with it. Today cheers.py starts from "dead_t" or the last hit of the plan, and nobody checks that.
+CHEERS_TIMING_PROVEN = False
+CHOICES = {'teams': [None, None], 'crowd': CHEERS_TIMING_PROVEN, 'numbers': True, 'music': 'bounce'}
+# The seconds that the whole job may take (`make` waits for all other steps). 44 minutes when Modal is as fast as the Mac, about 105 when it is 2.5 times slower
+# (a guess of 26 December 2026). A limit costs nothing: Modal bills the time that is used. `resume` waits for `make`, so it has more.
+MAKE_LIMIT = 10800
 STEPS = ['clips', 'players', 'follow', 'replays', 'opening', 'music', 'finish']
 # The share of the work done when a step ends, and the minutes it took on the clips of 24 November 2026 (196 s)
 DONE = {'clips': 18, 'players': 35, 'follow': 50, 'replays': 70, 'opening': 78, 'music': 90, 'finish': 100}
@@ -140,15 +161,40 @@ C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt70
 
 # ---------------------------------------------------------------- helpers (every machine)
 
+def both(out, err):
+    """What a program wrote on its two ways out, one after the other. The errors begin on a line of their own: a line of `ways_out.say` before them stays whole. Pure."""
+    return out + ('\n' if out and err and not out.endswith('\n') else '') + err
+
+
 def sh(cmd, env=None, check=True):
     """Run a command; on failure raise with the end of its output (never a secret: no command here holds one)."""
     a = time.time(); r = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if check and r.returncode != 0: raise RuntimeError(f"{os.path.basename(cmd[0])} {os.path.basename(cmd[1]) if len(cmd) > 1 else ''} failed: {(r.stdout + r.stderr)[-1500:]}")
-    return round(time.time() - a, 1), (r.stdout + r.stderr)
+    if check and r.returncode != 0: raise RuntimeError(f"{os.path.basename(cmd[0])} {os.path.basename(cmd[1]) if len(cmd) > 1 else ''} failed: {both(r.stdout, r.stderr)[-1500:]}")
+    return round(time.time() - a, 1), both(r.stdout, r.stderr)
+
+
+THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
+
+
+def few_threads(n, hl='/root/hl'):
+    """The first line of each step: onnxruntime, torch, OpenMP and OpenBLAS take `n` threads, the cores that the step asks for (`cpu`), and not all processors of
+    the host. OpenCV takes one, as on the Mac: its own threads would come on top of the others, and a step already works on more pictures at once. Modal bills what is used above what is asked. The way is the one of the Mac (local_site/sitecustomize.py): the environment, which `home` and each program
+    get from here, and the same file for this process. local_reel.py has set REEL_THREADS for each step already: then nothing happens. ffmpeg keeps its own number."""
+    f = f'{hl}/local_site/sitecustomize.py'
+    if os.environ.get('REEL_THREADS') or not os.path.exists(f): return
+    os.environ.update({k: str(n) for k in ('REEL_THREADS', *THREADS)}, OPEN_JOBS=str(min(6, n)),
+                      PYTHONPATH=os.pathsep.join(x for x in (os.path.dirname(f), os.environ.get('PYTHONPATH')) if x))
+    import importlib.util; spec = importlib.util.spec_from_file_location('reel_threads', f); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+
+
+def beside(env, many):
+    """The environment of one of `many` programs that run at the same time: OpenMP, OpenBLAS and the others share the threads of the step. onnxruntime and torch do so already,
+    by REEL_THREADS and PEOPLE_PROCS (sitecustomize.py). Without a number in `env` (nobody set few_threads) nothing changes. Pure."""
+    return dict(env, **{k: str(max(1, int(env[k]) // max(1, many))) for k in THREADS if str(env.get(k, '')).isdigit()})
 
 
 def home(W):
-    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder."""
+    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder. The threads come from `few_threads`."""
     os.makedirs('/work', exist_ok=True); os.makedirs(f'{W}/match', exist_ok=True)
     links = [('models', f'{ASSETS}/models'), ('fonts', f'{ASSETS}/fonts'), ('match', f'{W}/match')]
     if os.path.exists(f'{W}/film.json'):
@@ -177,6 +223,110 @@ def film_length(path):
     """The seconds of film that have a picture: the sound of a film can be longer. An error when ffprobe cannot say it."""
     d = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration:format=duration', '-of', 'json', path], capture_output=True, text=True, check=True).stdout)
     return min(float(x['duration']) for x in (d['streams'][0], d['format']) if x.get('duration'))
+
+
+# ----- the ways out: what the job used in the place of a step that failed. README, "Ways out"
+STRICT_STEPS = ('court', 'point finder', 'portraits', 'opening', '4K source')
+SAID = 'WAY OUT '       # how a line of ways_out.py begins
+
+
+def strict_steps(req):
+    """The steps at which "strict" stops. A name that is not sure is the normal case of a new player, so `players` is one of them only with "need_names": true."""
+    return STRICT_STEPS + (('players',) if req.get('need_names') is True else ())
+
+
+def is_strict(req): return req.get('strict') is True
+
+
+def way_out(step, used, why): return {'step': step, 'used': used, 'why': ' '.join(str(why).split())[-600:]}
+
+
+def stop_if_strict(req, rows):
+    """With "strict": true the first of these ways out (`strict_steps`) stops the job, else nothing happens -> rows. The page gets the last 240 letters of an error (`Report.fail`),
+    so the message is shorter than that; the log has the whole reason."""
+    for r in rows if is_strict(req) else []:
+        if r['step'] in strict_steps(req):
+            print('strict:', json.dumps(r), flush=True); raise RuntimeError(f"strict: the step \"{r['step']}\" failed: {r['why'][:120]} (without strict: {r['used'][:60]})")
+    return rows
+
+
+def told(log):
+    """The ways out that a program of the engine says in its log (ways_out.say), each one once. A line that nobody can read (cut off, or with other text in it) is a way out of its own,
+    `log`, with the begin of the line: a report never stops a reel. Pure."""
+    def row(l):
+        try: d = json.loads(l[len(SAID):]); x = [d[k] for k in ('step', 'used', 'why')]
+        except (ValueError, TypeError, KeyError, RecursionError): x = []
+        return way_out(*x) if x and all(isinstance(v, str) for v in x) else way_out('log', 'a line of the log that nobody can read', l[:200])
+    rows = [row(l) for l in log.splitlines() if l.startswith(SAID)]
+    return [r for n, r in enumerate(rows) if r not in rows[:n]]
+
+
+def ways_out_text(rows):
+    """The last lines of the log. Pure."""
+    return '\n'.join([f'ways out: {len(rows)}', *(f"- {r['step']}: {r['used']}. Why: {r['why']}" for r in rows)]) if rows else 'ways out: none, every step did its own work'
+
+
+def court_ways_out(c):
+    """c: match/court-source.json. A court of the request is what was asked for, and a phone's cut has no exact court."""
+    c = c or {}; ex = c.get('exact') or {}; no = '; '.join(ex.get('why') or []) if ex.get('status') == 'failed' else ''
+    if c.get('source') == 'place': return [way_out('court', 'the court of the place, from another film', '; '.join(x for x in (no, f"{c.get('reason')}: {c.get('detail')}") if x))]
+    return [way_out('court', 'a court found in the pictures, not exact', no)] if c.get('source') == 'found' and no else []
+
+
+def plan_ways_out(used):
+    """used: the answer of `plan_used`. Rallies that the request itself names are no way out."""
+    if not used or used['used'] in ('points', 'request', 'scored'): return []
+    return [way_out('point finder', 'the rallies by the sound of the film alone', used.get('why'))]
+
+
+def colour_ways_out(W, trc):
+    """An HDR film whose colours nobody measured (reel_colour.py), or a clip of it whose own colours were refused: the drawing then has the house tone."""
+    if trc not in TONE: return []
+    if not os.path.exists(f'{W}/look.json'): return [way_out('colours', 'the house tone for all clips', 'reel_colour.py measured nothing: see the log of the clips')]
+    try: rows = json.load(open(f'{W}/look.json'))['clips']
+    except (OSError, ValueError, KeyError): return []      # the drawing says it for each part
+    return [way_out('colours', 'the house tone for this clip', f"clip {n}: {r.get('why')}") for n, r in enumerate(rows) if r.get('grade') == 'house']
+
+
+def clips_ways_out(plan, damaged):
+    """plan: the plan of the clips; damaged: the clips where the film has holes ("damaged" of the clock). Pure."""
+    return [way_out('rallies', 'a reel without this rally of the point finder', x) for x in plan.get('bad_clips') or []] + [
+        way_out('film', 'still pictures or silence where the film is broken', f'clip {n}: {json.dumps(x)}') for n, x in damaged.items()]
+
+
+def choices_ways_out(P, req):
+    """The choices of the player that nobody could read (choices_of). A run without an upload has no page where a player chooses."""
+    if not os.path.exists(P['choices']): return [way_out('choices', 'the choices of the request, or the default ones', 'no choices.json beside the upload')] if req.get('upload') else []
+    try: doc = json.load(open(P['choices'])); why = '' if isinstance(doc, dict) else 'it is no list of choices'
+    except (OSError, ValueError) as e: why = type(e).__name__
+    return [way_out('choices', 'the choices of the request, or the default ones', f'choices.json cannot be read: {why}')] if why else []
+
+
+def track_ways_out(music):
+    """A track that the store does not have: `track_of` then gives the default one."""
+    if music in ('none', 'bounce') or track_of(music)[0] != TRACKS['bounce'][0] or music == TRACKS['bounce'][0][len('kicksmash-music-'):-4]: return []
+    return [way_out('music', 'the default track', f'the store has no track "{music}"')]
+
+
+def look_ways_out(look):
+    """look: the answer of `look_of`. The light decides whether the best rally goes last; without its numbers nobody moves it."""
+    rows = [r for r in (look or {}).get('best_rally_last') or [] if r.get('how') == 'auto']
+    return [way_out('best rally last', 'the order of the film', f"the light of {r['best']} or {r['last_in_time']} could not be measured") for r in rows if r.get('times') is None] + [
+        way_out('best rally last', 'the light above an average court', f"court.json: {r['no_far_top']}") for r in rows if r.get('no_far_top')]
+
+
+def openings_went(done):
+    """The ways out of each match's openings, from the answers of opening()."""
+    went = {}
+    for m, _, *rest, how in done: went.setdefault(str(m), []).extend(rest[2] if len(rest) > 2 else [])
+    return went
+
+
+def went_of(M):
+    """match/ways-out.json: the ways out of the steps that a second run skips. Only `run_make` writes it."""
+    try: d = json.load(open(f'{M}/ways-out.json'))
+    except (OSError, ValueError): return {}
+    return d if isinstance(d, dict) else {}
 
 
 def paths(req):
@@ -341,7 +491,7 @@ def who_cache_valid(match_dir, req, answer_path='', gallery=''):
 
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
-    numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else all on and "bounce". The player
+    numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else the ones of CHOICES. The player
     can change the file while the reel is made, so it is read at the start and again before the music."""
     c = dict(CHOICES, music=req.get('music') or 'bounce')
     for k in ('crowd', 'numbers'):
@@ -354,6 +504,12 @@ def choices_of(P, req):
             if isinstance(got.get(k), bool): c[k] = got[k]
         if isinstance(got.get('music'), str) and got['music'].replace('-', '').isalnum(): c['music'] = got['music']
     return c
+
+
+def cheers_ways_out(CH):
+    """No cheers before their timing is proven (CHEERS_TIMING_PROVEN): turns the crowd of these choices off, in place. -> the way out, when somebody asked for them"""
+    if CHEERS_TIMING_PROVEN or not CH['crowd']: return []
+    CH['crowd'] = False; return [way_out('cheers', 'no cheers', 'the timing of the cheers is not proven yet')]
 
 
 def beat_of(path):
@@ -433,6 +589,7 @@ def film_sound(video):
     40 GB is not decoded), then film_plan.js "longest": the longest rallies after the warm-up (the owner, 27 November
     2026). Answers the plan: the stretches, and every point the sound found ("rallies"), the most the film can hold
     (honest.py)."""
+    few_threads(2)
     vol.reload(); a = time.time()
     rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip()
     if not rate.isdigit(): raise RuntimeError('the film has no sound: its stretches come from the sound')
@@ -447,6 +604,7 @@ def film_sound(video):
 def film_points(video, court, M):
     """Every point of a whole film (point_finder.py) with the exact court: what it writes, its seconds, and the length of the film ("film_s"). What the pictures show is kept in
     match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court."""
+    few_threads(4)
     vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS') or '4'
     t, log = sh(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
                  '--threads', n, '--procs', os.environ.get('POINT_PROCS') or '1', '--read-threads', os.environ.get('POINT_READ_THREADS') or n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')],
@@ -458,6 +616,7 @@ def film_points(video, court, M):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=12288, timeout=1800, max_containers=16)
 def film_stretch(job):
     """One stretch of a whole film, decoded from the camera file: a 4K piece, a 1080p piece, its sound (film_clips.py)."""
+    few_threads(8)
     import sys; sys.path.insert(0, '/root/hl'); import film_clips
     vol.reload(); r = film_clips.clean_stretch(*job); vol.commit()
     return r
@@ -466,6 +625,7 @@ def film_stretch(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=4096, timeout=1200)
 def film_join(W, stretches, info, parts):
     """The pieces of a whole film into what the step "clips" writes (film_clips.py, as join_clean)."""
+    few_threads(4)
     import sys; sys.path.insert(0, '/root/hl'); import film_clips
     vol.reload(); r = film_clips.join(W, stretches, info, parts); vol.commit()
     return r
@@ -474,6 +634,7 @@ def film_join(W, stretches, info, parts):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=4096, timeout=900)
 def cuts(video):
     """The joins and the flash-backs of the phone's cut (fast_reel.py's detector, with FLASH_LEAD)."""
+    few_threads(8)
     import sys; sys.path.insert(0, '/root/hl'); import fast_reel
     vol.reload(); os.makedirs('/tmp/cuts', exist_ok=True)
     a = time.time(); fps, n, joins, flashes = fast_reel.joins_and_flashes(video, '/tmp/cuts')
@@ -485,6 +646,7 @@ def clean_part(job):
     """Frames [a, b) of the clips with the flash-backs out, the HDR curve turned into normal video, as a 4K piece and a
     1080p piece at half the frame rate. Every machine decodes from the start, so the frame numbers are those of the
     detector (a seek into an HEVC film after a join does not give the same pictures)."""
+    few_threads(8)
     video, a, b, drop, info, out4k, outp = job
     vol.reload()
     keep = f'between(n,{a},{b - 1})' + ''.join(f'*not(between(n,{x},{y - 1}))' for x, y in drop if x < b and y > a)
@@ -506,6 +668,7 @@ def clean_part(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=4096, timeout=1200)
 def join_clean(W, video, parts, drop_s, info):
     """The pieces into clean4k.mp4 and proxy.mp4 with the sound (the flash-backs out of it too), and 3 frames a second."""
+    few_threads(4)
     vol.reload()
     sel = '+'.join(f'between(t,{x:.4f},{y:.4f})' for x, y in drop_s)
     af = (f"aselect='not({sel})',asetpts=N/SR/TB," if sel else '') + 'aresample=48000'
@@ -534,14 +697,15 @@ def join_clean(W, video, parts, drop_s, info):
 @app.function(image=who_image, volumes={'/vol': vol}, cpu=16, memory=16384, timeout=1800)
 def players(W, req, answer):
     """People in each frame (run_det.py, cands.py, feat2.py, feat.py), then who is who (who.py)."""
+    few_threads(16)
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
-        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
+        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, and all of them together the cores of the step; then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
         a = time.time(); many = max(1, int(os.environ.get('PEOPLE_PROCS') or 4)); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
         for q in range(many):
             d = f'/tmp/kf{q}'; os.makedirs(d, exist_ok=True)
             for x in frames[q::many]: os.symlink(f'{M}/kf/{x}', f'{d}/{x}') if not os.path.exists(f'{d}/{x}') else None
-            procs.append(subprocess.Popen(['python', '-u', f'{H}/run_det.py', d, f'/tmp/dets{q}.jsonl'], env=env, stdout=subprocess.DEVNULL, stderr=open(f'/tmp/det{q}.log', 'w')))
+            procs.append(subprocess.Popen(['python', '-u', f'{H}/run_det.py', d, f'/tmp/dets{q}.jsonl'], env=beside(env, many), stdout=subprocess.DEVNULL, stderr=open(f'/tmp/det{q}.log', 'w')))
         for q, pr in enumerate(procs):
             if pr.wait() != 0: raise RuntimeError('run_det.py failed: ' + open(f'/tmp/det{q}.log').read()[-800:])
         rows = [l for q in range(many) for l in open(f'/tmp/dets{q}.jsonl') if l.strip()]
@@ -574,6 +738,7 @@ def read_serve(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800, max_containers=16)
 def follow(job):
     """One clip through track.py, with the ident files of its match."""
+    few_threads(4)
     W, n, a, b, m = job
     vol.reload(); env = home(W); M = f'{W}/match'; out = f'{M}/tracks/c{n}.json'
     os.makedirs(f'{M}/tracks', exist_ok=True)
@@ -586,6 +751,7 @@ def follow(job):
 def ball(job):
     """One clip through ball.py and balllink.py: the flights of the ball, so the plan can see where play starts.
     A phone hears players who wait as hits; the ball does not fly while they wait (fast_points.py, after_idle)."""
+    few_threads(4)
     W, n, a, b = job
     vol.reload(); M = f'{W}/match'; os.makedirs(f'{M}/ball', exist_ok=True)
     t, _ = sh(['python', '-u', '/root/hl/ball.py', f'{W}/proxy.mp4', f'{a:.3f}', f'{b:.3f}', '/tmp/b.npz'])
@@ -602,9 +768,9 @@ def look_on(req):
 
 def look_track(M, music, on=True):
     """match/look-music.json: the track of the reel with its beat and its drops, before the opening is drawn, so that its slams are on the beat. With no
-    music the cuts keep the beat of the default track. It never stops a reel: without it the reel has the older plain cuts and sound, and so with `on` False."""
+    music the cuts keep the beat of the default track. It never stops a reel: without it the reel has the older plain cuts and sound, and so with `on` False. -> why there is no beat, or None"""
     import sys; sys.path.insert(0, '/root/hl')
-    f = f'{M}/look-music.json'
+    f = f'{M}/look-music.json'; why = None
     try:
         if not on: raise LookupError('the request turned the look off')
         import look_music
@@ -614,10 +780,10 @@ def look_track(M, music, on=True):
             with open(f + '.tmp', 'w') as fh: json.dump(dict(grid, file=name, size=size, choice=music), fh)
             os.replace(f + '.tmp', f)
     except Exception as e:
-        print('look: no beat of the music,', str(e)[-300:], flush=True)
+        print('look: no beat of the music,', str(e)[-300:], flush=True); why = f'{type(e).__name__}: {str(e)[-300:]}' if on else None
         for x in (f, f'{M}/look.json'):
             if os.path.exists(x): os.remove(x)
-    vol.commit()
+    vol.commit(); return why
 
 
 def look_music_of(M, music):
@@ -637,7 +803,7 @@ def look_last(W, how, points, rows):
         row = {'best': best.get('id'), 'last_in_time': last.get('id'), 'how': how}; rows.append(row)
         if how == 'auto':
             try: far = json.load(open(f'{W}/match/court.json'))['FAR_TOP_Y']
-            except (OSError, ValueError, KeyError): far = 270
+            except (OSError, ValueError, KeyError) as e: far = 270; row['no_far_top'] = f'no FAR_TOP_Y: {type(e).__name__}'
             p, q = (look_place.light(f'{W}/proxy.mp4', c['serve_t'], float(c.get('dead_t') or c['last_t']), far) for c in (last, best)); row.update(light_last=p, light_best=q, limit=look_place.JUMP, times=look_place.jump(p, q) if p and q else None)
         row['moved'] = how == 'always' or how == 'auto' and row['times'] is not None and row['times'] <= look_place.JUMP; return row['moved']
     return may
@@ -661,12 +827,21 @@ def look_of(W):
     return {'rounds': [c['id'] for c in P['points'] if c.get('round')], 'best_rally_last': rows, 'track': G['file'], 'bpm': G['bpm'], 'drops': [G['drop'], G['drop2']], 'beat_clear': G.get('clear')}
 
 
-def look_finish(W, k, src, music, env):
-    """The sound of one layout (look_mix.py) in place of the level and the music steps, with the track that the cuts were laid on. -> (seconds, the track, the file)"""
+def look_finish(W, k, src, music, env, went=None):
+    """The sound of one layout (look_mix.py) in place of the level and the music steps, with the track that the cuts were laid on. The ways out go to `went`. -> (seconds, the track, the file)"""
     M = f'{W}/match'; work = f"{M}/{'reel-tall' if k == 'tall' else 'reel'}"; G = json.load(open(f'{work}/look.json')).get('grid') or {}
     name, menv = ('-', {}) if music == 'none' else (G['file'], {'BPM': str(G['bpm']), 'DROP': str(G['drop'])}) if G.get('file') else track_of(music)
     t, log = sh(['python', '/root/hl/look_mix.py', src, work, f'{ASSETS}/{name}' if name != '-' else '-', f'/tmp/{k}-m.mp4'], env=dict(env, VOICES=f'/tmp/voices-{k}', **menv)); print(log[-1500:], flush=True)
+    if went is not None: went += mix_ways_out(log, name != '-')
     return t, [name, menv], f'/tmp/{k}-m.mp4'
+
+
+def mix_ways_out(log, music):
+    """What look_mix.py could not do, from its log. music: did it get a track? Pure."""
+    rows = [way_out('announcer', 'a round title without its voice', l) for l in log.splitlines() if l.startswith('no announcer for')]
+    rows += [way_out('beat of the music', 'the track from its start, not on the beat of the cuts', l) for l in log.splitlines() if l.startswith('LOOK_MIX no grid of the track')]
+    how = re.search(r"'music_how': '(no music[^']*)'", log)
+    return rows + ([way_out('music', 'a reel without music', how[1])] if music and how else [])
 
 
 def look_check(W, k, out):
@@ -688,15 +863,17 @@ def checks_of(parts):
     return {'checks': {k: c['checks'] for k, c in C.items()}, 'not_judged': {k: c.get('not_judged', []) for k, c in C.items()}, 'play': {k: c.get('play') for k, c in C.items()}} if C else {}
 
 
-def poster_s(M, k):
-    """The moment of the opening with both teams in the picture."""
+def poster_s(M, k, went=None):
+    """The moment of the opening with both teams in the picture. went: takes the way out of an opening with the look, which has a list of its moments."""
     try: return str(json.load(open(f'{M}/versus-m1-{k}.json'))['poster'])
-    except (OSError, ValueError, KeyError): return '4.6'
+    except (OSError, ValueError, KeyError) as e:
+        if went is not None: went.append(way_out('poster', 'the picture at 4.6 s of the opening', f'versus-m1-{k}.json has no moment for it: {type(e).__name__}'))
+        return '4.6'
 
 
-def poster(M, W, k, args, out):
+def poster(M, W, k, args, out, went=None):
     """A picture of the opening, or of the reel itself when it has no opening."""
-    f = f'{M}/versus-m1-{k}.mp4'; f, at = (f, poster_s(M, k)) if os.path.exists(f) else (f'{W}/{k}.mp4', '1.0')
+    f = f'{M}/versus-m1-{k}.mp4'; f, at = (f, poster_s(M, k, went)) if os.path.exists(f) else (f'{W}/{k}.mp4', '1.0')
     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-ss', at, '-i', f, '-frames:v', '1', '-vf', args, '-q:v', '3', out])
 
 
@@ -712,43 +889,62 @@ def opening_is_new(M, m, on):
     return True
 
 
-def four_names(mt):
+def four_names(mt, out=None):
     """Has every player of this match a real name that can stand on a plate, by the rule of the card (fight_open.py)? "Player 1" under a face is not a name, and a name that who.py
-    was not sure of is empty. An answer that cannot be given is no."""
+    was not sure of is empty. An answer that cannot be given is no, and goes to `out` as a way out."""
     try:
         import sys; sys.path.insert(0, '/root/hl'); import fight_open; names = mt.get('names') or {}
         return len(names) == 4 and bool(fight_open.pairs_of(mt)) and not any(fight_open.stand_in(x) or not fight_open.can_draw(x) for x in names.values())
-    except Exception as e: print(f'opening: the names cannot be judged, so the card: {type(e).__name__}: {str(e)[:200]}', flush=True); return False
+    except Exception as e: print(f'opening: the names cannot be judged, so the card: {type(e).__name__}: {str(e)[:200]}', flush=True); out is None or out.append(way_out('opening', 'the card', f'the names cannot be judged: {type(e).__name__}: {str(e)[:200]}')); return False
 
 
-def with_players(mt, F):
-    """Can the opening show the players: four names, and one or more portraits that are cut out (portrait_search.py)?"""
-    return any((F.get(str(i)) or [{}])[0].get('cut') for i in range(4)) and four_names(mt)
+def with_players(mt, F, out=None):
+    """Can the opening show the players: four names, and one or more portraits that are cut out (portrait_search.py)? Four names and no portrait at all is a way out here; too few names are one in `open_with_look`."""
+    named, cut = four_names(mt, out), any((F.get(str(i)) or [{}])[0].get('cut') for i in range(4))
+    if named and not cut and out is not None: out.append(way_out('opening', 'the card with the names', 'every player has a name, and no portrait is cut out'))
+    return named and cut
+
+
+def names_why(who):
+    """Why a name is not sure, from who.json, without the name. Pure."""
+    ask = (who or {}).get('ask') or []; sure = {x['track']: x.get('confidence') for x in (who or {}).get('tracks') or []}
+    return 'who.py is not sure of ' + ', '.join(f"person {k}" + (f' ({sure[k]:.2f})' if sure.get(k) is not None else '') for k in ask) if ask else 'the request has no real name for each of the four, or not two pairs'
+
+
+def players_ways_out(M, m):
+    """Match m has fewer than four names that are sure, so its opening shows no player. How many, and why."""
+    import fight_open; names = (json.load(open(f'{M}/match-{m}.json')).get('names') or {}).values(); n = sum(1 for x in names if x and not fight_open.stand_in(x) and fight_open.can_draw(x))
+    try: who = json.load(open(f'{M}/who.json'))
+    except (OSError, ValueError): who = {}
+    return [way_out('players', 'the plain card, without the players', f'match {m}: {n} of 4 names are sure: {names_why(who)}')]
 
 
 def open_with_look(W, m, tall, env):
     """The opening of a reel with the look, on the beat of its track: the players one by one (fight_card.py) when their names are known and there is a portrait; a player without
     one has a racket there. Else the card with the names (fight_open.py). A name or a picture that makes one of them stop does not stop the job, the next one is made: players,
-    card, card without names, none. -> (seconds, the log, which one: "players", "card", "card without names", "none")"""
+    card, card without names, none. -> (seconds, the log, the ways out, which one: "players", "card", "card without names", "none")"""
     M = f'{W}/match'; mt = json.load(open(f'{M}/match-{m}.json')); F = json.load(open(f'{M}/portraits.json')) if os.path.exists(f'{M}/portraits.json') else {}; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}"
     G = json.load(open(f'{M}/look-music.json')) if os.path.exists(f'{M}/look-music.json') else {}; kf = sorted(os.listdir(f'{M}/kf')) if os.path.isdir(f'{M}/kf') else []; pic = f'{M}/kf/{kf[len(kf) // 3]}' if kf else ''
     env = dict(env, BEAT=str(G.get('beat') or ''), START=film_start(M) or '', PICTURE=pic, VOICES='/tmp/voices', **({'TALL': '1'} if tall else {})); t0 = time.time()
-    card = lambda **k: lambda: sh(['python', '/root/hl/fight_open.py', f'{M}/match-{m}.json', '/tmp/v.mp4'], env=dict(env, **k)); ways = [('card', card()), ('card without names', card(NAMES='0'))]
-    if with_players(mt, F): ways.insert(0, ('players', lambda: sh(['python', '/root/hl/fight_card.py', f'{M}/match-{m}.json', f'{M}/portraits.json', '/tmp/v.mp4'], env=env)))
+    card = lambda **k: lambda: sh(['python', '/root/hl/fight_open.py', f'{M}/match-{m}.json', '/tmp/v.mp4'], env=dict(env, **k)); ways = [('card', card()), ('card without names', card(NAMES='0'))]; went = []
+    if with_players(mt, F, went): ways.insert(0, ('players', lambda: sh(['python', '/root/hl/fight_card.py', f'{M}/match-{m}.json', f'{M}/portraits.json', '/tmp/v.mp4'], env=env)))
+    elif not went and not is_fast(request_of(M)): went += players_ways_out(M, m)      # a fast reel asks for no names
     for x in (out + '.mp4', out + '.json'):
         if os.path.exists(x): os.remove(x)
-    for how, draw in ways:
+    for n, (how, draw) in enumerate(ways):
         for x in ('/tmp/v.mp4', '/tmp/v.json'):
             if os.path.exists(x): os.remove(x)
         try:
             _, log = draw(); sh(['cp', '/tmp/v.mp4', out + '.mp4'])
             if os.path.exists('/tmp/v.json'): sh(['cp', '/tmp/v.json', out + '.json'])
-            return round(time.time() - t0, 1), log, how
+            went += [way_out('announcer', 'a line of the opening without its voice', l) for l in log.splitlines() if l.startswith('no announcer for')]
+            return round(time.time() - t0, 1), log, went, how
         except Exception as e:
+            went.append(way_out('opening', ways[n + 1][0] if n + 1 < len(ways) else 'no opening, in both layouts', f"match {m}, {'tall' if tall else 'wide'}, {how}: {type(e).__name__}: {str(e)[-400:]}"))
             print(f'opening: {how} failed, the job goes on with the next one:', f'{type(e).__name__}: {str(e)[-600:]}', flush=True)
             for x in (out + '.mp4', out + '.json'):          # a copy that broke off is no opening
                 if os.path.exists(x): os.remove(x)
-    return round(time.time() - t0, 1), '', 'none'
+    return round(time.time() - t0, 1), '', went, 'none'
 
 
 def openings_as_pairs(M, done):
@@ -765,13 +961,15 @@ def openings_as_pairs(M, done):
 
 def portraits_of_film(W, env):
     """The best picture of each player in the whole film, cut out (portrait_search.py), for the players that portrait.py proved in the clips. A film that the job does not have whole
-    gives the cuts of the clips alone. Without four sure names in the first match no opening can show a face, so nothing is searched. It never stops the job: without it the opening is the card. -> (seconds, the lines of its log)"""
-    M = f'{W}/match'; req = request_of(M)
-    if not four_names(json.load(open(f'{M}/match-1.json'))): return 0, ['portrait search: not needed, not every player of the first match has a sure name']
+    gives the cuts of the clips alone. Without four sure names in the first match no opening can show a face, so nothing is searched. It never stops the job: without it the opening is the card. -> (seconds, the lines of its log, the ways out)"""
+    M = f'{W}/match'; req = request_of(M); went = []
+    if not four_names(json.load(open(f'{M}/match-1.json')), went): return 0, ['portrait search: not needed, not every player of the first match has a sure name'], went
     film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
+    if req.get('whole') and not film: went.append(way_out('portraits', 'the portraits of the clips alone', 'the whole film is not there'))
+    if film and film_plan(M).get('plan') == 'points' and not os.path.exists(f'{M}/point-looks.json'): went.append(way_out('portraits', 'the portraits of the clips alone', 'point-looks.json of the point finder is not there'))
     try: t, log = sh(['python', '-u', '/root/hl/portrait_search.py', M, f'{M}/match-1.json', f'{M}/portraits.json', *([film, f'{M}/portraits-faces.json'] if film else [])], env=dict(env, SEARCH_THREADS=os.environ.get('POINT_READ_THREADS') or '8'))
-    except Exception as e: print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped']
-    return t, [l for l in log.splitlines() if l.startswith(('portrait', 'whole film', 'the film read'))]
+    except Exception as e: print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped'], went + [way_out('portraits', 'the portraits of the clips alone', f'the search stopped: {type(e).__name__}: {str(e)[-400:]}')]
+    return t, [l for l in log.splitlines() if l.startswith(('portrait', 'whole film', 'the film read'))], went + told(log)
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=3600)
@@ -779,20 +977,23 @@ def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
     """The portrait of each player (portrait.py and portrait_search.py, once for all openings), then each opening on its own machine.
     work: the work folder; matches: the matches that get an opening, "1,2"; scale: times 1080p (1.5 with CLEAN_WIDTH=2880). Runs beside `follow`. Alone:
     modal run fastreel.py::openings --work /vol/<work folder> --matches 1,2."""
+    few_threads(8)
     W = work
     vol.reload(); env = home(W); M = f'{W}/match'
     idents = sorted(f'{M}/{x}' for x in os.listdir(M) if x.startswith('ident-m') and x.endswith('.json') and x[7:-5].isdigit())
     t, log = sh(['python', '-u', '/root/hl/portrait.py', M, f'{W}/clean4k.mp4', f'{M}/portraits.json', *idents], env=dict(env, PORTRAIT_FALLBACK=f'{M}/faces-chosen.json', PORTRAIT_FACES=f'{M}/portraits-faces.json')); said = [l for l in log.splitlines() if l.startswith('portrait')]
-    if look_on(request_of(M)): t2, more = portraits_of_film(W, env); t += t2; said += more
+    went = []
+    if look_on(request_of(M)): t2, more, went = portraits_of_film(W, env); t += t2; said += more
     vol.commit()
     done = list(opening.map([(W, int(m), tall, scale, grade) for m in matches.split(',') if m for tall in (False, True)])); vol.reload(); which = openings_as_pairs(M, done); vol.commit()
-    return {'portraits': t, 'log': said, 'openings': done, 'which': which}
+    return {'portraits': t, 'log': said, 'openings': done, 'which': which, 'went': {'portraits': went, **openings_went(done)}}
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800)
 def opening_hits(work: str):
     """Three hard hits of the clips before the opening of the reel, when the job is sure of three (opening_shots.py). It needs the tracks and the points, so it runs after `follow`.
     It never stops the job: the opening then starts with its title. Only the opening with the players gets them: the card stays as it is. -> what it did"""
+    few_threads(4)
     W = work; vol.reload(); env = home(W); files = [f'{W}/match/versus-m1-{k}.mp4' for k in ('wide', 'tall')]
     if not all(os.path.exists(f) and os.path.exists(f[:-4] + '.json') for f in files): return 'no opening with a list of its beats'
     try:
@@ -805,6 +1006,7 @@ def opening_hits(work: str):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=1800, max_containers=8)
 def opening(job):
     """One opening for one match and one layout, with the voice: with the look on the way of open_with_look, else versus.py, in 4K, from the portraits of portrait.py."""
+    few_threads(8)
     W, m, tall, scale, grade = job
     vol.reload(); env = home(W); M = f'{W}/match'; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}.mp4"
 
@@ -818,25 +1020,26 @@ def opening(job):
                     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-ss', f"{T[int(o['f'][:6]) - 1]:.3f}", '-i', f'{W}/clean4k.mp4', '-frames:v', '1', '-q:v', '2', p])
         env = dict(env, CUTOUT='birefnet-general-lite', KF4K=kf4k, SCALE=str(scale), **({'GRADE': grade} if grade else {}), **({'TALL': '1'} if tall else {}))
         return sh(['python', '/root/hl/versus.py', f'{M}/match-{m}.json', f'{M}/portraits.json', f'{M}/kf', '/tmp/v.mp4'], env=env)
-    if look_on(request_of(M)): t, log, how = open_with_look(W, m, tall, env)
+    if look_on(request_of(M)): t, log, went, how = open_with_look(W, m, tall, env)
     else:
-        t, log = faces(env); how = 'faces'; sh(['cp', '/tmp/v.mp4', out])
+        t, log = faces(env); went, how = told(log), 'faces'; sh(['cp', '/tmp/v.mp4', out])
         if os.path.exists(out[:-4] + '.json'): os.remove(out[:-4] + '.json')          # the list of an opening with the look
     vol.commit()
-    return m, tall, t, [l for l in log.splitlines() if l.startswith(('portrait', 'voice', 'wrote'))], how
+    return m, tall, t, [l for l in log.splitlines() if l.startswith(('portrait', 'voice', 'wrote'))], went, how
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=1800, max_containers=30)
 def render_part(job):
-    """One part of the reel (render.py), from the 4K clean file."""
+    """One part of the reel (render.py), from the 4K clean file. -> its file, the seconds, and its ways out: each line of reel_colour.py that says why it has the house tone after all, and what render.py says (`told`)"""
+    few_threads(8)
     W, seg, tall, scale = job
     vol.reload(); env = home(W); out = seg[:-5] + '.mp4'
-    env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0')
+    env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0', SRMIX='0')      # SRMIX: no upscale model (sr.py) here, it needs torch and its file. A 4K film never asks for it; a 1080p film of 30 pictures a second did, and its replays failed
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
     env.update(final_env(W, scale))
     t, log = sh(['python', '-u', '/root/hl/render.py', f'{W}/proxy.mp4', seg, '/tmp/part.mp4'], env=env)
     sh(['cp', '/tmp/part.mp4', out]); vol.commit()
-    return os.path.basename(out), t
+    return os.path.basename(out), t, *[l for l in log.splitlines() if l.startswith(HOUSE)], *told(log)
 
 
 def request_of(M):
@@ -877,6 +1080,7 @@ def final_env(W, scale):
     return {} if master4k(W, scale) else dict(corner_env(W), FINAL=f'{W}/match/points.json', FINAL_SCORE=score_sets(W))
 
 
+HOUSE = 'colours: the house tone'      # how a line of reel_colour.py begins when a part does not get the colours of its clip
 DRAWN = 'corner drawn'       # the comment in a part that render.py made as it goes out (scorebox.TAG)
 GRID = 'setts=pts=round((PTS-STARTPTS)*TB*30000/1001)*1001/30000/TB:dts=round((DTS-STARTPTS)*TB*30000/1001)*1001/30000/TB'      # the times of a copied picture, on whole pictures, the first one at 0
 
@@ -903,10 +1107,11 @@ def finish_layout(job):
     1080p (final_env), so no picture is encoded here; older or full-size parts get both here. The tall layout also
     makes share.mp4, the public version (share.py): the pictures of tall.mp4 before the end card, copied and not encoded
     again, over the sound of the join (the match sound only), whatever music and crowd the player chose."""
+    few_threads(8)
     W, tall, music, crowd, scale = job
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; k = 'tall' if tall else 'wide'
     work = f"{M}/{'reel-tall' if tall else 'reel'}"; times = {}
-    env.update(SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', CHEER_AT='slowmo', COUNTER='0')
+    env.update(SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', CHEER_AT='slowmo', COUNTER='0', SRMIX='0')      # SRMIX: as in render_part
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
     if not keeps_old(work): env.update(final_env(W, scale))       # a part that has to be drawn here comes out as the others
     # Every part was drawn by this job from the plan beside it; the code in the image can carry a newer time than the
@@ -914,7 +1119,11 @@ def finish_layout(job):
     now = time.time()
     for f in os.listdir(work):
         if f.endswith('.mp4'): os.utime(f'{work}/{f}', (now, now))
-    times['join'], _ = sh(['python', f'{H}/reel_points.py', f'{W}/proxy.mp4', f'{M}/points.json', f'{M}/match-1.json', work, f'/tmp/{k}.mp4'], env=env)
+    drawn = lambda: {f: os.stat(f'{work}/{f}').st_mtime_ns for f in os.listdir(work) if f.endswith('.mp4')}; before = drawn()
+    times['join'], log = sh(['python', f'{H}/reel_points.py', f'{W}/proxy.mp4', f'{M}/points.json', f'{M}/match-1.json', work, f'/tmp/{k}.mp4'], env=env)
+    went = told(log) + [way_out('colours', 'the house tone', l) for l in log.splitlines() if l.startswith(HOUSE)]      # of a part that the join drew again
+    if any(r['step'] == '4K source' for r in went): times['soft'] = [f'{os.path.basename(work)}/{f}' for f, at in sorted(drawn().items()) if at != before.get(f)]      # the parts that it drew: a run with "strict" takes them away
+    if not film_start(M): went.append(way_out('clock', 'no time of the day in the corner', 'neither the request nor the film says when it began'))
     join = f'/tmp/{k}.mp4'          # the parts with their own sound: the sound of share.mp4
     if crowd: times['crowd'], _ = sh(['python', f'{H}/cheers.py', join, work, f'{M}/points.json', f'{ASSETS}/cheers', f'/tmp/{k}-c.mp4'], env=env)
     else: os.replace(join, f'/tmp/{k}-c.mp4'); join = f'/tmp/{k}-c.mp4'         # the player chose no crowd: the match sound only
@@ -926,7 +1135,7 @@ def finish_layout(job):
     # The corner of each point, before the music. scorebox.py draws it at full size, or copies the pictures when every part has it.
     times['corner'], _ = sh(['python', f'{H}/scorebox.py', src, work, f'{M}/points.json', score_sets(W), f'/tmp/{k}-s.mp4', '16'], env=dict(env, **corner_env(W)))
     src = f'/tmp/{k}-s.mp4'
-    if looked: times['mix'], times['track'], src = look_finish(W, k, src, music, env)
+    if looked: times['mix'], times['track'], src = look_finish(W, k, src, music, env, went)
     elif music != 'none':
         name, menv = track_of(music); times['track'] = [name, menv]
         times['music'], _ = sh(['python', f'{H}/music.py', src, work, f'{M}/points.json', f'{ASSETS}/{name}', f'/tmp/{k}-m.mp4'], env=dict(env, **menv))
@@ -963,6 +1172,7 @@ def finish_layout(job):
         except Exception as e:
             times['share'] = f'failed: {str(e)[-300:]}'; print('share.mp4', times['share'], flush=True)
     vol.commit()
+    if went: times['ways_out'] = went
     return k, times, round(duration(out), 2)
 
 
@@ -1042,11 +1252,12 @@ def teams_from_zero(req):
     return req
 
 
-@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=1, memory=2048, timeout=5400)
+@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=1, memory=2048, timeout=MAKE_LIMIT)
 def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
     first real start failed, and the page waited for a reel that never came)."""
+    few_threads(1)
     try:
         return run_make(req)
     except Exception as e:
@@ -1094,9 +1305,25 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
     return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {})}
 
 
-# How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac. The whole
-# job has 90 minutes, and the steps after the clips need about 30 of them.
-POINTS_WAIT = 1800
+# How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac, so 23 on a
+# machine that is 2.5 times slower. With both waits at their end the steps after the clips still have MAKE_LIMIT - 2 * 2400 = 6000 s.
+POINTS_WAIT = 2400
+
+
+def why_not_exact(rep):
+    """The reasons of a report of `court_exact` without an exact court: its own when it ran and refused, else why it did not run."""
+    ex = rep.get('exact') or {}
+    return ex['why'] if ex.get('status') == 'failed' and ex.get('why') else [f"{rep.get('reason')}: {rep.get('detail')}"]
+
+
+def points_ways_out(why, M, exact):
+    """Why the point finder gave no plan, and which step it was: without an exact court it never began."""
+    late = None
+    if not os.path.exists(f'{M}/court.json'):
+        try: rep = (exact() if exact else None) or {}
+        except Exception as e: rep = {'reason': 'failed', 'detail': f'{type(e).__name__}: {e}'}
+        if rep.get('status') != 'ok' or (rep.get('court') or {}).get('accuracy') != 'exact': late = '; '.join(why_not_exact(rep))
+    return [way_out('court' if late or why == 'no_exact_court' else 'point finder', 'the rallies by the sound of the film alone', late or why)]
 
 
 def points_plan(video, M, exact):
@@ -1171,7 +1398,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
         except RuntimeError as e: print('the kept plan is made again:', e, flush=True); plan = None
     if asked and (plan or {}).get('plan') != 'points':
         R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact)
-        if not plan: print('point finder not used, the sound plan instead:', why, flush=True); plan = dict(film_sound.remote(P['video']), points_why=why)
+        if not plan: print('point finder not used, the sound plan instead:', why, flush=True); stop_if_strict(req, points_ways_out(why, M, exact)); plan = dict(film_sound.remote(P['video']), points_why=why)
     if not plan or plan.get('plan') not in ('longest', 'request', *([] if is_fast(req) else ['scored']), *(['points'] if asked else [])):
         plan = film_sound.remote(P['video'])      # an older plan was the phone's
     json.dump(plan, open(fp, 'w')); vol.commit()
@@ -1181,21 +1408,24 @@ def whole_film(P, W, M, R, req=None, exact=None):
     info = dict(probe(P['video']), half=req.get('clean_half') is True); sound = round(time.time() - a)      # clean_half: film_clips.half_rate
     parts = sorted(film_stretch.map([(P['video'], i, s, e, info, W) for i, (s, e) in enumerate(S)]), key=lambda p: p['i'])
     j = film_join.remote(W, S, info, parts)
-    vol.reload(); points_file(req, W, M, j['film'])
-    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips') if k in plan}, 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
-            **({'damaged': bad} if (bad := {p['i']: {k: p[k] for k in ('holes', 'silence') if k in p} for p in parts if p.get('holes') or p.get('silence')}) else {}), 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
+    vol.reload(); points_file(req, W, M, j['film']); colour = colour_ways_out(W, info.get('trc'))
+    bad = {p['i']: {k: p[k] for k in ('holes', 'silence') if k in p} for p in parts if p.get('holes') or p.get('silence')}; went = clips_ways_out(plan, bad) + colour
+    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips') if k in plan}, **({'ways_out': went} if went else {}), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
+            **({'damaged': bad} if bad else {}), 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
 # How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 8 to
-# 12 minutes for a film of 85 to 120 minutes on the Mac, the step "clips" 4 on Modal. No answer by then: the coarse court.
-EXACT_WAIT = 1200
+# 12 minutes for a film of 85 to 120 minutes on the Mac, so 30 on a machine that is 2.5 times slower. No answer by then: the coarse court.
+# The machine has 10 minutes more than the wait: so it is the job that gives up, with its own reason, and an answer in the last minute still counts.
+EXACT_WAIT = 2400
 
 
-@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=2400)
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=EXACT_WAIT + 600)
 def court_exact(video):
     """The exact court of a whole film (court_find.find_court_exact): its report. The frames for its rough court are those of the film
     report on the Mac (film_report.exact_frames): with other frames the same tool leaves out other times. It reads the film by seeking,
     one ffmpeg with 4 threads at a time, and no whole 4K picture comes into Python. The clock of its drift track is the film's."""
+    few_threads(4)
     import sys, tempfile
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
     sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find, film_report
@@ -1274,8 +1504,8 @@ def court_of(req, M, exact=None):
             write_json(court, f'{M}/court.json'); write_json({'H': court['H']}, f'{M}/court-H.json')
             out = {'source': 'found', **{k: court.get(k) for k in ('accuracy', 'accuracy_px', 'usable_s', 'no_camera_s', 'confidence')}, **t}
             write_json(out, src); return out
-        ex = rep.get('exact') or {}      # it ran and refused: its own reasons; else why it did not run
-        no = {'status': 'failed', 'why': ex['why'] if ex.get('status') == 'failed' and ex.get('why') else [f"{rep.get('reason')}: {rep.get('detail')}"], **t}
+        no = {'status': 'failed', 'why': why_not_exact(rep), **t}
+        stop_if_strict(req, court_ways_out({'source': 'found', 'exact': no}))      # before anything is written: the next run asks for the exact court again
     a = time.time()
     r = subprocess.run(['python', '/root/hl/court_find.py', f'{M}/kf/*.jpg', '--out', f'{M}/court.json', '--report', f'{M}/court-find.json',
                         '--debug', f'{M}/court-find.jpg'], capture_output=True, text=True)
@@ -1287,7 +1517,8 @@ def court_of(req, M, exact=None):
         write_json({'H': rep['court']['H']}, f'{M}/court-H.json')
     elif place and os.path.exists(place):
         court = not_exact_here(json.load(open(place)), 'the court of the place: it was measured on another film')
-        write_json(court, f'{M}/court.json'); out['source'] = 'place'; out['accuracy'] = court.get('accuracy')
+        out['source'] = 'place'; out['accuracy'] = court.get('accuracy'); stop_if_strict(req, court_ways_out(out))      # before the court is written: the next run looks for its own court again
+        write_json(court, f'{M}/court.json')
     else:
         raise RuntimeError(f"no court lines for this film: the finder is not sure ({rep.get('reason')}: {rep.get('detail')}), and the store has no courts/<place>.json")
     write_json(out, src)
@@ -1321,6 +1552,11 @@ NO_NAMES = 'fast_reel'
 
 
 def is_fast(req): return req.get('reel') == 'fast'
+
+
+def reads_serves(req):
+    """The request's switch "read_serves": only `true` itself calls the paid reader of the serve. Off by default."""
+    return req.get('read_serves') is True
 
 
 def write_new(data, path):
@@ -1376,7 +1612,7 @@ def openings_of(req, W, matches, scale):
     calls = [opening.spawn((W, m, tall, scale, req.get('grade', 'glass'))) for m in matches for tall in (False, True)]
     def get():
         done = [c.get() for c in calls]; vol.reload(); which = openings_as_pairs(f'{W}/match', done); vol.commit()
-        return {'portraits': 0, 'log': [], 'openings': done, 'which': which}
+        return {'portraits': 0, 'log': [], 'openings': done, 'which': which, 'went': openings_went(done)}
     import types; return types.SimpleNamespace(get=get)
 
 
@@ -1386,8 +1622,8 @@ def plan_env(W):
 
 
 def points_of(W, env):
-    """match/points.json: the points of the reel from the clips (fast_points.py)."""
-    M = f'{W}/match'; sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=dict(env, FILM=f'{W}/film.json'))
+    """match/points.json: the points of the reel from the clips (fast_points.py). -> its ways out"""
+    M = f'{W}/match'; _, log = sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=dict(env, FILM=f'{W}/film.json')); return told(log)
 
 
 def refined(pts, W, M, req):
@@ -1429,10 +1665,11 @@ def run_make(req):
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
     clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
-    CH = choices_of(P, req); clock['choices_start'] = CH
+    CH = choices_of(P, req); clock['choices_start'] = CH; chosen = choices_ways_out(P, req) + cheers_ways_out(CH)
     for i, t in enumerate(CH['teams']):       # the team names the player chose are for the upload's own match, the first
         if t: req['matches'][0]['title_a' if i == 0 else 'title_b'] = t
-    ops = None
+    ops = None; no_beat = None; went = went_of(M); drawn_now = []
+    def keep(**k): went.update(k); write_json(went, f'{M}/ways-out.json')      # a second run skips these steps, and its reel still says how they went
     if fast: nobody_known(req, M); vol.commit()
 
     # the exact court of a whole film starts now, beside the step "clips": only `court_of` waits for it
@@ -1441,12 +1678,12 @@ def run_make(req):
     early = fast and whole and not look_on(req)
     if early:      # the plain openings of a fast reel read the match file only: they start now too. With the look they need the track, and a still of the clips behind the names
         import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import film_clips
-        look_track(M, CH['music'], False); ops = openings_of(req, W, openings_to_make(M, len(req['matches']), [], False), film_clips.clip_scale(film_clips.probe(P['video'])))
+        look_track(M, CH['music'], False); drawn_now = openings_to_make(M, len(req['matches']), [], False); ops = openings_of(req, W, drawn_now, film_clips.clip_scale(film_clips.probe(P['video'])))
 
     # 1. clips
     a = time.time()
     if whole and not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
-        clock['film'] = whole_film(P, W, M, R, req=req, exact=exact_rep)
+        clock['film'] = whole_film(P, W, M, R, req=req, exact=exact_rep); keep(clips=clock['film'].get('ways_out') or [])
     elif whole: points_file(req, W, M)      # the clips are of an earlier run, and "plan" can be another one now
     elif not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
         info = probe(P['video']); c = cuts.remote(P['video']); fps = c['fps']
@@ -1468,10 +1705,12 @@ def run_make(req):
         json.dump({'stretches': [[round(cutsec[i], 3), round(cutsec[i + 1], 3)] for i in range(len(cutsec) - 1)], 'joins_raw': joins, 'flashes_raw': drop, 'fps': fps,
                    'scale': 2 if min(info['w'], info['h']) >= 2000 or max(info['w'], info['h']) >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
         import sys; sys.path.insert(0, '/root/hl'); import film_clips; film_clips.colours(W, info['trc'])      # a whole film: film_clips.join does it
-        vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
+        keep(clips=colour_ways_out(W, info['trc'])); vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
     # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place
+    used = plan_used(req, M) if whole else None      # "plan": "points" was asked: which plan it is, and why not the point finder's
     clock['court'] = court_of(req, M, exact_rep); vol.commit(); print('court', clock['court'], flush=True)
+    stop_if_strict(req, court_ways_out(clock['court']) + plan_ways_out(used))      # also those of an earlier run in this folder
 
     # 2. players
     a = time.time(); ans = P['answer'] if os.path.exists(P['answer']) else ''
@@ -1493,13 +1732,14 @@ def run_make(req):
             R.step('players', waiting='names')
             return {'state': 'names', 'names': f'{d}/names.json', 'clock': clock}
         clock['names_left_out'] = w['who']['ask']; print('names that are not sure stay out of the reel: tracks', w['who']['ask'], flush=True)
+        if w['who']['ask']: stop_if_strict(req, [way_out('players', 'the plain card, without the players', names_why(w['who']))])      # with "need_names": now, and not after the openings
     R.step('players')
     ST = json.load(open(f'{M}/stretches.json')); scale = ST.get('scale', 2); C = json.load(open(f'{M}/clips.json'))['clips']
     nm = len(req['matches'])
 
     # 3. follow, with the openings beside it
     a = time.time()
-    if not early: look_track(M, CH['music'], look_on(req)); ops = openings_of(req, W, openings_to_make(M, nm, C, look_on(req)), scale)
+    if not early: no_beat = look_track(M, CH['music'], look_on(req)); drawn_now = openings_to_make(M, nm, C, look_on(req)); ops = openings_of(req, W, drawn_now, scale)
     jobs = [(W, n, c['a'], c['b'], c['match']) for n, c in enumerate(C)
             if not os.path.exists(f'{M}/tracks/c{n}.json') or os.path.getmtime(f'{M}/tracks/c{n}.json') < os.path.getmtime(f"{M}/ident-m{c['match']}.json")]
     balls = [ball.spawn((W, n, c['a'], c['b'])) for n, c in enumerate(C) if not os.path.exists(f'{M}/ball/c{n}.npz')]
@@ -1511,34 +1751,37 @@ def run_make(req):
     a = time.time(); env = plan_env(W)
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
-    seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
-    points_of(W, env)
-    # each clip opens on its serve, read from the 4K film (serve_reader.py); when a solved score-engine.json
-    # already knows a clip's serve in film time, snap it for $0 first to preserve the $2.00 total reel budget.
-    if True:
-        import sys; sys.path.insert(0, '/root/hl'); import serve_reader, score_bridge
-        pts = json.load(open(f'{M}/points.json'))
-        snapped = []
-        if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
-            snapped, _ = score_bridge.snap_serves_from_engine(
-                pts['points'],
-                json.load(open(f'{M}/score-engine.json')),
-                json.load(open(f'{M}/stretches.json')).get('stretches') or [],
-                json.load(open(f'{W}/film.json')).get('clips') or [],
-            )
+    paid = reads_serves(req)
+    if paid: seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
+    by_points = points_of(W, env)
+    # each clip opens on its serve: a solved score-engine.json knows some of them in film time, for nothing. Only with "read_serves" the paid reader looks for the others in
+    # the 4K film (serve_reader.py). Without it nobody is asked, also not the answers of an earlier run, and those clips start where the plan says.
+    import sys; sys.path.insert(0, '/root/hl'); import score_bridge
+    pts = json.load(open(f'{M}/points.json'))
+    snapped = []
+    if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
+        snapped, _ = score_bridge.snap_serves_from_engine(
+            pts['points'],
+            json.load(open(f'{M}/score-engine.json')),
+            json.load(open(f'{M}/stretches.json')).get('stretches') or [],
+            json.load(open(f'{W}/film.json')).get('clips') or [],
+        )
+    clock['serves'] = {'snapped': len(snapped), 'reader': 'asked' if paid else 'off'}
+    if paid:
+        import serve_reader
         snapped_set = set(snapped)
         jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
         got, cached_n = cached_serve_reads(f'{M}/serves-cache.json', jobs, read_serve.map)
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
-        clock['v8_refine'] = refined(pts, W, M, req)
-        print('v8_refine', clock['v8_refine'], flush=True)
-        with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
-        os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
-        clock['serves'] = {'snapped': len(snapped), 'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
-                           'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
-                           'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]}
-        print('serves', clock['serves'], flush=True)
+        clock['serves'].update({'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
+                                'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
+                                'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]})
+    clock['v8_refine'] = refined(pts, W, M, req)
+    print('v8_refine', clock['v8_refine'], flush=True)
+    with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+    os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
+    print('serves', clock['serves'], flush=True)
     slow = no_slow_parts(M)
     if slow: clock['no_replays'] = slow; print('no replays:', slow, flush=True)
     if not CH['numbers']:       # the card of numbers (reel_points.py "card"): strip when the player turned numbers off
@@ -1558,23 +1801,45 @@ def run_make(req):
     if ops is not None:
         op = ops.get(); clock['portraits'] = op['portraits']; clock['openings'] = op.get('which'); print('\n'.join(op['log']), flush=True)
         for o in op['openings']: print('opening', o, flush=True)     # reel_points.py puts the opening in only when its files are there
-        vol.reload()
+        vol.reload(); keep(**{'portraits': [], **{str(m): [] for m in drawn_now}, **(op.get('went') or {})})      # the other matches keep what their own run said
     else:
         clock['portraits'] = 0; print('openings cached: skipping portrait/opening render', flush=True)
+    for m in range(1, nm + 1):
+        if str(m) not in went and (m == 1 or any(c['match'] == m for c in C)): went[str(m)] = [way_out('opening of an earlier run', 'as it is in the folder', 'that run did not write how it was drawn')]
+    drawn = [r for k in ('portraits', *(str(m) for m in range(1, nm + 1))) for r in went.get(k) or []]
+    if is_strict(req) and any(r['step'] in strict_steps(req) for r in drawn):      # the poorer opening goes away: the next run draws it again
+        for m in range(1, nm + 1):
+            for x in (f'{M}/versus-m{m}-{k}.{e}' for k in ('wide', 'tall') for e in ('mp4', 'json')):
+                if os.path.exists(x): os.remove(x)
+        vol.commit(); stop_if_strict(req, drawn)
     if look_on(req): clock['opening_hits'] = opening_hits.remote(W); vol.reload(); print('opening', clock['opening_hits'], flush=True)
+    if str(clock.get('opening_hits')).startswith('no shots: '): drawn = drawn + stop_if_strict(req, [way_out('opening', 'the opening without the hits before its title', clock['opening_hits'][10:])])
     clock['opening_wait'] = round(time.time() - a)
     clock['look'] = look_of(W); print('look', clock['look'], flush=True)
     segs = parts_of(W, scale, env)
     vol.commit()
     clock['render_parts'] = list(render_part.map(segs))
     vol.reload(); clock['replays'] = round(time.time() - a); R.step('replays'); R.step('opening')
+    # every part of the plan is in `segs`, also one that was drawn before; a part of an older plan is not in this reel
+    parts = {os.path.relpath(j[1], M): [r if isinstance(r, dict) else way_out('colours', 'the house tone', r) for r in p[2:]] for j, p in zip(segs, clock['render_parts'])}; keep(parts={k: v for k, v in parts.items() if v})
+    by_part = [dict(r, why=f"{k}: {r['why']}") for k, v in went['parts'].items() for r in v]
+    if is_strict(req):      # a soft part goes away: the next run draws it again
+        soft = [k for k, v in went['parts'].items() if any(r['step'] in STRICT_STEPS for r in v)]
+        for k in soft: os.path.exists(f'{M}/{k[:-5]}.mp4') and os.remove(f'{M}/{k[:-5]}.mp4')
+        if soft: vol.commit()
+        stop_if_strict(req, by_part)
 
     # 5. music: both layouts on two machines
-    a = time.time(); vol.reload(); CH = choices_of(P, req); clock['choices_music'] = CH      # the player may have changed the track meanwhile
+    a = time.time(); vol.reload(); CH = choices_of(P, req); clock['choices_music'] = CH; chosen += choices_ways_out(P, req) + cheers_ways_out(CH)      # the player may have changed the track meanwhile
     CH['music'], said = look_music_of(M, CH['music'])
     if said: clock['music_refused'] = said; print(said, flush=True)
+    tracks = [way_out('music', 'the track of the cuts', said)] if said else track_ways_out(CH['music'])
     clock['finish_parts'] = list(finish_layout.map([(W, False, CH['music'], CH['crowd'], scale), (W, True, CH['music'], CH['crowd'], scale)]))
     vol.reload(); clock['music'] = round(time.time() - a); R.step('music')
+    soft = [f for _, t, *_ in clock['finish_parts'] for f in t.get('soft') or []] if is_strict(req) else []      # and so does a soft part that the join drew: it would pass for a good one in the next run
+    for f in soft: os.path.exists(f'{M}/{f}') and os.remove(f'{M}/{f}')
+    if soft: vol.commit()
+    by_finish = stop_if_strict(req, [r for _, t, *_ in clock['finish_parts'] for r in t.get('ways_out') or []])
     judged = checks_of(clock['finish_parts']); clock['checks'] = judged.get('checks', {}); print('checks', judged, flush=True)
 
     # 6. finish: the files under a new token, then the match pages. "finish" goes BEFORE the reel's address: a progress
@@ -1588,19 +1853,27 @@ def run_make(req):
     # share.mp4, the public version for TikTok and @kicksma.sh (finish_layout, share.py): only from this run
     share = os.path.exists(f'{W}/share.mp4')
     if share: sh(['cp', f'{W}/share.mp4', f'{d}/share.mp4'])
-    poster(M, W, 'wide', 'scale=1200:-2:flags=lanczos,crop=1200:630', f'{d}/versus.jpg')
+    posters = [] if look_on(req) else None      # a plain opening has no list of its moments
+    poster(M, W, 'wide', 'scale=1200:-2:flags=lanczos,crop=1200:630', f'{d}/versus.jpg', posters)
     # The tall reel's poster on the match page: the same moment of the opening, both teams on it, so the page shows a
     # picture and not a black box before the reel plays (the owner, 25 November 2026).
-    poster(M, W, 'tall', 'scale=720:-2:flags=lanczos', f'{d}/poster.jpg')
+    poster(M, W, 'tall', 'scale=720:-2:flags=lanczos', f'{d}/poster.jpg', posters)
     # Which matches the reel is of, for the post to @kicksma.sh (scripts/social/instagram.py): the reel host serves
     # only .mp4, .jpg and names.json, so this file stays on the store.
     # A whole film's reel says whether it has a score, and why not (honest.py); every reel says what it could not do
     # (missing.py), and the match page says it in the fold "What this reel could not do".
     no_names = {'names': {'shown': False, 'why': NO_NAMES}} if fast else {}
-    used = plan_used(req, M) if whole else None      # "plan": "points" was asked: which plan it was, and why not the point finder's
+    # what the job used in the place of a step that failed, in the order of the steps
+    fell = [*chosen, *(went.get('clips') or []), *court_ways_out(clock['court']), *plan_ways_out(used)]
+    if w['who'].get('no_model'): fell.append(way_out('man/woman model', 'the names from the other signs', w['who']['no_model']))
+    if no_beat: fell.append(way_out('beat of the music', 'plain cuts and the older sound', no_beat))
+    fell += by_points + ([way_out('replays', 'a reel without replays and slow reactions', slow['why'])] if slow and any(slow['left_out'].values()) else [])
+    fell += drawn + look_ways_out(clock['look']) + by_part + tracks + by_finish + (posters or [])
+    fell += [way_out('public version', 'no share.mp4', t['share']) for _, t, *_ in clock['finish_parts'] if str(t.get('share')).startswith('failed')]
+    fell = [r for n, r in enumerate(fell) if r not in fell[:n]]
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}), **judged, **no_names,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}), 'fallbacks': fell, **judged, **no_names,
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()
@@ -1611,10 +1884,13 @@ def run_make(req):
         with open(f'{W}/clock.json.tmp', 'w') as fh: json.dump({'clock': clock, 'reel': d}, fh, indent=1)
         os.replace(f'{W}/clock.json.tmp', f'{W}/clock.json')
         vol.commit()
-    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock, **({'plan': used} if used else {}), **no_names}
+    print(ways_out_text(fell), flush=True)
+    for code, got in published.items():
+        if got != 'dry' and not (isinstance(got, int) and got < 300): print(f'THE APP DOES NOT KNOW THIS REEL: match {code}, the post of its address -> {got}', flush=True)
+    return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock, **({'plan': used} if used else {}), 'fallbacks': fell, **no_names}
 
 
-@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=3600)
+@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=MAKE_LIMIT + 600)
 def resume(upload: str, names: dict):
     """The players answered names.json (serve.py, POST /u/<token>/names, checked there): keep the answer beside the
     upload and go on from "players"; the steps before it are on the store and are not made again."""
@@ -1633,3 +1909,4 @@ def main(request: str, dry: bool = False):
     if not req.get('dry') and not req.get('report'): raise SystemExit('a run that posts needs the request\'s "report" key')
     a = time.time(); res = make.remote(req)
     print(json.dumps(res, indent=1)); print(f'WALL {round(time.time() - a)} s')
+    if 'fallbacks' in res: print(ways_out_text(res['fallbacks']))

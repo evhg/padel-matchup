@@ -312,6 +312,7 @@ def speak_files(text, td):
 if os.environ.get('VOICE', '1') == '1' and VOICE_DIR: speak = speak_files
 elif os.environ.get('VOICE', '1') == '1':
     if os.path.exists(f'{S}/models/kokoro/kokoro-v1.0.onnx'): speak = speak_kokoro
+    elif not LOOKED: import ways_out; ways_out.say('announcer', 'an opening without a voice', 'the voice model is not there')
 side = None
 if LOOKED:      # the levels, the voice and the list of its lines as in fight_open.py: look_mix.py lays the track under both in one way
     import round_sound as RS

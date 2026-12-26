@@ -166,8 +166,10 @@ the machines. No step needs a graphics card: the slowest ones are the HDR curve 
 Run it as a test (it writes under the request's `out` folder and prints each progress line instead of posting it):
 
 ```bash
-FASTREEL_SECRET= modal run scripts/highlights/modal/fastreel.py --request req.json --dry
+modal run --detach scripts/highlights/modal/fastreel.py --request req.json --dry
 ```
+
+`--detach`: the job goes on when the computer that started it sleeps or loses the network.
 
 What it needs on the store: `assets/models/` (yolox_s, rtmpose-m, dinov2_small, yunet, sface, kokoro,
 `u2net/birefnet-general-lite`), `assets/fonts/`, `assets/cheers/`, `assets/endcard/feedback.png`, the tracks
@@ -175,6 +177,22 @@ What it needs on the store: `assets/models/` (yolox_s, rtmpose-m, dinov2_small, 
 `modal/epidemic.py`), `gallery/faces.json` (the face templates, gallery.py) and `courts/<place>.json` (the
 court lines of the camera place, court.py). The player's choices are `uploads/<token>/choices.json`. Never in the
 repository: a video, a frame, a face picture, a gallery, a court file of a real place, a `match.json`.
+
+### A free rehearsal of its machines (`modal/rehearse.sh`, 26 December 2026)
+
+`bash rehearse.sh` on a clean Ubuntu 24.04 (x86-64) does what the images of the job do, with no Modal, no secret and no film of a match. It ends
+with one line: `REHEARSAL OK`, `REHEARSAL OK (skipped: <what>)` or `REHEARSAL FAILED: <what>`. Its log has no home folder, so it can be public.
+
+1. It installs the apt packages and the pip layers of the images. `rehearse.py` reads them from `fastreel.py`, so the list has no second place.
+   OpenCV without its contrib modules is a failure. Then each image gets its own Python from its own pip list, and imports there what its functions
+   import (`needs`): a module that only another image has is found here (`REHEARSE_IMAGES=0` leaves this out).
+2. It asks this ffmpeg for each filter with its options, each encoder and each option that the job's files name. That list comes from the code too.
+3. It makes a 4K HLG film of a made-up court and a tone. The job's own functions cut it in software, join it, give each clip its own grade, make the
+   opening, draw the parts of the tall reel and finish it with `look_mix.py` and `look_checks.py` (`film_stretch`, `film_join`, `opening`, `render_part`, `finish_layout`, `poster`).
+4. It runs every test of this folder but one, which needs the video chip of a Mac (`LEFT_OUT`; the log names it). `REHEARSE_MODEL=1` also loads the open man/woman model from the net, and then without the net.
+
+`--local` does steps 2 to 4 with the Python and the ffmpeg of this computer (`REHEARSE_CORES`: the tests at the same time, 2). It does not show the
+volume, the time limits, the other models or a real film: only a run on Modal does. Tests: `modal/test_rehearse.py`.
 
 ### A reel with no sure names (24 December 2026)
 
@@ -557,9 +575,52 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
 detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
 
-The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
+The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`; not in the list while the cheers are off, see "Ways out"), the known faces of players
 (`gallery/faces.json`), the man/woman model (the Python package `transformers` and the weights in `ASSETS/clip-vit-base-patch32/`; without it and without the faces fewer names are sure), the question to the
-players who is who (`ask_names` in the request), and the paid reader of the serve. The runner never pays, so a clip opens where the plan says. It also never downloads in a run.
+players who is who (`ask_names` in the request), and the paid reader of the serve when the request asks for it (`"read_serves": true`; below). The runner never pays, and it never downloads in a run.
+
+**The paid reader of the serve is off, here and on Modal** (26 December 2026). `read_serve` (`serve_reader.py`) asks a model where the serve of a clip is, and moves the start of the clip there. Only
+`"read_serves": true` in the start request calls it. Without that no key is needed in a run, nothing is paid, and a clip opens where the plan says, on both machines. The answers of an earlier paid run
+(`match/serves-cache.json`) are not used either. A deploy still wants the secrets `roteo-secret` and `anthropic-secret` to exist, because the function that holds them is part of the app.
+
+**Ways out** (26 December 2026). When a step fails, the job often goes on with something poorer, here and on Modal. The reel then comes, and it is another reel. Each way out that was taken is in
+`"fallbacks"` in `reel.json` and in the answer of the job (`result.json` here): `{"step", "used", "why"}`. The last lines of the log print the same list, or `ways out: none`.
+
+| Step | When it fails, the job uses | `"strict": true` stops the job |
+| --- | --- | --- |
+| `court` | a court found in the pictures, or the court of the place | yes, before that court is written |
+| `point finder` (`"plan": "points"`) | the rallies by the sound alone | yes, before a clip is cut |
+| `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player | yes |
+| `opening` | the card, the card without names, no opening, or no hits before the title | yes |
+| `4K source` | the 1080p working copy, enlarged: a soft part | yes, before the finish |
+| `players` | the plain card, because fewer than four names are sure (`why` has the number) | only with `"need_names": true` |
+| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out | no |
+| `opening of an earlier run` | an opening of which nobody wrote how it was drawn | no |
+| `man/woman model` | the names from the other signs | no |
+| `rallies`, `film` | a reel without a rally that the finder gave wrongly; still pictures or silence where the film is broken | no |
+| `colours` | the house tone, for all clips, for one clip or for one part | no |
+| `tall window`, `ball` | the older window that goes after the ball alone; a window, a replay or a fire without the ball | no |
+| `net line`, `tracks` | the net of an average court; the net line without the feet of a clip | no |
+| `best rally last` | the order of the film, or a light that was measured above an average court | no |
+| `replays` | no replays and no slow reactions (`"clean_half": true`) | no |
+| `beat of the music`, `music` | plain cuts, or a track that is not on the beat; the default track, the track of the cuts, or no music | no |
+| `announcer` | an opening or a round title without its voice | no |
+| `choices` | the choices of the request, because the player's `choices.json` is not there or cannot be read | no |
+| `cheers` | no cheers, also when somebody asked for them: their timing is not proven yet (`CHEERS_TIMING_PROVEN` in `fastreel.py`) | no |
+| `clock` | no time of the day in the corner | no |
+| `poster`, `public version` | the picture at 4.6 s of the opening; no `share.mp4` | no |
+| `log` | what the step made: a line about a way out was there, and nobody could read it (`why` has its begin) | no |
+
+`"strict": true` in the start request (off when it is not there) stops the job at the first step with a "yes", and the error names the step and the reason. A refusal counts too: a film that the exact
+court refuses has another reel. A new player is a normal case in the app, so a name that is not sure is in the list and stops nothing; a run that compares two reels sets `"need_names": true` as well.
+On this computer a whole step that breaks still ends the run, with or without the switch. `match/ways-out.json` keeps the list of the steps that a second run skips. A program of the engine says its way out with
+`ways_out.say(step, used, why)`: one line in its log, which the job collects. The checks of the finished reel, the score, what is left out of a text and the hits before the title have their own places in `reel.json`. When the
+app does not take the address of the reel, the last line of the log says `THE APP DOES NOT KNOW THIS REEL`.
+
+**Threads and downloads on Modal** (26 December 2026). Each step of the job begins with `few_threads(<its cores>)`: onnxruntime, torch, OpenMP and OpenBLAS then take that many threads, through
+`local_site/sitecustomize.py`, the file that does it here. OpenCV takes one, as here: a step already works on more pictures at once, and its threads would come on top. The four people detectors share the
+threads of their step (`beside`). ffmpeg keeps its own number. A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
+is offline (`HF_HUB_OFFLINE`) from its download line on.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.
@@ -646,7 +707,7 @@ way:
    sheets says which candidates are points, who won, and who reacts. Choose the points with a clear reaction.
 3. `modal run modal/fullclips.py --video uploads/<token>/video.mov --work <out>/work --stretches s.json` decodes each
    stretch from the camera file on its own machine and writes what the job's step "clips" writes.
-4. `modal run modal/fastreel.py --request req.json --dry` with `"out": "<out>"` makes the reel from them; look at its
+4. `modal run --detach modal/fastreel.py --request req.json --dry` with `"out": "<out>"` makes the reel from them; look at its
    sheet, copy the files to `reels/<new token>/`, and post the reel through `/api/admin/match-reel`.
 
 What the first one showed (the match of 24 November, 132 candidates between the warm-up and the second match):
@@ -716,7 +777,7 @@ The step `court_exact` is built into `fastreel.py` and tested on the Mac, with t
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
    frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The film's single frames are read once: the steady check keeps each whole
-   frame (`court_find.kept_frame`, about 8 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
+   frame (`court_find.kept_frame`, about 8 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 40 minutes at the
    most (`EXACT_WAIT`), then cancels it. `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
@@ -1023,7 +1084,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - A planned clip never shows "Point 6": the job knows the number of the clip in the reel, not the number of the point in the match.
 - Its title is "Long rally" from 20 s on, and the rule of `rally_rank.py` checks that. It never says a number of seconds, because the found end can be 5 s late
   on a film that the finder does not know, also when it is 0.79 sure of it. A shorter rally has no title.
-- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
+- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 40 minutes (`POINTS_WAIT`; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K

@@ -8,7 +8,7 @@ if not os.environ.get('HL_HOME'):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
 import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of this test
 import cv2, numpy as np
-import exposure, gfx, join_parts, scorebox, stamp
+import exposure, gfx, join_parts, scorebox, stamp, ways_out
 PY = sys.executable
 cv2.setNumThreads(1)
 n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts']
@@ -47,7 +47,7 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         subprocess.run([*made, *code, '-movflags', '+faststart', f'{td}/whole.mp4'], check=True)
         size = os.path.getsize(f'{td}/whole.mp4'); open(f'{td}/cut.mp4', 'wb').write(open(f'{td}/whole.mp4', 'rb').read()[:int(size * 0.8)])      # it still says 4 s
         subprocess.run([*made[:-1], 'testsrc2=s=320x180:r=30:d=3.4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=4', *code, '-c:a', 'aac', f'{td}/sound.mkv'], check=True)      # its sound is longer, and the file says 4 s
-        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None), 'reel_colour': types.SimpleNamespace(sure=lambda *a: None)}
+        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None), 'reel_colour': types.SimpleNamespace(sure=lambda *a: None), 'ways_out': ways_out}
         exec(SOURCE[SOURCE.index('from types import SimpleNamespace'):SOURCE.index('def pictures(')], ns)
         def hires(name, t1, start=0.0):
             json.dump({name: {'start': start}}, open(f'{td}/index.json', 'w'))
@@ -56,6 +56,15 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         check(hires('whole.mp4', 3.95, 7.3) and not hires('whole.mp4', 4.05, 7.3), 'on the clock of the match')
         check([hires('cut.mp4', t) for t in (2.0, 3.85, 3.95)] == [True, False, False] and ns['probe'](f'{td}/cut.mp4')[3] == 4.0, 'a file that says 4 s and whose last pictures are gone: the working video')
         check([hires('sound.mkv', t) for t in (3.35, 3.6, 3.85)] == [True, False, False] and ns['probe'](f'{td}/sound.mkv')[3] > 3.9, 'and one whose sound is longer than its pictures')
+        # the working copy in a reel that is drawn larger is a way out: soft pictures. At its own size it is not
+        def says(k, t1):
+            ns['K'] = k; json.dump({'whole.mp4': {'start': 0.0}}, open(f'{td}/index.json', 'w'))
+            with contextlib.redirect_stdout(io.StringIO()) as f: ns['source'](1.0, t1)
+            return [json.loads(l[len(ways_out.MARK):]) for l in f.getvalue().splitlines() if l.startswith(ways_out.MARK)]
+        check(says(2, 3.0) == says(1, 9.0) == [] and says(2, 9.0) == [{'step': '4K source', 'used': 'the working copy of 1080 lines, enlarged 2 times', 'why': '1.00-9.00: no 4K piece holds this window'}], says(2, 9.0))
+        os.remove(f'{td}/index.json'); ns['K'] = 1.5
+        with contextlib.redirect_stdout(io.StringIO()) as f: ns['source'](1.0, 2.0)
+        check('"4K source"' in f.getvalue() and 'there is no 4K file of the clips' in f.getvalue(), 'no 4K file at all')
 
 if 'bands' in GROUPS:
     at_one = {}
@@ -247,6 +256,21 @@ if 'broken' in GROUPS:
         check(rc != 0 and 'Traceback' in said and left() == [] and not os.path.exists(f'{D}/gone'), ('the drawer stops: no part, no picture, and an encoder that did not miss its pictures', rc, left(), os.path.exists(f'{D}/gone'), said[-200:]))
         ns = {}; exec(SOURCE[SOURCE.index('def drop(enc):'):SOURCE.index('def feed(')], ns); did = []; step = lambda x: lambda: did.append(x)
         ns['drop'](types.SimpleNamespace(poll=lambda: None, kill=step('kill'), wait=step('wait'), pictures=types.SimpleNamespace(cleanup=step('pictures away')))); check(did == ['kill', 'wait', 'pictures away'], ('the order at the end', did))
+        # the ways out of the tall window, in the log of the drawer: the ball file is broken, the plan of the play has no time, and the pictures come from the working copy
+        os.makedirs(f'{D}/tracks'); os.makedirs(f'{D}/ball'); J({'fps': 30.0, 't0': 0.0, 'players': {str(k): {'f': list(range(0, 60)), 'box': [[300 + 500 * k, 300, 500 + 500 * k, 800]] * 60, 'head': [[400 + 500 * k, 320]] * 60} for k in range(3)}}, f'{D}/tracks/c0.json')
+        J({**clip, 'track': f'{D}/tracks/c0.json', 'serve_t': 0.3}, f'{w}/04-tall.json'); told = lambda said: {(q['step'], q['why']) for q in (json.loads(l[len(ways_out.MARK):]) for l in said.splitlines() if l.startswith(ways_out.MARK))}
+        tall = lambda **e: draw(seg=f'{w}/04-tall.json', out=f'{w}/04-tall.mp4', TALL='1', TALL_FOLLOW='1', **e); open(f'{D}/ball/c0.npz', 'w').write('no ball'); rc, said = tall(SCALE='1.5', SRMIX='0'); got = told(said)
+        check(rc == 0 and [k for k, _ in sorted(got)][:2] == ['4K source', 'ball'] and any(k == 'ball' and y.startswith('c0.npz: ') for k, y in got), ('a broken ball file and no 4K file', rc, got, said[-600:]))
+        # the same file in a wide part with fire on the ball, and in a tall replay
+        rows = lambda said: [(q['step'], q['used']) for q in (json.loads(l[len(ways_out.MARK):]) for l in said.splitlines() if l.startswith(ways_out.MARK))]; J({**clip, 'kind': 'replay', 't1': 0.5, 'zoom': 1.5, 'cx': 900, 'cy': 500, 'track': f'{D}/tracks/c0.json'}, f'{w}/05-slow.json')
+        fire = lambda: draw(seg=f'{w}/04-tall.json', out=f'{w}/04-tall.mp4', FIRE_BALL='1'); slow = lambda: draw(seg=f'{w}/05-slow.json', out=f'{w}/05-slow.mp4', TALL='1', TALL_FOLLOW='1', SRMIX='0')
+        for run, used in ((fire, 'no fire on the ball'), (slow, 'a replay without the ball')): rc, said = run(); check(rc == 0 and rows(said) == [('ball', used)], ('a broken ball file is in the list here too', used, rc, rows(said), said[-600:]))
+        np.savez(f'{D}/ball/c0.npz', flights=json.dumps([]), fps=30.0, t0=0.0)
+        for run in (fire, slow): rc, said = run(); check(rc == 0 and rows(said) == [], ('and a good one is not', rc, rows(said), said[-600:]))
+        os.remove(f'{w}/05-slow.mp4'); rc, said = tall(); a = told(said); check(rc == 0 and not any(k in ('ball', '4K source') for k, _ in a), ('the ball was not seen: no fault of the file', a))
+        late = f'{D}/late'; os.makedirs(late); open(f'{late}/sitecustomize.py', 'w').write('import sys\nclass F:\n    def find_spec(self, name, path, target=None):\n        if name == "scipy.optimize": raise ImportError("no solver here")\nsys.meta_path.insert(0, F())\n')
+        rc, said = tall(PYTHONPATH=late); b = told(said); check(rc == 0 and any(k == 'tall window' for k, _ in b) and 'tallfollow.window: ball-first' in said, ('no plan of the play: the older window, and the list has it', rc, b, said[-600:]))
+        rc, said = tall(TALL_PLAN='ball'); check(rc == 0 and not any(k == 'tall window' for k, _ in told(said)), 'the older window that somebody asked for is no way out'); os.remove(f'{w}/04-tall.mp4')
         # the sound of the film ends before the clip: the part ends with it, and that is no fault; a film that is over is one
         J({**clip, 't0': 1.0, 't1': 2.0, 'dead': 1.3}, f'{w}/02-late.json'); rc, said = draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4'); check(rc == 0 and 16 <= count(f'{w}/02-late.mp4') <= 18, ('a clip at the end of the film', rc, said[-300:]))
         J({**clip, 't0': 2.5, 't1': 3.5, 'dead': 2.8}, f'{w}/02-late.json'); os.remove(f'{w}/02-late.mp4'); check(draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4')[0] != 0 and left() == [], 'a clip after the end of the film is no part')

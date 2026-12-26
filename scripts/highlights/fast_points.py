@@ -26,6 +26,7 @@ The phone's cut keeps one point in each clip, and its reaction (src/lib/reel/fas
 """
 import sys, os, json, subprocess, numpy as np
 from scipy.signal import butter, sosfilt
+import ways_out
 
 SR = 16000; HOP = 160            # 10 ms
 WORDS = ['one', 'two', 'three', 'four', 'five', 'six']
@@ -164,7 +165,8 @@ def _ball_vertical_pairs(path, travel=140.0):
             fl = json.loads(fl)
         fl = [f if isinstance(f, dict) else f.item() for f in fl]
         fps_f = float(d['fps']) if 'fps' in d and float(d['fps']) > 0 else (30000.0 / 1001.0)
-    except Exception:
+    except Exception as e:
+        ways_out.say('ball', 'the net line and the rallies without the ball of this clip', f'{os.path.basename(path)}: {type(e).__name__}: {str(e)[:200]}')
         return []
     pairs = []
     for f in fl:
@@ -1124,8 +1126,9 @@ def main():
             _cj = court_file.load_court(f'{M}/court.json')
             net_y = float(_cj.get('NET_FOOT_Y', 570))
             far_top_y = float(_cj['FAR_TOP_Y']) if _cj.get('FAR_TOP_Y') is not None else None
-        except Exception:
+        except Exception as e:
             net_y = 570.0
+            ways_out.say('net line', 'the net of an average court', f'court.json: {type(e).__name__}: {str(e)[:200]}')
     else:
         try:
             from court import NET_FOOT_Y as net_y, FAR_TOP_Y as far_top_y
@@ -1143,8 +1146,8 @@ def main():
                     for _bx in (_pl.get('box') or []):
                         if len(_bx) >= 4 and (float(_bx[3]) - float(_bx[1])) >= 120.0:
                             _nfeet.append(float(_bx[3]))
-            except Exception:
-                pass
+            except Exception as e:
+                ways_out.say('tracks', 'the net line without the feet in this clip', f'c{_ci}.json: {type(e).__name__}: {str(e)[:200]}')
     _raw_net_y = net_y
     net_y = effective_net_y(net_y, flight_ys=_vpairs, near_feet_ys=_nfeet, far_top_y=far_top_y)
     if abs(net_y - _raw_net_y) >= 1.0:

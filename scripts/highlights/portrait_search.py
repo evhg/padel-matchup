@@ -19,7 +19,7 @@ env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREAD
 import json, math, os, shlex, subprocess, sys, time
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import eyes_open as EO, portrait as PT, portrait_checks as PC          # noqa: E402
+import eyes_open as EO, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
 
 S = os.environ.get('HL_HOME') or os.path.dirname(HERE)
 SEEN_W = 1920             # step 1 reads the film at this width
@@ -352,7 +352,12 @@ def cut_out(M, match, rows):
         with open(f, 'wb') as fh: fh.write(o['img'].tobytes() if hasattr(o['img'], 'tobytes') else open(o['img'], 'rb').read())
         jobs.append({'i': i, 'k': o['k'], 'img': f, 'face': o['face'], 'whole': [bool(v) for v in o.get('whole', (True, True))], 'out': f'{d}/cut-{o["k"]}-{i}.png', 't': o['t'], 'score': o['score']})
     if not jobs: return
-    jf = f'{d}/cut-jobs.json'; json.dump(jobs, open(jf, 'w')); r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True); print((r.stdout + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
+    jf = f'{d}/cut-jobs.json'; json.dump(jobs, open(jf, 'w'))
+    if os.path.exists(jf + '.done'): os.remove(jf + '.done')      # the answer of an earlier run is of other pictures
+    r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True); bad = [l for l in r.stdout.splitlines() if l.startswith('no cut of ')]
+    for l in bad: ways_out.say('portrait candidates', 'the other cut-outs', l)      # not `portraits`, where "strict" stops: `main` says that of a player who has no cut at the end
+    if r.returncode: ways_out.say(*(('portrait candidates', 'the cut-outs that were ready') if os.path.exists(jf + '.done') else ('portraits', 'no cut-out of any player')), f'the program that cuts stopped with {r.returncode}: {r.stderr[-300:]}')
+    print((r.stdout + '\n' * bool(r.stdout and not r.stdout.endswith('\n')) + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
     for j in json.load(open(jf + '.done')) if os.path.exists(jf + '.done') else []:
         o = rows[j['i']]; im = cv2.imread(j['out'], cv2.IMREAD_UNCHANGED); x, y, w, h = o['face']; face = [x - j['at'][0], y - j['at'][1], w, h]; F, opened = judged(im, face, j['at'], j['size'], o.get('whole', (True, True)))
         o['cut'] = {'file': f'portraits/{os.path.basename(j["out"])}', 'face': [round(v, 1) for v in face], 'open': opened}; o['cut_why'] = F; o['file'] = f'portraits/{os.path.basename(j["img"])}'; o['total'] = o['score'] * float(np.prod(list(F.values())))
@@ -366,6 +371,12 @@ def clip_shut(path, face):
     return L is not None and shut(im, f, L['eyes_dark'])[0]
 
 
+def drawn_court(M):
+    """Is the court one that the request brought? Then nobody measured an exact one, and that is no fault."""
+    try: return json.load(open(f'{M}/court-source.json')).get('source') == 'request'
+    except (OSError, ValueError): return False
+
+
 def main():
     M, match, outf = sys.argv[1:4]; film, facesf = (sys.argv[4:6] + ['', ''])[:2]; a0 = time.time(); D = json.load(open(outf)); threads = int(os.environ.get('SEARCH_THREADS') or 2); looksf = f'{M}/point-looks.json'; got = {}
     refs = {k: v for k, v in (json.load(open(facesf)) if facesf and os.path.exists(facesf) else {}).items() if v}
@@ -374,7 +385,7 @@ def main():
         if keep and os.path.exists(keep): R = json.load(open(keep))
         else:
             try: on = on_court(looks, json.load(open(f'{M}/court-exact.json')).get('court'))
-            except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None
+            except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None; drawn_court(M) or ways_out.say('portraits', 'the portraits of the clips alone', f'court-exact.json: {type(e).__name__}: {e}')
             R = seen(film, looks, refs, threads, on) if on else []
             if keep: json.dump(R, open(keep, 'w'))
         a1 = time.time(); import film_clips as FC; from rtmlib import RTMPose
@@ -384,12 +395,12 @@ def main():
             for b in rows: b['whole'] = (b['at'][0] <= 1, b['at'][0] + b['at'][2] >= info['w'] - 1)
             got[k] = scored(rows, refs)[:CUTS]
         print(f'the film read in {a1 - a0:.0f} s, the best moments in 4K in {time.time() - a1:.0f} s', flush=True)
-    a2 = time.time(); clips = []
+    a2 = time.time(); clips = []; none = {}
     for k, lst in D.items():
         hi = (lst or [{}])[0].get('hi')
         if not hi or got.get(k): continue
         img = os.path.join(os.path.dirname(os.path.abspath(outf)), hi['file'])
-        if clip_shut(img, hi['face']): print(f'portrait {k}: closed eyes in the clips and no better picture in the film: no portrait', flush=True); continue
+        if clip_shut(img, hi['face']): print(f'portrait {k}: closed eyes in the clips and no better picture in the film: no portrait', flush=True); none[k] = 'closed eyes in the clips and no better picture in the film'; continue
         clips.append({'k': k, 'img': img, 'face': hi['face'], 't': hi['t'], 'score': lst[0].get('score') or 0.0, 'why': lst[0].get('why') or {}, 'clip': True})
     allr = [o for v in got.values() for o in v] + clips; cut_out(M, match, allr); print(f'{len(allr)} pictures cut out in {time.time() - a2:.0f} s', flush=True)
     for k in {o['k'] for o in allr}:
@@ -400,6 +411,8 @@ def main():
         else: D[k] = [{'f': 'film', 't': q['t'], 'face': q['face'], 'sharp': round(q['L']['sharp'], 1), 'eyes': round(q['eyes'], 3), 'score': round(q['score'], 4), 'total': round(q['total'], 4), 'like': q['like'], 'px': round(q['face'][3]), 'why': {n: round(v, 3) for n, v in {**q['why'], **q['cut_why']}.items()},
                        'hi': {'file': q['file'], 'face': q['face'], 't': q['t']}, 'cut': q['cut'], 'from': 'film'} for q in L]
         print(f"portrait {k}: {'the clips' if o.get('clip') else 'the whole film'} at {o['t']:.2f} s, face {o['face'][3]:.0f} px, score {o['score']:.3f}, with its cut {o['total']:.3f}", flush=True)
+    for k in map(str, range(4)):
+        if not (D.get(k) or [{}])[0].get('cut'): ways_out.say('portraits', f'a racket in the place of player {k}', none.get(k) or ('no picture of this player could be cut out' if any(o['k'] == k for o in allr) else 'no picture where this player is sure'))
     with open(outf + '.tmp', 'w') as fh: json.dump(D, fh, default=float)
     os.replace(outf + '.tmp', outf)
     if os.environ.get('SEARCH_SHEET'): sheet(M, allr, os.environ['SEARCH_SHEET'])
