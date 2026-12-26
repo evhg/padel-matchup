@@ -1226,6 +1226,7 @@ def at_end(rows): return {'finish_layout': lambda j: (j[1], {'ways_out': rows}, 
 
 
 ok(ways_out.MARK == fastreel.SAID and fastreel.told('a\n' + line('ball', 'x', 'y\nz') * 2 + 'colours: x') == [W_O('ball', 'x', 'y z')], 'the job reads the lines that the programs write, each one once')
+ok([x['why'] for x in fastreel.told(line('ball', 'x', "No such file: '/Users/some one/work/ball/c0.npz'") + line('ball', 'x', 'no /home/someone/work/c1.json, 3/4 of http://a/b/c'))] == ["No such file: 'c0.npz'", 'no c1.json, 3/4 of http://a/b/c'], 'a path in the list has only its last name: a folder can carry the name of a person')
 SOFT_ = ('4K source', 'the working copy of 1080 lines, enlarged 2 times', '3.00-9.00: no 4K piece holds this window'); ok(part(SOFT_) == [W_O(*SOFT_)] and part() == [], f'{PART}')
 ok(ways(in_part(part(SOFT_))) == [('4K source', f'reel-tall/01-point0.json: {SOFT_[2]}')], 'a part from the 1080p copy'); COMMITS.clear(); said = stops(lambda: ways(in_part(part(SOFT_)), strict=True))
 ok(said.startswith('strict: the step "4K source" failed: reel-tall/01-point0.json') and 'finish_layout' not in COMMITS[-1][0], f'strict stops at it, before the finish: {said}')
