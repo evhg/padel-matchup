@@ -167,6 +167,11 @@ def again(faces, refs, named):
     second = ask({k: [PC.mean_face(v)] for k, v in big.items() if v}); print('portrait search: asked again with the faces of the film,', {k: f'{sum(o["k"] == k for o in first)} -> {sum(o["k"] == k for o in second)}' for k in refs}, flush=True); return second, big
 
 
+def two_faces(a, b):
+    """Are two boxes [x, y, w, h] two faces? Two large bodies that overlap give the same face twice: then the middle of one lies in the other. Pure."""
+    return not all(abs(a[i] + a[i + 2] / 2 - b[i] - b[i + 2] / 2) < max(a[i + 2], b[i + 2]) / 2 for i in (0, 1))
+
+
 def first_proof(faces, refs, span):
     """What the FIRST pass says of each player, for portrait_checks.film_no: an opening without names, in which a player can have just one proven moment in the clips. faces: as in `again`; refs: the proven faces of the clips, and nothing else; span: portrait_checks.match_span.
     A face counts when it is the player's by the limits of `whose`, inside the match, and nobody else's: it is not NEAR to another player too, and no second face of the same picture is this player's. One face for each moment (best_moments).
@@ -174,7 +179,7 @@ def first_proof(faces, refs, span):
     mine = [(o, whose(o['e'], refs)) for o in faces]; mean = {k: PC.mean_face(v) for k, v in refs.items()}; out, sets = {}, {}
     for k in refs:
         R = [o for o, q in mine if q == k]; ins = [o for o in R if span and span[0] <= o['t'] <= span[1]]
-        own = [o for o in ins if sum(p['t'] == o['t'] for p in R) == 1 and all(sum(float(a) * b for a, b in zip(o['e'], m)) < NEAR for q, m in mean.items() if q != k)]
+        own = [o for o in ins if not any(p['t'] == o['t'] and two_faces(p['face'], o['face']) for p in R) and all(sum(float(a) * b for a, b in zip(o['e'], m)) < NEAR for q, m in mean.items() if q != k)]
         M = best_moments(own, len(own)); out[k] = {'moments': sorted(o['t'] for o in M), 'outside': len(R) - len(ins), 'shared': len(ins) - len(own)}; sets[k] = [*refs[k], *([float(v) for v in o['e']] for o in M)]
     return {'span': span, 'players': out, 'one': sorted(PC.two_of_one(sets, ()))}
 
