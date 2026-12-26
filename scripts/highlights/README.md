@@ -166,8 +166,10 @@ the machines. No step needs a graphics card: the slowest ones are the HDR curve 
 Run it as a test (it writes under the request's `out` folder and prints each progress line instead of posting it):
 
 ```bash
-FASTREEL_SECRET= modal run scripts/highlights/modal/fastreel.py --request req.json --dry
+FASTREEL_SECRET= modal run --detach scripts/highlights/modal/fastreel.py --request req.json --dry
 ```
+
+`--detach`: the job goes on when the computer that started it sleeps or loses the network.
 
 What it needs on the store: `assets/models/` (yolox_s, rtmpose-m, dinov2_small, yunet, sface, kokoro,
 `u2net/birefnet-general-lite`), `assets/fonts/`, `assets/cheers/`, `assets/endcard/feedback.png`, the tracks
@@ -668,7 +670,7 @@ way:
    sheets says which candidates are points, who won, and who reacts. Choose the points with a clear reaction.
 3. `modal run modal/fullclips.py --video uploads/<token>/video.mov --work <out>/work --stretches s.json` decodes each
    stretch from the camera file on its own machine and writes what the job's step "clips" writes.
-4. `modal run modal/fastreel.py --request req.json --dry` with `"out": "<out>"` makes the reel from them; look at its
+4. `modal run --detach modal/fastreel.py --request req.json --dry` with `"out": "<out>"` makes the reel from them; look at its
    sheet, copy the files to `reels/<new token>/`, and post the reel through `/api/admin/match-reel`.
 
 What the first one showed (the match of 24 November, 132 candidates between the warm-up and the second match):

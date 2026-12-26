@@ -1,7 +1,7 @@
 """The fast reel, with no person: a player's clips in, a reel of the eighth reel's kind out, on the match page.
 
 deploy: modal deploy fastreel.py           (the reel host `serve.py` starts it; see "Start" below)
-test:   modal run fastreel.py --request req.json --dry      (writes under the request's "out" folder,
+test:   modal run --detach fastreel.py --request req.json --dry      (goes on when this computer sleeps; writes under the request's "out" folder,
         prints each progress line instead of posting it, and posts nothing to Kicksmash)
 
 Start. `assemble` in serve.py joins a player's upload and tells Kicksmash (POST /api/reel/upload). When Kicksmash's
@@ -932,7 +932,7 @@ def render_part(job):
     few_threads(8)
     W, seg, tall, scale = job
     vol.reload(); env = home(W); out = seg[:-5] + '.mp4'
-    env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0')
+    env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0', SRMIX='0')      # SRMIX: no upscale model (sr.py) here, it needs torch and its file. A 4K film never asks for it; a 1080p film of 30 pictures a second did, and its replays failed
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
     env.update(final_env(W, scale))
     t, log = sh(['python', '-u', '/root/hl/render.py', f'{W}/proxy.mp4', seg, '/tmp/part.mp4'], env=env)
