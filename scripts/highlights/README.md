@@ -590,15 +590,16 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | --- | --- | --- |
 | `court` | a court found in the pictures, or the court of the place | yes, before that court is written |
 | `point finder` (`"plan": "points"`) | the rallies by the sound alone | yes, before a clip is cut |
-| `portraits` | the portraits of the clips without the search in the film, the other cut-outs, or a racket in the place of a player | yes |
+| `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player | yes |
 | `opening` | the card, the card without names, no opening, or no hits before the title | yes |
 | `4K source` | the 1080p working copy, enlarged: a soft part | yes, before the finish |
 | `players` | the plain card, because fewer than four names are sure (`why` has the number) | only with `"need_names": true` |
+| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out | no |
 | `opening of an earlier run` | an opening of which nobody wrote how it was drawn | no |
 | `man/woman model` | the names from the other signs | no |
 | `rallies`, `film` | a reel without a rally that the finder gave wrongly; still pictures or silence where the film is broken | no |
 | `colours` | the house tone, for all clips, for one clip or for one part | no |
-| `tall window`, `ball` | the older window that goes after the ball alone; a window without the ball | no |
+| `tall window`, `ball` | the older window that goes after the ball alone; a window, a replay or a fire without the ball | no |
 | `net line`, `tracks` | the net of an average court; the net line without the feet of a clip | no |
 | `best rally last` | the order of the film, or a light that was measured above an average court | no |
 | `replays` | no replays and no slow reactions (`"clean_half": true`) | no |
@@ -607,6 +608,7 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | `choices` | the choices of the request, because the player's `choices.json` is not there or cannot be read | no |
 | `clock` | no time of the day in the corner | no |
 | `poster`, `public version` | the picture at 4.6 s of the opening; no `share.mp4` | no |
+| `log` | what the step made: a line about a way out was there, and nobody could read it (`why` has its begin) | no |
 
 `"strict": true` in the start request (off when it is not there) stops the job at the first step with a "yes", and the error names the step and the reason. A refusal counts too: a film that the exact
 court refuses has another reel. A new player is a normal case in the app, so a name that is not sure is in the list and stops nothing; a run that compares two reels sets `"need_names": true` as well.

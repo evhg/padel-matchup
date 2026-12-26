@@ -157,11 +157,16 @@ C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt70
 
 # ---------------------------------------------------------------- helpers (every machine)
 
+def both(out, err):
+    """What a program wrote on its two ways out, one after the other. The errors begin on a line of their own: a line of `ways_out.say` before them stays whole. Pure."""
+    return out + ('\n' if out and err and not out.endswith('\n') else '') + err
+
+
 def sh(cmd, env=None, check=True):
     """Run a command; on failure raise with the end of its output (never a secret: no command here holds one)."""
     a = time.time(); r = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if check and r.returncode != 0: raise RuntimeError(f"{os.path.basename(cmd[0])} {os.path.basename(cmd[1]) if len(cmd) > 1 else ''} failed: {(r.stdout + r.stderr)[-1500:]}")
-    return round(time.time() - a, 1), (r.stdout + r.stderr)
+    if check and r.returncode != 0: raise RuntimeError(f"{os.path.basename(cmd[0])} {os.path.basename(cmd[1]) if len(cmd) > 1 else ''} failed: {both(r.stdout, r.stderr)[-1500:]}")
+    return round(time.time() - a, 1), both(r.stdout, r.stderr)
 
 
 THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
@@ -242,8 +247,13 @@ def stop_if_strict(req, rows):
 
 
 def told(log):
-    """The ways out that a program of the engine says in its log (ways_out.say), each one once. Pure."""
-    rows = [way_out(**json.loads(l[len(SAID):])) for l in log.splitlines() if l.startswith(SAID)]
+    """The ways out that a program of the engine says in its log (ways_out.say), each one once. A line that nobody can read (cut off, or with other text in it) is a way out of its own,
+    `log`, with the begin of the line: a report never stops a reel. Pure."""
+    def row(l):
+        try: d = json.loads(l[len(SAID):]); x = [d[k] for k in ('step', 'used', 'why')]
+        except (ValueError, TypeError, KeyError, RecursionError): x = []
+        return way_out(*x) if x and all(isinstance(v, str) for v in x) else way_out('log', 'a line of the log that nobody can read', l[:200])
+    rows = [row(l) for l in log.splitlines() if l.startswith(SAID)]
     return [r for n, r in enumerate(rows) if r not in rows[:n]]
 
 
@@ -310,8 +320,9 @@ def openings_went(done):
 
 def went_of(M):
     """match/ways-out.json: the ways out of the steps that a second run skips. Only `run_make` writes it."""
-    try: return json.load(open(f'{M}/ways-out.json'))
+    try: d = json.load(open(f'{M}/ways-out.json'))
     except (OSError, ValueError): return {}
+    return d if isinstance(d, dict) else {}
 
 
 def paths(req):
@@ -1098,8 +1109,10 @@ def finish_layout(job):
     now = time.time()
     for f in os.listdir(work):
         if f.endswith('.mp4'): os.utime(f'{work}/{f}', (now, now))
+    drawn = lambda: {f: os.stat(f'{work}/{f}').st_mtime_ns for f in os.listdir(work) if f.endswith('.mp4')}; before = drawn()
     times['join'], log = sh(['python', f'{H}/reel_points.py', f'{W}/proxy.mp4', f'{M}/points.json', f'{M}/match-1.json', work, f'/tmp/{k}.mp4'], env=env)
     went = told(log) + [way_out('colours', 'the house tone', l) for l in log.splitlines() if l.startswith(HOUSE)]      # of a part that the join drew again
+    if any(r['step'] == '4K source' for r in went): times['soft'] = [f'{os.path.basename(work)}/{f}' for f, at in sorted(drawn().items()) if at != before.get(f)]      # the parts that it drew: a run with "strict" takes them away
     if not film_start(M): went.append(way_out('clock', 'no time of the day in the corner', 'neither the request nor the film says when it began'))
     join = f'/tmp/{k}.mp4'          # the parts with their own sound: the sound of share.mp4
     if crowd: times['crowd'], _ = sh(['python', f'{H}/cheers.py', join, work, f'{M}/points.json', f'{ASSETS}/cheers', f'/tmp/{k}-c.mp4'], env=env)
@@ -1812,7 +1825,11 @@ def run_make(req):
     if said: clock['music_refused'] = said; print(said, flush=True)
     tracks = [way_out('music', 'the track of the cuts', said)] if said else track_ways_out(CH['music'])
     clock['finish_parts'] = list(finish_layout.map([(W, False, CH['music'], CH['crowd'], scale), (W, True, CH['music'], CH['crowd'], scale)]))
-    vol.reload(); clock['music'] = round(time.time() - a); R.step('music'); by_finish = stop_if_strict(req, [r for _, t, *_ in clock['finish_parts'] for r in t.get('ways_out') or []])
+    vol.reload(); clock['music'] = round(time.time() - a); R.step('music')
+    soft = [f for _, t, *_ in clock['finish_parts'] for f in t.get('soft') or []] if is_strict(req) else []      # and so does a soft part that the join drew: it would pass for a good one in the next run
+    for f in soft: os.path.exists(f'{M}/{f}') and os.remove(f'{M}/{f}')
+    if soft: vol.commit()
+    by_finish = stop_if_strict(req, [r for _, t, *_ in clock['finish_parts'] for r in t.get('ways_out') or []])
     judged = checks_of(clock['finish_parts']); clock['checks'] = judged.get('checks', {}); print('checks', judged, flush=True)
 
     # 6. finish: the files under a new token, then the match pages. "finish" goes BEFORE the reel's address: a progress

@@ -921,15 +921,18 @@ ok(all(x in eval(_last) for x in fastreel.C709) and eval(_last)[eval(_last).inde
 
 
 PART = []      # the answer of the last render_part of `finishing`
-def finishing(tall, tags, scale=1.5, request=None, sets=False, music='none', crowd=False, logs=None, look=False):
-    """render_part and finish_layout with stand-ins for the programs. tags: the comment of each part, None for a file that cannot be read. -> (the environment that render.py got, [(program, command, environment)] of the finish)"""
+def finishing(tall, tags, scale=1.5, request=None, sets=False, music='none', crowd=False, logs=None, look=False, joins=()):
+    """render_part and finish_layout with stand-ins for the programs. joins: the parts that the join draws. tags: the comment of each part, None for a file that cannot be read. -> (the environment that render.py got, [(program, command, environment)] of the finish)"""
     with tempfile.TemporaryDirectory() as W:
         M = f'{W}/match'; work = f"{M}/{'reel-tall' if tall else 'reel'}"; os.makedirs(work); json.dump(request or {}, open(f'{M}/request.json', 'w'))
         if sets: open(f'{M}/score-sets.json', 'w').write('{}')
         if look: open(f'{work}/look.json', 'w').write('{"grid": {"file": "a.mp3", "bpm": 120, "drop": 4}}')
         parts = [f'{work}/{i:02d}-point{i}.mp4' for i in range(len(tags))]; [open(p, 'w').close() for p in parts]; open(f'{work}/list.txt', 'w').write(''.join(f"file '{p}'\n" for p in parts))
         cmds = []; name = lambda c: os.path.basename(c[1]) if c[0] == 'python' else c[0]
-        def sh(cmd, env=None, check=True): cmds.append((next((os.path.basename(x) for x in cmd if x.endswith('.py')), cmd[0]), list(cmd), dict(env or {}))); return 0.0, (logs or {}).get(cmds[-1][0], '')
+        def sh(cmd, env=None, check=True):
+            cmds.append((next((os.path.basename(x) for x in cmd if x.endswith('.py')), cmd[0]), list(cmd), dict(env or {})))
+            for x in joins if cmds[-1][0] == 'reel_points.py' else (): open(f'{work}/{x}', 'w').write('soft'); os.utime(f'{work}/{x}', (9e8, 9e8))
+            return 0.0, (logs or {}).get(cmds[-1][0], '')
         wide = lambda cmd: '2880,' * any('stream=width' in x for x in cmd)
         run = lambda cmd, **k: types.SimpleNamespace(stdout=(wide(cmd) + tags[parts.index(cmd[-1])] + '\n') if cmd[-1] in parts and tags[parts.index(cmd[-1])] is not None else '', stderr='', returncode=int(cmd[-1] in parts and tags[parts.index(cmd[-1])] is None))
         share = types.SimpleNamespace(body=lambda w: (7, True), key_args=lambda n: ['-force_key_frames', f'expr:eq(n,{n})'], cut=lambda *a: ('copied', 1.0))
@@ -1221,15 +1224,49 @@ def line(*row):
 
 def part(*rows): finishing(True, [_done], logs={'render.py': 'source: x\n' + ''.join(line(*r) for r in rows) + 'wrote\n'}); return list(PART[2:])
 def in_part(rows): return {'render_part': lambda j: (os.path.basename(j[1]), 1.0, *(rows if j[2] and 'point0' in j[1] else []))}
-def ending(tall=False, **k): return finishing(tall, [_done], request=k.pop('request', {'film_start': '2026-12-03T09:32:56+07:00'}), **k)[2].get('ways_out', [])
+def ended(tall=False, **k): return finishing(tall, [_done] * 2, request=k.pop('request', {'film_start': '2026-12-03T09:32:56+07:00'}), **k)[2]
+def ending(tall=False, **k): return ended(tall, **k).get('ways_out', [])
 def at_end(rows): return {'finish_layout': lambda j: (j[1], {'ways_out': rows}, 9.0)}
 
 
 ok(ways_out.MARK == fastreel.SAID and fastreel.told('a\n' + line('ball', 'x', 'y\nz') * 2 + 'colours: x') == [W_O('ball', 'x', 'y z')], 'the job reads the lines that the programs write, each one once')
 ok([x['why'] for x in fastreel.told(line('ball', 'x', "No such file: '/Users/some one/work/ball/c0.npz'") + line('ball', 'x', 'no /home/someone/work/c1.json, 3/4 of http://a/b/c'))] == ["No such file: 'c0.npz'", 'no c1.json, 3/4 of http://a/b/c'], 'a path in the list has only its last name: a folder can carry the name of a person')
+for text_, want_ in (('cannot open /Users/some one/work/c0.npz', 'cannot open c0.npz'), ('no "/Users/a\'b/work/c0.npz"', 'no "c0.npz"'), ("/Users/a'b c/work/c0.npz: x", 'c0.npz: x'), ("can't read '/x y/q.json' or \"/o'x/w.json\"", "can't read 'q.json' or \"w.json\""),
+                     ('/a/b.json and 3/4 of /d e/f.mov', 'b.json and 3/4 of f.mov'), ('/a/b c.mov to /d/e/f.mov', 'b c.mov to f.mov')):
+    ok(fastreel.told(line('ball', 'x', text_))[0]['why'] == want_, f'a folder with a space or an apostrophe in its name: {text_} {fastreel.told(line("ball", "x", text_))}')
+# a line that nobody can read is a way out of its own, and never stops a reel
+GOOD_ = line('ball', 'x', 'y'); TORN_ = {'cut off': GOOD_[:-8], 'the errors of a program on the same line': GOOD_.rstrip() + 'Traceback (most recent call last)', 'no JSON': 'WAY OUT of memory', 'a list': 'WAY OUT ["a", "b", "c"]', 'null': 'WAY OUT null', 'nothing': 'WAY OUT ',
+                                         'a key is missing': 'WAY OUT {"step": "portraits"}', 'a word that is no text': 'WAY OUT {"step": "portraits", "used": 3, "why": "y"}', 'very deep': 'WAY OUT ' + '[' * 200000}
+for what_, l_ in TORN_.items():
+    r_ = fastreel.told(f'a\n{l_}\n{GOOD_}'); ok(r_ == [W_O('log', 'a line of the log that nobody can read', l_[:200]), W_O('ball', 'x', 'y')], f'{what_}: {str(r_)[:300]}')
+    ok([x[0] for x in ways(logs={'fast_points.py': l_ + '\n'}, strict=True)] == ['log'], f'and the reel is made, also with strict: {what_}')
+ok(fastreel.told('WAY OUT {"step": "ball", "used": "x", "why": "y", "clip": 3}') == [W_O('ball', 'x', 'y')], 'a word more than the job knows'); ok(len(fastreel.told('WAY OUT ' + 'x' * 5000)[0]['why']) == 200, 'the first 200 characters')
+r_ = fastreel.sh([sys.executable, '-c', f'import sys; sys.stdout.write({GOOD_.rstrip()!r}); sys.stdout.flush(); sys.stderr.write("Traceback")'])[1]; ok(r_ == GOOD_ + 'Traceback' and fastreel.told(r_) == [W_O('ball', 'x', 'y')], f'the errors of a program begin on a line of their own: {r_!r}')
+ok([fastreel.both(*x) for x in (('', 'e'), ('o', ''), ('o\n', 'e'), ('', ''))] == ['e', 'o', 'o\ne', ''], 'and nothing else changes')
+for doc_ in ([], None, 'x', 3): ok(ways(files={'ways-out.json': doc_}) == [], f'a list of an earlier run that is no list of ways out: {doc_!r}')
 SOFT_ = ('4K source', 'the working copy of 1080 lines, enlarged 2 times', '3.00-9.00: no 4K piece holds this window'); ok(part(SOFT_) == [W_O(*SOFT_)] and part() == [], f'{PART}')
 ok(ways(in_part(part(SOFT_))) == [('4K source', f'reel-tall/01-point0.json: {SOFT_[2]}')], 'a part from the 1080p copy'); COMMITS.clear(); said = stops(lambda: ways(in_part(part(SOFT_)), strict=True))
 ok(said.startswith('strict: the step "4K source" failed: reel-tall/01-point0.json') and 'finish_layout' not in COMMITS[-1][0], f'strict stops at it, before the finish: {said}')
+def soft_run(over, strict=True):
+    """A run whose steps leave their parts on the disk, and which stops with "strict" -> (the parts that are there at the last commit, are they there when the job stops?)"""
+    got = []; there = lambda M: sorted(f'{d}/{f}' for d in ('reel', 'reel-tall') for f in os.listdir(f'{M}/{d}')); at = ['']
+    def court(r, M, *a):
+        at[0] = M
+        for d in ('reel', 'reel-tall'): os.makedirs(f'{M}/{d}'); [open(f'{M}/{d}/{x}.mp4', 'w').close() for x in ('00-versus', '01-point0')]
+        return {'source': 'request'}
+    class Seen(list):
+        def append(self, x): got.append(there(at[0]) if at[0] else [])
+    global COMMITS; keep = COMMITS; COMMITS = Seen(); real = fastreel.stop_if_strict; end = []
+    fastreel.stop_if_strict = lambda req, rows: (end.append(there(at[0])) if any(r['step'] == '4K source' for r in rows) else None, real(req, rows))[1]
+    try: said = stops(lambda: ways({'court_of': court, **over}, **({'strict': True} if strict else {})))
+    finally: fastreel.stop_if_strict = real; COMMITS = keep
+    return said, got[-1], end
+ALL_ = ['reel-tall/00-versus.mp4', 'reel-tall/01-point0.mp4', 'reel/00-versus.mp4', 'reel/01-point0.mp4']; LEFT_ = [x for x in ALL_ if x != 'reel-tall/01-point0.mp4']
+said, last_, end_ = soft_run(in_part(part(SOFT_))); ok('"4K source" failed' in said and last_ == LEFT_ and end_ == [LEFT_], f'strict: the soft part goes away before the job stops, and the volume knows it, so the next run draws it again: {last_} {end_}')
+r_ = [ended(tall=t, logs={'reel_points.py': line(*SOFT_)}, joins=('01-point1.mp4', '02-new.mp4')).get('soft') for t in (False, True)]; ok(r_ == [[f'{d}/01-point1.mp4', f'{d}/02-new.mp4'] for d in ('reel', 'reel-tall')] and 'soft' not in ended(joins=('01-point1.mp4',)), f'the join says which parts it drew when one is soft: {r_}')
+ROWS_4K = part(SOFT_); JOIN_ = {'finish_layout': lambda j: (j[1], {'ways_out': ROWS_4K, 'soft': ['reel-tall/01-point0.mp4', 'reel-tall/09-gone.mp4']} if j[1] else {}, 9.0)}
+said, last_, end_ = soft_run(JOIN_); ok('"4K source" failed' in said and last_ == LEFT_ and end_ == [LEFT_], f'strict: also a soft part that the join drew: {last_} {end_}')
+said, last_, _ = soft_run(JOIN_, strict=False); ok(said == '' and last_ == ALL_, f'without strict every part stays: {said} {last_}')
 for row_ in (('tall window', 'the older window, which goes after the ball alone', 'TimeoutError: the plan took too long'), ('ball', 'a tall window without the ball', 'c0.npz: BadZipFile: x')):
     ok(ways(in_part(part(row_))) == ways(in_part(part(row_)), strict=True) == [(row_[0], f'reel-tall/01-point0.json: {row_[2]}')], f'in the list for its clip, and no stop: {row_}')
 ok(ending() == [] and ending(look=True, music='one') == [], 'nothing failed in the finish')

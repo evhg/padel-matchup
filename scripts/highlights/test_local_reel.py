@@ -392,6 +392,7 @@ def test_commands_of_the_job():
     d = tempfile.mkdtemp(); R = L.Run(f'{d}/a', __file__, 2, 4); R.budget.take(2, 1.0); w = L.Later(R.command, ['/bin/sh', '-c', 'echo out; echo err >&2']); time.sleep(0.3)
     ok(w.out is None and L.Later(R.command, ['/bin/cp', '/dev/null', f'{d}/x']).get()[1] == '', 'it waits for its cores, and a copy does not'); R.budget.give(2, 1.0); s, said = w.get(); ok(said == 'out\nerr\n' and R.budget.used == 0 and s < 5, said)
     ok(R.command(['/bin/sh', '-c', 'echo bad; exit 3'], check=False)[1] == 'bad\n' and not R.failed, 'a failure that the job looks at itself')
+    ok(R.command(['/bin/sh', '-c', 'printf "WAY OUT {}"; echo err >&2'])[1] == 'WAY OUT {}\nerr\n', 'the errors begin on a line of their own, as in `both` of the job')
     try: R.command(['/bin/sh', '-c', 'echo bad; exit 3']); ok(False, 'no error')
     except L.StepFailed as e: ok('step sh' in str(e) and 'bad' in str(e) and R.failed, str(e))
     shutil.rmtree(d)

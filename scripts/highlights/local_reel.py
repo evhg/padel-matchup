@@ -496,7 +496,7 @@ class Run:
             with tempfile.TemporaryFile('w+') as out, tempfile.TemporaryFile('w+') as err:
                 a = time.time(); key = ('command', name, a); p = self.start(key, cmd, env=env, stdout=out, stderr=err)
                 try:
-                    code, ru = self.wait(p, 'job', 'job', told=name); b = time.time(); out.seek(0); err.seek(0); said = out.read() + err.read()
+                    code, ru = self.wait(p, 'job', 'job', told=name); b = time.time(); out.seek(0); err.seek(0); said = out.read(); more = err.read(); said += ('\n' if said and more and not said.endswith('\n') else '') + more      # as `both` of the job
                     if b - a >= LAST or code: note(self.times, {'step': 'job', 'clip': None, 'id': name, 'run': self.id, **span(a, b, ru), 'lock_wait_s': 0, 'core_wait_s': round(waited, 1), 'cores': 0 if free else c, 'reads': reads, 'ok': code == 0})
                 finally: self.busy.discard(key)
             if self.failed: raise self.failed
