@@ -931,7 +931,7 @@ _done = fastreel.DRAWN; _want = dict(FINAL='W/match/points.json', FINAL_SCORE='-
 for _tall in (False, True):
     drawn, cmds, times = finishing(_tall, [_done, _done]); size = 'scale=1080:1920' if _tall else 'scale=1920:1080'
     ok({k: drawn.get(k) for k in _want} == _want and drawn['SCALE'] == '1.5' and ('TALL' in drawn) == _tall, f'the drawing step makes the part as it goes out: {drawn}')
-    ok(drawn['SRMIX'] == '0', 'no part asks for the upscale model, which no machine of the job has')
+    ok(drawn['SRMIX'] == cmds[0][2].get('SRMIX') == '0', 'no part asks for the upscale model, which no machine of the job has, also not a part that the join draws again')
     ok([c for c in cmds if 'libx264' in c[1]] == [] and all(c[1][c[1].index('-c:v') + 1] == 'copy' for c in cmds if c[0] == 'ffmpeg'), 'the finish encodes no picture')
     ok([c[0] for c in cmds][:3] == ['reel_points.py', 'ffmpeg', 'scorebox.py'] and {k: cmds[0][2].get(k) for k in _want} == _want, 'a part that the join has to draw again comes out as the others')
     ok([c for c in cmds if c[0] == 'scorebox.py'][0][2].get('MARK') == '1' and '1080p' in times and 'corner' in times, 'the steps keep their names in the report')

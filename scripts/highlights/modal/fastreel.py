@@ -1008,7 +1008,7 @@ def finish_layout(job):
     W, tall, music, crowd, scale = job
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; k = 'tall' if tall else 'wide'
     work = f"{M}/{'reel-tall' if tall else 'reel'}"; times = {}
-    env.update(SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', CHEER_AT='slowmo', COUNTER='0')
+    env.update(SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', CHEER_AT='slowmo', COUNTER='0', SRMIX='0')      # SRMIX: as in render_part
     if tall: env.update(TALL='1', TALL_FOLLOW='1')
     if not keeps_old(work): env.update(final_env(W, scale))       # a part that has to be drawn here comes out as the others
     # Every part was drawn by this job from the plan beside it; the code in the image can carry a newer time than the
