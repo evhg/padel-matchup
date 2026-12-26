@@ -48,9 +48,9 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   music, because the player can change the track while the reel is made:
   {"teams": [nameA | null, nameB | null], "crowd": bool, "numbers": bool, "music": "bounce" | "dnb" | "bigscreen" |
    "sunrise" | "none", "at": seconds}. teams: the titles of the upload's own match (the first one), null for the
-  first names of the pair. crowd false: no cheers. numbers false: no card of numbers (the fast reel has none yet).
+  first names of the pair. crowd: the cheers; they stay off for now, also with true (CHEERS_TIMING_PROVEN). numbers false: no card of numbers (the fast reel has none yet).
   music: assets/kicksmash-music-<name>.mp3 or .m4a (.mp3 takes precedence; a paid kicksmash-music-bounce.mp3 overrides
-  warm-bounce.m4a), "none": the match sound only. No file: all on, and "bounce".
+  warm-bounce.m4a), "none": the match sound only. No file: the numbers on, and "bounce".
 
   A player's watch: uploads/<token>/hr.json, {"player": "Ana", "zone": "Asia/Bangkok", "rows": [{"t": "10:24", "bpm": 171}]},
   one value a minute (read from a screenshot of the watch's graph). With the clip times of meta.json ("times": the place
@@ -141,7 +141,11 @@ GALLERY = '/vol/gallery/faces.json'          # face templates of players (galler
 # The player's track (choices.json): assets/kicksmash-music-<name>.mp3 (from epidemic.py, preferred) or .m4a.
 # "bounce" defaults to warm-bounce.m4a (36 s, 7.2 s, 100 bpm) unless a paid kicksmash-music-bounce.mp3 is fetched.
 TRACKS = {'bounce': ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})}
-CHOICES = {'teams': [None, None], 'crowd': True, 'numbers': True, 'music': 'bounce'}
+# The cheers stay off, whatever the request or the player's choices say, until their timing is proven (the owner, 26 December 2026: "only on if you are certain the timing is
+# appropriate"). Set this to True when the job can prove, for each rally of a reel, that the cheer falls on the end of that rally: the moment when the point is over is measured in the
+# film, and a check of the finished reel compares the cheer with it. Today cheers.py starts from "dead_t" or the last hit of the plan, and nobody checks that.
+CHEERS_TIMING_PROVEN = False
+CHOICES = {'teams': [None, None], 'crowd': CHEERS_TIMING_PROVEN, 'numbers': True, 'music': 'bounce'}
 # The seconds that the whole job may take (`make` waits for all other steps). 44 minutes when Modal is as fast as the Mac, about 105 when it is 2.5 times slower
 # (a guess of 26 December 2026). A limit costs nothing: Modal bills the time that is used. `resume` waits for `make`, so it has more.
 MAKE_LIMIT = 10800
@@ -487,7 +491,7 @@ def who_cache_valid(match_dir, req, answer_path='', gallery=''):
 
 def choices_of(P, req):
     """The player's reel choices (uploads/<token>/choices.json, cleaned by serve.py): the team names, the crowd, the card of
-    numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else all on and "bounce". The player
+    numbers, the track. No file: request defaults (`crowd`, `numbers`, `music`), else the ones of CHOICES. The player
     can change the file while the reel is made, so it is read at the start and again before the music."""
     c = dict(CHOICES, music=req.get('music') or 'bounce')
     for k in ('crowd', 'numbers'):
@@ -500,6 +504,12 @@ def choices_of(P, req):
             if isinstance(got.get(k), bool): c[k] = got[k]
         if isinstance(got.get('music'), str) and got['music'].replace('-', '').isalnum(): c['music'] = got['music']
     return c
+
+
+def cheers_ways_out(CH):
+    """No cheers before their timing is proven (CHEERS_TIMING_PROVEN): turns the crowd of these choices off, in place. -> the way out, when somebody asked for them"""
+    if CHEERS_TIMING_PROVEN or not CH['crowd']: return []
+    CH['crowd'] = False; return [way_out('cheers', 'no cheers', 'the timing of the cheers is not proven yet')]
 
 
 def beat_of(path):
@@ -1655,7 +1665,7 @@ def run_make(req):
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
     clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
-    CH = choices_of(P, req); clock['choices_start'] = CH; chosen = choices_ways_out(P, req)
+    CH = choices_of(P, req); clock['choices_start'] = CH; chosen = choices_ways_out(P, req) + cheers_ways_out(CH)
     for i, t in enumerate(CH['teams']):       # the team names the player chose are for the upload's own match, the first
         if t: req['matches'][0]['title_a' if i == 0 else 'title_b'] = t
     ops = None; no_beat = None; went = went_of(M); drawn_now = []
@@ -1820,7 +1830,7 @@ def run_make(req):
         stop_if_strict(req, by_part)
 
     # 5. music: both layouts on two machines
-    a = time.time(); vol.reload(); CH = choices_of(P, req); clock['choices_music'] = CH; chosen += choices_ways_out(P, req)      # the player may have changed the track meanwhile
+    a = time.time(); vol.reload(); CH = choices_of(P, req); clock['choices_music'] = CH; chosen += choices_ways_out(P, req) + cheers_ways_out(CH)      # the player may have changed the track meanwhile
     CH['music'], said = look_music_of(M, CH['music'])
     if said: clock['music_refused'] = said; print(said, flush=True)
     tracks = [way_out('music', 'the track of the cuts', said)] if said else track_ways_out(CH['music'])

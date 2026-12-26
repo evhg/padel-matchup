@@ -736,12 +736,12 @@ def find_ffmpeg():
     raise SystemExit('no ffmpeg with zscale: set FFBIN to its folder (macOS: brew install ffmpeg-full)')
 
 
-def request_of(z, root):
-    """The start request of the job for this film."""
+def request_of(z, root, cheers=False):
+    """The start request of the job for this film. cheers: CHEERS_TIMING_PROVEN of the job. While it is False the job itself leaves the cheers out and says so, here as on Modal: the wish goes on as it is."""
     req = json.load(open(z.request)) if z.request else {'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B',
         'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}
     music = any(f.startswith('kicksmash-music-') for f in os.listdir(z.assets)); crowd = os.path.isdir(f'{z.assets}/cheers') and any(f.endswith('.mp3') for f in os.listdir(f'{z.assets}/cheers'))
-    req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(req.get('crowd', True) and crowd))
+    req.update(out='job', video='film' + os.path.splitext(z.film)[1], whole=True, dry=True, crowd=bool(req.get('crowd', cheers) and (crowd or not cheers)))
     if not music: req['music'] = 'none'
     req.pop('ask_names', None)      # nobody can answer here: a name that is not sure stays out, and `not_here` says it
     for k, v in (('plan', z.plan), ('reel', 'fast' if z.fast else None)):
@@ -776,11 +776,11 @@ def model_env(z):
     return dict(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', **({'CLIP': f'{z.assets}/{CLIP}'} if os.path.isdir(f'{z.assets}/{CLIP}') else {}))
 
 
-def not_here(z, req, models=None):
-    """What the job on Modal has and this computer has not, for this reel: a line for each. The run says it, so that a poorer reel is never a surprise. models: is this module installed?"""
+def not_here(z, req, models=None, cheers=False):
+    """What the job on Modal has and this computer has not, for this reel: a line for each. The run says it, so that a poorer reel is never a surprise. models: is this module installed? cheers: as in `request_of`"""
     import importlib.util
     has = models or (lambda name: importlib.util.find_spec(name) is not None); asked = json.load(open(z.request)) if z.request else {}
-    return [why for no, why in ((not req['crowd'] and asked.get('crowd', True), f'the sounds of a crowd ({z.assets}/cheers/*.mp3)'), (req.get('music') == 'none' and asked.get('music') != 'none', f'the music ({z.assets}/kicksmash-music-<name>.mp3)'),
+    return [why for no, why in ((not req['crowd'] and asked.get('crowd', cheers), f'the sounds of a crowd ({z.assets}/cheers/*.mp3)'), (req.get('music') == 'none' and asked.get('music') != 'none', f'the music ({z.assets}/kicksmash-music-<name>.mp3)'),
                                 (not z.fast and not (has('transformers') and os.path.isdir(f'{z.assets}/{CLIP}')), f'the man/woman model of who.py (the Python package transformers and the weights in {z.assets}/{CLIP}): fewer players at the far end have a name'),
                                 (not z.fast and not os.path.exists(f'{z.assets}/gallery/faces.json'), f'the known faces of players ({z.assets}/gallery/faces.json): fewer names are sure'),
                                 (bool(asked.get('ask_names')) and not z.fast, 'the question to the players who is who (ask_names): a name that is not sure stays out'),
@@ -824,9 +824,9 @@ def main(argv):
     def stop(*_): raise run.fail('run', 'stopped by a signal')
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     try:
-        m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
+        m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root, m.CHEERS_TIMING_PROVEN); ahead = Ahead(run, m, req); hook(run, m, ahead)
         run.env['REEL_BEGAN'] = began = film_began(m, req, root); m.film_start = lambda M: began
-        gone = not_here(z, req); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone) if gone else 'This computer has everything that the job on Modal has for this reel.', flush=True)
+        gone = not_here(z, req, cheers=m.CHEERS_TIMING_PROVEN); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone) if gone else 'This computer has everything that the job on Modal has for this reel.', flush=True)
         note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan, 'not_here': gone})
         res = m.run_make(req)
         for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')

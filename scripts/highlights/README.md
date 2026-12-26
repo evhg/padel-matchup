@@ -575,7 +575,7 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
 detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
 
-The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
+The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`; not in the list while the cheers are off, see "Ways out"), the known faces of players
 (`gallery/faces.json`), the man/woman model (the Python package `transformers` and the weights in `ASSETS/clip-vit-base-patch32/`; without it and without the faces fewer names are sure), the question to the
 players who is who (`ask_names` in the request), and the paid reader of the serve when the request asks for it (`"read_serves": true`; below). The runner never pays, and it never downloads in a run.
 
@@ -606,6 +606,7 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | `beat of the music`, `music` | plain cuts, or a track that is not on the beat; the default track, the track of the cuts, or no music | no |
 | `announcer` | an opening or a round title without its voice | no |
 | `choices` | the choices of the request, because the player's `choices.json` is not there or cannot be read | no |
+| `cheers` | no cheers, also when somebody asked for them: their timing is not proven yet (`CHEERS_TIMING_PROVEN` in `fastreel.py`) | no |
 | `clock` | no time of the day in the corner | no |
 | `poster`, `public version` | the picture at 4.6 s of the opening; no `share.mp4` | no |
 | `log` | what the step made: a line about a way out was there, and nobody could read it (`why` has its begin) | no |

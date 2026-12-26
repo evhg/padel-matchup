@@ -1285,6 +1285,15 @@ def _store(name): return {'one': 'a.mp3', 'bounce': fastreel.TRACKS['bounce'][0]
 ok([ways({'track_of': _store}, music=m) for m in ('one', 'bounce', 'none', 'warm-bounce')] == [[]] * 4 and ways({'track_of': _store}, music='zzz') == [('music', 'the store has no track "zzz"')], 'a track that the store does not have')
 ok(ways({'look_music_of': lambda M, m: ('one', 'the track was changed')}) == [('music', 'the track was changed')], 'a change of the track that comes too late')
 ok(ways(upload='tok') == [('choices', 'no choices.json beside the upload')] and ways(upload='tok', choices='{"music": "bounce"}') == [], 'no choices of the player'); ok(ways(choices='{"mus') == [('choices', 'choices.json cannot be read: JSONDecodeError')] and ways(choices='[]')[0][0] == 'choices', 'choices that nobody can read')
+# the cheers: off until the job can prove their timing, whatever somebody asks for
+def cheers(**k): r = full_run(over=BEAT_, **k); return [x[1][3] for x in run_of(r[0], 'finish_layout')], [x for x in r[2]['fallbacks']]
+NO_CHEERS_ = [W_O('cheers', 'no cheers', 'the timing of the cheers is not proven yet')]
+ok(fastreel.CHEERS_TIMING_PROVEN is False and fastreel.CHOICES['crowd'] is False, 'nobody has proven the timing of the cheers')
+for how_ in ({'crowd': True}, {'choices': '{"crowd": true}'}, {'crowd': False, 'choices': '{"crowd": true}'}, {'crowd': True, 'strict': True}): ok(cheers(**how_) == ([False, False], NO_CHEERS_), f'asked for, and off, and the list says so once: {how_} {cheers(**how_)}')
+for how_ in ({}, {'crowd': False}, {'choices': '{"music": "bounce"}'}, {'crowd': True, 'choices': '{"crowd": false}'}): ok(cheers(**how_) == ([False, False], []), f'nobody asked for cheers: no way out: {how_} {cheers(**how_)}')
+fastreel.CHEERS_TIMING_PROVEN = True
+try: ok(cheers(crowd=True) == ([True, True], []) and cheers(crowd=False) == ([False, False], []), 'one constant turns them on again')
+finally: fastreel.CHEERS_TIMING_PROVEN = False
 # the clips
 _r = film_run({'plan': 'points'}, EXACT_REP, dict(FOUND, reel=FOUND['reel'] + [rally(400, 415, 0.9, b=nan)]))['out']['ways_out']; ok([x['step'] for x in _r] == ['rallies'] and 'not a number' in _r[0]['why'] and ways(logs={'clips': _r}) == ways(logs={'clips': _r}, strict=True) == [('rallies', _r[0]['why'])], f'a clip of the finder that cannot be right: {_r}')
 _r = fastreel.clips_ways_out({}, {3: {'holes': [[1, 2]]}}); ok(ways(logs={'clips': _r}) == [('film', 'clip 3: {"holes": [[1, 2]]}')], f'a film with a hole: {_r}')
