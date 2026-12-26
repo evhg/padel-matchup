@@ -221,10 +221,10 @@ FLASHED = ('a', 'a1', 'vs', 'both', 'go')
 
 
 def strange_names(D, match):
-    """The players of an opening that the match data does not have with this name on this side, or whose name is not sure. A plate has the part of a name that the fonts can draw. Pure but for the fonts."""
+    """The players of an opening that the match data does not have with this name on this side, or whose name is not sure. A plate has the part of a name that the fonts can draw; an opening without names has no plate. Pure but for the fonts."""
     import fight_open
     names, team = match.get('names') or {}, match.get('team') or {}; full = lambda p: ' '.join(str(names.get(str(p['id'])) or '').split()); sure = match.get('roster') is None or all(names.get(k) for k in names)
-    return [p['name'] for p in D.get('players') or [] if not sure or p['name'] not in (full(p), fight_open.can_draw(full(p))) or team.get(str(p['id'])) != p['side']]
+    return [p['name'] for p in D.get('players') or [] if p['name'] is not None and (not sure or p['name'] not in (full(p), fight_open.can_draw(full(p))) or team.get(str(p['id'])) != p['side'])]
 
 
 def measure(reel, work, mixf, matchf=None):

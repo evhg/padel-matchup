@@ -728,7 +728,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), over=None, logs=N
             return types.SimpleNamespace(remote=one, spawn=later, map=lambda jobs: [one(j) for j in jobs])
         def find(W_, req_, ans):
             J(req_, 'request.json'); J({'state': 'names', 'goes_on': True}, 'who.json'); J({'clips': [{'a': a, 'b': b, 'match': near, 'near': [0, 1], 'far_named': False, 'no_name': [0, 1, 2, 3]} for a, b in clips]}, 'clips.json')
-            [J({}, f'{k}-m{m}.json') for k in ('ident',) for m in (1, 2)]; [J({}, f'match-{m}.json') for m in (1, 2)]; J({}, 'names/names.json'); return {'who': {'state': 'names', 'ask': [0, 1], **(who or {})}, 'times': {'who': 1}, 'log': 'who'}
+            [J({}, f'{k}-m{m}.json') for k in ('ident',) for m in (1, 2)]; [J({}, f'match-{m}.json') for m in (1, 2)]; [J({'kind': 'players', 'named': True, 'poster': 4.6}, f'versus-m1-{k}.json') for k in ('wide', 'tall') if f'versus-m1-{k}.json' not in (files or {})]; J({}, 'names/names.json'); return {'who': {'state': 'names', 'ask': [0, 1], **(who or {})}, 'times': {'who': 1}, 'log': 'who'}
         def cut(P, W_, M_, R, req=None, exact=None): say('clips'); open(f'{W}/clean4k.mp4', 'w').close(); J({'stretches': clips, 'scale': 2}, 'stretches.json'); json.dump({'clips': clips}, open(f'{W}/film.json', 'w')); return {'plan': 'x', 'ways_out': logs.get('clips', [])}
         info = {'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0, 'trc': ''}; clipmod = types.SimpleNamespace(clip_scale=lambda i: 2, probe=lambda p: (say('probe', p), info)[1])
         new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
@@ -757,7 +757,7 @@ plan_steps = ['fast_points.py']; parts_steps = ['reel_points.py', 'reel_points.p
 N_, answer, reel, files = full_run()
 ok(names_of(N_) == ['court_exact starts', 'clips', 'court', 'court_exact is waited for', 'players', 'cp', 'openings starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'openings is waited for', 'opening_hits', *parts_steps],
    f'the normal job: its steps and their order: {names_of(N_)}')
-ok('names' not in reel and 'names' not in answer, f'the normal job says nothing new: {reel}')
+ok('names' not in reel and 'names' not in answer, f'the normal job says nothing new of the names: {reel}'); ok(reel['portraits'] == answer['portraits'] == {'shown': True, 'why': 'the names are sure'}, f'and that the players are in the opening: {reel}')
 run_of = lambda run, name: [x for x in run if x[0] == name or x[0] == 'run' and name in str(x[1])]
 ok(run_of(N_, 'fast_points.py')[0][1:] == [['python', '/root/hl/fast_points.py', '<T>/work/proxy.mp4', '<T>/work/match/request.json', '<T>/work/match/points.json'], {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/assets/endcard/feedback.png', 'FILM': '<T>/work/film.json'}], 'the command of the plan')
 E_ = {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/assets/endcard/feedback.png', 'SCALE': '2', 'HIRES': '<T>/work', 'VERSUS': '<T>/work/match/versus-m1', 'COUNTER': '0'}; C_ = ['python', '/root/hl/reel_points.py', '<T>/work/proxy.mp4', '<T>/work/match/points.json', '<T>/work/match/match-1.json']
@@ -1045,22 +1045,25 @@ def _words():
 
 WENT = []      # the ways out of the last `_open`
 _REAL, _STAND = ('Nora', 'Emil', 'Tom', 'Ada'), ('Player 1', 'Player 2', 'Player 3', 'Player 4')
-def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None, cut=4, req=None, log='wrote'):
+PROOF = {str(k): [1.0 + k % 2, 5.0, 12.0 if k < 2 else 22.0, 23.0 if k > 1 else 13.0] for k in range(4)}; CLIPS = [{'a': 0, 'b': 10, 'match': 1, 'near': [1]}, {'a': 10, 'b': 20, 'match': 1, 'near': [1, 0]}, {'a': 20, 'b': 30, 'match': 1, 'near': [2, 3]}]      # what portrait.py proves without names
+def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None, cut=4, req=None, log='wrote', proof=None, clips=CLIPS, m=1):
     def sh(cmd, env, T):
-        way = 'faces' if 'versus.py' in cmd[1] else 'players' if 'fight_card.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
+        way = 'faces' if 'versus.py' in cmd[1] else ('players without names' if env.get('NAMES') == '0' else 'players') if 'fight_card.py' in cmd[1] else 'card without names' if env.get('NAMES') == '0' else 'card'
         if way in broken: raise RuntimeError(f'{way}: no font here can draw it')
         open(f'{T}/tmp/v.mp4', 'w').write(way); _J({'track_beat': float(env.get('BEAT') or 0)}, f'{T}/tmp/v.json') if env.get('BEAT') else None; return 1.0, log
     def f(M, W, said):
         _J({'names': {str(i): names[i] for i in range(4)} if full else {}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, **({'title_a': title, 'title_b': title} if title else {})}, f'{M}/match-1.json'); _J({str(i): [{'f': 'x', 'hi': 'x', **({'cut': {'file': 'c.png'}} if i < cut else {})}] for i in range(4)} if full else {}, f'{M}/portraits.json'); open(f'{M}/kf_times.txt', 'w').write('0\n'); _J({**(req or {}), **({} if on else {'look': False})}, f'{M}/request.json')
         if grid: _J({'beat': 0.5, 'file': 'a.mp3'}, f'{M}/look-music.json')
-        v = f"{M}/versus-m1-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
+        if proof: _J(proof, f'{M}/portraits-sure.json'); _J({'clips': clips}, f'{M}/clips.json')
+        if m != 1: shutil.copy(f'{M}/match-1.json', f'{M}/match-{m}.json')
+        v = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}"; open(v + '.mp4', 'w').write('old'); _J({'old': 1}, v + '.json')
         if 'copy' in broken:          # the disk is full: a copy leaves the half of a file
             was = fastreel.sh
             def half(cmd, **k):
                 if cmd[0] == 'cp': open(cmd[2], 'w').write('half'); raise RuntimeError('no space left')
                 return was(cmd, **k)
             fastreel.sh = half
-        r = fastreel.opening((W, 1, tall, 1.5, 'glass')); WENT[:] = r[-2]; return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
+        r = fastreel.opening((W, m, tall, 1.5, 'glass')); WENT[:] = r[-2]; return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
     return look_job(f, sh, fight_open=words or _words())
 
 
@@ -1072,7 +1075,7 @@ ok([(x['step'], x['used']) for x in WENT] == [('opening', 'card')] and WENT[0]['
 _open(('players', 'card', 'card without names'), True, tall=True); ok([x['used'] for x in WENT] == ['card', 'card without names', 'no opening, in both layouts'] and all('match 1, tall' in x['why'] for x in WENT), f'each one that fails is there: {WENT}')
 _open(full=True); ok(WENT == [], 'nothing failed: no way out')
 for _names, _n in ((('Nora', '', 'Tom', 'Ada'), 3), (_STAND, 0), (('Nora', 'Emil', '', ''), 2)):
-    _open(full=True, names=_names); ok([(x['step'], x['used'], x['why']) for x in WENT] == [('players', 'the plain card, without the players', f'match 1: {_n} of 4 names are sure: the request has no real name for each of the four, or not two pairs')], f'fewer than four sure names: the plain card is in the list: {WENT}')
+    _open(full=True, names=_names); ok([(x['step'], x['used'], x['why']) for x in WENT] == [('players', 'the plain card, without the players', f'match 1: {_n} of 4 names are sure: the request has no real name for each of the four, or not two pairs. No portraits: nobody proved the portraits in the clips: FileNotFoundError')], f'fewer than four sure names: the plain card is in the list: {WENT}')
 PLAYERS_ = list(WENT); _open(full=False); ok([x['step'] for x in WENT] == ['players'] and '0 of 4' in WENT[0]['why'], f'{WENT}')
 ok(fastreel.names_why({'ask': [1, 3], 'tracks': [{'track': 0, 'confidence': 0.99}, {'track': 1, 'confidence': 0.614}, {'track': 3}]}) == 'who.py is not sure of person 1 (0.61), person 3', 'why, and no name of a player in it')
 for how_, stops_ in (({}, False), ({'strict': True}, False), ({'need_names': True}, False), ({'strict': True, 'need_names': 'yes'}, False), ({'strict': True, 'need_names': True}, True)):
@@ -1080,6 +1083,36 @@ for how_, stops_ in (({}, False), ({'strict': True}, False), ({'need_names': Tru
     ok((stops(go_).startswith('strict: the step "players" failed: match 1: 2 of 4') if stops_ else go_() == [('players', PLAYERS_[0]['why'])]), f'the plain card is in the list, and strict stops only with "need_names": {how_}')
 _seen = []; ok(stops(lambda: ways({'openings': lambda *a: _seen.append(1)}, strict=True, need_names=True)).startswith('strict: the step "players" failed: who.py is not sure of person 0, person 1') and not _seen, 'and it stops when who.py is done, before an opening is drawn')
 _open(full=True, cut=0); ok([(x['step'], x['used']) for x in WENT] == [('opening', 'the card with the names')], f'four names and no portrait at all: a way out: {WENT}'); _open(full=True, words=types.ModuleType('fight_open')); ok('cannot be judged' in WENT[0]['why'], f'{WENT}')
+# the owner, 26 December 2026: not all four names are sure, and four portraits and both pairs are: the portraits in their pairs, without a name
+for _names in (('Nora', '', 'Tom', 'Ada'), _STAND, ('', '', '', '')):
+    for _tall in (False, True):
+        r = _open(full=True, names=_names, proof=PROOF, tall=_tall); ok(r[:3] == ('players without names', 'players without names', {'track_beat': 0.5}) and [c[0] for c in r[3]] == ['fight_card.py'], f'four sure portraits: the opening with them: {_names} {r}')
+        _e = r[3][0][2]; ok(_e['NAMES'] == '0' and _e['PAIRS'] == '0 1|2 3' and _e['BEAT'] == '0.5' and (_e.get('TALL') == '1') == _tall and _e['VOICES'] and r[3][0][1][3].endswith('portraits.json'), f'without names, in the pairs of the play: {_e}')
+        ok([(x['step'], x['used']) for x in WENT] == [('players', 'portraits without names')] and WENT[0]['why'] == f'match 1: {sum(1 for x in _names if x and x not in _STAND)} of 4 names are sure: the request has no real name for each of the four, or not two pairs', f'and the list says it: {WENT}')
+ok('NAMES' not in _open(full=True, proof=PROOF)[3][0][2] and 'PAIRS' not in _open(full=True, proof=PROOF)[3][0][2] and WENT == [], 'four sure names: the names, as before, and no way out')
+_swap = [dict(c, near=n) for c, n in zip(CLIPS, ([], [0, 2], [1, 3]))]; ok(_open(full=True, names=_STAND, proof={'0': [11, 12], '2': [13, 14], '1': [21, 22], '3': [23, 24]}, clips=_swap)[3][0][2]['PAIRS'] == '0 2|1 3', 'planted: the request has 0 and 1 in one team, the play has 0 with 2: the play is right')
+for _what, _k, _no in (('three cut-outs', dict(cut=3, proof=PROOF), 'no portrait is cut out of player 3'), ('no cut-out', dict(cut=0, proof=PROOF), 'no portrait is cut out of player 0, 1, 2, 3'), ('three proven faces', dict(proof={**PROOF, '2': []}), '3 of 4 players have a face that is surely their own: not player 2'),
+                       ('pairs that nobody saw', dict(proof=PROOF, clips=CLIPS[:2]), 'the pairs are not sure: no clip has a proven face of both player 2 and player 3'), ('two matches in the film', dict(proof=PROOF, clips=[*CLIPS, {'a': 30, 'b': 40, 'match': 2, 'near': [0, 1]}]), 'the pairs are not sure: the film has more than one match'),
+                       ('the second match', dict(proof=PROOF, m=2), 'only the first match has portraits'), ('a proof that nobody can read', dict(proof=[1]), 'nobody proved the portraits in the clips: AttributeError')):
+    r = _open(full=True, names=('Nora', '', 'Tom', 'Ada'), **_k); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'] and [(x['step'], x['used']) for x in WENT] == [('players', 'the plain card, without the players')] and WENT[0]['why'].endswith(f'. No portraits: {_no}'), f'planted: {_what}: the plain card: {r[0]} {WENT}')
+r = _open(('players without names',), full=True, names=_STAND, proof=PROOF); ok(r[0] == 'card' and [(x['step'], x['used']) for x in WENT] == [('players', 'the plain card, without the players'), ('opening', 'card')] and WENT[0]['why'].endswith('No portraits: the opening with them could not be drawn') and 'players without names: RuntimeError' in WENT[1]['why'], f'it cannot be drawn: the plain card, and both reasons: {WENT}')
+r = _open(('players without names', 'card', 'card without names'), full=True, names=_STAND, proof=PROOF); ok(r[:3] == ('none', None, None) and WENT[0]['used'] == 'the plain card, without the players', f'nothing can be drawn: {r[:3]} {WENT}')
+ok(_open(full=True, names=_STAND, proof=PROOF, req={'reel': 'fast'})[0] == 'card' and WENT == [], f'a fast reel asks nobody: the card, and no way out, as before: {WENT}')
+
+
+def _says(wide, tall, rows=(), fast=False):
+    def f(M, W, said): [d is None or _J(d, f'{M}/versus-m1-{k}.json') for k, d in (('wide', wide), ('tall', tall))]; return fastreel.opening_says(M, fast, list(rows))
+    return look_job(f)
+
+
+_ALL, _BARE, _CARD = {'kind': 'players', 'named': True}, {'kind': 'players', 'named': False}, {'kind': 'card', 'named': False}; _row = lambda used, why: W_O('players', used, why)
+ok(_says(_ALL, _ALL) == {'portraits': {'shown': True, 'why': 'the names are sure'}}, 'four names: nothing about names')
+ok(_says(_BARE, _BARE, [_row('portraits without names', 'match 1: 2 of 4 names are sure: x')]) == {'names': {'shown': False, 'why': 'match 1: 2 of 4 names are sure: x'}, 'portraits': {'shown': True, 'why': 'four sure portraits in two sure pairs'}}, 'portraits without names')
+_no = _row('the plain card, without the players', 'match 1: 2 of 4 names are sure: x. No portraits: the pairs are not sure: y'); ok(_says(_CARD, _CARD, [_no, _no]) == {'names': {'shown': False, 'why': 'match 1: 2 of 4 names are sure: x'}, 'portraits': {'shown': False, 'why': 'the pairs are not sure: y'}}, 'the plain card: both reasons, apart')
+ok(_says(_BARE, _CARD, [_row('portraits without names', 'n'), _no])['portraits'] == {'shown': False, 'why': 'the pairs are not sure: y'} and _says(_ALL, _CARD)['names']['shown'] is False, 'planted: one layout has them and the other has not: that is no yes')
+ok(_says(dict(_CARD, named=True), dict(_CARD, named=True), [W_O('opening', 'the card with the names', 'no portrait is cut out')]) == {'portraits': {'shown': False, 'why': 'no portrait is cut out'}}, 'the card with the names')
+ok(_says(None, None) == {k: {'shown': False, 'why': 'the opening left no list of what is in it'} for k in ('names', 'portraits')} and _says([1], _ALL)['portraits']['shown'] is False, 'no opening, or a list that nobody can read: no yes')
+ok(_says(_ALL, _ALL, fast=True) == {k: {'shown': False, 'why': 'fast_reel'} for k in ('names', 'portraits')}, 'a fast reel: its own reason, for both')
 # four portraits, and no real name for each player: the card, which has the words for that
 for _names, _title in ((_STAND, None), (_STAND, 'The girls'), (('Nora', 'Emil', 'Tom', 'Player'), None), (('Nora', 'Emil', 'Tom', 'Player'), 'The girls'), (('Nora', '?', 'Tom', 'Ada'), None), (('Nora', '', 'Tom', 'Ada'), None)):
     r = _open(full=True, names=_names, title=_title); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'], f'a word in the place of a name: no portraits: {_names} {_title} {r}')
@@ -1128,13 +1161,15 @@ look_job(_new)
 
 
 # the search for the portraits in the whole film, and the three hits before the opening: neither stops the job
-def _film(whole=True, there=True, broken=False, on=True, names=_REAL, plan=None, looks=False, log=''):
+def _film(whole=True, there=True, broken=False, on=True, names=_REAL, plan=None, looks=False, log='', proof=None):
     def sh(cmd, env, T):
+        if proof and 'portrait.py' in cmd[2]: ok(not os.path.exists(f'{T}/work/match/portraits-sure.json'), 'the proof of an earlier run is gone'); env.get('PORTRAIT_PROOF') and _J(proof, env['PORTRAIT_PROOF'])
         if broken and 'portrait_search.py' in cmd[2]: raise RuntimeError('no memory')
         return 2.0, 'wrote\nportrait 0: the clips\nwhole film: 9 pictures\nother\n' + log * ('portrait_search.py' in cmd[2])
     def f(M, W, said):
         if plan: _J({'plan': plan}, f'{M}/film-plan.json')
         if looks: _J({}, f'{M}/point-looks.json')
+        if proof: _J({'clips': CLIPS}, f'{M}/clips.json'); _J(PROOF, f'{M}/portraits-sure.json')
         _J({'video': 'f.mov', 'whole': whole, **({} if on else {'look': False})}, f'{M}/request.json'); _J({'names': {str(i): x for i, x in enumerate(names)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}}, f'{M}/match-1.json')
         fastreel.paths = lambda r, T=os.path.dirname(os.path.dirname(M)): {'video': f'{T}/f.mov'}
         if there: open(f'{os.path.dirname(os.path.dirname(M))}/f.mov', 'w').close()
@@ -1146,6 +1181,10 @@ r, _c = _film(); ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] 
 ok(r['portraits'] == 4.0 and r['log'][1:] == ['portrait 0: the clips', 'whole film: 9 pictures'], f'and its lines are in the result: {r}')
 ok([len(_film(*a)[1][1][1]) for a in ((False, True), (True, False))] == [6, 6], 'a film that is not whole, or is not there: the portraits of the clips are cut out, and nothing is searched')
 for _names in (('Nora', '', '', ''), ('Nora', 'Emil', 'Tom', ''), ('', '', '', ''), _STAND, ('Nora', 'Emil', 'Tom', '\U0001F3BE')): r, _c = _film(names=_names); ok([c[0] for c in _c] == ['portrait.py'] and 'not needed' in r['log'][-1], f'without four sure names no opening can show a face: nothing is searched: {_names} {r["log"]}')
+for _names in (('Nora', 'Emil', 'Tom', ''), _STAND):
+    r, _c = _film(names=_names, proof=PROOF); ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] and [c[2].get('PORTRAIT_NAMES') for c in _c] == ['0', '0'] and _c[0][2]['PORTRAIT_PROOF'].endswith('/match/portraits-sure.json') and r['went']['portraits'] == [], f'names that are not sure, four proven players and two pairs: the search runs, and neither program leans on a name: {_c}')
+r, _c = _film(names=_STAND, proof={**PROOF, '1': [3.0]}); ok([c[0] for c in _c] == ['portrait.py'] and r['log'][-1].endswith('no portraits without names: 3 of 4 players have a face that is surely their own: not player 1'), f'planted: three proven players: nothing is searched, and the log says why: {r["log"]}')
+_c = _film(proof=PROOF)[1]; ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] and not any('PORTRAIT_NAMES' in c[2] or 'PORTRAIT_PROOF' in c[2] for c in _c), f'four sure names: the commands are as they were: {_c}'); ok('PORTRAIT_NAMES' not in _film(on=False, names=_STAND)[1][0][2], 'the look is off: as it was')
 r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([(x['step'], x['why']) for x in r['went']['portraits']] == [('portraits', 'the search stopped: RuntimeError: no memory')] and r['went']['1'] == [] and _film()[0]['went'] == {'portraits': [], '1': []}, f"and says it: {r['went']}"); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
 # the answers that an earlier run paid for: only a run that asks the reader may take them
 def _seed(**k):

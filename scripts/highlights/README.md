@@ -353,7 +353,7 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 
 | Part of the look | File | Rule |
 | --- | --- | --- |
-| Opening with the players | `fight_card.py` | Four real names and at least one portrait: 16 beats. The day, the place and the date, then the players one by one as cut-outs, each on a beat with the name, VS, all four, GAME ON. Wide: a pair side by side. Tall: one above the other, with every face and every name plate between the rows 250 and 1570 of 1920 (`SAFE`), because a phone puts its own words over the rest. It ends in its own zoom and flash, straight into the first rally: no wipe there. A player without a portrait has the racket of the side in the same place |
+| Opening with the players | `fight_card.py` | Four real names and at least one portrait: 16 beats. The day, the place and the date, then the players one by one as cut-outs, each on a beat with the name, VS, all four, GAME ON. Without four sure names, but with four sure portraits in two sure pairs: the same card without a name (`NAMES=0`, below). Wide: a pair side by side. Tall: one above the other, with every face and every name plate between the rows 250 and 1570 of 1920 (`SAFE`), because a phone puts its own words over the rest. It ends in its own zoom and flash, straight into the first rally: no wipe there. A player without a portrait has the racket of the side in the same place |
 | Its portraits | `portrait_search.py` | The best picture of each player in the whole film, not only in the clips: only faces that are surely the player's, then cut out |
 | Three hits before the opening | `opening_shots.py` | Only before the opening with the players. Six beats: three hard overheads of the clips of the first match, each contact on a beat with a flash and a shake. Fewer than three sure hits: the opening starts with its title |
 | Opening without portraits | `fight_open.py` | 16 beats: the day and the hour, the place, the pairs, GAME ON. VS stands between two named pairs, the ball between two pairs without names. A match with no names shows no name and no stand-in |
@@ -391,11 +391,25 @@ The track is fixed when the plan is made. A player who changes it while the reel
    the job does not have it; its data and licence are in `eyes_open.json`). The four best are cut out with the outline of `portrait()` of `versus.py` and the pixels of the film (without the contrast of the reel, which makes a dark shirt
    black), and the cut is judged too, also for a ball on the player (before the cut, grass in the sun looks like one). A player with no proven
    face, and a film that the job does not have whole, keep the picture of the clips. No face is better than a wrong face: with proven faces of fewer than four players, a face of the film
-   can be the player who has none, so it must then be nearer still (0.55, `NEAR_FEW`) and clearly nearer than to the next one (0.15, `LEAD_FEW`). The search runs only when all four players of the
-   first match have a sure name (`four_names` in the job): without them no opening shows a face.
+   can be the player who has none, so it must then be nearer still (0.55, `NEAR_FEW`) and clearly nearer than to the next one (0.15, `LEAD_FEW`).
+   The clips can have few and poor faces of a player: on one film 2 and 4 proven faces found 8 of 41 and 6 of 68 good pictures. So the search asks twice (`again`, 26 December 2026). The faces that it found, one for each moment
+   of 4 seconds, go to the proven ones, and all measured faces are asked once more with the same limits. It does not read the film again, and it does not ask a third time (that took a wrong face). When two players of the larger
+   set look like one person (`two_of_one`), the first answer stays. The search runs only when the opening can show the players: four sure names in the first match (`four_names` in the job), or the proof below.
 3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow.
 4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. `<opening>.json` has `"shots"`, or
    `"no_shots"` with the reason.
+
+**Portraits without names** (the owner, 26 December 2026). The names are shown all or nothing. When not all four are sure, the opening shows the four portraits in their pairs without a name, or the plain card (`pairs_without_names`
+in the job, `portrait_checks.sure_without_names`). No name and no gallery is read for it:
+
+- **Four sure portraits.** `portrait.py` runs with `PORTRAIT_NAMES=0`: each player needs two or more moments in the clips whose faces prove each other and are clearly nearer to that player than to the other three (`own_face`), and no two
+  players may look like one person (`two_of_one`, with the strict limit 0.45 for all: a name helps nobody). `match/portraits-sure.json` has the times of these faces. The search in the film stands on the same faces, and at the end each of the four has a cut-out.
+- **Two sure pairs.** Partners stand at one end of the court. All clips with two players at the near end must say the same two pairs, and each pair needs one clip in which both have a proven face. A film with more than one match gets the plain card: which
+  clip is of which match leans on the names.
+- Three portraits are none: no racket stands in for a player here. A portrait that cannot be read stops the tool, and the plain card is made.
+
+The card has the same scenes and beats. It has no plate and no tape that waits for one: the tape is thin, the faces are larger, and in the tall picture the mark stands on the lowest tape. The announcer says "One court, two teams!". `reel.json` says
+what happened: `"names": {"shown": false, "why"}` when the opening has no names (a tag in the reel can still have a sure one), and `"portraits": {"shown", "why"}` in each reel with the look and in each fast reel.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
 `sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) and `names_the_match_does_not_have` for each name plate. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
@@ -406,7 +420,7 @@ match (`day_of` in `fight_open.py`), with the clock of the film when that is the
 **More than one match in a film.** The opening is for the first match only (the one that the film was sent for): its names, its faces, and hits of its clips alone (`"match": 1` in `match/clips.json`).
 Clips of a second match are in the reel, without an opening of their own.
 
-**Names.** An emoji is left out of a name, on both cards. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the players (`fight_card.py`) is made only
+**Names.** An emoji is left out of a name, on both cards. A pair with a letter that no font has becomes "THE OTHER PAIR". The opening with the players (`fight_card.py`) is made with names only
 when every player has a real name (`stand_in` in `fight_open.py`: "Player 1" is none) and one or more have a portrait. When it fails, or no font has the letters of a name, the job makes the
 card with the names, then the card without names; when that fails too, the reel has no opening. The result says which (`"openings"`). The voice reads Latin letters only: another name is shown
 and not said. The job image has the Noto and Thai fonts. A run on the Mac needs `HL_HOME/fonts` (Barlow Condensed) and three fonts that macOS has:
@@ -550,7 +564,7 @@ Checks: `python scripts/highlights/test_reel_colour.py` (numpy, opencv, an ffmpe
 `"reel": "fast"` in the start request leaves out the step "people and names" (315 seconds on the film of 25 December). The reel is then the one that the job
 makes today when no name is sure: no names on the players, no faces, no score box. The opening keeps the team titles of the request: they point at nobody in the picture.
 
-- `reel.json` and the answer of the job say it: `"names": {"shown": false, "why": "fast_reel"}`. `clock` has `"names_left_out": "fast_reel"`.
+- `reel.json` and the answer of the job say it: `"names": {"shown": false, "why": "fast_reel"}`, and the same for `"portraits"`. `clock` has `"names_left_out": "fast_reel"`.
 - The openings start beside the court step, because they need nothing from the film.
 - The texts of the app do not know this reason yet. The app shows its text for "not sure who was who".
 - Without `"reel": "fast"` nothing changes.
@@ -593,8 +607,8 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player | yes |
 | `opening` | the card, the card without names, no opening, or no hits before the title | yes |
 | `4K source` | the 1080p working copy, enlarged: a soft part | yes, before the finish |
-| `players` | the plain card, because fewer than four names are sure (`why` has the number) | only with `"need_names": true` |
-| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out | no |
+| `players` | fewer than four names are sure (`why` has the number): `portraits without names`, or `the plain card, without the players` (`why` then also says why not the portraits) | only with `"need_names": true` |
+| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out; in an opening without names also a player who has no portrait, so the plain card comes | no |
 | `opening of an earlier run` | an opening of which nobody wrote how it was drawn | no |
 | `man/woman model` | the names from the other signs | no |
 | `rallies`, `film` | a reel without a rally that the finder gave wrongly; still pictures or silence where the film is broken | no |

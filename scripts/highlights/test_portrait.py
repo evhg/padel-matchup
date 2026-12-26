@@ -147,6 +147,23 @@ film = alike([[1, .311, .460, .279], [.311, 1, .392, .213], [.460, .392, 1, .193
 ok(abs(like - .460) < 1e-9 and pc.two_of_one(film, {0, 1, 2, 3}) == set(), 'four sure names of a real film: four faces')
 ok([pc.two_of_one(film, n) for n in ({0, 1, 3}, {1, 2, 3}, {1, 3}, set())] == [{2}, {0}, {0, 2}, {0, 2}], 'a pair with a name that is not sure keeps the limit of 0.45')
 
+# the opening without names: the pairs from the play, and the proof that needs no name (the owner, 26 December 2026)
+clip = lambda n, near, **k: {'a': 10.0 * n, 'b': 10.0 * n + 10, 'match': 1, 'near': near, **k}; play = [clip(0, [0, 1]), clip(1, [3, 2]), clip(2, [1]), clip(3, [])]; when = {'0': [1.0, 2.0], '1': [3.0, 25.0], '2': [11.0, 12.0], '3': [13.0, 19.9]}
+ok(pc.pairs_by_play(play, when) == ([['0', '1'], ['2', '3']], '') == pc.sure_without_names(when, play), 'who stands at one end together plays together')
+ok(pc.pairs_by_play([clip(0, [2, 0]), clip(1, [1, 3])], {'0': [1.0], '2': [2.0], '1': [11.0], '3': [12.0]})[0] == [['0', '2'], ['1', '3']], 'other pairs, in a fixed order')
+ok(pc.pairs_by_play(play, {int(k): v for k, v in when.items()})[0] == [['0', '1'], ['2', '3']], 'a number or a word as the key')
+no = lambda c, w=when: (lambda r: r[1] if r[0] is None else 'SURE')(pc.pairs_by_play(c, w))
+ok(no([*play, clip(4, [0, 2])]) == 'the pairs are not sure: the clips do not agree', 'planted: one clip has two of other pairs together')
+ok(no(play[:1] + play[2:]) == 'the pairs are not sure: no clip has a proven face of both player 2 and player 3', 'planted: the second pair was never seen at the near end')
+ok(no(play[1:]) == 'the pairs are not sure: no clip has a proven face of both player 0 and player 1', 'planted: nor the first')
+ok(no(play, {**when, '3': [1.0, 20.0]}) == 'the pairs are not sure: no clip has a proven face of both player 2 and player 3', 'planted: tracks that mix two pairs who look alike: the faces of two partners are in no clip together (20.0 is the next clip)')
+ok(no(play, {**when, '3': [10.0]}) == 'SURE' and no([], when) == no([clip(0, [1])], when) == 'the pairs are not sure: no clip has two players at the near end', 'the first moment of a clip is in it; and no clip is no proof')
+ok(no([*play, clip(4, [0, 4])]) == no([*play, clip(4, [4, 5])]) == 'the pairs are not sure: somebody else is at the near end', 'planted: a fifth person')
+ok(no([*play, clip(4, [0, 1], match=2)]) == no([*play, clip(4, [0, 1], match_sure=False)]) == 'the pairs are not sure: the film has more than one match' and no([{k: v for k, v in c.items() if k != 'match'} for c in play]) == 'SURE', 'planted: which clip is of which match leans on the names')
+ok('3 players' in no(play, {k: when[k] for k in '012'}) and '5 players' in no(play, {**when, '4': [1.0]}), 'four players, no more and no less')
+less = lambda w: pc.sure_without_names(w, play); ok(less({**when, '1': [3.0]}) == (None, '3 of 4 players have a face that is surely their own: not player 1') and less({**when, '1': [], '3': []}) == (None, '2 of 4 players have a face that is surely their own: not player 1, 3'), 'planted: three sure portraits are none, and one face alone proves nothing')
+ok(less({k: when[k] for k in '012'})[0] is None and less({**when, '4': [1.0, 2.0]})[0] is None and less({})[0] is None and pc.sure_without_names(when, play[:1])[1].startswith('the pairs'), 'three players, five, nobody; and sure faces without sure pairs')
+
 # 9. portrait.py itself compiles cleanly with zero syntax errors.
 py_compile.compile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portrait.py'), doraise=True)
 ok(True, 'portrait.py compiles')

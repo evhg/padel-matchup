@@ -61,6 +61,34 @@ def two_of_one(faces, named):
     return {k for k in M for j in M if j != k and sum(a * b for a, b in zip(M[k], M[j])) >= (ONE_PERSON_SURE if k in named and j in named else ONE_PERSON) and (k not in named or j in named)}
 
 
+def pairs_by_play(clips, when):
+    """Who plays with whom, from the play alone, for an opening without names: -> ([[id, id], [id, id]], ''), or (None, why). clips: of match/clips.json ("near": the players at the near end
+    in that clip); when: {player: the times of its proven faces, on the clock of the clips}. Partners share a half of the court. So (1) each clip with two of the four at the near end
+    must say the same two pairs, and (2) each pair must be seen: one clip in which both have a proven face. (2) stands on the faces and not on the clothes by which who.py sorts the clips: tracks
+    that mix two pairs who look alike have their faces in different clips. A film with more than one match is not judged: which clip is of which match leans on the names. Pure."""
+    four = sorted(map(str, when)); when = {str(k): v for k, v in when.items()}
+    if len(four) != 4: return None, f'the pairs are not sure: {len(four)} players, not four'
+    if len({c.get('match', 1) for c in clips}) > 1 or any(c.get('match_sure') is False for c in clips): return None, 'the pairs are not sure: the film has more than one match'
+    ways, seen = set(), set()
+    for c in clips:
+        near = tuple(sorted({str(k) for k in c.get('near') or []}))
+        if len(near) != 2: continue
+        if not set(near) <= set(four): return None, 'the pairs are not sure: somebody else is at the near end'
+        ways.add(tuple(sorted((near, tuple(k for k in four if k not in near)))))
+        if all(any(c['a'] <= t < c['b'] for t in when[k]) for k in near): seen.add(near)
+    if len(ways) != 1: return None, 'the pairs are not sure: ' + ('the clips do not agree' if ways else 'no clip has two players at the near end')
+    pairs = [list(p) for p in ways.pop()]; no = [p for p in pairs if tuple(p) not in seen]
+    return (None, f'the pairs are not sure: no clip has a proven face of both player {no[0][0]} and player {no[0][1]}') if no else (pairs, '')
+
+
+def sure_without_names(proof, clips):
+    """May the opening show the four players without their names? -> (the pairs, '') or (None, why). proof: of portrait.py without names (PORTRAIT_PROOF): {player: the times of its proven faces}. A face is
+    proven by faces alone (own_face, two_of_one with nobody named), so a player here has two moments or more that prove each other. Four such players and two sure pairs, or nobody. Pure."""
+    no = sorted(str(k) for k, v in proof.items() if len(v) < 2)
+    if len(proof) != 4 or no: return None, f'{len(proof) - len(no)} of 4 players have a face that is surely their own' + (f': not player {", ".join(no)}' if no else '')
+    return pairs_by_play(clips, proof)
+
+
 def _as_grid(patch):
     """Accept a 2D list/tuple or numpy array (via .tolist()) and return a list of float rows."""
     if hasattr(patch, 'tolist'):

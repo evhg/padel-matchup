@@ -25,6 +25,29 @@ def stops(f):
     except SystemExit: return True
 
 
+# ================================================================ portrait.py: which proven faces go on, with names and without
+def proven(who, match=None, **env):
+    """portrait.py's main() on 4 players with 3 moments each, 2 s apart, without a model or a film. who: {player: the numbers of the face in its moments}. -> (portraits.json, PORTRAIT_FACES, PORTRAIT_PROOF or None)"""
+    d_ = tempfile.mkdtemp(dir=T); os.makedirs(f'{d_}/kf'); rows_ = [(k, n_) for k in range(4) for n_ in range(3)]; t_ = [2.0 * i_ + 1 for i_ in range(12)]; open(f'{d_}/kf_times.txt', 'w').write('\n'.join(map(str, t_))); box_ = np.array([[50.0, 20.0, 150.0, 170.0, 0.9]] * 12, np.float32); KP = np.ones((12, 17, 3)) * 0.9; KP[:, :, 0] = np.linspace(80, 120, 17); KP[:, 3, 0], KP[:, 4, 0] = 80, 120
+    names_ = [f'{i_ + 1:06d}.jpg' for i_ in range(12)]; np.savez(f'{d_}/feat2.npz', box=box_, kp=KP, frame=np.arange(12), names=np.array(names_)); open(f'{d_}/dets.jsonl', 'w').close(); [cv2.imwrite(f'{d_}/kf/{n_}', np.zeros((180, 320, 3), np.uint8)) for n_ in names_]
+    json.dump({'sightings': [{'id': k, 'f': names_[i_], 'zone': 'near', 'box': [50.0, 20.0, 150.0, 170.0], 'conf': 0.99, 'margin': 9.0} for i_, (k, _) in enumerate(rows_)]}, open(f'{d_}/ident-m1.json', 'w')); match is None or json.dump(match, open(f'{d_}/match-1.json', 'w'))
+    row_ = np.array([80, 40, 40, 50, 90, 55, 110, 55, 100, 68, 92, 80, 108, 80, 0.95], np.float32); film_ = lambda cmd, **k: types.SimpleNamespace(stdout=io.BytesIO(bytes([10 * (1 + int(float(cmd[cmd.index('-ss') + 1]) // 2))]) * (320 * 180 * 3)), wait=lambda: 0)          # the picture of each moment is one grey value
+    rec_ = types.SimpleNamespace(alignCrop=lambda im, f: im, feature=lambda im: [np.array(who[rows_[int(im[0, 0, 0]) // 10 - 1][0]][rows_[int(im[0, 0, 0]) // 10 - 1][1]])]); keep = {k: getattr(PT, k) for k in ('models', 'detect_near', 'looks', 'subprocess')}; argv_, env_ = sys.argv, dict(os.environ)
+    PT.models = lambda: (0, rec_); PT.detect_near = lambda *a_: row_.copy(); PT.looks = lambda im, f: dict(sharp=900.0, aniso=0.5, eyes_dark=0.3, mouth_dark=0.1, smile=0.95, light=135.0, burnt=0.0, half=0.1, skin=0.6, w=96.0); PT.subprocess = types.SimpleNamespace(run=lambda *a_, **k_: types.SimpleNamespace(stdout='{"streams": [{"width": 320, "height": 180, "r_frame_rate": "30/1"}]}'), Popen=film_, PIPE=-1)
+    sys.argv = ['x', d_, 'film', f'{d_}/p.json', f'{d_}/ident-m1.json']; os.environ.update(PORTRAIT_FACES=f'{d_}/f.json', **{k: v.replace('<d>', d_) for k, v in env.items()})
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): PT.main()
+    finally: [setattr(PT, k, v) for k, v in keep.items()]; sys.argv = argv_; os.environ.clear(); os.environ.update(env_)
+    return (*(json.load(open(f'{d_}/{n_}.json')) for n_ in ('p', 'f')), json.load(open(f'{d_}/proof.json')) if os.path.exists(f'{d_}/proof.json') else None)
+
+
+E = np.eye(128); own_ = lambda k, i: (lambda v: v / np.linalg.norm(v))(0.8 * E[k] + 0.3 * E[20 + i]); four_ = {k: [own_(k, i_) for i_ in range(3)] for k in range(4)}; BARE = {'PORTRAIT_NAMES': '0', 'PORTRAIT_PROOF': '<d>/proof.json'}; unsure = {'roster': {}, 'names': {'0': 'Nora', '1': '', '2': '', '3': None}}
+p_, f_, w_ = proven(four_); check(sorted(f_) == list('0123') and all(p_[k] for k in '0123') and w_ is None, 'four sure names: the proven faces of each player, and no proof beside them')
+p_, f_, w_ = proven(four_, unsure); check(sorted(f_) == ['0'], 'with a name that is not sure and no word from the job: only the named player, as before'); p_, f_, w_ = proven(four_, unsure, **BARE); check(sorted(f_) == list('0123') and [len(f_[k]) for k in '0123'] == [3] * 4 and w_ == {str(k): [6.0 * k + 1, 6.0 * k + 3, 6.0 * k + 5] for k in range(4)}, f'the opening without names: every player with proven faces, and when: {w_}')
+odd_ = {**four_, 1: [own_(1, 0), own_(1, 1), E[60]], 3: [E[61], E[62], E[63]]}; p_, f_, w_ = proven(odd_, unsure, **BARE); check(w_['1'] == [7.0, 9.0] and w_['3'] == [] and sorted(f_) == list('012') and not p_['3'], f'planted: a stranger in one moment of a player, and a track of three strangers: neither is proven: {w_}')
+twin_ = {**four_, 1: [(lambda v: v / np.linalg.norm(v))(0.5 * E[0] + 0.75 * E[1] + 0.3 * E[20 + i_]) for i_ in range(3)]}; like_ = float(np.dot(PC.mean_face(twin_[0]), PC.mean_face(twin_[1]))); check(PC.ONE_PERSON < like_ < PC.ONE_PERSON_SURE, f'two tracks that can be one person: {like_}')
+check(sorted(proven(twin_)[1]) == list('0123') and sorted(proven(twin_, unsure)[1]) == ['0'], 'with sure names: two people, or the one with the name'); p_, f_, w_ = proven(twin_, unsure, **BARE); check(sorted(f_) == ['2', '3'] and w_['0'] == w_['1'] == [] and not p_['0'] and not p_['1'], f'planted: without names neither is proven, also not the one that has a name: no player twice on the card: {w_}'); check(sorted(proven(twin_, None, **BARE)[1]) == ['2', '3'], 'and also when the match file says that all names are sure')
+
 # ================================================================ portrait_search.py
 # ---- who: a wrong face never gets a name
 E = np.eye(128); face = lambda k, own=0.8, i=9: (lambda v: v / np.linalg.norm(v))(own * E[k] + 0.3 * E[20 + i])
@@ -63,6 +86,38 @@ def whole_film(e, court=court_):
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_)
 
 
+# ---- asked twice (26 December 2026): the clips have few and poor faces of a player, the film has more. The faces that are found go to the proven ones, one for each moment, and all are asked once more
+unit = lambda **k: (lambda v: v / np.linalg.norm(v))(sum(a_ * E[int(q_[1:])] for q_, a_ in k.items())); film_of = lambda *rows: [{'e': e_, 't': t_, 's': 0.5, 'n': n_} for n_, (e_, t_) in enumerate(rows)]
+poor = {**refs, '2': [unit(e2=0.6, e70=0.8).tolist()]}; plain_, side_, other_ = unit(e2=0.9, e71=0.436), unit(e2=0.85, e72=0.53), unit(e2=0.45, e90=0.893)          # the player in good light; another look of the player; a stranger who is a little like the player
+check([PS.whose(e_, poor) for e_ in (plain_, side_, other_)] == ['2', None, None], 'the clips alone find one look of the player'); F_ = film_of((plain_, 10.0), (plain_, 20.0), (plain_, 30.0), (side_, 40.0), (other_, 50.0), (face(0), 60.0), (E[50], 70.0))
+def twice(rows, refs_, named=()):
+    with contextlib.redirect_stdout(io.StringIO()) as f_: got_ = PS.again(rows, refs_, named)
+    return [(o['n'], o['k']) for o in got_[0]], got_[1], f_.getvalue()
+got_, big_, said_ = twice(F_, poor); check(got_ == [(0, '2'), (1, '2'), (2, '2'), (3, '2'), (5, '0')], f'the second time the other look has its player; planted: the stranger and somebody else have none: {got_}')
+check([len(big_[k]) for k in '0123'] == [4, 3, 4, 3] and np.allclose(big_['2'][1:], [plain_] * 3) and big_['2'][0] == poor['2'][0] and "'2': '3 -> 4'" in said_ and len(poor['2']) == 1, f'the larger set: the proven faces, and those of the first pass: {said_}')
+check(PS.NEAR == 0.52 and PC.OWN_LEAD == 0.10 and PS.whose(other_, big_) is None and PS.whose(side_, big_) == '2', 'the limits are the same; the larger set says it, for the seconds in 4K too')
+# one more time and not two: a chain of looks, each like the one before
+chain = [unit(e2=0.6, e70=0.8), unit(e2=0.8, e70=0.2, e71=0.56), unit(e2=0.62, e71=0.55, e72=0.56), unit(e2=0.25, e72=0.968)]; got_ = twice(film_of(*[(e_, 10.0 * n_) for n_, e_ in enumerate(chain)]), poor); third = PS.whose(chain[3], {**got_[1], '2': [*got_[1]['2'], chain[2].tolist(), chain[3].tolist()]})
+check([n_ for n_, _ in got_[0]] == [0, 1, 2] and third == '2', f'planted: a face that only a third pass would take: {got_[0]} {third}')
+# one face for each moment: a hundred pictures of one second are one face, the best one
+many = film_of(*[(plain_, 10.0 + 0.03 * n_) for n_ in range(100)], (face(2), 14.5)); many[7]['s'] = 0.9; many[7]['e'] = face(2, i=5); got_ = twice(many, poor)[1]['2']; check(len(got_) == 3 and np.allclose(sorted(got_[1:]), sorted([face(2, i=5).tolist(), face(2).tolist()])), f'planted: a hundred pictures of one second: one face, the best: {len(got_)}')
+# two players that come to look like one person: the first answer stays, with the first faces
+near2 = {**refs, '2': [unit(e2=0.8, e70=0.6).tolist()], '3': [unit(e2=0.44, e3=0.9).tolist()]}; odd = film_of((unit(e2=0.75, e70=0.45, e3=0.3), 10.0), (unit(e2=0.8, e70=0.42, e3=0.27), 20.0)); got_ = twice(odd, near2); check(PC.two_of_one(near2, ()) == set() and got_[0] == [(0, '2'), (1, '2')] and got_[1] is near2 and 'players 2, 3 look like one person' in got_[2], f'planted: the larger set looks like one person: the first answer: {got_[0]} {got_[2]}')
+got_ = twice(odd, near2, {'0', '1', '2', '3'}); check(got_[1] is not near2 and got_[2].startswith('portrait search: asked again'), 'four sure names: two people may look more alike (0.60), as in the clips'); got_ = twice(film_of((E[50], 1.0)), refs); check(got_[0] == [] and got_[1] is refs and got_[2] == '', 'nothing found: as before'); check(twice([], refs)[:2] == ([], refs), 'no faces')
+# the whole search with it: what it keeps, what the seconds in 4K are asked against, and a list of an older run
+def kept_run(rows_e, seen_=None, names_=None):
+    """main() on made-up pictures, one body in each; rows_e: the numbers of the face of each. -> (the file of SEARCH_SEEN, the refs that bursts() got, the ways out)"""
+    d_ = tempfile.mkdtemp(dir=T); json.dump({}, open(f'{d_}/p.json', 'w')); json.dump(poor, open(f'{d_}/f.json', 'w')); json.dump({'names': {}, 'roster': 1}, open(f'{d_}/match-1.json', 'w')); json.dump({'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[10.0 * n_ + 1, [walk_]] for n_ in range(len(rows_e))]}, open(f'{d_}/point-looks.json', 'w')); json.dump({'court': court_}, open(f'{d_}/court-exact.json', 'w')); got = []; import film_clips as FCL
+    det_ = types.SimpleNamespace(setInputSize=lambda s_: None, detect=lambda im: (0, np.array([[20, 20, 60, 70, 35, 45, 65, 45, 50, 60, 38, 75, 62, 75, 0.95]], np.float32))); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'wanted'), (PS, 'face_print'), (PS, 'bursts'), (PS.PT, 'models'), (PS.PT, 'looks'), (PS.PT, 'face_score'), (FCL, 'probe'))}; it_ = iter(rows_e)
+    PS.wanted = lambda film, info, times, threads, wrap: ((t_, np.zeros((1080, 1920, 3), np.uint8)) for t_ in times); PS.face_print = lambda *a_: next(it_); PS.bursts = lambda film, info, moments, refs_, *a_: got.append((len(moments), refs_)) or []; PS.PT.models = lambda: (det_, 0); PS.PT.looks = lambda im, f: dict(L); PS.PT.face_score = lambda f: dict(G0); FCL.probe = lambda f: {'w': 3840, 'h': 2160, 'fps': 60, 'trc': ''}
+    was_, argv_ = sys.modules.get('rtmlib'), sys.argv; sys.modules['rtmlib'] = types.SimpleNamespace(RTMPose=lambda *a_, **k_: None); sys.argv = ['x', d_, f'{d_}/m.json', f'{d_}/p.json', 'film', f'{d_}/f.json']; os.environ['SEARCH_SEEN'] = f'{d_}/seen.json'; names_ is None or os.environ.update(PORTRAIT_NAMES=names_)
+    if seen_ is not None: json.dump(seen_, open(f'{d_}/seen.json', 'w'))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as f_: PS.main()
+        return json.load(open(f'{d_}/seen.json')), got, [json.loads(l_[len(WO.MARK):]) for l_ in f_.getvalue().splitlines() if l_.startswith(WO.MARK)]
+    finally: [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_); os.environ.pop('SEARCH_SEEN'); os.environ.pop('PORTRAIT_NAMES', 0)
+
+
 # ---- the film in parts: each picture once, the long stretches without a large body left out, no part longer than PART
 tt = [1.0, 2.0, 3.0, 100.0, 101.0, *np.arange(200.0, 1500.0, 1.0)]; pt_ = PS.parts(tt); check(sorted(x for _, _, q in pt_ for x in q) == sorted(tt) and max(b - a for a, b, _ in pt_) <= PS.PART + 1 and pt_[0][:2] == (0.6, 3.4) and len(pt_) == 8 and all(x[1] < y[0] for x, y in zip(pt_, pt_[1:])), f'the parts of the film: {[(a, b, len(q)) for a, b, q in pt_]}')
 def films(gap, times, slip=0.0, stop=None, before=lambda a: a):
@@ -98,6 +153,10 @@ Z = PS.scored([{'k': '0', 'L': {**L, 'eyes_dark': d_}, 'G': dict(G0), 'P': {'ope
 q = PS.scored([{'k': '0', 'L': {**L, 'w': 70.0, 'h': 95.0}, 'G': dict(G0), 'P': {}, 'e': face(0)}], refs)[0]; check(q['why']['size'] == 1.0, f"planted: a narrow face of 95 pixels in height is as large as a wide one, here too: {q['why']['size']}")
 near_, weak_ = whole_film(face(0)), whole_film(weak); check(near_[1] == ['0'] and weak_ == ({}, []), f'planted: a bystander who looks like a player (0.5): no moment, no portrait, so the job takes the card with the names: {near_} {weak_}')
 check(whole_film(face(0), None) == ({}, []), 'no exact court: nobody is looked for in the film')
+doc_, got_, way_ = kept_run([plain_, plain_, side_, other_]); check([(r_['k'], r_['t']) for r_ in doc_['rows']] == [('2', 1.0), ('2', 11.0), ('2', 21.0)] and all(set(r_) == {'k', 't', 'face', 'body', 'others', 's'} for r_ in doc_['rows']) and [len(doc_['refs'][k]) for k in '0123'] == [3, 3, 3, 3], f'the file of step 1 has the faces of both passes, no numbers of a face beside them, and the larger set: {[(r_["k"], r_["t"]) for r_ in doc_["rows"]]}')
+check([n_ for n_, _ in got_] == [0, 0, 3, 0] and all(r_ == doc_['refs'] for _, r_ in got_), 'the seconds in 4K are asked against the larger set'); check([(w_['step'], w_['used']) for w_ in way_] == [('portraits', f'a racket in the place of player {k}') for k in '0123'], f'names: a racket, as before: {way_}')
+again_ = kept_run([], doc_); check(again_[0] == doc_ and [n_ for n_, _ in again_[1]] == [0, 0, 3, 0] and all(r_ == doc_['refs'] for _, r_ in again_[1]), 'a second run takes both from the file'); old_ = kept_run([], doc_['rows']); check([n_ for n_, _ in old_[1]] == [0, 0, 3, 0] and all(r_ == poor for _, r_ in old_[1]), 'the file of an older run is a list: the faces of the clips')
+doc_, got_, way_ = kept_run([plain_] * 14, names_='0'); check(len(doc_['refs']['2']) == 15 and [len(got_[2][1][k]) for k in '0123'] == [3, 3, 1, 3] and np.allclose(got_[2][1]['2'][0], PC.mean_face(doc_['refs']['2'])), 'many proven faces go on as their mean: the answer is the same'); check([(w_['step'], w_['used']) for w_ in way_] == [('portrait candidates', f'no portrait of player {k}') for k in '0123'], f'no names: no racket, and nothing that stops a strict run: {way_}')
 check('eyes' not in by[0.0, 0.8]['why'] and abs(by[0.0, 0.8]['score'] / by[0.3, 1.0]['score'] - 0.8) < 1e-6 and abs(by[0.0, None]['score'] / by[0.3, 1.0]['score'] - 0.5) < 1e-6, 'light eyes that are open lose nothing twice; where nobody looked at the lids, their darkness counts')
 check(PS.first_score({**L, 'eyes_dark': 0.0}, G0, eyes=False) == PS.first_score(L, G0, eyes=False) > PS.first_score({**L, 'eyes_dark': 0.0}, G0), 'and so in the choice of one picture of a second')
 # ---- open eyes: the detector on numbers
@@ -259,6 +318,36 @@ for W, H in ((1280, 720), (720, 1280)):
         for p in s:
             for z in (p.big, p.small): check(z.w < W * 0.62, f'{W}x{H}: a plate is not wider than its place')
 long = FC.Card(w, [[dict(p, name='Alexandrina Maximiliana', cut=None) for p in sides[0]], sides[1]], T, 1280, 720, beat); check(long.pl[0][0].big.w <= 0.5 * 1280 + 2 and long.frame(5 * beat).shape == (720, 1280, 3), 'a long name gets smaller')
+# ---- without names (the owner, 26 December 2026): four portraits in the pairs of the play, or this card is not made
+im4, fb4 = body(down=600); [cv2.imwrite(f'{T}/portraits/n{k_}.png', im4) for k_ in '0123']; D0 = {k_: [{'cut': {'file': f'portraits/n{k_}.png', 'face': fb4, 'open': [False, False]}}] for k_ in '0123'}; bare = FC.unnamed(D0, [['0', '2'], ['1', '3']])
+check([[(p['id'], p['name'], p['side']) for p in s] for s in bare] == [[('0', None, 0), ('2', None, 0)], [('1', None, 1), ('3', None, 1)]] and all(p['cut'] == D0[p['id']][0]['cut'] for s in bare for p in s), f'the pairs that were asked for, and no name: {bare}')
+check([FC.unnamed(d_, p_) for d_, p_ in (({k_: D0[k_] for k_ in '012'}, [['0', '1'], ['2', '3']]), ({**D0, '3': [{}]}, [['0', '1'], ['2', '3']]), ({**D0, '3': []}, [['0', '1'], ['2', '3']]), (D0, [['0', '1'], ['1', '3']]), (D0, [['0', '1', '2'], ['3']]), (D0, [['0', '1']]), (D0, [[]]), ({}, [['0', '1'], ['2', '3']]))] == [None] * 8, 'planted: three portraits, one player twice, no two pairs: not this card')
+full_ = {**M, 'title_a': 'The Noras', 'title_b': 'The Toms', 'pair_a': 'Nora & Emil', 'pair_b': 'Tom & Ada', 'roster': {'names': names}}; w0 = FC.words_without_names(full_, '2026-12-19T17:20:00+0700'); all_ = json.dumps(w0)
+check(not any(x_.lower() in all_.lower() for x_ in (*names.values(), 'Noras', 'Toms', 'pair')) and w0['named'] is False and [t_ for _, t_ in w0['say']] == ['Saturday night!', 'At Court House!', 'One court, two teams!', 'Game on!'] and (w0['day'], w0['place'], w0['hour']) == (['SATURDAY', 'NIGHT'], 'COURT HOUSE', '19 DECEMBER 2026'), f'no name is written or said; the day, the place and the date stay: {all_}')
+for W, H in ((1280, 720), (720, 1280)):
+    c = FC.Card(w0, bare, T, W, H, beat); tall = H > W; u_ = c.u; check(c.bare and all(p.has and not hasattr(p, 'big') and not hasattr(p, 'small') for s in c.pl for p in s) and not FC.Card(w, sides, T, W, H, beat).bare, 'no plate is made'); lay_ = (round(c.band / u_), round((c.strip if tall else H - c.band) / u_))
+    check(lay_[0] >= 980 and lay_[1] < 100, f'{W}x{H}: no tape that waits for a name: {lay_}'); drew_, spots, old_d, old_p = [], [], FC.draw, FC.Player.draw
+    def spy_d(cv_, sp_, x_, y_, *a_, **k_): i_ = sp_.ink(); s_ = a_[0] if a_ else 1.0; drew_.append((id(sp_), y_ + (i_[1] - sp_.ay) * s_, y_ + (i_[3] - sp_.ay) * s_)); return old_d(cv_, sp_, x_, y_, *a_, **k_)
+    def spy_p(p_, cv_, tag, x_, y_, s_=1.0, **k_): f_, full = p_.ext[tag]['face'][1] * s_, p_.sp[tag][0]; o_ = 0; spots.append((id(p_), tag, (y_ - f_) / u_, (y_ + f_) / u_, (y_ - p_.ext[tag]['top'] * s_) / u_, x_)); return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+    FC.draw, FC.Player.draw = spy_d, spy_p; who_ = {}; known = {id(z) for z in (c.vs, c.go, c.brand)} | {id(z) for s in c.pl for p in s for t_ in p.sp.values() for z in t_}
+    try:
+        for b_ in sorted({4.9, 5.1, 6.9, 9.9, 10.1, 11.7, 13.5} | {round(float(v), 1) for v in np.arange(4.1, 15.9, 0.2 if tall else 0.5)}): spots.clear(); drew_.clear(); c.frame(b_ * beat); who_[round(float(b_), 1)] = (list(spots), list(drew_))
+    finally: FC.draw, FC.Player.draw = old_d, old_p
+    check(all(q_[0] in known for _, d_ in who_.values() for q_ in d_), f'{W}x{H}: only the players, VS, GAME ON and the mark are drawn: no plate, no word'); ids_ = [[id(p) for p in s] for s in c.pl]
+    for b_, want_ in ((4.9, ids_[0][:1]), (6.9, ids_[0]), (9.9, ids_[1][:1]), (11.7, ids_[1]), (13.5, ids_[0] + ids_[1])): check(sorted(q_[0] for q_ in who_[b_][0]) == sorted(want_), f'{W}x{H}: the beats are the same, each player on an own one: {b_}')
+    every_ = [q_ for s_, _ in who_.values() for q_ in s_]; lo_, hi_ = FC.SAFE if tall else (0, c.band / u_); check(min(q_[2] for q_ in every_) >= lo_ and max(q_[3] for q_ in every_) <= hi_, f'{W}x{H}: every face is inside {lo_, hi_}: {min(q_[2] for q_ in every_):.0f} {max(q_[3] for q_ in every_):.0f}')
+    if tall: vs_ = [q_ for q_ in who_[13.5][1] if q_[0] == id(c.vs)]; low_ = [q_[4] * u_ for q_ in who_[13.5][0] if q_[0] in ids_[1]]; check(len(vs_) == 1 and vs_[0][2] <= min(low_) + 12 * u_, f'VS stands over the lower row, not on a head: {vs_} {low_}'); check(all(sum(q_[0] == id(c.brand) for q_ in who_[b_][1]) >= 1 for b_ in (5.1, 10.1, 13.5)), 'the mark stands on the lowest tape from the first player on')
+    named_ = FC.Card(w, FC.players_of(M, D0), T, W, H, beat); check(all(a_['duo']['face'][1] > b_['duo']['face'][1] for a_, b_ in ((c.pl[0][0].ext, named_.pl[0][0].ext),)), 'the faces are a little larger than with names')
+# ---- the tool with NAMES=0: what it writes beside the opening, and when it stops
+def tool(d_, pairs_, m_=full_, tall=False):
+    f_ = f'{T}/bare'; json.dump(m_, open(f'{f_}-m.json', 'w')); json.dump(d_, open(f'{T}/bare-p.json', 'w')); keep = sys.argv, FO.write_video, dict(os.environ); sys.argv = ['x', f'{f_}-m.json', f'{T}/bare-p.json', f'{f_}.mp4']; os.environ.update(NAMES='0', PAIRS=pairs_, BEAT='0.48', VOICE='0', **({'TALL': '1'} if tall else {})); FO.write_video = lambda *a_: None
+    os.path.exists(f'{f_}.json') and os.remove(f'{f_}.json')
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): return json.load(open(f'{f_}.json')) if not stops(FC.main) else None
+    finally: sys.argv, FO.write_video = keep[:2]; os.environ.clear(); os.environ.update(keep[2])
+s_ = tool(D0, '0 2|1 3'); check(s_['kind'] == 'players' and s_['named'] is False and [(p['id'], p['name'], p['side'], p['portrait']) for p in s_['players']] == [('0', None, 0, True), ('2', None, 0, True), ('1', None, 1, True), ('3', None, 1, True)] and len(s_['hits']) == len(FC.SLAMS) and not any(x_ in json.dumps(s_) for x_ in ('Nora', 'NORA', 'Tom', 'TOM', 'Ada', 'Emil')), f'the list beside it says so, and has no name: {s_["players"]}')
+check(LC.strange_names(s_, full_) == [] and LC.strange_names(s_, {}) == [] and LC.strange_names({'players': [{'id': '0', 'name': '', 'side': 0}]}, M) == [''], 'the check of the reel: no plate is no strange name; an empty plate is one')
+check(tool({k_: D0[k_] for k_ in '012'}, '0 1|2 3') is None and tool(D0, '') is None and tool({**D0, '3': [{'cut': {'file': 'portraits/2.png', 'face': fb4}}]}, '0 1|2 3') is None and tool({**D0, '3': [{'cut': {'file': 'portraits/none.png', 'face': fb4}}]}, '0 1|2 3') is None, 'planted: three portraits, no pairs, a portrait file that is no picture or not there: the tool stops, and the job makes the plain card')
 # ---- one first name on both sides, and twice in one pair: each plate has the colour of its own side
 twins = FC.Card(w, [[dict(p, name='Sam', cut=None) for p in s] for s in sides], T, 1280, 720, beat)
 def plates_of(card, b):
