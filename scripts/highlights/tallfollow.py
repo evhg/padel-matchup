@@ -3282,6 +3282,9 @@ def flights_of(path):
     return (json.loads(fl) if isinstance(fl, str) else fl), float(d['t0']), float(d['fps'])
 
 
+def _broken(path, e): return f'{os.path.basename(str(path))}: {type(e).__name__}: {str(e)[:200]}'
+
+
 def ball_trouble(path):
     """Why this ball file cannot be used, or '': then it can be read, also when nobody saw the ball fly."""
     try:
@@ -3289,14 +3292,15 @@ def ball_trouble(path):
             d['flights'], float(d['t0']), float(d['fps'])
         return ''
     except Exception as e:
-        return f'{os.path.basename(str(path))}: {type(e).__name__}: {str(e)[:200]}'
+        return _broken(path, e)
 
 
 def flights_to_draw(path):
     """`flights_of` for the drawer, which never stops at a broken file: the ball is then not there. The checks (reel_qa.py) ask `flights_of`, and say that it is broken.
     -> (the flights, t0, fps, why there are none or '')"""
-    why = ball_trouble(path)
-    return (*(([], 0.0, 30.0) if why else flights_of(path)), why)
+    try: fl, t0, fps = flights_of(path)
+    except Exception as e: return [], 0.0, 30.0, _broken(path, e)
+    return fl or [], t0, fps, '' if fl else ball_trouble(path)      # no flights: nobody saw the ball fly, or `flights_of` found no file that it can use
 
 
 # ---------------------------------------------------------------------------------------------------------------------

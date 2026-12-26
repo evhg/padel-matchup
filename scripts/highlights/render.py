@@ -594,7 +594,8 @@ elif seg['kind'] == 'clip':
             # Fallback to 2D observed flights only when ball3d/<cid>.json is absent
             nf_fire = int(np.ceil((t1 - t0) * FPS)) + 2
             frames_fire = tallfollow.track_frames_with_unlabelled(tr, off, nf_fire, track_at_fn=track_at) if tr else []
-            fl_fire_raw, bt0_fire, bfps_fire, _ = tallfollow.flights_to_draw(tallfollow.prefer_ball_path(seg['track']))
+            fl_fire_raw, bt0_fire, bfps_fire, trouble = tallfollow.flights_to_draw(tallfollow.prefer_ball_path(seg['track']))
+            if trouble: ways_out.say('ball', 'no fire on the ball', trouble)
             fire_fl = tallfollow.filter_body_flights(fl_fire_raw, frames_fire, t0, bt0_fire, fps=FPS, bfps=bfps_fire) if fl_fire_raw else []
             print(f'fire ball (2D fallback): {len(fire_fl)}/{len(fl_fire_raw)} flights')
     clip_dur = max(0.1, float(t1) - float(t0))
@@ -751,7 +752,8 @@ elif seg['kind'] == 'replay':
     if seg.get('track') and (TALL or REPLAY_TRAIL or FIRE):
         import tallfollow
         bf_r = tallfollow.prefer_ball_path(seg['track'])
-        fl_r, bt0_r, bfps_r, _ = tallfollow.flights_to_draw(bf_r)
+        fl_r, bt0_r, bfps_r, trouble = tallfollow.flights_to_draw(bf_r)
+        if trouble: ways_out.say('ball', 'a replay without the ball', trouble)
         if fl_r and tr:
             frames_r = [track_at(tr, q + off) for q in range(len(c))]
             fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)

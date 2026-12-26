@@ -261,7 +261,13 @@ if 'broken' in GROUPS:
         J({**clip, 'track': f'{D}/tracks/c0.json', 'serve_t': 0.3}, f'{w}/04-tall.json'); told = lambda said: {(q['step'], q['why']) for q in (json.loads(l[len(ways_out.MARK):]) for l in said.splitlines() if l.startswith(ways_out.MARK))}
         tall = lambda **e: draw(seg=f'{w}/04-tall.json', out=f'{w}/04-tall.mp4', TALL='1', TALL_FOLLOW='1', **e); open(f'{D}/ball/c0.npz', 'w').write('no ball'); rc, said = tall(SCALE='1.5', SRMIX='0'); got = told(said)
         check(rc == 0 and [k for k, _ in sorted(got)][:2] == ['4K source', 'ball'] and any(k == 'ball' and y.startswith('c0.npz: ') for k, y in got), ('a broken ball file and no 4K file', rc, got, said[-600:]))
-        np.savez(f'{D}/ball/c0.npz', flights=json.dumps([]), fps=30.0, t0=0.0); rc, said = tall(); a = told(said); check(rc == 0 and not any(k in ('ball', '4K source') for k, _ in a), ('the ball was not seen: no fault of the file', a))
+        # the same file in a wide part with fire on the ball, and in a tall replay
+        rows = lambda said: [(q['step'], q['used']) for q in (json.loads(l[len(ways_out.MARK):]) for l in said.splitlines() if l.startswith(ways_out.MARK))]; J({**clip, 'kind': 'replay', 't1': 0.5, 'zoom': 1.5, 'cx': 900, 'cy': 500, 'track': f'{D}/tracks/c0.json'}, f'{w}/05-slow.json')
+        fire = lambda: draw(seg=f'{w}/04-tall.json', out=f'{w}/04-tall.mp4', FIRE_BALL='1'); slow = lambda: draw(seg=f'{w}/05-slow.json', out=f'{w}/05-slow.mp4', TALL='1', TALL_FOLLOW='1', SRMIX='0')
+        for run, used in ((fire, 'no fire on the ball'), (slow, 'a replay without the ball')): rc, said = run(); check(rc == 0 and rows(said) == [('ball', used)], ('a broken ball file is in the list here too', used, rc, rows(said), said[-600:]))
+        np.savez(f'{D}/ball/c0.npz', flights=json.dumps([]), fps=30.0, t0=0.0)
+        for run in (fire, slow): rc, said = run(); check(rc == 0 and rows(said) == [], ('and a good one is not', rc, rows(said), said[-600:]))
+        os.remove(f'{w}/05-slow.mp4'); rc, said = tall(); a = told(said); check(rc == 0 and not any(k in ('ball', '4K source') for k, _ in a), ('the ball was not seen: no fault of the file', a))
         late = f'{D}/late'; os.makedirs(late); open(f'{late}/sitecustomize.py', 'w').write('import sys\nclass F:\n    def find_spec(self, name, path, target=None):\n        if name == "scipy.optimize": raise ImportError("no solver here")\nsys.meta_path.insert(0, F())\n')
         rc, said = tall(PYTHONPATH=late); b = told(said); check(rc == 0 and any(k == 'tall window' for k, _ in b) and 'tallfollow.window: ball-first' in said, ('no plan of the play: the older window, and the list has it', rc, b, said[-600:]))
         rc, said = tall(TALL_PLAN='ball'); check(rc == 0 and not any(k == 'tall window' for k, _ in told(said)), 'the older window that somebody asked for is no way out'); os.remove(f'{w}/04-tall.mp4')

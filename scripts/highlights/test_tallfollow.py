@@ -2141,6 +2141,12 @@ with tempfile.TemporaryDirectory() as d29:
         try: tf.flights_of(p); return False
         except Exception: return True
     check([stops29(p) for p in files29] == [False, True, True, False, False, True], 'the checks still hear that a file is broken (reel_qa.py says so)')
+    np.savez(os.path.join(d29, 'json.npz'), flights='[{"pts": [[1, 2', fps=30.0, t0=0.0); np.savez(os.path.join(d29, 'fly.npz'), flights='[{"pts": [[1, 2, 3]]}]', fps=60.0, t0=4.0)
+    bad29 = tf.flights_to_draw(os.path.join(d29, 'json.npz')); check(bad29[:3] == ([], 0.0, 30.0) and bad29[3].startswith('json.npz: JSONDecodeError'), ('a file that opens, with flights that nobody can read', bad29))
+    load29, reads29 = tf.np.load, []; tf.np.load = lambda *a, **k: (reads29.append(a[0]), load29(*a, **k))[1]
+    try: fly29 = tf.flights_to_draw(os.path.join(d29, 'fly.npz'))
+    finally: tf.np.load = load29
+    check(fly29 == ([{'pts': [[1, 2, 3]]}], 4.0, 60.0, '') and len(reads29) == 1, ('a good file is read once', fly29, reads29))
     why29 = [tf.ball_trouble(p) for p in files29]
     check(why29[0] == '' and why29[1].startswith('half.npz: BadZipFile') and why29[2].startswith('empty.npz: EOFError') and why29[3].startswith('b.npz: KeyError') and why29[4].startswith('none.npz: FileNotFoundError') and why29[5].startswith('c.npz: UnpicklingError'), why29)
 
