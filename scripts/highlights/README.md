@@ -166,7 +166,7 @@ the machines. No step needs a graphics card: the slowest ones are the HDR curve 
 Run it as a test (it writes under the request's `out` folder and prints each progress line instead of posting it):
 
 ```bash
-FASTREEL_SECRET= modal run --detach scripts/highlights/modal/fastreel.py --request req.json --dry
+modal run --detach scripts/highlights/modal/fastreel.py --request req.json --dry
 ```
 
 `--detach`: the job goes on when the computer that started it sleeps or loses the network.
