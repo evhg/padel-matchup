@@ -10,7 +10,8 @@ T = tempfile.mkdtemp(prefix='opening-'); atexit.register(shutil.rmtree, T, True)
 if not os.path.exists(os.path.join(os.environ.get('HL_HOME') or '/nowhere', 'fonts', 'BarlowCondensed-ExtraBoldItalic.ttf')):          # the font of the app stands in for the house font
     os.makedirs(f'{T}/fonts'); os.environ['HL_HOME'] = T
     for w in ('Bold', 'ExtraBold', 'ExtraBoldItalic', 'Medium', 'SemiBold'): os.symlink(os.path.join(HERE, '../../src/lib/og/fonts/Inter-ExtraBold.ttf'), f'{T}/fonts/BarlowCondensed-{w}.ttf')
-import fight_card as FC, fight_open as FO, look_checks as LC, opening_shots as OS, portrait as PT, portrait_checks as PC, portrait_search as PS
+import contextlib, io
+import fight_card as FC, fight_open as FO, look_checks as LC, opening_shots as OS, portrait as PT, portrait_checks as PC, portrait_search as PS, ways_out as WO
 n = [0]; FPS = 30000 / 1001
 
 
@@ -143,8 +144,24 @@ def clip_eyes(open_, dark):
 check(clip_eyes(0.0, 0.1) and not clip_eyes(0.6, 0.1) and not clip_eyes(0.0, 0.9) and not PS.clip_shut(f'{T}/no.png', [1, 1, 2, 2]), 'the picture of the clips has the same rule: closed eyes are no portrait')
 m_ = f'{T}/shut'; os.makedirs(m_); cv2.imwrite(f'{m_}/a.png', np.zeros((50, 50, 3), np.uint8)); json.dump({'0': [{'hi': {'file': 'a.png', 'face': [1, 1, 9, 9], 't': 1.0}, 'score': 0.5}]}, open(f'{m_}/p.json', 'w')); old_, argv_ = (PS.clip_shut, PS.cut_out), sys.argv; cut_ = []
 PS.clip_shut = lambda *a_: True; PS.cut_out = lambda M_, k_, rows_: cut_.extend(rows_); sys.argv = ['x', m_, f'{m_}/m.json', f'{m_}/p.json']
-try: PS.main()
+try:
+    with contextlib.redirect_stdout(io.StringIO()) as shut_said: PS.main()
 finally: (PS.clip_shut, PS.cut_out), sys.argv = old_, argv_
+def ways(said): return [json.loads(l[len(WO.MARK):]) for l in said.splitlines() if l.startswith(WO.MARK)]
+check([(w_['step'], w_['used'][-1], w_['why']) for w_ in ways(shut_said.getvalue())] == [('portraits', '0', 'closed eyes in the clips and no better picture in the film')] + [('portraits', k_, 'no picture where this player is sure') for k_ in '123'], f'each player without a portrait is a way out: {ways(shut_said.getvalue())}')
+with contextlib.redirect_stdout(io.StringIO()) as f_: whole_film(face(0), None)
+check(any(w_['used'] == 'the portraits of the clips alone' and w_['why'].startswith('court-exact.json: ') for w_ in ways(f_.getvalue())), f'no exact court to look at the whole film: {ways(f_.getvalue())}')
+with contextlib.redirect_stdout(io.StringIO()) as f_: whole_film(face(0))
+check(not any('court-exact' in w_['why'] for w_ in ways(f_.getvalue())), 'with one: nothing to say')
+for doc_, want_ in (({'source': 'request'}, True), ({'source': 'found'}, False), (None, False)):
+    if doc_: json.dump(doc_, open(f'{m_}/court-source.json', 'w'))
+    elif os.path.exists(f'{m_}/court-source.json'): os.remove(f'{m_}/court-source.json')
+    check(PS.drawn_court(m_) is want_, f'a court that the request brought is no fault: {doc_}')
+# versus.py without the voice model, in a plain reel: the lines of the file that choose the voice
+_vs = open(f'{HERE}/versus.py').read(); _vs = _vs[_vs.index("if os.environ.get('VOICE', '1') == '1' and VOICE_DIR"):_vs.index('side = None\nif LOOKED:')]
+for looked_, want_ in ((False, ['announcer']), (True, [])):
+    with contextlib.redirect_stdout(io.StringIO()) as f_: exec(_vs, {'os': types.SimpleNamespace(environ={}, path=os.path), 'VOICE_DIR': None, 'S': f'{T}/nothing', 'LOOKED': looked_, 'speak_files': 0, 'speak_kokoro': 0})
+    check([w_['step'] for w_ in ways(f_.getvalue())] == want_, f'the plain opening without a voice says so; the one with the look has its own lines: {looked_}')
 check(cut_ == [] and 'cut' not in json.load(open(f'{m_}/p.json'))['0'][0], 'planted: a player whose only picture has closed eyes: no portrait, so the racket stands there')
 # ---- the cut
 g = PS.asked([100, 100, 50, 60]); r = 60; check(abs(g[2] - r * PS.WIDE[0]) < 1e-9 and abs((g[0] + g[2] / 2) - 125) < 1e-9 and abs((g[1] - 1.1 * g[2]) - (100 - 1.1 * r)) < 1e-9, 'the wider cut has the same top and the same middle')
@@ -179,9 +196,18 @@ with tempfile.TemporaryDirectory() as td:
     rows_ = [{'k': '0', 't': 1.0, 'score': 0.5, 'face': gf, 'img': cv2.imencode('.png', b_[..., :3])[1]} for b_ in (grass, ballb)]; old_run = PS.subprocess.run
     def fake_cut(c, **k):
         J = json.load(open(c[-1])); [cv2.imwrite(j_['out'], b_) for j_, b_ in zip(J, (grass, ballb))]; json.dump([dict(j_, at=[0, 0, gb.shape[1], gb.shape[0]], size=[gb.shape[1], gb.shape[0]]) for j_ in J], open(c[-1] + '.done', 'w')); return types.SimpleNamespace(stdout='', stderr='', returncode=0)
+    def cut_says(run):
+        PS.subprocess.run = run
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as f_: PS.cut_out(td, 'm.json', [dict(r_) for r_ in rows_])
+            return ways(f_.getvalue())
+        finally: PS.subprocess.run = old_run
     PS.subprocess.run = fake_cut
     try: PS.cut_out(td, 'm.json', rows_)
     finally: PS.subprocess.run = old_run
+    check(cut_says(fake_cut) == [], 'every picture is cut: no way out')
+    one_bad = lambda c, **k: (fake_cut(c), types.SimpleNamespace(stdout='no cut of x/cut-0-1.png RuntimeError no memory\n', stderr='', returncode=0))[1]; r_ = cut_says(one_bad); check([(w_['step'], w_['why']) for w_ in r_] == [('portraits', 'no cut of x/cut-0-1.png RuntimeError no memory')], f'one picture that could not be cut: {r_}')
+    r_ = cut_says(lambda c, **k: types.SimpleNamespace(stdout='', stderr='killed', returncode=-9)); check([(w_['step'], w_['why']) for w_ in r_] == [('portraits', 'the program that cuts stopped with -9: killed')] and not os.path.exists(f'{td}/portraits/cut-jobs.json.done'), f'the program that cuts stopped, and the answer of an earlier run is not taken for its own: {r_}')
     check(rows_[0]['cut_why']['ball'] == 1.0 and abs(rows_[1]['cut_why']['ball'] - 0.2) < 1e-6 and abs(rows_[1]['total'] - 0.2 * rows_[0]['total']) < 0.02, f'the cut with a ball on the player loses its place: {[r_["total"] for r_ in rows_]}')
 whole = (True, True); at = [500, 0, 900, 600]; F = lambda b, at=at, size=(3840, 2160): PS.cut_factors(b[0], b[1], at, size, whole); good, side = F(body()); check(all(v > 0.99 for v in good.values()) and side == [False, False], f'a good cut loses nothing: {good}')
 check(F(body(loose=True))[0]['one'] < 0.7, 'planted: a loose piece beside the player'); check(F(body(down=280))[0]['low'] < 0.3, 'planted: a cut that ends at the chest')

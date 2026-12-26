@@ -22,6 +22,8 @@ Pure: numbers in, numbers out.
 """
 import json
 import math
+import os
+import pickle
 import time
 import zipfile
 import numpy as np
@@ -3275,10 +3277,20 @@ def flights_of(path):
     try:
         d = np.load(path, allow_pickle=True)
         fl = d['flights']
-    except (OSError, KeyError, ValueError):
+    except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile, pickle.UnpicklingError):
         return [], 0.0, 30.0
     fl = fl.item() if fl.ndim == 0 else list(fl)
     return (json.loads(fl) if isinstance(fl, str) else fl), float(d['t0']), float(d['fps'])
+
+
+def ball_trouble(path):
+    """Why `flights_of` has nothing: '' when the file can be read and nobody saw the ball fly."""
+    try:
+        with np.load(path, allow_pickle=True) as d:
+            d['flights'], float(d['t0']), float(d['fps'])
+        return ''
+    except Exception as e:
+        return f'{os.path.basename(str(path))}: {type(e).__name__}: {str(e)[:200]}'
 
 
 # ---------------------------------------------------------------------------------------------------------------------

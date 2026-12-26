@@ -5,7 +5,7 @@ import contextlib, io, json, os, re, runpy, subprocess, sys, tempfile, types
 import numpy as np, cv2
 from PIL import ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import fast_points, portrait, who
+import fast_points, portrait, ways_out, who
 
 CHECKS = 0
 _ttf = ImageFont.truetype
@@ -191,6 +191,22 @@ with tempfile.TemporaryDirectory() as TMP:
     check(all(opening(r1, some)[0] == set(some) & {2, 3} and opening(r1, some)[1] == {0, 1, 2, 3} for some in ((0,), (1, 2), (0, 1, 3), (2,), ())),
           'whichever portraits are there, each face has its own plate, and no plate is alone beside a face with no plate')
     check(all(set(s['names']) == {''} for s in plan(r1, names_sure=False)[0]), 'a clip whose near pair are not partners has no names, as before')
+
+    # the open man/woman model did not load: who.json says why, and the job puts it into its list
+    keep_ = who.Woman.why; who.Woman.why = 'OSError: no model'
+    try: check(run().who['no_model'] == 'OSError: no model', 'who.json has the reason')
+    finally: who.Woman.why = keep_
+    check('no_model' not in r1.who, 'and nothing when it loaded, or nobody asked for it')
+
+    # a ball file, a court or tracks that cannot be read where the net line is measured: the log says so
+    f_ = f'{TMP}/c1.npz'; open(f_, 'w').write('no ball'); out = io.StringIO()
+    with contextlib.redirect_stdout(out): pairs_ = fast_points._ball_vertical_pairs(f_), fast_points._ball_vertical_pairs(f'{TMP}/none.npz')
+    said = [json.loads(l[len(ways_out.MARK):]) for l in out.getvalue().splitlines() if l.startswith(ways_out.MARK)]; check(pairs_ == ([], []) and [(q['step'], q['why'][:8]) for q in said] == [('ball', 'c1.npz: ')], said)
+    src = open(f'{HERE}/fast_points.py').read(); src = src[src.index('    net_y = 570.0\n    far_top_y = None\n'):src.index('    _raw_net_y = net_y\n')]
+    with tempfile.TemporaryDirectory(dir=TMP) as d_:      # the lines of the plan that read the court and the tracks, on files that are cut off
+        os.makedirs(f'{d_}/tracks'); [open(f'{d_}/{f}', 'w').write('{"H": [') for f in ('court.json', 'tracks/c0.json')]; out = io.StringIO(); env = {**vars(fast_points), 'M': d_, 'C': [{'near': [0]}]}
+        with contextlib.redirect_stdout(out): exec('if True:\n' + src, env)
+    said = [json.loads(l[len(ways_out.MARK):]) for l in out.getvalue().splitlines() if l.startswith(ways_out.MARK)]; check([q['step'] for q in said] == ['net line', 'tracks'] and env['net_y'] == 570.0, said)
 
     # all four sure: the files of the day before this change, to the byte
     a = {'0': 'p2', '1': 'p3', '2': 'p0', '3': 'p1'}; r4 = run(a)

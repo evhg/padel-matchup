@@ -25,6 +25,7 @@ import hdr
 import exposure
 import reel_colour
 import court_file
+import ways_out
 # where a player is at a frame, and where the window of a close look goes: one copy, which the plan's guard reads too
 from closeup import track_at, centres
 
@@ -283,6 +284,7 @@ def source(t0, t1, rate=FPS):
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
             return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.sure(d, t0, t1, f, e['start']) if name == 'clean4k.mp4' else None)
     print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
+    if K != 1: ways_out.say('4K source', f'the working copy of 1080 lines, enlarged {K:g} times', f'{t0:.2f}-{t1:.2f}: ' + (why[2:] or 'there is no 4K file of the clips'))      # a soft picture
     return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.sure(d, t0, t1, video))
 def coloured(src, size, cut=None):
     """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
@@ -438,6 +440,8 @@ elif seg['kind'] == 'clip':
         srv_f = max(0, int(round((float(seg['serve_t']) - t0) * FPS))) if seg.get('serve_t') is not None else None
         bf = tallfollow.prefer_ball_path(seg.get('track'))
         fl_raw, bt0, bfps = tallfollow.flights_of(bf)
+        trouble = '' if fl_raw else tallfollow.ball_trouble(bf)
+        if trouble: ways_out.say('ball', 'a tall window without the ball', trouble)
         is_b3d = os.path.basename(os.path.dirname(bf or '')) == 'ball3d'
         fl = fl_raw if is_b3d else (tallfollow.filter_body_flights(fl_raw, frames_tr, t0, bt0, fps=FPS, bfps=bfps) if fl_raw else [])
         bx = tallfollow.ball_x(fl, nf, int(round((t0 - bt0) * bfps)), fps=FPS, bfps=bfps, serve_frame=srv_f) if fl else None
@@ -530,6 +534,7 @@ elif seg['kind'] == 'clip':
             team_of=team_of_map, dead_frame=dead_f,
         ), None)
         planner, planner_why = ('play', None) if played is not None else ('ball', note['why'])
+        if planner == 'ball' and os.environ.get('TALL_PLAN') != 'ball': ways_out.say('tall window', 'the older window, which goes after the ball alone', planner_why)
         sp_str = [(int(round(p['x'])), int(round(p['y'])), 'F' if p['far'] else 'N') for p in sorted(srv_players_xy, key=lambda q: q['x'])]
         first_b = None
         if bx is not None and srv_f is not None:

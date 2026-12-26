@@ -1316,6 +1316,7 @@ def plan_of_drawer(env, played, first=None):
                          'ball_launch_xy', 'team_of_map', 'want', 'los', 'his', 'srv_players', 'hits_f', 'bf')}
     read = []
     ns.update(pictures=lambda *a: read.append(a) or iter([] if first is None else [first, 'second']), src='src', itertools=itertools, W=1920, K=2, os=types.SimpleNamespace(environ=env), seg={'serving_team': 'serving'}, tallfollow=types.SimpleNamespace(plan_play=one('play', played), window=one('window', 'old'), strong_flights=lambda path, width: ('strong', path, width)))
+    ns['ways_out'] = types.SimpleNamespace(say=lambda *a: asked.setdefault('way out', a))
     exec(plan_lines, ns)
     check(read == [('src', 't0', 0.05)], ('the size is asked with a short read of its own: the pictures of the clip start when the window is known', read))
     asked['said'] = (ns['planner'], ns['planner_why'])
@@ -1333,6 +1334,7 @@ asked, f_x, f_w = plan_of_drawer({}, ('x', 'w'), first=(0.0, np.zeros((1440, 256
 check(asked['play'][1]['width'] == 1280.0, 'the width of the real picture, in columns of the design')
 asked, f_x, f_w = plan_of_drawer({}, None)
 check(asked.pop('said') == ('ball', 'a reason'), 'the fallback says why')
+check(asked.pop('way out') == ('tall window', 'the older window, which goes after the ball alone', 'a reason'), 'and it goes into the list of the reel')
 check((f_x, f_w) == ('old', None) and set(asked) == {'play', 'window'}, 'no plan of play: the older window, at its one width')
 asked, f_x, f_w = plan_of_drawer({'TALL_PLAN': 'ball'}, ('x', 'w'))
 check(asked.pop('said') == ('ball', 'TALL_PLAN=ball'), 'and so does the wish for the older one')
@@ -2128,6 +2130,15 @@ with tempfile.TemporaryDirectory() as d29:
     np.savez(f29[1], fps=30.0, t0=0.0)
     open(f29[2], 'w').write('no picture of a ball')
     check([len(tf.strong_flights(p)) for p in f29] == [1, 0, 0, 0], 'a file with sightings, without, broken, not there')
+    # why a file has no flights: a way out for the list of the reel, and nothing when the ball was only not seen
+    np.savez(os.path.join(d29, 'ok.npz'), flights='[]', fps=30.0, t0=0.0)
+    whole29 = open(os.path.join(d29, 'ok.npz'), 'rb').read()
+    open(os.path.join(d29, 'half.npz'), 'wb').write(whole29[:len(whole29) // 2])
+    open(os.path.join(d29, 'empty.npz'), 'w').close()
+    files29 = [os.path.join(d29, v) for v in ('ok.npz', 'half.npz', 'empty.npz', 'b.npz', 'none.npz', 'c.npz')]
+    check([tf.flights_of(p) for p in files29] == [([], 0.0, 30.0)] * 6, 'no flights, and no error, also from a half file and from an empty one')
+    why29 = [tf.ball_trouble(p) for p in files29]
+    check(why29[0] == '' and why29[1].startswith('half.npz: BadZipFile') and why29[2].startswith('empty.npz: EOFError') and why29[3].startswith('b.npz: KeyError') and why29[4].startswith('none.npz: FileNotFoundError') and why29[5].startswith('c.npz: UnpicklingError'), why29)
 
 # a way on a near player is a hand or a racket; one on a far player can be the ball behind that player
 line29 = lambda f0, x, y, dx, dy, n=8: {'pts': [[f0 + k, x + dx * k, y + dy * k] for k in range(n)], 'body': 0.0}
