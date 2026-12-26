@@ -710,7 +710,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
 
 
 names_of = lambda run: [x[0] if x[0] != 'run' else os.path.basename(x[1][1]) if x[1][0] == 'python' else x[1][0] for x in run if x[0] != 'post']
-plan_steps = ['fast_points.py', 'read_serve', 'read_serve']; parts_steps = ['reel_points.py', 'reel_points.py'] + ['render_part'] * 4 + ['finish_layout'] * 2 + ['cp', 'cp', 'ffmpeg', 'ffmpeg']
+plan_steps = ['fast_points.py']; parts_steps = ['reel_points.py', 'reel_points.py'] + ['render_part'] * 4 + ['finish_layout'] * 2 + ['cp', 'cp', 'ffmpeg', 'ffmpeg']
 N_, answer, reel, files = full_run()
 ok(names_of(N_) == ['court_exact starts', 'clips', 'court', 'court_exact is waited for', 'players', 'cp', 'openings starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'openings is waited for', 'opening_hits', *parts_steps],
    f'the normal job: its steps and their order: {names_of(N_)}')
@@ -720,6 +720,25 @@ ok(run_of(N_, 'fast_points.py')[0][1:] == [['python', '/root/hl/fast_points.py',
 E_ = {'HL_HOME': '/work', 'CHEERS': '/vol/assets/cheers', 'ENDCARD': '/vol/assets/endcard/feedback.png', 'SCALE': '2', 'HIRES': '<T>/work', 'VERSUS': '<T>/work/match/versus-m1', 'COUNTER': '0'}; C_ = ['python', '/root/hl/reel_points.py', '<T>/work/proxy.mp4', '<T>/work/match/points.json', '<T>/work/match/match-1.json']
 ok([x[1:] for x in run_of(N_, 'reel_points.py')] == [[C_ + ['<T>/work/match/reel', '/tmp/x.mp4', 'plan'], E_], [C_ + ['<T>/work/match/reel-tall', '/tmp/x.mp4', 'plan'], dict(E_, TALL='1', TALL_FOLLOW='1')]], 'the commands of the parts, wide and tall')
 ok([x[1] for x in run_of(N_, 'render_part')] == [['<T>/work', f'<T>/work/match/{d}/{s}', d == 'reel-tall', 2] for d in ('reel', 'reel-tall') for s in ('00-versus.json', '01-point0.json')] and run_of(N_, 'openings starts')[0][1:] == ['<T>/work', '1', 2, 'glass'], 'the jobs of the drawing and of the openings')
+
+# the paid reader of the serve: only with "read_serves": true. Else no call, and no clip start moves, also not with the answers of an earlier paid run in the folder
+import serve_reader as _sr
+def _reads(cached=False, **req):
+    """A run of which the reader is sure of a serve at 2 s in each clip -> (the steps, the starts of the clips, what the log of the job says)."""
+    def one(j): return j[0], {'result': {'serve_t': j[2] + 2.0, 'confidence': 0.95}, 'sheets': 1, 'cost': 0.1, 'provider': 'roteo'}
+    asked = []; real = _sr.apply_serves, fastreel.cached_serve_reads
+    _sr.apply_serves = lambda pts, win, got: [p.update(serve_t=got[p['id']]['serve_t'], serve_by='reader') for p in pts if got.get(p.get('id'))] and len(got)
+    fastreel.cached_serve_reads = lambda path, jobs, run: (asked.extend(jobs), real[1](None, jobs, lambda todo: run(todo) and [one(j) for j in todo]))[1]
+    old = {'points.json': {'points': [{'id': 'c0', 'serve_t': 3.3, 'last_t': 4, 'serve_by': 'reader'}, {'id': 'c1', 'serve_t': 7.7, 'last_t': 8, 'serve_by': 'reader'}]}, 'serves-cache.json': {'c0:0.00:5.00:4.00': {'result': {'serve_t': 3.3}}, 'c1:5.00:9.00:8.00': {'result': {'serve_t': 7.7}}}} if cached else {}
+    try: run, _, _, files_ = full_run(files=old, **req)
+    finally: _sr.apply_serves, fastreel.cached_serve_reads = real
+    return names_of(run).count('read_serve'), len(asked), [p['serve_t'] for p in files_['points.json']['points']]
+
+
+for how in ({}, {'read_serves': False}, {'read_serves': 'true'}, {'read_serves': 1}):
+    for old in (False, True): ok(_reads(old, **how) == (0, 0, [1, 6]), f'the paid reader is off: no call, no clip start moves: {how}, an earlier run: {old}: {_reads(old, **how)}')
+r_ = _reads(read_serves=True); ok(r_ == (2, 2, [2.0, 7.0]), f'"read_serves": true asks it for each clip, and the starts move: {r_}')
+_src = open(fastreel.__file__).read(); ok(_src.count('read_serve.map') == 1 and '.remote(' not in ''.join(l for l in _src.splitlines() if 'read_serve' in l) and _src.count("from_name('roteo-secret')") == _src.count("from_name('anthropic-secret')") == 1 and "from_name('roteo-secret')" in _src[:_src.index('def read_serve(')].splitlines()[-1], 'one place calls the reader, and only its function holds the keys')
 
 # the honest rules on the points (`refined`): once, after the serves, with every file that the job has; what they change is what the parts are planned from
 import score_bridge

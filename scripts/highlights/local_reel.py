@@ -666,7 +666,7 @@ def follow_of(part):
 
 
 def hook(run, m, ahead):
-    """The stand-ins that do more than run the step: the clips go on alone, an answer of an earlier start is kept, and no paid reader is asked."""
+    """The stand-ins that do more than run the step: the clips go on alone, an answer of an earlier start is kept, and nobody is paid."""
     R = run; own = lambda name, one, all_=None: setattr(m, name, Stand(R, getattr(m, name), one, all_))
     own('court_exact', lambda v: R.step('court_exact', [v], keep=([], []))); start = m.court_exact.spawn
     def court(v): ahead.court = (x := start(v)).get; return x
@@ -694,6 +694,7 @@ def hook(run, m, ahead):
         if os.path.exists(ans) and any(d.get('kind') == 'players' and 'shots' not in d for d in (json.load(open(x)) for x in made)): os.remove(ans)
         return R.step('opening_hits', [W], keep=([f'{M}/clips.json', f'{M}/points.json', *sorted(glob.glob(glob.escape(M) + '/tracks/*.json'))], made))
     own('opening_hits', hits)
+    # The paid reader of the serve is asked only when the request says "read_serves" (fastreel.reads_serves), and this computer never pays, also not then.
     own('read_serve', lambda job: (job[0], {'result': None, 'sheets': 0, 'usage': None, 'cost': 0.0, 'provider': None, 'failures': []}))
     m.sh = R.command
 
@@ -783,7 +784,7 @@ def not_here(z, req, models=None):
                                 (not z.fast and not (has('transformers') and os.path.isdir(f'{z.assets}/{CLIP}')), f'the man/woman model of who.py (the Python package transformers and the weights in {z.assets}/{CLIP}): fewer players at the far end have a name'),
                                 (not z.fast and not os.path.exists(f'{z.assets}/gallery/faces.json'), f'the known faces of players ({z.assets}/gallery/faces.json): fewer names are sure'),
                                 (bool(asked.get('ask_names')) and not z.fast, 'the question to the players who is who (ask_names): a name that is not sure stays out'),
-                                (True, 'the paid reader of the serve: a clip opens where the plan says')) if no]
+                                (asked.get('read_serves') is True, 'the paid reader of the serve (read_serves): this computer never pays, so a clip opens where the plan says')) if no]
 
 
 def of_this_computer():
@@ -825,7 +826,7 @@ def main(argv):
     try:
         m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root); ahead = Ahead(run, m, req); hook(run, m, ahead)
         run.env['REEL_BEGAN'] = began = film_began(m, req, root); m.film_start = lambda M: began
-        gone = not_here(z, req); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone), flush=True)
+        gone = not_here(z, req); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone) if gone else 'This computer has everything that the job on Modal has for this reel.', flush=True)
         note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan, 'not_here': gone})
         res = m.run_make(req)
         for x in os.listdir(res['reel']): clone(f"{res['reel']}/{x}", f'{root}/reel/{x}')

@@ -559,7 +559,11 @@ detail is about 2% softer. The tracker sees these pictures too, so the window of
 
 The job on Modal also has things that this computer may not have. The run starts with a list of them (`not_here`, also in `times.jsonl`): the sounds of the crowd (`cheers/`), the known faces of players
 (`gallery/faces.json`), the man/woman model (the Python package `transformers` and the weights in `ASSETS/clip-vit-base-patch32/`; without it and without the faces fewer names are sure), the question to the
-players who is who (`ask_names` in the request), and the paid reader of the serve. The runner never pays, so a clip opens where the plan says. It also never downloads in a run.
+players who is who (`ask_names` in the request), and the paid reader of the serve when the request asks for it (`"read_serves": true`; below). The runner never pays, and it never downloads in a run.
+
+**The paid reader of the serve is off, here and on Modal** (26 December 2026). `read_serve` (`serve_reader.py`) asks a model where the serve of a clip is, and moves the start of the clip there. Only
+`"read_serves": true` in the start request calls it. Without that no key is needed in a run, nothing is paid, and a clip opens where the plan says, on both machines. The answers of an earlier paid run
+(`match/serves-cache.json`) are not used either. A deploy still wants the secrets `roteo-secret` and `anthropic-secret` to exist, because the function that holds them is part of the app.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.

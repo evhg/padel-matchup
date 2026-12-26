@@ -16,7 +16,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "venue": "<its name>"?, "date": "2026-12-19T17:00"?,  the words of the opening: where, and when at the venue (no venue: the date alone)
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
    "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
-   "plan": "points"?}                                  a whole film: the rallies come from the point finder (see "Plan")
+   "plan": "points"?,                                  a whole film: the rallies come from the point finder (see "Plan")
+   "read_serves": true?}                               ask the paid reader where each clip's serve is (`read_serve`). Off: no paid call, no key, and no clip start moves
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -109,6 +110,7 @@ base = modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install(
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
+# It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
 reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
@@ -1323,6 +1325,11 @@ NO_NAMES = 'fast_reel'
 def is_fast(req): return req.get('reel') == 'fast'
 
 
+def reads_serves(req):
+    """The request's switch "read_serves": only `true` itself calls the paid reader of the serve. Off by default."""
+    return req.get('read_serves') is True
+
+
 def write_new(data, path):
     """A file, only when it would not be the same: track.py runs again when the ident file is newer than its tracks."""
     data = data if isinstance(data, bytes) else json.dumps(data).encode()
@@ -1511,34 +1518,37 @@ def run_make(req):
     a = time.time(); env = plan_env(W)
     if P.get('up') and os.path.isdir(P['up']): env['UPLOAD_DIR'] = P['up']      # meta.json (clip times), hr.json (a watch)
     win = {n: (c['a'], c['b']) for n, c in enumerate(C)}
-    seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
+    paid = reads_serves(req)
+    if paid: seed_serve_cache_from_points(f'{M}/points.json', f'{M}/serves-cache.json', win)
     points_of(W, env)
-    # each clip opens on its serve, read from the 4K film (serve_reader.py); when a solved score-engine.json
-    # already knows a clip's serve in film time, snap it for $0 first to preserve the $2.00 total reel budget.
-    if True:
-        import sys; sys.path.insert(0, '/root/hl'); import serve_reader, score_bridge
-        pts = json.load(open(f'{M}/points.json'))
-        snapped = []
-        if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
-            snapped, _ = score_bridge.snap_serves_from_engine(
-                pts['points'],
-                json.load(open(f'{M}/score-engine.json')),
-                json.load(open(f'{M}/stretches.json')).get('stretches') or [],
-                json.load(open(f'{W}/film.json')).get('clips') or [],
-            )
+    # each clip opens on its serve: a solved score-engine.json knows some of them in film time, for nothing. Only with "read_serves" the paid reader looks for the others in
+    # the 4K film (serve_reader.py). Without it nobody is asked, also not the answers of an earlier run, and those clips start where the plan says.
+    import sys; sys.path.insert(0, '/root/hl'); import score_bridge
+    pts = json.load(open(f'{M}/points.json'))
+    snapped = []
+    if os.path.exists(f'{M}/score-engine.json') and os.path.exists(f'{M}/stretches.json') and os.path.exists(f'{W}/film.json'):
+        snapped, _ = score_bridge.snap_serves_from_engine(
+            pts['points'],
+            json.load(open(f'{M}/score-engine.json')),
+            json.load(open(f'{M}/stretches.json')).get('stretches') or [],
+            json.load(open(f'{W}/film.json')).get('clips') or [],
+        )
+    clock['serves'] = {'snapped': len(snapped), 'reader': 'asked' if paid else 'off'}
+    if paid:
+        import serve_reader
         snapped_set = set(snapped)
         jobs = [(p['id'], f'{W}/clean4k.mp4', win[int(p['id'][1:])][0], win[int(p['id'][1:])][1], p['last_t'])
                 for p in pts['points'] if isinstance(p, dict) and 'id' in p and p['id'] not in snapped_set and int(p['id'][1:]) in win]
         got, cached_n = cached_serve_reads(f'{M}/serves-cache.json', jobs, read_serve.map)
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
-        clock['v8_refine'] = refined(pts, W, M, req)
-        print('v8_refine', clock['v8_refine'], flush=True)
-        with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
-        os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
-        clock['serves'] = {'snapped': len(snapped), 'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
-                           'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
-                           'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]}
-        print('serves', clock['serves'], flush=True)
+        clock['serves'].update({'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
+                                'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
+                                'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]})
+    clock['v8_refine'] = refined(pts, W, M, req)
+    print('v8_refine', clock['v8_refine'], flush=True)
+    with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+    os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
+    print('serves', clock['serves'], flush=True)
     slow = no_slow_parts(M)
     if slow: clock['no_replays'] = slow; print('no replays:', slow, flush=True)
     if not CH['numbers']:       # the card of numbers (reel_points.py "card"): strip when the player turned numbers off
