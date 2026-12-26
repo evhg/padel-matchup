@@ -2136,7 +2136,11 @@ with tempfile.TemporaryDirectory() as d29:
     open(os.path.join(d29, 'half.npz'), 'wb').write(whole29[:len(whole29) // 2])
     open(os.path.join(d29, 'empty.npz'), 'w').close()
     files29 = [os.path.join(d29, v) for v in ('ok.npz', 'half.npz', 'empty.npz', 'b.npz', 'none.npz', 'c.npz')]
-    check([tf.flights_of(p) for p in files29] == [([], 0.0, 30.0)] * 6, 'no flights, and no error, also from a half file and from an empty one')
+    check([tf.flights_to_draw(p)[:3] for p in files29] == [([], 0.0, 30.0)] * 6 and [tf.flights_to_draw(p)[3] for p in files29] == [tf.ball_trouble(p) for p in files29], 'the drawer has no flights and no error, also from a half file and from an empty one')
+    def stops29(p):
+        try: tf.flights_of(p); return False
+        except Exception: return True
+    check([stops29(p) for p in files29] == [False, True, True, False, False, True], 'the checks still hear that a file is broken (reel_qa.py says so)')
     why29 = [tf.ball_trouble(p) for p in files29]
     check(why29[0] == '' and why29[1].startswith('half.npz: BadZipFile') and why29[2].startswith('empty.npz: EOFError') and why29[3].startswith('b.npz: KeyError') and why29[4].startswith('none.npz: FileNotFoundError') and why29[5].startswith('c.npz: UnpicklingError'), why29)
 

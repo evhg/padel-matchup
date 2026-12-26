@@ -23,7 +23,6 @@ Pure: numbers in, numbers out.
 import json
 import math
 import os
-import pickle
 import time
 import zipfile
 import numpy as np
@@ -3277,20 +3276,27 @@ def flights_of(path):
     try:
         d = np.load(path, allow_pickle=True)
         fl = d['flights']
-    except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile, pickle.UnpicklingError):
+    except (OSError, KeyError, ValueError):
         return [], 0.0, 30.0
     fl = fl.item() if fl.ndim == 0 else list(fl)
     return (json.loads(fl) if isinstance(fl, str) else fl), float(d['t0']), float(d['fps'])
 
 
 def ball_trouble(path):
-    """Why `flights_of` has nothing: '' when the file can be read and nobody saw the ball fly."""
+    """Why this ball file cannot be used, or '': then it can be read, also when nobody saw the ball fly."""
     try:
         with np.load(path, allow_pickle=True) as d:
             d['flights'], float(d['t0']), float(d['fps'])
         return ''
     except Exception as e:
         return f'{os.path.basename(str(path))}: {type(e).__name__}: {str(e)[:200]}'
+
+
+def flights_to_draw(path):
+    """`flights_of` for the drawer, which never stops at a broken file: the ball is then not there. The checks (reel_qa.py) ask `flights_of`, and say that it is broken.
+    -> (the flights, t0, fps, why there are none or '')"""
+    why = ball_trouble(path)
+    return (*(([], 0.0, 30.0) if why else flights_of(path)), why)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
