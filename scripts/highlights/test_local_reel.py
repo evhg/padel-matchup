@@ -51,7 +51,7 @@ STUBS = {
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
     'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    if os.environ.get("BREAK") == "draw": sys.exit("broken on purpose")\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
-                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
+                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "card" if os.environ.get("BREAK") == "card" else "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
@@ -182,8 +182,10 @@ def test_normal_mode():
     """Without --fast the names step runs, and each clip is worked on by the job's own steps: nothing is made twice. The clips come from a request file, which also asks who is who.
     One core, and a clean file that counts as 4K (WIDE): each drawing is under the lock command."""
     d = engine()['d']; json.dump({'matches': [{'code': 'X', 'score': '6-4', 'players': [{'id': k, 'name': k, 'team': t} for k, t in zip('abcd', (1, 1, 2, 2))]}], 'stretches': [[2, 7], [8, 12.5]], 'ask_names': True}, open(f'{d}/request.json', 'w'))
-    code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py'); ok(code == 0, f'a normal run: {said[-3000:]}')
-    ok('Not on this computer' in said and [x for x in T if 'started' in x][0]['not_here'], 'the run says what this computer has not'); J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py', brk='card'); ok(code == 0, f'a normal run: {said[-3000:]}')
+    ok('Not on this computer' in said and [x for x in T if 'started' in x][0]['not_here'], 'the run says what this computer has not'); J = json.load(open(root + '/reel/reel.json')); ok('plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    ok(J['names']['shown'] is False and J['names']['why'].startswith('match 1: 0 of 4 names are sure') and J['portraits'] == {'shown': False, 'why': 'nobody proved the portraits in the clips: FileNotFoundError'} and [x['used'] for x in J['fallbacks']] == ['the plain card, without the players'], f'no name is sure and nobody proved a portrait: the list says both, and the way out says the same: {J}')
+    R = json.load(open(root + '/result.json')); ok({k: R[k] for k in ('names', 'portraits', 'fallbacks')} == {k: J[k] for k in ('names', 'portraits', 'fallbacks')}, f'the answer of the job says the same: {R}')
     ok(len(steps(T, 'players')) == 1 and steps(T, 'film_points') == [] and one(T, 'openings')['start'] >= one(T, 'players')['end'], 'the people and the openings, as in the job')
     ok(steps(T, 'clip_ready') == [] and not os.path.exists(f'{root}/clips') and 'who is who' in said, f'no picture and no file of a clip is made a second time: {[x["id"] for x in steps(T)]}')
     ok(all(one(T, f'{k}-{n}')['start'] >= one(T, 'players')['end'] for n in range(2) for k in ('ball', 'follow')), 'the ball and the tracks are the steps of the job')
