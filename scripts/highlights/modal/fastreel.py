@@ -109,24 +109,26 @@ vol = modal.Volume.from_name('kicksmash-matches')
 # place): the operator's, or an empty one for a dry run.
 SECRETS = [modal.Secret.from_dict(SETTINGS)]
 
-PY = ['numpy==2.4.6', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'opencv-python-headless==5.0.0.93', 'rtmlib==0.0.16', 'scipy==1.17.1',
-      'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1']
+# The Python (3.12) and the packages of the Mac that makes the reels every day (26 December 2026); each one has a ready wheel for x86-64 Linux. The second line: what they
+# bring that computes a picture or a voice. rtmlib asks for both OpenCV packages, and both write the folder cv2: the last one wins. On the Mac that is the contrib one, so `base` lays it once more, last.
+PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0.16', 'scipy==1.18.1', 'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1', 'opencv-python==5.1.0.95', 'opencv-contrib-python==5.1.0.95',
+      'scikit-image==0.26.0', 'pymatting==1.1.16', 'numba==0.68.1', 'llvmlite==0.50.0', 'phonemizer==3.6.0', 'espeakng-loader==0.2.4', 'joblib==1.6.0']
 # the fonts of script_fonts.py for a name or a venue that the house font has no letters for; raqm and fribidi put Thai marks and Arabic in their places
-base = modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY)
+base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
 # It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
-reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
-sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_install('ffmpeg', 'nodejs')
+sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'nodejs')
                .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
                .add_local_file(f'{HL}/film_plan.js', '/root/hl/film_plan.js')
                .add_local_file(f'{os.path.dirname(os.path.dirname(HL))}/public/lab/rf-core.js', '/root/hl/rf-core.js'))
 # who.py's man/woman split: an open image-text model (CLIP, MIT licence), in the image so a run downloads nothing
-who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytorch.org/whl/cpu').pip_install('transformers==4.57.1')
+who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytorch.org/whl/cpu').pip_install('transformers==5.27.1', 'tokenizers==0.23.3', 'safetensors==0.8.0', 'huggingface-hub==2.5.0')
              .run_commands("python -c \"from transformers import CLIPModel, CLIPProcessor as P; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); P.from_pretrained('openai/clip-vit-base-patch32')\"")
              # from here on nothing asks the model hub, as on the Mac (local_reel.model_env). The second command loads the model that way: a build that did not keep it stops here, not in a run
              .env({'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})

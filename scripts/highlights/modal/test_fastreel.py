@@ -400,7 +400,7 @@ while True:         # what film_clips.py takes from this folder, and what that t
     more = {f'{x}.py' for f in need for x in re.findall(r'(?:^|\n|: ) *(?:import|from) (\w+)', open(os.path.join(fastreel.HL, f)).read()) if os.path.exists(os.path.join(fastreel.HL, f'{x}.py'))} | need
     if more == need: break
     need = more
-ok({'reel_colour.py', 'exposure.py'} <= need and all(f"'{f}'" in hand for f in need) and all(p in hand for p in fastreel.PY if p.startswith(('numpy', 'opencv'))), f'the cut by hand has all files and packages that the colours need, or its reel stays in the house tone: {need}')
+ok({'reel_colour.py', 'exposure.py'} <= need and all(f"'{f}'" in hand for f in need) and all(p in hand for p in fastreel.PY if p.startswith(('numpy', 'opencv-contrib'))), f'the cut by hand has all files and packages that the colours need, or its reel stays in the house tone: {need}')
 
 
 
@@ -1151,6 +1151,9 @@ try: _check({'broken': 'fail: it cannot be decoded'}, {}); _stop = False
 except RuntimeError as e: _stop = 'cannot be decoded' in str(e)
 ok(_stop, 'a broken film stops the job')
 # the fonts of a name in Thai, Cyrillic or Chinese are in the image of the job
-_src = open(fastreel.__file__).read(); _apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
+_src = open(fastreel.__file__).read(); _py = {p.split('==')[0]: p.split('==')[1] for p in fastreel.PY}; _cv = {k: v for k, v in _py.items() if k.startswith('opencv')}
+ok(set(_cv) == {'opencv-python', 'opencv-contrib-python'} and len(set(_cv.values())) == 1 and f".pip_install('opencv-contrib-python=={_cv['opencv-contrib-python']}', extra_options='--force-reinstall --no-deps')\n" in _src, f'both OpenCV packages of rtmlib have one version, and the contrib one is laid last: {_cv}')
+ok(set(re.findall(r"add_python='([\d.]+)'", _src)) == {'3.12'} and all('==' in p for g in re.findall(r"\.pip_install\((['\"].*?)\)", _src) for p in re.findall(r"'([a-z][\w.-]*(?:==[\w.]+)?)'", g.split('index_url')[0].split('extra_options')[0])), 'one Python for all machines, and no package without its version')
+_apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
 
 print(f'ok {checks} checks', file=_out)
