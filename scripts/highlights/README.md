@@ -579,6 +579,10 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 `"strict": true` in the start request (off when it is not there) stops the job at the first step with a "yes", and the error names the step and the reason. A refusal counts too: a film that the exact
 court refuses has another reel. On this computer a whole step that breaks still ends the run, with or without the switch. A card because a name is not sure is no way out: that is the rule of the names. `match/ways-out.json` keeps the list of the steps that a second run skips.
 
+**Threads and downloads on Modal** (26 December 2026). Each step of the job begins with `few_threads(<its cores>)`: OpenCV, onnxruntime, torch, OpenMP and OpenBLAS then take that many threads, through
+`local_site/sitecustomize.py`, the file that does it here. ffmpeg keeps its own number. A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
+is offline (`HF_HUB_OFFLINE`) from its download line on.
+
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.
 

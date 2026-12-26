@@ -12,6 +12,7 @@ import urllib.request
 
 # Lightweight modal stub so fastreel.py pure helpers run in CI without the modal SDK installed.
 class _DummyImage:
+    def env(self, *a, **k): return self
     def apt_install(self, *a, **k): return self
     def pip_install(self, *a, **k): return self
     def add_local_dir(self, *a, **k): return self
@@ -660,6 +661,21 @@ for _ in range(2):
     try: bad()
     except ZeroDivisionError: got.append(1)
 ok(got == [1, 1] and len(calls) == 2, 'and its error is kept too: nobody waits twice')
+
+# the threads: the first line of each step, and as many as the cores that it asks for
+STEPS_ = re.findall(r'^@app\.function\(.*?cpu=([\d.]+).*\)\ndef (\w+)\(.*\):\n((?:    .*\n|\n)+)', open(fastreel.__file__).read(), re.M); FIRST_ = {n: re.search(r'^    few_threads\((\d+)\)$', b, re.M) for _, n, b in STEPS_}
+ok(len(STEPS_) == 19 and {n for n in FIRST_ if not FIRST_[n]} == {'resume', 'read_serve'} and all(FIRST_[n].group(1) == c for c, n, _ in STEPS_ if FIRST_[n]), f'each step sets its threads, as many as its cores: {[(n, c, FIRST_[n] and FIRST_[n].group(1)) for c, n, _ in STEPS_]}')
+with tempfile.TemporaryDirectory() as td:
+    import subprocess as _sp; open(f'{td}/cv2.py', 'w').write('n = 99\ndef setNumThreads(k):\n    global n; n = k\n'); open(f'{td}/onnxruntime.py', 'w').write('class SessionOptions: intra_op_num_threads = inter_op_num_threads = 0\nclass InferenceSession:\n    def __init__(self, path, sess_options=None, providers=None, **k): self.o, self.p = sess_options, providers\n')
+    see = "import os, cv2, onnxruntime as o, concurrent.futures as cf; s = o.InferenceSession('m'); print(cv2.n, getattr(s.o, 'intra_op_num_threads', 0), s.p, cf.ThreadPoolExecutor(64)._max_workers, *[os.environ.get(k) for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'OPEN_JOBS')], flush=True)"
+    body = [x for x in __import__('ast').parse(open(fastreel.__file__).read()).body if getattr(x, 'name', None) == 'few_threads']; src = open(fastreel.__file__).read().split('\n')[body[0].lineno - 1:body[0].end_lineno]
+    prog = 'import os, sys, subprocess\n' + '\n'.join(src) + f"\nfew_threads(4, {fastreel.HL!r}); few_threads(9, {fastreel.HL!r})\n{see}\nsubprocess.run([sys.executable, '-c', {see!r}])\n"
+    env_ = {k: v for k, v in os.environ.items() if not k.endswith('_NUM_THREADS') and k not in ('REEL_THREADS', 'REEL_BIN', 'OPEN_JOBS')}; run_ = lambda **e: _sp.run([sys.executable, '-c', prog], capture_output=True, text=True, env=dict(env_, PYTHONPATH=td, **e))
+    if sys.version_info >= (3, 10):
+        r_ = run_(); ok(r_.stdout.split('\n')[:2] == ["0 4 ['CPUExecutionProvider'] 64 4 4 4", "0 4 ['CPUExecutionProvider'] 4 4 4 4"], f"the step itself and a program that it starts: OpenCV, a model, a pool (not Modal's own), OpenMP: {r_.stdout} {r_.stderr[-900:]}")
+        r_ = run_(REEL_THREADS='2'); ok(r_.stdout.split('\n')[:2] == ['99 0 None 64 None None None'] * 2, f'on the Mac the runner has set the threads, and the step changes nothing: {r_.stdout} {r_.stderr[-500:]}')
+# no download in a run: the image with the model goes offline after its download line, and it proves it with the model
+_src = open(fastreel.__file__).read().split('\nwho_image = ')[1].split('\n\n')[0]; ok(_src.count('.run_commands(') == 2 and _src.index("run_commands(") < _src.index(".env({'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})") < _src.rindex('.run_commands(') < _src.index('.add_local_dir('), 'the model is loaded once from the net and once without it')
 
 # the width of the clean file: the job's own is 4K and the parts are drawn at 2; a smaller one on the Mac lowers the scale with it
 ok(film_clips.clip_scale({'w': 3840, 'h': 2160}) == 2 and film_clips.clip_scale({'w': 1920, 'h': 1080}) == 1, 'the scale of a 4K and of a 1080p film')

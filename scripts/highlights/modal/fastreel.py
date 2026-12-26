@@ -128,6 +128,9 @@ sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.11').apt_
 # who.py's man/woman split: an open image-text model (CLIP, MIT licence), in the image so a run downloads nothing
 who_image = (base.pip_install('torch==2.15.0', index_url='https://download.pytorch.org/whl/cpu').pip_install('transformers==4.57.1')
              .run_commands("python -c \"from transformers import CLIPModel, CLIPProcessor as P; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); P.from_pretrained('openai/clip-vit-base-patch32')\"")
+             # from here on nothing asks the model hub, as on the Mac (local_reel.model_env). The second command loads the model that way: a build that did not keep it stops here, not in a run
+             .env({'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'})
+             .run_commands("python -c \"from transformers import CLIPModel, CLIPProcessor as P; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); P.from_pretrained('openai/clip-vit-base-patch32')\"")
              .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 
 ASSETS = '/vol/assets'
@@ -158,8 +161,19 @@ def sh(cmd, env=None, check=True):
     return round(time.time() - a, 1), (r.stdout + r.stderr)
 
 
+def few_threads(n, hl='/root/hl'):
+    """The first line of each step: OpenCV, onnxruntime, torch, OpenMP and OpenBLAS take `n` threads, the cores that the step asks for (`cpu`), and not all processors of
+    the host. Modal bills what is used above what is asked. The way is the one of the Mac (local_site/sitecustomize.py): the environment, which `home` and each program
+    get from here, and the same file for this process. local_reel.py has set REEL_THREADS for each step already: then nothing happens. ffmpeg keeps its own number."""
+    f = f'{hl}/local_site/sitecustomize.py'
+    if os.environ.get('REEL_THREADS') or not os.path.exists(f): return
+    os.environ.update({k: str(n) for k in ('REEL_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')}, OPEN_JOBS=str(min(6, n)),
+                      PYTHONPATH=os.pathsep.join(x for x in (os.path.dirname(f), os.environ.get('PYTHONPATH')) if x))
+    import importlib.util; spec = importlib.util.spec_from_file_location('reel_threads', f); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+
+
 def home(W):
-    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder."""
+    """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder. The threads come from `few_threads`."""
     os.makedirs('/work', exist_ok=True); os.makedirs(f'{W}/match', exist_ok=True)
     links = [('models', f'{ASSETS}/models'), ('fonts', f'{ASSETS}/fonts'), ('match', f'{W}/match')]
     if os.path.exists(f'{W}/film.json'):
@@ -499,6 +513,7 @@ def film_sound(video):
     40 GB is not decoded), then film_plan.js "longest": the longest rallies after the warm-up (the owner, 27 November
     2026). Answers the plan: the stretches, and every point the sound found ("rallies"), the most the film can hold
     (honest.py)."""
+    few_threads(2)
     vol.reload(); a = time.time()
     rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip()
     if not rate.isdigit(): raise RuntimeError('the film has no sound: its stretches come from the sound')
@@ -513,6 +528,7 @@ def film_sound(video):
 def film_points(video, court, M):
     """Every point of a whole film (point_finder.py) with the exact court: what it writes, its seconds, and the length of the film ("film_s"). What the pictures show is kept in
     match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court."""
+    few_threads(4)
     vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS') or '4'
     t, log = sh(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
                  '--threads', n, '--procs', os.environ.get('POINT_PROCS') or '1', '--read-threads', os.environ.get('POINT_READ_THREADS') or n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')],
@@ -524,6 +540,7 @@ def film_points(video, court, M):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=12288, timeout=1800, max_containers=16)
 def film_stretch(job):
     """One stretch of a whole film, decoded from the camera file: a 4K piece, a 1080p piece, its sound (film_clips.py)."""
+    few_threads(8)
     import sys; sys.path.insert(0, '/root/hl'); import film_clips
     vol.reload(); r = film_clips.clean_stretch(*job); vol.commit()
     return r
@@ -532,6 +549,7 @@ def film_stretch(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=4096, timeout=1200)
 def film_join(W, stretches, info, parts):
     """The pieces of a whole film into what the step "clips" writes (film_clips.py, as join_clean)."""
+    few_threads(4)
     import sys; sys.path.insert(0, '/root/hl'); import film_clips
     vol.reload(); r = film_clips.join(W, stretches, info, parts); vol.commit()
     return r
@@ -540,6 +558,7 @@ def film_join(W, stretches, info, parts):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=4096, timeout=900)
 def cuts(video):
     """The joins and the flash-backs of the phone's cut (fast_reel.py's detector, with FLASH_LEAD)."""
+    few_threads(8)
     import sys; sys.path.insert(0, '/root/hl'); import fast_reel
     vol.reload(); os.makedirs('/tmp/cuts', exist_ok=True)
     a = time.time(); fps, n, joins, flashes = fast_reel.joins_and_flashes(video, '/tmp/cuts')
@@ -551,6 +570,7 @@ def clean_part(job):
     """Frames [a, b) of the clips with the flash-backs out, the HDR curve turned into normal video, as a 4K piece and a
     1080p piece at half the frame rate. Every machine decodes from the start, so the frame numbers are those of the
     detector (a seek into an HEVC film after a join does not give the same pictures)."""
+    few_threads(8)
     video, a, b, drop, info, out4k, outp = job
     vol.reload()
     keep = f'between(n,{a},{b - 1})' + ''.join(f'*not(between(n,{x},{y - 1}))' for x, y in drop if x < b and y > a)
@@ -572,6 +592,7 @@ def clean_part(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=4096, timeout=1200)
 def join_clean(W, video, parts, drop_s, info):
     """The pieces into clean4k.mp4 and proxy.mp4 with the sound (the flash-backs out of it too), and 3 frames a second."""
+    few_threads(4)
     vol.reload()
     sel = '+'.join(f'between(t,{x:.4f},{y:.4f})' for x, y in drop_s)
     af = (f"aselect='not({sel})',asetpts=N/SR/TB," if sel else '') + 'aresample=48000'
@@ -600,6 +621,7 @@ def join_clean(W, video, parts, drop_s, info):
 @app.function(image=who_image, volumes={'/vol': vol}, cpu=16, memory=16384, timeout=1800)
 def players(W, req, answer):
     """People in each frame (run_det.py, cands.py, feat2.py, feat.py), then who is who (who.py)."""
+    few_threads(16)
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
         # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
@@ -640,6 +662,7 @@ def read_serve(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=1800, max_containers=16)
 def follow(job):
     """One clip through track.py, with the ident files of its match."""
+    few_threads(4)
     W, n, a, b, m = job
     vol.reload(); env = home(W); M = f'{W}/match'; out = f'{M}/tracks/c{n}.json'
     os.makedirs(f'{M}/tracks', exist_ok=True)
@@ -652,6 +675,7 @@ def follow(job):
 def ball(job):
     """One clip through ball.py and balllink.py: the flights of the ball, so the plan can see where play starts.
     A phone hears players who wait as hits; the ball does not fly while they wait (fast_points.py, after_idle)."""
+    few_threads(4)
     W, n, a, b = job
     vol.reload(); M = f'{W}/match'; os.makedirs(f'{M}/ball', exist_ok=True)
     t, _ = sh(['python', '-u', '/root/hl/ball.py', f'{W}/proxy.mp4', f'{a:.3f}', f'{b:.3f}', '/tmp/b.npz'])
@@ -849,6 +873,7 @@ def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
     """The portrait of each player (portrait.py and portrait_search.py, once for all openings), then each opening on its own machine.
     work: the work folder; matches: the matches that get an opening, "1,2"; scale: times 1080p (1.5 with CLEAN_WIDTH=2880). Runs beside `follow`. Alone:
     modal run fastreel.py::openings --work /vol/<work folder> --matches 1,2."""
+    few_threads(8)
     W = work
     vol.reload(); env = home(W); M = f'{W}/match'
     idents = sorted(f'{M}/{x}' for x in os.listdir(M) if x.startswith('ident-m') and x.endswith('.json') and x[7:-5].isdigit())
@@ -864,6 +889,7 @@ def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
 def opening_hits(work: str):
     """Three hard hits of the clips before the opening of the reel, when the job is sure of three (opening_shots.py). It needs the tracks and the points, so it runs after `follow`.
     It never stops the job: the opening then starts with its title. Only the opening with the players gets them: the card stays as it is. -> what it did"""
+    few_threads(4)
     W = work; vol.reload(); env = home(W); files = [f'{W}/match/versus-m1-{k}.mp4' for k in ('wide', 'tall')]
     if not all(os.path.exists(f) and os.path.exists(f[:-4] + '.json') for f in files): return 'no opening with a list of its beats'
     try:
@@ -876,6 +902,7 @@ def opening_hits(work: str):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=1800, max_containers=8)
 def opening(job):
     """One opening for one match and one layout, with the voice: with the look on the way of open_with_look, else versus.py, in 4K, from the portraits of portrait.py."""
+    few_threads(8)
     W, m, tall, scale, grade = job
     vol.reload(); env = home(W); M = f'{W}/match'; out = f"{M}/versus-m{m}-{'tall' if tall else 'wide'}.mp4"
 
@@ -900,6 +927,7 @@ def opening(job):
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=16384, timeout=1800, max_containers=30)
 def render_part(job):
     """One part of the reel (render.py), from the 4K clean file. -> its file, the seconds, and each line of reel_colour.py that says why the part has the house tone after all"""
+    few_threads(8)
     W, seg, tall, scale = job
     vol.reload(); env = home(W); out = seg[:-5] + '.mp4'
     env.update(SCALE=str(scale), HIRES=W, CACHE='/tmp/cache', COUNTER='0')
@@ -974,6 +1002,7 @@ def finish_layout(job):
     1080p (final_env), so no picture is encoded here; older or full-size parts get both here. The tall layout also
     makes share.mp4, the public version (share.py): the pictures of tall.mp4 before the end card, copied and not encoded
     again, over the sound of the join (the match sound only), whatever music and crowd the player chose."""
+    few_threads(8)
     W, tall, music, crowd, scale = job
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; k = 'tall' if tall else 'wide'
     work = f"{M}/{'reel-tall' if tall else 'reel'}"; times = {}
@@ -1118,6 +1147,7 @@ def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
     first real start failed, and the page waited for a reel that never came)."""
+    few_threads(1)
     try:
         return run_make(req)
     except Exception as e:
@@ -1283,6 +1313,7 @@ def court_exact(video):
     """The exact court of a whole film (court_find.find_court_exact): its report. The frames for its rough court are those of the film
     report on the Mac (film_report.exact_frames): with other frames the same tool leaves out other times. It reads the film by seeking,
     one ffmpeg with 4 threads at a time, and no whole 4K picture comes into Python. The clock of its drift track is the film's."""
+    few_threads(4)
     import sys, tempfile
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')      # before numpy: it counts the processors of the host, not ours
     sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_find, film_report
