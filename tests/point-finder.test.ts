@@ -20,6 +20,10 @@ describe("point finder", () => {
     expect(python("scripts/highlights/test_point_finder_rules.py").trim()).toMatch(/^ok \d+ checks$/);
   });
 
+  it("passes the checks of the serve readers (scripts/highlights/test_score_readers.py)", () => {
+    expect(python("scripts/highlights/test_score_readers.py").trim()).toMatch(/^ok \d+ checks$/);
+  });
+
   it.skipIf(!hasPackages())(
     "passes the checks that need numpy, scipy and OpenCV (scripts/highlights/test_point_finder.py)",
     () => {

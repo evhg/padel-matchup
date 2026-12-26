@@ -1,6 +1,7 @@
 """The rules of point_finder.py that come after the numbers: where the warm-up ends, what is a break, which rallies go into the reel, when a film is refused.
 Standard library only, so that their tests run on a machine without any package (test_point_finder_rules.py, tests/point-finder.test.ts)."""
 from itertools import accumulate
+from math import log
 from statistics import median
 
 # ---------------------------------------------------------------- what is not play
@@ -20,17 +21,50 @@ def rest(end, p):
     return p['serve_t'] - end >= BREAK and opens(p) - end >= PAUSE
 
 
-def warm_up_end(points, first=1200.0, margin=0.5, least=20.0, last=8, start=4.5):
-    """The film time at which the match begins. In a knock-up the ball is in play as in a match, but the odds of its "points" (a serve, play, the weakest play) are lower than
-    those of the points of the match, and a break ends it. So: of the breaks in the first `first` s, the one before which the points lack the most against the usual point of
-    this film (its median after `first`, less `margin`). They must lack `least` in all, and the `last` points before the break must lack too (else it is a break in the match,
-    some time after a knock-up that no break ended), and the first six points of the film must be weak (their median `start` under the usual one: else the film begins with the
-    match): else 0.0. Such a knock-up stays in, because points of the match would go with it when this is wrong."""
-    v = [p['evidence']['serve'] + p['evidence']['play'] + p['evidence']['play_low'] for p in points]; late = [p['serve_t'] >= first for p in points]
-    if sum(late) < 10: return 0.0            # too short a film to know what is usual
-    usual = median([x for x, l in zip(v, late) if l]) - margin; c = [0.0, *accumulate(x - usual for x in v)]
-    k = min([0] + [k for k in range(1, len(points)) if not late[k] and rest(points[k - 1]['end_t'], points[k])], key=lambda k: c[k])
-    return float(opens(points[k])) if c[k] <= -least and c[k] < c[max(0, k - last)] and median(v[:min(6, k)]) <= usual + margin - start else 0.0
+# How the match shows itself. In a match one pair serves for a whole game, from the right, the left, the right ... In a knock-up nobody serves, or all serve in any order.
+SAME_GAME, TURNS, FROM_RIGHT = 0.8, 0.85, 0.85      # from one found rally to the next: still the same game; then the other side (a rally that is not found, or a false one, breaks the turn); a new game begins at the right
+UNSEEN, BLIND = (0.06, 0.5), (0.03, 0.8, 0.3)       # no serve is seen at a rally of the match: as a rule, and in a stretch where a player is hard to see; such a stretch begins, goes on, and is there when the match begins
+NO_SERVE = 0.5                                      # no serve is seen at a rally of the knock-up
+RIGHT_END, RIGHT_SIDE = 0.99, 0.97                  # an end, a side that is read is right
+LACK, PULL, MOST = -3.7, 0.6, 1.0                   # log odds that lie halfway between a knock-up and the match; how much each one under it counts, and what one rally can say at most: a slow first set lacks a little everywhere, and that is no knock-up
+DOUBT, NEARLY = 4.0, 0.5                            # a knock-up must show itself by this much, else the film begins with the match; of the starts that are nearly as good, the first: a game that is cut is worse than a knock-up that stays
+
+
+def match_starts(seen):
+    """seen: [(end 'near' | 'far' | None, side 'right' | 'left' | None, how much its odds lack)] of the rallies in order -> for each the log odds that the match starts with it, against "it starts with the first one".
+    What is before a start is a knock-up: no order in it. What is after it is a match: one end and the two sides in turn, then the next game. A start is worth what both parts say together."""
+    if not seen: return []
+    G = [(e, s, dim) for e in ('near', 'far') for s in ('right', 'left') for dim in (0, 1)]; first = lambda s: FROM_RIGHT if s == 'right' else 1 - FROM_RIGHT
+
+    def step(a, b):
+        go = (1 - SAME_GAME) / 2 * first(b[1]) + (SAME_GAME * (TURNS if a[1] != b[1] else 1 - TURNS) if a[0] == b[0] else 0)
+        return go * (BLIND[a[2]] if b[2] else 1 - BLIND[a[2]])
+
+    def match(g, o):
+        if o[0] is None: return UNSEEN[g[2]]
+        p = (1 - UNSEEN[g[2]]) * (RIGHT_END if o[0] == g[0] else 1 - RIGHT_END)
+        return p * (1 if o[1] is None or o[0] != g[0] else RIGHT_SIDE if o[1] == g[1] else 1 - RIGHT_SIDE)
+
+    def knock_up(o): return log(NO_SERVE if o[0] is None else (1 - NO_SERVE) / 2 * (1 if o[1] is None else .5)) + max(-MOST, min(MOST, PULL * (LACK - o[2])))
+    way = {a: [(b, step(a, b)) for b in G] for a in G}; later, held, M = dict.fromkeys(G, 1.0), 0.0, []
+    for o in reversed(seen):      # from the end: how well a match that starts here explains all that follows
+        here = {g: match(g, o) * later[g] for g in G}; clear = lambda g: BLIND[2] if g[2] else 1 - BLIND[2]; M.append(held + log(sum(v * first(g[1]) / 2 * clear(g) for g, v in here.items())))
+        later = {a: sum(p * here[b] for b, p in way[a]) for a in G}; held_first = held; m = max(later.values()); held += log(m); later = {g: v / m for g, v in later.items()}
+    M[-1] = max(M[-1], held_first + log(sum(v / 4 * clear(g) for g, v in here.items())))      # the film may begin in the middle of a game
+    M.reverse(); before = [0.0, *accumulate(map(knock_up, seen))]
+    return [before[k] + M[k] - M[0] for k in range(len(seen))]
+
+
+def warm_up_end(points, first=1200.0):
+    """The film time at which the match begins, or 0.0: the film begins with it. Two things tell a knock-up from the match. In the match one pair serves, from the right and the left in turn (`serve_end`
+    and `serve_side` of a point, where the pictures show them), and the odds of its points are those of this film (their median after `first`). See `match_starts`. A match that starts slowly has
+    weak odds too, but its serves are in order, so its games stay. A film too short to know what is usual has no knock-up. The start lies before `first`."""
+    v = [p['evidence']['serve'] + p['evidence']['play'] + p['evidence']['play_low'] for p in points]; late = [x for x, p in zip(v, points) if p['serve_t'] >= first]
+    if len(late) < 10: return 0.0
+    usual = median(late); seen = [(p.get('serve_end'), p.get('serve_side'), x - usual) for x, p in zip(v, points)]; n = len(points) - len(late)
+    if not n: return 0.0
+    odds = [0.0, *(x - DOUBT for x in match_starts(seen[:n + 20])[1:n])]; k = next(k for k, x in enumerate(odds) if x >= max(odds) - NEARLY)
+    return float(opens(points[k])) if k else 0.0
 
 
 def not_play(points, dark, t0, t1, warm, empty):

@@ -6,6 +6,7 @@ usage: python point_finder.py film.MOV court.json out.json --detector yolox_s.on
 What it writes (all times are film seconds):
   points     serve_t, end_t (the ball is dead; the players stop about 2 s later), a confidence for the point, its serve, its end and "one whole rally", and the evidence.
              first_serve_t: a first serve that did not count came before it, at that time; serve_t is then the second serve. sure_s: how long it surely is (the reel goes by it).
+             serve_end: the half that serves (near, far), and serve_side: from which side, as the server sees it (right, left); each only where the pictures show it surely (score_readers.py).
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
@@ -30,13 +31,14 @@ How it works
      Two parts of a rally with a damaged place of the file between them are one (`mend`), and a point that starts at such a first serve is cut at the second (`late_starts`).
   7. The guard (point_finder_rules.strange) looks for a wrong camera (`stance`: do the bodies stand where players stand, and are they as high?), a detector that misses players, and points that are not like
      a match. Each has its own reason.
-The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, which must be beside this file.
+The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, and who serves is read by score_readers.py. Both must be beside this file.
 The model file (point_finder_model.json) was taught on three films (IMG_7826, 942 to 5200 s, IMG_7788, 600 to 2100 s, and IMG_7679, 1500 to 3000 s), as their own phones saw them and as
 virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, det.py.
 """
 import argparse, contextlib, json, math, os, queue, re, resource, signal, subprocess, sys, tempfile, threading, time
 import numpy as np
+import score_readers
 from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, reel, strange, warm_up_end, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -455,9 +457,16 @@ def fill(T, X, known, far):
     return F
 
 
-def places(seen):
-    """seen: [(t, bodies or None)] -> (times, {far: (n, 2, 2) metres of the two bodies of that half, nan where not known}), without the things that stand still for minutes."""
-    T = np.array([q[0] for q in seen], float); S = [q[1] for q in seen]; no = standers(T, S); S = [P if P is None else [p for j, p in enumerate(P) if (i, j) not in no] for i, P in enumerate(S)]; known = np.array([p is not None for p in S], bool)
+def movers(seen):
+    """seen: [(t, bodies or None)] -> (times, the bodies of each picture or None), without the things that stand still for minutes."""
+    T = np.array([q[0] for q in seen], float); S = [q[1] for q in seen]; no = standers(T, S)
+    return T, [P if P is None else [p for j, p in enumerate(P) if (i, j) not in no] for i, P in enumerate(S)]
+
+
+def places(seen, who=None):
+    """seen: [(t, bodies or None)] -> (times, {far: (n, 2, 2) metres of the two bodies of that half, nan where not known}), without the things that stand still for minutes.
+    who: what `movers` gave, when it is there already."""
+    T, S = who or movers(seen); known = np.array([p is not None for p in S], bool)
     return T, {far: fill(T, slots(T, S, far), known, far) for far in (True, False)}
 
 
@@ -868,7 +877,7 @@ def find(looked, court, sound, model, s0=0.0):
     known = np.array([p is not None for _, p in seen]); a, b = float(R[0][0]), float(R[-1][0]); near = np.array(near)
     if known.mean() < .5: return nothing(f'the court file has no camera, or the picture no court, for {100 - 100 * known.mean():.0f} % of the film', a, b)
     if not any(p for _, p in seen): return nothing('no picture shows a body on the court: a wrong court file, or nobody plays')
-    at = places(seen); T, M = measure(seen, at); ears = heard_in(sound) if sound is not None and len(sound) >= SR * 8 else None; lo, hi = (int(ears[1] * SR) if ears[1] > 1 else 0, int(round(ears[2] * SR)) if ears[2] < len(sound) / SR - 1 else len(sound)) if ears else (0, 0)
+    who = movers(seen); at = places(seen, who); T, M = measure(seen, at); ears = heard_in(sound) if sound is not None and len(sound) >= SR * 8 else None; lo, hi = (int(ears[1] * SR) if ears[1] > 1 else 0, int(round(ears[2] * SR)) if ears[2] < len(sound) / SR - 1 else len(sound)) if ears else (0, 0)
     rows = sound_rows(sound[lo:hi]) if ears else None; t, X = moments(T, M, rows, a, b, s0 + lo / SR); X = own_scale(X)      # before its first sound and after its last one the film says nothing: that is no quiet time
     heard = 'used' if ears else 'not used: the sound track of the film is silent' if sound is not None and len(sound) >= SR * 8 else 'none'; about = {}
     if ears and ears[3] >= .1: about['sound_holes_s'] = round(ears[3], 1)
@@ -884,6 +893,8 @@ def find(looked, court, sound, model, s0=0.0):
         if cut: c['whole'] = 0.0; c.update({dict(start='serve', end='end')[n]: 0.0 for n in cut})      # the film or the camera ends there: nobody can say that the rally is whole
         pts.append(dict(serve_t=round(s, 2), end_t=round(e, 2), **(dict(first_serve_t=round(first[q], 2)) if q in first else {}), length_s=round(e - s, 1), sure_s=round((sure[q] - i) * STEP, 1), confidence=c['point'], confidence_serve=c['serve'], confidence_end=c['end'], confidence_whole=c['whole'],
                         **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), **(dict(sound='none') if ears and quiet(ears[0], s - s0, e - s0) else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
+    for p in pts:      # who serves, where the pictures show it: that tells the match from the knock-up
+        f = score_readers.form(who[0], who[1], p['serve_t']); p.update({k: v for k, v in (('serve_end', f['end']), ('serve_side', f['side'])) if v})
     warm = warm_up_end(pts)
     for p in pts:
         if p['serve_t'] < warm: p['warm_up'] = True
