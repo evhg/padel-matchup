@@ -1,6 +1,8 @@
 """The helper of rehearse.sh: a rehearsal of the reel job's machines without Modal, without a model and without a secret.
 
   python rehearse.py lists                 what the images install, read from fastreel.py: a line of shell for each layer (standard library only)
+  python rehearse.py versions              the versions that the checks run with; OpenCV without its extra modules is a failure
+  python rehearse.py images <folder>       one Python for each image, from the pip list of that image alone, and in each one the modules that the functions of this image import
   python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`)
   python rehearse.py film                  a made-up film through the picture code of the job
   python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time
@@ -30,6 +32,13 @@ def job():
     import fastreel; return fastreel
 
 
+def pip_of(a, k):
+    """One pip_install of an image -> [its packages, its options]."""
+    left = set(k) - {'index_url', 'extra_options'}
+    if left: raise SystemExit(f'FAIL pip_install has an option that this rehearsal does not know: {sorted(left)}')
+    return [list(a), ([] if not k.get('index_url') else ['--index-url', k['index_url']]) + k.get('extra_options', '').split()]
+
+
 def layers():
     """-> (the Python of the images, the apt packages of all of them, the pip layers in their order: [packages, options])."""
     m = job(); images = [m.base, m.image, m.sound_image, m.who_image, m.reader_image]; py, apt, pip = set(), [], []
@@ -38,12 +47,105 @@ def layers():
             if name == 'from_registry': py.add((a[0], k['add_python']))
             elif name == 'apt_install': apt += [x for x in a if x not in apt]
             elif name == 'pip_install':
-                more = ([] if not k.get('index_url') else ['--index-url', k['index_url']]) + k.get('extra_options', '').split(); left = set(k) - {'index_url', 'extra_options'}
-                if left: raise SystemExit(f'FAIL pip_install has an option that this rehearsal does not know: {sorted(left)}')
-                if [list(a), more] not in pip: pip.append([list(a), more])
+                if pip_of(a, k) not in pip: pip.append(pip_of(a, k))
             elif name not in ('run_commands', 'env', 'add_local_dir', 'add_local_file'): raise SystemExit(f'FAIL an image has a layer that this rehearsal does not know: {name}')
     if len(py) != 1: raise SystemExit(f'FAIL the images have more than one system or Python: {sorted(py)}')
     return py.pop(), apt, pip
+
+
+# ---------------------------------------------------------------- one Python for each image
+# (the image, a file) whose functions need a package that the image does not have: they do not run there, and why. Everything else that an image cannot import is a failure.
+NOT_THERE = {('image', 'sr.py'): 'render.py imports it only when SRMIX is over 0, and the job sets SRMIX=0 wherever it draws',
+             ('image', 'ball_tracknet.py'): 'only ensure_ball4k_for_points of ball_4k.py uses it, and no step of the job calls that',
+             ('image', 'who.py'): 'the step "make" names its files only; who.py runs in the step "players", on who_image',
+             ('image', 'serve_reader.py'): 'the step "make" uses its arithmetic only; read_clip runs in the step "read_serve", on reader_image'}
+
+
+def imports_and_files(tree):
+    """-> (the modules that a piece of code imports, also inside its functions; the files of this folder that it names, as "x.py" or ".../x.py")."""
+    mods, files = set(), set()
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Import): mods |= {a.name for a in x.names}
+        elif isinstance(x, ast.ImportFrom) and x.module: mods.add(x.module)
+        elif isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) < 200: files |= set(re.findall(r'(?:^|/)(\w+)\.py$', x.value))
+    return mods, files
+
+
+def needs(src=None):
+    """What the functions of each image import. -> {image: (the modules of this folder that fastreel.py itself imports there, {module of a package: the files that import it})}. A function of
+    fastreel.py counts with every function of it that it calls on the same machine, and with every file of this folder that these import or start."""
+    tree = ast.parse(src or open(f'{HERE}/fastreel.py').read()); defs = {d.name: d for d in tree.body if isinstance(d, ast.FunctionDef)}; std = sys.stdlib_module_names; read = {}
+    def image_of(d): return next((k.value.id for c in d.decorator_list if isinstance(c, ast.Call) for k in c.keywords if k.arg == 'image'), None)
+    def own(m): return any(os.path.exists(f'{HL}/{p}{m}.py') for p in ('', 'local_site/'))
+    def file(m):
+        if m not in read: read[m] = imports_and_files(ast.parse(open(f'{HL}/{m}.py').read())) if os.path.exists(f'{HL}/{m}.py') else (set(), set())
+        return read[m]
+    got = {}
+    for name in [n for n, d in defs.items() if image_of(d)]:
+        direct, packs = got.setdefault(image_of(defs[name]), (set(), {})); seen, todo, start = set(), [name], set()
+        while todo:
+            a = todo.pop()
+            if a in seen: continue
+            seen.add(a); mods, files = imports_and_files(defs[a]); start |= {m.split('.')[0] for m in mods} | files; direct |= {m for m in mods if own(m)}
+            for m in mods:
+                if not own(m.split('.')[0]) and m.split('.')[0] not in std: packs.setdefault(m, set()).add('fastreel.py')
+            todo += [x.id for x in ast.walk(defs[a]) if isinstance(x, ast.Name) and x.id in defs and not image_of(defs[x.id])]      # one with an image of its own runs on another machine
+        seen, todo = set(), list(start)
+        while todo:
+            f = todo.pop()
+            if f in seen: continue
+            seen.add(f); mods, files = file(f)
+            for m in mods:
+                if not own(m.split('.')[0]) and m.split('.')[0] not in std: packs.setdefault(m, set()).add(f'{f}.py')
+            todo += [m.split('.')[0] for m in mods | files]
+    return got
+
+
+TRY = """import importlib, json, sys; sys.path[:0] = [sys.argv[1]]; bad = {}
+for m in json.loads(sys.argv[2]):
+    try: importlib.import_module(m)
+    except BaseException as e: bad[m] = f'{type(e).__name__}: {e}'[:300]
+print('\\n' + json.dumps(bad))"""
+
+
+def images(folder, only=()):
+    """Builds one Python for each image that a function runs on, from the pip layers of this image alone, and imports there what the functions of the image import: a module that only
+    another image has is found here and not on Modal. -> the exit code"""
+    import json, time
+    m = job(); bad, used = [], set(); base = os.environ.get('REHEARSE_PYTHON') or sys.executable; env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+    for im, (own, packs) in sorted(needs().items()):
+        if only and im not in only: continue
+        t0 = time.time(); py = f'{folder}/{im}/bin/python'; pips = [pip_of(a, k) for name, a, k in getattr(m, im).did if name == 'pip_install']
+        subprocess.run([base, '-m', 'venv', '--clear', *([] if pips else ['--without-pip']), f'{folder}/{im}'], check=True)
+        for names, more in pips:
+            r = subprocess.run([py, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--only-binary', ':all:', *more, *names], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            if r.returncode: print(r.stdout[-1500:]); bad.append(f'{im}: pip install {" ".join(names)[:200]}'); break
+        else:
+            t1 = time.time(); r = subprocess.run([py, '-c', TRY, HL, json.dumps(sorted(packs) + sorted(own))], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            if r.returncode: print(r.stdout[-1500:]); bad.append(f'{im}: the imports ended with code {r.returncode}'); continue
+            no = json.loads(r.stdout.splitlines()[-1])
+            for x, why in no.items():
+                files = packs.get(x, set()) or {'fastreel.py'}; here = {f for f in files if (im, f) in NOT_THERE}; used |= {(im, f) for f in here}
+                if files - here: bad.append(f'{im} cannot import {x} ({", ".join(sorted(files - here))}): {why}')
+            print(f'{im}: {len(pips)} pip layers in {t1 - t0:.0f} s; {len(packs) + len(own) - len(no)} modules imported in {time.time() - t1:.0f} s: {" ".join(x for x in sorted(packs) + sorted(own) if x not in no) or "none"}', flush=True)
+            for i, f in sorted(used):
+                if i == im: print(f'  not there, and not needed: {" ".join(sorted(x for x in no if f in packs.get(x, ())))} of {f}: {NOT_THERE[i, f]}')
+    old = [k for k in NOT_THERE if k not in used and (not only or k[0] in only)]
+    if old: bad.append(f'NOT_THERE names what is not missing any more: {old}')
+    if bad: print('FAIL ' + '; '.join(bad)); return 1
+    print('ok each image can import what its functions import'); return 0
+
+
+def versions():
+    """What the checks run with. The packages of the images that nothing else here would miss are imported too. -> the exit code"""
+    import importlib, platform; print('Python', sys.version.split()[0], platform.system(), platform.machine()); print(lines('ffmpeg', '-hide_banner', '-version')[0]); said, bad = [], []
+    for m in ('numpy', 'scipy', 'cv2', 'onnxruntime', 'PIL', 'rembg', 'rtmlib', 'kokoro_onnx', 'soundfile', 'sklearn', 'skimage', 'pymatting', 'numba', 'phonemizer', 'espeakng_loader'):
+        try: said.append(f"{m} {getattr(importlib.import_module(m), '__version__', '')}".strip())
+        except Exception as e: bad.append(f'{m} does not load ({type(e).__name__}: {e})'[:300])
+    print(', '.join(said))
+    if 'cv2' in sys.modules and not hasattr(sys.modules['cv2'], 'ximgproc'): bad.append('OpenCV has no contrib modules (cv2.ximgproc): the plain package lies over the other one')
+    if bad: print('FAIL ' + '; '.join(bad)); return 1
+    print('ok all packages load, and OpenCV has its contrib modules'); return 0
 
 
 # ---------------------------------------------------------------- what the code asks of ffmpeg
@@ -111,9 +213,9 @@ def asked(known):
         for x in ast.walk(tree):
             if not isinstance(x, (ast.List, ast.Tuple, ast.Call)): continue
             row = [text_of(v.value if isinstance(v, ast.Starred) else v, own) for v in (x.args if isinstance(x, ast.Call) else x.elts)]
-            if not row or (row[0] or '') in ('python', 'node', 'cp', 'ffprobe', 'fc-list', 'ps') or not any(r and re.fullmatch(r'-(i|c:[av]|c|f|vf|af|map|ss|t|filter_complex|bsf:v|pix_fmt|frames:v|colorspace|x264-params)', r) for r in row): continue
+            if not row or (row[0] or '') in ('python', 'node', 'cp', 'ffprobe', 'fc-list', 'ps') or not any(r and re.fullmatch(r'-(i|c:[av]|c|f|vf|af|map|ss|t|filter_complex|bsf:v|pix_fmt|frames:v|colorspace|x264-params|max_error_rate|force_key_frames)', r) for r in row): continue
             for a, b in zip(row, row[1:] + [None]):
-                if a and re.fullmatch(r'-[a-z][\w]*(:[\w:]+)?', a): O.setdefault(a[1:].split(':')[0], set()).add(name)
+                if a and re.fullmatch(r'-[a-z][\w-]*(:[\w:]+)?', a): O.setdefault(a[1:].split(':')[0], set()).add(name)
                 if a in ('-c:v', '-c:a', '-c', '-codec:a', '-codec:v', '-vcodec', '-acodec') and b and HOLE not in b and b != 'copy': E.setdefault(b, set()).add(name)
                 if a and a.startswith('-bsf') and b: [B.setdefault(p.split('=')[0], set()).add(name) for p in re.sub(r'\([^()]*\)', '', b.split('=')[0]).split(',')]
     return F, E, B, O
@@ -148,34 +250,49 @@ def check_ffmpeg():
 
 
 # ---------------------------------------------------------------- a made-up film through the job's own functions
+def tools(name):
+    """A test file of this folder for its tools only: what stands before its tests. It prints nothing."""
+    import contextlib, io; src = open(f'{HL}/{name}.py').read(); m = types.ModuleType(name + '_tools'); m.__file__ = f'{HL}/{name}.py'; at = src.find('\nwith tempfile.')
+    with contextlib.redirect_stdout(io.StringIO()): exec(compile(src[:at] if at > 0 else src, m.__file__, 'exec'), m.__dict__)
+    return m
+
+
 def film():
-    """A 4K HLG film of moving shapes and a tone, made here: cut in software, joined, its colours measured, then the parts of the tall reel and its finish, each by the function of
-    fastreel.py that Modal calls. The players, the score and the opening are the plain ones of test_finish_reel.py. -> the exit code"""
+    """A 4K HLG film of a made-up court and a tone, made here: cut in software, joined, its colours measured (each clip gets its own grade: reel_colour.filters), then the look of the
+    automatic reel: the beat of a track, the opening without faces, the parts of the tall reel, and the finish that a player's reel goes through (look_mix.py, look_checks.py), each by
+    the function of fastreel.py that Modal calls. The rallies, the track and the voice (a hum) are those of test_look_reel.py. -> the exit code"""
     import json, shutil, tempfile, time
-    os.environ['CLEAN_CHIP'] = '0'; sys.path[:0] = [HL]; sys.argv = [sys.argv[0], 'tools']; import test_finish_reel as F, film_clips as FC      # its tools only
-    check, told, count = F.check, F.told, F.count; F.SCALE = 2; t0 = time.time(); say = lambda *a: print(f'{time.time() - t0:5.0f} s ', *a, flush=True)
+    os.environ['CLEAN_CHIP'] = '0'; sys.path[:0] = [HL]; sys.argv = [sys.argv[0], 'tools']; import film_clips as FC, numpy as np; L_ = tools('test_look_reel'); F = L_.F; C_ = tools('test_reel_colour')      # their tools only
+    check, told, count = F.check, F.told, F.count; F.SCALE = 2; F.n[0] = 0; t0 = time.time(); say = lambda *a: print(f'{time.time() - t0:5.0f} s ', *a, flush=True)
     with tempfile.TemporaryDirectory(prefix='rehearsal-') as R:
-        W, M = F.world(R); os.environ['PATH'] = f'{R}/bin' + os.pathsep + os.environ['PATH']; m = F.job(R); v = f'{R}/film.mov'; W5 = [[1.0, 5.0], [6.0, 11.0]]
-        F.ff('-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=60000/1001:d=2.002', '-vf', 'format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:keyint=30:bframes=0:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc',
-             '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', f'{R}/two.mov')
-        F.ff('-stream_loop', '5', '-i', f'{R}/two.mov', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=12', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', v)
+        L_.LONG = 1.0; W, M = L_.world(R); os.environ['PATH'] = f'{R}/bin' + os.pathsep + os.environ['PATH']; os.environ.setdefault('OPEN_JOBS', '2'); m = F.job(R, 'a'); v = f'{R}/film.mov'; W5 = [[1.0, 7.0], [8.0, 14.0], [15.0, 22.0]]; say('the store is made')      # its clips of 1 s go away below: this film takes their place
+        # 2 s of the court of test_reel_colour.py: the camera turns, the people stand somewhere else after each third of a second
+        with open(f'{R}/two.rgb', 'wb') as fh: [fh.write((C_.scene(i // 20, 80 * i // 120) * 65535).astype(np.uint16).tobytes()) for i in range(120)]
+        F.ff('-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{C_.W}x{C_.H}', '-r', '60000/1001', '-i', f'{R}/two.rgb', '-vf', 'format=gbrp16le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr:range=pc,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt2020:t=arib-std-b67:m=bt2020nc:r=tv:npl=203,format=yuv420p10le,scale=3840:2160:flags=neighbor',
+             '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=2:keyint=30:bframes=0:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', f'{R}/two.mov')
+        F.ff('-stream_loop', '11', '-i', f'{R}/two.mov', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=24', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', v); os.remove(f'{R}/two.rgb')
         info = dict(m.probe(v), half=False); check((info['w'], info['h'], info['trc']) == (3840, 2160, 'arib-std-b67') and FC.probe(v)['trc'] == info['trc'], ('the made-up film', info)); say('the film is made')
         for x in ('proxy.mp4', 'clean4k.mp4', 'index.json', 'film.json', 'match/stretches.json'): os.remove(f'{W}/{x}')
         shutil.rmtree(f'{M}/kf'); os.remove(f'{M}/kf_times.txt'); parts = [m.film_stretch((v, i, a, b, info, W)) for i, (a, b) in enumerate(W5)]; say('cut:', parts)
-        check([p['by'] for p in parts] == ['software'] * 2 and not any(p.get('holes') or p.get('silence') for p in parts), ('the clips are cut in software, whole', parts))
+        check([p['by'] for p in parts] == ['software'] * 3 and not any(p.get('holes') or p.get('silence') for p in parts), ('the clips are cut in software, whole', parts))
         m.film_join(W, W5, info, parts); S = json.load(open(f'{M}/stretches.json')); L = json.load(open(f'{W}/look.json')) if os.path.exists(f'{W}/look.json') else {}; say('joined')
         check(told(f'{W}/clean4k.mp4', 'stream=width,height,color_transfer', 'v:0') == '3840,2160,bt709' and told(f'{W}/proxy.mp4', 'stream=width,height', 'v:0') == '1920,1080', ('the clean file and the working copy', told(f'{W}/clean4k.mp4', 'stream=width,height,color_transfer', 'v:0')))
         check(count(f'{W}/clean4k.mp4') == sum(p['frames'] for p in parts) == 2 * count(f'{W}/proxy.mp4') and len(os.listdir(f'{M}/kf')) == round(count(f'{W}/proxy.mp4') / 10), ('the pictures', count(f'{W}/clean4k.mp4'), count(f'{W}/proxy.mp4'), parts))
-        check(L.get('trc') == 'arib-std-b67' and [c['clip'] for c in L['clips']] == S['stretches'], ('the colours of both clips are measured', L)); check(S.get('scale') == 2, ('the scale of a 4K film', S)); say('colours:', [(c['grade'], c.get('why')) for c in L['clips']])
-        work, segs = F.plan(m, W, True); drawn = [m.render_part((W, s, True, 2)) for s in segs]; say('parts:', drawn); check(len(drawn) >= 5 and all(len(d) == 2 for d in drawn), ('the parts of the tall reel, with no way out for the colours', drawn))
-        check(m.parts_final(work), 'each part has its corner and its size, so the finish copies the pictures (GRID)')
-        k, times, secs = m.finish_layout((W, True, 'bounce', True, 2)); out = f'{W}/tall.mp4'; say('finish:', times); lens = sum(count(f'{s[:-5]}.mp4') for s in segs)
+        check(L.get('trc') == 'arib-std-b67' and [c['clip'] for c in L['clips']] == S['stretches'], ('the colours of the clips are measured', L)); check(S.get('scale') == 2, ('the scale of a 4K film', S)); say('colours:', [(c['grade'], c.get('why')) for c in L['clips']])
+        check([c['grade'] for c in L['clips']] == ['own'] * 3, ('each clip gets its own grade, so the parts go through reel_colour.filters', L['clips']))
+        m.look_track(M, 'bounce'); G = json.load(open(f'{M}/look-music.json')); check(abs(G['bpm'] - L_.BPM) < 0.02, ('the beat of the track', G)); r = m.look_of(W); check(len(r['rounds']) == 3, ('three rounds', r))
+        r = [m.opening((W, 1, tall, 2, 'glass'))[-1] for tall in (False, True)]; check(r == ['card', 'card'], ('the opening without faces, wide and tall: the plan wants both', r)); say('the openings')
+        work, segs = F.plan(m, W, True); check(os.path.exists(f'{work}/look.json'), 'the plan has the look of the automatic reel'); drawn = [m.render_part((W, s, True, 2)) for s in segs]; say('parts:', drawn)
+        check(len(drawn) == 5 and {x['step'] for d in drawn for x in d[2:]} <= {'ball'}, ('the parts of the tall reel; the only way out is the ball, because nobody plays in this film', drawn)); check(m.parts_final(work), 'each part has its corner and its size, so the finish copies the pictures (GRID)')
+        k, times, secs = m.finish_layout((W, True, 'bounce', False, 2)); out = f'{W}/tall.mp4'; say('finish:', times); lens = sum(count(f'{s[:-5]}.mp4') for s in segs)
+        check('mix' in times and 'level' not in times and 'music' not in times, ('the sound comes from look_mix.py, not from the plain finish', times)); C = times['checks']['checks']; own = {q: w for q, w in C.items() if not q.startswith('qa_')}
+        check(len(own) > 18 and not times['checks']['broken'] and set(own.values()) == {'pass'}, ('look_checks.py has looked at the reel, and each of its own checks passes', C)); say('its checks:', {q: w for q, w in C.items() if w != 'pass'} or 'all pass')
         check(told(out, 'stream=width,height,codec_name', 'v:0') == 'h264,1080,1920' and count(out) == lens and abs(secs - lens * 1001 / 30000) < 0.25, ('the tall reel', told(out, 'stream=width,height,codec_name', 'v:0'), count(out), lens, secs))
         at = [round(float(x.strip(',')) * 30000 / 1001, 2) for x in lines('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', out) if x.strip(',')]
         at = sorted(at); gaps = [round(b - a) for a, b in zip(at, at[1:])]; say('the copy: last picture at', at[-1], 'of', lens, 'gaps of more than one:', [(i, g) for i, g in enumerate(gaps) if g != 1])
         check(at[0] == 0 and max(abs(a - round(a)) for a in at) < 0.02 and min(gaps) == 1 and max(gaps) <= 2, ('the copy has its pictures on whole places, the first at 0, none twice', at[:3], [(i, g) for i, g in enumerate(gaps) if g != 1], [a for a in at if abs(a - round(a)) >= 0.02][:5]))
         check(os.path.exists(f'{W}/share.mp4') and not str(times['share']).startswith('failed') and told(f'{W}/share.mp4', 'stream=codec_type', 'a:0') == 'audio', ('the public version', times['share']))
-        json.dump({'poster': 0.3}, open(f'{M}/versus-m1-tall.json', 'w')); os.remove(f'{M}/versus-m1-wide.mp4'); os.link(out, f'{W}/wide.mp4')      # from the opening at the moment that it names; and from the reel when there is no opening
+        os.remove(f'{M}/versus-m1-wide.mp4'); os.link(out, f'{W}/wide.mp4')      # the tall poster comes from the opening, at the moment that it names; the wide one from the reel, as when there is no opening
         for k, how, size in (('tall', 'scale=720:-2:flags=lanczos', '720,1280'), ('wide', 'scale=1200:-2:flags=lanczos,crop=1200:630', '1200,630')):
             m.poster(M, W, k, how, f'{R}/{k}.jpg'); check(told(f'{R}/{k}.jpg', 'stream=width,height', 'v:0') == size, ('the poster', k, told(f'{R}/{k}.jpg', 'stream=width,height', 'v:0')))
     print(f'ok {F.n[0]} checks of the made-up film in {time.time() - t0:.0f} s'); return 0
@@ -213,7 +330,8 @@ def tests(only=()):
 
 def model():
     """The commands of the image that load the open model, with what the image sets before each: the last one has no net. -> the exit code"""
-    env, done = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ['PATH']), []      # "python" is this one
+    env, done = {k: v for k, v in os.environ.items() if k not in ('HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')}, []      # a build starts without them, whatever this shell has
+    env['PATH'] = os.path.dirname(sys.executable) + os.pathsep + env.get('PATH', '')      # "python" is this one
     for name, a, k in job().who_image.did:
         if name == 'env': env.update(a[0])
         for c in a if name == 'run_commands' else ():
@@ -228,6 +346,8 @@ if __name__ == '__main__':
     what = sys.argv[1:] or ['']
     if what[0] == 'lists':
         import shlex; (system, py), apt, pip = layers(); print(f'SYSTEM={shlex.quote(system)}\nPYTHON={shlex.quote(py)}\nAPT={shlex.quote(" ".join(apt))}'); [print(f'PIP{i}={shlex.quote(" ".join(more + names))}') for i, (names, more) in enumerate(pip)]; print(f'PIPS={len(pip)}'); sys.exit(0)
+    if what[0] == 'versions': sys.exit(versions())
+    if what[0] == 'images' and len(what) > 1: sys.exit(images(what[1], what[2:]))
     if what[0] == 'ffmpeg': sys.exit(check_ffmpeg())
     if what[0] == 'film': sys.exit(film())
     if what[0] == 'tests': sys.exit(tests(what[1:]))

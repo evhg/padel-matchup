@@ -181,12 +181,14 @@ repository: a video, a frame, a face picture, a gallery, a court file of a real 
 ### A free rehearsal of its machines (`modal/rehearse.sh`, 26 December 2026)
 
 `bash rehearse.sh` on a clean Ubuntu 24.04 (x86-64) does what the images of the job do, with no Modal, no secret and no film of a match. It ends
-with one line: `REHEARSAL OK` or `REHEARSAL FAILED: <what>`. Its log has no home folder, so it can be public.
+with one line: `REHEARSAL OK`, `REHEARSAL OK (skipped: <what>)` or `REHEARSAL FAILED: <what>`. Its log has no home folder, so it can be public.
 
 1. It installs the apt packages and the pip layers of the images. `rehearse.py` reads them from `fastreel.py`, so the list has no second place.
+   OpenCV without its contrib modules is a failure. Then each image gets its own Python from its own pip list, and imports there what its functions
+   import (`needs`): a module that only another image has is found here (`REHEARSE_IMAGES=0` leaves this out).
 2. It asks this ffmpeg for each filter with its options, each encoder and each option that the job's files name. That list comes from the code too.
-3. It makes a 4K HLG film of moving shapes and a tone. The job's own functions cut it in software, join it, measure its colours, draw the parts of
-   the tall reel and finish it (`film_stretch`, `film_join`, `render_part`, `finish_layout`, `poster`).
+3. It makes a 4K HLG film of a made-up court and a tone. The job's own functions cut it in software, join it, give each clip its own grade, make the
+   opening, draw the parts of the tall reel and finish it with `look_mix.py` and `look_checks.py` (`film_stretch`, `film_join`, `opening`, `render_part`, `finish_layout`, `poster`).
 4. It runs every test of this folder but one, which needs the video chip of a Mac (`LEFT_OUT`; the log names it). `REHEARSE_MODEL=1` also loads the open man/woman model from the net, and then without the net.
 
 `--local` does steps 2 to 4 with the Python and the ffmpeg of this computer (`REHEARSE_CORES`: the tests at the same time, 2). It does not show the

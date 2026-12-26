@@ -1,6 +1,6 @@
 """Tests of the free rehearsal (rehearse.sh, rehearse.py): what it reads from the images and from the code, and the one line at its end. Standard library only, no ffmpeg, no net.
 run: python scripts/highlights/modal/test_rehearse.py"""
-import os, subprocess, sys, tempfile
+import contextlib, io, os, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import rehearse as R
 
@@ -29,14 +29,54 @@ check(not f('the scale of the film') and not f('null') and not f('stream=width,h
 files = {os.path.basename(p) for p in R.files_of_the_job()}; check({'fastreel.py', 'film_clips.py', 'reel_colour.py', 'share.py'} <= files and 'local_reel.py' not in files, sorted(files))
 F, E, B, O = R.asked(known); check('libx264' in E and 'aac' in E and 'filter_complex' in O and len(F) >= 6, (sorted(E), len(O), sorted(F)))
 
+check(all(f in O.get(o, ()) for o, f in (('x264-params', 'render.py'), ('max_error_rate', 'film_clips.py'), ('force_key_frames', 'share.py'))), ('an option with a hyphen, and a list of options with no input and no encoder', O))
 check(not any('tallpan' in f for f in files) and set(R.LEFT_OUT) == {('test_tallpan.py', 'EndToEnd')}, ('the one test that stays away is of a tool that the job does not start', R.LEFT_OUT))
+
+# ---------------------------------------------------------------- what stops a rehearsal that looks at nothing
+def heard(f, *a):
+    with contextlib.redirect_stdout(io.StringIO()) as o: r = f(*a)
+    return r, o.getvalue()
+keep = R.lines, R.asked; R.lines = lambda *a: [' .. scale V->V x', ' V..... libx264 x', '-crf x']
+for found, code in ((({'scale': (set(), {'a.py'})}, {}, {}, {}), 1), (({}, {}, {}, {}), 1)):
+    R.asked = lambda known: found; r = heard(R.check_ffmpeg); check(r[0] == code and 'finds too few filters and encoders and bitstream filters and options' in r[1], ('a search that finds almost nothing in the code is a failure, not a pass', r))
+R.lines, R.asked = keep
+was = R.job, dict(os.environ); load = lambda word: f'[ "${{HF_HUB_OFFLINE:-0}}" = {word} ] # from_pretrained'; net, env, none = ('run_commands', (load(0),), {}), ('env', ({'HF_HUB_OFFLINE': '1'},), {}), ('run_commands', (load(1),), {})
+for did, preset, code, words in (([net, env, none], None, 0, 'and then without the net'), ([net, env, none], '1', 0, 'and then without the net'), ([net, net], None, 1, 'once from the net and once without'), ([net], None, 1, 'once from the net and once without'), ([env, none], None, 1, 'once from the net and once without'), ([], None, 1, 'once from the net and once without'), ([none, env, none], None, 1, 'does not load from the net')):
+    os.environ.pop('HF_HUB_OFFLINE', None)
+    if preset: os.environ.update(HF_HUB_OFFLINE=preset, TRANSFORMERS_OFFLINE=preset)
+    R.job = lambda: types.SimpleNamespace(who_image=R.Image(did)); r = heard(R.model); check(r[0] == code and words in r[1], ('the model is loaded from the net and without it, also when this shell has HF_HUB_OFFLINE=1', did, preset, r))
+R.job = was[0]; os.environ.clear(); os.environ.update(was[1])
+
+# ---------------------------------------------------------------- one Python for each image
+later = ''
+if hasattr(sys, 'stdlib_module_names'):
+    N = R.needs(); check(set(N) == {'image', 'who_image', 'reader_image', 'sound_image'}, sorted(N)); check('transformers' in N['who_image'][1] and 'anthropic' in N['reader_image'][1] and not N['sound_image'][1] and {'cv2', 'numpy', 'rembg', 'kokoro_onnx'} <= set(N['image'][1]) and 'film_clips' in N['image'][0], N)
+    check({(i, f) for i, (_, p) in N.items() if i == 'image' for m, fs in p.items() if m.split('.')[0] in ('torch', 'transformers', 'anthropic') for f in fs} == set(R.NOT_THERE), 'every file that asks the image of the pictures for torch, transformers or anthropic is known, with its reason')
+    bad = R.needs(src + "\n\n@app.function(image=image)\ndef new(x):\n    return helper(x)\ndef helper(x):\n    import torch.nn\n"); check('fastreel.py' in bad['image'][1]['torch.nn'] and ('image', 'fastreel.py') not in R.NOT_THERE, 'a new function that imports torch on the image that has none')
+    keep = R.needs
+    with tempfile.TemporaryDirectory() as d:      # a real Python for the one image that has no package: no net
+        for packs, code, words in (({'nosuchpackage': {'a.py'}}, 1, 'sound_image cannot import nosuchpackage (a.py): ModuleNotFoundError'), ({'json': {'a.py'}}, 0, 'ok each image')):
+            R.needs = lambda: {'sound_image': (set(), packs)}; r = heard(R.images, d, ('sound_image',)); check(r[0] == code and words in r[1], r)
+    R.needs = keep
+else: later = ' (one Python for each image: not here, this Python is older than 3.10)'
+
+# ---------------------------------------------------------------- the packages that the checks run with
+with tempfile.TemporaryDirectory() as d:
+    for m in ('numpy', 'scipy', 'cv2', 'onnxruntime', 'PIL', 'rembg', 'rtmlib', 'kokoro_onnx', 'soundfile', 'sklearn', 'skimage', 'pymatting', 'numba', 'phonemizer', 'espeakng_loader'): open(f'{d}/{m}.py', 'w').write("__version__ = '1'\n")
+    open(f'{d}/ffmpeg', 'w').write('#!/bin/bash\nfor i in {1..20000}; do echo ffmpeg version $i; done\n'); os.chmod(f'{d}/ffmpeg', 0o755)
+    def look(): return subprocess.run([sys.executable, '-S', f'{HERE}/rehearse.py', 'versions'], capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=d, PATH=d + os.pathsep + os.environ['PATH'], PYTHONDONTWRITEBYTECODE='1'))
+    r = look(); check(r.returncode == 1 and 'no contrib modules' in r.stdout.splitlines()[-1], ('OpenCV without cv2.ximgproc', r)); open(f'{d}/cv2.py', 'a').write('ximgproc = 1\n')
+    r = look(); check(r.returncode == 0 and 'ffmpeg version 1\n' in r.stdout and r.stdout.count('ffmpeg version') == 1, ('one line of an ffmpeg that says much', r)); os.remove(f'{d}/phonemizer.py'); r = look(); check(r.returncode == 1 and 'phonemizer does not load' in r.stdout, r)
 
 # ---------------------------------------------------------------- the one line at the end
 with tempfile.TemporaryDirectory() as d:
     os.makedirs(f'{d}/w/home/fonts'); [open(f'{d}/w/home/fonts/BarlowCondensed-{w}.ttf', 'w').write('x') for w in ('Medium', 'SemiBold', 'Bold', 'ExtraBold', 'ExtraBoldItalic')]      # so that nothing is fetched
     def put(name, text): open(f'{d}/{name}', 'w').write('#!/bin/bash\n' + text); os.chmod(f'{d}/{name}', 0o755)
     put('ffmpeg', 'echo ffmpeg version 0\n'); put('python', '[ "$2" = "$BREAK" ] && { echo "$HOME/x is broken"; exit 1; }; echo fine\n')
-    def go(brk): return subprocess.run(['bash', f'{HERE}/rehearse.sh', '--local'], capture_output=True, text=True, env=dict(os.environ, REHEARSE_DIR=f'{d}/w', HL_PYTHON=f'{d}/python', FFBIN=d, BREAK=brk, REHEARSE_MODEL='0', HOME='/home/some-person'))
-    r = go('nothing'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK', r)
+    os.makedirs(f'{d}/w/images/image/bin'); open(f'{d}/w/images/image/bin/python', 'w').write('#!/bin/bash\necho the Python of the image: $2\n'); os.chmod(f'{d}/w/images/image/bin/python', 0o755)
+    def go(brk, model='0', images='0'): return subprocess.run(['bash', f'{HERE}/rehearse.sh', '--local'], capture_output=True, text=True, env=dict(os.environ, REHEARSE_DIR=f'{d}/w', HL_PYTHON=f'{d}/python', FFBIN=d, BREAK=brk, REHEARSE_MODEL=model, REHEARSE_IMAGES=images, HOME='/home/some-person'))
+    r = go('nothing'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model)', r); check('-- man/woman model: skipped, REHEARSE_MODEL=1 loads it' in r.stdout and '-- one Python for each image: skipped, ' in r.stdout and 'the Python of the image' not in r.stdout, r)
+    r = go('nothing', '1', '1'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK' and 'skipped' not in r.stdout and 'the Python of the image: film' in r.stdout, r)
+    r = go('versions'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: versions', r); r = go('images', '0', '1'); check(r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: one Python for each image' and 'the Python of the image' not in r.stdout, r)
     r = go('film'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: made-up film' and '-- Python tests: ok' in r.stdout, r); check('~/x is broken' in r.stdout and 'some-person' not in r.stdout, ('the home folder is not in the log', r.stdout))
-print(f'ok {n} checks')
+print(f'ok {n} checks{later}')
