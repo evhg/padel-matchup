@@ -72,12 +72,17 @@ def game_before(seen, rests, k):
     run = seen[max(0, k - GAME):k]; return len(run) == GAME and len({e for e, _, _ in run if e}) < 2 and all(a[1] is None or a[1] != b[1] for a, b in zip(run, run[1:]))
 
 
+def one_game(seen, rests, k, j):
+    """Do rallies k to j look like one game: one end serves, and no rest long enough for a change of ends? Then it does not matter for the number of any game which of them is the first of the match."""
+    return len({e for e, _, _ in seen[k:j + 1] if e}) < 2 and all(r < BREAK for r in rests[k + 1:j + 1])
+
+
 def warm_up(points, first=FIRST):
     """Where does the match begin? -> dict(cut, start_sure, why). Two questions with two costs, so two answers:
       cut         film time: what lies before it is a knock-up and goes; 0.0: nothing goes. In doubt less is cut, because a game that is lost is worse for the reel than a rally of the knock-up that stays.
       start_sure  the first game of the match begins at `cut`: the score may count from there. In doubt False, because one game more or less makes every number of a game wrong.
       why         why the start is not sure: `short_film` (too few points to know what is usual), `no_warm_up_seen` (the film may begin in the match), `may_begin_earlier` (rallies just before the start could be a game),
-                  `may_begin_later` (a start that is GAME rallies later or more is less than DOUBT worse, or the start is at the edge of what was looked at). None: it is sure.
+                  `may_begin_later` (a start in a later game, `one_game`, is less than DOUBT worse, or the start is at the edge of what was looked at). None: it is sure.
     Two things tell a knock-up from the match. In the match one pair serves, from the right and the left in turn (`serve_end` and `serve_side` of a point, where the pictures show them), and the odds of its points
     are those of this film (their median after `first`). See `match_starts`. A match that starts slowly has weak odds too, and its serves may be hard to see, so the serves that are seen must themselves be out of
     order (DISORDER) before anything is cut."""
@@ -89,7 +94,7 @@ def warm_up(points, first=FIRST):
     usual = median(late); seen = [(p.get('serve_end'), p.get('serve_side'), x - usual) for x, p in zip(v, points)][:n + 20]      # 20 rallies more: about two games, so that a start near `first` is seen from both sides
     odds = [0.0, *(x - DOUBT for x in match_starts(seen)[1:n])]; k = next(k for k, x in enumerate(odds) if x >= max(odds) - NEARLY)
     if not k or max(match_starts(seen, True)[1:k + 1]) < DISORDER: return no
-    rests = [0.0, *(opens(b) - a['end_t'] for a, b in zip(points, points[1:]))]; why = 'may_begin_later' if max(odds[k + GAME:], default=odds[k]) > odds[k] - DOUBT else 'may_begin_earlier' if game_before(seen, rests, k) else None
+    rests = [0.0, *(opens(b) - a['end_t'] for a, b in zip(points, points[1:]))]; why = 'may_begin_later' if k + GAME >= n or any(x > odds[k] - DOUBT and not one_game(seen, rests, k, j) for j, x in enumerate(odds) if j > k) else 'may_begin_earlier' if game_before(seen, rests, k) else None
     return dict(cut=float(opens(points[k])), start_sure=why is None, why=why)
 
 

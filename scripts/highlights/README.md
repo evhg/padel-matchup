@@ -1081,12 +1081,13 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
   - `match_from_s`, for the reel. In doubt less is cut. A rally where nobody is seen to serve, or a weak rally, proves nothing by itself: the serves that are seen must be out of order (`DISORDER`). So a knock-up
     in which no serve is seen stays in, and a match that starts slowly keeps its games.
   - `start_sure`, for the game score. In doubt it is false, and `start_why` says why: `short_film`, `no_warm_up_seen` (the film may begin in the match), `may_begin_earlier` (the last three rallies before the
-    start could be a game), `may_begin_later` (a later start is nearly as good), `no_points`. Without a sure start no game number is sure.
+    start could be a game), `may_begin_later` (a start in a later game is nearly as good), `no_points`. Without a sure start no game number is sure.
 
   On IMG_7826 the match begins at 421.0 s (before: 943 s; sure), on `zetn` at 372.0 s (1123.5 s; not sure), on IMG_7788 at 675.0 s (0: its warm-up stayed in; sure), and IMG_7679 has no warm-up (as before; not
   sure). A person who labelled IMG_7788 wrote "first serve after the warm-up" at 675.5 s. On `zetn` the serve at 356 s may be the first one: then one rally is lost.
   1,000 planted films (the knock-up of one of three films before any part of another match, one rally in twenty left out): 93 lost a rally, none more than 3; 448 kept a part of the knock-up, 2.4 rallies in the
-  mean over all. 117 starts were called sure, and none was off by a game (4 rallies). 1,000 matches without a warm-up, from any point: none lost a rally, and no start was called sure.
+  mean over all. 97 starts were called sure. 90 of them were off by 3 rallies or less. In the other 7 the last 6 or 7 rallies of the knock-up stayed: all from the end that serves the first game, with no rest
+  before it, so they look like a part of game 1 and move no number. 1,000 matches without a warm-up, from any point: none lost a rally, and no start was called sure.
   **No sound:** the odds of the rallies are weaker, so less is cut. Without its sound IMG_7826 still begins at 421.0 s, and `zetn` and IMG_7788 keep their warm-up (0.0 s, not sure).
   **A short film:** the start is looked for in the first 20 minutes, and in the first half of a film under 40 minutes. With fewer than 10 points after that nothing is cut, and `start_why` is `short_film`.
   The rule was made on these four films, so count again on a new one. Where its numbers come from:
