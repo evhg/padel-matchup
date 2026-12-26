@@ -1407,7 +1407,8 @@ def court_of(req, M, exact=None):
         write_json({'H': rep['court']['H']}, f'{M}/court-H.json')
     elif place and os.path.exists(place):
         court = not_exact_here(json.load(open(place)), 'the court of the place: it was measured on another film')
-        write_json(court, f'{M}/court.json'); out['source'] = 'place'; out['accuracy'] = court.get('accuracy')
+        out['source'] = 'place'; out['accuracy'] = court.get('accuracy'); stop_if_strict(req, court_ways_out(out))      # before the court is written: the next run looks for its own court again
+        write_json(court, f'{M}/court.json')
     else:
         raise RuntimeError(f"no court lines for this film: the finder is not sure ({rep.get('reason')}: {rep.get('detail')}), and the store has no courts/<place>.json")
     write_json(out, src)

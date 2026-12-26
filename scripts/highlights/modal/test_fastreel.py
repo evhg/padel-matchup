@@ -254,7 +254,7 @@ _EXACT = {'H': [[2, 0, 0], [0, 2, 0], [0, 0, 1]], 'accuracy': 'exact', 'accuracy
 
 def court_run(req, exact, finder='ok', again=None, place=None):
     """court_of in a new match folder: what it returned, the files it left, and how many times each tool ran. again: `exact` of a second run."""
-    calls = {'finder': 0, 'exact': 0}
+    calls = {'finder': 0, 'exact': 0}; LEFT.clear()
     with tempfile.TemporaryDirectory() as td:
         def find(cmd, **k):
             calls['finder'] += 1
@@ -282,6 +282,7 @@ def court_run(req, exact, finder='ok', again=None, place=None):
             fastreel.subprocess, fastreel.os.path.exists = keep[:2]
             if place: del fastreel.open
         doc = lambda n: json.load(open(os.path.join(td, n))) if os.path.exists(os.path.join(td, n)) else None
+            LEFT[:] = sorted(os.listdir(td))
         return types.SimpleNamespace(out=out, out2=out2, calls=first, calls2=calls, court=doc('court.json'), source=doc('court-source.json'), H=doc('court-H.json'), report=doc('court-exact.json'))
 
 
@@ -317,6 +318,10 @@ try: court_run({}, _REFUSED, finder='not_sure'); stop = ''
 except RuntimeError as e: stop = str(e)
 ok('few_lines' in stop and 'no court lines' in stop, f'no court at all stops the job: {stop!r}')
 
+# strict: the court of the place is not written, so the next run in this folder looks for its own court again
+try: court_run({'place': 'club', 'strict': True}, None, finder='not_sure', place=_EXACT); stop = ''
+except RuntimeError as e: stop = str(e)
+ok(stop.startswith('strict: the step "court" failed') and 'court-find.json' in LEFT and not {'court.json', 'court-source.json', 'court-H.json'} & set(LEFT), f'strict stops before the court of the place is written: {stop!r} {LEFT}')
 
 # run_make starts the exact court of a whole film beside the step "clips", and `court_of` gets its answer with a limit in time.
 class _Stop(Exception): pass
