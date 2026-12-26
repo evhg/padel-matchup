@@ -8,6 +8,8 @@ What it writes (all times are film seconds):
              first_serve_t: a first serve that did not count came before it, at that time; serve_t is then the second serve. sure_s: how long it surely is (the reel goes by it).
              serve_end: the half that serves (near, far), and serve_side: from which side, as the server sees it (right, left); each only where the pictures show it surely (score_readers.py).
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
+  match_from_s   where the match begins; what lies before it is a warm-up and no point. 0: nothing was cut. start_sure: this is the first game of the match, so a score may count from here; start_why: why that is
+             not sure (point_finder_rules.warm_up). For the reel in doubt less is cut, for the score in doubt nothing is sure
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
   sound      used, none, or the reason why it was not used. sound_holes_s: how much of it is missing between its first and its last second (damaged packets), when some is.
@@ -39,7 +41,7 @@ Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, 
 import argparse, contextlib, json, math, os, queue, re, resource, signal, subprocess, sys, tempfile, threading, time
 import numpy as np
 import score_readers
-from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, reel, strange, warm_up_end, wrong_sound      # noqa: F401 (the callers of this file use them from here)
+from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, reel, strange, warm_up, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOK_W = 1280            # the pictures are read at this width (1/3 of 4K): a far player is 50 to 100 px high there
@@ -856,7 +858,7 @@ def tape_line(floor, shown):
 
 
 def nothing(why, a=0.0, b=0.0):
-    return dict(points=[], strange_film=why, warm_up_spans=[], match_from_s=0.0, not_play=[dict(from_s=round(a, 1), to_s=round(b, 1), kind='no_camera')] if b > a else [], reel=[], sound='not read')
+    return dict(points=[], strange_film=why, warm_up_spans=[], match_from_s=0.0, start_sure=False, start_why='no_points', not_play=[dict(from_s=round(a, 1), to_s=round(b, 1), kind='no_camera')] if b > a else [], reel=[], sound='not read')
 
 
 def find(looked, court, sound, model, s0=0.0):
@@ -895,7 +897,7 @@ def find(looked, court, sound, model, s0=0.0):
                         **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), **(dict(sound='none') if ears and quiet(ears[0], s - s0, e - s0) else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
     for p in pts:      # who serves, where the pictures show it: that tells the match from the knock-up
         f = score_readers.form(who[0], who[1], p['serve_t']); p.update({k: v for k, v in (('serve_end', f['end']), ('serve_side', f['side'])) if v})
-    warm = warm_up_end(pts)
+    start = warm_up(pts); warm = start['cut']
     for p in pts:
         if p['serve_t'] < warm: p['warm_up'] = True
     n = np.array([-1 if p is None else len(p) for _, p in seen]); dark, spans = [], []
@@ -911,7 +913,7 @@ def find(looked, court, sound, model, s0=0.0):
     sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, shown); sg['tape'] = None if h is None else round(h, 2); z = misfit(model['guard'], sg); sg['misfit'] = round(z[1], 2) if z[0] else None; why = wrong_sound(model['guard'], sg)
     if why: r = find(looked, court, None, model); r['sound'] = why; r.get('signs', {}).update(sound_lag=sg['sound_lag'], sound_fit=sg['sound_fit']); return r      # the pictures alone
     why = strange(match, model['guard'], sg)
-    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **about, signs=sg)
+    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), start_sure=start['start_sure'], start_why=start['why'], not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **about, signs=sg)
 
 
 def load(path):

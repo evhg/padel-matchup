@@ -280,7 +280,7 @@ g = pf.find(look, court(), np.zeros(300 * pf.SR, np.float32), model); check(righ
 check(pf.find(look, court(), None, dict(model, play=leaf('click0[0,1]', -1.0, -3, 3)))['points'] != [], 'no sound counts as the usual sound, not as a missing number')
 g = pf.find(look, court(), None, dict(model, guard=dict(serve=50.0))); check(r['strange_film'] is None and g['reel'] == [] and '50.00' in g['strange_film'] and len(g['points']) == len(r['points']), f"a strange film gets the reason and no reel, its points stay: {g['strange_film']}")
 check(pf.find(look, court(), None, dict(model, shift=-50.0))['points'] == [], 'the shift of the model file moves the odds of a serve and an end')
-keep = pf.warm_up_end; pf.warm_up_end = lambda pts: 50.0; w = pf.find(look, court(), None, model); pf.warm_up_end = keep
+keep = pf.warm_up; pf.warm_up = lambda pts: dict(cut=50.0, start_sure=True, why=None); w = pf.find(look, court(), None, model); pf.warm_up = keep; check(w['start_sure'] is True and w['start_why'] is None and pf.find(look, court(), None, model)['start_why'] == 'short_film' and pf.nothing('x')['start_sure'] is False, 'the answer says whether the start of the match is sure')
 check(w['points'][0]['serve_t'] > 50 and len(w['warm_up_spans']) == 1 and w['not_play'][0]['kind'] == 'warm_up' and all(c['serve_t'] > 50 for c in w['reel']), 'what was before the match is no point and is not in the reel')
 json.dumps(r); try_ = dict(model, names=n[1:])
 try: pf.find(look, court(), None, try_); bad = False

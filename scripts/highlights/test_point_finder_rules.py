@@ -28,17 +28,17 @@ def shown(rows):
     return [dict(serve_t=a, end_t=b, **(dict(first_serve_t=f) if f else {}), evidence=dict(serve=v, play=0.0, play_low=0.0), **{k: say[c] for k, c in zip(('serve_end', 'serve_side'), e) if c != '-'}) for a, b, f, v, e in rows]
 
 
-warm = pr.warm_up_end; plain = [pt(600 + 25 * i, 610 + 25 * i, s=2 + i % 3) for i in range(60)]; game = served(plain); knock = [pt(100 + 20 * i, 112 + 20 * i, s=-2.5 + i % 2) for i in range(20)]
+start = pr.warm_up; warm = lambda P: start(P)['cut']; plain = [pt(600 + 25 * i, 610 + 25 * i, s=2 + i % 3) for i in range(60)]; game = served(plain); knock = [pt(100 + 20 * i, 112 + 20 * i, s=-2.5 + i % 2) for i in range(20)]
 mess = [dict(p, **e) for p, e in zip(knock, [dict(serve_end='far', serve_side='left')] * 3 + [{}] * 5 + [dict(serve_end='far', serve_side='right')] * 2 + [{}] * 4 + [dict(serve_end='near', serve_side='left')] * 2 + [{}] * 4)]
-check(warm(knock + game) == 600 and warm(mess + game) == 600, f'a knock-up (rallies that no serve opens, or that are served in no order) is before the match: {warm(knock + game)}, {warm(mess + game)}')
-check(480 <= warm(knock + plain) <= 600, f'the odds alone say it too, to one rally, when the pictures show nobody who serves: {warm(knock + plain)}')
+check(warm(mess + game) == 600, f'a knock-up (rallies that are served in no order) is before the match: {warm(mess + game)}')
+check(start(knock + game) == start(knock + plain) == dict(cut=0.0, start_sure=False, why='no_warm_up_seen'), f'weak rallies where nobody is seen to serve may be a slow start of the match: they stay, and the start is not sure: {start(knock + game)}')
 check(warm(game) == 0.0 and warm(plain) == 0.0 and warm([pt(100, 110, s=-3), pt(125, 135, s=-3)] + game) == 0.0, 'a film that begins with the match, or with two weak points, has no knock-up')
 now = served([pt(1 + 25 * i, 11 + 25 * i, s=2 + i % 3) for i in range(80)]); check(warm(now) == 0.0 and all(warm(now[k:]) == 0.0 for k in range(12)), 'a match that starts at the first second of the film, or a film that starts in the middle of a game: nothing is cut')
-early = served([pt(505 + 25 * i, 515 + 25 * i, s=2 + i % 3) for i in range(12)]) + served([pt(850 + 25 * i, 860 + 25 * i, s=2 + i % 3) for i in range(50)]); check(warm(knock + early) == 505, f'games before a long break are games: the start is the first of them, not the break: {warm(knock + early)}')
-slow = served([pt(100 + 20 * i, 112 + 20 * i, s=-1.2 + i % 2) for i in range(20)], 'far', 5); check(warm(slow + game) == 0.0 and warm([dict(p, serve_t=p['serve_t'] - 95, end_t=p['end_t'] - 95) for p in knock[:4]] + slow + game) == 100, 'a first set that is played slowly keeps its games, with a break after them, and also with a knock-up before it')
+early = served([pt(505 + 25 * i, 515 + 25 * i, s=2 + i % 3) for i in range(12)]) + served([pt(850 + 25 * i, 860 + 25 * i, s=2 + i % 3) for i in range(50)]); check(warm(mess + early) == 505, f'games before a long break are games: the start is the first of them, not the break: {warm(mess + early)}')
+slow = served([pt(100 + 20 * i, 112 + 20 * i, s=-1.2 + i % 2) for i in range(20)], 'far', 5); check(warm(slow + game) == 0.0 and warm([dict(p, serve_t=p['serve_t'] - 95, end_t=p['end_t'] - 95) for p in mess[:4]] + slow + game) <= 100, 'a first set that is played slowly keeps its games, with a break after them, and also with a knock-up before it')
 check(all(warm(P + plain) == 0.0 for P in ([pt(100 + 20 * i, 112 + 20 * i, s=2 + i % 3) for i in range(20)], [pt(100 + 20 * i, 112 + 20 * i, s=-0.5 + i % 2) for i in range(20)])), 'nor does the match lose its first points when nobody is seen to serve and their odds are good, or lack a little')
 holes = [{k: v for k, v in p.items() if i % 4 or not k.startswith('serve_') or k == 'serve_t'} for i, p in enumerate(game) if i % 9 != 5]; check(warm(mess + holes) == 600 and warm(holes) == 0.0, 'rallies that are not found, and serves that are not seen, do not hide the order')
-check(warm(mess) == 0.0 and warm([]) == 0.0, 'too short a film: nothing is called a knock-up'); shift = lambda P, d: [dict(p, evidence=dict(p['evidence'], serve=p['evidence']['serve'] + d)) for p in P]
+check(start(mess[:15])['why'] == start([])['why'] == 'short_film' and warm(mess) == 0.0, 'too short a film: nothing is called a knock-up, and the answer says that nobody looked'); shift = lambda P, d: [dict(p, evidence=dict(p['evidence'], serve=p['evidence']['serve'] + d)) for p in P]
 check(all(warm(shift(mess + game, d)) == 600 and warm(shift(game, d)) == 0.0 for d in (-3, 3)), 'the usual point of the film itself is the measure: a film where all odds are lower gives the same answer')
 check(warm(mess + [dict(game[0], first_serve_t=595.0), *game[1:]]) == 595.0, 'the match begins at the first serve of its first point, also at one that did not count')
 check(warm([dict(p, serve_t=p['serve_t'] + 1150, end_t=p['end_t'] + 1150) for p in mess + game]) < 1200, 'the start is looked for in the first 20 minutes only')
@@ -47,6 +47,32 @@ check(at['film 1'] == 421.0, f'film 1: three games were played before the break 
 check(at['film 3'] == 675.0, f'film 3: "first serve after the warm-up" at 675.5 s, by a person who looked: {at}'); check(at['film 4'] == 0.0, f'film 4 begins with the match: {at}')
 play = {k: [p for p in P if p['serve_t'] >= max(at[k], 356)] for k, P in FILMS.items()}; bad = [(k, i) for k, P in play.items() for i in range(0, len(P) - 60, 3) if warm([dict(p, serve_t=p['serve_t'] - P[i]['serve_t'] + 5, end_t=p['end_t'] - P[i]['serve_t'] + 5, first_serve_t=5) if p is P[i] else {**{q: v for q, v in p.items() if q != 'first_serve_t'}, 'serve_t': p['serve_t'] - P[i]['serve_t'] + 5, 'end_t': p['end_t'] - P[i]['serve_t'] + 5} for p in P[i:]])]
 check(not bad, f'a film that begins anywhere in one of these matches loses nothing: {bad}')
+# what a reviewer found (26 December 2026): ten real rallies were cut where the film begins in play with weak rallies
+def games(t, n, each=5, **k):
+    """n games by the rules: the same end serves again after an odd game (a change of ends, 70 s), the other end after an even one."""
+    out, end = [], 'near'
+    for g in range(n):
+        out += [dict(pt(t + 25 * i, t + 25 * i + 10, **k), serve_end=end, serve_side=('right', 'left')[i % 2]) for i in range(each)]; t += 25 * each + (45 if g % 2 == 0 else 15); end = end if g % 2 == 0 else ('far' if end == 'near' else 'near')
+    return out
+
+
+def blind(P, every=1): return [{k: v for k, v in p.items() if i % every or k not in ('serve_end', 'serve_side')} for i, p in enumerate(P)]
+
+
+full = games(10.0, 25); weak = lambda s, n=10: [dict(p, evidence=dict(p['evidence'], serve=s)) for p in full[:n]]; NO = dict(cut=0.0, start_sure=False, why='no_warm_up_seen')
+for P, what in ((full, 'from the first point'), (full[2:], 'from the middle of a game'), (blind(weak(-1.5)) + full[10:], 'ten weak points, no serve seen'), (blind(full[:10]) + full[10:], 'ten good points, no serve seen'), (weak(-2.0) + full[10:], 'ten weak points'),
+                (blind(weak(-2.0), 2) + full[10:], 'ten weak points, half of the serves seen'), (blind(games(50.0, 5, s=-2.0), 2) + games(1200.0, 15, s=4.0), 'a slow match and then a fast one')): check(start(P) == NO, f'a film that begins in play loses nothing ({what}): {start(P)}')
+wrong = [dict(p, serve_side=('left', 'right')[p['serve_side'] == 'left']) if i % 3 == 1 else p for i, p in enumerate(full)]; check(start(wrong) == NO, f'nor when the side is read wrong at one point in three: {start(wrong)}')
+# the length of the film, and what lies near the last start that is looked at
+quick = [dict(p, serve_t=20 + 13 * i, end_t=28 + 13 * i) for i, p in enumerate(mess)]; r = start(quick + games(300.0, 5)); check(r['cut'] == 300 and games(300.0, 5)[-1]['end_t'] < 1080, f'a film of 18 minutes has a knock-up too: {r}')
+r = start([dict(p, serve_t=p['serve_t'] + 1150, end_t=p['end_t'] + 1150) for p in mess + game]); check(r['cut'] < 1200 and not r['start_sure'], f'a knock-up that is longer than what was looked at: the start is not sure: {r}')
+edge = [dict(mess[(i + 1) % 20], serve_t=300 + 30 * i, end_t=310 + 30 * i) for i in range(31)] + games(1215.0, 14); r = start(edge); check(r['cut'] == 1170.0 and r['why'] == 'may_begin_later', f'the match begins just after the last start that is looked at: the rallies after it say so, and only the last rally of the knock-up stays: {r}')
+# is the start sure
+clear = [dict(p, **e) for p, e in zip(knock, [dict(serve_end=e, serve_side='left') for e in ('near', 'far') * 10])]; r = start(clear + games(600.0, 14)); check(r == dict(cut=600.0, start_sure=True, why=None), f'a knock-up without order to its last rally, and then games: {r}')
+r = start(mess + game); check(r['why'] == 'may_begin_earlier', f'the last rallies before the start fit one server, and a rest follows them: they may be a game: {r}')
+r = start(clear + games(600.0, 1) + [dict(p, serve_t=p['serve_t'] + 250, end_t=p['end_t'] + 250) for p in clear[:8]] + games(1010.0, 12)); check(not r['start_sure'] and r['cut'] <= 1010, f'practice points in order, more knock-up, and then the match: {r}')
+check([start(v)['start_sure'] for v in FILMS.values()] == [True, False, True, False], f'on the four films: {[start(v) for v in FILMS.values()]}')
+mid = [('near', ('left', 'right')[i % 2], 0.0) for i in range(4)] + [('far', ('right', 'left')[i % 2], 0.0) for i in range(6)]; q = pr.match_starts(mid); check(max(q[1:]) < -1.5, f'a film may begin in the middle of a game, at the left side: no later start is nearly as good: {[round(x, 1) for x in q]}')
 q = pr.not_play([pt(10, 20), dict(pt(65, 90), first_serve_t=54)], [], 0.0, 100.0, 0.0, lambda a, b: 0.5); check(q == [], f'no break of 45 s when a first serve came after 34 s: {q}'); q = pr.not_play([pt(10, 20), dict(pt(65, 90), first_serve_t=56)], [], 0.0, 100.0, 0.0, lambda a, b: 0.5); check([(k['from_s'], k['to_s']) for k in q] == [(20, 56)], f'but one after 36 s: a stray hit takes no rest of 45 s away: {q}'); q = pr.not_play([pt(10, 20), dict(pt(72, 90), first_serve_t=65)], [], 0.0, 100.0, 0.0, lambda a, b: 0.5); check([(k['from_s'], k['to_s']) for k in q] == [(20, 65)], f'a break ends at that serve: {q}')
 q = pr.not_play([pt(600, 610), pt(625, 640), pt(740, 750)], [(660, 670)], 0.0, 900.0, 600.0, lambda a, b: 0.5)
 check([(k['from_s'], k['to_s'], k['kind']) for k in q] == [(0.0, 600.0, 'warm_up'), (660, 670, 'no_camera'), (670, 740, 'break'), (750, 900.0, 'break')], f'warm-up, breaks and no camera, each once: {q}')
