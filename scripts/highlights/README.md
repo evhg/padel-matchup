@@ -1048,12 +1048,13 @@ The sound plan (`film_plan.js`) misses most points of a film. `point_finder.py` 
 It writes the points (serve, end, a confidence for each), what is not play (warm-up, breaks, no camera), and the best long rallies for a reel.
 
 **It is in the reel job behind a switch, and the switch is off.** `"plan": "points"` in the start request turns it on (below). It was taught on three films (IMG_7826, IMG_7788 and IMG_7679).
-The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py` and `point_finder_model.json` must be beside `point_finder.py`.
+The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py`, `score_readers.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 398 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 63 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 400 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 88 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+python3 -I test_score_readers.py                        # ok 13 checks (the same)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
@@ -1134,8 +1135,37 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
-- **The warm-up ends at a break before which the odds are low.** A knock-up that no break of 40 s ends stays in as points. A film that begins with the match itself can
-  still lose its first points (2 of 336 cuts of the three films, 6 to 7 of 336 for a film that the model does not know): give the tool the whole film.
+- **The match begins where the serves come in order** (`warm_up`, 26 December 2026). Before that day the warm-up ended at a break before which the odds are low. On IMG_7826 that rule took three
+  games of the match away. Now two things count for each rally: who serves (`serve_end` and `serve_side` of a point, read from the places of the four players by `score_readers.form`), and how much its odds lack.
+  In a match one pair serves, from the right and the left in turn, and then the other pair. In a knock-up there is no such order. `match_starts` weighs both for each possible start.
+  The rule has two users with different costs, so it gives two answers:
+  - `match_from_s`, for the reel. In doubt less is cut. A rally where nobody is seen to serve, or a weak rally, proves nothing by itself: the serves that are seen must be out of order (`DISORDER`). So a knock-up
+    in which no serve is seen stays in, and a match that starts slowly keeps its games.
+  - `start_sure`, for the game score. In doubt it is false, and `start_why` says why: `short_film`, `no_warm_up_seen` (the film may begin in the match), `may_begin_earlier` (the last three rallies before the
+    start could be a game), `may_begin_later` (a start in a later game is nearly as good), `no_points`. Without a sure start no game number is sure.
+
+  On IMG_7826 the match begins at 421.0 s (before: 943 s; sure), on `zetn` at 372.0 s (1123.5 s; not sure), on IMG_7788 at 675.0 s (0: its warm-up stayed in; sure), and IMG_7679 has no warm-up (as before; not
+  sure). A person who labelled IMG_7788 wrote "first serve after the warm-up" at 675.5 s. On `zetn` the serve at 356 s may be the first one: then one rally is lost.
+  1,000 planted films (the knock-up of one of three films before any part of another match, one rally in twenty left out): 93 lost a rally, none more than 3; 448 kept a part of the knock-up, 2.4 rallies in the
+  mean over all. 97 starts were called sure. 90 of them were off by 3 rallies or less. In the other 7 the last 6 or 7 rallies of the knock-up stayed: all from the end that serves the first game, with no rest
+  before it, so they look like a part of game 1 and move no number. 1,000 matches without a warm-up, from any point: none lost a rally, and no start was called sure.
+  **No sound:** the odds of the rallies are weaker, so less is cut. Without its sound IMG_7826 still begins at 421.0 s, and `zetn` and IMG_7788 keep their warm-up (0.0 s, not sure).
+  **A short film:** the start is looked for in the first 20 minutes, and in the first half of a film under 40 minutes. With fewer than 10 points after that nothing is cut, and `start_why` is `short_film`.
+  The rule was made on these four films, so count again on a new one. Where its numbers come from:
+
+  | Number | Value | Source |
+  | --- | --- | --- |
+  | `SAME_GAME` | 0.8 | rule of padel: a game has 4 points or more, and most have 5 to 7 |
+  | `TURNS`, `FROM_RIGHT` | 0.85 | rule of padel (the sides in turn, a game begins at the right), less a guess for rallies that are missed or false |
+  | `RIGHT_END`, `RIGHT_SIDE` | 0.99, 0.97 | counted on four films: 295 of 295 ends, 269 of 271 sides |
+  | `UNSEEN[0]` | 0.06 | counted on four films: matches where no serve is seen at a rally |
+  | `UNSEEN[1]`, `BLIND` | 0.5; 0.03, 0.8, 0.3 | chosen on the same four films (a player who is hard to see for a while) |
+  | `NO_SERVE` | 0.5 | guess |
+  | `LACK`, `PULL`, `MOST` | -3.7, 0.6, 1.0 | chosen on the same four films |
+  | `DOUBT`, `NEARLY` | 4.0, 0.5 | chosen on the same four films |
+  | `DISORDER` | 1.0 | guess: a little more than twice what a start at the right side gives alone (0.44). The three knock-ups give 2.1 to 3.6, and ten weak rallies of a match with no serve or half of the serves seen give 0.4 at most |
+  | `GAME` | 3 | rule of padel: a game has four points, less one that is not found |
+  | `FIRST`, `LATE` | 1200 s, 10 points | guess |
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
