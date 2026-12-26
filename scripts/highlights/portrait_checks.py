@@ -22,7 +22,8 @@ ONE_PERSON = 0.45            # two players whose mean faces are this near are on
                              # two different players come to 0.384 at most, and the two halves of one player's faces to 0.508 at least
 ONE_PERSON_SURE = 0.60       # the same for two players whose names are both sure: something else has told them apart. On a third film two different players come to
                              # 0.460 (0.495 on small faces), and the two halves of one player's faces to 0.71 at least
-FILM_MOMENTS, FILM_MINUTES = 8, 3      # a player with one proven moment in the clips needs so many moments of the whole film for an opening without names, from so many different minutes
+FILM_MOMENTS, FILM_STRETCHES = 8, 3    # a player with proven moments in just one clip needs so many moments of the whole film for an opening without names, in so many separate stretches
+STRETCH = 60.0               # a moment so many seconds or more after the one before it begins a new stretch of the film
 SURE_CONF, SURE_MARGIN = 0.9, 2.3      # a sighting is surely the player's from here (faces.py has the same limits)
 MIN_CLEAN_SCORE = 0.22
 MIN_OCCLUSION_FACTOR = 0.45
@@ -66,17 +67,18 @@ def pairs_by_play(clips, when):
     """Who plays with whom, from the play alone, for an opening without names: -> ([[id, id], [id, id]], ''), or (None, why). clips: of match/clips.json ("near": the players at the near end
     in that clip); when: {player: the times of its proven faces, on the clock of the clips}. Partners share a half of the court. So (1) each clip with two of the four at the near end
     must say the same two pairs, and (2) each pair must be seen: one clip in which both have a proven face. (2) stands on the faces and not on the clothes by which who.py sorts the clips: tracks
-    that mix two pairs who look alike have their faces in different clips. A film with more than one match is not judged: which clip is of which match leans on the names. Pure."""
+    that mix two pairs who look alike have their faces in different clips. A clip with more people on the court than the play has ("crowd", who.py) proves no pair: one of the two can be the extra person. Without that sign
+    nobody here sees a fifth person: who.py puts each one into one of the four tracks. A film with more than one match is not judged: which clip is of which match leans on the names. Pure."""
     four = sorted(map(str, when)); when = {str(k): v for k, v in when.items()}
     if len(four) != 4: return None, f'the pairs are not sure: {len(four)} players, not four'
     if len({c.get('match', 1) for c in clips}) > 1 or any(c.get('match_sure') is False for c in clips): return None, 'the pairs are not sure: the film has more than one match'
     ways, seen = set(), set()
     for c in clips:
         near = tuple(sorted({str(k) for k in c.get('near') or []}))
+        if not set(near) <= set(four): return None, 'the pairs are not sure: the clips have a player who is not one of the four'
         if len(near) != 2: continue
-        if not set(near) <= set(four): return None, 'the pairs are not sure: somebody else is at the near end'
         ways.add(tuple(sorted((near, tuple(k for k in four if k not in near)))))
-        if all(any(c['a'] <= t < c['b'] for t in when[k]) for k in near): seen.add(near)
+        if not c.get('crowd') and all(any(c['a'] <= t < c['b'] for t in when[k]) for k in near): seen.add(near)
     if len(ways) != 1: return None, 'the pairs are not sure: ' + ('the clips do not agree' if ways else 'no clip has two players at the near end')
     pairs = [list(p) for p in ways.pop()]; no = [p for p in pairs if tuple(p) not in seen]
     return (None, f'the pairs are not sure: no clip has a proven face of both player {no[0][0]} and player {no[0][1]}') if no else (pairs, '')
@@ -87,27 +89,34 @@ def match_span(points):
     t = [(p['serve_t'], p['end_t']) for p in points or [] if p.get('serve_t') is not None and p.get('end_t') is not None]; return [min(a for a, _ in t), max(b for _, b in t)] if t else None
 
 
+def stretches(times):
+    """In how many separate stretches of the film are these moments? A new one begins STRETCH seconds or more after the moment before. Whole minutes of the clock would not do: one break of the play touches three of them. Pure."""
+    t = sorted(times); return bool(t) + sum(b - a >= STRETCH for a, b in zip(t, t[1:]))
+
+
 def film_no(k, film):
     """Why the whole film does not prove player k, or ''. film: portrait_search.first_proof: only what the first pass found, with the faces of the clips alone. The second pass leans on the first, so it is no proof.
-    FILM_MOMENTS moments that are surely this player's and nobody else's, inside the match, from FILM_MINUTES different minutes: a wrong face in the clips could else prove itself with one stretch of the film. Pure."""
+    FILM_MOMENTS moments that are surely this player's and nobody else's, inside the match, in FILM_STRETCHES separate stretches: a wrong face in the clips could else prove itself with one break of the play. Pure."""
     if not film: return 'the search in the film gave no proof'
     if not film.get('span'): return 'the job knows no rally of the match'
-    p = film['players'].get(k) or {}; t = p.get('moments') or []; n = len({int(x // 60) for x in t}); out = [f'{p[q]} {w}' for q, w in (('outside', 'outside the match'), ('shared', 'that another player could claim')) if p.get(q)]
+    p = film['players'].get(k) or {}; t = p.get('moments') or []; n = stretches(t); out = [f'{p[q]} {w}' for q, w in (('outside', 'outside the match'), ('shared', 'that another player could claim')) if p.get(q)]
     if len(t) < FILM_MOMENTS: return f'{len(t)} moments of the film are surely this player\'s, {FILM_MOMENTS} are needed' + (f' (not counted: {" and ".join(out)})' if out else '')
-    if n < FILM_MINUTES: return f'the {len(t)} moments of the film come from {n} different minutes, {FILM_MINUTES} are needed'
-    return f'with the moments of the film the players {", ".join(sorted(film["one"]))} look like one person' if film['one'] else ''
+    return f'the {len(t)} moments of the film are in {n} separate stretch{"es" * (n != 1)}, {FILM_STRETCHES} are needed' if n < FILM_STRETCHES else ''
 
 
-def sure_without_names(proof, clips, film=None):
+def sure_without_names(proof, clips, film=None, matches=1):
     """May the opening show the four players without their names? -> (the pairs, what proved each player) or (None, why not). proof: of portrait.py without names (PORTRAIT_PROOF): {player: the times of its proven faces}. A face is
-    proven by faces alone (own_face, two_of_one with nobody named). A player is proven by (a) two moments or more of the clips, or by (b) one moment of the clips and the whole film (`film_no`). Never without a moment of the clips.
-    Four such players and two sure pairs, or nobody. film: portrait_search.first_proof, None when there is none, or False before the search: the players who need it are then let through. Pure."""
-    none, one = (sorted(str(k) for k, v in proof.items() if len(v) == n) for n in (0, 1))
+    proven by faces alone (own_face, two_of_one with nobody named). A player is proven by (a) proven moments in two different clips or more, or by (b) proven moments in one clip and the whole film (`film_no`): two moments of one clip are
+    one witness. Never without a moment of the clips. Four such players and two sure pairs, or nobody; and nobody when two of the four look like one person in anything that the search used (film["one"]), whatever proved them.
+    film: portrait_search.first_proof, None when there is none, or False before the search: the players who need it are then let through. matches: how many the request has. The names say which clip is of which match, so more than one is not judged. Pure."""
+    if matches != 1: return None, f'the request has {matches} matches, and without names nobody knows which clip is of which'
+    seen = {str(k): len({n for n, c in enumerate(clips) if any(c['a'] <= t < c['b'] for t in v)}) for k, v in proof.items()}; none, one = (sorted(k for k, n in seen.items() if n == q) for q in (0, 1))
     if len(proof) != 4 or none: return None, f'{len(proof) - len(none)} of 4 players have a face that is surely their own' + (f': not player {", ".join(none)}' if none else '')
-    pairs, why = pairs_by_play(clips, proof); no = [] if film is False else [f'player {k} has one proven moment in the clips, and {w}' for k in one if (w := film_no(k, film))]
+    if film and film['one']: return None, f'the players {", ".join(sorted(film["one"]))} look like one person'
+    pairs, why = pairs_by_play(clips, proof); no = [] if film is False else [f'player {k} has proven moments in one clip alone, and {w}' for k in one if (w := film_no(k, film))]
     if not pairs or no: return None, why or '; '.join(no)
-    two = [str(k) for k in sorted(proof, key=str) if len(proof[k]) > 1]; said = [f'player {", ".join(two)}: two or more moments of the clips'] if two else []
-    return pairs, '; '.join(said + [f'player {k}: one moment of the clips and ' + (f'{len(film["players"][k]["moments"])} of the film' if film else 'the film, not read yet') for k in one])
+    two = [k for k in sorted(seen) if seen[k] > 1]; said = [f'player {", ".join(two)}: proven moments in two or more clips'] if two else []
+    return pairs, '; '.join(said + [f'player {k}: proven moments in one clip and ' + (f'{len(film["players"][k]["moments"])} moments of the film' if film else 'the film, not read yet') for k in one])
 
 
 def _as_grid(patch):

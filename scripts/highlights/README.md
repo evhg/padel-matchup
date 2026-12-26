@@ -407,20 +407,28 @@ in the job, `portrait_checks.sure_without_names`). No name and no gallery is rea
 
 - **Four sure portraits.** `portrait.py` runs with `PORTRAIT_NAMES=0`: a proven face is clearly nearer to its player than to the other three (`own_face`), and no two
   players may look like one person (`two_of_one`, with the strict limit 0.45 for all: a name helps nobody). `match/portraits-sure.json` has the times of these faces. The search in the film stands on the same faces, and at the end each of the four has a cut-out.
-  Each player is proven by (a) two or more moments in the clips, or by (b) one moment in the clips and the film. For (b) the **first** pass of the search, which has the faces of the clips alone, must give the player 8 moments
-  (`FILM_MOMENTS`) from 3 different minutes (`FILM_MINUTES`), all between the first serve and the end of the last rally of `match/point-finder.json`. A face outside that time does not count, nor one that is near to a second player too (0.52), nor
-  two different faces of one picture. With these moments the four must still be four people (`two_of_one`, 0.45). The second pass leans on the first, so it is no proof. `portrait_search.first_proof` counts, `portrait_checks.film_no` judges, and
-  `match/portraits-film.json` keeps the times. A player with no proven moment in the clips means the plain card, and no search. When the film does not prove a player, the search stops when the film is read, before its long part. It
-  has a limit of time (`SEARCH_LIMIT`: 45 minutes, two hours on a Mac, which waits for the film). An error or no time left means the plain card. With four sure names nothing of this runs.
-- **Two sure pairs.** Partners stand at one end of the court. All clips with two players at the near end must say the same two pairs, and each pair needs one clip in which both have a proven face. A film with more than one match gets the plain card: which
-  clip is of which match leans on the names.
+  Each player is proven by (a) proven moments in two different clips or more, or by (b) proven moments in one clip and the film. Two moments of one clip are one witness. For (b) the **first** pass of the search, which has the faces of the
+  clips alone, must give the player 8 moments (`FILM_MOMENTS`) in 3 separate stretches of the film (`FILM_STRETCHES`), all between the first serve and the end of the last rally of `match/point-finder.json`. A stretch ends when 60 s or more pass (`STRETCH`). A face outside that time does not count, nor one that is near to a second player too (0.52), nor
+  two different faces of one picture. The four must be four people (`two_of_one`, 0.45) in all faces that the search uses, also when (a) proves all four. The second pass leans on the first, so it is no proof. `portrait_search.first_proof` counts, `portrait_checks.film_no` judges, and
+  `match/portraits-film.json` keeps the times. A player with no proven moment in the clips means the plain card, and no search. When the film does not prove a player, the search stops when the film is read, before its long part. An
+  error or no time left means the plain card. With four sure names nothing changes because of this path. The second pass, the repair of a cut-out and the limit of time are for both.
+- **The picture is of the match.** Without names the search takes its pictures only from faces between the first serve and the end of the last rally: the proof and the picture stand on the same ground. Without a list of rallies it takes no picture of the film, and the clips give the portraits.
+- **Two sure pairs.** Partners stand at one end of the court. All clips with two players at the near end must say the same two pairs, and each pair needs one clip in which both have a proven face. A clip with more
+  people on the court than the play has (`"crowd"` in `clips.json`: five in one still, or three at one end in two stills in a row) proves no pair. That is the only sign of a fifth person: `who.py` puts everybody into one of the four tracks, so somebody who takes the
+  place of a player is not seen. A request with more than one match gets the plain card: which clip is of which match leans on the names.
 - Three portraits are none: no racket stands in for a player here. A portrait that cannot be read stops the tool, and the plain card is made.
 
-The card has the same scenes and beats. It has no plate and no tape that waits for one: the tape is thin, the faces are larger, and in the tall picture the mark stands on the lowest tape. The announcer says "One court, two teams!". `reel.json` says
-what happened: `"names": {"shown": false, "why"}` when the opening has no names (a tag in the reel can still have a sure one), and `"portraits": {"shown", "why"}` in each reel with the look and in each fast reel. Its `why`, and the way out `players`, say which rule proved each player, or which guard failed.
+The card has the same scenes and beats. It has no plate and no tape that waits for one: the tape is thin, the faces are larger, and in the tall picture the mark stands on the lowest tape. The announcer says "One court, two teams!". Without sure names the
+share files and the poster show the portraits of players whose names are not sure.
+
+`reel.json` says what is in the opening, in each reel with the look and in each fast reel: `"names": {"shown", "why"}` (a tag in the reel can still have a sure name) and `"portraits": {"shown", "why"}`. When only one of the two layouts has them, `"wide"` and `"tall"` say
+which one. `"earlier_run": true` means that this run drew no opening: the one of an earlier run is in the reel. The `why` of the portraits, and the way out `players`, say which rule proved each player, or which guard failed.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
-`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs). The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
+`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs). 
+
+**The time of the portraits.** All portraits of an opening, with the cut-outs and the repair, must be ready 28 minutes after the step `openings` starts (`PORTRAITS_BY` in the job; `REEL_SEARCH_LIMIT`, two hours, on a Mac, which waits for the film). `portrait_search.py` looks at the clock
+before each picture, each moment, each cut and each picture that is read again, and one step that hangs is stopped 30 s later (`backstop`). The drawing has 30 minutes at most, so the step ends before the hour of its machine. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
 
 **The place and the date.** The app sends the name of the venue and the start of the match on the venue's clock (`"venue"`, `"date"`: `fastReelStart.ts`). Both cards show the day of the
 match (`day_of` in `fight_open.py`), with the clock of the film when that is the same day; without a day of the match it is the day of the film, and without both they say "PADEL TIME" and no date. A match without a venue has the date alone.
@@ -612,10 +620,10 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | --- | --- | --- |
 | `court` | a court found in the pictures, or the court of the place | yes, before that court is written |
 | `point finder` (`"plan": "points"`) | the rallies by the sound alone | yes, before a clip is cut |
-| `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player | yes |
+| `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player. Without four sure names it is only a search that broke off | yes |
 | `opening` | the card, the card without names, no opening, or no hits before the title | yes |
 | `4K source` | the 1080p working copy, enlarged: a soft part | yes, before the finish |
-| `players` | fewer than four names are sure (`why` has the number): `portraits without names`, or `the plain card, without the players` (`why` then also says why not the portraits) | only with `"need_names": true` |
+| `players` | fewer than four names are sure (`why` has the number): `portraits without names`, or `the plain card, without the players` (`why` then also says why not the portraits; also when the search for them ran out of its time) | only with `"need_names": true` |
 | `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out; in an opening without names also a player who has no portrait, so the plain card comes | no |
 | `opening of an earlier run` | an opening of which nobody wrote how it was drawn | no |
 | `man/woman model` | the names from the other signs | no |
@@ -652,7 +660,7 @@ to other machines). Each step is a process of its own.
 - **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. No process of the run
   stays after a failure or a signal: each is asked to stop (SIGTERM) and killed 15 seconds later, the innermost first, and the lock is given back. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
-- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps. That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
+- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps (`openings`: three without sure names, else one). That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
 - **The core budget** (`--cores`, by default three quarters of this computer): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than
   its number: `cores_used` in the log says what it used.
 - **The memory limit** (`--memory`, by default half of this computer) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner

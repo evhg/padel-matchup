@@ -112,6 +112,12 @@ def pair_first(persons, pm, far=None, groups=None):
     return out
 
 
+def crowded(near, far):
+    """Do the stills of one clip show more people on the court than the play has? near, far: how many people stand at each end, still after still. Five at one moment; or three at one end in two stills in a row: in one still alone
+    a player at the net can have the feet at the wrong end. A sign of a fifth person, and not more: somebody who takes the place of a player is not seen. Pure."""
+    return any(a + b > 4 for a, b in zip(near, far)) or any(min(x[i:i + 2]) > 2 for x in (near, far) for i in range(len(x) - 1))
+
+
 def main():
     Z = os.environ['HL_HOME']; M = f'{Z}/match'
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -348,9 +354,11 @@ def main():
     names_sure = [len(near_of[s]) == 2 and any(all(best[k] in tm for k in near_of[s]) and tm[best[near_of[s][0]]] == tm[best[near_of[s][1]]] for tm in team_of)
                   for s in range(len(STR))]
     far_clips = [s for s in far_clips if names_sure[s]]
+    def at(s, end): return [int((person & (fr == f) & (zn == end)).sum()) for f in np.unique(fr[st == s])]
+    crowd = [crowded(at(s, 'near'), at(s, 'far')) for s in range(len(STR))]      # portrait_checks.pairs_by_play: such a clip proves no pair
     no_name = {'no_name': sorted(set(range(NP)) - {best[k] for k in range(K) if k not in ask})} if ask else {}      # missing.py says it under the reel
     json.dump({'clips': [{'a': a, 'b': b, 'match': clip_match[s] + 1, 'near': [best[k] for k in near_of[s]], 'far_named': s in far_clips, 'names_sure': names_sure[s],
-                          **no_name, **({} if match_sure[s] else {'match_sure': False})}
+                          **no_name, **({} if match_sure[s] else {'match_sure': False}), **({'crowd': True} if crowd[s] else {})}
                          for s, (a, b) in enumerate(STR)],
                'far_named': bool(far_clips)}, open(f'{M}/clips.json', 'w'), indent=1)
     ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP)

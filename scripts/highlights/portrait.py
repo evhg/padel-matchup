@@ -366,7 +366,8 @@ def main():
             if pick and pick.get('source') == 'profile_photo':
                 chosen[str(k)] = [pick] + (chosen.get(str(k)) or [])
                 print(f"portrait {k}: film frame failed ({pick['reason']}); using profile photo {photo}", flush=True)
-    json.dump(chosen, open(outf, 'w'))
+    with open(outf + '.tmp', 'w') as fh: json.dump(chosen, fh)
+    os.replace(outf + '.tmp', outf)          # whole, or not at all
     if os.environ.get('PORTRAIT_SHEET'): sheet(best, players, os.environ['PORTRAIT_SHEET'])
     print(f'portraits in {time.time() - a0:.0f} s', flush=True)
 

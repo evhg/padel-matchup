@@ -376,6 +376,13 @@ def test_limits_of_time():
         try: R2.command([sys.executable, '-c', f'import subprocess; [p.wait() for p in [subprocess.Popen({tool!r}) for _ in range(2)]]'], env=R2.step_env('job', 2)); ok(False, 'it ended')
         except L.StepFailed as e: ok('hangs' in str(e) and time.time() - a < 5, f'the one that has the lock works, whoever waits: {time.time() - a:.1f} s {e}')
         R2.settle()
+        # the openings with four sure names have an hour, and without names (portrait.py wrote portraits-sure.json) three
+        hour, L.HOUR = L.HOUR, 0.4; L.LONGEST['openings'] = 1.6; L.LONGEST['job'] = 0.4; f = f'{d}/three/vol/job/work/match'; os.makedirs(f); worked = []
+        try:
+            for bare in (False, True):
+                R3 = L.Run(f'{d}/three', __file__, 2, 4); open(f'{f}/portraits-sure.json', 'w').close() if bare else None; p = R3.start('openings', ['/bin/sleep', '9']); a = time.time(); R3.wait(p, 'openings', 'openings'); worked.append(time.time() - a); ok('hangs' in str(R3.failed), 'it is stopped'); R3.settle()
+        finally: L.HOUR = hour
+        ok(worked[0] < 2.5 and worked[1] > worked[0] and L.LONGEST['openings'] == 1.6, f'planted: openings that hang: with names they are stopped after the hour, without names after their own limit: {worked}')
         a = time.time()
         try: R.command(['/bin/sleep', '60']); ok(False, 'it hangs')
         except L.StepFailed as e: ok('step sleep' in str(e) and 'hangs' in str(e) and time.time() - a < 5, f'{e}')
