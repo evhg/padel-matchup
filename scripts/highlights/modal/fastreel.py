@@ -912,25 +912,26 @@ def names_why(who):
 
 
 def pairs_without_names(M, m, F=None):
-    """May the opening of match m show the four players without their names? -> ([[id, id], [id, id]], '') or (None, why). By portrait_checks.sure_without_names, on what portrait.py proved in the clips
-    (portraits-sure.json: it reads no name and no gallery) and on who stands at the near end in each clip. F: portraits.json, then each of the four must have a cut-out too. Never three, never a racket."""
+    """May the opening of match m show the four players without their names? -> ([[id, id], [id, id]], what proved each player) or (None, why not). By portrait_checks.sure_without_names, on what portrait.py proved in the clips
+    (portraits-sure.json: it reads no name and no gallery), on what the search in the film proved (portraits-film.json) and on who stands at the near end in each clip. Without F: before that search, may it still prove them?
+    F: portraits.json after it, then each of the four must have a cut-out too. Never three, never a racket."""
     if m != 1: return None, 'only the first match has portraits'
     import sys; sys.path.insert(0, '/root/hl'); import portrait_checks
-    try: proof, clips = (json.load(open(f'{M}/{f}.json')) for f in ('portraits-sure', 'clips')); pairs, why = portrait_checks.sure_without_names(proof, clips['clips'])
+    try: proof, clips = (json.load(open(f'{M}/{f}.json')) for f in ('portraits-sure', 'clips')); film = False if F is None else json.load(open(f'{M}/portraits-film.json')) if os.path.exists(f'{M}/portraits-film.json') else None; pairs, why = portrait_checks.sure_without_names(proof, clips['clips'], film)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e: return None, f'nobody proved the portraits in the clips: {type(e).__name__}'
     no = [k for p in pairs for k in p if not (F.get(k) or [{}])[0].get('cut')] if pairs and F is not None else []
     return (None, f'no portrait is cut out of player {", ".join(no)}') if no else (pairs, why)
 
 
-NO_FACES = '. No portraits: '       # between the two reasons of the way out `players`: opening_says takes them apart
+NO_FACES, FACES = '. No portraits: ', '. Portraits: '       # between the two reasons of the way out `players` (why no names, and why no portraits or what proved them): opening_says takes them apart
 
 
-def players_ways_out(M, m, shown=False, no=''):
-    """Match m has fewer than four names that are sure, so its opening has no name. shown: it has the four portraits; else `no` says why not. How many names, and why."""
+def players_ways_out(M, m, shown=False, why=''):
+    """Match m has fewer than four names that are sure, so its opening has no name. shown: it has the four portraits, and `why` says what proved them; else it says why it has none. How many names, and why."""
     import fight_open; names = (json.load(open(f'{M}/match-{m}.json')).get('names') or {}).values(); n = sum(1 for x in names if x and not fight_open.stand_in(x) and fight_open.can_draw(x))
     try: who = json.load(open(f'{M}/who.json'))
     except (OSError, ValueError): who = {}
-    return [way_out('players', 'portraits without names' if shown else 'the plain card, without the players', f'match {m}: {n} of 4 names are sure: {names_why(who)}' + (f'{NO_FACES}{no}' if no and not shown else ''))]
+    return [way_out('players', 'portraits without names' if shown else 'the plain card, without the players', f'match {m}: {n} of 4 names are sure: {names_why(who)}' + (f'{FACES if shown else NO_FACES}{why}' if why else ''))]
 
 
 def opening_says(M, fast, rows):
@@ -941,9 +942,9 @@ def opening_says(M, fast, rows):
         try: d = json.load(open(f'{M}/versus-m1-{k}.json')); return d if isinstance(d, dict) else {}
         except (OSError, ValueError): return {}
     L = [read(k) for k in ('wide', 'tall')]; faces, named = all(d.get('kind') == 'players' for d in L), all(d.get('named') is True for d in L)
-    said = [r['why'].partition(NO_FACES) for r in rows if r['step'] == 'players']; other = [r['why'] for r in rows if r['step'] == 'opening'] + ['the opening left no list of what is in it']
+    said = [r['why'].partition(FACES if r['used'] == 'portraits without names' else NO_FACES) for r in rows if r['step'] == 'players']; how = [b for _, q, b in said if q == FACES and b]; other = [r['why'] for r in rows if r['step'] == 'opening'] + ['the opening left no list of what is in it']
     return {**({} if named else {'names': {'shown': False, 'why': [*(a for a, _, _ in said), *other][0]}}),
-            'portraits': {'shown': faces, 'why': ('the names are sure' if named else 'four sure portraits in two sure pairs') if faces else [*(b for _, _, b in said if b), *other][0]}}
+            'portraits': {'shown': faces, 'why': ('the names are sure' if named else 'four sure portraits in two sure pairs' + (f': {how[0]}' if how else '')) if faces else [*(b for _, q, b in said if q == NO_FACES and b), *other][0]}}
 
 
 def open_with_look(W, m, tall, env):
@@ -957,7 +958,7 @@ def open_with_look(W, m, tall, env):
     card = lambda **k: lambda: sh(['python', '/root/hl/fight_open.py', f'{M}/match-{m}.json', '/tmp/v.mp4'], env=dict(env, **k)); ways = [('card', card()), ('card without names', card(NAMES='0'))]; went = []; first = lambda how: []
     if with_players(mt, F, went): ways.insert(0, ('players', lambda: sh(['python', '/root/hl/fight_card.py', f'{M}/match-{m}.json', f'{M}/portraits.json', '/tmp/v.mp4'], env=env)))
     elif not went and not is_fast(request_of(M)):      # a fast reel asks for no names
-        pairs, no = pairs_without_names(M, m, F); first = lambda how: players_ways_out(M, m, how == 'players without names', no or 'the opening with them could not be drawn')
+        pairs, why = pairs_without_names(M, m, F); first = lambda how: players_ways_out(M, m, how == 'players without names', why if how == 'players without names' or not pairs else 'the opening with them could not be drawn')
         if pairs: ways.insert(0, ('players without names', lambda: sh(['python', '/root/hl/fight_card.py', f'{M}/match-{m}.json', f'{M}/portraits.json', '/tmp/v.mp4'], env=dict(env, NAMES='0', PAIRS='|'.join(' '.join(p) for p in pairs)))))
     for x in (out + '.mp4', out + '.json'):
         if os.path.exists(x): os.remove(x)
@@ -991,18 +992,21 @@ def openings_as_pairs(M, done):
 
 def portraits_of_film(W, env):
     """The best picture of each player in the whole film, cut out (portrait_search.py), for the players that portrait.py proved in the clips. A film that the job does not have whole
-    gives the cuts of the clips alone. Without four sure names it searches only when the opening can show the players without names (`pairs_without_names`): else no opening shows a face. It never stops the job: without
+    gives the cuts of the clips alone. Without four sure names it searches only when the opening can show the players without names (`pairs_without_names`): else no opening shows a face.
+    Such a search has a limit of time, and it stops when the film was read and does not prove a player who needs that: then the plain card comes. It never stops the job: without
     it the opening is the card. -> (seconds, the lines of its log, the ways out)"""
     M = f'{W}/match'; req = request_of(M); went = []
     if not four_names(json.load(open(f'{M}/match-1.json')), went):
         pairs, no = pairs_without_names(M, 1)
         if went or not pairs: return 0, ['portrait search: not needed, not every player of the first match has a sure name' + (f', and no portraits without names: {no}' if no else '')], went
-        env = dict(env, PORTRAIT_NAMES='0')
+        env = dict(env, PORTRAIT_NAMES='0', PORTRAIT_PROOF=f'{M}/portraits-sure.json', PORTRAIT_FILM=f'{M}/portraits-film.json', SEARCH_LIMIT=os.environ.get('REEL_SEARCH_LIMIT') or '2700')      # `openings` has an hour
     film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
     if req.get('whole') and not film: went.append(way_out('portraits', 'the portraits of the clips alone', 'the whole film is not there'))
     if film and film_plan(M).get('plan') == 'points' and not os.path.exists(f'{M}/point-looks.json'): went.append(way_out('portraits', 'the portraits of the clips alone', 'point-looks.json of the point finder is not there'))
     try: t, log = sh(['python', '-u', '/root/hl/portrait_search.py', M, f'{M}/match-1.json', f'{M}/portraits.json', *([film, f'{M}/portraits-faces.json'] if film else [])], env=dict(env, SEARCH_THREADS=os.environ.get('POINT_READ_THREADS') or '8'))
-    except Exception as e: print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped'], went + [way_out('portraits', 'the portraits of the clips alone', f'the search stopped: {type(e).__name__}: {str(e)[-400:]}')]
+    except Exception as e:
+        if os.path.exists(f'{M}/portraits-film.json'): os.remove(f'{M}/portraits-film.json')          # a search that broke off proves nobody
+        print('portraits: the search stopped, the job goes on:', str(e)[-600:], flush=True); return 0, ['portrait search: stopped'], went + [way_out('portraits', 'the portraits of the clips alone', f'the search stopped: {type(e).__name__}: {str(e)[-400:]}')]
     return t, [l for l in log.splitlines() if l.startswith(('portrait', 'whole film', 'the film read'))], went + told(log)
 
 
@@ -1016,7 +1020,8 @@ def openings(work: str, matches: str, scale: float = 2, grade: str = 'glass'):
     vol.reload(); env = home(W); M = f'{W}/match'
     idents = sorted(f'{M}/{x}' for x in os.listdir(M) if x.startswith('ident-m') and x.endswith('.json') and x[7:-5].isdigit())
     bare = {'PORTRAIT_NAMES': '0', 'PORTRAIT_PROOF': f'{M}/portraits-sure.json'} if look_on(request_of(M)) and not four_names(json.load(open(f'{M}/match-1.json'))) else {}      # no name can be shown: the proof of the portraits stands alone
-    if os.path.exists(f'{M}/portraits-sure.json'): os.remove(f'{M}/portraits-sure.json')          # of an earlier run
+    for x in ('portraits-sure', 'portraits-film'):          # of an earlier run
+        if os.path.exists(f'{M}/{x}.json'): os.remove(f'{M}/{x}.json')
     t, log = sh(['python', '-u', '/root/hl/portrait.py', M, f'{W}/clean4k.mp4', f'{M}/portraits.json', *idents], env=dict(env, **bare, PORTRAIT_FALLBACK=f'{M}/faces-chosen.json', PORTRAIT_FACES=f'{M}/portraits-faces.json')); said = [l for l in log.splitlines() if l.startswith('portrait')]
     went = []
     if look_on(request_of(M)): t2, more, went = portraits_of_film(W, env); t += t2; said += more

@@ -149,7 +149,8 @@ ok([pc.two_of_one(film, n) for n in ({0, 1, 3}, {1, 2, 3}, {1, 3}, set())] == [{
 
 # the opening without names: the pairs from the play, and the proof that needs no name (the owner, 26 December 2026)
 clip = lambda n, near, **k: {'a': 10.0 * n, 'b': 10.0 * n + 10, 'match': 1, 'near': near, **k}; play = [clip(0, [0, 1]), clip(1, [3, 2]), clip(2, [1]), clip(3, [])]; when = {'0': [1.0, 2.0], '1': [3.0, 25.0], '2': [11.0, 12.0], '3': [13.0, 19.9]}
-ok(pc.pairs_by_play(play, when) == ([['0', '1'], ['2', '3']], '') == pc.sure_without_names(when, play), 'who stands at one end together plays together')
+ok(pc.pairs_by_play(play, when) == ([['0', '1'], ['2', '3']], ''), 'who stands at one end together plays together')
+ok(pc.sure_without_names(when, play) == ([['0', '1'], ['2', '3']], 'player 0, 1, 2, 3: two or more moments of the clips'), 'rule (a) alone: two moments of the clips for each of the four, and no word of the film is asked')
 ok(pc.pairs_by_play([clip(0, [2, 0]), clip(1, [1, 3])], {'0': [1.0], '2': [2.0], '1': [11.0], '3': [12.0]})[0] == [['0', '2'], ['1', '3']], 'other pairs, in a fixed order')
 ok(pc.pairs_by_play(play, {int(k): v for k, v in when.items()})[0] == [['0', '1'], ['2', '3']], 'a number or a word as the key')
 no = lambda c, w=when: (lambda r: r[1] if r[0] is None else 'SURE')(pc.pairs_by_play(c, w))
@@ -161,7 +162,22 @@ ok(no(play, {**when, '3': [10.0]}) == 'SURE' and no([], when) == no([clip(0, [1]
 ok(no([*play, clip(4, [0, 4])]) == no([*play, clip(4, [4, 5])]) == 'the pairs are not sure: somebody else is at the near end', 'planted: a fifth person')
 ok(no([*play, clip(4, [0, 1], match=2)]) == no([*play, clip(4, [0, 1], match_sure=False)]) == 'the pairs are not sure: the film has more than one match' and no([{k: v for k, v in c.items() if k != 'match'} for c in play]) == 'SURE', 'planted: which clip is of which match leans on the names')
 ok('3 players' in no(play, {k: when[k] for k in '012'}) and '5 players' in no(play, {**when, '4': [1.0]}), 'four players, no more and no less')
-less = lambda w: pc.sure_without_names(w, play); ok(less({**when, '1': [3.0]}) == (None, '3 of 4 players have a face that is surely their own: not player 1') and less({**when, '1': [], '3': []}) == (None, '2 of 4 players have a face that is surely their own: not player 1, 3'), 'planted: three sure portraits are none, and one face alone proves nothing')
+less = lambda w: pc.sure_without_names(w, play); ok(less({**when, '1': [3.0]}) == (None, 'player 1 has one proven moment in the clips, and the search in the film gave no proof') and less({**when, '1': [], '3': []}) == (None, '2 of 4 players have a face that is surely their own: not player 1, 3'), 'planted: three sure portraits are none, and one face alone proves nothing')
+# rule (b) (26 December 2026): one proven moment in the clips, and the first pass of the search in the film. Each guard alone
+one1 = {**when, '1': [3.0]}; EIGHT = [500.0, 510.0, 520.0, 530.0, 620.0, 630.0, 640.0, 700.0]
+def by_film(t=EIGHT, w=one1, span=(400.0, 900.0), one=(), **k): return pc.sure_without_names(w, play, {'span': span and list(span), 'players': {'1': {'moments': t, 'outside': 0, 'shared': 0, **k}}, 'one': list(one)})
+def why_not(*a, **k): r = by_film(*a, **k); return r[1] if r[0] is None else 'SURE'
+ok(by_film() == ([['0', '1'], ['2', '3']], 'player 0, 2, 3: two or more moments of the clips; player 1: one moment of the clips and 8 of the film'), f'rule (b): 8 moments from 3 minutes: {by_film()}')
+ok(why_not(EIGHT[1:]) == "player 1 has one proven moment in the clips, and 7 moments of the film are surely this player's, 8 are needed", 'planted: 7 moments')
+ok(why_not(EIGHT[1:], outside=2, shared=1) == "player 1 has one proven moment in the clips, and 7 moments of the film are surely this player's, 8 are needed (not counted: 2 outside the match and 1 that another player could claim)", 'and the reason says what did not count')
+ok(why_not([480.0 + 10 * n for n in range(12)]) == 'player 1 has one proven moment in the clips, and the 12 moments of the film come from 2 different minutes, 3 are needed' and why_not([479.0, *(480.0 + 10 * n for n in range(12))]) == 'SURE', 'planted: guard 1: twelve moments from two minutes; one more minute is enough')
+ok(why_not(span=None) == 'player 1 has one proven moment in the clips, and the job knows no rally of the match', 'planted: guard 1: nobody knows when the match was')
+ok(why_not(one=['2', '1']) == 'player 1 has one proven moment in the clips, and with the moments of the film the players 1, 2 look like one person' and why_not(one=['0', '2']).endswith('players 0, 2 look like one person'), 'planted: guard 3: two of the four are one person, also when it is not this player')
+ok(why_not(w={**when, '1': []}) == '3 of 4 players have a face that is surely their own: not player 1', 'planted: no proven moment in the clips: the film alone proves nobody'); ok(why_not(w={**when, '3': [13.0]}) == "player 3 has one proven moment in the clips, and 0 moments of the film are surely this player's, 8 are needed", 'planted: the moments of another player help nobody')
+ok(pc.sure_without_names({**one1, '3': [13.0]}, play, {'span': [1, 2], 'players': {}, 'one': []})[1].count('one proven moment') == 2, 'each player who fails has the reason'); ok(pc.sure_without_names(one1, play[:1], {'span': [400, 900], 'players': {'1': {'moments': EIGHT}}, 'one': []})[1].startswith('the pairs'), 'rule (b) needs the two sure pairs as well')
+ok(pc.sure_without_names(one1, play, False)[0] is not None and pc.sure_without_names({**one1, '3': []}, play, False)[0] is None and pc.sure_without_names(one1, play[:1], False)[0] is None, 'before the search: a player with one moment may still be proven, one with none or a card without pairs is not worth the search')
+ok(pc.match_span([{'serve_t': 50.0, 'end_t': 60.0}, {'serve_t': 20.0, 'end_t': 31.5}, {'serve_t': None, 'end_t': 99.0}, {}]) == [20.0, 60.0] and pc.match_span([]) is None and pc.match_span(None) is None, 'the match goes from the first serve to the end of the last rally')
+ok((pc.FILM_MOMENTS, pc.FILM_MINUTES, pc.ONE_PERSON, pc.OWN_LEAD) == (8, 3, 0.45, 0.10), 'the limits of the owner')
 ok(less({k: when[k] for k in '012'})[0] is None and less({**when, '4': [1.0, 2.0]})[0] is None and less({})[0] is None and pc.sure_without_names(when, play[:1])[1].startswith('the pairs'), 'three players, five, nobody; and sure faces without sure pairs')
 
 # 9. portrait.py itself compiles cleanly with zero syntax errors.

@@ -386,7 +386,7 @@ def clone(a, b):
 # The most seconds of work for a step, without its waits for a lock: about 20 times what it took on a film of 116 minutes with 3 cores (court 347, finder 516, a cut 75,
 # people 440, tracks of a clip 330, a drawing 45, a finish 59), so a slow computer and a long film have room. A step that works longer than this hangs.
 HOUR = 3600
-LONGEST = {'court_exact': 2 * HOUR, 'film_points': 3 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR}      # each other step: an hour
+LONGEST = {'court_exact': 2 * HOUR, 'film_points': 3 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR, 'openings': 3 * HOUR}      # each other step: an hour
 
 
 class Run:
@@ -410,6 +410,7 @@ class Run:
         """The threads of a step. writes: how many files one ffmpeg of it encodes at once; they share the cores."""
         n = str(cores); each = str(max(1, cores // writes)); F = finder_env(cores)
         if ident == 'film_points': n, each = F['POINT_THREADS'], F['POINT_READ_THREADS']      # its processes share the cores: each has its part, and the read has the rest
+        F['REEL_SEARCH_LIMIT'] = '7200'      # the portraits without names: the waits for the lock of the film are in it
         cache = {'MallocLargeCache': '0'} if ident.startswith('opening') else {}      # macOS keeps big blocks that a program gave back: 14.7 GB for the cut of a portrait that needs 6
         return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, PEOPLE_PROCS=str(min(4, cores)), **F, **cache, **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
 

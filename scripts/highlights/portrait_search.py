@@ -18,7 +18,8 @@ between the points a player walks to the camera. This tool looks there, with wha
 A player without proven faces is not looked for: no face is better than a wrong face. Without <film>, and for a player that the film does not give, the choice of portrait.py stays and is cut out.
 Out: <portraits.json> again, each first entry with "cut": {"file", "face", "open": [left, right]} (a PNG beside it; "open": the edge of the film cuts the player there) and "from": "film" or "clips".
 env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREADS (2), SEARCH_SEEN=<file.json> (keeps step 1 for a second run: {"rows", "refs": the proven faces with those of the film}; a list alone, of an older run, has no "refs"), SEARCH_SHEET=<file.jpg> (the cut-outs with their scores), PORTRAIT_NAMES=0 (an opening without names: no name
-proves a face, and a player without a portrait is no racket, because the card then shows nobody).
+proves a face, and a player without a portrait is no racket, because the card then shows nobody), PORTRAIT_FILM=<file.json> with PORTRAIT_PROOF (portrait.py's), also for an opening without names: what the first pass of step 1
+proves (`first_proof`) goes to the file, and when a player needs it and it does not prove them, the search stops there. SEARCH_LIMIT=<seconds>: later than that it stops with an error.
 """
 import json, math, os, shlex, subprocess, sys, time
 import numpy as np, cv2
@@ -166,12 +167,24 @@ def again(faces, refs, named):
     second = ask({k: [PC.mean_face(v)] for k, v in big.items() if v}); print('portrait search: asked again with the faces of the film,', {k: f'{sum(o["k"] == k for o in first)} -> {sum(o["k"] == k for o in second)}' for k in refs}, flush=True); return second, big
 
 
-def seen(film, looks, refs, threads, on=None, named=()):
-    """Every face of step 1 that is surely one player's: ([{"k", "t", "face" and "body" (shares of the picture), "s"}], the proven faces that say so: refs, or the larger set of `again`)."""
+def first_proof(faces, refs, span):
+    """What the FIRST pass says of each player, for portrait_checks.film_no: an opening without names, in which a player can have just one proven moment in the clips. faces: as in `again`; refs: the proven faces of the clips, and nothing else; span: portrait_checks.match_span.
+    A face counts when it is the player's by the limits of `whose`, inside the match, and nobody else's: it is not NEAR to another player too, and no second face of the same picture is this player's. One face for each moment (best_moments).
+    -> {"span", "players": {player: {"moments": [times], "outside": faces that lie outside the match, "shared": faces that another could claim}}, "one": the players who look like one person when these faces go to those of the clips}. Pure."""
+    mine = [(o, whose(o['e'], refs)) for o in faces]; mean = {k: PC.mean_face(v) for k, v in refs.items()}; out, sets = {}, {}
+    for k in refs:
+        R = [o for o, q in mine if q == k]; ins = [o for o in R if span and span[0] <= o['t'] <= span[1]]
+        own = [o for o in ins if sum(p['t'] == o['t'] for p in R) == 1 and all(sum(float(a) * b for a, b in zip(o['e'], m)) < NEAR for q, m in mean.items() if q != k)]
+        M = best_moments(own, len(own)); out[k] = {'moments': sorted(o['t'] for o in M), 'outside': len(R) - len(ins), 'shared': len(ins) - len(own)}; sets[k] = [*refs[k], *([float(v) for v in o['e']] for o in M)]
+    return {'span': span, 'players': out, 'one': sorted(PC.two_of_one(sets, ()))}
+
+
+def seen(film, looks, refs, threads, on=None, named=(), prove=None):
+    """Every face of step 1 that is surely one player's: ([{"k", "t", "face" and "body" (shares of the picture), "s"}], the proven faces that say so: refs, or the larger set of `again`, `first_proof` or None). prove: {"span"} when it is asked."""
     import point_finder as PF
     PF.LOOK_W = SEEN_W; info = looks['info']; B = bodies(looks, on=on); det, rec = PT.models(); out = []; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', '')); n = 0
     for t, img in wanted(film, info, list(B), threads, wrap):
-        P = B[t]; H, W = img.shape[:2]
+        in_time(); P = B[t]; H, W = img.shape[:2]
         for b in P['big']:
             x0, y0, x1, y1 = b[0] * W, b[1] * H, b[2] * W, b[3] * H; h = y1 - y0; m = 0.12 * h; X, Y = int(max(0, x0 - m)), int(max(0, y0 - m)); cr = img[Y:int(y0 + 0.5 * h), X:int(x1 + m)]; n += 1
             if min(cr.shape[:2]) < 40: continue
@@ -184,8 +197,16 @@ def seen(film, looks, refs, threads, on=None, named=()):
                 L['h'] = float(f[3])
                 e = face_print(rec, img, f)
                 if e is not None: out.append({'e': e, 't': float(t), 'face': [float(f[0]) / W, float(f[1]) / H, float(f[2]) / W, float(f[3]) / H], 'body': b, 'others': [o for o in P['all'] if o != b], 's': first_score(L, G, info['w'] / W)})
-    out, refs = again(out, refs, named); print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True)
-    return [{'k': o['k'], **{q: v for q, v in o.items() if q not in ('e', 'k')}} for o in out], refs
+    proof = first_proof(out, refs, prove['span']) if prove else None; out, refs = again(out, refs, named); print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True)
+    return [{'k': o['k'], **{q: v for q, v in o.items() if q not in ('e', 'k')}} for o in out], refs, proof
+
+
+END = None                # main: when the time of this search is over (SEARCH_LIMIT)
+
+
+def in_time():
+    """Stops the search when its time is over, so that the job still has time for the plain card."""
+    if END is not None and time.time() > END: raise SystemExit('portrait search: out of time')
 
 
 def best_moments(rows, n=MOMENTS, apart=APART):
@@ -226,7 +247,7 @@ def bursts(film, info, moments, refs, pose, threads):
     with ThreadPoolExecutor(1) as ex:
         nxt = ex.submit(read_second, film, info, moments[0], threads) if moments else None
         for i, o in enumerate(moments):
-            got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
+            in_time(); got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
             if b: out.append(b)
     if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join(next((e for e in reversed(none) if e), b'').decode(errors='replace').split())[-300:]}", flush=True)
     return out
@@ -441,18 +462,36 @@ def drawn_court(M):
     except (OSError, ValueError): return False
 
 
+def film_says(M, proof):
+    """An opening without names (PORTRAIT_FILM): `first_proof` goes to that file, and the answer is why the four are not proven, or ''. Then nobody gets a portrait, and the long part of the search is not needed."""
+    out = os.environ['PORTRAIT_FILM']
+    if proof:
+        with open(out + '.tmp', 'w') as fh: json.dump(proof, fh, default=float)
+        os.replace(out + '.tmp', out)
+    pairs, why = PC.sure_without_names(json.load(open(os.environ['PORTRAIT_PROOF'])), json.load(open(f'{M}/clips.json'))['clips'], proof); return '' if pairs else why
+
+
+def rallies(M):
+    """The span of the match (portrait_checks.match_span) by the point finder, or None."""
+    try: return PC.match_span(json.load(open(f'{M}/point-finder.json')).get('points'))
+    except (OSError, ValueError, AttributeError, TypeError, KeyError): return None
+
+
 def main():
+    global END
+    END = time.time() + float(os.environ['SEARCH_LIMIT']) if os.environ.get('SEARCH_LIMIT') else None; ask, proof = os.environ.get('PORTRAIT_FILM'), None
     M, match, outf = sys.argv[1:4]; film, facesf = (sys.argv[4:6] + ['', ''])[:2]; a0 = time.time(); D = json.load(open(outf)); threads = int(os.environ.get('SEARCH_THREADS') or 2); looksf = f'{M}/point-looks.json'; got = {}; spare = {}; info = None
     refs = {k: v for k, v in (json.load(open(facesf)) if facesf and os.path.exists(facesf) else {}).items() if v}
     if film and refs and os.path.exists(looksf):
         looks = json.load(open(looksf)); keep = os.environ.get('SEARCH_SEEN')
-        if keep and os.path.exists(keep): R = json.load(open(keep)); R, refs = (R['rows'], R['refs']) if isinstance(R, dict) else (R, refs)
+        if keep and os.path.exists(keep): R = json.load(open(keep)); R, refs, proof = (R['rows'], R['refs'], R.get('proof')) if isinstance(R, dict) else (R, refs, None)
         else:
             try: on = on_court(looks, json.load(open(f'{M}/court-exact.json')).get('court'))
             except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None; drawn_court(M) or ways_out.say('portraits', 'the portraits of the clips alone', f'court-exact.json: {type(e).__name__}: {e}')
-            R, refs = seen(film, looks, refs, threads, on, PT.sure_names(M, refs)) if on else ([], refs)
+            R, refs, proof = seen(film, looks, refs, threads, on, PT.sure_names(M, refs), {'span': rallies(M)} if ask else None) if on else ([], refs, None)
             if keep:
-                with open(keep, 'w') as fh: json.dump({'rows': R, 'refs': refs}, fh, default=float)
+                with open(keep, 'w') as fh: json.dump({'rows': R, 'refs': refs, **({'proof': proof} if proof else {})}, fh, default=float)
+        if ask and (no := film_says(M, proof)): print(f'portrait search: stopped after {time.time() - a0:.0f} s, when the film was read: {no}', flush=True); return
         a1 = time.time(); import film_clips as FC; from rtmlib import RTMPose
         info = FC.probe(film); pose = RTMPose(f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx', model_input_size=(192, 256), backend='onnxruntime', device='cpu')
         refs = {k: v if len(v) < MANY else [PC.mean_face(v)] for k, v in refs.items()}          # only the mean of a player's faces is ever asked
@@ -461,7 +500,8 @@ def main():
             for b in rows: b['whole'] = (b['at'][0] <= 1, b['at'][0] + b['at'][2] >= info['w'] - 1)
             rows = scored(rows, refs); got[k] = rows[:CUTS]; spare[k] = [dict(o, img=None) for o in rows[CUTS:]]
         print(f'the film read in {a1 - a0:.0f} s, the best moments in 4K in {time.time() - a1:.0f} s', flush=True)
-    a2 = time.time(); clips = []; none = {}
+    elif ask and (no := film_says(M, None)): print(f'portrait search: there is no film to search in: {no}', flush=True); return
+    a2 = time.time(); clips = []; none = {}; in_time()
     for k, lst in D.items():
         hi = (lst or [{}])[0].get('hi')
         if not hi or got.get(k): continue

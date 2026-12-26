@@ -405,14 +405,19 @@ The track is fixed when the plan is made. A player who changes it while the reel
 **Portraits without names** (the owner, 26 December 2026). The names are shown all or nothing. When not all four are sure, the opening shows the four portraits in their pairs without a name, or the plain card (`pairs_without_names`
 in the job, `portrait_checks.sure_without_names`). No name and no gallery is read for it:
 
-- **Four sure portraits.** `portrait.py` runs with `PORTRAIT_NAMES=0`: each player needs two or more moments in the clips whose faces prove each other and are clearly nearer to that player than to the other three (`own_face`), and no two
+- **Four sure portraits.** `portrait.py` runs with `PORTRAIT_NAMES=0`: a proven face is clearly nearer to its player than to the other three (`own_face`), and no two
   players may look like one person (`two_of_one`, with the strict limit 0.45 for all: a name helps nobody). `match/portraits-sure.json` has the times of these faces. The search in the film stands on the same faces, and at the end each of the four has a cut-out.
+  Each player is proven by (a) two or more moments in the clips, or by (b) one moment in the clips and the film. For (b) the **first** pass of the search, which has the faces of the clips alone, must give the player 8 moments
+  (`FILM_MOMENTS`) from 3 different minutes (`FILM_MINUTES`), all between the first serve and the end of the last rally of `match/point-finder.json`. A face outside that time does not count, nor one that is near to a second player too (0.52), nor
+  two faces of one picture. With these moments the four must still be four people (`two_of_one`, 0.45). The second pass leans on the first, so it is no proof. `portrait_search.first_proof` counts, `portrait_checks.film_no` judges, and
+  `match/portraits-film.json` keeps the times. A player with no proven moment in the clips means the plain card, and no search. When the film does not prove a player, the search stops when the film is read, before its long part. It
+  has a limit of time (`SEARCH_LIMIT`: 45 minutes, two hours on a Mac, which waits for the film). An error or no time left means the plain card. With four sure names nothing of this runs.
 - **Two sure pairs.** Partners stand at one end of the court. All clips with two players at the near end must say the same two pairs, and each pair needs one clip in which both have a proven face. A film with more than one match gets the plain card: which
   clip is of which match leans on the names.
 - Three portraits are none: no racket stands in for a player here. A portrait that cannot be read stops the tool, and the plain card is made.
 
 The card has the same scenes and beats. It has no plate and no tape that waits for one: the tape is thin, the faces are larger, and in the tall picture the mark stands on the lowest tape. The announcer says "One court, two teams!". `reel.json` says
-what happened: `"names": {"shown": false, "why"}` when the opening has no names (a tag in the reel can still have a sure one), and `"portraits": {"shown", "why"}` in each reel with the look and in each fast reel.
+what happened: `"names": {"shown": false, "why"}` when the opening has no names (a tag in the reel can still have a sure one), and `"portraits": {"shown", "why"}` in each reel with the look and in each fast reel. Its `why`, and the way out `players`, say which rule proved each player, or which guard failed.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
 `sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs). The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
