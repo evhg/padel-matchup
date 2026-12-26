@@ -46,7 +46,7 @@ check(cut['roster'] == {k: full[k] for k in ('names', 'team')} and cut['pair_a']
 # 2. who.py from its input to its files, on made-up people: six clips, one pair near in clips 0, 1, 2 and 5, the other in 3 and 4
 SEEN = {}      # (picture, left edge of the box): who it really is
 def sightings(M, mixed=(), more=()):
-    """mixed: pictures in which another person (of the far pair) stands where the first near player should be. more: (picture, at which end) of one more person on the court."""
+    """mixed: pictures in which another person (of the far pair) stands where the first near player should be. more: (picture, at which end, how far to the right) of one more person on the court."""
     r = np.random.default_rng(5); os.makedirs(f'{M}/kf'); look = r.normal(0, 1, (4, 64)); shirt = r.uniform(0, 1, (4, 9))
     names, fr, box, kp, col, emb = [], [], [], [], [], []
     for n in range(60):
@@ -54,7 +54,7 @@ def sightings(M, mixed=(), more=()):
         for j, p in enumerate((0, 1) if n // 10 in (0, 1, 2, 5) else (2, 3)):
             x, y = 400 + 700 * j + r.uniform(-90, 90), 560 + r.uniform(-60, 60); p = 2 if n in mixed and j == 0 else p; SEEN[names[n], round(x, 1)] = p
             fr.append(n); box.append([x, y, x + 150, y + 420, .9]); kp.append(np.full((17, 3), .9)); col.append(shirt[p] + r.normal(0, .02, 9)); emb.append(look[p] + r.normal(0, .05, 64))
-    for n, y in more: fr.append(n); box.append([1500, y, 1650, y + (420 if y > 300 else 100), .5]); kp.append(np.full((17, 3), .9)); col.append(shirt[0] + 9); emb.append(look[0] + 9)
+    for n, y, *x in more: x = (x or [1500])[0]; fr.append(n); box.append([x, y, x + 150, y + (420 if y > 500 else 100), .5]); kp.append(np.full((17, 3), .9)); col.append(shirt[0] + 9); emb.append(look[0] + 9)
     for n in names: cv2.imwrite(f'{M}/kf/{n}', np.full((1080, 1920, 3), 90, np.uint8))
     np.savez(f'{M}/feat2.npz', names=np.array(names), frame=np.array(fr), box=np.array(box, np.float32), kp=np.array(kp, np.float32), col=np.array(col, np.float32), ok=np.ones((len(fr), 3), np.float32))
     np.savez(f'{M}/feat-dino.npz', frame=np.array(fr), box=np.array(box, np.float32), emb=np.array(emb, np.float32))
@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory() as TMP:
     check([sorted(c) for c in r4.clips] == [['a', 'b', 'far_named', 'match', 'names_sure', 'near']] * 6, 'no new key in clips.json')
     # a sign of a fifth person on the court: three at one end in two stills in a row, or five in one still (portrait_checks.pairs_by_play: such a clip proves no pair)
     check([who.crowded(*x) for x in (([2, 2, 2], [2, 2, 2]), ([2, 3, 2], [2, 1, 2]), ([3, 2, 3], [1, 2, 1]), ([2, 3, 3], [0, 0, 1]), ([1, 1], [3, 3]), ([3], [2]), ([2], [3]), ([], []))] == [False, False, False, True, True, True, True, False], 'planted: a player at the net who is one still at the other end is no fifth person')
-    r5 = run(a, fifth=[(22, 560), (23, 560)]); check([c.get('crowd') for c in r5.clips] == [None, None, True, None, None, None] and [c['near'] for c in r5.clips] == [c['near'] for c in r4.clips], f'planted: a third person at the near end of clip 2 in two stills: the clip says it: {r5.clips}'); check(not any('crowd' in c for c in run(a, fifth=[(22, 560)]).clips), 'in one still alone: no sign')
+    r5 = run(a, fifth=[(22, 560), (23, 560)]); check([c.get('crowd') for c in r5.clips] == [None, None, True, None, None, None] and [c['near'] for c in r5.clips] == [c['near'] for c in r4.clips], f'planted: a third person at the near end of clip 2 in two stills: the clip says it: {r5.clips}'); check(not any('crowd' in c for c in run(a, fifth=[(22, 560)]).clips), 'in one still alone: no sign'); r6 = run(a, fifth=[(22, 430, x) for x in (600, 800, 1000)]); check([c.get('crowd') for c in r6.clips] == [None, None, True, None, None, None] and not any('crowd' in c for c in run(a, fifth=[(22, 430, x) for x in (600, 1000)]).clips), f'planted: three people at the far end in one still, with two at the near end; and two, as in the play: {r6.clips}')
     clips, looks = plan(r4)
     check(all(s['names'] == ['P0', 'P1', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips) and [s['title'] for s in looks] == ['P0', 'P1', 'P2', 'P3'], 'all names')
     check(opening(r4)[:2] == ({0, 1, 2, 3}, {0, 1, 2, 3}), 'four faces and four plates')

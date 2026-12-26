@@ -193,6 +193,9 @@ def bare_run(rows_, refs_, ask_=two_):
     was_ = poor.copy(); poor.clear(); poor.update(refs_)
     try: return kept_run(rows_, names_='0', ask_=ask_)
     finally: poor.clear(); poor.update(was_)
+_e = lambda x_: unit(e2=x_, e3=(1 - x_ * x_) ** 0.5); near2_ = {**refs, '2': [E[2].tolist()], '3': [_e(0.3).tolist()]}; like_ = lambda *f_: float(np.dot(PC.mean_face([near2_['3'][0], *f_]), E[2]))
+check(like_(_e(0.55)) < 0.45 < like_(_e(0.55), _e(0.55)), 'the made-up faces: one film moment is under the limit, the same moment twice is over it')
+_, _, _, once_, log_ = bare_run([_e(0.55)] * 2, near2_); check(once_['one'] == [] and "'3': '1 -> 1'" in log_, f'planted: the one film moment of player 3 (the other is outside the match) counts once: {once_} {log_}')
 odd_ = unit(e2=0.75, e70=0.57, e3=0.16); near3_ = {**refs, '2': [unit(e2=0.8, e70=0.6).tolist()], '3': [unit(e2=0.44, e3=0.9).tolist()]}; _, got_, _, same_, log_ = bare_run([odd_] * 14, near3_)
 check(same_['one'] == ['2', '3'] and got_ == [] and 'the players 2, 3 look like one person' in log_, f'planted: all four are proven by the clips, and with the faces of the film two of them look like one person: {same_["one"]} {log_}')
 rows3_ = [{'k': '2', 'e': odd_, 't': 10.0 * n_, 's': 0.5} for n_ in range(8)]; check(PS.one_person(rows3_, near3_) == {'2', '3'} and PS.one_person([], near3_) == set() and PS.one_person(rows3_[:1] * 9, near3_) == PS.one_person(rows3_[:1], near3_) and kept_run([plain_] * 14, names_='0', ask_=two_)[3]['one'] == [], 'one face for each moment, and nobody without a reason')
@@ -202,7 +205,10 @@ finally: PS.first_proof = late_
 check(stops(lambda: kept_run([plain_] * 14, names_='0', ask_=ASK, limit_=-1)) and stops(lambda: kept_run([], {'rows': [], 'refs': poor, 'proof': film_}, names_='0', ask_=two_, limit_=-1)) and len(kept_run([plain_] * 14, names_='0', ask_=ASK, limit_=600)[1]) == 4, 'planted: the time of the search is over: it stops with an error');
 def shot_(who_): return lambda n_: [{'k': str(n_), 't': 50.0 + 10 * j_, 'at': (0, 0, 9, 9), 'e': e_, 'L': {'sharp': 1.0, 'eyes_dark': 0.3, 'w': 9.0}, 'G': {}, 'P': {'open': 1.0}, 'img': None} for j_, e_ in enumerate(who_[n_])]
 keep_ = PS.scored; PS.scored = lambda rows, refs_: [dict(o_, score=0.5) for o_ in rows]
-try: r_ = kept_run([plain_] * 14, names_='0', ask_=two_, shots_=shot_([[E[0]], [E[1]], [E[2]] * 6, [unit(e2=0.5, e3=0.86)] * 6])); check(r_[3]['one'] == ['2', '3'] and 'stopped, by the pictures in 4K: the players 2, 3 look like one person' in r_[4], f'planted: only the pictures in 4K look alike: {r_[4]}')
+try:
+    r_ = kept_run([plain_] * 14, names_='0', ask_=two_, shots_=shot_([[E[0]], [E[1]], [E[2]] * 6, [unit(e2=0.5, e3=0.86)] * 6])); check(r_[3]['one'] == ['2', '3'] and 'stopped, by the pictures in 4K: the players 2, 3 look like one person' in r_[4], f'planted: only the pictures in 4K look alike: {r_[4]}')
+    far_, both_ = unit(e2=0.2, e3=0.98), unit(e2=0.9, e3=0.43)
+    r_ = kept_run([plain_] * 14, names_='0', ask_=two_, shots_=shot_([[E[0]], [E[1]], [E[2]] * 6, [far_] * PS.CUTS + [both_] * 6])); check(PC.two_of_one({2: [E[2]], 3: [far_]}, ()) == set() and r_[3]['one'] == ['2', '3'], f'planted: only the spare pictures in 4K look like the other player: they are asked too: {r_[4]}')
 finally: PS.scored = keep_
 check(kept_run([], doc_['rows'], names_='0', ask_=ASK)[1] == [], 'planted: a file of step 1 of an older run has no proof')
 import time; now_ = time.time(); keep_ = PS.wanted, PS.PT.models; PS.wanted = lambda *a_: iter([(1.0, np.zeros((8, 8, 3), np.uint8))]); PS.PT.models = lambda: (0, 0); PS.END = now_ - 1; check(stops(PS.in_time) and stops(lambda: PS.seen('f', looks_, refs, 1, on_)), 'the check is at each picture of the film'); PS.wanted, PS.PT.models = keep_; read_ = PS.read_second; PS.read_second = lambda *a_: 1 / 0; check(stops(lambda: PS.bursts('f', {}, [{'k': '0'}], {}, 0, 1)), 'and at each moment in 4K'); PS.read_second = read_; 
@@ -213,6 +219,70 @@ try:
 finally: PS.subprocess.run, PS.cutter = keep_
 PS.END = now_ - 1; d_ = tempfile.mkdtemp(dir=T); cv2.imwrite(f'{d_}/c.png', np.full((50, 50, 4), 255, np.uint8)); cut_ = {'k': '0', 't': 1.0, 'score': 0.5, 'total': 0.5, 'cut': {'file': 'c.png', 'face': [10, 10, 20, 20]}}; check(stops(lambda: PS.mended(d_, 'm', 'f', {}, [cut_], {}, refs, 1)), 'planted: a portrait that ends straight, and no time for the repair')
 import signal; PS.END = None; a_ = time.time(); PS.backstop(1); check(stops(lambda: PS.subprocess.run(['sleep', '20'])) and time.time() - a_ < 5, 'planted: one step hangs: the search is stopped from outside, and its command too'); signal.alarm(0); signal.signal(signal.SIGALRM, signal.SIG_DFL)
+# a read of the film that hangs, with a lock around it: the command is then a child of the lock command and holds the pipe. Made-up commands, no film
+hang_ = tempfile.mkdtemp(dir=T); info2_ = {'w': 3840, 'h': 2160, 'fps': 60, 'trc': ''}; at2_ = [{'k': '0', 't': 9.0 + 9 * i_, 'face': [0.5, 0.4, 0.02, 0.05]} for i_ in range(3)]; old_env = {k_: os.environ.get(k_) for k_ in ('COURT_FF_WRAP', 'PATH')}
+def sh_(name_, text_):
+    with open(f'{hang_}/{name_}', 'w') as fh: fh.write('#!/bin/sh\n' + text_)
+    os.chmod(f'{hang_}/{name_}', 0o755); return f'{hang_}/{name_}'
+def pids_(n_=1, s_=5):
+    end_ = time.time() + s_          # the numbers that the made-up commands wrote
+    while True:
+        L_ = [int(x_) for x_ in open(f'{hang_}/pids').read().split()] if os.path.exists(f'{hang_}/pids') else []
+        if len(L_) >= n_ or time.time() > end_: return L_
+        time.sleep(0.02)
+def alive_(p_):
+    try: os.kill(p_, 0); return True
+    except ProcessLookupError: return False
+def gone_(L_, s_=2):
+    end_ = time.time() + s_
+    while any(map(alive_, L_)) and time.time() < end_: time.sleep(0.02)
+    return not any(map(alive_, L_))
+def hung(f_, limit_=None, stop_=None, wrap_=None, n_=2):
+    """-> (did it end as "out of time", the seconds, the processes that ran, are they all gone)"""
+    if os.path.exists(f'{hang_}/pids'): os.remove(f'{hang_}/pids')
+    os.environ['COURT_FF_WRAP'] = wrap_ or ''; PS.END = None if limit_ is None else time.time() + limit_; a_ = time.time()
+    try:
+        if stop_: PS.backstop(stop_)
+        try: f_(); out_ = False
+        except PS.OutOfTime: out_ = True
+        s_ = time.time() - a_; L_ = pids_(n_, 0.2 if n_ else 0); return out_, s_, L_, gone_(L_)
+    finally: signal.alarm(0); signal.signal(signal.SIGALRM, signal.SIG_DFL); PS.END = None; [alive_(p_) and os.kill(p_, signal.SIGKILL) for p_ in pids_(0)]
+lock_ = sh_('lock.sh', f'trap : TERM\necho $$ >> {hang_}/pids\n"$@"\necho the lock is back >> {hang_}/back\n'); stay_ = sh_('stay.sh', f"trap '' TERM\necho $$ >> {hang_}/pids\n\"$@\"\n"); sh_('ffmpeg', f'echo $$ >> {hang_}/pids\nexec sleep ${{HANG:-60}}\n'); shutil.copy(f'{hang_}/ffmpeg', f'{hang_}/ffprobe'); keep_ff = PF.ffbin; keep_g = PS.GRACE
+os.environ['PATH'] = f'{hang_}:{old_env["PATH"]}'; PF.ffbin = lambda n_: f'{hang_}/{n_}'; many_ = lambda: PS.bursts('f', info2_, at2_, refs, None, 1); import local_reel; check(PS.GRACE > local_reel.SLOW, 'the lock command of the Mac has its time to give the lock back')
+try:
+    os.environ['HANG'] = '6'; r_ = hung(many_, stop_=1, n_=1); check(r_[0] and r_[1] < 3 and len(r_[2]) == 1 and r_[3], f'planted: a read that hangs for 6 s, and the stop from outside after 1 s: the moments in 4K do not wait for it: {r_}'); os.environ['HANG'] = '60'
+    r_ = hung(many_, limit_=-1, n_=0); check(r_[0] and r_[1] < 1 and r_[2] == [], f'planted: the time is over before the first moment: no read starts: {r_}')
+    slow_ = PS.read_second; went_ = []; PS.read_second = lambda *a_: went_.append(1); r_ = hung(many_, limit_=-1, n_=0); time.sleep(0.05); PS.read_second = slow_; check(r_[0] and went_ == [], 'and nobody is asked to read')
+    r_ = hung(many_, stop_=1, wrap_=lock_); check(r_[0] and r_[1] < 3 and len(r_[2]) == 2 and r_[3], f'planted: the read is a child of the lock command: both are stopped: {r_}'); check(open(f'{hang_}/back').read() == 'the lock is back\n', 'and the lock command had the time to give its lock back')
+    PS.GRACE = 0.3; q_ = subprocess.Popen(['sleep', '60'], start_new_session=True); p_ = type('P', (), {})(); p_.pid, p_.poll, p_.wait = q_.pid, lambda: None, q_.wait; PS.stop_read(p_); check(q_.returncode == -signal.SIGTERM, 'a command that ended just now is asked for its end, so that it is no process any more'); r_ = hung(many_, stop_=1, wrap_=stay_); check(r_[0] and r_[1] < 3 and len(r_[2]) == 2 and r_[3], f'planted: a command that does not listen to SIGTERM: {r_}'); PS.GRACE = keep_g
+    for what_, f_ in (('the moments in 4K', many_), ('the key frame', lambda: PS.key_before('f', 5.0, [lock_])), ('the picture that is read again', lambda: PS.read_again('f', info2_, {**at2_[0], 'at': (0, 0, 99, 99), 'face': [9, 9, 20, 20], 'nth': (0.0, 0)}, refs, 1)),
+                      ('the whole film', lambda: list(PS.wanted('f', {'key_gap': 99.0}, [50.0], 1, [lock_])))):
+        r_ = hung(f_, limit_=1, wrap_=lock_); check(r_[0] and 0.9 < r_[1] < 3 and len(r_[2]) == 2 and r_[3], f'planted: a read that hangs ends with the time of the search: {what_}: {r_}')
+    r_ = hung(lambda: list(PS.wanted('f', {'key_gap': 99.0}, [50.0], 1, [lock_])), stop_=1); check(r_[0] and r_[1] < 3 and len(r_[2]) == 2 and r_[3], f'planted: the stop from outside while the key frame is read: {r_}')
+    r_ = hung(lambda: PS.key_before('f', 5.0, [lock_]), limit_=-1, n_=0); check(r_[0] and r_[2] == [], f'planted: no read starts after the time: {r_}')
+    escape_ = [sys.executable, '-c', f"import os, time; os.fork() and os._exit(0); os.setsid(); open('{hang_}/pids', 'a').write(f'{{os.getpid()}} '); time.sleep(20)"]; r_ = hung(lambda: PS.read_film(escape_), limit_=1, n_=1); check(r_[0] and r_[1] < 3, f'planted: a process outside the group holds the pipe: nobody waits for it: {r_}')
+    import threading; said_ = []
+    def waits_():
+        try: PS.read_film(escape_)
+        except PS.OutOfTime: said_.append('out of time')
+    os.remove(f'{hang_}/pids'); th_ = threading.Thread(target=waits_, daemon=True); th_.start(); L_ = pids_(); PS.stop_reads(); th_.join(3); check(not th_.is_alive() and said_ == ['out of time'], f'planted: the same, stopped out of another thread: {said_}'); [alive_(p_) and os.kill(p_, signal.SIGKILL) for p_ in L_]
+    slow_ = PS.read_second; PS.read_second = lambda *a_: time.sleep(4); r_ = hung(many_, stop_=1, n_=0); PS.read_second = slow_; check(r_[0] and r_[1] < 3.2, f'planted: a read that nobody can stop: the search ends all the same: {r_}')
+    r_ = PS.read_film(['/bin/sh', '-c', 'echo out; echo err >&2; exit 3']); check((r_.stdout, r_.stderr) == (b'out\n', b'err\n') and not PS.READS, f'a read that ends gives what it wrote, as before: {r_}')
+    # the runner of the Mac stops the group of the search, and the read is not in it
+    if os.path.exists(f'{hang_}/pids'): os.remove(f'{hang_}/pids')
+    p_ = subprocess.Popen([sys.executable, '-c', f"import sys; sys.path.insert(0, '{HERE}'); import portrait_search as PS; PS.on_term(); PS.read_film(['{lock_}', 'ffmpeg'])"], env=dict(os.environ)); L_ = pids_(2, 20); p_.send_signal(signal.SIGTERM); code_ = p_.wait(10); check(code_ == 143 and len(L_) == 2 and gone_(L_), f'planted: SIGTERM ends the search, and its read with it: {code_} {L_}'); [alive_(q_) and os.kill(q_, signal.SIGKILL) for q_ in L_]
+    os.mkfifo(f'{hang_}/portraits.json')          # the program itself waits here for its first file: it has its two stops by then
+    def program(then, **env_):
+        p_ = subprocess.Popen([sys.executable, f'{HERE}/portrait_search.py', hang_, 'm', f'{hang_}/portraits.json'], env=dict(os.environ, **env_), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); end_ = time.time() + 20; fd_ = None
+        while fd_ is None and time.time() < end_ and p_.poll() is None:
+            try: fd_ = os.open(f'{hang_}/portraits.json', os.O_WRONLY | os.O_NONBLOCK)
+            except OSError: time.sleep(0.02)
+        then(p_)
+        try: said_ = p_.communicate(timeout=10)[0]
+        except subprocess.TimeoutExpired: p_.kill(); said_ = p_.communicate()[0]
+        fd_ is not None and os.close(fd_); return p_.returncode, said_
+    r_ = program(lambda p_: p_.send_signal(signal.SIGTERM)); check(r_[0] == 143, f'planted: the program itself takes SIGTERM: {r_}'); r_ = program(lambda p_: None, SEARCH_LIMIT='-29'); check(r_[0] == 1 and 'portrait search: out of time' in r_[1], f'planted: the program itself hangs: the stop from outside: {r_}')
+finally: PF.ffbin = keep_ff; PS.GRACE = keep_g; PS.END = None; os.environ.pop('HANG', None); [os.environ.pop(k_, None) if v_ is None else os.environ.__setitem__(k_, v_) for k_, v_ in old_env.items()]
 PS.END = now_ + 60; check(PS.in_time() is None, 'and not before its time'); PS.END = None; check(PS.in_time() is None, 'no limit: no check')
 check('eyes' not in by[0.0, 0.8]['why'] and abs(by[0.0, 0.8]['score'] / by[0.3, 1.0]['score'] - 0.8) < 1e-6 and abs(by[0.0, None]['score'] / by[0.3, 1.0]['score'] - 0.5) < 1e-6, 'light eyes that are open lose nothing twice; where nobody looked at the lids, their darkness counts')
 check(PS.first_score({**L, 'eyes_dark': 0.0}, G0, eyes=False) == PS.first_score(L, G0, eyes=False) > PS.first_score({**L, 'eyes_dark': 0.0}, G0), 'and so in the choice of one picture of a second')
@@ -238,8 +308,8 @@ def second(who, eyes, first='0', dark=0.3, wide=200):
     """who: whose face is in each of 20 pictures; eyes: in which ones they are open; wide: the shoulders in pixels, the face has 108. -> what burst() gives for player 0"""
     KP = np.zeros((1, 17, 2)); KP[0, 5, 0] = wide
     import types; seen_ = types.SimpleNamespace(run=lambda cmd, **k: asked_.append(' '.join(cmd)) or types.SimpleNamespace(stdout=b''.join(bytes([10 + i]) * (w_ * h_ * 3) for i in range(20)), stderr=b'')); o = {'k': first, 't': 10.0, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []}; w_, h_ = PS.window(o['face'], 3840, 2160)[2:]
-    i_of = lambda im: int(im[0, 0, 0]) - 10; row = np.array([400, 200, 96, 108, 425, 240, 470, 240, 448, 262, 430, 285, 466, 285, 0.9], np.float32); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'subprocess'), (PS, 'face_print'), (PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (PS.PT, 'pose_score'), (EO, 'openness'))}
-    PS.subprocess = seen_; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
+    i_of = lambda im: int(im[0, 0, 0]) - 10; row = np.array([400, 200, 96, 108, 425, 240, 470, 240, 448, 262, 430, 285, 466, 285, 0.9], np.float32); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'read_film'), (PS, 'face_print'), (PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (PS.PT, 'pose_score'), (EO, 'openness'))}
+    PS.read_film = seen_.run; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
     try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (KP, np.ones((1, 17))), 1)
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]
 q_ = second('0' * 20, {3}, wide=84); r = second('0' * 20, {3}); check(r['nth'] == (9.5, 9) and abs(r['nth'][0] + r['nth'][1] / 60 - r['t']) < 0.001, f"which picture of the second it is, to read it again: {r['nth']} {r['t']}"); check(r['P']['front'] == 1.0 and abs(q_['P']['front'] - (84 / 108 / PS.SHOULDERS) ** 1.5) < 1e-6 and abs(q_['s'] / r['s'] - q_['P']['front']) < 1e-6, f"planted: a body that is turned to the side: {q_['P']['front']}")
@@ -248,10 +318,10 @@ r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and 
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
 # ---- planted: ffmpeg gives no picture for any moment (the lock of the Mac did not find "ffmpeg"). The search says so in a line that the job shows
 import contextlib, io
-said_ = io.StringIO(); keep_ = PS.subprocess, PS.PT.models; PS.subprocess = types.SimpleNamespace(run=lambda cmd, **k: types.SimpleNamespace(stdout=b'', stderr=b'' if '19.500' in ' '.join(cmd) else b'trace\nFileNotFoundError: no ffmpeg\n')); PS.PT.models = lambda: (0, 0)
+said_ = io.StringIO(); keep_ = PS.read_film, PS.PT.models; PS.read_film = lambda cmd: types.SimpleNamespace(stdout=b'', stderr=b'' if '19.500' in ' '.join(cmd) else b'trace\nFileNotFoundError: no ffmpeg\n'); PS.PT.models = lambda: (0, 0)
 try:
     with contextlib.redirect_stdout(said_): got_ = PS.bursts('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, [{'k': '2', 't': 10.0 + 5 * i, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []} for i in range(3)], refs, None, 1)
-finally: PS.subprocess, PS.PT.models = keep_
+finally: PS.read_film, PS.PT.models = keep_
 line_ = [l for l in said_.getvalue().splitlines() if l.startswith('portrait')]; check(got_ == [] and line_ == ['portrait search: 3 of 3 moments of player 2 gave no picture of the film: trace FileNotFoundError: no ffmpeg'], f'planted: no picture of the film for any moment: one line that starts with "portrait", with the last thing that ffmpeg said (the last read said nothing): {said_.getvalue()[-300:]}')
 def clip_eyes(open_, dark):
     keep = {(m, k): getattr(m, k) for m, k in ((PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (EO, 'openness'))}; cv2.imwrite(f'{T}/clip.png', np.zeros((50, 50, 3), np.uint8)); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: np.zeros(15); PS.PT.looks = lambda im, f: {'eyes_dark': dark}; EO.openness = lambda *a_: (open_, 0)
@@ -333,18 +403,18 @@ film_ = cv2.resize(np.random.default_rng(5).integers(0, 255, (108, 192, 3)).asty
 def from_film(cmd, **k):
     """ffmpeg's stand-in: the window of crop= out of film_, and another picture when another one is asked."""
     c_ = ' '.join(cmd); reads_.append(c_); w_, h_, x_, y_ = map(int, re.search(r'crop=(\d+):(\d+):(\d+):(\d+)', c_).groups()); im = film_ if 'eq(n,21)' in c_ else film_[::-1]; return types.SimpleNamespace(stdout=im[y_:y_ + h_, x_:x_ + w_].tobytes(), stderr=b'')
-def again_of(face_, at_, nth=(9.5, 21), film=film_, who=face(3), seen=1, **more):
-    x_, y_, w_, h_ = at_; o_ = {'k': '3', 't': 9.85, 'score': 0.4, 'nth': nth, 'at': at_, 'face': face_, 'img': cv2.imencode('.png', film[y_:y_ + h_, x_:x_ + w_])[1], 'cut': {'file': 'old'}, 'total': 0.1, 'whole': (False, False)}; o_['mark'] = PS.face_of(film[y_:y_ + h_, x_:x_ + w_], face_); o_.update(more); keep_ = PS.subprocess, PS.PT.models, PS.PT.detect_near, PS.face_print; PS.subprocess = types.SimpleNamespace(run=from_film); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda det, im, cx, cy, fw: seen; PS.face_print = lambda rec, im, f: who
+def again_of(face_, at_, nth=(9.5, 21), film=film_, who=face(3), seen=1, reader=None, **more):
+    x_, y_, w_, h_ = at_; o_ = {'k': '3', 't': 9.85, 'score': 0.4, 'nth': nth, 'at': at_, 'face': face_, 'img': cv2.imencode('.png', film[y_:y_ + h_, x_:x_ + w_])[1], 'cut': {'file': 'old'}, 'total': 0.1, 'whole': (False, False)}; o_['mark'] = PS.face_of(film[y_:y_ + h_, x_:x_ + w_], face_); o_.update(more); keep_ = PS.read_film, PS.PT.models, PS.PT.detect_near, PS.face_print; PS.read_film = reader or from_film; PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda det, im, cx, cy, fw: seen; PS.face_print = lambda rec, im, f: who
     try:
         with contextlib.redirect_stdout(io.StringIO()): return PS.read_again('film', info_, o_, refs, 1)
-    finally: PS.subprocess, PS.PT.models, PS.PT.detect_near, PS.face_print = keep_
+    finally: PS.read_film, PS.PT.models, PS.PT.detect_near, PS.face_print = keep_
 r = again_of([5.0, 100.0, 60.0, 70.0], (700, 200, 500, 600)); x_, y_, w_, h_ = r['at']; i_ = cv2.imdecode(r['img'], 1)
 check((i_ == film_[y_:y_ + h_, x_:x_ + w_]).all() and [r['face'][0] + x_, r['face'][1] + y_] == [705, 300] and r['face'][2:] == [60.0, 70.0] and min(r['face'][0], w_ - r['face'][0] - 60) > 4 * 60, f'the same picture, the same face, and room on both sides of it: {r["at"]} {r["face"]}')
 check((r['k'], r['t'], r['score'], r['nth'], r['whole']) == ('3', 9.85, 0.4, (9.5, 21), (False, False)) and not {'cut', 'total', 'file'} & set(r), 'the row stays the row, without its old cut'); check('-ss 9.500 -t 1.000' in reads_[-1] and '-frames:v 1' in reads_[-1] and '-threads 1' in reads_[-1], f'one picture of the same second is read: {reads_[-1]}')
 check(again_of([5.0, 100.0, 60.0, 70.0], (700, 200, 500, 600), (9.5, 24)) is None, 'planted: ffmpeg gives another picture: it is not taken')
 # a spare moment has no picture any more ("img" is None): the pixels of its face stay, and it goes through the same two guards
 at_ = ([5.0, 100.0, 60.0, 70.0], (700, 200, 500, 600)); check(again_of(*at_, img=None) is not None and again_of(*at_, (9.5, 24), img=None) is None and again_of(*at_, img=None, film=255 - film_) is None, 'planted: a spare moment whose picture is another one, and one that comes back with every pixel turned round (255 - x): not taken')
-check(again_of(*at_, img=None, mark=None) is None, 'planted: a spare moment that nobody can check is not used'); check([again_of(*at_, who=w_, img=i_) is None for w_ in (face(1), E[50], None) for i_ in (None, b'x')] == [True] * 6 and again_of(*at_, seen=None) is None, 'planted: the face in the picture that was read again is of another player, of a stranger, or is not found'); check(again_of([5.0, 100.0, 60.0, 70.0], (0, 200, 500, 600))['whole'] == (True, False), 'the edge of the film is known')
+check(again_of(*at_, img=None, mark=None) is None, 'planted: a spare moment that nobody can check is not used'); check([again_of(*at_, reader=lambda c_, n_=n_: types.SimpleNamespace(stdout=from_film(c_).stdout[:n_], stderr=b'cut off')) for n_ in (-3, 99, 0)] == [None] * 3, 'planted: ffmpeg gives a part of the picture, or nothing: it is not taken, and nothing breaks'); check([again_of(*at_, who=w_, img=i_) is None for w_ in (face(1), E[50], None) for i_ in (None, b'x')] == [True] * 6 and again_of(*at_, seen=None) is None, 'planted: the face in the picture that was read again is of another player, of a stranger, or is not found'); check(again_of([5.0, 100.0, 60.0, 70.0], (0, 200, 500, 600))['whole'] == (True, False), 'the edge of the film is known')
 def mending(cuts, spare=(), clip=False):
     """mended() with drawn cuts. cuts: {player: [(total, the cut now, the cut when it is read again)]}, best first or not; a cut is "" (whole) or the side that it touches, None: no cut comes. -> (what it gives, the ways out, what was read again, the calls of cut_out)"""
     d_ = tempfile.mkdtemp(dir=T); pic = {'': body()[0], 'left': body(left=True)[0], 'right': body(left=True)[0][:, ::-1], 'both': np.maximum(body(left=True)[0], body(left=True)[0][:, ::-1])}; rows = []; read = []; calls = []

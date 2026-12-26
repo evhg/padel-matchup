@@ -68,10 +68,10 @@ def pairs_by_play(clips, when):
     in that clip); when: {player: the times of its proven faces, on the clock of the clips}. Partners share a half of the court. So (1) each clip with two of the four at the near end
     must say the same two pairs, and (2) each pair must be seen: one clip in which both have a proven face. (2) stands on the faces and not on the clothes by which who.py sorts the clips: tracks
     that mix two pairs who look alike have their faces in different clips. A clip with more people on the court than the play has ("crowd", who.py) proves no pair: one of the two can be the extra person. Without that sign
-    nobody here sees a fifth person: who.py puts each one into one of the four tracks. A film with more than one match is not judged: which clip is of which match leans on the names. Pure."""
+    nobody here sees a fifth person: who.py puts each one into one of the four tracks. A film with more than one match is not judged, and so no clip of another match than the first: which clip is of which match leans on the names. Pure."""
     four = sorted(map(str, when)); when = {str(k): v for k, v in when.items()}
     if len(four) != 4: return None, f'the pairs are not sure: {len(four)} players, not four'
-    if len({c.get('match', 1) for c in clips}) > 1 or any(c.get('match_sure') is False for c in clips): return None, 'the pairs are not sure: the film has more than one match'
+    if any(c.get('match', 1) != 1 or c.get('match_sure') is False for c in clips): return None, 'the pairs are not sure: the film has more than one match'
     ways, seen = set(), set()
     for c in clips:
         near = tuple(sorted({str(k) for k in c.get('near') or []}))
@@ -107,10 +107,10 @@ def film_no(k, film):
 def sure_without_names(proof, clips, film=None, matches=1):
     """May the opening show the four players without their names? -> (the pairs, what proved each player) or (None, why not). proof: of portrait.py without names (PORTRAIT_PROOF): {player: the times of its proven faces}. A face is
     proven by faces alone (own_face, two_of_one with nobody named). A player is proven by (a) proven moments in two different clips or more, or by (b) proven moments in one clip and the whole film (`film_no`): two moments of one clip are
-    one witness. Never without a moment of the clips. Four such players and two sure pairs, or nobody; and nobody when two of the four look like one person in anything that the search used (film["one"]), whatever proved them.
+    one witness, and a clip with more people on the court than the play has ("crowd") is none for (a). Never without a moment of the clips. Four such players and two sure pairs, or nobody; and nobody when two of the four look like one person in anything that the search used (film["one"]), whatever proved them.
     film: portrait_search.first_proof, None when there is none, or False before the search: the players who need it are then let through. matches: how many the request has. The names say which clip is of which match, so more than one is not judged. Pure."""
     if matches != 1: return None, f'the request has {matches} matches, and without names nobody knows which clip is of which'
-    seen = {str(k): len({n for n, c in enumerate(clips) if any(c['a'] <= t < c['b'] for t in v)}) for k, v in proof.items()}; none, one = (sorted(k for k, n in seen.items() if n == q) for q in (0, 1))
+    of = {str(k): [c for c in clips if any(c['a'] <= t < c['b'] for t in v)] for k, v in proof.items()}; seen = {k: sum(not c.get('crowd') for c in v) for k, v in of.items()}; none = sorted(k for k, v in of.items() if not v); one = sorted(k for k in of if of[k] and seen[k] < 2)
     if len(proof) != 4 or none: return None, f'{len(proof) - len(none)} of 4 players have a face that is surely their own' + (f': not player {", ".join(none)}' if none else '')
     if film and film['one']: return None, f'the players {", ".join(sorted(film["one"]))} look like one person'
     pairs, why = pairs_by_play(clips, proof); no = [] if film is False else [f'player {k} has proven moments in one clip alone, and {w}' for k in one if (w := film_no(k, film))]

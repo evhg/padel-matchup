@@ -22,7 +22,7 @@ proves a face, and a player without a portrait is no racket, because the card th
 proves (`first_proof`) goes to the file, and when a player needs it and it does not prove them, or when two players look like one person in the faces that the search uses, it stops there. The picture then comes from a face inside the match, or from the clips.
 SEARCH_LIMIT=<seconds>: later than that it stops with an error, wherever it is (`in_time`, `backstop`).
 """
-import json, math, os, shlex, signal, subprocess, sys, time
+import json, math, os, shlex, signal, subprocess, sys, time, types
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import eyes_open as EO, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
@@ -117,7 +117,7 @@ def parts(times, part=PART, gap=GAP):
 def key_before(film, a, wrap):
     """The time of the key frame from which ffmpeg decodes when it starts at a (one packet is read), or a when nobody can say."""
     import point_finder as PF
-    r = subprocess.run([*wrap, PF.ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', f'{a:.3f}%+#1', film], capture_output=True, text=True).stdout.split(',')[0]
+    r = read_film([*wrap, PF.ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', f'{a:.3f}%+#1', film]).stdout.decode(errors='replace').split(',')[0]
     try: return min(a, float(r))
     except ValueError: return a
 
@@ -153,7 +153,7 @@ def wanted(film, info, times, threads, wrap):
         while (o := Q.get()) is not None:
             if isinstance(o, BaseException): raise o
             yield o
-    finally: stop.set(); th.join(30)
+    finally: stop.set(); stop_reads(); th.join(30)
 
 
 def again(faces, refs, named):
@@ -186,7 +186,7 @@ def first_proof(faces, refs, span):
 
 
 def one_person(rows, refs):
-    """The players who look like one person, with nobody named, when these faces of the film ([{"k", "e", "t", "s"}], one for each moment) go to the proven ones. Pure."""
+    """The players who look like one person, with nobody named, when these faces of the film ([{"k", "e", "t", "s"}], one for each moment) go to the proven ones of the clips. Not to the larger set of `again`: that has most of them already, and a moment counts once. Pure."""
     return PC.two_of_one({k: [*v, *([float(q) for q in o['e']] for o in best_moments([o for o in rows if o['k'] == k], len(rows)))] for k, v in refs.items()}, ())
 
 
@@ -214,8 +214,8 @@ def seen(film, looks, refs, threads, on=None, named=(), prove=None):
                 L['h'] = float(f[3])
                 e = face_print(rec, img, f)
                 if e is not None: out.append({'e': e, 't': float(t), 'face': [float(f[0]) / W, float(f[1]) / H, float(f[2]) / W, float(f[3]) / H], 'body': b, 'others': [o for o in P['all'] if o != b], 's': first_score(L, G, info['w'] / W)})
-    proof = first_proof(out, refs, prove['span']) if prove else None; out, refs = again(in_match(out, prove['span']) if prove else out, refs, named)
-    if prove: proof['one'] = sorted({*proof['one'], *one_person(out, refs)})
+    proof = first_proof(out, refs, prove['span']) if prove else None; clips = refs; out, refs = again(in_match(out, prove['span']) if prove else out, refs, named)
+    if prove: proof['one'] = sorted({*proof['one'], *one_person(out, clips)})
     print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True)
     return [{'k': o['k'], **{q: v for q, v in o.items() if q not in ('e', 'k')}} for o in out], refs, proof
 
@@ -235,6 +235,48 @@ def backstop(seconds):
     """For one step that hangs: the same stop, from outside, `seconds` from now. A command that runs then is stopped too."""
     def ring(*_): raise OutOfTime('portrait search: out of time')
     signal.signal(signal.SIGALRM, ring); signal.alarm(max(1, int(seconds)))
+
+
+READS = set()             # the commands that read the film now
+GRACE = 5.0               # after SIGTERM: the seconds that a lock around the command has to give itself back (local_reel.py waits SLOW = 4). Then SIGKILL
+
+
+def read_film(cmd):
+    """One command that reads the film, to its end or to the end of the time (END; None: no limit). -> what it wrote: stdout and stderr, bytes. A lock can stand around the command (COURT_FF_WRAP): ffmpeg is then a child of it and holds the pipe,
+    so the command gets a process group of its own, and the whole group is stopped. Also out of another thread: `stop_reads`."""
+    in_time(); p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True); READS.add(p)
+    try:
+        while True:
+            try: return types.SimpleNamespace(**dict(zip(('stdout', 'stderr'), p.communicate(timeout=1.0 if END is None else min(1.0, max(0.01, END - time.time()))))))
+            except subprocess.TimeoutExpired: in_time()
+            if p not in READS: raise OutOfTime('portrait search: out of time')          # stop_reads was here, and a process outside the group still holds the pipe
+    except BaseException: stop_read(p); raise
+    finally: READS.discard(p)
+
+
+def stop_read(p):
+    """Stops the group of this command, and nothing else: SIGTERM, and SIGKILL for what is there after GRACE."""
+    READS.discard(p)
+    def there(sig=0):
+        p.poll()          # a leader that has ended is no member any more
+        try: os.killpg(p.pid, sig); return True
+        except (ProcessLookupError, PermissionError): return False          # nobody, or only what has ended
+    for sig, s in ((signal.SIGTERM, GRACE), (signal.SIGKILL, 1.0)):
+        end = time.time() + s; there(sig)
+        while there() and time.time() < end: time.sleep(0.02)
+    try: p.wait(1.0)          # it has ended: its number is given back
+    except subprocess.TimeoutExpired: pass
+
+
+def stop_reads():
+    """Stops each read of the film that still runs, also one that another thread waits for."""
+    for p in list(READS): stop_read(p)
+
+
+def on_term():
+    """SIGTERM ends the search as an error does, so that its reads end too: they have groups of their own, which who stops the group of this program (local_reel.py) does not reach."""
+    def end(*_): signal.signal(signal.SIGTERM, signal.SIG_IGN); raise SystemExit(128 + signal.SIGTERM)
+    signal.signal(signal.SIGTERM, end)
 
 
 def best_moments(rows, n=MOMENTS, apart=APART):
@@ -263,20 +305,25 @@ def read_second(film, info, o, threads):
     import film_clips as FC
     x, y, w, h = window(o['face'], info['w'], info['h']); t0 = max(0.0, o['t'] - HALF); fps = info['fps']; step = STEP if fps > 40 else 1 if fps < 26 else 2
     tone = plain(FC.TONE.get(info['trc'], 'format=yuv420p')); wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = subprocess.run([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], capture_output=True)
+    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
     n = w * h * 3; return [np.frombuffer(r.stdout, np.uint8, n, i * n).reshape(h, w, 3) for i in range(len(r.stdout) // n)], (x, y, w, h), t0, step, r.stderr
 
 
 def bursts(film, info, moments, refs, pose, threads):
     """The best picture of each moment. The next second is read while this one is judged. Moments that ffmpeg gives no picture for are said in one line: the
-    job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture."""
+    job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture. When it is stopped, it does not wait for the read that runs."""
     from concurrent.futures import ThreadPoolExecutor
-    out = []; none = []
-    with ThreadPoolExecutor(1) as ex:
+    out = []; none = []; in_time(); ex = ThreadPoolExecutor(1); nxt = None
+    try:
         nxt = ex.submit(read_second, film, info, moments[0], threads) if moments else None
         for i, o in enumerate(moments):
             in_time(); got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
             if b: out.append(b)
+    except BaseException:
+        ex.shutdown(wait=False, cancel_futures=True); end = time.time() + 1.0
+        while nxt and not nxt.done() and time.time() < end: stop_reads(); time.sleep(0.02)          # more than once: a read can be just about to start
+        raise
+    ex.shutdown()
     if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join(next((e for e in reversed(none) if e), b'').decode(errors='replace').split())[-300:]}", flush=True)
     return out
 
@@ -457,7 +504,7 @@ def read_again(film, info, o, refs, threads):
     import film_clips as FC
     in_time()
     W, H = info['w'], info['h']; X, Y = o['at'][:2]; x0, y0, fw, fh = o['face']; whole = [(X + x0) / W, (Y + y0) / H, fw / W, fh / H]; x, y, w, h = window(whole, W, H); t0, n = o['nth']; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = subprocess.run([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'], capture_output=True)
+    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
     if len(r.stdout) != w * h * 3: print('portrait search: the picture at', o['t'], 'was not read again:', r.stderr[-200:].decode(errors='replace'), flush=True); return None
     img = np.frombuffer(r.stdout, np.uint8).reshape(h, w, 3); face = [x0 + X - x, y0 + Y - y, fw, fh]
     a, b = o.get('mark'), face_of(img, face)
@@ -593,5 +640,6 @@ if __name__ == '__main__':
         done = cut_all(sys.argv[2], json.load(open(sys.argv[3])))
         with open(sys.argv[3] + '.done', 'w') as fh: json.dump(done, fh)
     else:
+        on_term()
         if os.environ.get('SEARCH_LIMIT'): backstop(float(os.environ['SEARCH_LIMIT']) + 30)
         main()
