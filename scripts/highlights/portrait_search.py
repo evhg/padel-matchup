@@ -355,9 +355,9 @@ def cut_out(M, match, rows):
     jf = f'{d}/cut-jobs.json'; json.dump(jobs, open(jf, 'w'))
     if os.path.exists(jf + '.done'): os.remove(jf + '.done')      # the answer of an earlier run is of other pictures
     r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True); bad = [l for l in r.stdout.splitlines() if l.startswith('no cut of ')]
-    for l in bad: ways_out.say('portraits', 'the other cut-outs', l)
-    if r.returncode: ways_out.say('portraits', 'no cut-out of any player', f'the program that cuts stopped with {r.returncode}: {r.stderr[-300:]}')
-    print((r.stdout + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
+    for l in bad: ways_out.say('portrait candidates', 'the other cut-outs', l)      # not `portraits`, where "strict" stops: `main` says that of a player who has no cut at the end
+    if r.returncode: ways_out.say(*(('portrait candidates', 'the cut-outs that were ready') if os.path.exists(jf + '.done') else ('portraits', 'no cut-out of any player')), f'the program that cuts stopped with {r.returncode}: {r.stderr[-300:]}')
+    print((r.stdout + '\n' * bool(r.stdout and not r.stdout.endswith('\n')) + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
     for j in json.load(open(jf + '.done')) if os.path.exists(jf + '.done') else []:
         o = rows[j['i']]; im = cv2.imread(j['out'], cv2.IMREAD_UNCHANGED); x, y, w, h = o['face']; face = [x - j['at'][0], y - j['at'][1], w, h]; F, opened = judged(im, face, j['at'], j['size'], o.get('whole', (True, True)))
         o['cut'] = {'file': f'portraits/{os.path.basename(j["out"])}', 'face': [round(v, 1) for v in face], 'open': opened}; o['cut_why'] = F; o['file'] = f'portraits/{os.path.basename(j["img"])}'; o['total'] = o['score'] * float(np.prod(list(F.values())))
