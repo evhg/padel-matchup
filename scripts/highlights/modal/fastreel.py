@@ -1319,7 +1319,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
 EXACT_WAIT = 2400
 
 
-@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=2400)
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=EXACT_WAIT + 600)
 def court_exact(video):
     """The exact court of a whole film (court_find.find_court_exact): its report. The frames for its rough court are those of the film
     report on the Mac (film_report.exact_frames): with other frames the same tool leaves out other times. It reads the film by seeking,

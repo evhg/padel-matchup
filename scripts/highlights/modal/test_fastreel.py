@@ -584,6 +584,8 @@ LIMITS = {n: eval(t, vars(fastreel)) for t, n in re.findall(r'^@app\.function\(.
 ok(set(MAC) < set(LIMITS) and all(LIMITS[k] >= 2.5 * s + 60 for k, s in MAC.items()), f'no step is cut when Modal is 2.5 times slower than the Mac: {LIMITS}')
 ok(LIMITS['court_exact'] >= fastreel.EXACT_WAIT >= 2.5 * MAC['court_exact'] + 60 and LIMITS['film_points'] >= fastreel.POINTS_WAIT >= 2.5 * MAC['film_points'] + 60, 'and the job waits as long for the two steps that it does not wait for without an end')
 AFTER = 2.5 * sum(MAC[k] for k in ('film_join', 'players', 'openings', 'opening_hits', 'render_part', 'finish_layout')) + 2.5 * 150 + 240      # the cut in software, the cold starts
+ok(LIMITS['court_exact'] >= fastreel.EXACT_WAIT + 300 and LIMITS['film_points'] >= fastreel.POINTS_WAIT + 300, f'the machine outlives the wait by five minutes or more: the job gives the reason, not the machine: {LIMITS}')
+ok(fastreel.POINTS_WAIT >= 2.5 * MAC['film_points'] * 180 / 116 + 60, f'the finder gets the time for a film of three hours (the measured one has 116 minutes): {fastreel.POINTS_WAIT}')
 ok(LIMITS['make'] >= fastreel.EXACT_WAIT + fastreel.POINTS_WAIT + AFTER and LIMITS['resume'] >= LIMITS['make'] + 300, f'the whole job has room for all of it, and resume outlives make: {AFTER} {LIMITS}')
 for why, rep_, found_ in (('no_exact_court', {'status': 'not_sure'}, FOUND), ('no_exact_court', {'status': 'ok', 'court': {'accuracy': 'coarse'}}, FOUND), ('no_exact_court', dict(EXACT_REP, status='not_sure'), FOUND), ('strange_film: odd', EXACT_REP, dict(FOUND, strange_film='odd', reel=[])),
                           ('no_sure_rally', EXACT_REP, dict(FOUND, reel=[])), ('failed: RuntimeError: broke', EXACT_REP, RuntimeError('broke')), ('failed: TimeoutError: late', TimeoutError('late'), FOUND),
@@ -1142,6 +1144,15 @@ PLAY = {'asked': True, 'verdict': 'pass', 'heard_not_judged': 9, 'longest_unknow
 
 def _check(first, house):
     LC = types.SimpleNamespace(check=lambda *a: {'checks': dict(first), 'failed': [k for k, v in first.items() if v.startswith('fail')], 'broken': first['broken'].startswith('fail')}, house=lambda W, k, more=None: (more.update(play=dict(PLAY)) if more is not None else None, dict(house))[1],
+# the answers that an earlier run paid for: only a run that asks the reader may take them
+def _seed(**k):
+    real, got = fastreel.seed_serve_cache_from_points, []; fastreel.seed_serve_cache_from_points = lambda *a: got.append(a)
+    try: full_run(**k)
+    finally: fastreel.seed_serve_cache_from_points = real
+    return bool(got)
+
+
+ok(not _seed() and not _seed(read_serves='yes') and _seed(read_serves=True), 'with the reader off the old answers are not looked up either')
                                failed=lambda c: [k for k, v in c.items() if v.startswith('fail')], not_judged=lambda c: [k for k, v in c.items() if v.startswith('not judged')])
     return look_job(lambda M, W, said: fastreel.look_check(W, 'tall', 'x.mp4'), look_checks=LC)
 
@@ -1184,5 +1195,88 @@ def _people(threads, many=None):
 _g, _s = _people(16); ok(len(_g) == 4 and all(e[k] == '4' for e in _g for k in fastreel.THREADS) and sum(int(e['OMP_NUM_THREADS']) for e in _g) == 16, f'four detectors beside each other have the 16 cores of the step together, not 16 each: {_g}')
 ok([c[2]['OMP_NUM_THREADS'] for c in _s if c[0] in ('cands.py', 'feat.py')] == ['16', '16'], f'a program that runs alone keeps them all: {_s}')
 ok({e['OMP_NUM_THREADS'] for e in _people(5, 2)[0]} == {'2'} and {e['OMP_NUM_THREADS'] for e in _people(2, 4)[0]} == {'1'} and _people(None)[0] == [{'HL_HOME': '/work'}] * 4, 'another number of detectors, fewer cores than detectors, and no number at all')
+def _check(first, house):
+    LC = types.SimpleNamespace(check=lambda *a: {'checks': dict(first), 'failed': [k for k, v in first.items() if v.startswith('fail')], 'broken': first['broken'].startswith('fail')}, house=lambda W, k, more=None: (more.update(play=dict(PLAY)) if more is not None else None, dict(house))[1],
+                               failed=lambda c: [k for k, v in c.items() if v.startswith('fail')], not_judged=lambda c: [k for k, v in c.items() if v.startswith('not judged')])
+    return look_job(lambda M, W, said: fastreel.look_check(W, 'tall', 'x.mp4'), look_checks=LC)
+
+
+ok(_check({'broken': 'pass', 'loudness': 'fail: -18'}, {'qa_play': 'fail: c0', 'qa_ending': 'pass'})['failed'] == ['loudness', 'qa_play'], 'a failed house check is in the list')
+ok(_check({'broken': 'pass', 'loudness': 'not judged: no report'}, {})['failed'] == [], 'what is not judged is no failure, and the job goes on')
+# ... and reel.json has, for each layout, what a pass does not say: the names that nobody could judge, and the numbers of the play
+_r = _check({'broken': 'pass', 'loudness': 'not judged: no report'}, {'qa_play': 'pass'}); ok(_r['not_judged'] == ['loudness'] and _r['play'] == PLAY, f'what is hidden behind the words: {_r}')
+_j = fastreel.checks_of([('wide', {'checks': {'checks': {'broken': 'pass'}, 'failed': [], 'not_judged': [], 'play': {'asked': False}}}, 9.0), ('tall', {'checks': _r}, 9.0)])
+ok(_j == {'checks': {'wide': {'broken': 'pass'}, 'tall': _r['checks']}, 'not_judged': {'wide': [], 'tall': ['loudness']}, 'play': {'wide': {'asked': False}, 'tall': PLAY}}, f'both layouts: {_j}')
+ok(fastreel.checks_of([('wide', {}, 9.0), ('tall', {}, 9.0)]) == {} and '**judged,' in open(fastreel.__file__).read().split("reel.json.tmp', 'w')")[1][:1500], 'the plain reel has no checks; the file of the reel gets them')
+try: _check({'broken': 'fail: it cannot be decoded'}, {}); _stop = False
+except RuntimeError as e: _stop = 'cannot be decoded' in str(e)
+ok(_stop, 'a broken film stops the job')
+# ---- the ways out that the programs of the engine say (ways_out.py) or that a step sees itself: each one happens here in its step, and is then in reel.json
+import contextlib, io, ways_out
+def line(*row):
+    """What ways_out.say writes."""
+    with contextlib.redirect_stdout(io.StringIO()) as f: ways_out.say(*row)
+    return f.getvalue()
+
+
+def part(*rows): finishing(True, [_done], logs={'render.py': 'source: x\n' + ''.join(line(*r) for r in rows) + 'wrote\n'}); return list(PART[2:])
+def in_part(rows): return {'render_part': lambda j: (os.path.basename(j[1]), 1.0, *(rows if j[2] and 'point0' in j[1] else []))}
+def ending(tall=False, **k): return finishing(tall, [_done], request=k.pop('request', {'film_start': '2026-12-03T09:32:56+07:00'}), **k)[2].get('ways_out', [])
+def at_end(rows): return {'finish_layout': lambda j: (j[1], {'ways_out': rows}, 9.0)}
+
+
+ok(ways_out.MARK == fastreel.SAID and fastreel.told('a\n' + line('ball', 'x', 'y\nz') * 2 + 'colours: x') == [W_O('ball', 'x', 'y z')], 'the job reads the lines that the programs write, each one once')
+SOFT_ = ('4K source', 'the working copy of 1080 lines, enlarged 2 times', '3.00-9.00: no 4K piece holds this window'); ok(part(SOFT_) == [W_O(*SOFT_)] and part() == [], f'{PART}')
+ok(ways(in_part(part(SOFT_))) == [('4K source', f'reel-tall/01-point0.json: {SOFT_[2]}')], 'a part from the 1080p copy'); COMMITS.clear(); said = stops(lambda: ways(in_part(part(SOFT_)), strict=True))
+ok(said.startswith('strict: the step "4K source" failed: reel-tall/01-point0.json') and 'finish_layout' not in COMMITS[-1][0], f'strict stops at it, before the finish: {said}')
+for row_ in (('tall window', 'the older window, which goes after the ball alone', 'TimeoutError: the plan took too long'), ('ball', 'a tall window without the ball', 'c0.npz: BadZipFile: x')):
+    ok(ways(in_part(part(row_))) == ways(in_part(part(row_)), strict=True) == [(row_[0], f'reel-tall/01-point0.json: {row_[2]}')], f'in the list for its clip, and no stop: {row_}')
+ok(ending() == [] and ending(look=True, music='one') == [], 'nothing failed in the finish')
+SAYS_ = "LOOK_MIX {'lufs': -14.0, 'music_how': '%s'}"
+for rows_, step_, why_ in ((ending(look=True, music='one', logs={'look_mix.py': 'no announcer for Match point! OSError no model\n' + SAYS_ % 'one drop'}), 'announcer', 'no announcer for Match point! OSError no model'),
+                           (ending(look=True, music='one', logs={'look_mix.py': 'LOOK_MIX no grid of the track: ValueError x'}), 'beat of the music', 'LOOK_MIX no grid of the track: ValueError x'),
+                           (ending(look=True, music='one', logs={'look_mix.py': SAYS_ % 'no music: the track is silent'}), 'music', 'no music: the track is silent'),
+                           (ending(request={}), 'clock', 'neither the request nor the film says when it began'),
+                           (ending(logs={'reel_points.py': 'colours: the house tone for 1.00-2.00: odd'}), 'colours', 'colours: the house tone for 1.00-2.00: odd')):
+    ok([(x['step'], x['why']) for x in rows_] == [(step_, why_)] and ways(at_end(rows_)) == ways(at_end(rows_), strict=True) == [(step_, why_)], f'in the finish: {step_} {rows_}')
+_mixer, _fight = open(f'{_hl}/look_mix.py').read(), open(f'{_hl}/fight_open.py').read(); ok("print('LOOK_MIX no grid of the track:'" in _mixer and "'no music: the track is silent'" in _mixer and "print('LOOK_MIX', {k: J[k] for k in ('lufs', 'true_peak', 'seconds', 'music_how')})" in _mixer and "print('no announcer for', text" in _fight, 'the words that the job looks for are the ones that the programs write')
+ok(ending(look=True, music='none', logs={'look_mix.py': SAYS_ % 'no music'}) == [], 'a player who chose no music gets none: no way out')
+rows_ = ending(logs={'reel_points.py': line(*SOFT_)}); ok([x['step'] for x in rows_] == ['4K source'] and '"4K source" failed' in stops(lambda: ways(at_end(rows_), strict=True)), 'a soft part that the join drew itself stops strict too, before the reel goes out')
+# the tracks and the choices
+def _store(name): return {'one': 'a.mp3', 'bounce': fastreel.TRACKS['bounce'][0]}.get(name, fastreel.TRACKS['bounce'][0]), {}
+ok([ways({'track_of': _store}, music=m) for m in ('one', 'bounce', 'none', 'warm-bounce')] == [[]] * 4 and ways({'track_of': _store}, music='zzz') == [('music', 'the store has no track "zzz"')], 'a track that the store does not have')
+ok(ways({'look_music_of': lambda M, m: ('one', 'the track was changed')}) == [('music', 'the track was changed')], 'a change of the track that comes too late')
+ok(ways(upload='tok') == [('choices', 'no choices.json beside the upload')] and ways(upload='tok', choices='{"music": "bounce"}') == [], 'no choices of the player'); ok(ways(choices='{"mus') == [('choices', 'choices.json cannot be read: JSONDecodeError')] and ways(choices='[]')[0][0] == 'choices', 'choices that nobody can read')
+# the clips
+_r = film_run({'plan': 'points'}, EXACT_REP, dict(FOUND, reel=FOUND['reel'] + [rally(400, 415, 0.9, b=nan)]))['out']['ways_out']; ok([x['step'] for x in _r] == ['rallies'] and 'not a number' in _r[0]['why'] and ways(logs={'clips': _r}) == ways(logs={'clips': _r}, strict=True) == [('rallies', _r[0]['why'])], f'a clip of the finder that cannot be right: {_r}')
+_r = fastreel.clips_ways_out({}, {3: {'holes': [[1, 2]]}}); ok(ways(logs={'clips': _r}) == [('film', 'clip 3: {"holes": [[1, 2]]}')], f'a film with a hole: {_r}')
+with tempfile.TemporaryDirectory() as td:
+    json.dump({'clips': [{'grade': 'own'}, {'grade': 'house', 'why': 'the bright end would burn'}]}, open(f'{td}/look.json', 'w')); _r = fastreel.colour_ways_out(td, 'arib-std-b67'); ok(ways(logs={'clips': _r}) == [('colours', 'clip 1: the bright end would burn')] and fastreel.colour_ways_out(td, 'bt709') == [], f'a clip whose own colours were refused: {_r}')
+# the plan of the reel
+ok(ways(logs={'fast_points.py': line('ball', 'x', 'c0.npz: y')}) == [('ball', 'c0.npz: y')], 'fast_points.py could not read the ball of a clip')
+ok(ways({'no_slow_parts': lambda M: {'left_out': {'replay': 2, 'react': 0}, 'why': 'clean_half: too few pictures'}}) == [('replays', 'clean_half: too few pictures')] and ways({'no_slow_parts': lambda M: {'left_out': {'replay': 0, 'react': 0}, 'why': 'x'}}) == [], 'a reel without its replays')
+def _dark(M, W, said):
+    sys.modules['look_place'] = types.SimpleNamespace(JUMP=1.5, light=lambda *a: None, jump=None); rows = []; fastreel.look_last(W, 'auto', [], rows)({'id': 'c0', 'serve_t': 5, 'dead_t': 6}, {'id': 'c1', 'serve_t': 1, 'last_t': 2}); return rows
+_l = {'best_rally_last': look_job(_dark, look_place=types.SimpleNamespace())}; ok(ways({'look_of': lambda W: _l}) == [('best rally last', 'the light of c0 or c1 could not be measured'), ('best rally last', 'court.json: no FAR_TOP_Y: FileNotFoundError')], f'the light decides, and nobody could measure it: {_l}')
+ok(ways({'look_of': lambda W: {'best_rally_last': [_far['auto'][1], _far[False][1]]}}) == [], 'the light was measured, or the request decides')
+ok(ways(KEPT_, {**OLD_, 'versus-m1-wide.json': {}}) == [('opening', 'no font'), ('poster', 'versus-m1-wide.json has no moment for it: KeyError')] and ways(KEPT_, {**OLD_, 'versus-m1-wide.json': {}}, look=False) == [('opening', 'no font')], 'an opening with the look that does not say its moment; a plain one never does')
+# the portraits
+for how_, why_ in ((dict(there=False), 'the whole film is not there'), (dict(plan='points'), 'point-looks.json of the point finder is not there'), (dict(log=line('portraits', 'the other cut-outs', 'no cut of x')), 'no cut of x')):
+    _r = _film(**how_)[0]['went']; ok([(x['step'], x['why']) for x in _r['portraits']] == [('portraits', why_)], f'{how_} {_r}'); ok(ways({'openings': OPEN_(**_r)}) == [('portraits', why_)] and f'"portraits" failed: {why_}' in stops(lambda: ways({'openings': OPEN_(**_r)}, strict=True)), f'in the list, and strict stops: {why_}')
+ok(_film(plan='points', looks=True)[0]['went']['portraits'] == _film(whole=False, there=False)[0]['went']['portraits'] == [], "all is there, or a phone's cut: no way out")
+_open(on=False, grid=False, log=line('announcer', 'an opening without a voice', 'no model')); ok([x['step'] for x in WENT] == ['announcer'] and ways({'openings': OPEN_(**{'1': list(WENT)})}) == [('announcer', 'no model')], f'the plain opening without its voice: {WENT}')
+_open(full=True, log='no announcer for Game on! OSError x'); ok([(x['step'], x['why']) for x in WENT] == [('announcer', 'no announcer for Game on! OSError x')], f'a line of the opening without its voice: {WENT}')
+_open(full=False, req={'reel': 'fast'}); ok(WENT == [], 'a fast reel asks for no names')
+ok(ways(who={'no_model': 'OSError: x'}) == ways(who={'no_model': 'OSError: x'}, strict=True) == [('man/woman model', 'OSError: x')], 'the man/woman model did not load (who.py says it in who.json)')
+with contextlib.redirect_stdout(io.StringIO()) as _f: ways()
+ok('THE APP DOES NOT KNOW THIS REEL: match M1' in _f.getvalue(), 'a post of the address that did not arrive is a line of its own at the end of the log')
+# the fonts of a name in Thai, Cyrillic or Chinese are in the image of the job
+_src = open(fastreel.__file__).read(); _py = {p.split('==')[0]: p.split('==')[1] for p in fastreel.PY}; _cv = {k: v for k, v in _py.items() if k.startswith('opencv')}
+ok(set(_cv) == {'opencv-python', 'opencv-contrib-python'} and len(set(_cv.values())) == 1 and f".pip_install('opencv-contrib-python=={_cv['opencv-contrib-python']}', extra_options='--force-reinstall --no-deps')\n" in _src, f'both OpenCV packages of rtmlib have one version, and the contrib one is laid last: {_cv}')
+_hand = open(os.path.join(os.path.dirname(os.path.abspath(fastreel.__file__)), 'fullclips.py')).read(); ok(re.findall(r"add_python='([\d.]+)'", _hand) == ['3.12'], 'fullclips.py, which cuts with the same film_clips.py, has the same Python')
+ok(set(re.findall(r"add_python='([\d.]+)'", _src)) == {'3.12'} and all('==' in p for g in re.findall(r"\.pip_install\((['\"].*?)\)", _src) for p in re.findall(r"'([a-z][\w.-]*(?:==[\w.]+)?)'", g.split('index_url')[0].split('extra_options')[0])), 'one Python for all machines, and no package without its version')
+_apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
+
+print(f'ok {checks} checks', file=_out)
 
 
