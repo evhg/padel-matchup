@@ -136,6 +136,9 @@ GALLERY = '/vol/gallery/faces.json'          # face templates of players (galler
 # "bounce" defaults to warm-bounce.m4a (36 s, 7.2 s, 100 bpm) unless a paid kicksmash-music-bounce.mp3 is fetched.
 TRACKS = {'bounce': ('kicksmash-music-warm-bounce.m4a', {'DROP': '7.2', 'BPM': '100', 'BARS': '10'})}
 CHOICES = {'teams': [None, None], 'crowd': True, 'numbers': True, 'music': 'bounce'}
+# The seconds that the whole job may take (`make` waits for all other steps). 44 minutes when Modal is as fast as the Mac, about 105 when it is 2.5 times slower
+# (a guess of 26 December 2026). A limit costs nothing: Modal bills the time that is used. `resume` waits for `make`, so it has more.
+MAKE_LIMIT = 10800
 STEPS = ['clips', 'players', 'follow', 'replays', 'opening', 'music', 'finish']
 # The share of the work done when a step ends, and the minutes it took on the clips of 24 November 2026 (196 s)
 DONE = {'clips': 18, 'players': 35, 'follow': 50, 'replays': 70, 'opening': 78, 'music': 90, 'finish': 100}
@@ -1110,7 +1113,7 @@ def teams_from_zero(req):
     return req
 
 
-@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=1, memory=2048, timeout=5400)
+@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=1, memory=2048, timeout=MAKE_LIMIT)
 def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
@@ -1162,9 +1165,9 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
     return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {})}
 
 
-# How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac. The whole
-# job has 90 minutes, and the steps after the clips need about 30 of them.
-POINTS_WAIT = 1800
+# How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac, so 23 on a
+# machine that is 2.5 times slower. With both waits at their end the steps after the clips still have MAKE_LIMIT - 2 * 2400 = 6000 s.
+POINTS_WAIT = 2400
 
 
 def why_not_exact(rep):
@@ -1271,8 +1274,8 @@ def whole_film(P, W, M, R, req=None, exact=None):
 
 
 # How long the step "court" waits for `court_exact` after the step "clips". The two start together; court_exact needs 8 to
-# 12 minutes for a film of 85 to 120 minutes on the Mac, the step "clips" 4 on Modal. No answer by then: the coarse court.
-EXACT_WAIT = 1200
+# 12 minutes for a film of 85 to 120 minutes on the Mac, so 30 on a machine that is 2.5 times slower. No answer by then: the coarse court.
+EXACT_WAIT = 2400
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=2400)
@@ -1725,7 +1728,7 @@ def run_make(req):
     return {'state': 'ready', 'reel': d if req.get('dry') else f'reels/{token}', 'published': published, 'clock': clock, **({'plan': used} if used else {}), 'fallbacks': fell, **no_names}
 
 
-@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=3600)
+@app.function(image=image, volumes={'/vol': vol}, secrets=SECRETS, cpu=0.25, memory=512, timeout=MAKE_LIMIT + 600)
 def resume(upload: str, names: dict):
     """The players answered names.json (serve.py, POST /u/<token>/names, checked there): keep the answer beside the
     upload and go on from "players"; the steps before it are on the store and are not made again."""

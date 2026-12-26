@@ -571,7 +571,14 @@ for side, want in ((None, (3840, 2160, False)), ([], (3840, 2160, False)), ([{'r
     a_, b_ = probed(side); ok(a_ == b_ and (a_['w'], a_['h'], a_['turned']) == want, f'{side}: {a_} {b_}')
 f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
 ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 118], [298, 323]] and f['clips']['c1']['serve_t'] == 22.0 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
-ok(f['wait'] == fastreel.POINTS_WAIT < 5400 - fastreel.EXACT_WAIT - 1800 and f['cancel'] == 0, f'the finder has a limit in time that leaves the job 30 minutes: {f}')
+ok(f['wait'] == fastreel.POINTS_WAIT and f['cancel'] == 0, f'the finder has a limit in time: {f}')
+# The limits. The seconds of the longest call of each step on the Mac (a film of about two hours, 25 December 2026) at 2.5 times slower, and 60 s for the start of the machine
+MAC = {'court_exact': 720, 'film_points': 540, 'film_stretch': 77, 'film_join': 59, 'players': 262, 'ball': 59, 'follow': 414, 'openings': 1034, 'opening_hits': 18, 'render_part': 195, 'finish_layout': 70}
+LIMITS = {n: eval(t, vars(fastreel)) for t, n in re.findall(r'^@app\.function\(.*?timeout=([\w +*]+).*\)\ndef (\w+)\(', open(fastreel.__file__).read(), re.M)}
+ok(set(MAC) < set(LIMITS) and all(LIMITS[k] >= 2.5 * s + 60 for k, s in MAC.items()), f'no step is cut when Modal is 2.5 times slower than the Mac: {LIMITS}')
+ok(LIMITS['court_exact'] >= fastreel.EXACT_WAIT >= 2.5 * MAC['court_exact'] + 60 and LIMITS['film_points'] >= fastreel.POINTS_WAIT >= 2.5 * MAC['film_points'] + 60, 'and the job waits as long for the two steps that it does not wait for without an end')
+AFTER = 2.5 * sum(MAC[k] for k in ('film_join', 'players', 'openings', 'opening_hits', 'render_part', 'finish_layout')) + 2.5 * 150 + 240      # the cut in software, the cold starts
+ok(LIMITS['make'] >= fastreel.EXACT_WAIT + fastreel.POINTS_WAIT + AFTER and LIMITS['resume'] >= LIMITS['make'] + 300, f'the whole job has room for all of it, and resume outlives make: {AFTER} {LIMITS}')
 for why, rep_, found_ in (('no_exact_court', {'status': 'not_sure'}, FOUND), ('no_exact_court', {'status': 'ok', 'court': {'accuracy': 'coarse'}}, FOUND), ('no_exact_court', dict(EXACT_REP, status='not_sure'), FOUND), ('strange_film: odd', EXACT_REP, dict(FOUND, strange_film='odd', reel=[])),
                           ('no_sure_rally', EXACT_REP, dict(FOUND, reel=[])), ('failed: RuntimeError: broke', EXACT_REP, RuntimeError('broke')), ('failed: TimeoutError: late', TimeoutError('late'), FOUND),
                           (f'failed: TimeoutError: film_points: no answer in {fastreel.POINTS_WAIT} s (TimeoutError)', EXACT_REP, TimeoutError()),

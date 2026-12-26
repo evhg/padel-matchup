@@ -734,7 +734,7 @@ The step `court_exact` is built into `fastreel.py` and tested on the Mac, with t
 2. **`found`, `"accuracy": "exact"`**: a whole film only. `court_exact` measures the camera on the film itself (`find_court_exact`) on its own machine. It
    gives the tool the frames that `film_report.py` picks on the Mac: 27 frames of the longest steady run (`film_report.exact_frames`, one function for both). With other
    frames the tool can leave out other times (405 s of IMG_7826) or refuse the film (IMG_7788). The film's single frames are read once: the steady check keeps each whole
-   frame (`court_find.kept_frame`, about 8 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 20 minutes at the
+   frame (`court_find.kept_frame`, about 8 MB each, not below 15 GB of free disk, not for a full-range film), the drift track crops the same ones, and the folder then goes away. The step starts beside the step "clips", and `court_of` waits for it for 40 minutes at the
    most (`EXACT_WAIT`), then cancels it. `match/court.json` is then the exact file, with its drift track and its stated error. `match/court-exact.json` keeps the report.
 3. **`found`, `"accuracy": "coarse"`**: the exact court was refused, failed or gave no answer in time, or the film is a phone's cut. The finder then reads the
    frames in `match/kf/` (about 20 s). `"exact": {"status", "why"}` says why the exact court is not there. A phone's cut has no film time, and a
@@ -1040,7 +1040,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - A planned clip never shows "Point 6": the job knows the number of the clip in the reel, not the number of the point in the match.
 - Its title is "Long rally" from 20 s on, and the rule of `rally_rank.py` checks that. It never says a number of seconds, because the found end can be 5 s late
   on a film that the finder does not know, also when it is 0.79 sure of it. A shorter rally has no title.
-- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 30 minutes (`POINTS_WAIT`; its
+- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 40 minutes (`POINTS_WAIT`; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
