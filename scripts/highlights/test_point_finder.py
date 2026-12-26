@@ -1,10 +1,11 @@
 """Tests of point_finder.py with made-up pictures, sounds and matches: no film, no detector file, no network.
 
-usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line is "ok <n> checks")
+usage: python test_point_finder.py        (numpy, scipy, OpenCV; the last line is "ok <n> checks"; without them it checks nothing and says so)
 """
 import contextlib, io, json, math, os, shutil, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import numpy as np
+try: import numpy as np, scipy, cv2      # noqa: F401
+except ImportError: print('ok 0 checks, WITHOUT numpy'); sys.exit(0)
 import point_finder as pf, point_finder_views as vw
 
 N = 0
@@ -249,6 +250,7 @@ look = json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics))
 right = lambda r, want: len(r['points']) == len(want) and all(abs(p['serve_t'] - a) <= 1 and abs(p['end_t'] - a - 15) <= 1 for p, a in zip(r['points'], want))
 check(right(r, all7), f"the points of a match of dots: {[(p['serve_t'], p['end_t']) for p in r['points']]}")
 g = pf.find(look, court(), None, dict(model, w_inside=99.0, inside_from=-99.0)); check(g['points'] and all(p['length_s'] <= pf.AGAIN for p in g['points']), f"the price of a serve inside a point comes from the model file: {[p['length_s'] for p in g['points']]}")
+check([(p.get('serve_end'), p.get('serve_side')) for p in r['points']] == [('far', 'left')] * 7, f"each point says who serves: one far dot is at the net, the other at the back, at the right of the picture: {[(p.get('serve_end'), p.get('serve_side')) for p in r['points']]}")
 check(not any(k['kind'] == 'no_camera' for k in r['not_play']) and r['points'][3]['evidence']['known'] < 1, 'one dark picture is no gap, and the point says that a picture is missing')
 check(len(r['reel']) == 7 and all(c['clip'][0] < c['serve_t'] < c['end_t'] < c['clip'][1] for c in r['reel']) and not any('cut_off' in p or 'camera' in p for p in r['points']), 'and a reel list')
 def without(lo, hi, L=look): return dict(L, pictures=[[q[0], None if lo <= q[0] <= hi else q[1]] for q in L['pictures']])
@@ -279,7 +281,7 @@ g = pf.find(look, court(), np.zeros(300 * pf.SR, np.float32), model); check(righ
 check(pf.find(look, court(), None, dict(model, play=leaf('click0[0,1]', -1.0, -3, 3)))['points'] != [], 'no sound counts as the usual sound, not as a missing number')
 g = pf.find(look, court(), None, dict(model, guard=dict(serve=50.0))); check(r['strange_film'] is None and g['reel'] == [] and '50.00' in g['strange_film'] and len(g['points']) == len(r['points']), f"a strange film gets the reason and no reel, its points stay: {g['strange_film']}")
 check(pf.find(look, court(), None, dict(model, shift=-50.0))['points'] == [], 'the shift of the model file moves the odds of a serve and an end')
-keep = pf.warm_up_end; pf.warm_up_end = lambda pts: 50.0; w = pf.find(look, court(), None, model); pf.warm_up_end = keep
+keep = pf.warm_up; pf.warm_up = lambda pts: dict(cut=50.0, start_sure=True, why=None); w = pf.find(look, court(), None, model); pf.warm_up = keep; check(w['start_sure'] is True and w['start_why'] is None and pf.find(look, court(), None, model)['start_why'] == 'short_film' and pf.nothing('x')['start_sure'] is False, 'the answer says whether the start of the match is sure')
 check(w['points'][0]['serve_t'] > 50 and len(w['warm_up_spans']) == 1 and w['not_play'][0]['kind'] == 'warm_up' and all(c['serve_t'] > 50 for c in w['reel']), 'what was before the match is no point and is not in the reel')
 json.dumps(r); try_ = dict(model, names=n[1:])
 try: pf.find(look, court(), None, try_); bad = False
