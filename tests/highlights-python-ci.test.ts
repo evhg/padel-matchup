@@ -160,6 +160,7 @@ describe("Python highlight pipeline CI guards", () => {
     expect(execFileSync("node", ["scripts/ci-scope.mjs", "--files"], { encoding: "utf8" }).trim()).toBe("full");
     const list = execFileSync("node", ["scripts/ci-scope.mjs", "--highlight-tests"], { encoding: "utf8" }).trim();
     expect(list).toContain("tests/highlights-python-ci.test.ts");
+    expect(list).toContain("tests/portrait.test.ts"); // the proof rule of the portraits without names: plain Python
     expect(list).toContain("tests/rules.test.ts");
   });
 });

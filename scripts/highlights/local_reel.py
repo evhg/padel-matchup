@@ -386,7 +386,7 @@ def clone(a, b):
 # The most seconds of work for a step, without its waits for a lock: about 20 times what it took on a film of 116 minutes with 3 cores (court 347, finder 516, a cut 75,
 # people 440, tracks of a clip 330, a drawing 45, a finish 59), so a slow computer and a long film have room. A step that works longer than this hangs.
 HOUR = 3600
-LONGEST = {'court_exact': 2 * HOUR, 'film_points': 3 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR}      # each other step: an hour
+LONGEST = {'court_exact': 2 * HOUR, 'film_points': 3 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR, 'openings': 3 * HOUR}      # each other step: an hour
 
 
 class Run:
@@ -410,6 +410,7 @@ class Run:
         """The threads of a step. writes: how many files one ffmpeg of it encodes at once; they share the cores."""
         n = str(cores); each = str(max(1, cores // writes)); F = finder_env(cores)
         if ident == 'film_points': n, each = F['POINT_THREADS'], F['POINT_READ_THREADS']      # its processes share the cores: each has its part, and the read has the rest
+        F['REEL_SEARCH_LIMIT'] = '7200'      # the time for the portraits, with the waits for the lock of the film
         cache = {'MallocLargeCache': '0'} if ident.startswith('opening') else {}      # macOS keeps big blocks that a program gave back: 14.7 GB for the cut of a portrait that needs 6
         return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, PEOPLE_PROCS=str(min(4, cores)), **F, **cache, **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
 
@@ -441,6 +442,7 @@ class Run:
                 if pid: self.live.discard(p); p.returncode = os.waitstatus_to_exitcode(status); return p.returncode, ru
             time.sleep(pause); pause = min(pause * 1.5, 0.1); t = time.monotonic()
             if t - last < min(1.0, most): continue
+            if name == 'openings' and worked > HOUR and not os.path.exists(f'{self.root}/vol/job/work/match/portraits-sure.json'): most = min(most, HOUR)      # portrait.py writes that file for an opening without names: one with them has its hour, as before
             worked += 0.0 if self.waits(ident) else t - last; last = t
             if worked > most and not self.failed: self.fail(told or ident, f'it worked for {worked:.0f} s and did not end: this step never needs more than {most:.0f} s, so it hangs. It is stopped', log)
 

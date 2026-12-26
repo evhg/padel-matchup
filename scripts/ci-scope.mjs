@@ -15,6 +15,7 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 
 export const HIGHLIGHT_TEST_FILES = [
   "tests/highlights-python-ci.test.ts",
+  "tests/portrait.test.ts",
   "tests/score-engine.test.ts",
   "tests/score-pipeline.test.ts",
   "tests/score-bridge.test.ts",

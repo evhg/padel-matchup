@@ -7,16 +7,22 @@ portrait.py looks only in the clips of the reel, where a player who is large is 
 between the points a player walks to the camera. This tool looks there, with what the job has already:
 1. The pictures of the film (one a second) in which the point finder saw a large body on this court (match/point-looks.json and court-exact.json): the face in its upper part (YuNet), and
    who it is: the face must look like the proven faces of one player (<faces.json>, PORTRAIT_FACES of portrait.py) and more so than like those of any other (portrait_checks.own_face).
+   Then once more (`again`): the clips can have few and poor faces of a player, so the faces that this found, one for each moment, go to the proven ones, and all faces of the film are asked again with the same limits.
 2. The best MOMENTS of each player, a second of 4K film around each: ffmpeg cuts the window of the player, no whole 4K picture comes here. Each picture gets the
    factors of portrait.py (to the camera, level, eyes, sharp, light, skin, size, hands down, upright, nobody in front), with the shoulders to the camera and the eyes open (eyes_open.py), and its name once more: the
    picture itself AND the mean of its second must be the player's.
 3. The best CUTS of each player are cut out by the function of versus.py, one after the other in one process, and the cut itself is judged (whole, down to the
    waist, no loose piece, no ball on the player). The best one that is left is the portrait.
+4. The portrait must not end in a straight line (`mended`): the window of 2. stands still, and a player who walks leaves it. Then the same picture is read once more with the window around the face as it is there. Where the film
+   itself ends in the body no read helps, and the player gets the best other moment with a whole body. Every other portrait stays as it is.
 A player without proven faces is not looked for: no face is better than a wrong face. Without <film>, and for a player that the film does not give, the choice of portrait.py stays and is cut out.
 Out: <portraits.json> again, each first entry with "cut": {"file", "face", "open": [left, right]} (a PNG beside it; "open": the edge of the film cuts the player there) and "from": "film" or "clips".
-env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREADS (2), SEARCH_SEEN=<file.json> (keeps step 1 for a second run), SEARCH_SHEET=<file.jpg> (the cut-outs with their scores).
+env: HL_HOME, COURT_FF_WRAP (a lock before each read of the film), SEARCH_THREADS (2), SEARCH_SEEN=<file.json> (keeps step 1 for a second run: {"rows", "refs": the proven faces with those of the film}; a list alone, of an older run, has no "refs"), SEARCH_SHEET=<file.jpg> (the cut-outs with their scores), PORTRAIT_NAMES=0 (an opening without names: no name
+proves a face, and a player without a portrait is no racket, because the card then shows nobody), PORTRAIT_FILM=<file.json> with PORTRAIT_PROOF (portrait.py's), also for an opening without names: what the first pass of step 1
+proves (`first_proof`) goes to the file, and when a player needs it and it does not prove them, or when two players look like one person in the faces that the search uses, it stops there. The picture then comes from a face inside the match, or from the clips.
+SEARCH_LIMIT=<seconds>: later than that it stops with an error, wherever it is (`in_time`, `backstop`).
 """
-import json, math, os, shlex, subprocess, sys, time
+import json, math, os, shlex, signal, subprocess, sys, time, types
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import eyes_open as EO, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
@@ -26,9 +32,13 @@ SEEN_W = 1920             # step 1 reads the film at this width
 BODY = 0.27               # a body lower than this share of the picture has a face under 75 pixels in 4K
 FACE_MIN = 26             # step 1, in pixels of SEEN_W: 52 in 4K
 MOMENTS, APART = 40, 4.0  # moments of each player for step 2, and the seconds between two
+MANY = 12                 # so many proven faces of one player go on as their mean: portrait.py proves 8 at most, the film can add hundreds, and each picture is asked against all of them
 HALF, STEP = 0.5, 3       # step 2: seconds on each side of a moment, and every third picture (20 a second at 60)
 WIN = (4.4, 2.3, 6.2)     # the window of step 2 in face sizes: to each side, above and below the middle of the face
 CUTS = 4                  # pictures of each player that are cut out
+WIDER = 2.05              # one step more than WIDE, for the picture that is read again (its window has room for it)
+EDGE = 0.12               # a cut ends in a straight line when its outline runs along a side of its picture for more than so many face heights
+OTHERS = 6                # so many other moments of a player are cut out when the edge of the film cuts the best one
 WIDE = (1.22, 1.62)       # the cut is this much wider than the one of versus.py, so that no arm ends in a straight line; the second value when the first still cuts an arm
 FACE_FULL = 95            # a face of this many pixels in the film is large enough: the card shows it 220 high, and the best pictures of the hand-made reel had 92 to 101
 NEAR = 0.52               # a face of the film must be this near to the player's proven faces: strangers pass by here, in the clips they do not, and two different people come to 0.495 (portrait_checks.py)
@@ -107,7 +117,7 @@ def parts(times, part=PART, gap=GAP):
 def key_before(film, a, wrap):
     """The time of the key frame from which ffmpeg decodes when it starts at a (one packet is read), or a when nobody can say."""
     import point_finder as PF
-    r = subprocess.run([*wrap, PF.ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', f'{a:.3f}%+#1', film], capture_output=True, text=True).stdout.split(',')[0]
+    r = read_film([*wrap, PF.ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', f'{a:.3f}%+#1', film]).stdout.decode(errors='replace').split(',')[0]
     try: return min(a, float(r))
     except ValueError: return a
 
@@ -143,15 +153,55 @@ def wanted(film, info, times, threads, wrap):
         while (o := Q.get()) is not None:
             if isinstance(o, BaseException): raise o
             yield o
-    finally: stop.set(); th.join(30)
+    finally: stop.set(); stop_reads(); th.join(30)
 
 
-def seen(film, looks, refs, threads, on=None):
-    """Every face of step 1 that is surely one player's: [{"k", "t", "face" and "body" (shares of the picture), "s"}]."""
+def again(faces, refs, named):
+    """Who the faces of the film are, asked twice. faces: every face that step 1 measured ({"e", "t", "s", ...}); refs: {player: proven faces}; named: the players with a sure name (portrait_checks.two_of_one). First against
+    the proven faces of the clips. Then the faces that were found, the best one of each moment (best_moments: APART seconds), go to the proven ones, and all are asked again, one time, with the same limits: the mean of
+    a player's faces is then nearer to the player. When two players of the larger set look like one person, or when nothing was found, the first answer stays. -> (the faces with "k", the refs that gave them). Pure but for its line."""
+    def ask(refs): return [dict(o, k=k) for o in faces if (k := whose(o['e'], refs)) is not None]
+    first = ask(refs); more = {k: [[float(v) for v in o['e']] for o in best_moments([o for o in first if o['k'] == k], len(first))] for k in refs}
+    if not first: return first, refs
+    big = {k: [*v, *more[k]] for k, v in refs.items()}; one = PC.two_of_one(big, named)
+    if one: print(f'portrait search: with the faces of the film the players {", ".join(sorted(one))} look like one person, so the proven faces of the clips stay alone', flush=True); return first, refs
+    second = ask({k: [PC.mean_face(v)] for k, v in big.items() if v}); print('portrait search: asked again with the faces of the film,', {k: f'{sum(o["k"] == k for o in first)} -> {sum(o["k"] == k for o in second)}' for k in refs}, flush=True); return second, big
+
+
+def two_faces(a, b):
+    """Are two boxes [x, y, w, h] two faces? Two large bodies that overlap give the same face twice: then the middle of one lies in the other. Pure."""
+    return not all(abs(a[i] + a[i + 2] / 2 - b[i] - b[i + 2] / 2) < max(a[i + 2], b[i + 2]) / 2 for i in (0, 1))
+
+
+def first_proof(faces, refs, span):
+    """What the FIRST pass says of each player, for portrait_checks.film_no: an opening without names, in which a player can have just one proven moment in the clips. faces: as in `again`; refs: the proven faces of the clips, and nothing else; span: portrait_checks.match_span.
+    A face counts when it is the player's by the limits of `whose`, inside the match, and nobody else's: it is not NEAR to another player too, and no second face of the same picture is this player's. One face for each moment (best_moments).
+    -> {"span", "players": {player: {"moments": [times], "outside": faces that lie outside the match, "shared": faces that another could claim}}, "one": the players who look like one person when these faces go to those of the clips}. Pure."""
+    mine = [(o, whose(o['e'], refs)) for o in faces]; mean = {k: PC.mean_face(v) for k, v in refs.items()}; out, sets = {}, {}
+    for k in refs:
+        R = [o for o, q in mine if q == k]; ins = in_match(R, span)
+        own = [o for o in ins if not any(p['t'] == o['t'] and two_faces(p['face'], o['face']) for p in R) and all(sum(float(a) * b for a, b in zip(o['e'], m)) < NEAR for q, m in mean.items() if q != k)]
+        M = best_moments(own, len(own)); out[k] = {'moments': sorted(o['t'] for o in M), 'outside': len(R) - len(ins), 'shared': len(ins) - len(own)}; sets[k] = [*refs[k], *([float(v) for v in o['e']] for o in M)]
+    return {'span': span, 'players': out, 'one': sorted(PC.two_of_one(sets, ()))}
+
+
+def one_person(rows, refs):
+    """The players who look like one person, with nobody named, when these faces of the film ([{"k", "e", "t", "s"}], one for each moment) go to the proven ones of the clips. Not to the larger set of `again`: that has most of them already, and a moment counts once. Pure."""
+    return PC.two_of_one({k: [*v, *([float(q) for q in o['e']] for o in best_moments([o for o in rows if o['k'] == k], len(rows)))] for k, v in refs.items()}, ())
+
+
+def in_match(faces, span):
+    """The faces inside the match (portrait_checks.match_span). Who is on the court before or after it is perhaps not of it. Pure."""
+    return [o for o in faces if span and span[0] <= o['t'] <= span[1]]
+
+
+def seen(film, looks, refs, threads, on=None, named=(), prove=None):
+    """Every face of step 1 that is surely one player's: ([{"k", "t", "face" and "body" (shares of the picture), "s"}], the proven faces that say so: refs, or the larger set of `again`, `first_proof` or None). prove: {"span"} for an opening without names: then only the
+    faces inside the match go on, to the larger set and to the choice, so that the proof and the picture stand on the same ground; and two players who look like one person in what goes on are in the proof ("one")."""
     import point_finder as PF
     PF.LOOK_W = SEEN_W; info = looks['info']; B = bodies(looks, on=on); det, rec = PT.models(); out = []; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', '')); n = 0
     for t, img in wanted(film, info, list(B), threads, wrap):
-        P = B[t]; H, W = img.shape[:2]
+        in_time(); P = B[t]; H, W = img.shape[:2]
         for b in P['big']:
             x0, y0, x1, y1 = b[0] * W, b[1] * H, b[2] * W, b[3] * H; h = y1 - y0; m = 0.12 * h; X, Y = int(max(0, x0 - m)), int(max(0, y0 - m)); cr = img[Y:int(y0 + 0.5 * h), X:int(x1 + m)]; n += 1
             if min(cr.shape[:2]) < 40: continue
@@ -162,9 +212,71 @@ def seen(film, looks, refs, threads, on=None):
                 G = PT.face_score(f); L = PT.looks(img, f)
                 if L is None or min(G['yaw'], G['pitch'], G['roll']) < 0.15: continue
                 L['h'] = float(f[3])
-                e = face_print(rec, img, f); k = whose(e, refs) if e is not None else None
-                if k is not None: out.append({'k': k, 't': float(t), 'face': [float(f[0]) / W, float(f[1]) / H, float(f[2]) / W, float(f[3]) / H], 'body': b, 'others': [o for o in P['all'] if o != b], 's': first_score(L, G, info['w'] / W)})
-    print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True); return out
+                e = face_print(rec, img, f)
+                if e is not None: out.append({'e': e, 't': float(t), 'face': [float(f[0]) / W, float(f[1]) / H, float(f[2]) / W, float(f[3]) / H], 'body': b, 'others': [o for o in P['all'] if o != b], 's': first_score(L, G, info['w'] / W)})
+    proof = first_proof(out, refs, prove['span']) if prove else None; clips = refs; out, refs = again(in_match(out, prove['span']) if prove else out, refs, named)
+    if prove: proof['one'] = sorted({*proof['one'], *one_person(out, clips)})
+    print(f'whole film: {len(B)} pictures with a large body, {n} bodies, faces that are surely a player\'s:', {k: sum(o["k"] == k for o in out) for k in refs}, flush=True)
+    return [{'k': o['k'], **{q: v for q, v in o.items() if q not in ('e', 'k')}} for o in out], refs, proof
+
+
+END = None                # main: when the time of this search is over (SEARCH_LIMIT)
+
+
+class OutOfTime(SystemExit): pass
+
+
+def in_time():
+    """Stops the search when its time is over, so that the job still has time for the plain card. It is asked before each picture, each moment in 4K, each cut and each picture that is read again."""
+    if END is not None and time.time() > END: raise OutOfTime('portrait search: out of time')
+
+
+def backstop(seconds):
+    """For one step that hangs: the same stop, from outside, `seconds` from now. A command that runs then is stopped too."""
+    def ring(*_): raise OutOfTime('portrait search: out of time')
+    signal.signal(signal.SIGALRM, ring); signal.alarm(max(1, int(seconds)))
+
+
+READS = set()             # the commands that read the film now
+GRACE = 5.0               # after SIGTERM: the seconds that a lock around the command has to give itself back (local_reel.py waits SLOW = 4). Then SIGKILL
+
+
+def read_film(cmd):
+    """One command that reads the film, to its end or to the end of the time (END; None: no limit). -> what it wrote: stdout and stderr, bytes. A lock can stand around the command (COURT_FF_WRAP): ffmpeg is then a child of it and holds the pipe,
+    so the command gets a process group of its own, and the whole group is stopped. Also out of another thread: `stop_reads`."""
+    in_time(); p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True); READS.add(p)
+    try:
+        while True:
+            try: return types.SimpleNamespace(**dict(zip(('stdout', 'stderr'), p.communicate(timeout=1.0 if END is None else min(1.0, max(0.01, END - time.time()))))))
+            except subprocess.TimeoutExpired: in_time()
+            if p not in READS: raise OutOfTime('portrait search: out of time')          # stop_reads was here, and a process outside the group still holds the pipe
+    except BaseException: stop_read(p); raise
+    finally: READS.discard(p)
+
+
+def stop_read(p):
+    """Stops the group of this command, and nothing else: SIGTERM, and SIGKILL for what is there after GRACE."""
+    READS.discard(p)
+    def there(sig=0):
+        p.poll()          # a leader that has ended is no member any more
+        try: os.killpg(p.pid, sig); return True
+        except (ProcessLookupError, PermissionError): return False          # nobody, or only what has ended
+    for sig, s in ((signal.SIGTERM, GRACE), (signal.SIGKILL, 1.0)):
+        end = time.time() + s; there(sig)
+        while there() and time.time() < end: time.sleep(0.02)
+    try: p.wait(1.0)          # it has ended: its number is given back
+    except subprocess.TimeoutExpired: pass
+
+
+def stop_reads():
+    """Stops each read of the film that still runs, also one that another thread waits for."""
+    for p in list(READS): stop_read(p)
+
+
+def on_term():
+    """SIGTERM ends the search as an error does, so that its reads end too: they have groups of their own, which who stops the group of this program (local_reel.py) does not reach."""
+    def end(*_): signal.signal(signal.SIGTERM, signal.SIG_IGN); raise SystemExit(128 + signal.SIGTERM)
+    signal.signal(signal.SIGTERM, end)
 
 
 def best_moments(rows, n=MOMENTS, apart=APART):
@@ -193,20 +305,25 @@ def read_second(film, info, o, threads):
     import film_clips as FC
     x, y, w, h = window(o['face'], info['w'], info['h']); t0 = max(0.0, o['t'] - HALF); fps = info['fps']; step = STEP if fps > 40 else 1 if fps < 26 else 2
     tone = plain(FC.TONE.get(info['trc'], 'format=yuv420p')); wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = subprocess.run([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], capture_output=True)
+    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
     n = w * h * 3; return [np.frombuffer(r.stdout, np.uint8, n, i * n).reshape(h, w, 3) for i in range(len(r.stdout) // n)], (x, y, w, h), t0, step, r.stderr
 
 
 def bursts(film, info, moments, refs, pose, threads):
     """The best picture of each moment. The next second is read while this one is judged. Moments that ffmpeg gives no picture for are said in one line: the
-    job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture."""
+    job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture. When it is stopped, it does not wait for the read that runs."""
     from concurrent.futures import ThreadPoolExecutor
-    out = []; none = []
-    with ThreadPoolExecutor(1) as ex:
+    out = []; none = []; in_time(); ex = ThreadPoolExecutor(1); nxt = None
+    try:
         nxt = ex.submit(read_second, film, info, moments[0], threads) if moments else None
         for i, o in enumerate(moments):
-            got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
+            in_time(); got = nxt.result(); nxt = ex.submit(read_second, film, info, moments[i + 1], threads) if i + 1 < len(moments) else None; b = burst(film, info, o, refs, pose, threads, got); none += [got[4]] if not got[0] else []; del got
             if b: out.append(b)
+    except BaseException:
+        ex.shutdown(wait=False, cancel_futures=True); end = time.time() + 1.0
+        while nxt and not nxt.done() and time.time() < end: stop_reads(); time.sleep(0.02)          # more than once: a read can be just about to start
+        raise
+    ex.shutdown()
     if none: print(f"portrait search: {len(none)} of {len(moments)} moments of player {moments[0]['k']} gave no picture of the film: {' '.join(next((e for e in reversed(none) if e), b'').decode(errors='replace').split())[-300:]}", flush=True)
     return out
 
@@ -246,7 +363,7 @@ def burst(film, info, o, refs, pose, threads, got=None):
         P = PT.pose_score(kp, bx, others, float(q['f'][2]), [float(v) for v in q['f'][:4]], w if x > 0 or x + w < W else W, h, speed)
         P['front'] = front(kp, q['f']); P['open'] = 0.3 + 0.7 * wide; P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H)
         s = float(np.prod([*P.values(), look]))
-        if best is None or s > best['s']: best = {'k': o['k'], 't': round(t0 + q['i'] * step / fps, 3), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'G': q['G'], 'P': P, 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 's': s, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1]}
+        if best is None or s > best['s']: best = {'k': o['k'], 't': round(t0 + q['i'] * step / fps, 3), 'nth': (t0, q['i'] * step), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'G': q['G'], 'P': P, 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 's': s, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1], 'mark': face_of(img, q['f'])}
     return best
 
 
@@ -293,10 +410,11 @@ def cut_all(match, jobs):
     for k in ('BEAT', 'SCALE', 'TALL', 'GRADE', 'HDR', 'KF4K'): os.environ.pop(k, None)
     os.environ['CUTOUT'] = 'birefnet-general-lite'; g = cutter(match); g['K'] = 1.0; done = []; best = {}
     for j in jobs:
+        in_time()
         if j.get('score', 0) <= best.get(j.get('k'), -1): continue
         try:
             H, W = cv2.imread(j['img']).shape[:2]
-            for wide in WIDE:
+            for wide in j.get('wides') or WIDE:
                 f = asked(j['face'], wide); r = f[2]; cx = f[0] + r / 2; x0, x1, y0, y1 = int(max(0, cx - 2.1 * r)), int(min(W, cx + 2.1 * r)), int(max(0, f[1] - 1.1 * r)), int(min(H, f[1] + 3.9 * r))
                 g['facesf'] = j['img']; g['FACES']['0'] = [{'hi': {'file': os.path.basename(j['img']), 'face': f, 't': j.get('t', 0)}, 'score': j.get('score', 0)}]; a = time.time(); im, _ = g['portrait'](0, y1 - y0); a = time.time() - a
                 rgba = np.array(im); x, y, w, h = j['face']; near = [x - x0, y - y0, w, h]
@@ -344,23 +462,74 @@ def judged(bgra, face, at, size, whole):
     F, opened = cut_factors(bgra, face, at, size, whole); F['ball'] = ball_on(bgra, face); return F, opened
 
 
-def cut_out(M, match, rows):
-    """The cuts of the rows ({"img" (bytes or a file), "face", "at" ...}), in one second process. Each row that has a cut gets "cut" and "cut_why"."""
+def cut_out(M, match, rows, more=''):
+    """The cuts of the rows ({"img" (bytes or a file), "face", "at" ...}), in one second process. Each row that has a cut gets "cut" and "cut_why".
+    more: a second call (`mended`): a word in its file names, so that the files of the first stay; each row is cut, also wider, and when nothing comes the portraits of before stay."""
     d = f'{M}/portraits'; os.makedirs(d, exist_ok=True); jobs = []
     for i, o in enumerate(rows):
-        f = f'{d}/film-{o["k"]}-{i}.png'
+        f = f'{d}/film-{o["k"]}-{i}{more}.png'
         with open(f, 'wb') as fh: fh.write(o['img'].tobytes() if hasattr(o['img'], 'tobytes') else open(o['img'], 'rb').read())
-        jobs.append({'i': i, 'k': o['k'], 'img': f, 'face': o['face'], 'whole': [bool(v) for v in o.get('whole', (True, True))], 'out': f'{d}/cut-{o["k"]}-{i}.png', 't': o['t'], 'score': o['score']})
+        jobs.append({'i': i, 'k': o['k'], 'img': f, 'face': o['face'], 'whole': [bool(v) for v in o.get('whole', (True, True))], 'out': f'{d}/cut-{o["k"]}-{i}{more}.png', 't': o['t'], 'score': o['score']})
+        if more: jobs[-1].pop('k'); jobs[-1]['wides'] = [*WIDE, WIDER]
     if not jobs: return
-    jf = f'{d}/cut-jobs.json'; json.dump(jobs, open(jf, 'w'))
+    jf = f'{d}/cut-jobs{more}.json'; json.dump(jobs, open(jf, 'w'))
     if os.path.exists(jf + '.done'): os.remove(jf + '.done')      # the answer of an earlier run is of other pictures
-    r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True); bad = [l for l in r.stdout.splitlines() if l.startswith('no cut of ')]
+    in_time(); r = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), 'cut', match, jf], capture_output=True, text=True, env=dict(os.environ, SEARCH_END=str(END or ''))); in_time(); bad = [l for l in r.stdout.splitlines() if l.startswith('no cut of ')]
     for l in bad: ways_out.say('portrait candidates', 'the other cut-outs', l)      # not `portraits`, where "strict" stops: `main` says that of a player who has no cut at the end
-    if r.returncode: ways_out.say(*(('portrait candidates', 'the cut-outs that were ready') if os.path.exists(jf + '.done') else ('portraits', 'no cut-out of any player')), f'the program that cuts stopped with {r.returncode}: {r.stderr[-300:]}')
+    if r.returncode: ways_out.say(*(('portrait candidates', 'the cut-outs of before') if more else ('portrait candidates', 'the cut-outs that were ready') if os.path.exists(jf + '.done') else ('portraits', 'no cut-out of any player')), f'the program that cuts stopped with {r.returncode}: {r.stderr[-300:]}')
     print((r.stdout + '\n' * bool(r.stdout and not r.stdout.endswith('\n')) + r.stderr[-800:] * bool(r.returncode))[-3000:], flush=True)
     for j in json.load(open(jf + '.done')) if os.path.exists(jf + '.done') else []:
         o = rows[j['i']]; im = cv2.imread(j['out'], cv2.IMREAD_UNCHANGED); x, y, w, h = o['face']; face = [x - j['at'][0], y - j['at'][1], w, h]; F, opened = judged(im, face, j['at'], j['size'], o.get('whole', (True, True)))
         o['cut'] = {'file': f'portraits/{os.path.basename(j["out"])}', 'face': [round(v, 1) for v in face], 'open': opened}; o['cut_why'] = F; o['file'] = f'portraits/{os.path.basename(j["img"])}'; o['total'] = o['score'] * float(np.prod(list(F.values())))
+
+
+def straight(bgra, face):
+    """Where a cut ends in a straight line: the sides of its picture ("left", "right", "top") that its outline runs along for more than EDGE of a face. The bottom is no fault: the net of the card stands there. Pure."""
+    a = bgra[..., 3] > 128; n = {'left': a[:, :2].any(1).sum(), 'right': a[:, -2:].any(1).sum(), 'top': a[:2].any(0).sum()}; return [k for k in n if n[k] > EDGE * face[3]]
+
+
+def best_first(rows, k):
+    """The rows of player k that have a cut, the best one first."""
+    return sorted((o for o in rows if o['k'] == k and o.get('cut') and o['total'] > 0), key=lambda o: -o['total'])
+
+
+def face_of(img, f):
+    """The pixels of the face box f in img: the mark by which a picture that is read again is known (`read_again`). A copy, so that the picture itself can go."""
+    return img[int(max(0, f[1])):int(f[1] + f[3]), int(max(0, f[0])):int(f[0] + f[2])].astype(np.int16)
+
+
+def read_again(film, info, o, refs, threads):
+    """The very picture of the row o, read once more with the window around the face as it is there (`window`), which is not where it was at the moment of step 1. Two guards, for the best picture and for each spare one:
+    the pixels of the face are those of before ("mark"), and the face is the player's (`whose`). -> the row with it, or None: ffmpeg gave no picture, or another one, or nobody can check it, or the face is not surely the player's."""
+    import film_clips as FC
+    in_time()
+    W, H = info['w'], info['h']; X, Y = o['at'][:2]; x0, y0, fw, fh = o['face']; whole = [(X + x0) / W, (Y + y0) / H, fw / W, fh / H]; x, y, w, h = window(whole, W, H); t0, n = o['nth']; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
+    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
+    if len(r.stdout) != w * h * 3: print('portrait search: the picture at', o['t'], 'was not read again:', r.stderr[-200:].decode(errors='replace'), flush=True); return None
+    img = np.frombuffer(r.stdout, np.uint8).reshape(h, w, 3); face = [x0 + X - x, y0 + Y - y, fw, fh]
+    a, b = o.get('mark'), face_of(img, face)
+    if a is None or a.shape != b.shape or np.abs(a - b).mean() > 2: print('portrait search: the picture at', o['t'], 'cannot be checked' if a is None else 'came back as another one', flush=True); return None
+    det, rec = PT.models(); f = PT.detect_near(det, img, face[0] + fw / 2, face[1] + fh / 2, fw); e = face_print(rec, img, f) if f is not None else None
+    if e is None or whose(e, refs) != o['k']: print('portrait search: the face at', o['t'], f"is not surely the one of player {o['k']} in the picture that was read again", flush=True); return None
+    return {**{q: v for q, v in o.items() if q not in ('cut', 'cut_why', 'file', 'total')}, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1], 'face': face, 'at': (x, y, w, h), 'whole': (x <= 1, x + w >= W - 1)}
+
+
+def mended(M, match, film, info, rows, spare, refs, threads):
+    """No portrait may end in a straight line. rows: all that were cut; spare: {player: the moments that were not}. The choice is made before: only the best cut of a player is looked at, and one that is whole is not touched. The
+    one that ends straight is read again around the face (`read_again`) and cut again. When it is still straight, the edge of the film is in the body (or an arm goes further than WIDER): then the player gets the best other moment with a whole body. When there is none
+    either, the cut stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
+    side = lambda o: straight(cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED), o['cut']['face']); L = {k: q for k in {o['k'] for o in rows} if (q := best_first(rows, k))}; bad = {k: s for k, q in sorted(L.items()) if (s := side(q[0]))}; out = {}
+    def once_more(todo, word): new = [r for o in todo if (r := read_again(film, info, o, refs, threads))]; cut_out(M, match, new, word); return [o for o in new if o.get('cut') and o['total'] > 0]
+    if not bad: return out
+    new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
+    for k in [k for k in bad if k in new and not side(new[k])]: out[k] = [new[k], *L[k][1:]]; print(f"portrait {k}: the cut-out at {new[k]['t']:.2f} s ended in a straight line ({', '.join(bad.pop(k))}): the window of the film was too small, the same picture was read again", flush=True)
+    rest = once_more([o for k in bad for o in [*(q for q in rows if q['k'] == k and q is not L[k][0]), *spare.get(k, [])][:OTHERS] if not o.get('clip')], '-other') if bad else []
+    for k in bad:
+        good = [o for o in best_first(rest, k) if not side(o)]; now = new.get(k) or L[k][0]; what = f"player {k} at {L[k][0]['t']:.2f} s: {', '.join(side(now))}"
+        if good: out[k] = good; print(f"portrait {k}: the cut-out ends in a straight line also in the picture that was read again, so the edge of the film is in the body, or an arm goes very far ({what}): another moment, {good[0]['t']:.2f} s", flush=True); continue
+        if k in new and len(side(now)) < len(bad[k]): out[k] = [now, *L[k][1:]]
+        ways_out.say('portrait candidates', 'a cut-out that ends in a straight line', f'{what}; no other moment shows the whole body')
+    return out
 
 
 def clip_shut(path, face):
@@ -377,25 +546,49 @@ def drawn_court(M):
     except (OSError, ValueError): return False
 
 
+def film_says(M, proof):
+    """An opening without names (PORTRAIT_FILM): `first_proof` goes to that file, and the answer is why the four are not proven, or ''. Then nobody gets a portrait, and the long part of the search is not needed."""
+    out = os.environ['PORTRAIT_FILM']
+    if proof:
+        with open(out + '.tmp', 'w') as fh: json.dump(proof, fh, default=float)
+        os.replace(out + '.tmp', out)
+    pairs, why = PC.sure_without_names(json.load(open(os.environ['PORTRAIT_PROOF'])), json.load(open(f'{M}/clips.json'))['clips'], proof); return '' if pairs else why
+
+
+def rallies(M):
+    """The span of the match (portrait_checks.match_span) by the point finder, or None."""
+    try: return PC.match_span(json.load(open(f'{M}/point-finder.json')).get('points'))
+    except (OSError, ValueError, AttributeError, TypeError, KeyError): return None
+
+
 def main():
-    M, match, outf = sys.argv[1:4]; film, facesf = (sys.argv[4:6] + ['', ''])[:2]; a0 = time.time(); D = json.load(open(outf)); threads = int(os.environ.get('SEARCH_THREADS') or 2); looksf = f'{M}/point-looks.json'; got = {}
+    global END
+    END = time.time() + float(os.environ['SEARCH_LIMIT']) if os.environ.get('SEARCH_LIMIT') else None; ask, proof = os.environ.get('PORTRAIT_FILM'), None; bare = os.environ.get('PORTRAIT_NAMES') == '0'
+    M, match, outf = sys.argv[1:4]; film, facesf = (sys.argv[4:6] + ['', ''])[:2]; a0 = time.time(); D = json.load(open(outf)); threads = int(os.environ.get('SEARCH_THREADS') or 2); looksf = f'{M}/point-looks.json'; got = {}; spare = {}; info = None
     refs = {k: v for k, v in (json.load(open(facesf)) if facesf and os.path.exists(facesf) else {}).items() if v}
+    span = rallies(M) if ask else None
+    if ask and film and not span: print('portrait search: the job knows no rally of the match, so no picture of the film is taken', flush=True); film = ''; proof = {'span': None, 'players': {}, 'one': []}
     if film and refs and os.path.exists(looksf):
         looks = json.load(open(looksf)); keep = os.environ.get('SEARCH_SEEN')
-        if keep and os.path.exists(keep): R = json.load(open(keep))
+        if keep and os.path.exists(keep): R = json.load(open(keep)); R, refs, proof = (R['rows'], R['refs'], R.get('proof')) if isinstance(R, dict) else (R, refs, None)
         else:
             try: on = on_court(looks, json.load(open(f'{M}/court-exact.json')).get('court'))
-            except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None; drawn_court(M) or ways_out.say('portraits', 'the portraits of the clips alone', f'court-exact.json: {type(e).__name__}: {e}')
-            R = seen(film, looks, refs, threads, on) if on else []
-            if keep: json.dump(R, open(keep, 'w'))
+            except (OSError, ValueError, KeyError, SystemExit) as e: print(f'portrait search: no exact court, so nobody is looked for in the film: {e}', flush=True); on = None; drawn_court(M) or ways_out.say('portrait candidates' if bare else 'portraits', 'the portraits of the clips alone', f'court-exact.json: {type(e).__name__}: {e}')
+            R, refs, proof = seen(film, looks, refs, threads, on, PT.sure_names(M, refs), {'span': span} if ask else None) if on else ([], refs, None)
+            if keep:
+                with open(keep, 'w') as fh: json.dump({'rows': R, 'refs': refs, **({'proof': proof} if proof else {})}, fh, default=float)
+        if ask and (no := film_says(M, proof)): print(f'portrait search: stopped after {time.time() - a0:.0f} s, when the film was read: {no}', flush=True); return
         a1 = time.time(); import film_clips as FC; from rtmlib import RTMPose
         info = FC.probe(film); pose = RTMPose(f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx', model_input_size=(192, 256), backend='onnxruntime', device='cpu')
+        refs = {k: v if len(v) < MANY else [PC.mean_face(v)] for k, v in refs.items()}          # only the mean of a player's faces is ever asked
         for k in refs:
             rows = bursts(film, info, best_moments([r for r in R if r['k'] == k]), refs, pose, threads)
             for b in rows: b['whole'] = (b['at'][0] <= 1, b['at'][0] + b['at'][2] >= info['w'] - 1)
-            got[k] = scored(rows, refs)[:CUTS]
+            rows = scored(rows, refs); got[k] = rows[:CUTS]; spare[k] = [dict(o, img=None) for o in rows[CUTS:]]
+        if ask and (one := PC.two_of_one({k: [o['e'] for o in [*got[k], *spare[k]]] for k in got}, ())): proof = proof or {'span': span, 'players': {}, 'one': []}; proof['one'] = sorted({*proof['one'], *one}); print(f'portrait search: stopped, by the pictures in 4K: {film_says(M, proof)}', flush=True); return
         print(f'the film read in {a1 - a0:.0f} s, the best moments in 4K in {time.time() - a1:.0f} s', flush=True)
-    a2 = time.time(); clips = []; none = {}
+    elif ask and (no := film_says(M, proof)): print(f'portrait search: nothing of the film is searched: {no}', flush=True); return
+    a2 = time.time(); clips = []; none = {}; in_time()
     for k, lst in D.items():
         hi = (lst or [{}])[0].get('hi')
         if not hi or got.get(k): continue
@@ -403,19 +596,24 @@ def main():
         if clip_shut(img, hi['face']): print(f'portrait {k}: closed eyes in the clips and no better picture in the film: no portrait', flush=True); none[k] = 'closed eyes in the clips and no better picture in the film'; continue
         clips.append({'k': k, 'img': img, 'face': hi['face'], 't': hi['t'], 'score': lst[0].get('score') or 0.0, 'why': lst[0].get('why') or {}, 'clip': True})
     allr = [o for v in got.values() for o in v] + clips; cut_out(M, match, allr); print(f'{len(allr)} pictures cut out in {time.time() - a2:.0f} s', flush=True)
+    try: again_ = mended(M, match, film, info, allr, spare, refs, threads)
+    except (Exception, OutOfTime) as e:
+        if isinstance(e, OutOfTime) and bare: raise          # without names: the plain card. With them the portraits are there, only the second look at them is not
+        again_ = {}; ways_out.say('portrait candidates', 'the cut-outs of before', f'the second look at them stopped: {type(e).__name__}: {str(e)[:300]}')          # it takes no portrait away
     for k in {o['k'] for o in allr}:
-        L = sorted((o for o in allr if o['k'] == k and o.get('cut') and o['total'] > 0), key=lambda o: -o['total'])
+        L = again_.get(k) or best_first(allr, k)
         if not L: continue
         o = L[0]
         if o.get('clip'): D[k][0].update(cut=o['cut'], **{'from': 'clips'})
         else: D[k] = [{'f': 'film', 't': q['t'], 'face': q['face'], 'sharp': round(q['L']['sharp'], 1), 'eyes': round(q['eyes'], 3), 'score': round(q['score'], 4), 'total': round(q['total'], 4), 'like': q['like'], 'px': round(q['face'][3]), 'why': {n: round(v, 3) for n, v in {**q['why'], **q['cut_why']}.items()},
                        'hi': {'file': q['file'], 'face': q['face'], 't': q['t']}, 'cut': q['cut'], 'from': 'film'} for q in L]
         print(f"portrait {k}: {'the clips' if o.get('clip') else 'the whole film'} at {o['t']:.2f} s, face {o['face'][3]:.0f} px, score {o['score']:.3f}, with its cut {o['total']:.3f}", flush=True)
+    racket = ('portraits', 'a racket in the place of player') if not bare else ('portrait candidates', 'no portrait of player')          # a card without names shows four portraits or nobody
     for k in map(str, range(4)):
-        if not (D.get(k) or [{}])[0].get('cut'): ways_out.say('portraits', f'a racket in the place of player {k}', none.get(k) or ('no picture of this player could be cut out' if any(o['k'] == k for o in allr) else 'no picture where this player is sure'))
+        if not (D.get(k) or [{}])[0].get('cut'): ways_out.say(racket[0], f'{racket[1]} {k}', none.get(k) or ('no picture of this player could be cut out' if any(o['k'] == k for o in allr) else 'no picture where this player is sure'))
     with open(outf + '.tmp', 'w') as fh: json.dump(D, fh, default=float)
     os.replace(outf + '.tmp', outf)
-    if os.environ.get('SEARCH_SHEET'): sheet(M, allr, os.environ['SEARCH_SHEET'])
+    if os.environ.get('SEARCH_SHEET'): sheet(M, [*allr, *(q[0] for q in again_.values() if not any(q[0] is o for o in allr))], os.environ['SEARCH_SHEET'])
     print(f'portrait search in {time.time() - a0:.0f} s', flush=True)
 
 
@@ -438,6 +636,10 @@ def sheet(M, rows, path):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'cut':
+        END = float(os.environ['SEARCH_END']) if os.environ.get('SEARCH_END') else None
         done = cut_all(sys.argv[2], json.load(open(sys.argv[3])))
         with open(sys.argv[3] + '.done', 'w') as fh: json.dump(done, fh)
-    else: main()
+    else:
+        on_term()
+        if os.environ.get('SEARCH_LIMIT'): backstop(float(os.environ['SEARCH_LIMIT']) + 30)
+        main()

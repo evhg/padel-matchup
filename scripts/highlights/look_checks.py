@@ -30,6 +30,7 @@ MIXED = ('voice_not_over_the_music', 'two_lines_at_once', 'line_over_a_serve', '
 TITLES = ('title_covers_a_player', 'title_off_the_picture', 'title_without_a_free_place')
 OPENING = ('opening_hit_off_the_beat', 'opening_hit_not_seen', 'opening_hit_without_its_sound')
 APART = 0.15       # s: a sound may end this much before or after its picture. The openings have 0.03 s on purpose, a finished reel 0.00
+CUT_EDGE = 0.12    # face heights: a portrait whose outline runs longer than this along a side of its own picture is a body that ends in a straight line
 STILL = 0.4        # s without any movement in a clip, or in an opening: no scene of a card stands still, its net and its light always move
 EDGE = 12          # px of the picture that a title stays away from its sides, at least
 
@@ -67,6 +68,9 @@ def judge(m):
         need(not m['named'] or m['may_name'], 'names_the_match_does_not_have', f"{m['words']}")
         need(not m['strange'], 'names_the_match_does_not_have', f"on a plate of the opening: {m['strange']}")
 
+    def portraits():
+        need(not m['cut_edges'], 'portrait_ends_in_a_straight_line', '; '.join(m['cut_edges']))
+
     def opening():
         for name in OPENING: need(True, name, '')
         for h in m['opening_hits']:
@@ -95,7 +99,7 @@ def judge(m):
             (('loudness',), lambda: need(abs(m['lufs'] + 14) <= 0.5, 'loudness', f"{m['lufs']} LUFS, wanted -14")), (('true_peak',), lambda: need(m['true_peak'] <= -1.0, 'true_peak', f"{m['true_peak']} dBTP")), (MIXED[:3], lines),
             (MIXED[3:4], lambda: need(m['lines'][0] >= m['lines'][1], 'a_round_without_its_line', f"{m['lines'][0]} of {m['lines'][1]} lines")),
             (MIXED[4:], lambda: need(bool(m['sources']) and all(s.get('speed') == 1.0 for s in m['sources']) and not m['speed_words'], 'sound_not_at_its_own_speed', f"{[s for s in m['sources'] if s.get('speed') != 1.0]} {m['speed_words']}")),
-            (('names_the_match_does_not_have',), names), (OPENING, opening), (TITLES, titles)]
+            (('names_the_match_does_not_have',), names), (('portrait_ends_in_a_straight_line',), portraits), (OPENING, opening), (TITLES, titles)]
     for what, f in rows:
         try: f()
         except Exception as e:          # an answer that is not known is never a pass, and it takes no other check with it
@@ -221,10 +225,29 @@ FLASHED = ('a', 'a1', 'vs', 'both', 'go')
 
 
 def strange_names(D, match):
-    """The players of an opening that the match data does not have with this name on this side, or whose name is not sure. A plate has the part of a name that the fonts can draw. Pure but for the fonts."""
+    """The players of an opening that the match data does not have with this name on this side, or whose name is not sure. A plate has the part of a name that the fonts can draw; an opening without names has no plate. Pure but for the fonts."""
     import fight_open
     names, team = match.get('names') or {}, match.get('team') or {}; full = lambda p: ' '.join(str(names.get(str(p['id'])) or '').split()); sure = match.get('roster') is None or all(names.get(k) for k in names)
-    return [p['name'] for p in D.get('players') or [] if not sure or p['name'] not in (full(p), fight_open.can_draw(full(p))) or team.get(str(p['id'])) != p['side']]
+    return [p['name'] for p in D.get('players') or [] if p['name'] is not None and (not sure or p['name'] not in (full(p), fight_open.can_draw(full(p))) or team.get(str(p['id'])) != p['side'])]
+
+
+def longest(on):
+    """The longest run of True. Pure."""
+    q = np.flatnonzero(np.diff(np.r_[0, np.asarray(on, np.int8), 0])); return int((q[1::2] - q[::2]).max()) if len(q) else 0
+
+
+def cut_edges(D, folder):
+    """The portraits of an opening that end in a straight line: the picture of the cut-out has the body up to its own left, right or upper side, so there the film window or the film ended and not the player. Its lower side is
+    behind the net of the card. It looks at the picture files themselves (portraits.json in folder), not at what portrait_search.py says of them."""
+    import cv2
+    who = [str(p['id']) for p in D.get('players') or [] if p.get('portrait')]; F = json.load(open(f'{folder}/portraits.json')) if who else {}; out = []
+    for k in who:
+        c = F[k][0]['cut']; im = cv2.imread(f"{folder}/{c['file']}", cv2.IMREAD_UNCHANGED)
+        if im is None or im.ndim != 3 or im.shape[2] != 4: raise Lost(f'the cut-out of player {k} cannot be read')
+        a = im[..., 3] > 128
+        for side, on in (('left', a[:, :2].any(1)), ('right', a[:, -2:].any(1)), ('upper', a[:2].any(0))):
+            if longest(on) > CUT_EDGE * c['face'][3]: out.append(f"player {k}: {longest(on)} pixels along the {side} side, the face has {c['face'][3]:.0f}")
+    return out
 
 
 def measure(reel, work, mixf, matchf=None):
@@ -272,6 +295,9 @@ def measure(reel, work, mixf, matchf=None):
         match = json.load(open(matchf)) if matchf and os.path.exists(matchf) else {}
         return {'named': any(o.get('named') for o in ops) if len(ops) == len(files) else None, 'may_name': bool(fight_open.pairs_of(match)), 'strange': [n for o in ops for n in strange_names(o, match)]}
 
+    def edges():
+        return {'cut_edges': [w for o in map(look_mix.side, G['L']['parts']) if o for w in cut_edges(o, os.path.dirname(os.path.abspath(matchf or '')))]}
+
     def hits():
         import hits as HT, opening_shots as OS
         out = []; L = G['L']
@@ -284,7 +310,7 @@ def measure(reel, work, mixf, matchf=None):
         return {'opening_hits': out}
     m.update(pictures=len(means), black=int((means < 6).sum()))
     group(('longest_step', 'shortest_step'), steps); group(('late',), lambda: {'late': float(t[0]) - float(a.get('start_time') or 0)}); group(('plan_faults',), plan); group(('planned', 'wrong_parts'), parts); group(('still_s', 'still_at'), lambda: still('clip', 'still')); group(('open_still_s', 'open_still_at'), lambda: still('file', 'open_still')); group(('apart',), lengths); group(('lufs', 'true_peak'), lambda: dict(zip(('lufs', 'true_peak'), look_mix.loud(reel))))
-    group(('voice', 'serves', 'sources', 'lines'), mixed); group(('named', 'may_name', 'words', 'strange'), opening); group(('opening_hits',), hits); group(('speed_words',), lambda: {'speed_words': [w for s in SOUND for w in slow_sound(open(f'{HERE}/{s}').read(), s)] + [p['name'] for p in G['L']['parts'] if p['kind'] == 'fast']}); group(('titles',), lambda: {'titles': titles(reel, work, G['L']['parts'], G['at'])})
+    group(('voice', 'serves', 'sources', 'lines'), mixed); group(('named', 'may_name', 'words', 'strange'), opening); group(('cut_edges',), edges); group(('opening_hits',), hits); group(('speed_words',), lambda: {'speed_words': [w for s in SOUND for w in slow_sound(open(f'{HERE}/{s}').read(), s)] + [p['name'] for p in G['L']['parts'] if p['kind'] == 'fast']}); group(('titles',), lambda: {'titles': titles(reel, work, G['L']['parts'], G['at'])})
     for k, w in m.lost.items():
         if w.startswith('Lost: '): m.lost[k] = w[6:]
     return m

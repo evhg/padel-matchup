@@ -11,7 +11,9 @@ Out: <out.json>: {"<player>": [{"f", "t", "face", "sharp", "eyes", "hi": {"file"
      their scores and their three weakest tests, to look at. PORTRAIT_FALLBACK=<faces-chosen.json of who.py>: the
      choice for a player who has no face here. PORTRAIT_DEBUG=<file.json>: the scores of both passes.
      PORTRAIT_FACES=<file.json>: the proven faces of each player whose name is sure (128 numbers for each moment), for
-     portrait_search.py, which looks for the same players in the whole film.
+     portrait_search.py, which looks for the same players in the whole film. PORTRAIT_NAMES=0: the opening shows no name, so a name
+     proves nothing here: PORTRAIT_FACES then has each player with proven faces, and two tracks with the face of one person have none.
+     PORTRAIT_PROOF=<file.json>: {"<player>": the times of its proven faces}, all players, for portrait_checks.sure_without_names.
 
 The old rule (faces.py, then versus.py) took the largest sharp face that looks to the camera. A large face is a
 player near the camera, and a player near the camera is often in a stroke: the opening of 24 November 2026 showed a
@@ -204,7 +206,8 @@ def detect_near(det, img, cx, cy, w, scale=1.0):
 
 
 def sure_names(M, players):
-    """The players whose name is sure: all of them without a match file or without its "roster" (who.py writes that only when a name is not sure)."""
+    """The players whose name is sure: all of them without a match file or without its "roster" (who.py writes that only when a name is not sure). With PORTRAIT_NAMES=0 nobody."""
+    if os.environ.get('PORTRAIT_NAMES') == '0': return set()
     f = f'{M}/match-1.json'; mt = json.load(open(f)) if os.path.exists(f) else {}
     return {k for k in players if 'roster' not in mt or (mt.get('names') or {}).get(str(k))}
 
@@ -326,8 +329,10 @@ def main():
         if best[k]: print(f'portrait {k}: no face, another player has the face of the same person', flush=True)
         best[k] = []; refused.add(k)
     if os.environ.get('PORTRAIT_FACES'):
-        sure = sure_names(M, players)
+        sure = players if os.environ.get('PORTRAIT_NAMES') == '0' else sure_names(M, players)
         with open(os.environ['PORTRAIT_FACES'], 'w') as fh: json.dump({str(k): proved[k] for k in players if k in sure and best[k]}, fh, default=float)
+    if os.environ.get('PORTRAIT_PROOF'):
+        with open(os.environ['PORTRAIT_PROOF'], 'w') as fh: json.dump({str(k): sorted(c['t'] for c, _ in best[k]) for k in players}, fh)
     os.makedirs(os.path.dirname(os.path.abspath(outf)) or '.', exist_ok=True)
     pdir = os.path.join(os.path.dirname(os.path.abspath(outf)), 'portraits'); os.makedirs(pdir, exist_ok=True)
     chosen = {}
@@ -361,7 +366,8 @@ def main():
             if pick and pick.get('source') == 'profile_photo':
                 chosen[str(k)] = [pick] + (chosen.get(str(k)) or [])
                 print(f"portrait {k}: film frame failed ({pick['reason']}); using profile photo {photo}", flush=True)
-    json.dump(chosen, open(outf, 'w'))
+    with open(outf + '.tmp', 'w') as fh: json.dump(chosen, fh)
+    os.replace(outf + '.tmp', outf)          # whole, or not at all
     if os.environ.get('PORTRAIT_SHEET'): sheet(best, players, os.environ['PORTRAIT_SHEET'])
     print(f'portraits in {time.time() - a0:.0f} s', flush=True)
 

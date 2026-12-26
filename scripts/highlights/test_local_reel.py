@@ -51,7 +51,7 @@ STUBS = {
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
     'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    if os.environ.get("BREAK") == "draw": sys.exit("broken on purpose")\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
-                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
+                     '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "card" if os.environ.get("BREAK") == "card" else "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
     'share.py': 'def body(work): return [0.0]\ndef key_args(x): return []\ndef cut(work, join, f, out, enc):\n    import shutil; shutil.copy(f, out); return "copied", 1\n',
@@ -182,8 +182,10 @@ def test_normal_mode():
     """Without --fast the names step runs, and each clip is worked on by the job's own steps: nothing is made twice. The clips come from a request file, which also asks who is who.
     One core, and a clean file that counts as 4K (WIDE): each drawing is under the lock command."""
     d = engine()['d']; json.dump({'matches': [{'code': 'X', 'score': '6-4', 'players': [{'id': k, 'name': k, 'team': t} for k, t in zip('abcd', (1, 1, 2, 2))]}], 'stretches': [[2, 7], [8, 12.5]], 'ask_names': True}, open(f'{d}/request.json', 'w'))
-    code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py'); ok(code == 0, f'a normal run: {said[-3000:]}')
-    ok('Not on this computer' in said and [x for x in T if 'started' in x][0]['not_here'], 'the run says what this computer has not'); J = json.load(open(root + '/reel/reel.json')); ok('names' not in J and 'plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    code, said, T, root = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py', brk='card'); ok(code == 0, f'a normal run: {said[-3000:]}')
+    ok('Not on this computer' in said and [x for x in T if 'started' in x][0]['not_here'], 'the run says what this computer has not'); J = json.load(open(root + '/reel/reel.json')); ok('plan' not in J and J['matches'][0]['code'] == 'X', f'{J}')
+    ok(J['names']['shown'] is False and J['names']['why'].startswith('match 1: 0 of 4 names are sure') and J['portraits'] == {'shown': False, 'why': 'nobody proved the portraits in the clips: FileNotFoundError'} and [x['used'] for x in J['fallbacks']] == ['the plain card, without the players'], f'no name is sure and nobody proved a portrait: the list says both, and the way out says the same: {J}')
+    R = json.load(open(root + '/result.json')); ok({k: R[k] for k in ('names', 'portraits', 'fallbacks')} == {k: J[k] for k in ('names', 'portraits', 'fallbacks')}, f'the answer of the job says the same: {R}')
     ok(len(steps(T, 'players')) == 1 and steps(T, 'film_points') == [] and one(T, 'openings')['start'] >= one(T, 'players')['end'], 'the people and the openings, as in the job')
     ok(steps(T, 'clip_ready') == [] and not os.path.exists(f'{root}/clips') and 'who is who' in said, f'no picture and no file of a clip is made a second time: {[x["id"] for x in steps(T)]}')
     ok(all(one(T, f'{k}-{n}')['start'] >= one(T, 'players')['end'] for n in range(2) for k in ('ball', 'follow')), 'the ball and the tracks are the steps of the job')
@@ -192,6 +194,8 @@ def test_normal_mode():
     ok([json.loads(l)[:2] for l in open(root + '/drew.jsonl.env')] == [['1', '1']] * 2 and [x for x in T if 'ended' in x][0]['most_cores'] == 1, 'one core is one thread, also for the commands between the steps')
     F = [json.loads(l)['f'] for l in open(root + '/vol/job/work/match/dets.jsonl')]; ok(len(F) > 10 and F == sorted(set(F)), f'the detectors beside each other: each picture once, in order: {len(F)}')
     ok(steps(T, 'clip_plan') == [] and len(steps(T, 'ball')) == len(steps(T, 'follow')) == 2 and len(steps(T, 'render_part')) == 4 and all(not v for v in [x for x in T if 'ended' in x][0]['drawn_ahead'].values()), f"each once, and no part ahead (the made-up ball holds no rally, so there are only the opening and the end card, wide and tall): {[(x['step'], x['clip']) for x in steps(T)]} {T[-1]}")
+    code, said, T2, _ = go('normal', '--request', f'{d}/request.json', fast=False, plan=False, cores=1, prog='local_wide.py', brk='card'); J2 = json.load(open(root + '/reel/reel.json')); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']
+    ok(code == 0 and 'openings' not in new and not any('earlier_run' in J[k] for k in ('names', 'portraits')) and [(J2[k]['shown'], J2[k].get('earlier_run')) for k in ('names', 'portraits')] == [(False, True)] * 2, f'planted: a second start has the opening of the first one in its reel: reel.json says that it is of an earlier run: {new} {J2} {said[-600:]}')
 
 
 def test_failures():
@@ -374,6 +378,13 @@ def test_limits_of_time():
         try: R2.command([sys.executable, '-c', f'import subprocess; [p.wait() for p in [subprocess.Popen({tool!r}) for _ in range(2)]]'], env=R2.step_env('job', 2)); ok(False, 'it ended')
         except L.StepFailed as e: ok('hangs' in str(e) and time.time() - a < 5, f'the one that has the lock works, whoever waits: {time.time() - a:.1f} s {e}')
         R2.settle()
+        # the openings with four sure names have an hour, and without names (portrait.py wrote portraits-sure.json) three
+        hour, L.HOUR = L.HOUR, 0.4; L.LONGEST['openings'] = 3.6; L.LONGEST['job'] = 0.4; f = f'{d}/three/vol/job/work/match'; os.makedirs(f); worked = []
+        try:
+            for bare in (False, True):
+                R3 = L.Run(f'{d}/three', __file__, 2, 4); open(f'{f}/portraits-sure.json', 'w').close() if bare else None; p = R3.start('openings', ['/bin/sleep', '9']); a = time.time(); R3.wait(p, 'openings', 'openings'); worked.append(time.time() - a); ok('hangs' in str(R3.failed), 'it is stopped'); R3.settle()
+        finally: L.HOUR = hour
+        ok(worked[0] < 3.4 < 3.6 < worked[1] and L.LONGEST['openings'] == 3.6, f'planted: openings that hang: with names they are stopped after the hour, without names after their own limit: {worked}')
         a = time.time()
         try: R.command(['/bin/sleep', '60']); ok(False, 'it hangs')
         except L.StepFailed as e: ok('step sleep' in str(e) and 'hangs' in str(e) and time.time() - a < 5, f'{e}')
@@ -537,7 +548,7 @@ def test_small_things():
     ok(got == [False, False, True], f'an opening of 1080p, as the card of the look, waits for no lock: {got}'); job = [W, False, 'none', False, 2]; got = [L.works_in_4k('finish_layout', [job])]
     for q in ({'master4k': True}, {}): json.dump(q, open(f'{W}/match/request.json', 'w')); got.append(L.works_in_4k('finish_layout', [job]))
     json.dump({'master4k': True}, open(f'{W}/match/request.json', 'w')); got += [L.works_in_4k('finish_layout', [job[:4] + [1]]), L.works_in_4k('render_part', [[]]), L.works_in_4k('follow', [[]])]; shutil.rmtree(W); ok(got == [False, True, False, False, True, False], f'a finish with the 4K master is 4K work from start to end: {got}')
-    ok([R.step_env(k, 2).get('MallocLargeCache') for k in ('openings', 'opening-1-wide', 'follow-1')] == ['0', '0', None], 'the cut of a portrait gives its memory back'); shutil.rmtree(R.root)
+    ok(int(R.step_env('openings', 2)['REEL_SEARCH_LIMIT']) < L.LONGEST['openings'], 'the search for the portraits without names ends itself before the run would stop it'); ok([R.step_env(k, 2).get('MallocLargeCache') for k in ('openings', 'opening-1-wide', 'follow-1')] == ['0', '0', None], 'the cut of a portrait gives its memory back'); shutil.rmtree(R.root)
     d = os.path.realpath(tempfile.mkdtemp()); open(f'{d}/f.mov', 'w').close(); os.symlink(f'{d}/f.mov', f'{d}/l.mov')
     ok(L.reads_film(['-i', f'{d}/l.mov'], f'{d}/f.mov') and not L.reads_film(['-i', f'{d}/other.mov'], f'{d}/f.mov') and not L.reads_film(['f.mov'], f'{d}/f.mov'), 'the film is known by where it is, not by its name')
     s = L.here("a = '/work'; b = f'/work/x'; c = '/tmp/y'; d = '/vol/z'; e = '/root/hl/rf-core.js'; f = '/root/hl'", '/V', '/H', '/T'); x = {}; exec(s, x)
