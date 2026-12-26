@@ -1,0 +1,235 @@
+"""The helper of rehearse.sh: a rehearsal of the reel job's machines without Modal, without a model and without a secret.
+
+  python rehearse.py lists                 what the images install, read from fastreel.py: a line of shell for each layer (standard library only)
+  python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`)
+  python rehearse.py film                  a made-up film through the picture code of the job
+  python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time
+  python rehearse.py model                 the man/woman model as the image loads it: from the net, then without the net
+Each one ends with a line that starts with "ok" or "FAIL", and its code says the same."""
+import ast, os, re, subprocess, sys, types
+
+HERE = os.path.dirname(os.path.abspath(__file__)); HL = os.path.dirname(HERE)
+
+
+# ---------------------------------------------------------------- the images of fastreel.py
+class Image:
+    """Stands in for modal.Image and keeps what each image is made of."""
+    def __init__(self, did=()): self.did = tuple(did)
+    def __getattr__(self, name):
+        if name.startswith('__'): raise AttributeError(name)
+        return lambda *a, **k: Image(self.did + ((name, a, k),))
+
+
+def job():
+    """fastreel.py as a module, with nothing of Modal behind it."""
+    any_ = types.SimpleNamespace; f = lambda *a, **k: (lambda fn: fn)
+    modal = types.ModuleType('modal'); modal.App = lambda *a, **k: any_(function=f, local_entrypoint=f); modal.Volume = any_(from_name=lambda *a, **k: any_(reload=lambda: None, commit=lambda: None))
+    modal.Secret = any_(from_dict=lambda *a, **k: None, from_name=lambda *a, **k: None); modal.Image = Image(); sys.modules['modal'] = modal
+    for p in (HL, HERE):
+        if p not in sys.path: sys.path.insert(0, p)
+    import fastreel; return fastreel
+
+
+def layers():
+    """-> (the Python of the images, the apt packages of all of them, the pip layers in their order: [packages, options])."""
+    m = job(); images = [m.base, m.image, m.sound_image, m.who_image, m.reader_image]; py, apt, pip = set(), [], []
+    for im in images:
+        for name, a, k in im.did:
+            if name == 'from_registry': py.add((a[0], k['add_python']))
+            elif name == 'apt_install': apt += [x for x in a if x not in apt]
+            elif name == 'pip_install':
+                more = ([] if not k.get('index_url') else ['--index-url', k['index_url']]) + k.get('extra_options', '').split(); left = set(k) - {'index_url', 'extra_options'}
+                if left: raise SystemExit(f'FAIL pip_install has an option that this rehearsal does not know: {sorted(left)}')
+                if [list(a), more] not in pip: pip.append([list(a), more])
+            elif name not in ('run_commands', 'env', 'add_local_dir', 'add_local_file'): raise SystemExit(f'FAIL an image has a layer that this rehearsal does not know: {name}')
+    if len(py) != 1: raise SystemExit(f'FAIL the images have more than one system or Python: {sorted(py)}')
+    return py.pop(), apt, pip
+
+
+# ---------------------------------------------------------------- what the code asks of ffmpeg
+def files_of_the_job():
+    """fastreel.py, and every file of this folder that it names or imports, and what those name or import."""
+    got, todo = {}, [f'{HERE}/fastreel.py']
+    while todo:
+        f = todo.pop(); src = got[f] = open(f).read(); tree = ast.parse(src); names = set()
+        for x in ast.walk(tree):
+            if isinstance(x, ast.Import): names |= {a.name for a in x.names}
+            elif isinstance(x, ast.ImportFrom) and x.module: names.add(x.module)
+            elif isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) < 200: names |= set(re.findall(r'(?:^|/)(\w+)\.py$', x.value))
+        todo += [p for p in (f'{HL}/{n}.py' for n in names) if os.path.exists(p) and p not in got and p not in todo]
+    return got
+
+
+HOLE = '\0'      # the part of a text that is known only in a run
+
+
+def text_of(x, names={}):
+    """The text of an expression, with HOLE for what is not in the source; None when it is no text. names: the texts that the file gives a name."""
+    if isinstance(x, ast.Name) and x.id in names: return names[x.id]
+    if isinstance(x, ast.Constant): return x.value if isinstance(x.value, str) else None
+    if isinstance(x, ast.JoinedStr): return ''.join(v.value if isinstance(v, ast.Constant) else HOLE for v in x.values)
+    if isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Add, ast.Mod)):
+        a, b = text_of(x.left), text_of(x.right)
+        return None if a is None and b is None else (a or HOLE) + (b or HOLE) if isinstance(x.op, ast.Add) else a
+    return None
+
+
+def texts(tree):
+    """Every text of a file once, the whole of a joined one, but no text that explains (a docstring)."""
+    out, skip = [], set()
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant): skip.add(id(x.value))
+    def go(x):
+        t = None if id(x) in skip else text_of(x)
+        if t is not None: out.append(t)
+        for c in ast.iter_child_nodes(x):
+            if t is None or not isinstance(c, (ast.Constant, ast.JoinedStr, ast.BinOp)): go(c)
+            elif not isinstance(c, ast.Constant): [go(d) for d in ast.iter_child_nodes(c) if isinstance(d, ast.FormattedValue)]
+    go(tree); return out
+
+
+def filters_in(t, known):
+    """{filter: its options by name} of a text, when it is a filter graph: no space outside the quotes, and one filter that this ffmpeg knows."""
+    s = re.sub(r"'[^']*'", HOLE, t.replace("\\'", '')); s = re.sub(r"'.*$", HOLE, s); s = re.sub(r'\\.', HOLE, s)
+    if re.search(r'(^|:)stream=|^format=(duration|size|format_name)', s): return {}      # what ffprobe shall say
+    if ' ' in s.strip() or '\n' in s or '/' in s.split('=')[0]: return {}
+    got = {}
+    for piece in re.split(r'[;,]', re.sub(r'\[[^\]]*\]', ',', s)):
+        m = re.fullmatch(r'([a-z][a-z0-9_]*)(?:@\w+)?(?:=(.*))?', piece)
+        if not m: continue
+        got.setdefault(m[1], set()); parts = (m[2] or '').split(':'); got[m[1]] |= {o[1] for o in (re.match(r'([A-Za-z_]\w*)=', p) for p in parts) if o}
+    sure = [n for n in got if n in known]; return got if sure and ('=' in s or '[' in s) else {}
+
+
+def asked(known):
+    """-> ({filter: (options, files)}, {encoder: files}, {bitstream filter: files}, {option of ffmpeg: files})."""
+    F, E, B, O = {}, {}, {}, {}
+    for f, src in files_of_the_job().items():
+        name = os.path.basename(f); tree = ast.parse(src); own = {d.targets[0].id: text_of(d.value) for d in tree.body if isinstance(d, ast.Assign) and isinstance(d.targets[0], ast.Name) and text_of(d.value)}
+        for t in texts(tree):
+            for k, opts in filters_in(t, known).items(): x = F.setdefault(k, (set(), set())); x[0].update(opts); x[1].add(name)
+        for x in ast.walk(tree):
+            if not isinstance(x, (ast.List, ast.Tuple, ast.Call)): continue
+            row = [text_of(v.value if isinstance(v, ast.Starred) else v, own) for v in (x.args if isinstance(x, ast.Call) else x.elts)]
+            if not row or (row[0] or '') in ('python', 'node', 'cp', 'ffprobe', 'fc-list', 'ps') or not any(r and re.fullmatch(r'-(i|c:[av]|c|f|vf|af|map|ss|t|filter_complex|bsf:v|pix_fmt|frames:v|colorspace|x264-params)', r) for r in row): continue
+            for a, b in zip(row, row[1:] + [None]):
+                if a and re.fullmatch(r'-[a-z][\w]*(:[\w:]+)?', a): O.setdefault(a[1:].split(':')[0], set()).add(name)
+                if a in ('-c:v', '-c:a', '-c', '-codec:a', '-codec:v', '-vcodec', '-acodec') and b and HOLE not in b and b != 'copy': E.setdefault(b, set()).add(name)
+                if a and a.startswith('-bsf') and b: [B.setdefault(p.split('=')[0], set()).add(name) for p in re.sub(r'\([^()]*\)', '', b.split('=')[0]).split(',')]
+    return F, E, B, O
+
+
+def lines(*cmd): return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
+
+
+MAC_ONLY = {'h264_videotoolbox'}      # film_clips.has_chip asks ffmpeg for the video chip before it uses it
+
+
+def check_ffmpeg():
+    """What `asked` finds in the code against what this ffmpeg has. -> the exit code"""
+    ff = lambda *a: lines('ffmpeg', '-hide_banner', *a); print(ff('-version')[0])
+    known = {l.split()[1] for l in ff('-filters') if '->' in l and len(l.split()) > 2}; encoders = {l.split()[1] for l in ff('-encoders') if re.match(r' [VAS][.\w]{5} \w', l)}; bsfs = set(ff('-bsfs')[1:])
+    F, E, B, O = asked(known); full = '\n'.join(ff('-h', 'full')); bad = []
+    for k, (opts, where) in sorted(F.items()):
+        if k not in known: bad.append(f'the filter {k} ({", ".join(sorted(where))})'); continue
+        said = '\n'.join(ff('-h', f'filter={k}')); has = set(re.findall(r'^\s+-?(\w+)\s+\[?<', said, re.M)) | ({'enable'} if "'enable' option" in said else set()) | ({'eof_action', 'shortest', 'repeatlast'} if 'framesync AVOptions' in said else set())
+        bad += [f'the option {o} of the filter {k} ({", ".join(sorted(where))})' for o in sorted(opts - has)]
+    bad += [f'the encoder {k} ({", ".join(sorted(w))})' for k, w in sorted(E.items()) if k not in encoders and k not in MAC_ONLY]
+    bad += [f'the bitstream filter {k} ({", ".join(sorted(w))})' for k, w in sorted(B.items()) if k not in bsfs]
+    def option(k):      # in the help, also as -stdin for -nostdin; the few that the help leaves out are asked with a word that means nothing
+        if re.search(rf'^\s*-({re.escape(k)}|{re.escape(re.sub("^no", "", k))})\b', full, re.M): return True
+        return 'nrecognized option' not in subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'color=s=16x16:d=0.1', f'-{k}', '16x16', '-f', 'null', '-'], capture_output=True, text=True).stderr
+    bad += [f'the option -{k} ({", ".join(sorted(w))})' for k, w in sorted(O.items()) if not option(k)]
+    print('filters:', ' '.join(sorted(F))); print('encoders:', ' '.join(sorted(E)), '| of the copy:', ' '.join(sorted(B))); print('options:', ' '.join(sorted(O)))
+    low = [n for n, k in (('filters', F), ('encoders', E), ('bitstream filters', B), ('options', O)) if len(k) < {'filters': 40, 'encoders': 3, 'bitstream filters': 1, 'options': 30}[n]]
+    if low: bad.append(f'(the search in the code finds too few {" and ".join(low)}: it does not read the code any more)')
+    if bad: print('FAIL this ffmpeg does not have: ' + '; '.join(bad)); return 1
+    print(f'ok {len(F)} filters with {sum(len(v[0]) for v in F.values())} options, {len(E)} encoders, {len(B)} bitstream filters and {len(O)} options of ffmpeg are there'); return 0
+
+
+# ---------------------------------------------------------------- a made-up film through the job's own functions
+def film():
+    """A 4K HLG film of moving shapes and a tone, made here: cut in software, joined, its colours measured, then the parts of the tall reel and its finish, each by the function of
+    fastreel.py that Modal calls. The players, the score and the opening are the plain ones of test_finish_reel.py. -> the exit code"""
+    import json, shutil, tempfile, time
+    os.environ['CLEAN_CHIP'] = '0'; sys.path[:0] = [HL]; sys.argv = [sys.argv[0], 'tools']; import test_finish_reel as F, film_clips as FC      # its tools only
+    check, told, count = F.check, F.told, F.count; F.SCALE = 2; t0 = time.time(); say = lambda *a: print(f'{time.time() - t0:5.0f} s ', *a, flush=True)
+    with tempfile.TemporaryDirectory(prefix='rehearsal-') as R:
+        W, M = F.world(R); os.environ['PATH'] = f'{R}/bin' + os.pathsep + os.environ['PATH']; m = F.job(R); v = f'{R}/film.mov'; W5 = [[1.0, 5.0], [6.0, 11.0]]
+        F.ff('-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=60000/1001:d=2.002', '-vf', 'format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:keyint=30:bframes=0:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc',
+             '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', f'{R}/two.mov')
+        F.ff('-stream_loop', '5', '-i', f'{R}/two.mov', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=12', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', v)
+        info = dict(m.probe(v), half=False); check((info['w'], info['h'], info['trc']) == (3840, 2160, 'arib-std-b67') and FC.probe(v)['trc'] == info['trc'], ('the made-up film', info)); say('the film is made')
+        for x in ('proxy.mp4', 'clean4k.mp4', 'index.json', 'film.json', 'match/stretches.json'): os.remove(f'{W}/{x}')
+        shutil.rmtree(f'{M}/kf'); os.remove(f'{M}/kf_times.txt'); parts = [m.film_stretch((v, i, a, b, info, W)) for i, (a, b) in enumerate(W5)]; say('cut:', parts)
+        check([p['by'] for p in parts] == ['software'] * 2 and not any(p.get('holes') or p.get('silence') for p in parts), ('the clips are cut in software, whole', parts))
+        m.film_join(W, W5, info, parts); S = json.load(open(f'{M}/stretches.json')); L = json.load(open(f'{W}/look.json')) if os.path.exists(f'{W}/look.json') else {}; say('joined')
+        check(told(f'{W}/clean4k.mp4', 'stream=width,height,color_transfer', 'v:0') == '3840,2160,bt709' and told(f'{W}/proxy.mp4', 'stream=width,height', 'v:0') == '1920,1080', ('the clean file and the working copy', told(f'{W}/clean4k.mp4', 'stream=width,height,color_transfer', 'v:0')))
+        check(count(f'{W}/clean4k.mp4') == sum(p['frames'] for p in parts) == 2 * count(f'{W}/proxy.mp4') and len(os.listdir(f'{M}/kf')) == round(count(f'{W}/proxy.mp4') / 10), ('the pictures', count(f'{W}/clean4k.mp4'), count(f'{W}/proxy.mp4'), parts))
+        check(L.get('trc') == 'arib-std-b67' and [c['clip'] for c in L['clips']] == S['stretches'], ('the colours of both clips are measured', L)); check(S.get('scale') == 2, ('the scale of a 4K film', S)); say('colours:', [(c['grade'], c.get('why')) for c in L['clips']])
+        work, segs = F.plan(m, W, True); drawn = [m.render_part((W, s, True, 2)) for s in segs]; say('parts:', drawn); check(len(drawn) >= 5 and all(len(d) == 2 for d in drawn), ('the parts of the tall reel, with no way out for the colours', drawn))
+        check(m.parts_final(work), 'each part has its corner and its size, so the finish copies the pictures (GRID)')
+        k, times, secs = m.finish_layout((W, True, 'bounce', True, 2)); out = f'{W}/tall.mp4'; say('finish:', times); lens = sum(count(f'{s[:-5]}.mp4') for s in segs)
+        check(told(out, 'stream=width,height,codec_name', 'v:0') == 'h264,1080,1920' and count(out) == lens and abs(secs - lens * 1001 / 30000) < 0.25, ('the tall reel', told(out, 'stream=width,height,codec_name', 'v:0'), count(out), lens, secs))
+        at = [round(float(x.strip(',')) * 30000 / 1001, 2) for x in lines('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', out) if x.strip(',')]
+        at = sorted(at); gaps = [round(b - a) for a, b in zip(at, at[1:])]; say('the copy: last picture at', at[-1], 'of', lens, 'gaps of more than one:', [(i, g) for i, g in enumerate(gaps) if g != 1])
+        check(at[0] == 0 and max(abs(a - round(a)) for a in at) < 0.02 and min(gaps) == 1 and max(gaps) <= 2, ('the copy has its pictures on whole places, the first at 0, none twice', at[:3], [(i, g) for i, g in enumerate(gaps) if g != 1], [a for a in at if abs(a - round(a)) >= 0.02][:5]))
+        check(os.path.exists(f'{W}/share.mp4') and not str(times['share']).startswith('failed') and told(f'{W}/share.mp4', 'stream=codec_type', 'a:0') == 'audio', ('the public version', times['share']))
+        json.dump({'poster': 0.3}, open(f'{M}/versus-m1-tall.json', 'w')); os.remove(f'{M}/versus-m1-wide.mp4'); os.link(out, f'{W}/wide.mp4')      # from the opening at the moment that it names; and from the reel when there is no opening
+        for k, how, size in (('tall', 'scale=720:-2:flags=lanczos', '720,1280'), ('wide', 'scale=1200:-2:flags=lanczos,crop=1200:630', '1200,630')):
+            m.poster(M, W, k, how, f'{R}/{k}.jpg'); check(told(f'{R}/{k}.jpg', 'stream=width,height', 'v:0') == size, ('the poster', k, told(f'{R}/{k}.jpg', 'stream=width,height', 'v:0')))
+    print(f'ok {F.n[0]} checks of the made-up film in {time.time() - t0:.0f} s'); return 0
+
+
+# ---------------------------------------------------------------- the tests, and the open model
+LONG = {'test_court_find.py': 0, 'test_local_reel.py': 1, 'test_look_reel.py': 2, 'test_film_clips.py': 3, 'test_ball_exact.py': 4}      # these start first
+LEFT_OUT = {('test_tallpan.py', 'EndToEnd'): 'it writes its clip with the video chip of a Mac, and waits until no other ffmpeg runs; tallpan_render.py is a tool, the job does not start it'}
+
+
+def tests(only=()):
+    """Every test file of this folder, each in its own process with one thread; the long test of the court in one process for each of its classes. Only LEFT_OUT stays away, and the log says so. -> the exit code"""
+    import glob, time; from concurrent.futures import ThreadPoolExecutor, as_completed
+    cores = int(os.environ.get('REHEARSE_CORES') or os.cpu_count() or 2); env = dict(os.environ, TEST_THREADS='1', TEST_CORES='2', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1')
+    names = sorted((os.path.relpath(f, HL) for f in glob.glob(f'{HL}/test_*.py') + glob.glob(f'{HERE}/test_*.py')), key=lambda n: (LONG.get(n, 9), n)); names = [n for n in names if n != 'test_budget.py' and (not only or n in only)]; jobs = []
+    for n in names:      # test_budget.py is no test: the others import it
+        away = {c: why for (f, c), why in LEFT_OUT.items() if f == n}
+        if n != 'test_court_find.py' and not away: jobs.append([n]); continue
+        cases = [c.name for c in ast.parse(open(f'{HL}/{n}').read()).body if isinstance(c, ast.ClassDef) and any(isinstance(b, ast.Attribute) and b.attr == 'TestCase' for b in c.bases)]
+        if set(away) - set(cases): print(f'FAIL {n} has no test {sorted(set(away) - set(cases))} any more: change LEFT_OUT'); return 1
+        for c, why in away.items(): print(f'left out: {n} {c}: {why}')
+        jobs += [[n, *(c for c in cases if c not in away)]] if away else [[n, c] for c in cases]
+    if not jobs: print('FAIL no test has this name'); return 1
+    def run(j):
+        t = time.time()
+        try: r = subprocess.run([sys.executable, *j], cwd=HL, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=3600); return j, r.returncode, r.stdout, time.time() - t
+        except subprocess.TimeoutExpired as e: return j, 'more than an hour', (e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else e.stdout or '', time.time() - t
+    bad = []
+    with ThreadPoolExecutor(cores) as P:
+        for f in as_completed([P.submit(run, j) for j in jobs]):
+            j, code, said, s = f.result(); rows = said.strip().splitlines(); print(f'{"ok  " if code == 0 else "FAIL"} {s:5.0f} s  {" ".join(j)}' + ('' if code == 0 else f'  (exit {code})'), flush=True)
+            if code != 0: bad.append(' '.join(j)); print('\n'.join('       | ' + r[:300] for r in rows[-25:]), flush=True)
+    print(f'FAIL {len(bad)} of {len(jobs)}: {", ".join(sorted(bad))}' if bad else f'ok {len(jobs)} runs of {len(names)} test files'); return 1 if bad else 0
+
+
+def model():
+    """The commands of the image that load the open model, with what the image sets before each: the last one has no net. -> the exit code"""
+    env, done = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ['PATH']), []      # "python" is this one
+    for name, a, k in job().who_image.did:
+        if name == 'env': env.update(a[0])
+        for c in a if name == 'run_commands' else ():
+            if 'from_pretrained' not in c: continue
+            r = subprocess.run(['bash', '-c', c], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); done.append(env.get('HF_HUB_OFFLINE') == '1')
+            if r.returncode: print(r.stdout[-1500:]); print('FAIL the model does not load ' + ('without' if done[-1] else 'from') + ' the net'); return 1
+    if done != [False, True]: print('FAIL the image does not load the model once from the net and once without it'); return 1
+    print('ok the model loads from the net, and then without the net'); return 0
+
+
+if __name__ == '__main__':
+    what = sys.argv[1:] or ['']
+    if what[0] == 'lists':
+        import shlex; (system, py), apt, pip = layers(); print(f'SYSTEM={shlex.quote(system)}\nPYTHON={shlex.quote(py)}\nAPT={shlex.quote(" ".join(apt))}'); [print(f'PIP{i}={shlex.quote(" ".join(more + names))}') for i, (names, more) in enumerate(pip)]; print(f'PIPS={len(pip)}'); sys.exit(0)
+    if what[0] == 'ffmpeg': sys.exit(check_ffmpeg())
+    if what[0] == 'film': sys.exit(film())
+    if what[0] == 'tests': sys.exit(tests(what[1:]))
+    if what[0] == 'model': sys.exit(model())
+    sys.exit(__doc__)
