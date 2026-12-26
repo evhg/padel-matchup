@@ -991,9 +991,9 @@ The clean test is a film, or a part of one, that nobody used while the method wa
 
 ```bash
 ~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 399 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 69 checks (standard library only: tests/point-finder.test.ts runs them in CI)
-python3 -I test_score_readers.py                        # ok 12 checks (the same)
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 400 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 88 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+python3 -I test_score_readers.py                        # ok 13 checks (the same)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
