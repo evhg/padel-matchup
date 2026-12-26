@@ -674,7 +674,7 @@ with tempfile.TemporaryDirectory() as td:
     import subprocess as _sp; open(f'{td}/cv2.py', 'w').write('n = 99\ndef setNumThreads(k):\n    global n; n = k\n'); open(f'{td}/onnxruntime.py', 'w').write('class SessionOptions: intra_op_num_threads = inter_op_num_threads = 0\nclass InferenceSession:\n    def __init__(self, path, sess_options=None, providers=None, **k): self.o, self.p = sess_options, providers\n')
     see = "import os, cv2, onnxruntime as o, concurrent.futures as cf; s = o.InferenceSession('m'); print(cv2.n, getattr(s.o, 'intra_op_num_threads', 0), s.p, cf.ThreadPoolExecutor(64)._max_workers, *[os.environ.get(k) for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'OPEN_JOBS')], flush=True)"
     body = [x for x in __import__('ast').parse(open(fastreel.__file__).read()).body if getattr(x, 'name', None) == 'few_threads']; src = open(fastreel.__file__).read().split('\n')[body[0].lineno - 1:body[0].end_lineno]
-    prog = 'import os, sys, subprocess\n' + '\n'.join(src) + f"\nfew_threads(4, {fastreel.HL!r}); few_threads(9, {fastreel.HL!r})\n{see}\nsubprocess.run([sys.executable, '-c', {see!r}])\n"
+    prog = f'import os, sys, subprocess\nTHREADS = {fastreel.THREADS!r}\n' + '\n'.join(src) + f"\nfew_threads(4, {fastreel.HL!r}); few_threads(9, {fastreel.HL!r})\n{see}\nsubprocess.run([sys.executable, '-c', {see!r}])\n"
     env_ = {k: v for k, v in os.environ.items() if not k.endswith('_NUM_THREADS') and k not in ('REEL_THREADS', 'REEL_BIN', 'OPEN_JOBS')}; run_ = lambda **e: _sp.run([sys.executable, '-c', prog], capture_output=True, text=True, env=dict(env_, PYTHONPATH=td, **e))
     if sys.version_info >= (3, 10):
         r_ = run_(); ok(r_.stdout.split('\n')[:2] == ["0 4 ['CPUExecutionProvider'] 64 4 4 4", "0 4 ['CPUExecutionProvider'] 4 4 4 4"], f"the step itself and a program that it starts: OpenCV, a model, a pool (not Modal's own), OpenMP: {r_.stdout} {r_.stderr[-900:]}")
@@ -1163,3 +1163,26 @@ ok(set(re.findall(r"add_python='([\d.]+)'", _src)) == {'3.12'} and all('==' in p
 _apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
 
 print(f'ok {checks} checks', file=_out)
+def _people(threads, many=None):
+    """The step "players" up to the detectors, with stand-ins: the thread numbers that each of the detectors gets."""
+    got = []
+    class Popen:
+        def __init__(self, cmd, env=None, **k): got.append(env); open(cmd[-1], 'w').close()
+        def wait(self): return 0
+    def f(M, W, said):
+        for n in range(8): open(f'{M}/kf/{n:06d}.jpg', 'w').close()
+        _J({}, f'{M}/who.json'); fastreel.home = lambda W: dict({k: str(threads) for k in fastreel.THREADS} if threads else {}, HL_HOME='/work'); fastreel.subprocess = types.SimpleNamespace(Popen=Popen, DEVNULL=-3); fastreel.few_threads = lambda n: None; fastreel.players(W, {}, ''); return said
+    keep = os.environ.pop('PEOPLE_PROCS', None)
+    if many: os.environ['PEOPLE_PROCS'] = str(many)
+    try: said = look_job(f)
+    finally:
+        os.environ.pop('PEOPLE_PROCS', None)
+        if keep: os.environ['PEOPLE_PROCS'] = keep
+    return got, said
+
+
+_g, _s = _people(16); ok(len(_g) == 4 and all(e[k] == '4' for e in _g for k in fastreel.THREADS) and sum(int(e['OMP_NUM_THREADS']) for e in _g) == 16, f'four detectors beside each other have the 16 cores of the step together, not 16 each: {_g}')
+ok([c[2]['OMP_NUM_THREADS'] for c in _s if c[0] in ('cands.py', 'feat.py')] == ['16', '16'], f'a program that runs alone keeps them all: {_s}')
+ok({e['OMP_NUM_THREADS'] for e in _people(5, 2)[0]} == {'2'} and {e['OMP_NUM_THREADS'] for e in _people(2, 4)[0]} == {'1'} and _people(None)[0] == [{'HL_HOME': '/work'}] * 4, 'another number of detectors, fewer cores than detectors, and no number at all')
+
+

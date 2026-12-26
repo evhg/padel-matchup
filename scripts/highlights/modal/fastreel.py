@@ -164,17 +164,26 @@ def sh(cmd, env=None, check=True):
 
 
 def few_threads(n, hl='/root/hl'):
-    """The first line of each step: OpenCV, onnxruntime, torch, OpenMP and OpenBLAS take `n` threads, the cores that the step asks for (`cpu`), and not all processors of
-    the host. Modal bills what is used above what is asked. The way is the one of the Mac (local_site/sitecustomize.py): the environment, which `home` and each program
+THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
+
+
+    """The first line of each step: onnxruntime, torch, OpenMP and OpenBLAS take `n` threads, the cores that the step asks for (`cpu`), and not all processors of
+    the host. OpenCV takes one, as on the Mac: its own threads would come on top of the others, and a step already works on more pictures at once. Modal bills what is used above what is asked. The way is the one of the Mac (local_site/sitecustomize.py): the environment, which `home` and each program
     get from here, and the same file for this process. local_reel.py has set REEL_THREADS for each step already: then nothing happens. ffmpeg keeps its own number."""
     f = f'{hl}/local_site/sitecustomize.py'
     if os.environ.get('REEL_THREADS') or not os.path.exists(f): return
-    os.environ.update({k: str(n) for k in ('REEL_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')}, OPEN_JOBS=str(min(6, n)),
+    os.environ.update({k: str(n) for k in ('REEL_THREADS', *THREADS)}, OPEN_JOBS=str(min(6, n)),
                       PYTHONPATH=os.pathsep.join(x for x in (os.path.dirname(f), os.environ.get('PYTHONPATH')) if x))
     import importlib.util; spec = importlib.util.spec_from_file_location('reel_threads', f); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 
 def home(W):
+def beside(env, many):
+    """The environment of one of `many` programs that run at the same time: OpenMP, OpenBLAS and the others share the threads of the step. onnxruntime and torch do so already,
+    by REEL_THREADS and PEOPLE_PROCS (sitecustomize.py). Without a number in `env` (nobody set few_threads) nothing changes. Pure."""
+    return dict(env, **{k: str(max(1, int(env[k]) // max(1, many))) for k in THREADS if str(env.get(k, '')).isdigit()})
+
+
     """HL_HOME for the engine scripts: models/ and fonts/ from the store's assets, match/ and film.json in this job's work folder. The threads come from `few_threads`."""
     os.makedirs('/work', exist_ok=True); os.makedirs(f'{W}/match', exist_ok=True)
     links = [('models', f'{ASSETS}/models'), ('fonts', f'{ASSETS}/fonts'), ('match', f'{W}/match')]
@@ -626,12 +635,12 @@ def players(W, req, answer):
     few_threads(16)
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
-        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
+        # the detector uses 4 threads (det.py): four of them on four quarters of the frames, and all of them together the cores of the step; then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
         a = time.time(); many = max(1, int(os.environ.get('PEOPLE_PROCS') or 4)); frames = sorted(x for x in os.listdir(f'{M}/kf') if x.endswith('.jpg')); procs = []
         for q in range(many):
             d = f'/tmp/kf{q}'; os.makedirs(d, exist_ok=True)
             for x in frames[q::many]: os.symlink(f'{M}/kf/{x}', f'{d}/{x}') if not os.path.exists(f'{d}/{x}') else None
-            procs.append(subprocess.Popen(['python', '-u', f'{H}/run_det.py', d, f'/tmp/dets{q}.jsonl'], env=env, stdout=subprocess.DEVNULL, stderr=open(f'/tmp/det{q}.log', 'w')))
+            procs.append(subprocess.Popen(['python', '-u', f'{H}/run_det.py', d, f'/tmp/dets{q}.jsonl'], env=beside(env, many), stdout=subprocess.DEVNULL, stderr=open(f'/tmp/det{q}.log', 'w')))
         for q, pr in enumerate(procs):
             if pr.wait() != 0: raise RuntimeError('run_det.py failed: ' + open(f'/tmp/det{q}.log').read()[-800:])
         rows = [l for q in range(many) for l in open(f'/tmp/dets{q}.jsonl') if l.strip()]

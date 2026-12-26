@@ -593,10 +593,14 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | `man/woman model`, `beat of the music`, `colours`, `announcer`, `public version` | fewer names, plain cuts, the house tone, no voice, no `share.mp4` | no |
 
 `"strict": true` in the start request (off when it is not there) stops the job at the first step with a "yes", and the error names the step and the reason. A refusal counts too: a film that the exact
-court refuses has another reel. On this computer a whole step that breaks still ends the run, with or without the switch. A card because a name is not sure is no way out: that is the rule of the names. `match/ways-out.json` keeps the list of the steps that a second run skips.
+court refuses has another reel. A new player is a normal case in the app, so a name that is not sure is in the list and stops nothing; a run that compares two reels sets `"need_names": true` as well.
+On this computer a whole step that breaks still ends the run, with or without the switch. `match/ways-out.json` keeps the list of the steps that a second run skips. A program of the engine says its way out with
+`ways_out.say(step, used, why)`: one line in its log, which the job collects. The checks of the finished reel, the score, what is left out of a text and the hits before the title have their own places in `reel.json`. When the
+app does not take the address of the reel, the last line of the log says `THE APP DOES NOT KNOW THIS REEL`.
 
-**Threads and downloads on Modal** (26 December 2026). Each step of the job begins with `few_threads(<its cores>)`: OpenCV, onnxruntime, torch, OpenMP and OpenBLAS then take that many threads, through
-`local_site/sitecustomize.py`, the file that does it here. ffmpeg keeps its own number. A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
+**Threads and downloads on Modal** (26 December 2026). Each step of the job begins with `few_threads(<its cores>)`: onnxruntime, torch, OpenMP and OpenBLAS then take that many threads, through
+`local_site/sitecustomize.py`, the file that does it here. OpenCV takes one, as here: a step already works on more pictures at once, and its threads would come on top. The four people detectors share the
+threads of their step (`beside`). ffmpeg keeps its own number. A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
 is offline (`HF_HUB_OFFLINE`) from its download line on.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
