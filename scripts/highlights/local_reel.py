@@ -686,7 +686,7 @@ def hook(run, m, ahead):
     def part(job):
         W, seg, tall, _ = job; out = seg[:-5] + '.mp4'; clip = clip_of('render_part', job); got = ahead.part(job); ahead.drawn[clip] = bool(got)
         if got and os.path.exists(follow_of(got[0])): clone(follow_of(got[0]), follow_of(out))
-        if got: clone(got[0], out); r = [os.path.basename(out), got[1][1]]; R.remember('render_part', [list(job)], clip, seen(seg), r, corner_of(m, seg)); return r
+        if got: clone(got[0], out); r = [os.path.basename(out), *got[1][1:]]; R.remember('render_part', [list(job)], clip, seen(seg), r, corner_of(m, seg)); return r
         return R.step('render_part', [list(job)], clip, keep=(seen(seg), [out], corner_of(m, seg)))
     own('render_part', part)
     def hits(W):      # kept while the rallies and the tracks are the same; an opening with the players that is new has no "shots" in its list yet
@@ -841,9 +841,11 @@ def main(argv):
     if not code: run.end()
     mine = [x for x in lines_of(run.times) if x.get('run') == run.id and 'step' in x]; total = time.time() - a
     wait_s = sum(x.get('lock_wait_s') or 0 for x in mine)
-    note(run.times, {'run': run.id, 'ended': now(time.time()), 'seconds': round(total, 1), 'lock_wait_s': round(wait_s, 1), 'most_cores': run.budget.most, 'most_gb': round(run.budget.most_gb, 1), 'ok': code == 0, 'drawn_ahead': drawn})
+    fell = [] if code else res.get('fallbacks') or []
+    note(run.times, {'run': run.id, 'ended': now(time.time()), 'seconds': round(total, 1), 'lock_wait_s': round(wait_s, 1), 'most_cores': run.budget.most, 'most_gb': round(run.budget.most_gb, 1), 'ok': code == 0, 'drawn_ahead': drawn, 'fallbacks': fell})
     print('\n' + table(mine)); print(f'\n{"the reel: " + root + "/reel" if not code else "no reel"}. {total / 60:.1f} minutes, {wait_s / 60:.1f} of them a step waited for the lock of the film. '
           f'{sum(drawn.values())} parts drawn ahead, {sum(not v for v in drawn.values())} after the plan.', flush=True)
+    if not code: print(m.ways_out_text(fell), flush=True)      # the last lines, as in the log of the job
     return code
 
 

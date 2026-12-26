@@ -565,6 +565,20 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 `"read_serves": true` in the start request calls it. Without that no key is needed in a run, nothing is paid, and a clip opens where the plan says, on both machines. The answers of an earlier paid run
 (`match/serves-cache.json`) are not used either. A deploy still wants the secrets `roteo-secret` and `anthropic-secret` to exist, because the function that holds them is part of the app.
 
+**Ways out** (26 December 2026). When a step fails, the job often goes on with something poorer, here and on Modal. The reel then comes, and it is another reel. Each way out that was taken is in
+`"fallbacks"` in `reel.json` and in the answer of the job (`result.json` here): `{"step", "used", "why"}`. The last lines of the log print the same list, or `ways out: none`.
+
+| Step | When it fails, the job uses | `"strict": true` stops the job |
+| --- | --- | --- |
+| `court` | a court found in the pictures, or the court of the place | yes |
+| `point finder` (`"plan": "points"`) | the rallies by the sound alone | yes, before a clip is cut |
+| `portraits` | the portraits of the clips, without the search in the film | yes |
+| `opening` | the card, the card without names, no opening, or no hits before the title | yes |
+| `man/woman model`, `beat of the music`, `colours`, `announcer`, `public version` | fewer names, plain cuts, the house tone, no voice, no `share.mp4` | no |
+
+`"strict": true` in the start request (off when it is not there) stops the job at the first step with a "yes", and the error names the step and the reason. A refusal counts too: a film that the exact
+court refuses has another reel. On this computer a whole step that breaks still ends the run, with or without the switch. A card because a name is not sure is no way out: that is the rule of the names. `match/ways-out.json` keeps the list of the steps that a second run skips.
+
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls
 to other machines). Each step is a process of its own.
 

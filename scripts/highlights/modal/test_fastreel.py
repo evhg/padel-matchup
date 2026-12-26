@@ -579,6 +579,17 @@ for why, rep_, found_ in (('no_exact_court', {'status': 'not_sure'}, FOUND), ('n
     f = film_run({'plan': 'points'}, rep_, found_, before={'plan-points.json': {'c0': {}}})
     ok(f['sound'] == 1 and f['cut'] == [[10, 20]] and f['clips'] is None and f['used'] == {'asked': 'points', 'used': 'longest', 'why': why} and f['out']['points_why'] == why, f'the sound plan takes over and the result says why: {why}: {f}')
     ok(f['cancel'] == (1 if isinstance(found_, Exception) else 0), f'a finder that gave no answer is stopped: {f}')
+# "strict": the job stops there, before a clip is cut, and names the step that failed; the page gets the last 240 letters of the error
+def stops(run):
+    try: run()
+    except RuntimeError as e: return str(e)
+    return ''
+
+
+for step_, why, rep_, found_ in (('court', 'line_doubt', {'status': 'not_sure', 'exact': {'status': 'failed', 'why': ['line_doubt']}}, FOUND), ('court', 'failed: TimeoutError: late', TimeoutError('late'), FOUND), ('court', 'no_frames: odd', {'status': 'not_sure', 'reason': 'no_frames', 'detail': 'odd'}, FOUND),
+                                 ('point finder', 'strange_film: odd', EXACT_REP, dict(FOUND, strange_film='odd', reel=[])), ('point finder', 'no_sure_rally', EXACT_REP, dict(FOUND, reel=[])), ('point finder', 'failed: RuntimeError: broke', EXACT_REP, RuntimeError('broke' * 100))):
+    said = stops(lambda: film_run({'plan': 'points', 'strict': True}, rep_, found_)); ok(said.startswith(f'strict: the step "{step_}" failed: {why}') and len(said) <= 240 and said.endswith(')'), f'strict: {len(said)} {said!r}')
+ok(film_run({'plan': 'points', 'strict': True}, EXACT_REP, FOUND)['cut'] == [[98, 118], [298, 323]] and all(film_run({'plan': 'points', 'strict': x}, TimeoutError('late'), FOUND)['sound'] == 1 for x in ('true', 1, False)), 'strict changes nothing when all went well, and a word is not true')
 f = film_run({'plan': 'points'}, EXACT_REP, dict(FOUND, reel=FOUND['reel'] + [rally(200, 215, 0.9, b=nan)]))
 ok(f['used']['used'] == 'points' and f['cut'] == [[98, 118], [298, 323]] and len(f['out']['bad_clips']) == 1, f'one broken clip: the others stay, and the result names it: {f}')
 _plan = fastreel.stretches_of_points; fastreel.stretches_of_points = lambda found: dict(_plan(found), stretches=[[5, 9], [8, 12]])
@@ -669,9 +680,9 @@ COMMITS = []      # of the last runs: (the steps so far, the files of the match)
 
 
 # The whole job from the start to reel.json, with every step and every command written down instead of run.
-def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
+def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), over=None, **req):
     """-> (every step, command and post in its order, the answer, reel.json, the files that later steps read). The folder of the run reads as <T>."""
-    seen, back, near = [], {}, 1
+    seen, back, near = [], {}, 1      # over: {the name of a step: what it answers here}
     with tempfile.TemporaryDirectory() as td:
         W = os.path.join(td, 'work'); M = os.path.join(W, 'match'); os.makedirs(os.path.join(M, 'names')); film = os.path.join(td, 'film.mov'); open(film, 'w').close(); J = lambda doc, name: json.dump(doc, open(os.path.join(M, name), 'w'))
         say = lambda *x: seen.append(json.loads(json.dumps(x, default=str).replace(td, '<T>')))
@@ -694,6 +705,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), **req):
                'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
                'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
                'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
+        new.update({k: step(k, v) if k not in ('court_of', 'whole_film', 'look_track', 'openings_to_make') else v for k, v in (over or {}).items()})
         os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(job, k) for k in new}; post = job.Report.post; job.Report.post = lambda self, body, **k: say('post', {k: v if k != 'progress' else v['step'] for k, v in body.items()})
         was = sys.modules.get('film_clips'); sys.modules['film_clips'] = clipmod
         for k, v in new.items(): setattr(job, k, v)
@@ -751,6 +763,34 @@ for reel_ in ({}, {'reel': 'fast'}):
     k = [x[1] for x in asked]; ok(len(asked) == 3 and [p['id'] for p in asked[0][0]['points']] == ['c0', 'c1'] and got_['points.json']['points'][0].get('title') == 'by the rules', f'the rules run once in a run, and points.json keeps what they say: {asked}')
     ok(all(x['stretches'] == x['film'] == [[0, 5], [5, 9]] and x['req']['matches'][0]['code'] == 'M1' for x in k), f'the rules get the clips and the request: {k}')
     ok([(x['engine'], x['score_doc'], x['option2c_doc']) for x in k] == ([(None, None, None)] * 3 if reel_ else [({'e': 1}, {'s': 1}, {'o': 1}), ({'e': 1}, {'s': 1}, {'o': 2}), (None, None, None)]), f'and the files of the score, the final one before the plan; a fast reel has none: {k}')
+
+# the ways out: reel.json and the answer have the same list, always; "strict" stops at the steps of STRICT_STEPS
+ok(reel['fallbacks'] == answer['fallbacks'] == [{'step': 'beat of the music', 'used': 'plain cuts and the older sound', 'why': reel['fallbacks'][0]['why']}], f'the track is not there in this test, and the list says so: {reel}')
+BEAT_ = {'look_track': lambda *a: None}; W_O = fastreel.way_out; BAD_ = {'source': 'found', 'accuracy': 'coarse', 'exact': {'status': 'failed', 'why': ['line_doubt', 'few']}}; OPEN_ = lambda **went: lambda *a: {'portraits': 1, 'log': [], 'openings': [], 'went': went}
+def ways(over=None, files=None, **req): r = full_run(over={**BEAT_, **(over or {})}, files=files, **req); assert r[2]['fallbacks'] == r[1]['fallbacks']; return [(x['step'], x['why']) for x in r[2]['fallbacks']]
+
+
+ok(ways() == [] and full_run(over=BEAT_)[2]['fallbacks'] == [], 'nothing failed: the list is there, and empty')
+ROWS_ = (('court', {'court_of': lambda *a: BAD_}, 'line_doubt; few'), ('court', {'court_of': lambda *a: {'source': 'place', 'accuracy': 'coarse', 'reason': 'dark', 'detail': 'night', 'exact': {'status': 'not_run', 'why': ['x']}}}, 'dark: night'),
+         ('portraits', {'openings': OPEN_(portraits=[W_O('portraits', 'x', 'no memory')])}, 'no memory'), ('opening', {'openings': OPEN_(**{'1': [W_O('opening', 'card', 'no font')] * 2})}, 'no font'), ('opening', {'opening_hits': lambda *a: 'no shots: RuntimeError: no picture'}, 'RuntimeError: no picture'))
+for step_, over_, why in ROWS_:
+    ok(ways(over_) == [(step_, why)], f'the list has it: {step_} {ways(over_)}'); said = stops(lambda: ways(over_, strict=True)); ok(said.startswith(f'strict: the step "{step_}" failed: {why}'), f'strict stops: {step_} {said!r}')
+for step_, over_, why in (('beat of the music', {'look_track': lambda *a: 'no track'}, 'no track'), ('public version', {'finish_layout': lambda j: (j[1], {'share': 'failed: no room'} if j[1] else {}, 9.0)}, 'failed: no room'),
+                          ('colours', {'render_part': lambda j: (os.path.basename(j[1]), 1.0, *(['colours: the house tone for 1.00-2.00: odd'] if j[2] and 'point0' in j[1] else []))}, 'reel-tall/01-point0.json: colours: the house tone for 1.00-2.00: odd')):
+    ok(ways(over_) == ways(over_, strict=True) == [(step_, why)], f'in the list, and no stop with strict: {step_} {ways(over_)}')
+ok(ways({'court_of': lambda *a: {'source': 'found', 'accuracy': 'coarse', 'exact': {'status': 'not_run', 'why': ["a phone's cut"]}}}, strict=True) == ways({'court_of': lambda *a: {'source': 'request'}}, strict=True) == [], "a phone's cut has no exact court, and a drawn court was asked for: no way out")
+ok(ways(files={'film-plan.json': {'plan': 'longest', 'stretches': []}}, plan='points') == [('point finder', 'clips_kept: this work folder has its clips from an earlier run with the plan "longest"')] and 'point finder' in stops(lambda: ways(files={'film-plan.json': {'plan': 'longest'}}, plan='points', strict=True)), 'the clips of an earlier run by the sound: also a way out')
+ok(fastreel.plan_ways_out({'asked': 'points', 'used': 'request', 'why': 'x'}) == fastreel.plan_ways_out(None) == [], 'rallies that the request names are what was asked for')
+r_ = full_run(over={**BEAT_, 'openings': OPEN_(**{'1': [W_O('opening', 'card', 'no font')]})}); ok(r_[3]['ways-out.json'] == {'clips': [], 'portraits': [], '1': [W_O('opening', 'card', 'no font')], 'parts': {}} and names_of(r_[0]) == names_of(N_), f"the next run on this folder reads how the opening went, and no step changed: {r_[3]['ways-out.json']}")
+KEPT_ = {'openings_to_make': lambda *a: []}; OLD_ = {'ways-out.json': {'1': [W_O('opening', 'card', 'no font')], 'parts': {'reel/01-point0.json': ['colours: the house tone: odd']}}, 'versus-m1-wide.mp4': {}}
+ok(ways(KEPT_, OLD_) == [('opening', 'no font')] and ways(KEPT_) == [('opening of an earlier run', 'that run did not write how it was drawn')] == ways(KEPT_, strict=True), f'a second run that skips the openings still says how they went: {ways(KEPT_, OLD_)}')
+gone_ = []; real = fastreel.stop_if_strict; fastreel.stop_if_strict = lambda req, rows: (gone_.append(sorted(x for x in os.listdir(os.path.dirname(HERE_[0])) if x.startswith('versus'))) if rows else None, real(req, rows))[1]; HERE_ = ['']
+try: stops(lambda: ways({**KEPT_, 'court_of': lambda r, M, *a: (HERE_.__setitem__(0, f'{M}/x'), {'source': 'request'})[1]}, OLD_, strict=True))
+finally: fastreel.stop_if_strict = real
+ok(gone_ == [[]], f'strict: the poorer opening of an earlier run goes away before the job stops, so the next run draws it again: {gone_}')
+with tempfile.TemporaryDirectory() as td:
+    ok([x['step'] for x in fastreel.colour_ways_out(td, 'arib-std-b67')] == ['colours'] and fastreel.colour_ways_out(td, 'bt709') == [], 'an HDR film without its colours'); open(f'{td}/look.json', 'w').close(); ok(fastreel.colour_ways_out(td, 'arib-std-b67') == [], 'and with them')
+ok(fastreel.ways_out_text([]).startswith('ways out: none') and fastreel.ways_out_text([W_O('court', 'x', 'a\nb')]).splitlines() == ['ways out: 1', '- court: x. Why: a b'], 'the last lines of the log')
 
 # "reel": "fast"
 COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
@@ -958,6 +998,7 @@ def _words():
     rows = [q for q in ast.parse(open(f).read()).body if getattr(q, 'name', None) in want or isinstance(q, ast.Assign) and getattr(q.targets[0], 'id', None) in want]; assert len(rows) == 4; exec(compile(ast.Module(rows, []), f, 'exec'), m.__dict__); m.can_draw = lambda s: ''.join(c for c in s if ord(c) < 0x2000).strip(); return m
 
 
+WENT = []      # the ways out of the last `_open`
 _REAL, _STAND = ('Nora', 'Emil', 'Tom', 'Ada'), ('Player 1', 'Player 2', 'Player 3', 'Player 4')
 def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, title=None, words=None, cut=4):
     def sh(cmd, env, T):
@@ -974,7 +1015,7 @@ def _open(broken=(), full=False, tall=False, on=True, grid=True, names=_REAL, ti
                 if cmd[0] == 'cp': open(cmd[2], 'w').write('half'); raise RuntimeError('no space left')
                 return was(cmd, **k)
             fastreel.sh = half
-        r = fastreel.opening((W, 1, tall, 1.5, 'glass')); return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
+        r = fastreel.opening((W, 1, tall, 1.5, 'glass')); WENT[:] = r[-2]; return r[-1], open(v + '.mp4').read() if os.path.exists(v + '.mp4') else None, _R(v + '.json') if os.path.exists(v + '.json') else None, [c for c in said if c[0].endswith('.py')]
     return look_job(f, sh, fight_open=words or _words())
 
 
@@ -982,6 +1023,10 @@ for _full, _first in ((False, 'card'), (True, 'players')):
     ok(_open(full=_full)[:3] == (_first, _first, {'track_beat': 0.5}), f'the opening of a match with names and faces: {_full}'); ok(_open(('players', 'card'), _full)[:3] == ('card without names', 'card without names', {'track_beat': 0.5}), 'it fails: the card without names')
     r = _open((_first, 'card', 'card without names'), _full); ok(r[:3] == ('none', None, None) and len(r[3]) == 2 + _full, f'that fails too: no opening, no old file in its place, and no error: {r}')
 r = _open(('players',), True); ok(r[:3] == ('card', 'card', {'track_beat': 0.5}) and [c[0] for c in r[3]] == ['fight_card.py', 'fight_open.py'] and r[3][1][2].get('NAMES') != '0', f'the portraits fail: the card with the names, and the result says so: {r}')
+ok([(x['step'], x['used']) for x in WENT] == [('opening', 'card')] and WENT[0]['why'] == 'match 1, wide, players: RuntimeError: players: no font here can draw it', f'and it is a way out, with its reason: {WENT}')
+_open(('players', 'card', 'card without names'), True, tall=True); ok([x['used'] for x in WENT] == ['card', 'card without names', 'no opening, in both layouts'] and all('match 1, tall' in x['why'] for x in WENT), f'each one that fails is there: {WENT}')
+_open(full=True); a_ = list(WENT); _open(full=False); ok(a_ == WENT == [], 'nothing failed, or the names are not sure: no way out')
+_open(full=True, cut=0); ok([(x['step'], x['used']) for x in WENT] == [('opening', 'the card with the names')], f'four names and no portrait at all: a way out: {WENT}'); _open(full=True, words=types.ModuleType('fight_open')); ok('cannot be judged' in WENT[0]['why'], f'{WENT}')
 # four portraits, and no real name for each player: the card, which has the words for that
 for _names, _title in ((_STAND, None), (_STAND, 'The girls'), (('Nora', 'Emil', 'Tom', 'Player'), None), (('Nora', 'Emil', 'Tom', 'Player'), 'The girls'), (('Nora', '?', 'Tom', 'Ada'), None), (('Nora', '', 'Tom', 'Ada'), None)):
     r = _open(full=True, names=_names, title=_title); ok(r[0] == 'card' and [c[0] for c in r[3]] == ['fight_open.py'], f'a word in the place of a name: no portraits: {_names} {_title} {r}')
@@ -1046,7 +1091,7 @@ r, _c = _film(); ok([c[0] for c in _c] == ['portrait.py', 'portrait_search.py'] 
 ok(r['portraits'] == 4.0 and r['log'][1:] == ['portrait 0: the clips', 'whole film: 9 pictures'], f'and its lines are in the result: {r}')
 ok([len(_film(*a)[1][1][1]) for a in ((False, True), (True, False))] == [6, 6], 'a film that is not whole, or is not there: the portraits of the clips are cut out, and nothing is searched')
 for _names in (('Nora', '', '', ''), ('Nora', 'Emil', 'Tom', ''), ('', '', '', ''), _STAND, ('Nora', 'Emil', 'Tom', '\U0001F3BE')): r, _c = _film(names=_names); ok([c[0] for c in _c] == ['portrait.py'] and 'not needed' in r['log'][-1], f'without four sure names no opening can show a face: nothing is searched: {_names} {r["log"]}')
-r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
+r, _c = _film(broken=True); ok(r['log'][-1] == 'portrait search: stopped' and r['portraits'] == 2.0, f'the search stops: the job goes on: {r}'); ok([(x['step'], x['why']) for x in r['went']['portraits']] == [('portraits', 'the search stopped: RuntimeError: no memory')] and r['went']['1'] == [] and _film()[0]['went'] == {'portraits': [], '1': []}, f"and says it: {r['went']}"); ok([c[0] for c in _film(on=False)[1]] == ['portrait.py'], 'the look is off: no search')
 
 
 def _shots(files, broken=False, kind='players'):

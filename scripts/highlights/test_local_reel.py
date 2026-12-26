@@ -50,7 +50,7 @@ STUBS = {
               '    w({"names": {"0": "", "1": "", "2": "", "3": ""}, "team": {"0": 0, "1": 0, "2": 1, "3": 1}}, "match-1.json")\n',
     'portrait.py': HEAD + 'assert os.path.exists(A[0] + "/ident-m1.json") and os.path.getsize(A[1]) > 0; open(A[2], "w").write("{}")\n',
     'opening_shots.py': HEAD + 'assert os.path.exists(A[0] + "/match/tracks/c0.json") and os.path.exists(A[0] + "/match/points.json") and len(A) == 3\nfor f in A[1:]:\n    j = f[:-4] + ".json"; D = json.load(open(j)); D["shots"] = []; json.dump(D, open(j, "w")); print("SHOTS", os.path.basename(f), "none")\n',
-    'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
+    'fight_open.py': HEAD + FF + 'pairs_of = lambda m: None\nstand_in = lambda s: False\nif __name__ == "__main__":\n    if os.environ.get("BREAK") == "draw": sys.exit("broken on purpose")\n    m = json.load(open(A[0])); assert float(os.environ["BEAT"]) > 0 and os.path.getsize(os.environ["PICTURE"]) > 0\n'
                      '    video(A[1], 6.5); json.dump({"track_beat": float(os.environ["BEAT"]), "poster": 1.0, "kind": "players"}, open(A[1][:-4] + ".json", "w"))\n',
     'look_mix.py': HEAD + 'import shutil; assert os.path.exists(A[2]) and float(os.environ["BPM"]) > 0; shutil.copy(A[0], A[3])\n',
     'look_checks.py': 'check = lambda out, work, mix, match: {"checks": {"broken": "pass"}, "failed": [], "broken": False}\nhouse = lambda W, k, more=None: {}\nfailed = not_judged = lambda c: []\n',
@@ -106,6 +106,7 @@ def test_whole_run():
     J = json.load(open(root + '/reel/reel.json')); M = f'{root}/vol/job/work/match'
     ok(J['names'] == {'shown': False, 'why': 'fast_reel'} and J['plan'] == {'asked': 'points', 'used': 'points'} and J['score']['shown'] is False, f'reel.json says what is not in the reel: {J}')
     ok(json.load(open(root + '/result.json'))['names'] == J['names'] and json.load(open(root + '/result.json'))['clock']['names_left_out'] == 'fast_reel', 'the answer of the job says it too')
+    ok(J['fallbacks'] == json.load(open(root + '/result.json'))['fallbacks'] == [] and said.rstrip().splitlines()[-1].startswith('ways out: none'), f"every step did its own work, and the last line says it: {J['fallbacks']} {said[-300:]}")
     ok(steps(T, 'players') == [] and not os.path.exists(M + '/dets.jsonl'), 'the step "people and names" does not run')
     P = json.load(open(M + '/points.json'))['points']; ok([p['serve_t'] for p in P] == [1.0, 5.5, 10.0], f'the three rallies: {P}')
     long = lambda f: float(subprocess.run([f'{L.find_ffmpeg()}/ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout)
@@ -165,6 +166,16 @@ def test_with_the_look():
     ok(len(steps(T, 'opening_hits')) == 1 and one(T, 'opening_hits')['start'] >= max(x['end'] for x in steps(T, 'follow')) and J['opening_hits'] == ['versus-m1-wide.mp4 none', 'versus-m1-tall.mp4 none'], f"the shots of the opening come after the tracks: {J['opening_hits']}")
     f = f'{M}/versus-m1-tall.json'; D = json.load(open(f)); D.pop('shots'); json.dump(D, open(f, 'w')); code, said, T3, _ = go('look', look=True); new = [x['id'] for x in steps(T3[len(T2):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' in new and 'shots' in json.load(open(f)), f'an opening that is new gets its shots: {new}')
     D = json.load(open(f)); D.pop('shots'); D['kind'] = 'card'; json.dump(D, open(f, 'w')); code, said, T4, _ = go('look', look=True); new = [x['id'] for x in steps(T4[len(T3):]) if x['step'] != 'job']; ok(code == 0 and 'opening_hits' not in new and 'shots' not in json.load(open(f)), f'the card with the names has no shots, and does not ask for them again: {new}')
+
+
+def test_ways_out():
+    """The program that draws the opening is broken. It runs in a process of its own, so here too the job goes on without an opening: the list and the last lines say it, and "strict" stops the run."""
+    code, said, T, root = go('ways', brk='draw', look=True); ok(code == 0, f'a run: {said[-3000:]}'); J = json.load(open(root + '/reel/reel.json'))['fallbacks']
+    ok({x['step'] for x in J} == {'opening'} and [x['used'] for x in J] == ['card without names', 'no opening, in both layouts'] * 2 and 'broken on purpose' in J[0]['why'], f'the list: {J}')
+    end = said.rstrip().splitlines()[-1 - len(J):]; ok(end[0] == f'ways out: {len(J)}' and all(l.startswith('- opening: ') for l in end[1:]), f'the last lines of the run: {end}')
+    json.dump({'strict': True, 'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B', 'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}, open(f'{root}/strict.json', 'w'))
+    code, said, _, _ = go('ways', '--request', f'{root}/strict.json', brk='draw', look=True); ok(code != 0 and 'strict: the step "opening" failed: match 1' in said and 'no reel' in said, f'strict: {said[-1500:]}')
+    code, said, _, _ = go('ways', '--request', f'{root}/strict.json', look=True); ok(code == 0 and json.load(open(root + '/result.json'))['fallbacks'] == [], f'the program works again: the opening is drawn, and nothing stops: {said[-1500:]}')
 
 
 def test_normal_mode():

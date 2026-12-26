@@ -314,6 +314,7 @@ def main():
     who = {'tracks': [{'track': k, 'player': players[best[k]]['id'], 'name': players[best[k]]['name'], 'confidence': round(conf[k], 3), 'sightings': int((ident == k).sum()),
                        'faces': len(FT.get(str(k), [])), 'likeness': {players[j]['id']: v for (kk, j), v in like.items() if kk == k}, 'woman': round(sexp[k], 2) if k in sexp else None} for k in range(K)],
            'far_named': bool(far_named), 'state': 'names' if ask else 'sure', 'ask': ask, 'near_pairs': [sorted(near_of[s]) for s in range(len(STR))]}
+    if Woman.why: who['no_model'] = Woman.why      # the job says it in "fallbacks"
     teams = team_shares(w, [p for _, p in ways], best, team_of)
     if ask and not REQ.get('ask_names'):       # the job goes on without the names that are not sure
         who['goes_on'] = True
@@ -596,6 +597,7 @@ def far_crops(idx, h):
 
 class Woman:
     """The man/woman split: an open image-text model (CLIP, MIT licence), loaded once. Optional: without it, ok is False."""
+    why = None      # why the last one did not load
 
     def __init__(self):
         self.ok = False
@@ -606,7 +608,7 @@ class Woman:
             self.torch, self.model, self.proc = torch, CLIPModel.from_pretrained(name).eval(), CLIPProcessor.from_pretrained(name)
             self.ok = True
         except Exception as e:
-            print('no man/woman model:', str(e)[:200])
+            Woman.why = f'{type(e).__name__}: {str(e)[:200]}'; print('no man/woman model:', Woman.why)
 
     def share(self, frames, names, fr, box, idx):
         """The median probability of "a woman" over the crops of the sightings idx, or None."""
