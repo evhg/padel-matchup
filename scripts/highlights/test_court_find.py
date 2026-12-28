@@ -1295,6 +1295,14 @@ class HiddenFarLine(unittest.TestCase):
         self.assertLess(floor_error(self.cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 1.0); self.assertTrue(any('second look' in m for m in self.said), self.said)
         self.assertNotIn('far_service', r['uncertainty']['lines_px']['lines']); self.assertIn('near_service', r['uncertainty']['lines_px']['lines'])     # no promise for a line that nobody sees
 
+    def test_no_fit_of_the_second_look_sees_the_band(self):
+        """Neither the rough pass nor the fine one: a first fit that leans on the band's white puts the second one beside the lines."""
+        real = cf.fit_robust; got = []
+
+        def spy(groups, start): got.append('far_service' in groups); return real(groups, start)
+        with unittest.mock.patch.object(cf, 'fit_robust', spy): cf._exact_camera(self.store, self.start, 'bright', self.small, 0, band=True); n = len(got); cf._exact_camera(self.store, self.start, 'bright', self.small, 0)
+        self.assertGreaterEqual(n, 2); self.assertEqual(got[:2], [False, False]); self.assertIn(True, got[n:])
+
     def test_the_track_does_not_follow_the_band(self):
         """The Tracker keeps no row for the hidden line: the band's stripe moves with the net, metres nearer."""
         r = self.r; boxes = cf.floor_boxes(r['camera']); high = AnyPhone.tracker(self.cam, **LOOK).high; rows = lambda h: {n for _, n in cf.Tracker(r['camera'], high, boxes, self.store, unc=r['uncertainty'], band_h=h).zero}
@@ -1356,9 +1364,14 @@ class HiddenFarLine(unittest.TestCase):
         g = {}; self.assertFalse(cf.off_the_band(self.cam, g, 8.0)); self.assertEqual(len(cf.behind_the_band(self.cam, g, 8.0)), 0)
 
     def test_a_film_from_there(self):
-        """The whole of find_court_exact on a drawn film from this place: the court of all of it, and the phone does not move."""
-        rep = DrawnFilm([(0, self.cam, True)], 900.0, noise=1.5, **LOOK).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
-        self.assertEqual(doc['usable_s'], [0.0, 900.0]); self.assertEqual(doc['no_camera_s'], []); self.assertLess(floor_error(self.cam, cf.camera_at(doc, 450.0, self.cam.size)), 2.0)
+        """The whole of find_court_exact on a drawn film from this place, with a slide of the phone at 900 s (2 cm sideways, 1 cm down): two cameras, both right, and
+        neither track follows the band."""
+        p = self.cam.p.copy(); p[1:4] += (0.02, 0.0, -0.01); p[4:7] += np.radians((0.1, -0.05, 0.1)); b = cf.Camera(p); real = cf.Tracker; told = []
+
+        def spy(*a, **k): told.append(k.get('band_h')); return real(*a, **k)
+        with unittest.mock.patch.object(cf, 'Tracker', spy): rep = DrawnFilm([(0, self.cam, True), (900, b, True)], 1500.0, noise=1.5, **LOOK).court()
+        self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']; self.assertEqual(len(doc['cameras']), 2, rep['exact']['refits']); self.assertEqual(len(told), 2); self.assertTrue(all(told), told)
+        for t, cam in ((100.0, self.cam), (800.0, self.cam), (1000.0, b), (1450.0, b)): self.assertLess(floor_error(cam, cf.camera_at(doc, t, cam.size)), 2.0, t)
 
 
 class Slides(unittest.TestCase):
