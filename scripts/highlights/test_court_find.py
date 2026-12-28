@@ -1475,6 +1475,15 @@ class HiddenFarLine(unittest.TestCase):
         for dy in (1.1, -1.5): self.assertFalse(looks(far_drawn(c, cf.FAR_SVC_Y + dy), near(c))['ok'], dy)
         c = low(2.05); r = looks(far_drawn(c), near(c)); self.assertTrue(r['ok'], r['why']); self.assertTrue(r['hidden'])
 
+    def test_a_wide_film_stays_as_it_was_only_there(self):
+        """Only the first look of a wide film, and only with a line that it measured: without one, and in a second look, a line behind the band is said to be hidden (in part, from 2.205 m)."""
+        real = cf.measure_features
+
+        def without(*a): g, bh = real(*a); g.pop('far_service', None); return g, bh
+        c = low(2.05, (3840, 2160)); st = far_drawn(c)
+        with unittest.mock.patch.object(cf, 'measure_features', without): self.assertTrue(cf.exact_camera(st, near(c), 'bright', st.small(1920), 20)['hidden'])
+        c = low(2.205, (3840, 2160)); st = far_drawn(c); r = cf.exact_camera(st, near(c), 'bright', st.small(1920), 20, band=True); self.assertIn('far_service', r['groups']); self.assertTrue(r['hidden'])
+
     def test_a_line_in_the_open_must_be_found(self):
         """From 2.7 m the line lies in the open. A court without it there is refused (nobody measured the far half's paint); with it, it is sure and not hidden."""
         c = low(2.7); r = looks(far_drawn(c), near(c)); self.assertTrue(r['ok'], r['why']); self.assertFalse(r['hidden'] or r['near_band']); self.assertIn('far_service', r['groups']); self.assertNotIn('hidden_floor', r)
