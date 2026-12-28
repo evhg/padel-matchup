@@ -965,12 +965,13 @@ its card shows no "Fastest hit" today, also on an exact court** (`missing.py` sa
   Drawn films under 1216 px are never exact. When the exact court of a film of 1920 px or less is not sure, `film_report.py` gives the coarse court and its verdict as it
   does without the exact one, and a note says why (`exact_not_sure`).
 - **The net's band can hide the far service line**: from about 2.0 to 2.3 m at the back glass it does so, from wall to wall or in part, and the white stripe found
-  there is the band's own. The camera decides that, not the samples (`band_hides`). When no steady stretch gives a camera, a second look goes over them without
-  the samples on the band (`off_the_band`). That line then says nothing, so other things must: at least two of the far wall's foot and the two far
+  there is the band's own. The camera decides that, not the samples (`band_hides`). On a film of 1920 px or less a first look with such samples in it does not
+  pass. When no steady stretch gives a camera, a second look goes over them without the samples on the band (`off_the_band`). That line then says nothing, so other things must: at least two of the far wall's foot and the two far
   corners are seen (`EX_FAR_END`), the court comes out within 10 cm of the book's length (`EX_LENGTH`), and no white line lies on the floor beside the band,
   over it or through the mesh under it (`open_line`: against the paint and the floor of the same picture; a picture that cannot show such a line is refused).
   A line painted elsewhere behind the band is not seen by that check, and no picture can show it: that zone is about 1.9 m deep on a drawn film of 1920 px and 2.3 m on a
-  real one. So the court file states no error there (`court_file.floor_error` raises `CourtError`), and `hidden_floor` says from where to where it goes and how deep it is.
+  real one. So the court file states no error there (`court_file.floor_error` raises `CourtError`), and `hidden_floor` says from where to where it goes and how deep it is
+  (when the phone moved: the part that no camera of the film sees; `floor_error` with a time says it for that time).
   The drift track does not follow the band. A line that should lie in the open and is not found is "not sure".
 - **On a film wider than 1920 px whose first look passes, the band can still be read as the far service line** (two stored films, phones at 2.0 and 2.2 m): their
   courts stay as they are, with an error stated for that line, so a call at the far service line of such a film has no ground. `EX_BEFORE_PX` is the switch. On

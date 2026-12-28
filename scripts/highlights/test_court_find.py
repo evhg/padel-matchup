@@ -1285,6 +1285,14 @@ class WornFloor(unittest.TestCase):
         bg = self.tinted(slow); foot = self.cam.project([(5.0, cf.NET_Y, 0.0)])[0][1]; k = (T - foot - 16) / 4
         for least, ok in ((int(k) - 2, True), (int(k) + 2, False)):
             with unittest.mock.patch.multiple(cf, FLOOR_LEAST=least, FLOOR_STRIPS=10 ** 6, FLOOR_STEP=0.9): self.assertEqual(cf.solve(bg, True)['ok'], ok, least)
+        for strips, ok in ((7, False), (8, True)):          # FLOOR_LEAST as it is
+            with unittest.mock.patch.multiple(cf, FLOOR_STRIPS=strips, FLOOR_STEP=0.9): self.assertEqual(cf.solve(bg, True)['ok'], ok, strips)
+
+    def test_the_way_ends_at_the_floor_of_the_line(self):
+        """A floor that changes slowly all the way, and in its last 14 rows, in steps as small, on to another colour than the floor at the service line has: no strip
+        differs from the next, but the last one is not that floor."""
+        T = self.cam.project([(5.0, cf.SVC_Y, 0.0)])[0][1]; rows = np.arange(1080)[:, None] * np.ones(1920)
+        for more, ok in ((0, True), (16, False)): self.assertEqual(cf.solve(self.tinted(lambda Y: slow(Y) - more * np.clip((rows - (T - 26)) / 14, 0, 1) * np.isfinite(Y)), True)['ok'], ok, more)
 
     def test_a_sudden_change_is_not(self):
         """Another floor begins 1.2 m before the net: that is an edge of something, not one floor. The same answer as before."""
@@ -1357,6 +1365,15 @@ class AnySize(unittest.TestCase):
         if rep['status'] == 'ok': self.assertLess(floor_error(cam, cf.camera_at(rep['court'], 500.0, size)), 2.0); return True
         self.assertEqual(rep['reason'], 'exact_failed', rep.get('detail')); self.assertTrue(rep['exact']['why']); self.assertIn('coarse_court', rep); return False
 
+    def test_a_few_rows_more_or_less(self):
+        """Films that film_report.landscape takes for 16:9 and whose picture of 1920 px is not 1080 rows high: the rough finder gets 1080, and the film ends with a right court or "not sure" with its reason."""
+        for size in ((1920, 1088), (1360, 768), (848, 480), (1920, 1072), (1280, 712)):
+            with self.subTest(size):
+                im = np.random.default_rng(1).integers(0, 255, (size[1], size[0], 3), np.uint8); small = cf.TileStore([[im[y:y + h, x:x + w] for x, y, w, h in r] for r in cf.tile_boxes(size)], size).small(1920)
+                self.assertEqual(small.shape, (1080, 1920, 3)); self.assertLess(np.abs(small.astype(int) - cv2.resize(im, (1920, 1080), interpolation=cv2.INTER_AREA)).max(), 2); self.film(size)
+        im = cv2.resize(draw_court(cf.Camera(TRUE_CAM), seed=1), (1920, 1088)); self.assertEqual(cf.background([im]).shape, (1080, 1920, 3)); self.assertTrue(cf.solve(im)['ok'])          # and so does whoever gives such a picture itself
+        self.assertEqual(cf.TileStore([[np.zeros((1200, 1920, 3), np.uint8)]], (1920, 1200)).small(1920).shape, (1200, 1920, 3))          # 16:10 is not 16:9
+
     def test_1366(self): self.film((1366, 768))
 
     def test_1280(self): self.film((1280, 720))
@@ -1406,6 +1423,13 @@ class HiddenFarLine(unittest.TestCase):
         r = self.r; self.assertTrue(r['ok'], r['why']); self.assertTrue(r['hidden'] and r['near_band']); self.assertNotIn('far_service', r['groups']); self.assertIn("net's band", r['not_used']['far_service'])
         self.assertLess(floor_error(self.cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 1.0)
         self.assertNotIn('far_service', r['uncertainty']['lines_px']['lines']); self.assertIn('near_service', r['uncertainty']['lines_px']['lines'])     # no promise for a line that nobody sees
+
+    def test_the_first_look_does_not_pass_on_the_band(self):
+        """From 2.0 and 2.05 m the band's white fits the camera as well as the line would. The first look has no other reason against it, and yet it does not pass: the second decides, and its camera is the better one."""
+        for z in (2.0, 2.05):
+            c = low(z); st = far_drawn(c); a, b = (cf.exact_camera(st, near(c), 'bright', st.small(1920), 20, band=band) for band in (False, True)); off = lambda r: floor_error(c, r['camera'], cf.feature_points(r['groups'], r['keep']))
+            self.assertFalse(a['ok']); self.assertEqual(len(a['why']), 1, a['why']); self.assertIn('its own white was read as that line', a['why'][0]); self.assertTrue(a['near_band']); self.assertTrue(b['ok'], b['why']); self.assertLess(off(b), off(a)); self.assertNotIn('far_service', b['groups'])
+        c = low(2.2); st = far_drawn(c); r = cf.exact_camera(st, near(c), 'bright', st.small(1920), 20); self.assertTrue(r['ok'] and r['hidden'], r['why']); self.assertNotIn('far_service', r['groups'])          # no such sample: nothing against the first look
 
     def test_no_fit_of_the_second_look_sees_the_band(self):
         """Neither the rough pass nor the fine one: a first fit that leans on the band's white puts the second one beside the lines."""
@@ -1459,6 +1483,21 @@ class HiddenFarLine(unittest.TestCase):
         paint = cf.own_paint(self.store, c); self.assertTrue((paint > 60).all(), paint)
         with unittest.mock.patch.multiple(cf, OPEN_PLACES=46, own_paint=lambda *a: paint): self.assertIn('(45 places across the court', cf.open_line(self.store, c, bh)[1])
 
+    def test_a_strip_too_narrow_for_its_blur(self):
+        """At 4K a line is a blur of 6 px: 4 px of floor in the open have no row with floor beside it, and nobody looked. That is said, and the court is refused; a line that a narrow strip does show still counts. In 1920 px the same strip is enough."""
+        c = low(size=(3840, 2160)); st = far_drawn(c, cf.FAR_SVC_Y - 1.5)
+        for near_net, least, said in ((1.5, 4, None), (5.7, 4, '0 rows of it to compare'), (5.7, 0.9, '0 rows of it to compare'), (5.5, 4, 'too narrow in the picture (8 px')):
+            with unittest.mock.patch.multiple(cf, OPEN_NEAR=near_net, OPEN_ROWS=least): seen, cannot = cf.open_line(st, c, 10.0)
+            self.assertTrue(cannot is None if said is None else said in cannot, (near_net, least, cannot)); self.assertEqual(seen >= 1, near_net < 5.7, (near_net, seen))
+        self.assertFalse(self.judged(hidden=(0.0, cannot))[0]); c = low(1.95, (3840, 2160)); seen, cannot = cf.open_line(far_drawn(c, 19.2), c, 9.5); self.assertGreater(seen, 1.0)
+        with unittest.mock.patch.object(cf, 'OPEN_ROWS', 4.5): v, cannot = cf.open_line(far_drawn(c, 19.2), c, 9.5); self.assertIn('over the net', cannot); self.assertEqual(v, seen)
+        with unittest.mock.patch.object(cf, 'OPEN_NEAR', 4.8): self.assertIsNone(cf.open_line(self.store, self.cam, 9.2)[1])
+
+    def test_a_floor_that_gets_lighter_is_no_line(self):
+        """The floor beyond the line gets 3 levels lighter with every row up to the far wall, or darker. At the edges of the open floor there are rows on one side only: they go on as they do there, so no row stands out."""
+        im = self.store.tile(0, 0).astype(float); up = np.clip(self.cam.project([(5.0, cf.FAR_SVC_Y, 0.0)])[0][1] - np.arange(1080), 0, 40)[:, None, None]
+        for by in (3, -3): v, cannot = cf.open_line(cf.TileStore([[np.clip(im + by * up, 0, 255).astype(np.uint8)]], self.cam.size), self.cam, 9.2); self.assertIsNone(cannot); self.assertLess(v, 0.2, by)
+
     def test_every_place_of_the_line_is_measured_or_hidden(self):
         """From 2.05 to 2.35 m the band covers the line, in whole or in part, and from 2.2 m on the measuring leaves it out before anybody asks (the net's top edge
         is no line). The right court is declared hidden there, or, from 2.3 m, its line is measured; with the line 1.25 m farther or 1.55 m nearer there is no court."""
@@ -1498,11 +1537,12 @@ class HiddenFarLine(unittest.TestCase):
         """From 2.24 m the net's sag shows the middle of the line over the band. The line is hidden, all of its checks run, the samples beside the band are judged by themselves,
         and the box of the track that lies on the band is not followed."""
         c = low(2.24); self.assertTrue(cf.band_hides(c, 5.0)); on = cf.on_the_band(c, cf.far_line_places(c), 5.0); self.assertTrue(0 < on.sum() < len(on), on.sum())
-        r = looks(far_drawn(c), near(c)); self.assertTrue(r['hidden']); self.assertIn(', in part', r['not_used']['far_service']); self.assertFalse(looks(far_drawn(c, cf.FAR_SVC_Y + 1.5), near(c))['ok'])
+        r = looks(far_drawn(c), near(c)); self.assertTrue(r['ok'] and r['hidden'], r['why']); self.assertGreaterEqual(r['keep']['far_service'].sum(), 5); self.assertNotIn('far_service', r['not_used'])          # the part in the open is used
+        self.assertFalse(looks(far_drawn(c, cf.FAR_SVC_Y + 1.5), near(c))['ok'])
         real = cf.measure_features          # 7.5 m of the line stand out of the band here, but so near its edge that they are one blur with it: not finding them is no refusal
 
         def without(*a): g, bh = real(*a); g.pop('far_service', None); return g, bh
-        with unittest.mock.patch.object(cf, 'measure_features', without): v = looks(far_drawn(c), near(c)); self.assertFalse(any('far service line is not found' in w for w in v['why']), v['why']); self.assertTrue(v['hidden'])
+        with unittest.mock.patch.object(cf, 'measure_features', without): v = looks(far_drawn(c), near(c)); self.assertFalse(any('far service line is not found' in w for w in v['why']), v['why']); self.assertTrue(v['hidden']); self.assertIn(', in part', v['not_used']['far_service'])
         q = cf.far_line_places(v['camera']); self.assertGreaterEqual((~cf.on_the_band(v['camera'], q, v['band_px'])).sum(), cf.EX_SEEN)
         g = {n: dict(x) for n, x in self.r['groups'].items()}; q = self.r['camera'].project(np.c_[np.linspace(1, 9, 30), np.full(30, cf.FAR_SVC_Y)]); q[:12, 1] -= 15; g['far_service'] = dict(kind='line', P3=cf.LINES3['far_service'], pts=q)
         for away, said in ((4, False), (6, True)):          # of the 12 samples beside the band so many are set aside; the 18 on it do not make that a small share
@@ -1517,6 +1557,28 @@ class HiddenFarLine(unittest.TestCase):
         r = self.r; z = r['hidden_floor']; self.assertLess(z['y'][0], cf.FAR_SVC_Y - 0.5); self.assertGreater(z['y'][1], cf.FAR_SVC_Y + 0.5); self.assertGreater(z['depth_m'], 1.0); self.assertLessEqual(z['depth_m'], z['y'][1] - z['y'][0])
         self.assertIn(f"{z['y'][0]} to {z['y'][1]} m", r['not_used']['far_service']); self.assertFalse(cf.band_hides(low(3.2), 5.0))
         for dy in (-1.2, 1.1): self.assertFalse(z['y'][0] <= cf.FAR_SVC_Y + dy <= z['y'][1]); self.assertGreaterEqual(cf.open_line(self.drawn(cf.FAR_SVC_Y + dy), r['camera'], r['band_px'])[0], cf.EX_OPEN_LINE, dy)
+
+    def test_no_place_of_the_zone_has_an_error(self):
+        """All over the stated zone court_file.floor_error raises, and no block of the track is held to a painted line there, so accuracy_at lies outside. From 2.108 m, and from 2.24 m, where the
+        net's sag shows the middle of the far service line over the band."""
+        c = low(2.24)
+        for r in (self.r, looks(far_drawn(c), near(c))):
+            a, b = r['hidden_floor']['y']; unc = r['uncertainty']; doc = dict(accuracy=court_file.EXACT, err_floor_at=[list(v) for v in cf.FLOOR_AT], pieces=[dict(t0=0.0, t1=100.0, err_floor=unc['floor_cm'])])
+            for x in np.arange(0, 10.01, 0.5):
+                for y in np.r_[np.arange(a, b, 0.05), b]:
+                    with self.assertRaises(court_file.CourtError, msg=(x, y)): court_file.floor_error(doc, x, y)
+            self.assertTrue(court_file.floor_error(doc, 5.0, 13.5)); self.assertNotIn('far_service', unc['lines_px']['lines']); L = cf.promise_rows(r['camera'], unc, r['band_px'])['lines']; self.assertNotIn('far_service', L)
+            for n, v in L.items(): self.assertFalse(((np.round(v[0][:, 1], 2) >= a) & (np.round(v[0][:, 1], 2) <= b)).any(), n)
+            self.assertGreater(L['centre_far'][0][:, 1].max(), a - 0.15); P = cf.LINES3['centre_far']; self.assertEqual(cf.in_hidden_floor(r['camera'], P, r['band_px']).tolist(), [a <= round(y, 2) <= b for y in P[:, 1]])
+        with unittest.mock.patch.object(cf, 'hidden_floor', lambda *a: dict(y=[15.0, 16.9], depth_m=1.0)): self.assertEqual(cf.in_hidden_floor(self.cam, np.c_[np.zeros(4), [14.9, 15.0, 16.95, 17.0]], 9.2).tolist(), [False, True, True, False])          # the line itself, too
+
+    def test_the_length_is_asked_with_what_is_free(self):
+        """A court of the book's length whose centre line lies 4 cm to the side, or whose lens has a second bend, as the fit found: asked for the length, it is the book's. (With that measure held at the book's, 6 and 10 cm off.)"""
+        r = self.r; zero = dict.fromkeys(cf.NUISANCE, 0.0)
+        for nu, k2 in ((dict(zero, centre_line=0.04), 0.0), (zero, 0.03)):
+            c = cf.Camera([*r['camera'].p[:8], k2], r['camera'].size); c.nu = nu; g = {n: dict(x) for n, x in r['groups'].items() if n in cf.LINES3}
+            for n in g: P = cf.LINES3[n]; g[n]['pts'] = c.project(cf._dims(P, n, nu))[((g[n]['pts'][:, None] - r['camera'].project(P)[None]) ** 2).sum(2).argmin(1)]
+            self.assertLess(abs(cf.asked_length(g, {n: np.ones(len(x['pts']), bool) for n, x in g.items()}, c)), 0.02, (nu, k2))
 
     def test_a_court_of_another_length_is_refused(self):
         """Without the far line only the net and the far end hold the length. The fit is asked for it, on the samples of courts 20 and 30 cm short or long:
@@ -1588,15 +1650,28 @@ class HiddenFarLine(unittest.TestCase):
         g = {}; cf.off_the_band(self.cam, g, 8.0); self.assertEqual(len(cf.behind_the_band(self.cam, g, 8.0)), 0)
 
     def test_a_film_from_there(self):
-        """The whole of find_court_exact on a drawn film from this place, with a slide of the phone at 900 s (2 cm sideways, 1 cm down): two cameras, both right, and
-        neither track follows the band."""
-        p = self.cam.p.copy(); p[1:4] += (0.02, 0.0, -0.01); p[4:7] += np.radians((0.1, -0.05, 0.1)); b = cf.Camera(p); real = cf.Tracker; told = []
+        """The whole of find_court_exact on a drawn film from this place, with a slide of the phone at 900 s (2 cm sideways, 3 cm up): two cameras, both right, and
+        neither track follows the band. The stated zone is what neither camera sees; nowhere in it an error is stated, at no time. A far service line of which the fit kept
+        too few samples is not used, and is listed so once."""
+        p = self.cam.p.copy(); p[1:4] += (0.02, 0.0, 0.03); p[4:7] += np.radians((0.1, -0.05, 0.1)); b = cf.Camera(p); real = cf.Tracker; told = []
 
         def spy(*a, **k): told.append(k.get('band_h')); return real(*a, **k)
-        with unittest.mock.patch.object(cf, 'Tracker', spy): rep = DrawnFilm([(0, self.cam, True), (900, b, True)], 1500.0, noise=1.5, **LOOK).court()
+        exact = cf.exact_camera
+
+        def few(*a, **k):
+            r = exact(*a, **k)
+            if r['ok']: r['groups']['far_service'] = dict(kind='line', P3=cf.LINES3['far_service'], pts=r['camera'].project(cf.LINES3['far_service'][20:25])); r['keep']['far_service'] = np.arange(5) > 0
+            return r
+        with unittest.mock.patch.multiple(cf, Tracker=spy, exact_camera=few): rep = DrawnFilm([(0, self.cam, True), (900, b, True)], 1500.0, noise=1.5, **LOOK).court()
         self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']; self.assertEqual(len(doc['cameras']), 2, rep['exact']['refits']); self.assertEqual(len(told), 2); self.assertTrue(all(told), told)
         for t, cam in ((100.0, self.cam), (800.0, self.cam), (1000.0, b), (1450.0, b)): self.assertLess(floor_error(cam, cf.camera_at(doc, t, cam.size)), 2.0, t)
-        tried = rep['exact']['tried']; self.assertEqual([t.get('look') for t in tried], [None] * (len(tried) - 1) + [2], tried); self.assertTrue(rep['exact']['second_look']); self.assertTrue(all("net's band" in f['not_used']['far_service'] for f in rep['exact']['refits'] if f['ok']))
+        tried = rep['exact']['tried']; self.assertGreaterEqual(len(tried), 2); self.assertEqual([t.get('look') for t in tried], [None] * (len(tried) - 1) + [2], tried); self.assertTrue(rep['exact']['second_look']); self.assertTrue(all("net's band" in f['not_used']['far_service'] for f in rep['exact']['refits'] if f['ok']))
+        self.assertIn("net's band", doc['exact']['not_used']['far_service']); self.assertNotIn('far_service', doc['exact']['used']); self.assertIn('centre_far', doc['exact']['used'])
+        zones = [f['hidden_floor']['y'] for f in rep['exact']['refits']]; self.assertEqual(len(zones), 1); y = doc['hidden_floor']['y']; self.assertEqual(y[1], zones[0][1]); self.assertGreater(y[0], zones[0][0]); self.assertFalse(y[0] <= doc['accuracy_at'][1] <= y[1], doc['accuracy_at'])
+        for t in (None, 100.0, 1400.0):
+            for x in (0.0, 5.0, 10.0):
+                for v in (*y, sum(y) / 2):
+                    with self.assertRaises(court_file.CourtError): court_file.floor_error(doc, x, v, t)
         z = doc['hidden_floor']; self.assertIn('no error', z['why']); self.assertTrue(z['y'][0] < cf.FAR_SVC_Y - 0.5 < cf.FAR_SVC_Y + 0.5 < z['y'][1]); self.assertIn(f"{z['depth_m']:.0f}", ('1', '2'))
         for y, there in ((cf.SVC_Y, True), (cf.NET_Y, True), (cf.FAR_SVC_Y, False), (cf.FAR_SVC_Y + 0.5, False), (cf.FAR_SVC_Y - 0.5, False)):
             if there: self.assertGreater(min(court_file.floor_error(doc, 5.0, y, 500.0)), 0.0)
