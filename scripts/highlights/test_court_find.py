@@ -1650,6 +1650,17 @@ class HiddenFarLine(unittest.TestCase):
         cf.off_the_band(cam, g, 8.0); self.assertEqual(len(g['far_service']['pts']), len(q))                                 # line beside it: these samples stay and speak against it
         g = {}; cf.off_the_band(self.cam, g, 8.0); self.assertEqual(len(cf.behind_the_band(self.cam, g, 8.0)), 0)
 
+    def test_a_phone_that_slid_into_the_band(self):
+        """The film's camera (2.34 m) sees the far service line; before 900 s the phone stood 10 cm lower and the band hid it. The first look has a camera, and the fit for the time
+        before gets the second look by itself. Only one camera has a hidden floor: the file states no zone for the film, and floor_error says it for each time."""
+        a, b = low(2.24), low(2.34); rep = DrawnFilm([(0, a, True), (900, b, True)], 1500.0, noise=1.5, **LOOK).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']; self.assertNotIn('second_look', rep['exact'])
+        self.assertEqual(len(doc['cameras']), 2, rep['exact']['refits']); z = rep['exact']['refits'][0]['hidden_floor']['y']; self.assertNotIn('hidden_floor', doc); self.assertTrue(z[0] < cf.FAR_SVC_Y < z[1])
+        for t, cam in ((100.0, a), (800.0, a), (1000.0, b), (1450.0, b)): self.assertLess(floor_error(cam, cf.camera_at(doc, t, cam.size)), 2.0, t)
+        for t in (None, 100.0):
+            with self.assertRaises(court_file.CourtError) as e: court_file.floor_error(doc, 5.0, cf.FAR_SVC_Y, t)
+            self.assertNotIsInstance(e.exception, court_file.NoCamera)
+        self.assertTrue(court_file.floor_error(doc, 5.0, cf.FAR_SVC_Y, 1400.0))
+
     def test_a_film_from_there(self):
         """The whole of find_court_exact on a drawn film from this place, with a slide of the phone at 900 s (2 cm sideways, 3 cm up): two cameras, both right, and
         neither track follows the band. The stated zone is what neither camera sees; nowhere in it an error is stated, at no time. A far service line of which the fit kept
@@ -1668,7 +1679,7 @@ class HiddenFarLine(unittest.TestCase):
         for t, cam in ((100.0, self.cam), (800.0, self.cam), (1000.0, b), (1450.0, b)): self.assertLess(floor_error(cam, cf.camera_at(doc, t, cam.size)), 2.0, t)
         tried = rep['exact']['tried']; self.assertGreaterEqual(len(tried), 2); self.assertEqual([t.get('look') for t in tried], [None] * (len(tried) - 1) + [2], tried); self.assertTrue(rep['exact']['second_look']); self.assertTrue(all("net's band" in f['not_used']['far_service'] for f in rep['exact']['refits'] if f['ok']))
         self.assertIn("net's band", doc['exact']['not_used']['far_service']); self.assertNotIn('far_service', doc['exact']['used']); self.assertIn('centre_far', doc['exact']['used'])
-        zones = [f['hidden_floor']['y'] for f in rep['exact']['refits']]; self.assertEqual(len(zones), 1); y = doc['hidden_floor']['y']; self.assertEqual(y[1], zones[0][1]); self.assertGreater(y[0], zones[0][0]); self.assertFalse(y[0] <= doc['accuracy_at'][1] <= y[1], doc['accuracy_at'])
+        zones = [f['hidden_floor']['y'] for f in rep['exact']['refits']]; self.assertEqual(len(zones), 1); y = doc['hidden_floor']['y']; self.assertEqual(y[1], zones[0][1]); self.assertGreater(y[0], zones[0][0]); self.assertLessEqual(doc['hidden_floor']['depth_m'], rep['exact']['refits'][0]['hidden_floor']['depth_m']); self.assertFalse(y[0] <= doc['accuracy_at'][1] <= y[1], doc['accuracy_at'])
         for t in (None, 100.0, 1400.0):
             for x in (0.0, 5.0, 10.0):
                 for v in (*y, sum(y) / 2):

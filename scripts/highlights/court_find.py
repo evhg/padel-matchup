@@ -2632,7 +2632,7 @@ def exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=Non
     not one of them. -> dict(camera, ok, why, stats, uncertainty, groups, keep)
     band: for a second look (find_court_exact): no stripe that lies on the net's band is taken for the far service line behind it (off_the_band).
     hidden: with either look, the camera puts the far service line behind the band, in whole or in part (band_hides), and the checks for that ran; near_band: the
-    start or the fitted camera does, so that a look with `band` can give another answer."""
+    start or the fitted camera does, so that a look with `band` can give another answer. band_read: a first look that is not ok because samples of the band were read as that line."""
     groups, bh = measure_features(store, cam0, colour, 18.0, small); near = band_hides(cam0, bh)
     if band: off_the_band(cam0, groups, bh)
     if log: log(f'exact: pass 1, {len(groups)} groups, band {bh:.1f} px')
@@ -2652,12 +2652,13 @@ def exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=Non
     unc = uncertainty(bs, cam, feature_points(groups2, keep), own_draws(groups2, keep, cam, boot) if boot else None, bh if hid else None)
     info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info, hidden=beside if hid else None, band_h=None if as_before else bh)
     if as_before and beside[0] >= 1: ok = False; why.append(f"the net's band covers the far service line, and a white line as bright as paint lies on the floor beside it ({beside[0]:.0%} of the contrast of paint there)")
-    if hid and not band and behind_the_band(cam, groups2, bh).any(): ok = False; why.append("the net's band covers the far service line, and its own white was read as that line")
+    read = bool(hid and not band and behind_the_band(cam, groups2, bh).any())
+    if read: ok = False; why.append("the net's band covers the far service line, and its own white was read as that line")
     unused = not_used(cam, groups2, keep, store.size, measured)
     if hid: info['hidden_floor'] = z = hidden_floor(cam, bh)
     if hid and 'far_service' in unused: unused['far_service'] = f"behind the net's band{', in part' if (~on_the_band(cam, far_line_places(cam), bh)).any() else ''}: the floor from {z['y'][0]} to {z['y'][1]} m is not seen, and no error is stated there"
     return dict(camera=cam, ok=ok, why=why, stats=exact_stats(cam, groups2, keep, e), uncertainty=unc, groups=groups2, keep=keep,
-                band_px=round(bh, 1), not_used=unused, hidden=hid, near_band=near or hid or as_before, support=camera_support(cam), **info)
+                band_px=round(bh, 1), not_used=unused, hidden=hid, near_band=near or hid or as_before, band_read=read, support=camera_support(cam), **info)
 
 
 def not_used(cam, groups, keep, size, measured=()):
@@ -3475,7 +3476,7 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot, second=Fa
     """The exact fit again, on a steady stretch of the film time run [t0, t1] where the first camera (tr0) does not hold: the
     phone's place is free. The first camera starts it (when the features are near enough), then the stretch's own rough
     court; that rough court checks the first start, and the lens (same_lens) checks both. The same exact_judge as the
-    first fit. second: the film's camera came from a second look (find_court_exact), so this fit may use the same. -> (dict of exact_camera with 'stretch_s', Tracker) or (dict(ok False, why), None)"""
+    first fit. second: the film's camera came from a second look (find_court_exact), so this fit may use the same; a first look that read the net's band as the far service line gets one here. -> (dict of exact_camera with 'stretch_s', Tracker) or (dict(ok False, why), None)"""
     idx = [j for j, t in enumerate(times) if run[0] <= t <= run[1] and crops[j] is not None]; use = np.zeros(len(times), bool); use[idx] = True
     S = np.array(shifts, float); use &= (~np.isnan(S[:, :, 0])).sum(1) >= 2
     st = steady_stretch(times, S, use, min(EX_STRETCH, run[1] - run[0]))
@@ -3491,7 +3492,9 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot, second=Fa
     d = mid - np.nanmedian(np.array([shifts[j] for j in known]), 0) if known else np.full_like(mid, np.nan); ok = ~np.isnan(d[:, 0])
     x, _, _ = solve_turn(tr0.J, np.nan_to_num(d), ok.astype(float)); start = tr0.cam if x is None else turned(tr0.cam, x)
     for cam0, check in ((start, [rough]), (rough, [])):
-        r = exact_camera(store, cam0, colour, small, boot, None, coarse=check, band=second); lens = same_lens(r['camera'], r['uncertainty'], tr0.cam, unc0) if r['camera'] is not None else None
+        r = exact_camera(store, cam0, colour, small, boot, None, coarse=check, band=second)
+        if r.get('band_read'): r = exact_camera(store, cam0, colour, small, boot, None, coarse=check, band=True)          # as the film itself gets it
+        lens = same_lens(r['camera'], r['uncertainty'], tr0.cam, unc0) if r['camera'] is not None else None
         if lens: r['ok'] = False; r['why'].append(lens)
         if r['ok']:
             r.update(stretch_s=[a, b], stretch_p2p_px=p2p); return r, Tracker(r['camera'], tr0.high, tr0.floor, store, colour, (a, b), unc=r['uncertainty'], band_h=r['band_px'] if r['hidden'] else None)
