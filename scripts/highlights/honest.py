@@ -36,6 +36,9 @@ import stats
 
 SURE = 0.95      # the detector's chance of its winner at which a winner line may stand alone (winner.py measures it)
 GAME_SURE = round(math.log(19), 2)   # a game is sure when the other winner costs 19 times the chance or more (log units)
+COUNTED = 'counted from the film'     # the verdict of a score file that no typed score proves: each row has its own chance (`counted`)
+COUNT_SURE = 0.99                    # the least chance of a row of such a file that the box may show
+COUNT_NEAR = 2.0                     # s: a rally and its row in such a file are one point; in two films the closest points stood 5 s apart, so the 4 s of stamp.match_score_row can reach the next one
 
 WHY = ('no_score', 'few_points', 'no_winners')
 NO_ACCENT = str.maketrans({'ø': 'o', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'ı': 'i', 'æ': 'ae', 'œ': 'oe', 'þ': 'th'})      # letters that Unicode does not take apart
@@ -82,6 +85,35 @@ def own_score(point, doc, points):
     "match" in the file says which one (score_bridge.py). A file that does not say it is only for a reel with no point of a second match. Pure."""
     if doc.get('match') is not None: return match_no(point) == doc['match']
     return all(match_no(p) in (None, 1) for p in points if isinstance(p, dict))
+
+
+def counted(doc):
+    """May the box show this count of the games? Its proof is not a typed score but its own rows: each sure row has a chance of COUNT_SURE or more, and
+    over the film the score only goes on: nothing that was won goes away, and the games start again only with a new set. One wrong row refuses the file.
+    A row that is not sure holds its place in the film with no score, and "after": None says that nobody knows the score once the ball is dead. Pure."""
+    number = lambda x: type(x) in (int, float)
+    whole = lambda x: isinstance(x, list) and len(x) == 2 and all(type(n) is int and 0 <= n <= 7 for n in x)
+    words = lambda x: isinstance(x, list) and len(x) == 2 and all(isinstance(n, str) for n in x)
+    try:
+        if doc['verdict'] != COUNTED or not words(doc['pairs']): return False
+        at, sets, games = -1.0, [0, 0], [0, 0]
+        for r in doc['points']:
+            if not (number(r['serve_t']) and at < r['serve_t'] < math.inf): return False
+            at = float(r['serve_t'])
+            if r['sure'] is not True: continue
+            if not (number(r['p']) and COUNT_SURE <= r['p'] <= 1): return False
+            for st in [r['before']] + [r['after']] * (r['after'] is not None):
+                s, g = st['sets'], st['games']
+                if not (whole(s) and whole(g) and words(st.get('names', doc['pairs']))) or s[0] < sets[0] or s[1] < sets[1] or (s == sets and (g[0] < games[0] or g[1] < games[1])): return False
+                sets, games = s, g
+        return True
+    except (AttributeError, KeyError, OverflowError, TypeError): return False
+
+
+def count_shows(row, clock, at):
+    """Does a count (`counted`) give this rally a box? `row`, `clock`, `at`: the answer of stamp.match_score_row. Only a sure row of the rally itself does: found by the time
+    of the film (a row found by the time of the clip is another point), and COUNT_NEAR to it. Pure."""
+    return clock == 'film' and row['sure'] is True and abs(row['serve_t'] - at) <= COUNT_NEAR
 
 
 def verdict(scores, found, sure_winners=0):

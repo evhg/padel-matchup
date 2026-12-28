@@ -25,6 +25,9 @@ The same pass draws two more things in that corner (the owner, 6 December 2026; 
 A point whose match is not sure ("match_sure": false) gets no box either, and its replay none: the box names two pairs.
 The same for a point of another match than the one the score file is of (honest.own_score).
 With "-" for the score file there is no score box: the mark and the clock alone.
+A count from the film alone (honest.counted: "score_count" in the request of the job) has no final score to agree with. A point that it is not
+sure of gets no box, and the run says which; "after": null: the box goes away when the ball is dead, and the replay has none. Its states may
+carry "names", the labels of the two rows at that point.
 A row of the score file may carry "early" (seconds): the clip holds a second, short point after the one that
 changed the score, and the box changes that long before the dead moment of the clip.
 
@@ -68,7 +71,8 @@ class Corner:
 
     def __init__(self, pointsf, scoref):
         self.P = json.load(open(pointsf)); self.SC = SC = json.load(open(scoref)) if scoref != '-' else None; env = os.environ
-        if SC and SC['verdict'] != 'agrees with the final score': sys.exit('no score box: the log ' + SC['verdict'])
+        self.count = bool(SC) and honest.counted(SC)
+        if SC and SC['verdict'] != 'agrees with the final score' and not self.count: sys.exit('no score box: the log ' + SC['verdict'])
         self.names = (self.P.get('score_names') or SC['pairs']) if SC else None
         self.mark = env.get('MARK') == '1'; self.start = stamp.film_start(env.get('CLOCK_START')) if env.get('CLOCK_START') else None
         self.film = json.load(open(env['FILM']))['clips'] if env.get('FILM') and os.path.exists(env['FILM']) else []
@@ -93,7 +97,9 @@ class Corner:
                     said.append(f"no box on the point served at {c['serve_t']}: the score is not known to be of its match"); cur = None; at += ln; continue
                 cid = str(c.get('id', ''))
                 clip_idx = int(cid[1:]) if cid[1:].isdigit() else None
-                row, _, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
+                row, space, matched_t = stamp.match_score_row(SC['points'], c['serve_t'], clip_idx, STR, FILM)
+                if self.count and not honest.count_shows(row, space, matched_t):
+                    said.append(f"no box on the point served at {matched_t}: the count is not sure of its score"); cur = None; at += ln; continue
                 if row is None and c.get('engine_serve_t') is not None:
                     row, _, matched_t = stamp.match_score_row(SC['points'], c['engine_serve_t'], clip_idx, STR, FILM)
                 if row is None:
@@ -103,6 +109,10 @@ class Corner:
                 if c.get('won') in (0, 1) and row.get('won') in (0, 1) and c['won'] != row['won']:
                     sys.exit(f"no score box: the reel says pair {c['won']} won the point served at {matched_t}, the log says pair {row['won']}")
                 dead = stamp.change_time(at, d['t0'], d['dead'], row.get('early'))
+                if self.count:      # never past the end of the part: the next one can be a rally with no box
+                    end = at + ln; dead = min(dead, end); spans.append((at, dead, row['before'], None)); cur = row if row['after'] else None
+                    if cur and dead < end: spans.append((dead, end, row['after'], None))
+                    at += ln; continue
                 spans += [(at, dead, row['before'], None), (dead, dead + 1.25, row['after'], row.get('won')), (dead + 1.25, at + ln, row['after'], None)]; cur = row
             elif d['kind'] == 'replay' and cur: spans.append((at, at + ln, cur['after'], None))
             else: cur = None
@@ -121,7 +131,7 @@ class Corner:
         def img(st, hot):
             key = json.dumps([st, hot])
             if key not in imgs:
-                f = f'{folder}/score-{len(imgs):02d}.png'; cv2.imwrite(f, gfx.score_box(self.names, st.get('serving'), st['sets'], st.get('games'), st.get('points'), hot if st.get('points') else None)); imgs[key] = f
+                f = f'{folder}/score-{len(imgs):02d}.png'; cv2.imwrite(f, gfx.score_box(st.get('names') or self.names, st.get('serving'), st['sets'], st.get('games'), st.get('points'), hot if st.get('points') else None, **({'teams': (None, None)} if self.count else {}))); imgs[key] = f
             return imgs[key]
 
         boxes = [(a, b, img(st, hot)) for a, b, st, hot in spans]; files = sorted(set(f for _, _, f in boxes))

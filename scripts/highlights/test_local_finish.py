@@ -153,4 +153,72 @@ check("== 'ball3d'" in _rnd_src and "dw.max() / max(hgt_p, 1.0)" in _rnd_src, 'r
 _tn_src = open(os.path.join(_here, 'ball_tracknet.py')).read()
 check("startswith('wasb_')" in _tn_src, 'ball_tracknet.py must preserve cached wasb_* files instead of overwriting with TrackNetV1')
 
+# 11. A score file that an earlier run made from a count of the games ("score_count") is never read or drawn again: it goes before the first step, and
+#     comes back only when this run has a good count. The score file of the older engine stays.
+import contextlib
+import io
+import json
+
+_state = {'sets': [0, 0], 'games': [2, 1]}
+_count = {'verdict': 'counted from the film', 'pairs': ['Near', 'Far'], 'points': [
+    {'serve_t': 101.0, 'sure': True, 'p': 0.999, 'won': None, 'before': _state, 'after': _state}, {'serve_t': 131.0, 'sure': False}]}
+_stale = dict(_count, points=[dict(_count['points'][0], before={'sets': [0, 0], 'games': [0, 0]})])
+_older = {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}
+
+
+def finish(files, **req):
+    """run_local_finish with stand-ins for its programs -> (the score file when the first step starts, the one that the corner is drawn from, both None when
+    there is none; the report of the score; what it printed)."""
+    seen = {}
+    with tempfile.TemporaryDirectory() as td:
+        m = os.path.join(td, 'match')
+        os.makedirs(m)
+        put = lambda name, doc: lf.write_json_atomic(os.path.join(td, name), doc)
+        sets = lambda: lf.load_json(os.path.join(m, 'score-sets.json'))
+        put('match/request.json', {'require_real_names': False, 'matches': [{'code': 'M1', 'score': ''}], **req})
+        put('match/stretches.json', {'stretches': [[0.0, 20.0], [20.0, 40.0]], 'scale': 1})
+        put('film.json', {'clips': [[100.0, 120.0], [130.0, 150.0]]})
+        open(os.path.join(td, 'proxy.mp4'), 'w').close()
+        for name, doc in files.items():
+            put('match/' + name, doc)
+
+        def run(cmd, env=None):
+            name = os.path.basename(cmd[1])
+            if name == 'fast_points.py':
+                seen['first'] = sets()
+                put('match/points.json', {'points': [{'id': f'c{i}', 'serve_t': 20.0 * i + 1, 'last_t': 20.0 * i + 11, 'dead_t': 20.0 * i + 12, 'start_t': 20.0 * i, 'end': 20.0 * i + 15} for i in (0, 1)]})
+            elif name == 'scorebox.py':
+                seen['drawn'] = None if cmd[5] == '-' else lf.load_json(cmd[5])
+            if cmd[-1].endswith('.mp4'):
+                open(cmd[-1], 'w').close()
+            return 0.0, ''
+        old = {k: getattr(lf, k) for k in ('_run', '_duration', 'ensure_ffmpeg_drawtext', 'discover_music_file', 'cleanup_stale_tempdirs')}
+        path = os.environ['PATH']
+        trims = {k: getattr(lf.score_bridge, k) for k in ('trim_dead_tail_from_ball_and_tracks', 'extend_active_tail_from_ball')}      # they need numpy, and there is no ball here
+        for k in trims:
+            setattr(lf.score_bridge, k, lambda *a, **kw: [])
+        lf._run, lf._duration, lf.discover_music_file, lf.cleanup_stale_tempdirs = run, (lambda p: 1.0), (lambda *a, **k: None), (lambda *a, **k: [])
+        lf.ensure_ffmpeg_drawtext = lambda *a, **k: (dict(os.environ), 'ffmpeg')
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                rep = lf.run_local_finish(td, layouts=('wide',), run_ball4k=False, run_qa=False)
+        finally:
+            os.environ['PATH'] = path
+            for k, v in old.items():
+                setattr(lf, k, v)
+            for k, v in trims.items():
+                setattr(lf.score_bridge, k, v)
+    return seen['first'], seen['drawn'], rep['score'], said.getvalue()
+
+
+_first, _drawn, _score, _said = finish({'score-sets.json': _count, 'score-count.json': _count})
+check(_first is None and _drawn is None and _score['shown'] is False, ('the switch is off: the count of an earlier run is not read and not drawn', _first, _drawn, _score))
+check(finish({'score-sets.json': _count})[:3] == finish({})[:3], 'as in a folder that never had one')
+_first, _drawn, _score, _said = finish({'score-sets.json': _stale, 'score-count.json': _count}, score_count=True)
+check(_first is None and _drawn == _count and _score['tier'] == 'count' and _score['points_shown'] == 1, ('a new count: the old file goes, and this run makes it again', _first, _drawn, _score))
+check('no box on the rally c1, served at 131.0 s' in _said, ('the run names the rally with no box', _said))
+_first, _drawn, _score, _said = finish({'score-sets.json': _stale, 'score-count.json': dict(_count, verdict='x')}, score_count=True)
+check(_first is None and _drawn is None and _score['shown'] is False, ('a count that is refused: no box, and not the old one', _first, _drawn, _score))
+check(finish({'score-sets.json': _older})[:2] == (_older, _older), 'the score file of the older engine stays, as before')
+
 print('ok', CHECKS, 'checks')

@@ -161,7 +161,40 @@ if 'plan' in GROUPS:
             place = lambda rows: sorted(x.split(']')[-2].split(":enable='")[0].split('gmtime')[0] + x.split('fontsize')[-1].split(':enable')[0] * ('drawtext' in x) for x in rows)
             mine = [x for name, _ in plan for x in corner(name, w, h, k)['g']]; marks = [x for x in mine if f'overlay={int((40 if h > w else 48) * k)}:{int((36 if h > w else 40) * k)}:' in x]
             check(set(place(mine)) == set(place(g)) and len(marks) == 5, ('every part has the places of the reel', w, h, set(place(mine)) ^ set(place(g)), len(marks)))
-        gfx.score_box = paint
+        # a count of the games from the film alone (honest.counted): the box only where a row is sure, and only until nobody knows the score
+        seen_ = []; gfx.score_box = lambda *a, **k: (seen_.append((a[0], a[2], a[3], k)), paint(*a, **k))[1]
+        def counting(rows, name, film='film.json'):
+            J({'verdict': 'counted from the film', 'pairs': ['Pair A', 'Pair B'], 'points': rows}, f'{D}/count.json'); seen_.clear()
+            with env(**ENV(D, MARK='0', CLOCK_START='', FILM=f'{D}/{film}')), tempfile.TemporaryDirectory(dir=D) as t:
+                gfx.K = 1; gfx._fonts.clear(); return scorebox.part_corner(f'{W}/{name}.json', f'{D}/points.json', f'{D}/count.json', 1920, 1080, 1, t, 2, 'p')[1], list(seen_)
+        games = lambda a, b, **k: {'sets': [0, 0], 'games': [a, b], **k}
+        row_ = lambda t, a, b: {'serve_t': t, 'sure': True, 'p': 0.999, 'won': None, 'before': a, 'after': b}
+        # the clips c0, c1, c2 are served at 0, 100 and 200 of the clean file: 1000, 1600 and 2200 of the film
+        base = [row_(1000.0, games(2, 1), games(3, 1)), row_(1600.0, games(3, 1, names=['Near', 'Far']), None)]
+        g, s_ = counting(base, '01-point0'); check(len(g) == 2 and [x[2] for x in s_] == [[2, 1], [3, 1]] and s_[0][0] == ['Pair A', 'Pair B'] and s_[0][3] == {'teams': (None, None)}, ('the games before and after, and no colour of a pair', g, s_))
+        g, s_ = counting(base, '02-replay0'); check([x[2] for x in s_] == [[3, 1]] and len(g) == 1, ('the replay has the games after its point', g, s_))
+        g, s_ = counting(base, '03-point1'); check(len(g) == 1 and 'between(t,0.000,0.849)' in g[0] and [x[:1] + x[2:3] for x in s_] == [(['Near', 'Far'], [3, 1])], ('nobody knows the games after it: the box goes away 0.35 s after the dead ball; a state can have its own labels', g, s_))
+        check(counting([row_(1000.0, games(2, 1), None)], '02-replay0') == ([], []), 'and the replay of such a point has no box')
+        check(counting([{'serve_t': 1000.0, 'sure': False}, *base[1:]], '01-point0') == ([], []) == counting([{'serve_t': 1000.0, 'sure': False}, *base[1:]], '02-replay0'), 'a point that the count is not sure of: no box, no box on its replay, and the reel goes on')
+        check(counting([row_(100.0, games(2, 1), games(2, 1))], '03-point1') == ([], []), 'a row at 100 s of the film is not the clip at 100 s of the clean file')
+        check(counting(base, '01-point0', film='none.json') == ([], []), 'a clip with no place in the film gets no box')
+        for far, box in ((1.9, True), (-1.9, True), (2.1, False), (-2.1, False), (3.9, False)):
+            check(bool(counting([row_(1600.0 + far, games(2, 1), games(2, 1))], '03-point1')[0]) == box, ('a row more than 2 s away is another point', far))
+        # the whole reel drawn in one pass (a 4K master, and the job of the Mac): a clip that ends just after the dead ball gives its box to no other part
+        def spans(rows, *lens):
+            J({'verdict': 'counted from the film', 'pairs': ['', ''], 'points': rows}, f'{D}/count.json'); names = ['01-point0', '03-point1', '02-replay0', '04-point2'][:len(lens)]
+            with env(**ENV(D, MARK='0', CLOCK_START='')): c = scorebox.Corner(f'{D}/points.json', f'{D}/count.json')
+            c.P['points'][2]['match_sure'] = True; got = c.lay([f'{W}/{n}.json' for n in names], lens); return [(round(a, 2), round(b, 2), st['games']) for a, b, st, _ in got[0]], got[3]
+        unsure = {'serve_t': 1600.0, 'sure': False}
+        got, said_ = spans([base[0], unsure], 0.7, 4.0); check(got == [(0.0, 0.7, [2, 1])] and len(said_) == 1 and '1600.0' in said_[0], ('the part ends before the box changes', got, said_))
+        got, _ = spans([base[0], unsure], 1.5, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 1.5, [3, 1])], ('the part ends 0.65 s after the box changes', got))
+        got, _ = spans([row_(1000.0, games(2, 1), None), unsure], 0.7, 4.0); check(got == [(0.0, 0.7, [2, 1])], ('nobody knows the score after it', got))
+        try: counting([row_(1000.0, games(2, 1), games(1, 1))], '01-point0'); said = ''
+        except SystemExit as e: said = str(e)
+        check('no score box: the log counted from the film' in said, ('a count that goes back is refused', said))
+        gfx.score_box = paint; gfx.K = 1; gfx._fonts.clear()
+        bars = lambda **k: [tuple(int(v) for v in gfx.score_box(['', ''], None, [0, 0], [2, 1], None, **k)[y, 3, :3][::-1]) for y in (28, 86)]
+        check(bars() == [tuple(gfx.LIME), (120, 160, 255)] and bars(teams=(None, None)) == [tuple(gfx.NEUTRAL)] * 2, ('the bars of a count are grey, those of the older engine have the colours of the teams; a box with no words is fine', bars(), bars(teams=(None, None))))
         # the clock on both reels, by its own words: which font, which size, where, from when to when
         for w, h, x, y in ((2880, 1620, None, None), (1620, 2880, 'w-tw-72', '66')):
             t = [x_ for x_ in corner('01-point0', w, h)['g'] if 'drawtext' in x_]

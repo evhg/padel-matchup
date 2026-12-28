@@ -1533,6 +1533,53 @@ def _is_of(point, number):
     return isinstance(point, dict) and bool(point.get('match_sure', True)) and honest.match_no(point) == number
 
 
+def count_of_film(match_dir, req, pts):
+    """(the count of the games from the film alone, the rallies of the reel that it gives a box), or (None, 0). Only a request with
+    "score_count": true asks for it. It is match/score-count.json, in film seconds and with its own proof (`honest.counted`). It is of one
+    match, so an upload with more than one has none. The older engine wins, also when a fast reel has put its files aside. The rallies with no
+    box are printed."""
+    if (req or {}).get('score_count') is not True or len(req.get('matches') or []) > 1:
+        return None, 0
+    if any(os.path.exists(os.path.join(match_dir, *d, 'score-engine.json')) for d in ((), ('score-aside',))):
+        return None, 0
+    try:
+        doc = _read_json(os.path.join(match_dir, 'score-count.json'))
+    except (OSError, ValueError, RecursionError):
+        doc = None
+    if not honest.counted(doc):
+        print('no score box: there is no good match/score-count.json', flush=True)
+        return None, 0
+    stretches = (_read_json(os.path.join(match_dir, 'stretches.json')) or {}).get('stretches') or []
+    film = (_read_json(os.path.join(os.path.dirname(match_dir), 'film.json')) or {}).get('clips') or []
+    boxes = 0
+    for p in pts.get('points') or []:
+        cid = str(p.get('id', '')) if isinstance(p, dict) else ''
+        if cid[1:].isdigit() and p.get('serve_t') is not None:
+            row, clock, at = stamp.match_score_row(doc['points'], p['serve_t'], int(cid[1:]), stretches, film)
+            # the same questions as scorebox.Corner.lay
+            if p.get('match_sure', True) and honest.own_score(p, doc, pts['points']) and honest.count_shows(row, clock, at):
+                boxes += 1
+            else:
+                print(f'no box on the rally {cid}, served at {at:.1f} s: the count has no sure score for it', flush=True)
+    return doc, boxes
+
+
+def is_count_file(path):
+    """Is this score file made from a count of the games (`count_of_film`), and not by the older engine?"""
+    try:
+        doc = _read_json(path)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(doc, dict) and doc.get('verdict') == honest.COUNTED
+
+
+def drop_count(match_dir):
+    """score-sets.json that an earlier run made from a count goes away before anything reads it: this run makes it again, or has none."""
+    path = os.path.join(match_dir, 'score-sets.json')
+    if is_count_file(path):
+        os.remove(path)
+
+
 def prepare_fastreel_score(
     match_dir,
     req,
@@ -1565,6 +1612,14 @@ def prepare_fastreel_score(
     if not engine:
         shown, why, need = honest.verdict(scores, found)
         stripped = honest.strip(pts) if not shown else []
+        count, boxes = count_of_film(match_dir, req, pts)
+        if boxes:      # the box alone: no winner, no card and no names come from the count
+            pts['score_box'] = True
+            pts.pop('score_names', None)
+            return {
+                'score': {'shown': True, 'why': None, 'found': found, 'need': need, 'tier': 'count', 'points_shown': boxes, 'stripped': stripped, 'tiles_absent': no_card},
+                'score_doc': count,
+            }
         return {
             'score': {'shown': shown, 'why': why, 'found': found, 'need': need, 'tier': 'none', 'stripped': stripped, 'tiles_absent': no_card},
             'score_doc': None,

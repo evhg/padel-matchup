@@ -19,7 +19,9 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "plan": "points"?,                                  a whole film: the rallies come from the point finder (see "Plan")
    "read_serves": true?,                               ask the paid reader where each clip's serve is (`read_serve`). Off: no paid call, no key, and no clip start moves
    "strict": true?,                                    stop at the first way out that gives the player another reel (see "Ways out")
-   "need_names": true?}                                with "strict": stop also when fewer than four names are sure
+   "need_names": true?,                                with "strict": stop also when fewer than four names are sure
+   "score_count": true?}                               a whole film: the box may show the games of match/score-count.json (honest.counted), also with no typed score;
+                                                       "score_dir" can bring that file
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -348,6 +350,12 @@ def paths(req):
 SCORE_FILES = ('score-engine.json', 'score-sets.json', 'option2c-final.json', 'option2c-plan.json')
 
 
+def drop_count(M):
+    """score-sets.json that an earlier run made from a count goes away before anything reads it (one rule for this job and local_finish.py)."""
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_bridge
+    score_bridge.drop_count(M)
+
+
 def score_files_aside(M, fast):
     """A fast reel has no score. The score files of an earlier run in this folder wait in match/score-aside/ while the folder makes fast reels, so that nothing
     that looks for them (fast_points.py, reel_points.py, score_bridge.py, this file) finds them; a normal run puts them back. The files are one set: when any of them
@@ -362,15 +370,19 @@ def score_files_aside(M, fast):
 
 
 def seed_score_dir(req, match_dir):
-    """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent or newer."""
+    """Copy pre-solved Option A score files from `req['score_dir']` into `match_dir` when absent or newer. With "score_count": true also the
+    count of the games (score-count.json); a fast reel takes that file alone. A score-sets.json that a run made from a count stays where it is."""
     raw = str((req or {}).get('score_dir') or '').strip()
     if not raw: return []
     src_dir = raw if raw.startswith('/') else '/vol/' + raw.lstrip('/')
     if not os.path.isdir(src_dir): return []
+    names = (() if is_fast(req) else SCORE_FILES) + (('score-count.json',) if req.get('score_count') is True else ())
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_bridge
     copied = []
     os.makedirs(match_dir, exist_ok=True)
-    for fn in SCORE_FILES:
+    for fn in names:
         src = os.path.join(src_dir, fn); dst = os.path.join(match_dir, fn)
+        if fn == 'score-sets.json' and score_bridge.is_count_file(src): continue
         if os.path.isfile(src) and (not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst)):
             with open(src, 'rb') as rf, open(dst + '.tmp', 'wb') as wf: wf.write(rf.read())
             os.replace(dst + '.tmp', dst)
@@ -1129,8 +1141,8 @@ def corner_env(W):
 
 
 def score_sets(W):
-    """The set box (5 December 2026) when the job has the sets: the score file, or '-'. A fast reel has none."""
-    return f'{W}/match/score-sets.json' if os.path.exists(f'{W}/match/score-sets.json') and not is_fast(request_of(f'{W}/match')) else '-'
+    """The set box (5 December 2026) when the job has the sets: the score file, or '-'. A fast reel has none but that of a count ("score_count": its older files are aside)."""
+    q = request_of(f'{W}/match'); return f'{W}/match/score-sets.json' if os.path.exists(f'{W}/match/score-sets.json') and (not is_fast(q) or q.get('score_count') is True) else '-'
 
 
 def master4k(W, scale): return scale >= 2 and bool(request_of(f'{W}/match').get('master4k'))
@@ -1724,7 +1736,7 @@ def run_make(req):
         if bad:
             raise RuntimeError(f'refusing to render reel with placeholder names: {bad}')
     fast = is_fast(req)
-    score_files_aside(M, fast); seeded = [] if fast else seed_score_dir(req, M)      # a fast reel has no score
+    drop_count(M); score_files_aside(M, fast); seeded = seed_score_dir(req, M)      # a fast reel has no score, but for a count
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
     clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
