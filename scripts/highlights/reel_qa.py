@@ -2380,8 +2380,10 @@ def _match_score_rows(pts_doc, score_doc, work_dir, match_dir):
         here = os.path.dirname(os.path.abspath(__file__))
         if here not in sys.path:
             sys.path.insert(0, here)
-        import stamp
+        import honest, stamp
     except Exception:
+        return out
+    if score_doc.get('verdict') == honest.COUNTED:      # as in reel_points.py: nobody knows which pair of the name tags a row of a count is
         return out
     str_list = []
     film_list = []

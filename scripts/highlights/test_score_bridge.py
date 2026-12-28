@@ -1673,4 +1673,84 @@ for _dir in sorted(glob.glob(_real37 + '/*-1080p')):
             _before37 = len(TURNED26); _all26(_m37, json.load(open(_m37 + '/match-1.json'))); check(len(TURNED26) == _before37 + 1, 'the court of a real film is exact'); _n37 += 1
 print(f'real tracks: {_n37} folders' if _n37 else 'real tracks: none on this machine, skipped', file=sys.stderr)      # not on stdout: tests/score-bridge.test.ts reads the result line there
 
+# ---- a count of the games from the film alone (honest.counted), behind "score_count": true
+import contextlib, copy, io
+_st = lambda s, g: {'sets': s, 'games': g}
+_sure = lambda t, b, a, p=0.995: {'serve_t': t, 'sure': True, 'p': p, 'won': None, 'before': b, 'after': a}
+COUNT = {'verdict': sb.honest.COUNTED, 'pairs': ['Pair A', 'Pair B'], 'points': [
+    _sure(100.0, _st([0, 0], [5, 4]), _st([0, 0], [5, 4])), _sure(130.0, _st([0, 0], [5, 4]), _st([1, 0], [0, 0])),
+    {'serve_t': 160.0, 'sure': False}, _sure(200.0, _st([1, 0], [0, 1]), None)]}
+
+
+def spoiled(change):
+    d = copy.deepcopy(COUNT); change(d); return d
+
+
+check(sb.honest.counted(COUNT) and sb.honest.counted(spoiled(lambda d: d['points'][0]['before'].update(names=['Near', 'Far']))), 'a count that goes on, each row with its chance')
+for _why, _change in {
+        'a chance that is a yes': lambda d: d['points'][0].update(p=True), 'a chance that is a word': lambda d: d['points'][0].update(p='0.999'), 'a time that is a yes': lambda d: d['points'][0].update(serve_t=True), 'a time past all numbers': lambda d: d['points'][3].update(serve_t=10 ** 400),
+        'another verdict': lambda d: d.update(verdict='agrees with the final score'), 'three pairs': lambda d: d['pairs'].append('C'), 'a pair that is no word': lambda d: d.update(pairs=['A', None]),
+        'a row under the least chance': lambda d: d['points'][0].update(p=0.9899), 'no chance': lambda d: d['points'][0].pop('p'), 'a chance that is no number': lambda d: d['points'][0].update(p=float('nan')),
+        'the times out of order': lambda d: d['points'][1].update(serve_t=99.0), 'two rows at one time': lambda d: d['points'][1].update(serve_t=100.0), 'a time that is no number': lambda d: d['points'][0].update(serve_t=float('nan')),
+        'a set that went away': lambda d: d['points'][3]['before'].update(sets=[0, 0]), 'a game that went away': lambda d: d['points'][1]['before'].update(games=[4, 4]),
+        'games again with no new set': lambda d: d['points'][1]['after'].update(sets=[0, 0]), 'eight games': lambda d: d['points'][3]['before'].update(games=[8, 7]), 'half a game': lambda d: d['points'][3]['before'].update(games=[0, 1.5]),
+        'games that are a yes': lambda d: d['points'][0]['before'].update(games=[True, 0]), 'sets that are a no': lambda d: d['points'][0]['before'].update(sets=[False, 0]),
+        'a time before the film': lambda d: d['points'][0].update(serve_t=-0.5), 'a time that is a no': lambda d: d['points'][0].update(serve_t=False), 'rows that are no list': lambda d: d.update(points={}), 'rows that are a word': lambda d: d.update(points=''),
+        'a winner': lambda d: d['points'][0].update(won=0), 'no word on the winner': lambda d: d['points'][0].pop('won'),
+        'no games': lambda d: d['points'][3]['before'].pop('games'), 'no word on the score after the ball': lambda d: d['points'][3].pop('after'), 'one name': lambda d: d['points'][0]['before'].update(names=['Near'])}.items():
+    check(sb.honest.counted(spoiled(_change)) is False, _why)
+check([sb.honest.counted(x) for x in (None, {}, [], {'verdict': sb.honest.COUNTED})] == [False] * 4, 'no count')
+
+
+SAID = []      # what the last run printed
+
+
+def _count_run(req, doc=COUNT, serves=(5.0, 45.0, 85.0), film=((95.0, 125.0), (125.0, 155.0), (155.0, 185.0)), files=None, more=None):
+    with tempfile.TemporaryDirectory() as td:
+        m = os.path.join(td, 'match'); os.makedirs(m); J = lambda d, *f: json.dump(d, open(os.path.join(td, *f), 'w'))
+        J({'clips': film}, 'film.json'); J({'stretches': [[40.0 * i, 40.0 * i + 30.0] for i in range(len(film))]}, 'match', 'stretches.json')
+        if isinstance(doc, str): open(os.path.join(m, 'score-count.json'), 'w').write(doc)
+        elif doc is not None: J(doc, 'match', 'score-count.json')
+        os.makedirs(os.path.join(m, 'score-aside'))
+        for k, v in (files or {}).items(): J(v, 'match', k)
+        p = {'points': [{'id': f'c{i}', 'serve_t': s, 'won': 0, **(more or {}).get(i, {})} for i, s in enumerate(serves)], 'card': {'rows': []}, 'score_box': True, 'score_names': ['X', 'Y']}
+        with contextlib.redirect_stdout(io.StringIO()) as said: got = sb.prepare_fastreel_score(m, req, p)
+        SAID[:] = said.getvalue().splitlines()
+        return got, p
+
+
+_none = [{'code': 'A', 'score': ''}]
+_got, _pts = _count_run({'matches': _none, 'score_count': True})
+check(_got['score_doc'] == COUNT and {k: _got['score'][k] for k in ('shown', 'why', 'tier', 'points_shown')} == {'shown': True, 'why': None, 'tier': 'count', 'points_shown': 2}, ('no typed score: the box of the two rallies that the count is sure of', _got))
+check(SAID == ['no box on the rally c2, served at 160.0 s: the count has no sure score for it'], ('the run names the rally with no box', SAID))
+check(_pts['score_box'] is True and not {'card', 'score_names'} & set(_pts) and not any('won' in p for p in _pts['points']), ('the count gives a box and nothing else: no card, no names, no winner', _pts))
+_old = _count_run({'matches': _none}, doc=None)
+check(_old[0]['score']['why'] == 'no_score' and _old[0]['score_doc'] is None and 'score_box' not in _old[1], 'what a film with no typed score gets today')
+for _why, _r in {'the switch is off': _count_run({'matches': _none}), 'the switch is a word': _count_run({'matches': _none, 'score_count': 'true'}), 'no count in the folder': _count_run({'matches': _none, 'score_count': True}, doc=None),
+                 'a count that is refused': _count_run({'matches': _none, 'score_count': True}, doc=spoiled(lambda d: d['points'][0].update(p=0.5)))}.items():
+    check(_r == _old, ('as today: ' + _why, _r))
+for _text in ('', 'not json', '{"verdict": "counted from the film"', '[]', 'null', '"counted from the film"', '[' * 200000):
+    check(_count_run({'matches': _none, 'score_count': True}, doc=_text) == _old and 'no good match/score-count.json' in SAID[0], ('a file that is no count: refused, and the run goes on', _text[:40], SAID))
+_count_run({'matches': _none}, doc='not json'); check(SAID == [], 'the switch is off: nobody reads the file, and nothing is said')
+_unsure = dict(serves=(85.0,), film=((95.0, 125.0), (125.0, 155.0), (155.0, 185.0)))
+check(_count_run({'matches': _none, 'score_count': True}, **_unsure) == _count_run({'matches': _none}, **_unsure), 'the only rally of the reel is one that the count is not sure of: as today')
+check(_count_run({'matches': _none * 2, 'score_count': True})[0]['score_doc'] is None, 'two matches in one upload: the count is of one of them, and nobody says which')
+# the job counts the rallies that the drawer gives a box (scorebox.Corner.lay): the same questions
+_boxes = lambda **k: _count_run({'matches': _none, 'score_count': True}, **k)[0]['score'].get('points_shown')
+check(_boxes(more={0: {'match_sure': False}}) == 1 and _boxes(more={0: {'match': 'x/match-1.json'}}) == 2 and _boxes(more={2: {'match': 'x/match-2.json'}}) is None, 'a rally of a match that is not sure has no box, and a reel with a rally of a second match has none')
+check([_boxes(serves=(5.0 + d, 45.0, 85.0)) for d in (1.9, -1.9, 2.1, -2.1)] == [2, 2, 1, 1], 'a row more than 2 s from the serve is another point')
+_near = lambda t, sure_t: spoiled(lambda d: d.update(points=[{'serve_t': t, 'sure': False}, dict(d['points'][0], serve_t=sure_t)]))
+check([_boxes(doc=_near(*x), serves=(5.0,), film=((95.0, 125.0),)) for x in ((100.0, 101.5), (98.5, 100.0))] == [None, 1], 'the row of the rally is not sure: the sure row 1.5 s after it, of another point, does not give its score')
+check(_boxes(serves=(5.0, 45.0, 100.0), film=((95.0, 125.0),)) == 1, 'a clip with no place in the film has no box, also when its time in the clip file is the film time of a row')
+for _file in ('score-engine.json', 'score-aside/score-engine.json'):
+    for _doc in ({'ok': False, 'points': []}, {}):
+        check(_count_run({'matches': _none, 'score_count': True}, files={_file: _doc}) == _count_run({'matches': _none}, files={_file: _doc}), ('the older engine wins, also when a fast reel put it aside, and also when its file is empty', _file, _doc))
+with tempfile.TemporaryDirectory() as td:
+    _f = os.path.join(td, 'score-sets.json')
+    for _text, _count_made in ((json.dumps(COUNT), True), ('{"verdict": "agrees with the final score"}', False), ('{}', False), ('[]', False), ('not json', False)):
+        open(_f, 'w').write(_text); check(sb.is_count_file(_f) is _count_made, _text[:40]); sb.drop_count(td); check(os.path.exists(_f) is not _count_made, ('only a count goes away', _text[:40]))
+        _a = os.path.join(td, 'score-aside', 'score-sets.json'); os.makedirs(os.path.dirname(_a), exist_ok=True); open(_a, 'w').write(_text); sb.drop_count(td); check(os.path.exists(_a) is not _count_made, ('also one that a fast reel put aside', _text[:40]))
+_eng = {'score-engine.json': {'ok': False, 'points': []}}
+check(_count_run({'matches': _none, 'score_count': True}, files=_eng) == _count_run({'matches': _none}, files=_eng), 'a folder with the older score engine keeps the older rules')
+
 print('ok', CHECKS, 'checks')

@@ -411,6 +411,9 @@ def run_local_finish(
         if music_file:
             print(f'music auto-selected: {music_file}', flush=True)
 
+    # A score file that an earlier run made from a count of the games goes away first, as in run_make of modal/fastreel.py.
+    score_bridge.drop_count(match_dir)
+
     # Step 4a: fast_points.py
     fp_env = dict(base_env, HL_HOME=work_dir, FILM=os.path.join(work_dir, 'film.json'))
     if endcard:

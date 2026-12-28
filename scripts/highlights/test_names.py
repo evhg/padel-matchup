@@ -104,13 +104,13 @@ def raw(r, name): return open(f'{r.M}/{name}').read()
 
 
 # What the reel and the opening show, from the files of a run. A hand-made plan: a point, a slow look at each of the four, the end card.
-def plan(r, tall=False, work=None, doc={}, **point):
+def plan(r, tall=False, work=None, doc={}, score={}, **point):
     tr = {'fps': 30.0, 't0': 0.0, 'players': {str(k): {'f': list(range(0, 600, 2)), 'box': [[800, 300, 1000, 800]] * 300, 'head': [[900, 300]] * 300} for k in range(4)}}
     json.dump(tr, open(f'{r.M}/t.json', 'w'))
     pts = [{'id': f'c{k}', 'match': f'{r.M}/match-1.json', 'start_t': 1.0, 'serve_t': 2.0, 'last_t': 8.0, 'dead_t': 9.0, 'end': 11.0, 'track': f'{r.M}/t.json', 'title': '', 'sub': 'Point 1', 'hits': [2.0],
             'names_sure': True, 'won': 0, 'replay': {'who': k, 't': 5.0, 'before': 1.0, 'after': 1.0, 'wide': True}, **point} for k in range(4)]
     json.dump({'points': pts, **doc}, open(f'{r.M}/points.json', 'w'))
-    json.dump({'points': [{'serve_t': 2.0, 'before': {'serving': 1}}]}, open(f'{r.M}/score-sets.json', 'w'))
+    json.dump({'points': [{'serve_t': 2.0, 'before': {'serving': 1}}], **score}, open(f'{r.M}/score-sets.json', 'w'))
     work = work or f'{r.M}/reel-{len(os.listdir(r.M))}'
     p = subprocess.run([sys.executable, f'{HERE}/reel_points.py', 'none.mp4', f'{r.M}/points.json', f'{r.M}/match-1.json', work, 'none-out.mp4', 'plan'],
                        capture_output=True, text=True, env={**os.environ, 'HL_HOME': os.path.dirname(r.M), 'TALL': '1' if tall else '0'})
@@ -186,6 +186,7 @@ with tempfile.TemporaryDirectory() as TMP:
     check(all(c['no_name'] == [0, 1] for c in r1.clips), 'the two players with no name')
     clips, looks = plan(r1)
     check(all(s['names'] == ['', '', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips), 'a sure name has its tag, and the sides are known')
+    check(all('serving_team' not in s for s in plan(r1, score={'verdict': 'counted from the film'})[0]), 'a count from the film alone does not know which of the two teams its rows are')
     check([(s['focus_name'], s['title'], s['focus_team']) for s in looks] == [('', None, 0), ('', None, 0), ('P2', 'P2', 1), ('P3', 'P3', 1)], 'the slow look has only a sure name')
     faces, plates, _, sides, _ = opening(r1)
     check(faces == {2, 3} and plates == {0, 1, 2, 3} and sides == ([0, 1], [2, 3]), 'a face only for a sure name, also when the team of the other two is sure; the plates stay')

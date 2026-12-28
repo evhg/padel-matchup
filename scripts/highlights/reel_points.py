@@ -132,6 +132,7 @@ def _serving_team_map():
             sp = os.path.join(mdir, fn)
             if os.path.isfile(sp):
                 sources.append(json.load(open(sp)))
+        sources = [d for d in sources if d.get('verdict') != honest.COUNTED]      # nobody knows which pair of the name tags a row of a count is
         of = next((d['match'] for d in sources if d.get('match') is not None), None)      # an upload with more matches: which one the count is of
         for c_i in P.get('points') or []:
             if not isinstance(c_i, dict) or 'id' not in c_i or c_i.get('serve_t') is None:

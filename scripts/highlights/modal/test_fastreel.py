@@ -1397,4 +1397,60 @@ _hand = open(os.path.join(os.path.dirname(os.path.abspath(fastreel.__file__)), '
 ok(set(re.findall(r"add_python='([\d.]+)'", _src)) == {'3.12'} and all('==' in p for g in re.findall(r"\.pip_install\((['\"].*?)\)", _src) for p in re.findall(r"'([a-z][\w.-]*(?:==[\w.]+)?)'", g.split('index_url')[0].split('extra_options')[0])), 'one Python for all machines, and no package without its version')
 _apt = next(l for l in _src.splitlines() if l.startswith('base = ')); ok(all(f"'{p}'" in _apt for p in ('fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0')), f'the fonts of the image: {_apt}')
 
+# ---- "score_count": true: the games of match/score-count.json in the box, with no typed score (honest.counted)
+import copy
+_state = {'sets': [0, 0], 'games': [2, 1]}
+_count = {'verdict': 'counted from the film', 'pairs': ['', ''], 'points': [{'serve_t': 1.0, 'sure': True, 'p': 0.999, 'won': None, 'before': _state, 'after': _state}, {'serve_t': 6.0, 'sure': False}]}
+_with = lambda **k: full_run(files={'score-count.json': _count, **k.pop('files', {})}, **k)
+for _kind in ({}, {'reel': 'fast'}):
+    _run, _ans, _reel, _files = _with(score_count=True, **_kind)
+    ok(_files.get('score-sets.json') == _count and _reel['score'] == {'shown': True, 'why': None, 'found': None, 'need': None, 'tier': 'count', 'points_shown': 1}, f'{_kind}: the count is the score file of the box: {_reel["score"]}')
+    ok(_files['points.json'].get('score_box') is True and 'no_score' not in _reel['missing'] and all('noScore' not in x[1] for x in run_of(_run, 'post')), f'{_kind}: the app hears of no missing score')
+    _off = _with(**_kind); ok('score-sets.json' not in _off[3] and _off[2]['score']['shown'] is False and _off[2]['score']['why'] == 'no_score', f'{_kind}: the switch is off by default')
+    _plain = full_run(**_kind); _off[3].pop('score-count.json'); ok(_off == _plain, f'{_kind}: without the switch the file changes nothing: every step, every file, what the app hears')
+    # the score file of an earlier run with the switch does not stay for a run without it, and does not push out an older set that waits aside
+    fastreel.score_files_aside = lambda M, fast, real=fastreel.score_files_aside: (_there.append(os.path.exists(f'{M}/score-sets.json')), real(M, fast))[1]; _there = []
+    _again = full_run(files={'score-sets.json': _count}, **_kind); fastreel.score_files_aside = fastreel.score_files_aside.__defaults__[0]; ok(_there == [False], f'{_kind}: it goes before the older set comes back or goes aside'); ok(_again == _plain, f'{_kind}: a count of an earlier run goes away')
+    ok(_with(files={'score-sets.json': dict(_count, points=[])}, score_count=True, **_kind)[3]['score-sets.json'] == _count, f'{_kind}: and is made again')
+for how, want in (({'reel': 'fast', 'score_count': True}, 'score-sets.json'), ({'score_count': True}, 'score-sets.json'), ({'reel': 'fast', 'score_count': 1}, '-')):
+    s = one_step('finish_layout', (False, 'none', False, 1), {'score-sets.json': {}, 'request.json': how}); c = next(c for c, _ in s if 'scorebox.py' in str(c)); ok(os.path.basename(c[5]) == want, f'the score box, {how}: {c}')
+with tempfile.TemporaryDirectory() as td:
+    for _text, _stays in ((json.dumps(_count), False), ('{"verdict": "agrees with the final score"}', True), ('{}', True), ('[]', True), ('not json', True)):
+        open(f'{td}/score-sets.json', 'w').write(_text); fastreel.drop_count(td); ok(os.path.exists(f'{td}/score-sets.json') == _stays, f'only a count goes away: {_text[:40]}')
+    os.remove(f'{td}/score-sets.json'); fastreel.drop_count(td)      # no file: nothing to do
+# a normal run does not bring back a count that a fast reel put aside, and a run with no good count leaves none; the score file of the older engine stays in both
+_older = {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}
+for _doc, _stays in ((_count, False), (_older, True)):
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(f'{td}/score-aside'); json.dump(_doc, open(f'{td}/score-aside/score-sets.json', 'w')); fastreel.drop_count(td); fastreel.score_files_aside(td, False)
+        ok(os.path.exists(f'{td}/score-sets.json') == _stays, f'what waits aside: {_doc["verdict"]}')
+    for _how, _file in (({}, _count), ({'score_count': True}, {'verdict': 'x'}), ({'score_count': True}, dict(_count, points=[]))):
+        with tempfile.TemporaryDirectory() as td:
+            for f, x in (('points.json', {'points': [{'id': 'c0', 'serve_t': 1.0}]}), ('score-sets.json', _doc), ('score-count.json', _file)): json.dump(x, open(f'{td}/{f}', 'w'))
+            _s = fastreel.apply_whole_film_score(td, {'matches': [{'score': ''}], **_how}, include_numbers=False)
+            ok(_s['shown'] is False and os.path.exists(f'{td}/score-sets.json') == _stays, f'no good count in this run, {_how}: {_doc["verdict"]}')
+# "score_dir" brings the count too, by the rules of the other score files, and only with the switch
+_put = lambda d, f, doc, at=None: (json.dump(doc, open(f'{d}/{f}', 'w')), at and os.utime(f'{d}/{f}', (at, at)))
+with tempfile.TemporaryDirectory() as td:
+    a, b = f'{td}/a', f'{td}/b'; os.makedirs(a); _put(a, 'score-count.json', _count, 1000); _put(a, 'score-sets.json', _older, 1000); seed = lambda **k: fastreel.seed_score_dir({'score_dir': a, **k}, b)
+    ok(seed() == ['score-sets.json'] and os.listdir(b) == ['score-sets.json'], 'the switch is off: the count stays where it is'); os.remove(f'{b}/score-sets.json')
+    for no in (False, 1, 'true', None): ok(seed(reel='fast', score_count=no) == [] == os.listdir(b), f'only true turns it on: {no!r}')
+    ok(seed(reel='fast', score_count=True) == ['score-count.json'] == os.listdir(b) and json.load(open(f'{b}/score-count.json')) == _count, 'a fast reel takes the count, and no other score file')
+    ok(seed(score_count=True) == ['score-sets.json'] and seed(score_count=True) == [], 'a normal reel takes both; a file that is there already is not copied again')
+    _put(b, 'score-count.json', {'mine': 1}, 2000); ok(seed(score_count=True) == [] and json.load(open(f'{b}/score-count.json')) == {'mine': 1}, 'a newer count in the match folder stays')
+    _put(a, 'score-count.json', _count, 3000); ok(seed(score_count=True) == ['score-count.json'] and json.load(open(f'{b}/score-count.json')) == _count, 'a newer count in score_dir comes in its place')
+    _put(a, 'score-sets.json', _count, 4000000000); ok(seed() == [] and json.load(open(f'{b}/score-sets.json')) == _older, 'a score-sets.json that a run made from a count is not brought back this way')
+with tempfile.TemporaryDirectory() as td:
+    _put(td, 'score-count.json', _count)
+    for _kind in ({}, {'reel': 'fast'}):
+        _got = full_run(score_dir=td, score_count=True, **_kind); ok(_got[3]['score-count.json'] == _got[3].get('score-sets.json') == _count and _got[2]['score']['tier'] == 'count', f'{_kind}: the whole way from score_dir to the box: {_got[2]["score"]}')
+        _same = _with(score_count=True, **_kind); [x[3].pop('request.json') for x in (_got, _same)]; ok(_got[2:] == _same[2:], f'{_kind}: the same reel as with the file in the match folder')
+        _got = full_run(score_dir=td, **_kind); ok({'score-count.json', 'score-sets.json'} & set(_got[3]) == set() and _got[2]['score']['why'] == 'no_score', f'{_kind}: the switch is off: not copied, no box')
+    _put(td, 'score-sets.json', _count); ok('score-sets.json' not in full_run(score_dir=td)[3], 'the box of an earlier run does not come in from score_dir')
+# the older engine wins: with its file in the folder the switch changes nothing, also in a fast reel, where that file waits aside
+for _kind in ({}, {'reel': 'fast'}):
+    _a, _b = (_with(files=SURE, **_kind, **typed, **k) for k in ({}, {'score_count': True})); ok(_b[2]['score'] == _a[2]['score'] and _b[3].get('score-sets.json') == _a[3].get('score-sets.json') and _b[3]['points.json'] == _a[3]['points.json'], f"{_kind}: the older engine wins: {_b[2]['score']}")
+# a file that is no count: the reel is made, with no box
+ok(_with(files={'score-count.json': ['x']}, score_count=True)[2] == full_run()[2], 'a file that is refused: the same reel.json as without the switch')
+
 print(f'ok {checks} checks', file=_out)

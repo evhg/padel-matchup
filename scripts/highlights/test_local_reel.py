@@ -43,7 +43,7 @@ STUBS = {
                  '    if os.environ.get("TALL"): os.makedirs(os.path.dirname(seg) + "/follow", exist_ok=True); json.dump({"t0": s["t0"]}, open(os.path.dirname(seg) + "/follow/" + os.path.basename(seg)[:-5] + ".follow.json", "w"))\n'
                  'assert os.path.exists(os.environ["FINAL"]) and os.path.exists(os.environ["STRETCHES"]) and os.path.exists(os.environ["FILM"])\n'
                  'video(out, 0.2, tag="corner drawn"); open(os.environ["LOG"], "a").write(json.dumps({"began": os.environ["CLOCK_START"], "drew": os.path.basename(seg), "with": os.environ["HIRES"].split("/")[-1], "tall": os.environ.get("TALL")}) + "\\n")\n',
-    'scorebox.py': HEAD + 'import shutil; assert A[3] == "-"; shutil.copy(A[0], A[4])\n', 'music.py': HEAD + 'import shutil; shutil.copy(A[0], A[4])\n',
+    'scorebox.py': HEAD + 'import shutil; assert A[3] == "-" or json.load(open(A[3]))["verdict"] == "counted from the film"; print("BOX", A[3]); shutil.copy(A[0], A[4])\n', 'music.py': HEAD + 'import shutil; shutil.copy(A[0], A[4])\n',
     'run_det.py': HEAD + 'open(A[1], "w").write("".join(json.dumps({"f": f, "d": []}) + "\\n" for f in sorted(os.listdir(A[0]))))\n', 'cands.py': HEAD + 'open(A[1], "w").write("{}")\n', 'feat2.py': HEAD + 'open(A[2], "w").close()\n', 'feat.py': HEAD + 'open(A[2], "w").close()\n',
     'who.py': 'from who_real import match_file\n' + HEAD + 'if __name__ == "__main__":\n    assert os.environ["HF_HUB_OFFLINE"] == os.environ["TRANSFORMERS_OFFLINE"] == "1"; M = HL + "/match"; w = lambda d, n: json.dump(d, open(f"{M}/{n}", "w")); T = json.load(open(M + "/stretches.json"))["stretches"]; assert os.path.exists(M + "/feat-dino.npz")\n'
               '    w({"state": "sure", "ask": []}, "who.json"); w({"clips": [{"a": a, "b": b, "match": 1, "near": [0, 1], "far_named": True, "names_sure": True} for a, b in T]}, "clips.json"); open(M + "/ident-m1-model.pkl", "w").close(); w({}, "ident-m1.json")\n'
@@ -149,6 +149,16 @@ def test_whole_run():
     ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide', 'render_part-tall-00-versus', 'render_part-wide-00-versus'], f'another opening: its parts are drawn again, and no other: {new} {said[-800:]}')
     code, said, T2, _ = go('whole'); new = [x['id'] for x in steps(T2[len(T):]) if x['step'] != 'job']
     ok(code == 0 and sorted(new) == ['finish_layout-tall', 'finish_layout-wide'], f'a second start makes only the last step again: {new} {said[-800:]}')
+    # a count of the games ("score_count") from the folder of "score_dir": the parts of the rallies are drawn again with their box. The next run without the switch
+    # draws them once more without it: neither the score file nor a part of the run before stays
+    state = {'sets': [0, 0], 'games': [2, 1]}; count = {'verdict': 'counted from the film', 'pairs': ['', ''], 'points': [{'serve_t': t, 'sure': True, 'p': 0.999, 'won': None, 'before': state, 'after': state} for t in (3.0, 9.0)] + [{'serve_t': 15.0, 'sure': False}]}
+    os.makedirs(f'{root}/count', exist_ok=True); json.dump(count, open(f'{root}/count/score-count.json', 'w')); ask = json.load(open(f'{root}/plain.json')); json.dump(dict(ask, score_count=True, score_dir=f'{root}/count'), open(f'{root}/counted.json', 'w'))
+    rallies = sorted(f'render_part-{k}-{n + 1:02d}-point{n}' for k in ('tall', 'wide') for n in range(3)); T = T2
+    code, said, T2, _ = go('whole', '--request', f'{root}/counted.json'); new = [x['id'] for x in steps(T2[len(T):], 'render_part')]; T = T2; J = json.load(open(root + '/reel/reel.json'))
+    ok(code == 0 and set(rallies) <= set(new) and json.load(open(f'{M}/score-sets.json')) == count, f'the count is the score file, and the parts of the rallies are drawn again: {new} {said[-800:]}')
+    ok(J['score']['shown'] is True and J['score']['tier'] == 'count' and J['score']['points_shown'] == 2 and 'no box on the rally c2, served at 15.0 s' in said, f"reel.json and the run say which rallies have it: {J['score']} {said[-800:]}")
+    code, said, T2, _ = go('whole'); new = [x['id'] for x in steps(T2[len(T):], 'render_part')]; J = json.load(open(root + '/reel/reel.json'))
+    ok(code == 0 and set(rallies) <= set(new) and not os.path.exists(f'{M}/score-sets.json') and J['score']['shown'] is False, f'without the switch the box is gone, from the folder and from the parts: {new} {said[-800:]}')
     engine(); other = f"{_made['d']}/other.mov"; shutil.copy(_made['film'], other); os.utime(other, (1, 1)); r = subprocess.run([sys.executable, f"{_made['e']}/local_reel.py", other, '--out', root, '--assets', _made['assets']], capture_output=True, text=True)
     ok(r.returncode != 0 and 'another film' in r.stderr, f'the folder of another film is refused: {r.stderr[-300:]}')
 

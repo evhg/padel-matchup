@@ -214,20 +214,21 @@ def stat_bubble(value, unit, label=None, team=0):
     if label: tracked(d, ((w - wl) / 2, 84), label.upper(), f3, (200, 205, 212, 255), 2)
     return rgba_to_bgra(im)
 
-def score_box(names, serving, sets, games, points, hot=None):
+def score_box(names, serving, sets, games, points, hot=None, teams=(0, 1)):
     """Top-right: the score at this moment of the match, as on television. Two rows, one for each pair: a bar in the
     colour of the pair, a dot when that pair serves, the name, the sets won, the games of this set, the points of
     this game. `sets`, `games`: two whole numbers; `points`: two words ('0', '15', '30', '40', 'AD'), or None where
     the point score is not sure: the box then has sets and games only. `games` None: the sets alone (the owner, 5
     December 2026: the set score where the games inside a set are not sure).
     `hot`: the row whose points have just changed; that cell is white for a moment.
-    A score box says a fact: it is drawn only from a score that was checked against the final score of the match."""
+    `teams`: the pair of each row, for its colour; None: nobody knows which pair of the name tags it is, and its bar is grey.
+    A score box says a fact: it is drawn only from a score that was checked against the final score of the match, or from a count with its own proof (honest.counted)."""
     f1, f2 = font(36, 'ExtraBold'), font(42, 'ExtraBold')
     nw = max(int(tracked_w(n.upper(), f1, 2)) for n in names); rh, cw = 56, 60
     x_name = 46; x_c = x_name + nw + 20; w = x_c + (1 + (games is not None) + bool(points and games is not None)) * cw; h = 2 * rh + 2
     im, d = _sheet('RGBA', (w, h), (0, 0, 0, 0))
     for r in (0, 1):
-        y = r * (rh + 2); col = LIME if r == 0 else (120, 160, 255)
+        y = r * (rh + 2); col = of_team(teams[r], LIME, (120, 160, 255), NEUTRAL)
         d.rectangle((0, y, x_c - 1, y + rh - 1), fill=INK + (235,)); d.rectangle((0, y, 7, y + rh - 1), fill=col + (255,))
         if serving == r: d.ellipse((20, y + rh / 2 - 7, 34, y + rh / 2 + 7), fill=LIME + (255,))
         tracked(d, (x_name, y + 5), names[r].upper(), f1, WHITE + (255,), 2)

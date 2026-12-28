@@ -1116,6 +1116,12 @@ for _args38 in (([], []), ([], ['x'])):
 check(_strict38 == [0, 1], 'strict: not judged ends with 1')
 check(_lines38 == ['QA_VERDICT PASS\n', 'QA_VERDICT NOT JUDGED (1 reasons)\n  NOT JUDGED: x\n'], _lines38)
 
+# a count of the games from the film alone does not know which team a row is: it says nothing about who serves
+with tempfile.TemporaryDirectory() as _td:
+    _doc = {'points': [{'serve_t': 5.0, 'sure': True, 'before': {'sets': [0, 0], 'games': [0, 0], 'serving': 1}}]}
+    _rows = lambda **k: qa._match_score_rows({'points': [{'id': 'c0', 'serve_t': 5.0}]}, dict(_doc, **k), _td, _td)
+    check(qa._serving_teams_for_clips({}, _rows(verdict='agrees with the final score'), _td, _td) == {'c0': 1} and _rows(verdict='counted from the film') == {}, 'the server from a count')
+
 # the guard in tests/highlights-python-ci.test.ts wants the short line: without numpy the checks of the tall window are left out
 print('ok', CHECKS, 'checks' if _np37 else 'checks, WITHOUT numpy: the checks of the tall window were left out')
 
