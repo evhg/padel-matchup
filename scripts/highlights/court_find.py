@@ -89,8 +89,8 @@ NET_TRIES = 3            # net candidates (foot and band) that solve() tries; th
 FLOOR_NEAR = 1.5         # the foot: the colour under it within this many floor tolerances of the floor's colour
 FLOOR_STEP = 0.5         # ... or, in the second look (solve), a floor that goes on from the service line up to the foot with no step of more than this
                          # many tolerances from one strip to the next (FLOOR_STRIP rows each): a worn floor is sandy and bright near the phone and
-                         # clean and dark at the net. A film from daylight to floodlights: the foot 1.44 to 1.76 tolerances off, no step over 0.31;
-                         # the net's own band is a step of 1.4 or more
+                         # clean and dark at the net. A film from daylight to floodlights: the foot 1.4 to 1.8 tolerances off, no step over 0.4;
+                         # for a row on the net or over it, a step of 0.54 or more, and what passes is still judged by its walls
 FLOOR_STRIP = 12         # rows of a strip
 
 # the checks (pixels of a 1920x1080 picture)
@@ -2526,7 +2526,7 @@ def _exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=No
     cam, groups2, keep, e = fit_robust(groups2, cam)
     bs = bootstrap(groups2, keep, cam, boot) if boot else None
     unc = uncertainty(bs, cam, feature_points(groups2, keep), own_draws(groups2, keep, cam, boot) if boot else None, ('far_service',) if hid else ())
-    info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info, open_line(store, cam, bh) if hid else None)
+    info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info, **(dict(hidden=open_line(store, cam, bh)) if hid else {}))
     unused = not_used(cam, groups2, keep, store.size, measured)
     if hid: unused['far_service'] = "behind the net's band"
     return dict(camera=cam, ok=ok, why=why, stats=exact_stats(cam, groups2, keep, e), uncertainty=unc, groups=groups2, keep=keep,

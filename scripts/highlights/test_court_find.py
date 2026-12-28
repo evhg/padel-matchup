@@ -1225,6 +1225,138 @@ class WholeFilm(unittest.TestCase):
         self.assertEqual(rep['court']['usable_s'], [0.0, 1500.0]); self.assertLess(self.off(rep['court'], 100.0, a), 2.0)
 
 
+class WornFloor(unittest.TestCase):
+    """The net's foot on a floor that is another colour at the net than at the service line (sand and wear near the phone): solve()'s second look."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cam = cf.Camera(TRUE_CAM); cls.bg = cf.background([draw_court(cls.cam, seed=i) for i in range(5)])
+        u, v = np.meshgrid(np.arange(1920, dtype=float), np.arange(1080, dtype=float)); d = np.stack([(u - 960) / cls.cam.f, (v - 540) / cls.cam.f, np.ones_like(u)], -1) @ cls.cam.R
+        with np.errstate(divide='ignore', invalid='ignore'): t = -cls.cam.C[2] / d[..., 2]; Y = cls.cam.C[1] + t * d[..., 1]
+        cls.Y = np.where((t > 0) & (Y > 0) & (Y < cf.NET_Y), Y, np.nan)          # where each pixel meets the floor before the net
+
+    def tinted(self, how):
+        """The picture with the floor's colour (not its brightness) changed by how(Y) grey levels: more blue, less red."""
+        k = np.nan_to_num(how(self.Y)); out = self.bg.astype(float); out[..., 0] += k; out[..., 2] -= k; return np.clip(out, 0, 255).astype(np.uint8)
+
+    slow = staticmethod(lambda Y: 45 * np.clip((Y - cf.SVC_Y) / (cf.NET_Y - cf.SVC_Y), 0, 1))
+    sudden = staticmethod(lambda Y: 45.0 * (Y > cf.NET_Y - 1.2))
+
+    def test_a_slow_change_is_followed(self):
+        """The first look has no net on such a floor; the second finds the foot, passes every check of the first, and says that it was one."""
+        bg = self.tinted(self.slow); self.assertFalse(cf._solve(bg)['ok']); r = cf.solve(bg)
+        self.assertTrue(r['ok'], (r['reason'], r['detail'])); self.assertTrue(r['checks']['floor_followed'])
+        self.assertLess(np.abs(cf.key_points(r['camera'])[:6] - cf.key_points(self.cam)[:6]).max(), 6.0)
+
+    def test_a_sudden_change_is_not(self):
+        """Another floor begins 1.2 m before the net: that is an edge of something, not one floor. The same answer as before."""
+        bg = self.tinted(self.sudden); r = cf.solve(bg); self.assertFalse(r['ok']); self.assertEqual((r['reason'], r['detail']), tuple(cf._solve(bg)[k] for k in ('reason', 'detail')))
+
+    def test_a_sure_first_look_is_the_answer(self):
+        """A court that the first look is sure of is not looked at again; a second look that is not sure changes nothing; and with no service line there is none."""
+        real = cf._solve; asked = []
+
+        def spy(bg, follow=False): asked.append(follow); return real(bg, follow)
+        with unittest.mock.patch.object(cf, '_solve', spy):
+            r = cf.solve(self.bg); self.assertTrue(r['ok']); self.assertNotIn('floor_followed', r['checks']); self.assertEqual(asked, [False]); asked.clear()
+            self.assertFalse(cf.solve(np.full_like(self.bg, 90))['ok']); self.assertEqual(asked, [False])
+        bad = dict(ok=False, reason='first', detail='', checks={}); worse = dict(ok=False, reason='second', detail='', checks={})
+        with unittest.mock.patch.object(cf, '_solve', lambda bg, follow=False: worse if follow else bad): self.assertEqual(cf.solve(self.bg)['reason'], 'first')
+
+
+# a phone about 2.1 m high at the back glass: the net's band covers the far service line from wall to wall
+LOW = [861.0, 5.09, 0.14, 2.108, math.radians(-4.66), math.radians(20.89), math.radians(-2.63), 0.0]
+
+
+class HiddenFarLine(unittest.TestCase):
+    """The far service line behind the net's band: the band's white is not that line, and without it the far end of the court and the open floor speak."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cam = cf.Camera(LOW); p = cls.cam.p.copy(); p[0] *= 1.01; p[1:4] += (0.03, -0.03, 0.03); p[4:7] += math.radians(0.1); cls.start = cf.Camera(p)
+        cls.store = cls.drawn(); cls.small = cls.store.small(1920); cls.said = []
+        cls.first = cf._exact_camera(cls.store, cls.start, 'bright', cls.small, 20); cls.r = cf.exact_camera(cls.store, cls.start, 'bright', cls.small, 20, cls.said.append)
+
+    @classmethod
+    def drawn(cls, far=cf.FAR_SVC_Y, corners=True):
+        """The picture of the court with its far service line painted `far` m from the near end."""
+        with unittest.mock.patch.object(cf, 'FAR_SVC_Y', far): im = draw_court(cls.cam, 1, cls.cam.size, corners=corners, noise=1.5, **LOOK)
+        return cf.TileStore([[with_texture(cls.cam, im)]], cls.cam.size)
+
+    def judged(self, cam, **more):
+        """What exact_judge says of another camera on the features of the right picture (as the second look measured them)."""
+        g, keep = self.r['groups'], self.r['keep']; e = cf._resid(cam, g, {n: x.get('s', 0.0) for n, x in g.items()})
+        return cf.exact_judge(cam, g, keep, e, self.r['uncertainty'], hidden=cf.open_line(self.store, cam, self.r['band_px']), **more)
+
+    def test_the_band_is_not_the_line(self):
+        """The first look reads the band as the line and is refused; the second is sure without it, right, and says so."""
+        self.assertFalse(self.first['ok']); self.assertIn('far_service', self.first['groups']); self.assertTrue(any('far_service' in w for w in self.first['why']), self.first['why'])
+        r = self.r; self.assertTrue(r['ok'], r['why']); self.assertTrue(r['hidden']); self.assertNotIn('far_service', r['groups']); self.assertIn("net's band", r['not_used']['far_service'])
+        self.assertLess(floor_error(self.cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 1.0); self.assertTrue(any('second look' in m for m in self.said), self.said)
+        self.assertNotIn('far_service', r['uncertainty']['lines_px']['lines']); self.assertIn('near_service', r['uncertainty']['lines_px']['lines'])     # no promise for a line that nobody sees
+
+    def test_the_track_does_not_follow_the_band(self):
+        """The Tracker keeps no row for the hidden line: the band's stripe moves with the net, metres nearer."""
+        r = self.r; boxes = cf.floor_boxes(r['camera']); high = AnyPhone.tracker(self.cam, **LOOK).high; rows = lambda h: {n for _, n in cf.Tracker(r['camera'], high, boxes, self.store, unc=r['uncertainty'], band_h=h).zero}
+        self.assertIn('far_service', rows(None)); self.assertEqual(rows(r['band_px']), rows(None) - {'far_service'})
+
+    def test_a_line_beside_the_band_is_refused(self):
+        """The line painted 1 m farther (seen over the net) or 1.45 m nearer (seen through the mesh): the picture is not that of the camera's court."""
+        for far, least in ((cf.FAR_SVC_Y + 1.05, 0.7), (cf.FAR_SVC_Y - 1.45, 0.9)):
+            st = self.drawn(far); self.assertGreater(cf.open_line(st, self.cam, self.r['band_px']), least, far)
+            v = cf._exact_camera(st, self.start, 'bright', st.small(1920), 20, band=True); self.assertFalse(v['ok'], far)
+            self.assertFalse(cf.exact_camera(st, self.start, 'bright', st.small(1920), 20)['ok'], far)
+        self.assertLess(cf.open_line(self.store, self.cam, self.r['band_px']), 0.45)
+
+    def test_no_far_end_is_refused(self):
+        """No far corner in the picture: one kind of feature shows the far end, and that is not enough without the far line."""
+        st = self.drawn(corners=False); v = cf._exact_camera(st, self.start, 'bright', st.small(1920), 20, band=True); self.assertFalse(v['ok']); self.assertTrue(v['hidden'])
+        g = {n: x for n, x in self.r['groups'].items() if n not in cf.FAR_END}; far = [n for n in cf.FAR_END if n in self.r['groups']]; self.assertGreaterEqual(len(far), 2)
+        for some, sure in ((far[:1], False), (far[:2], True)):
+            h = dict(g, **{n: self.r['groups'][n] for n in some}); keep = {n: self.r['keep'][n] for n in h}; e = cf._resid(self.r['camera'], h, {n: x.get('s', 0.0) for n, x in h.items()})
+            ok, why = cf.exact_judge(self.r['camera'], h, keep, e, self.r['uncertainty'], hidden=0.0); self.assertEqual(any('far end' in w for w in why), not sure, why)
+            self.assertFalse(any('far end' in w for w in cf.exact_judge(self.r['camera'], h, keep, e, self.r['uncertainty'])[1]))          # asked only when the line is hidden
+
+    def test_a_shifted_scaled_or_mirrored_court_is_refused(self):
+        """The right camera passes; the same with its court shifted, its picture scaled, or itself mirrored left to right does not. From such a start the
+        fit comes back to the right court or is not sure."""
+        ok, why = self.judged(self.r['camera']); self.assertTrue(ok, why); c = self.r['camera'].p
+        wrong = {'0.1 m to the side': (1, 0.1, 1), '0.1 m along': (2, 0.1, 1), '0.05 m up': (3, 0.05, 1), 'scaled by 2%': (0, 0.0, 1.02), 'scaled by 0.95': (0, 0.0, 0.95)}; cams = {}
+        for name, (i, add, by) in wrong.items(): p = c.copy(); p[i] = p[i] * by + add; cams[name] = cf.Camera(p)
+        p = c.copy(); p[1] = 10 - p[1]; p[4] *= -1; p[6] *= -1; cams['mirrored'] = cf.Camera(p)
+        for name, cam in cams.items():
+            with self.subTest(name):
+                ok, why = self.judged(cam); self.assertFalse(ok, name)
+        for name in ('0.1 m along', 'scaled by 0.95', 'mirrored'):
+            with self.subTest('start: ' + name):
+                r = cf.exact_camera(self.store, cams[name], 'bright', self.small, 20)
+                if r['ok']: self.assertLess(floor_error(self.cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 2.0, name)          # as in AnyCamera
+
+    def test_where_the_net_is(self):
+        """under_the_top: the pixels between a point of the net and the net's top over it, for a camera low, high, rolled or with a lens bend; no answer beside the posts."""
+        for cam in (self.cam, cf.Camera(CAM4K, (3840, 2160)), cf.Camera(self.cam.p[:7].tolist() + [-0.05])):
+            for x in (1.0, 5.0, 8.5):
+                top = cf.NET_POST_Z - cf.TOP_SAG * (1 - ((x - 5) / 5) ** 2); q = cam.project(np.array([(x, cf.NET_Y, z) for z in (top + 0.2, top, top - 0.05, 0.1)])); u = cf.under_the_top(cam, q)
+                self.assertTrue(np.allclose(u, np.linalg.norm(q - q[1], axis=1) * (-1, 1, 1, 1), atol=0.05), (x, u))
+            self.assertTrue(np.isnan(cf.under_the_top(cam, cam.project(np.array([(-0.5, cf.NET_Y, 0.5), (10.5, cf.NET_Y, 0.5)])))).all())
+        q = self.cam.project(np.array([(5.0, cf.NET_Y, z) for z in (0.88, 0.85, 0.5)])); self.assertEqual(cf.on_the_band(self.cam, q, 8.0).tolist(), [True, True, False])
+        self.assertFalse(cf.on_the_band(self.cam, np.array([[-4000.0, 500.0]]), 8.0).any())
+
+    def test_only_what_lies_on_the_band_goes(self):
+        """Samples of the far line go only where they lie on the band and the camera puts the line behind it; what is left is judged, and a line in the open stays whole."""
+        line = lambda cam: cam.project(np.c_[np.linspace(1, 9, 30), np.full(30, cf.FAR_SVC_Y), np.zeros(30)]); mk = lambda q: {'far_service': dict(kind='line', P3=cf.LINES3['far_service'], pts=q)}
+        g = mk(line(self.cam)); self.assertTrue(cf.behind_the_band(self.cam, g, 8.0).all()); self.assertTrue(cf.off_the_band(self.cam, g, 8.0)); self.assertNotIn('far_service', g)
+        q = line(self.cam); q[:10, 1] -= 25; g = mk(q); self.assertFalse(cf.off_the_band(self.cam, g, 8.0)); self.assertEqual(len(g['far_service']['pts']), 10)           # a stripe 25 px over the net
+        for high in (1.0, 3.2):                                                                                  # from lower or higher the line is beside the band
+            p = self.cam.p.copy(); p[3] = high; cam = cf.Camera(p); g = mk(line(cam)); self.assertFalse(cf.off_the_band(cam, g, 8.0), high); self.assertEqual(len(g['far_service']['pts']), 30, high)
+        g = {}; self.assertFalse(cf.off_the_band(self.cam, g, 8.0)); self.assertEqual(len(cf.behind_the_band(self.cam, g, 8.0)), 0)
+
+    def test_a_film_from_there(self):
+        """The whole of find_court_exact on a drawn film from this place: the court of all of it, and the phone does not move."""
+        rep = DrawnFilm([(0, self.cam, True)], 900.0, noise=1.5, **LOOK).court(); self.assertEqual(rep['status'], 'ok', rep.get('detail')); doc = rep['court']
+        self.assertEqual(doc['usable_s'], [0.0, 900.0]); self.assertEqual(doc['no_camera_s'], []); self.assertLess(floor_error(self.cam, cf.camera_at(doc, 450.0, self.cam.size)), 2.0)
+
+
 class Slides(unittest.TestCase):
     """Tracker and judge_block on drawn 4K courts: a turn is a turn, a slide never is, one bad box decides nothing."""
 
