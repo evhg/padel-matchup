@@ -41,7 +41,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   the switch nothing changes: the point finder is not accepted for production yet.
   "warm_up" (29 December 2026). The finder's own rule for the warm-up reads the serves, and on some films it sees no warm-up
   where there is one. The request can say it: a rally whose serve is in one of these parts is left out before the best are
-  chosen, so the reel still gets its 8. The plan keeps the parts ("warm_up") and the serves left out ("in_warm_up").
+  chosen, so the reel still gets its 8. The plan keeps the parts ("warm_up") and the serves left out ("in_warm_up"). A work
+  folder that has its clips from a run with another warm-up keeps them (as it keeps clips of another plan), and "plan" says so.
 
   Ways out (26 December 2026). When a step fails, the job often goes on with something poorer. Each time it does, reel.json
   and the job's answer say it in "fallbacks": [{"step", "used", "why"}], and the last lines of the log print the list ([]:
@@ -1365,9 +1366,9 @@ def broken_clip(r, film=None):
 
 def warm_up_of(req):
     """The parts of the film that the request calls a warm-up, as [[from, to], ...] in seconds of the film, or [] when it names none. A value of
-    another shape is an error and not an empty list: a reel must not show a warm-up because one number was wrong. Pure."""
-    W = (req or {}).get('warm_up')
-    if W is None: return []
+    another shape, also null, is an error and not an empty list: a reel must not show a warm-up because one number was wrong. Pure."""
+    if not isinstance(req, dict) or 'warm_up' not in req: return []
+    W = req['warm_up']
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
     if not isinstance(W, list) or not all(isinstance(w, (list, tuple)) and len(w) == 2 and num(w[0]) and num(w[1]) and 0 <= w[0] < w[1] for w in W):
         raise ValueError(f'"warm_up" in the request must be a list of [from, to] in seconds of the film, 0 <= from < to: {str(W)[:120]}')
@@ -1384,7 +1385,7 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS, warm_up
     kept, bad, good, total, out = [], [], [], 0.0, []
     for r in found.get('reel') or []:
         c, why = broken_clip(r, found.get('film_s'))
-        if c and any(a <= c[2] < b for a, b in warm_up): out.append(c[2])
+        if c and any(a <= float(r['serve_t']) < b for a, b in warm_up): out.append(c[2])      # the serve as the finder wrote it: c has it rounded for the cut
         elif c: good.append((float(r['score']), c))
         else: bad.append(why)
     for _, c in sorted(good, key=lambda x: -x[0]):
@@ -1434,7 +1435,7 @@ def points_plan(video, M, exact, warm_up=()):
         plan = stretches_of_points(found, warm_up=warm_up); bad, out = plan.get('bad_clips') or [], plan.get('in_warm_up') or []
         if bad: print('clips of the point finder left out:', bad, flush=True)
         if out: print('rallies of the warm-up left out, their serves:', out, flush=True)
-        if not plan['stretches']: return None, f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else f'no_rally_after_warm_up: all {len(out)} sure rallies are in the warm-up of the request' if out else 'no_sure_rally'
+        if not plan['stretches']: return None, f'no_rally_after_warm_up: all {len(out)} usable rallies are in the warm-up of the request' if out else f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else 'no_sure_rally'
         film_clips.checked(plan['stretches'])
         return dict(plan, points_s=found.get('seconds')), None
     except Exception as e: return None, f'failed: {type(e).__name__}: {str(e)[-300:]}'
@@ -1639,8 +1640,9 @@ def plan_used(req, M):
     volume, not the memory of this run: the clips of film-plan.json, and plan-points.json, without which fast_points.py goes by the sound."""
     if req.get('plan') != 'points': return None
     p = film_plan(M); used = p.get('plan')
-    if used == 'points' and os.path.exists(f'{M}/plan-points.json'): return {'asked': 'points', 'used': 'points'}
-    if used == 'points': used, why = None, 'no_points_file: the clips are of the point finder, but the sound chose the rallies in them'
+    if used == 'points' and (p.get('warm_up') or []) != warm_up_of(req): used, why = None, f"clips_kept: this work folder has its clips from an earlier run with the warm-up {p.get('warm_up') or []}, and the request says {warm_up_of(req)}"
+    elif used == 'points' and os.path.exists(f'{M}/plan-points.json'): return {'asked': 'points', 'used': 'points'}
+    elif used == 'points': used, why = None, 'no_points_file: the clips are of the point finder, but the sound chose the rallies in them'
     else: why = p.get('points_why') or {None: 'no_film_plan: nothing says how the clips were chosen', **({'request': 'stretches_in_request'} if req.get('stretches') else {}), **({'scored': 'scored_clips_first'} if req.get('prefer_scored_clips') else {})}.get(used, f'clips_kept: this work folder has its clips from an earlier run with the plan "{used}"')
     return {'asked': 'points', 'used': used, 'why': why}
 
@@ -1751,6 +1753,7 @@ def parts_of(W, scale, env):
 
 def run_make(req):
     """The whole fast reel. Each step skips what is already on the store, so `resume` goes on where it stopped."""
+    warm_up_of(req)      # a wrong "warm_up" stops the job here, before any work and for every kind of reel
     t0 = time.time(); vol.reload(); P = paths(req); W = P['W']; M = f'{W}/match'; os.makedirs(M, exist_ok=True)
     if not P['video'] or not os.path.exists(P['video']): raise RuntimeError('no clips for this request')
     teams_from_zero(req)
