@@ -1305,7 +1305,7 @@ class HiddenFarLine(unittest.TestCase):
         for far, least in ((cf.FAR_SVC_Y + 1.05, 0.7), (cf.FAR_SVC_Y - 1.45, 0.9)):
             st = self.drawn(far); self.assertGreater(cf.open_line(st, self.cam, self.r['band_px']), least, far)
             v = cf._exact_camera(st, self.start, 'bright', st.small(1920), 20, band=True); self.assertFalse(v['ok'], far)
-            self.assertFalse(cf.exact_camera(st, self.start, 'bright', st.small(1920), 20)['ok'], far)
+            r = cf.exact_camera(st, self.start, 'bright', st.small(1920), 20); self.assertFalse(r['ok'], far); self.assertFalse(r['hidden'], far)          # the first look's answer stays
         self.assertLess(cf.open_line(self.store, self.cam, self.r['band_px']), 0.45); r = self.r; e = cf._resid(r['camera'], r['groups'], {n: x.get('s', 0.0) for n, x in r['groups'].items()})
         for share, sure in ((0.45, True), (0.7, False)):                                            # a worn floor through the mesh of a real film gives up to 0.43
             self.assertEqual(cf.exact_judge(r['camera'], r['groups'], r['keep'], e, r['uncertainty'], hidden=share)[0], sure, share)
@@ -1351,6 +1351,8 @@ class HiddenFarLine(unittest.TestCase):
         q = line(self.cam); q[:10, 1] -= 25; g = mk(q); self.assertFalse(cf.off_the_band(self.cam, g, 8.0)); self.assertEqual(len(g['far_service']['pts']), 10)           # a stripe 25 px over the net
         for high in (1.0, 3.2):                                                                                  # from lower or higher the line is beside the band
             p = self.cam.p.copy(); p[3] = high; cam = cf.Camera(p); g = mk(line(cam)); self.assertFalse(cf.off_the_band(cam, g, 8.0), high); self.assertEqual(len(g['far_service']['pts']), 30, high)
+        q = cam.project(cf.top_points(61)[5:-5]) + [0, 3.0]; g = mk(q); self.assertTrue(cf.on_the_band(cam, q, 8.0).all())      # the band's white, but this camera (3.2 m) sees the
+        self.assertFalse(cf.off_the_band(cam, g, 8.0)); self.assertEqual(len(g['far_service']['pts']), len(q))                # line beside it: these samples stay and speak against it
         g = {}; self.assertFalse(cf.off_the_band(self.cam, g, 8.0)); self.assertEqual(len(cf.behind_the_band(self.cam, g, 8.0)), 0)
 
     def test_a_film_from_there(self):
