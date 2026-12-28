@@ -485,6 +485,21 @@ ok(huge['stretches'] == [[598, 798]] and len(huge['bad_clips']) == 1 and 'longer
 beside = fastreel.stretches_of_points({'points': [], 'reel': [rally(100, 114, 0.9, b=114.6), rally(115.5, 130, 0.9, a=114.5)]})
 ok(beside['stretches'] == [[98, 114.5], [114.5, 133]], f'the next rally begins at once: no overlap: {beside}')
 ok(fastreel.stretches_of_points({'reel': []})['stretches'] == [], 'no sure rally: no stretch')
+# "warm_up": a rally whose serve is in a part that the request calls a warm-up is no clip, however good, and the reel still gets its best
+WARM = [rally(40, 70, 0.9), rally(180, 215, 0.9), rally(300, 320, 0.9), rally(500, 512, 0.7)]
+w = fastreel.stretches_of_points({'points': [], 'reel': WARM}, warm_up=[[0.0, 280.0]])
+ok(w['serves'] == [[300, 320], [500, 512]] and w['warm_up'] == [[0.0, 280.0]] and w['in_warm_up'] == [40, 180] and 'bad_clips' not in w, f'the two best rallies are in the warm-up: they stay out, and the plan says so: {w}')
+ok(fastreel.stretches_of_points({'points': [], 'reel': WARM}) == fastreel.stretches_of_points({'points': [], 'reel': WARM}, warm_up=[]) and 'warm_up' not in fastreel.stretches_of_points({'points': [], 'reel': WARM}), 'no warm-up in the request: the plan is as before, with no new key')
+ok([fastreel.stretches_of_points({'points': [], 'reel': [rally(s_, s_ + 20, 0.9)]}, warm_up=[[100.0, 280.0]])['serves'] for s_ in (99.9, 100, 279.9, 280)] == [[[99.9, 119.9]], [], [], [[280, 300]]],
+   'the serve decides, from the first second of the part to just before its last')
+ok(fastreel.stretches_of_points({'points': [], 'reel': [rally(270, 300, 0.9), rally(282, 300, 0.9, a=262)]}, warm_up=[[0.0, 280.0]])['serves'] == [[282, 300]], 'a rally that begins in the warm-up and ends after it is out; one whose clip begins there and whose serve does not is in')
+w = fastreel.stretches_of_points({'points': [], 'reel': [rally(100 * k, 100 * k + 12 + 0.1 * k, 0.9) for k in range(1, 13)]}, warm_up=[[0.0, 450.0], [1150.0, 1250.0]])
+ok(len(w['stretches']) == 7 and w['serves'][0][0] == 500 and w['in_warm_up'] == [100, 200, 300, 400, 1200], f'two parts, and the best are chosen after the warm-up is out: {w}')
+ok(fastreel.warm_up_of({}) == [] and fastreel.warm_up_of(None) == [] and fastreel.warm_up_of({'warm_up': []}) == [] and fastreel.warm_up_of({'warm_up': [[0, 280.5], (300, 310)]}) == [[0.0, 280.5], [300.0, 310.0]], 'the parts of the request, as numbers')
+for odd in (280, '280', [280], [[280]], [[0, 280, 300]], [[280, 0]], [[5, 5]], [[-1, 5]], [[0, nan_]] if (nan_ := float('nan')) else None, [[0, float('inf')]], [[True, 5]], [['0', '5']], {'0': 280}, [[0, 280], 300]):
+    try: fastreel.warm_up_of({'warm_up': odd}); said = ''
+    except ValueError as e: said = str(e)
+    ok(said.startswith('"warm_up" in the request must be a list of [from, to]'), f'a warm-up of another shape is an error, not an empty list: {odd!r} {said!r}')
 # odd clips: only the odd one is left out, with the reason, and every plan can be cut
 import film_clips
 nan, inf, GOOD = float('nan'), float('inf'), rally(300, 320, 0.9)
@@ -608,7 +623,7 @@ for step_, why, rep_, found_ in (('court', 'line_doubt', {'status': 'not_sure', 
 ok(film_run({'plan': 'points', 'strict': True}, EXACT_REP, FOUND)['cut'] == [[98, 118], [298, 323]] and all(film_run({'plan': 'points', 'strict': x}, TimeoutError('late'), FOUND)['sound'] == 1 for x in ('true', 1, False)), 'strict changes nothing when all went well, and a word is not true')
 f = film_run({'plan': 'points'}, EXACT_REP, dict(FOUND, reel=FOUND['reel'] + [rally(200, 215, 0.9, b=nan)]))
 ok(f['used']['used'] == 'points' and f['cut'] == [[98, 118], [298, 323]] and len(f['out']['bad_clips']) == 1, f'one broken clip: the others stay, and the result names it: {f}')
-_plan = fastreel.stretches_of_points; fastreel.stretches_of_points = lambda found: dict(_plan(found), stretches=[[5, 9], [8, 12]])
+_plan = fastreel.stretches_of_points; fastreel.stretches_of_points = lambda found, **k: dict(_plan(found, **k), stretches=[[5, 9], [8, 12]])
 try: f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
 finally: fastreel.stretches_of_points = _plan
 ok(f['cut'] == [[10, 20]] and f['used']['why'].startswith('failed: ValueError: the stretches must not'), f'a plan that cannot be cut never reaches the cut: {f}')
@@ -622,6 +637,24 @@ f = film_run({}, EXACT_REP, FOUND, before={'film-plan.json': dict(p2)})
 ok(f['out']['plan'] == 'longest' and f['clips'] is None, f'a kept plan of the point finder is not used without the switch: {f}')
 f = film_run({'plan': 'points'}, EXACT_REP, RuntimeError('not again'), before={'film-plan.json': dict(p2)})
 ok(f['out']['plan'] == 'points' and not f['finder'] and len(f['clips']) == 3, f'a second run keeps the plan: {f}')
+# "warm_up" in a whole run: the request's parts reach the finder's plan, the plan keeps them, and a kept plan with other parts is made again
+FOUND_W = dict(FOUND, reel=FOUND['reel'] + [rally(40, 75, 0.9)])
+ok(film_run({'plan': 'points'}, EXACT_REP, FOUND_W)['cut'] == [[38, 78], [98, 118], [298, 323]], 'without "warm_up" the long early rally is in the reel')
+f = film_run({'plan': 'points', 'warm_up': [[0, 90]]}, EXACT_REP, FOUND_W)
+ok(f['cut'] == [[98, 118], [298, 323]] and f['out']['warm_up'] == [[0.0, 90.0]] and f['out']['in_warm_up'] == [40] and f['used']['used'] == 'points', f'with it the rally stays out: {f}')
+kept_w = fastreel.stretches_of_points(FOUND_W, warm_up=[[0.0, 90.0]])
+f = film_run({'plan': 'points', 'warm_up': [[0, 90]]}, EXACT_REP, RuntimeError('not again'), before={'film-plan.json': kept_w})
+ok(f['out']['plan'] == 'points' and not f['finder'] and f['cut'] == [[98, 118], [298, 323]], f'a second run with the same warm-up keeps the plan: {f}')
+for req_w, before_w, cut_w in (({'plan': 'points', 'warm_up': [[0, 110]]}, kept_w, [[298, 323]]), ({'plan': 'points'}, kept_w, [[38, 78], [98, 118], [298, 323]]), ({'plan': 'points', 'warm_up': [[0, 90]]}, dict(p2), [[98, 118], [298, 323]])):
+    f = film_run(req_w, EXACT_REP, FOUND_W, before={'film-plan.json': before_w})
+    ok(len(f['finder']) == 1 and f['cut'] == cut_w, f"a kept plan with another warm-up than the request's is made again: {req_w} {f}")
+f = film_run({'plan': 'points', 'warm_up': [[0, 400]]}, EXACT_REP, FOUND_W)
+ok(f['sound'] == 1 and f['used']['why'] == 'no_rally_after_warm_up: all 3 sure rallies are in the warm-up of the request', f'every rally in the warm-up: the reason says so: {f}')
+said = stops(lambda: film_run({'plan': 'points', 'strict': True, 'warm_up': [[0, 400]]}, EXACT_REP, FOUND_W)); ok(said.startswith('strict: the step "point finder" failed: no_rally_after_warm_up'), f'and a strict job stops there: {said!r}')
+for req_w in ({'plan': 'points', 'warm_up': 280}, {'warm_up': [[280, 0]]}):
+    try: film_run(req_w, EXACT_REP, FOUND_W); said = ''
+    except ValueError as e: said = str(e)
+    ok(said.startswith('"warm_up" in the request must be'), f'a warm-up of another shape stops the job, with or without the switch: {req_w} {said!r}')
 f = film_run({'plan': 'points', 'stretches': [[1, 9]]}, EXACT_REP, FOUND)
 ok(f['out']['plan'] == 'request' and not f['finder'], f'stretches in the request come first: {f}')
 # A run on a work folder that has its clips already. The volume decides (its last commit), and "plan" can be another one than when the clips were cut.

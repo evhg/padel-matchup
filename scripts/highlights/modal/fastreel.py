@@ -17,6 +17,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "whole": true?,                                     the upload is the whole film (the "Full reel"), not a phone's cut
    "ask_names": true?,                                 stop and ask the players when a name is not sure (see "Names")
    "plan": "points"?,                                  a whole film: the rallies come from the point finder (see "Plan")
+   "warm_up": [[0, 280.0], ...]?,                      with "plan": "points": the parts of the film (seconds) with no point of a match; no rally of the reel
+                                                       has its serve in one (`warm_up_of`)
    "read_serves": true?,                               ask the paid reader where each clip's serve is (`read_serve`). Off: no paid call, no key, and no clip start moves
    "strict": true?,                                    stop at the first way out that gives the player another reel (see "Ways out")
    "need_names": true?,                                with "strict": stop also when fewer than four names are sure
@@ -37,6 +39,9 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   gets the 8 best rallies (POINT_CLIPS) in the order of the film. No exact court, a "strange" film, no sure rally, or an
   error of the finder: the job uses the sound plan as before, and "plan" in its result and in reel.json says why. Without
   the switch nothing changes: the point finder is not accepted for production yet.
+  "warm_up" (29 December 2026). The finder's own rule for the warm-up reads the serves, and on some films it sees no warm-up
+  where there is one. The request can say it: a rally whose serve is in one of these parts is left out before the best are
+  chosen, so the reel still gets its 8. The plan keeps the parts ("warm_up") and the serves left out ("in_warm_up").
 
   Ways out (26 December 2026). When a step fails, the job often goes on with something poorer. Each time it does, reel.json
   and the job's answer say it in "fallbacks": [{"step", "used", "why"}], and the last lines of the log print the list ([]:
@@ -1358,16 +1363,29 @@ def broken_clip(r, film=None):
     return ((a, b, s, d, sure), None) if a <= s < d <= b else (None, f'{name}: not in this order, or not in the film')
 
 
-def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
+def warm_up_of(req):
+    """The parts of the film that the request calls a warm-up, as [[from, to], ...] in seconds of the film, or [] when it names none. A value of
+    another shape is an error and not an empty list: a reel must not show a warm-up because one number was wrong. Pure."""
+    W = (req or {}).get('warm_up')
+    if W is None: return []
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if not isinstance(W, list) or not all(isinstance(w, (list, tuple)) and len(w) == 2 and num(w[0]) and num(w[1]) and 0 <= w[0] < w[1] for w in W):
+        raise ValueError(f'"warm_up" in the request must be a list of [from, to] in seconds of the film, 0 <= from < to: {str(W)[:120]}')
+    return [[float(a), float(b)] for a, b in W]
+
+
+def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS, warm_up=()):
     """The film's plan from the output of point_finder.py: its best rallies (score: length times sureness), at most `clips` and `seconds`, in the
     order of the film. A stretch is the finder's own clip (2 s before the serve to 3 s after the dead ball, never into the point beside it), and it
     never runs over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. A clip that cannot be right is left out and
     the others stay: a broken one (`broken_clip`), one longer than `seconds`, and one whose rally is in play at the same time as a better one.
-    "bad_clips" says why, when there is one. Pure."""
-    kept, bad, good, total = [], [], [], 0.0
+    "bad_clips" says why, when there is one. warm_up (`warm_up_of`): a rally whose serve is in one of these parts of the film is no clip, however good;
+    the plan then keeps the parts ("warm_up") and the serves it left out ("in_warm_up"). Pure."""
+    kept, bad, good, total, out = [], [], [], 0.0, []
     for r in found.get('reel') or []:
         c, why = broken_clip(r, found.get('film_s'))
-        if c: good.append((float(r['score']), c))
+        if c and any(a <= c[2] < b for a, b in warm_up): out.append(c[2])
+        elif c: good.append((float(r['score']), c))
         else: bad.append(why)
     for _, c in sorted(good, key=lambda x: -x[0]):
         a, b, s, d, _ = c
@@ -1379,7 +1397,8 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS):
         kept.append(c); total += b - a
     kept.sort(key=lambda k: k[2]); S = [[max(k[0], kept[i - 1][3]) if i else k[0], k[1]] for i, k in enumerate(kept)]
     for x, y in zip(S, S[1:]): x[1] = min(x[1], y[0])
-    return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {})}
+    return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {}),
+            **({'warm_up': [list(w) for w in warm_up], 'in_warm_up': sorted(out)} if warm_up else {})}
 
 
 # How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac, so 23 on a
@@ -1403,8 +1422,8 @@ def points_ways_out(why, M, exact):
     return [way_out('court' if late or why == 'no_exact_court' else 'point finder', 'the rallies by the sound of the film alone', late or why)]
 
 
-def points_plan(video, M, exact):
-    """(the plan of the point finder, None), or (None, why the job uses the sound plan). It never stops the job."""
+def points_plan(video, M, exact, warm_up=()):
+    """(the plan of the point finder, None), or (None, why the job uses the sound plan). It never stops the job. warm_up: `warm_up_of`."""
     try:
         import film_clips
         if os.path.exists(f'{M}/court.json'): court = json.load(open(f'{M}/court.json'))
@@ -1412,9 +1431,10 @@ def points_plan(video, M, exact):
         if court.get('accuracy') != 'exact': return None, 'no_exact_court'
         found = answer_of(film_points.spawn(video, court, M), POINTS_WAIT, 'film_points'); vol.reload()
         if found.get('strange_film'): return None, f"strange_film: {found['strange_film']}"
-        plan = stretches_of_points(found); bad = plan.get('bad_clips') or []
+        plan = stretches_of_points(found, warm_up=warm_up); bad, out = plan.get('bad_clips') or [], plan.get('in_warm_up') or []
         if bad: print('clips of the point finder left out:', bad, flush=True)
-        if not plan['stretches']: return None, f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else 'no_sure_rally'
+        if out: print('rallies of the warm-up left out, their serves:', out, flush=True)
+        if not plan['stretches']: return None, f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else f'no_rally_after_warm_up: all {len(out)} sure rallies are in the warm-up of the request' if out else 'no_sure_rally'
         film_clips.checked(plan['stretches'])
         return dict(plan, points_s=found.get('seconds')), None
     except Exception as e: return None, f'failed: {type(e).__name__}: {str(e)[-300:]}'
@@ -1469,12 +1489,14 @@ def whole_film(P, W, M, R, req=None, exact=None):
         st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 6))
         if st_scored:
             plan = {'plan': 'scored', 'rallies': max(len(eng_d.get('points') or []), len(sc_d.get('points') or [])), 'stretches': st_scored}
-    asked = req.get('plan') == 'points' and (plan or {}).get('plan') not in ('scored', 'request')
+    asked = req.get('plan') == 'points' and (plan or {}).get('plan') not in ('scored', 'request'); warm = warm_up_of(req)
     if asked and (plan or {}).get('plan') == 'points':
-        try: cut_list(plan)
+        try:
+            cut_list(plan)
+            if (plan.get('warm_up') or []) != warm: raise RuntimeError(f"it has the warm-up {plan.get('warm_up') or []} and the request says {warm}")
         except RuntimeError as e: print('the kept plan is made again:', e, flush=True); plan = None
     if asked and (plan or {}).get('plan') != 'points':
-        R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact)
+        R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact, warm)
         if not plan: print('point finder not used, the sound plan instead:', why, flush=True); stop_if_strict(req, points_ways_out(why, M, exact)); plan = dict(film_sound.remote(P['video']), points_why=why)
     if not plan or plan.get('plan') not in ('longest', 'request', *([] if is_fast(req) else ['scored']), *(['points'] if asked else [])):
         plan = film_sound.remote(P['video'])      # an older plan was the phone's
@@ -1487,7 +1509,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
     j = film_join.remote(W, S, info, parts)
     vol.reload(); points_file(req, W, M, j['film']); colour = colour_ways_out(W, info.get('trc'))
     bad = {p['i']: {k: p[k] for k in ('holes', 'silence') if k in p} for p in parts if p.get('holes') or p.get('silence')}; went = clips_ways_out(plan, bad) + colour
-    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips') if k in plan}, **({'ways_out': went} if went else {}), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
+    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips', 'warm_up', 'in_warm_up') if k in plan}, **({'ways_out': went} if went else {}), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
             **({'damaged': bad} if bad else {}), 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
