@@ -502,6 +502,7 @@ ok(w['in_warm_up'] == [40, 180], f'the serves left out are in the order of the f
 w = fastreel.stretches_of_points({'points': [], 'reel': [rally(300, 320, 0.9)]}, warm_up=[[0.0, 280.0]])
 ok(w['warm_up'] == [[0.0, 280.0]] and w['in_warm_up'] == [] and w['serves'] == [[300, 320]], f'a warm-up with no rally in it: the plan still says the parts: {w}')
 ok([fastreel.stretches_of_points({'points': [], 'reel': [rally(s_, s_ + 20, 0.9)]}, warm_up=[[0.0, 280.0]])['serves'] for s_ in (279.996, 280.004)] == [[], [[280.0, 300.0]]], 'the serve as the finder wrote it decides, not the serve rounded for the cut')
+ok([fastreel.stretches_of_points({'points': [], 'reel': [rally(s_, s_ + 20, 0.9)]}, warm_up=[[100.0, 280.0]])['serves'] for s_ in (99.996, 100.004)] == [[[100.0, 120.0]], []], 'and so at the begin of a part')
 for odd in (None, 0, '', False, {}, ((0, 280),), [[0, True]], [[float('nan'), 5]], [[float('-inf'), 5]], [[-0.5, 5]], [[-1e-9, 5]], 280, '280', [280], [[280]], [[0, 280, 300]], [[280, 0]], [[5, 5]], [[-1, 5]], [[0, nan_]] if (nan_ := float('nan')) else None, [[0, float('inf')]], [[True, 5]], [['0', '5']], {'0': 280}, [[0, 280], 300]):
     try: fastreel.warm_up_of({'warm_up': odd}); said = ''
     except ValueError as e: said = str(e)
@@ -685,7 +686,7 @@ ok('plan-points.json' not in m['disk'] and u['used'] == 'longest' and u['why'].s
 ok(used_now(on, {'film-plan.json': dict(p2)})['used'] is None and used_now(on, {'film-plan.json': dict(p2)})['why'].startswith('no_points_file'), 'no file: the sound chose the rallies, whatever the plan says')
 # a work folder with clips of a run with another warm-up: the clips stay, and the result does not call them the point finder's
 for req_w, plan_w, same_w in ((dict(on, warm_up=[[0, 90]]), {}, False), (on, {'warm_up': [[0.0, 90.0]], 'in_warm_up': [40.0]}, False), (dict(on, warm_up=[[0, 90]]), {'warm_up': [[0.0, 90.0]], 'in_warm_up': [40.0]}, True),
-                               (dict(on, warm_up=[[0, 80]]), {'warm_up': [[0.0, 90.0]], 'in_warm_up': [40.0]}, False), (dict(on, warm_up=[]), {}, True), (on, {'warm_up': [], 'in_warm_up': []}, True)):
+                               (dict(on, warm_up=[[0, 80]]), {'warm_up': [[0.0, 90.0]], 'in_warm_up': [40.0]}, False), (dict(on, warm_up=[]), {}, True), (on, {'warm_up': [], 'in_warm_up': []}, True), (dict(on, warm_up=[(0, 90)]), {'warm_up': [[0.0, 90.0]], 'in_warm_up': []}, True)):
     u = used_now(req_w, {'film-plan.json': dict(p2, **plan_w), 'plan-points.json': PP})
     ok(u == {'asked': 'points', 'used': 'points'} if same_w else u['used'] is None and u['why'].startswith('clips_kept: this work folder has its clips from an earlier run with the warm-up'), f'kept clips and the warm-up of the request: {req_w} {plan_w} {u}')
 m = make_run(dict(on, warm_up=[[0, 90]]), before={**CLIPS, 'match/plan-points.json': PP}); u = used_now(dict(on, warm_up=[[0, 90]]), m['disk'])

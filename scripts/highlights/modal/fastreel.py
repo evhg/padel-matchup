@@ -1367,7 +1367,7 @@ def broken_clip(r, film=None):
 def warm_up_of(req):
     """The parts of the film that the request calls a warm-up, as [[from, to], ...] in seconds of the film, or [] when it names none. A value of
     another shape, also null, is an error and not an empty list: a reel must not show a warm-up because one number was wrong. Pure."""
-    if not isinstance(req, dict) or 'warm_up' not in req: return []
+    if not req or 'warm_up' not in req: return []
     W = req['warm_up']
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
     if not isinstance(W, list) or not all(isinstance(w, (list, tuple)) and len(w) == 2 and num(w[0]) and num(w[1]) and 0 <= w[0] < w[1] for w in W):
