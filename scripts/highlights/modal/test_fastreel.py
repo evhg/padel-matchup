@@ -464,10 +464,10 @@ def exact_run(frames, why):
 rep, seen = exact_run(['f1', 'f2'], None)
 ok(seen['kept'] == seen['given'] and seen['kept'][1] and not os.path.exists(seen['kept'][0]), f'the whole frames of the steady check go to the tool, still there, and are gone after it: {seen}')
 ok((seen['film_report'], seen['tool']) == ('film.mov', ('film.mov', ['f1', 'f2'])) and rep['court'] == _EXACT and '_whole' not in rep and 'frames_seconds' in rep, f'the frames of the film report: {seen} {rep}')
-rep, seen = exact_run([], 'the film is 1920 px wide')
+rep, seen = exact_run([], 'no steady stretch')
 ok(seen['tool'] is None and rep['status'] == 'not_sure', f'no frames: the tool does not run: {seen}')
 r = court_run({}, rep)
-ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: the film is 1920 px wide'], f'and court-source.json says why: {r.source}')
+ok(r.court == _COARSE and r.source['exact']['why'] == ['no_frames: no steady stretch'], f'and court-source.json says why: {r.source}')
 
 # "plan": "points": the rallies of the point finder. The best by score, at most 8 and 200 s, in the order of the film; a stretch never runs over the next.
 def rally(s, e, sure, a=None, b=None): return {'serve_t': s, 'end_t': e, 'clip': [s - 2 if a is None else a, e + 3 if b is None else b], 'confidence': sure, 'score': round((e - s) * sure, 2)}

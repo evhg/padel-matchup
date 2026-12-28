@@ -440,7 +440,6 @@ def exact_frames(path, out_dir, keep=None):
     try:
         film = Film(path)
         if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
-        if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
         steady, times, frames = court_frames(film, out_dir, keep=keep)
     except Fatal as e: return [], str(e)
     return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
@@ -1468,7 +1467,7 @@ def run(a):
     if checks['container']['measured'].get('not_landscape_16_9'):
         checks['steady'] = dict(verdict=SKIP, measured={}, notes=['not measured: the picture is not 16:9 landscape'])
         return finish(a, checks)
-    exact = film.w > W1 and not a.court and not getattr(a, 'no_exact', False); keep = tempfile.mkdtemp(prefix='frames-', dir=a.out) if exact else None
+    exact = not a.court and not getattr(a, 'no_exact', False); keep = tempfile.mkdtemp(prefix='frames-', dir=a.out) if exact else None
     try: return run_checks(a, film, checks, exact, keep)
     finally: keep and shutil.rmtree(keep, ignore_errors=True)
 

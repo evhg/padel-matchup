@@ -496,11 +496,19 @@ class ExactFrames(unittest.TestCase):
 
     def test_why_there_are_no_frames(self):
         def fatal(p): raise fr.Fatal('no video stream')
-        for film, word in ((lambda p: self.film(w=1920, h=1080), '1920 px wide'), (lambda p: self.film(w=2160, h=3840), 'landscape'), (fatal, 'no video stream')):
+        for film, word in ((lambda p: self.film(w=2160, h=3840), 'landscape'), (fatal, 'no video stream')):
             with mock.patch.object(fr, 'Film', film): frames, why = fr.exact_frames('film.mov', self.tmp)
             self.assertEqual(frames, []); self.assertIn(word, why)
         with mock.patch.object(fr, 'Film', lambda p: self.film()), mock.patch.object(fr, 'check_steady', lambda *a: (dict(notes=['no steady stretch']), None)):
             self.assertEqual(fr.exact_frames('film.mov', self.tmp), ([], 'no steady stretch'))
+
+    def test_a_film_of_any_width_goes_to_the_exact_court(self):
+        """No width is refused here: the exact court's own checks, in px of the film's own size, say if it is good enough."""
+        for w, h in ((3840, 2160), (1920, 1080), (1280, 720)):
+            film = self.film(w=w, h=h); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False); got = []
+            with mock.patch.multiple(fr, Film=lambda p: film, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[]), run_checks=lambda a, f, c, exact, keep: got.append((exact, bool(keep)))):
+                frames, why = fr.exact_frames('film.mov', self.tmp); fr.run(a); a.court = 'court.json'; fr.run(a)
+            self.assertIsNone(why, w); self.assertEqual((len(frames), got), (fr.N_BG, [(True, True), (False, False)]), w)
 
     def test_the_whole_frames_of_the_steady_check_are_kept_for_the_exact_court(self):
         """Every steady sample, nothing else; not on a full disk; the report's folder is there during the exact court and gone after it."""
