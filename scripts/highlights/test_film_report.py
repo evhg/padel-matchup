@@ -802,9 +802,9 @@ class EndToEnd(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_report(self, court, name, film=None):
+    def run_report(self, court, name, film=None, more=()):
         out = os.path.join(self.tmp, name)
-        code = fr.main(['--film', film or self.film, '--out', out, '--every', '4', '--skip-players'] + (['--court', court] if court else []))
+        code = fr.main(['--film', film or self.film, '--out', out, '--every', '4', '--skip-players', *more] + (['--court', court] if court else []))
         return code, fr.read_json(os.path.join(out, 'report.json')), out
 
     def test_true_film_that_sees_the_whole_court_exits_0(self):
@@ -813,12 +813,18 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rep['verdict'], fr.OK)
 
     def test_without_court_json_the_court_finder_runs(self):
-        code, rep, out = self.run_report(None, 'own')
+        code, rep, out = self.run_report(None, 'own', more=['--no-exact'])
         self.assertTrue(os.path.exists(os.path.join(out, 'court-find.json')))
         self.assertEqual(rep['checks']['calibration']['measured']['source']['court_finder']['status'], 'ok')
         self.assertTrue(os.path.exists(os.path.join(out, 'court.json')))
         self.assertEqual(rep['checks']['calibration']['verdict'], fr.OK, rep['checks']['calibration']['notes'])
         self.assertEqual(code, 1)          # the near corners are out of this camera's picture: coverage WARN
+
+    def test_a_film_of_1920_px_asks_for_the_exact_court_too(self):
+        """No width is left out. This film of 40 s has one drift sample, so no exact court: the coarse one is used, and the report says so."""
+        code, rep, out = self.run_report(None, 'exact'); c = rep['checks']['calibration']; doc = fr.read_json(os.path.join(out, 'court.json'))
+        self.assertEqual([c['measured']['source']['court_finder'][k] for k in ('status', 'reason')], ['not_sure', 'exact_failed'])
+        self.assertEqual((doc['accuracy'], c['verdict'], code), ('coarse', fr.WARN, 1), c['notes'])
 
     def test_camera_looking_down_exits_2_with_a_report(self):
         """A court.json whose camera puts the net out of the picture: STOP, exit 2, a report, no crash (blocker 3)."""

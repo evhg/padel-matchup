@@ -1321,8 +1321,11 @@ ACROSS = {'near_service': SVC_Y, 'net_foot': NET_Y, 'net_top': NET_Y, 'far_servi
 ALONG = ('centre_near', 'centre_far', 'wall_left_near', 'wall_left_far', 'wall_right_near', 'wall_right_far')
 PAINT = ('near_service', 'far_service', 'centre_near', 'centre_far')   # painted lines: many outliers here is not sure
 FAR_END = ('wall_far', 'corner_left', 'corner_right')        # what shows the court's far end when the net's band hides the far service line ...
-EX_FAR_END = 2           # ... so many of them at the least, and then no white line on the open floor over the band: at EX_OPEN_LINE of the places
-EX_OPEN_LINE = 0.4       # across the court or more there is one (a line that is there is seen at 0.9 of them and more, an empty floor gives 0.2 at the most)
+EX_FAR_END = 2           # ... so many of them at the least, and then no white line on the floor beside the band (open_line): at EX_OPEN_LINE of the places
+EX_OPEN_LINE = 0.6       # across the court or more there is one. A film of 1920 px without such a line: 0.0 over the net, 0.33 to 0.43 under the band (worn floor through
+                         # the mesh) in three lights. Drawn courts with the line painted 1 m or more from its place: 0.79 to 1.0. Nearer than that the band hides it
+OPEN_STEP = (6.0, 14.0)  # grey levels: the least contrast of such a line over the net, and through the mesh
+OPEN_NEAR = 1.5          # m behind the net: ... and nearer than this the net's own foot and cord lie
 BAND_BLUR = 3.0          # px at 4K (and 2 px of the film): a thin line this near the band's edge is one blur with it
 EX_TOP_KEEP = 0.5        # the net's top with less of its samples kept than this is set aside (fit_robust)
 CORNERS = ('corner_left', 'corner_right', 'corner_near_left', 'corner_near_right')
@@ -1589,20 +1592,23 @@ def off_the_band(cam, groups, band_h):
 
 
 def open_line(store, cam, band_h):
-    """Is there a white line across the court on the open floor over the net, where a camera that puts the far service line behind the band says there is
-    none? It looks between the band and the foot of the far wall, half a metre from it. -> the share of the places across the court that hold one straight line"""
-    sc = cam.size[0] / 3840.0; X = [x for x in np.arange(0.6, 9.41, 0.2) if abs(x - 5) > 0.35]; C, at = [], []
-    for x in X:
-        a, b = cam.project(np.array([(x, FAR_SVC_Y, 0.0), (x, FAR_Y - 0.5 * np.sign(FAR_Y - cam.C[1]), 0.0)])); q, t = _dir(cam, (x, FAR_SVC_Y, 0.0), (0.1, 0, 0)); n = np.array([-t[1], t[0]]); reach = float((b - a) @ n)
-        if not (_inside(store, a) and _inside(store, b)) or abs(reach) < 4: continue
-        w = float(np.linalg.norm(np.diff(cam.project(np.array([(x, FAR_SVC_Y - 0.25, 0.0), (x, FAR_SVC_Y + 0.25, 0.0)])), axis=0)))
-        S = _strip(store, q, t, int(max(8, min(24, 1.5 * w))), int(abs(reach)) + 8)
-        if S is None: continue
-        v, o = S; c = stripe_cands(tophat(_reduce(_white(v), None), 2.5 * w + 5 * sc + 2), o, min(0, reach), max(0, reach), max(1.0, 0.4 * w - 2), 2.2 * w + 4, 6.0, max(0.7, w / 6))
-        u = under_the_top(cam, q + np.array([k[0] for k in c]).reshape(-1, 1) * n) if c else []; m = BAND_BLUR * sc + 2
-        C.append([k for k, h in zip(c, u) if not h > -m]); at.append(q)
-    if len(at) < 10: return 0.0
-    at = np.array(at); d = at[-1] - at[0]; k = pick_track(at @ (d / np.linalg.norm(d)), C, 2.0 * max(sc, 0.5)); return float((k >= 0).mean())
+    """Is there a white line across the court where a camera that puts the far service line behind the net's band says there is none? It looks over the net, to half
+    a metre from the far wall, and under the band through the mesh, to OPEN_NEAR m behind the net. -> the share of the places across the court that hold one straight line, the larger of the two"""
+    sc = cam.size[0] / 3840.0; side = np.sign(FAR_Y - cam.C[1]); m = BAND_BLUR * sc + 2; best = 0.0
+    for end, step in zip((FAR_Y - 0.5 * side, NET_Y + OPEN_NEAR * side), OPEN_STEP):
+        C, at = [], []
+        for x in np.arange(0.6, 9.41, 0.2):
+            if abs(x - 5) <= 0.35: continue
+            a, b = cam.project(np.array([(x, FAR_SVC_Y, 0.0), (x, end, 0.0)])); q, t = _dir(cam, (x, FAR_SVC_Y, 0.0), (0.1, 0, 0)); n = np.array([-t[1], t[0]]); reach = float((b - a) @ n)
+            if not (_inside(store, a) and _inside(store, b)) or abs(reach) < 4: continue
+            w = float(np.linalg.norm(np.diff(cam.project(np.array([(x, FAR_SVC_Y - 0.25, 0.0), (x, FAR_SVC_Y + 0.25, 0.0)])), axis=0))); S = _strip(store, q, t, int(max(8, min(24, 1.5 * w))), int(abs(reach)) + 8)
+            if S is None: continue
+            v, o = S; u = under_the_top(cam, q + o[:, None] * n); mesh = u >= band_h + m; p = np.where(mesh, _reduce(_white(v), 75), _reduce(_white(v), None))
+            c = stripe_cands(tophat(p, 2.5 * w + 5 * sc + 2), o, min(0, reach), max(0, reach), max(1.0, 0.4 * w - 2), 2.2 * w + 4, step, max(0.7, w / 6)); k = np.interp([v_[0] for v_ in c], o, u) if c else []
+            C.append([v_ for v_, h in zip(c, k) if not -m < h < band_h + m]); at.append(q)
+        if len(at) < 10: continue
+        at = np.array(at); d = at[-1] - at[0]; k = pick_track(at @ (d / np.linalg.norm(d)), C, 2.0 * max(sc, 0.5)); best = max(best, float((k >= 0).mean()))
+    return best
 
 
 def top_points(n=61):
@@ -2382,7 +2388,7 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None, hidden=None):
     own start proves nothing); it must agree with every one (rough_fit). Nothing here assumes where the camera stands.
     info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said).
     hidden: the net's band hides the far service line (off_the_band), so that line can say nothing about the far half: the share that open_line() gives. Then
-    the far end itself (FAR_END) must be seen, and the picture must agree that no such line lies in the open."""
+    the far end itself (FAR_END) must be seen, and the picture must agree that no such line lies beside the band."""
     sc = cam.size[0] / 3840.0; why = []
     have = {n for n in groups if keep[n].sum() >= 5}
     miss = []
@@ -2395,7 +2401,7 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None, hidden=None):
     if hidden is not None:
         far = [n for n in FAR_END if n in have]
         if len(far) < EX_FAR_END: why.append(f"the net's band hides the far service line, and of the far end only {', '.join(far) or 'nothing'} is seen: {EX_FAR_END} of {', '.join(FAR_END)} at the least")
-        if hidden >= EX_OPEN_LINE: why.append(f"the camera puts the far service line behind the net's band, but a white line lies on the open floor over it ({hidden:.0%} of its width)")
+        if hidden >= EX_OPEN_LINE: why.append(f"the camera puts the far service line behind the net's band, but a white line lies on the floor beside it ({hidden:.0%} of its width)")
     st = exact_stats(cam, groups, keep, e)
     if st['rms_px'] > EX_MAX_RMS * sc: why.append(f"held-in error {st['rms_px'] / sc:.2f} px (4K), limit {EX_MAX_RMS}")
     for n, g in st['groups'].items():
