@@ -1690,7 +1690,7 @@ check(sb.honest.counted(COUNT) and sb.honest.counted(spoiled(lambda d: d['points
 for _why, _change in {
         'a chance that is a yes': lambda d: d['points'][0].update(p=True), 'a chance that is a word': lambda d: d['points'][0].update(p='0.999'), 'a time that is a yes': lambda d: d['points'][0].update(serve_t=True), 'a time past all numbers': lambda d: d['points'][3].update(serve_t=10 ** 400),
         'another verdict': lambda d: d.update(verdict='agrees with the final score'), 'three pairs': lambda d: d['pairs'].append('C'), 'a pair that is no word': lambda d: d.update(pairs=['A', None]),
-        'a row under the least chance': lambda d: d['points'][0].update(p=0.9899), 'no chance': lambda d: d['points'][0].pop('p'), 'a chance that is no number': lambda d: d['points'][0].update(p=float('nan')),
+        'a row under the least chance': lambda d: d['points'][0].update(p=0.8999), 'no chance': lambda d: d['points'][0].pop('p'), 'a chance that is no number': lambda d: d['points'][0].update(p=float('nan')),
         'the times out of order': lambda d: d['points'][1].update(serve_t=99.0), 'two rows at one time': lambda d: d['points'][1].update(serve_t=100.0), 'a time that is no number': lambda d: d['points'][0].update(serve_t=float('nan')),
         'a set that went away': lambda d: d['points'][3]['before'].update(sets=[0, 0]), 'a game that went away': lambda d: d['points'][1]['before'].update(games=[4, 4]),
         'games again with no new set': lambda d: d['points'][1]['after'].update(sets=[0, 0]), 'eight games': lambda d: d['points'][3]['before'].update(games=[8, 7]), 'half a game': lambda d: d['points'][3]['before'].update(games=[0, 1.5]),
@@ -1700,6 +1700,7 @@ for _why, _change in {
         'no games': lambda d: d['points'][3]['before'].pop('games'), 'no word on the score after the ball': lambda d: d['points'][3].pop('after'), 'one name': lambda d: d['points'][0]['before'].update(names=['Near'])}.items():
     check(sb.honest.counted(spoiled(_change)) is False, _why)
 check([sb.honest.counted(x) for x in (None, {}, [], {'verdict': sb.honest.COUNTED})] == [False] * 4, 'no count')
+check(sb.honest.COUNT_SURE == 0.90 and sb.honest.counted(spoiled(lambda d: d['points'][0].update(p=0.90))) and sb.honest.counted(spoiled(lambda d: [r.update(p=0.9) for r in d['points'] if r['sure']])), 'the least chance is 0.90, and a row at it is shown')
 
 
 SAID = []      # what the last run printed
