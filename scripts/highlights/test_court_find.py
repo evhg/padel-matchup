@@ -1507,6 +1507,9 @@ class HiddenFarLine(unittest.TestCase):
         g = {n: dict(x) for n, x in self.r['groups'].items()}; q = self.r['camera'].project(np.c_[np.linspace(1, 9, 30), np.full(30, cf.FAR_SVC_Y)]); q[:12, 1] -= 15; g['far_service'] = dict(kind='line', P3=cf.LINES3['far_service'], pts=q)
         for away, said in ((4, False), (6, True)):          # of the 12 samples beside the band so many are set aside; the 18 on it do not make that a small share
             keep = dict(self.r['keep'], far_service=np.r_[np.arange(12) >= away, np.ones(18, bool)]); why = self.judged(groups=g, keep=keep)[1]; self.assertEqual(any("beside the net's band set aside" in w for w in why), said, (away, why))
+        for on_it in (True, False):          # 2 m of the line in the open, and every sample on the band: nobody found it where it should lie
+            with unittest.mock.patch.multiple(cf, on_the_band=lambda cam, q, h, edge=1: np.arange(len(q)) >= 20, behind_the_band=lambda *a: np.full(30, on_it)): why = self.judged(groups=g, keep=dict(self.r['keep'], far_service=np.ones(30, bool)), hidden=(0.0, None))[1]
+            self.assertEqual(any('far service line is not found' in w for w in why), on_it, why)
 
     def test_no_error_is_stated_where_nobody_sees(self):
         """The zone behind the band: its floor cells are empty, the file says from where to where and how deep it is, and court_file.floor_error raises there. The
@@ -1762,7 +1765,7 @@ class Slides(unittest.TestCase):
         for second in (False, True):
             asked = []
             with unittest.mock.patch.multiple(cf, steady_stretch=lambda *a: (0.0, 300.0, 0.1), median_tiles=lambda *a: types.SimpleNamespace(small=lambda w: None), solve=lambda im, follow=False: asked.append(follow) or dict(ok=False, reason='none')):
-                r, tr = cf.refit(film, first, None, [0.0, 300.0], T, [1] * len(T), np.zeros((len(T), 3, 2)), '', print, 0, second)
+                r, tr = cf.refit(film, first, None, [0.0, 300.0], T, [1] * len(T), np.zeros((len(T), 3, 2)), '', lambda m: None, 0, second)
             self.assertEqual((asked, r['ok'], tr), ([second], False, None))
 
     def test_the_witness(self):
