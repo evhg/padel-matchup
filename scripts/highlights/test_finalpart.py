@@ -189,6 +189,20 @@ if 'plan' in GROUPS:
         got, said_ = spans([base[0], unsure], 0.7, 4.0); check(got == [(0.0, 0.7, [2, 1])] and len(said_) == 1 and '1600.0' in said_[0], ('the part ends before the box changes', got, said_))
         got, _ = spans([base[0], unsure], 1.5, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 1.5, [3, 1])], ('the part ends 0.65 s after the box changes', got))
         got, _ = spans([row_(1000.0, games(2, 1), None), unsure], 0.7, 4.0); check(got == [(0.0, 0.7, [2, 1])], ('nobody knows the score after it', got))
+        got, _ = spans(base, 4.0, 4.0, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 4.0, [3, 1]), (4.0, 4.85, [3, 1])], ('a point with a known score, then one that nobody knows the score after: its replay has no box, not that of the point before', got))
+        got, said_ = spans([base[0], unsure, row_(1601.5, games(3, 1), games(4, 1))], 4.0, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 4.0, [3, 1])] and len(said_) == 1, ('the sure row 1.5 s after the row of the point is of another point', got, said_))
+        # a count gives no winner, no points and no name of a player, whatever else lies in the files
+        J({**json.load(open(f'{D}/points.json')), 'score_names': ['Name A', 'Name B']}, f'{D}/named.json'); J({'verdict': 'counted from the film', 'pairs': ['Pair A', 'Pair B'], 'points': base}, f'{D}/count.json')
+        with env(**ENV(D)): check([scorebox.Corner(f'{D}/named.json', f'{D}/{f}').names for f in ('count.json', 's.json')] == [['Pair A', 'Pair B'], ['Name A', 'Name B']], 'the names of the players are for the box of the older engine only')
+        cells = []; gfx.score_box = lambda *a, **k: (cells.append(a[4:]), paint(*a, **k))[1]
+        got = counting([{**row_(1000.0, games(2, 1, points=['15', '0']), games(3, 1, points=['30', '0'])), 'early': 5.0}], '01-point0')[0]
+        check(cells == [(None, None)] * 2 and 'between(t,0.000,0.849)' in got[0], ('no cell of the points, and the box changes 0.35 s after the dead ball', cells, got))
+        # a score file that cannot be read or that has no verdict: a word on why, and no traceback
+        for text in ('{bad', '', '[1]', '"hi"', 'null', '{}', '{"a": 1}', '{"verdict": null}', '{"verdict": ["agrees with the final score"]}', '[' * 200000):
+            open(f'{D}/broken.json', 'w').write(text); said = ''
+            try: scorebox.Corner(f'{D}/points.json', f'{D}/broken.json')
+            except SystemExit as e: said = str(e)
+            check(said.startswith('no score box: the log '), ('a broken score file', text[:40], said))
         try: counting([row_(1000.0, games(2, 1), games(1, 1))], '01-point0'); said = ''
         except SystemExit as e: said = str(e)
         check('no score box: the log counted from the film' in said, ('a count that goes back is refused', said))

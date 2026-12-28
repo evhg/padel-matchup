@@ -90,18 +90,18 @@ def own_score(point, doc, points):
 def counted(doc):
     """May the box show this count of the games? Its proof is not a typed score but its own rows: each sure row has a chance of COUNT_SURE or more, and
     over the film the score only goes on: nothing that was won goes away, and the games start again only with a new set. One wrong row refuses the file.
-    A row that is not sure holds its place in the film with no score, and "after": None says that nobody knows the score once the ball is dead. Pure."""
+    A count knows no winner ("won": None). A row that is not sure holds its place in the film with no score, and "after": None says that nobody knows the score once the ball is dead. Pure."""
     number = lambda x: type(x) in (int, float)
     whole = lambda x: isinstance(x, list) and len(x) == 2 and all(type(n) is int and 0 <= n <= 7 for n in x)
     words = lambda x: isinstance(x, list) and len(x) == 2 and all(isinstance(n, str) for n in x)
     try:
-        if doc['verdict'] != COUNTED or not words(doc['pairs']): return False
+        if not isinstance(doc, dict) or doc['verdict'] != COUNTED or not words(doc['pairs']) or not isinstance(doc['points'], list): return False
         at, sets, games = -1.0, [0, 0], [0, 0]
         for r in doc['points']:
-            if not (number(r['serve_t']) and at < r['serve_t'] < math.inf): return False
+            if not (number(r['serve_t']) and 0 <= r['serve_t'] < math.inf and at < r['serve_t']): return False
             at = float(r['serve_t'])
             if r['sure'] is not True: continue
-            if not (number(r['p']) and COUNT_SURE <= r['p'] <= 1): return False
+            if r['won'] is not None or not (number(r['p']) and COUNT_SURE <= r['p'] <= 1): return False
             for st in [r['before']] + [r['after']] * (r['after'] is not None):
                 s, g = st['sets'], st['games']
                 if not (whole(s) and whole(g) and words(st.get('names', doc['pairs']))) or s[0] < sets[0] or s[1] < sets[1] or (s == sets and (g[0] < games[0] or g[1] < games[1])): return False
@@ -110,10 +110,16 @@ def counted(doc):
     except (AttributeError, KeyError, OverflowError, TypeError): return False
 
 
-def count_shows(row, clock, at):
-    """Does a count (`counted`) give this rally a box? `row`, `clock`, `at`: the answer of stamp.match_score_row. Only a sure row of the rally itself does: found by the time
-    of the film (a row found by the time of the clip is another point), and COUNT_NEAR to it. Pure."""
-    return clock == 'film' and row['sure'] is True and abs(row['serve_t'] - at) <= COUNT_NEAR
+def count_row(point, doc, points, stretches, film):
+    """(the row of a count (`counted`) that gives this rally of the reel its box, or None; the time of its serve). The one rule for the drawer (scorebox.py) and for the
+    job, which says how many boxes there are (score_bridge.py): the rally is surely of the match of the count, and the row is a sure one of the rally itself, found by the
+    time of the film (a row found by the time of the clip is another point) and COUNT_NEAR to it. Pure."""
+    import stamp
+    cid, t = str(point.get('id', '')), point.get('serve_t')
+    if t is None or not cid[1:].isdigit(): return None, t
+    row, clock, at = stamp.match_score_row(doc['points'], t, int(cid[1:]), stretches, film)
+    good = point.get('match_sure', True) and own_score(point, doc, points) and clock == 'film' and row['sure'] is True and abs(row['serve_t'] - at) <= COUNT_NEAR
+    return row if good else None, at
 
 
 def verdict(scores, found, sure_winners=0):

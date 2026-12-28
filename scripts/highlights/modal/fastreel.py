@@ -585,6 +585,8 @@ def apply_whole_film_score(match_dir, req, include_numbers=True):
         os.replace(sets_path + '.tmp', sets_path)
     elif os.path.exists(os.path.join(match_dir, 'score-engine.json')) and os.path.exists(sets_path):
         os.remove(sets_path)
+    else:      # no good count in this run: the box of an earlier one does not stay
+        score_bridge.drop_count(match_dir)
 
     score_path = os.path.join(match_dir, 'score.json')
     with open(score_path + '.tmp', 'w') as fh:

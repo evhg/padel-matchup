@@ -1418,9 +1418,19 @@ with tempfile.TemporaryDirectory() as td:
     for _text, _stays in ((json.dumps(_count), False), ('{"verdict": "agrees with the final score"}', True), ('{}', True), ('[]', True), ('not json', True)):
         open(f'{td}/score-sets.json', 'w').write(_text); fastreel.drop_count(td); ok(os.path.exists(f'{td}/score-sets.json') == _stays, f'only a count goes away: {_text[:40]}')
     os.remove(f'{td}/score-sets.json'); fastreel.drop_count(td)      # no file: nothing to do
+# a normal run does not bring back a count that a fast reel put aside, and a run with no good count leaves none; the score file of the older engine stays in both
+_older = {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}
+for _doc, _stays in ((_count, False), (_older, True)):
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(f'{td}/score-aside'); json.dump(_doc, open(f'{td}/score-aside/score-sets.json', 'w')); fastreel.drop_count(td); fastreel.score_files_aside(td, False)
+        ok(os.path.exists(f'{td}/score-sets.json') == _stays, f'what waits aside: {_doc["verdict"]}')
+    for _how, _file in (({}, _count), ({'score_count': True}, {'verdict': 'x'}), ({'score_count': True}, dict(_count, points=[]))):
+        with tempfile.TemporaryDirectory() as td:
+            for f, x in (('points.json', {'points': [{'id': 'c0', 'serve_t': 1.0}]}), ('score-sets.json', _doc), ('score-count.json', _file)): json.dump(x, open(f'{td}/{f}', 'w'))
+            _s = fastreel.apply_whole_film_score(td, {'matches': [{'score': ''}], **_how}, include_numbers=False)
+            ok(_s['shown'] is False and os.path.exists(f'{td}/score-sets.json') == _stays, f'no good count in this run, {_how}: {_doc["verdict"]}')
 # "score_dir" brings the count too, by the rules of the other score files, and only with the switch
 _put = lambda d, f, doc, at=None: (json.dump(doc, open(f'{d}/{f}', 'w')), at and os.utime(f'{d}/{f}', (at, at)))
-_older = {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}
 with tempfile.TemporaryDirectory() as td:
     a, b = f'{td}/a', f'{td}/b'; os.makedirs(a); _put(a, 'score-count.json', _count, 1000); _put(a, 'score-sets.json', _older, 1000); seed = lambda **k: fastreel.seed_score_dir({'score_dir': a, **k}, b)
     ok(seed() == ['score-sets.json'] and os.listdir(b) == ['score-sets.json'], 'the switch is off: the count stays where it is'); os.remove(f'{b}/score-sets.json')
@@ -1429,7 +1439,7 @@ with tempfile.TemporaryDirectory() as td:
     ok(seed(score_count=True) == ['score-sets.json'] and seed(score_count=True) == [], 'a normal reel takes both; a file that is there already is not copied again')
     _put(b, 'score-count.json', {'mine': 1}, 2000); ok(seed(score_count=True) == [] and json.load(open(f'{b}/score-count.json')) == {'mine': 1}, 'a newer count in the match folder stays')
     _put(a, 'score-count.json', _count, 3000); ok(seed(score_count=True) == ['score-count.json'] and json.load(open(f'{b}/score-count.json')) == _count, 'a newer count in score_dir comes in its place')
-    _put(a, 'score-sets.json', _count, 4000); ok(seed() == [] and json.load(open(f'{b}/score-sets.json')) == _older, 'a score-sets.json that a run made from a count is not brought back this way')
+    _put(a, 'score-sets.json', _count, 4000000000); ok(seed() == [] and json.load(open(f'{b}/score-sets.json')) == _older, 'a score-sets.json that a run made from a count is not brought back this way')
 with tempfile.TemporaryDirectory() as td:
     _put(td, 'score-count.json', _count)
     for _kind in ({}, {'reel': 'fast'}):

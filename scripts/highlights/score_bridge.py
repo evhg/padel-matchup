@@ -1553,14 +1553,11 @@ def count_of_film(match_dir, req, pts):
     film = (_read_json(os.path.join(os.path.dirname(match_dir), 'film.json')) or {}).get('clips') or []
     boxes = 0
     for p in pts.get('points') or []:
-        cid = str(p.get('id', '')) if isinstance(p, dict) else ''
-        if cid[1:].isdigit() and p.get('serve_t') is not None:
-            row, clock, at = stamp.match_score_row(doc['points'], p['serve_t'], int(cid[1:]), stretches, film)
-            # the same questions as scorebox.Corner.lay
-            if p.get('match_sure', True) and honest.own_score(p, doc, pts['points']) and honest.count_shows(row, clock, at):
-                boxes += 1
-            else:
-                print(f'no box on the rally {cid}, served at {at:.1f} s: the count has no sure score for it', flush=True)
+        row, at = honest.count_row(p, doc, pts['points'], stretches, film) if isinstance(p, dict) else (None, None)
+        if row:
+            boxes += 1
+        elif at is not None:
+            print(f"no box on the rally {p.get('id')}, served at {at:.1f} s: the count has no sure score for it", flush=True)
     return doc, boxes
 
 
@@ -1574,10 +1571,12 @@ def is_count_file(path):
 
 
 def drop_count(match_dir):
-    """score-sets.json that an earlier run made from a count goes away before anything reads it: this run makes it again, or has none."""
-    path = os.path.join(match_dir, 'score-sets.json')
-    if is_count_file(path):
-        os.remove(path)
+    """score-sets.json that an earlier run made from a count goes away before anything reads it, also one that a fast reel has put aside: this
+    run makes it again, or has none."""
+    for d in ((), ('score-aside',)):
+        path = os.path.join(match_dir, *d, 'score-sets.json')
+        if is_count_file(path):
+            os.remove(path)
 
 
 def prepare_fastreel_score(
