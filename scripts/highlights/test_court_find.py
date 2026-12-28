@@ -1436,6 +1436,14 @@ class HiddenFarLine(unittest.TestCase):
             ok, why = self.judged(hidden=hidden); self.assertEqual(ok, sure, why)
         self.assertIn('too small', why[0])
 
+    def test_what_a_line_beside_the_band_is(self):
+        """It goes over most of the court's width: three quarters of it is one, half of it is not. And the line itself, seen at the band's edge from 2.24 m, is none, and neither is a strand of the net."""
+        right, wrong = (far_drawn(self.cam, cf.FAR_SVC_Y + d).tile(0, 0) for d in (0, -1.6))
+        for x, line in ((5.2, False), (7.6, True)):
+            im = right.copy(); k = int(self.cam.project([(x, cf.FAR_SVC_Y - 1.6, 0.0)])[0][0]); im[:, :k] = wrong[:, :k]; v, why = cf.open_line(cf.TileStore([[im]], self.cam.size), self.cam, 9.2); self.assertIsNone(why); self.assertEqual(v >= cf.EX_OPEN_LINE, line, (x, v))
+        c = low(2.24); self.assertLess(cf.open_line(far_drawn(c), c, 9.2)[0], 0.2)
+        with unittest.mock.patch.dict(LOOK, strand=0.3): self.assertLess(cf.open_line(far_drawn(self.cam), self.cam, 9.2)[0], 0.2)          # thick strands of the net are all alike: none stands over the others
+
     def test_a_picture_that_cannot_say_it(self):
         """No paint of the near half to compare with, the open floor out of the picture, or too few px of it, or a line there under a level of the picture: no
         measure is not a no."""
@@ -1479,6 +1487,11 @@ class HiddenFarLine(unittest.TestCase):
         and the box of the track that lies on the band is not followed."""
         c = low(2.24); self.assertTrue(cf.band_hides(c, 5.0)); on = cf.on_the_band(c, cf.far_line_places(c), 5.0); self.assertTrue(0 < on.sum() < len(on), on.sum())
         r = looks(far_drawn(c), near(c)); self.assertTrue(r['hidden']); self.assertIn(', in part', r['not_used']['far_service']); self.assertFalse(looks(far_drawn(c, cf.FAR_SVC_Y + 1.5), near(c))['ok'])
+        real = cf.measure_features          # 7.5 m of the line stand out of the band here, but so near its edge that they are one blur with it: not finding them is no refusal
+
+        def without(*a): g, bh = real(*a); g.pop('far_service', None); return g, bh
+        with unittest.mock.patch.object(cf, 'measure_features', without): v = looks(far_drawn(c), near(c)); self.assertFalse(any('far service line is not found' in w for w in v['why']), v['why']); self.assertTrue(v['hidden'])
+        q = cf.far_line_places(v['camera']); self.assertGreaterEqual((~cf.on_the_band(v['camera'], q, v['band_px'])).sum(), cf.EX_SEEN)
         g = {n: dict(x) for n, x in self.r['groups'].items()}; q = self.r['camera'].project(np.c_[np.linspace(1, 9, 30), np.full(30, cf.FAR_SVC_Y)]); q[:12, 1] -= 15; g['far_service'] = dict(kind='line', P3=cf.LINES3['far_service'], pts=q)
         for away, said in ((4, False), (6, True)):          # of the 12 samples beside the band so many are set aside; the 18 on it do not make that a small share
             keep = dict(self.r['keep'], far_service=np.r_[np.arange(12) >= away, np.ones(18, bool)]); why = self.judged(groups=g, keep=keep)[1]; self.assertEqual(any("beside the net's band set aside" in w for w in why), said, (away, why))
@@ -1541,6 +1554,10 @@ class HiddenFarLine(unittest.TestCase):
             self.assertTrue(np.isnan(cf.under_the_top(cam, cam.project(np.array([(-0.5, cf.NET_Y, 0.5), (10.5, cf.NET_Y, 0.5)])))).all())
         q = self.cam.project(np.array([(5.0, cf.NET_Y, z) for z in (0.88, 0.85, 0.5)])); self.assertEqual(cf.on_the_band(self.cam, q, 8.0).tolist(), [True, True, False])
         self.assertFalse(cf.on_the_band(self.cam, np.array([[-4000.0, 500.0]]), 8.0).any())
+        m = cf.BAND_BLUR * self.cam.size[0] / 3840.0 + 2; q = self.cam.project(np.array([(5.0, cf.NET_Y, cf.NET_POST_Z - cf.TOP_SAG)])) - (0, 1.5 * m); self.assertEqual([bool(cf.on_the_band(self.cam, q, 8.0, e)[0]) for e in (1, 2)], [False, True])
+        p = self.cam.p.copy(); p[4] += math.radians(40); q = cf.far_line_places(cf.Camera(p)); self.assertTrue(0 < len(q) < 97, len(q)); self.assertTrue(((q >= 0) & (q < (1920, 1080))).all())          # a phone turned away sees a part of the line
+        Y = np.arange(cf.NET_Y, cf.FAR_Y, 0.05); D = [Y[cf.on_the_band(self.cam, self.cam.project(np.c_[np.full(len(Y), x), Y]), 8.0)] for x in range(11)]; z = cf.hidden_floor(self.cam, 8.0); D = [d for d in D if len(d)]          # the zone: as deep as at its deepest place
+        self.assertLess(min(np.ptp(d) for d in D), max(np.ptp(d) for d in D) - 0.1); self.assertAlmostEqual(z['depth_m'], max(np.ptp(d) for d in D), delta=0.1); self.assertAlmostEqual(z['y'][0], min(d[0] for d in D), delta=0.1); self.assertAlmostEqual(z['y'][1], max(d[-1] for d in D), delta=0.1)
 
     def test_only_what_lies_on_the_band_goes(self):
         """Samples of the far line go only where they lie on the band and the camera puts the line behind it; what is left is judged, and a line in the open stays whole."""
