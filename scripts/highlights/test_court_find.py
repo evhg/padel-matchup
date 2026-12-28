@@ -1306,7 +1306,9 @@ class HiddenFarLine(unittest.TestCase):
             st = self.drawn(far); self.assertGreater(cf.open_line(st, self.cam, self.r['band_px']), least, far)
             v = cf._exact_camera(st, self.start, 'bright', st.small(1920), 20, band=True); self.assertFalse(v['ok'], far)
             self.assertFalse(cf.exact_camera(st, self.start, 'bright', st.small(1920), 20)['ok'], far)
-        self.assertLess(cf.open_line(self.store, self.cam, self.r['band_px']), 0.45)
+        self.assertLess(cf.open_line(self.store, self.cam, self.r['band_px']), 0.45); r = self.r; e = cf._resid(r['camera'], r['groups'], {n: x.get('s', 0.0) for n, x in r['groups'].items()})
+        for share, sure in ((0.45, True), (0.7, False)):                                            # a worn floor through the mesh of a real film gives up to 0.43
+            self.assertEqual(cf.exact_judge(r['camera'], r['groups'], r['keep'], e, r['uncertainty'], hidden=share)[0], sure, share)
 
     def test_no_far_end_is_refused(self):
         """No far corner in the picture: one kind of feature shows the far end, and that is not enough without the far line."""

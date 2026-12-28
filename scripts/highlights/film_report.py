@@ -1442,7 +1442,7 @@ def main(argv):
     ap.add_argument('--every', type=float, default=STEADY_EVERY, help='seconds between steadiness samples')
     ap.add_argument('--skip-players', action='store_true', help='do not run the person detector (check 6)')
     ap.add_argument('--no-exact', action='store_true', help='without --court: the coarse court finder only, not the exact '
-                    'camera at the film\'s own size (which runs by default on a film wider than 1920 px)')
+                    'camera at the film\'s own size (which runs by default)')
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     # this report's own files from an earlier run go first: a file a check did not write this time must not remain

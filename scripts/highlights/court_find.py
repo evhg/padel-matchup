@@ -529,10 +529,9 @@ def find_net(bg, svc, ctr, n=NET_TRIES, follow=False):
     f0 = np.median(ref, 0); ftol = max(8.0, 2.0 * float(np.percentile(np.linalg.norm(ref - f0, axis=1), 80)))
 
     def goes_on(Y, rows):
-        """The floor from 4 rows under the foot down to the service line, in strips: no step in its colour from one to the next, and at its
-        end the floor that was measured there."""
+        """The floor from 4 rows under the foot down to where f0 was measured at the service line, in strips: no step in its colour from one to the next."""
         S = np.array([np.median(np.concatenate([lab[Y(d + k), xs] for k in range(0, FLOOR_STRIP, 2)]), 0) for d in range(4, rows - FLOOR_STRIP, FLOOR_STRIP)]).reshape(-1, 3)
-        return len(S) >= 2 and np.linalg.norm(np.diff(S, axis=0), axis=1).max() <= FLOOR_STEP * ftol and np.linalg.norm(S[-1] - f0) <= FLOOR_NEAR * ftol
+        return len(S) >= 2 and np.linalg.norm(np.diff(S, axis=0), axis=1).max() <= FLOOR_STEP * ftol
 
     def mesh_edge(i):
         """The step times how much finer the texture is above it than below it, when the floor's colour is below it
