@@ -249,7 +249,7 @@ with tempfile.TemporaryDirectory() as td_c:
 # court_of with the exact court of the film (a whole film): exact passes, exact refused, no answer, a drawn court, a cut, a second run, the store's court.
 _COARSE = {'H': [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 'accuracy': 'coarse', 'accuracy_px': 40.0, 'confidence': 0.3}
 _EXACT = {'H': [[2, 0, 0], [0, 2, 0], [0, 0, 1]], 'accuracy': 'exact', 'accuracy_px': 6.0, 'confidence': 0.9, 'usable_s': [0.0, 5400.0], 'no_camera_s': [[2858.0, 2862.0]],
-          'camera': {'C': [5.0, 0.0, 2.0]}, 'camera_4k': {'C': [5.0, 0.0, 2.0]}, 'accuracy_cm': 1.2, 'accuracy_at': [8.8, 3.05], 'uncertainty': {'n_boot': 100}, 'exact': {'rms_px': 0.7}, 'drift': [{'t0': 0.0, 't1': 5400.0}], 'pieces': [{'t0': 0.0, 't1': 5400.0}], 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]]}
+          'camera': {'C': [5.0, 0.0, 2.0]}, 'camera_4k': {'C': [5.0, 0.0, 2.0]}, 'accuracy_cm': 1.2, 'accuracy_at': [8.8, 3.05], 'uncertainty': {'n_boot': 100}, 'exact': {'rms_px': 0.7}, 'drift': [{'t0': 0.0, 't1': 5400.0}], 'pieces': [{'t0': 0.0, 't1': 5400.0}], 'err_floor_at': [[0.0, 10.0], [0.0, 20.0]], 'hidden_floor': {'y': [15.5, 17.8], 'depth_m': 2.2}}
 
 
 LEFT = []      # the files in the folder after the last `court_run`, also when it stopped

@@ -1756,6 +1756,15 @@ class Slides(unittest.TestCase):
         unc = dict(f_px=dict(sd=2.0)); f = lambda k: cf.Camera([self.cam.f * k, *self.cam.p[1:]], self.cam.size)
         self.assertIsNone(cf.same_lens(f(1.004), unc, self.cam, unc)); self.assertIn('not the same lens', cf.same_lens(f(1.03), unc, self.cam, unc))
 
+    def test_a_new_fit_follows_the_floor_only_in_a_second_look(self):
+        import types
+        T = [30.0 * k for k in range(11)]; first = types.SimpleNamespace(colour='bright'); film = types.SimpleNamespace(size=(1920, 1080))
+        for second in (False, True):
+            asked = []
+            with unittest.mock.patch.multiple(cf, steady_stretch=lambda *a: (0.0, 300.0, 0.1), median_tiles=lambda *a: types.SimpleNamespace(small=lambda w: None), solve=lambda im, follow=False: asked.append(follow) or dict(ok=False, reason='none')):
+                r, tr = cf.refit(film, first, None, [0.0, 300.0], T, [1] * len(T), np.zeros((len(T), 3, 2)), '', print, 0, second)
+            self.assertEqual((asked, r['ok'], tr), ([second], False, None))
+
     def test_the_witness(self):
         """The whole film's rough court is wrong (it holds the time before play). Then the finder's court of the frames like the
         stretch decides: it agrees with the exact camera, or the camera is not sure."""
