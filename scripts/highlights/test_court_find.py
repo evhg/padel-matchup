@@ -1420,6 +1420,7 @@ class HiddenFarLine(unittest.TestCase):
         r = self.r; boxes = cf.floor_boxes(r['camera']); high = AnyPhone.tracker(self.cam, **LOOK).high; rows = lambda h: {n for _, n in cf.Tracker(r['camera'], high, boxes, self.store, unc=r['uncertainty'], band_h=h).zero}
         self.assertIn('far_service', rows(None)); self.assertEqual(rows(r['band_px']), rows(None) - {'far_service'}); real = cf.on_the_band; some = lambda cam, q, h, *a: real(cam, q, h, *a) & (np.arange(len(q)) == 0)
         with unittest.mock.patch.object(cf, 'on_the_band', some): self.assertEqual(rows(r['band_px']), rows(None) - {'far_service'})
+        self.assertEqual([('far_service' in cf.Tracker(r['camera'], high, boxes, self.store, band_h=h).promise['lines']) for h in (None, r['band_px'])], [True, False])
 
     def test_a_line_beside_the_band_is_refused(self):
         """The line painted 1.05 m farther (seen over the net) or 1.45 m nearer (seen through the mesh): the picture is not that of the camera's court. In
