@@ -1441,6 +1441,8 @@ class HiddenFarLine(unittest.TestCase):
         right, wrong = (far_drawn(self.cam, cf.FAR_SVC_Y + d).tile(0, 0) for d in (0, -1.6))
         for x, line in ((5.2, False), (7.6, True)):
             im = right.copy(); k = int(self.cam.project([(x, cf.FAR_SVC_Y - 1.6, 0.0)])[0][0]); im[:, :k] = wrong[:, :k]; v, why = cf.open_line(cf.TileStore([[im]], self.cam.size), self.cam, 9.2); self.assertIsNone(why); self.assertEqual(v >= cf.EX_OPEN_LINE, line, (x, v))
+        for share, line in ((0.4, False), (0.6, True)):          # paint worn to six tenths is still a line; at four tenths the picture says no more than a worn floor does
+            im = (right + share * (wrong.astype(float) - right)).round().astype(np.uint8); v = cf.open_line(cf.TileStore([[im]], self.cam.size), self.cam, 9.2)[0]; self.assertEqual(v >= cf.EX_OPEN_LINE, line, (share, v))
         c = low(2.24); self.assertLess(cf.open_line(far_drawn(c), c, 9.2)[0], 0.2)
         with unittest.mock.patch.dict(LOOK, strand=0.3): self.assertLess(cf.open_line(far_drawn(self.cam), self.cam, 9.2)[0], 0.2)          # thick strands of the net are all alike: none stands over the others
 
