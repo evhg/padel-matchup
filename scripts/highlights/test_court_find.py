@@ -1359,10 +1359,10 @@ class AnySize(unittest.TestCase):
         im = np.random.default_rng(1).integers(0, 255, (767, 1365, 3), np.uint8); B = cf.tile_boxes((1365, 767)); st = cf.TileStore([[im[y:y + h // 2 * 2, x:x + w // 2 * 2] for x, y, w, h in r] for r in B], (1365, 767))
         got = st.crop(0, 0, 1365, 767); self.assertTrue((got[:-1, :-1] == im[:-1, :-1]).all()); self.assertTrue((got[:, -1] == got[:, -2]).all() and (got[-1] == got[-2]).all())
 
-    def film(self, size):
+    def film(self, size, dur=900.0):
         """A whole film of this size: a right court, or "not sure" with its reason."""
-        cam = phone('film', size); rep = DrawnFilm([(0, cam, True)], 900.0, noise=1.5, **LOOK).court()
-        if rep['status'] == 'ok': self.assertLess(floor_error(cam, cf.camera_at(rep['court'], 500.0, size)), 2.0); return True
+        cam = phone('film', size); rep = DrawnFilm([(0, cam, True)], dur, noise=1.5, **LOOK).court()
+        if rep['status'] == 'ok': self.assertLess(floor_error(cam, cf.camera_at(rep['court'], dur / 2, size)), 2.0); return True
         self.assertEqual(rep['reason'], 'exact_failed', rep.get('detail')); self.assertTrue(rep['exact']['why']); self.assertIn('coarse_court', rep); return False
 
     def test_a_few_rows_more_or_less(self):
@@ -1370,7 +1370,7 @@ class AnySize(unittest.TestCase):
         for size in ((1920, 1088), (1360, 768), (848, 480), (1920, 1072), (1280, 712)):
             with self.subTest(size):
                 im = np.random.default_rng(1).integers(0, 255, (size[1], size[0], 3), np.uint8); small = cf.TileStore([[im[y:y + h, x:x + w] for x, y, w, h in r] for r in cf.tile_boxes(size)], size).small(1920)
-                self.assertEqual(small.shape, (1080, 1920, 3)); self.assertLess(np.abs(small.astype(int) - cv2.resize(im, (1920, 1080), interpolation=cv2.INTER_AREA)).max(), 2); self.film(size)
+                self.assertEqual(small.shape, (1080, 1920, 3)); self.assertLess(np.abs(small.astype(int) - cv2.resize(im, (1920, 1080), interpolation=cv2.INTER_AREA)).max(), 2); self.film(size, 300.0)
         im = cv2.resize(draw_court(cf.Camera(TRUE_CAM), seed=1), (1920, 1088)); self.assertEqual(cf.background([im]).shape, (1080, 1920, 3)); self.assertTrue(cf.solve(im)['ok'])          # and so does whoever gives such a picture itself
         self.assertEqual(cf.TileStore([[np.zeros((1200, 1920, 3), np.uint8)]], (1920, 1200)).small(1920).shape, (1200, 1920, 3))          # 16:10 is not 16:9
 
