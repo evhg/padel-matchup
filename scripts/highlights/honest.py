@@ -37,7 +37,7 @@ import stats
 SURE = 0.95      # the detector's chance of its winner at which a winner line may stand alone (winner.py measures it)
 GAME_SURE = round(math.log(19), 2)   # a game is sure when the other winner costs 19 times the chance or more (log units)
 COUNTED = 'counted from the film'     # the verdict of a score file that no typed score proves: each row has its own chance (`counted`)
-COUNT_SURE = 0.99                    # the least chance of a row of such a file that the box may show
+COUNT_SURE = 0.90                    # the least chance of a row of such a file that the box may show (the owner, 28 December 2026: at 0.99 half of the rallies had no box; a row's chance is that of its whole box)
 COUNT_NEAR = 2.0                     # s: a rally and its row in such a file are one point; in two films the closest points stood 5 s apart, so the 4 s of stamp.match_score_row can reach the next one
 
 WHY = ('no_score', 'few_points', 'no_winners')
