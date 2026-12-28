@@ -1558,8 +1558,8 @@ class HiddenFarLine(unittest.TestCase):
         self.assertFalse(cf.on_the_band(self.cam, np.array([[-4000.0, 500.0]]), 8.0).any())
         m = cf.BAND_BLUR * self.cam.size[0] / 3840.0 + 2; q = self.cam.project(np.array([(5.0, cf.NET_Y, cf.NET_POST_Z - cf.TOP_SAG)])) - (0, 1.5 * m); self.assertEqual([bool(cf.on_the_band(self.cam, q, 8.0, e)[0]) for e in (1, 2)], [False, True])
         p = self.cam.p.copy(); p[4] += math.radians(40); q = cf.far_line_places(cf.Camera(p)); self.assertTrue(0 < len(q) < 97, len(q)); self.assertTrue(((q >= 0) & (q < (1920, 1080))).all())          # a phone turned away sees a part of the line
-        Y = np.arange(cf.NET_Y, cf.FAR_Y, 0.05); D = [Y[cf.on_the_band(self.cam, self.cam.project(np.c_[np.full(len(Y), x), Y]), 8.0)] for x in range(11)]; z = cf.hidden_floor(self.cam, 8.0); D = [d for d in D if len(d)]          # the zone: as deep as at its deepest place
-        self.assertLess(min(np.ptp(d) for d in D), max(np.ptp(d) for d in D) - 0.1); self.assertAlmostEqual(z['depth_m'], max(np.ptp(d) for d in D), delta=0.1); self.assertAlmostEqual(z['y'][0], min(d[0] for d in D), delta=0.1); self.assertAlmostEqual(z['y'][1], max(d[-1] for d in D), delta=0.1)
+        Y = np.arange(cf.NET_Y, cf.FAR_Y, 0.01); D = [Y[cf.on_the_band(self.cam, self.cam.project(np.c_[np.full(len(Y), x), Y]), 8.0)] for x in range(11)]; z = cf.hidden_floor(self.cam, 8.0); D = [d for d in D if len(d)]          # the zone: as deep as at its deepest place
+        self.assertLess(min(np.ptp(d) for d in D), max(np.ptp(d) for d in D) - 0.05); self.assertAlmostEqual(z["depth_m"], max(np.ptp(d) for d in D), delta=0.03); self.assertAlmostEqual(z['y'][0], min(d[0] for d in D), delta=0.1); self.assertAlmostEqual(z['y'][1], max(d[-1] for d in D), delta=0.1)
 
     def test_only_what_lies_on_the_band_goes(self):
         """Samples of the far line go only where they lie on the band and the camera puts the line behind it; what is left is judged, and a line in the open stays whole."""
