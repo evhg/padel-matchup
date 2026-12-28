@@ -1570,7 +1570,8 @@ class HiddenFarLine(unittest.TestCase):
             self.assertTrue(court_file.floor_error(doc, 5.0, 13.5)); self.assertNotIn('far_service', unc['lines_px']['lines']); L = cf.promise_rows(r['camera'], unc, r['band_px'])['lines']; self.assertNotIn('far_service', L)
             for n, v in L.items(): self.assertFalse(((np.round(v[0][:, 1], 2) >= a) & (np.round(v[0][:, 1], 2) <= b)).any(), n)
             self.assertGreater(L['centre_far'][0][:, 1].max(), a - 0.15); P = cf.LINES3['centre_far']; self.assertEqual(cf.in_hidden_floor(r['camera'], P, r['band_px']).tolist(), [a <= round(y, 2) <= b for y in P[:, 1]])
-        with unittest.mock.patch.object(cf, 'hidden_floor', lambda *a: dict(y=[15.0, 16.9], depth_m=1.0)): self.assertEqual(cf.in_hidden_floor(self.cam, np.c_[np.zeros(4), [14.9, 15.0, 16.95, 17.0]], 9.2).tolist(), [False, True, True, False])          # the line itself, too
+        for y, want in (([15.0, 16.9], [False, True, True, True, False]), ([17.0, 18.0], [False, False, False, True, True])):          # to the cm, as the file states it; and the line itself, too
+            with unittest.mock.patch.object(cf, 'hidden_floor', lambda *a: dict(y=y, depth_m=1.0)): self.assertEqual(cf.in_hidden_floor(self.cam, np.c_[np.zeros(5), [14.99, 14.996, 15.0, 16.95, 17.0]], 9.2).tolist(), want)
 
     def test_the_length_is_asked_with_what_is_free(self):
         """A court of the book's length whose centre line lies 4 cm to the side, or whose lens has a second bend, as the fit found: asked for the length, it is the book's. (With that measure held at the book's, 6 and 10 cm off.)"""
