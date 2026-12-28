@@ -1290,6 +1290,12 @@ class WornFloor(unittest.TestCase):
         """Another floor begins 1.2 m before the net: that is an edge of something, not one floor. The same answer as before."""
         bg = self.tinted(self.sudden); r = cf.solve(bg, True); self.assertFalse(r['ok']); self.assertEqual((r['reason'], r['detail']), tuple(cf._solve(bg)[k] for k in ('reason', 'detail')))
 
+    def test_how_slow_is_slow(self):
+        """The limit from both sides: the whole change within 3 of the 30 strips on the way (a third of it in one) is an edge, within 5 of them it is one floor."""
+        T, F = (self.cam.project([(5.0, y, 0.0)])[0][1] for y in (cf.SVC_Y, cf.NET_Y)); rows = np.arange(1080)[:, None] * np.ones(1920)
+        for strips, ok in ((2.7, False), (5.0, True)):
+            h = strips * (T - F) / 30; how = lambda Y: 45 * np.clip(((T + F + h) / 2 - rows) / h, 0, 1) * np.isfinite(Y); self.assertEqual(cf.solve(self.tinted(how), True)['ok'], ok, strips)
+
     def test_a_sure_first_look_is_the_answer(self):
         """A court that the first look is sure of is not looked at again; a second look that is not sure changes nothing; with no service line there is none; and
         nobody gets one who does not ask."""
