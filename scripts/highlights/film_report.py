@@ -440,7 +440,6 @@ def exact_frames(path, out_dir, keep=None):
     try:
         film = Film(path)
         if not landscape(film): return [], f'the picture is {film.w}x{film.h}, not 16:9 landscape'
-        if film.w <= W1: return [], f'the film is {film.w} px wide: the exact camera needs more than {W1}'
         steady, times, frames = court_frames(film, out_dir, keep=keep)
     except Fatal as e: return [], str(e)
     return frames, None if frames else 'no frame of the steady range decodes' if times else '; '.join(steady['notes'])
@@ -518,17 +517,23 @@ def support_notes(sup, width):
     return out
 
 
-def run_court_finder(frames, out_dir, film=None, kept=None):
+def run_court_finder(frames, out_dir, film=None, kept=None, small=False):
     """The pipeline's court finder on our frames (in film order). Its report and court.json go to out_dir.
     kept: a folder with whole frames of the film (check_steady).
     film: the film's path for the exact camera at the film's own size (court_find.find_court_exact: a steady
     stretch, more features, a drift track). When the exact camera is not sure but the coarse court is, court.json is
-    the coarse court ("accuracy": "coarse", a low confidence, an 'exact' note of why), and the calibration check says so (WARN), never silently."""
+    the coarse court ("accuracy": "coarse", a low confidence, an 'exact' note of why), and the calibration check says so (WARN), never silently.
+    small: a film no wider than the coarse finder's own pictures (W1). The coarse court has all that such a film shows, and an exact one is only tried: when
+    that fails, the answer is the coarse finder's own, a sure court as it gives it, and 'exact_not_sure' says why there is no exact one. (Not for a
+    court that only the second look found, 'floor_followed': the coarse finder's first look was not sure of it.)"""
     if film is not None:
         rep = cf.find_court_exact(film, list(frames), os.path.join(out_dir, 'court-exact-work'), log=lambda m: log(m), kept=kept)
     else:
         rep = cf.find_court(list(frames))
     whole = rep.pop('_whole', {}) or {}
+    if small and rep.get('reason') == 'exact_failed' and rep.get('coarse_court') and not rep.get('floor_followed'):
+        court = rep.pop('coarse_court'); why = (rep.pop('exact', None) or {}).get('why')
+        rep.update(status='ok', reason=None, detail='', confidence=whole.get('confidence', court['confidence']), court=court, exact_not_sure=why or ['unknown'])
     write_json(rep, os.path.join(out_dir, 'court-find.json'), indent=1)
     cam = whole.get('camera')
     if rep.get('status') == 'ok':
@@ -568,7 +573,8 @@ def exact_verdict(finder=None, doc=None):
     ex = (finder or {}).get('exact'); court = doc if doc is not None else ((finder or {}).get('court') or {})
     if not ex and 'camera_4k' not in court and 'exact' not in court:
         if court_file.accuracy(court) != court_file.COARSE: return OK, [], None
-        return OK, ['the court is coarse (the exact camera did not run): no ball height, speed or line call may stand on it'], dict(status='not_run')
+        why = (finder or {}).get('exact_not_sure')
+        return OK, [f"the court is coarse (the exact camera {'is not sure: ' + '; '.join(why) if why else 'did not run'}): no ball height, speed or line call may stand on it"], dict(status='not_run', **({'why': why} if why else {}))
     notes, verdict = [], OK
     worse = lambda v: max(verdict, v, key=RANK.get)
     ce = court.get('exact') or {}
@@ -1443,7 +1449,7 @@ def main(argv):
     ap.add_argument('--every', type=float, default=STEADY_EVERY, help='seconds between steadiness samples')
     ap.add_argument('--skip-players', action='store_true', help='do not run the person detector (check 6)')
     ap.add_argument('--no-exact', action='store_true', help='without --court: the coarse court finder only, not the exact '
-                    'camera at the film\'s own size (which runs by default on a film wider than 1920 px)')
+                    'camera at the film\'s own size (which runs by default)')
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     # this report's own files from an earlier run go first: a file a check did not write this time must not remain
@@ -1468,7 +1474,7 @@ def run(a):
     if checks['container']['measured'].get('not_landscape_16_9'):
         checks['steady'] = dict(verdict=SKIP, measured={}, notes=['not measured: the picture is not 16:9 landscape'])
         return finish(a, checks)
-    exact = film.w > W1 and not a.court and not getattr(a, 'no_exact', False); keep = tempfile.mkdtemp(prefix='frames-', dir=a.out) if exact else None
+    exact = not a.court and not getattr(a, 'no_exact', False); keep = tempfile.mkdtemp(prefix='frames-', dir=a.out) if exact else None
     try: return run_checks(a, film, checks, exact, keep)
     finally: keep and shutil.rmtree(keep, ignore_errors=True)
 
@@ -1497,7 +1503,7 @@ def run_checks(a, film, checks, exact, keep):
             else:
                 wait_for_memory('court finder'); log('court finder: running')
                 if exact: log('court finder: the exact camera at the film\'s own size (several minutes)')
-                finder, cam = run_court_finder(frames, a.out, a.film if exact else None, keep)
+                finder, cam = run_court_finder(frames, a.out, a.film if exact else None, keep, film.w <= W1)
                 if cam is None and finder.get('reason') == 'exact_failed' and finder.get('coarse_court'):
                     cam = camera_from_court(finder['coarse_court'])[0]
                 src = dict(court_finder=dict(status=finder.get('status'), reason=finder.get('reason'), detail=finder.get('detail'),

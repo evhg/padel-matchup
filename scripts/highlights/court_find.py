@@ -87,6 +87,13 @@ MESH_TEX = 1.5           # the foot: the fine texture above it at least this man
                          # a wrong foot that passes is refused by its walls (MIN_WALL_SCORE)
 NET_TRIES = 3            # net candidates (foot and band) that solve() tries; the walls decide between them
 FLOOR_NEAR = 1.5         # the foot: the colour under it within this many floor tolerances of the floor's colour
+FLOOR_STEP = 0.27        # ... or, in a second look (find_court), a floor that changes slowly on its way from the service line up to the foot: from one strip to the next
+                         # by no more than this share of the whole change. A share, so the light and the colours are in it. A worn floor is sandy and bright near the
+                         # phone and clean and dark at the net. A film from daylight to floodlights: the foot 1.4 to 1.8 tolerances off, the largest step 0.20 to 0.24
+                         # of the change; rows of four films with a net's texture that are not the foot, over the net: 0.31 to 1.2. An edge is all of it in one or two
+                         # strips. What passes is still judged by its walls
+FLOOR_STRIPS = 30        # strips on that way, whatever its length in the picture (each 4 rows at the least, and FLOOR_LEAST strips, or it cannot be followed)
+FLOOR_LEAST = 8
 
 # the checks (pixels of a 1920x1080 picture)
 MAX_RMS = 4.0            # the error of all line samples
@@ -336,7 +343,7 @@ def white_map(bg, tophat=False):
 
 
 def background(frames):
-    a = np.stack([cv2.resize(f, (W0, H0), interpolation=cv2.INTER_AREA) if f.shape[1] != W0 else f for f in frames])
+    a = np.stack([cv2.resize(f, (W0, H0), interpolation=cv2.INTER_AREA) if f.shape[:2] != (H0, W0) else f for f in frames])
     return np.median(a, 0).astype(np.uint8)
 
 
@@ -489,13 +496,14 @@ def _refine(mp, L, xs, half=4, frac=0.35):
     return P[P[:, 2] >= frac * np.median(P[:, 2]), :2]
 
 
-def find_net(bg, svc, ctr, n=NET_TRIES):
+def find_net(bg, svc, ctr, n=NET_TRIES, follow=False):
     """The net from the picture, with no camera: its foot (where the mesh ends on the floor) and its band (white or
     black, printed or not). Both are lines parallel to the service line on the court; each is searched as one line
     over the columns around the centre line (the median along the line: a post, a bench or printing does not carry
     it). A foot is a step up in brightness with the floor's colour under it and the mesh's fine texture over it
     (a shadow's edge or a floor mark has floor on both sides, an edge in the hall behind has no floor under it); the
-    clearest one first. Its band is the lowest strong bright stripe and the lowest strong dark stripe (each strong
+    clearest one first. follow: the floor's colour may change on its way from the service line to the foot, a little at a
+    time (goes_on, FLOOR_STEP); without it the floor at the foot must look as it does at the service line. Its band is the lowest strong bright stripe and the lowest strong dark stripe (each strong
     among the stripes of its colour), NET_GAP px or more above it, with a mesh darker than the floor between them.
     -> up to n candidates [{'foot': {line, pts}, 'band': {line, pts, colour}}], the clearest foot first (solve()
     tries each, and the walls decide)"""
@@ -522,6 +530,14 @@ def find_net(bg, svc, ctr, n=NET_TRIES):
     if len(ref) < 20: return []
     f0 = np.median(ref, 0); ftol = max(8.0, 2.0 * float(np.percentile(np.linalg.norm(ref - f0, axis=1), 80)))
 
+    def goes_on(Y, rows, below):
+        """The floor from 4 rows under the foot (its colour there: below) all the way down to where f0 was measured at the service line: no edge on that way."""
+        k = min(FLOOR_STRIPS, (rows - 4) // 4)
+        if k < FLOOR_LEAST: return False
+        cut = np.linspace(4, rows, k + 1).round().astype(int)
+        S = np.array([np.median(np.concatenate([lab[Y(d), xs] for d in range(a, b, max(1, (b - a) // 6))]), 0) for a, b in zip(cut, cut[1:])] + [f0])
+        return np.linalg.norm(np.diff(S, axis=0), axis=1).max() <= FLOOR_STEP * np.linalg.norm(below - f0)
+
     def mesh_edge(i):
         """The step times how much finer the texture is above it than below it, when the floor's colour is below it
         (the mesh ends on the floor); else 0. The texture is taken 6 to 18 px from the edge (the bottom cord and the
@@ -530,7 +546,7 @@ def find_net(bg, svc, ctr, n=NET_TRIES):
         Y = lambda d: (yc[i] + d + fm[i] * (xs - xc)).round().astype(int).clip(0, H0 - 1)
         up = np.median([tex[Y(d), xs] for d in range(-18, -6)]); dn = np.median([tex[Y(d), xs] for d in range(4, 16)])
         below = np.median(np.concatenate([lab[Y(d), xs] for d in range(4, 16)]), 0)
-        if np.linalg.norm(below - f0) > FLOOR_NEAR * ftol or up < MESH_TEX * dn: return 0.0
+        if up < MESH_TEX * dn or np.linalg.norm(below - f0) > FLOOR_NEAR * ftol and not (follow and goes_on(Y, int(T[1]) - 12 - yc[i], below)): return 0.0
         return float(fv[i] * min(up / max(dn, 1e-3), 6.0))
     feet = [(mesh_edge(i), i) for i in _row_peaks(fv, FOOT_REL)]; nets = []
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
@@ -720,15 +736,15 @@ def find_camera(lines, fm):
 # ---------------------------------------------------------------------------------------------------------------
 # one background -> one court, or a reason
 
-def find_lines(bg):
-    """The lines that start everything: the near service line, the centre line, the net's foot and its band ('tape').
+def find_lines(bg, follow=False):
+    """The lines that start everything: the near service line, the centre line, the net's foot and its band ('tape'). follow: as in find_net.
     -> ([lines of each net candidate, the clearest first], white map, threshold) or (reason, ...)"""
     w, th = white_map(bg, tophat=True); t = _thresh(w)
     svc = find_service_line(w, t, near_floor=th)
     if svc is None: return 'service', w, t
     ctr = find_centre_line(w, t, svc['line'])
     if ctr is None: return 'centre', w, t
-    nets = find_net(bg, svc['line'], ctr['line'])
+    nets = find_net(bg, svc['line'], ctr['line'], follow=follow)
     if not nets: return 'net', w, t
     out = []
     for net in nets:
@@ -823,9 +839,20 @@ def rival_of(tried):
     return None
 
 
-def solve(bg):
-    """One background picture -> {'ok', 'reason', 'detail', 'camera', 'samples', 'checks', 'marks'}."""
-    cands, w, t = find_lines(bg)
+def solve(bg, follow=False):
+    """One background picture -> {'ok', 'reason', 'detail', 'camera', 'samples', 'checks', 'marks'}.
+    follow: only for a second look, after the first look of the whole step was refused (find_court, find_court_exact). When the lines give no sure court, the
+    net may then stand on a floor that changes on its way there (find_net). That counts only when it passes every check; else the answer is that of the first look."""
+    out = _solve(bg)
+    if not follow or out['ok'] or out['detail'] in ('no service line', 'no centre line'): return out
+    again = _solve(bg, True)
+    if not again['ok']: return out
+    again['checks']['floor_followed'] = True; return again
+
+
+def _solve(bg, follow=False):
+    if bg.shape[:2] != (H0, W0): bg = background([bg])
+    cands, w, t = find_lines(bg, follow)
     if isinstance(cands, str):
         return dict(ok=False, reason='lines_not_found', detail=f'no {cands} line', camera=None, marks=None)
     # every net candidate (a wrong foot or band gives no camera that is a phone behind the glass, or one whose walls
@@ -964,10 +991,21 @@ def _majority_consensus(part_keys, max_spread=MAX_SPREAD / 2.0):
     return sorted(best)
 
 
-def find_court(frames, parts=3, per_part=15):
+def find_court(frames, parts=3, per_part=15, follow=True):
     """frames: pictures of one film in its order (paths or BGR arrays, any size of 16:9). Each part of the film gives
     a background (the median of up to per_part of its frames, so the players vanish) and a court; the court of the
-    whole film is the median of all of them. -> the report (see the top of this file)."""
+    whole film is the median of all of them. -> the report (see the top of this file).
+    follow: when that gives no sure court because the lines or the walls were not found, the whole of it again with solve(follow=True): 'floor_followed' in the
+    report. A film that the first look is sure of never gets a second one, and neither does a phone that moved or a film whose parts give different courts: a
+    second look finds what was not seen, it does not overrule what was."""
+    rep = _find_court(frames, parts, per_part, solve)
+    if not follow or rep['status'] == 'ok' or rep['reason'] in ('moved', 'too_few_frames') or (rep.get('spread_px') or 0) > MAX_SPREAD: return rep
+    again = _find_court(frames, parts, per_part, lambda bg: solve(bg, True))
+    return dict(again, floor_followed=True) if again['status'] == 'ok' else rep
+
+
+def _find_court(frames, parts, per_part, solve):
+    """One look of find_court; solve: how one background picture is read."""
     n = len(frames)
     if n < MIN_FRAMES:          # one picture keeps its players, and a part of the film cannot be checked by another
         return dict(status='not_sure', reason='too_few_frames', detail=f'{n} frames, {MIN_FRAMES} at the least',
@@ -1129,7 +1167,9 @@ def video_frames(path, n=27):
 # 1. samples the film every EX_STEP s at full resolution in a few high, textured, static places (drift_boxes) and
 #    registers them (phase correlation of their high-pass picture) against one sample: the usable time (the samples
 #    that show the same picture) and its steadiest EX_STRETCH s (steady_stretch). Low sun or a shadow on the lines can spoil
-#    a stretch that is steady, so when its camera is not sure the next steadiest is tried (EX_TRIES);
+#    a stretch that is steady, so when its camera is not sure the next steadiest is tried (EX_TRIES). Only when none of them gives a camera a second look
+#    goes over them again: there the net may stand on a floor that changes its colour on the way (solve, follow), and a white stripe on the net's band
+#    is not taken for the far service line behind it (exact_camera, band). A film that the first look is sure of never gets one;
 # 2. takes the median of EX_FRAMES frames of that stretch, as tiles of a quarter of the picture each, never a whole
 #    frame in Python (median_tiles, TileStore); the court finder above runs again on its 1920 px picture;
 # 3. measures every feature at full resolution near where that camera puts it (measure_features): the near and
@@ -1153,8 +1193,9 @@ def video_frames(path, n=27):
 #    from no common feature), or a camera off the lines that the whole film's rough court saw, by more than three times what
 #    that court is itself (rough_fit), or by more than 15 cm on the floor at one of them (rough_lines). The rough court of the stretch starts
 #    the fit, so it proves nothing and is not asked. The whole film's can be wrong itself (it holds the time before play):
-#    then a second one, of the times whose picture lies like the stretch's, is the witness (first_camera). A failure is
-#    "not sure", never a confident wrong camera;
+#    then a second one, of the times whose picture lies like the stretch's, is the witness (first_camera). Where the net's band covers the far service
+#    line, that line proves nothing: the far end must be seen, the length must be the book's, no white line may lie beside the band (open_line), and the file
+#    states no error for the floor behind it (hidden_floor). A failure is "not sure", never a confident wrong camera;
 # 6. keeps the place and fits a small turn (yaw, pitch, roll) and a small change of the focal length to each sample
 #    (Tracker): the shifts of the high, far boxes, and the place of the court's own lines in boxes on the floor
 #    (floor_boxes: the service lines and their T, the net's foot and top, the far corner posts; where the exact camera puts
@@ -1215,7 +1256,7 @@ def video_frames(path, n=27):
 #
 # All pixel numbers of this part are of the film's own size (3840x2160 for a 4K film) unless named otherwise.
 
-import copy, os, shlex, subprocess, tempfile, shutil
+import bisect, copy, os, shlex, subprocess, tempfile, shutil
 from collections import OrderedDict
 
 EX_STEP = 30.0           # s between drift samples
@@ -1298,6 +1339,24 @@ TOP_SAG = NET_POST_Z - NET_MID_Z
 ACROSS = {'near_service': SVC_Y, 'net_foot': NET_Y, 'net_top': NET_Y, 'far_service': FAR_SVC_Y}
 ALONG = ('centre_near', 'centre_far', 'wall_left_near', 'wall_left_far', 'wall_right_near', 'wall_right_far')
 PAINT = ('near_service', 'far_service', 'centre_near', 'centre_far')   # painted lines: many outliers here is not sure
+FAR_END = ('wall_far', 'corner_left', 'corner_right')        # what shows the court's far end when the net's band hides the far service line ...
+EX_FAR_END = 2           # ... so many of them at the least, and then no white line on the floor beside the band (open_line)
+EX_LENGTH = 0.10         # m: ... and with the length of the court free in the fit it comes out this near to the book's (asked_length), one sd of what a court may differ
+                         # (NUISANCE): without the far line only the net and the far end hold it. A film: 0.06. Drawn courts of 1280 to 3840 px: 0.00 to 0.06 for a right
+                         # one; one of 19.8 m 0.11 to 0.14 (at 1280 px 0.06: within its noise, and its lines still within the stated error), of 19.7 or 20.3 m 0.11 to 0.22
+EX_BEFORE_PX = 1920      # a wider film got its exact court before anybody asked if the band hides that line: what its first look measures and accepts there stays as it was,
+                         # but for a stripe beside the band with all the contrast of paint: that is another line. (Two such films: 0.3 and 0.4, their worst parts 0.8; drawn: 2.4 to 2.9)
+EX_SEEN = 10             # places (0.1 m apart) where the far service line should lie free of the band, in the picture: with so many it must be measured there
+EX_OPEN_LINE = 0.4       # such a line: a stripe with this share of the contrast that a painted line has at that place, or more. Drawn courts of 1280 to 3840 px in daylight,
+                         # dusk and yellow light: 0.0 to 0.2 without a line there, 0.43 to 3 with one; a film with a worn floor 0.2 to 0.35 (night). The measure is the picture's
+                         # own paint against its own floor (own_paint), thinner where 5 cm are less than the picture's blur (PAINT_BLUR): no grey levels
+OPEN_WIDE = 0.6          # ... that goes over this share of the court's width or more
+PAINT_BLUR = (5.0, 1.2)  # px at 4K, and px of the film: the width of a thin line's picture. On two 4K films the far line, 0.9 px of paint, is 5.3 to 6.2 px wide
+OPEN_LEVEL = 1.0         # ... and a painted line there must be this many levels of the 8-bit picture over the floor, or the picture cannot show it
+OPEN_PLACES = 10         # places across the court, at the least, and rows of floor beside the band (px), or the picture cannot show it either
+OPEN_ROWS = 4            # (px of a film of 1920 px or less; of a wider one so many more as it is wider, for its blur is)
+OPEN_NEAR = 1.5          # m behind the net: nearer than this the net's own foot and cord lie
+BAND_BLUR = 3.0          # px at 4K (and 2 px of the film): a thin line this near the band's edge is one blur with it
 EX_TOP_KEEP = 0.5        # the net's top with less of its samples kept than this is set aside (fit_robust)
 CORNERS = ('corner_left', 'corner_right', 'corner_near_left', 'corner_near_right')
 
@@ -1367,13 +1426,15 @@ class TileStore:
 
     def __init__(self, paths, size, keep=4):
         self.paths = paths; self.size = size; self.rows = len(paths); self.cols = len(paths[0])
-        self.tw, self.th = size[0] // self.cols, size[1] // self.rows; self.cache = OrderedDict(); self.keep = keep
+        self.xs, self.ys = cuts(size[0], self.cols), cuts(size[1], self.rows); self.cache = OrderedDict(); self.keep = keep
         self.margin = max(8, round(40 * size[0] / 3840.0))          # px: a sample nearer to the picture's edge is not used (_inside)
 
     def tile(self, r, c):
         k = (r, c)
         if k in self.cache: self.cache.move_to_end(k); return self.cache[k]
         im = self.paths[r][c] if isinstance(self.paths[r][c], np.ndarray) else cv2.imread(self.paths[r][c])
+        w, h = self.xs[c + 1] - self.xs[c], self.ys[r + 1] - self.ys[r]          # a film with an odd number of columns or rows: ffmpeg's crop leaves out the last one
+        if im.shape[:2] != (h, w): im = cv2.copyMakeBorder(im[:h, :w], 0, max(0, h - im.shape[0]), 0, max(0, w - im.shape[1]), cv2.BORDER_REPLICATE)
         self.cache[k] = im
         while len(self.cache) > self.keep: self.cache.popitem(last=False)
         return im
@@ -1383,16 +1444,20 @@ class TileStore:
         out = np.zeros((h, w, 3), np.uint8)
         X0, Y0, X1, Y1 = max(0, x0), max(0, y0), min(self.size[0], x0 + w), min(self.size[1], y0 + h)
         if X1 <= X0 or Y1 <= Y0: return out
-        for r in range(Y0 // self.th, (Y1 - 1) // self.th + 1):
-            for c in range(X0 // self.tw, (X1 - 1) // self.tw + 1):
-                t = self.tile(r, c); tx, ty = c * self.tw, r * self.th
-                a, b = max(X0, tx), max(Y0, ty); e, d = min(X1, tx + self.tw), min(Y1, ty + self.th)
+        for r in range(bisect.bisect_right(self.ys, Y0) - 1, bisect.bisect_left(self.ys, Y1)):
+            for c in range(bisect.bisect_right(self.xs, X0) - 1, bisect.bisect_left(self.xs, X1)):
+                t = self.tile(r, c); tx, ty = self.xs[c], self.ys[r]
+                a, b = max(X0, tx), max(Y0, ty); e, d = min(X1, self.xs[c + 1]), min(Y1, self.ys[r + 1])
                 out[b - y0:d - y0, a - x0:e - x0] = t[b - ty:d - ty, a - tx:e - tx]
         return out
 
     def small(self, width=W0):
-        """The whole picture made small (width px wide, INTER_AREA), tile by tile."""
-        s = width / self.size[0]; tw, th = int(round(self.tw * s)), int(round(self.th * s))
+        """The whole picture made small (width px wide, INTER_AREA), tile by tile; in one piece when its tiles are not all alike. A picture that is 16:9 but
+        for a rounded side (1366 x 768, 1920 x 1088; film_report.landscape) gets the rows of 16:9, which the rough finder reads."""
+        s = width / self.size[0]; h = self.size[1] * s; near = abs(h / (width * 9 / 16) - 1) <= 0.02; h = int(round(width * 9 / 16 if near else h))
+        if len(set(np.diff(self.xs))) > 1 or len(set(np.diff(self.ys))) > 1 or near and int(round(self.ys[1] * s)) * self.rows != h:
+            return cv2.resize(self.crop(0, 0, *self.size), (width, h), interpolation=cv2.INTER_AREA)
+        tw, th = int(round(self.xs[1] * s)), int(round(self.ys[1] * s))
         out = np.zeros((th * self.rows, tw * self.cols, 3), np.uint8)
         for r in range(self.rows):
             for c in range(self.cols):
@@ -1400,9 +1465,14 @@ class TileStore:
         return out
 
 
+def cuts(n, k):
+    """Where k tiles of a side of n px begin, and its end: all of an even width (an ffmpeg crop of a film with halved colour takes no other), the last one with what is
+    left over. -> k + 1 numbers"""
+    t = n // k // 2 * 2 if k > 1 else n; return [t * i for i in range(k)] + [n]
+
+
 def tile_boxes(size, grid=4):
-    tw, th = size[0] // grid, size[1] // grid
-    return [[(c * tw, r * th, tw, th) for c in range(grid)] for r in range(grid)]
+    X, Y = cuts(size[0], grid), cuts(size[1], grid); return [[(a, c, b - a, d - c) for a, b in zip(X, X[1:])] for c, d in zip(Y, Y[1:])]
 
 
 def median_tiles(film, times, work, log=None):
@@ -1526,6 +1596,116 @@ def _behind_net(cam, X, Y):
     if abs(dy) < 1e-9 or (C[1] - NET_Y) * (Y - NET_Y) >= 0: return False
     a = (NET_Y - C[1]) / dy; x = C[0] + a * (X - C[0]); z = C[2] * (1 - a)
     return 0.0 <= x <= 10.0 and 0.0 <= z <= NET_POST_Z - TOP_SAG * (1 - ((x - 5) / 5) ** 2)
+
+
+def under_the_top(cam, q):
+    """How far (px) under the net's top the net is where the ray of each picture point q (N x 2) meets it: 0 at the top edge, negative over the net. Any
+    camera place, and with the lens bend. NaN: the ray does not meet the net between its posts, or the camera stands in the net's plane."""
+    q = np.atleast_2d(np.asarray(q, float)); n = (q - cam.c) / cam.f; m = n.copy()
+    for _ in range(20): r2 = (m ** 2).sum(1); m = n / np.maximum(1 + cam.k1 * r2 + cam.k2 * r2 * r2, 0.05)[:, None]
+    d = np.c_[m, np.ones(len(m))] @ cam.R; out = np.full(len(q), np.nan)
+    with np.errstate(divide='ignore', invalid='ignore'): P = cam.C + ((NET_Y - cam.C[1]) / d[:, 1])[:, None] * d
+    ok = np.isfinite(P).all(1) & ((NET_Y - cam.C[1]) * d[:, 1] > 0) & (P[:, 0] >= 0) & (P[:, 0] <= 10)
+    if not ok.any(): return out
+    P = P[ok]; T = P.copy(); T[:, 2] = NET_POST_Z - TOP_SAG * (1 - ((P[:, 0] - 5) / 5) ** 2); out[ok] = np.linalg.norm(cam.project(P) - cam.project(T), axis=1) * np.sign(T[:, 2] - P[:, 2]); return out
+
+
+def on_the_band(cam, q, band_h, edge=1):
+    """Which picture points lie on the net's band (its measured height band_h px), or so near its edge that a thin line there is one blur with it (edge: this
+    many times so near). -> mask"""
+    u = under_the_top(cam, q); m = edge * (BAND_BLUR * cam.size[0] / 3840.0 + 2); return (u > -m) & (u < band_h + m)          # NaN: False
+
+
+def far_line_places(cam):
+    """The picture of the far service line, every 0.1 m of it that is in the picture. -> N x 2"""
+    q, ok = cam.project(np.array([(x, FAR_SVC_Y, 0.0) for x in np.arange(0.2, 9.81, 0.1)]), ok=True); return q[ok & (q >= 0).all(1) & (q < cam.size).all(1)]
+
+
+def band_hides(cam, band_h):
+    """Does this camera put the far service line behind the net's band, in whole or in part? The camera alone decides, not the samples: a stripe that is found there
+    is the band's own white, and where none is found (_measure_line leaves out the net's top edge) the line is hidden all the same."""
+    return bool(on_the_band(cam, far_line_places(cam), band_h).any())
+
+
+def hidden_floor(cam, band_h):
+    """The floor that the net's band hides around the far service line. -> dict(y: from and to, m from the near end; depth_m: how deep it is at its deepest)"""
+    Y = np.arange(NET_Y, FAR_Y + 1e-3, 0.01); D = []; E = []
+    for x in np.arange(0, 10.01, 0.5):
+        on = on_the_band(cam, cam.project(np.c_[np.full(len(Y), x), Y]), band_h)
+        if on.any(): D.append(float(np.ptp(Y[on]))); E += [Y[on][0], Y[on][-1]]
+    return dict(y=[round(float(min(E)), 2), round(float(max(E)), 2)], depth_m=round(max(D), 2)) if D else None
+
+
+def in_hidden_floor(cam, P, band_h):
+    """Which places of the floor (N x 3, m) lie in that zone, over the whole width of the court: the file states no error there. The far service line itself always does. -> mask"""
+    a, b = (hidden_floor(cam, band_h) or dict(y=(FAR_SVC_Y, FAR_SVC_Y)))['y']; y = np.round(P[:, 1], 2); return (y >= min(a, FAR_SVC_Y)) & (y <= max(b, FAR_SVC_Y))
+
+
+def behind_the_band(cam, groups, band_h):
+    """Which samples of the far service line lie on the net's band, at places where the camera puts the line behind that band. -> mask (empty: no such line)"""
+    g = groups.get('far_service'); L, on = cam.project(LINES3['far_service'], ok=True); L = L[on]
+    if g is None or len(L) < 2: return np.zeros(0 if g is None else len(g['pts']), bool)
+    return on_the_band(cam, g['pts'], band_h) & on_the_band(cam, L[((g['pts'][:, None] - L[None]) ** 2).sum(2).argmin(1)], band_h)
+
+
+def off_the_band(cam, groups, band_h):
+    """The far service line behind the net's band: from some heights of the phone (about 2.1 m) the band covers it from wall to wall, and the stripe that is found
+    there is the band's own white. Such samples go out of the groups (behind_the_band). Every other sample stays and is judged, so a line that is seen anywhere else
+    still speaks against the camera."""
+    go = behind_the_band(cam, groups, band_h)
+    if (~go).sum() >= 5: groups['far_service']['pts'] = groups['far_service']['pts'][~go]
+    else: groups.pop('far_service', None)
+
+
+def own_paint(store, cam):
+    """The picture's own floor and paint: at places along a painted line of the near half that the camera sees, the colour in the middle of the stripe and beside
+    it. -> (paint less floor (BGR), or None: no such stripe)"""
+    for P3s, dA, side in (([(x, SVC_Y, 0.0) for x in np.arange(0.6, 9.41, 0.2) if abs(x - 5) > 0.35], (0.1, 0, 0), (0, 0.025, 0)), ([(5.0, y, 0.0) for y in np.arange(3.4, 8.01, 0.2)], (0, 0.1, 0), (0.025, 0, 0))):
+        A = []
+        for P in P3s:
+            q, t = _dir(cam, P, dA)
+            if not _inside(store, q): continue
+            w = float(np.linalg.norm(np.diff(cam.project(np.array([np.subtract(P, side), np.add(P, side)])), axis=0)))
+            S = _strip(store, q, t, 8, int(2.5 * w) + 8)
+            if S is None: continue
+            v, o = S; p = np.median(v, 1); near = np.abs(o) <= 0.5 * w + 3; i = np.flatnonzero(near)[int(np.argmax(p[near].sum(1)))]; A.append(p[i] - np.median(p[np.abs(o - o[i]) > 1.5 * w + 2], 0))
+        if len(A) >= OPEN_PLACES:
+            a = np.median(A, 0)
+            if a.sum() > 0: return a
+    return None
+
+
+def open_line(store, cam, band_h):
+    """Is there a white line across the court where a camera that puts the far service line behind the net's band says there is none? It looks over the net, to half
+    a metre from the far wall, and under the band through the mesh, to OPEN_NEAR m behind the net. The rows of the floor are laid on each other over the whole width of
+    the court, so sand, a torn mesh and noise average out and a line stays; the strands of the mesh stay too, but they are all alike, and a line stands over them.
+    -> (the contrast of the strongest such stripe, 1: as a painted line of 5 cm has at that place in this picture; None, or why the picture cannot say it: that is not a no)"""
+    sc = cam.size[0] / 3840.0; m = BAND_BLUR * sc + 2; a = own_paint(store, cam); blur = PAINT_BLUR[0] * sc + PAINT_BLUR[1]; Y = np.arange(NET_Y + 0.2, FAR_Y + 1.0, 0.02); best = 0.0; cannot = None
+    if a is None: return best, 'no painted line of the near half shows what paint looks like in this picture'
+    P = lambda x, y: cam.project(np.c_[np.full(len(y), x), y]); up = (P(5.0, [FAR_SVC_Y]) - P(5.0, Y))[:, 1]; rise = lambda y: np.interp(y, Y, up)          # px over the line, in the middle of the court
+    for end, where in ((FAR_Y - 0.5, 'over the net'), (NET_Y + OPEN_NEAR, 'under the band')):
+        lim = float(rise(end)); G = np.arange(0, abs(lim), 0.5) * np.sign(lim); H = []; judged = 0
+        for x in np.arange(0.6, 9.41, 0.2):
+            e = P(x, [FAR_SVC_Y, end]); q, t = _dir(cam, (x, FAR_SVC_Y, 0.0), (0.1, 0, 0)); n = np.array([-t[1], t[0]])
+            S = _strip(store, q, t, 10, int(abs((e[1] - e[0]) @ n)) + 8) if _inside(store, e[0]) and _inside(store, e[1]) else None
+            if S is None: continue
+            v, o = S; u = under_the_top(cam, q + o[:, None] * n); c = v @ a / (a @ a); p = np.where(u >= band_h + m, _reduce(c, 75), _reduce(c, None)); p[(u > -m) & (u < band_h + m)] = np.nan
+            at = (P(x, Y) - q) @ n; k = np.argsort(at); at = np.interp(o, at[k], up[k]); k = np.argsort(at); h = np.interp(G, at[k], p[k], left=np.nan, right=np.nan)
+            if np.isfinite(h).sum() >= 2 * OPEN_ROWS: H.append(h - np.nanmedian(h))
+        ok = np.isfinite(H).mean(0) >= OPEN_WIDE if len(H) >= OPEN_PLACES else np.zeros(1, bool)
+        if ok.sum() < 2 * OPEN_ROWS: return best, f'{where} the floor in the open is too small in the picture ({len(H)} places across the court, {ok.sum() / 2:.0f} px of it)'
+        G, M = G[ok], np.nanpercentile(np.array(H)[:, ok], 100 * (1 - OPEN_WIDE), axis=0); y = np.interp(G, up, Y); w = np.abs(rise(y + 0.025) - rise(y - 0.025)); full = np.minimum(1.0, w / blur)
+        if np.median(full) * np.abs(a).max() < OPEN_LEVEL: return best, f'{where} a painted line would be {np.median(full) * np.abs(a).max():.1f} levels over the floor, {OPEN_LEVEL:.0f} at the least'
+        for g, v, f, wide in zip(G, M, full, w):
+            near = 0.7 * (blur + wide); far = near + max(4.0, 12 * sc); d = G - g          # a stripe stands over the rows on both sides of it, the highest of them
+            if abs(g) < near: continue                       # the line itself, where the camera puts it: seen at the band's edge
+            side = [M[z].max() if z.any() else None for z in ((d <= -near) & (d >= -far), (d >= near) & (d <= far))]
+            if None in side:                                 # at the band's edge, or the zone's: there the rows go on as they do on the other side
+                if side == [None, None]: continue
+                k = np.argsort(d); b1, b2 = np.interp(np.array([near, 2 * near]) * (1 if side[0] is None else -1), d[k], M[k]); side = [side[side[0] is None], 2 * b1 - b2]
+            judged += 1; best = max(best, float((v - max(side)) / f))
+        if not judged or ok.sum() < 2 * OPEN_ROWS * 2 * sc: cannot = cannot or f'{where} the floor in the open is too narrow in the picture ({ok.sum() / 2:.0f} px of it, {judged} rows of it to compare)'
+    return best, cannot
 
 
 def top_points(n=61):
@@ -2037,6 +2217,11 @@ def fit_exact(groups, start, keep=None, free=(), max_nfev=200):
     return cam, sv
 
 
+def asked_length(groups, keep, cam):
+    """The court's length less the book's (m) when the samples are asked for it: the fit again from this camera, with the length free next to the measures that are."""
+    free = [k for k, v in (cam.nu or {}).items() if v] + (['k2'] if cam.k2 else []); return fit_exact({n: dict(g) for n, g in groups.items()}, cam, keep, [*free, 'length'])[0].nu['length']
+
+
 def free_gains(groups, keep, cam, free=()):
     """What each measure that is still the book's would gain when it is freed (one Gauss-Newton step): the fall of the
     fit's error, its prior paid, in units of one sample's error squared (9: three sigma). -> {name: gain}"""
@@ -2180,9 +2365,10 @@ def supported(cam, P, feats, near=0.05):
     return q, ok
 
 
-def uncertainty(boot, cam, feats=None, own=None):
+def uncertainty(boot, cam, feats=None, own=None, band_h=None):
     """The stated spread (one standard deviation) of the camera's numbers and of its picture of the court:
-    floor_px: the court's lines at the book's places (floor_spread); lines_px: the painted lines where they really are."""
+    floor_px: the court's lines at the book's places (floor_spread); lines_px: the painted lines where they really are.
+    band_h: the height of the net's band (px) when it hides the far service line: nothing is stated behind it."""
     if boot is None or not len(boot): return None
     sd = boot.std(0, ddof=1); d = np.degrees; nu = cam.nu or {}
     out = dict(n_boot=int(len(boot)), f_px=dict(val=round(cam.f, 2), sd=round(float(sd[0]), 3)),
@@ -2192,7 +2378,7 @@ def uncertainty(boot, cam, feats=None, own=None):
                pitch_deg=dict(val=round(float(d(cam.p[5])), 4), sd=round(float(d(sd[5])), 4)),
                roll_deg=dict(val=round(float(d(cam.p[6])), 4), sd=round(float(d(sd[6])), 4)),
                k1=dict(val=round(float(cam.k1), 6), sd=round(float(sd[7]), 6)), size=list(cam.size),
-               floor_px=floor_spread(boot, cam, feats), lines_px=lines_spread(boot, cam, feats, own), floor_cm=place_spread(boot, cam))
+               floor_px=floor_spread(boot, cam, feats), lines_px=lines_spread(boot, cam, feats, own, band_h), floor_cm=place_spread(boot, cam, band_h))
     if boot.shape[1] > 8: out['k2'] = dict(val=round(float(cam.k2), 6), sd=round(float(sd[8]), 6))
     if boot.shape[1] >= 9 + len(NUISANCE):
         out['court_m'] = {k: dict(val=round(float(nu.get(k, 0.0)), 4), sd=round(float(sd[9 + i]), 4)) for i, k in enumerate(NUISANCE)}
@@ -2212,12 +2398,14 @@ def floor_spread(boot, cam, feats=None):
     return dict(sd_max=round(float(sd.max()), 3), sd_median=round(float(np.median(sd)), 3))
 
 
-def lines_spread(boot, cam, feats=None, own=None):
+def lines_spread(boot, cam, feats=None, own=None, band_h=None):
     """The spread of the painted lines' picture across the line (px, the picture's own size), each drawn camera with
-    its own court: how well the film says where its own lines lie. That decides a ball in or out. own: own_draws(). -> dict (lines: the largest of each line) or None"""
+    its own court: how well the film says where its own lines lie. That decides a ball in or out. own: own_draws(). band_h: the far service
+    line counts only where the net's band does not hide it: the samples beside it in the picture are of the net, metres nearer, and back nothing there. -> dict (lines: the largest of each line) or None"""
     sd, per = [], {}
     for n in PAINT:
         P = LINES3[n]; q, ok = supported(cam, _dims(P, n, cam.nu), feats)
+        if band_h is not None: ok &= ~in_hidden_floor(cam, P, band_h)
         if ok.sum() < 2: continue
         u = (P[-1] - P[0]) / (len(P) - 1); L = np.r_[[P[0] - 4 * u], P, [P[-1] + 4 * u]]     # longer: a point at its end has a line beside it
         D = []
@@ -2243,16 +2431,19 @@ def floor_scale(cam, P):
     out[ok] = np.linalg.inv(B[ok]); return out
 
 
-def place_spread(boot, cam):
+def place_spread(boot, cam, band_h=None):
     """The spread (one standard deviation, cm along X and along Y) of a place of the floor against the court's own lines: each drawn camera
-    with its own court, whose lines carry the floor between them. The places: FLOOR_AT. -> [Y][X][x, y], None where the camera does not see it"""
+    with its own court, whose lines carry the floor between them. The places: FLOOR_AT. -> [Y][X][x, y], None where the camera does not see it, and
+    with band_h where the net's band hides it: what lies there nobody measured"""
     P = floor_places(); nu0 = cam.nu or {}; Q = []
 
     def carried(nu):
         L = nu.get('length', 0.0); y = np.interp(P[:, 1], (0.0, SVC_Y, NET_Y, FAR_SVC_Y, FAR_Y), (0.0, nu.get('near_line', 0.0), L / 2, L - nu.get('far_line', 0.0), L))
         x = np.interp(P[:, 0], (0.0, 5.0, 10.0), (-nu.get('width', 0.0) / 2, nu.get('centre_line', 0.0), nu.get('width', 0.0) / 2)); return P + np.c_[x, y, 0 * x]
     for b in boot: Q.append(Camera(b[:9], cam.size).project(carried(dict(zip(NUISANCE, b[9:])) if len(b) >= 9 + len(NUISANCE) else nu0)))
-    d = np.einsum('nij,bnj->bni', floor_scale(cam, P), np.array(Q) - np.mean(Q, 0)); return _grid(np.sqrt((d ** 2).mean(0)) * 100)
+    d = np.einsum('nij,bnj->bni', floor_scale(cam, P), np.array(Q) - np.mean(Q, 0)); sd = np.sqrt((d ** 2).mean(0)) * 100
+    if band_h is not None: sd[in_hidden_floor(cam, P, band_h)] = np.nan
+    return _grid(sd)
 
 
 def _grid(v):
@@ -2294,14 +2485,17 @@ def exact_plausible(cam):
     return bad
 
 
-def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
+def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None, hidden=None, band_h=None):
     """Is the exact camera sure? -> (ok, [reasons]). Too few kinds of feature (ACROSS, ALONG, CORNERS), a held-in
     error or a stated spread over its limit, a painted line with too many outliers, errors with a pattern (one line
     off as a whole, one family of features that pulls the camera away from the others, the near and the far features
     that give two cameras), an impossible camera, or a camera that is off the lines a rough court saw: not sure.
     coarse: a camera or a list, each a rough court with its samples (rough_court) that this fit did NOT start from (agreement with its
     own start proves nothing); it must agree with every one (rough_fit). Nothing here assumes where the camera stands.
-    info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said)."""
+    info: a dict that gets 'split_check': its numbers, or why there was none (a check that did not run is said).
+    hidden: the net's band hides the far service line, in whole or in part (band_hides), so that line can say little or nothing about the far half: open_line()'s
+    answer. Then the far end itself (FAR_END) must be seen, the court must have the book's length (EX_LENGTH), and the picture must agree that no such line lies beside the band; a picture that cannot say it does not agree.
+    band_h: the height of the band (px). The far service line is measured where the camera puts it free of the band (EX_SEEN), or it is hidden, or the court is not sure."""
     sc = cam.size[0] / 3840.0; why = []
     have = {n for n in groups if keep[n].sum() >= 5}
     miss = []
@@ -2311,6 +2505,18 @@ def exact_judge(cam, groups, keep, e, unc, coarse=None, info=None):
     if not any(n in have for n in CORNERS):
         miss.append('a corner (the court is 10 m wide there; a wall foot edge may lie inside its wall, so the walls alone do not give the width)')
     if miss: why.append('features not found: ' + '; '.join(miss))
+    if hidden is not None:
+        far = [n for n in FAR_END if n in have]
+        if len(far) < EX_FAR_END: why.append(f"the net's band hides the far service line, and of the far end only {', '.join(far) or 'nothing'} is seen: {EX_FAR_END} of {', '.join(FAR_END)} at the least")
+        long = asked_length(groups, keep, cam) if len(ys) >= 2 else 0.0          # (else it is refused above)
+        if abs(long) > EX_LENGTH: why.append(f"the net's band hides the far service line, and the court comes out {abs(long) * 100:.0f} cm too {'long' if long > 0 else 'short'}, limit {EX_LENGTH * 100:.0f}")
+        seen, cannot = hidden
+        if cannot: why.append(f"the net's band hides the far service line, and the picture cannot say that no line lies beside it: {cannot}")
+        if seen >= EX_OPEN_LINE: why.append(f"the camera puts the far service line behind the net's band, but a white line lies on the floor beside it ({seen:.0%} of the contrast of paint there)")
+    if band_h is not None:
+        q = far_line_places(cam); free = int((~on_the_band(cam, q, band_h)).sum()) if hidden is None else int((~on_the_band(cam, q, band_h, 2)).sum()); go = behind_the_band(cam, groups, band_h)
+        if free >= EX_SEEN and ('far_service' not in have or (keep['far_service'] & ~go).sum() < 5): why.append(f'the far service line is not found, and {free / 10:.1f} m of it should lie in the open in the picture')
+        elif go.any() and (~go).sum() >= 5 and 1 - keep['far_service'][~go].mean() > EX_MAX_DROP: why.append(f"far_service: {int((~keep['far_service'][~go]).sum())} of the {int((~go).sum())} samples beside the net's band set aside")
     st = exact_stats(cam, groups, keep, e)
     if st['rms_px'] > EX_MAX_RMS * sc: why.append(f"held-in error {st['rms_px'] / sc:.2f} px (4K), limit {EX_MAX_RMS}")
     for n, g in st['groups'].items():
@@ -2420,25 +2626,39 @@ def split_check(groups, keep, cam, n=40):
     return dict(px=round(float(d[i]), 2), sigmas=round(float(z[i]), 2))
 
 
-def exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=None, coarse=None):
+def exact_camera(store, cam0, colour='bright', small=None, boot=EX_BOOT, log=None, coarse=None, band=False):
     """The exact camera from a median picture (TileStore) and a coarse camera of its size: measure, fit, measure
     again at the fitted camera, fit, bootstrap, judge. coarse: rough cameras to check against; cam0, the start, is
-    not one of them. -> dict(camera, ok, why, stats, uncertainty, groups, keep)"""
-    groups, bh = measure_features(store, cam0, colour, 18.0, small)
+    not one of them. -> dict(camera, ok, why, stats, uncertainty, groups, keep)
+    band: for a second look (find_court_exact): no stripe that lies on the net's band is taken for the far service line behind it (off_the_band).
+    hidden: with either look, the camera puts the far service line behind the band, in whole or in part (band_hides), and the checks for that ran; near_band: the
+    start or the fitted camera does, so that a look with `band` can give another answer. band_read: a first look that is not ok because samples of the band were read as that line."""
+    groups, bh = measure_features(store, cam0, colour, 18.0, small); near = band_hides(cam0, bh)
+    if band: off_the_band(cam0, groups, bh)
     if log: log(f'exact: pass 1, {len(groups)} groups, band {bh:.1f} px')
     if sum(g['kind'] == 'line' for g in groups.values()) < 4:
         return dict(camera=None, ok=False, why=['fewer than 4 court lines found in pass 1: ' + (', '.join(sorted(groups)) or 'none')],
-                    stats=None, uncertainty=None, not_used=not_used(cam0, {}, {}, store.size))
+                    stats=None, uncertainty=None, not_used=not_used(cam0, {}, {}, store.size), hidden=False, near_band=near)
     cam, groups, keep, e = fit_robust(groups, cam0)
-    groups2, bh = measure_features(store, cam, colour, 6.0, small, None)
+    groups2, bh = measure_features(store, cam, colour, 6.0, small, None); measured = set(groups2)
+    if band: off_the_band(cam, groups2, bh)
     if log: log(f'exact: pass 2, {len(groups2)} groups')
-    measured = set(groups2)
     cam, groups2, keep, e = fit_robust(groups2, cam)
-    bs = bootstrap(groups2, keep, cam, boot) if boot else None
-    unc = uncertainty(bs, cam, feature_points(groups2, keep), own_draws(groups2, keep, cam, boot) if boot else None)
-    info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info)
+    bs = bootstrap(groups2, keep, cam, boot) if boot else None; hid = band_hides(cam, bh); as_before = hid and not band and store.size[0] > EX_BEFORE_PX and 'far_service' in groups2 and keep['far_service'].sum() >= 5
+    beside = open_line(store, cam, bh) if hid else None
+    if as_before:
+        hid = False
+        if log: log(f'exact: the band covers the far service line, and the stripe there is read as that line, as ever on a film of this size (beside it: {beside[0]:.0%} of paint{", " + beside[1] if beside[1] else ""})')
+    unc = uncertainty(bs, cam, feature_points(groups2, keep), own_draws(groups2, keep, cam, boot) if boot else None, bh if hid else None)
+    info = {}; ok, why = exact_judge(cam, groups2, keep, e, unc, [c for c in coarse or [] if c is not cam0], info, hidden=beside if hid else None, band_h=None if as_before else bh)
+    if as_before and beside[0] >= 1: ok = False; why.append(f"the net's band covers the far service line, and a white line as bright as paint lies on the floor beside it ({beside[0]:.0%} of the contrast of paint there)")
+    read = bool(hid and not band and behind_the_band(cam, groups2, bh).any())
+    if read: ok = False; why.append("the net's band covers the far service line, and its own white was read as that line")
+    unused = not_used(cam, groups2, keep, store.size, measured)
+    if hid: info['hidden_floor'] = z = hidden_floor(cam, bh)
+    if hid and 'far_service' in unused: unused['far_service'] = f"behind the net's band{', in part' if (~on_the_band(cam, far_line_places(cam), bh)).any() else ''}: the floor from {z['y'][0]} to {z['y'][1]} m is not seen, and no error is stated there"
     return dict(camera=cam, ok=ok, why=why, stats=exact_stats(cam, groups2, keep, e), uncertainty=unc, groups=groups2, keep=keep,
-                band_px=round(bh, 1), not_used=not_used(cam, groups2, keep, store.size, measured), support=camera_support(cam), **info)
+                band_px=round(bh, 1), not_used=unused, hidden=hid, near_band=near or hid or as_before, band_read=read, support=camera_support(cam), **info)
 
 
 def not_used(cam, groups, keep, size, measured=()):
@@ -2975,15 +3195,18 @@ class Tracker:
     high: boxes that are matched as pictures (drift_boxes), floor: boxes whose court lines are measured (floor_boxes).
     A sample's turn (and the small change of the focal length of a warm or refocused lens) must explain both."""
 
-    def __init__(self, cam, high, floor, median, colour='bright', stretch=(0.0, 0.0), spread=0.0, unc=None):
-        """unc: the camera's own spread (uncertainty()); spread: that of its painted lines (one standard deviation, px), when there is no unc."""
+    def __init__(self, cam, high, floor, median, colour='bright', stretch=(0.0, 0.0), spread=0.0, unc=None, band_h=None):
+        """unc: the camera's own spread (uncertainty()); spread: that of its painted lines (one standard deviation, px), when there is no unc.
+        band_h: the height of the net's band (px) when it hides the far service line: a stripe on it is not that line, and neither is one measured from a place
+        on it, so such a row is not kept."""
         if unc: spread = (unc.get('lines_px') or {}).get('sd_max', EX_FLOOR_SD * cam.size[0] / 3840.0)
         self.cam, self.high, self.floor, self.colour, self.stretch = cam, high, floor, colour, stretch; self.sc = cam.size[0] / 3840.0; self.spread = spread
-        L = court_lines3(); q, ok = cam.project(L, ok=True); self.L = _move_jac(cam, L[ok & (q >= 0).all(1) & (q < cam.size).all(1)]); self.promise = promise_rows(cam, unc)
+        L = court_lines3(); q, ok = cam.project(L, ok=True); self.L = _move_jac(cam, L[ok & (q >= 0).all(1) & (q < cam.size).all(1)]); self.promise = promise_rows(cam, unc, band_h)
         self.med = [cv2.cvtColor(median.crop(*b), cv2.COLOR_BGR2GRAY) for b in high]
         self.J = rotation_jacobian(cam, high); self.P, self.q0 = box_points(cam, high); self.zero, self.G, self.near = {}, {}, {}
         for k, b in enumerate(floor):
             for name, (P, u, n, d) in line_rows(median.crop(*b), b, cam, colour).items():
+                if name == 'far_service' and band_h is not None and on_the_band(cam, [u, u + d * n], band_h).any(): continue
                 self.zero[(k, name)] = d; self.G[(k, name)] = n @ _move_jac(cam, P)
                 self.near[(k, name)] = np.linalg.norm(self.G[(k, name)][4:]) * 0.01 >= EX_NEAR_CM * self.sc
         for k in range(len(high)):                 # what a high box shows stands where its ray leaves the court's walls, or behind
@@ -3083,14 +3306,16 @@ def row_error(D, near, noise, R):
     return EX_SLIDE_ANY * slide + 2 * np.sqrt(np.maximum(((R @ C) * R).sum(-1), 0))
 
 
-def promise_rows(cam, unc=None):
+def promise_rows(cam, unc=None, band_h=None):
     """What judge_block needs to hold a block to the promise of "exact" (EX_LINE_CM), from the film's own camera.
     -> dict(lines={painted line: (places (N x 2, m), derivatives of the px across the line (N x 7), px that EX_LINE_CM is there, the
     camera's own spread (px, one sd))}, floor=(derivatives of m on the floor (places of FLOOR_AT x 2 x 7), the camera's own spread there (m)))
-    A line that the camera does not use (no spread stated) is not in it."""
+    A line that the camera does not use (no spread stated) is not in it, and neither is the far service line where the net's band (band_h px) hides it."""
     own = ((unc or {}).get('lines_px') or {}).get('lines') or {}; every = ((unc or {}).get('lines_px') or {}).get('sd_max', 0.0); lines = {}
     for n in PAINT:
-        P = np.clip(_seg(LINES3[n][0], LINES3[n][-1], 60), (0, SVC_Y, 0), (10, FAR_SVC_Y, 0)); q, ok = cam.project(P, ok=True); P = P[ok & (q >= 0).all(1) & (q < cam.size).all(1)]
+        P = np.clip(_seg(LINES3[n][0], LINES3[n][-1], 60), (0, SVC_Y, 0), (10, FAR_SVC_Y, 0)); q, ok = cam.project(P, ok=True); ok &= (q >= 0).all(1) & (q < cam.size).all(1)
+        if band_h is not None: ok &= ~in_hidden_floor(cam, P, band_h)
+        P = P[ok]
         if len(P) < 2 or (own and n not in own): continue
         d = (P[-1] - P[0])[:2]; d = d / np.linalg.norm(d); side = np.array([-d[1], d[0]]); B = floor_scale(cam, P); P, B = P[~np.isnan(B[:, 0, 0])], B[~np.isnan(B[:, 0, 0])]
         m = side @ B; k = np.linalg.norm(m, axis=1)          # m of floor across the line for a px straight across its picture
@@ -3247,11 +3472,11 @@ def same_lens(cam, unc, cam0, unc0):
     return f'the focal length is {d:.0f} px off the first camera\'s, limit {lim:.0f}: not the same lens' if d > lim else None
 
 
-def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot):
+def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot, second=False):
     """The exact fit again, on a steady stretch of the film time run [t0, t1] where the first camera (tr0) does not hold: the
     phone's place is free. The first camera starts it (when the features are near enough), then the stretch's own rough
     court; that rough court checks the first start, and the lens (same_lens) checks both. The same exact_judge as the
-    first fit. -> (dict of exact_camera with 'stretch_s', Tracker) or (dict(ok False, why), None)"""
+    first fit. second: the film's camera came from a second look (find_court_exact), so this fit may use the same; a first look that read the net's band as the far service line gets one here. -> (dict of exact_camera with 'stretch_s', Tracker) or (dict(ok False, why), None)"""
     idx = [j for j, t in enumerate(times) if run[0] <= t <= run[1] and crops[j] is not None]; use = np.zeros(len(times), bool); use[idx] = True
     S = np.array(shifts, float); use &= (~np.isnan(S[:, :, 0])).sum(1) >= 2
     st = steady_stretch(times, S, use, min(EX_STRETCH, run[1] - run[0]))
@@ -3260,17 +3485,19 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot):
     if p2p > 2 * EX_STEADY_PX * film.size[0] / 3840.0: return dict(ok=False, why=[f'its steadiest stretch moves {p2p} px'], stretch_s=[a, b]), None
     store = median_tiles(film, list(np.linspace(a, b, EX_FRAMES)), work, None)
     if store is None: return dict(ok=False, why=['the stretch gives no median'], stretch_s=[a, b]), None
-    small = store.small(W0); sol = solve(small); colour = sol.get('band_colour') or tr0.colour
+    small = store.small(W0); sol = solve(small, second); colour = sol.get('band_colour') or tr0.colour
     if not sol.get('ok'): return dict(ok=False, why=[f"no rough court of the stretch ({sol.get('reason')}): nothing independent to check the fit against"], stretch_s=[a, b]), None
     rough = rough_court(sol, film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
     known = [j for j, t in enumerate(times) if tr0.stretch[0] <= t <= tr0.stretch[1]]; why = []
     d = mid - np.nanmedian(np.array([shifts[j] for j in known]), 0) if known else np.full_like(mid, np.nan); ok = ~np.isnan(d[:, 0])
     x, _, _ = solve_turn(tr0.J, np.nan_to_num(d), ok.astype(float)); start = tr0.cam if x is None else turned(tr0.cam, x)
     for cam0, check in ((start, [rough]), (rough, [])):
-        r = exact_camera(store, cam0, colour, small, boot, None, coarse=check); lens = same_lens(r['camera'], r['uncertainty'], tr0.cam, unc0) if r['camera'] is not None else None
+        r = exact_camera(store, cam0, colour, small, boot, None, coarse=check, band=second)
+        if r.get('band_read'): r = exact_camera(store, cam0, colour, small, boot, None, coarse=check, band=True)          # as the film itself gets it
+        lens = same_lens(r['camera'], r['uncertainty'], tr0.cam, unc0) if r['camera'] is not None else None
         if lens: r['ok'] = False; r['why'].append(lens)
         if r['ok']:
-            r.update(stretch_s=[a, b], stretch_p2p_px=p2p); return r, Tracker(r['camera'], tr0.high, tr0.floor, store, colour, (a, b), unc=r['uncertainty'])
+            r.update(stretch_s=[a, b], stretch_p2p_px=p2p); return r, Tracker(r['camera'], tr0.high, tr0.floor, store, colour, (a, b), unc=r['uncertainty'], band_h=r['band_px'] if r['hidden'] else None)
         why.append('; '.join(r['why']))
     return dict(ok=False, why=why, stretch_s=[a, b]), None
 
@@ -3305,18 +3532,18 @@ def boxes_off(cam, floor):
     return max((min(max(abs(x - a) / w, abs(y - b) / h) for a, b, *_ in floor) for x, y, w, h in want), default=9.0)
 
 
-def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, log):
+def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, log, second=False):
     """The exact camera of one steady stretch's median, checked by a rough court that it did not start from: the whole
     film's (three parts that agree), where it saw lines. The stretch's own rough court starts the fit, so it says nothing
     about it. When the two do not agree, one of them is wrong, and the film's may be: it holds the time before play and
     after a knock. Then the finder runs again, by all its own checks, on frames outside the stretch that show the picture
-    where the stretch has it (moves: each sample's, in px); it is the witness instead.
+    where the stretch has it (moves: each sample's, in px); it is the witness instead. second: a second look (find_court_exact).
     -> the dict of exact_camera, with 'colour', 'rough_px' (how far apart on the floor: a fact, not a limit), 'rough_fit', 'rough_cm' (rough_lines), 'witness'"""
-    size = film.size; small = store.small(W0); sol = solve(small); own = bool(sol.get('ok'))
+    size = film.size; small = store.small(W0); sol = solve(small, second); own = bool(sol.get('ok'))
     colour = sol.get('band_colour') or whole.get('band_colour') or 'bright'; a, b = stretch
     far = lambda c, k: dict(rough_px=round(floor_apart(c, k, getattr(k, 'feats', None)) * 3840 / size[0], 1), rough_fit=[round(float(v), 2) for v in rough_fit(c, k)],
                             rough_cm={n: round(v[1], 1) for n, v in rough_lines(c, k).items()})
-    r = exact_camera(store, rough_court(sol, size) if own else cam_c, colour, small, boot, log, coarse=[cam_c])
+    r = exact_camera(store, rough_court(sol, size) if own else cam_c, colour, small, boot, log, coarse=[cam_c], band=second)
     r.update(colour=colour, coarse_on_stretch=dict(ok=own, reason=sol.get('reason')))
     if r['camera'] is not None: r.update(far(r['camera'], cam_c))
     if not own: r['ok'] = False; r['why'].append('no rough court of the steady stretch: nothing independent to check the fit against')
@@ -3324,7 +3551,7 @@ def first_camera(film, store, cam_c, whole, times, moves, good, stretch, boot, l
         log(f"exact: not the whole film's rough court ({rough_off(r['camera'], cam_c)}); a second rough court, of the times like the stretch")
         T = np.asarray(times); on = good & (T >= a) & (T <= b); ref = np.nanmedian(moves[on], 0)
         near = good & ~on & (np.abs(moves - ref).max((1, 2)) <= EX_JUMP_PX * size[0] / 3840.0); ts = list(T[near]); ts = [ts[i] for i in np.unique(np.linspace(0, len(ts) - 1, min(27, len(ts))).astype(int))] if ts else []
-        w = find_court([f for f in (film.small(t) for t in ts) if f is not None]); k = (w.get('_whole') or {}).get('camera') if w['status'] == 'ok' else None
+        w = find_court([f for f in (film.small(t) for t in ts) if f is not None], follow=second); k = (w.get('_whole') or {}).get('camera') if w['status'] == 'ok' else None
         if k is None: r['witness'] = dict(status=w['status'], reason=w.get('reason'))
         else:
             k = rough_court(w['_whole'], size); r['witness'] = dict(status='ok', **far(r['camera'], k)); w = rough_off(r['camera'], k)
@@ -3358,18 +3585,24 @@ def _find_court_exact(path, frames, work, log, boot, step, kept=None):
     if tl.get('why'): ex['why'] = [tl['why']]; return _not_sure(rep)
     # 2-5. the median of the stretch, features, fit, bootstrap, judge. A stretch whose picture does not give a sure camera
     #      (low sun on the lines, a wall in shadow) says nothing about the others: the next steadiest is tried
-    left = tl['good'].copy(); ex['tried'] = []; r = None; moves = motion_of(cam_c, turns_of(rotation_jacobian(cam_c, high), tl['reg']['shifts'], tl['reg']['member']))
-    while len(ex['tried']) < EX_TRIES:
-        st = steady_stretch(times, moves, left)
-        if st is None: break
-        a, b, p2p = st; left &= ~((np.asarray(times) >= a) & (np.asarray(times) <= b))
-        log(f"exact: usable {tl['usable_s'][0]:.0f}..{tl['usable_s'][1]:.0f} s, steady stretch {a:.0f}..{b:.0f} s ({p2p} px peak to peak)")
-        store = median_tiles(film, list(np.linspace(a, b, EX_FRAMES)), work, log)
-        if store is None: ex['tried'].append(dict(stretch_s=[a, b], why=['the stretch gives no median'])); continue
-        v = first_camera(film, store, cam_c, whole, times, moves, tl['good'], (a, b), boot, log)
-        ex['tried'].append(dict(stretch_s=[a, b], why=v['why'], **({'witness': v['witness']} if v.get('witness') else {})))
-        if r is None or v['ok']: r = v; ex['stretch_s'], ex['stretch_p2p_px'] = [a, b], p2p; first = (a, b)
-        if v['ok']: break
+    #      The first look tries all of them. Only when it has no camera a second look tries them again: there the net's foot may stand on a floor that changes on
+    #      its way (solve, follow) and the band is not read as the far service line (exact_camera, band). A film whose rough court came from a second look starts there
+    ex['tried'] = []; r = None; moves = motion_of(cam_c, turns_of(rotation_jacobian(cam_c, high), tl['reg']['shifts'], tl['reg']['member'])); stores = {}; same = set()
+    for second in [True] if rep.get('floor_followed') else [False, True]:
+        left = tl['good'].copy(); n = 0
+        while n < EX_TRIES and not (r and r['ok']):
+            st = steady_stretch(times, moves, left)
+            if st is None: break
+            a, b, p2p = st; left &= ~((np.asarray(times) >= a) & (np.asarray(times) <= b)); n += 1
+            if (a, b) in same: continue                  # a second look would see nothing else there
+            log(f"exact: usable {tl['usable_s'][0]:.0f}..{tl['usable_s'][1]:.0f} s, steady stretch {a:.0f}..{b:.0f} s ({p2p} px peak to peak){', a second look' if second else ''}")
+            if (a, b) not in stores: stores[a, b] = median_tiles(film, list(np.linspace(a, b, EX_FRAMES)), os.path.join(work, 'median', str(len(stores))), log)
+            store = stores[a, b]; said = dict(look=2) if second else {}
+            if store is None: ex['tried'].append(dict(stretch_s=[a, b], why=['the stretch gives no median'], **said)); same.add((a, b)); continue
+            v = first_camera(film, store, cam_c, whole, times, moves, tl['good'], (a, b), boot, log, second)
+            if v['coarse_on_stretch']['ok'] and not v['near_band']: same.add((a, b))
+            ex['tried'].append(dict(stretch_s=[a, b], why=v['why'], **({'witness': v['witness']} if v.get('witness') else {}), **said))
+            if r is None or v['ok']: r = v; ex['stretch_s'], ex['stretch_p2p_px'] = [a, b], p2p; first = (a, b); looked = second
     if r is None: ex['why'] = ['the stretch gives no median']; return _not_sure(rep)
     ex.update(stats=r['stats'], uncertainty=r['uncertainty'], why=r['why'], band_px=r.get('band_px'), not_used=r.get('not_used'),
               support=r.get('support'), split_check=r.get('split_check'), coarse_on_stretch=r['coarse_on_stretch'], witness=r.get('witness'), rough_px=r.get('rough_px'), rough_fit=r.get('rough_fit'), rough_cm=r.get('rough_cm'))
@@ -3384,17 +3617,19 @@ def _find_court_exact(path, frames, work, log, boot, step, kept=None):
     #    phone changed, the exact fit again (refit) and its own track
     drift, cams, none = [], [ex['camera']], []; samples = []; ex['refits'] = []
     if r['ok']:
-        tr = Tracker(cam, high, floor, store, colour, (a, b), unc=r['uncertainty'])
+        tr = Tracker(cam, high, floor, store, colour, (a, b), unc=r['uncertainty'], band_h=r['band_px'] if r['hidden'] else None)
+        if looked: ex['second_look'] = True
         drift, samples, _, none = drift_track(tr, times, crops, lines, tl['reg']['shifts'], (0.0, float(film.dur)), film.dur, film, log)
         failed = []
         while drift and len(ex['refits']) < EX_REFITS:
             todo = [g for g in open_times(drift, times, 0.0, float(film.dur)) if not any(f[0] <= g[0] + 1 and g[1] - 1 <= f[1] for f in failed)]
             if not todo: break
-            g = todo[0]; r2, tr2 = refit(film, tr, r['uncertainty'], g, times, crops, tl['reg']['shifts'], work, log, boot); more = []
+            g = todo[0]; r2, tr2 = refit(film, tr, r['uncertainty'], g, times, crops, tl['reg']['shifts'], work, log, boot, looked); more = []
             if tr2 is not None:
                 more, s2, _, none2 = drift_track(tr2, times, crops, lines, tl['reg']['shifts'], g, film.dur, film, log)
             ex['refits'].append(dict(run_s=g, stretch_s=r2.get('stretch_s'), ok=bool(more), why=r2['why'] if tr2 is None else [] if more else ['no block of it holds'],
-                                     **({'camera': _cam_doc(tr2.cam), 'stats': r2['stats'], 'uncertainty': r2['uncertainty'], 'split_check': r2.get('split_check')} if tr2 is not None else {})))
+                                     **({'camera': _cam_doc(tr2.cam), 'stats': r2['stats'], 'uncertainty': r2['uncertainty'], 'split_check': r2.get('split_check')} if tr2 is not None else {}),
+                                     **({'not_used': r2['not_used'], 'hidden_floor': r2['hidden_floor']} if tr2 is not None and r2['hidden'] else {})))
             if not more: failed.append(g); continue
             np_ = 1 + max(b['piece'] for b in drift)
             for b in more: b['cam'] = len(cams); b['piece'] += np_
@@ -3415,7 +3650,9 @@ def _find_court_exact(path, frames, work, log, boot, step, kept=None):
     worst = max(court['pieces'], key=lambda p: p['err_cm'])
     court.update(accuracy=court_file.EXACT, accuracy_px=max(p['err_px'] for p in court['pieces']), accuracy_cm=worst['err_cm'], accuracy_at=worst['err_at'], confidence=rep['confidence'])
     court['exact'] = dict(rms_px=r['stats']['rms_px'], groups=len(r['groups']), plumb_lines=r['stats']['plumb_lines'],
-                          used=sorted(n for n in r['groups'] if not n.startswith('plumb')), not_used=r.get('not_used'), split_check=r.get('split_check'))
+                          used=sorted(n for n in r['groups'] if not n.startswith('plumb') and not (n == 'far_service' and n in (r.get('not_used') or {}))), not_used=r.get('not_used'), split_check=r.get('split_check'))
+    zones = [r.get('hidden_floor')] + [f.get('hidden_floor') for f in ex['refits'] if f['ok']]          # what no camera of the film sees: only there it is true at every time (a piece of the track says its own in err_floor)
+    if all(zones): court['hidden_floor'] = dict(y=[max(z['y'][0] for z in zones), min(z['y'][1] for z in zones)], depth_m=min(z['depth_m'] for z in zones), why="the net's band hides it: no error is stated there")
     court['support'] = r.get('support')
     rep['court'] = court; whole = dict(whole, camera=small_cam); rep['_whole'] = whole
     return rep

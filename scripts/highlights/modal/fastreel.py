@@ -1559,7 +1559,7 @@ def not_exact_here(court, why):
     if court.get('accuracy') != 'exact': return court
     import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import court_file
     own = ('drift', 'pieces', 'cameras', 'camera_4k', 'usable_s', 'no_camera_s', 'err_floor_at', 'accuracy_cm', 'accuracy_at', 'uncertainty',
-           'drift_ref_s', 'support')
+           'drift_ref_s', 'support', 'hidden_floor')
     return court_file.coarse({k: v for k, v in court.items() if k not in own}, why)
 
 

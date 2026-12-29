@@ -835,6 +835,11 @@ How it works (all pixels of a 1920x1080 picture):
    on colour edges with the floor's colour inside wins. A least-squares fit of eight numbers (focal length, place,
    three angles, one lens bend) and the net's sag then takes every line, the walls too, and the far service line
    where it is seen through the net.
+   **A second look** (`find_court`). The net's foot must stand on the floor's colour. A worn floor is sandy near the phone and clean at the net, so under
+   some light the foot is not found that way. When the first look at the whole film gives no sure court (and not because the phone moved), all of it is read
+   once more, and there the floor may change on its way from the service line to the net: slowly, in no step of more than 27% of the whole change
+   (`FLOOR_STEP`; a share, so the light and the size of the picture do not count). That court counts only when it passes every check below, and
+   `floor_followed` says that it was so. A film that the first look is sure of never gets a second one.
 4. **The checks.** Line error (all lines 4 px RMS or less, each line 7 px or less); both walls found; the far
    service line where the camera puts it, when the band does not hide it; no second court that fits nearly as well;
    a phone's camera (focal length 500 to 2400 px, 0.4 to 4.5 m high, up to 4 m behind the glass, roll 8° or less);
@@ -955,7 +960,25 @@ its card shows no "Fastest hit" today, also on an exact court** (`missing.py` sa
 
 - A slide of the phone under about 1 cm can pass for a turn. The stated error holds what it does to the near lines (1 to 2 cm), so
   a ball within that of a near line is not to be called on it.
-- A film under 4K is measured to half a pixel of its own. On drawn 1920 px films four of seven phones are exact, on 1280 px films one.
+- A film under 4K is measured to half a pixel of its own. On drawn 1920 px films four of seven phones are exact, on 1280 px films one. No film is refused for its
+  width: the limits follow the film's size, and the checks say if it is good enough. A real film of 1920 px at 30 fps from a low camera is exact in daylight (2.2 cm).
+  Drawn films under 1216 px are never exact. When the exact court of a film of 1920 px or less is not sure, `film_report.py` gives the coarse court and its verdict as it
+  does without the exact one, and a note says why (`exact_not_sure`).
+- **The net's band can hide the far service line**: from about 2.0 to 2.3 m at the back glass it does so, from wall to wall or in part, and the white stripe found
+  there is the band's own. The camera decides that, not the samples (`band_hides`). On a film of 1920 px or less a first look with such samples in it does not
+  pass. When no steady stretch gives a camera, a second look goes over them without the samples on the band (`off_the_band`). That line then says nothing, so other things must: at least two of the far wall's foot and the two far
+  corners are seen (`EX_FAR_END`), the court comes out within 10 cm of the book's length (`EX_LENGTH`), and no white line lies on the floor beside the band,
+  over it or through the mesh under it (`open_line`: against the paint and the floor of the same picture; a picture that cannot show such a line is refused).
+  A line painted elsewhere behind the band is not seen by that check, and no picture can show it: that zone is about 1.9 m deep on a drawn film of 1920 px and 2.3 m on a
+  real one. So the court file states no error there (`court_file.floor_error` raises `CourtError`), and `hidden_floor` says from where to where it goes and how deep it is
+  (when the phone moved: the part that no camera of the film sees; `floor_error` with a time says it for that time).
+  The drift track does not follow the band. A line that should lie in the open and is not found is "not sure".
+- **On a film wider than 1920 px whose first look passes, the band can still be read as the far service line** (two stored films, phones at 2.0 and 2.2 m): their
+  courts stay as they are, with an error stated for that line, so a call at the far service line of such a film has no ground. `EX_BEFORE_PX` is the switch. On
+  the parts of those two films `open_line` gives up to 0.8 (worn floors), so with the switch off they could lose their exact court.
+- **Yellow lamps.** The near lines are measured in the lowest colour channel, where white paint under yellow light is hardly brighter than the floor. On the film above
+  the drift track is lost at dusk, so there is no exact camera after that time. The point finder then turns the last good camera by the picture (`still_things`), which is
+  enough for places to about a metre and not for a line call.
 - The rough finder does not find a court from the side ("no centre line"), so such a film gets no exact camera, though the exact fit
   itself is right there (`test_court_find.AnyPhone`).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.

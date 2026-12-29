@@ -484,7 +484,7 @@ class ExactFrames(unittest.TestCase):
     def test_the_report_and_the_job_give_the_same_frames(self):
         class Stop(Exception): pass
         got = {}
-        def finder(frames, out, film=None, kept=None): got['report'] = (list(frames), film); raise Stop()
+        def finder(frames, out, film=None, kept=None, small=False): got['report'] = (list(frames), film); raise Stop()
         film = self.film(change=2400.0, fallen=True); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False)
         with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
             with self.assertRaises(Stop): fr.run(a)
@@ -496,11 +496,41 @@ class ExactFrames(unittest.TestCase):
 
     def test_why_there_are_no_frames(self):
         def fatal(p): raise fr.Fatal('no video stream')
-        for film, word in ((lambda p: self.film(w=1920, h=1080), '1920 px wide'), (lambda p: self.film(w=2160, h=3840), 'landscape'), (fatal, 'no video stream')):
+        for film, word in ((lambda p: self.film(w=2160, h=3840), 'landscape'), (fatal, 'no video stream')):
             with mock.patch.object(fr, 'Film', film): frames, why = fr.exact_frames('film.mov', self.tmp)
             self.assertEqual(frames, []); self.assertIn(word, why)
         with mock.patch.object(fr, 'Film', lambda p: self.film()), mock.patch.object(fr, 'check_steady', lambda *a: (dict(notes=['no steady stretch']), None)):
             self.assertEqual(fr.exact_frames('film.mov', self.tmp), ([], 'no steady stretch'))
+
+    def test_a_film_of_any_width_goes_to_the_exact_court(self):
+        """No width is refused here: the exact court's own checks, in px of the film's own size, say if it is good enough."""
+        for w, h in ((3840, 2160), (1920, 1080), (1280, 720)):
+            film = self.film(w=w, h=h); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False); got = []
+            with mock.patch.multiple(fr, Film=lambda p: film, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[]), run_checks=lambda a, f, c, exact, keep: got.append((exact, bool(keep)))):
+                frames, why = fr.exact_frames('film.mov', self.tmp); fr.run(a); a.court = 'court.json'; fr.run(a)
+            self.assertIsNone(why, w); self.assertEqual((len(frames), got), (fr.N_BG, [(True, True), (False, False)]), w)
+
+    def test_a_small_film_keeps_its_verdict_when_the_exact_court_fails(self):
+        """At most as wide as the coarse finder's own pictures: the report, court.json and the verdict are the coarse finder's, to the last digit. A wider film, and a court that
+        only the finder's second look found, say that the exact one failed (WARN)."""
+        coarse = lambda: dict(status='ok', reason=None, detail='', confidence=0.7, moved_px=0.0, court=cf.court_file.coarse(dict(cf.court_fields(cf.Camera(TRUE_CAM)), confidence=0.7)), _whole=dict(camera=cf.Camera(TRUE_CAM), confidence=0.7))
+        failed = lambda **more: cf._not_sure(dict(coarse(), exact=dict(status='failed', why=['too few frames']), **more)); read = lambda n: fr.read_json(os.path.join(self.tmp, n)); got = {}
+        for name, rep, film, small in (('coarse', coarse(), None, True), ('small', failed(), 'f.mov', True), ('wide', failed(), 'f.mov', False), ('followed', failed(floor_followed=True), 'f.mov', True)):
+            with mock.patch.multiple(cf, find_court=lambda *a: rep, find_court_exact=lambda *a, **k: rep): r, cam = fr.run_court_finder([], self.tmp, film, None, small)
+            got[name] = r, read('court.json'), read('court-find.json'), fr.exact_verdict(r); self.assertIsNotNone(cam, name)
+        a, b = got['coarse'], got['small']; self.assertEqual(a[1], b[1]); self.assertEqual({**a[2], 'exact_not_sure': ['too few frames']}, b[2]); self.assertEqual((a[3][0], b[3][0]), (fr.OK, fr.OK)); self.assertIn('did not run', a[3][1][0]); self.assertIn('is not sure: too few frames', b[3][1][0]); self.assertEqual(b[3][2]['why'], ['too few frames'])
+        for name in ('wide', 'followed'): r, doc, _, v = got[name]; self.assertEqual((r['status'], r['reason'], doc['exact']['status'], v[0]), ('not_sure', 'exact_failed', 'failed', fr.WARN), name)
+
+    def test_the_width_of_the_film_decides(self):
+        """run_checks tells the finder which films are small: 1920 px and less."""
+        class Stop(Exception): pass
+        got = []
+        def finder(frames, out, film=None, kept=None, small=False): got.append(small); raise Stop()
+        for w, h in ((3840, 2160), (1922, 1080), (1920, 1080), (1280, 720)):
+            film = self.film(w=w, h=h); a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=False)
+            with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, disk_free_gb=lambda p: 99.0, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
+                with self.assertRaises(Stop): fr.run(a)
+        self.assertEqual(got, [False, False, True, True])
 
     def test_the_whole_frames_of_the_steady_check_are_kept_for_the_exact_court(self):
         """Every steady sample, nothing else; not on a full disk; the report's folder is there during the exact court and gone after it."""
@@ -512,7 +542,7 @@ class ExactFrames(unittest.TestCase):
             fr.exact_frames('film.mov', self.tmp); self.assertEqual(film.kept, [])
         class Stop(Exception): pass
         got = {}
-        def finder(frames, out, film=None, kept=None): got['kept'], got['there'] = kept, bool(kept) and os.path.isdir(kept); raise Stop()
+        def finder(frames, out, film=None, kept=None, small=False): got['kept'], got['there'] = kept, bool(kept) and os.path.isdir(kept); raise Stop()
         for no_exact in (False, True):
             a = types.SimpleNamespace(film='film.mov', out=self.tmp, every=fr.STEADY_EVERY, court=None, no_exact=no_exact); film.kept = []
             with mock.patch.multiple(fr, Film=lambda p: film, run_court_finder=finder, disk_free_gb=lambda p: 99.0, check_container=lambda f: dict(verdict=fr.OK, measured={}, notes=[])):
@@ -794,9 +824,9 @@ class EndToEnd(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_report(self, court, name, film=None):
+    def run_report(self, court, name, film=None, more=()):
         out = os.path.join(self.tmp, name)
-        code = fr.main(['--film', film or self.film, '--out', out, '--every', '4', '--skip-players'] + (['--court', court] if court else []))
+        code = fr.main(['--film', film or self.film, '--out', out, '--every', '4', '--skip-players', *more] + (['--court', court] if court else []))
         return code, fr.read_json(os.path.join(out, 'report.json')), out
 
     def test_true_film_that_sees_the_whole_court_exits_0(self):
@@ -805,12 +835,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rep['verdict'], fr.OK)
 
     def test_without_court_json_the_court_finder_runs(self):
-        code, rep, out = self.run_report(None, 'own')
+        code, rep, out = self.run_report(None, 'own', more=['--no-exact'])
         self.assertTrue(os.path.exists(os.path.join(out, 'court-find.json')))
         self.assertEqual(rep['checks']['calibration']['measured']['source']['court_finder']['status'], 'ok')
         self.assertTrue(os.path.exists(os.path.join(out, 'court.json')))
         self.assertEqual(rep['checks']['calibration']['verdict'], fr.OK, rep['checks']['calibration']['notes'])
         self.assertEqual(code, 1)          # the near corners are out of this camera's picture: coverage WARN
+
+    def test_a_film_of_1920_px_asks_for_the_exact_court_too(self):
+        """No width is left out. This film of 40 s has one drift sample, so no exact court: the verdict, the coarse court and the finder's status are those of a
+        run without the exact court (the test above), and a note says why there is no exact one."""
+        code, rep, out = self.run_report(None, 'exact'); c = rep['checks']['calibration']; doc = fr.read_json(os.path.join(out, 'court.json'))
+        self.assertEqual([c['measured']['source']['court_finder'][k] for k in ('status', 'reason')], ['ok', None])
+        self.assertEqual((doc['accuracy'], c['verdict'], code), ('coarse', fr.OK, 1), c['notes']); self.assertNotIn('exact', doc); self.assertTrue(any('the exact camera is not sure' in n for n in c['notes']), c['notes'])
 
     def test_camera_looking_down_exits_2_with_a_report(self):
         """A court.json whose camera puts the net out of the picture: STOP, exit 2, a report, no crash (blocker 3)."""
