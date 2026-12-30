@@ -159,14 +159,16 @@ import contextlib
 import io
 import json
 
-_state = {'sets': [0, 0], 'games': [2, 1]}
-_count = {'verdict': 'counted from the film', 'pairs': ['Near', 'Far'], 'points': [
+_state = {'sets': [0, 0], 'games': [2, 1], 'names': ['Near', 'Far']}
+_who = {'state': 'sure', 'tracks': [{'track': k, 'player': f'p{k}'} for k in range(4)], 'near_pairs': [[2, 3], [0, 1]]}
+_count = {'verdict': 'counted from the film', 'pairs': ['', ''], 'points': [
     {'serve_t': 101.0, 'sure': True, 'p': 0.999, 'won': None, 'before': _state, 'after': _state}, {'serve_t': 131.0, 'sure': False}]}
 _stale = dict(_count, points=[dict(_count['points'][0], before={'sets': [0, 0], 'games': [0, 0]})])
 _older = {'verdict': 'agrees with the final score', 'pairs': ['A', 'B'], 'points': []}
+_boxed = lf.score_bridge.with_names(_count, ['Cy & Di', 'Ana & Bo'])      # the pair at the near end of the first clip is the first row
 
 
-def finish(files, **req):
+def finish(files, font=False, **req):
     """run_local_finish with stand-ins for its programs -> (the score file when the first step starts, the one that the corner is drawn from, both None when
     there is none; the report of the score; what it printed)."""
     seen = {}
@@ -175,12 +177,16 @@ def finish(files, **req):
         os.makedirs(m)
         put = lambda name, doc: lf.write_json_atomic(os.path.join(td, name), doc)
         sets = lambda: lf.load_json(os.path.join(m, 'score-sets.json'))
-        put('match/request.json', {'require_real_names': False, 'matches': [{'code': 'M1', 'score': ''}], **req})
+        put('match/request.json', {'require_real_names': False, 'matches': [{'code': 'M1', 'score': '', 'players': [{'id': f'p{k}', 'name': n, 'team': k // 2} for k, n in enumerate(('Ana', 'Bo', 'Cy', 'Di'))]}], **req})
+        put('match/who.json', _who)
         put('match/stretches.json', {'stretches': [[0.0, 20.0], [20.0, 40.0]], 'scale': 1})
         put('film.json', {'clips': [[100.0, 120.0], [130.0, 150.0]]})
         open(os.path.join(td, 'proxy.mp4'), 'w').close()
         for name, doc in files.items():
             put('match/' + name, doc)
+        if font:      # the font of the app stands in for the house font, in the folder of the match alone
+            os.makedirs(os.path.join(td, 'fonts'))
+            os.symlink(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../src/lib/og/fonts/Inter-ExtraBold.ttf'), os.path.join(td, 'fonts', 'BarlowCondensed-ExtraBold.ttf'))
 
         def run(cmd, env=None):
             name = os.path.basename(cmd[1])
@@ -193,7 +199,7 @@ def finish(files, **req):
                 open(cmd[-1], 'w').close()
             return 0.0, ''
         old = {k: getattr(lf, k) for k in ('_run', '_duration', 'ensure_ffmpeg_drawtext', 'discover_music_file', 'cleanup_stale_tempdirs')}
-        path = os.environ['PATH']
+        path, home = os.environ['PATH'], os.environ.pop('HL_HOME', None)
         trims = {k: getattr(lf.score_bridge, k) for k in ('trim_dead_tail_from_ball_and_tracks', 'extend_active_tail_from_ball')}      # they need numpy, and there is no ball here
         for k in trims:
             setattr(lf.score_bridge, k, lambda *a, **kw: [])
@@ -204,10 +210,13 @@ def finish(files, **req):
                 rep = lf.run_local_finish(td, layouts=('wide',), run_ball4k=False, run_qa=False)
         finally:
             os.environ['PATH'] = path
+            if home is not None:
+                os.environ['HL_HOME'] = home
             for k, v in old.items():
                 setattr(lf, k, v)
             for k, v in trims.items():
                 setattr(lf.score_bridge, k, v)
+    finish.last, finish.final = rep['last_score'], rep['final_score']
     return seen['first'], seen['drawn'], rep['score'], said.getvalue()
 
 
@@ -215,10 +224,23 @@ _first, _drawn, _score, _said = finish({'score-sets.json': _count, 'score-count.
 check(_first is None and _drawn is None and _score['shown'] is False, ('the switch is off: the count of an earlier run is not read and not drawn', _first, _drawn, _score))
 check(finish({'score-sets.json': _count})[:3] == finish({})[:3], 'as in a folder that never had one')
 _first, _drawn, _score, _said = finish({'score-sets.json': _stale, 'score-count.json': _count}, score_count=True)
-check(_first is None and _drawn == _count and _score['tier'] == 'count' and _score['points_shown'] == 1, ('a new count: the old file goes, and this run makes it again', _first, _drawn, _score))
+check(_first is None and _drawn == _boxed and _score['tier'] == 'count' and _score['points_shown'] == 1, ('a new count: the old file goes, and this run makes it again', _first, _drawn, _score))
 check('no box on the rally c1, served at 131.0 s' in _said, ('the run names the rally with no box', _said))
+finish({'score-count.json': _count}, score_count=True, film_start='2026-12-28T18:02:38+07:00')
+check(finish.last['shown'] is True and finish.last['from'] == 'count' and finish.last['clock'] == '18:04', ('the report says that the card of the last sure score is there, with the time at the court', finish.last))
+finish({'score-count.json': _count})
+check(finish.last == {'shown': False, 'from': None, 'why': lf.score_bridge.NO_COUNT}, ('and why it is not there', finish.last))
+check(finish.final == {'shown': False, 'why': 'the match has no typed result'}, finish.final)
+finish({'score-count.json': _count}, score_count=True, matches=[{'code': 'M1', 'score': '4-6 7-5 6-3', 'players': [{'id': f'p{k}', 'name': n, 'team': k // 2} for k, n in enumerate(('Ana', 'Bo', 'Cy', 'Di'))]}])
+check(finish.final == {'shown': True, 'why': None, 'names': ['Ana & Bo', 'Cy & Di'], 'sets': [[4, 6], [7, 5], [6, 3]], 'decided': True, 'open': False} and finish.last['shown'] is False, ('a typed result: its card, and not that of the count', finish.final, finish.last))
 _first, _drawn, _score, _said = finish({'score-sets.json': _stale, 'score-count.json': dict(_count, verdict='x')}, score_count=True)
 check(_first is None and _drawn is None and _score['shown'] is False, ('a count that is refused: no box, and not the old one', _first, _drawn, _score))
+_first, _drawn, _score, _said = finish({'score-sets.json': _stale, 'score-count.json': _count, 'who.json': dict(_who, near_pairs=[[0, 2], [1, 3]])}, score_count=True)
+check(_drawn is None and _score['shown'] is False and _score['no_box'].startswith('no clip says') and f"no score box: {_score['no_box']}" in _said, ('nobody knows which team a row is: no box, and the reason', _drawn, _score, _said))
+_titled = lambda title: finish({'score-count.json': _count}, font=True, score_count=True, matches=[{'code': 'M1', 'score': '', 'title_a': title, 'players': [{'id': f'p{k}', 'name': n, 'team': k // 2} for k, n in enumerate(('Ana', 'Bo', 'Cy', 'Di'))]}])
+_first, _drawn, _score, _said = _titled('Aces \U00013000')      # a letter (of old Egypt) that no font of the list has
+check(_drawn is None and _score['no_box'] == 'no font of the job can draw the whole name "Aces \U00013000"', ('the job asks the fonts in the folder of the match', _drawn, _score))
+check((_titled('Aces')[1] or {}).get('pairs') == ['Cy & Di', 'Aces'], 'a name that they can draw')
 check(finish({'score-sets.json': _older})[:2] == (_older, _older), 'the score file of the older engine stays, as before')
 
 print('ok', CHECKS, 'checks')

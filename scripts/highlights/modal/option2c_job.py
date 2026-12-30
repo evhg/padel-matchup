@@ -46,6 +46,8 @@ img = (
     .add_local_file(f'{HL_LOCAL}/score_pipeline.py', '/root/hl/score_pipeline.py')
     .add_local_file(f'{HL_LOCAL}/court_file.py', '/root/hl/court_file.py')
     .add_local_file(f'{HL_LOCAL}/ball_3d.py', '/root/hl/ball_3d.py')      # score_bridge: the camera of a court with a drift track
+    .add_local_file(f'{HL_LOCAL}/script_fonts.py', '/root/hl/script_fonts.py')      # score_bridge: which names of the score box a font can draw
+    .add_local_file(f'{HL_LOCAL}/last_shot.py', '/root/hl/last_shot.py')      # score_bridge: the limits of a replay on the ball after a trim
     .add_local_file(f'{HL_LOCAL}/option2c.py', '/root/hl/option2c.py')
     .add_local_file(f'{HL_LOCAL}/option2c_runner.py', '/root/hl/option2c_runner.py')
     .add_local_file(f'{HL_LOCAL}/archive_plan.py', '/root/hl/archive_plan.py')

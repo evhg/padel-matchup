@@ -19,14 +19,15 @@ The phone's cut keeps one point in each clip, and its reaction (src/lib/reel/fas
   stays when three whole players are on the court (the tracker can name a near pair wrongly);
 - the title never says a length the sound cannot prove (`rally_title`): the seconds only when every hit is heard,
   else "Long rally" or "Marathon rally" from the part of the rally that is surely in it, and nothing for a short point;
-- a replay is the hit with the fastest wrist of a near player whom the tracker holds for 1.2 s before it, at most
-  four in a reel and one in a clip; a far player is a blur in a close look (README);
+- a replay is the last shot of a point, and only when it is proven that it is the last one and which near player hit it (last_shot.py), and
+  when a window shows that shot whole (closeup.fit_shot); at most four in a reel; a far player is a blur in a close look (README).
+  Until 29 December 2026 it was the hit of the rally with the fastest wrist: a defence was shown as the shot of the point;
 - a close look (the reaction, a replay) is chosen only where its window shows its player (closeup.py, README).
 - each clip gets its own cheer (cheers.py: a file is used once).
 """
 import sys, os, json, subprocess, numpy as np
 from scipy.signal import butter, sosfilt
-import ways_out
+import last_shot, ways_out
 
 SR = 16000; HOP = 160            # 10 ms
 WORDS = ['one', 'two', 'three', 'four', 'five', 'six']
@@ -796,6 +797,90 @@ def replay_framed(tr, who, t_, before=1.5, after=1.0, min_share=None, min_tail=N
     return True
 
 
+def replay_of(tr, c, ball, hits, serve, dead, start, end, net_y=None):
+    """The replay of a clip: its last shot, when it is proven (last_shot.py) and a window shows it whole (closeup.fit_shot). c: the clip of clips.json;
+    ball: (flights, t0, fps); hits: hits_of of the clip. -> ({'who', 't', 'before', 'after', 'zoom', 'wrist'}, '') or (None, why). It ends when the ball
+    has landed, not with the ball in the air. Pure but for closeup."""
+    import closeup
+    fl, bt0, bfps = ball
+    if not c.get('names_sure', True) or not tr.get('ends_sure', True): return None, 'it is not proven who is who in this clip'
+    shot, why = last_shot.last_shot(tr, fl, bfps, bt0, lambda t: ball_hit_player(tr, fl, bfps, bt0, c['near'], t, net_y=net_y, return_time=True), [h[0] for h in hits], serve, dead, end, net_y)
+    if not shot: return None, why
+    who, t = shot['who'], shot['t']; ws = wrist_speed(tr, who, t)
+    if ws < MIN_REPLAY_WRIST_SPEED: return None, 'the pose shows no swing at the last shot'       # standing still, or the back to the camera
+    a, b = max(start, t - 1.05), min(end, max(t + 1.15, shot['until'])); first = held_from(tr, who, a, b)
+    if first is None or b - first < 1.5: return None, 'the tracker holds the player for too short a time'
+    before, after = round(t - max(a, first), 2), round(b - t, 2)
+    if not replay_framed(tr, who, t, before=before, after=after, min_share=0.80, min_tail=0.80, tall_zoom_cap=1.0): return None, 'the player does not stay in the window'
+    zoom, why = closeup.fit_shot(tr, who, t - before, t + after, t)
+    if why: return None, why
+    return {'who': int(who), 't': t, 'before': before, 'after': after, 'zoom': zoom, 'wrist': ws * (1 + max((h[1] for h in hits if abs(h[0] - t) <= 0.2), default=0) / 20)}, ''
+
+
+def ball_replay_of(tr, ball, serve, dead, start, end, hits=None):
+    """A ball-following slow replay, for a rally without a replay with a name. Names nobody and never falls back to a player.
+    -> ({'on': 'ball', 't0', 't1', 't', 'before', 'after', 'seen', 'hit', 'ends', 'start_room'}, '') or (None, why). Pure."""
+    fl, bt0, bfps = ball
+    sounds = [h[0] for h in hits] if hits else None
+    got, why = last_shot.ball_replay(tr, fl, bfps, bt0, serve, dead, start, end, sounds=sounds)
+    if not got: return None, why
+    a, b = got['t0'], got['t1']; mid = round(0.5 * (a + b), 2)
+    out = {'on': 'ball', 't0': a, 't1': b, 't': mid, 'before': round(mid - a, 2), 'after': round(b - mid, 2), 'seen': got['seen'], 'hit': got['hit'], 'ends': got['ends'], 'start_room': got['start_room']}
+    return out, ''
+
+
+def replay_or_ball(tr, c, ball, hits, serve, dead, start, end, net_y=None, cut_ball=None):
+    """The one replay that a rally can have: its last shot with the name, or, when nobody can prove the hitter or that replay cannot be made (the window, the pose), the end of the rally on
+    the ball, without a name. ball: the flights as everything reads them (tallfollow.flights_of). cut_ball: those with the ways that were cut (`ball_for_replay`), for the replay on the ball
+    alone: a cut must never choose a name. Without it that one reads `ball` too. -> (the replay with a name or None, the ball replay or None, why there is none)."""
+    got, why = replay_of(tr, c, ball, hits, serve, dead, start, end, net_y)
+    if got: return got, None, ''
+    bgot, bwhy = ball_replay_of(tr, ball if cut_ball is None else cut_ball, serve, dead, start, end, hits=hits)
+    return None, bgot, '' if bgot else bwhy if bwhy == why else f'{why}; no ball replay: {bwhy}'
+
+
+def ball_for_replay(path):
+    """(flights, t0, fps) of a ball file for the slow replay on the ball, for its choice and for its window (render.py): with the long ways of the ball that balllink.py keeps for it beside the flights (`flights_for_replay`).
+    The clock is that of the same file. An older file has none, and what is empty or no list of flights is none: then `tallfollow.flights_of`, as everything else reads the file, also where that stops."""
+    import tallfollow
+    number = lambda v: isinstance(v, (int, float)) and np.isfinite(v)
+    flight = lambda f: (len(f['pts']) > 0 and all(len(q) >= 3 and all(map(number, q)) for q in f['pts'])
+                        and all(f.get(k) is None or number(f[k]) for k in ('travel', 'body')) and f.get('cut') in (None, 'start', 'end'))
+    try:
+        with np.load(path) as d: fl, t0, fps = json.loads(str(d['flights_for_replay'])), float(d['t0']), float(d['fps'])
+        if fl and all(map(flight, fl)) and np.isfinite(t0) and np.isfinite(fps) and fps > 0: return fl, t0, fps
+    except Exception: pass      # whatever is wrong with it, also another kind of thing where a list, a flight or a place should be: the old read decides
+    return tallfollow.flights_of(path)
+
+
+def ball_replay_after(M, p):
+    """The ball replay of a planned point, measured again in the times that its clip has now (score_bridge.refine_fastreel_points trims the clips). -> as `ball_replay_of`."""
+    if not os.path.exists(p.get('track') or ''): return None, 'the ball is not seen'
+    with open(p['track']) as f: tr = json.load(f)
+    return ball_replay_of(tr, ball_for_replay(f"{M}/ball/{p['id']}.npz"), p['serve_t'], p['dead_t'], p.get('start_t', p['serve_t'] - 1.5), p['end'], hits=[(t,) for t in p.get('hits') or []])
+
+
+def choose_replays(cands, ball_cands, kept, pair_of, cap):
+    """Which rallies get their replay: [(n, who or None, replay)], `cap` at most. cands: [(wrist, n, who, replay)], the fastest wrists first and the two pairs in turn, a player without a replay
+    first; then ball_cands: [(seen, seconds, n, replay)], the best seen ball first. One in a rally. kept(n): the clip stays in the reel; pair_of(n, who): 0 or 1. Pure."""
+    used = set(); chosen = []; by_team = {0: [], 1: []}; seen_who = set()
+    for sp, n, who, t_ in sorted(cands, key=lambda c: (-c[0], c[1])):
+        if sp > 0 and kept(n): by_team[pair_of(n, who)].append((n, who, t_))
+    for k in range(64):
+        if len(chosen) >= cap or not (by_team[0] or by_team[1]): break
+        q = by_team[k % 2] or by_team[(k + 1) % 2]
+        # a player who has no replay yet goes first in the pair's turn
+        q.sort(key=lambda c: c[1] in seen_who)
+        n, who, t_ = q.pop(0)
+        if n in used: continue
+        used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
+    for _, _, n, rep in sorted(ball_cands, key=lambda c: (-c[0], -c[1], c[2])):
+        if len(chosen) >= cap: break
+        if n in used or not kept(n): continue
+        used.add(n); chosen.append((n, None, rep))
+    return chosen
+
+
 MIN_REPLAY_WRIST_SPEED = 0.08  # player-heights per frame (~2.4 heights/s at 30 fps): real swing, never standing still
 
 
@@ -1153,7 +1238,7 @@ def main():
     if abs(net_y - _raw_net_y) >= 1.0:
         print(f'net_y refined from court.json {_raw_net_y:.1f} -> {net_y:.1f} ({len(_vpairs)} cross-court flights, {len(_nfeet)} near feet)')
     cc = court_counts(M)       # everyone on the court, each frame of match/kf (None without the detector's files)
-    pts, cands = [], []
+    pts, cands, ball_cands, no_replay = [], [], [], {}      # no_replay: clip -> why its last shot is not shown again
     left = []       # what was left out and why (points.json "left_out"; missing.py says it on the match page)
     for n, c in enumerate(C):
         a, b = c['a'], c['b']; trf = f'{M}/tracks/c{n}.json'
@@ -1319,31 +1404,18 @@ def main():
             elif misses: left.append({'id': f'c{n}', 'why': 'closeup'})
             if k:       # a key point: only the shot the key names (key_shot), never the fastest wrist of the rally
                 ks = key_shot(tr, json.load(open(f'{M}/match-{c["match"]}.json')).get('names'), k.get('shot'))
-                if ks: p['replay'] = ks
+                if ks:
+                    import closeup
+                    ks['zoom'], why = closeup.fit_shot(tr, ks['who'], ks['t'] - ks['before'], ks['t'] + ks['after'], ks['t'], ks.get('zoom'), wide=bool(ks.get('wide')))
+                    if why: no_replay[n] = why
+                    else: p['replay'] = ks
+                elif k.get('shot'): no_replay[n] = 'the tracker does not show the player whom the key names, at the shot that it names'
                 continue
-            import tallfollow as _tf_rep
-            fl_b, bt0_b, bfps_b = _tf_rep.flights_of(f'{M}/ball/c{n}.npz')
-            for who in c['near']:
-                for t_, lvl in r:
-                    if t_ < serve + 0.8 or t_ > last + 0.25:
-                        continue
-                    ws = wrist_speed(tr, who, t_)
-                    if ws < MIN_REPLAY_WRIST_SPEED:
-                        continue        # standing still / back to camera: never a slowmo replay (AH38 Clip 1)
-                    t_rep = t_
-                    if fl_b:
-                        # AH34/AH37/AH38/AH57: require POSITIVE near-court non-body ball-endpoint evidence at t_ and
-                        # anchor the replay on the real ball-flight contact timestamp `t_hit` instead of audio peak!
-                        hitter, t_hit = ball_hit_player(tr, fl_b, bfps_b, bt0_b, c['near'], t_, net_y=net_y, return_time=True)
-                        if hitter is None or hitter == -1 or int(who) != int(hitter):
-                            continue
-                        if t_hit is not None:
-                            t_rep = t_hit
-                    first = held_from(tr, who, t_rep - 1.05, t_rep + 1.15)
-                    if first is None or t_rep + 1.15 - first < 1.5: continue
-                    if not replay_framed(tr, who, t_rep, before=1.05, after=1.15, min_share=0.80, min_tail=0.80, tall_zoom_cap=1.0):
-                        continue        # player not cleanly framed through the end of the tall slowmo
-                    cands.append((ws * (1 + lvl / 20), n, who, t_rep))
+            import tallfollow
+            _ball = f'{M}/ball/c{n}.npz'; got, bgot, why = replay_or_ball(tr, c, tallfollow.flights_of(_ball), hs, serve, dead, start, end, net_y, cut_ball=ball_for_replay(_ball))
+            if got: cands.append((got.pop('wrist'), n, got['who'], got))
+            elif bgot: ball_cands.append((bgot['seen'], dead - serve, n, bgot))
+            else: no_replay[n] = why
     # the full reel keeps its longest points (the owner, 27 November 2026: "the clips should focus on the longest
     # rallies"). film_plan.js "longest" plans more stretches than the reel needs, because a third of a busy hall's
     # "rallies" are not points: the checks above leave those out, and here the shorter points go (never a set point).
@@ -1361,21 +1433,14 @@ def main():
         mt = json.load(open(f'{M}/match-{c["match"]}.json'))
         # only to give the two pairs turns: which pair is which team does not matter here, so the full list of who.py is right
         team_of[c['match']] = {int(k): v for k, v in ((mt.get('roster') or {}).get('team') or mt.get('team') or {}).items()}
-    used = set(); chosen = []; by_team = {0: [], 1: []}
     cap = min(4, max(2, sum(p is not None for p in pts) // 2 + 1)); cap -= cap % 2      # even: as many for each pair
     if KEY: cap = sum(p is not None for p in pts)     # the owner, 5 December 2026: the shot of each rally, when captured
-    for sp, n, who, t_ in sorted(cands, key=lambda c: -c[0]):
-        if sp > 0 and pts[n] is not None: by_team[team_of[C[n]['match']].get(int(who), 0)].append((n, who, t_))
-    seen_who = set()
-    for k in range(64):
-        if len(chosen) >= cap or not (by_team[0] or by_team[1]): break
-        q = by_team[k % 2] or by_team[(k + 1) % 2]
-        # a player who has no replay yet goes first in the pair's turn
-        q.sort(key=lambda c: c[1] in seen_who)
-        n, who, t_ = q.pop(0)
-        if n in used: continue
-        used.add(n); chosen.append((n, who, t_)); seen_who.add(who)
-    for n, who, t_ in chosen: pts[n]['replay'] = {'who': int(who), 't': t_, 'before': 1.05, 'after': 1.15}
+    chosen = choose_replays(cands, ball_cands, lambda n: pts[n] is not None, lambda n, who: team_of[C[n]['match']].get(int(who), 0), cap); used = {n for n, _, _ in chosen}
+    for n, _, rep in chosen: pts[n]['replay'] = rep
+    for _, n, *_ in cands:
+        if n not in used: no_replay[n] = f'{len(chosen)} other points have a replay, and that is enough for this reel'
+    for _, _, n, _ in ball_cands:
+        if n not in used: no_replay[n] = f'{len(chosen)} other points have a replay, and that is enough for this reel'
     cheers = sorted(f for f in os.listdir(os.environ['CHEERS']) if f.endswith('.mp3')) if os.environ.get('CHEERS') else []
     # A reel from a key has no cheers (the owner, 6 December 2026: "the sound effects are almost always off": a laugh
     # over a player who walks back, a cheer in the middle of a rally). The players' own sound is the sound.
@@ -1387,7 +1452,8 @@ def main():
         if c['match'] not in seen and c.get('match_sure', True):
             seen.add(c['match']); out.append({'file': f'{M}/versus-m{c["match"]}-wide.mp4', 'file_tall': f'{M}/versus-m{c["match"]}-tall.mp4'})
         out.append(p)
-    P = {'points': out, 'left_out': left}
+    P = {'points': out, 'left_out': left, 'no_replay': {f'c{n}': why for n, why in sorted(no_replay.items()) if pts[n] is not None}}      # reel.json says it too: a point without a replay is no fault, a wrong replay is
+    for n, why in P['no_replay'].items(): print(f'{n}: no replay, {why}')
     up = os.environ.get('UPLOAD_DIR')       # the player's upload: meta.json (the clip times) and hr.json (a watch)
     if up and os.path.exists(f'{up}/hr.json') and os.path.exists(f'{up}/meta.json'):
         m = meter_of(C, json.load(open(f'{up}/meta.json')).get('times'), json.load(open(f'{up}/hr.json')))

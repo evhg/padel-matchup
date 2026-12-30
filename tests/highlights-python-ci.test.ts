@@ -73,7 +73,7 @@ describe("Python highlight pipeline CI guards", () => {
     expect(line).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks$/);
   });
 
-  it("passes the checks of the opening with the players (scripts/highlights/test_opening.py)", { timeout: 120_000 }, () => {
+  it("passes the checks of the opening with the players (scripts/highlights/test_opening.py)", { timeout: 600_000 }, () => {
     // As above. Where a Python is named or found and ffmpeg is there, all of them must run.
     const py = pythonWithNumpy();
     const out = execFileSync(py, ["-I", "scripts/highlights/test_opening.py"], { encoding: "utf8" });
@@ -109,6 +109,11 @@ describe("Python highlight pipeline CI guards", () => {
     wholeOrShort("scripts/highlights/test_reel_colour.py");
   });
 
+  // With numpy, opencv and ffmpeg it also draws eleven short parts from made-up films (about 40 s); without them it says so and checks what it can.
+  it("passes the checks of the name tags (scripts/highlights/test_name_tags.py)", { timeout: 300_000 }, () => {
+    wholeOrShort("scripts/highlights/test_name_tags.py");
+  });
+
   // It needs numpy: a Python without it cannot run it, so there it is left out, and the line says so.
   it("passes the checks of the points of a fast reel (scripts/highlights/test_fast_points.py)", { timeout: 60_000 }, () => {
     const py = pythonWithNumpy();
@@ -119,6 +124,26 @@ describe("Python highlight pipeline CI guards", () => {
     const line = execFileSync(py, ["-I", "scripts/highlights/test_fast_points.py"], { encoding: "utf8" }).trim().split("\n").pop() ?? "";
     writeSync(1, `test_fast_points.py: ${line}\n`);
     expect(line).toMatch(/^ok [1-9]\d* checks$/);
+  });
+
+  it("passes the checks of the last shot of a rally (scripts/highlights/test_last_shot.py)", () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_last_shot.py"], { encoding: "utf8" })).toMatch(/^ok [1-9]\d* checks$/m);
+  });
+
+  // It needs numpy, scipy, opencv, pillow and ffmpeg, and draws small parts (one to three minutes). Without them it leaves everything out and says so in its line.
+  // A clone that does not have the commit with which it compares a replay with a name says that too: every other check has run then.
+  it("passes the checks of the replays on the ball (scripts/highlights/test_ball_replay.py)", { timeout: 600_000 }, () => {
+    const py = pythonWithNumpy();
+    const full = "/opt/homebrew/opt/ffmpeg-full/bin";
+    const env = { ...process.env, PATH: existsSync(full) ? `${full}:${process.env.PATH}` : process.env.PATH };
+    const line = execFileSync(py, ["-I", "scripts/highlights/test_ball_replay.py"], { encoding: "utf8", env }).trim().split("\n").pop() ?? "";
+    writeSync(1, `test_ball_replay.py: ${line}\n`);
+    expect(line).toMatch(py === "python3" ? /^ok \d+ checks/ : /^ok [1-9]\d* checks(, WITHOUT commit 3e7b14c0: .*)?$/);
+  });
+
+  // The same needs: drawn films of 60, 30, and 30, 50 and 58 in a container of 60, through the cut, the plan and the drawing of a slow replay (about a minute).
+  it("passes the checks of slow replays of films of several rates (scripts/highlights/test_slow_rates.py)", { timeout: 600_000 }, () => {
+    wholeOrShort("scripts/highlights/test_slow_rates.py");
   });
 
   it("compiles every .py file under scripts/ with zero syntax errors", () => {

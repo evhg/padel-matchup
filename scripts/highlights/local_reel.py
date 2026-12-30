@@ -295,16 +295,17 @@ class StepFailed(BaseException):
 def finder_env(cores):
     """The point finder in several processes (its answer is the same): 2 threads for each, the rest for the read of the film. With few cores one process, and a third of the cores for the read. Pure."""
     procs = max(1, min(3, (cores - 2) // 2)); read = cores - 2 * procs if procs > 1 else max(1, cores // 3)
-    return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(max(1, cores - read)), 'POINT_READ_THREADS': str(read)}
+    return {'POINT_PROCS': str(procs), 'POINT_THREADS': '2' if procs > 1 else str(max(1, cores - read)), 'POINT_READ_THREADS': str(read), 'POINT_TIMES_PROCS': str(min(4, cores))}      # 4: as on Modal; `cost` has the GB for them
 
 
 def cost(name, cores, width=2880):
     """(cores, GB, its place in the queue, what it reads) of a step when the run has `cores`. The GB are measured on a 4K film of 116 minutes at the clean
     width of 2880, one step alone, and rounded up. A wider clean file counts for more, by its number of pixels: a drawing from one of 3840 takes 2.0 GB wide and
     2.7 GB tall, all its processes together (25 December 2026). A cut by the video chip needs 5.6 seconds
-    of one core for a second of play (5.5 s with 1 thread, 3.3 s with 2, 2.3 s with 3), so it gets every core up to 4. Pure."""
+    of one core for a second of play (5.5 s with 1 thread, 3.3 s with 2, 2.3 s with 3), so it gets every core up to 4.
+    The finder: up to 4.2 GB for the pauses, which it may keep, an ffmpeg of up to 0.8, and 1 for each rally that is read at once (30 December 2026). Pure."""
     half = max(1, cores // 2)
-    T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 2.0, 0, 'the film: key pictures and sound'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
+    T = {'court_exact': (4, 2.0, 0, 'the film: single pictures'), 'film_points': (cores, 5.0 + int(finder_env(cores)['POINT_TIMES_PROCS']), 0, 'the film: key pictures and sound, and all pictures of a few pauses and rallies'), 'film_sound': (2, 1.0, 0, 'the film: sound'),
          'film_stretch': (4, 2.5, 0, 'the film: one clip'), 'film_join': (2, 0.5, 1, 'the clips'), 'clip_ready': (2, 0.5, 2, 'the clips so far'),
          'job': (2, 1.0, 0, 'files of the work folder'), 'clip_plan': (1, 0.7, 2, 'the plan and the sound of the clips'), 'players': (cores, 4.0, 1, 'stills of the working copy'), 'openings': (2, 8.0, 1, 'the film: its key pictures, and a second around the best faces'),
          'opening_hits': (2, 2.6, 1, 'the clean file, tracks and sound'),
@@ -383,10 +384,11 @@ def clone(a, b):
     os.utime(b + '.tmp'); os.replace(b + '.tmp', b)
 
 
-# The most seconds of work for a step, without its waits for a lock: about 20 times what it took on a film of 116 minutes with 3 cores (court 347, finder 516, a cut 75,
+# The most seconds of work for a step, without its waits for a lock: about 20 times what it took on a film of 116 minutes with 3 cores (court 347, finder 516 without the ball, a cut 75,
 # people 440, tracks of a clip 330, a drawing 45, a finish 59), so a slow computer and a long film have room. A step that works longer than this hangs.
+# The finder: 10 times its 516 s, and the two and a half hours of POINT_BALL_LIMIT for the ball (the pauses and the times of the rallies).
 HOUR = 3600
-LONGEST = {'court_exact': 2 * HOUR, 'film_points': 3 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR, 'openings': 3 * HOUR}      # each other step: an hour
+LONGEST = {'court_exact': 2 * HOUR, 'film_points': 4 * HOUR, 'players': 3 * HOUR, 'follow': 2 * HOUR, 'finish_layout': 2 * HOUR, 'openings': 3 * HOUR}      # each other step: an hour
 
 
 class Run:
@@ -411,6 +413,7 @@ class Run:
         n = str(cores); each = str(max(1, cores // writes)); F = finder_env(cores)
         if ident == 'film_points': n, each = F['POINT_THREADS'], F['POINT_READ_THREADS']      # its processes share the cores: each has its part, and the read has the rest
         F['REEL_SEARCH_LIMIT'] = '7200'      # the time for the portraits, with the waits for the lock of the film
+        F['POINT_BALL_LIMIT'] = os.environ.get('POINT_BALL_LIMIT') or '9000'       # the time for the ball in the pauses and for the times of the rallies (BALL_WAIT and TIMES_WAIT of the job), with the waits for the lock: then the points as they are by then (fastreel.film_points)
         cache = {'MallocLargeCache': '0'} if ident.startswith('opening') else {}      # macOS keeps big blocks that a program gave back: 14.7 GB for the cut of a portrait that needs 6
         return dict(self.env, REEL_STEP=ident, REEL_THREADS=n, REEL_READ=each, REEL_X264=each, PEOPLE_PROCS=str(min(4, cores)), **F, **cache, **{k: n for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')})
 
@@ -654,12 +657,13 @@ def seen(seg):
 
 
 def corner_of(m, seg):
-    """What stands in the corner of a part (scorebox.part_corner): the moment of the day that its clip shows, and the score. The drawing puts it into the part. And the colours
+    """What stands in the corner of a part (scorebox.part_corner): the moment of the day that its clip shows, and the score (with where the rallies were found first: honest.count_row; a replay shows the score of its point, so each part has them all). The drawing puts it into the part. And the colours
     of its clip (reel_colour.py), which the drawing reads too."""
+    import honest
     W = seg.split('/match/')[0]; M = f'{W}/match'; name = os.path.basename(seg)[:-5].split('-', 1)[-1]; load = lambda f: json.load(open(f)) if os.path.exists(f) else {}
     P = load(f'{M}/points.json').get('points') or []; p = P[int(name[5:])] if name.startswith('point') and name[5:].isdigit() and int(name[5:]) < len(P) else {}
     n = int(str(p.get('id', 'c-1'))[1:]) if str(p.get('id', ''))[1:].isdigit() else -1; at = lambda L: L[n] if 0 <= n < len(L) else None; sets = m.score_sets(W)
-    return [m.film_start(M), n, at(load(f'{M}/stretches.json').get('stretches') or []), at(load(f'{W}/film.json').get('clips') or []), None if sets == '-' else [load(sets), P], at(load(f'{W}/look.json').get('clips') or [])]
+    return [m.film_start(M), n, at(load(f'{M}/stretches.json').get('stretches') or []), at(load(f'{W}/film.json').get('clips') or []), None if sets == '-' else [load(sets), P, *filter(None, [honest.first_found(M, say=lambda *_: None)])], at(load(f'{W}/look.json').get('clips') or [])]
 
 
 def follow_of(part):
@@ -673,7 +677,7 @@ def hook(run, m, ahead):
     own('court_exact', lambda v: R.step('court_exact', [v], keep=([], []))); start = m.court_exact.spawn
     def court(v): ahead.court = (x := start(v)).get; return x
     m.court_exact.spawn = court
-    own('film_points', lambda *a: R.step('film_points', list(a), keep=([], [f'{a[2]}/point-finder.json'])))
+    own('film_points', lambda *a: R.step('film_points', list(a[:3]), keep=([], [f'{a[2]}/point-finder.json'])))      # not until when the job waits: here it waits to the end (POINT_BALL_LIMIT), and a kept answer is found by what the step is given
     def cut(jobs):
         c, gb, turn, _ = cost('film_stretch', R.budget.cores, R.width); W = jobs[0][5]; parts = []; jobs = [list(j) for j in jobs]
         R.budget.take(c, gb, turn)      # held for all clips: the reading of the film is the long way, and no other step may push in between two clips

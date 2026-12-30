@@ -118,10 +118,10 @@ def not_judged(checks):
 
 
 def play_numbers(play, layout):
-    """What the one word of "qa_play" hides, also when it is "pass": how many heard hits nobody could judge, and the longest stretch of a point in which neither the ball nor a
-    hit is known, with its clip and its second. play: checks.play of reel_qa.py, or None. The same names for both layouts; a number that is not known is None. Pure."""
+    """What the one word of "qa_play" hides, also when it is "pass": how many hits a player outside the film played (no window can show them), how many heard hits nobody could judge, and
+    the longest stretch of a point in which neither the ball nor a hit is known, with its clip and its second. play: checks.play of reel_qa.py, or None. The same names for both layouts; a number that is not known is None. Pure."""
     p = play if isinstance(play, dict) else {}; asked = layout == 'tall'
-    return {'asked': asked, 'verdict': str(p.get('verdict') or 'not judged').lower() if asked else 'not asked: the wide reel shows the whole picture', 'hits': p.get('hits'), 'heard_hits': p.get('heard_hits'),
+    return {'asked': asked, 'verdict': str(p.get('verdict') or 'not judged').lower() if asked else 'not asked: the wide reel shows the whole picture', 'hits': p.get('hits'), 'outside_film': p.get('outside_film'), 'heard_hits': p.get('heard_hits'),
             'heard_not_judged': p.get('heard_not_judged'), 'clips': p.get('clips'), 'clips_not_judged': p.get('clips_not_judged'), 'longest_unknown': p.get('longest_blind')}
 
 
@@ -191,8 +191,8 @@ def titles(reel, work, parts, starts):
             im = picture(reel, n0 + J, W, H); bx, by, far = find(im, np.array(T.frame(J / LP.FPS))) if im is not None else (0, 0, 999); F = None; fol = f"{work}/follow/{i:02d}-{row['name']}.follow.json"
             if far > 45: out.append({**who, 'lost': f'no round title in the picture ({far:.0f} levels away)'}); continue
             if tall:
-                if not os.path.exists(fol): out.append({**who, 'lost': 'the window of the tall reel left no list'}); continue
-                F = json.load(open(fol))
+                F, why = window_list(fol)
+                if not (F or {}).get('vx'): out.append({**who, 'lost': f"the window of the tall reel left no list: {why or 'no place of the window'}"}); continue
             track = json.load(open(d['track'])); covers = (0, 0); room = []
             for j in range(round(RT.TIMES['slab'] * LP.FPS) + 1, int(RT.TIMES['out0'] * LP.FPS) + 1, 3):
                 al = np.array(T.frame(j / LP.FPS))[..., 3] > 200; boxes = PL.at(track, row['now'][0] + j / LP.FPS)
@@ -250,15 +250,46 @@ def cut_edges(D, folder):
     return out
 
 
+OVER = 3            # render.py plans the window for up to so many pictures more than the clip gets
+
+
+def window_list(file, n=None):
+    """The list of the window that render.py leaves beside a clip of the tall reel -> (the list, ''), or (None, the reason) for one that cannot be trusted: no file, a
+    file that cannot be read, no width or a width that render.py does not draw, or the windows of another clip: fewer than its `n` pictures, or more than OVER too many.
+    A list that keeps one width has its length from the places. It never raises."""
+    import look_place as PL
+    drawn = lambda w: type(w) in (int, float) and PL.OW * PL.H / (PL.OH + 6) <= w <= PL.W          # as check_view of render.py; not true for nan
+    try:
+        with open(file, encoding='utf-8') as f: F = json.load(f)
+    except OSError as e: return None, f'{type(e).__name__}: {e.strerror}'          # without the folders of the computer
+    except (ValueError, RecursionError) as e: return None, f'{type(e).__name__}: {str(e)[:80]}'
+    if not isinstance(F, dict) or not drawn(F.get('view')): return None, 'no width of the window'
+    rows = [F[k] for k in ('views', 'vx') if F.get(k) is not None]
+    if not rows or not all(isinstance(r, list) for r in rows): return None, 'no list of windows'
+    if not all(map(drawn, F.get('views') or [])): return None, 'a width of the window that cannot be drawn'
+    if not all(type(x) in (int, float) and abs(x) < 1e6 for x in F.get('vx') or []): return None, 'a place of the window that is no number'          # nan: not true
+    if len(rows[0]) != len(rows[-1]) or n is not None and not n <= len(rows[0]) <= n + OVER: return None, f"{' and '.join(str(len(r)) for r in rows)} windows" + (f' for {n} pictures' if n is not None else '')
+    return F, ''
+
+
+def film_rows(follow, n):
+    """Where the picture of the film is on the screen of the tall reel, for n pictures of a clip: [(top, bottom)] as shares of the height, and the film has the whole
+    width. Above and below it are bands: a dark, soft copy of the picture that hardly moves, with the title and the clock on it. follow: the list of the window that
+    render.py leaves; after its end the last window stays, as there. Pure."""
+    import look_place as PL
+    views = follow.get('views') or [follow['view']]; box = (0, 0, PL.W, PL.H)
+    return [tuple(y / PL.OH for y in PL.window(views[min(k, len(views) - 1)])(box)[1::2]) for k in range(n)]
+
+
 def measure(reel, work, mixf, matchf=None):
     """Every number that judge() needs. The film itself first: only what is wrong with the file is "broken". Then each group of numbers alone: an error in one, a report
     that is missing or cannot be read, leaves the others."""
     import fight_open, look_mix, share
-    m = Measured(); v, a = facts(reel); m.update(video=v, audio=a); means = diffs = np.zeros(0); t = np.zeros(0)
+    m = Measured(); v, a = facts(reel); m.update(video=v, audio=a); means = np.zeros(0); moved = np.zeros((0, 1)); t = np.zeros(0)
     try:
         if not os.path.exists(reel) or not os.path.getsize(reel): raise RuntimeError('there is no file, or it is empty')
         if not v or not a: raise RuntimeError('no picture or no sound in the file')
-        t, end = RC.frame_times(reel); diffs, means = RC.frame_diffs(reel)
+        t, end = RC.frame_times(reel); moved, means = RC.row_changes(reel)
         if not len(means) or not end > 0: raise RuntimeError('no picture can be read')
         m['broken'] = ''
     except (RuntimeError, OSError, subprocess.SubprocessError) as e: m['broken'] = f'{type(e).__name__}: {e}'[:300]; return m
@@ -277,10 +308,19 @@ def measure(reel, work, mixf, matchf=None):
         return {'planned': int(G['at'][-1]), 'wrong_parts': [[r['name'], int(g), r['to'] - r['from']] for r, g in zip(G['L']['parts'], got) if r.get('to') is not None and r['to'] - r['from'] != g]}
 
     def still(kind, name):
-        best = (0, 0)
-        for row, n0, n1 in zip(G['L']['parts'], G['at'], G['at'][1:]):
-            if row['kind'] == kind: s, n = RC.longest_still(diffs, int(n0) + 1, min(len(diffs), int(n1))); best = max(best, (n, s))
-        return {f'{name}_s': round((best[0] + 1) / LP.FPS, 2) if best[0] else 0.0, f'{name}_at': round(best[1] / LP.FPS, 2)}
+        """The longest time without movement in the parts of a kind. In a clip of the tall reel only the picture of the film counts, not the bands: still bands made
+        a film that moves look still, and a clock on them would make a film that stands look alive. Without a list of the window that can be trusted: the whole screen
+        for that clip, and the log says so. The film between two bands has its own, lower limit (`STILL_FILM`): its title is on a band. What is measured on the whole screen keeps `STILL_CARD`:
+        there a title that slides over a film that stands is more than the low limit. The time is counted with the picture rate of this file."""
+        best = (0, 0); tall = int(v.get('height') or 0) > int(v.get('width') or 0)
+        rate = (len(t) - 1) / float(t[-1] - t[0])
+        for i, (row, n0, n1) in enumerate(zip(G['L']['parts'], G['at'], G['at'][1:])):
+            if row['kind'] != kind: continue
+            F, why = window_list(f"{work}/follow/{i:02d}-{row['name']}.follow.json", int(n1 - n0)) if tall and kind == 'clip' else (None, ''); n0, n1 = int(n0), min(len(moved), int(n1))
+            if why: print(f"look_checks: {row['name']}: the check for a still picture measures the whole screen, not the film alone: {why}", flush=True)
+            spans = film_rows(F, n1 - n0) if F else [(0.0, 1.0)] * (n1 - n0); limit = RC.STILL_FILM if all(b - a < 1.0 for a, b in spans) else RC.STILL_CARD
+            s, n = RC.longest_still(RC.part_diffs(moved[n0:n1], spans), 1, n1 - n0, limit); best = max(best, (n, n0 + s))
+        return {f'{name}_s': round((best[0] + 1) / rate, 2) if best[0] else 0.0, f'{name}_at': round(best[1] / rate, 2)}
 
     def lengths():
         """The reel, and each opening in its own file: the mix fills a sound that is too short with silence, so the reel alone does not show it."""

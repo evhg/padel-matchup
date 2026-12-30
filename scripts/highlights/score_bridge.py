@@ -20,13 +20,16 @@ Pure Python, standard library only.
 """
 import argparse
 import collections
+import importlib.util
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import honest
+import script_fonts
 import stamp
 
 POINT_WORDS = ('0', '15', '30', '40')
@@ -1533,32 +1536,220 @@ def _is_of(point, number):
     return isinstance(point, dict) and bool(point.get('match_sure', True)) and honest.match_no(point) == number
 
 
-def count_of_film(match_dir, req, pts):
-    """(the count of the games from the film alone, the rallies of the reel that it gives a box), or (None, 0). Only a request with
+def _all(rows, *kinds):
+    """Is it a list with things of these kinds only? Pure."""
+    return isinstance(rows, list) and all(isinstance(x, kinds) for x in rows)
+
+
+def _is_who(who):
+    """Has who.json the shape that who.py gives it, in what the names of the box need: the tracks and the near pair of each clip? Pure."""
+    if not isinstance(who, dict) or not _all(who.get('tracks', []), dict) or not _all(who.get('near_pairs', []), list):
+        return False
+    return _all([t.get('track') for t in who.get('tracks', [])], int, str, type(None)) and all(_all(pair, int, str) for pair in who.get('near_pairs', []))
+
+
+def _file_of(match_dir, name, none):
+    """A file of the identity step for `teams_of_rows`: `none` when it is not there, '' (never its shape) when it cannot be read."""
+    try:
+        return _read_json(os.path.join(match_dir, name), none)
+    except (OSError, ValueError, RecursionError):
+        return ''
+
+
+def team_name(match, t, players):
+    """The name of team `t` (0 or 1) of a match of the request on the score box and the cards: its title, or else (no title, or one with no letter and no digit) the first names of its players, or ''. Pure."""
+    said = lambda words: [w for w in words if honest.name_words(w)]      # an emoji alone is no name
+    two = [said(str(p.get('name') or '').split())[:1] for p in players]
+    return ' '.join(said([str(match.get(('title_a', 'title_b')[t]) or '').strip()])) or (' & '.join(w[0] for w in two) if all(two) else '')
+
+
+def two_sides(players):
+    """The words for the two teams in the request, the first one has title_a and the first number (as teams_from_zero of modal/fastreel.py), or None: a player has no team, or
+    there are not two. `no_team`: the players did not say it. Pure."""
+    side = lambda p: str(p.get('team')).lower(); sides = sorted({side(p) for p in players})
+    return None if len(sides) != 2 or any(p.get('no_team') or p.get('team') is None or not side(p).strip() for p in players) else sides
+
+
+NO_SIDES = 'the request does not say who plays with whom'
+
+
+def teams_of_rows(rows, req, who, clips):
+    """The names of the two teams in the order of the rows of a count: -> ([name, name], None), or (None, why there is no box, in plain words).
+
+    A count knows the end of the court where each pair stands (`honest.near_row`), and no player. The identity step knows the near pair of each
+    clip (who.json "near_pairs"). `rows`: {number of a clip of the reel: its row of the count}. A clip says which team a row is when both near players
+    are sure and are partners. All these clips must say the same. A clip with more people on the court than the play has ("crowd" in clips.json)
+    proves nothing, because one of the two can be the extra person; but when it says something else, there is no box. A team has its title from the
+    request, or else (no title, or one with no letter and no digit) the first names of its two players. No who.json is None; a file of another shape gives no box. Pure."""
+    match = ((req or {}).get('matches') or [{}])[0]
+    players = match.get('players') or []
+    side = lambda p: str(p.get('team')).lower()
+    sides = two_sides(players)
+    if not sides:
+        return None, NO_SIDES
+    player = lambda v: '' if v is None else str(v).strip()
+    keys = [player(p.get('id') or p.get('name')) for p in players]      # as who.py calls them
+    if '' in keys or len(set(keys)) < len(keys):
+        return None, 'the request does not tell its players apart: two have the same name, or one has none'
+    team_of = {k: sides.index(side(p)) for k, p in zip(keys, players)}
+    who = {} if who is None else who
+    if not _is_who(who):
+        return None, 'who.json cannot be read, so nobody knows which team a row of the count is'
+    if not _all(clips, dict):
+        return None, 'clips.json cannot be read, so nobody knows which team a row of the count is'
+    tracks = {t.get('track'): t for t in who.get('tracks', [])}
+    all_sure = who.get('state') == 'sure'
+    pairs = who.get('near_pairs', [])
+    first, proof = {}, set()      # {clip: the team of the first row}; the clips that prove it
+    for n, row in sorted(rows.items()):
+        near = [tracks.get(k) or {} for k in pairs[n]] if n < len(pairs) else []
+        ids = {player(t.get('player')) for t in near if all_sure or t.get('sure') is True}
+        teams = {team_of.get(i) for i in ids}
+        at = honest.near_row(row['before'])
+        if len(near) != 2 or len(ids) != 2 or len(teams) != 1 or None in teams or at is None:
+            continue
+        first[n] = teams.pop() ^ at
+        if not (n < len(clips) and clips[n].get('crowd')):
+            proof.add(n)
+
+    names = [team_name(match, t, [p for p in players if sides.index(side(p)) == t]) for t in (0, 1)]
+    if not honest.names_teams(names):
+        return None, 'the request does not give two different names for the two teams'
+    if len(set(first.values())) > 1:
+        said = [f"by {', '.join(f'c{n}' for n in sorted(first) if first[n] == t)} it is {names[t]}" for t in (0, 1)]
+        return None, f"the clips do not agree which team the first row of the count is: {' and '.join(said)}"
+    if not proof:
+        return None, 'no clip says which team a row of the count is: in none is it sure which two partners stand at the near end'
+    t = first[min(proof)]
+    return [names[t], names[1 - t]], None
+
+
+def with_names(doc, names):
+    """A count with the names of the teams on its rows in the place of the words for the ends of the court, for the drawer. The team of a row is the
+    same in all the match, so the states keep no words of their own. The file that was read does not change. Pure."""
+    bare = lambda st: {k: v for k, v in st.items() if k != 'names'} if isinstance(st, dict) else st
+    return dict(doc, pairs=list(names), points=[{k: bare(v) for k, v in r.items()} for r in doc['points']])
+
+
+def no_font(names, fonts=None):
+    """Why the names of the box of a count cannot be drawn, or None (`script_fonts.no_font_for`, `gfx.same_rows`). `fonts`: the folder "fonts" with the house font, or
+    that of HL_HOME."""
+    fonts = fonts or os.path.join(os.environ.get('HL_HOME') or '.', 'fonts'); house = os.path.join(fonts, 'BarlowCondensed-ExtraBold.ttf')
+    why = script_fonts.no_font_for(names, house)
+    if why or not os.path.isfile(house):
+        return why
+    # a copy of gfx.py for this question alone: the job can have the module open with another folder and another size
+    spec = importlib.util.spec_from_file_location('gfx_of_the_count', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gfx.py'))
+    gfx = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(gfx)
+    except ImportError:      # a Python with no Pillow: the drawer has the same rule
+        return None
+    gfx.S = os.path.dirname(os.path.abspath(fonts))
+    return gfx.same_rows(names)
+
+
+def count_of_film(match_dir, req, pts, fonts=None):
+    """(the count of the games from the film alone, with the names of the teams; the rallies of the reel that it gives a box; None), or
+    (None, 0, why there is no box, in plain words, when the count is good but its rows have no names). Only a request with
     "score_count": true asks for it. It is match/score-count.json, in film seconds and with its own proof (`honest.counted`). It is of one
     match, so an upload with more than one has none. The older engine wins, also when a fast reel has put its files aside. The rallies with no
-    box are printed."""
+    box are printed. Which team a row is, comes from the identity step (`teams_of_rows`). `fonts`: the folder of the house font (`no_font`)."""
     if (req or {}).get('score_count') is not True or len(req.get('matches') or []) > 1:
-        return None, 0
+        return None, 0, None
     if any(os.path.exists(os.path.join(match_dir, *d, 'score-engine.json')) for d in ((), ('score-aside',))):
-        return None, 0
+        return None, 0, None
     try:
         doc = _read_json(os.path.join(match_dir, 'score-count.json'))
     except (OSError, ValueError, RecursionError):
         doc = None
     if not honest.counted(doc):
         print('no score box: there is no good match/score-count.json', flush=True)
-        return None, 0
+        return None, 0, None
     stretches = (_read_json(os.path.join(match_dir, 'stretches.json')) or {}).get('stretches') or []
     film = (_read_json(os.path.join(os.path.dirname(match_dir), 'film.json')) or {}).get('clips') or []
-    boxes = 0
+    boxes, rows, found = 0, {}, honest.first_found(match_dir)
     for p in pts.get('points') or []:
-        row, at = honest.count_row(p, doc, pts['points'], stretches, film) if isinstance(p, dict) else (None, None)
+        row, at = honest.count_row(p, doc, pts['points'], stretches, film, found) if isinstance(p, dict) else (None, None)
         if row:
             boxes += 1
+            rows[int(p['id'][1:])] = row
         elif at is not None:
             print(f"no box on the rally {p.get('id')}, served at {at:.1f} s: the count has no sure score for it", flush=True)
-    return doc, boxes
+    if not boxes:
+        return None, 0, None
+    clips = _file_of(match_dir, 'clips.json', {'clips': []})
+    names, why = teams_of_rows(rows, req, _file_of(match_dir, 'who.json', None), clips.get('clips') if isinstance(clips, dict) else None)
+    why = why or no_font(names, fonts)
+    if why:
+        print(f'no score box: {why}', flush=True)
+        return None, 0, why
+    return with_names(doc, names), boxes, None
+
+
+NO_COUNT = 'there is no count of the games that the job can use'      # not asked for, not there, or refused: the same for the reel. The log says which
+
+NO_SET = 'the count has a set with games that no set can have'
+
+
+def typed_result(req):
+    """The sets of the typed result (`honest.typed_sets`) when the upload has one match, or None. Pure."""
+    matches = (req or {}).get('matches') or []
+    return honest.typed_sets(matches[0].get('score')) if len(matches) == 1 else None
+
+
+def final_score_card(req, fonts=None):
+    """The card "final score" (score_card.final): -> (what it shows, for points.json, or None; what reel.json says about it). It is for a match with a typed result, and
+    shows it as it was typed: the first number is of the first team. The names are those of the box of a count, and so are the rules for them: each player has a team. A word in the
+    place of a name ("Team A") is no name (PLACEHOLDER_LABELS, and the two more of reel_qa.py). It needs no film, no count and no identity: the request says who the teams are."""
+    matches = (req or {}).get('matches') or []; no = lambda why: (None, {'shown': False, 'why': why})
+    if len(matches) > 1: return no('the upload has more than one match')
+    match = matches[0] if matches else {}; typed = ' '.join(str(match.get('score') or '').split())
+    if not typed: return no('the match has no typed result')
+    got = honest.typed_score(typed); players = match.get('players') or []; sides = two_sides(players)
+    if isinstance(got, str): return no(got)
+    if not sides: return no(NO_SIDES)
+    names = [team_name(match, t, [p for p in players if str(p.get('team')).lower() == sides[t]]) for t in (0, 1)]
+    why = 'the request does not give two different names for the two teams' if not honest.names_teams(names) else 'the request has a word in the place of a name' if any(
+        w.lower() in {*PLACEHOLDER_LABELS, 'unknown', 'tbd'} for n in names for w in [n, *re.split(r'\s*[&+,]\s*|\s+and\s+', n, flags=re.I)]) else no_font(names, fonts)
+    return no(why) if why else ({'names': names, **got}, {'shown': True, 'why': None, 'names': names, **got})
+
+
+def put_final_score(pts, req, fonts=None):
+    """Give points.json (in place) the card with the typed result, or take away that of an earlier run. -> what reel.json says about it ("final_score")"""
+    pts.pop('final_score', None); card, said = final_score_card(req, fonts)
+    if card: pts['final_score'] = card
+    return said
+
+
+def last_score_card(match_dir, req, count, no_box, start=None):
+    """The card "the last sure score on film" (score_card.last): -> (what it shows, for points.json, or None; what reel.json says about it). It is for a match with no typed
+    result (`typed_result`: one that is no result of a padel match counts as none), of which the film knows a part. `count`, `no_box`: the first and the last answer of
+    `count_of_film`, so the card has a score and names only when the box has them. `start`: () -> when the film began (ISO), for the time of day of that point; no time, no words about it."""
+    if typed_result(req):
+        return None, {'shown': False, 'from': 'typed result', 'why': 'the match has a typed result'}
+    if count is None:
+        asked, file = (req or {}).get('score_count') is True, lambda: _file_of(match_dir, 'score-count.json', None)
+        why = no_box or next(w for w, so in (
+            ('the upload has more than one match', lambda: len((req or {}).get('matches') or []) > 1),
+            (NO_COUNT, lambda: not asked),
+            ('the older engine has its own score of this match', lambda: any(os.path.exists(os.path.join(match_dir, *d, 'score-engine.json')) for d in ((), ('score-aside',)))),
+            (NO_COUNT, lambda: not honest.counted(file())),
+            ('the count has no sure point', lambda: not any(r['sure'] is True for r in file()['points'])),
+            (NO_SET, lambda: honest.last_score(file()) is None),
+            ('no rally of the reel has a sure score, so nobody can say which team a row of the count is', lambda: True)) if so())
+        return None, {'shown': False, 'from': None, 'why': why}
+    last = honest.last_score(count)
+    if last is None:
+        return None, {'shown': False, 'from': None, 'why': NO_SET}
+    began = stamp.film_start(start()) if start else None
+    card = {'names': list(count['pairs']), 'sets': last['sets'], 'running': last['running'], 'clock': None if began is None else stamp.hms(began + last['serve_t'])[:5]}
+    return card, {'shown': True, 'from': 'count', 'why': None, 'film_s': last['serve_t'], **card}
+
+
+def said_last_score(match_dir, req, score):
+    """What reel.json says about the card "the last sure score on film", in each reel: what it shows and from what, or why it is not there."""
+    return (score or {}).get('last_score') or last_score_card(match_dir, req, None, (score or {}).get('no_box'))[1]
 
 
 def is_count_file(path):
@@ -1586,6 +1777,8 @@ def prepare_fastreel_score(
     include_numbers=True,
     card_title='Player stats',
     fixed_min_conf=1.0,
+    start=None,
+    fonts=None,
 ):
     """Evaluate honest score state for a whole-film `fastreel.py` run and update `pts` in place.
 
@@ -1601,26 +1794,34 @@ def prepare_fastreel_score(
     which match the score is of, there is no score.
     When `score-engine.json` is absent, falls back to `honest.verdict(..., found)` + `honest.strip(pts)` identically
     to the legacy whole-film path.
+    When the match has no typed result and the count gives the box, `pts['last_score']` is the card "the last sure score on film" (`last_score_card`; `start`: () -> when
+    the film began); `score['last_score']` says then what it shows and from what (`said_last_score`: and else why there is none).
+    `fonts`: the folder with the house font. A name of a count with a letter that no font can draw: no box, and `score['no_box']` says why. A typed score has its box always.
     """
     scores = [m.get('score') for m in (req or {}).get('matches') or []]
-    film_plan = _read_json(os.path.join(match_dir, 'film-plan.json'), {})
+    film_plan = _file_of(match_dir, 'film-plan.json', {})      # one that cannot be read says nothing, and stops no job
     found = film_plan.get('rallies') if isinstance(film_plan, dict) else None
     engine = _read_json(os.path.join(match_dir, 'score-engine.json'))
     no_card = {k: 'no card: the score of the match is not proven' for k in (HIT, DISTANCE, SPRINT, NET, BACK)}
+    pts.pop('last_score', None)      # of an earlier run
 
     if not engine:
         shown, why, need = honest.verdict(scores, found)
         stripped = honest.strip(pts) if not shown else []
-        count, boxes = count_of_film(match_dir, req, pts)
-        if boxes:      # the box alone: no winner, no card and no names come from the count
+        count, boxes, no_box = count_of_film(match_dir, req, pts, fonts)
+        last, said = last_score_card(match_dir, req, count, no_box, start)
+        drawn = {'last_score': said} if last else {}
+        if last:
+            pts['last_score'] = last
+        if boxes:      # the box alone, with the names of the teams in the count itself: no winner and no card come from a count
             pts['score_box'] = True
             pts.pop('score_names', None)
             return {
-                'score': {'shown': True, 'why': None, 'found': found, 'need': need, 'tier': 'count', 'points_shown': boxes, 'stripped': stripped, 'tiles_absent': no_card},
+                'score': {'shown': True, 'why': None, 'found': found, 'need': need, 'tier': 'count', 'points_shown': boxes, 'stripped': stripped, 'tiles_absent': no_card, **drawn},
                 'score_doc': count,
             }
         return {
-            'score': {'shown': shown, 'why': why, 'found': found, 'need': need, 'tier': 'none', 'stripped': stripped, 'tiles_absent': no_card},
+            'score': {'shown': shown, 'why': why, 'found': found, 'need': need, 'tier': 'none', 'stripped': stripped, 'tiles_absent': no_card, **drawn, **({'no_box': no_box} if no_box else {})},
             'score_doc': None,
         }
 
@@ -1860,6 +2061,7 @@ def refine_fastreel_points(
     max_seconds=200.0,
     score_doc=None,
     req=None,
+    ball=None,
 ):
     """Apply v8 rally_rank + slowmo guards onto `pts['points']` in place (zero API spend, pure stdlib).
 
@@ -1874,6 +2076,8 @@ def refine_fastreel_points(
     4. Clamps every `replay` window inside its trimmed one-point clip via `slowmo.plan_slowmo_window` and
        attaches matching unshrunk 4K `camera_call` crops from `option2c-final.json` when present.
     `req`: with more than one match in it, a winner and a set point are only for the points of the match that the score is of.
+    `ball(p)` -> (replay, why): the ball replay of the point p in the times that its clip has now (fast_points.ball_replay_after). A ball replay whose clip changed is measured again by
+    it: the lead before the shot, the share in which the ball is seen, the end at the dead ball. Without them, or without `ball`, it goes, and `no_replay` says why.
     """
     import rally_rank as rr
     import slowmo
@@ -2081,9 +2285,19 @@ def refine_fastreel_points(
         working = kept
 
     # Clamp every replay window safely inside its trimmed one-point clip via slowmo.plan_slowmo_window.
-    for _, p, _ in working:
+    for pos, p, _ in working:
         rep = p.get('replay')
-        if isinstance(rep, dict) and rep.get('t') is not None and p.get('start_t') is not None and p.get('end') is not None and float(p['end']) > float(p['start_t']):
+        if not (isinstance(rep, dict) and p.get('start_t') is not None and p.get('end') is not None and float(p['end']) > float(p['start_t'])):
+            continue
+        if rep.get('on') == 'ball':
+            old = items[pos]; moved = any(p.get(k) != old.get(k) for k in ('start_t', 'serve_t', 'dead_t', 'end'))
+            if moved or float(rep['t0']) < float(p['start_t']) - 0.005 or float(rep['t1']) > float(p['end']) + 0.005:
+                new, why_r = ball(p) if ball else (None, 'nothing measured the ball replay again')
+                clamped_replays += new != rep
+                if new: p['replay'] = new
+                else: p.pop('replay'); pts['no_replay'] = {**(pts.get('no_replay') or {}), p['id']: f'after the trim of the clip: {why_r}'}
+            continue
+        if rep.get('t') is not None:
             win = slowmo.plan_slowmo_window(
                 center_t=float(rep['t']),
                 clip_start_t=float(p['start_t']),

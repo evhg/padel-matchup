@@ -17,14 +17,22 @@ import math
 import statistics
 
 SAME_FACE = 0.363            # SFace calls two faces one person from this cosine (gallery.SAME)
+NEAR = 0.52                  # a face of the film must be this near to the proven faces of a player, and the learned faces to those of the clips: two different people come to 0.495
 OWN_LEAD = 0.10              # a face is nearer to its own player than to each other one by more than this (41 real faces: 0.146 or more)
-ONE_PERSON = 0.45            # two players whose mean faces are this near are one person. Means are steadier than one face: on two real films
-                             # two different players come to 0.384 at most, and the two halves of one player's faces to 0.508 at least
+ONE_PERSON = 0.45            # two players whose mean faces are this near are one person, when not both names are sure. Means are steadier than one face: on two real films two different players
+                             # came to 0.384 at most, and the two halves of one player's faces to 0.508 at least. On a third film two different players come to 0.477 in the few faces of the clips, so for two sure names the limit is the next one
 ONE_PERSON_SURE = 0.60       # the same for two players whose names are both sure: something else has told them apart. On a third film two different players come to
                              # 0.460 (0.495 on small faces), and the two halves of one player's faces to 0.71 at least
+LEARNED_OTHER = 0.375        # learned faces this near to another player of the match are not used, when nothing says how near is near (`with_learned`). A strict number: on one real film the entry of that other player came to 0.347 or more against two faces of that player, but also the right entry of a player to 0.424 against all clip faces of another one
+LEARNED_MARGIN = 0.10        # when something says it: learned faces must be this much further from the other player than they are from the player's own clip faces, or than that other player's own entry is. On that film right entries were 0.124 further or more, against all clip faces; the entry of the other player itself is 0 further
+LONE_LEAD = 0.03             # ONE clip face that is not like the entry of its player is still a face of that player when it is this much nearer to the entry than to the clip faces AND to the entry of every other player: 0.127 on a real run. With 0.05 more right faces are lost (165 of 240 drawn cases find the player, with 0.03 it is 194), and none of the two lets an entry of another player in
+LONE_LIKE = 0.20             # and when it is a little like the entry at all: right faces came to 0.205 or more. Under it the entry is a stranger's who is only less unlike than the other players are
+ONE_ENTRY = 0.60             # two entries this near are one person: on real entries two different people come to 0.495 at most, and one person with two entries to 0.760
+LEARNED_LEAST = 6            # an entry with fewer learned faces is not used at all: one match writes six. On one real film entries of 2 to 4 faces of another player of the match were taken for the player, and right ones of 1 or 2 faces looked like another person
 FILM_MOMENTS, FILM_STRETCHES = 8, 3    # a player with proven moments in just one clip needs so many moments of the whole film for an opening without names, in so many separate stretches
 STRETCH = 60.0               # a moment so many seconds or more after the one before it begins a new stretch of the film
 SURE_CONF, SURE_MARGIN = 0.9, 2.3      # a sighting is surely the player's from here (faces.py has the same limits)
+REAL_FACE = 0.85             # YuNet's score from which its box is a face that can say who somebody is (faces.py has the same limit). Under it the box can be the back of a head, or an arm
 MIN_CLEAN_SCORE = 0.22
 MIN_OCCLUSION_FACTOR = 0.45
 
@@ -32,6 +40,147 @@ MIN_OCCLUSION_FACTOR = 0.45
 def sure_sighting(s):
     """A sighting of an ident file that is surely the player it is listed under. One that does not say how sure it is, is not sure. Pure."""
     return (s.get('conf') or 0) >= SURE_CONF and (s.get('margin') or 0) >= SURE_MARGIN
+
+
+def real_face(score):
+    """Is a box of YuNet with this score a face, and not the back of a head? The numbers of a back of a head look like those of every other back of a head: as a proven face it finds the wrong people, and never the player's own face. Pure."""
+    return float(score) >= REAL_FACE
+
+
+def edits(a, b):
+    """The number of letters to add, remove or change to make a into b (Levenshtein). Pure."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def gallery_key(known, p, near=True):
+    """The entry of player p ({"id", "name"}) in the learned faces ("players" of the gallery), or None: by the id as text (0 is an id too), then by the same first name, and only then (near) by a name with one other letter ("Jon", "John"). Capitals and the spaces around a name do not matter. Pure."""
+    word = lambda n: (n or '').strip().lower(); i, name = '' if p.get('id') is None else str(p['id']), word(p.get('name'))
+    if i and i in known: return i
+    one = next((n for n in known if name and word(n) == name), None)
+    return one if one is not None or not near or len(name) < 4 else next((n for n in known if edits(word(n), name) <= 1), None)
+
+
+def with_learned(refs, known, players, named, numbers=None):
+    """The proven faces of the clips and the learned faces of the same players (the gallery): a player who stands with the back to the camera in the clips has no face there, or one poor one. -> (the faces, {player: the learned faces that are in them}, {player: why the learned ones are not used},
+    {player: why there is no portrait}). refs: {player: proven faces of the clips}; known: "players" of the gallery; players: those of the request, in its order: the number of a player is the place in it (who.py); named: the players whose name is sure: the learned faces belong to a name, so no other player gets them.
+    An entry can hold the faces of somebody else, so it never stands above the film:
+    - An entry of fewer than LEARNED_LEAST faces is not used at all: not to find a face, and not to take one away.
+    - With clip faces the learned ones add one face, their mean, and only when it is NEAR the clip faces. When the entry of the same id is another person than the clip faces (under SAME_FACE), one of the two is wrong and nobody knows which: no portrait. But ONE clip face can be a poor picture of the right player, and it is when it is a little like the entry (LONE_LIKE) and still nearer to it than to the clip faces and to the entry of every other player (by LONE_LEAD): the entries of two players can be exchanged, and then the face is like the entry that the other one has. Then it is left out, and the entry stands alone as for a player without clip faces. When the entry falls there, nobody knows again: no portrait. An entry that was found by the name can be of somebody else with that name: it is not used, and the clip faces stay.
+    - No entry may look like another player of the match. How near two different people come is not the same on each film, so it is measured on this one: the entry must be further from the other player than it is from the player's own clip faces, and without those, than that other player's own entry is from that player's clip faces (by LEARNED_MARGIN, and never as near as ONE_PERSON). An entry of two players measures nothing, and also not one that itself looks like the clip faces of a third player. With nothing to measure on, LEARNED_OTHER counts.
+    - No entry may be the same person as the entry of another player (ONE_ENTRY): somebody can stand in the gallery twice, or in the entry of somebody else, and the clip faces of the other player can be too poor to show it.
+    - Without clip faces nothing else checks the entry, so it must be of the same id or name, and each other player must have two faces to compare with: with fewer, nobody sees that the entry holds that player.
+    - Two players who come to one entry: it is of one of them at most, so neither gets it.
+    numbers: a dict that gets the likenesses which decide, for `numbers_line`. Pure but for that."""
+    like = lambda a, b: sum(x * y for x, y in zip(mean_face(a), mean_face(b))); refs = {k: list(v) for k, v in refs.items() if v}; clips = dict(refs); add, no, odd, lone = {}, {}, {}, {}
+    key = {str(i): gallery_key(known, p) for i, p in enumerate(players)}; same = {str(i): gallery_key(known, p, near=False) for i, p in enumerate(players)}
+    entry = {k: [mean_face([t]) for t in (known.get(q) or {}).get('templates') or [] if t] if q is not None else [] for k, q in key.items()}; shared = lambda k: list(key.values()).count(key[k]) > 1
+    good = {k: T for k, T in entry.items() if k in named and len(T) >= LEARNED_LEAST and not shared(k)}          # the entries that say who somebody is
+    near = {k: d for k, T in good.items() if k in refs and (d := like(refs[k], T)) >= SAME_FACE and all(j == k or like(T, v) < min(ONE_PERSON, d - LEARNED_MARGIN) for j, v in clips.items())}          # how near an entry comes to the clip faces of its own player, on this film
+    for k in key:
+        T = entry[k] if k in named else []
+        if not T: continue
+        d = like(refs[k], T) if k in refs else None; own = gallery_key(known, {'id': players[int(k)].get('id')}) is not None and list(same.values()).count(same[k]) == 1
+        others = [v for j in key if j != k for v in (clips.get(j), entry[j] if key[j] != key[k] else None) if v]          # everything that shows another player
+        if d is not None and LONE_LIKE <= d < SAME_FACE and own and len(refs[k]) == 1 and len(clips) > 1 and d - max(like(refs[k], v) for v in others) >= LONE_LEAD and len(T) >= LEARNED_LEAST: lone[k] = refs.pop(k); d = None
+        if len(T) < LEARNED_LEAST: no[k] = f'fewer than {LEARNED_LEAST} learned faces'
+        elif d is not None and d < SAME_FACE and own: odd[k] = 'the faces of the clips and the learned faces are not of one person'
+        elif shared(k): no[k] = 'another player of the match has the same entry'
+        elif d is not None and d < NEAR: no[k] = 'they are not near enough to the faces of the clips'
+        elif d is None and same[k] is None: no[k] = 'no face in the clips, and the name in the learned faces is another one'
+        else: add[k] = T if d is None else [mean_face(T)]
+    whole = lambda k: [*refs.get(k, []), *add.get(k, [])]; proof = lambda k: refs[k] if len(refs.get(k, [])) > 1 else whole(k)
+    limit = lambda k, j: LEARNED_OTHER if (d := near.get(k if k in refs else j)) is None else min(ONE_PERSON, d - LEARNED_MARGIN); other = lambda k: any(j != k and like(add[k], proof(j)) >= limit(k, j) for j in {*refs, *add}) or any(j != k and like(add[k], T) >= ONE_ENTRY for j, T in good.items())
+    if numbers is not None:
+        top = lambda k, sets: max((like(entry[k], v) for j, v in sets.items() if j != k), default=None)
+        for k in sorted(k for k in named if entry.get(k)):
+            room, most = min(((limit(k, j) - like(add[k], proof(j)), limit(k, j)) for j in {*refs, *add} if j != k), default=(None, None)) if k in add else (None, None)
+            numbers[k] = {'own': like(clips[k], entry[k]) if k in clips else None, 'other clips': top(k, clips), 'other entry': top(k, good), 'limit': most, 'room': room}
+    while (gone := {k: 'they look like another player of the match' if other(k) else 'another player has fewer than two faces to compare them with' for k in add if k not in refs and (other(k) or any(len(proof(j)) < 2 for j in key))}          # who stands on the learned faces alone goes first: a wrong entry must not take anything from the others
+                   or {k: 'they look like another player of the match' for k in add if other(k)}):          # then those with clip faces; and all are asked again, because each learned face that goes can be one that another player was compared with
+        no.update(gone); add = {k: v for k, v in add.items() if k not in gone}; good = {k: v for k, v in good.items() if k not in gone}          # an entry that is out says nothing of the others
+    for k in lone.keys() - add.keys(): refs[k] = lone[k]; odd[k] = f'the one face of the clips is not like the learned faces, and {no.pop(k)}'          # the face stays in the refs: it says who the others are not
+    return {k: whole(k) for k in {**refs, **add}}, add, no, odd
+
+
+LIMBS = ((0, 5), (0, 6), (5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12), (11, 13), (13, 15), (12, 14), (14, 16))       # the lines of a body between the 17 points of the pose
+POINT = 0.5                  # a point of the pose is seen from this score
+AWAY = 0.6                   # a point further from every line of the player's own body than so many faces is not of that body
+ON_BODY = 0.25               # a head behind the player's own trunk, arm or leg: its points lie in the trunk or nearer than so many faces to one of these lines, about half the width of an arm. With 0.30 a head that looks over the shoulder begins to count as hidden
+
+
+def numbers_line(numbers):
+    """The numbers of `with_learned` as one line for the log, likenesses only: for each player how near the entry is to the own clip faces, to those of the nearest other player and to the nearest other entry, and the limit for another player that leaves the least room (room under 0: the entry is not used). A film on which the room gets small for right entries needs another look at the limits. Pure."""
+    return ' | '.join(f'player {k}: ' + ', '.join(f"{n} {'-' if v is None else format(v, '.3f')}" for n, v in q.items()) for k, q in sorted(numbers.items()))
+
+
+def left_out(refs, new, add):
+    """The players whose one face of the clips does not count, because it is not like the learned faces (`with_learned`). refs, new: the faces before and after. Pure."""
+    return sorted(k for k in add if k in refs and not any(f in new[k] for f in refs[k]))
+
+
+def no_clip_picture(refs, new, add, odd):
+    """{player: why the picture of the clips is no portrait}: of a face that is left out, and of the players who get no portrait at all (odd). A player whose face is left out is still looked for in the film (`looked_for`). Pure."""
+    return {**{k: 'the one face of the clips is not like the learned faces' for k in left_out(refs, new, add)}, **odd}
+
+
+def looked_for(refs, odd):
+    """The players who are looked for in the film: who has faces, but for those who get no portrait (odd of `with_learned`). Pure."""
+    return [k for k in refs if k not in odd]
+
+
+def learned_alone(new, add):
+    """The players who stand on learned faces alone. When they are two or more, their entries can be exchanged, and no face of the film speaks against it: the job must say it. Pure."""
+    return sorted(k for k in add if len(new[k]) == len(add[k]))
+
+
+def not_own(chosen, clips, learned):
+    """The last check, which does not ask how a face was chosen: is each portrait nearer to its own player than to any other one, by OWN_LEAD? chosen: {player: the numbers of the face on the portrait, or None}; clips: {player: all proven faces of the clips, also one that was left out}; learned: {player: the learned faces in use}.
+    The own player is the mean of both sets. Another player is each set alone, and the portrait of that player: a face on two portraits is the wrong one on one of them, so neither stays. A learned face that is not in use says nothing here: it can be of the very player whom it would speak against. Who has no face to compare with is not judged. -> {player: why the portrait goes}. Pure."""
+    out = {}
+    for k, e in chosen.items():
+        own = [*clips.get(k, []), *learned.get(k, [])]; like = lambda faces: sum(float(a) * b for a, b in zip(e, mean_face(faces)))
+        if e is None or not own: continue
+        rest = [(like(v), j) for j in sorted({*clips, *learned, *chosen} - {k}) for v in (clips.get(j), learned.get(j), [chosen[j]] if chosen.get(j) is not None else None) if v]; near, j = max(rest, default=(-1.0, '')); mine = like(own)
+        if mine - near < OWN_LEAD: out[k] = f'the face on the portrait is not surely of this player: {mine:.2f} like the own faces, {near:.2f} like player {j}'
+    return out
+
+
+def off_body(q, own, face, lines=LIMBS):
+    """How far the point q lies from the player's own body, in sizes of the face: 0 between the shoulders and the hips. own: the 17 points (x, y, score) of the player; lines: the lines of the body that count. Pure."""
+    x, y = q[:2]; best = 1e9; P = [own[i] for i in (5, 6, 12, 11)]
+    if min(p[2] for p in P) >= 0.3:          # inside the four corners of the trunk?
+        side = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in zip(P, P[1:] + P[:1])]
+        if all(s >= 0 for s in side) or all(s <= 0 for s in side): return 0.0
+    for i, j in lines:
+        a, b = own[i], own[j]
+        if min(a[2], b[2]) < 0.3: continue
+        dx, dy = b[0] - a[0], b[1] - a[1]; t = max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / max(1e-9, dx * dx + dy * dy))); best = min(best, math.hypot(x - a[0] - t * dx, y - a[1] - t * dy))
+    return best / max(face[2], face[3])
+
+
+def whose_body(bodies, face):
+    """Which of the bodies (each 17 points) has this face [x, y, w, h]? The one whose nose, eyes and ears are nearest to its middle, and not further than one face. None: nobody. Pure."""
+    cx, cy = face[0] + face[2] / 2, face[1] + face[3] / 2; r = max(face[2], face[3]); d = []
+    for n, b in enumerate(bodies):
+        P = [p for p in b[:5] if p[2] >= 0.3]
+        if P: d.append((math.hypot(sum(p[0] for p in P) / len(P) - cx, sum(p[1] for p in P) / len(P) - cy) / r, n))
+    return min(d)[1] if d and min(d)[0] <= 1.0 else None
+
+
+def second_person(bodies, face, inside):
+    """How many points of another body stand in the cut-out of a player? None when nobody has the player's face, so nobody can say it. bodies: the poses of all people in the picture; face: the player's; inside(x, y): is this pixel in the cut-out?
+    A person behind the player whom the cut-out touches is one piece with the player, so no count of loose pieces sees them. A point counts when it is seen (POINT), in the cut-out, and AWAY from the player's own body: the pose of somebody who is
+    hidden behind the player puts its points on the player. A head close beside the player's lies near the lines of the player's body, so the points of a head (nose, eyes, ears) also count alone: those that are AWAY from the middle of the player's face
+    and not on the player's trunk, arms or legs (ON_BODY; the lines from the face to the shoulders do not count here): the pose guesses the head of somebody who stands behind the chest or the arm there, and the cut-out shows only the player. The larger count is the answer. Pure."""
+    me = whose_body(bodies, face)
+    if me is None: return None
+    cx, cy, r = face[0] + face[2] / 2, face[1] + face[3] / 2, max(face[2], face[3]); there = lambda b: [p for p in b if p[2] >= POINT and inside(p[0], p[1])]
+    return max([max(sum(off_body(p, bodies[me], face) > AWAY for p in there(b)), sum(math.hypot(p[0] - cx, p[1] - cy) > AWAY * r and off_body(p, bodies[me], face, LIMBS[2:]) > ON_BODY for p in there(b[:5]))) for n, b in enumerate(bodies) if n != me] or [0])
 
 
 def mean_face(faces):

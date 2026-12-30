@@ -63,6 +63,11 @@ class Title(unittest.TestCase):
         lime = lambda im: ((im[:, :, 1] > 200) & (im[:, :, 0] > 150) & (im[:, :, 2] < 120))[:150].sum()
         self.assertGreater(lime(a), 5 * lime(b) + 100)
 
+    def test_a_line_break_is_a_space(self):
+        want = np.array(RT.Title('LONG RALLY', SUB).frame(0.9))
+        for head in ('LONG\nRALLY', 'LONG \r\n RALLY\n', 'LONG\n\nRALLY'): self.assertTrue((np.array(RT.Title(head, SUB).frame(0.9)) == want).all(), head)
+        self.assertTrue((np.array(RT.Title(HEAD, 'A\nB').frame(0.9)) == np.array(RT.Title(HEAD, 'A B').frame(0.9))).all()); self.assertIsNone(RT.Title(HEAD, None).sub)
+
     def test_pngs_once(self):
         with tempfile.TemporaryDirectory() as td:
             n = RT.write_pngs(HEAD, SUB, td); self.assertEqual(n, RT.n_frames())

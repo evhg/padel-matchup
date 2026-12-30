@@ -5,7 +5,7 @@ Only a number that the score engine counted, or that a device measured, belongs 
 screen is a measured number")."""
 import cv2, numpy as np
 from PIL import ImageFont
-import gfx
+import gfx, score_card
 from gfx import W, H, TW, TH, LIME, WHITE, font, tracked, tracked_w
 
 SOFT = (120, 160, 255)     # the second pair on a dark ground (gfx.BLUE is for a filled tag)
@@ -94,6 +94,74 @@ def end_card_result(bg_bgr, result, score, line1, line2, shot_title=None, shot_s
     else:
         for i, t in enumerate(subs): _centred_any(d, 780 + 46 * i, t.upper(), 36, 3, m, (200, 205, 212), 'SemiBold')
     gfx.centred(d, 910, site.upper(), font(44, 'ExtraBold'), LIME, 10)
+    return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+
+
+NAME_LOW = score_card.NAME_LOW
+NAME_PAD = 34, 40         # from the left edge of a name plate to its letters, and from the longest name to the first set
+
+
+def _small(s, size, spacing, maxw, weight='ExtraBold', least=18):
+    while size > least and tracked_w(s, font(size, weight), spacing) > maxw: size -= 2
+    return font(size, weight)
+
+
+def _mid(d, cx, y, s, f, fill, spacing=0): tracked(d, (cx - tracked_w(s, f, spacing) / 2, y), s, f, fill, spacing)
+
+
+def name_lines(lines, size, rh):
+    """Where the lines of a name begin in a plate `rh` high (design pixels from its top), or None: their ink does not fit. The capitals stand in the middle."""
+    cap = font(size).getbbox('H'); pitch = size * 1.02; at = [round((rh / 2 - (cap[1] + cap[3]) / 2 + (i - (len(lines) - 1) / 2) * pitch) * gfx.K) / gfx.K for i in range(len(lines))]
+    ink = [(a + t / gfx.K, a + b / gfx.K) for a, (t, b) in zip(at, (gfx.name_ink(s, size) for s in lines))]
+    return at if ink[0][0] >= 5 and ink[-1][1] <= rh - 5 and all(p[1] < q[0] for p, q in zip(ink, ink[1:])) else None
+
+
+def fit_plates(names, room, rh):
+    """The names of the two plates: -> (the lines of each, the size of the letters) (score_card.fit). The words are those of the score box (gfx.fit_names)."""
+    names = [gfx.SF.box_name(n, gfx.house(), whole=False) for n in names]
+    return score_card.fit([[n] for n in names], [gfx.two_lines(n) for n in names], room, lambda s, size: gfx.name_w(s, size, 2 * (size > NAME_LOW)), lambda lines, size: name_lines(lines, size, rh), gfx.cut_name)
+
+
+def last_score_plan(names, n, tall):
+    """Where the plates of the card stand, for `n` sets (design pixels): the name plates begin at x and are `nw` wide, each set has a cell of `cw`, the two rows of `rh` begin at `y`.
+    "rows", "size": the lines of the names (`fit_plates`). The plates are as wide as the names need, and all of it is inside the safe area."""
+    PW, side, rh, y, most = (TW, 54, 190, 760, 420) if tall else (W, 96, 170, 440, 510)
+    cw = min(most // 3, most // n); nw = min(PW - 2 * side - n * cw, 900); rows, size = fit_plates(names, nw - sum(NAME_PAD), rh)
+    need = max(gfx.name_w(s, size, 2 * (size > NAME_LOW)) for lines in rows for s in lines) + sum(NAME_PAD); nw = min(nw, max(int(need) + 1, 540))
+    return {'x': (PW - nw - n * cw) // 2, 'nw': nw, 'cw': cw, 'rh': rh, 'y': y, 'gap': 8, 'rows': rows, 'size': size}
+
+
+def last_score(bg_bgr, names, sets, running, clock=None, tall=False):
+    """The card with the score at the last sure point of the film (score_card.last). names: the two teams, as in the score box."""
+    return _score_plates(bg_bgr, names, score_card.last(sets, running, clock), tall)
+
+
+def final_score(bg_bgr, names, sets, decided, open_, tall=False):
+    """The card with the typed result of the match (score_card.final), in the look of the other one."""
+    return _score_plates(bg_bgr, names, score_card.final(sets, decided, open_), tall)
+
+
+def _score_plates(bg_bgr, names, say, tall):
+    """A row for each team, a column for each set. say: the words (score_card.py). The bars are grey, as in the box of a count."""
+    im, d = gfx._over(gfx._tall_bg(bg_bgr, 0.28) if tall else gfx.darken(bg_bgr, 22, 0.28)); PW = TW if tall else W; soft = (200, 205, 212); cols = say['cols']
+    q = last_score_plan(names, len(cols), tall); x0, nw, cw, rh, y0, gap, rows, size = (q[k] for k in ('x', 'nw', 'cw', 'rh', 'y', 'gap', 'rows', 'size'))
+    top = 330 if tall else 100
+    _mid(d, PW / 2, top, say['head'], _small(say['head'], 92, 6, PW - 2 * (54 if tall else 96)), WHITE, 6); d.rectangle((PW / 2 - 60, top + 122, PW / 2 + 60, top + 128), fill=LIME)
+    if say['under']: _mid(d, PW / 2, top + 146, say['under'], font(42, 'SemiBold'), soft, 6)
+    xc = x0 + nw
+    for r in (0, 1):
+        y = y0 + r * (rh + gap); d.rectangle((x0, y, xc - 1, y + rh - 1), fill=gfx.INK); d.rectangle((x0, y, x0 + 11, y + rh - 1), fill=gfx.NEUTRAL)
+        for s, at in zip(rows[r], name_lines(rows[r], size, rh) or [rh / 2 - size * 0.6 + (i - (len(rows[r]) - 1) / 2) * size for i in range(len(rows[r]))]): gfx.put_name(d, x0 + NAME_PAD[0], y + at, s, size, 2 * (size > NAME_LOW))
+        for i, col in enumerate(cols):
+            x = xc + i * cw; d.rectangle((x + 2, y, x + cw - 1, y + rh - 1), fill=gfx.INK if col['now'] else (44, 48, 56))
+            word, bright = col['cells'][r]; fill = WHITE if bright else (170, 176, 186)
+            if not word: d.rectangle((x + cw / 2 - 17, y + rh / 2 - 4, x + cw / 2 + 18, y + rh / 2 + 3), fill=fill); continue      # a dash: this number is not sure
+            f = _small(word, 120 if word.isdigit() else 56, 0, cw - 16); b = f.getbbox(word); _mid(d, x + cw / 2, y + rh / 2 - (b[1] + b[3]) / 2, word, f, fill)
+    for i, col in enumerate(cols):
+        cx = xc + (i + 0.5) * cw; now = col['now']; word = col['label']; f = _small(word, 40, 3, cw - 8, 'ExtraBold' if now else 'SemiBold'); _mid(d, cx, y0 - 60, word, f, LIME if now else soft, 3)
+        if now:
+            mark = say['mark']; f = font(30); b = f.getbbox(mark); w = tracked_w(mark, f, 2) + 28; y = y0 + 2 * rh + gap + 18; a = min(cx - w / 2, xc + len(cols) * cw - w); d.rounded_rectangle((a, y, a + w - 1, y + 47), 8, fill=LIME); tracked(d, (a + 14, y + 24 - (b[1] + b[3]) / 2), mark, f, gfx.INK, 2)
+    if say['foot']: _mid(d, PW / 2, y0 + 2 * rh + gap + (190 if tall else 130), say['foot'], _small(say['foot'], 52, 4, PW - 2 * (54 if tall else 96), 'SemiBold'), WHITE, 4)
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 

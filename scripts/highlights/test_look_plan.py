@@ -2,14 +2,14 @@
 look_checks.py), on made-up numbers, with planted faults. It needs numpy, scipy, opencv, pillow and soundfile, and no ffmpeg. A Python without them leaves everything out,
 and says so in its line: tests/highlights-python-ci.test.ts reads that line.
 run: python scripts/highlights/test_look_plan.py"""
-import atexit, copy, json, math, os, shutil, subprocess, sys, tempfile
+import atexit, copy, io, json, math, os, shutil, subprocess, sys, tempfile, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 try: import cv2, numpy as np, PIL, scipy.signal, soundfile          # noqa: F401
 except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the look of the reel was not checked'); sys.exit(0)
 if not os.path.exists(os.path.join(os.environ.get('HL_HOME') or '/nowhere', 'fonts', 'BarlowCondensed-ExtraBoldItalic.ttf')):          # the font of the app stands in for the house font: the rules are the same
     T = tempfile.mkdtemp(prefix='look-plan-'); atexit.register(shutil.rmtree, T, True); os.makedirs(f'{T}/fonts'); os.environ['HL_HOME'] = T
     for w in ('Bold', 'ExtraBold', 'ExtraBoldItalic', 'Medium', 'SemiBold'): os.symlink(os.path.join(HERE, '../../src/lib/og/fonts/Inter-ExtraBold.ttf'), f'{T}/fonts/BarlowCondensed-{w}.ttf')
-import fight_open as FO, look_checks as LC, look_draw as LD, look_mix as LX, look_music as LM, look_place as PL, look_plan as LP, round_title as RT, script_fonts as SF
+import fight_open as FO, look_checks as LC, look_draw as LD, look_mix as LX, look_music as LM, look_place as PL, look_plan as LP, reel_checks as RC, round_title as RT, script_fonts as SF
 n = [0]; FPS = LP.FPS
 
 
@@ -79,6 +79,10 @@ T = segs(q, room=(2.0, 1.4)); L = LP.lay(T, {'beat': 0.48}); check(names(L['part
 T = segs(q); T[2][1]['next_serve_t'] = T[2][1]['dead'] + 3.0; b = LP.lay(T, {'beat': 0.48})['parts'][2]['now'][1]; check(b <= T[2][1]['dead'] + 2.0 + 1e-6, 'a clip never reaches the next serve')
 T = segs(q); T[1][1].update(t0=10.0, serve_t=0.0); L = LP.lay(T, {'beat': 0.48}); check('serve' not in L['parts'][1] and L['parts'][1]['now'][0] == 10.0, 'a clip that starts late in its rally keeps its start')
 T = segs(q); T.insert(2, ('replay0', {'kind': 'replay', 't0': 5.0, 't1': 7.7, 'speed': 0.5})); L = LP.lay(T, {'beat': 0.48}); check(L['parts'][2]['on_beat'] and abs((T[2][1]['t1'] - 5.0) * 2 * FPS - T[2][1]['look']['n']) < 0.01, 'a replay ends on a beat'); check(names(L['parts']) == set(), 'and the clips after it are on the beat')
+# a replay on the ball ends with the rally: its start goes to the beat, and not into a shot (`start_room`); without a beat in that room it is as long as it was
+for room in ((4.4, 5.35), (4.95, 5.35), (4.4, 5.05), (4.99, 5.01)):
+    T = segs(q); r = {'kind': 'replay', 'on': 'ball', 't0': 5.0, 't1': 7.7, 'speed': 0.5, 'start_room': list(room)}; T.insert(2, ('replay0', r)); L = LP.lay(T, {'beat': 0.48}); part = L['parts'][2]
+    check(r['t1'] == 7.7 and room[0] - 0.006 <= r['t0'] <= room[1] + 0.006 and abs((r['t1'] - r['t0']) * 2 * FPS - r['look']['n']) < 0.01, ('the end stays, and the start is in its room', room, r)); check(part['on_beat'] == (room != (4.99, 5.01)), ('on a beat when there is one', room, part))
 T = segs(q, tail=6.0, room=(2.0, 8.0)); check(LP.lay(T, {'beat': 0.48})['parts'][1]['now'][1] <= T[1][1]['dead'] + LP.TAIL_MAX + 0.25, 'no long wait after the dead ball')
 T = segs(q); T.insert(-1, ('card', {'kind': 'stats_card'})); L = LP.lay(T, {'beat': 0.48}); check(len(L['parts']) == len(T) and all('look' in d for _, d in T), 'a card of numbers has no length in the plan')
 
@@ -196,6 +200,21 @@ for low, track_ in ((230, none), (230, one), (190, none)):
     C2 = dict(CT, FAR_TOP_Y=low + 104); p, q = PL.place(track_, C2, None, 0.0, TT, False), PL.place(track_, None, None, 0.0, TT, False); check(p['clear'] and top_of(p) <= low < top_of(PL.place(none, None, None, 0.0, TT, False)), f'the court from {low}: the title ends at {top_of(p)}, and without a court at {top_of(q)}')
 for k in ('FAR_L0', 'FAR_TOP_Y'): C2 = dict(CT, **{'FAR_TOP_Y': 334, k: 0}); rows = PL.in_the_way(none, C2, None, 0.0, False)[0]; check(len(rows) == 1 and rows[0][3] == 470, f'{k} is 0: the far court still counts: {rows}')
 check(PL.in_the_way(none, {k: v for k, v in CT.items() if k != 'FAR_L0'}, None, 0.0, False)[0] == [], 'a court without one of its lines is no court')
+# the way of a title: in from the left and out to the right, and never over another text (29 December 2026: it went over the clock and the score box)
+def on_text(p, texts, t):
+    a = np.array(RT.Title(TT['head'], 'LONG RALLY', False, z=p['z'], dx=p['dx'], room=p['room'], lane=p.get('lane')).frame(t))[..., 3]; side = int((RT.BAND_W - p['room']) / 2); H_ = 1920 if p['room'] == 1080 else 1080
+    im = np.zeros((H_ + 600, RT.BAND_W), np.uint8); im[p['y'] + 200:p['y'] + 200 + RT.BAND_H] = a; return max((int(im[200 + max(0, int(b[1])):200 + int(b[3]), side + max(0, int(b[0])):side + min(p['room'], int(b[2]))].max(initial=0)) for b in texts), default=0)
+ON = [i / FPS for i in range(RT.n_frames())]; WT = dict(TT, sub='LONG RALLY')
+for what, tr_, tall, score in (('wide', film(370), False, True), ('wide, a wide score box', film(370), False, 700), ('wide, a long name beside the title', film(130, 400), False, True), ('tall', film(370), True, True), ('no score', film(370), False, 0)):
+    p = PL.place(tr_, CT, None, 0.0, WT, tall, score, 0 if tall else 180); T_ = PL.corner(tall, score) + ([(x + 20 - 90, tr_['players']['2']['box'][0][1] - 62, x + 20 + 90, tr_['players']['2']['box'][0][1]) for x in (400, 600)] if 'name' in what else [])
+    check(p['clear'] and max(on_text(p, T_, t) for t in ON) == 0, f'{what}: no picture of the title is over a text: {p}'); q = dict(p, lane=None); check(max(on_text(p, [(960 - 90, 0, 960 + 90, 1080)] if not tall else [(400, 0, 680, 1920)], t) for t in ON) == 255 == max(on_text(q, [(960 - 90, 0, 960 + 90, 1080)] if not tall else [(400, 0, 680, 1920)], t) for t in ON), f'{what}: and it is there')
+    full = [i / FPS for i in range(int(RT.TIMES['sub1'] * FPS) + 8, int(RT.TIMES['out0'] * FPS))]; check(all((np.array(RT.Title(TT['head'], 'LONG RALLY', z=p['z'], dx=p['dx'], room=p['room'], lane=p['lane']).frame(t)) == np.array(RT.Title(TT['head'], 'LONG RALLY', z=p['z'], dx=p['dx'], room=p['room']).frame(t))).all() for t in full[::6]), f'{what}: where it stands nothing of it is missing')
+p = PL.place(film(370), CT, None, 0.0, WT, False, True); check(max(on_text(dict(p, lane=None), PL.corner(False, True), t) for t in ON) > 100, 'planted: without its lane it goes over them')
+with tempfile.TemporaryDirectory() as td_:      # and the drawer of a part draws it in its lane
+    LD.overlays({'title': dict(p, **WT)}, 1920, 1080, 1, td_, 1, '0:v'); check(json.load(open(f'{td_}/title/key.json'))['place'].get('lane') == p['lane'] and p['lane'][2] is not None, 'look_draw.py hands the lane over')
+check(PL.lane((400, 100, 600, 200), [(0, 90, 200, 130), (800, 0, 900, 400), (450, 230, 500, 300), (0, 500, 900, 600)], (1000, 1000)) == (212, 0, 788, 218) and PL.lane((400, 100, 600, 200), [(500, 150, 700, 170)], (1000, 1000)) == (0, 0, 1000, 1000), 'the lane: up to the next box at each side; a box under the title itself changes nothing')
+check(PL.corner(False, 700)[1][0] == 1920 - 48 - 700 - PL.GAP and PL.corner(False, 100) == PL.corner(False, True) and PL.score_width({'pairs': ['NEAR', 'FAR']}) < PL.score_width({'pairs': ['NEAR', 'FAR']}, {'score_names': ['A LONG NAME & ANOTHER ONE', 'B']}) and PL.score_width(None) == 0, 'a score box with long names is wider')
+check(PL.corner(True, 700)[1][0] == 1080 - 40 - 700 - PL.GAP and PL.corner(True, 420)[1][0] == 1080 - 40 - 420 - PL.GAP < PL.corner(True, True)[1][0] == PL.corner(True, 100)[1][0] == 620, 'and in the tall reel too')
 # the ball or the corner gives way: a place all the same, and it says so
 wall = [(0, 0, 1920, 1080)]; B1 = {1.0: (-200, 0, 200, 170), 0.52: (-100, 40, 100, 130)}; ways = [PL.choose([], b, f, B1, False)['clear'] for b, f in (([], []), (wall, []), ([], wall), (wall, wall))]; check(ways == [True, False, False, False], f'nothing, the ball, the corner, both in every place: {ways}')
 check(PL.jump({'up': 0.5, 'court': 0.3}, {'up': 0.45, 'court': 0.31}) < 1.2 and PL.jump({'up': 0.19, 'court': 0.3}, {'up': 0.58, 'court': 0.28}) > PL.JUMP and PL.jump({'up': 0.5, 'court': 0.3}, {'up': 0.5, 'court': 0.1}) == 3.0 == PL.jump({'up': 0.5, 'court': 0.1}, {'up': 0.5, 'court': 0.3}), 'how many times the light changes, up or down')
@@ -222,8 +241,8 @@ def housed(play, fails=(), open_=(), layout='tall'):
     keep = RQ.evaluate_reel; more = {}; RQ.evaluate_reel = lambda *a, **k: {'checks': {'ending': {layout: {'ok': True}}, 'integrity': {'ok': True}, 'play': play}, 'failures': list(fails), 'not_judged': list(open_)}
     try: return LC.house('x', layout, more), more['play']
     finally: RQ.evaluate_reel = keep
-blind_ = {'clip': 'c4', 'longest_s': 3.44, 'at_s': 4.44}; good_ = {'verdict': 'PASS', 'hits': 92, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_blind': blind_}; H_, N_ = housed(good_)
-check(H_['qa_play'] == 'pass' and N_ == {'asked': True, 'verdict': 'pass', 'hits': 92, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_unknown': blind_}, f'a pass still says what nobody could judge: {N_}')
+blind_ = {'clip': 'c4', 'longest_s': 3.44, 'at_s': 4.44}; good_ = {'verdict': 'PASS', 'hits': 92, 'outside_film': 5, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_blind': blind_}; H_, N_ = housed(good_)
+check(H_['qa_play'] == 'pass' and N_ == {'asked': True, 'verdict': 'pass', 'hits': 92, 'outside_film': 5, 'heard_hits': 32, 'heard_not_judged': 9, 'clips': 8, 'clips_not_judged': 0, 'longest_unknown': blind_}, f'a pass still says what nobody could judge, and how many hits no window can show: {N_}')
 H_, N_ = housed(dict(good_, verdict='FAIL'), fails=['[tall] tall.mp4 is not higher than wide', '[c0 coverage] few balls', '[c1 play] hitter outside']); check(H_['qa_play'] == 'fail: [tall] tall.mp4 is not higher than wide; [c1 play] hitter outside', f'the lines of the tall file itself are there, those of other checks are not: {H_}')
 H_, N_ = housed(dict(good_, verdict='NOT JUDGED'), open_=['[tall] there are no points to judge']); check(H_['qa_play'] == 'not judged: [tall] there are no points to judge' and N_['verdict'] == 'not judged', f'{H_}')
 H_, N_ = housed(None, layout='wide'); check(set(N_) == set(housed(good_)[1]) and not N_['asked'] and N_['heard_not_judged'] is None and 'qa_play' not in H_, f'the wide reel has the same names, and says that it was not asked: {N_}')
@@ -242,6 +261,97 @@ for lost, names_ in ((('true_peak',), {'true_peak'}), (('voice', 'serves', 'sour
     m = LC.Measured({k: v for k, v in good.items() if k not in lost}, lost={k: 'the report cannot be read' for k in lost}); J = LC.judge(m); check({k for k, v in J.items() if v == 'not judged: the report cannot be read'} == names_ and LC.failed(J) == [] and len(J) == 29, f'{lost} is missing: {J}')
 J = LC.judge(dict(good, voice='no list')); check(J['voice_not_over_the_music'].startswith('not judged') and J['loudness'] == 'pass', 'a report with nonsense in it stops nothing'); check(LC.judge(dict(good, named=None))['names_the_match_does_not_have'].startswith('not judged'), 'an opening without its list is not a pass')
 check('versus.py' in LC.SOUND and 'render.py' in LC.SOUND and all(LC.slow_sound(open(f'{HERE}/{f}').read(), f) == [] for f in LC.SOUND), 'no script of the sound plays anything slower than it is, versus.py and render.py too'); word = 'ase' + 'trate=44100*0.9'; check(LC.slow_sound(f"x = '{word}'", 'versus.py') and LC.slow_sound(f"x = '{word}'", 'render.py'), 'planted: the slowed voice of before')
+
+# ---- a picture that stands still: in the tall reel the picture of the film counts, not the bands above and below it. The pictures are made up, and the real measure reads them
+class Pictures:          # what ffmpeg would give
+    returncode = 0
+    def __init__(self, x): self.stdout = io.BytesIO(x.tobytes())
+    def wait(self): pass
+
+
+log = [[]]          # what the last measure() printed
+
+
+def stands(x, follow=None, size=(1080, 1920), intro=20, lengths=None, rate=FPS):
+    """The numbers of measure() for a reel of an opening (`intro` pictures) and its clips. x: its pictures, 240x135 grey; follow: the list of the window (a text: the file as it is; a list: one for each clip);
+    lengths: the pictures of each clip, when there are more than one; rate: the pictures a second of the file."""
+    import contextlib, share
+    keep = LC.facts, share.frames, RC.subprocess, RC.frame_times; lengths = lengths or [len(x) - intro]; said = io.StringIO()
+    with tempfile.TemporaryDirectory() as d:
+        json.dump({'parts': [{'name': 'versus', 'kind': 'file'}, *({'name': f'point{i}', 'kind': 'clip'} for i in range(len(lengths)))]}, open(f'{d}/look.json', 'w')); open(f'{d}/list.txt', 'w').write(''.join(f"file '{i}'\n" for i in range(len(lengths) + 1))); open(f'{d}/x.mp4', 'w').write('x')
+        os.makedirs(f'{d}/follow')
+        for i, F in enumerate(follow if isinstance(follow, list) else [follow]):
+            if F == 'a folder': os.makedirs(f'{d}/follow/{i + 1:02d}-point{i}.follow.json')
+            elif F is not None: open(f'{d}/follow/{i + 1:02d}-point{i}.follow.json', 'w').write(F if isinstance(F, str) else json.dumps(F))
+        try:
+            LC.facts = lambda f: ({'width': size[0], 'height': size[1]}, {'codec_name': 'aac'}); share.frames = lambda f: [intro, *lengths][int(f)]
+            RC.subprocess = types.SimpleNamespace(Popen=lambda *a, **k: Pictures(x), PIPE=None); RC.frame_times = lambda f: (5.0 + np.arange(len(x)) / rate, 5.0 + len(x) / rate)
+            with contextlib.redirect_stdout(said): return LC.measure(f'{d}/x.mp4', d, '-')
+        finally: LC.facts, share.frames, RC.subprocess, RC.frame_times = keep; log[0] = [l for l in said.getvalue().splitlines() if 'still picture' in l]
+
+
+dice = np.random.default_rng(7); noise = lambda n, rows: (100 + (dice.random((n, rows, 240)) < 0.11)).astype(np.uint8)         # a camera picture in which nobody moves: 0.2 from one picture to the next
+wide_open, close = {'view': 920, 'views': [1200.0] * 90}, {'view': 608, 'views': [608.0] * 90}          # the picture is on the lines 34 to 100 of 135; it fills the screen
+def reel(rows=(34, 101), stop=None, clock=None, all_stops=False):
+    """20 pictures of an opening and 90 of a clip: the film on these lines, still bands beside it. stop: the film stands from this picture of the clip to that one. clock: a line where something changes in each picture."""
+    x = np.full((110, 135, 240), 40, np.uint8); x[:20] = 60 + 9 * (np.arange(20) % 2)[:, None, None]; x[20:, rows[0]:rows[1]] = noise(90, rows[1] - rows[0])
+    if stop: a, b = (20 + q for q in stop); x[a:b, slice(None) if all_stops else slice(*rows)] = x[a, slice(None) if all_stops else slice(*rows)]
+    if clock is not None: x[20:, clock, :60] = 200 * (np.arange(90) % 2)[:, None]
+    return x
+
+
+now = lambda x, *a, **k: (lambda m: (m['still_s'], m['still_at']))(stands(x, *a, **k)); fails = lambda s: LC.judge(dict(good, still_s=s[0], still_at=s[1]))['still_picture'].startswith('fail'); at = round((20 + 31) / FPS, 2); long = round(18 / FPS, 2)
+r = now(reel(), wide_open); check(r[0] == 0.0 and not fails(r), f'a film that moves a little, between still bands: {r}')
+r = now(reel()); check(r[0] > 2.9 and fails(r), f'planted: without the list of the window the whole screen is measured, and the bands make it look still: {r}')
+r = now(reel(stop=(30, 48), clock=10), wide_open); check(r == (long, at) and fails(r), f'the film stands for 18 pictures while a clock runs on the band: {r}')
+r = now(reel(stop=(30, 48), clock=10)); check(r[0] == 0.0, f'... that the whole screen does not show: {r}')
+r = now(reel(stop=(30, 48), clock=33), wide_open); check(r == (long, at), f'... also when the clock is on the last line of the band, which has a little of the film: {r}')
+r = now(reel(stop=(30, 48), all_stops=True), wide_open); check(r == (long, at) and fails(r), f'everything stands: {r}')
+r = now(reel(stop=(30, 40), all_stops=True), wide_open); check(not fails(r) and r[0] == round(10 / FPS, 2), f'10 pictures are not too long: {r}')
+# the time is counted with the picture rate of the file: 18 pictures at 60 a second are 0.3 s, and 30 are 0.5 s
+r = [now(reel(stop=(30, k)), wide_open, rate=60.0) for k in (48, 60)]; check(r == [(0.3, 0.85), (0.5, 0.85)] and [fails(q) for q in r] == [False, True], f'60 pictures a second: {r}')
+# a quiet scene after the video codec: 0.1 from one picture to the next. In a clip it moves; an opening that moves so little stands still, as before
+quiet = reel(); quiet[20:, 34:101] = (100 + (dice.random((90, 67, 240)) < 0.053)).astype(np.uint8); r = now(quiet, wide_open); check(r[0] == 0.0 and not fails(r), f'players who wait: {r}')
+quiet[21:, 34:101] = quiet[20, 34:101]; quiet[21::2, 34:101, ::50] += 1; r = now(quiet, wide_open); check(r[0] > 2.9 and fails(r), f'... and 0.02, what the codec leaves of a picture that stands: {r}')
+quiet = reel(); quiet[:20] = (100 + (dice.random((20, 135, 240)) < 0.053)).astype(np.uint8); check(stands(quiet, wide_open)['open_still_s'] == round(20 / FPS, 2), 'the opening keeps its limit')
+# what is measured on the whole screen keeps the limit of before: a title that slides over a film that stands is 0.05 there. The wide reel, a tall reel without bands, and one without a list
+slid = reel((0, 135), stop=(30, 48)); slid[50:69, 10:20] = 100; slid[51:69:2, 10:20, 40:120] += 2
+r = [now(slid, close), now(slid), now(slid, wide_open, size=(1920, 1080))]; check(all(fails(q) and q[0] >= 0.5 for q in r), f'a film that stands under a title that moves: {r}')
+full = reel((0, 135), stop=(30, 48)); r = [now(full, close), now(full), now(full, wide_open, size=(1920, 1080))]; check(r == [(long, at)] * 3, f'a tall reel without bands, one without a list, and the wide reel: the same numbers: {r}')
+# a list of the window that cannot be trusted: that clip is measured on the whole screen, as before there was a list, and the log says so. Never "not judged", never an error
+alive = reel(stop=(30, 48), clock=10); whole = now(alive); lists = lambda k, **m: {'view': 920, 'vx': [500.0] * k, 'views': [1200.0] * k, **m}
+for what, bad in (('an empty file', ''), ('half a file', '{"view": 920, "vx": [1'), ('no object', '[]'), ('a number', '7'), ('null', 'null'), ('nothing in it', '{}'), ('no width', {'views': [1200.0] * 90}), ('a width of 0', dict(wide_open, view=0)), ('a width below 0', dict(wide_open, view=-920)),
+                  ('a width that is no number', '{"view": NaN, "views": [' + ', '.join(['1200'] * 90) + ']}'), ('a width in words', dict(wide_open, view='920')), ('wider than the film', dict(wide_open, view=2400)), ('narrower than the screen', dict(wide_open, view=300)),
+                  ('a width of 0 in the list', lists(90, views=[1200.0] * 89 + [0])), ('null in the list', lists(90, views=[1200.0] * 89 + [None])), ('a place that is no number', json.dumps(lists(90, vx=[float('nan')] * 90))), ('a number without an end', '{"view": 920, "vx": [1' + '0' * 400 + ']}'), ('no list', {'view': 920}), ('an empty list', lists(90, views=[])),
+                  ('a list that is none', lists(90, views=1200.0)), ('one window too few', lists(89)), ('four too many', lists(94)), ('one list too short', lists(90, vx=[500.0] * 60)), ('one that keeps its width, too short', {'view': 920, 'vx': [500.0] * 60}), ('a folder', 'a folder'), ('bytes that are no text', '\x00\x01')):
+    m = stands(alive, bad); check((m['still_s'], m['still_at']) == whole and 'still_s' not in m.lost and LC.judge(m)['still_picture'] == 'pass', f'{what}: the whole screen, and judged: {m.lost}')
+    check(len(log[0]) == 1 and 'point0' in log[0][0] and 'whole screen' in log[0][0] and '/' not in log[0][0], f'{what}: the log says it one time, and names no folder: {log[0]}')
+stands(alive); check(len(log[0]) == 1 and 'FileNotFoundError' in log[0][0], f'no list at all: the log says so too: {log[0]}'); stands(alive, size=(1920, 1080)); check(log[0] == [], 'the wide reel has no window: nothing to say')
+for k in range(90, 94): check(now(alive, lists(k)) == (long, at) and log[0] == [], f'render.py plans up to three windows more than the clip gets: {k} windows for 90 pictures are the list of this clip: {log[0]}')
+check(now(alive, {'view': 1200, 'vx': [500.0] * 92}) == (long, at), 'a window that keeps its width has its length from the places')
+both = np.r_[reel(), alive[20:]]; r = now(both, [None, wide_open], lengths=[90, 90]); check(r[0] > 2.9 and len(log[0]) == 1 and 'point0' in log[0][0], f'two clips, and the first has no list: {r}, {log[0]}')
+both = np.r_[reel((0, 135)), alive[20:]]; r = now(both, ['{', wide_open], lengths=[90, 90]); check(r == (long, round((110 + 31) / FPS, 2)) and len(log[0]) == 1, f'... a bad list of one clip leaves the measure of the other as it is, and the film that stands there is found: {r}, {log[0]}')
+check(LC.window_list('/nowhere/of/a/name.json') == (None, 'FileNotFoundError: No such file or directory'), 'the reason has no folder in it')
+
+
+def titled(*follow):
+    """titles() for a tall reel with one clip for each list of the window (a text: the file as it is); the letters of each title are found at the place (0, 100)."""
+    keep = LC.picture, LC.find
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(f'{d}/follow'); json.dump({'fps': 30.0, 't0': 0.0, 'players': {}}, open(f'{d}/track.json', 'w')); parts = [{'name': f'p{i}', 'kind': 'clip', 'now': [0.0, 9.0]} for i in range(len(follow))]
+        for i, F in enumerate(follow): json.dump({'track': f'{d}/track.json', 'look': {'title': {'head': 'ROUND 1', 'final': False, 'room': PL.OW}}}, open(f'{d}/{i:02d}-p{i}.json', 'w')); open(f'{d}/follow/{i:02d}-p{i}.follow.json', 'w').write(F if isinstance(F, str) else json.dumps(F))
+        try: LC.picture, LC.find = (lambda *a: 'a picture'), (lambda *a: (0, 100, 0)); return LC.titles('x.mp4', d, parts, [100 * i for i in range(len(parts))])
+        finally: LC.picture, LC.find = keep
+
+
+r = titled('{', lists(90), wide_open, lists(90, vx=[500.0] * 40)); check(['lost' in x for x in r] == [True, False, True, True] and [x['lost'].split(': ')[1] for x in r if 'lost' in x] == ['JSONDecodeError', 'no place of the window', '90 and 40 windows'], f'a bad list leaves its own title not judged, and no other: {r}')
+top = reel((0, 135), stop=(30, 48), clock=3); r = [now(top, close), now(top, wide_open, size=(1920, 1080))]; check([q[0] for q in r] == [0.0, 0.0], f'... of the whole picture, up to its edge: {r}')
+check(stands(reel(), wide_open)['open_still_s'] == 0.0 and stands(np.r_[np.repeat(reel()[:1], 20, 0), reel()[20:]], wide_open)['open_still_s'] == round(20 / FPS, 2), 'the opening has its own check, on the whole screen')
+v = LC.film_rows({'view': 920, 'views': [1200.0, 1080.0]}, 4); check(np.allclose(np.array(v) * 1920, [(474, 1446), (420, 1500), (420, 1500), (420, 1500)]), f'the window of each picture, and after the end of the list the last one: {v}')
+check(np.allclose(np.array(LC.film_rows({'view': 920}, 1)) * 1920, [(326.087, 1593.913)], atol=0.01) and LC.film_rows(close, 1) == [(0.0, 1.0)], 'a window that keeps its width, and one that fills the screen')
+r = now(reel(stop=(30, 48), clock=101), wide_open); check(r == (long, at), f'the film stands while a clock runs on the first line below it, which has a little of the film: {r}')
+q = np.zeros((3, 10), int); q[1:] = [[240, 0, 0, 480, 0, 0, 0, 0, 0, 0]] * 2; r = RC.part_diffs(q, [(0.3, 0.6), (0.0, 1.0), (0.0, 1.0)]); check(list(r) == [0.0, 2.0 / 3, 0.3], f'a window that changes its size: only the lines that both pictures have: {r}')
+check(list(RC.part_diffs(q, [(0.31, 0.39)] * 3)) == [0.0] * 3, 'no line to measure: that counts as still, never as a film that moves')
 B = np.zeros((100, 400), bool); B[20:80, 100:300] = True; check(LC.under(B, 0, 0, [(150, 60, 190, 200)]) == 20 and LC.under(B, 0, 0, [(320, 60, 360, 200)]) == 0 and LC.under(B, 0, -50, [(150, 60, 190, 200)]) == 0, 'how much of a player is under a title, from the head down')
 
 # ---- the wipe covers the whole picture on the cut, and is gone at both of its ends

@@ -26,14 +26,14 @@ def stops(f):
 
 
 # ================================================================ portrait.py: which proven faces go on, with names and without
-def proven(who, match=None, broken_=False, **env):
-    """portrait.py's main() on 4 players with 3 moments each, 2 s apart, without a model or a film. who: {player: the numbers of the face in its moments}. -> (portraits.json, PORTRAIT_FACES, PORTRAIT_PROOF or None)"""
+def proven(who, match=None, broken_=False, score={}, lean={}, **env):
+    """portrait.py's main() on 4 players with 3 moments each, 2 s apart, without a model or a film. who: {player: the numbers of the face in its moments}; score: {(player, moment): the score of the detector}, else 0.95; lean: {(player, moment): how many pixels one eye is lower}. -> (portraits.json, PORTRAIT_FACES, PORTRAIT_PROOF or None)"""
     d_ = tempfile.mkdtemp(dir=T); os.makedirs(f'{d_}/kf'); rows_ = [(k, n_) for k in range(4) for n_ in range(3)]; t_ = [2.0 * i_ + 1 for i_ in range(12)]; open(f'{d_}/kf_times.txt', 'w').write('\n'.join(map(str, t_))); box_ = np.array([[50.0, 20.0, 150.0, 170.0, 0.9]] * 12, np.float32); KP = np.ones((12, 17, 3)) * 0.9; KP[:, :, 0] = np.linspace(80, 120, 17); KP[:, 3, 0], KP[:, 4, 0] = 80, 120
-    names_ = [f'{i_ + 1:06d}.jpg' for i_ in range(12)]; np.savez(f'{d_}/feat2.npz', box=box_, kp=KP, frame=np.arange(12), names=np.array(names_)); open(f'{d_}/dets.jsonl', 'w').close(); [cv2.imwrite(f'{d_}/kf/{n_}', np.zeros((180, 320, 3), np.uint8)) for n_ in names_]
+    names_ = [f'{i_ + 1:06d}.jpg' for i_ in range(12)]; np.savez(f'{d_}/feat2.npz', box=box_, kp=KP, frame=np.arange(12), names=np.array(names_)); open(f'{d_}/dets.jsonl', 'w').close(); [cv2.imwrite(f'{d_}/kf/{n_}', np.full((180, 320, 3), 10 * (i_ + 1), np.uint8)) for i_, n_ in enumerate(names_)]
     json.dump({'sightings': [{'id': k, 'f': names_[i_], 'zone': 'near', 'box': [50.0, 20.0, 150.0, 170.0], 'conf': 0.99, 'margin': 9.0} for i_, (k, _) in enumerate(rows_)]}, open(f'{d_}/ident-m1.json', 'w')); match is None or json.dump(match, open(f'{d_}/match-1.json', 'w'))
     row_ = np.array([80, 40, 40, 50, 90, 55, 110, 55, 100, 68, 92, 80, 108, 80, 0.95], np.float32); film_ = lambda cmd, **k: types.SimpleNamespace(stdout=io.BytesIO(bytes([10 * (1 + int(float(cmd[cmd.index('-ss') + 1]) // 2))]) * (320 * 180 * 3)), wait=lambda: 0)          # the picture of each moment is one grey value
     rec_ = types.SimpleNamespace(alignCrop=lambda im, f: im, feature=lambda im: [np.array(who[rows_[int(im[0, 0, 0]) // 10 - 1][0]][rows_[int(im[0, 0, 0]) // 10 - 1][1]])]); keep = {k: getattr(PT, k) for k in ('models', 'detect_near', 'looks', 'subprocess')}; argv_, env_ = sys.argv, dict(os.environ)
-    PT.models = lambda: (0, rec_); PT.detect_near = lambda *a_: row_.copy(); PT.looks = lambda im, f: dict(sharp=900.0, aniso=0.5, eyes_dark=0.3, mouth_dark=0.1, smile=0.95, light=135.0, burnt=0.0, half=0.1, skin=0.6, w=96.0); PT.subprocess = types.SimpleNamespace(run=lambda *a_, **k_: types.SimpleNamespace(stdout='{"streams": [{"width": 320, "height": 180, "r_frame_rate": "30/1"}]}'), Popen=film_, PIPE=-1)
+    PT.models = lambda: (0, rec_); PT.detect_near = lambda det, im, *a_: np.array([*row_[:7], row_[7] + lean.get(rows_[round(int(im[0, 0, 0]) / 10) - 1], 0), *row_[8:14], score.get(rows_[round(int(im[0, 0, 0]) / 10) - 1], 0.95)], np.float32); PT.looks = lambda im, f: dict(sharp=900.0, aniso=0.5, eyes_dark=0.3, mouth_dark=0.1, smile=0.95, light=135.0, burnt=0.0, half=0.1, skin=0.6, w=96.0); PT.subprocess = types.SimpleNamespace(run=lambda *a_, **k_: types.SimpleNamespace(stdout='{"streams": [{"width": 320, "height": 180, "r_frame_rate": "30/1"}]}'), Popen=film_, PIPE=-1)
     sys.argv = ['x', d_, 'film', f'{d_}/p.json', f'{d_}/ident-m1.json']; os.environ.update(PORTRAIT_FACES=f'{d_}/f.json', **{k: v.replace('<d>', d_) for k, v in env.items()})
     try:
         if broken_: open(f'{d_}/p.json', 'w').write('{"old": []}'); dump_ = json.dump
@@ -55,6 +55,15 @@ odd_ = {**four_, 1: [own_(1, 0), own_(1, 1), E[60]], 3: [E[61], E[62], E[63]]}; 
 twin_ = {**four_, 1: [(lambda v: v / np.linalg.norm(v))(0.5 * E[0] + 0.75 * E[1] + 0.3 * E[20 + i_]) for i_ in range(3)]}; like_ = float(np.dot(PC.mean_face(twin_[0]), PC.mean_face(twin_[1]))); check(PC.ONE_PERSON < like_ < PC.ONE_PERSON_SURE, f'two tracks that can be one person: {like_}')
 check(sorted(proven(twin_)[1]) == list('0123') and sorted(proven(twin_, unsure)[1]) == ['0'], 'with sure names: two people, or the one with the name'); p_, f_, w_ = proven(twin_, unsure, **BARE); check(sorted(f_) == ['2', '3'] and w_['0'] == w_['1'] == [] and not p_['0'] and not p_['1'], f'planted: without names neither is proven, also not the one that has a name: no player twice on the card: {w_}'); check(sorted(proven(twin_, None, **BARE)[1]) == ['2', '3'], 'and also when the match file says that all names are sure')
 
+# planted (29 December 2026): the backs of heads. The detector gives them a score under 0.85, and to SFace each looks like the other
+_back = lambda i_: (lambda v: v / np.linalg.norm(v))(0.9 * E[60] + 0.2 * E[40 + i_]); backs_ = {**four_, 3: [_back(0), _back(1), own_(3, 0)]}; p_, f_, _ = proven(backs_); check(len(f_['3']) == 2 and p_['3'][0]['f'] in ('000010.jpg', '000011.jpg'), 'with scores of real faces two pictures that look alike prove each other: this is the fault')
+p_, f_, _ = proven(backs_, score={(3, 0): 0.71, (3, 1): 0.79}); check(sorted(f_) == list('012') and p_['3'] == [], f'planted: two backs of a head: they prove nobody, and none of them is a portrait: {sorted(f_)}')
+turned_ = {**four_, 3: [own_(3, 0), own_(3, 1), -0.95 * own_(3, 2)]}; p_, f_, _ = proven(turned_, score={(3, 2): 0.8}); check(len(f_['3']) == 2 and len(p_['3']) == 2 and len(proven(turned_)[1].get('3', [])) < 2, 'planted: one back of a head among real faces: it does not push them away')
+few_ = PT.MOMENTS; PT.MOMENTS = 2
+try: p_, f_, _ = proven(four_, score={(3, 0): 0.8}, lean={(3, 1): 6, (3, 2): 6}); check(sorted(f_) == list('0123') and len(f_['3']) == 2, f"planted: more sightings than moments, and the one with the best pose is perhaps the back of a head: the two sure faces are read, and they prove the player: { {k: len(v) for k, v in f_.items()} }")
+finally: PT.MOMENTS = few_
+p_, f_, _ = proven(four_, score={(3, 2): 0.8}); check(len(f_['3']) == 2 and sorted(o_['f'] for o_ in p_['3']) == ['000010.jpg', '000011.jpg'], f"planted: a box that is perhaps no face, with numbers like the player's: it is no portrait either: {[o_['f'] for o_ in p_['3']]}")
+
 # ================================================================ portrait_search.py
 # ---- who: a wrong face never gets a name
 E = np.eye(128); face = lambda k, own=0.8, i=9: (lambda v: v / np.linalg.norm(v))(own * E[k] + 0.3 * E[20 + i])
@@ -68,6 +77,7 @@ check(PS.whose(of3(0.75, 0.62), refs) == '0' and PS.whose(of3(0.75, 0.62), three
 # ---- the bodies of the key pictures
 looks = {'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[1.0, [[100, 200, 200, 500], [600, 300, 640, 400]]], [2.0, None], [3.0, [[600, 300, 640, 400]]]]}
 B = PS.bodies(looks); check(list(B) == [1.0] and len(B[1.0]['big']) == 1 and len(B[1.0]['all']) == 2 and abs(B[1.0]['big'][0][3] - 500 / 720) < 1e-9, f'only a picture with a large body is read: {B}'); check(PS.bodies({}) == {}, 'nothing seen is no error')
+check(PS.bodies(dict(looks, pictures=[[*r, [[9] * 12 for _ in r[1]]] if r[1] else r for r in looks['pictures']])) == B, 'the colours that the point finder keeps with the bodies change nothing')
 # ---- only who stands on the court: a made-up camera at the near glass. A player at 4.7 m and at 2 m, one who sits beside the court, one on the next court
 court_ = {'accuracy': 'exact', 'camera': {'f': 830.0, 'C': [8.0, 0.0, 1.8], 'ypr': [0.0, 5.0, 0.0], 'k1': -0.002, 'size': [1920, 1080]}}; import point_finder as PF
 
@@ -103,6 +113,7 @@ def twice(rows, refs_, named=()):
 got_, big_, said_ = twice(F_, poor); check(got_ == [(0, '2'), (1, '2'), (2, '2'), (3, '2'), (5, '0')], f'the second time the other look has its player; planted: the stranger and somebody else have none: {got_}')
 check([len(big_[k]) for k in '0123'] == [4, 3, 4, 3] and np.allclose(big_['2'][1:], [plain_] * 3) and big_['2'][0] == poor['2'][0] and "'2': '3 -> 4'" in said_ and len(poor['2']) == 1, f'the larger set: the proven faces, and those of the first pass: {said_}')
 check(PS.NEAR == 0.52 and PC.OWN_LEAD == 0.10 and PS.whose(other_, big_) is None and PS.whose(side_, big_) == '2', 'the limits are the same; the larger set says it, for the seconds in 4K too')
+back_ = film_of((plain_, 10.0), (plain_, 20.0), (side_, 40.0)); back_[0]['real'] = back_[1]['real'] = False; got_ = twice(back_, poor); check(got_[1] == poor and got_[0] == [(0, '2'), (1, '2')], f'planted: boxes that are perhaps the back of a head never go to the proven faces: {got_[0]}')
 # one more time and not two: a chain of looks, each like the one before
 chain = [unit(e2=0.6, e70=0.8), unit(e2=0.8, e70=0.2, e71=0.56), unit(e2=0.62, e71=0.55, e72=0.56), unit(e2=0.25, e72=0.968)]; got_ = twice(film_of(*[(e_, 10.0 * n_) for n_, e_ in enumerate(chain)]), poor); third = PS.whose(chain[3], {**got_[1], '2': [*got_[1]['2'], chain[2].tolist(), chain[3].tolist()]})
 check([n_ for n_, _ in got_[0]] == [0, 1, 2] and third == '2', f'planted: a face that only a third pass would take: {got_[0]} {third}')
@@ -123,10 +134,23 @@ odd3 = [(unit(e2=0.75, e70=0.57, e3=0.16), 150.0 + 30 * n_) for n_ in range(8)];
 chain8 = [*((unit(e2=0.8, e70=0.2, e71=0.56), 150.0 + 30 * n_) for n_ in range(7)), (unit(e2=0.62, e71=0.55, e72=0.56), 700.0)]; got_ = first(chain8)['players']['2']['moments']; check(len(got_) == 7 and len(twice(film_of(*chain8), poor)[0]) == 8, f'planted: seven of the first pass and one that only the second pass finds: seven count: {got_}')
 # the whole search with it: what it keeps, what the seconds in 4K are asked against, and a list of an older run
 def at_ask(n_): return 10.0 * n_ + 1 + 100 * (n_ >= 4) + 100 * (n_ >= 8)      # the pictures of an opening without names: three separate stretches of the film
-def kept_run(rows_e, seen_=None, names_=None, ask_=None, limit_=None, shots_=None):
-    """main() on made-up pictures, one body in each; rows_e: the numbers of the face of each. ask_: {"proof", "clips", "points"} of an opening without names. -> (the file of SEARCH_SEEN, the refs that bursts() got, the ways out; with ask_ also PORTRAIT_FILM or None, and the log)"""
-    d_ = tempfile.mkdtemp(dir=T); json.dump({}, open(f'{d_}/p.json', 'w')); json.dump(poor, open(f'{d_}/f.json', 'w')); json.dump({'names': {}, 'roster': 1}, open(f'{d_}/match-1.json', 'w')); json.dump({'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[at_ask(n_) if ask_ else 10.0 * n_ + 1, [walk_]] for n_ in range(len(rows_e))]}, open(f'{d_}/point-looks.json', 'w')); json.dump({'court': court_}, open(f'{d_}/court-exact.json', 'w')); got = []; import film_clips as FCL
-    det_ = types.SimpleNamespace(setInputSize=lambda s_: None, detect=lambda im: (0, np.array([[20, 20, 60, 70, 35, 45, 65, 45, 50, 60, 38, 75, 62, 75, 0.95]], np.float32))); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'wanted'), (PS, 'face_print'), (PS, 'bursts'), (PS.PT, 'models'), (PS.PT, 'looks'), (PS.PT, 'face_score'), (FCL, 'probe'))}; it_ = iter(rows_e)
+_wrong = unit(e0=0.36, e80=0.933); _lit = lambda i_: unit(e0=0.62, e80=0.78, e81=0.05 * i_); _own0 = lambda i_: unit(e0=0.9, e80=0.42, e82=0.05 * i_); _three = {k: refs[k] for k in '012'}; _learnt = {'3': [_wrong.tolist()] * 2}; _rows = film_of(*((_lit(i_), 10.0 * i_) for i_ in range(3)), *((_own0(i_), 100 + 10.0 * i_) for i_ in range(3)))
+def _again(rows, refs_, add):
+    with contextlib.redirect_stdout(io.StringIO()) as f_: out_, big_ = PS.again(rows, refs_, set('0123'), add)
+    return [(o['n'], o['k']) for o in out_], big_, f_.getvalue()
+a_, b_ = _again(_rows, {**_three, **_learnt}, {}), _again(_rows, {**_three, **_learnt}, _learnt); check(PC.ONE_PERSON < 1 and [k for _, k in a_[0]] == ['3'] * 3 + ['0'] * 3 and 'look like one person' in a_[2], f'an entry with the faces of player 0 in another light: the first answer gives them to player 3, and the faces of the film say that the two are one person: {a_[0]}')
+check([k for _, k in b_[0]] == ['0'] * len(b_[0]) and len(b_[0]) >= 3 and sorted(b_[1]) == ['0', '1', '2'] and b_[1]['0'] == refs['0'], f'planted: then the learned faces go, and the first answer that was made with them too: {b_[0]}')
+c_ = _again(film_of(*((_lit(i_), 10.0 * i_) for i_ in range(12)), *((_own0(i_), 200 + 10.0 * i_) for i_ in range(3))), {**_three, '3': [*refs['3'], *_learnt['3'] * 4]}, {'3': _learnt['3'] * 4}); check('3' not in [k for _, k in c_[0]] and c_[1].get('3') == refs['3'] and 'look like one person' in c_[2], f'planted: a player with faces of the clips goes back to these alone: {c_[0]}')
+only1 = {'1': [face(1, i=i_).tolist() for i_ in range(6)]}; c_ = _again([*_rows, *film_of(*((face(1), 200 + 10.0 * i_) for i_ in range(3)))], {'0': refs['0'], '2': refs['2'], **only1, **_learnt}, {**only1, **_learnt}); check([k for _, k in c_[0]].count('1') == 3 and '3' not in [k for _, k in c_[0]] and c_[1] == {'0': refs['0'], '2': refs['2'], **only1} and 'players 3 look like one person' in c_[2], f'planted: only the learned faces of the players who look like one person go; player 1, who stands on learned faces alone, keeps them and is found: {c_[0]}')
+# a player who stands on learned faces alone is not a sure one, whatever the name says: the strict limit (0.45). With faces of the clips two sure names stay two up to 0.60, also when a learned face is among them
+w6_ = [_wrong.tolist()] * 6; m6_ = film_of(*((unit(e0=0.7, e80=0.714, e81=0.05 * i_), 10.0 * i_) for i_ in range(3)), *((unit(e0=0.9, e82=0.4 + 0.05 * i_), 100 + 10.0 * i_) for i_ in range(3))); big6 = {'0': [*refs['0'], *(o['e'] for o in m6_[3:])], '3': [*w6_, *(o['e'] for o in m6_[:3])]}; l6_ = float(np.dot(PC.mean_face(big6['0']), PC.mean_face(big6['3']))); c_ = _again(m6_, {**_three, '3': w6_}, {'3': w6_})
+check(PC.ONE_PERSON < l6_ < PC.ONE_PERSON_SURE and float(np.dot(PC.mean_face(refs['0']), _wrong)) < PC.LEARNED_OTHER and [k for _, k in c_[0]] == ['0'] * 6 and '3' not in c_[1] and 'players 3 look like one person with another player' in c_[2], f'planted: a wrong entry that is far enough from the clip faces of player 0 ({l6_:.2f} in the larger sets): it takes no face of player 0: {c_[0]}')
+one_ = [unit(e2=0.5, e3=0.86, e71=0.1).tolist()]; c_ = _again(odd, {**near2, '3': [*near2['3'], *one_]}, {'3': one_}); check(PC.two_of_one({**c_[1]}, {'0', '1', '2'}) == {'3'} and 'asked again' in c_[2] and len(c_[1]['3']) == 2 and len(c_[0]) == 2, f'a player with a face of the clips and a learned one is a sure one: {c_[2]}')
+check(PS.without({'0': [[1.0], [2.0]], '1': [[1.0]]}, {'0': [[2.0]], '1': [[1.0]], '2': [[3.0]]}) == {'0': [[1.0]]}, 'a player who has no face left goes')
+def kept_run(rows_e, seen_=None, names_=None, ask_=None, limit_=None, shots_=None, score_=0.95, learn_=None):
+    """main() on made-up pictures, one body in each; rows_e: the numbers of the face of each. ask_: {"proof", "clips", "points"} of an opening without names. -> (the file of SEARCH_SEEN, the refs that bursts() got, the ways out; with ask_ also PORTRAIT_FILM or None, and the log). score_: of the detector; learn_: (match-1.json, request.json, the gallery, and perhaps the portraits.json of before). kept_run.p: portraits.json after it, also when it stopped; kept_run.log: what it said"""
+    d_ = tempfile.mkdtemp(dir=T); json.dump({}, open(f'{d_}/p.json', 'w')); json.dump(poor, open(f'{d_}/f.json', 'w')); json.dump({'names': {}, 'roster': 1}, open(f'{d_}/match-1.json', 'w')); learn_ and ([json.dump(x_, open(f'{d_}/{n_}.json', 'w')) for n_, x_ in zip(('match-1', 'request', 'gallery', 'p'), learn_)], os.environ.update(GALLERY=f'{d_}/gallery.json')); json.dump({'info': {'w': 3840, 'h': 2160}, 'size': [1280, 720], 'pictures': [[at_ask(n_) if ask_ else 10.0 * n_ + 1, [walk_]] for n_ in range(len(rows_e))]}, open(f'{d_}/point-looks.json', 'w')); json.dump({'court': court_}, open(f'{d_}/court-exact.json', 'w')); got = []; import film_clips as FCL
+    det_ = types.SimpleNamespace(setInputSize=lambda s_: None, detect=lambda im: (0, np.array([[20, 20, 60, 70, 35, 45, 65, 45, 50, 60, 38, 75, 62, 75, score_]], np.float32))); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'wanted'), (PS, 'face_print'), (PS, 'bursts'), (PS.PT, 'models'), (PS.PT, 'looks'), (PS.PT, 'face_score'), (FCL, 'probe'))}; it_ = iter(rows_e)
     PS.wanted = lambda film, info, times, threads, wrap: ((t_, np.zeros((1080, 1920, 3), np.uint8)) for t_ in times); PS.face_print = lambda *a_: next(it_); PS.bursts = lambda film, info, moments, refs_, *a_: got.append((len(moments), refs_)) or (shots_(len(got) - 1) if shots_ else []); PS.PT.models = lambda: (det_, 0); PS.PT.looks = lambda im, f: dict(L); PS.PT.face_score = lambda f: dict(G0); FCL.probe = lambda f: {'w': 3840, 'h': 2160, 'fps': 60, 'trc': ''}
     was_, argv_ = sys.modules.get('rtmlib'), sys.argv; sys.modules['rtmlib'] = types.SimpleNamespace(RTMPose=lambda *a_, **k_: None); sys.argv = ['x', d_, f'{d_}/m.json', f'{d_}/p.json', 'film', f'{d_}/f.json']; os.environ['SEARCH_SEEN'] = f'{d_}/seen.json'; names_ is None or os.environ.update(PORTRAIT_NAMES=names_)
     if seen_ is not None: json.dump(seen_, open(f'{d_}/seen.json', 'w'))
@@ -134,8 +158,8 @@ def kept_run(rows_e, seen_=None, names_=None, ask_=None, limit_=None, shots_=Non
     if limit_ is not None: os.environ['SEARCH_LIMIT'] = str(limit_)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as f_: PS.main()
-        ans_ = json.load(open(f'{d_}/seen.json')) if os.path.exists(f'{d_}/seen.json') else None, got, [json.loads(l_[len(WO.MARK):]) for l_ in f_.getvalue().splitlines() if l_.startswith(WO.MARK)]; return (*ans_, json.load(open(f'{d_}/film.json')) if os.path.exists(f'{d_}/film.json') else None, f_.getvalue()) if ask_ else ans_
-    finally: [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_); PS.END = None; [os.environ.pop(q_, 0) for q_ in ('SEARCH_SEEN', 'PORTRAIT_NAMES', 'PORTRAIT_FILM', 'PORTRAIT_PROOF', 'SEARCH_LIMIT')]
+        kept_run.log = f_.getvalue(); ans_ = json.load(open(f'{d_}/seen.json')) if os.path.exists(f'{d_}/seen.json') else None, got, [json.loads(l_[len(WO.MARK):]) for l_ in f_.getvalue().splitlines() if l_.startswith(WO.MARK)]; return (*ans_, json.load(open(f'{d_}/film.json')) if os.path.exists(f'{d_}/film.json') else None, f_.getvalue()) if ask_ else ans_
+    finally: kept_run.p = json.load(open(f'{d_}/p.json')); [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_); PS.END = None; [os.environ.pop(q_, 0) for q_ in ('GALLERY', 'SEARCH_SEEN', 'PORTRAIT_NAMES', 'PORTRAIT_FILM', 'PORTRAIT_PROOF', 'SEARCH_LIMIT')]
 
 
 # ---- the film in parts: each picture once, the long stretches without a large body left out, no part longer than PART
@@ -158,6 +182,9 @@ except RuntimeError: broke = True
 check(broke, 'planted: a read that fails is not a film without players')
 # ---- the best moments, apart from each other
 R = [{'s': s, 't': t} for s, t in ((0.9, 10.0), (0.8, 11.0), (0.7, 14.0), (0.6, 13.0), (0.5, 40.0))]; check([o['t'] for o in PS.best_moments(R)] == [10.0, 14.0, 40.0] and [o['t'] for o in PS.best_moments(R, n=1)] == [10.0], 'moments of one second are not two moments')
+R = [{'s': s, 't': t} for s, t in ((0.9, 10.0), (0.8, 11.07), (0.75, 10.5), (0.6, 8.93), (0.5, 40.0), (0.4, 12.14))]; got_ = [o['t'] for o in PS.to_read(R)]
+check(got_ == [10.0, 40.0, 11.07, 8.93, 12.14], f'planted: the best second of a moment looks down, the next second smiles: it is read too, after the best moments and never twice: {got_}')
+check([o['t'] for o in PS.to_read(R, 3)] == [10.0, 40.0, 11.07] and [o['t'] for o in PS.to_read(R, 1)] == [10.0] and PS.to_read([]) == [], 'no more seconds are read than the number of moments allows, and other moments go first')
 # ---- the window of the film
 for f in ([0.5, 0.4, 0.03, 0.07], [0.0, 0.0, 0.05, 0.1], [0.96, 0.9, 0.04, 0.1], [0.5, 0.0, 0.001, 0.002]):
     x, y, w, h = PS.window(f, 3840, 2160); check(x >= 0 and y >= 0 and x + w <= 3840 and y + h <= 2160 and all(v % 2 == 0 for v in (x, y, w, h)) and x <= f[0] * 3840 + 2 and x + w >= (f[0] + f[2]) * 3840 - 2, f'the window holds the face and stays in the film: {f} {x, y, w, h}')
@@ -171,7 +198,7 @@ Z = PS.scored([{'k': '0', 'L': {**L, **c}, 'G': dict(G0, **g), 'P': {'upright': 
 check(Z[0]['n'] == 'good' and Z[0]['score'] > 0.9 and all(o['score'] < 0.62 for o in Z[1:]), f"the calm face to the camera wins: {[(o['n'], round(o['score'], 2)) for o in Z]}")
 Z = PS.scored([{'k': '0', 'L': {**L, 'eyes_dark': d_}, 'G': dict(G0), 'P': {'open': o_} if o_ else {}, 'e': face(0)} for d_, o_ in ((0.3, 1.0), (0.3, 1.0), (0.3, 1.0), (0.0, 0.8), (0.0, 0))], refs); by = {(o['L']['eyes_dark'], o['P'].get('open')): o for o in Z}
 q = PS.scored([{'k': '0', 'L': {**L, 'w': 70.0, 'h': 95.0}, 'G': dict(G0), 'P': {}, 'e': face(0)}], refs)[0]; check(q['why']['size'] == 1.0, f"planted: a narrow face of 95 pixels in height is as large as a wide one, here too: {q['why']['size']}")
-near_, weak_ = whole_film(face(0)), whole_film(weak); check(near_[1] == ['0'] and weak_ == ({}, []), f'planted: a bystander who looks like a player (0.5): no moment, no portrait, so the job takes the card with the names: {near_} {weak_}')
+near_, weak_ = whole_film(face(0)), whole_film(weak); check(near_[1] == ['0', '0'] and weak_ == ({}, []), f'planted: a bystander who looks like a player (0.5): no moment, no portrait, so the job takes the card with the names: {near_} {weak_}')
 check(whole_film(face(0), None) == ({}, []), 'no exact court: nobody is looked for in the film')
 doc_, got_, way_ = kept_run([plain_, plain_, side_, other_]); check([(r_['k'], r_['t']) for r_ in doc_['rows']] == [('2', 1.0), ('2', 11.0), ('2', 21.0)] and all(set(r_) == {'k', 't', 'face', 'body', 'others', 's'} for r_ in doc_['rows']) and [len(doc_['refs'][k]) for k in '0123'] == [3, 3, 3, 3], f'the file of step 1 has the faces of both passes, no numbers of a face beside them, and the larger set: {[(r_["k"], r_["t"]) for r_ in doc_["rows"]]}')
 check([n_ for n_, _ in got_] == [0, 0, 3, 0] and all(r_ == doc_['refs'] for _, r_ in got_), 'the seconds in 4K are asked against the larger set'); check([(w_['step'], w_['used']) for w_ in way_] == [('portraits', f'a racket in the place of player {k}') for k in '0123'], f'names: a racket, as before: {way_}')
@@ -211,6 +238,63 @@ try:
     r_ = kept_run([plain_] * 14, names_='0', ask_=two_, shots_=shot_([[E[0]], [E[1]], [E[2]] * 6, [far_] * PS.CUTS + [both_] * 6])); check(PC.two_of_one({2: [E[2]], 3: [far_]}, ()) == set() and r_[3]['one'] == ['2', '3'], f'planted: only the spare pictures in 4K look like the other player: they are asked too: {r_[4]}')
 finally: PS.scored = keep_
 check(kept_run([], doc_['rows'], names_='0', ask_=ASK)[1] == [], 'planted: a file of step 1 of an older run has no proof')
+# planted: the detector is not sure that the box is a face: it can find a moment, and proves nothing
+low_ = kept_run([plain_] * 14, score_=0.8); high_ = kept_run([plain_] * 14); check((len(low_[0]['rows']), len(low_[0]['refs']['2']), len(high_[0]['refs']['2'])) == (14, 1, 15) and 'real' not in low_[0]['rows'][0], f'{len(low_[0]["refs"]["2"])} {len(high_[0]["refs"]["2"])}'); check(kept_run([plain_] * 14, names_='0', ask_=ASK, score_=0.8)[3]['players']['2']['moments'] == [], 'planted: nor for an opening without names')
+# the learned faces (GALLERY): a player whose back is to the camera in all clips has no proven face there
+_crew = {'matches': [{'players': [{'id': f'p{i_}', 'name': n_} for i_, n_ in enumerate(('Nora', 'Emil', 'Tom', 'Ada'))]}]}; _mt = {'names': dict(zip('0123', ('Nora', 'Emil', 'Tom', 'Ada')))}; _known = {'players': {'p3': {'templates': [face(3, i=i_).tolist() for i_ in range(6)]}}}; was_ = poor.pop('3'); was2_, poor['2'] = poor['2'], refs['2']; face3_ = unit(e3=0.5, e20=0.18, e95=0.847)          # each other player has two faces to compare with
+try:
+    none_ = kept_run([face(3)] * 3); with_ = kept_run([face(3)] * 3, learn_=(_mt, _crew, _known)); check(none_[0]['rows'] == [] and [r_['k'] for r_ in with_[0]['rows']] == ['3'] * 3 and len(with_[1]) == 4 and kept_run([face(3)] * 3, learn_=(_mt, _crew, {'players': {'p3': {'templates': _known['players']['p3']['templates'][:5]}}}))[0]['rows'] == [], f'planted: no proven face in the clips: nobody looks for the player; with the learned faces the film has them: {with_[0]["rows"]}')
+    check(kept_run([face(3)] * 3, learn_=({**_mt, 'roster': 1, 'names': {**_mt['names'], '3': ''}}, _crew, _known))[0]['rows'] == [] and kept_run([face(3)] * 3, names_='0', learn_=(_mt, _crew, _known))[0]['rows'] == [], 'planted: a name that is not sure, and an opening without names: no learned face is used')
+    check(kept_run([face3_] * 3, learn_=(_mt, _crew, _known))[0]['rows'] == [], 'planted: a stranger who is a little like the learned faces: the limits are the same')
+    check([kept_run([face(3)] * 3, learn_=x_)[0]['rows'] for x_ in ((_mt, _crew, {}), (_mt, _crew, {'players': []}), (_mt, {}, _known), (_mt, {'matches': []}, _known))] == [[]] * 4, 'planted: a gallery or a request that cannot be used: the search goes on without it')
+    # the debug file never has the learned faces, and a second run with it has them again from the gallery
+    L3_ = [f_ for f_ in _known['players']['p3']['templates']]; near3_ = lambda v_: any(max(abs(a_ - b_) for a_, b_ in zip(v_, PC.mean_face([f_]))) < 1e-6 for f_ in L3_); more_ = kept_run([unit(e3=0.8, e97=0.6)] * 3, learn_=(_mt, _crew, _known)); check(more_[0]['learned'] == ['3'] and len(more_[0]['refs']['3']) == 3 and not any(near3_(v_) for v_ in more_[0]['refs']['3']) and sum(near3_(v_) for v_ in more_[1][0][1]['3']) == 6 and len(more_[1][0][1]['3']) == 9, f'planted: SEARCH_SEEN has the three faces of the film and no learned one; the search itself uses both: {more_[0]["learned"]}')
+    twice_ = kept_run([], seen_=more_[0], learn_=(_mt, _crew, _known)); check([n_ for n_, _ in twice_[1]] == [n_ for n_, _ in more_[1]] and sorted(map(tuple, twice_[1][0][1]['3'])) == sorted(map(tuple, more_[1][0][1]['3'])), 'and a second run with that file has them again, from the gallery'); check(sorted(kept_run([], seen_=more_[0])[1][0][1]['3']) == sorted(more_[0]['refs']['3']), 'without the gallery: the faces of the film alone')
+    check(kept_run([face(0)] * 2, learn_=(_mt, _crew, _known))[0]['refs'].get('3') is None, 'a player who has learned faces alone has none in the file')
+    # the faces of the film say that the entry of player 3 is player 0: main gives that to `again`
+    _bad = {'players': {'p3': {'templates': [_wrong.tolist()] * 6}}}; r_ = kept_run([*(_lit(i_) for i_ in range(3)), *(_own0(i_) for i_ in range(3))], learn_=(_mt, _crew, _bad)); check('3' not in [q_['k'] for q_ in r_[0]['rows']] and len(r_[0]['rows']) >= 3 and r_[0]['learned'] == [] and len(r_[1]) == 3, f'planted: a wrong entry: nobody is found under that name, and the right player keeps the own faces: {[q_["k"] for q_ in r_[0]["rows"]]}')
+    # the clips and the entry of the same id are two people: no portrait of this player, not from the film and not from the clips
+    poor['3'] = refs['3']; hi_ = lambda k_: [{'hi': {'file': f'{k_}.png', 'face': [1, 1, 9, 9], 't': 1.0}, 'score': 0.5}]; _odd = {'players': {'p3': {'templates': [face(70).tolist()] * 6}}}; shut_, cut_ = PS.clip_shut, PS.cut_out; PS.clip_shut = lambda *a_: False; asked_ = []
+    PS.cut_out = lambda M_, m_, R, more='': asked_.extend(o_['k'] for o_ in R) or [o_.update(cut={'file': 'c.png', 'face': [1, 1, 9, 9], 'open': [False, False]}, total=0.5) for o_ in R]; mend_, PS.mended = PS.mended, lambda *a_: {}
+    try:
+        r_ = kept_run([face(3)] * 3, learn_=(_mt, _crew, _odd, {'2': hi_('2'), '3': hi_('3')})); said_ = [w_['why'] for w_ in r_[2] if w_['used'].endswith('player 3')]; check(asked_ == ['2'] and len(r_[1]) == 3 and list(kept_run.p['3'][0]) == ['no'] and kept_run.p['2'][0]['from'] == 'clips' and said_ == [kept_run.p['3'][0]['no']] and 'not of one person' in said_[0], f'planted: the learned faces of the same id are of somebody else: the icon, and why in portraits.json and in the list: {kept_run.p["3"]} {said_}')
+        check('3' in r_[1][0][1], 'the faces of the clips still say who the other players are not'); asked_.clear(); kept_run([face(3)] * 3, learn_=(_mt, _crew, _known, {'3': hi_('3')})); check(asked_ == ['3'], 'an entry that agrees takes nothing away')
+        check(stops(lambda: kept_run([face(3)] * 3, limit_=-1, learn_=(_mt, _crew, _odd, {'3': hi_('3')}))) and list(kept_run.p['3'][0]) == ['no'], 'planted: the time of the search ends: the picture of the clips is not there any more')
+        # one face of the clips that is not like the learned faces: it is left out, and so is its picture. Only the film gives the portrait
+        lone_ = unit(e3=0.33, e96=0.944).tolist(); poor['3'] = [lone_]; asked_.clear(); r_ = kept_run([face(3)] * 3, learn_=(_mt, _crew, _known, {'3': hi_('3')})); check([q_['k'] for q_ in r_[0]['rows']] == ['3'] * 3 and lone_ not in r_[1][0][1]['3'] and '3' in r_[0]['learned'], f'one poor face of the clips: the learned faces find the player in the film without it: {r_[0]["learned"]}')
+        check(asked_ == [] and 'not like the learned faces' in kept_run.p['3'][0]['no'], f'planted: the film gives no picture that can be cut: the picture of the face that does not count is no portrait: {asked_} {kept_run.p["3"]}'); check(stops(lambda: kept_run([face(3)] * 3, limit_=-1, learn_=(_mt, _crew, _known, {'3': hi_('3')}))) and list(kept_run.p['3'][0]) == ['no'], 'planted: and it is not there when the time of the search ends')
+        check(len(r_[1]) == 4 and '3' in r_[1][0][1], f'planted: the player whose one face is left out is looked for in 4K like the others: that is the only way to a portrait: {len(r_[1])}'); check('portrait 3: the one face of the clips is not like the 6 learned faces of the player, so it is left out' in kept_run.log.splitlines(), f'and the log says that the face is left out: {kept_run.log}')
+        line_ = [l_ for l_ in kept_run.log.splitlines() if l_.startswith('portrait search: how like the learned faces are:')]; check(len(line_) == 1 and 'player 3: own 0.3' in line_[0] and 'room' in line_[0], f'one line for the match has the likenesses that decide: {line_}'); check([w_ for w_ in r_[2] if 'learned faces alone' in w_['used']] == [], 'one player on learned faces alone is no way out')
+        # the last check: the film gave a face, and it is the face of another player. chosen_: whose face each of the four has on the portrait
+        keep_s = PS.scored; PS.scored = lambda rows, refs_: [dict(o_, score=0.5, like=0.9, why={}, face=[1, 1, 9, 9], eyes=0.3, file='portraits/f.png', cut_why={}) for o_ in rows]
+        def chosen_(faces_, **k_): r_ = kept_run([face(3)] * 3, shots_=lambda n_: [dict(o_, k=q_) for q_ in [chosen_.ks[n_]] for o_ in shot_({n_: [faces_[q_]]})(n_)], **k_); return r_, {k: next(iter(kept_run.p[k][0])) for k in kept_run.p}, {w_['used'][-1]: w_['why'] for w_ in r_[2] if w_['used'].startswith('a racket')}
+        try:
+            chosen_.ks = ['0', '1', '2', '3']; own_ = dict(zip('0123', (face(0), face(1), face(2), face(3)))); r_, p_, w_ = chosen_(own_, learn_=(_mt, _crew, _known)); check(sorted(p_) == list('0123') and set(p_.values()) == {'f'} and w_ == {}, f'four right faces: four portraits: {p_} {w_}')
+            r_, p_, w_ = chosen_({**own_, '3': face(2)}, learn_=(_mt, _crew, _known)); check(p_ == {'0': 'f', '1': 'f', '2': 'no', '3': 'no'} and set(w_) == {'2', '3'} and all(v_ == kept_run.p[k_][0]['no'] and 'not surely of this player' in v_ for k_, v_ in w_.items()) and 'portrait 3: no portrait, the face on the portrait is not surely of this player' in kept_run.log, f'planted: one face is on two portraits: the icon for both, and why in portraits.json, in the list and in the log: {p_} {w_}')
+            half_ = unit(e3=0.6, e1=0.55, e88=0.58); r_, p_, w_ = chosen_({**own_, '3': half_}, learn_=(_mt, _crew, _known)); check([k_ for k_ in p_ if p_[k_] == 'no'] == ['3'] and list(w_) == ['3'], f'planted: a chosen face that is only a little nearer to its own player: the icon for this player alone: {p_} {w_}')
+            r_, p_, w_ = chosen_({**own_, '3': lone_}, learn_=(_mt, _crew, _known)); check(p_['0'] == 'f' and '3' not in w_, f'the face that was left out is the own player for the last check too: {p_} {w_}')
+            # the entry of 3 is player 0, and the faces of the film show it (`again` puts it aside): it says nothing against the portrait of player 0
+            was3_ = poor.pop('3'); chosen_.ks = ['0', '1', '2']; own0_ = unit(e0=0.62, e80=0.78)
+            keep_a = PS.again; PS.again = lambda faces_, refs_, named_, add_={}: ([], PS.without(refs_, add_))
+            try: r_, p_, w_ = chosen_({**own_, '0': own0_}, learn_=(_mt, _crew, _bad)); check(p_['0'] == 'f' and '0' not in w_, f'planted: learned faces that are put aside do not speak against the player whom they show: {p_} {w_}')
+            finally: PS.again = keep_a; poor['3'] = was3_
+            # a picture of the clips has the same last check
+            chosen_.ks = ['0', '1', '2', '3']; keep_c = PS.clip_print; seen_c = []; PS.clip_print = lambda f_, b_: seen_c.append(os.path.basename(f_)) or face(1)
+            try: r_ = kept_run([face(3)] * 3, learn_=(_mt, _crew, _known, {'2': hi_('2')})); check(seen_c == ['2.png'] and list(kept_run.p['2'][0]) == ['no'] and 'not surely of this player' in kept_run.p['2'][0]['no'], f'planted: the picture of the clips shows another player: {seen_c} {kept_run.p["2"]}'); PS.clip_print = lambda f_, b_: None; kept_run([face(3)] * 3, learn_=(_mt, _crew, _known, {'2': hi_('2')})); check(kept_run.p['2'][0]['from'] == 'clips', 'a picture whose face is not found again is not judged')
+            finally: PS.clip_print = keep_c
+        finally: PS.scored = keep_s
+        cv2.imwrite(f'{T}/print.png', np.zeros((50, 50, 3), np.uint8)); keep_c = PS.PT.models, PS.PT.detect_near, PS.face_print; PS.PT.models = lambda: ('det', 'rec'); PS.PT.detect_near = lambda d_, im_, x_, y_, w_: (d_, x_, y_, w_); PS.face_print = lambda rec_, im_, f_: (rec_, im_.shape, f_)
+        try: check(PS.clip_print(f'{T}/print.png', [10, 20, 8, 6]) == ('rec', (50, 50, 3), ('det', 14.0, 23.0, 8)) and PS.clip_print(f'{T}/no.png', [1, 1, 2, 2]) is None, 'the numbers of the face on a picture of the clips: the face nearest to the box'); PS.PT.detect_near = lambda *a_: None; check(PS.clip_print(f'{T}/print.png', [10, 20, 8, 6]) is None, 'a face that is not found again has none')
+        finally: PS.PT.models, PS.PT.detect_near, PS.face_print = keep_c
+        # two players stand on learned faces alone: their entries can be exchanged, and the owner must see it
+        was3_, was1_ = poor.pop('3'), poor.pop('1'); two_known = {'players': {**_known['players'], 'p1': {'templates': [face(1, i=i_).tolist() for i_ in range(6)]}}}; r_ = kept_run([face(3)] * 3, learn_=(_mt, _crew, two_known)); poor.update({'3': was3_, '1': was1_})
+        check([(w_['step'], w_['used']) for w_ in r_[2] if 'learned faces alone' in w_['used']] == [('portrait candidates', 'the learned faces alone for the players 1, 3')], f'planted: two players without a face in the clips: the list says that nothing can show an exchange: {r_[2]}')
+        poor['3'] = refs['3']
+    finally: PS.clip_shut, PS.cut_out, PS.mended = shut_, cut_, mend_
+    asks_, keep_l = [], PS.learned; PS.learned = lambda M_, r_: asks_.append(1) or (r_, {}, {})
+    try: kept_run([face(3)], names_='0'); check(asks_ == [], 'without names nobody asks for learned faces'); kept_run([face(3)]); check(asks_ == [1], 'with names they are asked for')
+    finally: PS.learned = keep_l
+finally: poor['3'], poor['2'] = was_, was2_
 import time; now_ = time.time(); keep_ = PS.wanted, PS.PT.models; PS.wanted = lambda *a_: iter([(1.0, np.zeros((8, 8, 3), np.uint8))]); PS.PT.models = lambda: (0, 0); PS.END = now_ - 1; check(stops(PS.in_time) and stops(lambda: PS.seen('f', looks_, refs, 1, on_)), 'the check is at each picture of the film'); PS.wanted, PS.PT.models = keep_; read_ = PS.read_second; PS.read_second = lambda *a_: 1 / 0; check(stops(lambda: PS.bursts('f', {}, [{'k': '0'}], {}, 0, 1)), 'and at each moment in 4K'); PS.read_second = read_; 
 cutd_ = tempfile.mkdtemp(dir=T); late_ = {'t': 1.0, 'k': '0', 'face': [1, 1, 9, 9], 'at': (0, 0, 99, 99), 'nth': (0.0, 0), 'score': 0.5, 'img': np.zeros(9, np.uint8)}; ran_ = []; keep_ = PS.subprocess.run, PS.cutter; PS.subprocess.run = lambda *a_, **k_: ran_.append(a_) or types.SimpleNamespace(stdout='', stderr='', returncode=0); PS.cutter = lambda m_: ran_.append('model') or {'FACES': {}}
 try:
@@ -304,18 +388,19 @@ if hasattr(cv2, 'CascadeClassifier') and os.path.exists(os.path.join(getattr(cv2
     cc = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye_tree_eyeglasses.xml'); g, eyes = EO.levelled(drawn(True), (300, 300), (400, 300)); r_, _ = cc.detectMultiScale2(g, 1.05, 0, minSize=(24, 24), maxSize=(64, 64)); k_ = sum(abs(x + w / 2 - ex) < 12 and abs(y + h / 2 - ey) < 12 for x, y, w, h in r_ for ex, ey in eyes); check(0.8 * k_ <= EO.hits(g, eyes) <= 4 * k_, f'the hits of OpenCV: {k_}, here {EO.hits(g, eyes)}')
 # ---- a second of the film: who it is, asked twice, and the picture with the open eyes. The models and ffmpeg have stand-ins; each picture is one grey value
 asked_, opened_ = [], []
-def second(who, eyes, first='0', dark=0.3, wide=200):
-    """who: whose face is in each of 20 pictures; eyes: in which ones they are open; wide: the shoulders in pixels, the face has 108. -> what burst() gives for player 0"""
+def second(who, eyes, first='0', dark=0.3, wide=200, backs=()):
+    """who: whose face is in each of 20 pictures; eyes: in which ones they are open; wide: the shoulders in pixels, the face has 108; backs: in which ones the detector gives only 0.8. -> what burst() gives for player 0"""
     KP = np.zeros((1, 17, 2)); KP[0, 5, 0] = wide
     import types; seen_ = types.SimpleNamespace(run=lambda cmd, **k: asked_.append(' '.join(cmd)) or types.SimpleNamespace(stdout=b''.join(bytes([10 + i]) * (w_ * h_ * 3) for i in range(20)), stderr=b'')); o = {'k': first, 't': 10.0, 'face': [0.5, 0.4, 0.025, 0.05], 'body': [0.4, 0.3, 0.6, 0.9], 'others': []}; w_, h_ = PS.window(o['face'], 3840, 2160)[2:]
     i_of = lambda im: int(im[0, 0, 0]) - 10; row = np.array([400, 200, 96, 108, 425, 240, 470, 240, 448, 262, 430, 285, 466, 285, 0.9], np.float32); keep = {(m, k): getattr(m, k) for m, k in ((PS, 'read_film'), (PS, 'face_print'), (PS.PT, 'models'), (PS.PT, 'detect_near'), (PS.PT, 'looks'), (PS.PT, 'pose_score'), (EO, 'openness'))}
-    PS.read_film = seen_.run; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda *a_: row.copy(); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
+    PS.read_film = seen_.run; PS.face_print = lambda rec, im, f: face(int(who[i_of(im)])); PS.PT.models = lambda: (0, 0); PS.PT.detect_near = lambda det, im, *a_: np.array([*row[:14], 0.8 if i_of(im) in backs else 0.9], np.float32); PS.PT.looks = lambda im, f: dict(L, sharp=900.0 - 10 * i_of(im), eyes_dark=dark); PS.PT.pose_score = lambda *a_: {'upright': 1.0}; EO.openness = lambda im, *a_: opened_.append(i_of(im)) or (float(i_of(im) in eyes), 0)
     try: return PS.burst('film', {'w': 3840, 'h': 2160, 'fps': 60, 'trc': 'arib-std-b67'}, o, refs, lambda im, bboxes: (KP, np.ones((1, 17))), 1)
     finally: [setattr(m, k, v) for (m, k), v in keep.items()]
 q_ = second('0' * 20, {3}, wide=84); r = second('0' * 20, {3}); check(r['nth'] == (9.5, 9) and abs(r['nth'][0] + r['nth'][1] / 60 - r['t']) < 0.001, f"which picture of the second it is, to read it again: {r['nth']} {r['t']}"); check(r['P']['front'] == 1.0 and abs(q_['P']['front'] - (84 / 108 / PS.SHOULDERS) ** 1.5) < 1e-6 and abs(q_['s'] / r['s'] - q_['P']['front']) < 1e-6, f"planted: a body that is turned to the side: {q_['P']['front']}")
 kp_ = np.zeros((17, 3)); kp_[5], kp_[6] = (300, 0, 0.9), (280, 0, 0.2); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0, 'shoulders that are not seen say nothing'); kp_[6] = (100, 0, 0.9); check(PS.front(kp_, [0, 0, 80, 100]) == 1.0 and 0.3 < PS.front(kp_, [0, 0, 180, 250]) < 0.4, 'against the larger side of the face')
 r = second('0' * 20, {3, 4}); check(abs(r['t'] - (9.5 + 3 * 3 / 60)) < 0.01 and r['P']['open'] == 1.0, f"the picture with the open eyes, though three are sharper: {r['t']}"); check(second('0' * 20, set()) is None, 'planted: eyes that are closed all the time: no picture of this second'); r = second('0' * 20, set(), dark=0.9); check(r and r['P']['open'] == 0.3, 'a dark glass is no closed eye'); opened_.clear(); r = second('0' * 20, set(range(20))); check(abs(r['t'] - 9.5) < 0.01 and len(opened_) == 1, f'a picture that cannot win any more is not looked at: {opened_}')
 check(second('1' * 20, {3}) is None, 'planted: the second is of another player'); r = second('1' * 4 + '0' * 16, {2, 5}); check(abs(r['t'] - (9.5 + 5 * 3 / 60)) < 0.01, 'planted: the best picture has the face of another player: the next one'); check(second('0' * 9 + '1' * 11, {3}) is None, 'planted: more than half of the second is another player')
+r = second('0' * 20, {3, 6}, backs={3}); check(abs(r['t'] - (9.5 + 6 * 3 / 60)) < 0.01 and second('0' * 20, {3}, backs=range(20)) is None, 'planted: the sharpest picture is perhaps the back of a head: the next one; and a second of nothing else is no moment'); check(second('1' * 11 + '0' * 9, {15}, backs=range(11)) is not None, 'nor does it say who is in this second')
 # ---- planted: ffmpeg gives no picture for any moment (the lock of the Mac did not find "ffmpeg"). The search says so in a line that the job shows
 import contextlib, io
 said_ = io.StringIO(); keep_ = PS.read_film, PS.PT.models; PS.read_film = lambda cmd: types.SimpleNamespace(stdout=b'', stderr=b'' if '19.500' in ' '.join(cmd) else b'trace\nFileNotFoundError: no ffmpeg\n'); PS.PT.models = lambda: (0, 0)
@@ -367,10 +452,18 @@ with tempfile.TemporaryDirectory() as td:
     src_ = np.random.default_rng(3).integers(60, 190, (700, 700, 3)).astype(np.uint8); cv2.imwrite(f'{td}/a.png', src_)
     def fake_portrait(k, h_):
         o_ = g_['FACES']['0'][0]['hi']['face']; r_ = o_[2]; c_ = o_[0] + r_ / 2; X0, X1 = int(max(0, c_ - 2.1 * r_)), int(min(700, c_ + 2.1 * r_)); im_ = np.full((h_, X1 - X0, 4), 7, np.uint8); im_[..., 3] = 0; im_[60:, 60:-60, 3] = 255; return im_, None
-    g_ = {'FACES': {}, 'portrait': fake_portrait}; old_c = PS.cutter; PS.cutter = lambda m_: g_
+    def person(x_, y_, r_): return [(x_ + a_ * r_, y_ + b_ * r_, 0.9) for a_, b_ in ((0, 0), (-.2, -.1), (.2, -.1), (-.4, 0), (.4, 0), (-1, 1.2), (1, 1.2), (-1.2, 2.4), (1.2, 2.4), (-1.2, 3.4), (1.2, 3.4), (-.6, 3.6), (.6, 3.6), (-.6, 5.2), (.6, 5.2), (-.6, 6.6), (.6, 6.6))]
+    player_ = person(350, 240, 80); g_ = {'FACES': {}, 'portrait': fake_portrait}; old_c = PS.cutter, PS.people_of; PS.cutter = lambda m_: g_; PS.people_of = lambda: lambda f_: [player_]
     try:
         two_ = PS.cut_all('m.json', [{'i': i_, 'k': k_, 'score': s_, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/c{i_}.png'} for i_, (k_, s_) in enumerate((('0', 0.9), ('0', 0.89), ('0', 1e-9), ('1', 1e-9)))]); done_ = PS.cut_all('m.json', [{'i': 0, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/o.png'}])
-    finally: PS.cutter = old_c
+        # planted: somebody behind the best picture of a player, whom the outline touches: one piece, so nothing is loose. The next picture is cut, though its score is lower
+        cv2.imwrite(f'{td}/b.png', src_); PS.people_of = lambda: lambda f_: [player_, person(240, 210, 50)] if f_.endswith('b.png') else [] if f_.endswith('n.png') else [player_]; cv2.imwrite(f'{td}/n.png', src_)
+        every_ = [j_['i'] for j_ in PS.cut_all('m.json', [{'i': i_, 'k': '0', 'score': s_, 'every': True, 'img': f'{td}/a.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/e{i_}.png'} for i_, s_ in enumerate((0.9, 1e-9))])]; check(every_ == [0, 1], f'a job that asks for every cut gets it, also of a picture that cannot be the best: {every_}')
+        with contextlib.redirect_stdout(io.StringIO()) as f_: pair_ = PS.cut_all('m.json', [{'i': i_, 'k': '0', 't': 5.0, 'score': s_, 'img': f'{td}/{n_}.png', 'face': [310.0, 200.0, 80.0, 80.0], 'out': f'{td}/p{i_}.png'} for i_, (n_, s_) in enumerate((('b', 0.9), ('n', 0.8), ('a', 0.1), ('a', 0.01)))])
+    finally: PS.cutter, PS.people_of = old_c
+    p0_ = cv2.imread(f'{td}/p0.png', -1); near_ = [310.0 - pair_[0]['at'][0], 200.0 - pair_[0]['at'][1], 80.0, 80.0]; check(PS.cut_factors(p0_, near_, pair_[0]['at'], pair_[0]['size'], (True, True))[0]['one'] == 1.0, 'the count of loose pieces does not see that person: this is the fault')
+    check([(j_['i'], PS.one_alone(j_['others'])) for j_ in pair_] == [(0, False), (1, False), (2, True)] and pair_[0]['others'] >= PS.SECOND and pair_[1]['others'] is None and 'a cut of player 0 at 5.00 s is refused: a second person is in it' in f_.getvalue() and 'nobody can say who is in it' in f_.getvalue(), f'planted: a second person, and a picture in which nobody finds the player: refused, and they stop no other cut: {[(j_["i"], j_["others"]) for j_ in pair_]} {f_.getvalue()}')
+    check([PS.one_alone(v_) for v_ in (0, 1, 2, 9, None)] == [True, True, False, False, False], 'one point alone can be a mistake of the pose')
     check(2 not in [j_['i'] for j_ in two_] and {0, 3} <= {j_['i'] for j_ in two_}, f'a picture whose score is under the best cut of its player is not cut, and each player has a cut: {[j_["i"] for j_ in two_]}')
     x0_, y0_, x1_, y1_ = done_[0]['at']; o_ = cv2.imread(f'{td}/o.png', -1); q_ = o_[..., 3] > 250; check(q_.any() and (o_[..., :3][q_] == src_[y0_:y0_ + o_.shape[0], x0_:x1_][q_]).all(), 'the cut has the pixels of the film, not the ones that versus.py made sharper')
 check(asked_ and all('tonemap' in c_ and 'eq=' not in c_ for c_ in asked_), f'the film is read with the house curve and without the contrast: {asked_[:1]}'); check(PS.MOMENTS >= 40, 'the best picture of a player was number 21 in the first look: 20 moments are too few')
@@ -392,10 +485,33 @@ with tempfile.TemporaryDirectory() as td:
     try: PS.cut_out(td, 'm.json', rows_)
     finally: PS.subprocess.run = old_run
     check(cut_says(fake_cut) == [], 'every picture is cut: no way out')
+    def fake_two(c, **k): fake_cut(c); D_ = json.load(open(c[-1] + '.done')); [d_.update(others=n_) for d_, n_ in zip(D_, (9, 0))]; json.dump(D_, open(c[-1] + '.done', 'w')); return types.SimpleNamespace(stdout='', stderr='', returncode=0)
+    PS.subprocess.run = fake_two; pair_ = [dict(r_) for r_ in rows_]
+    try: PS.cut_out(td, 'm.json', pair_)
+    finally: PS.subprocess.run = old_run
+    check([o_['cut_why']['alone'] for o_ in pair_] == [0.0, 1.0] and pair_[0]['total'] == 0 and PS.best_first(pair_, '0') == [pair_[1]], f'planted: the best picture has a second person: it is never the portrait: {[o_["total"] for o_ in pair_]}')
     one_bad = lambda c, **k: (fake_cut(c), types.SimpleNamespace(stdout='no cut of x/cut-0-1.png RuntimeError no memory\n', stderr='', returncode=0))[1]; r_ = cut_says(one_bad); check([(w_['step'], w_['why']) for w_ in r_] == [('portrait candidates', 'no cut of x/cut-0-1.png RuntimeError no memory')], f'one picture that could not be cut: {r_}')
     late_ = lambda c, **k: (fake_cut(c), types.SimpleNamespace(stdout='cut', stderr='killed', returncode=-6))[1]; r_ = cut_says(late_); check([(w_['step'], w_['why']) for w_ in r_] == [('portrait candidates', 'the program that cuts stopped with -6: killed')], f'the program stopped after its answer: the cuts are there: {r_}')
     r_ = cut_says(lambda c, **k: types.SimpleNamespace(stdout='', stderr='killed', returncode=-9)); check([(w_['step'], w_['why']) for w_ in r_] == [('portraits', 'the program that cuts stopped with -9: killed')] and not os.path.exists(f'{td}/portraits/cut-jobs.json.done'), f'the program that cuts stopped, and the answer of an earlier run is not taken for its own: {r_}')
     check(rows_[0]['cut_why']['ball'] == 1.0 and abs(rows_[1]['cut_why']['ball'] - 0.2) < 1e-6 and abs(rows_[1]['total'] - 0.2 * rows_[0]['total']) < 0.02, f'the cut with a ball on the player loses its place: {[r_["total"] for r_ in rows_]}')
+# ---- who else is in a cut: the place of the cut in its picture, the outline, and which bodies are asked for
+_man = lambda x_, y_, r_: [(x_ + a_ * r_, y_ + b_ * r_, 0.9) for a_, b_ in ((0, 0), (-.2, -.1), (.2, -.1), (-.4, 0), (.4, 0), (-1, 1.2), (1, 1.2), (-1.2, 2.4), (1.2, 2.4), (-1.2, 3.4), (1.2, 3.4), (-.6, 3.6), (.6, 3.6), (-.6, 5.2), (.6, 5.2), (-.6, 6.6), (.6, 6.6))]
+_who = [_man(1700, 900, 60), _man(1500, 860, 60)]; _at = [1300, 700, 1900, 1400]; _cut = np.zeros((700, 600, 4), np.uint8); _cut[..., 3] = 255; _half = _cut.copy(); _half[:, :300, 3] = 0; _thin = _cut.copy(); _thin[:, :300, 3] = 128; _f0 = [1670, 870, 60, 60]
+check(PS.in_cut(_who, _cut, _at, _f0) >= 10 and PS.in_cut(_who, _cut, [0, 0, 600, 700], _f0) == 0, f'planted: a second person in a cut that stands far from the corner of its picture: {PS.in_cut(_who, _cut, _at, _f0)}'); check(PS.in_cut(_who, _half, _at, _f0) == 0 and PS.in_cut(_who, _thin, _at, _f0) == 0, 'the same person, whom the outline left out')
+_boxes = np.array([[100, 100, 300, 500, .95], [104, 100, 304, 500, .90], [170, 100, 370, 500, .35], [600, 100, 700, 500, .29]], np.float32); _old = {q_: sys.modules.get(q_) for q_ in ('det', 'rtmlib')}; cv2.imwrite(f'{T}/who.png', np.zeros((600, 800, 3), np.uint8))
+sys.modules['det'] = types.SimpleNamespace(Yolox=lambda *a_, **k_: types.SimpleNamespace(raw=lambda im: _boxes)); sys.modules['rtmlib'] = types.SimpleNamespace(RTMPose=lambda *a_, **k_: lambda im, bboxes: (np.array([[[b_[0], b_[1]]] * 17 for b_ in bboxes]), np.full((len(bboxes), 17), .9)))
+try: _got = [round(b_[0][0]) for b_ in PS.people_of()(f'{T}/who.png')]
+finally: [sys.modules.pop(q_) for q_ in _old]; sys.modules.update({q_: m_ for q_, m_ in _old.items() if m_})
+check(_got == [100, 170], f'planted: a person behind the player: the boxes lie over each other and the detector is not sure: still asked; the same body twice, and a box that is nearly nothing, are not: {_got}')
+# ---- all cuts of a player are refused: the next moments are read again and cut
+def nexts(rows, spare):
+    calls_ = []; keep_ = PS.read_again, PS.cut_out; PS.read_again = lambda film, info, o, refs_, n: None if o['t'] == 13.0 else dict(o, img=b''); PS.cut_out = lambda M_, m_, R, more='': calls_.append((more, [(o['k'], o['t']) for o in R]))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): new_ = PS.next_ones('M', 'm', 'f', {}, rows, spare, refs, 1)
+        return [(o['k'], o['t']) for o in new_], calls_
+    finally: PS.read_again, PS.cut_out = keep_
+_row = lambda k, tot, **m_: {'k': k, 't': 1.0, 'cut': {'file': 'x'}, 'total': tot, **m_}; _spare = lambda: {k: [{'k': k, 't': 10.0 + n_} for n_ in range(9)] for k in '0123'}; sp_ = _spare(); r = nexts([_row('0', 0.4), _row('0', 0.0), _row('1', 0.0), _row('1', 0.0), {'k': '2', 't': 1.0}, _row('3', 0.0, clip=True)], sp_)
+check(r[0] == [(k_, 10.0 + n_) for k_ in '12' for n_ in range(PS.OTHERS) if n_ != 3] and r[1] == [('-next', r[0])] and [len(sp_[k_]) for k_ in '0123'] == [9, 3, 3, 9], f'planted: a player with refused cuts and one with no cut: the next moments of these two, and not of the player who has a good one: {r}'); check(nexts([_row('0', 0.4)], _spare()) == ([], []) and nexts([_row('0', 0.0)], {}) == ([], []), 'every player has a good cut, or there is no other moment: nothing is read')
 # ---- a cut that ends in a straight line: the player walked out of the window that was read, or the film ends in the body
 _b, _f = body(); check([PS.straight(x_, f_) for x_, f_ in (body(), body(left=True), (body(left=True)[0][:, ::-1], _f), (_b[90:], [_f[0], 10, *_f[2:]]))] == [[], ['left'], ['right'], ['top']], 'planted: an arm in the left side, in the right side, and a head in the upper side; the lower side is behind the net')
 _s = _b.copy(); _s[300:300 + int(PS.EDGE * 100), 0, 3] = 255; check(PS.straight(_s, _f) == [], 'a short touch is no line'); _s[300:302 + int(PS.EDGE * 100), 0, 3] = 255; check(PS.straight(_s, _f) == ['left'], 'planted: just longer than that')
@@ -444,10 +560,10 @@ with tempfile.TemporaryDirectory() as td:          # the second call of cut_out:
     def fake_more(c, **k): seen_j.append((os.path.basename(c[-1]), json.load(open(c[-1])))); return types.SimpleNamespace(stdout='', stderr='x', returncode=1)
     PS.subprocess.run = fake_more; rows_ = [{'k': '0', 't': 1.0, 'score': 0.5, 'face': _f, 'img': cv2.imencode('.png', _b[..., :3])[1]}]
     try:
-        with contextlib.redirect_stdout(io.StringIO()) as f_: PS.cut_out(td, 'm.json', rows_); PS.cut_out(td, 'm.json', rows_, '-again')
+        with contextlib.redirect_stdout(io.StringIO()) as f_: PS.cut_out(td, 'm.json', rows_); PS.cut_out(td, 'm.json', rows_, '-again'); PS.cut_out(td, 'm.json', rows_, '-next')
     finally: PS.subprocess.run = old_run
-    (n0, j0), (n1, j1) = seen_j; check((n0, n1) == ('cut-jobs.json', 'cut-jobs-again.json') and 'wides' not in j0[0] and j0[0]['k'] == '0' and 'k' not in j1[0] and j1[0]['wides'] == [*PS.WIDE, PS.WIDER] and j0[0]['img'] != j1[0]['img'] and j0[0]['out'] != j1[0]['out'], f'{seen_j}')
-    check([(w_['step'], w_['used']) for w_ in ways(f_.getvalue())] == [('portraits', 'no cut-out of any player'), ('portrait candidates', 'the cut-outs of before')], 'the second call that breaks takes no portrait away')
+    (n0, j0), (n1, j1), (n2, j2) = seen_j; check(n2 == 'cut-jobs-next.json' and j2[0]['k'] == '0' and j2[0]['every'] is False, f'planted: the next moments: a picture that cannot be the best is not cut, and the log knows the player: {j2}'); check((n0, n1) == ('cut-jobs.json', 'cut-jobs-again.json') and 'wides' not in j0[0] and j0[0]['k'] == '0' and 'every' not in j0[0] and j1[0]['k'] == '0' and j1[0]['every'] is True and j1[0]['wides'] == [*PS.WIDE, PS.WIDER] and j0[0]['img'] != j1[0]['img'] and j0[0]['out'] != j1[0]['out'], f'{seen_j}')
+    check([(w_['step'], w_['used']) for w_ in ways(f_.getvalue())] == [('portraits', 'no cut-out of any player')] + [('portrait candidates', 'the cut-outs of before')] * 2, 'the second call that breaks takes no portrait away')
 json.dump({'0': [{'hi': {'file': 'a.png', 'face': [1, 1, 9, 9], 't': 1.0}, 'score': 0.5}]}, open(f'{m_}/q.json', 'w')); old_, argv_ = (PS.clip_shut, PS.cut_out, PS.mended), sys.argv; sys.argv = ['x', m_, f'{m_}/m.json', f'{m_}/q.json']; PS.clip_shut = lambda *a_: False
 PS.cut_out = lambda M_, k_, rows_: rows_[0].update(cut={'file': 'c.png', 'face': _f, 'open': [False, False]}, total=0.5)
 try:
@@ -461,6 +577,24 @@ def late_mend(names):
         with contextlib.redirect_stdout(io.StringIO()): return stops(PS.main), 'cut' in json.load(open(f'{m_}/q.json'))['0'][0]
     finally: (PS.clip_shut, PS.cut_out, PS.mended), sys.argv = old_, argv_; del os.environ['PORTRAIT_NAMES']
 check([late_mend(n_) for n_ in '01'] == [(True, False), (False, True)], 'planted: the time ends in the repair: without names the search stops and there is no portrait; with four sure names the cut-outs that are ready stay')
+def refused_all(names='1', late=False, clip=None):
+    """main() with a film: every cut of player 0 is refused, the first one of player 1 is good; late: the time ends when the next moments are read. clip: all next moments of player 0 are refused too, and portrait.py had a picture of the clips, whose cut is worth so much (None: there is no such picture; "shut": its eyes are closed). -> (did it stop, {player: the time of its portrait or None}, the steps of the ways out)"""
+    d_ = tempfile.mkdtemp(dir=T); [json.dump(x_, open(f'{d_}/{n_}.json', 'w')) for n_, x_ in (('p', {k_: [{'hi': {'file': f'{k_}.jpg', 'face': [1, 1, 9, 9], 't': 77.0}, 'score': 0.5}] if clip is not None else [] for k_ in '01'}), ('f', {'0': [[1.0]], '1': [[1.0]]}), ('point-looks', {}), ('seen', {'rows': [], 'refs': {'0': [[1.0]], '1': [[1.0]]}}))]; import film_clips as FCL; left_ = iter('01')
+    def rows_of(*a_): k_ = next(left_); return [{'k': k_, 't': float(n_), 'at': (10, 0, 50, 50), 'face': _f, 'score': 0.5, 'L': {'sharp': 1.0}, 'eyes': 0.3, 'like': 0.6, 'why': {}, 'img': b''} for n_ in range(PS.CUTS + 3)]
+    def cut(M_, m_, R, more=''): [o_.update(cut={'file': 'c.png', 'face': _f, 'open': [False, False]}, cut_why={}, file='f.png', total=clip if o_.get('clip') else 0.4 if more and clip is None or o_['k'] == '1' else 0.0) for o_ in R]; more == '-clip' and tries_.append([o_['k'] for o_ in R])
+    def again_(film, info, o, *a_):
+        if late: raise PS.OutOfTime('portrait search: out of time')
+        return dict(o)
+    tries_ = refused_all.tries = []; keep = {(m, k): getattr(m, k) for m, k in ((PS, 'bursts'), (PS, 'scored'), (PS, 'cut_out'), (PS, 'read_again'), (PS, 'mended'), (PS, 'clip_shut'), (FCL, 'probe'))}; PS.clip_shut = lambda *a_: clip == 'shut'; was_, argv_ = sys.modules.get('rtmlib'), sys.argv; sys.modules['rtmlib'] = types.SimpleNamespace(RTMPose=lambda *a_, **k_: None); sys.argv = ['x', d_, f'{d_}/m.json', f'{d_}/p.json', 'film', f'{d_}/f.json']
+    PS.bursts, PS.scored, PS.cut_out, PS.read_again, PS.mended, FCL.probe = rows_of, lambda r_, refs_: r_, cut, again_, lambda *a_: {}, lambda f: {'w': 3840, 'h': 2160}; os.environ.update(PORTRAIT_NAMES=names, SEARCH_SEEN=f'{d_}/seen.json')
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as f_: end_ = stops(PS.main)
+    finally: [setattr(m, k, v) for (m, k), v in keep.items()]; sys.argv = argv_; sys.modules.pop('rtmlib'); was_ and sys.modules.update(rtmlib=was_); [os.environ.pop(q_, 0) for q_ in ('PORTRAIT_NAMES', 'SEARCH_SEEN')]
+    return end_, {k: v[0]['hi']['t'] if v and v[0].get('cut') and v[0].get('from') == 'clips' else (v or [{}])[0].get('t') for k, v in json.load(open(f'{d_}/p.json')).items()}, [w_['why'] for w_ in ways(f_.getvalue()) if w_['used'].endswith('player 0')]
+check(refused_all() == (False, {'0': float(PS.CUTS), '1': 0.0}, []), f'planted: all cuts of a player are refused: the search takes the next moment by itself: {refused_all()}')
+check(refused_all(clip=0.3) == (False, {'0': 77.0, '1': 0.0}, []) and refused_all.tries == [['0']], f'planted: the next moments are refused too: then the picture of the clips is cut, of this player alone: {refused_all(clip=0.3)}')
+check(refused_all(clip=0.0) == (False, {'0': None, '1': 0.0}, ['no picture of this player could be cut out']) and refused_all.tries == [['0']], f'planted: that cut has a second person: the icon: {refused_all(clip=0.0)}'); check(refused_all(clip='shut') == (False, {'0': None, '1': 0.0}, ['closed eyes in the clips and no better picture in the film']) and refused_all.tries == [], f'planted: closed eyes there: the icon: {refused_all(clip="shut")}')
+check(refused_all(late=True) == (False, {'0': None, '1': 0.0}, ['no picture of this player could be cut out']) and refused_all('0', late=True)[:2] == (True, {'0': None, '1': None}), f'planted: the time ends there: with four sure names the other portraits stay and the racket stands for this player; without names the search stops: {refused_all(late=True)}')
 check(had_['0'][0]['cut']['file'] == 'c.png' and [(w_['step'], w_['used']) for w_ in ways(f_.getvalue())][0] == ('portrait candidates', 'the cut-outs of before'), 'planted: an error in the second look: the portrait of before stays, and the list says it'); check(now_['0'][0]['cut']['file'] == 'new.png', 'and what it gives is the portrait')
 # the check on the finished reel looks at the files itself
 edge_ = f'{T}/edges'; os.makedirs(edge_); [cv2.imwrite(f'{edge_}/{n_}.png', x_) for n_, x_ in (('ok', _b), ('l', body(left=True)[0]), ('r', body(left=True)[0][:, ::-1]), ('t', _b[90:]), ('s', _s))]; cv2.imwrite(f'{edge_}/bad.png', _b[..., :3])
@@ -477,6 +611,7 @@ two = body(); two[0][400:520, 5:45, 3] = 255; one = PS.alone(two[0], two[1]); ch
 hole = body(); hole[0][100:200, 160:240, 3] = 0; check(F(hole)[0]['face_in'] < 0.2, 'planted: the face is not in the cut'); top = body(); top[0][0:90, 180:220, 3] = 255; check(F(top)[0]['head'] == 0.1, 'planted: the cut goes through the head')
 # ---- the cut is the one of versus.py, and versus.py still has it there
 src = open(f'{HERE}/versus.py').read(); head = src.partition('# ---- the layout ----')[0]; check('def portrait(' in head and 'json.load(open(facesf))' in head and head != src, 'versus.py has its portrait() before its layout')
+line_ = 'FACES = ' + next(l_ for l_ in head.splitlines() if 'json.load(open(facesf))' in l_).partition('FACES = ')[2]; json.dump({'0': [{'no': 'why'}], '1': [{'f': 'a.jpg'}], '2': [], '3': None}, open(f'{T}/no.json', 'w')); g_ = {'json': json, 'facesf': f'{T}/no.json'}; exec(line_, g_); check(g_['FACES'] == {'0': [], '1': [{'f': 'a.jpg'}], '2': [], '3': []}, f'the other card has no picture of a player whose entry says why there is none: {g_["FACES"]}')
 
 # ================================================================ fight_card.py
 names = {'0': 'Nora', '1': 'Emil', '2': 'Tom', '3': 'Ada'}; team = {'0': 0, '1': 0, '2': 1, '3': 1}; M = {'names': names, 'team': team, 'venue': 'Court House'}
@@ -503,6 +638,12 @@ class P0:
     def __init__(s, arms, op=(False, False)): s.open = op; s.ext = {'duo': {'arms': arms, 'shoulders': tuple(min(v, 150) for v in arms)}}
 check(FC.flipped(P0((100, 400)), P0((400, 100)), 'duo') and not FC.flipped(P0((400, 100)), P0((100, 400)), 'duo'), 'the long arms go to the outside'); check(FC.flipped(P0((100, 100), (False, True)), P0((100, 100)), 'duo') and not FC.flipped(P0((100, 100), (True, False)), P0((100, 100)), 'duo'), 'a player that the film cuts on the right stands on the right')
 x = FC.row([P0((150, 200)), P0((200, 150))], 'duo', 0, 1920, 1920, 30, 1.0); check(150 < x[0] < x[1] < 1920 - 150, f'both stand in the picture: {x}'); x = FC.row([P0((100, 200), (True, False)), P0((200, 150))], 'duo', 0, 1920, 1920, 30, 1.0); check(x[0] - 100 < 0, f'the cut arm ends outside the card: {x}')
+class P1:
+    def __init__(s, half=80, has=True): s.has = has; s.ext = {'four': {'face': (half, 1.3 * half)}}
+two = [P1(), P1()]; check(FC.beside_vs((1100, 1600), two, 1, 780, 1150) == (1230, 1600) and FC.beside_vs((300, 760), two, 0, 780, 1150) == (300, 700), 'wide: the inner face steps out from under VS, on both sides, and the outer player stays')
+check(FC.beside_vs((1300, 1600), two, 1, 780, 1150) == (1300, 1600) and FC.beside_vs((300, 500), two, 0, 780, 1150) == (300, 500), 'a face that is clear of VS stays where it is')
+check(FC.beside_vs((1100, 1300), two, 1, 780, 1150) == (1124, 1300) and FC.beside_vs((1200, 1300), [P1(), P1()], 1, 780, 1150) == (1200, 1300), 'it does not step into the face of the partner')
+check(FC.beside_vs((1100, 1600), [P1(has=False), P1()], 1, 780, 1150) == (1100, 1600), 'a racket may stand behind VS')
 # ---- the card, wide and tall, with two portraits, one that cannot be read and one that is missing
 os.makedirs(f'{T}/portraits')
 for k, c in (('0', (60, 60, 230)), ('1', (60, 200, 60))): im, fb = body(); im[215:, :, :3] = c; cv2.imwrite(f'{T}/portraits/{k}.png', im)
@@ -518,6 +659,18 @@ for W, H in ((1280, 720), (720, 1280)):
     for s in c.pl:
         for p in s:
             for z in (p.big, p.small): check(z.w < W * 0.62, f'{W}x{H}: a plate is not wider than its place')
+# ---- the same card with a long arm to the outside: the partner is pushed to the middle, and the face there stays clear of VS
+im, fb = body(down=600); h_, w_ = im.shape[:2]; far_ = np.zeros((h_, w_ + 500, 4), np.uint8); far_[:, :w_] = im; far_[330:380, w_ // 2:] = (60, 60, 230, 255); cv2.imwrite(f'{T}/portraits/a.png', im); cv2.imwrite(f'{T}/portraits/r.png', far_); cv2.imwrite(f'{T}/portraits/l.png', far_[:, ::-1])
+arm_ = {k_: [{'cut': {'file': f'portraits/{f_}.png', 'face': b_, 'open': [False, False]}}] for k_, f_, b_ in (('0', 'l', [w_ + 500 - fb[0] - fb[2], *fb[1:]]), ('1', 'a', fb), ('2', 'a', fb), ('3', 'r', fb))}
+c = FC.Card(w, FC.players_of(M, arm_), T, 1920, 1080, beat); seen_, old_d, old_p = [], FC.draw, FC.Player.draw
+def spy_vs(cv_, sp_, x_, y_, s_=1.0, *a_, **k_):
+    if sp_ is c.vs: i_ = sp_.ink(); seen_.append(('vs', x_ + (i_[0] - sp_.ax) * s_, x_ + (i_[2] - sp_.ax) * s_))
+    return old_d(cv_, sp_, x_, y_, s_, *a_, **k_)
+def spy_face(p_, cv_, tag, x_, y_, s_=1.0, **k_): f_ = p_.ext[tag]['face'][0] * s_; seen_.append(('face', x_ - f_, x_ + f_)); return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+FC.draw, FC.Player.draw = spy_vs, spy_face
+try: c.frame(13.5 * beat)
+finally: FC.draw, FC.Player.draw = old_d, old_p
+v_ = next(q_ for q_ in seen_ if q_[0] == 'vs'); check(sum(q_[0] == 'face' for q_ in seen_) == 4 and all(q_[2] <= v_[1] or q_[1] >= v_[2] for q_ in seen_ if q_[0] == 'face'), f'wide, all four: no face under VS: {[tuple(round(z) if z != q_[0] else z for z in q_) for q_ in seen_]}')
 long = FC.Card(w, [[dict(p, name='Alexandrina Maximiliana', cut=None) for p in sides[0]], sides[1]], T, 1280, 720, beat); check(long.pl[0][0].big.w <= 0.5 * 1280 + 2 and long.frame(5 * beat).shape == (720, 1280, 3), 'a long name gets smaller')
 # ---- without names (the owner, 26 December 2026): four portraits in the pairs of the play, or this card is not made
 im4, fb4 = body(down=600); [cv2.imwrite(f'{T}/portraits/n{k_}.png', im4) for k_ in '0123']; D0 = {k_: [{'cut': {'file': f'portraits/n{k_}.png', 'face': fb4, 'open': [False, False]}}] for k_ in '0123'}; bare = FC.unnamed(D0, [['0', '2'], ['1', '3']])
@@ -588,6 +741,199 @@ for short in (False, True):          # short: a portrait that ends at the chest,
     for what_ in ('face', 'plate'):
         q_ = [r_ for r_ in rows_ if r_[0] == what_ and r_[4]]; top_, low_ = min(q_, key=lambda r_: r_[2]), max(q_, key=lambda r_: r_[3]); check(len(q_) > 40 and top_[2] >= lo_ and low_[3] <= hi_, f'tall: every {what_} between {lo_} and {hi_}, also while it comes in and shakes: rows {top_[2]:.0f} at beat {top_[1]:.1f} to {low_[3]:.0f} at beat {low_[1]:.1f}')
     if not short: check(max(r_[3] - r_[2] for r_ in rows_ if r_[0] == 'face') >= 240, 'and the faces are still large')
+# ---- the tall card: hair that stands high (and a racket): no head of the lower row over the divider or under VS, a plate is never away from its player; wide and tall: the four plates stand at one height
+im, fb = body(down=600); cv2.rectangle(im, (150, 48), (250, 200), (150, 170, 200, 255), -1); os.makedirs(f'{T}/hair/portraits'); [cv2.imwrite(f'{T}/hair/portraits/{k_}.png', im) for k_ in '012']; D5 = {k_: [{'cut': {'file': f'portraits/{k_}.png', 'face': fb, 'open': [False, False]}}] for k_ in '012'}
+for W, H in ((720, 1280), (1280, 720)):
+    c = FC.Card(w, FC.players_of(M, D5), f'{T}/hair', W, H, beat); u_, tall = c.u, H > W; who_ = {id(p_): p_ for s_ in c.pl for p_ in s_}; of_ = {id(z): (p_, t_) for p_ in who_.values() for z, t_ in ((p_.big, 'duo'), (p_.small, 'four'))}; seen_, old_d, old_p = [], FC.draw, FC.Player.draw
+    def spy_d(cv_, sp_, x_, y_, s_=1.0, *a_, **k_):
+        i_ = sp_.ink()
+        if id(sp_) in of_: seen_.append(('plate', of_[id(sp_)][0], x_, y_ + (cv_.__array_interface__['data'][0] - top_[0]) / cv_.strides[0]))
+        if sp_ is c.vs: seen_.append(('vs', x_ + (i_[0] - sp_.ax) * s_, x_ + (i_[2] - sp_.ax) * s_, y_ + (i_[3] - sp_.ay) * s_))
+        return old_d(cv_, sp_, x_, y_, s_, *a_, **k_)
+    def spy_p(p_, cv_, tag, x_, y_, s_=1.0, **k_): seen_.append(('player', p_, x_, y_ - p_.ext[tag]['top'] * s_, y_ + p_.ext[tag]['face'][1] * s_, p_.ext[tag]['face'][0] * s_)); top_[0] = cv_.__array_interface__['data'][0]; return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+    FC.draw, FC.Player.draw = spy_d, spy_p; pics = {}; top_ = [0]
+    try:
+        for b_ in np.arange(4.0, 15.9, 0.1): seen_.clear(); c.frame(b_ * beat); pics[round(float(b_), 1)] = list(seen_)
+    finally: FC.draw, FC.Player.draw = old_d, old_p
+    heights = {b_: [q_[3] for q_ in v_ if q_[0] == 'plate'] for b_, v_ in pics.items() if 12.1 <= b_ < 14}
+    if not tall: check(all(max(v_) - min(v_) < 0.5 for v_ in heights.values() if v_) and len(heights[13.5]) == 4, f'wide: the four plates always stand at one height: {[round(max(v_) - min(v_), 1) for v_ in heights.values() if v_]}'); continue
+    far_ = lambda top_: types.SimpleNamespace(has=True, ext={'duo': {'top': top_ * u_, 'face': (90 * u_, 125 * u_), 'body': 700 * u_}}); y_ = [c.below(far_(q_), 'duo', c.ry[1], c.mid1 + c.strip) for q_ in (150, 260, 500)]; check(y_[0] == c.ry[1] < y_[1] < y_[2] and y_[2] + 125 * u_ < c.band - 60 * u_, f'low hair: the head stays in its place; an arm far over the head: the chin still stays over the lowest tape: {[round(q_ / u_) for q_ in y_]}')
+    low2 = {id(c.pl[0][1]), id(c.pl[1][1])}; line_ = c.mid1 + c.strip; duo = [(b_, q_) for b_, v_ in pics.items() if b_ < 12 for q_ in v_ if q_[0] == 'player' and id(q_[1]) in low2 and q_[1].has]; check(len(duo) > 20 and min(q_[3] for _, q_ in duo) >= line_, f'planted: high hair: the lower head stays under the tape of the first row: {min(q_[3] for _, q_ in duo) / u_:.0f} and {line_ / u_:.0f}')
+    under = [(b_, q_, z_) for b_, v_ in pics.items() if 12.7 <= b_ < 13.9 for z_ in v_ if z_[0] == 'vs' for q_ in v_ if q_[0] == 'player' and q_[1].side == 1 and q_[1].has]; check(len(under) >= 10 and all(q_[3] >= line_ and (q_[3] >= z_[3] or q_[2] - q_[5] >= z_[2] or q_[2] + q_[5] <= z_[1]) and q_[4] < c.band for _, q_, z_ in under), f'planted: nor under VS, and the chin is over the lowest tape: {[(round(q_[3] / u_), round(z_[3] / u_)) for _, q_, z_ in under][:3]}')
+    away = [abs(q_[2] - z_[2]) / u_ for b_, v_ in pics.items() if b_ < 12 for q_ in v_ if q_[0] == 'plate' and id(q_[1]) in low2 for z_ in v_ if z_[0] == 'player' and z_[1] is q_[1]]; check(len(away) > 20 and max(away) < 60, f'planted: a player without a picture has a plate that is never away from the racket, also while both come in: {max(away):.0f} of 1080')
+    for p_ in c.order[1]: gap = [(q_[2] - z_[2]) / u_ for b_, v_ in pics.items() if 12 <= b_ < 13.9 for q_ in v_ if q_[0] == 'plate' and q_[1] is p_ for z_ in v_ if z_[0] == 'player' and z_[1] is p_]; check(len(gap) > 15 and max(gap) - min(gap) < 20, f'planted: all four, the lower row: each plate comes in with its player and not after: {min(gap):.0f} to {max(gap):.0f} of 1080')
+    b2_ = FC.T['a2'] - 0.2; early = [q_ for q_ in pics[round(b2_, 1)] if q_[0] == 'plate' and q_[1] is c.pl[0][1]]; check(len(early) == 1, f'planted: the plate of the lower player is there while the player comes in, before the beat: {len(early)}')
+    first = {id(q_[1]) for q_ in pics[12.1] if q_[0] == 'plate'}; check(first == {id(p_) for p_ in c.pl[1]}, 'planted: all four: the plates of the lower row come with their players, before the plates of the upper row are up')
+# ---- the tall card without names: the lower head just under VS, the chin over the words of a phone, and a cut-out that ends soon under the chin
+def low_row(kind, bare, W=720, H=1280):
+    """The lower row of the tall card with a cut-out of this kind for players 0, 1 and 3. -> [(size of the picture, player, its place, how high its hair goes, the lowest place of its chin, the end of its body)], the lowest row of VS, the divider, the tape; in rows of 1920, as drawn at the beats 11.9 and 13.8"""
+    d_ = f'{T}/low-{kind}'; os.makedirs(f'{d_}/portraits', exist_ok=True); im_, f_ = body(down={'usual': 600, 'hair': 600, 'short': 262, 'chin': 235}[kind])
+    if kind in ('hair', 'chin'): cv2.rectangle(im_, (150, 10 if kind == 'hair' else 60), (250, 200), (150, 170, 200, 255), -1)
+    good_, gf_ = body(); cv2.imwrite(f'{d_}/portraits/a.png', im_); cv2.imwrite(f'{d_}/portraits/b.png', good_); E_ = {k_: [{'cut': {'file': f"portraits/{'b' if k_ == '2' else 'a'}.png", 'face': gf_ if k_ == '2' else f_, 'open': [False, False]}}] for k_ in '0123'}
+    c = FC.Card(FC.words_without_names({**M, 'title_a': 'The Noras', 'title_b': 'The Toms', 'roster': {'names': names}}, '2026-12-19T17:20:00+0700') if bare else w, FC.unnamed(E_, [['0', '1'], ['2', '3']]) if bare else FC.players_of(M, E_), d_, W, H, beat); u_ = c.u; out_, vs_ = [], []; old_d, old_p = FC.draw, FC.Player.draw
+    def spy_d(cv_, sp_, x_, y_, s_=1.0, *a_, **k_): sp_ is c.vs and at_[0] > 13 and vs_.append((y_ + (sp_.ink()[3] - sp_.ay) * s_) / u_); return old_d(cv_, sp_, x_, y_, s_, *a_, **k_)
+    def spy_p(p_, cv_, tag, x_, y_, s_=1.0, **k_):
+        if p_ in (c.pl[1] if tag == 'four' else c.pl[1][1:]): e_ = p_.ext[tag]; out_.append((tag, 'ab'[p_ is c.pl[1][0]], y_ / u_, (y_ - e_['top'] * s_) / u_, (c.low[tag, id(p_)] + 1.035 * e_['face'][1]) / u_ + 19, (y_ + e_['body'] * s_) / u_, 2 * e_['face'][1] / u_))
+        return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+    FC.draw, FC.Player.draw = spy_d, spy_p; at_ = [0]
+    try:
+        for at_[0] in (11.8, 13.8): c.frame(at_[0] * beat)
+    finally: FC.draw, FC.Player.draw = old_d, old_p
+    low_row.c = c; return out_, max(vs_), (c.mid1 + c.strip) / u_, c.band / u_
+r_, v_, line_, band_ = low_row('usual', True); q_ = [x_ for x_ in r_ if x_[0] == 'four']; check(len(q_) == 2 and all(0 <= x_[3] - v_ < 40 for x_ in q_), f'planted: without names VS stands higher, and the lower heads stand just under it, not further down: hair {[round(x_[3]) for x_ in q_]}, VS down to {v_:.0f}')
+for kind_ in ('usual', 'hair', 'short'): r_, v_, line_, band_ = low_row(kind_, True); check(len(r_) == 3 and all(x_[4] <= hi_ + 1 and x_[5] >= band_ for x_ in r_), f'planted: without names, {kind_}: each chin of the lower row stays over the words of a phone ({hi_}), and the body goes down to behind the tape: {[round(x_[4]) for x_ in r_]} {[round(x_[5]) for x_ in r_]}')
+c = low_row.c; up_ = types.SimpleNamespace(has=True, ext={'four': {'top': 600 * c.u, 'face': (90 * c.u, 125 * c.u), 'body': 700 * c.u}}); chin_ = c.below(up_, 'four', c.fr[1], c.mid1 + c.strip) / c.u + 1.035 * 125 + 19; check(hi_ - 5 < chin_ <= hi_ + 1, f'planted: without names, an arm far over the head: the chin comes to the words of a phone and not into them: {chin_:.0f}, {hi_}')
+for bare_ in (False, True):
+    for kind_ in ('short', 'chin'): r_, v_, line_, band_ = low_row(kind_, bare_); check(len(r_) == 3 and all(x_[3] >= line_ - 1 and x_[5] >= band_ and (x_[0] == 'duo' or x_[1] == 'b' or x_[3] >= v_ - 1) for x_ in r_), f"planted: {'without' if bare_ else 'with'} names, a cut-out that ends soon under the chin ({kind_}): the head does not stand over the divider or behind VS, and nobody floats over the tape: hair {[round(x_[3]) for x_ in r_]}, the divider {line_:.0f}, VS {v_:.0f}, the body {[round(x_[5]) for x_ in r_]}")
+# ---- the tall card: the two heads of a row stand on one line. First the rule alone (rows of 1920 on the card without names: the tape at 1690, the words of a phone from 1570), then the cards as they are drawn
+one_ = lambda top_, face_, body_, has_=True: types.SimpleNamespace(has=has_, open=(False, False), ext={'four': {'top': top_ * c.u, 'face': (0.9 * face_ * c.u, face_ * c.u), 'body': body_ * c.u, 'arms': (150 * c.u, 150 * c.u), 'shoulders': (150 * c.u, 150 * c.u)}}); under_ = lambda p_, x_: 1000 * c.u
+def rows_of(*pls_): ys_, good_ = c.lower(pls_, (0, 0), under_); return [round(y_ / c.u) for y_ in ys_], good_, round(c.smaller(pls_, under_), 2)
+low_hair, tall_hair, big_, arm_ = one_(192, 107.5, 900), one_(300, 107.5, 900), one_(292, 172, 371), one_(560, 107.5, 900)
+for what_, pls_, want_ in (('tall hair on one side: both stand where it needs', (tall_hair, low_hair), ([1330, 1330], True, 1.0)), ('and in the other order', (low_hair, tall_hair), ([1330, 1330], True, 1.0)),
+                           ('beside a racket the face keeps its place and the racket does not move', (tall_hair, one_(300, 107.5, 900, False)), ([1330, 1180], True, 1.0)), ('also a face that stands lower than the racket could', (arm_, one_(292, 172, 371, False)), ([1440, 1180], True, 1.0)),
+                           ('the chin of the larger face would go into the words of a phone: both smaller, no more than is needed', (one_(389, 107.5, 900), big_), ([1373, 1373], False, 0.91)), ('and that far', (one_(460, 107.5, 900), big_), ([1373, 1373], False, 0.81)),
+                           ('an arm far over the head: nobody is made small for it, and both chins are good', (arm_, big_), ([1373, 1373], False, 1.0)), ('a short body still goes down to behind the tape, and smaller would only take it lower', (arm_, one_(200, 131, 285)), ([1417, 1417], False, 1.0)),
+                           ('a very large face: its chin stays over the tape', (tall_hair, one_(320, 310, 900)), ([1225, 1225], False, 0.84)), ('nobody has moved: nobody is made smaller', (one_(150, 107.5, 900), one_(200, 380, 900)), ([1180, 1180], True, 1.0)), ('and it does not go up from its place', (tall_hair, one_(390, 380, 900)), ([1180, 1180], False, 1.0))):
+    got_ = rows_of(*pls_); check(all(abs(a_ - b_) <= 1 for a_, b_ in zip(got_[0], want_[0])) and got_[1:] == want_[1:], f'planted: one line for a row, {what_}: {got_}, {want_}')
+def drawn(kinds_, bare, W=720, H=1280):
+    """The card with a cut-out of these kinds for the players 0 to 3 (0 and 1 in the upper row), as drawn at the beat 13.8. -> (the card, [(the place of the face, its height, its lowest chin, the end of the body) of each player], in rows of 1080 x 1920 or 1920 x 1080). VS covers the same place with every font here: with a wide font it stands over the lower heads, with a narrow one between them, and then nothing has to move"""
+    d_ = f'{T}/level'; os.makedirs(f'{d_}/portraits', exist_ok=True); E_ = {}
+    for n_, kind_ in enumerate(kinds_):
+        im_, f_ = body(down=262 if kind_ == 'short' else 600); im_ = np.vstack([np.zeros((200, *im_.shape[1:]), np.uint8), im_]); f_ = [f_[0], f_[1] + 200, *f_[2:]]
+        if kind_ in ('hair', 'arm'): x_, y_ = ((150, 165) if kind_ == 'hair' else (330, 5)); cv2.rectangle(im_, (x_, y_), (x_ + (100 if kind_ == 'hair' else 40), 420), (150, 170, 200, 255), -1)
+        cv2.imwrite(f'{d_}/portraits/{kind_}.png', im_); E_[str(n_)] = [{'cut': {'file': f'portraits/{kind_}.png', 'face': f_, 'open': [False, False]}}] if kind_ else []
+    c = FC.Card(w0 if bare else w, FC.unnamed(E_, [['0', '1'], ['2', '3']]) if bare else FC.players_of(M, E_), d_, W, H, beat); u_, at_, old_p = c.u, {}, FC.Player.draw
+    def spy_p(p_, cv_, tag, x_, y_, s_=1.0, **k_): at_[id(p_)] = y_ / u_, 2 * p_.ext[tag]['face'][1] / u_, (y_ + 1.035 * p_.ext[tag]['face'][1]) / u_ + 19, (y_ + p_.ext[tag].get('body', 0) * s_) / u_; return old_p(p_, cv_, tag, x_, y_, s_, **k_)
+    FC.Player.draw = spy_p
+    try: c.frame(13.8 * beat)
+    finally: FC.Player.draw = old_p
+    return c, [at_[id(p_)] for s_ in c.pl for p_ in s_]
+vs_box_, FC.Card.vs_box = FC.Card.vs_box, lambda s_, x_, y_: (x_ - 262 * s_.u, y_ - 153 * s_.u, x_ + 273 * s_.u, y_ + 165 * s_.u)
+c, q_ = drawn(('short', 'usual', 'hair', 'short'), True); check(abs(q_[0][0] - q_[1][0]) < 0.5 and abs(q_[2][0] - q_[3][0]) < 0.5 and q_[0][0] > c.fr[0] / c.u + 20, f'planted: without names, a short cut-out beside a usual one, and tall hair beside a short cut-out: the heads of each row are on one line: {[round(x_[0]) for x_ in q_]}')
+keep_, FC.LEAST_BOTH = FC.LEAST_BOTH, 1.0
+try: _, full_ = drawn(('short', 'usual', 'hair', 'short'), True)
+finally: FC.LEAST_BOTH = keep_
+k_ = [a_[1] / b_[1] for a_, b_ in zip(q_[2:], full_[2:])]; check([a_[1] for a_ in q_[:2]] == [b_[1] for b_ in full_[:2]] and 0.8 <= k_[0] < 0.98 and abs(k_[0] - k_[1]) < 0.01, f'planted: the lower row does not fit over the words of a phone, so both are smaller by one factor: {k_}'); check(max(x_[2] for x_ in q_[2:]) <= FC.SAFE[1] + 2 and min(x_[3] for x_ in q_[2:]) >= c.band / c.u, f'both chins over the words of a phone, both bodies behind the tape: {q_[2:]}')
+check(np.allclose(c.xfour[1], FC.row(c.order[1], 'four', 0, c.W, c.W, 10 * c.u, c.u)), 'smaller players share the room anew'); check(abs(c.chin / c.u - max(x_[0] + x_[1] / 2 for x_ in q_[:2])) < 1.5, 'GAME ON goes under the lowest chin of the upper row')
+for bare_ in (False, True):
+    for other_ in ('hair', 'arm', 'short'): c, q_ = drawn(('usual', 'usual', 'usual', other_), bare_); check(abs(q_[2][0] - q_[3][0]) < 0.5 and max(x_[2] for x_ in q_[2:]) <= min(FC.SAFE[1] + 2, c.band / c.u) and min(x_[3] for x_ in q_[2:]) >= c.band / c.u and q_[0][0] == q_[1][0], f"planted: {'without' if bare_ else 'with'} names, {other_} on one side of the lower row: one line, both chins good: {[tuple(round(v_) for v_ in x_) for x_ in q_[2:]]}")
+c, q_ = drawn(('short', '', 'hair', ''), False); f_ = c.pl[0][0], c.pl[1][0]; check(abs(q_[1][0] - q_[3][0] + (c.fr[1] - c.fr[0]) / c.u) < 0.5 and q_[0][0] > q_[1][0] + 20 and q_[2][0] > q_[3][0] + 20 and abs(q_[0][0] - q_[1][0] - (c.under(f_[0], 'four', c.fr[0]) - c.fr[0]) / c.u) < 0.5, f'planted: a face beside a racket: the face keeps its own place and the racket does not move: {[round(x_[0]) for x_ in q_]}')
+c, q_ = drawn(('short', 'usual', 'hair', 'arm'), False, 1280, 720); check(max(x_[0] for x_ in q_) - min(x_[0] for x_ in q_) < 0.5, f'wide: all four heads are on one line: {[round(x_[0]) for x_ in q_]}')
+FC.Card.vs_box = vs_box_
+# ---- the tall card with players who lean: the face stands at one side of the picture. The name is under the picture, and VS is on nobody's hair (29 December 2026)
+def lean(hair, w_=420, h_=900):
+    """A made-up cut-out: the face near the left side, the shoulders far to the right. hair: how far it goes up over the face."""
+    z = np.zeros((h_, w_, 4), np.uint8); cv2.ellipse(z, (110, 200), (55, 60 + hair), 0, 0, 360, (120, 150, 200, 255), -1); z[260:, 60:400] = (90, 160, 90, 255); return z, [60, 140, 100, 120]
+os.makedirs(f'{T}/lean/portraits', exist_ok=True)
+for hair in (20, 70):
+    im, fb = lean(hair); [cv2.imwrite(f'{T}/lean/portraits/{k_}.png', im) for k_ in '0123']; D5 = {k_: [{'cut': {'file': f'portraits/{k_}.png', 'face': fb, 'open': [False, False]}}] for k_ in '0123'}
+    c = FC.Card(w, FC.players_of(M, D5), f'{T}/lean', 720, 1280, beat); u_ = c.u; y_, s_ = c.vs_at; k_ = s_ * 1.03; i_ = c.vs.ink(); vs_ = [360 + 8 * u_ + (i_[0] - c.vs.ax) * k_, y_ + (i_[1] - c.vs.ay) * k_, 360 + 8 * u_ + (i_[2] - c.vs.ax) * k_, y_ + (i_[3] - c.vs.ay) * k_]
+    def heads_in(box, side, at_=None):          # the pixels of a head of this row that are under VS, from the drawn size and place of the players (or as if they stood at at_)
+        n_ = 0
+        for p_, x_ in zip(c.order[side], c.xfour[side]):
+            sp = p_.sp['four'][0]; Y = at_ or c.low_at(p_, 'four'); X0, Y0 = x_ - sp.ax, Y - sp.ay; r0, r1 = (0, sp.ay) if side else (sp.ay - p_.ext['four']['face'][1], sp.ay + p_.ext['four']['face'][1])
+            q_ = sp.a[int(max(r0, box[1] - Y0)):int(max(0, min(r1, box[3] - Y0))), int(max(0, box[0] - X0)):int(max(0, box[2] - X0)), 3]; n_ += int((q_ > 0.5).sum())
+        return n_
+    old_ = [vs_[0], c.mid1 + c.strip + (i_[1] - c.vs.ay) * 0.62 * 1.03, vs_[2], c.mid1 + c.strip + (i_[3] - c.vs.ay) * 0.62 * 1.03]
+    check(heads_in(vs_, 1) == heads_in(vs_, 0) == 0 and 0.4 <= s_ <= 0.62, f'hair of {hair}: VS is on no head: {vs_} {s_}'); check(hair == 20 or heads_in(old_, 1, c.fr[1]) > 50, 'planted: with the heads on their first row it would be on the hair of the lower row')
+    check(vs_ == old_ and min(c.low_at(p_, 'four') for p_ in c.order[1]) > c.fr[1] + 40 * u_, f'the heads make room, so VS stands at its usual place in its usual size: {vs_} {old_}')
+    got_ = plates_of(c, 13.8); check(len(got_) == 4, len(got_))
+    for (side_, n_), sp_, x_, _, _ in got_:
+        p_ = c.pl[side_][n_]; j_ = c.order[side_].index(p_); f_ = c.xfour[side_][j_]; l_, r_ = p_.ext['four']['arms']; want_ = (max(0, f_ - l_) + min(720, f_ + r_)) / 2
+        if side_: check(abs(x_ - want_) <= 12 * u_ and abs(want_ - f_) > 30 * u_, f'the name in the lower row is under the picture, not under the face: {x_:.0f}, picture {want_:.0f}, face {f_:.0f}')
+    x0_, x1_ = sorted((x_, sp_.w) for (side_, _), sp_, x_, _, _ in got_ if side_); check(x1_[0] - x0_[0] >= (x0_[1] + x1_[1]) / 2, 'two names of a row do not touch')
+    (_, sp_, x_, _, _), = [q_ for q_ in plates_of(c, 5.3) if q_[0] == (0, 0)]; p_ = c.pl[0][0]; l_, r_ = p_.ext['duo']['arms']; f_ = c.xduo[0][0]; check(abs(x_ - np.clip((max(0, f_ - l_) + min(720, f_ + r_)) / 2, sp_.w / 2 + 30 * u_, 720 - sp_.w / 2 - 30 * u_)) <= 16 * u_, f'and with one player on each tape: {x_}')
+# ---- hair or a racket so high that it goes behind the tape of the first row: the card does not show it there, so VS stays large and off every face
+def rows_under(sp_, x_, y_, box):
+    """The pixels of a player at x_, y_ inside a box of the picture."""
+    X0, Y0 = x_ - sp_.ax, y_ - sp_.ay; return int((sp_.a[int(max(0, box[1] - Y0)):int(max(0, box[3] - Y0)), int(max(0, box[0] - X0)):int(max(0, box[2] - X0)), 3] > 0.5).sum())
+def vs_box(c, y_, s_): k_, i_ = s_ * 1.03, c.vs.ink(); return [360 + 8 * c.u + (i_[0] - c.vs.ax) * k_, y_ + (i_[1] - c.vs.ay) * k_, 360 + 8 * c.u + (i_[2] - c.vs.ax) * k_, y_ + (i_[3] - c.vs.ay) * k_]
+im, fb = lean(20); im = np.vstack([np.zeros((100, *im.shape[1:]), np.uint8), im]); im[:300, 150:230] = (90, 90, 90, 255); os.makedirs(f'{T}/high/portraits', exist_ok=True); [cv2.imwrite(f'{T}/high/portraits/{k_}.png', im) for k_ in '0123']
+D6 = {k_: [{'cut': {'file': f'portraits/{k_}.png', 'face': [fb[0], fb[1] + 100, *fb[2:]], 'open': [False, False]}}] for k_ in '0123'}; c = FC.Card(w, FC.players_of(M, D6), f'{T}/high', 720, 1280, beat); y0_ = c.mid1 + c.strip
+over_ = max(p_.sp['four'][0].ay - p_.sp['four'][0].ink()[1] for p_ in c.order[1]); check(max(c.low_at(p_, 'four') for p_ in c.order[1]) - over_ < y0_ - 40 * c.u, 'the racket goes behind the tape'); box = vs_box(c, *c.vs_at)
+chins = [(x_, c.low_at(p_, 'four') + p_.ext['four']['face'][1], p_.ext['four']['face'][0]) for p_, x_ in zip(c.order[0], c.xfour[0])]
+check(c.vs_at[1] >= 0.6 and all(box[1] >= y_ or box[0] >= x_ + f_ or box[2] <= x_ - f_ for x_, y_, f_ in chins) and y0_ - 20 * c.u <= box[3] <= y0_, f'VS is large, under the chins and right over the edge of the tape: {box} {chins} {c.vs_at}')
+real_ = c.low_at; c.low_at = lambda p_, tag: 640 * c.u if p_ in c.order[0] else real_(p_, tag); y_, s_ = c.vs_place(); c.low_at = real_; chin_ = 640 * c.u + max(p_.ext['four']['face'][1] for p_ in c.order[0]); check(s_ <= 0.41 and vs_box(c, y_, s_)[1] >= chin_, f'no room at all: VS is small, and still under the chin: {vs_box(c, y_, s_)} {chin_}')
+# ---- VS is the last check on the pixels: two players who lean to the middle, cut by the edge of the film. The faces stand beside VS, so no head goes down for it, and the hair is in the columns of VS
+def leaners(top_, D_=None):
+    """The tall card with hair that flies to the middle, from the row top_ of the cut-out on (the middle of the face is the row 200)."""
+    im_, f_ = lean(20); im_[top_:260, 150:400] = (120, 150, 200, 255); d_ = f'{T}/leaners-{top_}'; os.makedirs(f'{d_}/portraits', exist_ok=True); cv2.imwrite(f'{d_}/portraits/0.png', im_); cv2.imwrite(f'{d_}/portraits/1.png', im_[:, ::-1]); g_ = [420 - f_[0] - f_[2], *f_[1:]]
+    return FC.Card(w, FC.players_of(M, D_ or {k_: [{'cut': {'file': f'portraits/{int(k_) % 2}.png', 'face': (f_, g_)[int(k_) % 2], 'open': [k_ in '02', k_ in '13']}}] for k_ in '0123'}), d_, 720, 1280, beat)
+def hair_in(c, box): return sum(rows_under(p_.sp['four'][0], x_, c.low_at(p_, 'four'), box) for p_, x_ in zip(c.order[1], c.xfour[1]))
+c = leaners(110); u_ = c.u; y0_ = c.mid1 + c.strip; usual_ = vs_box(c, y0_, FC.VS); f_ = [(x_ - 1.2 * p_.ext['four']['face'][0], x_ + 1.2 * p_.ext['four']['face'][0]) for p_, x_ in zip(c.order[1], c.xfour[1])]
+check(f_[0][1] < usual_[0] and f_[1][0] > usual_[2] and all(c.low_at(p_, 'four') < c.fr[1] + 1 for p_ in c.order[1]) and hair_in(c, usual_) > 500, f'planted: the faces stand beside VS and on their first row, and VS at its usual place is on the hair: {f_} {usual_} {hair_in(c, usual_)}')
+check(c.vs_at[0] < y0_ - 10 * u_ and hair_in(c, vs_box(c, *c.vs_at)) == 0 and vs_box(c, *c.vs_at)[1] > max(c.low_at(p_, 'four') + p_.ext['four']['face'][1] for p_ in c.order[0]), f'so VS goes higher, off the hair and under the chins of the upper row: {c.vs_at} {y0_}')
+keep_ = c.low; low2 = {('four', id(p_)) for p_ in c.order[1]}; down = lambda v_: {k_: y_ + v_ * (k_ in low2) for k_, y_ in keep_.items()}
+for v_ in range(400):          # the first place of the heads where the hair is out of VS, and a little more
+    c.low = down(v_)
+    if hair_in(c, usual_) == 0: break
+c.low = down(v_ + 5 * u_)
+check(c.vs_place() == (y0_, FC.VS), f'hair just under VS, and not in it: VS stays, at its usual place and size: {c.vs_place()}'); c.low = keep_
+seen_, old_d = [], FC.draw; FC.draw = lambda cv_, sp_, x_, y_, s_=1.0, *a_, **k_: (sp_ is c.vs and seen_.append((y_, s_)), old_d(cv_, sp_, x_, y_, s_, *a_, **k_))[1]
+try: c.vs_at = c.vs_at[0], 0.5; c.frame(13.9 * beat)
+finally: FC.draw = old_d
+check(len(seen_) == 1 and abs(seen_[0][0] - c.vs_at[0]) < 3 * u_ and abs(seen_[0][1] - 0.5) < 0.02, f'and it is drawn where the check puts it, in that size: {seen_} {c.vs_at}')
+# ---- a plate reads the last size and place of its player: one who was made smaller, and one who moved for the partner
+im, fb = lean(20); im = np.vstack([np.zeros((200, *im.shape[1:]), np.uint8), im]); fb = [fb[0], fb[1] + 200, *fb[2:]]; os.makedirs(f'{T}/less/portraits', exist_ok=True); short_ = im[:620].copy(); short_[190:400, 80:140] = (120, 150, 200, 255); [cv2.imwrite(f'{T}/less/portraits/{k_}.png', z_) for k_, z_ in (('0', im), ('1', im), ('2', short_), ('3', im))]; made_, old_m = [], FC.Player.make
+FC.Player.make = lambda p_, z_: (made_.append((p_.name, *z_)), old_m(p_, z_))[1]
+try: c = FC.Card(w, FC.players_of(M, {k_: [{'cut': {'file': f'portraits/{k_}.png', 'face': fb, 'open': [False, False]}}] for k_ in '0123'}), f'{T}/less', 720, 1280, beat)
+finally: FC.Player.make = old_m
+check(any(len(q_) == 2 and q_[1] == 'four' for q_ in made_), f'a player with a short cut-out is made anew for the picture of all four: {made_}'); u_ = c.u; got_ = {q_[0]: q_[2] for q_ in plates_of(c, 13.8)}
+for side_, s_ in enumerate(c.order):
+    want_ = FC.under_pictures(s_, c.xfour[side_], 'four', ((0, 720), (0, 720)) if side_ else ((0, 360 - 170 * u_), (360 + 185 * u_, 720)), u_); check(all(abs(got_[side_, c.pl[side_].index(p_)] - v_) < 14 * u_ for p_, v_ in zip(s_, want_)), f'each small plate is under the player as drawn, side {side_}: {got_} {want_}')
+# ---- the upper plate of a pair goes to the middle of its picture, and not further behind the hair of the player under it than the place under the face
+for card_, D_ in (('lean', D5), ('high', D6)):
+    c = FC.Card(w, FC.players_of(M, D_), f'{T}/{card_}', 720, 1280, beat); u_ = c.u; p_, q_ = c.pl[0]; n_ = p_.big; i_ = n_.ink(); y_ = c.mid1 + c.strip / 2 + 3 * u_; f_ = c.xduo[0][0]; fit_ = lambda v: float(np.clip(v, n_.w / 2 + 30 * u_, 720 - n_.w / 2 - 30 * u_)); X0, X = fit_(f_), fit_(FC.middle(p_, 'duo', f_, 0, 720))
+    behind = lambda v: rows_under(q_.sp['duo'][0], c.xduo[0][1], c.low_at(q_, 'duo'), (v + i_[0] - n_.ax, y_ + i_[1] - n_.ay, v + i_[2] - n_.ax, y_ + i_[3] - n_.ay)); got_ = c.off_the_hair(0, n_, X, X0, y_); drawn_ = [z[2] for z in plates_of(c, 7.0) if z[0] == (0, 0)]
+    check(min(X, X0) - 1 <= got_ <= max(X, X0) + 1 and behind(got_) <= behind(X0) + 60 and len(drawn_) == 1 and abs(drawn_[0] - got_) <= 16 * u_, f'{card_}: the upper plate: {X0:.0f} under the face, {X:.0f} under the picture, {got_:.0f} drawn at {drawn_}: behind the hair {behind(X0)}, {behind(X)}, {behind(got_)}')
+    if card_ == 'high': check(behind(X) > behind(X0) + 200 and got_ != X and behind(got_ + (X - X0) / 20) > behind(X0), f'planted: under its picture it would go behind the racket: {behind(X0)} {behind(X)}, and it stands as near to it as it can')
+# ---- the wide card of four: each name under the middle of its picture, and long names do not lie on each other
+for name_, W_, H_ in (('Nora', 1280, 720), ('Alexandrina Maximiliana', 1280, 720), ('Maximiliano Wolfganghausen-Warmenstr', 1920, 1080), ('W' * 36, 1920, 1080)):
+    c = FC.Card(w, [[dict(p_, name=name_) for p_ in s_] for s_ in FC.players_of(M, D5)], f'{T}/lean', W_, H_, beat); u_ = c.u; got_ = sorted((x_, sp_.w, side_, n_) for (side_, n_), sp_, x_, _, _ in plates_of(c, 13.8)); check(len(got_) == 4, got_)
+    check(all(b_[0] - a_[0] >= (a_[1] + b_[1]) / 2 for a_, b_ in zip(got_, got_[1:])) and got_[0][0] - got_[0][1] / 2 >= 0 and got_[3][0] + got_[3][1] / 2 <= W_, f'wide, {name_}: no plate lies on another one or over the edge: {got_}')
+    for x_, w_, side_, n_ in got_:
+        p_ = c.pl[side_][n_]; f_ = c.xfour[side_][c.order[side_].index(p_)]; l_, r_ = p_.ext['four']['arms']; a_, b_ = (0, W_ / 2) if side_ == 0 else (W_ / 2, W_); want_ = (max(a_, f_ - l_) + min(b_, f_ + r_)) / 2; (x2_, w2_), = [(q_[0], q_[1]) for q_ in got_ if q_[2] == side_ and q_[3] != n_]; full_row = abs(abs(x_ - x2_) - (w_ + w2_) / 2 - 20 * u_) < 1 and (x_ - want_) * (x_ - x2_) > 0          # VS moves the inner face to the partner (beside_vs): when the pictures are nearer than two plates, the plates go apart, by no more than their space
+        at_net = (want_ - x_) * (0.5 - side_) > 0 and abs(x_ - c.off_the_net(p_.small, side_, c.plate_y, 8 * u_)) < 1.5          # the picture goes over the net and its plate does not
+        check(name_ != 'Nora' or abs(x_ - want_) <= 14 * u_ or full_row or at_net, f'wide: under the middle of the picture: {x_:.0f} {want_:.0f}, face {f_:.0f}, the other plate {x2_:.0f}')
+for n_ in (7, 11):          # names of several lengths, because a name gets smaller in steps
+    c = FC.Card(w, [[dict(p_, name='W' * (n_ + 2 * i_ + j_)) for j_, p_ in enumerate(s_)] for i_, s_ in enumerate(FC.players_of(M, D5))], f'{T}/lean', 1280, 720, beat); wide_ = [round(p_.small.w / c.u) for s_ in c.pl for p_ in s_]; check(max(wide_) <= 450, f'wide: a long name leaves 30 of its quarter of 480 free, so two of them and their space fit in a half: {wide_}')
+im, fb = lean(20, 920); im[260:, 60:900] = (90, 160, 90, 255); os.makedirs(f'{T}/broad/portraits', exist_ok=True); [cv2.imwrite(f'{T}/broad/portraits/{k_}.png', im) for k_ in '0123']
+c = FC.Card(w, [[dict(p_, name='Alexandrina Maximiliana') for p_ in s_] for s_ in FC.players_of(M, D5)], f'{T}/broad', 1280, 720, beat); ends_ = [(x_ - p_.small.w / 2, x_ + p_.small.w / 2) for q_, s_ in zip(c.plates, c.order) for x_, p_ in zip(q_, s_)]
+check(ends_[1][1] <= 640 - 19 * c.u and ends_[2][0] >= 640 + 19 * c.u, f'wide: pictures broader than their half: the names of a pair stay in its half: {ends_}')
+# ---- the wide card of four: no small plate on the net between the pairs. The net is taken from the drawing, on black and on white, and so is each plate
+def inked(f, W, H):
+    """The pixels that f(picture) changes."""
+    out = np.zeros((H, W), bool)
+    for v_ in (0.0, 1.0): q_ = np.full((H, W, 3), v_, np.float32); f(q_); out |= (abs(q_ - v_) > 2e-3).any(2)
+    return out
+def net_and_plates(c, b, W, H):
+    """-> (the net of the picture at the beat b, {(side, place in the row): (the sprite, x, y)})"""
+    nets, real_ = [], FC.FO.Card.net; c.net = lambda cv_, *a_: (nets.append(a_), real_(c, cv_, *a_))[1]
+    try: got = plates_of(c, b)
+    finally: del c.net
+    return inked(lambda q_: real_(c, q_, *nets[-1]), W, H), {(s_, c.order[s_].index(c.pl[s_][i_])): (sp_, x_, y_) for (s_, i_), sp_, x_, y_, _ in got}
+long_ = 'Alexandrina Maximiliana'
+for kind_, four_, W_, H_ in (('short', ('Bo', 'Al', 'Ed', 'Cy'), 1280, 720), ('long', (long_,) * 4, 1920, 1080), ('one long, inside', ('Bo', long_, long_, 'Bo'), 1280, 720), ('one long, outside', (long_, 'Bo', 'Bo', long_), 1280, 720)):
+    s_ = FC.players_of(M, D5); order_ = FC.Card(w, s_, f'{T}/lean', W_, H_, beat).order; at_ = {p_.name: four_[2 * i_ + j_] for i_, z_ in enumerate(order_) for j_, p_ in enumerate(z_)}; c = FC.Card(w, [[dict(p_, name=at_[p_['name']]) for p_ in z_] for z_ in s_], f'{T}/lean', W_, H_, beat); u_ = c.u
+    full_ = {n_: FC.fit_slab(n_.upper(), 95 * u_, W_ / 4 - 30 * u_, FC.LIME, FC.INK).w for n_ in four_}; net_, got_ = net_and_plates(c, 13.8, W_, H_); wide_ = {k_: v_[0].w for k_, v_ in got_.items()}
+    grow_ = lambda far: cv2.dilate(net_.astype(np.uint8), np.ones((1, 2 * round(far * u_) + 1), np.uint8)) > 0; on_ = {k_: int((inked(lambda q_: FC.draw(q_, *v_), W_, H_) & grow_(5)).sum()) for k_, v_ in got_.items()}
+    check(net_[H_ - 60].sum() > 100 * u_ and len(got_) == 4 and max(on_.values()) == 0, f'{kind_}: each plate is off the net, with a small space: {on_}')
+    ends_ = [[(got_[i_, j_][1] - wide_[i_, j_] / 2, got_[i_, j_][1] + wide_[i_, j_] / 2) for j_ in (0, 1)] for i_ in (0, 1)]; check(all(z_[1][0] - z_[0][1] >= 19 * u_ for z_ in ends_) and ends_[0][0][0] >= 19 * u_ and ends_[1][1][1] <= W_ - 19 * u_, f'{kind_}: two plates of a pair keep their space, and the space at the edge: {ends_}')
+    inner_ = got_[0, 1]; stop_ = W_ / 2 - 20 * u_ - inner_[0].w / 2; there_ = int((inked(lambda q_: FC.draw(q_, inner_[0], stop_, inner_[2]), W_, H_) & net_).sum()); check(there_ > 500 * u_, f'planted: {kind_}: at the old limit, the middle of the picture, the plate lies on the net: {there_}')
+    if kind_ == 'short': check(all(wide_[i_, j_] == full_[four_[2 * i_ + j_]] for i_, j_ in wide_), f'short names keep their size: {wide_} {full_}')
+    if kind_ == 'long':
+        room_ = ends_[0][1][1] - 40 * u_; old_ = FC.under_pictures(c.order[0], c.xfour[0], 'four', ((0, W_ / 2),) * 2, u_); lies_ = int((inked(lambda q_: FC.draw(q_, inner_[0], old_[1], inner_[2]), W_, H_) & net_).sum()); check(lies_ > 500 * u_, f'planted: with the old limits the plate goes onto the net: {lies_}')
+        check(wide_[0, 0] < full_[long_] and wide_[0, 1] < full_[long_] and 0.86 * room_ < wide_[0, 0] + wide_[0, 1] <= room_ + 1, f'two long names do not fit beside the net, so they get smaller, and no more than they must: {wide_} {full_} {room_}')
+        for b_ in (12.3, 12.4, 12.5, 12.6, 12.7, 14.0, 14.05, 14.1, 14.2, 14.3): net_, got_ = net_and_plates(c, b_, W_, H_); on_ = {k_: int((inked(lambda q_: FC.draw(q_, *v_), W_, H_) & net_).sum()) for k_, v_ in got_.items()}; check(max(on_.values(), default=0) == 0, f'not while the plates come up, and not while the picture shakes: beat {b_}: {on_}')
+    if kind_.startswith('one'): check(all(wide_[i_, j_] == full_['Bo'] for i_, j_ in wide_ if four_[2 * i_ + j_] == 'Bo'), f'{kind_}: a long name does not make the short one smaller: {wide_} {full_}')
+c = FC.Card(w, FC.players_of(M, D5), f'{T}/lean', 1280, 720, beat); u_ = c.u; net_, _ = net_and_plates(c, 13.8, 1280, 720)
+for i_, half_ in ((0, (0, 640)), (1, (640, 1280))):          # both pairs, the inner player with the face over the middle of the picture: there the picture is cut by the net
+    face_ = (740, 520)[i_]; out_, in_ = c.order[i_] if i_ == 0 else c.order[i_][::-1]; row_ = lambda other: FC.under_pictures(c.order[i_], (other, face_) if i_ == 0 else (face_, other), 'four', c.beside_net(i_), u_, half_)[::1 if i_ == 0 else -1]
+    x_ = row_(half_[i_] + (60, -60)[i_]); want_ = FC.middle(in_, 'four', face_, *half_); plate_ = inked(lambda q_: FC.draw(q_, in_.small, x_[1], c.plate_y), 1280, 720); far_ = [int((plate_ & (cv2.dilate(net_.astype(np.uint8), np.ones((1, 2 * n_ + 1), np.uint8)) > 0)).sum()) for n_ in (3, 8)]
+    check(abs(want_ - 640) < abs(x_[1] - 640) - 5 * u_ and far_[0] == 0 < far_[1], f'side {i_}: a plate whose picture is cut by the net stands as near to it as the net allows: {x_} {want_} {far_}')
+    x2_ = row_(640 + (-80, 80)[i_]); check(abs(abs(x2_[1] - x2_[0]) - (out_.small.w + in_.small.w) / 2 - 20 * u_) < 0.01 and abs(x2_[1] - 640) >= abs(x_[1] - 640) - 0.01, f'side {i_}: and the partner makes room, before a name gets smaller: {x2_}')
+near_ = types.SimpleNamespace(ext={'four': {'arms': (100, 100)}}, small=types.SimpleNamespace(w=300)); x_ = FC.under_pictures([near_, near_], [400, 500], 'four', ((0, 1080), (0, 1080)), 1.0); check(x_[1] - x_[0] >= 319.9 and x_[0] >= 170 and x_[1] <= 910, f'two pictures close together: the plates go apart: {x_}'); x_ = FC.under_pictures([near_, near_], [120, 200], 'four', ((0, 1080), (0, 1080)), 1.0); check(x_[0] >= 169 and x_[1] - x_[0] >= 319.9, f'and not over the edge: {x_}')
+wide_ = types.SimpleNamespace(ext={'four': {'arms': (100, 100)}}, small=types.SimpleNamespace(w=400)); x_ = FC.under_pictures([wide_, wide_], [100, 500], 'four', ((640, 1280), (640, 1280)), 1.0); check(x_[0] - 200 >= 640 and x_[1] + 200 <= 1280, f'oversized plates still never cross the edge or the middle: {x_}')
 # ---- the tool stops, so the job makes the other card
 J = lambda d, f: json.dump(d, open(f, 'w')); keep = sys.argv; J(M, f'{T}/m.json'); J({**M, 'names': {**names, '0': 'Player 1'}}, f'{T}/m2.json'); J({}, f'{T}/p0.json'); J({'2': D['2']}, f'{T}/p2.json')
 for a in ((f'{T}/m2.json', f'{T}/p0.json'), (f'{T}/m.json', f'{T}/p0.json'), (f'{T}/m.json', f'{T}/p2.json')): sys.argv = ['x', *a, f'{T}/o.mp4', '1']; check(stops(FC.main), f'planted: no names, no portrait, or none that can be read: it stops: {a}')
@@ -607,6 +953,14 @@ def track(over=UP, mate=DOWN, box=(860, 300, 1060, 800), n=90, hit=45):
 
 s = OS.swings(track(), {0, 1}); hit_t = 100 + 45 / OS.SH.FPS; check(len(s) == 1 and s[0]['k'] == '0' and abs(s[0]['t'] - hit_t) < 0.05 and s[0]['over'] > 0.85, f'one overhead swing: {s}'); s = s[0]
 check(OS.swings(track(over=DOWN), {0, 1}) == [], 'planted: a forehand is no overhead'); check(OS.swings(track(mate=UP), {0, 1}) == [], 'planted: both hands are up, a high five or a wrong skeleton'); check(OS.swings(track(), {1}) == [], 'planted: a player at the far end'); high = copy.deepcopy(UP); high[9][1] = -190; check(OS.swings(track(over=high), {0, 1}) == [], 'planted: an arm of two torsos is a wrong skeleton')
+check(abs(s['top'] - hit_t) < 0.05, f'and the hand is highest at the hit: {s}'); free = track()          # the free arm points at the ball, high and slow, and comes down before the hit
+for i_, q_ in enumerate(free['players']['0']['kp']): q_[10][1] = 400 - float(np.clip(95 - 8 * (i_ - 24), -40, 95))
+s_ = OS.swings(free, {0, 1}); check(len(s_) == 1 and abs(s_[0]['top'] - hit_t) < 0.05, f'the free arm does not say when the hit is: {s_}')
+low_ = track()          # a low hand that the pose sees badly jumps about, faster than the hitting hand: it is not the hitting hand
+for i_, q_ in enumerate(low_['players']['0']['kp']): q_[10] = [980 + 160 * (i_ % 2), 420, 0.4]
+s_ = OS.swings(low_, {0, 1}); check(len(s_) == 1 and abs(s_[0]['top'] - hit_t) < 0.05, f'nor does a low hand: {s_}')
+check(OS.sure({**s, 'top': hit_t + 0.02}, [(hit_t - 0.08, 12.0)], {'serve_t': 99.0, 'dead_t': 103.0}, 0.48, (97.0, 106.0)) is None, 'planted: a sound while the hitting hand still goes up is not the hit')
+h_ = OS.sure({**s, 'top': hit_t + 0.02}, [(hit_t - 0.08, 14.0), (hit_t, 8.0)], {'serve_t': 99.0, 'dead_t': 103.0}, 0.48, (97.0, 106.0)); check(h_ and h_['jump'] == 8.0, f'the hit is taken, also when the sound before it is louder: {h_}')
 pt = {'serve_t': 99.0, 'dead_t': 103.0}; cl = (97.0, 106.0); snd = [(hit_t - 0.05, 12.0)]; h = OS.sure(s, snd, pt, 0.48, cl); check(h and abs(h['t'] - (hit_t - 0.05 - OS.AIR)) < 1e-6 and h['jump'] == 12.0, f'the sound says when: {h}')
 for what, a in (('no sound', (s, [], pt, 0.48, cl)), ('a soft sound', (s, [(hit_t, 5.0)], pt, 0.48, cl)), ('a sound after the swing', (s, [(hit_t + 0.13, 12.0)], pt, 0.48, cl)), ('a sound long before the swing', (s, [(hit_t - 0.3, 12.0)], pt, 0.48, cl)), ('before the serve', (s, snd, {'serve_t': 102.0, 'dead_t': 103.0}, 0.48, cl)), ('after the point', (s, snd, {'serve_t': 97.0, 'dead_t': 100.0}, 0.48, cl)),
                 ('a point without an end', (s, snd, {'serve_t': 97.0}, 0.48, cl)), ('the clip has no beat before it', (s, snd, pt, 0.48, (101.2, 106.0))), ('the clip has no beat after it', (s, snd, pt, 0.48, (97.0, 101.7))), ('a small player', ({**s, 'box': [900, 300, 960, 480]}, snd, pt, 0.48, cl)), ('the edge of the film cuts the player', ({**s, 'box': [0, 300, 200, 800]}, snd, pt, 0.48, cl))): check(OS.sure(*a) is None, f'planted: {what}: not sure')
@@ -630,6 +984,13 @@ check(LC.strange_names(D, M) == [], 'the name of the match'); check(LC.strange_n
 # ================================================================ three hits out of a drawn film, before a drawn opening
 left = ''
 if shutil.which('ffmpeg') and shutil.which('ffprobe'):
+    # each picture of a made film has its own grey: a shot shows each one once, wherever the hit is between two pictures, at 30 and at 60 pictures a second
+    os.makedirs(f'{T}/grey/match/tracks'); J(track(), f'{T}/grey/match/tracks/c0.json')
+    for rate_, per_ in (('30000/1001', 1), ('60000/1001', 2)):
+        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'color=black:s=1920x1080:r={rate_}:d=3', '-vf', 'geq=lum=16+3*mod(N\\,64):cb=128:cr=128', '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p', f'{T}/grey/clean4k.mp4'], check=True); shutil.copy(f'{T}/grey/clean4k.mp4', f'{T}/grey/proxy.mp4')
+        for off_ in (0.0, 0.007, 0.016, 0.018, 0.029):
+            d_ = OS.shot(f'{T}/grey', {'id': 'c0', 'k': '0', 't': 1.0 + off_, 'box': [860, 300, 1060, 800]}, (0, 14, 29), False); g_ = np.array([float(d_(i_).mean()) for i_ in range(12)]); q_ = np.diff(g_) / (3 * 255 / 219); q_ = np.where(q_ < -20, q_ + 64, q_)
+            check(np.abs(q_ - per_).max() < 0.4, f'each picture of the film once, none twice: {rate_} {off_} {q_.round(1)}')
     W = f'{T}/work'; os.makedirs(f'{W}/match/tracks'); run = lambda *a: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True); SR = 48000; at = [2.0, 6.0, 10.0]; x = np.random.default_rng(1).normal(0, 0.002, (12 * SR, 2))
     for t in at: i = int((t + OS.AIR) * SR); q = np.arange(int(0.05 * SR)) / SR; x[i:i + len(q)] += (0.6 * np.exp(-q * 90) * np.sin(2 * np.pi * 1500 * q))[:, None]
     sf.write(f'{T}/x.wav', x, SR)          # the film is dark, and one picture of 1/60 s is green at each contact: the reel must show it in the flash

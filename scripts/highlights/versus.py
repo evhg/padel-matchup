@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx, script_fonts as SF
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 matchf, facesf, frames, out = sys.argv[1:5]; stills = [float(x) for x in sys.argv[5:]]
-import teams; MT = teams.whole(json.load(open(matchf))); FACES = json.load(open(facesf))
+import teams; MT = teams.whole(json.load(open(matchf))); FACES = {k: [o for o in v or [] if 'no' not in o] for k, v in json.load(open(facesf)).items()}          # "no": why a player has no portrait (portrait_search.py)
 TALL = os.environ.get('TALL') == '1'
 W, H = (1080, 1920) if TALL else (1920, 1080)
 FPS = 30000 / 1001; DUR = 6.5

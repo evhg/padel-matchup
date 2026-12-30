@@ -373,6 +373,80 @@ def measure(W, trc, clips=None):
     except Exception as e: print(f'colours: not measured, the house tone stays: {e!r}'[:400], flush=True); return None
 
 
+# ----- a large ball. The extra yellow is there so that a small ball far away can be seen. A ball near the lens is large and smeared, needs no help, and with it looks painted
+
+ALL, NONE = 0.020, 0.050  # the size of a ball: the side of a square as large as it, as a share of the height of the picture. Up to ALL it keeps all of the extra colour (a ball beside a near player has
+                          # 0.016), from NONE on it has none (more than nine times the area of that ball), and between them it goes down smoothly
+LINES = 540               # the pictures are searched at this height
+APART = 1 / 15            # s: a ball in flight is somewhere else after this time, also when it is smeared over the whole time of a picture; a yellow shirt still lies over itself
+GOLD = (22, 105, 80)      # the least hue, strength and light (OpenCV) of the yellow of a graded ball: a paler one gets no extra colour from `grade`, so there is nothing to take away
+MOVED = 40                # of 255: this much another colour is another thing
+
+def less(side):
+    """How much of the extra colour a ball of this size loses: 0 to 1, with no step and no corner. Pure."""
+    x = np.clip((np.asarray(side, np.float32) - ALL) / (NONE - ALL), 0, 1); return x * x * (3 - 2 * x)
+
+
+def large_balls(now, before, after):
+    """Where the extra colour goes away, and how much of it: a map of 0 to 1 as large as the pictures, or None: nowhere. now, before, after: B, G, R of the whole picture LINES high, or a part of it (a zoomed replay), APART from each other.
+    A ball is yellow, and at its place there was another thing before and there is another one after. A yellow thing of which only an edge moved (a shirt) has its own colour beside that edge: it stays as it is. Pure."""
+    import cv2; h = LINES; hs = cv2.cvtColor(now, cv2.COLOR_BGR2HSV); gold = cv2.inRange(hs, GOLD, (48, 255, 255))
+    if np.count_nonzero(gold) <= (ALL * h) ** 2: return None
+    m = gold.copy()
+    for o in (before, after): m[cv2.absdiff(now, o).max(2) <= MOVED] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)); n, lab, st, _ = cv2.connectedComponentsWithStats(m); out = None
+    for j in range(1, n):
+        w = float(less(np.sqrt(st[j][4]) / h))
+        if w < 0.01: continue          # under one step of 255: nobody sees it, and the film is not read again for it
+        x, y, a, b = st[j][:4]; x0, y0, x1, y1 = max(0, x - 12), max(0, y - 12), x + a + 12, y + b + 12; me = (lab[y0:y1, x0:x1] == j).astype(np.uint8); see = now[y0:y1, x0:x1]
+        ring = (cv2.dilate(me, np.ones((9, 9), np.uint8)) > 0) & (cv2.dilate(me, np.ones((3, 3), np.uint8)) == 0); own = np.median(see[me > 0], 0)
+        same = float(((np.abs(see[ring] - own).max(1) <= MOVED) & (gold[y0:y1, x0:x1][ring] > 0)).mean()) if ring.any() else 0.0; w *= float(np.clip((0.15 - same) / 0.10, 0, 1))      # 30 large balls of a film: 0.00; shirts, arms and grass: 0.06 to 0.67
+        if w < 0.01: continue
+        soft = cv2.GaussianBlur(cv2.dilate(me, np.ones((7, 7), np.uint8)).astype(np.float32), (0, 0), 1.5) * w
+        if out is None: out = np.zeros(now.shape[:2], np.float32)
+        out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], soft)
+    return out
+
+
+def calm(pics, plain, high, step):
+    """The pictures `pics` ((t, B G R), graded with the extra colour of the ball) -> the same, and where a large ball is, that ball without it (`large_balls`). Every other picture goes through as it came,
+    the same object. plain(i, n): n pictures from the i-th one on, graded without the extra colour; it is read only where a large ball is. high: the height of the whole picture, of which
+    these can be a part. step: s from one picture to the next. Near an end of them there is a picture APART at one side only, and that one counts."""
+    import cv2; far = max(1, round(APART / step)); Q = []; first = 0; it = iter(pics); done = False; k = 0; read = [None, 0]       # Q: (t, picture, small picture) from number `first` on
+    def small(im): return cv2.resize(im, (max(1, round(im.shape[1] * LINES / high)), max(1, round(im.shape[0] * LINES / high))), interpolation=cv2.INTER_AREA)
+    def shut():
+        for _ in read[0] or (): pass       # to its end, it is short: an ffmpeg that is cut off writes errors into the log
+        read[0] = None
+    def other(i, now, w):
+        """The i-th picture without the extra colour, or None. The same picture of the film is the same in all that is not yellow (0.09 of 255 apart; the next one 0.65 or more), so another one is found out;
+        and in a very quiet picture the ball itself says it: it is in the same place.
+        A read can begin one picture off, so it begins one early, and a read that is off is begun again."""
+        q = now[2]; hs = cv2.cvtColor(q, cv2.COLOR_BGR2HSV); core = (w > 0.5 * w.max()) & (cv2.inRange(hs, GOLD, (48, 255, 255)) > 0); still = cv2.inRange(hs, (15, 60, 0), (75, 255, 255)) == 0
+        for new in ((False, True) if read[0] and 0 <= i - read[1] <= 20 else (True,)):
+            if new: shut(); read[:] = [iter(plain(max(0, i - 1), 24)), max(0, i - 1)]
+            for _ in range(i - read[1] + 3):
+                p = next(read[0], None)
+                if p is None: break
+                if p[1].shape != now[1].shape or not still.any(): continue
+                o = small(p[1])
+                if cv2.absdiff(o, q).max(2)[still].mean() < 0.25 and (cv2.inRange(cv2.cvtColor(o, cv2.COLOR_BGR2HSV), (18, 40, 60), (52, 255, 255))[core] > 0).mean() > 0.7: read[1] = i + 1; return p[1]
+        shut(); return None
+    while True:
+        while not done and first + len(Q) <= k + far:
+            x = next(it, None)
+            if x is None: done = True
+            else: Q.append((*x, small(x[1])))
+        if k >= first + len(Q): shut(); return
+        now = Q[k - first]; at = [Q[j - first][2] for j in (k - far, k + far) if first <= j < first + len(Q)]
+        w = large_balls(now[2], at[0], at[-1]) if at else None; p = other(k, now, w) if w is not None else None
+        if p is None: yield now[0], now[1]
+        else:
+            H, W = now[1].shape[:2]; ys, xs = np.nonzero(w > 0.002); r = high / LINES; x0, x1, y0, y1 = max(0, int(xs.min() * r) - 2), min(W, int((xs.max() + 1) * r) + 3), max(0, int(ys.min() * r) - 2), min(H, int((ys.max() + 1) * r) + 3)
+            im = np.array(now[1]); v = cv2.resize(w, (W, H), interpolation=cv2.INTER_LINEAR)[y0:y1, x0:x1, None]; old = im[y0:y1, x0:x1].astype(np.float32); im[y0:y1, x0:x1] = np.round(old + (p[y0:y1, x0:x1] - old) * v).astype(np.uint8); yield now[0], im
+        k += 1
+        while first < k - far: Q.pop(0); first += 1
+
+
 # ----- the drawing. A wrong number, a broken file or a filter that this ffmpeg does not have gives the house tone and one line in the log, never a black picture
 # and never a reel that stops.
 

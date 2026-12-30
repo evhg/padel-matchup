@@ -26,8 +26,11 @@ A point whose match is not sure ("match_sure": false) gets no box either, and it
 The same for a point of another match than the one the score file is of (honest.own_score).
 With "-" for the score file there is no score box: the mark and the clock alone.
 A count from the film alone (honest.counted: "score_count" in the request of the job) has no final score to agree with. A point that it is not
-sure of gets no box, and the run says which; "after": null: the box goes away when the ball is dead, and the replay has none. Its states may
-carry "names", the labels of the two rows at that point.
+sure of gets no box, and the run says which (honest.count_row; film-plan.json beside STRETCHES says where each rally was found first); "after": null: the box goes away when the ball is dead, and the replay has none. Its "pairs" are the
+names of the two teams, which score_bridge.py puts there (teams_of_rows). A count without them is refused: the words of its states for the ends
+of the court ("Near", "Far") are never drawn.
+A sign in a name that no font here has (an emoji) is left out. A name of a count with a letter that no font has, or two names
+that are the same when they are cut to the width of the box: no score box, and the run says why (script_fonts.no_font_for, gfx.same_rows). A typed score always has its box.
 A row of the score file may carry "early" (seconds): the clip holds a second, short point after the one that
 changed the score, and the box changes that long before the dead moment of the clip.
 
@@ -42,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx, honest, stamp
 
 CLOCK_H, BOX_H = 52, 122      # the corner, from the top: the clock, the score box, the mark (design pixels)
+BOX_W = gfx.BOX_W             # 420, the widest box of a count: the titles of the clips keep this much of the corner free (look_place.corner), and the mark of the tall reel is beside it
 TAG = 'corner drawn'          # the comment in the file of a part that has its corner (render.py writes it)
 
 
@@ -75,10 +79,15 @@ class Corner:
         except (OSError, ValueError, RecursionError): sys.exit('no score box: the log cannot be read')
         self.count = honest.counted(SC); verdict = SC.get('verdict') if isinstance(SC, dict) else None
         if scoref != '-' and verdict != 'agrees with the final score' and not self.count: sys.exit('no score box: the log ' + (verdict if isinstance(verdict, str) else 'has no verdict'))
-        self.names = ((None if self.count else self.P.get('score_names')) or SC['pairs']) if SC else None      # a count names no player
+        self.names = ((None if self.count else self.P.get('score_names')) or SC['pairs']) if SC else None
+        if self.count and not honest.names_teams(self.names): sys.exit('no score box: the count has no names of the two teams')
+        why = gfx.SF.no_font_for(self.names, gfx.house()) if self.count else None
+        if self.count and not why: why = gfx.same_rows(self.names)
+        if why: print(f'no score box: {why}'); self.SC = None      # the mark and the clock stay
         self.mark = env.get('MARK') == '1'; self.start = stamp.film_start(env.get('CLOCK_START')) if env.get('CLOCK_START') else None
         self.film = json.load(open(env['FILM']))['clips'] if env.get('FILM') and os.path.exists(env['FILM']) else []
         self.stretches = json.load(open(env['STRETCHES']))['stretches'] if env.get('STRETCHES') and os.path.exists(env['STRETCHES']) else []
+        self.found = honest.first_found(os.path.dirname(env['STRETCHES'])) if self.count and env.get('STRETCHES') else []      # the plan of the clips lies beside their stretches: the file that the job reads
 
     def lay(self, segs, lens):
         """The corner of the parts `segs`, one after the other, with the lengths `lens`: -> (spans [(from, to, score, the row
@@ -94,7 +103,7 @@ class Corner:
             if d['kind'] == 'clip' and n.startswith('point'):
                 c = P['points'][int(n[5:])]
                 if self.count:      # no winner and no points; and never past the end of the part: the next one can be a rally with no box
-                    row, t = honest.count_row(c, SC, P['points'], STR, FILM); end = at + ln; cur = row if row and row['after'] else None
+                    row, t = honest.count_row(c, SC, P['points'], STR, FILM, self.found); end = at + ln; cur = row if row and row['after'] else None
                     if row: dead = min(stamp.change_time(at, d['t0'], d['dead']), end); spans.append((at, dead, row['before'], None))
                     else: said.append(f"no box on the point served at {t}: the count has no sure score for it")
                     if cur and dead < end: spans.append((dead, end, row['after'], None))
@@ -133,7 +142,7 @@ class Corner:
         def img(st, hot):
             key = json.dumps([st, hot]); pts = None if self.count else st.get('points')
             if key not in imgs:
-                f = f'{folder}/score-{len(imgs):02d}.png'; cv2.imwrite(f, gfx.score_box(st.get('names') or self.names, st.get('serving'), st['sets'], st.get('games'), pts, hot if pts else None, **({'teams': (None, None)} if self.count else {}))); imgs[key] = f
+                f = f'{folder}/score-{len(imgs):02d}.png'; cv2.imwrite(f, gfx.score_box(self.names, st.get('serving'), st['sets'], st.get('games'), pts, hot if pts else None, **({'teams': (None, None), 'maxw': BOX_W} if self.count else {}))); imgs[key] = f
             return imgs[key]
 
         boxes = [(a, b, img(st, hot)) for a, b, st, hot in spans]; files = sorted(set(f for _, _, f in boxes))

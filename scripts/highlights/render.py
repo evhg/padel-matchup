@@ -166,6 +166,19 @@ BUG = (48, 40) if not TALL else (40, 36)
 BADGE_L = (48, 128) if not TALL else (40, 128)      # wide: under the mark of the reel, which has the top left corner (scorebox.py)
 LT = (48, 900) if not TALL else (40, 1650 if VY <= 0 else 1700)
 def right(img, y=None): return (OW - img.shape[1] - (48 if not TALL else 40), (40 if not TALL else 36) if y is None else y)
+# the name tags (name_tags.py) are planned before the first picture is drawn, from the same window and the same graphics as the drawing
+def window(): return VX, VS, VY, YS
+def boxes_of(arts):
+    """The boxes of graphics [(graphic, x, y, ...)] on the reel."""
+    return [(x, y, x + a.shape[1], y + a.shape[0]) for a, x, y, *_ in arts]
+def film_on_reel(top=0):
+    """The box in which the reel shows the film now; the bands of the vertical reel are no part of it. top: a wide picture keeps this much free at its upper side."""
+    (x0, y0), (x1, y1) = pt(0, 0), pt(W, H); return max(0, x0), max(top, y0 + 4), min(OW, x1), min(OH, y1)
+def tags_now(tag_at, planned, n):
+    """The name tags of picture n. planned: the window that the plan had for each picture. In any other window a tag stands over somebody else: then there is none."""
+    if n >= len(tag_at) or not tag_at[n]: return {}
+    if planned.get(n) == window(): return tag_at[n]
+    print(f'name tags: picture {n} is drawn in another window than the plan had, so it has no tag'); return {}
 
 X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p']      # one setting for every segment: build.py joins them with a stream copy
 # FINAL: every part as it goes out (modal/fastreel.py, final_env). The parts are drawn at SCALE as before, get their corner at that
@@ -267,29 +280,39 @@ def pictures_end(path, near, fps):
     r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{max(0.0, near - 1):.3f}%', '-show_entries', 'frame=best_effort_timestamp_time:format=start_time', '-of', 'json', path], capture_output=True, text=True)
     j = json.loads(r.stdout or '{}'); first = j.get('format', {}).get('start_time'); T = [float(f['best_effort_timestamp_time']) for f in j.get('frames') or [] if f.get('best_effort_timestamp_time') not in (None, 'N/A')]
     return max(T) + 1 / fps - (float(first) if first not in (None, 'N/A') else 0.0) if T else 0.0
-def source(t0, t1, rate=FPS):
+def source(t0, t1, rate=FPS, quiet=False):
     """The source of the pictures of [t0, t1] of the match, and one line that says which it is.
-    rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used."""
+    rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used. For a slow part the real pictures count, not the clock
+    (film_clips.folder_rate, the number by which the plan says "real" or "twice"): a film of 30 in a container of 60 has each picture twice."""
+    import film_clips
     d = os.environ.get('HIRES'); why = ''
     if d and os.path.exists(os.path.join(d, 'index.json')):
         why = ', no 4K piece holds this window'
         for name, e in sorted(json.load(open(os.path.join(d, 'index.json'))).items()):
             f = os.path.join(d, name)
             if not (e['start'] <= t0 and os.path.exists(f)): continue
-            w, h, fps, dur = probe(f)
+            w, h, fps, dur = probe(f); has = min(fps, film_clips.folder_rate(d) or fps) if rate > FPS else fps
             # near the end of the piece the stated length is no proof, and a clip ends 0.05 s after its part: the last pictures are read
             end = t1 - e['start']
             if end > dur - 1.0 and end > pictures_end(f, end, fps) + 0.001: continue
-            if fps < 0.99 * rate: why = f', the 4K piece {name} has {fps:.2f} pictures a second and the segment needs {rate:.2f}'; continue
+            if has < 0.99 * rate: why = f', the 4K piece {name} has {has:.2f} pictures a second and the segment needs {rate:.2f}'; continue
             print(f'source: 4K piece {name} ({w}x{h}, {fps:.2f} pictures a second) for {t0:.2f}-{t1:.2f} -> {PW}x{PH}')
             return SimpleNamespace(hires=True, file=f, shift=e['start'], w=w, h=h, fps=fps, trc=hdr.kind(f), look=reel_colour.sure(d, t0, t1, f, e['start']) if name == 'clean4k.mp4' else None)
-    print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
-    if K != 1: ways_out.say('4K source', f'the working copy of 1080 lines, enlarged {K:g} times', f'{t0:.2f}-{t1:.2f}: ' + (why[2:] or 'there is no 4K file of the clips'))      # a soft picture
+    if not quiet:
+        print(f'source: working video for {t0:.2f}-{t1:.2f} -> {PW}x{PH}' + (f' (enlarged {K} times)' if K != 1 else '') + why)
+        if K != 1: ways_out.say('4K source', f'the working copy of 1080 lines, enlarged {K:g} times', f'{t0:.2f}-{t1:.2f}: ' + (why[2:] or 'there is no 4K file of the clips'))      # a soft picture
     return SimpleNamespace(hires=False, file=video, shift=0.0, w=W, h=H, fps=FPS, trc=HDR, look=None if HDR else reel_colour.sure(d, t0, t1, video))
 def coloured(src, size, cut=None):
     """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
     return [reel_colour.filters(src.look, size, cut, NET_Y_FRAC)] if src.look else []
+def own_ball(src, read, high, rate):
+    """The pictures that read(src, i, n) gives (n of them from the i-th on; None: all), and a large ball in them without the extra colour that a small one gets (reel_colour.py `calm`). high: the lines of the whole picture."""
+    if not (src.look and src.look.get('ball')): return read(src, 0, None)
+    bare = SimpleNamespace(**{**vars(src), 'look': {**src.look, 'ball': 0}}); return reel_colour.calm(read(src, 0, None), lambda i, n: read(bare, i, n), high, 1 / rate)
 def pictures(src, t0, dur, fps=None, columns=None):
+    """`all_pictures`, with a large ball in its own colour."""
+    r = fps or FPS; return own_ball(src, lambda s, i, n: all_pictures(s, t0 + i / r, dur if n is None else n / r, fps, columns), PH, r)
+def all_pictures(src, t0, dur, fps=None, columns=None):
     """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH. columns: asked at the first picture, it gives the columns
     (from, to) that this part ever shows: with the clip's own colours only these are read and coloured, and the rest stays black."""
     if not src.hires:
@@ -314,26 +337,30 @@ def sound_end(path):
 bugimg = Art(gfx.bug(seg.get('venue', '')))
 COUNTER = os.environ.get('COUNTER') != '0'       # COUNTER=0: a clip without the shot counter (build.py then leaves "N shots" out of its sub-title)
 _cnt = {}
-def draw_counter(fr, hits, t, last_extra=1.6, calm=False):
-    """The rally counter at the top right: it rises with each shot heard; after the last one it shows the total."""
-    if not hits: return
+def counter_art(hits, t, calm=False):
+    """The rally counter at t, or None: it rises with each shot heard; after the last one it shows the total."""
+    if not hits: return None
     k = sum(1 for h in hits if h <= t)
-    if k == 0 or t > hits[-1] + 4.0: return
+    if k == 0 or t > hits[-1] + 4.0: return None
     final = k == len(hits) and t > hits[-1] + 0.5
     pop = max(0.0, 1 - (t - hits[k - 1]) / 0.22) if not final else max(0.0, 1 - (t - hits[-1] - 0.5) / 0.3)
     if calm: final, pop = False, 0.0       # at six times the speed the number only counts: no jump at each shot
     key = (k, final, round(pop, 1))
     if key not in _cnt: _cnt[key] = Art(gfx.counter(k, final, key[2]))
-    c = _cnt[key]; put(fr, c, *right(c))
+    return _cnt[key]
+def draw_counter(fr, hits, t, last_extra=1.6, calm=False):
+    """The counter at the top right."""
+    c = counter_art(hits, t, calm)
+    if c is not None: put(fr, c, *right(c))
 
 _met = {}
-def draw_meter(fr, m, t):
-    """A measured number at the top right, where the counter was: {"label": "<NAME> BPM", "points": [[t, value], ...]}.
+def meter_art(m, t):
+    """A measured number for the top right, where the counter was, or None: {"label": "<NAME> BPM", "points": [[t, value], ...]}.
     The value at t is read off the line between the two nearest points. Only a number that was measured belongs here."""
-    if not m or not m.get('points'): return
+    if not m or not m.get('points'): return None
     v = int(round(float(np.interp(t, [q[0] for q in m['points']], [q[1] for q in m['points']]))))
     if v not in _met: _met[v] = Art(gfx.counter(v, False, 0.0, m.get('label', '')))
-    c = _met[v]; put(fr, c, *right(c))
+    return _met[v]
 
 if seg['kind'] == 'card':
     print('source: the card', seg['image'])
@@ -394,7 +421,61 @@ elif seg['kind'] == 'clip':
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     tags = {i: Art(gfx.name_tag(nm, seg['team'][i])) for i, nm in enumerate(seg.get('names', [])) if nm}
     lt = Art(gfx.lower_third(seg['title'], seg.get('sub'))) if seg.get('title') else None
-    tag_until = seg.get('tags_until', 4.0)
+    pointed = {}
+    def tag_art(k, tip):
+        """The tag of player k with its pointer `tip` px from the left side: a tag that stands a little aside still points at its own player."""
+        q = (k, px(tip))
+        if q not in pointed: pointed[q] = Art(gfx.name_tag(seg['names'][k], seg['team'][k], tip=q[1] / K))
+        return pointed[q]
+    def aim(q):
+        """The window of the vertical reel in picture q, as the drawing below sets it again (`tags_now` compares the two)."""
+        global VX
+        if follow_w is not None: q = min(q, len(follow) - 1); set_window(follow[q], follow_w[q])
+        elif follow is not None: VX = int(round(follow[min(q, len(follow) - 1)]))
+    bubble_at = []
+    def bubbles(n):
+        """The bubbles over the heads in picture n: [(graphic, x, y, alpha)]. A bubble follows its head softly, so the pictures before n are worked out first."""
+        while len(bubble_at) <= n:
+            m = len(bubble_at); s = m / FPS; aim(m); got = []; bubble_at.append(got)
+            for q in says:
+                if not (q['t0'] <= t0 + s <= q['t1'] + 0.3) or not tr: continue
+                b = track_at(tr, m + off).get(q['who'])
+                if b is not None:
+                    tx, ty = pt(b[4], b[5]); old = say_at.get(id(q)); say_at[id(q)] = (tx, ty) if old is None else (0.8 * old[0] + 0.2 * tx, 0.8 * old[1] + 0.2 * ty)
+                # a measured number belongs to one body: when the tracker does not have that player, it is not shown
+                # (a bubble with a heart rate once stood over empty grass, and then over a player of the other pair)
+                if id(q) not in say_at or (b is None and 'value' in q): continue
+                tx, ty = say_at[id(q)]; im = q['img']; a = min(ease((t0 + s - q['t0']) / 0.25), ease((q['t1'] + 0.3 - t0 - s) / 0.3))
+                x = int(min(max(tx - im.shape[1] / 2, 8), OW - im.shape[1] - 8)); y = int(max(96 if not TALL else VY + 4, ty - im.shape[0] - 28))
+                if seg.get('score_box') and not TALL and y < 168 and x + im.shape[1] > OW - 48 - 440: y = 168      # the score box has that corner
+                got.append((im, x, y, a))
+        return bubble_at[n]
+    def over(n):
+        """Everything that is drawn over the film and the name tags in picture n, [(graphic, x, y, alpha)]: the drawing puts it, and the plan of the tags keeps clear of it."""
+        s = n / FPS; got = []
+        if lt is not None and s < 4.5:
+            got.append((lt, int(LT[0] - 60 * (1 - ease((s - 0.2) / 0.4))), LT[1], min(ease((s - 0.2) / 0.4), ease((4.5 - s) / 0.5))))
+        if wb is not None and s >= w_at:
+            got.append((wb, int(LT[0] - 60 * (1 - ease((s - w_at) / 0.35))), LT[1], min(ease((s - w_at) / 0.35), ease((t1 - t0 - s) / 0.3))))
+        return got + bubbles(n) + [(c, *right(c), 1.0) for c in (counter_art(seg.get('hits'), t0 + s) if COUNTER else None, meter_art(seg.get('meter'), t0 + s)) if c is not None]
+    tag_window = {}
+    def place_tags():
+        """Where each name tag stands, for every picture of the clip (name_tags.py)."""
+        import look_place, name_tags
+        fixed = look_place.corner(TALL, bool(seg.get('score_box'))) + boxes_of([(bugimg, *BUG)]); title = LOOK and LOOK.get('title'); band = lambda q: []
+        if title:
+            import look_draw
+            try: band = look_draw.title_box(title, OW, OH)
+            except Exception as e: print(f'name tags: the place of the title is not known, so no tag shows while it does: {type(e).__name__}: {e}'); band = lambda q: [(0, 0, OW, OH)] if q <= look_place.TO * FPS else []
+        def view(q, x, y): aim(q); return pt(x, y)
+        def room(q): aim(q); tag_window[q] = window(); return film_on_reel(top=96 if not TALL else 0)
+        def closed(q): return fixed + band(q) + boxes_of(over(q))
+        late = [x['t0'] - t0 for x in says]      # who came late keeps the tag until the first bubble over a head, and not longer
+        got = name_tags.plan(tr, off + np.arange(int(np.ceil((t1 - t0) * FPS)) + 1), {k: (a.shape[1], a.shape[0]) for k, a in tags.items()}, view, room, seg.get('tags_until', 4.0) + 0.5, FPS,
+                             blocks=closed, stop=min(late) if late else None)
+        for k in sorted(tags):
+            on = [q for q, d in enumerate(got) if k in d]; print(f'name tag of player {k}: ' + (f'{on[0] / FPS:.2f}-{(on[-1] + 1) / FPS:.2f} s' if on else 'none (name_tags.py: no second of a clear head with room for the tag)'))
+        return got
     wb = None
     if seg.get('won'):
         # after the ball is dead, never before: the picture tells the end, the line only names it
@@ -406,8 +487,6 @@ elif seg['kind'] == 'clip':
     # "says": [{"t0", "t1" (seconds of the video), "who": player, "text"}]: a bubble over that player's head
     says = [dict(x, img=Art(gfx.speech(x['text'], seg['team'][x['who']]))) for x in seg.get('says', [])]; say_at = {}
     says += [dict(x, img=Art(gfx.stat_bubble(x['value'], x.get('unit', ''), x.get('label'), seg['team'][x['who']]))) for x in seg.get('notes', [])]
-    smooth = {}
-    hid_streak = {}
     src = source(t0, t1)
     if src.look: GRAD_ND = False      # the clip's own colours have the far light in them (`far_light` of reel_colour.py): a second one makes the sky grey
     # TALL_FOLLOW=1: the window of the vertical reel follows the play instead of standing in the middle: its place and its
@@ -604,6 +683,7 @@ elif seg['kind'] == 'clip':
     if fd_out > 0.05 and clip_dur > fd_out + 0.5:
         audio_args += ['-af', f'afade=t=out:st={clip_dur - fd_out:.3f}:d={fd_out:.3f}']
     enc = encoder(out, audio_args)
+    tag_at = place_tags() if tr and tags else []
     nd_params = None
     n = 0
     for t, img in pics:
@@ -635,53 +715,8 @@ elif seg['kind'] == 'clip':
                     scale=(FIRE_SCALE if PLAY is None else K * VS) * dp_f, seed=fireball.seed_of(t), strength=st_f, clip_y=fire_clip_y,
                 )
         put(fr, bugimg, *BUG)
-        if tr and s < tag_until + 0.5:
-            a = min(ease((s - 0.3) / 0.4), ease((tag_until + 0.5 - s) / 0.5))
-            placed = []
-            # the bigger (nearer) players first; a tag that would cover another moves up
-            bigger = []
-            for k, b in sorted(track_at(tr, n + off).items(), key=lambda kb: -(kb[1][3] - kb[1][1])):
-                # a player who stands behind a nearer one gets no tag there: hold 10 frames before dropping to avoid 1-frame flicker
-                hid = any(b[3] - b[1] < 0.6 * (q[3] - q[1]) and q[0] - 0.5 * (q[2] - q[0]) < b[4] < q[2] + 0.5 * (q[2] - q[0]) and q[1] - 0.15 * (q[3] - q[1]) < b[5] < q[3] for q in bigger)
-                bigger.append(b)
-                if hid:
-                    hid_streak[k] = hid_streak.get(k, 0) + 1
-                    if hid_streak[k] > 10:
-                        smooth.pop(k, None)
-                    continue
-                hid_streak[k] = 0
-                if k not in tags or a <= 0: continue
-                tx, ty = pt(b[4], b[5])
-                if k in smooth: tx, ty = 0.6 * smooth[k][0] + 0.4 * tx, 0.6 * smooth[k][1] + 0.4 * ty
-                smooth[k] = (tx, ty)
-                tg = tags[k]; x, y = int(tx - tg.shape[1] / 2), int(ty - tg.shape[0] - 6)
-                # a tag stays whole inside the picture; a player outside the picture (the vertical crop) gets none
-                if not 0 <= tx <= OW: continue
-                x = min(max(x, 8), OW - tg.shape[1] - 8)
-                for _ in range(3):
-                    if any(x < px + pw + 6 and px < x + tg.shape[1] + 6 and y < py + ph + 4 and py < y + tg.shape[0] + 4 for (px, py, pw, ph) in placed): y -= tg.shape[0] + 4
-                placed.append((x, y, tg.shape[1], tg.shape[0]))
-                put(fr, tg, x, max(96 if not TALL else VY + 4, y), a)
-        if lt is not None and s < 4.5:
-            a = min(ease((s - 0.2) / 0.4), ease((4.5 - s) / 0.5))
-            put(fr, lt, int(LT[0] - 60 * (1 - ease((s - 0.2) / 0.4))), LT[1], a)
-        if wb is not None and s >= w_at:
-            a = min(ease((s - w_at) / 0.35), ease((t1 - t0 - s) / 0.3))
-            put(fr, wb, int(LT[0] - 60 * (1 - ease((s - w_at) / 0.35))), LT[1], a)
-        for q in says:
-            if not (q['t0'] <= t0 + s <= q['t1'] + 0.3) or not tr: continue
-            b = track_at(tr, n + off).get(q['who'])
-            if b is not None:
-                tx, ty = pt(b[4], b[5]); old = say_at.get(id(q)); say_at[id(q)] = (tx, ty) if old is None else (0.8 * old[0] + 0.2 * tx, 0.8 * old[1] + 0.2 * ty)
-            # a measured number belongs to one body: when the tracker does not have that player, it is not shown
-            # (a bubble with a heart rate once stood over empty grass, and then over a player of the other pair)
-            if id(q) not in say_at or (b is None and 'value' in q): continue
-            tx, ty = say_at[id(q)]; im = q['img']; a = min(ease((t0 + s - q['t0']) / 0.25), ease((q['t1'] + 0.3 - t0 - s) / 0.3))
-            x = int(min(max(tx - im.shape[1] / 2, 8), OW - im.shape[1] - 8)); y = int(max(96 if not TALL else VY + 4, ty - im.shape[0] - 28))
-            if seg.get('score_box') and not TALL and y < 168 and x + im.shape[1] > OW - 48 - 440: y = 168      # the score box has that corner
-            put(fr, im, x, y, a)
-        if COUNTER: draw_counter(fr, seg.get('hits'), t0 + s)
-        draw_meter(fr, seg.get('meter'), t0 + s)
+        for k, (x, y, tip, a) in tags_now(tag_at, tag_window, n).items(): put(fr, tag_art(k, tip), x, y, ease(a))
+        for im, x, y, a in over(n): put(fr, im, x, y, a)
         feed(enc, fr); n += 1
     finish(enc)
 
@@ -724,70 +759,107 @@ elif seg['kind'] == 'file':
     place(count(part) if copied else LOOK['n'] if LOOK and LOOK.get('n') else int(probe(part)[3] * FPS))
 
 elif seg['kind'] == 'replay':
-    t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom', 2.0))
-    if TALL:
+    is_ball = seg.get('on') == 'ball'
+    t0, t1 = seg['t0'], seg['t1']; speed = seg.get('speed', 0.5); zoom = float(seg.get('zoom') or (1.4 if is_ball else 2.0))
+    if TALL and not is_ball:
         # The 810-col tall stage already adds 2.37x horizontal / 1.33x vertical zoom; keep shot replays at 1.0x
         # (full 810-col crisp 4K width) so both the hitter AND outgoing ball path stay clearly visible (AH57).
         zoom = min(zoom, 1.0 if seg.get('badge', 'Replay') else 1.15)
     tr = json.load(open(seg['track'])) if seg.get('track') else None
     off = int(round((t0 - tr['t0']) * FPS)) if tr else 0
     # 'badge': null in the segment = no badge (a close look at a reaction is not a replay of a shot)
-    rb = Art(gfx.badge(seg.get('badge', 'Replay'))) if seg.get('badge', 'Replay') else None; lt = Art(gfx.lower_third(seg['title'], seg.get('sub'))) if seg.get('title') else None
-    tag = Art(gfx.name_tag(seg['focus_name'], seg.get('focus_team'))) if seg.get('focus_name') else None
-    steps = int(round(1 / speed))
+    rb = Art(gfx.badge(seg.get('badge', 'Replay'))) if seg.get('badge', 'Replay') else None; lt = Art(gfx.lower_third(seg['title'], seg.get('sub'))) if seg.get('title') and not is_ball else None
+    # the name stands once: the line at the bottom has it for the whole replay, so a tag shows only when that line says something else
+    # (reel_points.py and build.py make that line of the name itself, or of the words of the plan). A replay of a place, with no player to follow, has nobody to hang a name on,
+    # and a replay that follows the ball names nobody: no line and no tag
+    import name_tags
+    tag = Art(gfx.name_tag(seg['focus_name'], seg.get('focus_team'))) if seg.get('focus_name') and seg.get('focus') is not None and seg.get('on') != 'ball' and not name_tags.says(seg.get('title'), seg['focus_name']) else None
+    steps = int(round(1 / speed)); want = int(round((t1 - t0) * FPS * steps))      # the pictures of the replay
     # True slow motion: a 4K piece has 60 pictures a second, so at half speed every picture of the replay is a real one.
-    # A piece with too few pictures for the speed is not used; then the working video and the interpolation do it as before.
-    src = source(t0, t1, FPS * steps)
+    # A film near 30 has every second one: each real picture then stands `hold` times (film_clips.py SLOW_UNDER_60), and none is made up.
+    src = source(t0, t1, FPS * steps, quiet=True); hold = 1
+    if not src.hires: src = source(t0, t1, FPS); hold = steps
     if src.look: GRAD_ND = False
-    # the window follows the focus player (or the given point), smoothed
-    cw, ch = int(W / zoom) // 2 * 2, int(H / zoom) // 2 * 2
-    frames = [] if src.hires else list(read_frames(video, t0, t1 - t0, vf=','.join(coloured(src, (W, H))) or None))
-    # Before the tracker has the player, the window waits where the player will be found, not at the middle of the
-    # picture: a replay once opened on two seconds of empty grass, because the track began late. Where the tracker
-    # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
-    # window for most of it (closeup.py, `framed`).
-    c, first = centres(tr, seg.get('focus'), off, int(np.ceil((t1 - t0) * FPS)) if src.hires else len(frames), (seg.get('cx', W / 2), seg.get('cy', H / 2)))
+    rate = FPS * steps if src.fps > 1.05 * FPS * steps else None      # a piece with more pictures than the replay shows (a film of 120): only so many are read, or it would play too slowly
+    if hold > 1 and src.hires: rate = FPS      # a film of 30 in a container of 60 has each picture twice already: each one is read once
+    n_in = int(np.ceil((t1 - t0) * FPS)) + (2 if hold > 1 else 0)
     REPLAY_TRAIL = os.environ.get('REPLAY_TRAIL') == '1'
     fl_trail, bt0_trail, bfps_trail = [], 0.0, 60.0
-    if seg.get('track') and (TALL or REPLAY_TRAIL or FIRE):
-        import tallfollow
-        bf_r = tallfollow.prefer_ball_path(seg['track'])
-        fl_r, bt0_r, bfps_r, trouble = tallfollow.flights_to_draw(bf_r)
-        if trouble: ways_out.say('ball', 'a replay without the ball', trouble)
-        if fl_r and tr:
-            frames_r = [track_at(tr, q + off) for q in range(len(c))]
-            fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)
-        fl_trail, bt0_trail, bfps_trail = fl_r, bt0_r, bfps_r
-    if TALL and seg.get('track') and len(c) > 0:
-        import tallfollow
-        if fl_trail:
-            bx_r = tallfollow.ball_x(fl_trail, len(c), int(round((t0 - bt0_trail) * bfps_trail)), fps=FPS, bfps=bfps_trail)
-            bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
-            # Visible tall stage shows 920/1920 = 47.9% (+-24.0%) of cw; lead toward the ball up to 24% of cw
-            # so contact AND outgoing shot direction remain in view while keeping the hitter framed.
-            max_shift = cw * 0.24
-            shifts = np.zeros(len(c), float)
-            for qi in range(len(c)):
-                if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
-                    diff = float(bx_r[qi]) - float(c[qi][0])
-                    dist = abs(diff)
-                    prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.35) / max(cw * 0.35, 1.0))
-                    shifts[qi] = float(np.clip(diff * 0.45 * float(wt_r[qi]) * prox, -max_shift, max_shift))
-            if len(shifts) >= 5:
-                shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
-            c[:, 0] = c[:, 0] + shifts
-        # Guarantee the focus player stays inside the visible 920/1920 tall stage even during fast lunges.
-        focus_id = seg.get('focus')
-        if tr and focus_id is not None:
-            keep_r = cw * 0.21
-            for qi in range(len(c)):
-                bf_p = track_at(tr, qi + off).get(focus_id)
-                if bf_p is not None:
-                    px_f = 0.5 * (float(bf_p[0]) + float(bf_p[2]))
-                    c[qi][0] = float(np.clip(c[qi][0], px_f - keep_r, px_f + keep_r))
+    ball_sw = float(TALL_VIEW if TALL else W)
+    if is_ball:
+        import closeup, fast_points, tallfollow
+        bf_b = seg.get('ball') or (tallfollow.prefer_ball_path(seg['track']) if seg.get('track') else None)
+        fl_b, bt0_b, bfps_b = fast_points.ball_for_replay(bf_b) if bf_b else ([], 0.0, FPS)      # the flights that chose this replay
+        bw = closeup.ball_window(tr, fl_b, bfps_b, bt0_b, t0, t1, fps=FPS, view_w=(TALL_VIEW if TALL else None), w=W, h=H, zoom=seg.get('zoom'))
+        c, cw, ch, ball_sw, zoom, first = bw['c'], bw['cw'], bw['ch'], bw['sw'], bw['zoom'], None
+        if seg.get('track') and (REPLAY_TRAIL or FIRE):
+            fl_r, bt0_r, bfps_r, trouble = tallfollow.flights_to_draw(bf_b)
+            if trouble: ways_out.say('ball', 'a replay without the ball', trouble)
+            if fl_r and tr:
+                frames_r = [track_at(tr, q + off) for q in range(len(c))]
+                fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)
+            fl_trail, bt0_trail, bfps_trail = fl_r, bt0_r, bfps_r
+    else:
+        # the window follows the focus player (or the given point), smoothed
+        cw, ch = int(W / zoom) // 2 * 2, int(H / zoom) // 2 * 2
+        # Before the tracker has the player, the window waits where the player will be found, not at the middle of the
+        # picture: a replay once opened on two seconds of empty grass, because the track began late. Where the tracker
+        # loses the player, the window holds the last place; the plan draws a close look only when the player is in this
+        # window for most of it (closeup.py, `framed`).
+        c, first = centres(tr, seg.get('focus'), off, n_in, (seg.get('cx', W / 2), seg.get('cy', H / 2)))
+        if seg.get('track') and (TALL or REPLAY_TRAIL or FIRE):
+            import tallfollow
+            bf_r = tallfollow.prefer_ball_path(seg['track'])
+            fl_r, bt0_r, bfps_r, trouble = tallfollow.flights_to_draw(bf_r)
+            if trouble: ways_out.say('ball', 'a replay without the ball', trouble)
+            if fl_r and tr:
+                frames_r = [track_at(tr, q + off) for q in range(len(c))]
+                fl_r = tallfollow.filter_body_flights(fl_r, frames_r, t0, bt0_r, fps=FPS, bfps=bfps_r)
+            fl_trail, bt0_trail, bfps_trail = fl_r, bt0_r, bfps_r
+        if TALL and seg.get('track') and len(c) > 0:
+            import tallfollow
+            if fl_trail:
+                bx_r = tallfollow.ball_x(fl_trail, len(c), int(round((t0 - bt0_trail) * bfps_trail)), fps=FPS, bfps=bfps_trail)
+                bx_r, wt_r = tallfollow.bridge_ball(bx_r, fps=FPS)
+                # Visible tall stage shows 920/1920 = 47.9% (+-24.0%) of cw; lead toward the ball up to 24% of cw
+                # so contact AND outgoing shot direction remain in view while keeping the hitter framed.
+                max_shift = cw * 0.24
+                shifts = np.zeros(len(c), float)
+                for qi in range(len(c)):
+                    if wt_r[qi] > 0.0 and not np.isnan(bx_r[qi]):
+                        diff = float(bx_r[qi]) - float(c[qi][0])
+                        dist = abs(diff)
+                        prox = max(0.0, 1.0 - max(0.0, dist - cw * 0.35) / max(cw * 0.35, 1.0))
+                        shifts[qi] = float(np.clip(diff * 0.45 * float(wt_r[qi]) * prox, -max_shift, max_shift))
+                if len(shifts) >= 5:
+                    shifts = np.convolve(np.pad(shifts, 2, mode='edge'), np.ones(5) / 5.0, mode='valid')
+                c[:, 0] = c[:, 0] + shifts
+            # Guarantee the focus player stays inside the visible 920/1920 tall stage even during fast lunges.
+            focus_id = seg.get('focus')
+            if tr and focus_id is not None:
+                keep_r = cw * 0.21
+                for qi in range(len(c)):
+                    bf_p = track_at(tr, qi + off).get(focus_id)
+                    if bf_p is not None:
+                        px_f = 0.5 * (float(bf_p[0]) + float(bf_p[2]))
+                        c[qi][0] = float(np.clip(c[qi][0], px_f - keep_r, px_f + keep_r))
+        if tr and seg.get('hit') is not None and seg.get('focus') is not None:      # a replay of a shot: the hitter is whole in the window during the swing, and no head is cut (closeup.py)
+            import closeup
+            at_hit = (float(seg['hit']) - tr['t0']) * FPS; shown = TALL_VIEW * cw / W if TALL else cw
+            for c_ in (c, centres(tr, seg['focus'], off, len(c))[0]):      # the way to the ball of the tall window, or the player alone
+                held, why = closeup.hold(tr, int(seg['focus']), c_, off, at_hit, cw, ch, shown)
+                if not why: c = held; break
+            else: ways_out.say('replay', 'a replay with a player at its edge', f'{os.path.basename(segf)}: {why}')      # reel_points.py asks the same before it plans the part: it does not come here
+    def _subcrop(img, fx0, fy0, sw_s, sh_s, ow_, oh_):
+        """Sub-pixel crop (fx0, fy0, sw_s, sh_s) -> (ow_, oh_) so slow ball pans never stair-step."""
+        sx = float(ow_) / float(sw_s); sy = float(oh_) / float(sh_s)
+        mat = np.float64([[sx, 0.0, -float(fx0) * sx + 0.5 * (sx - 1.0)], [0.0, sy, -float(fy0) * sy + 0.5 * (sy - 1.0)]])
+        return cv2.warpAffine(img, mat, (int(ow_), int(oh_)), flags=cv2.INTER_CUBIC if ow_ > sw_s else cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     def origin(cc, r=1):
         """The top left corner of the window around a centre. r: the pixels of the source for one design unit."""
         return int(np.clip((cc[0] - cw / 2) * r, 0, (W - cw) * r)), int(np.clip((cc[1] - ch / 2) * r, 0, (H - ch) * r))
+    def origin_f(cc, r=1.0):
+        return float(np.clip((cc[0] - cw / 2.0) * r, 0.0, (W - cw) * r)), float(np.clip((cc[1] - ch / 2.0) * r, 0.0, (H - ch) * r))
     def centre(nf):
         """The centre of the window at the (broken) frame number nf of the working video."""
         n = min(int(nf), len(c) - 1); wgt = nf - n
@@ -798,15 +870,18 @@ elif seg['kind'] == 'replay':
     SRMIX = float(os.environ.get('SRMIX') or ('0.5' if K == 1 else '0'))
     import hashlib
     cdir = os.environ.get('CACHE') or os.path.join(os.path.dirname(os.path.abspath(out)), 'cache'); os.makedirs(cdir, exist_ok=True)
-    key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else [])
+    ball_static = is_ball and not src.hires
+    key = [t0, t1, zoom, seg.get('focus'), seg.get('cx'), seg.get('cy'), speed, SRMIX] + ([first] if first else []) + ([f"whole swing at {seg['hit']}"] if seg.get('hit') is not None else [])
+    if is_ball: key += ['on-ball', round(ball_sw, 1)] + (['static-src'] if ball_static else [])
     if TALL: key += ['tall-bias-v6']
     # An entry of the cache belongs to one scale and one source: an entry of a 1080p render is never taken for a 4K
     # render. (The plain entry, scale 1 from the working video, keeps the key that it always had.)
     if K != 1 or src.hires: key += [f'scale {K}', 'piece ' + os.path.basename(src.file) if src.hires else 'working video']
     if src.look: key += [reel_colour.name_of(src.look)]
+    if rate: key += [f'{rate:.2f} of {src.fps:.2f} pictures a second']
+    if hold > 1: key += [f'each {hold} times', f'{want} pictures']
     cfile = os.path.join(cdir, 'replay-' + hashlib.md5(json.dumps(key).encode()).hexdigest()[:12] + '.mkv')
     CACHE_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-pix_fmt', 'yuv444p']
-    views = []
     if src.hires:
         # The real pictures, each one cut from the 4K picture where the window is at its own moment. They arrive in
         # normal colours, nothing is invented, and the upscale model has nothing to add. One picture at a time goes
@@ -818,41 +893,47 @@ elif seg['kind'] == 'replay':
             xs, ys = zip(*(origin(cc, r) for cc in c)); ux, uy = max(0, min(xs) - 4) // 2 * 2, max(0, min(ys) - 4) // 2 * 2
             uw, uh = min(src.w - ux, (max(xs) + cws - ux + 5) // 2 * 2), min(src.h - uy, (max(ys) + chs - uy + 5) // 2 * 2)
             # setpts: each picture of the piece exactly once (a phone does not keep the time between two pictures exactly even)
-            vf = ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(src.trc)] if src.trc else []) + coloured(src, (src.w, src.h), (uw, uh, ux, uy)) + ['setpts=N/FRAME_RATE/TB'])
+            vf = lambda s: ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(s.trc)] if s.trc else []) + coloured(s, (s.w, s.h), (uw, uh, ux, uy)) + ['setpts=N/FRAME_RATE/TB'])
+            real = own_ball(src, lambda s, i, n: read_frames(s.file, t0 - s.shift + i / (rate or s.fps), t1 - t0 + (2 / FPS if hold > 1 else 0) if n is None else n / (rate or s.fps), fps=rate, size=(uw, uh), vf=vf(s)), src.h, rate or src.fps)
             wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{PW}x{PH}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
-            for m, (t, img) in enumerate(read_frames(src.file, t0 - src.shift, t1 - t0, size=(uw, uh), vf=vf)):
-                x0, y0 = origin(centre(m / steps), r)
-                wr.stdin.write(cv2.resize(img[y0 - uy:y0 - uy + chs, x0 - ux:x0 - ux + cws], (PW, PH), interpolation=cv2.INTER_CUBIC if PW > cws else cv2.INTER_AREA).tobytes())
+            for m, (t, img) in enumerate(real):
+                if is_ball and cw < W:
+                    fx0, fy0 = origin_f(centre(m * hold / steps), r)
+                    v = _subcrop(img, fx0 - ux, fy0 - uy, cws, chs, PW, PH)
+                else:
+                    x0, y0 = origin(centre(m * hold / steps), r)
+                    v = cv2.resize(img[y0 - uy:y0 - uy + chs, x0 - ux:x0 - ux + cws], (PW, PH), interpolation=cv2.INTER_CUBIC if PW > cws else cv2.INTER_AREA)
+                for _ in range(min(hold, want - m * hold) if hold > 1 else 1): wr.stdin.write(v.tobytes())
             wr.stdin.close(); wr.wait(); os.replace(cfile + '.part', cfile)
         total = count(cfile); slow = (img for t, img in read_frames(cfile, 0, 36000, size=(PW, PH)))
-    elif os.path.exists(cfile):
-        raw = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-i', cfile, '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True).stdout
-        slow = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3); frames = []
-    elif SRMIX > 0: import sr
-    for n, (t, img) in enumerate(frames):
-        x0, y0 = origin(c[n]); crop = np.ascontiguousarray(img[y0:y0 + ch, x0:x0 + cw])
-        v = cv2.resize(crop, (W, H), interpolation=cv2.INTER_CUBIC)
-        if SRMIX > 0:
-            u = cv2.resize(sr.up4(crop), (W, H), interpolation=cv2.INTER_AREA)
-            w = np.full((H, W), SRMIX, np.float32)
-            for bx in (track_at(tr, n + off).values() if tr else []):
-                hx, hy = (bx[4] - x0) * W / cw, (bx[5] + 0.11 * (bx[3] - bx[1]) - y0) * H / ch; r = max(14.0, 0.11 * (bx[3] - bx[1]) * W / cw)
-                cv2.circle(w, (int(hx), int(hy)), int(r * 1.5), 0.0, -1)
-            w = cv2.GaussianBlur(w, (0, 0), 12)[:, :, None]
-            v = (v * (1 - w) + u * w).astype(np.uint8)
-        views.append(v)
-    # 2. new frames between the real ones (ffmpeg's motion interpolation): at half speed every second picture is new
-    if views: mi = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-',
-                         '-vf', f'minterpolate=fps={FPS_N * steps}/{FPS_D}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
-                        input=b''.join(v.tobytes() for v in views), capture_output=True)
-    if views:
-        slow = np.frombuffer(mi.stdout, np.uint8).reshape(-1, H, W, 3)
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, cfile], input=slow.tobytes())
+    else:
+        # No clean file holds this part: the working video, at 30 pictures a second, each picture `hold` times.
+        if not os.path.exists(cfile):
+            if SRMIX > 0 and not ball_static: import sr
+            wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
+            stream = own_ball(src, lambda s, i, n: read_frames(video, t0 + i / FPS, t1 - t0 + 2 / FPS if n is None else n / FPS, vf=','.join(coloured(s, (W, H))) or None), H, FPS)
+            for n, (t, img) in enumerate(stream):
+                if ball_static: v = np.ascontiguousarray(img)      # the whole picture: the smooth window of a ball replay is cut from it below
+                else:
+                    x0, y0 = origin(c[min(n, len(c) - 1)]); crop = np.ascontiguousarray(img[y0:y0 + ch, x0:x0 + cw])
+                    v = cv2.resize(crop, (W, H), interpolation=cv2.INTER_CUBIC)
+                    if SRMIX > 0:
+                        u = cv2.resize(sr.up4(crop), (W, H), interpolation=cv2.INTER_AREA)
+                        w = np.full((H, W), SRMIX, np.float32)
+                        for bx in (track_at(tr, n + off).values() if tr else []):
+                            hx, hy = (bx[4] - x0) * W / cw, (bx[5] + 0.11 * (bx[3] - bx[1]) - y0) * H / ch; rr = max(14.0, 0.11 * (bx[3] - bx[1]) * W / cw)
+                            cv2.circle(w, (int(hx), int(hy)), int(rr * 1.5), 0.0, -1)
+                        w = cv2.GaussianBlur(w, (0, 0), 12)[:, :, None]
+                        v = (v * (1 - w) + u * w).astype(np.uint8)
+                for _ in range(min(hold, want - n * hold)): wr.stdin.write(v.tobytes())
+            wr.stdin.close()
+            if wr.wait(): raise SystemExit(f'render.py: ffmpeg failed on the slow pictures of {target}')
+            os.replace(cfile + '.part', cfile)
+        sdr_vf = (f"scale=out_color_matrix=bt2020:out_range=tv,format=yuv444p10le,setparams=color_primaries=bt2020:color_trc={HDR}:colorspace=bt2020nc:range=tv,"
+                  f"zscale=tin={HDR}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{hdr._TAIL},format=yuv444p{hdr._grade()}") if HDR else None
+        total = count(cfile); slow = (img for t, img in read_frames(cfile, 0, 36000, size=(W, H), vf=sdr_vf))
     atempo = f'atempo={speed}' if speed >= 0.5 else f'atempo=0.5,atempo={speed / 0.5}'
     enc = encoder(out, ['-ss', f'{t0:.3f}', '-t', f'{t1 - t0:.3f}', '-i', video, '-af', f'{atempo},volume={0 if LOOK else 0.45}'], speed)      # with a look no sound plays slowly: the music and one hit (look_mix.py)
-    if not src.hires:
-        if HDR: slow = hdr.sdr(np.ascontiguousarray(np.array(slow)), HDR)      # the cache holds the frames as read; the colours are made right here
-        total = len(slow)
     r = src.w / W if src.hires else 1
     nd_rep = None
     b3d_mod = None
@@ -875,13 +956,33 @@ elif seg['kind'] == 'replay':
                     rep_cam = None
     if REPLAY_TRAIL and fl_trail and not fire_rep:
         import ball_3d as b3d_mod
-    for m, pic in enumerate(slow):
-        nf = m / steps; cc_m = centre(nf); x0, y0 = (v / r for v in origin(cc_m, r))
+    def look_at(m):
+        """Sets the window of picture m of the replay, and gives the top left corner of its cut of the film. The drawing and the plan of the name tag both come here."""
+        global VX
+        cc_m = centre(m // hold * hold / steps)      # the window stands still with a picture that stands twice
+        if is_ball:      # the window follows the ball (closeup.ball_window)
+            if not TALL: return origin_f(cc_m, 1.0)
+            set_window(float(np.clip(float(cc_m[0]) - ball_sw / 2.0, 0.0, W - ball_sw)), ball_sw); return 0.0, 0.0
+        x0, y0 = (v / r for v in origin(cc_m, r))
         if TALL:
             # Map desired centre into the 1920-wide rescaled replay frame so players near the
             # left (<267 px) or right (>1653 px) court edge stay centred instead of being sliced by fixed VX=360.
             VX = int(np.clip(round((float(cc_m[0]) - x0) * W / cw - TALL_VIEW / 2), 0, W - TALL_VIEW))
-        pic_fit = fit(pic).copy()
+        return x0, y0
+    # "badge_left": the top right corner is kept free (scorebox.py)
+    under, on_top = [(rb, *(BADGE_L if seg.get('badge_left') else right(rb)))] if rb else [], [(lt, *LT)] if lt is not None else []
+    tag_at, tag_window = [], {}
+    if tag is not None and tr:      # by the rules of a clip: only over a head that is surely there (name_tags.py)
+        import look_place
+        def seen(m, x, y):
+            """A point of the film -> its place on the reel in picture m of the replay."""
+            x0, y0 = look_at(m); return pt((x - x0) * W / cw, (y - y0) * H / ch)
+        def room(m): look_at(m); tag_window[m] = window(); return film_on_reel(top=60 if not TALL else 0)
+        closed = look_place.corner(TALL, bool(seg.get('badge_left'))) + boxes_of([(bugimg, *BUG)] + under + on_top)
+        tag_at = name_tags.plan(tr, off + np.arange(total) / steps, {seg['focus']: (tag.shape[1], tag.shape[0])}, seen, room, total / FPS, FPS, blocks=lambda m: closed)
+    for m, pic in enumerate(slow):
+        nf = m // hold * hold / steps; x0, y0 = look_at(m)      # a picture that stands twice stands still, with all that is drawn on it
+        pic_fit = _subcrop(pic, x0, y0, cw, ch, PW, PH) if is_ball and ball_static and not TALL else fit(pic).copy()
         if GRAD_ND:
             if nd_rep is None:
                 nd_rep = exposure.plan_exposure_from_frames([pic_fit], net_y_frac=NET_Y_FRAC)
@@ -909,17 +1010,10 @@ elif seg['kind'] == 'replay':
                 pic_fit = fireball.draw_fireball(pic_fit, [(age, (u - x0) * sx_p, (v - y0) * sy_p) for age, u, v in trail_f], scale=sx_p * dp_f, seed=fireball.seed_of(t_cur), strength=st_f)
         fr = stage(pic_fit, frame=True)       # a thin lime frame marks the replay
         put(fr, bugimg, *BUG)
-        if rb: put(fr, rb, *(BADGE_L if seg.get('badge_left') else right(rb)))      # "badge_left": the top right corner is kept free (scorebox.py)
-        if tag is not None and tr:
-            bx = track_at(tr, nf + off).get(seg.get('focus'))
-            if bx is not None:
-                tx, ty = pt((bx[4] - x0) * W / cw, (bx[5] - y0) * H / ch)
-                top = 60 if not TALL else VY + 4
-                if seg.get('badge_left') and not TALL and tx + tag.shape[1] / 2 > OW - 48 - 440: top = 168      # the score box has that corner: the tag stays under it
-                put(fr, tag, int(tx - tag.shape[1] / 2), int(max(top, ty - tag.shape[0] - 10)))
-        if lt is not None:
-            s = m / FPS; a2 = min(ease((s - 0.2) / 0.4), ease((total / FPS - s) / 0.5))
-            put(fr, lt, LT[0], LT[1], a2)
+        for a, x, y in under: put(fr, a, x, y)
+        for x, y, tip, a in tags_now(tag_at, tag_window, m).values(): put(fr, Art(gfx.name_tag(seg['focus_name'], seg.get('focus_team'), tip=tip)), x, y, ease(a))
+        s = m / FPS; a2 = min(ease((s - 0.2) / 0.4), ease((total / FPS - s) / 0.5))
+        for a, x, y in on_top: put(fr, a, x, y, a2)
         feed(enc, fr)
-    finish(enc, 0 if src.hires else 2 * steps - 2)      # the pictures between two real ones stop at the last real one
+    finish(enc)
 print('wrote', target)

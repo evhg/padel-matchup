@@ -79,8 +79,8 @@ def find_faces(cmd, **k):
     json.dump(out, open(cmd[-1], 'w'))
 
 
-def run(answer=None, matches=None, mixed=(), faces=None, before=None, fifth=(), **more):
-    """who.py's main: its files. faces.py needs a model: here there is no face to find, or `faces` says whose face each picture, or each person, shows ({} : the person's own)."""
+def run(answer=None, matches=None, mixed=(), faces=None, before=None, fifth=(), known=None, **more):
+    """who.py's main: its files. faces.py needs a model: here there is no face to find, or `faces` says whose face each picture, or each person, shows ({} : the person's own). known: the learned faces (GALLERY), {id or name: person}."""
     td = tempfile.mkdtemp(dir=TMP); M = f'{td}/match'; os.makedirs(M); sightings(M, mixed, fifth)
     for f in before or (): open(f'{M}/{f}', 'w').write('{}')
     json.dump({'matches': matches or [{'code': 'M1', 'score': '6-4', 'players': players(0, 0, 1, 1)}], **more}, open(f'{M}/request.json', 'w'))
@@ -89,8 +89,9 @@ def run(answer=None, matches=None, mixed=(), faces=None, before=None, fifth=(), 
     keep = sys.argv, who.subprocess, dict(os.environ)
     sys.argv, who.subprocess = argv, types.SimpleNamespace(run=lambda cmd, **k: json.dump({}, open(cmd[-1], 'w')) if faces is None else find_faces(cmd)); os.environ['HL_HOME'] = td
     def whose(o): p = SEEN[o['f'], round(o['box'][0], 1)]; return (faces or {}).get(p, (faces or {}).get(o['f'], p))
-    sys.modules['gallery'] = types.SimpleNamespace(templates=lambda kf, os_: [number(whose(o), int(o['f'][:6])) for o in os_])
+    sys.modules['gallery'] = types.SimpleNamespace(templates=lambda kf, os_: [number(whose(o), int(o['f'][:6])) for o in os_], likeness=lambda x, y: float(np.mean((np.array(x) @ np.array(y).T).max(1))))
     for k in ('GALLERY', 'CLEAN'): os.environ.pop(k, None)
+    if known: json.dump({'players': {n: {'templates': [number(p, i).tolist() for i in range(4)]} for n, p in known.items()}}, open(f'{td}/gallery.json', 'w')); os.environ['GALLERY'] = f'{td}/gallery.json'
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out): who.main()
@@ -119,16 +120,23 @@ def plan(r, tall=False, work=None, doc={}, score={}, **point):
     return [s for s in S if s['kind'] == 'clip'], [s for s in S if s['kind'] == 'replay']
 
 
-def rallies(r, only=range(6)):
-    """fast_points.py on a run's files: a rally of twelve hits in each clip of `only`, near players who swing, the pair of clip 0 the fastest."""
+def rallies(r, only=range(6), ball=True):
+    """fast_points.py on a run's files: a rally of twelve hits in each clip of `only`, near players who swing, the pair of clip 0 the fastest. The last hit is of the near
+    players in turn, and the ball lands at the far end, out of reach. ball: False: there is no ball file."""
     SR = fast_points.SR; x = np.random.default_rng(1).normal(0, 1e-4, 120 * SR); os.makedirs(f'{r.M}/tracks', exist_ok=True)
     for n, c in enumerate(r.clips):
         for k in range(12 if n in only else 0): i = int((c['a'] + 3 + 1.1 * k) * SR); x[i:i + 80] += np.random.default_rng(k).normal(0, .3, 80)
         f = list(range(0, 600)); pl = {}
         for j, k in enumerate(c['near']):
-            kp = np.tile(np.array([800. + 200 * j, 550., .9]), (600, 17, 1)); kp[:, 10, 0] += (500 + 100 * j) * (1 if c['near'] == r.clips[0]['near'] else .6) * np.sin(2 * np.pi * np.arange(600) / 33)      # a wrist that swings; the second player's is faster
-            pl[str(k)] = {'f': f, 'box': [[700 + 200 * j, 300, 900 + 200 * j, 800]] * 600, 'head': [[800 + 200 * j, 320]] * 600, 'kp': kp.tolist()}
-        json.dump({'fps': 30.0, 't0': c['a'], 'players': pl}, open(f'{r.M}/tracks/c{n}.json', 'w'))
+            kp = np.tile(np.array([600. + 800 * j, 550., .9]), (600, 17, 1)); kp[:, 10, 0] += (200 + 40 * j) * (1 if c['near'] == r.clips[0]['near'] else .6) * np.sin(2 * np.pi * np.arange(600) / 16.5)      # a wrist that swings; the second player's is faster
+            pl[str(k)] = {'f': f, 'box': [[500 + 800 * j, 300, 700 + 800 * j, 800]] * 600, 'head': [[600 + 800 * j, 320]] * 600, 'kp': kp.tolist()}
+        far = [{'id': -1 - j, 'zone': 'far', 'f': f, 'box': [[700 + 500 * j, 200, 740 + 500 * j, 300]] * 600, 'head': [[720 + 500 * j, 210]] * 600} for j in (0, 1)]
+        json.dump({'fps': 30.0, 't0': c['a'], 'players': pl, 'unlabelled': far}, open(f'{r.M}/tracks/c{n}.json', 'w')); os.makedirs(f'{r.M}/ball', exist_ok=True)
+        if os.path.exists(f'{r.M}/ball/c{n}.npz'): os.remove(f'{r.M}/ball/c{n}.npz')
+        if not ball or n not in only: continue
+        at = lambda k: (720, 250) if k % 2 == 0 else (600 + 800 * (n % 2), 640); fl = []      # who hits: the far end, a near player, ...
+        for k in range(12): f0 = round((3 + 1.1 * k) * 30); m = 33 if k < 11 else 30; p, q = at(k), at(k + 1) if k < 11 else (960, 330); fl.append({'pts': [[f0 + i, p[0] + (q[0] - p[0]) * i / m, p[1] + (q[1] - p[1]) * i / m] for i in range(m + 1)], 'body': 0.0, 'f0': f0, 'f1': f0 + m, 'travel': float(np.hypot(q[0] - p[0], q[1] - p[1]))})
+        np.savez(f'{r.M}/ball/c{n}.npz', flights=json.dumps(fl), t0=c['a'], fps=30.0)
     (np.clip(x, -1, 1) * 32767).astype(np.int16).tofile(f'{r.M}/sound16k.raw'); keep = sys.argv, dict(os.environ)
     sys.argv = ['fast_points.py', 'none.mp4', f'{r.M}/request.json', f'{r.M}/points.json']; os.environ['HL_HOME'] = os.path.dirname(r.M)
     try:
@@ -221,6 +229,7 @@ with tempfile.TemporaryDirectory() as TMP:
     check([who.crowded(*x) for x in (([2, 2, 2], [2, 2, 2]), ([2, 3, 2], [2, 1, 2]), ([3, 2, 3], [1, 2, 1]), ([2, 3, 3], [0, 0, 1]), ([1, 1], [3, 3]), ([3], [2]), ([2], [3]), ([], []))] == [False, False, False, True, True, True, True, False], 'planted: a player at the net who is one still at the other end is no fifth person')
     r5 = run(a, fifth=[(22, 560), (23, 560)]); check([c.get('crowd') for c in r5.clips] == [None, None, True, None, None, None] and [c['near'] for c in r5.clips] == [c['near'] for c in r4.clips], f'planted: a third person at the near end of clip 2 in two stills: the clip says it: {r5.clips}'); check(not any('crowd' in c for c in run(a, fifth=[(22, 560)]).clips), 'in one still alone: no sign'); r6 = run(a, fifth=[(22, 430, x) for x in (600, 800, 1000)]); check([c.get('crowd') for c in r6.clips] == [None, None, True, None, None, None] and not any('crowd' in c for c in run(a, fifth=[(22, 430, x) for x in (600, 1000)]).clips), f'planted: three people at the far end in one still, with two at the near end; and two, as in the play: {r6.clips}')
     clips, looks = plan(r4)
+    check([s['hit'] for s in looks] == [5.0] * 4 and plan(r4, replay={'who': 0, 't': 5.0, 'before': 1.0, 'after': 0.3, 'wide': True})[1] == [], 'render.py knows the moment of the shot; a replay that ends before the ball has left the racket is not drawn')
     check(all(s['names'] == ['P0', 'P1', 'P2', 'P3'] and s['team'] == [0, 0, 1, 1] and s['serving_team'] == 1 for s in clips) and [s['title'] for s in looks] == ['P0', 'P1', 'P2', 'P3'], 'all names')
     check(opening(r4)[:2] == ({0, 1, 2, 3}, {0, 1, 2, 3}), 'four faces and four plates')
     check(opening(r4)[4] and not opening(types.SimpleNamespace(M=no_score(r4)))[4], 'a plate for the score, and none when there is no score')
@@ -240,7 +249,19 @@ with tempfile.TemporaryDirectory() as TMP:
     for x in (r, r1, r4):
         got = [(p['replay']['who'], c['near']) for p, c in zip(json.load(open(f'{x.M}/points.json'))['points'], x.clips) if 'replay' in p]
         check(len(got) == 4 and {w for w, _ in got} == {0, 1, 2, 3}, f'a slow look for each player, two of each pair: {got}')
+        for n, (p, c) in enumerate(zip(json.load(open(f'{x.M}/points.json'))['points'], x.clips)):
+            if 'replay' in p: q = p['replay']; check(q['who'] == c['near'][n % 2] and abs(q['t'] - (c['a'] + 15.1)) <= 0.05 and q['t'] + q['after'] >= c['a'] + 15.1 + 1.3, f'the last shot of the point, by the player who hit it, until the ball has landed: {q}')
+        no = json.load(open(f'{x.M}/points.json'))['no_replay']; check(no == {f'c{n}': '4 other points have a replay, and that is enough for this reel' for n, p in enumerate(json.load(open(f'{x.M}/points.json'))['points']) if 'replay' not in p} and len(no) == 2, f'why the other two have none: {no}')
+    check(not any('replay' in p for p in rallies(r4, ball=False)) and json.load(open(f'{r4.M}/points.json'))['no_replay'] == {f'c{n}': 'the ball is not seen' for n in range(6)}, 'no ball, no proof, no slow look, and the plan says why')
 
+    seen_ = []; real_ = fast_points.replay_of; fast_points.replay_of = lambda *a, **k: seen_.append((a, k)) or real_(*a, **k)
+    try: rallies(r, only=(0,))
+    finally: fast_points.replay_of = real_
+    (a_, k_), = [(a, k) for a, k in seen_ if real_(*a, **k)[0]][:1]; check(not real_({**a_[0], 'ends_sure': False}, *a_[1:], **k_)[0] and not real_(a_[0], {**a_[1], 'names_sure': False}, *a_[2:], **k_)[0], 'a clip where it is not sure who is who, or who stands at which end, has no replay')
+    asked_ = []; real_ = fast_points.last_shot.last_shot; fast_points.last_shot.last_shot = lambda *a: asked_.append(a[-1]) or (None, 'x')
+    try: fast_points.replay_of(*a_[:8], 444.0)
+    finally: fast_points.last_shot.last_shot = real_
+    check(asked_ == [444.0], f'the line of the net of this court goes to last_shot.py: {asked_}')
     looks = [p['id'] for p in rallies(r, only=(0, 1, 3)) if 'replay' in p]
     check(len(looks) == 2 and 'c3' in looks, f'three points, two slow looks: one for each pair, also when nobody knows which team a pair is: {looks}')
 
@@ -252,6 +273,12 @@ with tempfile.TemporaryDirectory() as TMP:
         x = run({'0': 'p2', '1': 'p3'}, matches=sexes)
         check([round(q['confidence'], 2) for q in x.who['tracks']] == [1, 1, share, share] and x.match['names']['0'] == name and (0 in x.clips[0].get('no_name', [])) == (not name), (share, x.who, x.match))
     who.woman_share = keep
+
+    # the learned faces give the names: by the id of the player, or by the name
+    of = lambda x: {k: {SEEN[s['f'], round(s['box'][0], 1)] for s in x.ident['sightings'] if s['id'] == k} for k in range(4)}
+    for known in ({f'p{k}': k for k in range(4)}, {f'P{k}': k for k in range(4)}, {'P0': 1, 'P1': 0, 'P2': 3, 'P3': 2}):
+        g = run(faces={}, known=known); check(g.who['state'] != 'names' and g.match['names'] == {str(k): f'P{k}' for k in range(4)} and of(g) == {int(n[1]): {p} for n, p in known.items()}, f'four names by the learned faces, and each player is the person of the entry: {known} {g.match["names"]} {of(g)}')
+    g = run(faces={}, known={'zz': 0}); check(set(g.match['names'].values()) == {''}, 'nobody of the match has learned faces: no name is sure')
 
     # a face goes into the opening only when it is surely the player's. Picture 5 of the first near player shows somebody else.
     good = run(a, faces={}); face = lambda x: {k: v[0]['f'] for k, v in json.load(open(f'{x.M}/faces-chosen.json')).items()}

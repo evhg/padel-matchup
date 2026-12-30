@@ -1,11 +1,14 @@
 """What the look needs to see of the film: where a round title can lie, and how the light of a clip is.
 
     at(track, t)                                the players of a moment: [(x0, y0, x1, y1)] in the 1920x1080 picture of the film
-    place(track, court, balls, a, ...)          a place for the title that lies over the first seconds of a clip: {"y", "z", "dx", "clear"}
+    place(track, court, balls, a, ...)          a place for the title that lies over the first seconds of a clip: {"y", "z", "dx", "clear", "lane"}
+    lane(stand, others, room)                   how far the title can move from its place and cover no other text
     light(video, a, b, far_y), jump(p, q)       the light of a clip, and how many times it changes from one clip to another
 
 A title has no fixed place: on a low camera the far players stand where it was (they lost their heads on the second film). It goes where no
 player and not the ball is while it shows: above the far players when it can, a little to the side of the middle or smaller when it must.
+It also moves: it comes in over the picture from the left and leaves to the right. Until 29 December 2026 only its place was asked, and on its way it
+went over the address, the clock and the score box. Now it is seen only in its lane: up to the next text at each side.
 """
 import json, os, subprocess, sys
 import numpy as np
@@ -17,6 +20,7 @@ WANTED = {False: 100, True: 150}                  # design px from the top to th
 VIEWS = (float(os.environ.get('TALL_VIEW') or 920), 1200.0)     # the widths of the window of the tall reel: the narrowest and the widest of tallfollow.py
 SIZES = (1.0, 0.92, 0.84, 0.76, 0.68, 0.60, 0.52)     # how small a title can get: at 0.52 its letters are 80 px high
 PAD, BALL, TAG = 10, 16, 62                       # px around a player, around the ball, and over a head for a name tag
+GAP = 12                                          # px between a title that moves and another text, at least
 JUMP = 1.5                                        # the light of two clips differs by more than this factor: the reel would jump in time
 
 
@@ -38,7 +42,8 @@ def window(view, x=None):
 
 def in_the_way(track, court, balls, a, tall, tags=False):
     """Every box (design px of the reel) that the title of a clip must not touch, from second a of the film: (the players, the ball). In the tall reel the window
-    moves and is not planned yet, so a box takes the whole width there, at the heights that every width of the window gives."""
+    moves and is not planned yet, so a box takes the whole width there, at the heights that every width of the window gives. tags: the width of the widest name tag,
+    or True when only the height of one matters."""
     P, B = {}, []; ts = np.arange(a + FROM, a + TO, 0.1)
     for t in ts:
         for b in at(track, t):
@@ -48,6 +53,7 @@ def in_the_way(track, court, balls, a, tall, tags=False):
     rows = [(min(b[0] for b in q) - PAD, min(b[1] for b in q) - (TAG if tags else PAD), max(b[2] for b in q) + PAD, max(b[3] for b in q) + PAD) for q in P.values()]
     if court and all(court.get(k) is not None for k in ('FAR_TOP_Y', 'NET_FOOT_Y', 'FAR_L0', 'FAR_R0')) and sum(b[3] < court['NET_FOOT_Y'] + 20 for b in rows) < 2:
         rows.append((court['FAR_L0'] - 20, court['FAR_TOP_Y'] - 1.3 * float(court.get('FAR_H0') or 75), court['FAR_R0'] + 20, court['NET_FOOT_Y']))          # a far player that the tracker does not have: where one stands
+    if tags > 1 and not tall: rows += [((b[0] + b[2] - tags) / 2 - PAD, b[1], (b[0] + b[2] + tags) / 2 + PAD, b[1] + TAG) for b in rows[:len(P)]]      # a name is wider than a far player
     for fl in balls[0] if balls else []:
         for f, x, y, *_ in fl['pts']:
             if a + FROM <= balls[1] + f / balls[2] <= a + TO: B.append((x - BALL, y - BALL, x + BALL, y + BALL))
@@ -57,9 +63,31 @@ def in_the_way(track, court, balls, a, tall, tags=False):
 
 
 def corner(tall, score):
-    """What stands in the corners of a clip (scorebox.py): the mark, the clock, the score box."""
-    if tall: return [(40, 36, 400, 120), (620, 36, 1080, 214 if score else 100)]
-    return [(48, 40, 600, 120)] + ([(1452, 40, 1920, 166)] if score else [])
+    """What stands in the corners of a clip (scorebox.py): the mark, the clock, the score box. score: the width of the score box, or True for one of the usual width."""
+    w = score if score > 1 else 0
+    if tall: return [(40, 36, 400, 120), (min(620, OW - 40 - w - GAP), 36, 1080, 214 if score else 100)]
+    return [(48, 40, 600, 120)] + ([(min(1452, W - 48 - w - GAP), 40, 1920, 166)] if score else [])
+
+
+def score_width(score, points=None):
+    """How wide the score box of this reel can get (design px): with the longest name that the score file or the plan has for a row. 0: no score."""
+    if not score: return 0
+    import gfx
+    names = [*(score.get('pairs') or []), *((points or {}).get('score_names') or []), *(n for p in score.get('points') or [] for k in ('before', 'after') for n in (p.get(k) or {}).get('names') or [])]
+    return gfx.score_box([max([str(n) for n in names], key=len, default='')] * 2 if names else ['', ''], None, [0, 0], [0, 0], ['40', '40']).shape[1] / gfx.K
+
+
+def lane(stand, others, room):
+    """The largest room around a title that stands at `stand` in which none of `others` is: (x0, y0, x1, y1) in a picture of `room` (width, height); a side with nothing in the
+    way is the side of the picture. Each box takes the side away that costs the least of the room. A box under the title itself cannot be helped here. Pure."""
+    L = [0.0, 0.0, float(room[0]), float(room[1])]; far = lambda b: max(stand[0] - b[2], b[0] - stand[2], stand[1] - b[3], b[1] - stand[3])
+    for b in sorted(others, key=far):
+        if b[2] <= L[0] or b[0] >= L[2] or b[3] <= L[1] or b[1] >= L[3]: continue
+        ways = []
+        for i, v, free in ((0, b[2], b[2] <= stand[0]), (1, b[3], b[3] <= stand[1]), (2, b[0], b[0] >= stand[2]), (3, b[1], b[1] >= stand[3])):
+            if free: q = list(L); q[i] = min(v + GAP, stand[i]) if i < 2 else max(v - GAP, stand[i]); ways.append(((q[2] - q[0]) * (q[3] - q[1]), q))
+        if ways: L = max(ways)[1]
+    return tuple(L)
 
 
 def choose(players, ball, fixed, boxes, tall):
@@ -84,11 +112,19 @@ def choose(players, ball, fixed, boxes, tall):
 
 
 def place(track, court, balls, a, title, tall, score=False, tags=False):
-    """-> what look_draw.py needs beside the words: {"y", "z", "dx", "room", "clear"}."""
+    """-> what look_draw.py needs beside the words: {"y", "z", "dx", "room", "clear", "lane"}. The lane is on the band of the title (round_title.Title), None: an open side."""
     import round_title as RT
     players, ball = in_the_way(track, court, balls, a, tall, tags); room = OW if tall else W; boxes = {}
     for z in SIZES: T = RT.Title(title['head'], title.get('sub') or None, title['final'], z=z, room=room); boxes[round(T.z, 4)] = T.box()
-    return dict(choose(players, ball, corner(tall, score), boxes, tall), room=room)
+    fixed = corner(tall, score); p = dict(choose(players, ball, fixed, boxes, tall), room=room); size = (OW, OH) if tall else (W, H); b = boxes[p['z']]; mid = room / 2
+    L = lane((mid + p['dx'] + b[0], p['y'] + b[1], mid + p['dx'] + b[2], p['y'] + b[3]), fixed + players, size)
+    p['lane'] = [None if v == edge else round(v - o, 1) for v, edge, o in zip(L, (0, 0, *size), (mid, p['y'], mid, p['y']))]; return p
+
+
+def tag_width(names):
+    """The width of the widest name tag of a clip (design px), 0 without a name."""
+    import gfx
+    return max((gfx.name_tag(n, 0).shape[1] / gfx.K for n in names or [] if n), default=0)
 
 
 def titles(plan, court, tall, score):
@@ -102,7 +138,7 @@ def titles(plan, court, tall, score):
         try: track = json.load(open(d['track']))
         except (OSError, ValueError, KeyError, TypeError): track = {'t0': 0.0, 'fps': 30.0}
         f = tallfollow.prefer_ball_path(d['track']) if d.get('track') else None; balls = tallfollow.flights_of(f) if f else None
-        t.update(place(track, court, balls, d['t0'], t, tall, score, any(d.get('names') or [])))
+        t.update(place(track, court, balls, d['t0'], t, tall, score, tag_width(d.get('names'))))
         if not t['clear']: print('LOOK', 'no_free_place_for_the_title', name)
 
 
