@@ -27,6 +27,8 @@ points.json: {"points": [{
  "meter": {"label": "<NAME> BPM", "series": [[s, value], ...]},      optional: a measured number shown on every clip
  "card": {"title": "...", "rows": [[value, "label"], ...], "dur": 4.0}}   optional: a card of numbers before the outro;
                                  rows of [value, "label", "who", team] make a grid of six (cards.py)
+ "final_score": {"names", "sets": [[6, 4], ...], "decided", "open"}      optional: the card "final score", the typed result (score_bridge.final_score_card)
+ "last_score": {"names", "sets", "running", "clock"}       optional: the card "the last sure score on film", in the place of the card of numbers (score_bridge.last_score_card)
  "score_box": true                                                    optional: scorebox.py draws the score later; the "Replay" badge moves to the left
 
 An item of "points" can also be {"file": "wide.mp4", "file_tall": "tall.mp4"}: a part made elsewhere (review.py),
@@ -45,10 +47,12 @@ What the owner saw in the fifth reel (19 November 2026), and the rules that came
   never narrower than half the picture (closeup.ZMAX), and a reaction or replay is chosen at the near end where there is one.
 - A replay opened on empty grass for two seconds, because its player walked into the picture late. A replay starts
   when the tracker has its player; if less than 1.2 s is left, there is no replay.
+- A replay shows its shot whole (closeup.fit_shot): the head, both hands and the racket of the hitter are in each picture of the swing, and the top
+  edge cuts no head. The look gets wider until that is so; when also the whole picture of the film cannot show it, there is no replay.
 """
 import sys, os, json, subprocess, numpy as np, cv2, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gfx, hdr, honest, teams, closeup, join_parts, scorebox
+import film_clips, gfx, hdr, honest, teams, closeup, join_parts, scorebox, score_card, ways_out
 
 video, pointsf, matchf, work, out = sys.argv[1:6]
 P = json.load(open(pointsf)); MT = teams.fill(teams.whole(json.load(open(matchf))))
@@ -132,7 +136,7 @@ def _serving_team_map():
             sp = os.path.join(mdir, fn)
             if os.path.isfile(sp):
                 sources.append(json.load(open(sp)))
-        sources = [d for d in sources if d.get('verdict') != honest.COUNTED]      # nobody knows which pair of the name tags a row of a count is
+        sources = [d for d in sources if d.get('verdict') != honest.COUNTED]      # the rows of a count are not in the order of the teams, and it knows no server
         of = next((d['match'] for d in sources if d.get('match') is not None), None)      # an upload with more matches: which one the count is of
         for c_i in P.get('points') or []:
             if not isinstance(c_i, dict) or 'id' not in c_i or c_i.get('serve_t') is None:
@@ -191,18 +195,27 @@ for i, c in enumerate(P['points']):
     if r:   # the player who reacts, close and slow, with the name and no "Replay" badge: it is the same moment, seen closer
         z = r.get('zoom') or zoom_for(trf, r['who'], r['t0'], r['t1'])
         if framed(i, trf, r['who'], r['t0'], r['t1'], z, 'reaction'):
-            add({'kind': 'replay', 't0': round(r['t0'], 2), 't1': round(r['t1'], 2), 'track': trf, 'speed': 0.5, 'focus': r['who'], 'focus_name': cn_[r['who']],
+            add({'kind': 'replay', 't0': round(r['t0'], 2), 't1': round(r['t1'], 2), 'track': trf, 'speed': film_clips.SLOW, 'focus': r['who'], 'focus_name': cn_[r['who']],
                  'focus_team': team[r['who']], 'zoom': z, 'title': r.get('title') or cn_[r['who']] or None, 'sub': None, 'badge': None}, f'react{i}', M_)
     r = c.get('replay')
-    if r:
+    if r and r.get('on') == 'ball':
+        a = round(float(r['t0']) if r.get('t0') is not None else float(r['t']) - float(r.get('before', 1.7)), 2)
+        b = round(float(r['t1']) if r.get('t1') is not None else float(r['t']) + float(r.get('after', 1.0)), 2)
+        if b - a < 1.2:
+            ways_out.say('replay', 'no replay of this shot', f'point {i}: ball replay span {a}-{b} is shorter than 1.2 s')
+        else:
+            add({'kind': 'replay', 'on': 'ball', 't0': a, 't1': b, 'track': trf, 'speed': film_clips.SLOW, 'focus': None, 'focus_name': None,
+                 'focus_team': None, 'zoom': r.get('zoom'), 'title': None, 'sub': None, 'badge_left': BADGE_LEFT, **({'start_room': r['start_room']} if r.get('start_room') else {})}, f'replay{i}', M_)
+    elif r:
         a, b = round(r['t'] - r.get('before', 1.7), 2), round(r['t'] + r.get('after', 1.0), 2)
         first = seen_from(trf, r['who'], a, b)
         if first is None or b - max(a, first) < 1.2: print(f'point {i}: no replay, the tracker has player {r["who"]} for less than 1.2 s of {a}-{b}')
         else:
-            a = round(max(a, first), 2); z = r.get('zoom') or zoom_for(trf, r['who'], a, b)
-            if r.get('wide') or framed(i, trf, r['who'], a, b, z, 'replay'):       # "wide": a far player's winner, not a close look
-                add({'kind': 'replay', 't0': a, 't1': b, 'track': trf, 'speed': 0.5, 'focus': r['who'], 'focus_name': cn_[r['who']], 'focus_team': team[r['who']],
-                     'zoom': z, 'title': r.get('title') or cn_[r['who']] or None, 'sub': r.get('sub'), 'badge_left': BADGE_LEFT}, f'replay{i}', M_)
+            a = round(max(a, first), 2); z, why = closeup.fit_shot(json.load(open(trf)), r['who'], a, b, r['t'], r.get('zoom'), wide=bool(r.get('wide')))      # "wide": a far player's winner, not a close look
+            if why: ways_out.say('replay', 'no replay of this shot', f'point {i}: {why}')
+            else:
+                add({'kind': 'replay', 't0': a, 't1': b, 'track': trf, 'speed': film_clips.SLOW, 'focus': r['who'], 'focus_name': cn_[r['who']], 'focus_team': team[r['who']],
+                     'zoom': z, 'hit': r['t'], 'title': r.get('title') or cn_[r['who']] or None, 'sub': r.get('sub'), 'badge_left': BADGE_LEFT}, f'replay{i}', M_)
 
 def picture(path, img):
     """Write a card's picture only when it is not the same as the file: a part is built again when its picture is newer."""
@@ -238,6 +251,10 @@ if P.get('card'):
         else: card = (gfx.stats_card_tall if TALL else gfx.stats_card)(backdrop(), P['card']['title'], t_rows)
         picture(f'{work}/card.jpg', card)
         add({'kind': 'card', 'image': f'{work}/card.jpg', 'dur': P['card'].get('dur', 4.0)}, 'card')
+if score_card.part(P):      # the score of the match: its typed result, or the last sure score on film
+    import cards; key, name, seg = score_card.part(P); q = P[key]
+    picture(f'{work}/{name}.png', cards.final_score(backdrop(), q['names'], q['sets'], q['decided'], q['open'], TALL) if key == 'final_score' else cards.last_score(backdrop(), q['names'], q['sets'], q.get('running'), q.get('clock'), TALL))
+    add(dict(seg, image=f'{work}/{name}.png'), name)
 if isinstance(P.get('outro'), dict):
     o = P['outro']; shot = cv2.imread(o['shot']) if o.get('shot') else None
     picture(f'{work}/outro.png', (gfx.end_card_tall if TALL else gfx.end_card)(backdrop(), o['line1'], o['line2'], shot, o.get('shot_title'), o.get('shot_sub')))
@@ -248,7 +265,7 @@ elif P.get('outro'):
     add({'kind': 'card', 'image': f'{work}/outro.jpg', 'dur': 2.6, 'hold_end': True}, 'outro')
 
 # Smooth court-audio settle on the final clip before stats_card/outro so audio never drops abruptly at clip->card cut.
-if P.get('card') or P.get('outro'):
+if P.get('card') or score_card.part(P) or P.get('outro'):
     for sf in reversed(segs):
         sd = json.loads(TEXT[sf])
         if sd.get('kind') == 'clip':
@@ -262,8 +279,8 @@ if LOOK:
         if d['kind'] == 'file':
             f = d['path_tall'] if TALL else d['path']; d['n'] = share.frames(f); own = os.path.splitext(f)[0] + '.json'
             if os.path.exists(own) and json.load(open(own)).get('kind') == 'players': d['own_end'] = True      # fight_card.py ends in its own zoom and flash
-    laid = look_plan.lay(plan, LOOK); courtf = f'{os.path.dirname(LOOKF)}/court.json'
-    look_place.titles(plan, json.load(open(courtf)) if os.path.exists(courtf) else None, TALL, os.path.exists(f'{os.path.dirname(LOOKF)}/score-sets.json')); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
+    laid = look_plan.lay(plan, LOOK); courtf, scoref = (f'{os.path.dirname(LOOKF)}/{f}.json' for f in ('court', 'score-sets'))
+    look_place.titles(plan, json.load(open(courtf)) if os.path.exists(courtf) else None, TALL, look_place.score_width(json.load(open(scoref)) if os.path.exists(scoref) else None, P)); TEXT.update({p: json.dumps(d, indent=1) for p, (_, d) in zip(segs, plan)})
     for row, (_, d) in zip(laid['parts'], plan):
         if d['kind'] == 'file': row['side'] = os.path.splitext(d['path_tall'] if TALL else d['path'])[0] + '.json'      # what fight_open.py wrote beside its film
     json.dump(dict(laid, grid=LOOK.get('grid')), open(f'{work}/look.json', 'w'), indent=1)
@@ -292,7 +309,7 @@ if len(sys.argv) > 6 and sys.argv[6] == 'plan': sys.exit(0)
 
 # A part is built again when its plan is newer than its file, and also when the code that draws it is: a
 # correction in gfx.py reached two parts of thirty, because only those two had a new plan.
-HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'tallfollow.py', 'exposure.py', 'ball_4k.py', 'ball_3d.py') + (('scorebox.py', 'stamp.py', 'honest.py') if os.environ.get('FINAL') else ()) + (('look_draw.py', 'round_title.py') if LOOK else ()))      # a FINAL part has its corner in it
+HERE = os.path.dirname(os.path.abspath(__file__)); code = max(os.path.getmtime(os.path.join(HERE, f)) for f in ('render.py', 'gfx.py', 'cards.py', 'score_card.py', 'tallfollow.py', 'exposure.py', 'ball_4k.py', 'ball_3d.py') + (('scorebox.py', 'stamp.py', 'honest.py') if os.environ.get('FINAL') else ()) + (('look_draw.py', 'round_title.py') if LOOK else ()))      # a FINAL part has its corner in it
 def as_wanted(mp4):
     """Is this file a whole part of the kind that this run makes: a FINAL part (1080p, with its corner), or a part at SCALE without one? A join copies the
     pictures, so parts of two kinds make a broken film; a job that goes on after a change of the code, or with another wish, can have them."""

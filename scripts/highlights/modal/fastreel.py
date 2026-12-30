@@ -23,7 +23,9 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
    "strict": true?,                                    stop at the first way out that gives the player another reel (see "Ways out")
    "need_names": true?,                                with "strict": stop also when fewer than four names are sure
    "score_count": true?}                               a whole film: the box may show the games of match/score-count.json (honest.counted), also with no typed score;
-                                                       "score_dir" can bring that file
+                                                       "score_dir" can bring that file. The rows have the names of the teams; when the job is not sure which
+                                                       team a row is, or no font can draw a name, there is no box, and reel.json says why ("score": "no_box").
+                                                       A fast reel knows nobody: no box
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -43,6 +45,11 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   where there is one. The request can say it: a rally whose serve is in one of these parts is left out before the best are
   chosen, so the reel still gets its 8. The plan keeps the parts ("warm_up") and the serves left out ("in_warm_up"). A work
   folder that has its clips from a run with another warm-up keeps them (as it keeps clips of another plan), and "plan" says so.
+  The ball (29 December 2026). A rally with a high lob is found as two points. The finder looks at the ball in the pause of at most BALL_PAUSES of them, the one that
+  would make the longest rally first (point_finder.py --ball). "plan" in reel.json says how many: "ball": {"limit", "asked", "joined", "over_limit"}. The finder writes its points
+  before it looks at the ball, and again after each pause. When its time is over, the job takes the last ones: "ball" is then {"limit", "joined", "stopped": "<why>"}, and "fallbacks" has it too.
+  The times (30 December 2026). The finder's start can be the serve before the one that counts, or no serve, and its end can be seconds beside the dead ball. For TIMES_RALLIES rallies, the best of the reel first, the ball
+  says both (point_finder.py --times), and the reel takes the rallies by the length that is proved. "plan" has "times": {"limit", "asked", "sure": both ends, "over_limit"}. A stop works as for the ball.
 
   Ways out (26 December 2026). When a step fails, the job often goes on with something poorer. Each time it does, reel.json
   and the job's answer say it in "fallbacks": [{"step", "used", "why"}], and the last lines of the log print the list ([]:
@@ -156,7 +163,18 @@ CHEERS_TIMING_PROVEN = False
 CHOICES = {'teams': [None, None], 'crowd': CHEERS_TIMING_PROVEN, 'numbers': True, 'music': 'bounce'}
 # The seconds that the whole job may take (`make` waits for all other steps). 44 minutes when Modal is as fast as the Mac, about 105 when it is 2.5 times slower
 # (a guess of 26 December 2026). A limit costs nothing: Modal bills the time that is used. `resume` waits for `make`, so it has more.
-MAKE_LIMIT = 10800
+# The finder may also look at the ball (`film_points`): in BALL_PAUSES pauses at most, for which it gets BALL_WAIT seconds more, and so does the whole job.
+BALL_PAUSES = 4
+BALL_WAIT = BALL_PAUSES * 900      # s: a pause of 4 s in 3840 x 2160 at 60 pictures a second (10.6 s of film are read) took 642 s on a Mac that did much other work, so the longest that is asked about, 8 s, takes 890; a free one needs less
+# Then the ball says when the longest rallies begin and end: TIMES_RALLIES of them at most, TIMES_PROCS at once, and TIMES_WAIT seconds more for it.
+TIMES_RALLIES, TIMES_PROCS = 20, 4
+TIMES_WAIT = 5400      # s: 20 rallies of a film of 94 minutes in 3840 x 2160, 4 at once, took 3420 on a Mac (30 December 2026). On a slower machine the times that are known by then stay
+MAKE_LIMIT = 10800 + BALL_WAIT + TIMES_WAIT
+# How long the step "clips" waits for `film_points`, after the exact court. Without the ball it needs 9 minutes for a film of 116 minutes on the Mac, so 23 on a
+# machine that is 2.5 times slower. With both waits at their end the steps after the clips still have MAKE_LIMIT - EXACT_WAIT - POINTS_WAIT = 6000 s.
+POINTS_WAIT = 2400 + BALL_WAIT + TIMES_WAIT
+BALL_STOP = 120      # s before the end of that wait: the finder is stopped at the ball, and its answer with the joins and the times so far still comes in time
+FINDER_GRACE = 30    # s that the finder gets to end its reads and to give the lock of the film back, before it is killed
 STEPS = ['clips', 'players', 'follow', 'replays', 'opening', 'music', 'finish']
 # The share of the work done when a step ends, and the minutes it took on the clips of 24 November 2026 (196 s)
 DONE = {'clips': 18, 'players': 35, 'follow': 50, 'replays': 70, 'opening': 78, 'music': 90, 'finish': 100}
@@ -215,12 +233,13 @@ def home(W):
 
 
 def probe(path):
-    """As film_clips.probe: the upright size (a turned film has its sides changed), and "turned"."""
-    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
+    """As film_clips.probe: the upright size (a turned film has its sides changed), "turned" and "real"."""
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import film_clips
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
     s = json.loads(out)['streams'][0]; n, d = s['r_frame_rate'].split('/'); w, h = s['width'], s['height']
     turn = [x['rotation'] for x in s.get('side_data_list') or [] if 'rotation' in x]
     if turn and round(float(turn[0])) % 180 == 90: w, h = h, w
-    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'trc': s.get('color_transfer', ''), 'turned': bool(turn)}
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': film_clips.real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': bool(turn)}
 
 
 def duration(path):
@@ -298,7 +317,11 @@ def colour_ways_out(W, trc):
 
 def clips_ways_out(plan, damaged):
     """plan: the plan of the clips; damaged: the clips where the film has holes ("damaged" of the clock). Pure."""
+    b, t = plan.get('ball') or {}, plan.get('times') or {}; said = lambda b, what: ([b['stopped']] if b.get('stopped') else []) + ([f"{b['errors']} of {b.get('asked', b['errors'])} {what} could not be read"] if b.get('errors') else [])
     return [way_out('rallies', 'a reel without this rally of the point finder', x) for x in plan.get('bad_clips') or []] + [
+        way_out('ball in the pauses', 'the points with the joins that are proved: a rally with a high lob can be in two', x) for x in said(b, 'pauses')] + [
+        way_out('times of the rallies', 'the times of the pictures and the sound where the ball said nothing: a rally can begin at a serve that did not count', x) for x in said(t, 'rallies')] + [
+        way_out('colour of the ball', 'the colour that another rally shows, where one does: the ball can be seen less often', f"in {n} of {t.get('asked', n)} rallies it could not be read") for n in [t.get('no_colour')] if n] + [
         way_out('film', 'still pictures or silence where the film is broken', f'clip {n}: {json.dumps(x)}') for n, x in damaged.items()]
 
 
@@ -562,6 +585,17 @@ def track_of(name):
     return epidemic.resolve_track(name, ASSETS, TRACKS['bounce'], beat_of, duration, allow_trial=True)
 
 
+def put_final_score(match_dir, req):
+    """The card with the typed result in match/points.json (score_bridge.put_final_score), for a whole film and for clips. -> what reel.json says about it"""
+    import sys; sys.path.insert(0, '/root/hl'); import score_bridge
+    pts_path = os.path.join(match_dir, 'points.json'); pts = json.load(open(pts_path)); before = json.dumps(pts)
+    said = score_bridge.put_final_score(pts, req, f'{ASSETS}/fonts')
+    if json.dumps(pts) != before:
+        with open(pts_path + '.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+        os.replace(pts_path + '.tmp', pts_path)
+    return said
+
+
 def apply_whole_film_score(match_dir, req, include_numbers=True):
     """Evaluate honesty-gated running score from `match_dir/score-engine.json` via `score_bridge.py`.
 
@@ -578,7 +612,7 @@ def apply_whole_film_score(match_dir, req, include_numbers=True):
 
     pts_path = os.path.join(match_dir, 'points.json')
     pts = json.load(open(pts_path))
-    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
+    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers, fonts=f'{ASSETS}/fonts', start=lambda: film_start(match_dir))
     score = prep['score']
     with open(pts_path + '.tmp', 'w') as fh:
         json.dump(pts, fh, indent=1)
@@ -620,17 +654,70 @@ def film_sound(video):
     return plan
 
 
-@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=8192, timeout=3600)
-def film_points(video, court, M):
+def finder_run(cmd, env, out, until=None, most=None):
+    """point_finder.py --ball --times, which writes its answer `out` before it looks at the ball, after each pause and each rally and at the end -> (its seconds, what it said, its answer). It is stopped at the ball only: when the time `until`
+    (time.time()) is there, or `most` seconds after its first answer. Stopped, or broken, there: its last answer, with the joins and the times so far, and with "ball_stopped" or "times_stopped", or both: why. Without an answer of this run it raises, as `sh`."""
+    import tempfile
+    def stamp():
+        try: s = os.stat(out)
+        except FileNotFoundError: return None
+        return s.st_ino, s.st_mtime_ns, s.st_size
+    def stop():      # the finder ends its reads on SIGTERM and gives the lock of the film back
+        p.terminate()
+        try: p.wait(FINDER_GRACE)
+        except subprocess.TimeoutExpired: p.kill(); p.wait()
+    a, old, first, why = time.time(), stamp(), None, ''      # old: an answer of an earlier run is none
+    with tempfile.TemporaryFile() as log:
+        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            while not why:
+                try: p.wait(1); break
+                except subprocess.TimeoutExpired: now = time.time()
+                if first is None and stamp() != old: first = now
+                if first and until and now >= until: why = 'the time of the step was over'
+                elif first and most and now - first >= most: why = f'no end after {most:.0f} s'
+        finally: p.returncode is None and stop()
+        log.seek(0); said = log.read().decode(errors='replace')
+    new = stamp(); found = json.load(open(out)) if new and new != old else None
+    if p.returncode and not found: raise RuntimeError(f'python point_finder.py failed: {said[-1500:]}')
+    if found is None: raise RuntimeError(f'python point_finder.py wrote no answer: {said[-1500:]}')
+    for k in ('ball', 'times'):
+        if not (found.get(k) or {'done': True})['done']: found[f'{k}_stopped'] = why or f'the finder ended with {p.returncode}: {said.strip()[-200:]}'
+    return round(time.time() - a, 1), said, found
+
+
+def ball_counts(found):
+    """What the finder did about the ball, for the plan and reel.json: how many pauses it was asked about, how many are joined, how many were over the limit, and how many reads failed (when any did). A pause where no flying ball shows its colour (ball_joins.NO_COLOUR) is a normal no, and no error. Stopped: the joins so far. Pure."""
+    b = found.get('ball')
+    if not b: return None
+    if found.get('ball_stopped'): return {'limit': b.get('limit'), 'joined': sum(q['joined'] is True for q in b.get('asked') or []), 'stopped': found['ball_stopped']}
+    err = sum((q.get('why') or '').startswith('the ball could not be read:') for q in b['asked'])
+    return {'limit': b.get('limit'), 'asked': len(b['asked']), 'joined': sum(q['joined'] is True for q in b['asked']), 'over_limit': len(b['over_limit']), **({'errors': err} if err else {})}
+
+
+def times_counts(found):
+    """What the ball said about the ends of the rallies: how many were asked, in how many both ends are sure, how many were over the limit, and how many reads failed (when any did), also those for the colour of the ball ("no_colour"). That a film does not show that colour is no error. Stopped: those so far. Pure."""
+    b = found.get('times')
+    if not b: return None
+    A = b.get('asked') or []; err = sum(q['start'].startswith('the ball could not be read:') for q in A)
+    return {'limit': b.get('limit'), 'asked': len(A), 'sure': sum(q['start_sure'] and q['end_sure'] for q in A), **({'stopped': found['times_stopped']} if found.get('times_stopped') else {'over_limit': len(b['over_limit'])}), **({'errors': err} if err else {}), **({'no_colour': b['no_colour']} if b.get('no_colour') else {})}
+
+
+@app.function(image=image, volumes={'/vol': vol}, cpu=4, memory=12288, timeout=POINTS_WAIT + 600)
+def film_points(video, court, M, until=None):
     """Every point of a whole film (point_finder.py) with the exact court: what it writes, its seconds, and the length of the film ("film_s"). What the pictures show is kept in
-    match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court."""
+    match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court.
+    It looks at the ball in BALL_PAUSES pauses, and at both ends of TIMES_RALLIES rallies (POINT_TIMES_PROCS at once). until: when the job stops to wait (time.time()); POINT_BALL_LIMIT: the most seconds for the ball, where nobody waits with a clock (the Mac).
+    `finder_run` then takes the points with the joins and the times so far. The 12 GB: up to 4.2 for the pauses, which the tool may keep, and then TIMES_PROCS rallies at once, each with 1 and an ffmpeg of up to 0.8."""
     few_threads(4)
     vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS') or '4'
-    t, log = sh(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
-                 '--threads', n, '--procs', os.environ.get('POINT_PROCS') or '1', '--read-threads', os.environ.get('POINT_READ_THREADS') or n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', '')],
-                env={'OPENBLAS_NUM_THREADS': n, 'OMP_NUM_THREADS': n, 'VECLIB_MAXIMUM_THREADS': n, **os.environ})      # as court_exact: numpy counts the processors of the host, not ours
-    print(log.strip()[-600:], flush=True); vol.commit()
-    return dict(json.load(open(f'{M}/point-finder.json')), seconds=t, film_s=film_length(video))
+    t, log, found = finder_run(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',
+                 '--threads', n, '--procs', os.environ.get('POINT_PROCS') or '1', '--read-threads', os.environ.get('POINT_READ_THREADS') or n, '--looked', f'{M}/point-looks.json', '--wrap', os.environ.get('COURT_FF_WRAP', ''), '--ball', '--ball-limit', str(BALL_PAUSES),
+                 '--times', '--times-limit', str(TIMES_RALLIES), '--times-procs', os.environ.get('POINT_TIMES_PROCS') or str(TIMES_PROCS)],
+                {'OPENBLAS_NUM_THREADS': n, 'OMP_NUM_THREADS': n, 'VECLIB_MAXIMUM_THREADS': n, **os.environ},      # as court_exact: numpy counts the processors of the host, not ours
+                f'{M}/point-finder.json', until, float(os.environ.get('POINT_BALL_LIMIT') or 0))
+    print(log.strip()[-2000:], flush=True); vol.commit()
+    return dict(found, seconds=t, film_s=film_length(video))
 
 
 @app.function(image=image, volumes={'/vol': vol}, cpu=8, memory=12288, timeout=1800, max_containers=16)
@@ -1041,6 +1128,7 @@ def portraits_of_film(W, env, by):
         pairs, no = pairs_without_names(M, 1)
         if went or not pairs: return 0, ['portrait search: not needed, not every player of the first match has a sure name' + (f', and no portraits without names: {no}' if no else '')], went
         env = dict(env, PORTRAIT_NAMES='0', PORTRAIT_PROOF=f'{M}/portraits-sure.json', PORTRAIT_FILM=f'{M}/portraits-film.json'); step = 'players'
+    else: env = dict(env, GALLERY=GALLERY)          # sure names: the learned faces of these players help to find them. Without names no gallery is read
     film = paths(req)['video'] if req.get('whole') else ''; film = film if film and os.path.exists(film) else ''
     if req.get('whole') and not film: went.append(way_out(step, 'the portraits of the clips alone', 'the whole film is not there'))
     if film and film_plan(M).get('plan') == 'points' and not os.path.exists(f'{M}/point-looks.json'): went.append(way_out(step, 'the portraits of the clips alone', 'point-looks.json of the point finder is not there'))
@@ -1098,6 +1186,7 @@ def opening(job):
         F = json.load(open(f'{M}/portraits.json')); T = [float(x) for x in open(f'{M}/kf_times.txt')] if F else []      # no face, no need for the times of the stills
         for lst in F.values():
             for o in lst[:1]:
+                if 'no' in o: continue          # no portrait, and why (portrait_search.py)
                 p = f"{kf4k}/{o['f']}"
                 if not o.get('hi') and not os.path.exists(p):      # a choice of faces.py: its 4K frame
                     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-ss', f"{T[int(o['f'][:6]) - 1]:.3f}", '-i', f'{W}/clean4k.mp4', '-frames:v', '1', '-q:v', '2', p])
@@ -1149,8 +1238,8 @@ def corner_env(W):
 
 
 def score_sets(W):
-    """The set box (5 December 2026) when the job has the sets: the score file, or '-'. A fast reel has none but that of a count ("score_count": its older files are aside)."""
-    q = request_of(f'{W}/match'); return f'{W}/match/score-sets.json' if os.path.exists(f'{W}/match/score-sets.json') and (not is_fast(q) or q.get('score_count') is True) else '-'
+    """The set box (5 December 2026) when the job has the sets: the score file, or '-'. A fast reel has no box, also when an old file is still there."""
+    return f'{W}/match/score-sets.json' if os.path.exists(f'{W}/match/score-sets.json') and not is_fast(request_of(f'{W}/match')) else '-'
 
 
 def master4k(W, scale): return scale >= 2 and bool(request_of(f'{W}/match').get('master4k'))
@@ -1327,8 +1416,11 @@ class Report:
 def teams_from_zero(req):
     """The engine counts the two teams 0 and 1. Kicksmash sends 1 and 2 (`fastReelStart`), a person may write "a" and
     "b": each becomes 0 and 1, in place. On 25 November 2026 the first real start sent 1 and 2, team 0 was empty, and
-    the opening and the tracker failed. Pure but for the change in place."""
+    the opening and the tracker failed. A player with no team keeps the word "no_team": the names of the score box ask for it (score_bridge.teams_of_rows).
+    Pure but for the change in place."""
     for m in req.get('matches', []):
+        for p in m.get('players', []):
+            if p.get('team') is None or not str(p['team']).strip(): p['no_team'] = True
         seen = sorted({str(p.get('team')).lower() for p in m.get('players', [])})
         to = {seen[0]: 0, seen[1]: 1} if len(seen) == 2 else {}
         for p in m.get('players', []): p['team'] = to.get(str(p.get('team')).lower(), p.get('team'))
@@ -1375,10 +1467,26 @@ def warm_up_of(req):
     return [[float(a), float(b)] for a, b in W]
 
 
+def found_start(r, points):
+    """Where the point finder found the rally `r` of its reel first, before the ball corrected the serve (rally_times.py): "found_s" of its point, or its serve when the ball was not asked.
+    The finder copies both times of the point into the rally, so its point is the one with the same two, both rounded as the plan has them. None: there is no such point, or more than one, or its
+    "found_s" is no time. Then nobody knows the start, and the rally gets no score box (honest.count_row). Pure."""
+    def time_of(x):
+        try: x = round(float(x), 2)
+        except (TypeError, ValueError, OverflowError): return None
+        return x if math.isfinite(x) else None
+    both = lambda q: (time_of(q.get('serve_t')), time_of(q.get('end_t')))
+    P = [p for p in points if isinstance(p, dict) and both(p) == both(r)]
+    if len(P) != 1: return None
+    first = P[0].get('found_s') or [r['serve_t']]
+    return time_of(first[0]) if isinstance(first, (list, tuple)) else None
+
+
 def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS, warm_up=()):
     """The film's plan from the output of point_finder.py: its best rallies (score: length times sureness), at most `clips` and `seconds`, in the
     order of the film. A stretch is the finder's own clip (2 s before the serve to 3 s after the dead ball, never into the point beside it), and it
-    never runs over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. A clip that cannot be right is left out and
+    never runs over the next stretch. "serves": the serve and the dead ball of each stretch, film seconds. "found": where the finder found each of them first
+    (`found_start`; None: nobody knows it, and that rally has no score box): the row of the count of the score stands there (honest.count_row). A clip that cannot be right is left out and
     the others stay: a broken one (`broken_clip`), one longer than `seconds`, and one whose rally is in play at the same time as a better one.
     "bad_clips" says why, when there is one. warm_up (`warm_up_of`): a rally whose serve is in one of these parts of the film is no clip, however good;
     the plan then keeps the parts ("warm_up") and the serves it left out ("in_warm_up"). Pure."""
@@ -1386,10 +1494,10 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS, warm_up
     for r in found.get('reel') or []:
         c, why = broken_clip(r, found.get('film_s'))
         if c and any(a <= float(r['serve_t']) < b for a, b in warm_up): out.append(c[2])      # the serve as the finder wrote it: c has it rounded for the cut
-        elif c: good.append((float(r['score']), c))
+        elif c: good.append(((float(r.get('proved') or 0), float(r['score'])), (*c, found_start(r, found.get('points') or []))))
         else: bad.append(why)
-    for _, c in sorted(good, key=lambda x: -x[0]):
-        a, b, s, d, _ = c
+    for _, c in sorted(good, key=lambda x: x[0], reverse=True):
+        a, b, s, d, *_ = c
         if len(kept) >= clips: break
         if total + b - a > seconds:
             if b - a > seconds: bad.append(f'clip {a:.2f} to {b:.2f}: longer than {seconds:.0f} s')
@@ -1398,13 +1506,8 @@ def stretches_of_points(found, clips=POINT_CLIPS, seconds=POINT_SECONDS, warm_up
         kept.append(c); total += b - a
     kept.sort(key=lambda k: k[2]); S = [[max(k[0], kept[i - 1][3]) if i else k[0], k[1]] for i, k in enumerate(kept)]
     for x, y in zip(S, S[1:]): x[1] = min(x[1], y[0])
-    return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {}),
+    return {'plan': 'points', 'rallies': len(found.get('points') or []), 'stretches': S, 'serves': [[k[2], k[3]] for k in kept], 'found': [k[5] for k in kept], 'sure': [k[4] for k in kept], **({'bad_clips': bad} if bad else {}),
             **({'warm_up': [list(w) for w in warm_up], 'in_warm_up': sorted(out)} if warm_up else {})}
-
-
-# How long the step "clips" waits for `film_points`, after the exact court. It needs 9 minutes for a film of 116 minutes on the Mac, so 23 on a
-# machine that is 2.5 times slower. With both waits at their end the steps after the clips still have MAKE_LIMIT - 2 * 2400 = 6000 s.
-POINTS_WAIT = 2400
 
 
 def why_not_exact(rep):
@@ -1430,14 +1533,16 @@ def points_plan(video, M, exact, warm_up=()):
         if os.path.exists(f'{M}/court.json'): court = json.load(open(f'{M}/court.json'))
         else: rep = (exact() if exact else None) or {}; court = rep.get('court') or {} if rep.get('status') == 'ok' else {}      # as court_of
         if court.get('accuracy') != 'exact': return None, 'no_exact_court'
-        found = answer_of(film_points.spawn(video, court, M), POINTS_WAIT, 'film_points'); vol.reload()
+        found = answer_of(film_points.spawn(video, court, M, time.time() + POINTS_WAIT - BALL_STOP), POINTS_WAIT, 'film_points'); vol.reload(); ball, times = ball_counts(found), times_counts(found)
+        if ball: print('the ball in the pauses:', json.dumps(ball), flush=True)
+        if times: print('the times of the rallies:', json.dumps(times), flush=True)
         if found.get('strange_film'): return None, f"strange_film: {found['strange_film']}"
         plan = stretches_of_points(found, warm_up=warm_up); bad, out = plan.get('bad_clips') or [], plan.get('in_warm_up') or []
         if bad: print('clips of the point finder left out:', bad, flush=True)
         if out: print('rallies of the warm-up left out, their serves:', out, flush=True)
         if not plan['stretches']: return None, f'no_rally_after_warm_up: all {len(out)} usable rallies are in the warm-up of the request' if out else f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else 'no_sure_rally'
         film_clips.checked(plan['stretches'])
-        return dict(plan, points_s=found.get('seconds')), None
+        return dict(plan, points_s=found.get('seconds'), **({'ball': ball} if ball else {}), **({'times': times} if times else {})), None
     except Exception as e: return None, f'failed: {type(e).__name__}: {str(e)[-300:]}'
 
 
@@ -1510,7 +1615,7 @@ def whole_film(P, W, M, R, req=None, exact=None):
     j = film_join.remote(W, S, info, parts)
     vol.reload(); points_file(req, W, M, j['film']); colour = colour_ways_out(W, info.get('trc'))
     bad = {p['i']: {k: p[k] for k in ('holes', 'silence') if k in p} for p in parts if p.get('holes') or p.get('silence')}; went = clips_ways_out(plan, bad) + colour
-    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'sure', 'bad_clips', 'warm_up', 'in_warm_up') if k in plan}, **({'ways_out': went} if went else {}), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
+    return {'plan': plan.get('plan'), **{k: plan[k] for k in ('points_why', 'points_s', 'ball', 'times', 'sure', 'bad_clips', 'warm_up', 'in_warm_up') if k in plan}, **({'ways_out': went} if went else {}), 'sound': sound, 'read_s': plan.get('read_s'), 'rallies': plan.get('rallies'), 'stretches': len(S), 'parts': [p['seconds'] for p in parts], 'by': dict(collections.Counter(p.get('by', '?') for p in parts)),
             **({'damaged': bad} if bad else {}), 'join': {k: j[k] for k in ('clean4k', 'proxy', 'frames3')}}
 
 
@@ -1625,23 +1730,46 @@ def court_of(req, M, exact=None):
     return out
 
 
+def ball_again(M, p):
+    """`fast_points.ball_replay_after`: the ball replay of a point, measured in the times that its clip has now."""
+    import fast_points
+    return fast_points.ball_replay_after(M, p)
+
+
 def no_slow_parts(M):
-    """With "clean_half" clean4k.mp4 has 30 pictures a second, and a replay shows each second in two: render.py would have to invent every second
-    picture (5.8 times as slow, and two pictures short). So no replay and no slow reaction then -> what was left out and why; None: nothing to do."""
-    if not json.load(open(f'{M}/stretches.json')).get('half'): return None
-    pts = json.load(open(f'{M}/points.json')); out = {k: sum(1 for p in pts['points'] if isinstance(p, dict) and p.pop(k, None)) for k in ('replay', 'react')}
+    """A replay shows each second in two. When clean4k.mp4 has enough real pictures (`film_clips.real_slow`), nothing changes (byte-same plan). When it has the rate of the reel itself (30 a
+    second, also in a container of 60; not `clean_half`), each real picture stands twice (`film_clips.slow_kind`, SLOW_UNDER_60): the replays stay and say so ('how'), the slow reactions go. All slow
+    parts go, with a reason in `no_replay`, for a film of another rate, of an unknown one, with `clean_half`, or when SLOW_UNDER_60 is None. render.py goes by the same number
+    (`film_clips.real_of`), so "twice" in reel.json is what it draws. -> summary or None."""
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import film_clips
+    ST = json.load(open(f'{M}/stretches.json')); fps = film_clips.real_of(ST); half = bool(ST.get('half'))      # "real": without the pictures that stand twice in a film of 30 in a container of 60
+    kind = film_clips.slow_kind(fps, half=half)
+    if kind == 'real': return None
+    has = f'{fps:.0f} pictures a second' if isinstance(fps, (int, float)) else 'an unknown number of pictures a second'; need = f'{film_clips.SHOWN / film_clips.SLOW:.0f}'
+    pts = json.load(open(f'{M}/points.json'))
+    if kind is None:
+        why = f"clean_half: clean4k.mp4 has {has}, and a slow part needs {need}" if half else f'the film has {has}, and a slow part needs {need}' + (f', or {film_clips.SHOWN:.0f} to show each one twice' if film_clips.SLOW_UNDER_60 else '')
+        gone = [p['id'] for p in pts['points'] if isinstance(p, dict) and p.get('replay') and p.get('id')]
+        out = {k: sum(1 for p in pts['points'] if isinstance(p, dict) and p.pop(k, None)) for k in ('replay', 'react')}
+        if gone: pts['no_replay'] = {**(pts.get('no_replay') or {}), **{i: why for i in gone}}      # reel.json says it (no_replay_of)
+        with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
+        os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
+        return {'left_out': out, 'why': why}
+    react_gone = sum(1 for p in pts['points'] if isinstance(p, dict) and p.pop('react', None)); kept = []
+    for p in pts['points']:
+        if isinstance(p, dict) and p.get('replay'): p['replay']['how'] = kind; kept.append(p.get('id'))
     with open(f'{M}/points.json.tmp', 'w') as fh: json.dump(pts, fh, indent=1)
     os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
-    return {'left_out': out, 'why': 'clean_half: clean4k.mp4 has too few pictures a second for slow parts'}
+    return {'mode': kind, 'kept': kept, 'left_out': {'replay': 0, 'react': react_gone}, 'why': f'the film has {has}: a replay shows each picture twice'}
 
 
 def plan_used(req, M):
-    """What became of "plan": "points": {"asked", "used", "why" (always, when it is not the point finder's)}, or None when nobody asked. It reads the
+    """What became of "plan": "points": {"asked", "used", "why" (always, when it is not the point finder's), "ball" and "times" (`ball_counts`, `times_counts`, when it is)}, or None when nobody asked. It reads the
     volume, not the memory of this run: the clips of film-plan.json, and plan-points.json, without which fast_points.py goes by the sound."""
     if req.get('plan') != 'points': return None
     p = film_plan(M); used = p.get('plan')
     if used == 'points' and (p.get('warm_up') or []) != warm_up_of(req): used, why = None, f"clips_kept: this work folder has its clips from an earlier run with the warm-up {p.get('warm_up') or []}, and the request says {warm_up_of(req)}"
-    elif used == 'points' and os.path.exists(f'{M}/plan-points.json'): return {'asked': 'points', 'used': 'points'}
+    elif used == 'points' and os.path.exists(f'{M}/plan-points.json'): return {'asked': 'points', 'used': 'points', **{k: p[k] for k in ('ball', 'times') if p.get(k)}}
     elif used == 'points': used, why = None, 'no_points_file: the clips are of the point finder, but the sound chose the rallies in them'
     else: why = p.get('points_why') or {None: 'no_film_plan: nothing says how the clips were chosen', **({'request': 'stretches_in_request'} if req.get('stretches') else {}), **({'scored': 'scored_clips_first'} if req.get('prefer_scored_clips') else {})}.get(used, f'clips_kept: this work folder has its clips from an earlier run with the plan "{used}"')
     return {'asked': 'points', 'used': used, 'why': why}
@@ -1727,6 +1855,29 @@ def points_of(W, env):
     M = f'{W}/match'; _, log = sh(['python', '/root/hl/fast_points.py', f'{W}/proxy.mp4', f'{M}/request.json', f'{M}/points.json'], env=dict(env, FILM=f'{W}/film.json')); return told(log)
 
 
+def no_replay_of(M):
+    """reel.json "no_replay": {clip: why its last shot is not shown again}, in the words of the plan (fast_points.py). A plan of an earlier version does not say it: {}."""
+    return json.load(open(f'{M}/points.json')).get('no_replay') or {}
+
+
+def replays_of(M):
+    """reel.json "replays": {clip: {"pictures": "real" or "twice", "on": "player" or "ball", "ends": "dead ball" or "ball lost"}}: whether each picture of the replay is another real one of the
+    film or each real one stands twice, whether it is on the named hitter or on the ball, and where one on the ball ends: at the dead ball, or where the ball is seen last."""
+    pts = json.load(open(f'{M}/points.json'))
+    st = json.load(open(f'{M}/stretches.json')) if os.path.exists(f'{M}/stretches.json') else {}
+    fps = st.get('real', st.get('fps'))
+    default = 'real' if not st or (isinstance(fps, (int, float)) and fps * 0.5 >= 0.99 * (30000 / 1001)) else 'twice'
+    return {
+        p['id']: {
+            'pictures': p['replay'].get('how') or default,
+            'on': 'ball' if p['replay'].get('on') == 'ball' else 'player',
+            **({'ends': p['replay']['ends']} if p['replay'].get('ends') else {}),
+        }
+        for p in pts.get('points') or []
+        if isinstance(p, dict) and p.get('id') and p.get('replay')
+    }
+
+
 def refined(pts, W, M, req):
     """The honest rules of the reel on its points, in place (score_bridge.refine_fastreel_points): the titles, the ends, what stays."""
     import sys; sys.path.insert(0, '/root/hl'); import score_bridge
@@ -1736,18 +1887,18 @@ def refined(pts, W, M, req):
     flm_doc = json.load(open(f'{W}/film.json')).get('clips') if os.path.exists(f'{W}/film.json') else []
     o2c_doc = (json.load(open(f'{M}/option2c-final.json')) if os.path.exists(f'{M}/option2c-final.json')
                else (json.load(open(f'{M}/option2c-plan.json')) if os.path.exists(f'{M}/option2c-plan.json') else None))
-    return score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req)
+    return score_bridge.refine_fastreel_points(pts, engine=eng_doc, stretches=str_doc, film=flm_doc, option2c_doc=o2c_doc, score_doc=sc_doc, req=req, ball=lambda p: ball_again(M, p))
 
 
-def parts_of(W, scale, env):
-    """The parts of both layouts, from match/points.json (reel_points.py "plan"): the jobs of `render_part`."""
-    M = f'{W}/match'; segs = []
+def parts_of(W, scale, env, said=None):
+    """The parts of both layouts, from match/points.json (reel_points.py "plan"): the jobs of `render_part`. said: a list that gets the ways out of the plan."""
+    M = f'{W}/match'; segs = []; said = [] if said is None else said
     for tall in (False, True):
         e = dict(env, SCALE=str(scale), HIRES=W, VERSUS=f'{M}/versus-m1', COUNTER='0', **({'TALL': '1', 'TALL_FOLLOW': '1'} if tall else {}))
         work = f"{M}/{'reel-tall' if tall else 'reel'}"
         _, log = sh(['python', '/root/hl/reel_points.py', f'{W}/proxy.mp4', f'{M}/points.json', f'{M}/match-1.json', work, '/tmp/x.mp4', 'plan'], env=e)
         names = [l.strip() for l in log.splitlines() if l.startswith('  ') and l.strip().endswith('.json')]
-        segs += [(W, f'{work}/{s}', tall, scale) for s in names]
+        segs += [(W, f'{work}/{s}', tall, scale) for s in names]; said += [r for r in told(log) if r not in said]
     return segs
 
 
@@ -1804,7 +1955,7 @@ def run_make(req):
         vol.reload()
         gone = lambda f: sum(min(y, f) - x for x, y in drop if x < f)        # frames cut before frame f
         cutsec = [0.0] + [(jn - gone(jn)) / fps for jn in joins] + [j['seconds']]
-        json.dump({'stretches': [[round(cutsec[i], 3), round(cutsec[i + 1], 3)] for i in range(len(cutsec) - 1)], 'joins_raw': joins, 'flashes_raw': drop, 'fps': fps,
+        json.dump({'stretches': [[round(cutsec[i], 3), round(cutsec[i + 1], 3)] for i in range(len(cutsec) - 1)], 'joins_raw': joins, 'flashes_raw': drop, 'fps': fps, 'real': min(fps, info.get('real') or fps),
                    'scale': 2 if min(info['w'], info['h']) >= 2000 or max(info['w'], info['h']) >= 3000 else 1}, open(f'{M}/stretches.json', 'w'))
         import sys; sys.path.insert(0, '/root/hl'); import film_clips; film_clips.colours(W, info['trc'])      # a whole film: film_clips.join does it
         keep(clips=colour_ways_out(W, info['trc'])); vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
@@ -1894,6 +2045,7 @@ def run_make(req):
     if whole:       # a score, a winner of each point and numbers only when the engine is sure (honest.py + score_bridge.py)
         score = apply_whole_film_score(M, req, include_numbers=CH['numbers'])
         clock['score'] = score; print('score', score, flush=True)
+    final = put_final_score(M, req); print('final score', final, flush=True)
     # What the reel could not do, and why (missing.py): codes only; the match page has the words and a tip for each.
     import sys; sys.path.insert(0, '/root/hl'); import missing
     heart = bool(P.get('up')) and os.path.exists(f"{P['up']}/hr.json")
@@ -1918,7 +2070,7 @@ def run_make(req):
     if str(clock.get('opening_hits')).startswith('no shots: '): drawn = drawn + stop_if_strict(req, [way_out('opening', 'the opening without the hits before its title', clock['opening_hits'][10:])])
     clock['opening_wait'] = round(time.time() - a)
     clock['look'] = look_of(W); print('look', clock['look'], flush=True)
-    segs = parts_of(W, scale, env)
+    segs = parts_of(W, scale, env, by_points)      # a replay that the plan of the parts leaves out is a way out too
     vol.commit()
     clock['render_parts'] = list(render_part.map(segs))
     vol.reload(); clock['replays'] = round(time.time() - a); R.step('replays'); R.step('opening')
@@ -1969,13 +2121,14 @@ def run_make(req):
     fell = [*chosen, *(went.get('clips') or []), *court_ways_out(clock['court']), *plan_ways_out(used)]
     if w['who'].get('no_model'): fell.append(way_out('man/woman model', 'the names from the other signs', w['who']['no_model']))
     if no_beat: fell.append(way_out('beat of the music', 'plain cuts and the older sound', no_beat))
-    fell += by_points + ([way_out('replays', 'a reel without replays and slow reactions', slow['why'])] if slow and any(slow['left_out'].values()) else [])
+    fell += by_points + ([way_out('replays', 'a reel without replays and slow reactions', slow['why'])] if slow and not slow.get('mode') and any(slow['left_out'].values()) else [])
     fell += drawn + look_ways_out(clock['look']) + by_part + tracks + by_finish + (posters or [])
     fell += [way_out('public version', 'no share.mp4', t['share']) for _, t, *_ in clock['finish_parts'] if str(t.get('share')).startswith('failed')]
     fell = [r for n, r in enumerate(fell) if r not in fell[:n]]
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}), 'missing': gaps, **({'plan': used} if used else {}), 'fallbacks': fell, **judged, **says,
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need', 'no_box') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}),
+                   'final_score': final, 'last_score': score_bridge.said_last_score(M, req, score), 'missing': gaps, **({'plan': used} if used else {}), 'fallbacks': fell, 'replays': replays_of(M), 'no_replay': no_replay_of(M), **judged, **says,
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')
     vol.commit()

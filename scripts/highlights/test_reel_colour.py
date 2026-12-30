@@ -3,7 +3,7 @@ no real film: every picture is drawn here. python scripts/highlights/test_reel_c
 about a minute. What a machine does not have is said, and its part is left out: the last line then gives the number of checks that did not run.)"""
 import contextlib, glob, io, json, math, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-GROUPS = sys.argv[1:] or ['maths', 'veil', 'film', 'draw']; n = [0]; LEFT_OUT = []
+GROUPS = sys.argv[1:] or ['maths', 'veil', 'ball', 'film', 'draw', 'drawn ball']; n = [0]; LEFT_OUT = []
 def without(why, *parts):
     """These parts cannot run here: the last line says it, with the number of their checks (the places in this file where they stand)."""
     for g in [g for g in GROUPS if g in parts]: GROUPS.remove(g); LEFT_OUT.append((why, len(re.findall(r'\bok\(', open(__file__).read().split(f"if '{g}' in GROUPS:")[-1].split("\nif '")[0]))))
@@ -171,8 +171,42 @@ if 'veil' in GROUPS:
     a, b = rc.look([clean[0], shots(1, light=0.7)], HLG)[0]['clips']; ok(a['used'][1] - b['used'][1] < 0.6 * (a['measured'][1] - b['measured'][1]) and a['used'][1] > b['used'][1], f'the clips stay one film: half of each number is the film: {a} {b}')
 
 
+if 'ball' in GROUPS:      # a large ball gets no extra colour, a small one all of it (`calm`)
+    s = np.linspace(0, 0.12, 1201); l = rc.less(s); ok((l[s <= rc.ALL] == 0).all() and (l[s >= rc.NONE] == 1).all() and (np.diff(l) >= 0).all() and np.diff(l).max() < 0.0055, f'the extra colour goes down smoothly, no step: {np.diff(l).max()}')
+    FLOOR = np.random.default_rng(5).integers(90, 120, (540, 960, 3)).astype(np.uint8); FLOOR[..., 0] += 60; FLOOR[:150, :300] = (40, 150, 160); HELPED, BARE = (0, 235, 210), (90, 225, 215)
+    def fly(sides, colour, k=1, still=False, shirt=0):
+        """Pictures of a ball: sides: its size in each, as the share of the height; k: how many times 960 x 540. It moves by more than itself in 1/15 s."""
+        out = []
+        for i, z in enumerate(sides):
+            im = np.repeat(np.repeat(FLOOR, k, 0), k, 1); r = z * 540 * k / math.sqrt(math.pi); x, y = (480, 270) if still else (90 + 37 * i, 420 - 3 * i)
+            if shirt: cv2.rectangle(im, ((300 + 3 * i) * k, 200 * k), ((300 + 3 * i + shirt) * k, (200 + shirt) * k), colour, -1)
+            else: cv2.ellipse(im, (int(x * k), int(y * k)), (max(1, round(r * 1.5)), max(1, round(r / 1.5))), 20, 0, 360, colour, -1)
+            out.append((i / 30, im))
+        return out
+    def run(sides, late=0, other=None, step=1 / 30, k=1, **m):
+        A, B = fly(sides, HELPED, k, **m), fly(sides, BARE, k, **m); asked = []
+        def plain(i, n): asked.append((i, n)); return iter((other or B)[max(0, i + late):i + late + n])
+        return A, B, [x for _, x in rc.calm(iter(A), plain, 540 * k, step)], asked
+    helped, bare, out, asked = run([0.012, 0.016, 0.019] * 6); ok(len(out) == 18 and all(a is o for (_, a), o in zip(helped, out)) and not asked, f'a small ball: each picture is the same object as before, and the film is not read again: {asked}')
+    helped, bare, out, asked = run([0.07] * 16); mid = lambda i, k=1: (int((420 - 3 * i) * k), int((90 + 37 * i) * k)); ok(all((out[i][mid(i)] == BARE).all() for i in range(16)) and len(asked) == 1, f'a large ball has none of it, and the film is read once more, not for each picture: {asked}'); helped, bare, out, _ = run([0.07] * 2); ok(all(a is o for (_, a), o in zip(helped, out)), 'two pictures alone say nothing: they stay'); helped, bare, out, _ = run([0.07] * 16)
+    ok(all((out[i][:, :max(0, mid(i)[1] - 80)] == helped[i][1][:, :max(0, mid(i)[1] - 80)]).all() and (out[i][:300] == helped[i][1][:300]).all() for i in range(16)), 'and nothing else in the picture changes')
+    grow = [0.014 * 1.08 ** i for i in range(22)]; helped, bare, out, _ = run(grow); blue = [int(out[i][mid(i)][0]) for i in range(22)]; ok(blue[0] == 0 and blue[-1] == 90 and all(0 <= b - a <= 18 for a, b in zip(blue, blue[1:])), f'a ball that comes nearer by 8% in each picture: its look has no jump: {blue}')
+    a, b = ([int(q[mid(i, k)][0]) for i, q in list(enumerate(run([0.034] * 8, k=k)[2]))[1:7]] for k in (1, 2)); ok(all(abs(x - y) <= 8 for x, y in zip(a, b)) and 20 < min(a) and max(a) < 70, f'the size is a share of the picture: the same at twice the size: {a} {b}')
+    # a zoomed replay reads 300 of the 540 lines of the picture: the same ball, the same answer
+    for share, keeps in ((0.018, True), (0.07, False)):
+        a, b = ([(t, np.roll(q, -150, 0)[:300]) for t, q in fly([share] * 6, c)] for c in (HELPED, BARE)); out = list(rc.calm(iter(a), lambda i, n: iter(b[i:i + n]), 540, 1 / 30)); ok(all((p is q) == keeps for (_, p), (_, q) in zip(a, out)), f'a ball of {share} of the picture in a part of it: the extra colour stays: {keeps}')
+    helped, _, out, asked = run([0] * 12, shirt=90); ok(all(a is o for (_, a), o in zip(helped, out)) and not asked, f'planted: a yellow shirt that moves slowly keeps its colour: {asked}'); helped, _, out, asked = run([0.07] * 10, still=True); ok(all(a is o for (_, a), o in zip(helped, out)), 'planted: a yellow thing that lies still too')
+    def flap(colour):
+        im = [q.copy() for _, q in fly([0] * 9, colour)]; [cv2.rectangle(q, (300, 200), (400 + (30 if i == 4 else 0), 320), colour, -1) for i, q in enumerate(im)]; return [(i / 30, q) for i, q in enumerate(im)]
+    helped = flap(HELPED); bare = flap(BARE); out = [q for _, q in rc.calm(iter(helped), lambda i, n: iter(bare[i:i + n]), 540, 1 / 30)]; ok(all(a is o for (_, a), o in zip(helped, out)), 'planted: a part of a yellow shirt that swings out and back is no ball: the shirt has its own colour beside it')
+    for late in (-1, 1): helped, bare, out, _ = run([0.07] * 16, late=late); ok(all((out[i][mid(i)] == BARE).all() for i in range(2, 14)), f'a second read that is one picture off is put right: {late}')
+    wrong = [(t, np.roll(x, 5, 0)) for t, x in fly([0.07] * 16, BARE)]; helped, _, out, _ = run([0.07] * 16, other=wrong); ok(all(a is o for (_, a), o in zip(helped, out)), 'planted: a second read of other pictures is not used: the picture stays as it was')
+    slow = [x for j in range(12) for x in [0.07]]; seen = []; real = rc.large_balls; rc.large_balls = lambda n, a, b: seen.append((a.shape, float(np.abs(n.astype(int) - a).max()))) or real(n, a, b); run(slow, step=1 / 60); run(slow, step=1 / 30); rc.large_balls = real; ok(len(seen) == 24, 'each picture is looked at, the first and the last too')
+    x = [(i / 60, im) for i, (_, im) in enumerate(sum([[a, a] for a in fly([0.07] * 10, HELPED)], []))]; y = [(i / 60, im) for i, (_, im) in enumerate(sum([[a, a] for a in fly([0.07] * 10, BARE)], [])) ]; out = [q for _, q in rc.calm(iter(x), lambda i, n: iter(y[i:i + n]), 540, 1 / 60)]; ok(all((out[i][mid(i // 2)] == BARE).all() for i in range(4, 16)), 'at 60 pictures a second the time between the compared pictures is the same, not their number')
+
+
 can = subprocess.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True).stdout if any(os.access(os.path.join(d, 'ffmpeg'), os.X_OK) for d in os.environ['PATH'].split(os.pathsep)) else ''
-if not all(f' {w} ' in can for w in ('zscale', 'lut3d', 'blend', 'lutyuv', 'lutrgb', 'maskedmerge')): without('no ffmpeg with zscale here', 'film', 'draw')
+if not all(f' {w} ' in can for w in ('zscale', 'lut3d', 'blend', 'lutyuv', 'lutrgb', 'maskedmerge')): without('no ffmpeg with zscale here', 'film', 'draw', 'drawn ball')
 C709 = ['-color_range', 'tv', *fc.C709]
 def ff(*a, **k): return subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True, capture_output=True, **k).stdout
 def coded(p, w=1920, h=1080): q = cv2.resize(stored(p), (w, h), interpolation=cv2.INTER_NEAREST); return q[..., 0].tobytes() + q[::2, ::2, 1].tobytes() + q[::2, ::2, 2].tobytes()
@@ -265,7 +299,30 @@ if 'film' in GROUPS:
 
 
 home = os.environ.get('HL_HOME') or next((p for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash'), *sorted(glob.glob(os.path.expanduser('~/kicksmash-local/*')))) if os.path.exists(os.path.join(p, 'fonts'))), None)
-if not home: without('no folder with fonts/ (HL_HOME) here', 'draw')
+if not home: without('no folder with fonts/ (HL_HOME) here', 'draw', 'drawn ball')
+if 'drawn ball' in GROUPS:      # render.py on a made-up film of 60 pictures a second: a ball flies past the lens in the first second, a small one in the next
+    with tempfile.TemporaryDirectory() as D:
+        T = f'{D}/w'; os.makedirs(f'{T}/match'); p = scene(1); raw = []
+        for i in range(132):
+            q = p.copy(); w, h = (13, 9) if i < 66 else (2, 2); cv2.ellipse(q, (int(-10 + 7.5 * (i % 66)), 200 - i % 66), (w, h), 0, 0, 360, (0.78, 0.84, 0.36), -1); raw.append(coded(q))
+        for name, r, k in (('clean4k', '60000/1001', 1), ('proxy', '30000/1001', 2)):
+            ff('-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', '1920x1080', *C709, '-r', r, '-i', '-', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-crf', '8', '-g', '30', '-pix_fmt', 'yuv420p', *C709, '-c:a', 'aac', f'{T}/{name}.mp4', input=b''.join(raw[::k]))
+        J = lambda x, f: json.dump(x, open(f, 'w')); J({'clean4k.mp4': {'start': 0.0}}, f'{T}/index.json')
+        def look(ball): J({'trc': HLG, 'size': [W, H], 'clips': [{'clip': [0.0, 2.2], 'grade': 'own', 'used': STATS, 'soft': 0.0, 'ball': ball, 'far': 1.0}]}, f'{T}/look.json')
+        code = open(f'{HERE}/render.py').read(); line = "if not (src.look and src.look.get('ball')): return read(src, 0, None)"; ok(code.count(line) == 1, 'the line of the large ball'); before = f'{D}/render_before.py'; open(before, 'w').write(code.replace(line, 'return read(src, 0, None)').replace('os.path.dirname(os.path.abspath(__file__))', repr(HERE)))
+        def draw(name, seg, by=f'{HERE}/render.py', **env):
+            J(seg, f'{D}/s.json'); r = subprocess.run([sys.executable, by, f'{T}/proxy.mp4', f'{D}/s.json', f'{D}/{name}.mp4'], capture_output=True, text=True, env={**os.environ, 'HL_HOME': home, 'HIRES': T, 'CACHE': f'{D}/cache-{name}', 'GRAD_ND': '0', 'SRMIX': '0', 'COUNTER': '0', 'OMP_NUM_THREADS': '2', **env}); ok(r.returncode == 0 and 'Broken pipe' not in r.stderr, (name, (r.stdout + r.stderr)[-700:])); w, h = (270, 480) if env.get('TALL') else (480, 270)
+            return np.frombuffer(ff('-i', f'{D}/{name}.mp4', '-an', '-vf', f'scale={w}:{h}:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'), np.uint8).reshape(-1, h, w, 3).astype(float), r.stdout
+        for what, seg, env in (('wide', {'kind': 'clip', 't0': 0.1, 't1': 1.0}, {}), ('tall', {'kind': 'clip', 't0': 0.1, 't1': 1.0}, {'TALL': '1'}), ('replay', {'kind': 'replay', 't0': 0.2, 't1': 0.9, 'zoom': 1.2, 'speed': 0.5, 'cx': 960, 'cy': 660}, {})):
+            look(0.5); (new, log), (old, _) = draw('new', seg, **env), draw('old', seg, by=before, **env); look(0.0); none, _ = draw('none', seg, **env); ok(len(new) == len(old) == len(none), f'{what}: as many pictures: {len(new)} {len(old)}')
+            seen = [i for i in range(3, len(new) - 5) if (np.abs(old[i] - none[i]).max(-1) > 30).sum() > 25]; left = [float(np.abs(new[i] - none[i]).max(-1)[np.abs(old[i] - none[i]).max(-1) > 30].mean() / np.abs(old[i] - none[i]).max(-1)[np.abs(old[i] - none[i]).max(-1) > 30].mean()) for i in seen]
+            ok(len(seen) >= 10 and max(left) < 0.25, f'{what}: the large ball has lost its extra colour in all of {len(seen)} pictures: {max(left, default=1)}')
+            if what == 'replay': ok('4K piece clean4k.mp4' in log and '59.94' in log and min(np.abs(a - b).max() for a, b in zip(new[8:-8], new[9:-7])) > 40, f'a film of 60 pictures a second keeps its replay, and each picture of it is a new one: {log[-300:]}')
+        # the same film at 120 pictures a second, each picture twice: the same replay, and the ball is read again at the right moment
+        look(0.5); seg = {'kind': 'replay', 't0': 0.2, 't1': 0.9, 'zoom': 1.2, 'speed': 0.5, 'cx': 960, 'cy': 660}; one, _ = draw('one', seg); os.rename(f'{T}/clean4k.mp4', f'{D}/at60.mp4'); ff('-i', f'{D}/at60.mp4', '-vf', 'fps=120000/1001', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '8', '-g', '60', '-pix_fmt', 'yuv420p', *C709, '-c:a', 'copy', f'{T}/clean4k.mp4'); two, log = draw('two', seg); os.replace(f'{D}/at60.mp4', f'{T}/clean4k.mp4')
+        ok('119.88' in log and len(one) == len(two) and min(np.percentile(np.abs(one[5:-5] - two[5 + d:len(two) - 5 + d]).max((1, 2, 3)), 90) for d in (-1, 0, 1)) < 40, f"a film of 120: {[np.abs(one[5:-5] - two[5 + d:len(two) - 5 + d]).max((1, 2, 3)).round() for d in (-1, 0, 1)]}")
+        for what, seg in (('clip', {'kind': 'clip', 't0': 1.2, 't1': 2.1}), ('replay', {'kind': 'replay', 't0': 1.3, 't1': 1.9, 'zoom': 1.2, 'speed': 0.5, 'cx': 960, 'cy': 660})):
+            look(0.5); draw('new', seg); draw('old', seg, by=before); ok(open(f'{D}/new.mp4', 'rb').read() == open(f'{D}/old.mp4', 'rb').read(), f'{what}: with a small ball the file is the same to the last byte'); look(0.0); draw('none', seg); ok(open(f'{D}/new.mp4', 'rb').read() != open(f'{D}/none.mp4', 'rb').read(), f'{what}: and that small ball has its extra colour')
 if 'draw' in GROUPS:
     if True:
         with tempfile.TemporaryDirectory() as D:

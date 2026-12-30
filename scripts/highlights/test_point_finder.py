@@ -334,6 +334,74 @@ q = [pf.stance(np.arange(float(n)), [P[:1] + P[2:] for P in yard(n)], pt9)['tall
 hid = json.loads(json.dumps(dict(film9, pictures=[[float(t), [box(hf, t, *q) for q in places(t) if q[1] < 10 or t < 20]] for t in range(300)]))); g = pf.find(hid, court(**high), None, dict(model, guard=free)); check(g['signs']['tall_far'] is None and g['signs']['front_far'] is None, f"what was not measured is null in the output: {g['signs']}")
 check(r['signs']['misfit'] is None and pf.find(film9, court(**high), None, dict(model, guard=free))['signs']['misfit'] < 1.3, 'the output says how far the camera is off in all')
 
+# ---- the pieces, with a read that is made up: each read rounds the times its own way, and has only the pictures from its first second to its last
+def read_(times, turn, seen):
+    """A `pictures` of these times. turn: the first read says every time half a millisecond too late (1) or too early (-1), the second one the other way."""
+    def pictures(film, info, threads=2, wrap=(), a=None, b=None):
+        off = .0005 * turn * (-1) ** len(seen); seen.append((tuple(wrap), a, b))
+        for i, t in enumerate(times):
+            if (a is None or t >= a) and (b is None or t < b): yield t + off, i
+    return pictures
+keep_piece = pf.PIECE, pf.PIECE_ALL, pf.EDGE, pf.pictures; near_ = dict(seconds=23.0, key_gap=1.0); far_ = dict(near_, key_gap=9.0); pf.PIECE, pf.PIECE_ALL = 5.0, 3.0
+times_ = [-.033, 0.5, 1.0, 1.0167, 2.0, 3.0, 4.0, 4.990, 5.005, 6.0, 7.0, 8.0, 9.0, 9.9998, 11.0, 12.0, 13.0, 14.0, 14.9998, 16.0, 17.0, 18.0, 19.0, 20.0, 20.0042, 21.0, 22.0]      # four of them on a border, and three pairs that are close together
+for turn_ in (1, -1):
+    seen_ = []; pf.pictures = read_(times_, turn_, seen_); got_ = list(pf.in_pieces('x', near_, 1, ('lock',))); check([i for _, i in got_] == list(range(len(times_))) and all(abs(t - times_[i]) < .001 for t, i in got_), f'every picture once, the one before 0 too: {[times_[i] for _, i in got_]}')
+    check([q[1:] for q in seen_] == [(None, 6.0), (4.0, 11.0), (9.0, 16.0), (14.0, 21.0), (19.0, None)] and all(q[0] == ('lock',) for q in seen_), f'key pictures: pieces of PIECE, each behind the lock: {seen_}')
+    seen_ = []; pf.pictures = read_(times_, turn_, seen_); got_ = list(pf.in_pieces('x', far_, 1, ('lock',), 2.0, 12.0)); check([times_[i] for _, i in got_] == [t for t in times_ if 2 <= t < 12] and [q[1:] for q in seen_] == [(2.0, 6.0), (4.0, 9.0), (7.0, 12.0)], f'all pictures: pieces of PIECE_ALL: {seen_}')
+def refused_(info):
+    try: list(pf.in_pieces('x', info, 1, ('lock',))); return False
+    except AssertionError: return True
+pf.PIECE, pf.PIECE_ALL = 5.3, 3.0; ok_ = [refused_(near_), refused_(far_)]; pf.PIECE_ALL = 5.3; ok_ += [refused_(near_), refused_(far_)]; pf.PIECE_ALL, pf.EDGE = 3.0, .5; ok_ += [refused_(near_), refused_(far_)]; pf.PIECE, pf.PIECE_ALL, pf.EDGE, pf.pictures = keep_piece
+check(ok_ == [False, False, False, True, False, True] and pf.PIECE_ALL % 1 == pf.EDGE % 1 == 0, f'a read of all pictures goes in whole seconds only, a read of key pictures in any: {ok_}')
+# ---- the two questions about the film behind a lock: a stop gives the lock back, and a question that fails is said
+with tempfile.TemporaryDirectory() as d:
+    def tool_(name, text): open(f'{d}/{name}', 'w').write('#!/bin/sh\n' + text); os.chmod(f'{d}/{name}', 0o755); return f'{d}/{name}'
+    def gone_(pid):
+        try: os.kill(pid, 0); return False
+        except ProcessLookupError: return True
+    open(f'{d}/ask.py', 'w').write(f"""import os, signal, sys
+sys.path.insert(0, {os.path.dirname(os.path.abspath(pf.__file__))!r})
+import point_finder as pf
+def end(*_):
+    if sys.argv[3] == 'once': signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(143)
+real = os.killpg
+def killpg(pid, sig):                     # at SIGKILL: is the first of the group still ours (not waited for)? Only then the number of the group cannot be another's
+    if sig == signal.SIGKILL:
+        try: os.kill(pid, 0); ours = 'ours'
+        except ProcessLookupError: ours = 'given away'
+        open({d!r} + '/at-kill', 'w').write(ours)
+    real(pid, sig)
+os.killpg = killpg; signal.signal(signal.SIGTERM, end); pf.GRACE = float(sys.argv[2]); pf.probe('film.mov', [sys.argv[1]])
+""")
+    kind = tool_('kind.sh', f'mkdir "{d}/kind.lock"\ntrap \'sleep .3; rmdir "{d}/kind.lock"; exit 143\' TERM\nsleep 60 &\necho $! > "{d}/kind.part"; mv "{d}/kind.part" "{d}/kind.pid"\nwait\n')
+    deaf = tool_('deaf.sh', f'trap "" TERM\nsleep 60 &\necho $! > "{d}/deaf.part"; mv "{d}/deaf.part" "{d}/deaf.pid"\nwait\n')
+    for name, lock, grace, least, most, again in (('kind', kind, 20.0, .3, 15.0, None), ('deaf', deaf, .6, .6, 15.0, None), ('deaf', deaf, 1.5, 1.5, 15.0, signal.SIGTERM), ('deaf', deaf, 1.5, 1.5, 15.0, signal.SIGINT)):
+        for f in (f'{d}/{name}.pid', f'{d}/at-kill'):
+            with contextlib.suppress(FileNotFoundError): os.remove(f)
+        p = subprocess.Popen([sys.executable, f'{d}/ask.py', lock, str(grace), 'again' if again else 'once']); z = time.time()
+        while not os.path.exists(f'{d}/{name}.pid') and p.poll() is None and time.time() - z < 60: time.sleep(.02)
+        pid = int(open(f'{d}/{name}.pid').read()); held = os.path.exists(f'{d}/kind.lock'); z = time.time(); p.terminate()
+        if again: time.sleep(.3); p.send_signal(again)
+        code = p.wait(60); z = time.time() - z; end = time.time() + 5
+        while not gone_(pid) and time.time() < end: time.sleep(.02)
+        ours = os.path.exists(f'{d}/at-kill') and open(f'{d}/at-kill').read()
+        check(code == 143 and least <= z < most and gone_(pid) and (name == 'deaf' or held) and not os.path.exists(f'{d}/kind.lock'), f'a stop while a question waits ({name}{", and a second signal in the wait" if again else ""}): the lock is given back, and nothing of it stays: {code} {z:.1f} s, gone {gone_(pid)}')
+        check(ours == 'ours', f'SIGKILL goes to the group before anybody waits for its first ({name}): {ours}')
+    p = subprocess.Popen(['true']); z = time.time()
+    while not pf.ended(p.pid) and time.time() - z < 30: time.sleep(.01)
+    check(pf.ended(p.pid) and p.wait() == 0, 'to see that a child has ended does not take its code away'); p = subprocess.Popen(['sleep', '60']); check(not pf.ended(p.pid), 'one that runs has not ended'); p.kill(); p.wait()
+    first_ = 'case "$*" in *format=duration*) echo \'{"streams":[{"width":640,"height":360}],"format":{"duration":"9.5"}}\'; exit 0;; esac\necho "no such packet" >&2; exit 3\n'
+    keep_bin, pf.ffbin = pf.ffbin, lambda name: f'{d}/{name}'; pass_ = tool_('pass.sh', 'exec "$@"\n')
+    def said_(*wrap):
+        try: return pf.probe('film.mov', *wrap)
+        except Exception as e: return f'{type(e).__name__}: {e}'
+    try:
+        tool_('ffprobe', first_); two_ = said_([pass_]), said_(); tool_('ffprobe', 'echo "no such film" >&2; exit 4\n'); one_ = said_([pass_]), said_()
+    finally: pf.ffbin = keep_bin
+    check(two_[0].startswith('RuntimeError: ffprobe failed (the times of the key pictures, exit 3)') and 'no such packet' in two_[0] and two_[1] == dict(w=640, h=360, seconds=9.5, key_gap=99.0, hdr=None), f'the second question: behind a lock its failure is an error that names it, without a lock all is as it was: {two_}')
+    check(one_[0].startswith('RuntimeError: ffprobe failed (the size and the length of the film, exit 4)') and 'no such film' in one_[0] and one_[1].startswith('CalledProcessError'), f'the first question: {one_}')
+
 # ---- a file with damaged sound packets: ffmpeg drops them; the rest must stay at its time
 said = []; keep_run = pf.subprocess.run; pf.subprocess.run = lambda c, **k: said.append(c) or type('R', (), dict(returncode=0, stdout=np.ones(9 * pf.SR, np.float32).tobytes()))()
 try: x9 = pf.sound_of('a.mov', ('lock',))
@@ -347,7 +415,22 @@ if shutil.which(pf.ffbin('ffmpeg')):
     check(np.array_equal(whole, z), 'a file without holes is read as it is, bit for bit')
     check(abs(len(gap) - len(z)) < 400 and abs(int(np.abs(gap).argmax()) - 25 * pf.SR) < 400 and 1.3 < pf.holes(gap).sum() * .01 < 1.7, f'with two holes the hit at 25 s stays at 25 s: {np.abs(gap).argmax() / pf.SR} {len(gap) / pf.SR} {pf.holes(gap).sum()}')
     check(abs(int(np.abs(late2).argmax()) - 25 * pf.SR) < 400, f'and a sound that begins 2 s after the picture stays 2 s late: {np.abs(late2).argmax() / pf.SR}')
-else: print('no ffmpeg here: three checks of a real file are left out')
+    # ---- the read under a lock, in pieces: the same pictures at the same times, and no command that opens the film goes without the lock
+    with tempfile.TemporaryDirectory() as d:
+        lock = os.path.join(d, 'a lock.sh'); open(lock, 'w').write(f'#!/bin/sh\necho "$1" "$2" >> "{d}/log"\nshift\nexec "$@"\n'); os.chmod(lock, 0o755); wrap_ = pf.shlex.split(f"'{lock}' held"); keep_piece = pf.PIECE, pf.PIECE_ALL; f_ = f'{d}/film.mov'
+        same = lambda A, B: len(A) == len(B) > 10 and all(abs(p[0] - q[0]) < 5e-4 and np.array_equal(p[1], q[1]) for p, q in zip(A, B))
+        for gop, piece_ in ((20, 5.0), (20, 5.005), (400, 5.0)):      # key pictures twice a second, on the border and beside it; and so few of them that all pictures are read
+            subprocess.run([pf.ffbin('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=40000/1001:d=23', '-c:v', 'mpeg4', '-g', str(gop), '-sc_threshold', '1000000000', f_], check=True); pf.PIECE = pf.PIECE_ALL = piece_
+            open(f'{d}/log', 'w').close(); info_ = pf.probe(f_, wrap_); asked_ = open(f'{d}/log').read().split('\n')[:-1]; check(len(asked_) == 2 and all('ffprobe' in x for x in asked_) and info_ == pf.probe(f_) and (info_['key_gap'] < 1) == (gop == 20), f'the two questions about the film wait for the lock: {asked_} {info_}')
+            whole_ = list(pf.pictures(f_, info_)); got_ = list(pf.in_pieces(f_, info_, 1, wrap_)); n_ = len(open(f'{d}/log').read().split('\n')) - 3
+            check(same(got_, whole_) and n_ >= 4 and len(list(pf.in_pieces(f_, info_))) == len(whole_), f'key pictures each {gop}, pieces of {piece_} s: {len(got_)} of {len(whole_)} pictures in {n_} reads')
+            part_ = list(pf.in_pieces(f_, info_, 1, wrap_, 3.0, 17.0)); check(same(part_, list(pf.pictures(f_, info_, a=3.0, b=17.0))), f'a part of the film: {len(part_)}')
+        keys_ = [0, 200, 203, 400, 600, 800, 998, 1001, 1200, 1400, 1600, 1800, 2000, 2200]; pf.PIECE = 5.0          # two key pictures that are 15 ms apart: inside a piece, and on both sides of a border
+        subprocess.run([pf.ffbin('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=200:d=12', '-c:v', 'mpeg4', '-g', '600', '-sc_threshold', '1000000000', '-force_key_frames', 'expr:' + '+'.join(f'eq(n,{k})' for k in keys_), f_], check=True); info_ = pf.probe(f_)
+        got_ = list(pf.in_pieces(f_, info_, 1, wrap_)); check(same(got_, list(pf.pictures(f_, info_))) and [round(t * 200) for t, _ in got_] == keys_, f'key pictures that are close together all stay: {[t for t, _ in got_]}')
+        open(f'{d}/log', 'w').close(); g_ = pf.in_pieces(f_, dict(info_, key_gap=1.0), 1, wrap_); next(g_); g_.close(); check(len(open(f'{d}/log').read().split('\n')) == 2, 'who stops early starts no other read'); pf.PIECE, pf.PIECE_ALL = keep_piece
+    check(pf.PIECE * 92 / 480 < 80, 'at the speed that was measured on a busy Mac a piece of 4K holds the lock for much less than two minutes')
+else: print('no ffmpeg here: the checks of real files are left out')
 x1 = rng.normal(0, .01, 60 * pf.SR).astype(np.float32); C1, L1 = pf.sound_rows(x1); x2 = x1.copy(); x2[30 * pf.SR:30 * pf.SR + pf.SR // 2] = 0; C2, L2 = pf.sound_rows(x2); check(pf.holes(x2).sum() == 50 and not pf.holes(x1).any() and C2[:, 2980:3070].max() < 8 and abs(L2[:, 2995:3055]).max() < 8 and np.allclose(C2[:, :2900], C1[:, :2900], atol=.01), f'a hole is no click and no quiet minute: {C2[:, 2980:3070].max()} {abs(L2[:, 2995:3055]).max()}')
 hum = (.3 * np.sin(2 * np.pi * 120 * np.arange(60 * pf.SR) / pf.SR) + rng.normal(0, .003, 60 * pf.SR)).astype(np.float32); hum[::pf.HOP] = 0; check(not pf.holes(hum).any(), 'one sample that is zero is no hole')
 hum = (.3 * np.sin(2 * np.pi * 120 * np.arange(60 * pf.SR) / pf.SR) + rng.normal(0, .003, 60 * pf.SR)).astype(np.float32); k = 30 * pf.SR + pf.SR // 480; hum[k:k + pf.SR // 2] = 0; C2 = pf.sound_rows(hum)[0][:, 2985:3065].max(); check(C2 < 6, f'a hole that cuts a loud hum in the middle of a block does not ring at its edges: {C2}')
@@ -425,6 +508,36 @@ check(len(two[0]) == 1 and len(two[1]) == 2 and two[0][0] == (two[1][0][0], two[
 
 seen9 = []; keep = pf.evidence; pf.evidence = lambda *a, **k: (seen9.append(k.get('at', a[6] if len(a) > 6 else None)), keep(*a, **k))[1]; pf.find(look, court(), None, model); pf.evidence = keep; check(seen9[0] is not None and set(seen9[0][1]) == {True, False}, 'the tool asks where the four stood when it weighs a serve inside a point')
 
+# ---- the ball in a pause (--ball)
+def with_ball(ball=None, change={}, m=model, **more):
+    """The tool on the made-up match; the point at 100 s begins where nobody is seen to serve, and the one at 60 s runs until 95 s."""
+    keep = pf.warm_up, pf.not_play
+    def given(P):
+        for p in P:
+            p.pop('serve_end', None); p.pop('serve_side', None); p['confidence_serve'] = .7; p['evidence']['serve'] = 0.0
+            if p['serve_t'] == all9[1]: p['end_t'] = all9[2] - 4.0
+        return dict(keep[0](P), **change)
+    pf.warm_up = given
+    try: return pf.find(json.loads(json.dumps(look)), court(), None, m, **(dict(ball=ball, **more) if ball else {}))
+    finally: pf.warm_up = keep[0]
+less9 = lambda q: {k: v for k, v in q.items() if k != 'ball'}
+all9 = [p['serve_t'] for p in r['points']]; asked = []; alone = with_ball(); no = with_ball(lambda a, b: asked.append((a, b)) or (False, '')); g = with_ball(lambda a, b: (True, ''))
+check(asked == [(all9[2] - 4.0, all9[2])] and less9(no) == alone and 'ball' not in alone and len(alone['points']) == 7, f'the ball is asked about the one pause of 3 to 8 s, and when it says no the answer is the same: {asked}')
+check([p['serve_t'] for p in g['points']] == all9[:2] + all9[3:] and g['points'][1]['joined_s'] == [[all9[2] - 4.0, all9[2]]] and [p for p in g['points'] if 'joined_s' not in p] == [p for q, p in enumerate(alone['points']) if q not in (1, 2)], 'it was in play: one rally, and all other points stay')
+check({k for k in alone if g[k] != alone[k]} == {'points', 'reel'} and [(c['serve_t'], c['end_t']) for c in g['reel'] if c not in alone['reel']] == [(all9[1], g['points'][1]['end_t'])], f"and only the points and the reel differ: {[k for k in alone if g[k] != alone[k]]}")
+pause9 = dict(from_s=all9[2] - 4.0, to_s=all9[2]); check(g['ball'] == dict(done=True, limit=None, asked=[dict(pause9, joined=True, why='')], over_limit=[]) and no['ball']['asked'] == [dict(pause9, joined=False, why='')], f"the answer says what was asked and what was joined: {g['ball']}")
+asked.clear(); q = with_ball(lambda a, b: asked.append((a, b)) or (True, ''), limit=0); check(not asked and less9(q) == alone and q['ball'] == dict(done=True, limit=0, asked=[], over_limit=[dict(pause9, why='not asked: over the limit')]), f"over the limit nobody asks, the points stay, and the answer names the pause: {q['ball']}")
+order = []; q = with_ball(lambda a, b: order.append('ball') or (True, ''), limit=3, early=lambda e: order.append(json.loads(json.dumps(e)))); check(len(order) == 2 and order[1] == 'ball' and less9(order[0]) == json.loads(json.dumps(alone)) and order[0]['ball'] == dict(done=False, limit=3, asked=[], over_limit=[]) and q == dict(g, ball=dict(g['ball'], limit=3)), 'the answer without joins is told before the first read of the ball, and it is the answer of a run without the ball')
+many9 = lambda P, ball, most, limit, early: (early(P[1:], dict(limit=limit, asked=['one'], over_limit=[])), (P[2:], dict(limit=limit, asked=['one', 'two'], over_limit=[])))[1]; keep = pf.one_rally; pf.one_rally = many9; early9 = []
+try: q = with_ball(lambda a, b: 0, limit=3, early=early9.append); check([(len(e['points']), e['ball']) for e in [*early9, q]] == [(7, dict(done=False, limit=3, asked=[], over_limit=[])), (6, dict(done=False, limit=3, asked=['one'], over_limit=[])), (5, dict(done=True, limit=3, asked=['one', 'two'], over_limit=[]))] and set(early9[1]) == set(q), f"after each pause the whole answer with the joins so far is told: {[e['ball'] for e in early9]}")
+finally: pf.one_rally = keep
+asked.clear(); hear = lambda a, b: asked.append((a, b)) or (True, ''); q = with_ball(hear, m=dict(model, guard=dict(play=99.0))); check(q['strange_film'] and not asked and len(q['points']) == 7 and q['ball'] == dict(done=True, limit=None, asked=[], over_limit=[]), 'in a film that cannot be trusted nobody asks')
+q = with_ball(hear, dict(cut=all9[2] - 1)); check(not asked and len(q['points']) == 5, 'nor in the warm-up: a rally of the match does not begin in it')
+keep = pf.wrong_sound; first9 = []; pf.wrong_sound = lambda *a: None if first9 else first9.append(1) or 'another film'
+early9 = []
+try: q = with_ball(hear, limit=5, early=early9.append); check([e['sound'] for e in early9] == ['another film'] and early9[0]['signs'] == q['signs'] and not early9[0]['ball']['done'] and q['ball']['limit'] == 5 and len(asked) == 1 and q['sound'] == 'another film' and len(q['points']) == 6, f'when the sound is not used, the pictures alone ask, and once: {asked}')
+finally: pf.wrong_sound = keep
+
 # ---- the end that needs no benefit of the doubt
 p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] = 2; p[50:64] = -.4; e[50] = 1; e[64] = 1.2; check(pf.sure_ends(p, e, [(20, 64)]) == [50] and pf.sure_ends(p, e, [(20, 50)]) == [50], 'after a clear end, play that is less likely than not is not sure')
 check(pf.sure_ends(p, e, [(20, 64)], w_end=30.0) == [64] and pf.sure_ends(-abs(p), e * 0, [(20, 64)]) == [26] and pf.sure_ends(p, e, [(96, 100)]) == [100], f'the end odds count as in the points; at least 3 s; the last moment of a film: {pf.sure_ends(-abs(p), e * 0, [(20, 64)])}'); e[:] = np.nan; check(pf.sure_ends(p, e, [(20, 64)]) == [50], 'odds of an end that are not known say nothing')
@@ -437,7 +550,7 @@ class Eyes:
     """Gives one box a picture that says which camera it was asked with."""
     def __init__(self, *a): pass
     def look(self, imgs, cams): return [[[round(float(c.p[4]), 4), round(float(c.p[5]), 4), 3.0, 4.0, .9]] for c in cams]
-real = pf.probe, pf.pictures, pf.Bodies; pf.probe, pf.Bodies = lambda film: dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), Eyes; by = np.radians([1.5, 1.0, 0]); slid_ = turned_view(room, by)
+real = pf.probe, pf.pictures, pf.Bodies; pf.probe, pf.Bodies = lambda film, wrap=(): dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None), Eyes; by = np.radians([1.5, 1.0, 0]); slid_ = turned_view(room, by)
 def film(show): pf.pictures = lambda *a: ((float(t), show(t)) for t in range(60))
 base_ = near.cam(0).p[4:6]
 film(lambda t: slid_ if 30 <= t <= 40 else room); w = pf.watch('x', court(no_camera_s=[[29.5, 40.5, 'slid']]), None); q = {r[0]: r for r in w['turned']}; check(sorted(q) == [float(t) for t in range(30, 41)] and all(np.abs(np.degrees(np.array(r[1:]) - by)).max() < .3 for r in q.values()), f"the turn of every picture that the court file refuses: {w['turned'][:1]}")
@@ -448,15 +561,94 @@ film(lambda t: slid_ if t == 30 else room); w = pf.watch('x', court(no_camera_s=
 top_ = np.zeros_like(room); top_[:240] = room[:240]; film(lambda t: top_ if t == 30 else room); w = pf.watch('x', court(no_camera_s=[[29.5, 30.5, 'half']]), None); check(w['pictures'][30][1] is None, 'a third of the scene is not the scene')
 film(lambda t: slid_ if t < 10 else room); w = pf.watch('x', court(no_camera_s=[[0, 9.5, 'not ready']]), None); check(len(w['turned']) == 10 and all(r[1] for r in w['pictures']) and np.abs(np.degrees(np.array(w['turned'][0][1:]) - by)).max() < .3, f"a film that begins before its first camera: {w['turned'][:1]}"); check(all(np.abs(np.array(r[1][0][:2]) - base_ - (by[:2] if r[0] < 10 else 0)).max() < .012 for r in w['pictures']), 'and those pictures are read with the turned camera')
 two_ = court(drift=[B(0, 30.4, 0, 0.0), B(30.6, 600, 1, 3.0)]); film(lambda t: room); w = pf.watch('x', two_, None); f = pf.Floor(two_, (1280, 720)); v = [r[1][0][0] for r in w['pictures']]; check(v == [round(float(f.cam(float(t)).p[4]), 2) for t in range(60)] and v[30] != v[31], f'two pictures in one run have two cameras: {v[28:33]}')
-w = pf.watch('x', court(), None, t0=920.0); check(w['pictures'][0][0] == 920 and w['pictures'][-1][0] == 979, 'the times of a copy that begins later are film times'); pf.probe, pf.pictures, pf.Bodies = real
+w = pf.watch('x', court(), None, t0=920.0); check(w['pictures'][0][0] == 920 and w['pictures'][-1][0] == 979, 'the times of a copy that begins later are film times')
+# ---- the colours of the bodies, from the same read
+class Two(Eyes):
+    """Two bodies in each picture: one on the left, one on the right."""
+    def look(self, imgs, cams): return [[[100, 100, 200, 400, .9], [700, 100, 800, 400, .9]] for _ in cams]
+red_ = np.zeros((720, 1280, 3), np.uint8); red_[:, :640] = (0, 0, 200); red_[:, 640:] = (200, 0, 0); film(lambda t: red_); pf.Bodies = Two; w = pf.watch('x', court(), None)
+check(all(len(r) == 3 and len(r[1]) == len(r[2]) == 2 for r in w['pictures']), f"each body has its colours: {w['pictures'][0]}"); red, blue = [np.array(k, float).ravel() for k in w['pictures'][0][2]]; check(np.abs(red - blue).max() > 40 and w['pictures'][0][2] == w['pictures'][59][2], f'two colours are two answers, and the same colour is the same answer: {red} {blue}')
+film(lambda t: other if 30 <= t <= 40 else room); pf.Bodies = Eyes; w = pf.watch('x', court(no_camera_s=[[29.5, 40.5, 'away']]), None); check(all(r[1:] == [None] for r in w['pictures'][30:41]), 'a picture with no camera has no colours either')
+film(lambda t: slid_ if t <= 34 and t >= 30 or t in (44, 59) else other if t > 34 else room); pf.Bodies = Two; w = pf.watch('x', court(no_camera_s=[[29.5, 99, 'fell']]), None); check([len(r) for r in w['pictures']] == [3] * 35 + [2] * 25, f"nor has a match that stands alone: its row has two values: {w['pictures'][44]}")
+rows_ = [[1.0, ['a'], ['c']], [2.0, None], [3.0, ['a'], ['c']], [4.0, None]]; check(pf.not_alone(rows_, [[3.0, 0, 0, 0]]) == [] and rows_ == [[1.0, ['a'], ['c']], [2.0, None], [3.0, None], [4.0, None]], f'the bodies and the colours go together: {rows_}')
+# ---- with a lock, the whole read goes behind it, in pieces
+asks_, reads_ = [], []; pf.probe = lambda film, wrap=(): asks_.append(tuple(wrap)) or dict(w=1280, h=720, seconds=60, key_gap=1.0, hdr=None); keep_piece, pf.PIECE = pf.PIECE, 25.0
+def part_of(film, info, threads=2, wrap=(), a=None, b=None):
+    reads_.append((tuple(wrap), a, b))
+    for t in range(60):
+        if (a is None or t >= a) and (b is None or t < b): yield float(t), red_
+pf.pictures = part_of; w = pf.watch('x', court(), None, wrap=['lock', 'held']); v = pf.watch('x', court(), None); pf.PIECE = keep_piece
+check(asks_ == [('lock', 'held'), ()] and reads_ == [(('lock', 'held'), None, 26.0), (('lock', 'held'), 24.0, 51.0), (('lock', 'held'), 49.0, None), ((), None, None)], f'the questions and the pieces go behind the lock: {asks_} {reads_}'); check(w['pictures'] == v['pictures'] and len(w['pictures']) == 60, 'and the answer is the same')
+tint = lambda b: [[int(b[0]) % 200, 1, 2], [3, 4, int(b[1]) % 200]]; L_ = dict(look, pictures=[[q[0], q[1], None if q[1] is None else [tint(b) for b in q[1]]] if q[1] is not None else [q[0], None] for q in look['pictures']])
+lab_ = lambda c: [int(v) for v in cv2.cvtColor(np.uint8([[c]]), cv2.COLOR_BGR2LAB)[0, 0]]
+img_ = np.full((400, 300, 3), 90, np.uint8); want_ = [(20, 20, 20), (200, 60, 30), (40, 40, 200), (150, 180, 220)]      # hair, shirt, shorts, legs
+for c, (p, q) in zip(want_, ((0, .15), (.15, .45), (.45, .67), (.67, 1))): img_[int(100 + 200 * p):int(100 + 200 * q), 100:180] = c
+got_ = pf.score_readers.colours(img_, [[100, 100, 180, 300, .9], [0, 0, 3, 5, .9], [-40, 100, 60, 300, .9]]); check(got_[0] == [v for c in want_ for v in lab_(c)], f'the four parts of a body have their own colours: {got_[0]}')
+check(got_[1] == [pf.score_readers.NONE] * 12 and len(got_[2]) == 12 and got_[2][3:6] == lab_((90, 90, 90)), 'a body too small to have colours has none, and one at the edge of the picture is read inside it'); check(pf.score_readers.colours(img_, []) == [], 'nobody')
+got_ = pf.score_readers.colours(img_, [[250, 340, 340, 460, .9], [269, 100, 369, 300, .9], [100, 399, 180, 499, .9]]); check(got_[0] == lab_((90, 90, 90)) * 2 + [pf.score_readers.NONE] * 6 and got_[1] == got_[2] == [pf.score_readers.NONE] * 12, f'at the right and the bottom edge too, and one pixel inside is no colour: {got_}')
+g1, g2 = (pf.find(q, court(), None, model) for q in (look, L_)); check(g1['points'] == g2['points'] and g1['reel'] == g2['reel'], 'and the points are the same with and without the colours')
+
+# ---- the true times (--times), after the joins
+from point_finder_rules import fits
+class Clock9:
+    def __init__(self, sure=True): self.sure = sure
+    def learn(self, spans): return [dict(yuv=[1, 2, 3], seen=99, seen_s=3.3, t=5.0)]
+    def times(self, asks, colours, done):
+        self.asks = asks
+        for k, q in enumerate(asks): done(k, dict(serve_t=q['s'] + 1.0, start='drop and hit', start_sure=self.sure, end_t=q['e'] - .5, end='a second bounce', end_sure=self.sure, whole=self.sure, seen_s=q['e'] - q['s'] - 1.5, read_s=20.0) if self.sure else dict(why='no'))
+bare9 = lambda q: {k: v for k, v in q.items() if k not in ('ball', 'times')}; plain9 = pf.find(json.loads(json.dumps(look)), court(), None, model); early9 = []; c9 = Clock9(); q = pf.find(json.loads(json.dumps(look)), court(), None, model, clock=c9, clock_limit=2, early=lambda e: early9.append(json.loads(json.dumps(e))))
+moved9 = [p for p in q['points'] if 'times' in p]; check(len(moved9) == 2 and all(p['serve_t'] == p['found_s'][0] + 1 for p in moved9) and [p for p in q['points'] if 'times' not in p] == [p for p in plain9['points'] if p['serve_t'] not in [m['found_s'][0] for m in moved9]] and 'ball' not in q, f'two rallies have the times that the ball gives, and all others stay: {moved9}')
+check(q['times']['done'] is True and q['times']['limit'] == 2 and len(q['times']['asked']) == 2 and len(q['times']['asked']) + len(q['times']['over_limit']) == sum(fits(plain9['points'], k9) is not False for k9 in range(len(plain9['points']))) and {k['serve_t'] for k in q['reel'][:2]} <= {p['serve_t'] for p in moved9} and all('proved' in k for k in q['reel']), f"the answer says what was asked, and the reel goes by it: {q['times']} {q['reel']}")
+check([(e['times']['done'], len(e['times']['asked'])) for e in early9] == [(False, 0), (False, 1)] and bare9(early9[0]) == json.loads(json.dumps(plain9)), f"the answer is told before the first read and after each: {[e['times'] for e in early9]}")
+q = pf.find(json.loads(json.dumps(look)), court(), None, model, clock=Clock9(False)); check([(p['serve_t'], p['end_t']) for p in q['points']] == [(p['serve_t'], p['end_t']) for p in plain9['points']] and {(k['serve_t'], k['end_t'], k['score']) for k in q['reel']} == {(k['serve_t'], k['end_t'], k['score']) for k in plain9['reel']} and all(k['proved'] == 0 for k in q['reel']), 'where the ball says nothing, every time stays, and the same rallies are in the reel')
+early9 = []; c9 = Clock9(); q = with_ball(lambda a, b: (True, ''), clock=c9, early=lambda e: early9.append(json.loads(json.dumps(e)))); check((all9[1], g['points'][1]['end_t']) in [(a['s'], a['e']) for a in c9.asks] and [(e['ball']['done'], e['times']['done']) for e in early9[:2]] == [(False, False), (True, False)] and len(early9) == 1 + len(c9.asks) and q['ball']['done'] and q['times']['done'], f"the joins come first, and the joined rally is asked as one: {[(e['ball']['done'], e['times']['done']) for e in early9]}")
+c9 = Clock9(); c9.asks = None; q = pf.find(json.loads(json.dumps(look)), court(), None, dict(model, guard=dict(play=99.0)), clock=c9); check(q['strange_film'] and c9.asks is None and q['times'] == dict(done=True, limit=None, asked=[], over_limit=[]), 'in a film that cannot be trusted nobody asks')
+pf.probe, pf.pictures, pf.Bodies = real
 
 # ---- the command line
 import tempfile, contextlib, io
 keep = pf.watch, pf.sound_of, pf.find; asked = {}
-pf.watch = lambda film, c, det, th, wrap, t0, a, b, say: asked.update(watch=(film, wrap, t0)) or dict(look, seconds={}); pf.sound_of = lambda film, wrap=(): asked.update(sound=(film, wrap)) or np.zeros(9 * pf.SR, np.float32); pf.find = lambda l, c, x, m, s0=0.0: asked.update(s0=s0) or r
+pf.watch = lambda film, c, det, th, wrap, t0, a, b, say, **k: asked.update(watch=(film, wrap, t0)) or dict(look, seconds={}); pf.sound_of = lambda film, wrap=(): asked.update(sound=(film, wrap)) or np.zeros(9 * pf.SR, np.float32); pf.find = lambda l, c, x, m, s0=0.0, **k: asked.update(s0=s0, **k) or r
 with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
     j = lambda n_, doc: (pf.save(doc, os.path.join(d, n_)), os.path.join(d, n_))[1]; good_ = j('court.json', court())
-    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--wrap', 'lock me']); check(asked == dict(watch=('copy.mp4', ['lock', 'me'], 920.0), sound=('copy.mp4', ['lock', 'me']), s0=920.0), f'the sound of a copy begins where the copy begins, and the lock holds for it too: {asked}')
+    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--wrap', "'a lock' me"]); check(asked == dict(watch=('copy.mp4', ['a lock', 'me'], 920.0), sound=('copy.mp4', ['a lock', 'me']), s0=920.0), f'the sound of a copy begins where the copy begins, and the lock holds for it too: {asked}')
+    import ball_joins; was9 = ball_joins.Ball; ball_joins.Ball = lambda *a: ('the ball', *a)
+    try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--wrap', "'a lock' me"])
+    finally: ball_joins.Ball = was9
+    b9 = asked.pop('ball'); check(b9[:2] == ('the ball', 'copy.mp4') and isinstance(b9[2], pf.Floor) and b9[4:7] == (['a lock', 'me'], 920.0, pf.ffbin('ffmpeg')) and b9[8] == 3, f'--ball: the ball is read in the same file, behind the same lock, by the same clock and thread count: {b9}')
+    was9 = ball_joins.Ball; ball_joins.Ball = lambda *a: ('the ball', *a)
+    try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--read-threads', '1'])
+    finally: ball_joins.Ball = was9
+    check(asked.pop('ball')[8] == 1, '--read-threads sets the thread count of Ball.cut')
+    check(asked.pop('limit') is None and callable(asked.pop('early')), 'without a number all pauses are asked')
+    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920']); check(not {'ball', 'limit', 'early'} & set(asked), 'without it nobody asks about the ball')
+    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--times', '--times-limit', '3', '--times-procs', '4', '--threads', '2', '--wrap', "'a lock' me"]); c9 = asked.pop('clock'); check(asked.pop('clock_limit') == 3 and callable(asked.pop('early')) and 'ball' not in asked and c9.procs == 4 and c9.job == dict(film=os.path.abspath('copy.mp4'), court=os.path.abspath(good_), size=look['size'], turned=[], wrap=['a lock', 'me'], t0=920.0, ffmpeg=pf.ffbin('ffmpeg'), threads=1, first=look['pictures'][0][0], last=look['pictures'][-1][0]), f'--times: the same file, lock and clock, and what the processes need: {c9.job}'); json.dumps(c9.job)
+    def th9(*more): pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--times', *more]); [asked.pop(k) for k in ('clock_limit', 'early')]; return asked.pop('clock').job['threads']
+    check([th9('--times-procs', '4', '--threads', '8'), th9('--times-procs', '4', '--threads', '4', '--read-threads', '9'), th9('--threads', '3')] == [2, 2, 3], 'the rallies that are read at once share the threads')
+    mock9, o9 = pf.find, os.path.join(d, 'early.json'); there = []; two9 = dict(r, ball=dict(done=True, limit=2, asked=[dict(from_s=1.0, to_s=5.0, joined=True, why='in play'), dict(from_s=11.0, to_s=15.0, joined=False, why='no')], over_limit=[dict(from_s=21.0, to_s=25.0, why='not asked: over the limit')]))
+    def told9(stop):
+        def find(l, c, x, m, s0=0.0, ball=None, limit=None, early=None):
+            early(dict(r, ball=dict(done=False, limit=limit))); there.append(pf.load(o9))
+            if stop: raise SystemExit(143)
+            return two9
+        return find
+    log9 = io.StringIO()
+    try:
+        pf.find = told9(True)
+        try: pf.main(['copy.mp4', good_, o9, '--ball', '--ball-limit', '2']); rc = 0
+        except SystemExit as e: rc = e.code
+        check(rc == 143 and len(there) == 1 and there[0]['ball'] == dict(done=False, limit=2) and pf.load(o9) == there[0] and there[0]['film'] == 'copy.mp4' and len(there[0]['points']) == 7 and {'run_s', 'peak_gb', 'pictures'} <= set(there[0]), 'the whole answer without joins is on the disk before the ball is read, and it stays when the tool is stopped there')
+        pf.find = told9(False)
+        with contextlib.redirect_stderr(log9): pf.main(['copy.mp4', good_, o9, '--ball', '--ball-limit', '2'])
+    finally: pf.find = mock9
+    check(pf.load(o9)['ball'] == two9['ball'] and there[1]['ball']['done'] is False, 'and the answer with the joins takes its place'); log9 = log9.getvalue(); check('the ball from 21.0 to 25.0 s: not asked: over the limit' in log9 and 'the ball: asked about 2 pauses, 1 joined, 1 over the limit' in log9, f'the log names what was not asked, and counts: {log9}')
+    for bad in (['--times-limit', '2'], ['--times', '--times-limit', '0'], ['--times', '--times-procs', '0'], ['--ball-limit', '2'], ['--ball', '--ball-limit', '0'], ['--ball', '--ball-limit', '1.5']):
+        try: pf.main(['copy.mp4', good_, o9, *bad]); rc = 0
+        except SystemExit as e: rc = e.code
+        check(rc == 2, f'a limit without --ball, or that is no number of pauses, is refused: {bad} {rc}')
+    try: pf.save(dict(a=1, b=object()), o9); rc = 0
+    except TypeError: rc = 1
+    check(rc == 1 and pf.load(o9)['ball'] == two9['ball'] and not [n_ for n_ in os.listdir(d) if n_.endswith('.tmp')], 'a file that could not be written to its end leaves the old one, and nothing beside it')
     pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--sound', 'film.mov']); check(asked['sound'][0] == 'film.mov' and asked['s0'] == 0.0, 'the sound of the whole film begins at 0'); check(len(pf.load(os.path.join(d, 'o.json'))['points']) == 7, 'the points are in the file')
     for doc in (dict(court(), accuracy='coarse'), dict(accuracy='exact'), {}):
         try: pf.watch, pf.find = keep[0], keep[2]; pf.main(['none.mp4', j('bad.json', doc), os.path.join(d, 'o2.json'), '--looked', j('seen.json', look)]); q = ''

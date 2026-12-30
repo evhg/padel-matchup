@@ -1851,9 +1851,9 @@ class Slides(unittest.TestCase):
         T = [30.0 * k for k in range(11)]; first = types.SimpleNamespace(colour='bright'); film = types.SimpleNamespace(size=(1920, 1080))
         for second in (False, True):
             asked = []
-            with unittest.mock.patch.multiple(cf, steady_stretch=lambda *a: (0.0, 300.0, 0.1), median_tiles=lambda *a: types.SimpleNamespace(small=lambda w: None), solve=lambda im, follow=False: asked.append(follow) or dict(ok=False, reason='none')):
+            with unittest.mock.patch.multiple(cf, steady_stretch=lambda *a: (0.0, 300.0, 0.1), median_tiles=lambda *a: types.SimpleNamespace(small=lambda w: None), solve=lambda im, follow=False: asked.append((follow, cf.PALE_S[0])) or dict(ok=False, reason='none')):
                 r, tr = cf.refit(film, first, None, [0.0, 300.0], T, [1] * len(T), np.zeros((len(T), 3, 2)), '', lambda m: None, 0, second)
-            self.assertEqual((asked, r['ok'], tr), ([second], False, None))
+            self.assertEqual((asked, r['ok'], tr, cf.PALE_S[0]), ([(second, 110), (second, cf.PALE_S_WARM)], False, None, 110))
 
     def test_the_witness(self):
         """The whole film's rough court is wrong (it holds the time before play). Then the finder's court of the frames like the
@@ -2115,6 +2115,207 @@ class KeptFrames(unittest.TestCase):
         with unittest.mock.patch.object(cf, 'Film4K', opened), unittest.mock.patch.object(cf, 'find_court', lambda f: dict(status='ok', _whole=dict(camera=1))):
             with self.assertRaises(Seen): cf.find_court_exact('film.mov', [np.zeros((4, 4, 3), np.uint8)], None, kept='folder')
         self.assertEqual(got['kept'], 'folder')
+
+
+def warm_sandy(im):
+    """Warm floodlights on a neutral/sandy floor: painted white lines drop in blue (`B < floor`), so
+    min(B, G, R) inverts painted lines (-35) while luminance (_gray) stays strongly positive (+98)
+    and walls, corners, and net keep their exact contrast."""
+    g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    out = im.astype(np.float32).copy()
+    is_paint = np.clip((g - 180.0) / 40.0, 0.0, 1.0)
+    out[..., 0] = out[..., 0] - 150.0 * is_paint
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+class WarmLightAndRefit(unittest.TestCase):
+    """Warm floodlights (painted lines warmer than a sandy floor) and refits whose steadiest stretch has zero-mean wobble."""
+
+    def test_warm_light_white_map_keeps_lines_and_refuses_saturated_stripes(self):
+        """With the warm-lamp limit (PALE_S_WARM), painted white lines under warm floodlights (HSV S ~ 107) stay
+        strong in white_map and solve(), while a strongly saturated stripe (S = 235) stays zero; the default limit
+        stays at 110."""
+        cam = cf.Camera(TRUE_CAM)
+        bg = draw_court(cam, seed=2)
+        # Warm lamp tint (B=0.58, G=0.88, R=1.0) gives painted lines HSV S ~ 107
+        warm = np.clip(bg.astype(np.float32) * np.array([0.58, 0.88, 1.0], np.float32), 0, 255).astype(np.uint8)
+        q = cam.project(cf._seg((2.0, cf.SVC_Y, 0.0), (8.0, cf.SVC_Y, 0.0), 40)).astype(int)
+        w0, th0 = cf.white_map(warm, tophat=True)
+        self.assertLess(float(w0[q[:, 1], q[:, 0]].mean() / max(th0[q[:, 1], q[:, 0]].mean(), 1e-6)), 0.15)
+        with unittest.mock.patch.object(cf, 'PALE_S', [cf.PALE_S_WARM]):
+            w, th = cf.white_map(warm, tophat=True)
+            ratio = float(w[q[:, 1], q[:, 0]].mean() / max(th[q[:, 1], q[:, 0]].mean(), 1e-6))
+            self.assertGreater(ratio, 0.75)
+            sol = cf.solve(warm, True)
+            self.assertTrue(sol['ok'], (sol.get('reason'), sol.get('detail')))
+            self.assertLess(np.abs(cf.key_points(sol['camera'])[:6] - cf.key_points(cam)[:6]).max(), 6.0)
+            # Strongly saturated stripe (S = 235) must remain suppressed to 0 even with PALE_S_WARM
+            sat = np.full((120, 200, 3), (120, 120, 120), np.uint8)
+            sat[58:63, :] = (20, 210, 250)
+            self.assertEqual(float(cf.white_map(sat)[58:63, 40:160].max()), 0.0)
+
+    def test_pale_orange_line_does_not_mislead_rough_court(self):
+        """A pale orange stripe (HSV S between 107 and 235, here S = 115..125) 60 cm behind the near service line
+        is rejected by the default white_map limit (110) so solve() keeps the true court; a wide limit everywhere
+        (150 or 200) mistakes it for the service line."""
+        cam = cf.Camera(TRUE_CAM)
+        base = draw_court(cam, seed=2)
+        quad = cam.project(np.array([(0.0, cf.SVC_Y + 0.575, 0.0), (10.0, cf.SVC_Y + 0.575, 0.0),
+                                     (10.0, cf.SVC_Y + 0.625, 0.0), (0.0, cf.SVC_Y + 0.625, 0.0)])).astype(np.int32)
+        for sat in (115, 125):
+            lo = 245.0 * (1.0 - sat / 255.0)
+            col = (int(round(lo)), int(round((lo + 245.0) / 2.0 + 15.0)), 245)
+            im = base.copy()
+            cv2.fillConvexPoly(im, quad, col, lineType=cv2.LINE_AA)
+            with self.subTest(sat=sat):
+                sol = cf.solve(im, True)
+                self.assertTrue(sol['ok'], (sol.get('reason'), sol.get('detail')))
+                self.assertLess(np.abs(cf.key_points(sol['camera'])[:6] - cf.key_points(cam)[:6]).max(), 8.0)
+
+    def test_warm_light_stripe_measure_and_tracker(self):
+        """Under warm floodlights on a sandy blue floor where min(B, G, R) is lower on the paint than on the floor,
+        _measure_line uses luminance: exact_camera and Tracker succeed at 1920 and 4K, and still refuse a 2 cm slide."""
+        for cam in (cf.Camera(TRUE_CAM), cf.Camera(CAM4K, (3840, 2160))):
+            size = cam.size
+            with self.subTest(size=size):
+                day_im = with_texture(cam, draw_court(cam, seed=3, size=size, corners=True, noise=1.5, **LOOK))
+                warm_im = warm_sandy(day_im)
+                st_day = cf.TileStore([[day_im]], size)
+                st_warm = cf.TileStore([[warm_im]], size)
+                p = cam.p.copy(); p[0] *= 1.01; p[3] += 0.02; p[5] += math.radians(0.15)
+                r = cf.exact_camera(st_warm, cf.Camera(p, size), 'bright', st_warm.small(1920), boot=15)
+                self.assertTrue(r['ok'], r['why'])
+                self.assertIn('near_service', r['groups'])
+                self.assertGreaterEqual(int(r['keep']['near_service'].sum()), 20)
+                self.assertLess(floor_error(cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 1.5 * size[0] / 1920.0)
+                # Tracker built on daylight median accepts warm-lit still frame and refuses a 2 cm slide
+                high = cf.drift_boxes(cam, st_day.small(1920))
+                floor = cf.floor_boxes(cam)
+                tr = cf.Tracker(cam, high, floor, st_day)
+                d0 = np.zeros((len(high), 2))
+                s = tr.sample(100.0, d0, [st_warm.crop(*b) for b in floor], [np.zeros(4)])
+                self.assertIsNotNone(s)
+                why, facts = tr.judge([s['e']] * 3)
+                self.assertIsNone(why, facts)
+                # Real 2 cm slide under the same warm floodlights is still refused
+                for slide in ([0.02, 0.0, 0.0], [0.0, 0.02, 0.0]):
+                    ps = cam.p.copy(); ps[1:4] += slide; moved = cf.Camera(ps, size)
+                    warm_m = warm_sandy(with_texture(moved, draw_court(moved, seed=4, size=size, corners=True, noise=1.5, **LOOK)))
+                    st_m = cf.TileStore([[warm_m]], size)
+                    dm = np.array([cf.phase_shift(m, cv2.cvtColor(st_m.crop(*b), cv2.COLOR_BGR2GRAY))[:2] for m, b in zip(tr.med, high)])
+                    sm = tr.sample(200.0, dm, [st_m.crop(*b) for b in floor], [np.zeros(4)])
+                    self.assertIsNotNone(sm, (size, slide))
+                    why_m, _ = tr.judge([sm['e']] * 3)
+                    self.assertIsNotNone(why_m, (size, slide))
+
+    def test_refit_retries_warm_lamps_and_checks_rough_witness(self):
+        """refit() retries solve() with PALE_S_WARM when 110 finds no court (and restores PALE_S even if solve raises);
+        it refuses a fit when solve() is not ok (even with a camera) or when its first start disagrees with the rough witness."""
+        import types
+        cam = cf.Camera(TRUE_CAM)
+        day_im = with_texture(cam, draw_court(cam, seed=3, corners=True, noise=1.5, **LOOK))
+        warm_im = np.clip(day_im.astype(np.float32) * np.array([0.58, 0.88, 1.0], np.float32), 0, 255).astype(np.uint8)
+        st_day = cf.TileStore([[day_im]], cam.size)
+        st_warm = cf.TileStore([[warm_im]], cam.size)
+        high = cf.drift_boxes(cam, st_day.small(1920)); floor = cf.floor_boxes(cam)
+        tr0 = cf.Tracker(cam, high, floor, st_day, 'bright', (0.0, 300.0))
+        unc0 = dict(f_px=dict(sd=2.0))
+        film = types.SimpleNamespace(size=cam.size)
+        T = [30.0 * k for k in range(11)]
+        shifts = np.zeros((len(T), len(high), 2))
+        crops = [1] * len(T)
+
+        # 1. Warm-lamp stretch fails solve at 110, succeeds on refit's 150 retry, and restores PALE_S to 110
+        self.assertFalse(cf.solve(st_warm.small(1920), True)['ok'])
+        with unittest.mock.patch.object(cf, 'median_tiles', lambda *a: st_warm):
+            r, tr = cf.refit(film, tr0, unc0, [0.0, 300.0], T, crops, shifts, '', lambda m: None, 15, True)
+        self.assertTrue(r['ok'], r['why'])
+        self.assertIsNotNone(tr)
+        self.assertLess(floor_error(cam, r['camera'], cf.feature_points(r['groups'], r['keep'])), 2.0)
+        self.assertEqual(cf.PALE_S[0], 110)
+
+        # 2. If the 150 retry raises, PALE_S is still restored to 110
+        calls = [0]
+        def raising_solve(im, follow=False):
+            calls[0] += 1
+            if calls[0] == 1: return dict(ok=False, reason='lines_not_found')
+            raise RuntimeError('boom')
+        with unittest.mock.patch.object(cf, 'median_tiles', lambda *a: st_day), \
+             unittest.mock.patch.object(cf, 'solve', raising_solve):
+            with self.assertRaises(RuntimeError):
+                cf.refit(film, tr0, unc0, [0.0, 300.0], T, crops, shifts, '', lambda m: None, 5, False)
+        self.assertEqual(cf.PALE_S[0], 110)
+
+        # 3. Rough court not ok, even with a camera present, must be refused
+        sol_ok = cf.solve(st_day.small(1920), False)
+        self.assertTrue(sol_ok['ok'])
+        sol_bad = dict(sol_ok, ok=False, reason='fit_poor')
+        with unittest.mock.patch.object(cf, 'median_tiles', lambda *a: st_day), \
+             unittest.mock.patch.object(cf, 'solve', lambda im, follow=False: sol_bad):
+            r_bad, tr_bad = cf.refit(film, tr0, unc0, [0.0, 300.0], T, crops, shifts, '', lambda m: None, 15, False)
+        self.assertFalse(r_bad['ok'])
+        self.assertIsNone(tr_bad)
+
+        # 4. First start lands on a court that disagrees with the stretch's rough witness, and the rough start itself
+        #    cannot fit the picture: refit must refuse
+        p_off = cam.p.copy(); p_off[2] += 0.65
+        wrong_cam = cf.Camera(p_off, cam.size)
+        wrong_samples = {k: np.asarray(v, float) + (0.0, 22.0) for k, v in sol_ok['samples'].items() if v is not None and len(v)}
+        sol_other = dict(sol_ok, camera=wrong_cam, samples=wrong_samples)
+        with unittest.mock.patch.object(cf, 'median_tiles', lambda *a: st_day), \
+             unittest.mock.patch.object(cf, 'solve', lambda im, follow=False: sol_other):
+            r_w, tr_w = cf.refit(film, tr0, unc0, [0.0, 300.0], T, crops, shifts, '', lambda m: None, 15, False)
+        self.assertFalse(r_w['ok'], r_w.get('why'))
+        self.assertIsNone(tr_w)
+
+    def test_refit_accepts_oscillating_stretch_and_refuses_wrong_or_sliding(self):
+        """After a slide, a stretch with small zero-mean pitch oscillation (> 2 * EX_STEADY_PX * sc peak to peak)
+        is accepted by refit when the median fit and drift blocks pass; a wrong camera, a zoom, or a continuous slide is refused."""
+        base = cf.Camera(TRUE_CAM)
+        def shifted(dC, deg=(0.0, 0.0, 0.0), fmul=1.0):
+            p = base.p.copy(); p[0] *= fmul; p[1:4] += dC; p[4:7] += np.radians(deg); return cf.Camera(p)
+
+        # Case A: 2 cm slide at 900 s, then smooth zero-mean pitch oscillation (+/-0.65 px in 1920 -> p2p ~ 1.3 px > 1.0 px limit,
+        # step-to-step < 0.4 px so drift blocks hold cleanly)
+        a = base
+        b_mid = shifted([0.02, 0.0, -0.01], (0.0, 0.0, 0.0))
+        wave = lambda k: 0.043 * math.sin(2.0 * math.pi * k / 10.0)
+        shots = [(0.0, a, True)] + [(900.0 + 30.0 * k, shifted([0.02, 0.0, -0.01], (0.0, wave(k), 0.0)), True) for k in range(20)]
+        rep = DrawnFilm(shots, 1500.0, noise=1.5, **LOOK).court()
+        self.assertEqual(rep['status'], 'ok', rep.get('detail'))
+        doc = rep['court']
+        self.assertEqual(len(doc.get('cameras') or []), 2, rep['exact']['refits'])
+        self.assertTrue(any(r['ok'] for r in rep['exact']['refits']), rep['exact']['refits'])
+        self.assertLess(floor_error(a, cf.camera_at(doc, 300.0, a.size)), 2.0)
+        self.assertLess(floor_error(b_mid, cf.camera_at(doc, 1200.0, a.size)), 2.0)
+        self.assertIsNone(cf.camera_at(doc, 900.0))
+
+        # Case B1: zoom (+3% focal length) with the same oscillation at 1290 s is still refused by same_lens
+        shots_z = [(0.0, a, True)] + [(1290.0 + 30.0 * k, shifted([0.0, 0.0, 0.0], (0.0, wave(k), 0.0), fmul=1.03), True) for k in range(7)]
+        rep_z = DrawnFilm(shots_z, 1500.0, noise=1.5, **LOOK).court()
+        self.assertEqual(rep_z['status'], 'ok', rep_z.get('detail'))
+        self.assertNotIn('cameras', rep_z['court'])
+        self.assertTrue(any('not the same lens' in str(r.get('why')) for r in rep_z['exact']['refits']), rep_z['exact']['refits'])
+
+        # Case B2: continuous slide after 1260 s (4 mm sideways + 4 mm down every 30 s) must not be accepted as one camera
+        shots_c = [(0.0, a, True)] + [(1260.0 + 30.0 * k, shifted([0.02 + 0.004 * k, 0.0, -0.01 - 0.004 * k]), True) for k in range(8)]
+        rep_c = DrawnFilm(shots_c, 1500.0, noise=1.5, **LOOK).court()
+        self.assertEqual(rep_c['status'], 'ok', rep_c.get('detail'))
+        doc_c = rep_c['court']
+        covered_after = sum(1 for t in np.arange(1290.0, 1480.0, 30.0) if cf.camera_at(doc_c, float(t)) is not None)
+        self.assertEqual(covered_after, 0, doc_c.get('pieces'))
+
+    def test_steady_note_scales_limit_to_picture_width(self):
+        """On a 1920 px film, the note about steadiest stretch movement states the scaled limit (0.5 px), not 1.0."""
+        a = cf.Camera(TRUE_CAM)
+        p = a.p.copy(); p[5] += math.radians(0.05)       # ~ 0.75 px in 1920 (between 0.5 and 1.0)
+        b = cf.Camera(p)
+        shots = [(30.0 * k, (a, b)[k % 2], True) for k in range(20)]
+        rep = DrawnFilm(shots, 600.0).court()
+        self.assertEqual(rep['status'], 'ok', rep.get('detail'))
+        notes = rep['exact'].get('notes') or []
+        self.assertTrue(any('more than 0.5' in n for n in notes), notes)
+        self.assertFalse(any('more than 1.0' in n for n in notes), notes)
 
 
 if __name__ == '__main__':

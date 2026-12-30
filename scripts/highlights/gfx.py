@@ -1,6 +1,7 @@
 """Broadcast graphics for the highlight reel: cards, lower thirds, name tags. Kicksmash colours, Barlow Condensed."""
-import os, numpy as np, cv2
+import bisect, math, os, numpy as np, cv2, unicodedata
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
+import honest, script_fonts as SF
 
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # models/, fonts/ and match/ live here
 LIME, INK, BLUE, WHITE = (200, 241, 53), (20, 22, 26), (27, 79, 216), (255, 255, 255)
@@ -74,16 +75,17 @@ def of_team(team, a, b, none):
     """The colour of a pair: a for team 0, b for team 1. Any other value is a pair that nobody is sure of: never the colour of one of the two."""
     return a if team == 0 else b if team == 1 else none
 
-def name_tag(name, team):
-    """A small pill that floats over a player's head: lime for one pair, blue for the other, grey when the pair is not sure; a pointer below."""
+def name_tag(name, team, tip=None):
+    """A small pill that floats over a player's head: lime for one pair, blue for the other, grey when the pair is not sure; a pointer below, `tip` px from its
+    left side (None: in the middle). It is 60 px wide or more: a name of one letter has room for its pointer too."""
     f = font(34, 'ExtraBold'); s = name.upper()
-    tw = int(tracked_w(s, f, 1.5)); pad = 14; h = 46
-    im, d = _sheet('RGBA', (tw + 2 * pad, h + 12), (0, 0, 0, 0))
+    tw = int(tracked_w(s, f, 1.5)); pad = 14; h = 46; w = max(tw + 2 * pad, 60)
+    im, d = _sheet('RGBA', (w, h + 12), (0, 0, 0, 0))
     bg, fg = of_team(team, (LIME, INK), (BLUE, WHITE), (GREY, WHITE))
-    d.rounded_rectangle((0, 0, tw + 2 * pad - 1, h - 1), 8, fill=bg + (255,))
-    cx = (tw + 2 * pad) // 2
+    d.rounded_rectangle((0, 0, w - 1, h - 1), 8, fill=bg + (255,))
+    cx = w // 2 if tip is None else min(max(tip, 18), w - 18)
     d.polygon([(cx - 9, h - 1), (cx + 9, h - 1), (cx, h + 10)], fill=bg + (255,))
-    tracked(d, (pad, 1), s, f, fg + (255,), 1.5)
+    tracked(d, ((w - tw) // 2, 1), s, f, fg + (255,), 1.5)
     return rgba_to_bgra(im)
 
 def speech(text, team, width=26):
@@ -214,24 +216,117 @@ def stat_bubble(value, unit, label=None, team=0):
     if label: tracked(d, ((w - wl) / 2, 84), label.upper(), f3, (200, 205, 212, 255), 2)
     return rgba_to_bgra(im)
 
-def score_box(names, serving, sets, games, points, hot=None, teams=(0, 1)):
+def two_lines(name):
+    """The name of a team on two lines, broken where the longer line is shortest: "Ana &", "Bo". The "&" ends the first line. One word stays one line."""
+    w = name.split(); cuts = [i for i in range(1, len(w)) if w[i] != '&']
+    return min(([' '.join(w[:i]), ' '.join(w[i:])] for i in cuts), key=lambda two: max(map(len, two)), default=[name])
+
+NAME_ROW, NAME_X, CELL = 56, 46, 60      # the score box (design pixels): the height of a row, where the names begin, the width of a number
+BOX_W = 420        # the widest box of a count (scorebox.py)
+NAME_MIN = 16      # the smallest letters of a name in a box with a limit of its width: smaller ones cannot be read on a phone
+def house(): return f'{S}/fonts/BarlowCondensed-ExtraBold.ttf'
+
+def name_runs(s, size):
+    """A line of names as its parts: [(text, font, one string?)]. A name that the house font has no letters for has the font of script_fonts.name_parts; a script that
+    needs shaping (Thai, Arabic) is one string without letter spacing."""
+    if (s, size) in _fonts: return _fonts[s, size]
+    parts = _fonts[s] = _fonts.get(s) or [(SF.ltr(t), path, i, SF.shaped(t)) for t, path, i in SF.name_parts(s, house())]
+    for _, path, i, _ in parts:
+        if path != house() and (size, path, i) not in _fonts: _fonts[size, path, i] = ImageFont.truetype(path, size, index=i) if K == 1 else SF.ScaledFont(path, i, size, K)
+    out = _fonts[s, size] = [(t, font(size, 'ExtraBold') if path == house() else _fonts[size, path, i], whole) for t, path, i, whole in parts]
+    return out
+
+def _real(f): return getattr(f, 'real', f)
+def name_w(s, size, gap):
+    long = lambda t, f: (lambda w: sum(w[ch] + gap for ch in t))({ch: f.getlength(ch) for ch in set(t)})
+    return sum(f.getlength(t) + gap if whole else long(t, f) for t, f, whole in name_runs(s, size)) - gap
+
+def name_ink(s, size):
+    """The first row with ink of a line and the row after the last one, in real pixels from the top of the house font (all parts stand on its base line)."""
+    base = _real(font(size, 'ExtraBold')).getmetrics()[0]
+    rows = [(b[1] + down, b[3] + down) for t, f, whole in name_runs(s, size) for down in [base - _real(f).getmetrics()[0]] for part in ([t] if whole else t) if part.strip() for b in [_real(f).getbbox(part)]]
+    return min((a for a, _ in rows), default=0), max((b for _, b in rows), default=0)
+
+def name_places(lines, size, y):
+    """Where the lines of a row of the box begin, when the row begins at y (design pixels), or None: they do not fit in it. The capitals stand in the middle of the row.
+    Where an accent or a mark would then touch the edge of the row or the other line, the room that the ink leaves is shared out: over, between and under the lines."""
+    cap = font(size, 'ExtraBold').getbbox('H'); mid = y + NAME_ROW / 2 - (cap[1] + cap[3]) / 2; ink = [name_ink(s, size) for s in lines]; top, end = y * K, (y + NAME_ROW) * K; clear = max(1, round(size / 10)) * K
+    # on a whole pixel: Pillow cuts the top off a text that begins at a part of a pixel above the picture
+    at = [y + 5 if size == 36 else round((mid + (i - (len(lines) - 1) / 2) * size) * K) / K for i in range(len(lines))]
+    rows = [(math.floor(a * K + t), math.ceil(a * K + b)) for a, (t, b) in zip(at, ink)]
+    if rows[0][0] >= top + K and rows[-1][1] <= end - K and all(p[1] + clear <= q[0] for p, q in zip(rows, rows[1:])): return at
+    free = int((end - top - sum(b - t for t, b in ink)) // (len(lines) + 1)); at, here = [], math.ceil(top)
+    for t, b in ink: here += free; at.append((here - t) / K); here += b - t
+    return at if free >= clear else None
+
+def cut_end(s):
+    """What is left of a name, with "…" at the end where it was cut. Words that run from the right (Arabic, Hebrew) end at their left, so there it stands before the last of them."""
+    side = [unicodedata.bidirectional(ch) for ch in s]; after = max((i + 1 for i, d in enumerate(side) if d == 'L'), default=0)
+    at = next((i for i in range(after, len(s)) if side[i] in ('R', 'AL')), len(s)); return s[:at] + '…' + s[at:]
+
+def cut_name(s, size, room):
+    """A line of a name that is too long at any size, with "…" where its last word is cut: the last resort. The "&" at the end of a line stays."""
+    if name_w(s, size, 0) <= room: return s
+    tail = ' &' if s.endswith(' &') else ''; s = s[:len(s) - len(tail)]
+    ends = [n for n in range(len(s) - 1, 0, -1) if unicodedata.category(s[n])[0] != 'M']      # never between a letter and its mark
+    short = lambda n: cut_end(s[:n].rstrip()) + tail
+    k = bisect.bisect_left(ends, True, key=lambda n: name_w(short(n), size, 0) <= room); return short(ends[k]) if k < len(ends) else '…'
+
+def fit_names(names, room=math.inf):
+    """The names of the two rows of a score box in `room` design pixels: -> (the lines of each row, the size of the letters, the space between them). Both rows in one
+    form: one line, down to 28; then two lines, from 26 down (the smallest words of the mark of the reel have 22); then two lines with no space between the letters.
+    The letters are never smaller than NAME_MIN: what is too long for that is cut (`cut_name`). A sign or a letter that no font here has is left out
+    (`script_fonts.box_name`); whether a count may then have a box is asked before (`script_fonts.no_font_for`)."""
+    names = [SF.box_name(n, house(), whole=False) for n in names]; one, two = [[n] for n in names], [two_lines(n) for n in names]
+    fits = lambda rows, size, gap: max(name_w(s, size, gap) for lines in rows for s in lines) <= room and all(name_places(lines, size, 0) for lines in rows)
+    for rows, sizes, gap in ((one, range(36, 27, -2), 2), (two, range(26, NAME_MIN - 1, -1), 2), (two, range(26, NAME_MIN - 1, -1), 0)):
+        for size in sizes:
+            if fits(rows, size, gap): return rows, size, gap
+    short = lambda form: [[cut_name(s, NAME_MIN, room) for s in lines] for lines in form]
+    # one line when the ink of two is too high for a row, and also when it is too high by itself (score_box then puts the capitals in the middle)
+    return next(((rows, NAME_MIN, 0) for rows in map(short, (two, one)) if fits(rows, NAME_MIN, 0)), (short(one), NAME_MIN, 0))
+
+def name_room(maxw, cells): return maxw - NAME_X - 20 - cells * CELL if maxw else math.inf
+
+def same_rows(names):
+    """Why these two names cannot stand in the box of a count, in plain words, or None: cut to the width of the box they are the same, and nobody can tell who leads. One
+    answer for all sizes of the reel, so that the job (score_bridge.py) and the drawer (scorebox.py) say the same."""
+    global K
+    keep = K
+    try:
+        for K in (1, 1.5, 2):
+            _fonts.clear(); rows = fit_names(names, name_room(BOX_W, 2))[0]
+            if not honest.names_teams([' '.join(r) for r in rows]): return 'cut to the width of the box, the two teams do not have two different names'
+    finally: K = keep; _fonts.clear()
+
+def put_name(d, x, y, s, size, gap):
+    base = _real(font(size, 'ExtraBold')).getmetrics()[0]
+    for t, f, whole in name_runs(s, size):
+        at = (x, y + (base - _real(f).getmetrics()[0]) / K)
+        if whole: d.text(at, t, font=f, fill=WHITE + (255,)); x += f.getlength(t) + gap
+        else: x = tracked(d, at, t, f, WHITE + (255,), gap)
+
+def score_box(names, serving, sets, games, points, hot=None, teams=(0, 1), maxw=None):
     """Top-right: the score at this moment of the match, as on television. Two rows, one for each pair: a bar in the
     colour of the pair, a dot when that pair serves, the name, the sets won, the games of this set, the points of
     this game. `sets`, `games`: two whole numbers; `points`: two words ('0', '15', '30', '40', 'AD'), or None where
     the point score is not sure: the box then has sets and games only. `games` None: the sets alone (the owner, 5
     December 2026: the set score where the games inside a set are not sure).
     `hot`: the row whose points have just changed; that cell is white for a moment.
-    `teams`: the pair of each row, for its colour; None: nobody knows which pair of the name tags it is, and its bar is grey.
+    `teams`: the pair of each row, for its colour; None: the bar is grey (the rows of a count are not in the order of the teams).
+    `maxw`: the widest that the box may be; longer names get smaller letters, then two lines, then "…" (`fit_names`). None: as wide as the names are.
+    A name in letters that the house font does not have is drawn in a font that has them (`name_runs`); what no font has is left out, never the box of a missing letter.
     A score box says a fact: it is drawn only from a score that was checked against the final score of the match, or from a count with its own proof (honest.counted)."""
-    f1, f2 = font(36, 'ExtraBold'), font(42, 'ExtraBold')
-    nw = max(int(tracked_w(n.upper(), f1, 2)) for n in names); rh, cw = 56, 60
-    x_name = 46; x_c = x_name + nw + 20; w = x_c + (1 + (games is not None) + bool(points and games is not None)) * cw; h = 2 * rh + 2
+    f2 = font(42, 'ExtraBold')
+    rh, cw = NAME_ROW, CELL; x_name = NAME_X; cells = 1 + (games is not None) + bool(points and games is not None); many = cells * cw
+    rows, size, gap = fit_names(names, name_room(maxw, cells))
+    nw = max(int(name_w(s, size, gap)) for lines in rows for s in lines); x_c = x_name + nw + 20; w = x_c + many; h = 2 * rh + 2
     im, d = _sheet('RGBA', (w, h), (0, 0, 0, 0))
     for r in (0, 1):
         y = r * (rh + 2); col = of_team(teams[r], LIME, (120, 160, 255), NEUTRAL)
         d.rectangle((0, y, x_c - 1, y + rh - 1), fill=INK + (235,)); d.rectangle((0, y, 7, y + rh - 1), fill=col + (255,))
         if serving == r: d.ellipse((20, y + rh / 2 - 7, 34, y + rh / 2 + 7), fill=LIME + (255,))
-        tracked(d, (x_name, y + 5), names[r].upper(), f1, WHITE + (255,), 2)
+        for s, at in zip(rows[r], name_places(rows[r], size, y) or [y + NAME_ROW / 2 - sum(font(size).getbbox('H')[1::2]) / 2]): put_name(d, x_name, at, s, size, gap)
         cells = ([(str(sets[r]), (44, 48, 56), (170, 176, 186)), (str(games[r]), INK, WHITE)] + ([(str(points[r]), WHITE if hot == r else LIME, INK)] if points else [])
                  if games is not None else [(str(sets[r]), INK, WHITE)])
         for i, (txt, bg, fg) in enumerate(cells):

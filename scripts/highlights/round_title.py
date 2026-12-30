@@ -10,7 +10,8 @@ Numbers and text in, overlay pictures out: nothing here knows a film. The caller
 of round_sound.py at TIMES['hit'] and TIMES['out0']. A dark slab with moving stripes slides in from the left; the
 words slam in from 2.4 times their size and flash white on the hit, with a short shake; the facts come in on a lime
 plate from the right; at TIMES['out0'] all of it leaves to the right and is gone at TIMES['out1']. "FINAL ROUND" has
-lime words on a slab with blue stripes. Barlow Condensed ExtraBold Italic (gfx.py: HL_HOME/fonts, SCALE).
+lime words on a slab with blue stripes. `lane` is the room in which it moves: outside it nothing is drawn, so on its
+way in and out the slab goes over no other text (look_place.lane). Barlow Condensed ExtraBold Italic (gfx.py: HL_HOME/fonts, SCALE).
 
     python round_title.py "ROUND 3" "34 SECONDS · 23 SHOTS" out.png [t ...]    # a sheet of those moments, to look
 """
@@ -27,6 +28,7 @@ TIMES = {'slab': 0.22, 'text0': 0.10, 'hit': 0.30, 'sub0': 0.36, 'sub1': 0.60, '
 BLUE = (60, 110, 255)
 TOP, SLAB_H, LEAN, SHAKE = 18, 196, 46, (11, 7)       # design px: the slab in its band, how far it leans, how far a hit shakes it
 MARGIN = 24                                            # px between a title and the side of the picture, at least
+SOFT = 48                                              # px: how softly a title goes away at the side of its lane, at most
 
 
 def n_frames(fps=FPS):
@@ -41,9 +43,11 @@ def e_back(x):
 
 
 class Title:
-    def __init__(self, head, sub, final=False, z=1.0, dx=0.0, room=BAND_W):
+    def __init__(self, head, sub, final=False, z=1.0, dx=0.0, room=BAND_W, lane=None):
         """z: how large (1 = the size of the design); dx: how far the middle stands from the middle of the picture; room: the width of the picture. A title that
-        does not fit in the room with MARGIN on each side, in its widest moment (the lean of the slab and the shake), is made smaller until it does."""
+        does not fit in the room with MARGIN on each side, in its widest moment (the lean of the slab and the shake), is made smaller until it does.
+        lane: (x0, y0, x1, y1) where the title may be seen while it moves, x from the middle of the band; None for a side that is open."""
+        head, sub = (v and ' '.join(filter(None, map(str.strip, v.splitlines()))) for v in (head, sub))      # a title is one line: a line break in it is a space
         gfx.reel_scale(); self.K = gfx.K; self.final = final; self.dx = dx
         self.col = BLUE if final else gfx.LIME; half = room / 2 - abs(dx) - MARGIN
         for _ in range(12):
@@ -53,6 +57,17 @@ class Title:
             self.sw = max(self.head.width, self.sub.width if self.sub else 0) / self.K + 240 * z; need = self.sw / 2 + (LEAN + SHAKE[0]) * z
             if need <= half: break
             z *= max(0.3, half / need * 0.995)
+        self.lane = self._lane(lane) if lane and any(v is not None for v in lane) else None
+
+    def _lane(self, lane):
+        """How much of the title is seen in each column and each row of the band (0..1): all of it where it stands, softly less up to the end of its lane, nothing outside."""
+        out = []
+        for size, mid, i in ((BAND_W, BAND_W / 2, 0), (BAND_H, 0, 1)):
+            at = (np.arange(int(round(size * self.K))) + 0.5) / self.K - mid; m = np.ones(len(at), np.float32)
+            for v, stand, way in ((lane[i], self.box()[i], 1), (lane[i + 2], self.box()[i + 2], -1)):
+                if v is not None: m = np.minimum(m, np.clip((at - v) * way / max(1.0, min(SOFT, (stand - v) * way)), 0, 1))
+            out.append(m)
+        return out
 
     def box(self):
         """The design box inside the band that the title needs in its widest moment: (x0, y0, x1, y1), x from the middle of the band."""
@@ -91,6 +106,11 @@ class Title:
 
     def frame(self, t):
         """-> the RGBA band at t seconds from the clip's first frame."""
+        c = self._frame(t)
+        if self.lane is None: return c
+        a = np.array(c); a[..., 3] = np.round(a[..., 3] * self.lane[0][None, :] * self.lane[1][:, None]); return Image.fromarray(a)
+
+    def _frame(self, t):
         T = TIMES; K = self.K
         c, _ = gfx._sheet('RGBA', (BAND_W, BAND_H), (0, 0, 0, 0))
         out = e_in((t - T['out0']) / (T['out1'] - T['out0'])); fade = 1 - out
@@ -127,7 +147,7 @@ class Title:
 
 
 def write_pngs(head, sub, d, final=False, fps=FPS, **place):
-    """The band of each frame as d/000.png ...; kept when d/key.json says the same title was made. place: z, dx and room of Title. -> frames."""
+    """The band of each frame as d/000.png ...; kept when d/key.json says the same title was made. place: z, dx, room and lane of Title. -> frames."""
     os.makedirs(d, exist_ok=True); n = n_frames(fps)
     want = {'head': head, 'sub': sub, 'final': bool(final), 'n': n, 'fps': float(fps), 'K': float(os.environ.get('SCALE') or 1), 'times': TIMES, 'place': place}
     key = os.path.join(d, 'key.json')

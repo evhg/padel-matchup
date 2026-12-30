@@ -5,7 +5,7 @@ clip carries "Kicksma.sh TV" and the time of day of the point (24 hours). The cl
 film began (the camera wrote it into the file) plus the place of the clip in the film (film.json) plus the place of
 the frame in the clip. Pure: numbers in, numbers out.
 """
-import datetime
+import datetime, re
 
 MARK = ('https://kicksma.sh', 'Set up a match in 10 seconds')
 
@@ -13,7 +13,8 @@ MARK = ('https://kicksma.sh', 'Set up a match in 10 seconds')
 def film_start(iso):
     """The wall clock at film time 0, as seconds of that day shown as a UTC stamp: '2026-12-03T09:32:56+07:00' ->
     the stamp whose gmtime reads 09:32:56 (the offset stays in: the clock shows the time at the court). None when
-    the text is no time."""
+    the text is no time, or a day with no time of day: that day did not begin the film at midnight."""
+    if not re.search(r'\d[T ]\d\d:?\d\d', str(iso)): return None
     try: d = datetime.datetime.fromisoformat(str(iso).replace('Z', '+00:00'))
     except ValueError: return None
     return d.replace(tzinfo=datetime.timezone.utc).timestamp()

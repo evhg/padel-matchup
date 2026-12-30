@@ -101,11 +101,17 @@ def lay(segs, look, first_n=None):
                 if not d.get('sub'): d['title'] = None          # its words stand under the round title: one graphic, not two at the same time
         elif k == 'replay':
             v = float(d.get('speed', 0.5)); n = int((d['t1'] - d['t0']) / v * FPS + 1e-6)
+            room = d.get('start_room'); fits = lambda m: room[0] - 0.005 <= d['t1'] - time(m) * v <= room[1] + 0.005 if room else m > 0.6 * n
             if s0 is not None:                       # a replay ends on a beat too: up to half a beat more or less of it
-                i = round((time(at + n) - s0) / beat); m = round((s0 + i * beat) * FPS) - at
-                if m > 0.6 * n: n = m
-            d['t1'] = round(d['t0'] + time(n) * v, 4); L['n'] = n
-        elif k == 'card': L['n'] = int(float(d['dur']) * FPS + 1e-6)
+                i = round((time(at + n) - s0) / beat); near = sorted((round((s0 + q * beat) * FPS) - at for q in ((i - 1, i, i + 1) if room else (i,))), key=lambda m: abs(m - n))
+                n = next((m for m in near if fits(m)), n)
+            if room: d['t0'] = round(d['t1'] - time(n) * v, 4)      # one on the ball keeps its end, the end of the rally: its start moves, as far as no shot is cut (last_shot.ball_replay)
+            else: d['t1'] = round(d['t0'] + time(n) * v, 4)
+            L['n'] = n
+        elif k == 'card':
+            L['n'] = int(float(d['dur']) * FPS + 1e-6)
+            if d.get('to_beat') and s0 is not None:      # a card with another part after it stays up to the next beat, and never less than its own time
+                L['n'] = round((s0 + math.ceil((time(at + L['n']) - s0) / beat - 1e-6) * beat) * FPS) - at; d['dur'] = round(time(L['n']), 4)
         else: L['n'] = None                          # the card of numbers knows its own length
         if L['n'] is None: row['to'] = None; parts.append(row); _rest(segs[j + 1:], parts); break
         at += L['n']; row['to'] = at; parts.append(row)

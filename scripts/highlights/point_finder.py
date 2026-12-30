@@ -7,9 +7,15 @@ What it writes (all times are film seconds):
   points     serve_t, end_t (the ball is dead; the players stop about 2 s later), a confidence for the point, its serve, its end and "one whole rally", and the evidence.
              first_serve_t: a first serve that did not count came before it, at that time; serve_t is then the second serve. sure_s: how long it surely is (the reel goes by it).
              serve_end: the half that serves (near, far), and serve_side: from which side, as the server sees it (right, left); each only where the pictures show it surely (score_readers.py).
+             joined_s: with --ball, the parts of this rally that looked like a pause, [[from, to]]: the ball was seen in play there (point_finder_rules.one_rally).
+             found_s, found_sure_s, times: with --times, for the rallies that were asked: the serve, the dead ball and the length that is sure as they were found first, and what the ball says about both (rally_times.py): start and end say how it is known or
+             why it is not, start_sure and end_sure whether it is. What is not sure keeps the time that was found
              camera: "nearest" when the court file has no camera there; cut_off when the film or the camera ends inside it (such a rally is never "whole")
   match_from_s   where the match begins; what lies before it is a warm-up and no point. 0: nothing was cut. start_sure: this is the first game of the match, so a score may count from here; start_why: why that is
              not sure (point_finder_rules.warm_up). For the reel in doubt less is cut, for the score in doubt nothing is sure
+  ball       only with --ball: done, limit, asked: each pause that the ball was asked about, whether it is joined, and why; over_limit: the pauses that --ball-limit left out. The file is written before the ball is read
+             (done: false, nothing is joined), after each pause (done: false, the joins so far) and at the end: when the tool is stopped in between, the joins that are proved stay
+  times      only with --times: done, limit, asked (each rally whose ends were asked, with what was found and what is true) and over_limit. The file is written after each rally
   not_play   warm_up, break (40 s or more without a point: change of ends, a drink) and no_camera
   reel       the best long rallies, best first, with the times of the clip. A rally that is not sure enough is left out: a wrong clip is worse than none
   sound      used, none, or the reason why it was not used. sound_holes_s: how much of it is missing between its first and its last second (damaged packets), when some is.
@@ -31,6 +37,10 @@ How it works
   6. One exact pass picks the set of points that earns the most. A point pays for each clear serve that it runs over, so a long rally starts at its own serve. Small logistic models say how sure each one is.
      A very short point is taken as a first serve that did not count when the next serve comes soon and all players stand where they stood (`second_serves`): the two are one point.
      Two parts of a rally with a damaged place of the file between them are one (`mend`), and a point that starts at such a first serve is cut at the second (`late_starts`).
+     With --ball, two points of the match with a pause of 3 to 8 s between them and no serve after it that is clear or comes in order are one rally when the ball is seen in play in that pause (ball_joins.py).
+     Without --ball no pause is read, and they stay two. --ball-limit N: at most N pauses, the one that would make the longest rally first; the others stay two points.
+     With --times the ball says when the longest rallies really begin and end (rally_times.py): the serve that counts and not the one before it, and the moment when the ball is dead. --times-limit N: N rallies at most, the best of the reel first.
+     The reel then goes by the length that is proved.
   7. The guard (point_finder_rules.strange) looks for a wrong camera (`stance`: do the bodies stand where players stand, and are they as high?), a detector that misses players, and points that are not like
      a match. Each has its own reason.
 The rules after the numbers (warm-up, breaks, reel, refusals) are in point_finder_rules.py, and who serves is read by score_readers.py. Both must be beside this file.
@@ -38,10 +48,10 @@ The model file (point_finder_model.json) was taught on three films (IMG_7826, 94
 virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, det.py.
 """
-import argparse, contextlib, json, math, os, queue, re, resource, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, json, math, os, queue, re, resource, select, shlex, signal, subprocess, sys, tempfile, threading, time
 import numpy as np
-import score_readers
-from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, reel, strange, warm_up, wrong_sound      # noqa: F401 (the callers of this file use them from here)
+import rally_times, score_readers
+from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, one_rally, reel, strange, warm_up, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOK_W = 1280            # the pictures are read at this width (1/3 of 4K): a far player is 50 to 100 px high there
@@ -133,12 +143,49 @@ class Floor:
 
 # ---------------------------------------------------------------- the pictures
 
-def probe(film):
-    j = json.loads(subprocess.run([ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,color_transfer:stream_side_data=rotation:format=duration', '-of', 'json', film],
-                                  capture_output=True, text=True, check=True).stdout)
+GRACE = 5.0               # s that a lock around a command has to give itself back after SIGTERM. Then SIGKILL
+
+
+def ended(pid):
+    """Has this child ended? It is only looked at: nobody else can get its number before somebody waits for it, so until then a signal to its group reaches the group and nobody else."""
+    if hasattr(os, 'waitid'):
+        try: return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError: return True
+    q = select.kqueue()       # a Mac before Python 3.13
+    try: return bool(q.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 1, 0))
+    except ProcessLookupError: return True
+    finally: q.close()
+
+
+def ask(cmd, what):
+    """A short command behind a lock, to its end -> what it wrote. It has a group of its own, as in `read_film` of portrait_search.py: when a signal ends this tool, the whole group gets SIGTERM, then GRACE seconds,
+    then SIGKILL. A lock that is killed at once stays behind, and every other job waits for it."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try: out, err = p.communicate()
+    except BaseException:
+        steps, at = ((signal.SIGTERM, GRACE), (signal.SIGKILL, 0.0)), (0, None)      # `at`: the step, and until when it waits (None: its signal is not sent yet)
+        while p.returncode is None:
+            try:                                                                     # a second signal in here must not end this: the group would stay, with the lock
+                k, end = at
+                if end is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError): os.killpg(p.pid, steps[k][0])          # nobody there, or only what has ended
+                    at = (k, time.monotonic() + steps[k][1])
+                elif time.monotonic() < end and not ended(p.pid): time.sleep(0.02)
+                elif k + 1 < len(steps): at = (k + 1, None)
+                else: p.wait()                                                       # only after SIGKILL: until then the number of the group is ours
+            except BaseException: pass
+        p.stdout.close(); p.stderr.close(); raise
+    if p.returncode: raise RuntimeError(f'ffprobe failed ({what}, exit {p.returncode}): {err[-600:]}')
+    return out
+
+
+def probe(film, wrap=()):
+    one = [*wrap, ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,color_transfer:stream_side_data=rotation:format=duration', '-of', 'json', film]
+    two = [*wrap, ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-read_intervals', '%+30', film]
+    j = json.loads(ask(one, 'the size and the length of the film') if wrap else subprocess.run(one, capture_output=True, text=True, check=True).stdout)
     s = j['streams'][0]; w, h = s['width'], s['height']
     if any(abs(int(d.get('rotation', 0))) % 180 == 90 for d in s.get('side_data_list', [])): w, h = h, w
-    q = subprocess.run([ffbin('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-read_intervals', '%+30', film], capture_output=True, text=True).stdout
+    q = ask(two, 'the times of the key pictures') if wrap else subprocess.run(two, capture_output=True, text=True).stdout
     keys = sorted(float(l.split(',')[0]) for l in q.splitlines() if ',K' in l)
     gap = max(np.diff(keys)) if len(keys) > 2 else 99.0
     return dict(w=w, h=h, seconds=float(j['format']['duration']), key_gap=float(gap), hdr=s.get('color_transfer') if s.get('color_transfer') in ('arib-std-b67', 'smpte2084') else None)
@@ -153,7 +200,7 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
         tone = f"zscale=tin={info['hdr']}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{hdr._TAIL},"
     key = fps is None and info['key_gap'] <= KEY_MAX_S; pre = f'fps={fps or 1},' if not key else ''
     cmd = [*wrap, ffbin('ffmpeg'), '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-threads', str(threads), *(['-thread_type', 'slice', '-skip_frame', 'nokey'] if key else []),
-           *(['-ss', f'{a:.3f}'] if a is not None else []), *(['-t', f'{b - a:.3f}'] if b is not None else []), '-i', film, '-map', '0:v:0', '-an',
+           *(['-ss', f'{a:.3f}'] if a is not None else []), *(['-t', f'{b - (a or 0.0):.3f}'] if b is not None else []), '-i', film, '-map', '0:v:0', '-an',
            '-vf', f'{pre}scale={W}:{H}:flags=area,{tone}format=bgr24,showinfo=checksum=0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE); T = []; tail = []; more = threading.Condition()
 
@@ -180,6 +227,28 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
         except subprocess.TimeoutExpired: p.kill(); p.wait()
         raise
     if p.wait(): raise RuntimeError('ffmpeg failed: ' + ''.join(tail)[-600:])
+
+
+PIECE, PIECE_ALL = 360.0, 60.0      # s of the film that one read under a lock takes: its key pictures, or all pictures when the key pictures are too far apart. Others wait for the lock, so no read holds it
+                                    # longer than two minutes: 480 s of a 4K film took 87 to 92 s on a busy Mac (key pictures, bodies found meanwhile), so 360 s take about 70 s. The second number is a guess
+EDGE, CLOSE = 1.0, 0.004            # s: a piece reads so much more at each end, so a picture on the border is in both; two pictures of two pieces that are so close are one, because the time of a picture is rounded
+                                    # in each read (1 or 2 ms in all). Two pictures of a film are not so close: 240 pictures a second are 4.2 ms apart
+
+
+def in_pieces(film, info, threads=2, wrap=(), a=None, b=None):
+    """What `pictures` gives, but with a lock (wrap) in several reads, one after the other: between two of them the lock is free. The times and the pictures are the same as in one read.
+    The lock stays held while the caller works on the pictures of a piece (finds the bodies): that is meant, because the read goes on meanwhile, and PIECE counts that time."""
+    if not wrap: yield from pictures(film, info, threads, wrap, a, b); return
+    keys = info['key_gap'] <= KEY_MAX_S; step = PIECE if keys else PIECE_ALL; end = info['seconds'] if b is None else b; c = a or 0.0; first = True; was = -math.inf
+    assert keys or PIECE_ALL % 1 == EDGE % 1 == 0, 'all pictures are read at 1 a second, counted from the start of a read: only pieces of whole seconds meet the same pictures as one read'
+    while True:
+        last = c + step + EDGE >= end; show = pictures(film, info, threads, wrap, a if first else c - EDGE, b if last else c + step + EDGE); now = was          # was: the last picture of the pieces before
+        try:
+            for t, img in show:
+                if (first or t >= c - CLOSE and t >= was + CLOSE) and (last or t < c + step): now = t; yield t, img
+        finally: show.close()
+        if last: return
+        c += step; first = False; was = now
 
 
 # ---------------------------------------------------------------- a phone that moved a little
@@ -210,7 +279,7 @@ def not_alone(pictures, turned):
     Such a picture loses its bodies (None). -> the `turned` that stay."""
     by = {q[0] for q in turned}; has = [False, *(r[1] is not None for r in pictures), False]; alone = {r[0] for i, r in enumerate(pictures) if r[0] in by and not has[i] and not has[i + 2]}
     for r in pictures:
-        if r[0] in alone: r[1] = None
+        if r[0] in alone: r[1:] = [None]
     return [q for q in turned if q[0] not in alone]
 
 
@@ -272,7 +341,7 @@ def work():
     while True:
         try: imgs, cams = pickle.load(get)
         except EOFError: return
-        pickle.dump((eyes.look(imgs, [floor.find.Camera(p, size) for p in cams]), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), put, 5); put.flush()
+        pickle.dump((seen_in(eyes, imgs, [floor.find.Camera(p, size) for p in cams]), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), put, 5); put.flush()
 
 
 def _with_parent(pid):
@@ -308,9 +377,9 @@ class Team:
             self.t[k] = None
             with self.lock: self.up += 1
             while (job := self.jobs.get()) is not None:
-                rows, imgs, cams = job; self.t[k] = time.monotonic(); pickle.dump((imgs, cams), p.stdin, 5); p.stdin.flush(); boxes, self.peak[k] = pickle.load(p.stdout); self.t[k] = None
-                if len(boxes) != len(rows): raise ValueError(f'{len(boxes)} answers for {len(rows)} pictures')
-                for row, d in zip(rows, boxes): row[1] = in_px(d)
+                rows, imgs, cams = job; self.t[k] = time.monotonic(); pickle.dump((imgs, cams), p.stdin, 5); p.stdin.flush(); got, self.peak[k] = pickle.load(p.stdout); self.t[k] = None
+                if len(got) != len(rows): raise ValueError(f'{len(got)} answers for {len(rows)} pictures')
+                for row, new in zip(rows, got): row[1:] = new
                 with self.lock: self.done += 1
             self.t[k] = time.monotonic(); self._shut(p); code = p.wait(); self.t[k] = None      # also a process that got no picture must end well
             if code: raise ValueError(f'it ended with code {code}')
@@ -367,6 +436,11 @@ def peak_of(who):
 
 def in_px(d):
     return [[round(float(v), 2) for v in q] for q in d]
+
+
+def seen_in(eyes, imgs, cams):
+    """One run of the detector -> for each picture its boxes and the colours of the bodies in them. This tool does not use the colours: they are for who reads the file of --looked."""
+    return [[in_px(d), score_readers.colours(img, d)] for img, d in zip(imgs, eyes.look(imgs, cams))]
 
 
 # ---------------------------------------------------------------- what one picture says
@@ -739,7 +813,7 @@ def chance(c, E):
 # ---------------------------------------------------------------- the whole tool
 
 def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=lambda *a: None, procs=1, read_threads=None):
-    """One read of the film -> what every picture shows: {size, focal, pictures: [[film time, boxes or None]], turned: [[film time, yaw, pitch, roll]]}. t0: the film time of the
+    """One read of the film (with a lock: in pieces, `in_pieces`) -> what every picture shows: {size, focal, pictures: [[film time, boxes, colours] or [film time, None]], turned: [[film time, yaw, pitch, roll]]}. t0: the film time of the
     first picture of `film`, for a copy that begins later. Two small pictures are in memory at a time.
     Where the court file has no camera (the phone moved), the picture is held against the last good one (`still_things`): when the same scene is there, a little turned, its
     bodies are read with the nearest camera, turned as much. That is not good enough for a line call, but places to about a metre are all that this tool needs. A picture that
@@ -747,7 +821,7 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
     procs: how many processes find bodies (`Team`). There is one read of the film, the pairs of pictures are the same, and so are the answers.
     read_threads: of ffmpeg, when it is not `threads`. With several processes the read is what takes the time."""
     import cv2; cv2.setNumThreads(1)
-    info = probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); team = eyes = None
+    info = probe(film, wrap) if wrap else probe(film); k = min(1.0, LOOK_W / max(info['w'], info['h'])); size = (int(info['w'] * k) // 2 * 2, int(info['h'] * k) // 2 * 2); floor = Floor(court, size); team = eyes = None
     f = float(court['camera']['f']) * size[0] / court['camera'].get('size', [1920])[0]; out, pair, turned, early = [], [], [], []; clock = dict(read=0.0, bodies=0.0); good = [None, -1e9]      # good: a picture that has a camera, and its time
 
     def bodies():
@@ -756,14 +830,14 @@ def watch(film, court, model, threads=2, wrap=(), t0=0.0, a=None, b=None, log=la
 
     def find_in(rows, imgs, cams):
         if team: return team.give(rows, imgs, cams)
-        for row, d in zip(rows, eyes.look(imgs, cams)): row[1] = in_px(d)
+        for row, new in zip(rows, seen_in(eyes, imgs, cams)): row[1:] = new
 
     def moved(t, grey):
         """The turn at film time t against the nearest camera, when `grey` shows the same scene as the good picture."""
         cam = floor.cam(good[1]) if good[0] is not None else None; still = still_things(good[0], grey, size[0]) if cam else []; r = floor.turn(cam, still) if len(still) >= sum(GRID) else None
         if r is None: return None
         n = floor.nearest(t); by = floor.cam(good[1]).p[4:7] + r[0] - floor.cam(n).p[4:7]; return [round(float(v), 5) for v in by]
-    show = pictures(film, info, read_threads or threads, wrap, None if a is None else a - t0, None if b is None else b - t0)
+    show = in_pieces(film, info, read_threads or threads, wrap, None if a is None else a - t0, None if b is None else b - t0)
     try:
         if procs > 1: team = Team(procs, court, size, model, threads)
         else: eyes = Bodies(model, floor, threads)
@@ -861,8 +935,11 @@ def nothing(why, a=0.0, b=0.0):
     return dict(points=[], strange_film=why, warm_up_spans=[], match_from_s=0.0, start_sure=False, start_why='no_points', not_play=[dict(from_s=round(a, 1), to_s=round(b, 1), kind='no_camera')] if b > a else [], reel=[], sound='not read')
 
 
-def find(looked, court, sound, model, s0=0.0):
-    """What the pictures show and the sound says -> the points, what is not play, the reel. s0: the film time at which the sound begins."""
+def find(looked, court, sound, model, s0=0.0, ball=None, limit=None, early=None, clock=None, clock_limit=None):
+    """What the pictures show and the sound says -> the points, what is not play, the reel. s0: the film time at which the sound begins. ball(a, b): is the ball in play from a to b
+    (ball_joins.Ball)? None: nobody asks. It is asked last, for the points of the match of a film that can be trusted, so all but the joined points is as without it.
+    limit: about so many pauses at most (one_rally). early(answer): called with the answer without joins before the first ball is read, and with the joins so far after each read: a read takes minutes, and somebody can stop it.
+    clock (rally_times.Clock): asks the ball when the rallies begin and end, after the joins, clock_limit of them at most; None: nobody asks."""
     assert model['names'] == names(), 'the model file was made for other measures'
     floor = Floor(court, tuple(looked['size'])); R = sorted({r[0]: r for r in looked['pictures']}.values(), key=lambda r: r[0])
     if len(R) < 20: return nothing(f'{len(R)} pictures were read from the film: too few')
@@ -911,9 +988,20 @@ def find(looked, court, sound, model, s0=0.0):
     empty = lambda x, y: float(np.mean(n[(T >= x) & (T < y)] < 2)) if ((T >= x) & (T < y)).any() else 1.0
     match = [p for p in pts if not p.get('warm_up')]
     sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, shown); sg['tape'] = None if h is None else round(h, 2); z = misfit(model['guard'], sg); sg['misfit'] = round(z[1], 2) if z[0] else None; why = wrong_sound(model['guard'], sg)
-    if why: r = find(looked, court, None, model); r['sound'] = why; r.get('signs', {}).update(sound_lag=sg['sound_lag'], sound_fit=sg['sound_fit']); return r      # the pictures alone
+    if why:      # the pictures alone
+        def told(r): r['sound'] = why; r.get('signs', {}).update(sound_lag=sg['sound_lag'], sound_fit=sg['sound_fit']); return r
+        return told(find(looked, court, None, model, ball=ball, limit=limit, early=early and (lambda r: early(told(r))), clock=clock, clock_limit=clock_limit))
     why = strange(match, model['guard'], sg)
-    return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), start_sure=start['start_sure'], start_why=start['why'], not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **about, signs=sg)
+    def answer(match, **k): return dict(points=match, strange_film=why, warm_up_spans=[[p['serve_t'], p['end_t']] for p in pts if p.get('warm_up')], match_from_s=round(warm, 1), start_sure=start['start_sure'], start_why=start['why'], not_play=not_play(match, dark, a, b, warm, empty), reel=[] if why else reel(match, sure=REEL_QUIET if rows is None else REEL_SURE, spans=spans), sound=heard, **about, signs=sg, **k)
+    if not ball and not clock: return answer(match)
+    nobody = lambda n: dict(limit=n, asked=[], over_limit=[]); so_far = {k: dict(done=bool(why), **nobody(n)) for k, n, on in (('ball', limit, ball), ('times', clock_limit, clock)) if on}
+    if why: return answer(match, **so_far)
+    if early: early(answer(match, **so_far))
+    if ball:
+        match, told = one_rally(match, ball, MAX_POINT, limit, early and (lambda points, about: early(answer(points, **{**so_far, 'ball': dict(done=False, **about)})))); so_far['ball'] = dict(done=True, **told)
+        if clock and early: early(answer(match, **so_far))
+    if clock: match, told = rally_times.corrected(match, clock, clock_limit, early and (lambda points, about: early(answer(points, **{**so_far, 'times': dict(done=False, **about)})))); so_far['times'] = dict(done=True, **told)
+    return answer(match, **so_far)
 
 
 def load(path):
@@ -921,7 +1009,13 @@ def load(path):
 
 
 def save(doc, path, **how):
-    with open(path, 'w') as f: json.dump(doc, f, **how)
+    """The whole file or the old one: who is stopped here leaves no half of it."""
+    new = f'{path}.{os.getpid()}.tmp'
+    try:
+        with open(new, 'w') as f: json.dump(doc, f, **how)
+        os.replace(new, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError): os.remove(new)
 
 
 def count(most):
@@ -933,7 +1027,7 @@ def count(most):
 
 
 def main(argv=None):
-    """SIGTERM ends the tool as Ctrl-C does: the read of the film and the processes stop first, and no file is written."""
+    """SIGTERM ends the tool as Ctrl-C does: the read of the film and the processes stop first, and no file is written. With --ball the answer without joins is there when the read of the ball has begun, and after each pause the answer with the joins so far."""
     def end(*_): signal.signal(signal.SIGTERM, signal.SIG_IGN); raise SystemExit(128 + signal.SIGTERM)
     if threading.current_thread() is not threading.main_thread(): return run(argv)      # only the main thread may set it
     was = signal.signal(signal.SIGTERM, end)
@@ -947,23 +1041,42 @@ def run(argv=None):
     p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=count(MAX_THREADS), default=2, help='of ffmpeg, and of each process that finds bodies'); p.add_argument('--procs', type=count(MAX_PROCS), default=1, help='processes that find bodies at once; the answer is the same'); p.add_argument('--read-threads', dest='read', type=count(MAX_THREADS), help='of ffmpeg, when it is not --threads')
     p.add_argument('--t0', type=float, default=0.0, help='film time of the first picture of a copy that begins later')
     p.add_argument('--sound', help='the film to take the sound from, when `film` is a copy without it'); p.add_argument('--looked', help='keep what the pictures show in this file, or use it when it is there: then the film is not read')
-    p.add_argument('--wrap', default='', help='a command to put before every ffmpeg that reads the film (a lock)'); p.add_argument('--from', dest='a', type=float); p.add_argument('--to', dest='b', type=float)
-    z = p.parse_args(argv); import court_file; model = load(z.model); s0 = 0.0 if z.sound else z.t0; crew = {}      # the sound of a copy begins where the copy begins
+    p.add_argument('--ball', action='store_true', help='look at the ball in the few pauses that a high lob may have made, and join the rally there when it was in play all the time (ball_joins.py; some minutes for each such pause of a 4K film)')
+    p.add_argument('--ball-limit', dest='limit', type=count(9999), metavar='N', help='with --ball: look at N pauses at most, the one that would make the longest rally first; not given: all')
+    p.add_argument('--times', action='store_true', help='let the ball say when the longest rallies begin and end: the serve that counts, and the moment when the ball is dead (rally_times.py; some minutes each)')
+    p.add_argument('--times-procs', dest='times_procs', type=count(64), default=1, metavar='N', help='with --times: N rallies at once, a core and 1 GB for each; they share the threads for the read')
+    p.add_argument('--times-limit', dest='times_limit', type=count(9999), metavar='N', help='with --times: N rallies at most, the most promising first; not given: all that can come into the reel')
+    p.add_argument('--wrap', default='', help='a command to put before every ffmpeg and ffprobe that reads the film (a lock); quotes hold as in a shell. The pictures are then read in pieces, so that nobody waits long for the lock'); p.add_argument('--from', dest='a', type=float); p.add_argument('--to', dest='b', type=float)
+    z = p.parse_args(argv)
+    if z.limit and not z.ball: p.error('--ball-limit needs --ball')
+    if z.times_limit and not z.times: p.error('--times-limit needs --times')
+    wrap = shlex.split(z.wrap); import court_file; model = load(z.model); s0 = 0.0 if z.sound else z.t0; crew = {}      # the sound of a copy begins where the copy begins
     try: court = court_file.load_court(z.court, need_exact=True)
     except (court_file.CourtError, OSError, ValueError) as e: raise SystemExit(f'the court file cannot be used: {e}')
     say = lambda *a: print(*a, file=sys.stderr, flush=True); T = {}; c = time.time()
     if z.looked and os.path.exists(z.looked): looked = load(z.looked)
     else:
-        try: looked = watch(z.film, court, z.detector, z.threads, z.wrap.split(), z.t0, z.a, z.b, say, **(dict(procs=z.procs) if z.procs > 1 else {}), **(dict(read_threads=z.read) if z.read else {}))
+        try: looked = watch(z.film, court, z.detector, z.threads, wrap, z.t0, z.a, z.b, say, **(dict(procs=z.procs) if z.procs > 1 else {}), **(dict(read_threads=z.read) if z.read else {}))
         except Lost as e: raise SystemExit(str(e))
         T.update(looked['seconds']); crew = looked.pop('peak_gb', {})
         if z.looked: save(looked, z.looked)
-    T['pictures_all'] = round(time.time() - c, 1); c = time.time(); x = sound_of(z.sound or z.film, z.wrap.split()); T['sound_read'] = round(time.time() - c, 1); c = time.time()
+    T['pictures_all'] = round(time.time() - c, 1); c = time.time(); x = sound_of(z.sound or z.film, wrap); T['sound_read'] = round(time.time() - c, 1); c = time.time()
     if x is None: say('no sound: the pictures alone decide')
-    r = find(looked, court, x, model, s0); T['points'] = round(time.time() - c, 1)
-    me, kids = map(peak_of, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))      # with several processes `crew` says the read and the workers apart
-    r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(dict(python=round(me, 2), ffmpeg=round(kids, 2)), **crew), **r)
-    save(r, z.out, indent=1); say(f"{len(r['points'])} points from {r['match_from_s']} s, {len(r['reel'])} for the reel{' (' + r['strange_film'] + ')' if r['strange_film'] else ''}; {T}, {r['peak_gb']} GB"); return r
+    def write(r):
+        T['points'] = round(time.time() - c, 1); me, kids = map(peak_of, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))      # with several processes `crew` says the read and the workers apart
+        r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(dict(python=round(me, 2), ffmpeg=round(kids, 2)), **crew), **r); save(r, z.out, indent=1); return r
+    if z.ball: import ball_joins; ball = dict(ball=ball_joins.Ball(z.film, Floor(court, tuple(looked['size'])), looked.get('turned'), wrap, z.t0, ffbin('ffmpeg'), say, z.read or z.threads), limit=z.limit, early=write)
+    else: ball = {}
+    if z.times:
+        t = [q[0] for q in looked['pictures']]; job = dict(film=os.path.abspath(z.film), court=os.path.abspath(z.court), size=looked['size'], turned=looked.get('turned') or [], wrap=wrap, t0=z.t0, ffmpeg=ffbin('ffmpeg'), threads=max(1, (z.read or z.threads) // z.times_procs), first=t[0] if t else 0.0, last=t[-1] if t else 0.0)
+        ball.update(clock=rally_times.Clock(job, z.times_procs, say), clock_limit=z.times_limit, early=write)
+    r = write(find(looked, court, x, model, s0, **ball)); b = r.get('ball')
+    if b:
+        for q in b['over_limit']: say(f"the ball from {q['from_s']:.1f} to {q['to_s']:.1f} s: {q['why']}")
+        say(f"the ball: asked about {len(b['asked'])} pauses, {sum(q['joined'] for q in b['asked'])} joined, {len(b['over_limit'])} over the limit")
+    b = r.get('times')
+    if b: say(f"the times: asked about {len(b['asked'])} rallies, both ends sure in {sum(q['start_sure'] and q['end_sure'] for q in b['asked'])}, {len(b['over_limit'])} over the limit")
+    say(f"{len(r['points'])} points from {r['match_from_s']} s, {len(r['reel'])} for the reel{' (' + r['strange_film'] + ')' if r['strange_film'] else ''}; {T}, {r['peak_gb']} GB"); return r
 
 
 if __name__ == '__main__': main()

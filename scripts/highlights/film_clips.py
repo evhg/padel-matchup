@@ -41,12 +41,22 @@ def sh(cmd):
     return r.stdout
 
 
+LOST = 0.015      # a phone loses a few pictures (up to 1.5%); 3-5% VFR dips or 50-in-60 stay at their average rate
+
+
 def probe(path):
     """The size of the pictures as a player shows them (upright), the rate and the curve. "turned": the film has a display matrix, so its
-    pictures lie on their side or on their head in the file."""
-    s = json.loads(sh(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path]))['streams'][0]
+    pictures lie on their side or on their head in the file. "real": `real_rate`."""
+    s = json.loads(sh(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path]))['streams'][0]
     n, d = s['r_frame_rate'].split('/'); w, h, turned = upright(s)
-    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'trc': s.get('color_transfer', ''), 'turned': turned}
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': turned}
+
+
+def real_rate(stream):
+    """How many pictures a second a video stream of ffprobe really has: the lower one of the two rates that it states, its clock and its average. A film of 30 in a container of 60 has 30.
+    An average that is less than LOST under the clock is a film that lost some pictures, not one of another rate: it keeps the clock. Pure."""
+    clock, mean = (float(n) / float(d) if float(d) else 0.0 for n, d in (str(stream.get(k) or '0/0').split('/') for k in ('r_frame_rate', 'avg_frame_rate')))
+    return mean if 0 < mean < (1 - LOST) * clock else clock
 
 
 def upright(stream):
@@ -87,6 +97,50 @@ def half_rate(info):
 def clean_fps(info):
     """The pictures a second of clean4k.mp4: the film's, or half of them (`half_rate`). Pure."""
     return info['fps'] / 2 if half_rate(info) else info['fps']
+
+
+def clean_real(info):
+    """The real pictures a second of clean4k.mp4: not more than the film has, halved when clean_half takes every second picture. Pure."""
+    real = (info.get('real') or info['fps']) / (2 if half_rate(info) else 1)
+    return min(clean_fps(info), real)
+
+
+SHOWN = 30000 / 1001      # the pictures a second of a reel (render.py FPS)
+SLOW = 0.5                # the speed of a replay and of a slow reaction (reel_points.py)
+NEAR_30 = 0.1             # how far the real rate may be over SHOWN for a film "near 30": a phone film of 30 in a container of 60 can begin with some pictures at 60
+SLOW_UNDER_60 = 'twice'   # the slow part of a film near 30: 'twice' shows each real picture twice; None: no slow part. No picture is made up: a small fast ball would become two (README.md)
+
+def real_slow(fps, speed=SLOW):
+    """Whether a part at `speed` has a real picture of the film for each picture that the reel shows: a film of `fps` gives it fps * speed real ones a second. The limit is the rate of the reel
+    itself, because between it and nothing there is one good place only, half of it (`near_30`): with 50 a second one picture in six stands twice, a jerk that an eye sees in a flying ball.
+    1% is left for the rate of a phone, as render.py `source` leaves it. An unknown rate is not enough. Pure."""
+    return isinstance(fps, (int, float)) and math.isfinite(fps) and fps * speed >= 0.99 * SHOWN
+
+
+def near_30(fps, speed=SLOW):
+    """Whether a film under `real_slow` has a real picture for each picture at the reel's rate, so that at half speed each one stands twice, all alike. A film of 50 or 58 a second has not: read at
+    that rate some of its pictures stand twice or are left out, and so are those of 24 or 25. Pure."""
+    return not real_slow(fps, speed) and isinstance(fps, (int, float)) and math.isfinite(fps) and (1 - LOST) * SHOWN <= fps <= (1 + NEAR_30) * SHOWN
+
+
+def real_of(st):
+    """The real pictures a second of clean4k.mp4, from stretches.json: the one number by which the plan (fastreel.py `no_slow_parts`) and the drawing (render.py `source`) take the way of a slow part.
+    A file without "real" is of an older run: its clock. None: not known. Pure."""
+    return st.get('real', st.get('fps'))
+
+
+def folder_rate(W):
+    """`real_of` the match folder W, or None when it has no stretches.json."""
+    p = os.path.join(W, 'match', 'stretches.json')
+    if not os.path.exists(p): return None
+    with open(p) as f: return real_of(json.load(f))
+
+
+def slow_kind(fps, half=False, speed=SLOW):
+    """How a slow replay is made from a clean file with `fps` real pictures a second: 'real' (one real picture for each that the reel shows), SLOW_UNDER_60 for a film near 30 ('twice': each real
+    picture twice), or None (refused: clean_half dropped pictures, the rate is unknown, or it is another one: `near_30`). Pure."""
+    if real_slow(fps, speed): return 'real'
+    return SLOW_UNDER_60 if near_30(fps, speed) and not half else None
 
 
 # ----- the video chip of a Mac (VideoToolbox): it reads the film and writes H.264. The size and the colours are software's own filters
@@ -244,7 +298,7 @@ def join(W, stretches, info, parts, stills=True, look=True):
     open(f'{M}/kf_times.txt', 'w').write(''.join(f'{i * 10 / fp:.3f}\n' for i in range(k)))
     edges = [0]
     for p in parts: edges.append(edges[-1] + p['frames'])
-    json.dump({'stretches': [[round(edges[i] / fps, 3), round(edges[i + 1] / fps, 3)] for i in range(n)], 'joins_raw': edges[1:-1], 'flashes_raw': [], 'fps': fps,
+    json.dump({'stretches': [[round(edges[i] / fps, 3), round(edges[i + 1] / fps, 3)] for i in range(n)], 'joins_raw': edges[1:-1], 'flashes_raw': [], 'fps': fps, 'real': clean_real(info),
                'scale': clip_scale(info), **({'half': True} if half_rate(info) else {})}, open(f'{M}/stretches.json', 'w'))
     film = [[round(s, 3), round(s + p['frames'] / fps, 3)] for (s, _), p in zip(stretches, parts)]
     json.dump({'clips': film}, open(f'{W}/film.json', 'w'))

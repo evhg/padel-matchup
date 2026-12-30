@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
             now = [colour(at[q] + d, (lime, blue)[c]) + colour(at[q] + d, dark[c]) for d in (-1, 0)]; off = [colour(at[q] + d, (lime, blue)[c]) for d in (-LD.HALF - 2, LD.HALF + 2)]; check(min(now) > 0.85, (lay, 'the wipe covers both pictures at the cut', q, now)); check(max(off) < 0.3 or q == 1, (lay, 'and it is over after 0.3 s', q, off))
         check(colour(at[4] - 1, lime) + colour(at[4] - 1, blue) < 0.1, (lay, 'no wipe to the end card'))
         import round_title as RT
-        place = [json.load(open(f'{work}/{q:02d}-point{q - 1}.json'))['look']['title'] for q in (1, 2, 3)]; check(all(t['clear'] and t['room'] == WW for t in place), (lay, 'each title has a clear place', place))
+        place = [json.load(open(f'{work}/{q:02d}-point{q - 1}.json'))['look']['title'] for q in (1, 2, 3)]; check(all(t['clear'] and t['room'] == WW and any(v is not None for v in t['lane']) for t in place), (lay, 'each title has a clear place', place))
         def share(i, c, q): t = place[q - 1]; x = (WW - 900) // 2 + t['dx']; return float((np.abs(LC.picture(reel, i, WW, HH)[t['y']:t['y'] + 170, x:x + 900].astype(float) - np.array(c, float)).max(-1) < 50).mean())
         for q in (1, 2, 3): i = at[q] + 24; got = share(i, lime, q), share(i, blue, q); check((got[0] > 0.05) == (q == 3) and got[0] > 0.008, (lay, 'only the last clip has the title of the final round', q, got)); check(share(at[q] + 60, lime, q) + share(at[q] + 60, blue, q) < 0.003, (lay, 'the title is gone', q))
         # the sound: the tone of the film is where its second is, so nothing is played slower, and the drop is on the serve

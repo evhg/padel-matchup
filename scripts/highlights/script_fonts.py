@@ -14,7 +14,7 @@ image (Ubuntu 24.04) the fonts come from the packages fonts-noto-core, fonts-not
 shapes Thai and Arabic only with libraqm and libfribidi (features.check('raqm')); without them a text that needs
 shaping is an error, not a wrong picture.
 """
-import os, struct, unicodedata
+import os, re, struct, unicodedata
 
 # (path, index in a collection): bold faces first, a wide one last. The first that has every glyph of the text wins.
 FALLBACKS = [
@@ -157,6 +157,118 @@ def drawable(text, house, fallbacks=None):
         left = ' '.join(''.join(ch for ch in text if not gone(ch)).split())
         if any(ch.isalnum() for ch in left) and ok(left): return left
     return ''
+
+
+def capitals(name):
+    """A name as the score box writes it: in capitals, a letter and its accent as one sign where there is one."""
+    return unicodedata.normalize('NFC', str(name).upper())
+
+
+BETWEEN = re.compile(r'(\s*&\s*|…)')      # what stands between two names of a line, in the house font
+EMOJI = re.compile('(.)\ufe0f((?:\u200d.\ufe0f?)*)', re.S)      # a sign that is asked for as an emoji, and what is joined to it
+
+
+def few_marks(text):
+    """A text with at most three accents on one letter, and eight marks of any kind (a Burmese letter can have four that are no accents): with hundreds of them one letter
+    is higher than the score box."""
+    out = []; accents = marks = 0
+    for ch in text:
+        kind = unicodedata.category(ch)
+        if kind[0] == 'M':
+            marks += 1; accents += unicodedata.combining(ch) > 0
+            if marks > 8 or accents > 3 and unicodedata.combining(ch): continue
+        elif kind not in ('Cc', 'Cf'): accents = marks = 0      # a sign with no picture does not begin a new letter
+        out.append(ch)
+    return ''.join(out)
+
+
+def no_emoji(text, house):
+    """A text without the signs that are asked for as an emoji (U+FE0F stands after them) and that the house font does not have: another font may have a thin picture of
+    one, and would then draw the whole name. The signs that only choose or frame a picture go too."""
+    stays = lambda ch: ch.isalnum() or unicodedata.category(ch)[0] == 'M' or ord(ch) in cmap(house)
+    return re.sub('[\ufe0e\ufe0f\u20e3]', '', EMOJI.sub(lambda m: m[0] if stays(m[1]) else '', text))
+
+
+def box_name(name, house, whole=True, fallbacks=None):
+    """A name of a score box, in capitals, as the fonts here can draw it. A name that they can draw comes back as it is. Else a sign that no letter and no digit
+    is (an emoji) goes when the font has no picture of it, and the "&" goes with a name of which nothing is left. A letter that no font has: ValueError with
+    `whole` (a count: no name is better than a wrong name), else it goes too (a typed score never loses its box because of a name)."""
+    asked = few_marks(capitals(name)); text = no_emoji(asked, house)
+    try:
+        name_parts(text, house, fallbacks)
+        if text == asked: return text
+    except ValueError: pass
+    fonts = [(house, 0)] + [f for f in (FALLBACKS if fallbacks is None else fallbacks) if os.path.exists(f[0])]
+
+    def left_of(part, path, index):
+        """(letters lost, signs lost, what is left) in this font."""
+        has = cmap(path, index); keep, lost, after = [], [0, 0], False      # after: what stood before it has gone, and a mark or a joiner goes with it
+        for ch in part:
+            kind = unicodedata.category(ch)
+            if after and kind in ('Mn', 'Mc', 'Me', 'Cf'): continue
+            after = kind not in ('Cc', 'Cf') and ord(ch) not in has
+            if after: lost[not (ch.isalnum() or kind[0] == 'M')] += 1
+            else: keep.append(ch)
+        left = ' '.join(''.join(keep).split())
+        if shaped(left) and not can_shape(): return len(part), 0, ''
+        return *lost, left if any(ch.isalnum() for ch in left) else ''
+
+    def best_of(part):
+        """`left_of` in the first font that loses the fewest letters, then the fewest signs."""
+        found = []
+        for path, index in fonts:
+            try: found.append(left_of(part, path, index))
+            except (OSError, ValueError, struct.error): continue
+        return min(found, key=lambda f: f[:2])
+
+    out, sep, bits = '', '', BETWEEN.split(' '.join(text.split()))
+    for i in range(0, len(bits), 2):
+        if i and sep in ('', '…'): sep = bits[i - 1]
+        letters, _, left = best_of(bits[i])
+        if letters and ' ' in bits[i]:      # no font has all its words: each word in its own font, as name_parts does it
+            words = [best_of(w) for w in bits[i].split()]; letters = sum(w[0] for w in words); left = ' '.join(w[2] for w in words if w[2])
+        if whole and letters: raise ValueError(f'no font here can draw every letter of {name!r}')
+        if left or sep == '…' and not bits[i]: out += (sep if out else '') + left; sep = ''      # an "&" waits for a name after it
+    return out
+
+
+def word_parts(text, house, fallbacks=None):
+    """A name with its font, [(part, path, index)]: one part when a font has all of it (`pick`), else as few parts as can be, broken between words (a Thai and a
+    Chinese word: on the Linux image no font has both). ValueError when no font has a whole word."""
+    try: return [(text, *pick(text, house, fallbacks))]
+    except ValueError:
+        words = re.split(r'(\s+)', text)
+        if len(words) == 1: raise
+    out = []
+    for i in range(0, len(words), 2):
+        gap, word = words[i - 1] if i else '', words[i]
+        if out:
+            longer = out[-1][0] + gap + word
+            try: out[-1] = (longer, *pick(longer, house, fallbacks)); continue
+            except ValueError: pass
+        if gap: out.append((gap, house, 0))
+        if word: out.append((word, *pick(word, house, fallbacks)))
+    return out
+
+
+def name_parts(text, house, fallbacks=None):
+    """The parts of a line of names, each with its font: [(part, path, index)]. One part in the house font when that has every letter; else each name in the
+    first font that has all of it, or word by word (`word_parts`), with the "&" and the "…" between them in the house font. ValueError when no font has a whole word."""
+    if not shaped(text): text = ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf'))      # signs with no picture of their own
+    if not shaped(text) and has_glyphs(house, text): return [(text, house, 0)]
+    return [p for t in BETWEEN.split(text) if t for p in word_parts(t, house, fallbacks)]
+
+
+def no_font_for(names, house):
+    """Why these two names cannot stand in the box of a count, in plain words, or None: a letter that no font here has, or two names that are empty or the same without
+    the signs that no font has (`box_name`). The one rule for the job (score_bridge.py) and for the drawer (scorebox.py). No house font here: None, and the drawer says so."""
+    import honest
+    if not os.path.isfile(house): return None
+    left = []
+    for name in names:
+        try: left.append(box_name(name, house))
+        except ValueError: return f'no font of the job can draw the whole name "{name}"'
+    return None if honest.names_teams(left) else 'without the signs that no font of the job can draw, the two teams do not have two different names'
 
 
 def truetype(text, house, size, fallbacks=None):

@@ -37,8 +37,12 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import last_shot
+
 W_DESIGN = 1920.0
 DEFAULT_TALL_VIEW = 920.0
+SCORE_CARDS = {'finalscore': 'final score', 'lastscore': 'last score'}      # the parts of score_card.py: the typed result, or the last sure score on film
 
 PLACEHOLDER_TOKENS = {
     'pair a', 'pair b', 'team a', 'team b', 'white', 'black', 'blue', 'red',
@@ -778,16 +782,19 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
 
     1. At each hit of a near player (`tallfollow.known_play`, called as the planner calls it) the hitter is in the window: a
-       hit that the ball or the sound proves, one that is worked out from the flight before it, and one of a player who is
-       outside the wide picture (then the side of the picture is judged: half of `lo`..`hi` is enough). The planner wants the whole visible box, with no
+       hit that the ball or the sound proves, one that is worked out from the flight before it, and one at a place in the picture
+       where nobody is tracked (then the place is judged: half of `lo`..`hi` is enough). A player who hits outside the picture of the film
+       cannot be in any window (`tallfollow.beside_film`): that hit is written down as "outside the film" (`hits.outside_film`, and
+       `note` in its row of `hits.cut`), and does not fail. It is one only when that player was seen last at the very side of the film, and no ball is seen in the film at that hit: a ball
+       that is seen there decides, and the window must have its place. The planner wants the whole visible box, with no
        room beside it; of a box wider than the narrowest window less 40 columns it wants the middle part. A hit fails when
        less than `min_body` of that is in the window, or when the middle of the hitter is outside in more than a few of the
        pictures from `PLAY_ROUND_HIT_S` before the hit to as long after it. The time of a hit that is worked out and not heard
        is about right only: there the hitter must be in the window at one moment within `PLAY_ABOUT_S`.
     2. Each other hit that is heard is judged too: by the ball, where its place is known, else by the players who
-       swing at that time (one of them is in the window). A place that is only worked out is a weak sign, and the planner has the same: there
-       the players come first, a near one who clearly swings (not within `tallfollow.NEAR_APART_S` after a near hit that is heard), or the
-       side where a player left the picture (`tallfollow.unseen_hits`, with the ball that is seen only).
+       swing at that time (one of them is in the window), or by the far player whom the ball gives the sound (`theirs` of `tallfollow.known_play`; not judged when nobody knows where that one stood). A place that is only worked out is a weak sign, and the planner has the same: there
+       the players come first, a near one who clearly swings (not within `tallfollow.NEAR_APART_S` after a near hit that is heard). The hit of a
+       player who left the picture (`tallfollow.unseen_hits`) is outside the film too, but only when no ball is seen in the film at that moment: `heard.outside_film`.
        When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
     3. From the serve to the end of the point the ball is in the window, sideways, where its place is known: seen, a short
        gap, or worked out between two hits (`tallfollow.ball_road`). It may be outside for `PLAY_BALL_LOST_S` in all; a
@@ -795,8 +802,8 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
        `PLAY_NEAR_HIT_S` of a hit the hitter in the window is enough.
     4. No stretch longer than `max_lost_s` is without the play. This is the only rule where the ball is not known: then a
        player in play must be in the window, the near player who hits next (from `AHEAD_S` before the hit) and the one who hit
-       in the last second; when no hit is near, each near player. For a hitter outside the picture their side counts. A player counts when the middle of the visible box is in the
-       window. A far player never counts. A picture with no ball and no near player is not known.
+       in the last second; when no hit is near, or only that of a player outside the film, each near player. For a hit where nobody is tracked its place counts. A player counts
+       when the middle of the visible box is in the window. A far player never counts. A picture with no ball and no near player is not known.
     5. The window is a tall one inside the picture, there is one for each picture to the end of the point (and for `frames`
        pictures, when that is given), and it does not jump or swing (`_window_moves`). This fails also without a hit.
 
@@ -890,9 +897,12 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     failures += _window_moves(vx, vw, fps, hits)
     narrow, round_hit = float(vw.min()), int(round(PLAY_ROUND_HIT_S * fps))
     heard_at = sorted({int(round((float(h) - t0) * fps)) for h in hits_s or []})
-    missed = 0
+    missed, inside_film = 0, [h for h in hits if not tf.beside_film(h)]
     for h in hits:
         q, a, b = h['f'], h['lo'], h['hi']
+        if tf.beside_film(h):                   # no window can show that player: written down, and no fail
+            cut.append({'frame': int(q), 't_s': round(q / fps, 2), 'player': None, 'note': 'outside the film', 'ok': True})
+            continue
         if b - a > narrow - 40.0:
             a, b = 0.5 * (a + b) - 0.5 * narrow + 20.0, 0.5 * (a + b) + 0.5 * narrow - 20.0
         # the time of a hit that is worked out is known only when it was heard: else the window has some time for it
@@ -904,14 +914,14 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         there = float(sum(near)) / len(near) if near else 1.0
         if share > 0.995 and there == 1.0:
             continue
-        # of a hitter outside the picture only the side is known: the middle of those columns is enough
+        # of a hitter whom nobody tracked only the place is known: the middle of those columns is enough
         bad = bool(share < (0.5 if h['pid'] is None else float(min_body)))
         late = not bad and there < PLAY_ROUND_HIT
         missed += bad or late
         by = 'flight before it' if h.get('road') else 'sound' if h['ball'] is None else 'ball'
         cut.append({'frame': int(q), 't_s': round(q / fps, 2), 'player': h['pid'], 'by': by, 'body_in': round(share, 2), 'round_in': round(there, 2),
                     'missing_px': round(max(left - a, b - right, 0.0)), 'ok': not (bad or late)})
-        who = 'a player outside the picture' if h['pid'] is None else f"player {h['pid']}"
+        who = 'a player in the picture whom nobody tracked' if h['pid'] is None else f"player {h['pid']}"
         if bad:
             failures.append(f"hitter outside at +{q / fps:.1f}s: {share:.0%} of {who} (x={a:.0f}..{b:.0f}) is in the window "
                             f"{left:.0f}..{right:.0f}; the hit is known from the {by}")
@@ -919,24 +929,27 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
             failures.append(f"hitter outside round +{q / fps:.1f}s: the middle of {who} is in the window in {there:.0%} of the pictures "
                             f"from {PLAY_ROUND_HIT_S:.1f}s before the hit to {PLAY_ROUND_HIT_S:.1f}s after it; the hit is known from the {by}")
 
-    others = {'count': 0, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'not_judged': 0, 'not_judged_at_s': []}
+    others = {'count': 0, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'outside_film': 0, 'not_judged': 0, 'not_judged_at_s': []}
     for q in heard_at:
         if not lo <= q < hi or any(abs(q - h['f']) <= PLAY_SAME_HIT_S * fps for h in hits):
             continue
         others['count'] += 1
         at = [j for j in range(max(0, q - int(round(0.13 * fps))), min(n, q + int(round(tf.HIT_BALL_S * fps)) + 1)) if not np.isnan(wish[j])]
         swing = {k: v for k, v in (heard or {}).get(q, {}).items() if k in boxes[q] and v >= PLAY_SURE_SWING * tf.SWING}
-        # The ball was not seen then, only worked out, and that can be wrong: the players say more, a near one who swings clearly, or one who left the picture
-        # and must have hit it. Not so soon after a near hit that is heard too: the ball does not come back so fast (`near_hits`).
+        if q in facts['theirs']:                # the ball says that this far player hit it, and not the near one whose wrist moved
+            swing = {k: 1.0 for k in (facts['theirs'][q],) if k in boxes[q]}
+        # The ball was not seen then, only worked out, and that can be wrong: the players say more, a near one who swings clearly.
+        # Not so soon after a near hit that is heard too: the ball does not come back so fast (`near_hits`). A far player who has the sound says more than such a place at any time.
         guess = bool(at) and all(np.isnan(facts['ball'][j]) for j in at)
         soon = any(0 < q - h['f'] < tf.NEAR_APART_S * fps and any(abs(j - h['f']) <= PLAY_SAME_HIT_S * fps for j in heard_at) for h in hits)
-        gone = tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, after)
-        if guess and not soon and any(k not in far for k in swing):
+        # a ball that is SEEN in the film at that moment decides, before anybody can be outside the film
+        gone = np.isnan([facts['seen'][j] for j in at]).all() and tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, after)
+        if guess and (q in facts['theirs'] or not soon and any(k not in far for k in swing)):
             at = []
-        if gone:
-            others['by_players'] += 1
-            good, what = seen(q, 0.5 * (gone[0]['lo'] + gone[0]['hi'])), 'the side where the hitter left the picture is'
-        elif at:
+        if gone:                                # one who left the picture must have hit it: no window can show that player
+            others['outside_film'] += 1
+            continue
+        if at:
             others['by_ball'] += 1
             good, what = any(seen(j, wish[j]) for j in at), f'the ball (x={float(np.median(wish[at])):.0f}) is'
         elif swing:
@@ -953,7 +966,7 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     ball_in = ball_known = judged = run = 0
     away, blind, dark = (0, None), (0, None), 0
     for q in range(lo, hi):
-        near = [h for h in hits if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps]
+        near = [h for h in inside_film if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps]
         if near or not np.isnan(wish[q]):
             judged, dark = judged + 1, 0
         else:
@@ -980,7 +993,8 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         has_ball = not np.isnan(wish[q])
         if has_ball:
             turn = [h for h in hits if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps]
-        # a hitter outside the picture has no box: the side of the picture where they play stands for them
+        turn = [h for h in turn if not tf.beside_film(h)]
+        # a hitter whom nobody tracked has no box: the place of the hit stands for them
         play = [here[h['pid']] if h['pid'] in here else (h['lo'], 0.0, h['hi']) for h in turn if h['pid'] is None or h['pid'] in here]
         if not has_ball and not play:
             play = [v for k, v in here.items() if k not in far]
@@ -998,7 +1012,7 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
                         'neither the ball nor, where its place is not known, a player in play is in it')
 
     signs, outside = _near_signs(flights, records, far, float(track['t0']), float(track.get('fps') or fps), t0, bt0, fps, bfps, lo, hi, vx, vw, s)
-    more = {'hits': {'checked': len(hits), 'outside': missed, 'cut': cut}, 'near_signs': {'count': signs, 'outside': outside},
+    more = {'hits': {'checked': len(inside_film), 'outside': missed, 'outside_film': len(hits) - len(inside_film), 'cut': cut}, 'near_signs': {'count': signs, 'outside': outside},
             'lost': {'longest_s': round(longest[0] / fps, 2), 'at_s': None if longest[1] is None else round(longest[1] / fps, 2),
                      'share': round(lost / float(hi - lo), 4)}, 'known': round(known / float(hi - lo), 4),
             'heard': others, 'judged': round(judged / float(hi - lo), 4),
@@ -1110,7 +1124,7 @@ def _play_summary(clips, failures, not_judged):
     return {
         'verdict': 'FAIL' if wrong else 'PASS' if plays and not not_judged else 'NOT JUDGED',
         'clips': len(plays), 'clips_failed': failed, 'clips_not_judged': sum(p['ok'] is None for p in plays.values()),
-        'hits': count('hits', 'checked'), 'hitter_outside': count('hits', 'outside'),
+        'hits': count('hits', 'checked'), 'hitter_outside': count('hits', 'outside'), 'outside_film': count('hits', 'outside_film') + count('heard', 'outside_film'),
         'near_signs': count('near_signs', 'count'), 'near_signs_outside': count('near_signs', 'outside'),
         'longest_lost_s': max([p['lost']['longest_s'] for p in plays.values() if p.get('lost')], default=None),
         'heard_hits': count('heard', 'count'), 'heard_outside': count('heard', 'outside'), 'heard_not_judged': count('heard', 'not_judged'),
@@ -1144,7 +1158,7 @@ def play_line(play):
     least = 'nothing' if play['least_judged'] is None else f"{play['least_judged']:.0%} or more"
     blind = play['longest_blind']
     look = f", nothing known for {blind['longest_s']} s from +{blind['at_s']} s of {blind['clip']}: look there" if blind and blind['longest_s'] else ''
-    return (f"{play['verdict']}: hitter outside {play['hitter_outside']} of {play['hits']} known near hits, "
+    return (f"{play['verdict']}: hitter outside {play['hitter_outside']} of {play['hits']} known near hits ({play['outside_film']} more by a player outside the film), "
             f"{play['heard_outside']} of {play['heard_hits']} other heard hits outside, {play['heard_not_judged']} of them not judged, "
             f"longest time without a ball whose place is known {play['longest_ball_out_s']} s, judged {least} of each point{look} "
             f"({play['near_signs_outside']} of {play['near_signs']} signs of a near hit), {play['clips_failed']} clips failed, "
@@ -1152,11 +1166,51 @@ def play_line(play):
 
 
 def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=0.14, min_winner_conf=0.70):
-    """Reject replays of the losing team, uncertain winners, or non-decisive mid-rally groundstrokes. Pure."""
+    """Reject replays of the losing team, uncertain winners, or non-decisive mid-rally groundstrokes.
+    Ball-following replays (`replay.on == 'ball'`) name nobody and are checked for unnamedness, rally-end
+    placement, clip bounds, a shot inside the window with film after it, the share of the seen ball and an end
+    that is not after the dead ball, instead of team/winner attribution. The pictures of each replay (`replay.how`)
+    are real ones, or each real one stands twice: there is no third way. Pure."""
     rep = (point or {}).get('replay')
     if not rep:
         return {'ok': True, 'has_replay': False, 'failures': []}
     failures = []
+    if rep.get('how', 'real') not in ('real', 'twice'):      # as reel.json says it (fastreel.py replays_of); the plan of a film of 60 does not say it
+        failures.append(f"the pictures of the replay are {rep.get('how')!r}, not 'real' or 'twice'")
+    start_t = point.get('start_t')
+    end_t = point.get('end')
+    last_t = point.get('last_t')
+    if rep.get('on') == 'ball':
+        if rep.get('who') is not None:
+            failures.append(f"ball replay must not name a player (who={rep.get('who')})")
+        t0 = rep.get('t0') if rep.get('t0') is not None else (float(rep['t']) - float(rep.get('before', 1.1)) if rep.get('t') is not None else None)
+        t1 = rep.get('t1') if rep.get('t1') is not None else (float(rep['t']) + float(rep.get('after', 1.1)) if rep.get('t') is not None else None)
+        is_finishing = t1 is not None and last_t is not None and float(t1) >= float(last_t) - float(max_finish_lag_s)
+        if t1 is not None and last_t is not None and not is_finishing:
+            failures.append(f'ball replay ending at t1={t1} is not at the end of the rally (last_t={last_t})')
+        if t0 is not None and start_t is not None and float(t0) < float(start_t) - 0.5:
+            failures.append('replay window starts before clip start_t')
+        if t1 is not None and end_t is not None and float(t1) > float(end_t) + 0.5:
+            failures.append('replay window extends past clip end')
+        # the limits of last_shot.py, by which the plan made it; 0.02: the two decimals of its times
+        hit, seen, dead_t = rep.get('hit'), rep.get('seen'), point.get('dead_t')
+        if hit is None or t0 is None or t1 is None or not float(t0) - 0.02 <= float(hit) <= float(t1) - last_shot.BALL_AFTER + 0.02:
+            failures.append(f'ball replay {t0}-{t1} does not show its shot (hit={hit}) with {last_shot.BALL_AFTER} s after it')
+        if seen is None or float(seen) < last_shot.BALL_MIN_SHARE - 0.001:
+            failures.append(f'the ball is seen in too little of the ball replay (seen={seen}, need {last_shot.BALL_MIN_SHARE})')
+        if t1 is not None and dead_t is not None and float(t1) > float(dead_t) + last_shot.SETTLE + 0.02:
+            failures.append(f'ball replay ends at t1={t1}, after the dead ball ({dead_t})')
+        return {
+            'ok': not failures,
+            'has_replay': True,
+            'on': 'ball',
+            'who': None,
+            'who_team': None,
+            'point_won': point.get('won') if point.get('won') in (0, 1) else point.get('engine_won'),
+            'is_finishing': is_finishing,
+            'is_overhead': False,
+            'failures': failures,
+        }
     who = rep.get('who')
     t_rep = rep.get('t')
     won = point.get('won') if point.get('won') in (0, 1) else point.get('engine_won')
@@ -1167,7 +1221,6 @@ def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=
     if won_conf is not None and float(won_conf) < float(min_winner_conf):
         failures.append(f'replay point winner confidence {float(won_conf):.2f} < {float(min_winner_conf):.2f}')
 
-    last_t = point.get('last_t')
     is_overhead = bool(rep.get('overhead'))
     ws = float(rep.get('wrist_speed') or 0.0)
     is_finishing = (
@@ -1182,8 +1235,6 @@ def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=
 
     before = float(rep.get('before', 1.05))
     after = float(rep.get('after', 1.15))
-    start_t = point.get('start_t')
-    end_t = point.get('end')
     if t_rep is not None and start_t is not None and float(t_rep) - before < float(start_t) - 0.5:
         failures.append('replay window starts before clip start_t')
     if t_rep is not None and end_t is not None and float(t_rep) + after > float(end_t) + 0.5:
@@ -1192,6 +1243,7 @@ def check_replay_merit(point, team_of, max_finish_lag_s=1.8, min_overhead_wrist=
     return {
         'ok': not failures,
         'has_replay': True,
+        'on': 'player',
         'who': who,
         'who_team': who_team,
         'point_won': won,
@@ -1256,8 +1308,13 @@ def check_ending_and_audio(
     min_after_dead_s=1.8,
     max_tail_dbfs=-28.0,
     max_transition_drop_db=6.0,
+    want_last_score=None,
+    want_final_score=None,
 ):
-    """Verify clean ending, no black flashes, no audio cliff at stats_card, smooth fade-out, and A/V sync. Pure."""
+    """Verify clean ending, no black flashes, no audio cliff at stats_card, smooth fade-out, and A/V sync.
+
+    `want_last_score`, `want_final_score`: has points.json the card "last sure score on film" (part `lastscore`), the card "final score"
+    (part `finalscore`)? None: nobody asks. Such a card is not the end card: it stands once, right before it, for 3 s or more. Pure."""
     failures = []
     segs = list(segments or [])
     if not segs:
@@ -1265,7 +1322,7 @@ def check_ending_and_audio(
 
     kinds = [str(s.get('kind', '')) for s in segs]
     has_stats = 'stats_card' in kinds
-    has_outro = any(str(s.get('name', '')).startswith('outro') or s.get('kind') == 'card' for s in segs[-2:])
+    has_outro = any(str(s.get('name', '')).startswith('outro') or (s.get('kind') == 'card' and s.get('name') not in SCORE_CARDS) for s in segs[-2:])
     if not has_outro:
         failures.append('missing outro end card at end of reel')
     for s in segs:
@@ -1273,6 +1330,16 @@ def check_ending_and_audio(
             failures.append(f"stats_card too short ({s.get('dur')}s < 3.0s)")
         if str(s.get('name', '')).startswith('outro') and float(s.get('dur', 0.0)) < 3.0:
             failures.append(f"outro card too short ({s.get('dur')}s < 3.0s)")
+        if s.get('name') in SCORE_CARDS and float(s.get('dur', 0.0)) < 3.0:
+            failures.append(f"card of the {SCORE_CARDS[s['name']]} too short ({s.get('dur')}s < 3.0s)")
+    has_card = {}
+    for part, want in (('lastscore', want_last_score), ('finalscore', want_final_score)):
+        at = [i for i, s in enumerate(segs) if s.get('name') == part]
+        has_card[part] = bool(at)
+        if want is not None and len(at) != int(bool(want)):
+            failures.append(f'{len(at)} cards of the {SCORE_CARDS[part]}, the plan has {int(bool(want))}')
+        if any(any(not str(s.get('name', '')).startswith('outro') for s in segs[i + 1:]) for i in at):
+            failures.append(f'the card of the {SCORE_CARDS[part]} is not right before the end card')
 
     if last_clip_after_dead_s is not None and float(last_clip_after_dead_s) < float(min_after_dead_s):
         failures.append(f'final clip stops {float(last_clip_after_dead_s):.2f}s after dead_t (< {min_after_dead_s:.1f}s)')
@@ -1308,6 +1375,8 @@ def check_ending_and_audio(
         'ok': not failures,
         'has_stats_card': has_stats,
         'has_outro': has_outro,
+        'has_last_score': has_card['lastscore'],
+        'has_final_score': has_card['finalscore'],
         'tail_rms_dbfs': None if tail_rms_dbfs is None else round(float(tail_rms_dbfs), 1),
         'failures': failures,
     }
@@ -1344,6 +1413,21 @@ def check_reel_integrity(req, points_doc, score_doc=None, stream_info=None):
         got_sets = score_doc.get('final_sets') or score_doc.get('score')
         if want_score and isinstance(got_sets, str) and got_sets.strip() and got_sets.strip() != want_score:
             failures.append(f'running score final {got_sets!r} != match score {want_score!r}')
+
+    # The cards with the score of the match: the typed result as it was typed, or the last sure score on film, never both
+    import honest
+    typed = [honest.typed_score(m.get('score')) for m in ((req or {}).get('matches') or [])]
+    typed = typed[0] if len(typed) == 1 and isinstance(typed[0], dict) else None
+    final, last = ((points_doc or {}).get(k) for k in ('final_score', 'last_score'))
+    if typed and last:
+        failures.append(f"the card of the last score on film, and the match has the typed result {typed['sets']}")
+    if final and {k: final.get(k) for k in ('sets', 'decided', 'open')} != typed:
+        failures.append(f"the card of the final score says {final.get('sets')}, decided {final.get('decided')}, open {final.get('open')}, the typed result is {typed}")
+    if last:      # score-sets.json is the count that the box of the reel comes from, with the names of the teams
+        want = honest.last_score(score_doc)
+        want = want and {'names': score_doc['pairs'], 'sets': want['sets'], 'running': want['running']}
+        if {k: last.get(k) for k in ('names', 'sets', 'running')} != want:
+            failures.append(f"the card of the last score says {last.get('sets')} and {last.get('running')} for {last.get('names')}, the count of the film says {want}")
 
     # 4. Stream encoding sanity
     if isinstance(stream_info, dict):
@@ -2332,6 +2416,12 @@ def _tail_audio_dbfs(video_path, tail_s=0.30):
     return -90.0 if rms <= 1e-6 else round(20.0 * math.log10(rms), 2)
 
 
+def _score_card_s(work):
+    """The seconds of the card with the score of the match in the parts of a layout, or 0.0: without it the light is judged at the moments of the same reel that has no such card."""
+    d = [_read_json(f) or {} for part in SCORE_CARDS for f in glob.glob(os.path.join(work, f'[0-9][0-9]-{part}.json'))]
+    return sum(float(x.get('dur') or 0.0) for x in d)
+
+
 def _sample_exposure_wide(video_path, sample_ts, net_y_frac=0.52):
     """Sample rendered wide frames at `sample_ts` and compute far-court vs near-court luma stats."""
     import numpy as np
@@ -2383,7 +2473,7 @@ def _match_score_rows(pts_doc, score_doc, work_dir, match_dir):
         import honest, stamp
     except Exception:
         return out
-    if score_doc.get('verdict') == honest.COUNTED:      # as in reel_points.py: nobody knows which pair of the name tags a row of a count is
+    if score_doc.get('verdict') == honest.COUNTED:      # as in reel_points.py: the rows of a count are not in the order of the teams
         return out
     str_list = []
     film_list = []
@@ -2703,6 +2793,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
     probe_vid = wide_path if os.path.isfile(wide_path) else (tall_path if os.path.isfile(tall_path) else None)
     if probe_vid:
         dur_v = (wide_info or tall_info or {}).get('video_dur_s') or 60.0
+        dur_v = max(1.0, dur_v - _score_card_s(os.path.join(match_dir, 'reel' if probe_vid == wide_path else 'reel-tall')))      # its dark still picture is no light of the court
         sample_ts = [round(dur_v * frac, 2) for frac in (0.15, 0.40, 0.65, 0.80)]
         net_frac = float(court.get('NET_FOOT_Y', 560.0)) / 1080.0
         f_st, n_st = _sample_exposure_wide(probe_vid, sample_ts, net_y_frac=net_frac)
@@ -2796,6 +2887,8 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
             other_layout_dur_s=o_info['video_dur_s'] if o_info else None,
             black_flashes=bflashes,
             transition_audio_drop_db=drop_db,
+            want_last_score=bool(pts_doc.get('last_score')),
+            want_final_score=bool(pts_doc.get('final_score')),
         )
         checks['ending'][layout] = end_res
         for f in end_res['failures']:

@@ -4,7 +4,8 @@
 
 It runs when the clips are followed (match/tracks, match/points.json): the openings are drawn before that. Only the clips of the first match count: the opening names its players. A hit counts only when three things agree, all of them of what the job has:
 - the body: the wrist of a near player goes over the shoulders (an overhead), the partner's does not, and no side of the film cuts the player;
-- the sound: hits.py hears a sharp sound of J_SURE dB or more in that swing;
+- the sound: hits.py hears a sharp sound of J_SURE dB or more in that swing, and not before the hitting hand is up: until 29 December 2026 a sound 0.10 s before the racket met the ball
+  passed for the hit, and the flash came three pictures too early;
 - the point: the hit is inside the point that the reel shows.
 With fewer than three such hits the opening starts with its title, and the list says so ("no_shots"): no detector is loosened to find a third one.
 The shots take six beats: two for each, the hit in the middle. The beats count back from the title, as all beats of an opening count back from its end (look_plan.py), so the music stays with every slam.
@@ -21,6 +22,7 @@ FAST = 2.3                                          # the wrist, in heights of t
 J_SURE = 6.0                                        # dB: the jump of a sound that is a hit (the rule of the hand-made reel)
 EARLY, LATE = 0.22, 0.10                            # the wrist is fastest up to EARLY after the sound (it goes on through the ball) and at most LATE before it
 TALL_PX = 190                                       # the least height of the player in the 1080p picture
+STEP = 1 / 15                                       # s: the tracks have a player each 1/15 s, so the moment at which a hand is highest is right to this
 AIR = 0.015                                         # s: the sound needs this from a player at the near end to the phone
 HIGH = {False: 1.95, True: 2.4}                      # the window of a shot, in heights of the player: wide, tall
 LV = {'film': -13.0, 'hit': -15.0, 'whoosh': -23.0}
@@ -34,8 +36,17 @@ def lift(k):
     sh, hp = k[5:7, :2].mean(0), k[11:13, :2].mean(0); t = float(np.linalg.norm(sh - hp)) + 1e-6; v = [float(sh[1] - k[w, 1]) / t for w in (9, 10) if k[w, 2] >= 0.35]; return max(v) if v else None
 
 
+def top_of(p, t, a, b):
+    """The picture between a and b in which the hitting hand of a player is highest over the shoulders, or None. The hitting hand is the one of those that get
+    over the shoulders (OVER) that is fastest at picture t: the other arm of an overhead can point at the ball, and comes down before the hit. Pure."""
+    f = np.array(p['f'], float); q = np.array([np.asarray(k, np.float64)[:13] for k in p['kp']]); i = int(np.clip(np.searchsorted(f, t), 1, len(f) - 1)); sh, hp = q[:, 5:7, :2].mean(1), q[:, 11:13, :2].mean(1)
+    up = [np.where((f >= a) & (f <= b) & (q[:, w, 2] > 0.3), (sh[:, 1] - q[:, w, 1]) / (np.linalg.norm(sh - hp, axis=1) + 1e-6), -np.inf) for w in (9, 10)]
+    fast = [float(np.linalg.norm((q[i, w, :2] - hp[i]) - (q[i - 1, w, :2] - hp[i - 1]))) if min(q[i, w, 2], q[i - 1, w, 2]) > 0.3 and u.max() >= OVER else -1.0 for w, u in zip((9, 10), up)]
+    return float(f[int(np.argmax(up[int(np.argmax(fast))]))]) if max(fast) >= 0 else None
+
+
 def swings(tr, near):
-    """The overhead swings of the near players of one clip: [{"k", "t": when the wrist is fastest, "peak", "over", "box"}]. Pure."""
+    """The overhead swings of the near players of one clip: [{"k", "t": when the wrist is fastest, "top": when that hand is highest, "peak", "over", "box"}]. Pure."""
     out = []; L = {k: {f: lift(q) for f, q in zip(p['f'], p['kp'])} for k, p in tr['players'].items() if int(k) in near}
     for k, up in L.items():
         p = tr['players'][k]; speed = SH.wrist_speed(p); runs = []
@@ -47,13 +58,15 @@ def swings(tr, near):
             if not v: continue
             s, f = max(v); most = max(up[g] for g in q); mate = [max((w for g, w in L[j].items() if w is not None and abs(g - f) <= 8), default=None) for j in L if j != k]
             if s < FAST or most > OVER_MOST or any(m is not None and m >= MATE for m in mate): continue
-            i = int(np.argmin([abs(g - f) for g in p['f']])); out.append({'k': k, 't': tr['t0'] + f / SH.FPS, 'peak': s, 'over': most, 'box': [float(b) for b in p['box'][i][:4]]})
+            top = top_of(p, f, q[0] - 6, q[-1] + 6)
+            if top is None: continue
+            i = int(np.argmin([abs(g - f) for g in p['f']])); out.append({'k': k, 't': tr['t0'] + f / SH.FPS, 'top': tr['t0'] + top / SH.FPS, 'peak': s, 'over': most, 'box': [float(b) for b in p['box'][i][:4]]})
     return out
 
 
 def sure(swing, sounds, point, beat, clip, wide=1920):
     """The hit of a swing, or None: {"t": the contact, "jump", ...}. sounds: [(s, dB)]; point: of points.json; clip: (a, b), the film that is there; wide: the columns of the picture that the boxes are measured in. Pure."""
-    b = swing['box']; h = b[3] - b[1]; got = [(d, t) for t, d in sounds if d >= J_SURE and -LATE <= swing['t'] - t <= EARLY]
+    b = swing['box']; h = b[3] - b[1]; got = [(d, t) for t, d in sounds if d >= J_SURE and -LATE <= swing['t'] - t <= EARLY and swing['top'] - t <= STEP]      # a hand that still goes up has not hit the ball
     if not got or h < TALL_PX or b[0] < 4 or b[2] > wide - 4: return None
     d, t = max(got); t -= AIR; end = point.get('dead_t') or point.get('last_t')
     if point.get('serve_t') is None or end is None or not point['serve_t'] - 0.3 <= t <= end + 0.3 or t - beat - 0.05 < clip[0] or t + beat + 0.05 > clip[1]: return None
@@ -75,6 +88,11 @@ def sound_of(f, a=None, n=None):
     cut = ['-ss', f'{a:.5f}'] if a is not None else []
     x = np.frombuffer(subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', *cut, '-i', f, '-map', '0:a:0', '-ac', '2', '-ar', str(SR), *(['-t', f'{n / SR + 0.05:.4f}'] if n else []), '-f', 'f32le', '-'], capture_output=True).stdout, np.float32).reshape(-1, 2)
     return x if n is None else np.pad(x[:n], ((0, max(0, n - len(x))), (0, 0)))
+
+
+def rate_of(f):
+    """The pictures a second of a file."""
+    a, b = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'csv=p=0', f], capture_output=True, text=True, check=True).stdout.strip().strip(',').split('/'); return float(a) / float(b)
 
 
 def size_of(f):
@@ -121,7 +139,8 @@ def shot(W, hit, span, tall):
     for i in range(n):          # the size of the window is the one of the contact, so the picture does not breathe; it closes in from 1.22 times as wide until the hit
         z = 1 + 0.22 * (1 - min(1, i / max(1, c - a))) ** 2; b = box[i]; w = view((b[0], b[3] - size / HIGH[tall], b[2], b[3]), FW, FH, tall); z = min(z, FW / w[2], FH / w[3]); w2, h2 = w[2] * z, w[3] * z; V.append((float(np.clip(w[0] - (w2 - w[2]) / 2, 0, FW - w2)), float(np.clip(w[1] - (h2 - w[3]) / 2, 0, FH - h2)), w2, h2))
     V = np.array(V); X0, Y0 = int(V[:, 0].min()) // 2 * 2, int(V[:, 1].min()) // 2 * 2; X1, Y1 = min(FW, int(np.ceil((V[:, 0] + V[:, 2]).max() / 2)) * 2), min(FH, int(np.ceil((V[:, 1] + V[:, 3]).max() / 2)) * 2); k = min(1.0, OW / V[:, 2].min()); w, h = int((X1 - X0) * k) // 2 * 2, int((Y1 - Y0) * k) // 2 * 2
-    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0, t0 - 0.002):.5f}', '-i', clean, '-t', f'{n / FPS + 0.3:.3f}', '-an', '-vf', f'fps=30000/1001:start_time=0,crop={X1 - X0}:{Y1 - Y0}:{X0}:{Y0},scale={w}:{h}:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24', '-frames:v', str(n), '-f', 'rawvideo', '-'], capture_output=True)
+    # the first picture is the one nearest to t0 (of two in a film of 60 a second the later one: a sound is heard a little early), and the clock starts at it: with the clock at the place of the seek the shot began with two pictures that were the same
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0, t0 - max(0.002, 1 / rate_of(clean) - 0.5 / FPS)):.5f}', '-i', clean, '-t', f'{n / FPS + 0.3:.3f}', '-an', '-vf', f'setpts=PTS-STARTPTS,fps=30000/1001:start_time=0,crop={X1 - X0}:{Y1 - Y0}:{X0}:{Y0},scale={w}:{h}:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24', '-frames:v', str(n), '-f', 'rawvideo', '-'], capture_output=True)
     F = np.frombuffer(r.stdout, np.uint8); m = len(F) // (w * h * 3)
     if m < n: raise RuntimeError(f'the film gave {m} of {n} pictures for a shot: {r.stderr[-300:]}')
     F = F[:n * w * h * 3].reshape(n, h, w, 3); kx, ky = w / (X1 - X0), h / (Y1 - Y0)

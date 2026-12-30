@@ -28,12 +28,16 @@ a frame or a `match.json`.
 7. **`build.py`** writes the segments and **`render.py`** draws them (`gfx.py`): the opening, name tags, a
    shot counter, the long rally at six times the speed, one slow replay for each player, the numbers of the
    match. `TALL=1` makes the vertical reel.
-8. A slow replay gets more detail and more frames: **`sr.py`** (an upscale model) at half strength, never
-   on a head, and the `minterpolate` filter of ffmpeg for the frames in between.
+8. A slow replay gets more detail: **`sr.py`** (an upscale model) at half strength, never on a head. Its pictures are
+   those of the film, and none is made up ("A slow part shows real pictures only", below).
 9. **`hdr.py`** turns an HDR recording (most phones) into normal video before anything is drawn. **`reel_colour.py`** gives each clip its own
    colours and takes away the orange haze of a low sun, see "The colours of a clip".
 10. **`rally_shots.sh`** checks the shots of each selected rally: **`ball.py`** finds small yellow things that
-    move, **`balllink.py`** joins them into flights, **`shotseq.py`** says of each sound what is sure: a
+    move, **`balllink.py`** joins them into flights (a flight follows one parabola; a longer way that does not, such as a
+    lob that comes towards the camera, is cut in two where two parabolas fit best, and each half must pass every test of
+    a flight; when both do, the ball flew on and neither lies on a player, it stays one flight; a half that fails is not cut again; it takes only places that no flight has, and it is kept apart,
+    in `flights_for_replay`, where `cut` says at which end of a half the path was cut: only the slow replay on the ball reads it, for its choice and for its window (`ball_for_replay` of `fast_points.py`), and never
+    the replay with a name; `python3 test_balllink.py`), **`shotseq.py`** says of each sound what is sure: a
     shot of a pair (the ball at a racket with a moving arm), not of this ball (the ball flies on through
     that moment), or unknown. It also lists the periods with no ball in flight. `build.py` with
     `SHOTS=<folder>` ends a rally where the ball stops flying near the end of its sounds, leaves the sounds
@@ -246,6 +250,42 @@ all matches, one after the other) is used for the first match only, up to its la
 (`"match"`), and `honest.own_score` asks each clip. The card of numbers is there only when every point of the reel is of that
 match. When nobody can say which match the count is of (also a match and its rematch), the reel has no score at all.
 
+**The names in the score box of a count from the film alone** (`"score_count": true`, `match/score-count.json`). Such a count knows no player: it
+says for each of its two rows only if that pair stands at the near or at the far end. The identity step knows the near pair of each clip
+(`who.json`, `near_pairs`). `score_bridge.teams_of_rows` puts the two together: a clip says which team a row is when both of its near players are sure and
+are partners. A team keeps its row in the whole reel, also after a change of ends. The name is the title of the team in the request, or else the
+first names of its two players ("Ana & Bo"), also when the title is only an emoji. Long names get smaller letters and then two lines, never initials (`gfx.fit_names`); the box is at most 420 px wide
+(`scorebox.BOX_W`), the room that the titles of the clips leave free. The letters are never smaller than 16: what is too long for that
+is cut, with "…" where its last word is cut. There is
+**no box** when no clip says which team a row is (so a fast reel has none), when two clips do not agree, when `who.json` or `clips.json` cannot be read, or when the
+request does not give two different names, does not give each player a team, or does not tell two players apart (one name, and no `id`). `reel.json` then says why in words: `"score": {"shown": false, ..., "no_box": "<why>"}`.
+A clip with too many people on the court (`"crowd"`) proves nothing, but it can disagree. `scorebox.py` refuses a count that has no names of teams.
+
+**The card with the score of the match** (30 December 2026) stands after the last rally (and after the card of numbers, when there is one) and before the end card. There are
+two of them, and never both in one reel. `score_card.py` says what is on them and `cards.py` draws it.
+
+- **The typed result** (the part `finalscore`) shows every set as it was typed, in each kind of reel: it needs no film and no count (`score_bridge.final_score_card`). The
+  headline is "FINAL SCORE" only when the match is decided: every set is over, and one team won more of them. If not, it is "MATCH SCORE": as many sets for each team ("6-4
+  3-6"), or a last set that is not over ("6-4 4-2", "4-6 1-1"), which has the mark "NOT FINISHED". "4-2", "5-3" and "5-4" alone can be a short set or a set that stopped: "MATCH
+  SCORE", and no mark. The app stores each set of 0 to 30 games but 0-0 (`validateSets` in `src/lib/domain/scores.ts`) and only asks about an unusual one (`isUsualSet`);
+  `honest.typed_score` has both rules: change both. No card, and a reason in `reel.json`: what the app does not store, "1-0" alone (who won, and no games), a set that no such
+  match can have ("7-4"), an upload with more than one match (the reel is of all of them), a player with no team, and a word in the place of a name ("Team A").
+- **"LAST SURE SCORE ON FILM"** (the part `lastscore`): there is no such result, and the count gives the score box. A film can stop before the match ends. The card shows the score
+  at the last sure point of the count (`honest.last_score`, the same level as the box, `honest.COUNT_SURE`): the sets that ended, the set that was not finished, and the
+  time of day of that point when the job knows when the film began. It does not say that this is the result. The games of a set that ended are there only when they follow
+  from the count: one legal end, enough rallies for it, too few for a longer one, and no silence in which rallies can be missing (`honest.set_end`). If not, the card says only
+  who won the set. No time of day when the start of the film is a day alone.
+
+`reel.json` always says which: `"final_score": {"shown": true, "names", "sets", ...}` or `{"shown": false, "why": "<why>"}`, and `"last_score": {"shown": true, "from": "count", ...}` or
+`{"shown": false, "from": ..., "why": "<why>"}`. `reel_qa.py` fails a reel with numbers that were not typed, with the card of a count beside a typed result, or whose card is not once just before the end
+card. The part ends on a beat, so it is 4.5 s or a little more (`"to_beat"` in `look_plan.py`). `test_last_score.py` runs all of this on made-up people.
+
+**Names in other alphabets in the score box**, of a count and of a typed score: a name that Barlow Condensed has no letters for is drawn in the first font of
+`script_fonts.py` that has all of it, or word by word when no font has all its words. A sign that no font has (an emoji in a title), or an emoji
+(U+FE0F after it) that the house font does not have, is left out, and the rest of the name is drawn (`script_fonts.box_name`), never the empty box of a
+missing letter. When no font has a LETTER of a name, or the two names are empty or the same without such signs or when they are cut to the width of the
+box, a count has no box, and `"no_box"` says why. A typed score always keeps its box: it leaves the letter out too.
+
 **No face is better than a wrong face.** One track can hold pictures of two people (the test film of 24 December 2026: the
 largest face of one sure player was the partner). So a sure name is not enough for a face in the opening. The sighting must be
 sure of its own track (`conf` 0.9 and `margin` 2.3, the limits of `faces.py`; `who.py` now works them out before it looks for
@@ -360,9 +400,9 @@ The job puts the look of the best hand-made reel on every automatic reel, as far
 | Best rally last | `look_plan.order`, `look_place.light` | The longest rally with `sure` of 0.65 or more closes the reel as the FINAL ROUND, when the light allows it. The rest stays in film order |
 | Cuts on the beat | `look_plan.lay` | Each serve and each cut is on a beat, at most half a picture from it. Only the film before the serve and after the dead ball moves |
 | Music | `look_music.py` | The first drop is on the first serve, and the second drop is on the serve of the final round. A short track goes round on its beats. A track with no beat plays from its start |
-| Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
+| Round titles and wipes | `look_draw.py`, `look_place.py` | Overlays in the one encode of `render.py`. A part keeps its count of pictures. On its way in and out a title is seen only in its lane (`look_place.lane`): up to the next text at each side, never over the clock, the score box or a name. A title has no fixed place: it goes where no player and not the ball is, and it always fits the picture |
 | Announcer, effects, level | `look_mix.py` | Kokoro `am_onyx`; -14 LUFS; every sound at the speed that it was made at. It takes the place of the level step and of `music.py` |
-| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. `"not_judged"` lists, for each layout, the names that could not be judged. `"play"` has the numbers behind `qa_play`, also when it passes: the hits that are heard and not judged (`heard_not_judged`) and the longest stretch where nothing is known (`longest_unknown`: clip, length, time). Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
+| Check of the finished reel | `look_checks.py` | Each check has its own name and verdict in `reel.json` (`"checks"`) and in the log: pass, fail, or not judged with the reason. There is no overall answer. The `qa_` ones come from `reel_qa.py`; its checks that read the ball, and its overall `ok`, are not used. `"not_judged"` lists, for each layout, the names that could not be judged. `"play"` has the numbers behind `qa_play`, also when it passes: the hits of a player outside the film, which no window can show (`outside_film`), the hits that are heard and not judged (`heard_not_judged`) and the longest stretch where nothing is known (`longest_unknown`: clip, length, time). Only a film that cannot be decoded, or has no picture, no sound or no length, stops the job |
 
 `look_of` in `modal/fastreel.py` writes `match/look.json`. `reel_points.py` lays the plan when that file is there; without it the reel has the older plain
 cuts, and so do the hand-made reels. `local_finish.py` lays its own music, so it does not use a `match/look.json` at all (`LOOK=0`). `<work>/look.json` is the
@@ -384,7 +424,9 @@ The track is fixed when the plan is made. A player who changes it while the reel
 
 **The opening with the players** has the design of the hand-made reel of 19 December 2026. How it is made:
 
-1. `portrait.py` finds each player in the clips and writes the faces that it proved (`match/portraits-faces.json`).
+1. `portrait.py` finds each player in the clips and writes the faces that it proved (`match/portraits-faces.json`). Only a box that the detector is sure of (0.85, `real_face` of `portrait_checks.py`, the limit of `faces.py`)
+   proves who somebody is or becomes a portrait. Under it the box can be the back of a head, and to the face model the backs of all heads look alike: on one film (29 December 2026) two such pictures were the
+   "proven faces" of a player who has the back to the camera in the clips, they pushed the player's real faces out, and the search then found the backs of other heads.
 2. `portrait_search.py` reads the key pictures of the whole film (one a second, where the point finder saw a large body on the court of the match, by `bodies_on_court` of `point_finder.py`; without an exact
    court nobody is looked for) and keeps a face only when it is like the proven faces of one player (0.52 or more, `NEAR`: two different people came to 0.495) and more so than like those of any other. Around the 40 best moments of each player it reads one second in full size, asks again who it is, and
    scores the pictures with the factors of `portrait.py`; lowered eyes lose, a body that is turned to the side loses (`front`: shoulders narrower than 1.55 faces), and a picture with closed eyes is never a portrait, also not one of the clips (`eyes_open.py`, the known eye detector of OpenCV on plain numbers, because the OpenCV of
@@ -395,11 +437,34 @@ The track is fixed when the plan is made. A player who changes it while the reel
    The clips can have few and poor faces of a player: on one film 2 and 4 proven faces found 8 of 41 and 6 of 68 good pictures. So the search asks twice (`again`, 26 December 2026). The faces that it found, one for each moment
    of 4 seconds, go to the proven ones, and all measured faces are asked once more with the same limits. It does not read the film again, and it does not ask a third time (that took a wrong face). When two players of the larger
    set look like one person (`two_of_one`), the first answer stays. The search runs only when the opening can show the players: four sure names in the first match (`four_names` in the job), or the proof below.
+   The proven faces of a player whose name is sure get the learned ones of the same player (`GALLERY`, `with_learned`, 29 December 2026), so a player who has the back to the camera in all clips is found too. The limits stay the same.
+   The entry of the gallery can be the wrong person, so it has rules (`gallery_key`: the id first, then the same name, then a name that is one letter away; capitals and the spaces around a name do not matter). When two players come to one entry, neither gets it. With proven faces, the learned ones count as one face, their mean, and only
+   from 0.52 (`NEAR`) to the proven ones. Without proven faces, only the entry with the same id or the same name counts.
+   An entry with fewer than six learned faces (`LEARNED_LEAST`) is not used at all: not to find a face, and not to take one away. Learned faces that are too near to another player of the match are not used, and also not those of a player
+   without proven faces when another player has fewer than two faces to compare with. How near two different people come is not the same on each film, so the film itself is the measure (30 December 2026): the entry must be 0.10 (`LEARNED_MARGIN`) further from the other player than from
+   the player's own proven faces, or, when there are none, than the other player's own entry is from the other player's proven faces. From 0.45 (`ONE_PERSON`) it is always too near. An entry that two players share, or that itself looks like the clip faces of a third player, measures nothing. When nothing can be measured, the strict limit of 0.375 counts (`LEARNED_OTHER`).
+   The clip faces of the other player can be too poor to show it, so the entries are compared too: from 0.60 (`ONE_ENTRY`) two entries are one person. Then the player without proven faces gets none of the learned ones; when both have proven faces, both keep those alone.
+   When the entry of the same id does not look like the proven faces (under 0.363, `SAME_FACE`), one of the two is wrong and nobody can say which: the player gets no portrait,
+   and the log and `portraits.json` (`"no"`) say why. One proven face alone can be a poor picture of the right player. When it is from 0.20 (`LONE_LIKE`) like the entry, and still 0.03 (`LONE_LEAD`) nearer to it than to the proven faces and to the entry of every other player, it is left out, with its picture, and the entry stands alone under the checks above. When it is not, or when the entry fails there, the player gets no portrait. Only an entry with the player's id does that: one that was found by the name can be of another person with the same name, so it is not used, and the player keeps the portrait. When two players look like one person only because of the learned faces, those faces go and the film is asked again. A player who stands on learned faces alone is one person with another from 0.45 there (`ONE_PERSON`), and not from the 0.60 of two sure names. Without four sure names no gallery is read.
+   When two or more players stand on learned faces alone, their entries can be exchanged and no face of the film speaks against it, so `ways-out.json` says it. The log has one line for each match with the likenesses that decide (`numbers_line`): how near each entry is to the own proven faces, to those of the others and to the other entries, the limit, and the room that is left.
+   At the end each chosen face is asked once more, whatever chose it (`not_own`): it must be 0.10 (`OWN_LEAD`) nearer to its own player (the mean of the proven faces of the clips and the learned faces in use) than to the proven faces, the learned faces and the chosen face of each other player. If not, the player gets no portrait, and `portraits.json` and `ways-out.json` say why.
+   Nobody else is in a cut-out (`second_person`, 29 December 2026). A person behind the player whom the outline touches is one piece with the player, so the count of loose pieces does not see that person. The person detector and the pose model look at
+   the picture of each cut: two points or more of another body, in the cut and further than 0.6 of a face from the player's own body, refuse it. A head right beside the player's head is too near to the player's own body for that, so the points of a head also count
+   when they are further than 0.6 of a face from the middle of the player's face. Such a point does not count when it lies on the player's own trunk, arms or legs, or within 0.25 of a face from them (`ON_BODY`): there the pose guesses the head of somebody who is hidden behind the player, and the cut-out is clean. A cut in which no pose has the player's face is refused too. When all cuts of
+   a player are refused, the next six moments are read and cut (`next_ones`). When these fail too, the picture of the clips is cut with the same checks (`from_clips`). When that fails too, the racket stays. Not seen: a second person whom the person detector does not find.
+   The 40 moments of a player lie 4 seconds apart. When a player has fewer, the other seconds of the same moments are read too, up to the same 40 (`to_read`, 29 December 2026): who looks down in the best second can look up in the next one.
    No portrait ends in a straight line (`mended`, 26 December 2026). The second in full size is read in a window that stands still, so a player who walks can leave it. When the outline of the portrait that won runs along a side of its picture, the
    same picture of the film is read once more with the window around the face. The moment does not change, and a portrait that is whole is not touched. When the film itself ends in the body, the player gets the best other moment with
    a whole body; when there is none, the cut stays, the list of the ways out says it, and the check below fails.
-3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow.
-4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. `<opening>.json` has `"shots"`, or
+3. `fight_card.py` draws the card. It gives every face the same light, a white edge and a hard shadow. In the wide picture of all four no face stands under VS (`beside_vs`).
+   In the tall picture the lower head moves down when the hair would go over the tape of the upper player or under VS (`below`); the chin stays over the lowest tape and, on the card without names too, over the row 1570 (`SAFE`). A short cut-out is drawn smaller, so that its body still ends behind the tape and its head stays under the line above (`shorter`).
+   With all four, the two heads of a row are on one line, the lower of their two places (`level`). When a chin then goes too low, both are drawn smaller by one factor (`smaller`, not under 0.8); when that does not help, for example with an arm far over a head, the chins go first (`lower`).
+   A face beside a racket keeps its own place.
+   VS stands on the edge of the tape between the two rows, and the heads make room for it. When it still covers a part of a player of the lower row, for example the hair of one who leans, or a face of the upper row, it goes higher or gets smaller (`vs_place`, on the real pixels, after every head has its last place and size). It never lies on a face of the upper row.
+   Each small name plate stands under the middle of what the card shows of its player, not under the face (`under_pictures`), and two plates of a row keep a space. In the tall picture of a pair the big plates do the same, and the upper one keeps off the hair of the lower player (`off_the_hair`). A long name gets smaller and stays in its half.
+   In the wide picture of all four no small plate lies on the slanted net between the pairs (`off_the_net`): the edge of the net beside the plate is the limit, with 8 of 1080 between them. A plate that has too little room moves to its partner, and the partner makes room. Only when two names do not fit beside the net, the longer one gets smaller (`beside_net`).
+   The lower name plate comes in with its player, and the four small plates come up at one time, so no frame shows a plate without its player or plates at different heights.
+4. `opening_shots.py` runs after `follow` (`opening_hits` in the job), because it needs the tracks. A hit counts when the body, the sound and the point agree. A sound that comes while the hitting hand still goes up is not the hit: on one film such a sound put the flash three pictures before the contact. `<opening>.json` has `"shots"`, or
    `"no_shots"` with the reason.
 
 **Portraits without names** (the owner, 26 December 2026). The names are shown all or nothing. When not all four are sure, the opening shows the four portraits in their pairs without a name, or the plain card (`pairs_without_names`
@@ -425,7 +490,16 @@ share files and the poster show the portraits of players whose names are not sur
 which one. `"earlier_run": true` means that this run drew no opening: the one of an earlier run is in the reel. The `why` of the portraits, and the way out `players`, say which rule proved each player, or which guard failed.
 
 `look_checks.py` judges the opening on the finished reel: `opening_hit_off_the_beat`, `opening_hit_not_seen` (no flash), `opening_hit_without_its_sound`, `still_picture_in_the_opening`,
-`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs). 
+`sound_not_as_long_as_the_picture` (the reel, and each opening in its own file) `names_the_match_does_not_have` for each name plate, and `portrait_ends_in_a_straight_line` (it looks at the files of the cut-outs).
+`still_picture` judges the clips. In the tall reel it measures only the lines that hold the picture of the film (`film_rows`; the width of the window is in `follow/`), not the bands: with a wide window the bands are half of the screen and
+hardly move, so a film in which the players wait looked still, and a clock on a band can hide a film that stands. The wide reel and a tall reel without bands are measured whole, and so is each clip without a list that can be trusted
+(`window_list`: no file, a broken one, no width that can be drawn, or the windows of another clip; `render.py` plans up to three windows more than the clip has pictures). The log then says which clip, and why.
+Longer than 0.4 s without movement fails, counted with the picture rate of the file. Between the bands of a tall clip a picture stands when it differs by less than 0.03 (of 255) from the one before it (`STILL_FILM`): the video codec takes the noise out of a quiet scene. 20 made scenes of
+players who wait (30 and 60 pictures a second, light and dark, with and without a title) pass; with the limit of before, 0.15, 14 of them failed. 70 stretches of 1 s of one picture, also under a title that moves, fail. The space between the two is small: a stretch
+that stands (longer than 0.4 s) needs a limit over 0.0194, a scene that waits one under 0.0347. A picture that stands only a little longer than 0.4 s can pass, because the noise of the codec cuts it in two.
+What is measured on the whole screen keeps 0.15 (`STILL_CARD`): the openings, the clips of the wide reel, and a tall clip without bands or without a list. A title slides over the film itself there, and that alone is 0.02 to 0.11: with the low limit a film that stands under it would pass. So there a
+quiet scene can still fail.
+A known limit: the film lines are about half of a tall screen, so a moving graphic that lies on them hides a film that stands about twice as easily as on the whole screen.
 
 **The time of the portraits.** All portraits of an opening, with the cut-outs and the repair, must be ready 28 minutes after the step `openings` starts (`PORTRAITS_BY` in the job; `REEL_SEARCH_LIMIT`, two hours, on a Mac, which waits for the film). `portrait_search.py` looks at the clock
 before each picture, each moment, each cut and each picture that is read again, and one step that hangs is stopped 30 s later (`backstop`). A read of the film ends with that time (`read_film`): the command and the lock around it have a process group of their own, and the whole group is stopped. The drawing has 30 minutes at most, so the step ends before the hour of its machine. The portraits step needs 7 GB (the model that cuts a person out; more on a Mac without `MallocLargeCache=0`).
@@ -502,10 +576,11 @@ note desk made it by hand the night before (below). How it flows:
        was 23 to 25 s, 0.15 of a pixel to the right and down, and 2% less fine detail.
      - **`"clean_half": true` in the start request** (off by default; only `true` itself counts): `clean4k.mp4` keeps every second picture of a
        film with more than 40 a second. The times, the sound and the 1080p copy stay the same. It saves almost half of the cut on the
-       chip (20 s of film on a busy Mac: 16 s and not 29 s). The reel then has **no replays and no slow
-       reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). `render.py`
-       takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it would invent
-       every second picture. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,
+       chip (20 s of film on a busy Mac: 16 s and not 29 s). The reel of a film of 60 then has **no replays and no slow
+       reactions**: `no_slow_parts` takes them out of the plan, and the job's result says how many and why (`clock.no_replays`). A film of 120
+       or more keeps them: the half of it is still 60 real pictures a second. `render.py`
+       takes a replay from the clean file only at 99% of the pictures that it needs (59.34 a second at half speed); with less it
+       would show pictures twice. `serve_reader.py` still gets the right times, but at more than 30 a second it sees each picture twice. `ball_4k.py`,
        `ball_wasb.py` and `ball_tracknet.py` want all the pictures: do not use the option for them.
    The steps after it are the fast reel's, with the same progress on the match page (a first report at 6% once the
    sound is read).
@@ -600,7 +675,7 @@ drawn from a clean file of 3840. What runs beside what never changes the reel. A
 | --- | --- | --- |
 | `--fast` | No names on the players, no faces, no score box. The rallies, the titles and the wide picture are the same. The window of the tall picture can move a little differently, because the tracker does not know who is who | The step "people and names": about 5 minutes with 8 cores (315 s, measured on 25 December). The tracks of a clip also start before the last clip is cut. The answer and the post to the app say why the names are not there (`names.why`: `fast_reel`) |
 | `--width 2880` | The parts are drawn from a clean file of 2880, not 3840, so the picture of 1080p is a very little less sharp (SSIM 0.998 against 3840, wide and tall; one second of one film, without graphics) | The clean file has 44% fewer pixels: less to cut and to draw, and two drawings can run beside each other with `--wrap`. The minutes are not measured |
-| `"clean_half": true` in the request | No replays and no slow reactions ("Who cuts", above) | Half of the cut on the video chip: about 1.2 s for each second of play |
+| `"clean_half": true` in the request | A film under 120: no replays and no slow reactions ("Who cuts", above) | Half of the cut on the video chip: about 1.2 s for each second of play |
 
 On a Mac the video chip cuts the clips ("Who cuts", above). Its picture is not byte for byte the one of the job on Modal: the colours differ by less than one step of 255, and fine
 detail is about 2% softer. The tracker sees these pictures too, so the window of the tall picture can also move a little differently. `CLEAN_CHIP=0` before the command cuts in software, as Modal does. It is slower.
@@ -620,11 +695,12 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | --- | --- | --- |
 | `court` | a court found in the pictures, or the court of the place | yes, before that court is written |
 | `point finder` (`"plan": "points"`) | the rallies by the sound alone | yes, before a clip is cut |
+| `ball in the pauses` | the points of the finder with the joins that are proved: a rally with a high lob can be in two | no |
 | `portraits` | the portraits of the clips without the search in the film, or a racket in the place of a player. Without four sure names it is only a search that broke off | yes |
 | `opening` | the card, the card without names, no opening, or no hits before the title | yes |
 | `4K source` | the 1080p working copy, enlarged: a soft part | yes, before the finish |
 | `players` | fewer than four names are sure (`why` has the number): `portraits without names`, or `the plain card, without the players` (`why` then also says why not the portraits; also when the search for them ran out of its time) | only with `"need_names": true` |
-| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out; in an opening without names also a player who has no portrait, so the plain card comes | no |
+| `portrait candidates` | the other cut-outs of the players, because one picture could not be cut out; in an opening without names also a player who has no portrait, so the plain card comes; and two or more players who stand on learned faces alone, because nothing can show that their entries are exchanged | no |
 | `opening of an earlier run` | an opening of which nobody wrote how it was drawn | no |
 | `man/woman model` | the names from the other signs | no |
 | `rallies`, `film` | a reel without a rally that the finder gave wrongly; still pictures or silence where the film is broken | no |
@@ -632,7 +708,8 @@ players who is who (`ask_names` in the request), and the paid reader of the serv
 | `tall window`, `ball` | the older window that goes after the ball alone; a window, a replay or a fire without the ball | no |
 | `net line`, `tracks` | the net of an average court; the net line without the feet of a clip | no |
 | `best rally last` | the order of the film, or a light that was measured above an average court | no |
-| `replays` | no replays and no slow reactions (`"clean_half": true`) | no |
+| `replays` | no replays and no slow reactions: the clean film has under 60 real pictures a second (`"clean_half": true` left fewer, or the film has another rate). A film of about 30 a second keeps its replays, with each picture twice | no |
+| `replay` | a replay of the plan is not drawn, because its new times do not show the shot whole any more. A point whose last shot nobody can prove is no way out: `no_replay` in `reel.json` says why, for each clip | no |
 | `beat of the music`, `music` | plain cuts, or a track that is not on the beat; the default track, the track of the cuts, or no music | no |
 | `announcer` | an opening or a round title without its voice | no |
 | `choices` | the choices of the request, because the player's `choices.json` is not there or cannot be read | no |
@@ -660,7 +737,7 @@ to other machines). Each step is a process of its own.
 - **A failure stops the run.** The error names the step and its log. The same command goes on where the run stopped. A step that was stopped halfway starts again from its beginning. No process of the run
   stays after a failure or a signal: each is asked to stop (SIGTERM) and killed 15 seconds later, the innermost first, and the lock is given back. The second ways of the job
   (no exact court: the plain court; no finder: the sound plan) hide a broken step, so they do not run here after a crash.
-- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps (`openings`: three without sure names, else one). That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
+- **A step that hangs is stopped** (`LONGEST`): an hour of work, or two or three for the long steps (`openings`: three without sure names, else one), and four for the finder with the ball. That is about 20 times what they took on a film of 116 minutes. The time that a step waits for the lock does not count, but the time that it has the lock does.
 - **The core budget** (`--cores`, by default three quarters of this computer): a step starts only when its cores are free. The table is in `cost`. The step "people and names" starts as many detectors as fit (`PEOPLE_PROCS`; four on Modal), with the same result. A step can use a little more or less than
   its number: `cores_used` in the log says what it used.
 - **The memory limit** (`--memory`, by default half of this computer) works in the same way, with the measured need of each step. It is a plan, not a wall: the runner
@@ -976,9 +1053,11 @@ its card shows no "Fastest hit" today, also on an exact court** (`missing.py` sa
 - **On a film wider than 1920 px whose first look passes, the band can still be read as the far service line** (two stored films, phones at 2.0 and 2.2 m): their
   courts stay as they are, with an error stated for that line, so a call at the far service line of such a film has no ground. `EX_BEFORE_PX` is the switch. On
   the parts of those two films `open_line` gives up to 0.8 (worn floors), so with the switch off they could lose their exact court.
-- **Yellow lamps.** The near lines are measured in the lowest colour channel, where white paint under yellow light is hardly brighter than the floor. On the film above
-  the drift track is lost at dusk, so there is no exact camera after that time. The point finder then turns the last good camera by the picture (`still_things`), which is
-  enough for places to about a metre and not for a line call.
+- **Yellow lamps.** Painted lines are measured in brightness (`_gray`), not the lowest colour channel, so white paint under yellow lamps stays bright against the floor
+  and the drift track holds after dusk. The rough finder (`white_map`) keeps its default saturation limit (`PALE_S = 110`) so pale coloured lines on the floor are not
+  taken for the service line; when a new fit after a slide (`refit`) finds no rough court at 110, it tries once more at 150 (`PALE_S_WARM`) for paint tinted by yellow
+  lamps. Measuring in brightness means a bright coloured stripe (yellow or sand, about 5 cm wide) that touches a painted line can pull the fitted camera up to about
+  2.2 cm on drawn courts while the stated error is about 1.3 cm (inside the 2.5 cm promise; 7 cm and wider is refused).
 - The rough finder does not find a court from the side ("no centre line"), so such a film gets no exact camera, though the exact fit
   itself is right there (`test_court_find.AnyPhone`).
 - A slide so large that the film's parts give different rough courts is "moved", and the exact fit does not start.
@@ -1104,17 +1183,23 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py`, `score_readers.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
-~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 400 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 88 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4] [--ball [--ball-limit 4]] [--times [--times-limit 20] [--times-procs 4]]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 475 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 149 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 python3 -I test_score_readers.py                        # ok 13 checks (the same)
+~/kicksmash/venv/bin/python -I test_ball_joins.py       # ok 95 checks (made-up balls and one drawn film; without numpy the 82 of the rules of play)
+python3 -I test_rally_times.py                         # ok 314 checks (made-up balls; standard library only)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
+The file also holds the colours of each body (hair, shirt, shorts, legs). The finder does not use them. They cost 0.4 to 0.8 ms a picture.
 A whole 4K film of 46 GB took 9.5 minutes and 1.1 GB of memory, with 2 threads on a busy Mac.
 `--procs N` finds the bodies in N processes at once, each with its own detector and `--threads` threads. The film is still read once, by one ffmpeg, and the answer is the same.
 The default is one process. The film is read only when every process has loaded its detector. A process that dies, fails or hangs, at the start, at a picture or at the end,
 stops the run with an error, and no file is written: run it again, or with `--procs 1`. SIGTERM stops the tool as Ctrl-C does (exit code 143). When the tool itself is killed, its processes end by themselves.
+With `--wrap` that one read is cut into pieces of 6 minutes of film, one after the other, so that no read holds the lock for long (`in_pieces`). `ffprobe` waits for the lock too: a stop gives it 5 seconds to give the lock back, and with `--wrap`
+an `ffprobe` that fails stops the tool with an error. The answer is the same:
+on 20 minutes of a 4K film the four pieces held the lock for 59, 53, 52 and 17 seconds on a busy Mac, and every picture, box, colour and point was equal to those of one read.
 `--threads` also caps the threads of numpy in each process. In `peak_gb`, `ffmpeg` is the read of the film and `workers` is all these processes together.
 With several processes the read takes the time, so give ffmpeg more threads (`--read-threads`). On a busy Mac (16 cores, load 20) the pictures of that film took 276 s with one process
 and 4 threads, and 196 s with `--procs 3 --threads 2 --read-threads 4` (1.2 GB for all processes together). On the Mac: `POINT_PROCS=3 POINT_THREADS=2 POINT_READ_THREADS=4`.
@@ -1123,7 +1208,7 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 
 **In the reel job** (`"plan": "points"`, a whole film only; `whole_film` in `modal/fastreel.py`):
 
-- The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by score (length times sureness),
+- The step "clips" waits for the exact court, then runs the point finder (`film_points`). It takes the 8 best rallies by the length that the ball proves (`proved`, see `--times`), then by score (length times sureness),
   200 s at most, in the order of the film. A clip is the finder's own clip: 2 s before the found serve to 3 s after the found dead ball. That end is usually 0.1 to 0.8 s late on the films it knows,
   so the clip ends about 3.5 s after the ball is dead. Do not add seconds to it.
   The length in the score is the sure one (`sure_s`): the end that pays most by the odds of play and of an end alone. The lift that every moment of play gets when the points are
@@ -1137,11 +1222,25 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - A planned clip never shows "Point 6": the job knows the number of the clip in the reel, not the number of the point in the match.
 - Its title is "Long rally" from 20 s on, and the rule of `rally_rank.py` checks that. It never says a number of seconds, because the found end can be 5 s late
   on a film that the finder does not know, also when it is 0.79 sure of it. A shorter rally has no title.
-- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 40 minutes (`POINTS_WAIT`; its
+- No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 190 minutes (`POINTS_WAIT`: 40, 60 for the ball in the pauses and 90 for the times of the rallies; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
+- **The ball in the pauses** (29 December 2026). The finder runs with `--ball --ball-limit 4` (`BALL_PAUSES`); there is no switch. `"plan"` in `reel.json` has `"ball": {"limit", "asked", "joined", "over_limit"}`: how many
+  pauses the ball was asked about, how many are now one rally, and how many were over the limit. The log names each one. The wait for the finder grew by `BALL_WAIT`, 4 times 900 s. The finder writes its points
+  before it reads the ball, and again after each pause. `finder_run` stops it two minutes before the job stops to wait, or when it breaks there, and takes the last points it wrote, with the joins that are proved by then: `"ball"` is
+  `{"limit", "joined", "stopped": "<why>"}`, and `"fallbacks"` has `ball in the pauses`. A pause in which no flying ball shows its colour is a normal "no" and no way out. On the Mac nobody waits with a clock: there the ball step has two and a half hours (`POINT_BALL_LIMIT`), the two waits of the job together.
+- **The times of the rallies** (30 December 2026). The finder runs with `--times --times-limit 20` (`TIMES_RALLIES`), 4 rallies at once (`TIMES_PROCS`; on the Mac `POINT_TIMES_PROCS`, at most 4); there is no switch. `"plan"` has
+  `"times": {"limit", "asked", "sure", "over_limit"}`; `sure` counts the rallies with both ends sure. The wait grew by `TIMES_WAIT`, 5400 s: 20 rallies of a 4K film of 94 minutes took 57 minutes on a Mac. More rallies need more time and no more memory. A stop works as for the ball in the pauses: the times that are known by then stay, `"times"` has `"stopped"`,
+  and `"fallbacks"` has `times of the rallies`. `POINT_BALL_LIMIT` is for both steps together. A read that breaks is counted in `"errors"`, and one that should learn the colour of the ball in `"no_colour"`; both are in `"fallbacks"`.
+  That a film does not show the colour of the ball is a normal answer, and no way out. The step has 12 GB in the job, and 5 and one for each of these rallies on the Mac (`cost`): up to 4.2 for the pauses, which the tool may keep, and then a process and an ffmpeg for each rally that is read at once. These share the threads of the step.
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
+- **The start that was found first** (30 December 2026). `match/film-plan.json` has `"found"`, one entry for each clip: where the finder found the rally before the ball corrected its serve (`found_s` of the point, or its
+  serve when the ball was not asked). `null`: the job cannot say which point it is, and the rally has no score box.
+  The ball can move a serve by more than 4 s, up to the serve of another point. So the score box takes the one row of the count within 2 s (`honest.COUNT_NEAR`) of that start and nothing else: no row there, two rows, or one that is not
+  sure is no box. **A count that is made after the ball corrected the serves must keep its rows at the starts that were found first.** The serve decides only when the plan has no `"found"` at all (an older run, a plan by the sound).
+  `honest.first_found` is the one reader for the job, the drawer and the kept drawings. It uses the list only when the plan is the plan of these clips (as many, at the same places in the film, each start at its own rally). If not,
+  one line in the log says why, and the rallies are as with no `"found"`. `honest.count_row` is the one rule for the job and the drawer.
 
 **Measured by unseen film.** The model of each column was taught on the other two films only. The method was chosen with all three films in view, so this is not a clean test.
 The labels of the ends are the moment when the ball is dead.
@@ -1188,6 +1287,48 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
+  `--ball` joins such a cut, and only when the ball is seen in play in the pause (`point_finder_rules.one_rally`, `ball_joins.py`). How the players move cannot tell a lob from the talk after a point: a rule that
+  went by their moves alone made one join on four films, and it was wrong. The finder asks about a pause of 3 to 8 s in the match when the first part more likely than not begins with a serve and no serve
+  after the pause is as clear as `NEW_SERVE`. Serve order (`serves_next`: the same pair, not from the same side) no longer stops the question, because a lob pause can match it; instead it orders the questions when there is a limit: pauses not in serve order are asked first, and inside each group the longest joined rally first. Then `ball_exact.py` reads the pause, 3 s before it and 3 s after it, at the full size of the film, and `in_play` holds the ball against the rules of the game: no two bounces on one
+  half (or within 1.5 m across the net line), no two hits on one half (but when the second one, 1.6 s later or more, meets a ball that comes over the net, only the hit between them was not seen), no hit into the own half, no hit straight into the fence on the fly; measured (not bridged, conf >= 0.5) in at least 10 tenths of a second and never unseen for more than 2 s;
+  no touch later than a ball can fly, and one more touch after the pause; no serve in the pause or after it (a bounce, then a low hit on the same half on a ball that hardly moves over the court; not when the ball came over the net to that bounce, as a deep lob does: `flew_in`); two-way play: a hit in the pause
+  with a touch on the other half before it, after which the ball lands on the other half and is hit again, or comes back; and in nobody's hand in `[a - 0.5, b + 0.5]`. So one dead ball knocked back over the net joins nothing. A dead ball that both
+  sides send to and fro until a serve that is not seen as one obeys every rule of play: that is what is left. A read that fails, a time without a camera and a colour that the film did not show all mean "no".
+  The joined point says `joined_s`: from when to when it looked like a pause.
+  On five films there are 149 pauses of 3 to 8 s. The finder asked about 19 and joined four rallies, all four right by eye; with the rules of 30 December the same four join when they are read again, and none of 40 dead pauses. It is known to miss three: in one the far player's hit was not seen, one goes on
+  with a pair that seems to serve in order, and one ends in the pause itself. A knock-up looks like play to the ball too, so the pauses before the match are not asked about, nor those after a doubtful serve.
+  Without `--ball` the answer of the finder is the same as before to the last number.
+  `--ball-limit N` asks about N pauses at most: the pause whose join would make the longest rally first, the earlier one of two that are the same. The others stay two points, and the log and the answer
+  (`"ball"`: `asked`, `over_limit`) name them: "not asked: over the limit". On the five films a limit of 4 keeps three of the four joins: the fourth is a rally of 12.5 s, the shortest of the 8 of its film. It is a number and no time, so a slow computer gives the same points as a fast one. A read that fails or is killed is a "no" with its reason.
+  The answer is written before the first read of the ball (`"done": false`, nothing joined), after each pause, and after the last one.
+  The cost: 4 to 10 minutes and up to 4.7 GB for each pause of a 4K film with 60 pictures a second, 2 to 3 minutes and 1 GB for 1080p with 30, on a Mac that did other work too. The 4K films of 85 to 94
+  minutes had 1, 1 and 3 such pauses, one of 116 minutes had 8. Half the width and half the pictures cost a third, but the ball was then seen in 162 places and not in 317, and in another pause in 59 and not in
+  358: a wrong pause was refused by a tenth of a second only, so the full size stays.
+- **When a rally begins and ends** (`--times`, `rally_times.py`, 30 December 2026). The finder knows when players move and when it sounds like play. A first serve that did not count, a ball that is handed over and the talk after a point
+  look the same to it, so a found rally could begin up to 11 s before its serve, or go on for seconds after the ball was dead. With `--times` the ball says both. The rules are those of the game:
+  - The start is the serve that counts: hit low behind the service line, into the box across, by a player who dropped the ball, or on a ball that was not in play for `QUIET` s; and the ball must go over the net and come back after it. A fault, a let and a ball that is lobbed over do not count.
+    Where the serve itself was not seen, the return is not taken for it: the ball before a return comes in faster than one that a server drops (`FAST`). A serve near the start of a read counts only when what was before it was read too, and nothing was in play there.
+    The ball must also have been with the server: when it touched the other half less than 2 s before the hit, or was seen in flight away from there (`busy`), the hit is a return. That is measured in ball sizes in the picture, so it holds for any camera.
+    And the ball must be seen to bounce slowly beside the one who hits it, less than a second before (`bounced`, `dropped`): when nothing was seen before a low hit into the box, it can be a return. Where only the bounce in the box was seen this is not asked.
+    Of all the balls that a server drops, the last one before a ball goes over the net is the serve.
+  - The end is the second bounce on one half, a bounce on the half of the player who hit it (that is also a ball into the net, and one that comes from the other half and moves back to the net when it falls: `turned`), the fence on the fly, a ball in a hand within `QUIET` s of a bounce (then the end is `IN_HAND` s after that bounce at most), or a bounce after which nobody hits it for `SILENT` s.
+    A hand after a hit, or much later, proves nothing: a player can carry a second ball. A bounce at a place that is not known to a metre, of a ball that did not come over the net, is no bounce but the place where a lob left the picture. One that came over the net must be known to 2 m, and each to a metre across the court.
+  - Where a touch can have been missed, the end is not sure: a ball that may have come off the net onto the half of the hitter, the glass of the other half on the fly, a hand between a bounce and the hit after it, and a hit right after the fence. All that matters only when it is more than a second before the end,
+    and when the ball does not go over the net and come back after it.
+  - Where two reads share some seconds, one touch that both saw counts once, as the read saw it that is surer of it (`better`): near the edge of a read the place of a touch is known badly. A touch that one read has twice (nearer than `SAME`) counts once too (`beside`).
+  - Two touches that are further apart than `LONGEST` (a lob, and one touch that was not seen: 4.2 s) are no seen play between them. Where the ball itself was not seen there either, or for more than `HOLE` s, nobody knows whether a new point began.
+    No end after such a gap is sure. No ball flies for longer than `FLIGHT` s (3.2) either: after such a time a touch was missed, and the rally can have ended there. A dead ball is sent back, and sometimes once more, so only `AGAIN` (3) shots over the net after it prove that it was still play (`breaks`).
+    A find that holds two rallies, or a returned fault and the serve that counts, has no sure start and no sure end.
+  - What these rules do not prove is not sure: the time that was found stays, and `times.start` or `times.end` says why. A time that would reach into the point beside it is not taken, nor an end before its start.
+  A sure start is within half a second of the serve; when only the bounce was seen, the hit is reckoned back from it. A sure end is within 0.3 s for a bounce or the fence, and within a second for "in a hand" and "nobody hits it after its bounce".
+  A changed point has `found_s` and `found_sure_s` (what was found) and `times` (`start`, `end`, `start_sure`, `end_sure`, `whole`, `seen_s`). `whole`: the ball was followed from the serve to the end. The middle is read too, because two sure ends can be of two rallies. `seen_s` is the whole length when `whole`. Else, when the serve is sure, it is the one stretch of play that begins with that serve: nothing after the ball was dead, after a hole or of a later rally. When the serve is not sure, it is the longest stretch in which the ball was seen in play.
+  The reel then goes by `proved`: the seconds that are proved to be play, times the sureness that it is one rally (1 when its start is sure). A rally with a sure start and at least `REEL_MIN` of proved play is in the list also when the odds of one whole rally are low. A rally that was not seen whole can stand before a shorter one that was: the stretch that was seen of it is longer.
+  Where less than the least length of the reel (`REEL_MIN`) is proved, `proved` is 0: such a rally does not jump before those that nobody asked about, and stays among them by its old score. One that was seen whole and is shorter is out.
+  `--times-limit N` asks about N rallies at most, in the order of the score of the reel, also those that are in it only when the ball shows that they are one whole rally. One that can never be in it (too short, cut by the film, or of the warm-up) is not asked. `over_limit` has the others.
+  The colour of the ball is learned in the middle of each rally that is asked, and a rally that does not show it for `LOOK_SEEN` s takes the nearest: with a colour from a minute away the ball of a whole rally was not seen.
+  An end must agree with what the players do: a ball that is dead more than `TOO_LATE` s after the found end, or that nobody was seen to hit more than `SOONER` s before it, is not sure. A rally is read in parts that share `SEAM` s, and a touch in both counts once.
+  The film is read at 1920 px and about 30 pictures a second at most (`Ball.window`), so a 4K film with 60 pictures a second costs about the same as 1080p with 30: 9 to 12 s of one core for a second of film, 20 to 55 s of film for a rally, and 1 GB for each process.
+  That is not enough to prove a join in a pause, which is why `--ball` still reads everything. Without `--times` nothing changes, to the last number.
 - **The match begins where the serves come in order** (`warm_up`, 26 December 2026). Before that day the warm-up ended at a break before which the odds are low. On IMG_7826 that rule took three
   games of the match away. Now two things count for each rally: who serves (`serve_end` and `serve_side` of a point, read from the places of the four players by `score_readers.form`), and how much its odds lack.
   In a match one pair serves, from the right and the left in turn, and then the other pair. In a knock-up there is no such order. `match_starts` weighs both for each possible start.
@@ -1195,14 +1336,18 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
   - `match_from_s`, for the reel. In doubt less is cut. A rally where nobody is seen to serve, or a weak rally, proves nothing by itself: the serves that are seen must be out of order (`DISORDER`). So a knock-up
     in which no serve is seen stays in, and a match that starts slowly keeps its games.
   - `start_sure`, for the game score. In doubt it is false, and `start_why` says why: `short_film`, `no_warm_up_seen` (the film may begin in the match), `may_begin_earlier` (the last three rallies before the
-    start could be a game), `may_begin_later` (a start in a later game is nearly as good), `no_points`. Without a sure start no game number is sure.
+    start could be a game, or the first rally is not a serve from the right, or the first turn of serve is shorter than a game), `may_begin_later` (a start in a later game is nearly as good, or the first games can be
+    practice), `no_points`. Without a sure start no game number is sure.
+  - **Practice cannot be told from the match** (`may_be_practice`). Friends serve a few times each, or play a game or two, and then begin at 0-0. In the pictures practice that is played in order looks as game 1 does. So
+    the start is sure only when nothing can have begun again: the first game is whole, and through the first four turns of serve (`TRIES`) nobody stopped for 25 s or more (`STAYED`) and the sides are seen to turn (`ORDER`).
+    A pause where the fifth turn begins counts too. A turn that one wrong end cuts in two is one turn, and when no two sides of a turn are read, the start is not sure.
+    The players change ends after games 1 and 3, and that nearly always takes longer than 25 s. **So on a real film the start is hardly ever sure: on none of the four films.** Another sign than the order of the serves is needed for it.
 
-  On IMG_7826 the match begins at 421.0 s (before: 943 s; sure), on `zetn` at 372.0 s (1123.5 s; not sure), on IMG_7788 at 675.0 s (0: its warm-up stayed in; sure), and IMG_7679 has no warm-up (as before; not
-  sure). A person who labelled IMG_7788 wrote "first serve after the warm-up" at 675.5 s. On `zetn` the serve at 356 s may be the first one: then one rally is lost.
+  On IMG_7826 the match begins at 421.0 s (before: 943 s), on `zetn` at 372.0 s (1123.5 s), on IMG_7788 at 675.0 s (0: its warm-up stayed in), and IMG_7679 has no warm-up (as before). None of the four starts is
+  sure: IMG_7826 rests for 84 s after its third game and IMG_7788 for 77 s after its first, as a film does in which the match begins there. A person who labelled IMG_7788 wrote "first serve after the warm-up" at 675.5 s. On `zetn` the serve at 356 s may be the first one: then one rally is lost.
   1,000 planted films (the knock-up of one of three films before any part of another match, one rally in twenty left out): 93 lost a rally, none more than 3; 448 kept a part of the knock-up, 2.4 rallies in the
-  mean over all. 97 starts were called sure. 90 of them were off by 3 rallies or less. In the other 7 the last 6 or 7 rallies of the knock-up stayed: all from the end that serves the first game, with no rest
-  before it, so they look like a part of game 1 and move no number. 1,000 matches without a warm-up, from any point: none lost a rally, and no start was called sure.
-  **No sound:** the odds of the rallies are weaker, so less is cut. Without its sound IMG_7826 still begins at 421.0 s, and `zetn` and IMG_7788 keep their warm-up (0.0 s, not sure).
+  mean over all. 1,000 matches without a warm-up, from any point: none lost a rally. No start of these 2,000 films was called sure.
+  **No sound:** the odds of the rallies are weaker, so less is cut. Without its sound IMG_7826 still begins at 421.0 s, and `zetn` and IMG_7788 keep their warm-up (0.0 s).
   **A short film:** the start is looked for in the first 20 minutes, and in the first half of a film under 40 minutes. With fewer than 10 points after that nothing is cut, and `start_why` is `short_film`.
   The rule was made on these four films, so count again on a new one. Where its numbers come from:
 
@@ -1219,6 +1364,9 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
   | `DISORDER` | 1.0 | guess: a little more than twice what a start at the right side gives alone (0.44). The three knock-ups give 2.1 to 3.6, and ten weak rallies of a match with no serve or half of the serves seen give 0.4 at most |
   | `GAME` | 3 | rule of padel: a game has four points, less one that is not found |
   | `FIRST`, `LATE` | 1200 s, 10 points | guess |
+  | `STAYED` | 25 s | rule of padel (20 s between two points), and 5 s for the error of the found end |
+  | `TRIES` | 4 | guess: before a match each of the four players tries his serve once at most |
+  | `ORDER` | 0.75 | guess: halfway between any side (0.5) and the sides in turn (1.0) |
 - **It finds play, not the ball.** It makes no call on a line, so order 12 (4K for a ball call) does not touch it.
 - **A phone that slid** (`no_camera_s` in the court file, or after `usable_s`): the points there are read with the nearest camera and say `camera: "nearest"`. In a test on the three films, 22 stretches of
   120 s lost no point, also with the phone turned by 3 degrees. This is for places to about a metre. Never take a line call from it.
@@ -1269,7 +1417,11 @@ What the planner does now, when `TALL_FOLLOW=1`:
    - the near hits (`near_hits`): the start, the end and each hard turn of a ball flight next to a near player, and each hit in
      the sound for which one near wrist is clearly the fastest. A wrist alone, less than 1.2 s after a surer hit and with no ball
      on the far side between them, is no hit: it is a hand that shades the eyes, or a partner who gets ready. Nor is a wrist under
-     1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too;
+     1.5 times the limit of a swing (`SWING_CLEAR`) when a far wrist is faster and swings (`FAR_TAKES`): a near player who only runs moves the wrist a little too. Nor is a near wrist without a clear lead (`SWING_LEAD`)
+     over that of a far player who swings, when the ball was seen last beside that far player (`FAR_REACH`) less than 1.1 s before (`CROSS_S`): the ball is still over there. When two flights have a place for that last moment, both are beside that player, or the wrist decides;
+     Nor is a wrist alone less than 1.2 s after a surer hit, and under 1.5 times the limit of a swing, when the ball was seen over there only on its way out: the first far hit that a flight shows after the last surer hit comes with the sound or less than
+     0.6 s after it (`CROSS_LEAST_S`), it is the start of a flight that comes back at once (a turn can be a bounce), and the ball was seen last more than 280 columns (`SWING_BALL`) from that player. The sound is of that far player (`theirs`): no near hit is
+     worked out there, and the check asks for that one. A far hit soon after the sound alone is not enough: a smash is on the far side after 0.3 s;
    - the end of a flight from the far court is often no hit: the ball bounces on the floor beside a player, or goes past, and is not seen any more. While it still comes down there it is a hit only on the body or
      within a racket's reach of it (`END_REACH`: 0.3 body heights), or when that player is heard to swing at that time (`END_HEARD_S`). Beside the body it is no hit when the next sound that is no far hit comes before the ball is seen at the far side again;
    - what is no ball: a "flight" that lies on a body and goes along with it (`split_riders`: slower than 2.1 body heights a
@@ -1284,8 +1436,14 @@ What the planner does now, when `TALL_FOLLOW=1`:
      when its way sideways gets twice as fast and ends above 4 heights of a far player a second (`_grows`). When such a ball still goes up, only a
      sound can say when it is played: without one it makes no hit. The sound of a clear far swing says nothing about that (`_far_swings`), and a sound while the ball is
      well inside the picture with nobody beside it is its bounce. The worked-out way starts at the speed that was seen last (`GOES_ON_S`: 0.2 s), then goes on to the hit. This part takes for granted that the camera is on the back glass, with the far players at the top of the picture;
-   - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`): then the window waits at that side. The ball says where such a hit was only up to
-     0.07 s after it (`HIT_BALL_S`): twice as long after it, the return is in the middle of the court already;
+   - the hit of a player who is outside the wide picture (`ball_road`, `unseen_hits`, `beside_film`). **No window can show that player, so the hit asks for nothing**: the window goes with the ball as long as the ball is in the film, and stays
+     with the near player who can be seen. When the ball is seen just before that hit it has its room on that side, at the price of a hit: an arm and a racket often reach into the film there. A hit at a place in the film where nobody is tracked is something else: the window is there. The ball says where such a hit was only up to
+     0.07 s after it (`HIT_BALL_S`): twice as long after it, the return is in the middle of the court already. This is asked before the ways back to the far side are drawn: such a way is only a
+     line from the last known hit to the next sighting, so it is no reason against a hit between the two. When both near players are in the picture nobody is outside: a ball that
+     goes out at a side then belongs to the one who is closest to it (`_near_here`), but not a ball that was seen past the box of that player already: that is a winner, and the window goes to its side (`past`).
+     A hit is outside only when the player was seen last at the very side of the picture (`_last_seen`), and when no ball is seen in the picture at that hit (`_ball_at`). A ball that is seen there says where the hit was. A player whose track ends inside the picture is still
+     in it, and the hit is where they were;
+   - the hits of the far players (`far_hits`), for the window only: the start or a hard turn of a flight beside one, or a heard hit with a far swing;
    - **the ball near the camera** (`strong_flights`). There the ball gets faster and bounces, and the linker of the ball file cuts or drops its track, while the detector saw it with its best score.
      The planner joins those sightings (`cand` in the ball file) again, for itself and its check only: sure ones, each where the step before it points, for 0.12 s or more, or right after the bounce of
      another such way. A way on a near player is a hand or a racket and is not used. Nor is a way with a step faster than 10 body heights a second (`SURE_MOST`; the fastest real ball on 29 clips: 8.4): spots that flicker. The detector, the linker and the ball file are as they were. A ball file without `cand` gives the plan without this part.
@@ -1297,12 +1455,23 @@ What the planner does now, when `TALL_FOLLOW=1`:
    half cut at the edge of the window, or was left out, for 38% of the time in which there was room for both (50 clips); now for 13%.
    This wish holds only while the ball fits in with the two, or while nobody knows where it is: **the ball goes before the partner who waits**.
    The server is the player with the fastest wrist, but not a near player when the first ball round the serve comes from the far side (`_far_side_serves`). When the job knows which team serves, that goes first.
+   A near hit with the ball at the racket round the serve says who served (`_served_near`): the ball is often seen first a good way after the serve, near somebody else.
+   But the time of the serve can be late, and then that hit is the return. So a far server keeps the serve when the far wrist swings clearly, when the near one is not clearly faster, or when the ball was seen beside the far server before that hit (`_keeps_serve`).
+   So too when a flight that comes near begins in front of the far server before that hit (`SERVE_FRONT`): the ball of an underhand serve is often seen first when it is on its way. When no ball of the serve is seen at all, the near hit takes the serve.
    **When the play is wider than the window**, the window first opens to 1200 columns (larger bands above and below), and when that
    is not enough the ball and its hitter go before the partner who waits: that partner can be outside for 1 to 3 s.
+   **While the window waits for a server who is not in the picture and comes in later** (as often with a camera that stands low), a near player who is in it is
+   whole in the window (`W_HERE`), and the empty side gets the room that is left.
+   At every other time the only near player in the picture is whole in the window too, when the ball and its room fit in with them (`W_LONE`). Before, the room beside the ball was dearer than that player, who then stood half cut at the edge for up to 2 s.
+   These wishes for a near player of whom nobody knows that they hit next can be let go: when the window cannot bring that player into view it does not move toward them, and when a ball that is seen would be lost for them, the ball goes first.
+   **After the end of the point the ball counts no more**: the window stays with the near players. A run to a side does not hold the window while the ball is seen elsewhere.
 3. **It plans the place and the width together, for the whole clip at once** (`_solve_play`: a linear programme, solved
-   once, or twice when a near player can fill a view that would be empty). The whole clip is known, so the window leaves
+   once, or twice when a near player can fill a view that would be empty, and again for a calm width). The whole clip is known, so the window leaves
    before the hit, with no lead time to tune. The width goes from 920 to 1200 columns only where 920 cannot hold what
    matters. With a `TALL_VIEW` below 700 the width stays what it is.
+   **The width changes seldom**: about once in 10 s (`SIZE_EACH_S`), the measure that the owner accepted. A plan with more changes that a viewer sees (`width_changes`) is made again with a price on each
+   column of change: the smallest one that is enough, found by halves. A plan that has few of them is not made again, so it stays as it was. When the time is over the last good plan stays.
+   The price has a cap (`C_SIZE`, 5.6): a quiet stretch of more than about 7.5 s still gets the narrower window and the larger picture. A price up to 32 kept two whole clips at 1200 columns. A clip can so have more than one change in 10 s when its play asks for it.
 4. **The limits are hard, in the plan and in the follow file.** Each edge of the window moves at most 420 columns a
    second, and its speed changes by at most 1200 columns a second per second. The width changes by at most 110 columns a
    second, and that speed by at most 220 a second per second. `plan_faults` checks each finished plan against them, with
@@ -1311,9 +1480,9 @@ What the planner does now, when `TALL_FOLLOW=1`:
 5. **The time is limited.** The plan has about 30 places a second whatever the rate of the film is, and the frames between
    them lie on the mean of the lines between the places. It never has more than 3000 places: a long clip gets fewer a
    second. Below 9 a second there is no plan; at 30 frames a second that is a clip of more than 5 minutes. A clip of this
-   reel takes 0.3 to 1 s, and a clip of 210 s took 1 to 3 s on a Mac. The whole plan gets 8 s (`PLAN_SECONDS`).
+   reel takes 0.3 to 1 s (up to 3 s when the width is made calm), and a clip of 210 s took 1 to 3 s on a Mac. The whole plan gets 8 s (`PLAN_SECONDS`).
 
-In far play the window has no wish of its own for the far hitter. The ball brings it as far as needed, and it stands
+In far play the window has a far player in it at their hit (`W_FAR`, as dear as the ball), and nothing else of the far side. It stands
 still when the far end is in it already (a window of 920 columns in the middle holds the whole far baseline).
 
 Measured on the 15 stored clips of two films, before and after. "Hitter out" means that the middle of the
@@ -1400,7 +1569,7 @@ What the window still cannot do:
 - A ball that is seen only shortly before it reaches a side goes there faster than the window may (420 columns a second): it is outside for a few pictures.
 - With the ball first, a near player who waits is cut or left out more often than before (85 s now, 69 s before, of the 660 s in which there was room for both).
 - `strong_flights` was measured on 29 of the 50 clips: the ball files of the other 21 have no `cand` any more.
-- A player outside the wide film stays outside. Then the window waits at that side, and its near half can be empty for 2 to 3 s.
+- A player outside the wide film stays outside, and so does their hit. The window shows the near player who is in the film, when there is one.
 - From a hit at one side to a hit at the other side the window needs about 2 s. A ball needs about 1.1 s to come back, so for up to
   0.3 s on the clips above the ball can be outside.
 - When the two near players stand at the two sides, 1200 columns hold them only at the edges, or hold only one.
@@ -1422,15 +1591,15 @@ hitter was skipped and not counted; where the ball was not seen it was not asked
 be outside for 1.8 s. Now:
 
 1. At each near hit, also a worked-out one, at least 75% of what the planner wants of the hitter (the visible box) is in the window,
-   and from 0.3 s before the hit to 0.3 s after it the middle of the hitter is (one picture may miss). For a player outside the wide picture
-   half of 160 columns at that side is enough. The time of a worked-out hit that is not heard is about right only: there one moment within
+   and from 0.3 s before the hit to 0.3 s after it the middle of the hitter is (one picture may miss). At a place in the film where nobody is tracked
+   half of 160 columns there is enough. A hit by a player outside the film is written down as "outside the film" and is no fail (`hits.outside_film`): no window can show it. But a ball that is seen in the film at that hit decides first, and the window must have its place. The time of a worked-out hit that is not heard is about right only: there one moment within
    0.6 s is enough. Each hit where something is cut is in the report, with the share.
-2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. Where the ball's place is only worked out, the players come first: a near one who clearly swings, or the side where
-   one left the picture. Only right after a near hit that is heard too, a swing is a hand that shades the eyes. With neither it is not judged, and it is counted (`heard.not_judged`, with the times).
+2. Each other heard hit is judged by the ball, where its place is known; else by the players who clearly swing. Where the ball's place is only worked out, the players come first: a near one who clearly swings. When
+   one left the picture at its side, no ball is seen in the film at that moment and nobody else can have hit it, the hit is outside the film (`heard.outside_film`). Only right after a near hit that is heard too, a swing is a hand that shades the eyes. With neither it is not judged, and it is counted (`heard.not_judged`, with the times).
 3. Where the place of the ball is known, seen or worked out, it may be outside for 0.5 s, and only within 0.5 s of a hit the hitter in
    the window is enough. The plans that lost the ball had 0.57 to 2.2 s, the plans of now 0.3 s at most.
    Where it is not known, a player in play must be in the window: the near player who hits next (from 2 s before) or who hit in the
-   last second; at other times each near player; more than 1.8 s without one fails. This is the weak part of the check. A far player
+   last second; at other times, and round a hit outside the film, each near player; more than 1.8 s without one fails. This is the weak part of the check. A far player
    never counts: the far end is in nearly every window.
    **`judged` says for which share of the point the ball or a hit is known** (46 to 83% on the clips above). Below 35% the clip is not judged.
    `blind` gives the longest stretch where neither is known (1.1 to 5.6 s): the play line of the job names it, for a person to look at.
@@ -1528,6 +1697,17 @@ judges that window by the same rules: it now stops a reel in which the older pla
 - **A replay needs the whole player in the picture.** One showed an arm at the edge and a name tag.
 - **A name tag stays whole inside the picture.** A player at the edge had a tag cut to its last three letters.
   The tag now moves in from the edge, and a player outside the vertical crop gets none.
+- **A tag stands over a head that is surely there, or it is not there** (`name_tags.py`, 29 December 2026). The
+  reel means to show, in the first 5 s of each clip, a tag over each player with a sure name, near or far. The tracker also gives a
+  head to a player whose legs alone are in the picture, with weak points: a tag hung over empty court, then
+  jumped up when the player walked in. The place of every tag is now decided before the first picture is drawn: a clear head
+  inside the picture, no other person's face, title, corner or tag under it, and one second or more in one piece. Two
+  tags side by side move apart, and each pointer stays over its own head; before, one of them moved up and stood over somebody
+  else. A far player has no name where the camera of the exact court is not known (`track.py`), so has no tag there.
+  In a replay the name stands once: the line at the bottom has it, and the tag shows only when that line says something else.
+  When the track goes over to another body, the tag ends there. The plan and the drawing take the window, the title and every other
+  graphic from the same functions of `render.py`: when the plan had its own copy, it missed the title and the counter.
+  `test_name_tags.py` has a made-up track for each rule, and it draws short parts with `render.py` and looks where each tag stands.
 - **`head -1` on a script that prints more is an error in the log.** The first line was read and the rest
   raised "Broken pipe". The result was correct, but a watcher that looked for "Traceback" stopped early.
   `rally_shots.sh` reads the first line with `sed -n 1p`.
@@ -1747,6 +1927,40 @@ judges that window by the same rules: it now stops a reel in which the older pla
   two seconds of empty grass: the window waited where the player would be found. Now the replay starts there, and
   with less than 1.2 s left there is no replay. A measured number over a head (`"notes"`) obeys the same rule:
   without the player in the track it is not drawn.
+- **A slow part shows real pictures only** (30 December 2026). At half speed a film of 60 pictures a second has a real picture for each one that the reel shows (`film_clips.real_slow`, less 1% for the
+  clock of a phone): it keeps its replays and slow reactions. A film of about 30 (`film_clips.near_30`) has every second one, and its replay shows **each real picture twice**: 15 different ones a second, all held for the
+  same time, so it steps, but evenly. The window of the picture stands still with them. `SLOW_UNDER_60` in `film_clips.py` is the one place that says so: `'twice'`, or `None` for no slow part at all, with the reason in
+  words. Until this day the pictures between two real ones were made from the motion. They are gone for good: a small fast ball became two balls or none, the racket tore, and no measure of the whole picture sees that.
+  A film of about 30 has no slow reactions. Every other rate has no slow part: of a film of 50 or 58 a second some pictures would stand twice and others once, a jerk, and one of 24 or 25 has no picture for each one of the reel.
+  A file states two rates, its clock and its average: a film of 30 in a container of 60 has 30 (`film_clips.real_rate`, `"real"` in `stretches.json`), and the doubles of the file are left out before each picture is shown
+  twice. An average less than 1.5% under the clock is a phone that lost some pictures, and keeps the clock. The plan (`no_slow_parts`) and the drawing (`render.py` `source`) both take that one number
+  (`film_clips.real_of`), so `"real"` or `"twice"` in `reel.json` (`replays`, `pictures`) is what was drawn, and `reel_qa.check_replay_merit` knows no third word. `no_replay` says why a point has none. A film of 120 is
+  read at 60 for a replay, so that it plays at half speed and not at a quarter.
+- **A replay on the ball names nobody** (30 December 2026). When nobody can prove who hit the last ball, or the replay with the name cannot be made (the window, the pose), the rally gets a slow look at
+  its end that follows the ball (`last_shot.ball_replay`, `fast_points.replay_or_ball`), without a name and without a card. A rally with a replay with a name has none on the ball.
+     - It must show a shot: the ball turns at a player whose hand swings at it, and that movement is within 0.08 s of the turn (`CONTACT`). The floor and the glass beside a player who stands turn the ball too, and so
+       does a ball that a player lets go before they walk on.
+     - The place where `balllink.py` cut a path in two is no shot, whoever swings there: the two halves of a lob that only flew seem to turn too. The replay with a name does not read such halves at all.
+     - **Where the pose shows no hand there is no shot**, whatever is heard and however fast the ball leaves. The floor and the glass click too. And in a picture a wall does give a ball speed: a ball that falls on the back
+       glass goes up in the picture with its way, and down with its way back. Of 400,000 made-up balls on that glass (gravity, 20 to 45% less speed after it, a camera 1.8 to 6 m high behind the court) 39% left it faster than they
+       came and with more than two heights of a player a second; at 8 heights a second some still do, and only one real far shot in eight. So no limit of the speed tells them apart. No rally of the one film that was measured is lost by it.
+     - It ends at the dead ball, with 0.35 s after it, when the ball is seen up to there (`"ends": "dead ball"` in `reel.json`), and where the ball is seen last when it is not (`"ball lost"`). A clip that ends before that
+       has none. The shot is at most 2.7 s before the dead ball, and at least 0.3 s of film comes after it (`BALL_AFTER`).
+     - It is 1.5 to 2.7 s of film, and the ball is seen in 60% of it or more. The end is fixed and the start moves: 0.55 s or more before each shot that it shows, or 0.3 s after one that it does not. The cuts on the beat move
+       the start too, inside the room that is left (`start_room`), and not the end (`look_plan.lay`).
+     - When the clip is trimmed later, all of this is measured again (`score_bridge.refine_fastreel_points`), and a replay that no longer holds goes, with the reason. `reel_qa.check_replay_merit` checks the shot, the share and the end.
+- **A large ball has its own colour** (29 December 2026). The grade gives the yellow of a ball more colour, so that a small one can be seen. A ball near the lens is large and smeared, and with it two viewers took it for
+  paint. Now the extra colour goes down with the size of the ball in the picture (`calm` in `reel_colour.py`: all of it up to 2% of the height of the whole picture, none from 5% on; a zoom does not make a ball larger). Only the ball changes, and only in the pictures where it
+  is large: the film is read again there without the extra colour. A ball is what is yellow and was not there 1/15 s before nor after; a yellow shirt is no ball. What stays yellow then is the film itself.
+- **A replay shows the last shot of the point, whole, or there is none** (29 December 2026). The plan took the fastest wrist of any hit of the rally,
+  so a defence in the middle of a rally was shown as the shot of the point, with the racket behind the edge of the picture. Now `last_shot.py` looks from
+  the dead ball back: each later sound and turn of the ball must have another cause, one near player alone can have hit it (nobody else has a hand at the ball or a box within `PARTNER` 0.55 of the height from it), and until the ball
+  has landed at the far end twice it is never out of sight for so long that a far player can have hit it. A bounce comes down and goes up: floor and then back glass is one, and the tape of the net or the side glass is none.
+  **A ball that leaves the picture at the top is not dead**: it comes back, and a far player can still smash it. A turn beside a near player can also be the floor: the ball
+  must go away over the net, and a turn below the middle of the body needs a hand that swings at it. All limits are seconds or shares of a player's height, for
+  each camera and each rate of pictures. Then `closeup.fit_shot` finds the closest window that holds the head, both hands and the racket
+  from the swing until the ball has left, and cuts nobody's head; `render.py` moves its window by the same rule. The replay ends when the ball has landed.
+  Without all of that there is no replay, and `no_replay` in `reel.json` says why for each clip.
 - **A close look is drawn only when its player is in it** (`closeup.py`, 27 November 2026). A reel from the whole
   film had two close looks with no player. In one, the player walked out of the picture at the bottom left after the
   point; the tracker lost her, and the window held her last box at the edge for 2 s of empty court. In the other, the

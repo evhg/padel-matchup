@@ -266,12 +266,7 @@ def main():
     # 3. the names
     G = {'players': {}}
     if os.environ.get('GALLERY') and os.path.exists(os.environ['GALLERY']): G = json.load(open(os.environ['GALLERY']))
-    def gal_key(p):
-        """The gallery's entry of a player: by id, then by first name (one letter may differ: "Jon", "John")."""
-        if p['id'] in G['players']: return p['id']
-        for n in G['players']:
-            if edits(n.lower(), p['name'].lower()) <= (1 if len(p['name']) >= 4 else 0): return n
-        return None
+    gal_key = lambda p: portrait_checks.gallery_key(G['players'], p)          # portrait_search.py asks by the same rule
     # faces of each track (faces.py reads the near sightings of an ident file). A track can hold a few pictures of somebody
     # else, so each sighting says how sure it is of its own track, and faces.py takes only the sure ones.
     own, gap = sure_of(look_feats(col, ok, emb, pca), np.where(ident >= 0)[0], ident, K)
@@ -497,16 +492,6 @@ def validate_answer_pairs(ans_names, players, team_of, pairs_seen, num_tracks=No
                     f"({players[pa]['id']}, {players[pb]['id']}); track order does not match this run"
                 )
     return None
-
-
-def edits(a, b):
-    """The number of letters to add, remove or change to make a into b (Levenshtein). Pure."""
-    row = list(range(len(b) + 1))
-    for i, x in enumerate(a, 1):
-        prev, row[0] = row[0], i
-        for j, y in enumerate(b, 1):
-            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
-    return row[-1]
 
 
 def ident_files(M, N, names, fr, box, col, ok, emb, pca, t, st, zn, person, pid, static, many, STR, clip_match, near_of, best, far_clips, team_of, NP):

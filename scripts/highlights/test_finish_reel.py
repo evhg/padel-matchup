@@ -54,10 +54,11 @@ def world(R, full=True):
     J({'clean4k.mp4': {'start': 0.0}}, f'{W}/index.json'); J({'clips': [[100.0, 104.0], [3700.0, 3705.0]]}, f'{W}/film.json'); J({'stretches': [[0.0, 4.0], [4.0, 9.0]]}, f'{M}/stretches.json')
     J({'film_start': '2026-12-03T09:32:56+07:00'}, f'{M}/request.json')
     J({'names': {str(i): f'P{i}' for i in range(4)}, 'team': {'0': 0, '1': 0, '2': 1, '3': 1}, 'pair_a': 'P0 & P1', 'pair_b': 'P2 & P3', 'score': '6-4', 'date': '3 December 2026', 'venue': ''}, f'{M}/match-1.json')
-    fr = list(range(270)); box = lambda x, y, h: {'f': fr, 'box': [[x, y, x + h * 0.4, y + h]] * 270, 'head': [[x + h * 0.2, y + 10]] * 270}
+    fr = list(range(270)); box = lambda x, y, h: {'f': fr, 'box': [[x, y, x + h * 0.4, y + h]] * 270, 'head': [[x + h * 0.2, y + 10]] * 270,
+                                                'kp': [[[x + h * 0.2 + d, y + 0.08 * h, 0.9] for d in (0, -4, 4, -8, 8)] + [[x + h * 0.2, y + 0.5 * h, 0.9]] * 12] * 270}          # a pose with a clear head: a name tag stands only over such a head (name_tags.py)
     J({'t0': 0.0, 'fps': FPS, 'far': [2, 3], 'players': {'0': box(700, 560, 330), '1': box(1150, 560, 330), '2': box(820, 380, 110), '3': box(1040, 380, 110)}}, f'{M}/c.json')
     point = lambda i, a, **k: {'id': f'c{i}', 'serve_t': a + 0.4, 'start_t': a, 'last_t': a + 1.0, 'dead_t': a + 1.1, 'next_serve_t': a + 3.0, 'track': f'{M}/c.json', 'match_sure': True, 'title': f'Rally {i + 1}', 'won': i, 'planned': True, **k}
-    P = {'points': [point(0, 0.5, **({'cheer': 'c.wav', 'replay': {'who': 0, 't': 1.7, 'before': 0.8, 'after': 0.5, 'zoom': 1.3, 'wide': True}} if full else {})), point(1, 5.0)], 'score_box': True, 'outro': 'Your match. Your highlights.'}
+    P = {'points': [point(0, 0.5, **({'cheer': 'c.wav', 'replay': {'who': 0, 't': 1.59, 'before': 0.71, 'after': 0.61, 'zoom': 1.3, 'wide': True}} if full else {})), point(1, 5.0)], 'score_box': True, 'outro': 'Your match. Your highlights.'}
     if full: P['card'] = {'title': 'Numbers', 'rows': [['8', 'rallies'], ['12', 'shots'], ['31', 'seconds']], 'stagger': 0.1, 'hold_after': 0.3}
     J(P, f'{M}/points.json')
     st = lambda a, b: {'sets': [0, 0], 'serving': 0, 'games': [1, 2], 'points': [a, b]}

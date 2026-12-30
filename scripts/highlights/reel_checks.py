@@ -5,9 +5,10 @@
     r = RC.slowed_sound(sources, [script, ...])            # every sound at speed 1.0, no speed change in the scripts
 
 still_picture: every frame of the reel, scaled to 240x135 grey by ffmpeg; the mean absolute difference of each frame
-from the one before it (0-255). A frame under `threshold` (0.15) is a frame that does not move: a camera picture of a
+from the one before it (0-255). A frame under `threshold` (`STILL_CARD`, 0.15) is a frame that does not move: a camera picture of a
 court has more noise than that even when the players stand still (0.23 or more measured on 4K film of a court), and a
-card or a frozen frame has less (under 0.05). The answer: the longest run of such frames between start and end, in
+card or a frozen frame has less (under 0.05). In a finished clip that is not so: the small picture and the video codec take most of
+the noise away, and a quiet scene has 0.02 to 0.3. There the limit is `STILL_FILM` (`longest_still`). The answer: the longest run of such frames between start and end, in
 frames and seconds (from the frame times of the file: the films are variable-rate), and pass when it is at
 most max_s (0.4 s). A span with no pair of frames, or no frame times, is not measured: a fail, never a pass. The owner, 20 December 2026: "each clip starting with
 a static card is boring and breaks the flow".
@@ -25,6 +26,10 @@ import numpy as np
 
 FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
 # the words are put together here so this file does not hold them itself
+STILL_CARD = 0.15      # an opening or a card: something on it always moves, and a picture under this stands. And a clip that is measured on the whole screen, title and all
+# The film alone, between the bands of a clip of the finished tall reel. 20 made scenes of players who wait (30 and 60 pictures a second, light and dark, with and without a title on the band) go under 0.0347 for at most 0.4 s;
+# 70 stretches of 1 s of one picture (made scenes and real clips, coded once and twice) stay under 0.0194 for longer than that: the noise of the codec
+STILL_FILM = 0.03
 SPEED_WORDS = ['a' + 'tempo', 'a' + 'setrate', 'rubber' + 'band', 'time_' + 'stretch', 'pitch_' + 'shift']
 
 
@@ -36,22 +41,41 @@ def ffprobe_bin():
 
 
 def frame_diffs(video, size=(240, 135)):
-    """-> (diffs, means): diffs[i] is frame i against frame i-1 (diffs[0] = 0), means[i] the mean grey of frame i.
-    Every frame of the file once (passthrough: no frame is added or dropped to make a constant rate)."""
+    """-> (diffs, means): diffs[i] is frame i against frame i-1 (diffs[0] = 0), means[i] the mean grey of frame i."""
+    rows, means = row_changes(video, size)
+    return rows.sum(1) / float(size[0] * size[1]), means
+
+
+def row_changes(video, size=(240, 135)):
+    """-> (rows, means): rows[i, y] is the sum of the differences of line y of the small picture, frame i against frame i-1 (whole numbers, rows[0] = 0),
+    means[i] the mean grey of frame i. Every frame of the file once (passthrough: no frame is added or dropped to make a constant rate)."""
     w, h = size
     p = subprocess.Popen([FFMPEG, '-v', 'error', '-nostdin', '-i', video, '-map', '0:v:0', '-vf', f'scale={w}:{h}:flags=area,format=gray',
                           '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
-    sz = w * h; prev = None; diffs = []; means = []
+    sz = w * h; prev = None; rows = []; means = []
     try:
         while True:
             b = p.stdout.read(sz)
             if len(b) < sz: break
             fr = np.frombuffer(b, np.uint8).astype(np.int16); means.append(float(fr.mean()))
-            diffs.append(0.0 if prev is None else float(np.abs(fr - prev).mean())); prev = fr
+            rows.append(np.abs(fr - (fr if prev is None else prev)).reshape(h, w).sum(1, dtype=np.int64)); prev = fr
     finally:
         p.stdout.close(); p.wait()
     if p.returncode: raise RuntimeError(f'ffmpeg could not read {video}')
-    return np.array(diffs), np.array(means)
+    return np.array(rows, np.int64).reshape(-1, h), np.array(means)
+
+
+def part_diffs(rows, spans, width=240):
+    """The mean difference of each frame from the one before it, as frame_diffs(), of a part of the picture only: the lines of the small picture that
+    lie whole inside the part in both frames. rows: of row_changes(); spans: for each frame (top, bottom), as shares of the height. (0, 1) is the whole
+    picture and gives the numbers of frame_diffs(). The lines keep their size, so the threshold means the same.
+    A frame with no such line was not measured: 0, as one that stands. Pure."""
+    h = rows.shape[1]; a = np.ceil(np.asarray([s[0] for s in spans], float) * h - 1e-6).astype(int); b = np.floor(np.asarray([s[1] for s in spans], float) * h + 1e-6).astype(int)
+    out = np.zeros(len(rows))
+    for i in range(len(rows)):
+        top, end = max(a[i], a[max(0, i - 1)]), min(b[i], b[max(0, i - 1)])
+        if end > top: out[i] = rows[i, top:end].sum() / float(width * (end - top))
+    return out
 
 
 def frame_times(video):
@@ -72,7 +96,7 @@ def frame_times(video):
     return t, end
 
 
-def longest_still(diffs, start, end, threshold=0.15):
+def longest_still(diffs, start, end, threshold=STILL_FILM):
     """The longest run of frames in [start, end) whose difference from the frame before is under threshold
     -> (first frame of the run, length in frames). A run of k such frames is a picture that stands for k + 1 frames."""
     best = (start, 0); s = None
@@ -86,7 +110,7 @@ def longest_still(diffs, start, end, threshold=0.15):
     return best
 
 
-def longest_held(diffs, times, t_end, start, end, threshold=0.15):
+def longest_held(diffs, times, t_end, start, end, threshold=STILL_CARD):
     """The longest time that one picture stands on the screen between frame start - 1 and frame end - 1: a picture
     starts at a frame that moves (or at start - 1) and stands until the next frame that moves. With frame times this
     also finds one frame that the file shows for a long time. -> (seconds, first frame, last frame)."""
@@ -102,7 +126,7 @@ def longest_held(diffs, times, t_end, start, end, threshold=0.15):
 def _fail(out, reason): out.update({'pass': False, 'reason': reason}); return out
 
 
-def still_picture(video, start_frame=1, end_frame=None, threshold=0.15, max_s=0.4, fps=None, diffs=None, times=None):
+def still_picture(video, start_frame=1, end_frame=None, threshold=STILL_CARD, max_s=0.4, fps=None, diffs=None, times=None):
     """The longest time that the picture stands still in frames [start_frame, end_frame) of the reel, in seconds from
     the frame times of the file (fps=<n> instead: a constant rate; times=(start times, end time): given). Not measured
     (no pair of frames in the span, no frame times, or frame times that do not match the frames) is a fail."""

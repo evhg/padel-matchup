@@ -59,6 +59,17 @@ ok(command(dict(SDR30, half=True)) == command(SDR30), 'a film at 30 has no half'
 # 2. The clean file at half the rate: the pictures of the working copy, one for one.
 ok([fc.half_rate(dict(HLG, **x)) for x in ({}, {'half': False}, {'half': True})] == [False, False, True], 'only when it is asked')
 ok(fc.clean_fps(HLG) == HLG['fps'] and fc.clean_fps(dict(HLG, half=True)) == HLG['fps'] / 2 and fc.clean_fps(dict(SDR30, half=True)) == 30.0, 'the rate of the clean file')
+rates = lambda clock, mean=None: fc.real_rate({'r_frame_rate': clock, **({'avg_frame_rate': mean} if mean else {})})
+ok([rates(*x) for x in (('60/1', '30/1'), ('60/1', '50/1'), ('60/1', '58/1'), ('60/1', '594/10'), ('60/1', '0/0'), ('60/1',), ('30/1', '60/1'), ('0/0',))] == [30, 50, 58, 60, 60, 60, 30, 0], 'a film of 30 in a container of 60 has 30; a 3% VFR dip is not promoted; 1% drop keeps its rate')
+ok([fc.clean_real(dict(HLG, fps=60.0, rate='60/1', **x)) for x in ({}, {'real': None}, {'real': 30.0}, {'real': 60.0, 'half': True}, {'real': 24.0, 'half': True})] == [60.0, 60.0, 30.0, 30.0, 12.0], 'and the clean file has no more than the film, halved under clean_half')
+ok(fc.clean_real({'fps': 120.0, 'rate': '120/1', 'real': 60.0, 'half': True}) == 30.0, 'VFR 60-in-120 halved under clean_half has 30 real pictures a second')
+ok([fc.slow_kind(f, h) for f, h in ((60.0, False), (59.94, False), (120.0, False), (60.0, True), (30.0, False), (29.97, False), (25.0, False), (50.0, False), (30.0, True), (15.0, False), (None, False))] == ['real', 'real', 'real', 'real', 'twice', 'twice', None, None, None, None, None], 'slow_kind: real, each picture twice, and refused rates')
+ok([fc.slow_kind(f) for f in (24.0, 29.0, 29.6, 30.0, 31.9, 33.5, 48.0, 57.9, 59.0)] == [None, None, 'twice', 'twice', 'twice', None, None, None, None], 'each picture twice only for a film with one real picture for each step of the reel: not of 50 or 58 in a container of 60, nor of 24')
+ok([fc.real_of(x) for x in ({'fps': 60.0, 'real': 30.0}, {'fps': 60.0}, {'fps': 60.0, 'real': None}, {})] == [30.0, 60.0, None, None], 'one number for the plan and the drawing: the real rate, or the clock of an older run')
+with tempfile.TemporaryDirectory() as td:
+    ok(fc.folder_rate(td) is None, 'a folder without stretches.json'); os.makedirs(f'{td}/match'); json.dump({'fps': 60.0, 'real': 30.0}, open(f'{td}/match/stretches.json', 'w')); ok(fc.folder_rate(td) == 30.0, 'and one with it')
+# the one place that says how the slow part of a film near 30 is made: None takes it out, and changes nothing for a film of 60
+_keep = fc.SLOW_UNDER_60; fc.SLOW_UNDER_60 = None; _kinds = [fc.slow_kind(f) for f in (30.0, 60.0, 50.0)]; fc.SLOW_UNDER_60 = _keep; ok(_keep == 'twice' and _kinds == [None, 'real', None], f'SLOW_UNDER_60: {_keep} {_kinds}')
 for chip in (False, True):
     c = command(dict(HLG, half=True), chip); g = c[c.index('-filter_complex') + 1]
     ok(g.startswith(f"[0:v]{SEEN}select='lt(n,358)*not(mod(n,2))',setpts=N/(30000/1001)/TB,"), f'every second picture, before the work: {g}')
@@ -203,7 +214,10 @@ def real():
             ok([p['by'] for p in parts] == [by] * 2, f'cut by {parts}')
             j = fc.join(W, [[0.4, 1.4], [1.8, 2.8]], dict(info, half=half), parts); st = json.load(open(f'{W}/match/stretches.json')); q = fc.probe(f'{W}/clean4k.mp4')
             ok(abs(q['fps'] - info['fps'] / (2 if half else 1)) < 0.01 and abs(st['fps'] - q['fps']) < 1e-9 and fc.frames_of(f'{W}/clean4k.mp4') == sum(p['frames'] for p in parts) == (58 if half else 116), f'{by} {half}: {q} {st} {parts}')
+            ok(abs(st['real'] - q['fps']) < 0.01, f'the real rate of the clean file: {st}')
             got[by, half] = (pictures(f'{W}/clean4k.mp4'), pictures(f'{W}/proxy.mp4'), st['stretches'], j['film'], open(f'{W}/parts/a-01.wav', 'rb').read(), st['joins_raw'])
+        mixed = f'{td}/mixed.mov'; subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=64x36:r=60:d=4', '-vf', "select='lt(n,20)+not(mod(n,2))'", '-fps_mode', 'vfr', '-video_track_timescale', '600', mixed], check=True); q = fc.probe(mixed)
+        ok(q['fps'] == 60 and 30 < q['real'] < 34 and not fc.real_slow(q['real']), f'a real file whose clock says 60 and whose pictures are 30 a second: {q}')
         full = got['software', False]; grey = full[0][0]
         ok(np.all(np.diff(grey[:58]) > 0.3), 'each picture of the drawn film has its own grey')
         for (by, half), (big, small, st, where, wav, joins) in got.items():

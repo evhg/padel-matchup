@@ -332,13 +332,17 @@ def robust_line(pts, tol=3.0, iters=4):
     return fit_line(pts[keep]), keep
 
 
+PALE_S = [110]
+PALE_S_WARM = 150
+
+
 def white_map(bg, tophat=False):
     """How much each pixel looks like a painted line: bright against its neighbourhood, and pale. With tophat=True
     also the brightness top-hat alone (bright against its neighbourhood, of any colour). -> map or (map, top-hat)"""
     hsv = cv2.cvtColor(bg, cv2.COLOR_BGR2HSV)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
     th = cv2.morphologyEx(hsv[..., 2], cv2.MORPH_TOPHAT, k).astype(np.float32)
-    pale = np.clip((110 - hsv[..., 1].astype(np.float32)) / 50, 0, 1)
+    pale = np.clip((PALE_S[0] - hsv[..., 1].astype(np.float32)) / 50, 0, 1)
     return (th * pale, th) if tophat else th * pale
 
 
@@ -1530,7 +1534,6 @@ def tophat(p, size):
     return (q - cv2.morphologyEx(q, cv2.MORPH_OPEN, np.ones((k, 1), np.uint8), borderType=cv2.BORDER_REPLICATE)).ravel()
 
 
-def _white(s): return s.min(2)
 def _gray(s): return s @ np.array([0.114, 0.587, 0.299], np.float32)
 
 
@@ -1849,7 +1852,7 @@ def _measure_line(store, cam, name, P3s, dPs, kind, search, band_h, sc, colour='
             w_exp = float(np.linalg.norm(q2 - q1)); half = int(search + 3 * w_exp + 8)
             S = _strip(store, q, t, int(max(8, min(24, 1.5 * w_exp))), half)
             if S is not None:
-                v, o = S; p = tophat(_reduce(_white(v), 75 if mesh else None), 2.5 * w_exp + 5 * sc + 2)
+                v, o = S; p = tophat(_reduce(_gray(v), 75 if mesh else None), 2.5 * w_exp + 5 * sc + 2)
                 if mesh:                                                  # not the band's own top edge
                     pts = q[None, :] + o[:, None] * n[None, :]
                     p = np.where(np.abs(poly_dist(cam.project(LINES3['net_top']), pts)) < 3 * sc + 2, 0.0, p)
@@ -3482,10 +3485,14 @@ def refit(film, tr0, unc0, run, times, crops, shifts, work, log, boot, second=Fa
     st = steady_stretch(times, S, use, min(EX_STRETCH, run[1] - run[0]))
     if st is None: return dict(ok=False, why=['no steady stretch in it']), None
     a, b, p2p = st; log(f'exact: a new fit for {run[0]:.0f}..{run[1]:.0f} s on {a:.0f}..{b:.0f} s ({p2p} px peak to peak)')
-    if p2p > 2 * EX_STEADY_PX * film.size[0] / 3840.0: return dict(ok=False, why=[f'its steadiest stretch moves {p2p} px'], stretch_s=[a, b]), None
     store = median_tiles(film, list(np.linspace(a, b, EX_FRAMES)), work, None)
     if store is None: return dict(ok=False, why=['the stretch gives no median'], stretch_s=[a, b]), None
-    small = store.small(W0); sol = solve(small, second); colour = sol.get('band_colour') or tr0.colour
+    small = store.small(W0); sol = solve(small, second)
+    if not sol.get('ok'):
+        prev = PALE_S[0]; PALE_S[0] = PALE_S_WARM
+        try: sol = solve(small, second); log(f"exact: the rough court again, for paint under yellow lamps: {sol.get('ok')}")
+        finally: PALE_S[0] = prev
+    colour = sol.get('band_colour') or tr0.colour
     if not sol.get('ok'): return dict(ok=False, why=[f"no rough court of the stretch ({sol.get('reason')}): nothing independent to check the fit against"], stretch_s=[a, b]), None
     rough = rough_court(sol, film.size); mid = shifts[idx[np.argmin([abs(times[j] - (a + b) / 2) for j in idx])]]
     known = [j for j, t in enumerate(times) if tr0.stretch[0] <= t <= tr0.stretch[1]]; why = []
@@ -3632,13 +3639,13 @@ def _find_court_exact(path, frames, work, log, boot, step, kept=None):
                                      **({'not_used': r2['not_used'], 'hidden_floor': r2['hidden_floor']} if tr2 is not None and r2['hidden'] else {})))
             if not more: failed.append(g); continue
             np_ = 1 + max(b['piece'] for b in drift)
-            for b in more: b['cam'] = len(cams); b['piece'] += np_
+            for blk in more: blk['cam'] = len(cams); blk['piece'] += np_
             cams.append(ex['refits'][-1]['camera']); drift += more; samples += s2; none += none2
         drift, none = join_track(drift, none); samples.sort(key=lambda s: s['t'])
         if drift: tl['usable_s'] = [drift[0]['t0'], drift[-1]['t1']]
     ex['no_camera_s'] = none; ex['drift_samples'] = samples; ex['usable_s'] = tl['usable_s']
     if not drift and r['ok']: r['why'].append('no drift block measured'); r['ok'] = False
-    if p2p > EX_STEADY_PX * size[0] / 3840.0: ex.setdefault('notes', []).append(f'the steadiest stretch moves {p2p} px peak to peak (more than {EX_STEADY_PX})')
+    if p2p > EX_STEADY_PX * size[0] / 3840.0: ex.setdefault('notes', []).append(f'the steadiest stretch moves {p2p} px peak to peak (more than {EX_STEADY_PX * size[0] / 3840.0:g})')
     ex['status'] = 'ok' if r['ok'] else 'failed'; ex['why'] = r['why']
     if not r['ok']: return _not_sure(rep)
     small_cam = scaled(cam, (W0, H0))

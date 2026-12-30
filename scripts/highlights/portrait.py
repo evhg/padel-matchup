@@ -27,7 +27,7 @@ racket across a face, in motion blur, from below. This rule looks at every near 
 Each test is a factor from 0 to 1, so a frame that fails one test badly loses, and no test of the picture is a hard limit.
 One test is: the face must surely be the player's (24 December 2026). A track can hold pictures of two people, and a name
 under a wrong face is worse than a name alone. So a moment counts only when its sighting is sure (`sure_sighting`, the
-limits of faces.py), and its 4K face looks like the player's other moments more than like any other player's (`own_face`).
+limits of faces.py), its 4K face is a face and not the back of a head (`real_face`), and it looks like the player's other moments more than like any other player's (`own_face`).
 A player with no such moment has no portrait, and versus.py shows the name plate alone. The best frame that is left is
 the portrait.
 """
@@ -254,7 +254,7 @@ def main():
         P = pose_score(kp, s['box'], others, f[2], face, im.shape[1], im.shape[0], float(np.mean(v)) if v else None)
         P.update(face_score(f))
         P['size'] = min(1.0, f[2] / 75) ** SIZE_POW
-        cand[k].append({'f': fname, 't': float(T[n - 1]), 'box': s['box'], 'face': face, 'why1': P, 's1': float(np.prod(list(P.values())))})
+        cand[k].append({'f': fname, 't': float(T[n - 1]), 'box': s['box'], 'face': face, 'real': _pc.real_face(f[14]), 'why1': P, 's1': float(np.prod(list(P.values())))})
     a1 = time.time()
     print('faces at 3 a second', {k: len(v) for k, v in cand.items()}, f'{a1 - a0:.0f} s', flush=True)
     if os.environ.get('PORTRAIT_DEBUG'): json.dump(cand, open(os.environ['PORTRAIT_DEBUG'], 'w'), default=float)
@@ -262,7 +262,7 @@ def main():
     jobs = []
     for k in players:
         took = []
-        for c in sorted(cand[k], key=lambda c: -c['s1']):
+        for c in sorted(cand[k], key=lambda c: (not c['real'], -c['s1'])):          # a box that is perhaps the back of a head only after all faces: it can prove nobody
             if len(took) >= MOMENTS: break
             if all(abs(c['t'] - o['t']) >= APART for o in took): took.append(c)
         jobs += [(k, c) for c in took]
@@ -283,15 +283,15 @@ def main():
             img = np.frombuffer(buf, np.uint8).reshape(VH, VW, 3); t = t0 + j * step / fps; j += 1
             f = detect_near(det, img, cx, cy, fw)
             if f is None: continue
-            L = looks(img, f)
+            real = _pc.real_face(f[14]); L = looks(img, f)
             if L is None: continue
             R = 1.2 * max(f[2], f[3]); x0, y0 = int(max(0, f[0] + f[2] / 2 - R)), int(max(0, f[1] + f[3] / 2 - R))
             cr = img[y0:int(f[1] + f[3] / 2 + R), x0:int(f[0] + f[2] / 2 + R)]; g = f.copy(); g[XS] -= x0; g[YS] -= y0
             try: e = rec.feature(rec.alignCrop(cr, g))[0]; e = e / (np.linalg.norm(e) + 1e-9)
             except cv2.error: e = None
-            if e is not None: embs.append(e)
+            if e is not None and real: embs.append(e)
             G = face_score(f); s = float(np.prod(list(look_factors(L, {'sharp': 1e9, 'eyes_dark': 1.0}).values()) + list(G.values())))   # inside one moment: no caps
-            if best is None or s > best['s']:
+            if real and (best is None or s > best['s']):
                 best = {'t': round(t, 3), 'face': [float(v) for v in f[:4]], 'eyes': float(geometry(f)[3] / f[2]), 'L': L, 'G': G, 's': s, 'emb': e,
                         'jpg': cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 95])[1]}
             cx, cy, fw = f[0] + f[2] / 2, f[1] + f[3] / 2, f[2]          # follow the face through the window
@@ -307,7 +307,8 @@ def main():
     # their 4K faces is the player)
     best = {}; refused = set(); proved = {}
     for k in players:
-        rows = [(c, o) for kk, c, o, _ in res if kk == k and o is not None]
+        rows = [(c, o) for kk, c, o, _ in res if kk == k and o is not None]; none = [c['f'] for kk, c, o, _ in res if kk == k and o is None]
+        if none: print(f'portrait {k}: {len(none)} of {len(none) + len(rows)} moments left out, no face to the camera there:', none, flush=True)
         embs = [e for kk, _, _, es in res if kk == k for e in es]
         mean = np.mean(embs, 0) if embs else None
         if mean is not None: mean /= np.linalg.norm(mean) + 1e-9

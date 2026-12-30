@@ -1,13 +1,15 @@
 """Tests of the fast drawing: the bands of the vertical reel from a small picture (render.py), and a part drawn as it goes out
 (FINAL): its corner, its size, and a finish that only joins. Made-up films, drawn by render.py itself and by the older steps.
 run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 50 seconds; TEST_THREADS=2: a limit for each ffmpeg)"""
-import concurrent.futures as cf, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types
+import concurrent.futures as cf, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types, unicodedata
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
     for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash')):
         if os.path.exists(os.path.join(p, 'fonts')): os.environ['HL_HOME'] = p; break
 import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of this test
-import cv2, numpy as np
+try: import cv2, numpy as np, PIL          # noqa: F401
+except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the fast drawing was not checked'); sys.exit(0)
+import test_fonts          # noqa: F401  no house font anywhere: the font of the app stands in
 import exposure, gfx, join_parts, scorebox, stamp, ways_out
 PY = sys.executable
 cv2.setNumThreads(1)
@@ -41,6 +43,12 @@ def exact(crop, h, k, top):
 def edges(d): return d['px'](d['VY']), d['px'](d['VY'] + d['VH'])
 
 
+if 'ends' in GROUPS:      # the window of a replay of a shot holds the racket hand of the hitter and the head of a player in the back, also when the way to the ball does not
+    import closeup, textwrap
+    block = textwrap.dedent(SOURCE[SOURCE.index("    if tr and seg.get('hit') is not None"):SOURCE.index('    def origin(cc, r=1):')]); fr = list(range(0, 120, 2)); kp = [[900, 600, .9]] * 17; kp[9] = [1150, 500, .9]
+    tr_ = {'fps': FPS, 't0': 0.0, 'players': {'3': {'f': fr, 'box': [[800, 400, 1000, 900]] * 60, 'head': [[900, 380]] * 60, 'kp': [kp] * 60}}, 'unlabelled': [{'id': -1, 'f': fr, 'box': [[1000, 200, 1040, 300]] * 60, 'head': [[1020, 200]] * 60}]}
+    ns = dict(tr=tr_, seg={'hit': 1.6, 'focus': 3}, FPS=FPS, TALL=False, W=1920, TALL_VIEW=810, cw=1280, ch=720, off=15, centres=closeup.centres, c=np.array([[700.0, 650.0]] * 75), os=os, segf='x.json', ways_out=ways_out); exec(block, ns)
+    check((ns['c'][20:40, 0] + 640 >= 1300 - 1).all() and (ns['c'][:, 1] - 360 <= 200).all(), ('the window of a replay', ns['c'][33]))
 if 'ends' in GROUPS:      # which file the pictures of a part come from, when the part ends near the end of the 4K piece
     with tempfile.TemporaryDirectory() as td:
         made = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '1', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=4']; code = ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-pix_fmt', 'yuv420p']
@@ -56,6 +64,12 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         check(hires('whole.mp4', 3.95, 7.3) and not hires('whole.mp4', 4.05, 7.3), 'on the clock of the match')
         check([hires('cut.mp4', t) for t in (2.0, 3.85, 3.95)] == [True, False, False] and ns['probe'](f'{td}/cut.mp4')[3] == 4.0, 'a file that says 4 s and whose last pictures are gone: the working video')
         check([hires('sound.mkv', t) for t in (3.35, 3.6, 3.85)] == [True, False, False] and ns['probe'](f'{td}/sound.mkv')[3] > 3.9, 'and one whose sound is longer than its pictures')
+        # the plan (film_clips.real_slow, which takes the slow parts out) and the drawing agree on which film is good for a slow part
+        import film_clips; got = {}
+        for r in ('25', '30000/1001', '50', '59', '60000/1001', '60', '120'):
+            subprocess.run([*made[:-1], f'testsrc2=s=64x36:r={r}:d=3', *code, f'{td}/r.mp4'], check=True); json.dump({'r.mp4': {'start': 0.0}}, open(f'{td}/index.json', 'w'))
+            with contextlib.redirect_stdout(io.StringIO()): got[r] = (ns['source'](1.0, 2.0, FPS / film_clips.SLOW).hires, film_clips.real_slow(ns['probe'](f'{td}/r.mp4')[2]))
+        check(got == {r: (r in ('60000/1001', '60', '120'),) * 2 for r in got}, got); json.dump({'whole.mp4': {'start': 0.0}}, open(f'{td}/index.json', 'w'))
         # the working copy in a reel that is drawn larger is a way out: soft pictures. At its own size it is not
         def says(k, t1):
             ns['K'] = k; json.dump({'whole.mp4': {'start': 0.0}}, open(f'{td}/index.json', 'w'))
@@ -163,17 +177,23 @@ if 'plan' in GROUPS:
             check(set(place(mine)) == set(place(g)) and len(marks) == 5, ('every part has the places of the reel', w, h, set(place(mine)) ^ set(place(g)), len(marks)))
         # a count of the games from the film alone (honest.counted): the box only where a row is sure, and only until nobody knows the score
         seen_ = []; gfx.score_box = lambda *a, **k: (seen_.append((a[0], a[2], a[3], k)), paint(*a, **k))[1]
-        def counting(rows, name, film='film.json'):
-            J({'verdict': 'counted from the film', 'pairs': ['Pair A', 'Pair B'], 'points': rows}, f'{D}/count.json'); seen_.clear()
+        def counting(rows, name, film='film.json', pairs=('Pair A', 'Pair B')):
+            J({'verdict': 'counted from the film', 'pairs': list(pairs), 'points': rows}, f'{D}/count.json'); seen_.clear()
             with env(**ENV(D, MARK='0', CLOCK_START='', FILM=f'{D}/{film}')), tempfile.TemporaryDirectory(dir=D) as t:
                 gfx.K = 1; gfx._fonts.clear(); return scorebox.part_corner(f'{W}/{name}.json', f'{D}/points.json', f'{D}/count.json', 1920, 1080, 1, t, 2, 'p')[1], list(seen_)
         games = lambda a, b, **k: {'sets': [0, 0], 'games': [a, b], **k}
         row_ = lambda t, a, b: {'serve_t': t, 'sure': True, 'p': 0.999, 'won': None, 'before': a, 'after': b}
         # the clips c0, c1, c2 are served at 0, 100 and 200 of the clean file: 1000, 1600 and 2200 of the film
-        base = [row_(1000.0, games(2, 1), games(3, 1)), row_(1600.0, games(3, 1, names=['Near', 'Far']), None)]
-        g, s_ = counting(base, '01-point0'); check(len(g) == 2 and [x[2] for x in s_] == [[2, 1], [3, 1]] and s_[0][0] == ['Pair A', 'Pair B'] and s_[0][3] == {'teams': (None, None)}, ('the games before and after, and no colour of a pair', g, s_))
+        base = [row_(1000.0, games(2, 1), games(3, 1)), row_(1600.0, games(3, 1), None)]
+        g, s_ = counting(base, '01-point0'); check(len(g) == 2 and [x[2] for x in s_] == [[2, 1], [3, 1]] and s_[0][0] == ['Pair A', 'Pair B'] and s_[0][3] == {'teams': (None, None), 'maxw': scorebox.BOX_W}, ('the games before and after, and no colour of a pair', g, s_))
         g, s_ = counting(base, '02-replay0'); check([x[2] for x in s_] == [[3, 1]] and len(g) == 1, ('the replay has the games after its point', g, s_))
-        g, s_ = counting(base, '03-point1'); check(len(g) == 1 and 'between(t,0.000,0.849)' in g[0] and [x[:1] + x[2:3] for x in s_] == [(['Near', 'Far'], [3, 1])], ('nobody knows the games after it: the box goes away 0.35 s after the dead ball; a state can have its own labels', g, s_))
+        g, s_ = counting(base, '03-point1'); check(len(g) == 1 and 'between(t,0.000,0.849)' in g[0] and [x[:1] + x[2:3] for x in s_] == [(['Pair A', 'Pair B'], [3, 1])], ('nobody knows the games after it: the box goes away 0.35 s after the dead ball', g, s_))
+        ends = [row_(1000.0, games(2, 1, names=['Near', 'Far']), games(3, 1, names=['Far', 'Near'])), row_(1600.0, games(3, 1, names=['Far', 'Near']), None)]
+        check([x[0] for name in ('01-point0', '02-replay0', '03-point1') for x in counting(ends, name)[1]] == [['Pair A', 'Pair B']] * 4, 'the words of a state for the ends of the court are never drawn')
+        for pairs in (['', ''], ['Near', 'Far'], ['FAR', 'NEAR'], ['Ana & Bo', ''], ['Ana & Bo', 'near'], ['Ana & Bo', 'ANA & BO']):
+            try: counting(ends, '01-point0', pairs=pairs); said = ''
+            except SystemExit as e: said = str(e)
+            check(said == 'no score box: the count has no names of the two teams' and not seen_, ('a count without two names is not drawn', pairs, said))
         check(counting([row_(1000.0, games(2, 1), None)], '02-replay0') == ([], []), 'and the replay of such a point has no box')
         check(counting([{'serve_t': 1000.0, 'sure': False}, *base[1:]], '01-point0') == ([], []) == counting([{'serve_t': 1000.0, 'sure': False}, *base[1:]], '02-replay0'), 'a point that the count is not sure of: no box, no box on its replay, and the reel goes on')
         check(counting([row_(100.0, games(2, 1), games(2, 1))], '03-point1') == ([], []), 'a row at 100 s of the film is not the clip at 100 s of the clean file')
@@ -182,7 +202,7 @@ if 'plan' in GROUPS:
             check(bool(counting([row_(1600.0 + far, games(2, 1), games(2, 1))], '03-point1')[0]) == box, ('a row more than 2 s away is another point', far))
         # the whole reel drawn in one pass (a 4K master, and the job of the Mac): a clip that ends just after the dead ball gives its box to no other part
         def spans(rows, *lens):
-            J({'verdict': 'counted from the film', 'pairs': ['', ''], 'points': rows}, f'{D}/count.json'); names = ['01-point0', '03-point1', '02-replay0', '04-point2'][:len(lens)]
+            J({'verdict': 'counted from the film', 'pairs': ['Pair A', 'Pair B'], 'points': rows}, f'{D}/count.json'); names = ['01-point0', '03-point1', '02-replay0', '04-point2'][:len(lens)]
             with env(**ENV(D, MARK='0', CLOCK_START='')): c = scorebox.Corner(f'{D}/points.json', f'{D}/count.json')
             c.P['points'][2]['match_sure'] = True; got = c.lay([f'{W}/{n}.json' for n in names], lens); return [(round(a, 2), round(b, 2), st['games']) for a, b, st, _ in got[0]], got[3]
         unsure = {'serve_t': 1600.0, 'sure': False}
@@ -191,9 +211,33 @@ if 'plan' in GROUPS:
         got, _ = spans([row_(1000.0, games(2, 1), None), unsure], 0.7, 4.0); check(got == [(0.0, 0.7, [2, 1])], ('nobody knows the score after it', got))
         got, _ = spans(base, 4.0, 4.0, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 4.0, [3, 1]), (4.0, 4.85, [3, 1])], ('a point with a known score, then one that nobody knows the score after: its replay has no box, not that of the point before', got))
         got, said_ = spans([base[0], unsure, row_(1601.5, games(3, 1), games(4, 1))], 4.0, 4.0); check(got == [(0.0, 0.85, [2, 1]), (0.85, 4.0, [3, 1])] and len(said_) == 1, ('the sure row 1.5 s after the row of the point is of another point', got, said_))
-        # a count gives no winner, no points and no name of a player, whatever else lies in the files
+        # the ball moved the serve of c1 by 4.4 s after the count was made: the plan of the clips, beside their stretches, says where it was found first (honest.first_found). The job says as many boxes as are drawn
+        import score_bridge
+        late = json.load(open(f'{D}/points.json')); late['points'][1]['serve_t'] = 104.4; late['points'][2]['match_sure'] = True; J(late, f'{D}/late.json'); os.makedirs(f'{D}/match'); J({'stretches': [[0.0, 3.0]] * 3}, f'{D}/match/stretches.json')
+        who_ = {'state': 'sure', 'ask': [], 'tracks': [{'track': t, 'player': f'p{t}', 'name': '', 'confidence': 0.99} for t in range(4)], 'near_pairs': [[0, 1]] * 3}; J(who_, f'{D}/match/who.json'); J({'clips': [{}] * 3}, f'{D}/match/clips.json')
+        asked = {'score_count': True, 'matches': [{'code': 'A', 'score': '', 'players': [{'id': f'p{k}', 'name': q, 'team': k // 2} for k, q in enumerate(('Ana', 'Bo', 'Cy', 'Di'))]}]}; ends = lambda a, b: games(a, b, names=['Near', 'Far'])
+        def both(rows, plan):
+            J({'verdict': 'counted from the film', 'pairs': ['', ''], 'points': rows}, f'{D}/match/score-count.json')
+            if plan is None: os.path.exists(f'{D}/match/film-plan.json') and os.remove(f'{D}/match/film-plan.json')
+            else: J(plan, f'{D}/match/film-plan.json')
+            with contextlib.redirect_stdout(io.StringIO()): doc, boxes, _ = score_bridge.count_of_film(f'{D}/match', asked, late)
+            J(doc, f'{D}/match/sets.json')
+            with env(**ENV(D, MARK='0', CLOCK_START='', STRETCHES=f'{D}/match/stretches.json')): got = scorebox.Corner(f'{D}/late.json', f'{D}/match/sets.json').lay([f'{W}/{q}.json' for q in ('01-point0', '03-point1', '04-point2')], [4.0] * 3)[0]
+            return boxes, [next((st['games'] for a, _, st, _ in got if a == at), None) for at in (0.0, 4.0, 8.0)]
+        rows_ = [row_(1000.0, ends(2, 1), None), row_(1600.0, ends(3, 1), None), row_(2200.0, ends(3, 2), None)]; plan_ = lambda *f, **k: {'stretches': [[1000.0 + 500 * i, 1100.0 + 500 * i] for i in range(3)], 'serves': [[1000.0, 1010.0], [1604.4, 1620.0], [2200.0, 2210.0]], 'found': list(f), **k}; first_ = plan_(1000.0, 1600.0, 2200.0)
+        check(both(rows_, first_) == (3, [[2, 1], [3, 1], [3, 2]]), ('the row at the start that was found first, in the job and in the drawing', both(rows_, first_)))
+        check([both(rows_, p) for p in (None, {'plan': 'longest'})] == [(2, [[2, 1], None, [3, 2]])] * 2, ('planted: without that start neither has the box', both(rows_, None)))
+        check(both([rows_[0], row_(1604.4, ends(3, 1), None), rows_[2]], first_) == (2, [[2, 1], None, [3, 2]]), 'no row at that start: no box in both, also when a row stands at the serve')
+        check(both(rows_, plan_(1000.0, 1600.0, None)) == (2, [[2, 1], [3, 1], None]), 'nobody knows the start of the last rally: no box in both, though a row stands at its serve')
+        check([both(rows_, p) for p in (plan_(1600.0, 1000.0, 2200.0), plan_(1000.0, 1600.0), {'found': 5}, plan_(1000.0, 1600.0, 2200.0, stretches=[[0.0, 100.0]] * 3), [1])] == [(2, [[2, 1], None, [3, 2]])] * 5, 'a plan that cannot be trusted: both do as with no such starts')
+        check(both([rows_[0], {'serve_t': 1600.0, 'sure': False}, row_(1605.0, ends(3, 1), None), rows_[2]], first_) == (2, [[2, 1], None, [3, 2]]), 'a row that is not sure: no box in both, and not the one of the next point')
+        check(both([rows_[0], rows_[1], row_(1604.5, ends(4, 1), None)], first_) == (2, [[2, 1], [3, 1], None]), 'one rally of two found points: the row of the first one, in both')
+        with env(**ENV(D)): os.environ.pop('STRETCHES'); check(scorebox.Corner(f'{D}/late.json', f'{D}/match/sets.json').found == [], 'a drawer that is not told where the stretches are has no starts, and goes on')
+        with env(**ENV(D, STRETCHES=f'{D}/match/stretches.json')), contextlib.redirect_stdout(io.StringIO()) as told_:
+            J([1], f'{D}/match/film-plan.json'); check(scorebox.Corner(f'{D}/late.json', f'{D}/s.json').found == [] and told_.getvalue() == '', 'the box of the older engine has no use for them, and no word on them'); scorebox.Corner(f'{D}/late.json', f'{D}/match/sets.json'); check(told_.getvalue().count('\n') == 1, told_.getvalue())
+        # a count gives no winner and no points, and its names are its own, whatever else lies in the files
         J({**json.load(open(f'{D}/points.json')), 'score_names': ['Name A', 'Name B']}, f'{D}/named.json'); J({'verdict': 'counted from the film', 'pairs': ['Pair A', 'Pair B'], 'points': base}, f'{D}/count.json')
-        with env(**ENV(D)): check([scorebox.Corner(f'{D}/named.json', f'{D}/{f}').names for f in ('count.json', 's.json')] == [['Pair A', 'Pair B'], ['Name A', 'Name B']], 'the names of the players are for the box of the older engine only')
+        with env(**ENV(D)): check([scorebox.Corner(f'{D}/named.json', f'{D}/{f}').names for f in ('count.json', 's.json')] == [['Pair A', 'Pair B'], ['Name A', 'Name B']], 'the names in points.json are for the box of the older engine only')
         cells = []; gfx.score_box = lambda *a, **k: (cells.append(a[4:]), paint(*a, **k))[1]
         got = counting([{**row_(1000.0, games(2, 1, points=['15', '0']), games(3, 1, points=['30', '0'])), 'early': 5.0}], '01-point0')[0]
         check(cells == [(None, None)] * 2 and 'between(t,0.000,0.849)' in got[0], ('no cell of the points, and the box changes 0.35 s after the dead ball', cells, got))
@@ -209,6 +253,160 @@ if 'plan' in GROUPS:
         gfx.score_box = paint; gfx.K = 1; gfx._fonts.clear()
         bars = lambda **k: [tuple(int(v) for v in gfx.score_box(['', ''], None, [0, 0], [2, 1], None, **k)[y, 3, :3][::-1]) for y in (28, 86)]
         check(bars() == [tuple(gfx.LIME), (120, 160, 255)] and bars(teams=(None, None)) == [tuple(gfx.NEUTRAL)] * 2, ('the bars of a count are grey, those of the older engine have the colours of the teams; a box with no words is fine', bars(), bars(teams=(None, None))))
+        # the names of the teams in the box of a count: whole, inside the room that the titles of the clips leave free, on both reels and at each size of the reel
+        import look_place
+        room = {False: 1920 - 48 - look_place.corner(False, True)[1][0], True: 1080 - 40 - look_place.corner(True, True)[1][0]}; check(set(room.values()) == {scorebox.BOX_W}, ('the box is as wide as the free corner', room))
+        check(40 + gfx.watermark(*stamp.MARK).shape[1] <= 1080 - 40 - scorebox.BOX_W, 'on the tall reel the widest box is beside the mark')
+        short, long_, title = ['Al & Bo', 'Cy & Di'], ['Christopher & Bartholomew', 'Wilhelmina & Maximiliano'], ['The Ladies of the Late Lob', 'Unstoppables']
+        box = lambda names, **k: gfx.score_box(names, None, [0, 0], [2, 1], None, teams=(None, None), **k)
+        for k in (1, 1.5, 2):
+            gfx.K = k; gfx._fonts.clear()
+            check(np.array_equal(box(short, maxw=scorebox.BOX_W), box(short)), ('names that fit look as before', k))
+            for names in (short, long_, title, ['Al & Bo', long_[0]], ['A' * 16, 'Bo'], ['Bartholomew & Bartholomew & Bart', 'Al & Bo']):
+                im = box(names, maxw=scorebox.BOX_W); check(im.shape[1] <= scorebox.BOX_W * k and im.shape[0] == box(short).shape[0], ('never wider than its room, and as high as before', names, k, im.shape))
+                rows, size, _ = gfx.fit_names(names, 234); check([' '.join(r) for r in rows] == [n.upper() for n in names] and max(map(len, rows)) <= 2, ('whole names, on two lines at most', rows, size))
+                white = (im[..., :3].min(-1) > 200)[:, int(46 * k):-int(121 * k)]; check(not white[int(56 * k):int(58 * k)].any() and not white[0].any() and not white[-1].any(), ('no letter leaves its row', names, k))
+            for m in range(7, 19):      # every line has the whole height of its letters: the stem of the first H of each of the four lines
+                names = [f"{'H' * m} {'H' * m}"] * 2; rows, size, _ = gfx.fit_names(names, 234); f = gfx.font(size); q = np.zeros((200, 200, 3), np.uint8); im_ = gfx.Image.fromarray(q); gfx.ImageDraw.Draw(im_).text((20, 50), 'H', font=getattr(f, 'real', f), fill=(255,) * 3)
+                tall_of = lambda a: [len(s) for s in ''.join('#' if v else ' ' for v in (a[..., :3].min(-1) > 128).any(1)).split()]; got = tall_of(box(names, maxw=scorebox.BOX_W)[:, int(46 * k):int((46 + size / 2) * k)])
+                check(got == tall_of(np.asarray(im_)) * 2 * len(rows[0]), ('no line loses a row of its letters', k, size, got, tall_of(np.asarray(im_))))
+        gfx.K = 1; gfx._fonts.clear()
+        check(gfx.two_lines('ANA & BO') == ['ANA &', 'BO'] and gfx.two_lines('UNSTOPPABLES') == ['UNSTOPPABLES'] and gfx.two_lines('THE LADIES OF THE LATE LOB') == ['THE LADIES OF', 'THE LATE LOB'], 'where a name is broken')
+        tall_ = lambda n: gfx.font(n, 'ExtraBold'); edge = gfx.tracked_w('CHRISTOPHER & BARTHOLOMEW', tall_(28), 2)
+        check([gfx.fit_names(long_[:1] * 2, r) for r in (edge, edge - 1)] == [([['CHRISTOPHER & BARTHOLOMEW']] * 2, 28, 2), ([['CHRISTOPHER &', 'BARTHOLOMEW']] * 2, 26, 2)], 'one line as long as its letters are 28 high, then two lines')
+        check(len(gfx.fit_names(['Al & Bo', long_[0]], 234)[0][0]) == 2, 'both rows in one form')
+        # a typed score keeps its place in the row: the capitals begin 5 design pixels under the top of the row and as far as the font says
+        white = (gfx.score_box(['HHH', 'HHH'], None, [0, 0], [2, 1], None)[..., :3].min(-1) > 200)[:, 46:90].any(1); top = 5 + gfx.font(36).getbbox('H')[1]
+        check([int(np.argmax(white[a:])) for a in (0, 58)] == [top] * 2, ('the height of the names of a typed score', top, np.nonzero(white)[0]))
+        # one long word (32: the longest title that a player can choose, TEAM_MAX of modal/serve.py): never wider than the room, whatever the letters; whole while it can be
+        # with letters of 16, then with "…" at its end; the name beside it is not smaller than 16 either
+        for k in (1, 1.5, 2):
+            gfx.K = k; gfx._fonts.clear()
+            for word in ('W' * 32, 'M' * 32, 'A' * 32, 'Supercalifragilisticexpialidociouspadelteam12', 'W' * 45, 'W' * 28 + ' & Bo', 'W' * 60 + ' & ' + 'M' * 60, 'W' * 120):
+                for names in ([word, 'Bo'], ['Bo', word])[:1 + (k == 1)]:
+                    im = box(names, maxw=scorebox.BOX_W); rows, size, gap = gfx.fit_names(names, 234); own = rows[names.index(word)]
+                    check(im.shape[1] <= scorebox.BOX_W * k, ('never wider than its room', word, k, im.shape)); check(rows[names.index('Bo')] == ['BO'] and size >= 16, ('the other name is whole, and no letter is smaller than 16', word, k, size))
+                    check(''.join(own).replace(' ', '') == word.upper().replace(' ', '') or size == 16 and gap == 0 and all(s.replace(' &', '').endswith('…') and len(s) > 9 for s in own if s != 'BO'), ('whole, or cut at its end', word, k, own, size))
+            check(gfx.fit_names(['W' * 60 + ' & Bo', 'Al'], 234)[0][0][0].endswith('… &'), 'the "&" stays')
+            check(gfx.fit_names(['W' * 32, 'Bo'], 234)[0][0][0].endswith('W…'), ('32 wide letters are cut', k)); own = np.nonzero((box(['W' * 32, 'Bo'], maxw=scorebox.BOX_W)[..., :3].min(-1) > 128)[int(60 * k):, int(46 * k):int(80 * k)].any(1))[0]; check(own[-1] - own[0] + 1 >= 10 * k, ('the short name beside it can be read', k, own))
+            check(gfx.fit_names(['A' * 32, 'Bo'])[1:] == (36, 2) and box(['A' * 32, 'Bo']).shape[1] >= gfx.name_w('A' * 32, 36, 2) * k, 'a typed score has no limit, so it has its large letters')
+            many = next(n_ for n_ in range(10, 200) if gfx.name_w('A' * n_, 16, 2) > 234); rows, size, gap = gfx.fit_names(['A' * many, 'Bo'], 234); check(rows[0] == ['A' * many] and gap == 0 and size > 16, ('whole without the space between its letters, before anything is cut', k, many, rows, size, gap))
+        # the ink of a name stays in its row, all of it, and the lines of a row do not touch: capitals with accents, signs under the line, two lines
+        def ink(im, k, right): a = im[..., :3].astype(int); return (np.abs(a - a[int(3 * k), int(40 * k)]).sum(-1) * (im[..., 3] > 0))[:, int(44 * k):right]
+        def alone(rows, size, gap, k):
+            """The ink of the same lines, each on a large sheet of its own: what stands in the box when nothing is cut off."""
+            total = 0
+            for s in [s for r in rows for s in r]:
+                im, d = gfx._sheet('RGBA', (420, 200), gfx.INK + (235,)); gfx.put_name(d, 46, 80, s, size, gap); total += ink(gfx.rgba_to_bgra(im), k, None).sum()
+            return int(total)
+        for k in (1, 1.5, 2):
+            gfx.K = k; gfx._fonts.clear()
+            for names in (['Éléonore-Åsa & François-Özgür', 'Çiğdem-Ümit & Ångström-Ñuño'], ['Ẵngström-Ẫnna & Ẵngström-Ẫnna'] * 2, ['Jacqueline, Quincy & Ågot, Çelik'] * 2, ['Åsa & Bo', 'Ça & Él'], ['The Ängels of Århus', 'Los Niños de la Peña']):
+                for maxw in (scorebox.BOX_W, 330):
+                    im = box(names, maxw=maxw); rows, size, gap = gfx.fit_names(names, maxw - 186); a = ink(im, k, im.shape[1] - int(122 * k)); one, two = a[:int(56 * k)], a[int(58 * k):]
+                    check(not any(x.any() for r in (one, two) for x in (r[0], r[-1])), ('no ink at the edge of a row', names, k, size)); plain = [''.join(c for c in unicodedata.normalize('NFD', n) if c != ',' and unicodedata.category(c)[0] != 'M') for n in names]; check(size >= gfx.fit_names(plain, maxw - 186)[1] - 4, ('and the letters stay as large as without the accents, or nearly', names, size, gfx.fit_names(plain, maxw - 186)[1]))
+                    check(abs(int(one.sum() + two.sum()) - alone(rows, size, gap, k)) <= 0.002 * alone(rows, size, gap, k), ('nothing of a letter is cut off, and no two lines touch', names, k, size, int(one.sum() + two.sum()), alone(rows, size, gap, k)))
+                    if len(rows[0]) == 2:
+                        for own, lines in zip((one, two), rows): check(len(''.join('#' if v else ' ' for v in own.any(1)).split()) >= 2, ('a clear row of pixels between the two lines', lines, k, size))
+        # names in other alphabets: in a font that has their letters, as script_fonts.py picks it; a script that needs shaping is one string, from left to right for the row
+        SF = gfx.SF; gfx.K = 1; gfx._fonts.clear()
+        def as_pillow(text, size=36):
+            """The word drawn by Pillow alone, the font by the rule of script_fonts.py: the ink from its first column on."""
+            p, i = SF.pick(text, gfx.house()); f = gfx.ImageFont.truetype(p, size, index=i); im = gfx.Image.new('RGBA', (600, 200), gfx.INK + (235,)); d = gfx.ImageDraw.Draw(im); y = 80 + gfx.font(size).getmetrics()[0] - f.getmetrics()[0]
+            if SF.shaped(text): d.text((46, y), SF.ltr(text), font=f, fill=(255,) * 4)
+            else: gfx.tracked(d, (46, y), text, f, (255,) * 4, 2)
+            return ink(gfx.rgba_to_bgra(im), 1, 420)
+        for first, second in (('สมชาย', 'ณัฐ'), ('กิตติ์', 'Bo'), ('ИЯ', 'ЩЁ'), ('أحمد', 'محمد'), ('Ana', 'สมชาย'), ('أحمد 1', 'Bo'), ('أحمد Bo', 'Cy')):
+            for typed in (True, False):
+                im = box([f'{first} & {second}', 'Cy & Di'], **({} if typed else {'maxw': scorebox.BOX_W})); a = ink(im, 1, None); rows, size, _ = gfx.fit_names([f'{first} & {second}', 'Cy & Di'], *([] if typed else [234])); check(len(rows[0]) == 1, (first, second, 'one line')); want = as_pillow(first.upper(), size); w = int(np.nonzero(want.any(0))[0].max()) + 1; y = 80 - gfx.name_places(rows[0], size, 0)[0]
+                check(im.shape[0] == 114 and np.array_equal(a[1:55, :w], want[int(y) + 1:int(y) + 55, :w]) and want.sum() > 0, ('the first name of the row, as Pillow draws it alone', first, typed)); check(typed or im.shape[1] <= scorebox.BOX_W, (first, im.shape))
+                check(all(SF.has_glyphs(p, t, i) for t, p, i in SF.name_parts(f'{first} & {second}'.upper(), gfx.house())), ('every letter has its picture', first, second))
+        for k in (1, 2):      # where name_ink says that the ink of a line is, there it is, in every font
+            gfx.K = k; gfx._fonts.clear()
+            for line in ('ACES', 'สมชาย', 'กิตติ์ & BO', 'أحمد', '王伟', 'ЩЁ', 'ÅÇ'):
+                for size in (36, 18):
+                    im, d = gfx._sheet('RGBA', (600, 200), gfx.INK + (235,)); gfx.put_name(d, 46, 80, line, size, 2); on = np.nonzero(ink(gfx.rgba_to_bgra(im), k, None).any(1))[0]; a, b = gfx.name_ink(line, size)
+                    check(abs(on[0] - 80 * k - a) <= 1 and abs(on[-1] + 1 - 80 * k - b) <= 1, ('the ink of a line', line, size, k, (on[0] - 80 * k, on[-1] + 1 - 80 * k), (a, b)))
+        for k in (1, 1.5, 2):
+            gfx.K = k; gfx._fonts.clear()
+            for names in (['สมศักดิ์-กิตติ์พงศ์ & ณัฐวุฒิ-ปิ๊บปี้', 'ฤทธิ์ชัย-ญาญ่า & Bartholomew-José'], ['Александра-Йована & Щукина-Ёлка', 'Ana & Bo'], ['أحمد-عبدالرحمن-الطويل & محمد-عبداللطيف-القصير', 'Ana & Bo'], ['ก' * 90, 'Щ' * 90], ['ب' * 90, 'Bo']):
+                im = box(names, maxw=scorebox.BOX_W); a = ink(im, k, im.shape[1] - int(122 * k)); check(im.shape[1] <= scorebox.BOX_W * k and not any(a[int(y * k)].any() for y in (0, 56, 57, 58)) and not a[int(56 * k) - 1].any() and not a[-1].any(), ('a long name in other letters stays in its row and in its room', names, k))
+                for n_, lines in enumerate(gfx.fit_names(names, 234)[0]): check(len(lines) == 1 or len(''.join('#' if v else ' ' for v in a[int(58 * n_ * k):int((58 * n_ + 56) * k)].any(1)).split()) >= 2, ('and its two lines do not touch', lines, k))
+        gfx.K = 1; gfx._fonts.clear()
+        check(gfx.cut_name('ب' * 90, 16, 234)[0] == '…' and gfx.cut_name('กี่' * 60, 16, 234)[-2:] == unicodedata.normalize('NFC', 'กี่')[-1] + '…', 'the end of an Arabic word is at its left, and a letter keeps its marks')
+        for word in ('कि' * 60, 'का' * 60, 'กี่' * 60):      # also a mark that has a width of its own
+            for room_ in range(200, 236): kept = gfx.cut_name(word, 16, room_)[:-1]; check(word.startswith(kept) and unicodedata.category(word[len(kept)])[0] != 'M', ('no cut between a letter and its mark', word[:2], room_, kept[-3:]))
+        # the "…" stands where the last word is cut: at the left of a word that runs from the right, also after a Latin word, and at the right of a Latin word after an Arabic one
+        far = 'أحمد-عبدالرحمن-الطويل-الأول-الثاني-الثالث'
+        for name, want in ((far, '…' + far), ('ACES-' + far, 'ACES-…' + far), ('ACES ' + far, 'ACES …' + far), (far + ' &', '…' + far), ('أحمد SUPERCALIFRAGILISTICEXPIALIDOCIOUS', None), ('W' * 40, None)):
+            got = gfx.cut_name(name, 16, 234); check(got.count('…') == 1 and gfx.name_w(got, 16, 0) <= 234 and got.endswith(' &') == name.endswith(' &'), ('one "…", and in the room', got)); got = got.removesuffix(' &')
+            check(want.startswith(got) if want else got.endswith('…') and name.startswith(got[:-1]), ('the "…" is at the cut', name, got))
+        check(np.array_equal(box(['Jose\u0301 & Bo', 'Cy\u200b & Di']), box(['José & Bo', 'Cy & Di'])), 'an accent that is a sign of its own, and a sign without a picture')
+        # a sign that no font has goes, and the rest of the name stays; the letters of a name stay all of them, or (a count) ValueError
+        FIRE, LOST = '\U0001F525', '\U00013000'      # an emoji; a letter (of old Egypt) that no font of the list has
+        has_ = lambda c: any(os.path.exists(p) and c in SF.cmap(p, i) for p, i in SF.FALLBACKS); HEART = next((chr(c) for c in (0x2764, 0x2602, 0x2668, 0x260E, 0x2702) if c not in SF.cmap(gfx.house()) and has_(c)), '\u2764') + '\ufe0f'      # an emoji of which another font has a thin picture
+        for name, want in (('Aces ' + HEART, 'ACES'), (HEART + ' & Bo', 'BO'), ('Ana ' + HEART + ' & Bo', 'ANA & BO'), ('Ana & ' + HEART, 'ANA'), ('Aces ' + HEART + '\u200d' + FIRE, 'ACES'), (HEART, ''), ('\u00a9\ufe0f Aces', '\u00a9 ACES'), ('1\ufe0f\u20e3 Team', '1 TEAM'), ('สมชาย\ufe0f', 'สมชาย'), ('ปี่\ufe0f', 'ปี่'),
+                           ('Ana ' + FIRE + ' & ', 'ANA'), ('Ana ' + FIRE + ' &  & Bo', 'ANA & BO'), ('Ana & ' + FIRE + ' & Bo', 'ANA & BO'), ('Ana… ' + FIRE + ' & Bo', 'ANA & BO'), ('Ana ' + FIRE + '…', 'ANA…'),
+                           ('Aces ' + FIRE, 'ACES'), (FIRE + 'Aces' + FIRE + FIRE + ' Club', 'ACES CLUB'), ('Ana ' + FIRE + ' & ' + FIRE + 'Bo', 'ANA & BO'), ('Ana & ' + FIRE, 'ANA'), (FIRE + ' & Bo', 'BO'), (FIRE, ''), (FIRE + ' & ' + FIRE, ''), (FIRE + ' -', ''),
+                           ('Aces \U0001F469\U0001F3FD\u200d\U0001F680', 'ACES'), ('Team 1\ufe0f\u20e3 ' + FIRE, 'TEAM 1'), ('Zoë ' + FIRE + ' & สมชาย' + FIRE, 'ZOË & สมชาย'), ('กิตติ์ ' + FIRE, 'กิตติ์'), ('Анна' + FIRE + ' & أحمد', 'АННА & أحمد'), ('Ana…' + FIRE, 'ANA'), ("O'Neil & Smith-Jones " + FIRE, "O'NEIL & SMITH-JONES"), ('Ana  &  Bo', 'ANA  &  BO')):
+            for whole in (True, False): check(SF.box_name(name, gfx.house(), whole) == unicodedata.normalize('NFC', want), ('what is left of a name', name, whole, SF.box_name(name, gfx.house(), whole)))
+        for name, want in (('Aces ' + LOST, 'ACES'), ('Ana & ' + LOST + 'Bo' + FIRE, 'ANA & BO'), (LOST, ''), (LOST + '\u0301 Bo', 'BO')):
+            check(SF.box_name(name, gfx.house(), False) == want, ('a typed score draws what can be drawn', name, SF.box_name(name, gfx.house(), False)))
+            try: said = SF.box_name(name, gfx.house())
+            except ValueError as e: said = str(e)
+            check('no font here can draw every letter' in said, ('a count does not leave a letter out', name, said))
+        check([p for t, p, i in SF.name_parts(SF.box_name('Aces ' + HEART, gfx.house()), gfx.house())] == [gfx.house()] and np.array_equal(box(['Aces ' + HEART, 'Bo']), box(['Aces', 'Bo'])), 'an emoji does not give the whole name another font')
+        # two alphabets in one name, and no font that has both (the Linux image; here the fonts that have two of them are taken away): each word in its own font
+        wide_ = list(SF.FALLBACKS); two_of = lambda p, i: sum(ord(c) in SF.cmap(p, i) for c in 'ส王') + sum(ord(c) in SF.cmap(p, i) for c in 'أ王') > 2
+        SF.FALLBACKS[:] = [(p, i) for p, i in wide_ if os.path.exists(p) and not two_of(p, i)]; gfx._fonts.clear()
+        try:
+            parts = lambda s: [t for t, _, _ in SF.name_parts(s, gfx.house())]
+            for name, want in (('สมชาย 王伟', ['สมชาย', ' ', '王伟']), ('أحمد 王伟', ['أحمد', ' ', '王伟']), ('أحمد محمد 王伟', ['أحمد محمد', ' ', '王伟']), ('王伟 สมชาย & BO', ['王伟', ' ', 'สมชาย', ' & ', 'BO'])):
+                check([SF.box_name(name, gfx.house(), w) for w in (True, False)] == [name] * 2 and parts(name) == want and all(SF.has_glyphs(p, t, i) for t, p, i in SF.name_parts(name, gfx.house())), ('a word, a font; the words of one alphabet stay together', name, parts(name)))
+                check(SF.no_font_for([name, 'Bo Li'], gfx.house()) is None and [SF.box_name(f'{name} {FIRE}', gfx.house(), w) for w in (True, False)] == [name] * 2 and SF.box_name(f'{name} {LOST}', gfx.house(), False) == name, ('a count has its box, and a typed score loses no half of a name', name))
+                im = box([name, 'Bo'], maxw=scorebox.BOX_W); a = ink(im, 1, im.shape[1] - 122); check(im.shape[1] <= scorebox.BOX_W and not a[0].any() and not a[55:59].any(), ('in its room and in its row', name)); one, gap = gfx.fit_names([name, 'Bo'], 234)[1:]
+                if len(gfx.fit_names([name, 'Bo'], 234)[0][0]) == 1:
+                    w = int(gfx.name_w(want[0], one, gap)); alone_ = ink(box([want[0], 'Bo']) if one == 36 else im, 1, None); check(np.array_equal(a[:56, :w - 2], alone_[:56, :w - 2]) and a[:56, w + 12:].any(), ('the first word as it is alone, and the second one beside it', name))
+        finally: SF.FALLBACKS[:] = wide_; gfx._fonts.clear()
+        # hundreds of marks on one letter: no crash, the name beside it stays large, and a name that people have keeps all its marks
+        for mark in ('\u0301', '\u0323\u0301', '\u0301\u200d', '\u0e34\u0e49', '\u093e'):
+            for stack in (4, 20, 300):
+                for typed in ({}, {'maxw': scorebox.BOX_W}):
+                    names = ['A' + mark * stack, 'Bo']; size = gfx.fit_names(names, *([234] if typed else []))[1]; im = box(names, **typed); a = ink(im, 1, im.shape[1] - 122)
+                    check(size >= 16 and not any(a[y].any() for y in (0, 55, 56, 57, 58, 113)), ('stacked marks', ascii(mark), stack, typed, size))
+        check(SF.few_marks('A' + '\u0301' * 9 + 'B\u0301' + 'C' + '\u0301\u200d' * 9) == 'A' + '\u0301' * 3 + 'B\u0301' + 'C' + '\u0301\u200d' * 3 + '\u200d' * 6 and SF.few_marks('ก' + '\u0e34' * 300) == 'ก' + '\u0e34' * 8, 'three accents on a letter, and eight marks of any kind')
+        for name in ('ကျော်', 'ကြွှေး', 'กิตติ์', 'ปี่', 'Ẵ', 'A\u0323\u0302\u0301', 'مُحَمَّد', 'शक्ति', 'བསྒྲུབས'): check(SF.few_marks(name) == name, ('a name of people keeps its marks', name))
+        keep_, SF.few_marks = SF.few_marks, lambda t: t      # and when a letter is higher than the row all the same
+        try:
+            for typed in ({}, {'maxw': scorebox.BOX_W}):
+                for stack in (20, 300): check(box(['A' + '\u0301' * stack, 'Bo'], **typed).shape[0] == 114 and gfx.fit_names(['A' + '\u0301' * stack, 'Bo'], *([234] if typed else []))[1] == 16, ('no crash, and no letter smaller than 16', stack, typed))
+        finally: SF.few_marks = keep_
+        can, SF.can_shape = SF.can_shape, lambda: False
+        try: check(SF.box_name('Ana & สมชาย', gfx.house(), False) == 'ANA' and 'whole name' in SF.no_font_for(['Ana & สมชาย', 'Bo'], gfx.house()), 'a machine that cannot shape Thai: a typed score has the other name, a count has no box')
+        finally: SF.can_shape = can
+        for k in (1, 2):
+            gfx.K = k; gfx._fonts.clear()
+            for typed in ({}, {'maxw': scorebox.BOX_W}): check(np.array_equal(box(['Aces ' + FIRE, 'Ana & ' + FIRE + ' Bo'], **typed), box(['Aces', 'Ana & Bo'], **typed)) and np.array_equal(box([FIRE, 'Kings'], **typed), box(['', 'Kings'], **typed)), ('the same picture as without the sign, and an empty name', k, typed))
+        gfx.K = 1; gfx._fonts.clear()
+        # the box of a typed score stays, whatever its names; a count with a letter that no font has, or with two names that are then the same or empty, has none, and the run says why
+        J({'verdict': 'counted from the film', 'pairs': ['Aces', 'Kings'], 'points': base}, f'{D}/plain.json'); whole_ = 'no font of the job can draw the whole name "Aces ' + LOST + '"'; same_ = 'without the signs that no font of the job can draw, the two teams do not have two different names'
+        SQ = '\U0001F110', '\U0001F111'      # "A" and "B" in brackets, as one sign: a word for name_words, a sign for the fonts
+        def drawn(names, count):
+            J({**json.load(open(f'{D}/points.json')), 'score_names': names}, f'{D}/fire.json'); J({'verdict': 'counted from the film', 'pairs': names, 'points': base}, f'{D}/count.json')
+            with env(**ENV(D)), tempfile.TemporaryDirectory(dir=D) as t, contextlib.redirect_stdout(io.StringIO()) as out:
+                ins = scorebox.part_corner(f'{W}/01-point0.json', f'{D}/fire.json', f'{D}/{"count" if count else "s"}.json', 1920, 1080, 1, t, 2, 'p')[0]
+                return [gfx.cv2.imread(x) for x in ins[1::2] if 'score-' in x], [os.path.basename(x) for x in ins[1::2]], out.getvalue().strip()
+        equal = lambda p, q: len(p) == len(q) > 0 and all(np.array_equal(x, y) for x, y in zip(p, q))
+        for count, names, left in ((False, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings']), (False, ['Aces ' + LOST, 'Kings'], ['Aces', 'Kings']), (False, [FIRE, 'Kings'], ['', 'Kings']), (False, [LOST, FIRE], ['', '']), (False, ['Aces ' + SQ[0], 'Aces ' + SQ[1]], ['Aces', 'Aces']), (True, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings'])):
+            got, want = drawn(names, count), drawn(left, count); check(equal(got[0], want[0]) and got[1:] == want[1:] and got[1][-1] == 'mark.png' and not got[2], ('the box stays, with what is left of the names', names, count, got[1:], want[1:]))
+        for names, why in ((['Aces ' + LOST, 'Kings'], whole_), (['Kings', 'Aces ' + LOST], whole_), (['Aces ' + SQ[0], 'Aces ' + SQ[1]], same_), ([SQ[0], 'Kings'], same_)):
+            got = drawn(names, True); check(got[1] == ['mark.png'] and got[2] == f'no score box: {why}', ('a count: no box, and why; the mark stays', names, got[1:]))
+        # two names that are the same when they are cut: a count has no box, a typed score keeps it; at every size of the reel the same answer, and the size stays as it was
+        cut_ = 'cut to the width of the box, the two teams do not have two different names'; LONG = ['W' * 30 + '1', 'W' * 30 + '2']
+        got = drawn(LONG, True); check(got[1] == ['mark.png'] and got[2] == f'no score box: {cut_}', ('two rows that nobody can tell apart', got[1:])); check(drawn(LONG, False)[1][-1] == 'mark.png' and len(drawn(LONG, False)[0]) > 0 and drawn(LONG, False)[2] == '', 'a typed score keeps its box')
+        for k in (1, 1.5, 2):
+            gfx.K = k; gfx._fonts.clear(); check([gfx.same_rows(n) for n in (LONG, ['W' * 60, 'W' * 61], ['W' * 30 + ' & Ana', 'W' * 30 + ' & Bo'], ['1' + 'W' * 30, '2' + 'W' * 30], ['Ana & Bo', 'Cy & Di'], long_)] == [cut_, cut_, None, None, None, None] and gfx.K == k, ('which names are the same', k))
+        gfx.K = 1; gfx._fonts.clear()
         # the clock on both reels, by its own words: which font, which size, where, from when to when
         for w, h, x, y in ((2880, 1620, None, None), (1620, 2880, 'w-tw-72', '66')):
             t = [x_ for x_ in corner('01-point0', w, h)['g'] if 'drawtext' in x_]
@@ -321,6 +519,32 @@ if 'broken' in GROUPS:
         # the sound of the film ends before the clip: the part ends with it, and that is no fault; a film that is over is one
         J({**clip, 't0': 1.0, 't1': 2.0, 'dead': 1.3}, f'{w}/02-late.json'); rc, said = draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4'); check(rc == 0 and 16 <= count(f'{w}/02-late.mp4') <= 18, ('a clip at the end of the film', rc, said[-300:]))
         J({**clip, 't0': 2.5, 't1': 3.5, 'dead': 2.8}, f'{w}/02-late.json'); os.remove(f'{w}/02-late.mp4'); check(draw(seg=f'{w}/02-late.json', out=f'{w}/02-late.mp4')[0] != 0 and left() == [], 'a clip after the end of the film is no part')
+        # a replay at half speed of a film of 30 pictures a second: each picture twice, and up to the last pair they move; only at the end of the film do the last ones stand still. And a player has one label
+        ff('-f', 'lavfi', '-t', '2', '-i', 'color=0x305070:s=1920x1080:r=30000/1001', '-f', 'lavfi', '-t', '2', '-i', 'color=0xE0E0E0:s=300x1080:r=30000/1001', '-f', 'lavfi', '-t', '2', '-i', 'sine=f=700:r=48000', '-filter_complex', "[0][1]overlay=x='200+20*n':y=0:shortest=1", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', f'{D}/moves.mp4')
+        J({'fps': 30.0, 't0': 0.0, 'players': {'0': {'f': list(range(60)), 'box': [[860, 300, 1060, 800]] * 60, 'head': [[960, 320]] * 60}}}, f'{D}/tracks/c1.json'); still = film; film = f'{D}/moves.mp4'
+        def slow_of(t0, t1, env={}, **k):
+            n = int((t1 - t0) * 2 * FPS + 1e-6); J({'kind': 'replay', 't0': t0, 't1': t1, 'speed': 0.5, 'zoom': 1.0, 'cx': 960, 'cy': 540, 'look': {'n': n}, **k}, f'{w}/06-slow.json'); shutil.rmtree(f'{D}/seen', ignore_errors=True); rc, said = draw(seg=f'{w}/06-slow.json', out=f'{w}/06-slow.mp4', SRMIX='0', CACHE=f'{D}/seen', **env); check(rc == 0, said[-600:]); kept = [count(f'{D}/seen/{f}') for f in os.listdir(f'{D}/seen')]; check(kept == [round((t1 - t0) * 2 * FPS)], ('the slow pictures that are kept: those that the replay shows, not the ones that were read beside them', kept))
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{w}/06-slow.mp4', '-vf', 'scale=480:270,format=gray', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout; V = np.frombuffer(raw, np.uint8).reshape(-1, 270, 480).astype(float); check(len(V) == n if k.get('look', 1) else n - 2 <= len(V) <= n + 1, ('the pictures of the plan', len(V), n)); return V
+        steps_of = lambda V: np.abs(np.diff(V[:, 80:160], axis=0)).mean((1, 2)); V = slow_of(0.3, 1.3); q = steps_of(V); stand, move = q[::2], q[1::2]; check(move[-3:].min() > 0.4 * np.median(move) > 0.2 > 2 * stand.max(), ('each picture stands twice, and the last ones move as the others do', q[-6:].round(2), round(float(np.median(move)), 2), stand.max()))
+        slow_of(0.3, 1.3, look=None)
+        # a 4K piece of 60 and one of 120 pictures a second give the same replay: at half speed, not at a quarter
+        at = {}; keys = {}
+        for r in (60, 120):
+            os.makedirs(f'{D}/hi{r}'); ff('-f', 'lavfi', '-t', '2', '-i', f'color=0x305070:s=1920x1080:r={r}000/1001', '-f', 'lavfi', '-t', '2', '-i', f'color=0xE0E0E0:s=300x1080:r={r}000/1001', '-filter_complex', "[0][1]overlay=x='200+600*t':y=0:shortest=1", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f'{D}/hi{r}/piece.mp4'); J({'piece.mp4': {'start': 0.0}}, f'{D}/hi{r}/index.json')
+            at[r] = (slow_of(0.3, 1.3, env={'HIRES': f'{D}/hi{r}'})[:, 100, 20:460] > 150).argmax(1).astype(float)      # the left edge of the bar, inside the lime frame of a replay
+            keys[r] = os.listdir(f'{D}/seen')
+        check(all(abs(v[-1] - v[0] - 150) < 6 and (np.diff(v) > 0).mean() > 0.9 for v in at.values()) and np.abs(at[60] - at[120]).max() <= 3 and keys[60] != keys[120], ('a film of 120', {r: (v[0], v[-1]) for r, v in at.items()}, keys))
+        # a 4K piece of 60 and one of 30 pictures a second are both drawn from the piece at the full size of a 4K master, with real pictures only and no way out
+        log60 = f'{D}/cmd60.log'; bin60 = fake('log60', f'echo "$*" >> {log60}; exec $R "$@"')
+        J({'kind': 'replay', 't0': 0.3, 't1': 0.8, 'speed': 0.5, 'zoom': 1.5, 'cx': 960, 'cy': 540, 'look': {'n': int(0.5 * 2 * FPS + 1e-6)}}, f'{w}/06-slow.json'); shutil.rmtree(f'{D}/seen', ignore_errors=True)
+        rc, said = draw(bin60, seg=f'{w}/06-slow.json', out=f'{w}/06-slow.mp4', SRMIX='0', CACHE=f'{D}/seen', HIRES=f'{D}/hi60'); check(rc == 0 and 'minterpolate' not in open(log60).read(), ('a replay of a film of 60', rc, open(log60).read()[:300]))
+        os.makedirs(f'{D}/hi30_4k'); ff('-f', 'lavfi', '-t', '1.5', '-i', 'color=0x305070:s=3840x2160:r=30000/1001', '-f', 'lavfi', '-t', '1.5', '-i', 'color=0xE0E0E0:s=600x2160:r=30000/1001', '-filter_complex', "[0][1]overlay=x='400+1200*t':y=0:shortest=1", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f'{D}/hi30_4k/piece.mp4'); J({'piece.mp4': {'start': 0.0}}, f'{D}/hi30_4k/index.json')
+        log30 = f'{D}/cmd30.log'; bin30 = fake('log30', f'echo "$*" >> {log30}; exec $R "$@"')
+        shutil.rmtree(f'{D}/seen', ignore_errors=True); rc, said = draw(bin30, seg=f'{w}/06-slow.json', out=f'{w}/06-slow.mp4', SRMIX='0', SCALE='2', REEL_THREADS='2', CACHE=f'{D}/seen', HIRES=f'{D}/hi30_4k')
+        c30 = open(log30).read(); check(rc == 0 and 'source: 4K piece piece.mp4' in said and 'minterpolate' not in c30 and '-s 3840x2160' in c30 and '4K source' not in said and [count(f'{D}/seen/{f}') for f in os.listdir(f'{D}/seen')] == [round(0.5 * 2 * FPS)], ('4K30: each picture twice, cut from the 4K piece, and all the pictures of the replay', rc, said[-400:], c30[:400]))
+        who = {'track': f'{D}/tracks/c1.json', 'focus': 0, 'focus_name': 'Nora', 'focus_team': 0}; low = lambda V: V[len(V) // 2, 225:262, 10:120]
+        bare, name, more = (low(slow_of(0.3, 0.8, **k)) for k in (who, {**who, 'title': 'Nora'}, {**who, 'title': 'Nora', 'sub': 'the winning shot'})); check(min(np.abs(bare - name).max(), np.abs(bare - more).max()) > 40, ('the line in the corner has the name for the whole replay, also when it says only the name (then no tag: test_name_tags.py); a line with more words stays', np.abs(bare - name).max(), np.abs(bare - more).max()))
+        check(np.abs(low(slow_of(0.3, 0.8, title='Nora')) - bare).max() > 40, 'without a tag the card stays'); film = still; os.remove(f'{w}/06-slow.mp4')
         # a file made elsewhere, at 60 pictures a second and with no sound, and one of another size at SCALE=1
         ff('-f', 'lavfi', '-t', '0.7', '-i', 'color=0x604030:s=1280x720:r=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f'{D}/elsewhere.mp4')
         J({'kind': 'file', 'path': f'{D}/elsewhere.mp4', 'path_tall': f'{D}/elsewhere.mp4'}, f'{w}/03-part.json'); f = f'{w}/03-part.mp4'; many = []

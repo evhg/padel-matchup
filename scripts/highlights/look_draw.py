@@ -37,6 +37,29 @@ def wipe_x(part, OW, w, K, n):
     rel = 'n' if part == 'in' else f'(n-{n})'; return f'{-w * K:.1f}+{(OW + w) * K:.1f}*(({rel}+0.5)/{2 * HALF}+0.5)'
 
 
+def title_place(t, OW, OH):
+    """The round title of a part: its words, how round_title.py makes it, and where its band stands (px of the design)."""
+    import round_title as RT
+    return (t['head'], t.get('sub') or None), dict(final=t['final'], z=t.get('z', 1.0), dx=t.get('dx', 0), room=OW, lane=t.get('lane')), ((OW - RT.BAND_W) / 2, t.get('y', TITLE_Y[OH > OW]))
+
+
+def title_box(t, OW, OH):
+    """-> a function: picture of the part -> [the box that the round title takes there], or [] when it is gone. render.py puts no name tag on it.
+    The boxes are read off the pictures that round_title.py draws, where `overlays` lays them: how the title moves is not worked out a second time here (a second line that is wider than
+    its heading swings past its place, and a formula had missed that). One box holds for a whole stretch, so a tag beside the title does not move with every shake: the shake, in which
+    the second line comes, the time in which all of it stands still, and the way out. Before the hit the words fly in: that is the whole picture, and no tag shows so early. Half a px
+    more on each side: that is what name_tags.plan lets a tag lap over a closed place, so a tag stands beside the title and on none of its pixels."""
+    import round_title as RT
+    words, place, (x, y) = title_place(t, OW, OH); T = RT.Title(*words, **place); K = gfx.K; n = RT.n_frames(); at = RT.TIMES; x, y = int(x * K), int(y * K)
+    stretch = lambda q: sum(q / RT.FPS >= s for s in (at['hit'], at['hit'] + 0.24, at['out0'])); boxes = {0: (0, 0, OW, OH)}
+    for q in range(n):
+        ink, k = T.frame(q / RT.FPS).getchannel('A').getbbox(), stretch(q)
+        if not ink or not k: continue
+        b = ((x + ink[0]) / K - 0.5, (y + ink[1]) / K - 0.5, (x + ink[2]) / K + 0.5, (y + ink[3]) / K + 0.5); a = boxes.get(k, b)
+        boxes[k] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+    return lambda q: [boxes[stretch(q)]] if q < n and stretch(q) in boxes else []
+
+
 def overlays(look, OW, OH, K, folder, first, last):
     """first: the number of the first new input; last: the stream to draw on. -> (inputs, filters, the last stream)"""
     ins, g, k = [], [], first; n = look.get('n')
@@ -45,8 +68,8 @@ def overlays(look, OW, OH, K, folder, first, last):
     t = look.get('title')
     if t:
         import round_title as RT
-        d = os.path.join(folder, 'title'); m = RT.write_pngs(t['head'], t.get('sub') or None, d, final=t['final'], z=t.get('z', 1.0), dx=t.get('dx', 0), room=OW); ins += ['-framerate', '30000/1001', '-start_number', '0', '-i', f'{d}/%03d.png']
-        g.append(f"[{last}][{k}:v]overlay={int((OW - RT.BAND_W) / 2 * K)}:{int(t.get('y', TITLE_Y[OH > OW]) * K)}:eof_action=pass:enable='lt(n,{m})'[lt]"); last = 'lt'; k += 1
+        words, place, (x, y) = title_place(t, OW, OH); d = os.path.join(folder, 'title'); m = RT.write_pngs(*words, d, **place); ins += ['-framerate', '30000/1001', '-start_number', '0', '-i', f'{d}/%03d.png']
+        g.append(f"[{last}][{k}:v]overlay={int(x * K)}:{int(y * K)}:eof_action=pass:enable='lt(n,{m})'[lt]"); last = 'lt'; k += 1
     w, _, _ = wipe_size(OW, OH)
     for part in ('in', 'out'):
         c = look.get('wipe_' + part)

@@ -435,8 +435,12 @@ def run_local_finish(
     if eng_doc and stretches and film:
         snapped, _ = score_bridge.snap_serves_from_engine(pts['points'], eng_doc, stretches, film)
 
+    def ball_again(p):
+        import fast_points      # it needs numpy: only when a replay is measured again
+        return fast_points.ball_replay_after(match_dir, p)
+
     v8_ref = score_bridge.refine_fastreel_points(
-        pts, engine=eng_doc, stretches=stretches, film=film, option2c_doc=o2c_doc, score_doc=sc_doc, req=req,
+        pts, engine=eng_doc, stretches=stretches, film=film, option2c_doc=o2c_doc, score_doc=sc_doc, req=req, ball=ball_again,
     )
     if not include_numbers:
         pts.pop('card', None)
@@ -453,7 +457,8 @@ def run_local_finish(
         import ball_3d
         ball3d_rep = ball_3d.ensure_ball3d_for_points(work_dir, pts)
 
-    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers)
+    prep = score_bridge.prepare_fastreel_score(match_dir, req, pts, include_numbers=include_numbers, fonts=os.path.join(work_dir, 'fonts'), start=lambda: clock_iso)
+    final_score = score_bridge.put_final_score(pts, req, os.path.join(work_dir, 'fonts'))
     if prep.get('score_doc') is not None:
         write_json_atomic(os.path.join(match_dir, 'score-sets.json'), prep['score_doc'])
 
@@ -513,6 +518,8 @@ def run_local_finish(
         'title_fixes': title_fixes,
         'v8f_replays': v8f_replays,
         'score': prep['score'],
+        'final_score': final_score,
+        'last_score': score_bridge.said_last_score(match_dir, req, prep['score']),
         'card': pts.get('card'),
         'layouts': {},
     }

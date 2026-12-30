@@ -133,7 +133,7 @@ def slab(text, size, bg, fg, pad=0.42, skew=0.22):
 
 def fit_slab(text, size, room, *c):
     s = slab(text, size, *c)
-    while s.w > room and size > 26: size *= 0.94; s = slab(text, size, *c)
+    while s.w > room and size > 8: size *= 0.94; s = slab(text, size, *c)
     return s
 
 
@@ -233,9 +233,13 @@ class Card:
         """The picture `right` on the right of the seam."""
         m = np.zeros(cv.shape[:2], np.uint8); a, b = self.seam(x, lean); cv2.fillPoly(m, [np.round(np.array([a, (self.W * 4, 0), (self.W * 4, self.H), b]) * 16).astype(np.int32)], 255, cv2.LINE_AA, 4); k = m[..., None].astype(np.float32) / 255; cv *= 1 - k; cv += right * k
 
+    def net_at(self, x, y, lean, wid):
+        """The left and the right edge of the net on its side at the row y, for the seam at x. Pure."""
+        (a, _), (b, H) = self.seam(x, lean); m = a + (b - a) * y / H; w = wid + 30 * self.u; return m - w, m + w
+
     def net(self, cv, x, t, lean, wid):
         """The seam between the two teams: the net on its side."""
-        (xt, _), (xb, H) = self.seam(x, lean); u = self.u; q = lambda a, b: [(xt + a, 0), (xt + b, 0), (xb + b, H), (xb + a, H)]; dx = (xb - xt) / H; poly(cv, q(-wid - 30 * u, wid + 30 * u), INK)
+        (xt, _), (xb, H) = self.seam(x, lean); u = self.u; q = lambda a, b: [(xt + a, 0), (xt + b, 0), (xb + b, H), (xb + a, H)]; dx = (xb - xt) / H; (a, b), (c, d) = self.net_at(x, 0, lean, wid), self.net_at(x, H, lean, wid); poly(cv, [(a, 0), (b, 0), (d, H), (c, H)], INK)
         for k in range(-3, int(H / (37 * u)) + 3):
             y = k * 37 * u + (t * 110 * u) % (37 * u)
             for s in (-1, 1): a, b = s * wid * 0.62, s * (wid + 30 * u); poly(cv, [(xt + dx * y + a, y), (xt + dx * y + b, y), (xt + dx * y + b, y + 3.5 * u), (xt + dx * y + a, y + 3.5 * u)], WHITE, 0.5)

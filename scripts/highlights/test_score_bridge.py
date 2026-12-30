@@ -1,4 +1,5 @@
 """Unit tests for scripts/highlights/score_bridge.py. usage: python3 -I scripts/highlights/test_score_bridge.py"""
+import importlib.util
 import itertools
 import json
 import os
@@ -254,6 +255,20 @@ check(c0['id'] == 'c0' and c0['end'] <= 17.2 + 1e-6, c0)  # strictly trimmed 0.8
 check(isinstance(c0['hits'], list) and all(h <= c0['dead_t'] + 0.25 for h in c0['hits']), c0['hits'])
 check(c0['replay']['t'] + c0['replay']['after'] <= c0['end'] + 0.02 and 'slowmo_plan' in c0, c0['replay'])
 check(c0.get('camera_call') and c0['camera_call']['crop_4k'][2:] == [1280, 720], c0.get('camera_call'))
+
+# A replay on the ball is measured again when its clip is trimmed: the lead before the shot, the share in which the ball is seen and the end belong to the clip as it is now.
+def ball_after_trim(cut=25.0, new=None, why='no shot', ways=True, t0=13.3, t1=16.0, start=0.5):
+    """cut: where the film of the clip ends; its last 0.05 s are not used. At 25 s the rules leave the clip as it is, at 16 s they trim it."""
+    P = {'points': [{'id': 'c0', 'start_t': start, 'serve_t': 2.0, 'last_t': 15.0, 'dead_t': 15.8, 'end': 19.0, 'hits': [2.0, 5.0, 8.0, 11.0, 15.0], 'replay': {**OLD, 't0': t0, 't1': t1}}]}
+    asked = []; ball = lambda p: asked.append((p['start_t'], p['dead_t'], p['end'])) or (new, '' if new else why); ref = sb.refine_fastreel_points(P, stretches=[[0.0, cut]], **({'ball': ball} if ways else {})); return P['points'][0].get('replay'), P.get('no_replay'), asked, ref['clamped_replays']
+OLD = {'on': 'ball', 't0': 13.3, 't1': 16.0, 't': 14.65, 'before': 1.35, 'after': 1.35, 'seen': .8, 'hit': 15.1}; NEW = {**OLD, 't0': 13.25, 't1': 15.95, 't': 14.6}
+check(ball_after_trim() == ball_after_trim(ways=False) == (OLD, None, [], 0), ('a clip that stays as it is keeps its replay, and nobody measures', ball_after_trim()))
+check(ball_after_trim(16.0, NEW) == (NEW, None, [(0.5, 15.8, 15.95)], 1), ('a clip that ends earlier now: the ball is asked with the new times', ball_after_trim(16.0, NEW)))
+check(ball_after_trim(16.1, NEW)[0] == NEW and ball_after_trim(start=1.0, new=NEW)[::2] == (NEW, [(0.5, 15.8, 19.0)]), 'also when the old replay still lies in the clip, and when the start of the clip changed')
+check(ball_after_trim(16.0)[:2] == (None, {'c0': 'after the trim of the clip: no shot'}), 'and when the end of the rally gives no replay any more, there is none, with the reason')
+check(ball_after_trim(16.0, ways=False)[:2] == (None, {'c0': 'after the trim of the clip: nothing measured the ball replay again'}), ('nor when nobody can measure it', ball_after_trim(16.0, ways=False)))
+check([ball_after_trim(new=NEW, **k)[0] for k in ({'t0': 0.4}, {'t1': 19.1})] == [NEW] * 2, 'a replay that sticks out of its clip is measured again too')
+_src = [open(os.path.join(os.path.dirname(os.path.abspath(sb.__file__)), f)).read() for f in ('modal/fastreel.py', 'local_finish.py')]; check([', ball=' in s.split('score_bridge.refine_fastreel_points(')[1].split('\n\n')[0].split('\n    )')[0] for s in _src] == [True, True], 'both jobs hand over the way to measure')
 
 # False 'Long rally' on a 9s rally with only 3 hits is downgraded to '' when unkeyed.
 pts_title = {'points': [{'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'last_t': 13.5, 'dead_t': 14.2, 'end': 18.0, 'hits': [5.0, 9.0, 13.5], 'title': 'Long rally'}]}
@@ -1675,9 +1690,9 @@ print(f'real tracks: {_n37} folders' if _n37 else 'real tracks: none on this mac
 
 # ---- a count of the games from the film alone (honest.counted), behind "score_count": true
 import contextlib, copy, io
-_st = lambda s, g: {'sets': s, 'games': g}
+_st = lambda s, g, near=0: {'sets': s, 'games': g, 'names': ['Far', 'Near'] if near else ['Near', 'Far']}      # near: the row of the pair at the near end
 _sure = lambda t, b, a, p=0.995: {'serve_t': t, 'sure': True, 'p': p, 'won': None, 'before': b, 'after': a}
-COUNT = {'verdict': sb.honest.COUNTED, 'pairs': ['Pair A', 'Pair B'], 'points': [
+COUNT = {'verdict': sb.honest.COUNTED, 'pairs': ['', ''], 'points': [
     _sure(100.0, _st([0, 0], [5, 4]), _st([0, 0], [5, 4])), _sure(130.0, _st([0, 0], [5, 4]), _st([1, 0], [0, 0])),
     {'serve_t': 160.0, 'sure': False}, _sure(200.0, _st([1, 0], [0, 1]), None)]}
 
@@ -1686,7 +1701,7 @@ def spoiled(change):
     d = copy.deepcopy(COUNT); change(d); return d
 
 
-check(sb.honest.counted(COUNT) and sb.honest.counted(spoiled(lambda d: d['points'][0]['before'].update(names=['Near', 'Far']))), 'a count that goes on, each row with its chance')
+check(sb.honest.counted(COUNT) and sb.honest.counted(spoiled(lambda d: d['points'][0]['before'].pop('names'))), 'a count that goes on, each row with its chance')
 for _why, _change in {
         'a chance that is a yes': lambda d: d['points'][0].update(p=True), 'a chance that is a word': lambda d: d['points'][0].update(p='0.999'), 'a time that is a yes': lambda d: d['points'][0].update(serve_t=True), 'a time past all numbers': lambda d: d['points'][3].update(serve_t=10 ** 400),
         'another verdict': lambda d: d.update(verdict='agrees with the final score'), 'three pairs': lambda d: d['pairs'].append('C'), 'a pair that is no word': lambda d: d.update(pairs=['A', None]),
@@ -1704,27 +1719,138 @@ check(sb.honest.COUNT_SURE == 0.90 and sb.honest.counted(spoiled(lambda d: d['po
 
 
 SAID = []      # what the last run printed
+_four = [{'id': f'p{k}', 'name': n, 'team': k // 2} for k, n in enumerate(('Ana', 'Bo', 'Cy', 'Di'))]
+# who.py: the tracks 0 and 1 are Bo and Ana (team 0), 2 and 3 are Cy and Di (team 1). Every clip has team 0 at the near end, where the first row of COUNT stands
+WHO = {'state': 'sure', 'ask': [], 'tracks': [{'track': t, 'player': p, 'name': '', 'confidence': 0.99} for t, p in enumerate(('p1', 'p0', 'p2', 'p3'))], 'near_pairs': [[0, 1]] * 3}
 
 
-def _count_run(req, doc=COUNT, serves=(5.0, 45.0, 85.0), film=((95.0, 125.0), (125.0, 155.0), (155.0, 185.0)), files=None, more=None):
+def _count_run(req, doc=COUNT, serves=(5.0, 45.0, 85.0), film=((95.0, 125.0), (125.0, 155.0), (155.0, 185.0)), files=None, more=None, who=WHO, crowd=()):
     with tempfile.TemporaryDirectory() as td:
         m = os.path.join(td, 'match'); os.makedirs(m); J = lambda d, *f: json.dump(d, open(os.path.join(td, *f), 'w'))
         J({'clips': film}, 'film.json'); J({'stretches': [[40.0 * i, 40.0 * i + 30.0] for i in range(len(film))]}, 'match', 'stretches.json')
         if isinstance(doc, str): open(os.path.join(m, 'score-count.json'), 'w').write(doc)
         elif doc is not None: J(doc, 'match', 'score-count.json')
         os.makedirs(os.path.join(m, 'score-aside'))
-        for k, v in (files or {}).items(): J(v, 'match', k)
+        if who is not None: J(who, 'match', 'who.json')
+        J({'clips': [{'crowd': True} if i in crowd else {} for i in range(len(film))]}, 'match', 'clips.json')
+        for k, v in (files or {}).items(): open(os.path.join(m, k), 'wb').write(v) if isinstance(v, bytes) else J(v, 'match', k)      # bytes: the file as it is
         p = {'points': [{'id': f'c{i}', 'serve_t': s, 'won': 0, **(more or {}).get(i, {})} for i, s in enumerate(serves)], 'card': {'rows': []}, 'score_box': True, 'score_names': ['X', 'Y']}
         with contextlib.redirect_stdout(io.StringIO()) as said: got = sb.prepare_fastreel_score(m, req, p)
         SAID[:] = said.getvalue().splitlines()
         return got, p
 
 
-_none = [{'code': 'A', 'score': ''}]
+_none = [{'code': 'A', 'score': '', 'players': _four}]
+_named = lambda a, b, d=COUNT: sb.with_names(d, [a, b])
 _got, _pts = _count_run({'matches': _none, 'score_count': True})
-check(_got['score_doc'] == COUNT and {k: _got['score'][k] for k in ('shown', 'why', 'tier', 'points_shown')} == {'shown': True, 'why': None, 'tier': 'count', 'points_shown': 2}, ('no typed score: the box of the two rallies that the count is sure of', _got))
+check(_got['score_doc'] == _named('Ana & Bo', 'Cy & Di') and {k: _got['score'][k] for k in ('shown', 'why', 'tier', 'points_shown')} == {'shown': True, 'why': None, 'tier': 'count', 'points_shown': 2}, ('no typed score: the box of the two rallies that the count is sure of', _got))
 check(SAID == ['no box on the rally c2, served at 160.0 s: the count has no sure score for it'], ('the run names the rally with no box', SAID))
 check(_pts['score_box'] is True and not {'card', 'score_names'} & set(_pts) and not any('won' in p for p in _pts['points']), ('the count gives a box and nothing else: no card, no names, no winner', _pts))
+# the box names the two teams (the owner, 29 December 2026): the link between a row of the count and a team comes from the clips where the near pair is sure
+check(_got['score_doc']['pairs'] == ['Ana & Bo', 'Cy & Di'] and 'Near' not in json.dumps(_got['score_doc']) and 'Far' not in json.dumps(_got['score_doc']) and 'no_box' not in _got['score'], ('no word for an end of the court goes to the drawer', _got['score_doc']))
+check(COUNT['points'][0]['before']['names'] == ['Near', 'Far'] and sb.honest.counted(_got['score_doc']), 'the count that was read stays as it is, and the one with the names is still a good count')
+
+
+def _teams(who=WHO, doc=COUNT, match=None, **k):
+    """-> the names of the rows, or why there is no box; both as the job gives them."""
+    got, p = _count_run({'matches': [dict(_none[0], **(match or {}))], 'score_count': True}, who=who, doc=doc, **k)
+    why = got['score'].get('no_box')
+    if why is None: return got['score_doc'] and got['score_doc']['pairs']
+    check(got['score_doc'] is None and got['score']['shown'] is False and got['score']['why'] == 'no_score' and 'score_box' not in p and f'no score box: {why}' in SAID, ('no names, no box, and the run says why', got, SAID))
+    return why
+
+
+_near = lambda *pairs, **k: dict(WHO, near_pairs=[list(p) for p in pairs], **k)
+_turned = spoiled(lambda d: [st.update(names=['Far', 'Near']) for st in (d['points'][0]['after'], d['points'][1]['before'], d['points'][1]['after'])])      # the ends change after the first rally
+AB, CD = ['Ana & Bo', 'Cy & Di'], ['Cy & Di', 'Ana & Bo']
+NOBODY = 'no clip says which team a row of the count is: in none is it sure which two partners stand at the near end'
+check(_teams() == AB and _teams(_near((2, 3), (2, 3), (2, 3))) == CD, 'the pair at the near end is the row of the near end: several clips, one link')
+check(_teams(_near((0, 1), (), ())) == AB and _teams(_near((), (2, 3), ())) == CD and _teams(_near((0, 1))) == AB, 'one clip is enough')
+check(_teams(_near((0, 1), (2, 3), ()), _turned) == AB and _teams(_near((2, 3), (0, 1), ()), _turned) == CD, 'a change of ends between two clips: the other pair is near, the rows stay the same')
+_why = _teams(_near((0, 1), (2, 3), ())); check(_why == 'the clips do not agree which team the first row of the count is: by c0 it is Ana & Bo and by c1 it is Cy & Di', ('two clips that say different links', _why))
+check('do not agree' in _teams(_near((0, 1), (0, 1), ()), _turned), 'the ends change in the count and the same pair stays near: the two do not fit')
+check(_teams(_near((0, 1), (0, 1), (2, 3))) == AB, 'the third rally has no sure row of the count, so its near pair says nothing')
+for _what, _w in {'no who.json': None, 'a fast reel: nobody looked': {'state': 'left_out', 'tracks': [], 'ask': []}, 'no pairs in it': {k: v for k, v in WHO.items() if k != 'near_pairs'}, 'no near pair': _near((), (), ()), 'one near player': _near((0,), (1,), ()),
+                  'one track twice': _near((0, 0), (1, 1), ()), 'three near players': _near((0, 1, 2), (0, 1, 3), ()), 'two opponents': _near((0, 2), (1, 3), ()), 'a track that is not in the list': _near((0, 9), (9, 1), ()),
+                  'a track of nobody in the request': dict(WHO, tracks=[dict(t, player='x') if t['track'] == 0 else t for t in WHO['tracks']])}.items():
+    check(_teams(_w) == NOBODY, ('no sure clip: no box, and the reason', _what, _teams(_w)))
+# a file of the identity step that is broken or of another shape: no box, the reason, and the job goes on
+UNREAD = {f: f'{f} cannot be read, so nobody knows which team a row of the count is' for f in ('who.json', 'clips.json')}
+_broken = [b'{bad', b'', b'\xff\xfe', b'[' * 200000, b'"x"', b'[]', b'[1]', b'7', b'null']
+for _raw in _broken[:-1]:
+    check([_teams(files={f: _raw}) for f in UNREAD] == list(UNREAD.values()), ('a file that is broken', _raw[:20], [_teams(files={f: _raw}) for f in UNREAD]))
+check(_teams(files={'who.json': b'null'}) == NOBODY and _teams(files={'clips.json': b'null'}) == UNREAD['clips.json'], 'null')
+for _w in ({'tracks': [None]}, {'tracks': {'0': WHO['tracks'][0]}}, {'tracks': None}, {'tracks': 'x'}, {'tracks': [1]}, {'tracks': [dict(WHO['tracks'][0], track=[0])]}, {'tracks': [dict(WHO['tracks'][0], track={})]}, {'near_pairs': [None]}, {'near_pairs': [0, 1]},
+           {'near_pairs': [[0, [1]]]}, {'near_pairs': [[0, None]]}, {'near_pairs': ['01']}, {'near_pairs': {'0': [0, 1]}}, {'near_pairs': 7}):
+    check(_teams(dict(WHO, **_w)) == UNREAD['who.json'], ('who.json of another shape', _w, _teams(dict(WHO, **_w))))
+for _c in ({}, {'clips': None}, {'clips': [None]}, {'clips': [{}, 1, {}]}, {'clips': {'0': {}}}, {'clips': 'x'}):
+    check(_teams(files={'clips.json': _c}) == UNREAD['clips.json'], ('clips.json of another shape', _c, _teams(files={'clips.json': _c})))
+check(_teams(dict(WHO, tracks=[dict(t, player=[t['player']]) for t in WHO['tracks']])) == NOBODY == _teams(dict(WHO, state=['sure'])), 'a player or a state that is no word: nobody is sure')
+# exactly two sure partners: a third near player who is not sure, and two near players whom the request does not know
+check(_teams(_near((0, 1, 2), (0, 1, 2), (), state='names', tracks=[dict(t, sure=t['track'] < 2) for t in WHO['tracks']])) == NOBODY, 'two sure partners and somebody else near')
+check(_teams(_near((8, 9), (9, 8), ())) == NOBODY == _teams(_near((0, 1), (0, 1), (), tracks=[dict(t, player=f'x{t["track"]}') for t in WHO['tracks']])), 'two near players that nobody knows are no team')
+# a name that is not sure ("goes_on" of who.py): only the clips where both near players are sure count
+_some = lambda *sure: _near((0, 1), (2, 3), (), state='names', tracks=[dict(t, sure=t['track'] in sure) for t in WHO['tracks']])
+check(_teams(_some(0, 1), _turned) == AB and _teams(_some(2, 3), _turned) == AB and _teams(_some(0, 2), _turned) == NOBODY and _teams(_some(0, 1)) == AB, 'one player of the near pair is not sure: this clip says nothing, also when it would say something else')
+check(_teams(_near((0, 1), (2, 3), (), state='names')) == NOBODY, 'names that are not sure, and nobody says which')
+# a clip with a fifth person proves no pair (portrait_checks.pairs_by_play), but it can object
+check(_teams(crowd=(0, 1)) == NOBODY and _teams(crowd=(0,)) == AB and 'do not agree' in _teams(_near((0, 1), (2, 3), ()), crowd=(1,)), 'a clip with too many people')
+# the words of the count for its rows: any capitals; other words are no end of the court
+_words = lambda *w: spoiled(lambda d: [st.update(names=list(w)) for r in d['points'] if r['sure'] for st in (r['before'], r['after']) if st])
+check(_teams(doc=_words('NEAR', 'far')) == AB and _teams(doc=_words('far', 'near')) == CD and [_teams(doc=_words(*w)) for w in (('Near', 'Near'), ('Left', 'Right'), ('', ''), ('Near', ''))] == [NOBODY] * 4, 'the words for the ends')
+check(_teams(doc=spoiled(lambda d: [r[k].pop('names') for r in d['points'] if r['sure'] for k in ('before', 'after') if r[k]])) == NOBODY, 'a count that does not say the ends')
+# the name of a team: its title from the request, else the first names of its two players; the title stays with its team when that team is the second row
+check(_teams(match={'title_a': 'The Aces', 'title_b': 'Lob City'}) == ['The Aces', 'Lob City'] and _teams(_near((2, 3), (2, 3), ()), match={'title_a': 'The Aces', 'title_b': 'Lob City'}) == ['Lob City', 'The Aces'], 'the titles of the request')
+check(_teams(match={'title_b': 'Lob City'}) == ['Ana & Bo', 'Lob City'] and _teams(match={'title_a': '  ', 'title_b': None}) == AB, 'a title for one team, and a title that says nothing')
+check([_teams(match={'title_a': t}) for t in ('\U0001F525', '\U0001F525 \U0001F525', '...', '\u2605')] == [AB] * 4, 'a title with no letter and no digit is no title: the first names')
+_people = lambda names, teams=(0, 0, 1, 1), **k: {'players': [dict({'id': f'p{i}', 'name': n, 'team': t}, **k) for i, (n, t) in enumerate(zip(names, teams))]}
+check(_teams(match=_people(('Ana Maria Lopez', 'Bo Berg', 'Cy', 'Di Dahl'))) == AB == _teams(match=_people(('\U0001F525 Ana Lopez', 'Bo \U0001F525', '- Cy', 'Di'))), 'the first names only, and an emoji is no name')
+check(_teams(match=_people(('Wilhelmina-Charlotte Long', 'Maximiliano', 'Cy', 'Di'))) == ['Wilhelmina-Charlotte & Maximiliano', 'Cy & Di'], 'a long name is not cut')
+check(_teams(match=_people(('Ana', 'Bo', 'Cy', 'Di'), (1, 1, 2, 2))) == AB == _teams(match=_people(('Ana', 'Bo', 'Cy', 'Di'), 'aabb')) and _teams(match=_people(('Ana', 'Bo', 'Cy', 'Di'), (2, 2, 1, 1), ), who=WHO) == AB, 'the teams in the ways that a request writes them')
+check(_teams(match={**_people(('Ana', 'Bo', 'Cy', 'Di'), (2, 2, 1, 1)), 'title_a': 'First', 'title_b': 'Second'}) == ['Second', 'First'], 'title_a is of the team with the lower number, as in teams_from_zero of the job')
+check(_teams(dict(WHO, tracks=[dict(t, player=n) for t, n in zip(WHO['tracks'], ('Bo', 'Ana', 'Cy', 'Di'))]), match={'players': [{'name': p['name'], 'team': p['team']} for p in _four]}) == AB, 'players with no id: who.py calls them by their name')
+# players whom the request does not tell apart: no names, whatever the clips say
+APART = 'the request does not tell its players apart: two have the same name, or one has none'
+_plain = lambda names, teams=(0, 0, 1, 1), **k: {'players': [{'name': n, 'team': t} for n, t in zip(names, teams)], **k}      # with no id
+_called = lambda *names, pairs=((0, 1), (0, 1), ()): _near(*pairs, tracks=[{'track': t, **({} if n is None else {'player': n})} for t, n in enumerate(names)])
+for _p, _names in (((2, 3), ('Alex', 'Bo', 'Alex', 'Di')), ((0, 1), ('Alex', 'Bo', 'Alex', 'Di')), ((0, 1), ('Alex', 'Alex', 'Cy', 'Di')), ((2, 3), ('Alex', 'Alex', 'Cy', 'Di')), ((0, 1), ('Alex', 'Bo', 'Alex ', 'Di'))):
+    for _t in ({}, {'title_a': 'Aces', 'title_b': 'Lobs'}):
+        check(_teams(_called(*_names, pairs=(_p, _p, ())), match=_plain(_names, **_t)) == APART, ('two players with one name and no id', _names, _p, _t))
+check(_teams(match={'players': [dict(p, id='p0' if p['id'] == 'p2' else p['id']) for p in _four]}) == APART, 'one id in both teams')
+_noname = {'players': [{'team': 0}] + _four[1:], 'title_a': 'Aces', 'title_b': 'Lobs'}
+check([_teams(_called(w, 'p1', 'p2', 'p3'), match=_noname) for w in (None, 'None', '')] == [APART] * 3, 'a player with no id and no name is not the player of a track that has none')
+check(_teams(_called(None, 'p1', 'p2', 'p3')) == NOBODY == _teams(_called('', 'p1', 'p2', 'p3')), 'a track that has no player')
+check(_teams(match=_people(('Alex Ray', 'Bo', 'Alex Lee', 'Di'))) == ['Alex & Bo', 'Alex & Di'], 'the same first name and two ids: the request tells them apart')
+_two = 'the request does not give two different names for the two teams'
+check([_teams(match=m) for m in (_people(('Ana', 'Bo', 'Ana', 'Bo')), _people(('Ana', '', 'Cy', 'Di')), {'title_a': 'Near', 'title_b': 'Far'}, {'title_a': 'FAR'}, {'title_a': 'Aces', 'title_b': 'aces'}, _people(('Ana', '\U0001F525', 'Cy', 'Di')))] == [_two] * 6, 'names with which nobody can tell who leads')
+check([_teams(match=m) for m in ({'players': []}, _people(('Ana', 'Bo', 'Cy', 'Di'), (0, 0, 0, 0)))] == ['the request does not say who plays with whom'] * 2, 'no two teams')
+check([_teams(match=_people(('Ana', 'Bo', 'Cy', 'Di'), t)) for t in ((0, 0, 1, None), (0, 0, None, None), (0, 0, '', ''), (0, 0, 1, ' '), (0, 0, 1, 2))] == ['the request does not say who plays with whom'] * 5, 'a player with no team is no team of its own, and three teams are not two')
+check(_teams(match={'players': [{k: v for k, v in p.items() if k != 'team' or p['id'] != 'p3'} for p in _four[:2] + _four[3:]]}) == 'the request does not say who plays with whom' == _teams(match={'players': [dict(p, no_team=True) if p['id'] == 'p3' else p for p in _four]}), 'no word on the team, also after the job has counted the teams from zero')
+check(_teams(match=_people(('Ana', 'Bo', 'Cy', 'Di'), 'AaBb')) == AB, 'one team in capitals and in small letters')
+# a sign that no font has goes, and the box stays; a letter that no font has: a count has no box, with the reason, and a typed score keeps all it has. The font of the app stands in for the house font
+with tempfile.TemporaryDirectory() as td:
+    _fonts = os.path.join(td, 'fonts'); os.makedirs(_fonts); os.symlink(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../src/lib/og/fonts/Inter-ExtraBold.ttf'), os.path.join(_fonts, 'BarlowCondensed-ExtraBold.ttf'))
+    _home = sb.no_font.__defaults__; sb.no_font.__defaults__ = (_fonts,)
+    _keep = sb.count_of_film.__defaults__, sb.prepare_fastreel_score.__defaults__; sb.prepare_fastreel_score.__defaults__ = (*_keep[1][:-1], _fonts)
+    try:
+        _fire, _lost = 'Aces \U0001F525', 'Aces \U00013000'      # an emoji; a letter (of old Egypt) that no font of the list has
+        _no = f'no font of the job can draw the whole name "{_lost}"'; _far = _near((2, 3), (2, 3), ())
+        check(_teams(match={'title_a': _fire}) == [_fire, 'Cy & Di'] and _teams(_far, match={'title_a': _fire}) == ['Cy & Di', _fire], 'a sign that no font has: the box stays, and the drawer leaves the sign out')
+        check(_teams(match={'title_a': _lost}) == _no == _teams(_far, match={'title_a': _lost}), 'a letter that no font has, in the first row and in the second')
+        check([_teams(match={'title_a': a, 'title_b': b}) for a, b in (('Aces \U0001F110', 'Aces \U0001F111'), ('\U0001F110', 'Lobs'))] == ['without the signs that no font of the job can draw, the two teams do not have two different names'] * 2, 'what is left of the names is the same, or nothing')
+        _long = ['W' * 30 + '1', 'W' * 30 + '2']; _draws = all(importlib.util.find_spec(m_) for m_ in ('PIL', 'cv2', 'numpy'))      # without Pillow the job cannot know it, and the drawer says it
+        check(_teams(match={'title_a': _long[0], 'title_b': _long[1]}) == ('cut to the width of the box, the two teams do not have two different names' if _draws else _long), 'two long names that are the same when they are cut')
+        check(_teams(match={'title_a': 'W' * 30, 'title_b': 'Lobs'}) == ['W' * 30, 'Lobs'], 'one long name that is cut')
+        check(_teams() == AB and _teams(match={'title_a': 'Zoë & Łukasz', 'title_b': 'Анна & Иван'}) == ['Zoë & Łukasz', 'Анна & Иван'], 'names that a font has')
+        m = os.path.join(td, 'match'); os.makedirs(m); J = lambda d, *f: json.dump(d, open(os.path.join(td, *f), 'w')); J({'clips': film}, 'film.json'); J({'stretches': stretches}, 'match', 'stretches.json'); J(eng_ok, 'match', 'score-engine.json')
+        _all_of = []
+        for _title in ('Aces', _fire, _lost, '\U0001F525', 'A' + '\u0301' * 300):
+            _p = {'points': [{'id': 'c0', 'start_t': 3.5, 'serve_t': 5.0, 'dead_t': 17.0}]}
+            with contextlib.redirect_stdout(io.StringIO()) as _said: _s = sb.prepare_fastreel_score(m, {'matches': [{'score': '6-0', 'title_a': _title, 'title_b': 'Lobs'}]}, _p)
+            check(_s['score']['shown'] is True and 'no_box' not in _s['score'] and _s['score']['points_shown'] > 0 and _s['score_doc'] and _p['score_box'] is True and _p['points'][0]['won'] == 0 and 'no score box' not in _said.getvalue(), ('a typed score', _title, _s['score']))
+            _all_of.append((_s['score'], _p['points'], json.dumps(_p.get('card')).replace(json.dumps(_title)[1:-1], 'Aces')))
+        check(_all_of[1:] == _all_of[:1] * 4 and _p['card']['rows'], ('whatever the name: the same score, the same winners, the same card', _all_of))
+    finally: sb.no_font.__defaults__ = _home; sb.count_of_film.__defaults__, sb.prepare_fastreel_score.__defaults__ = _keep
 _old = _count_run({'matches': _none}, doc=None)
 check(_old[0]['score']['why'] == 'no_score' and _old[0]['score_doc'] is None and 'score_box' not in _old[1], 'what a film with no typed score gets today')
 for _why, _r in {'the switch is off': _count_run({'matches': _none}), 'the switch is a word': _count_run({'matches': _none, 'score_count': 'true'}), 'no count in the folder': _count_run({'matches': _none, 'score_count': True}, doc=None),
@@ -1740,8 +1866,8 @@ check(_count_run({'matches': _none * 2, 'score_count': True})[0]['score_doc'] is
 _boxes = lambda **k: _count_run({'matches': _none, 'score_count': True}, **k)[0]['score'].get('points_shown')
 check(_boxes(more={0: {'match_sure': False}}) == 1 and _boxes(more={0: {'match': 'x/match-1.json'}}) == 2 and _boxes(more={2: {'match': 'x/match-2.json'}}) is None, 'a rally of a match that is not sure has no box, and a reel with a rally of a second match has none')
 check([_boxes(serves=(5.0 + d, 45.0, 85.0)) for d in (1.9, -1.9, 2.1, -2.1)] == [2, 2, 1, 1], 'a row more than 2 s from the serve is another point')
-_near = lambda t, sure_t: spoiled(lambda d: d.update(points=[{'serve_t': t, 'sure': False}, dict(d['points'][0], serve_t=sure_t)]))
-check([_boxes(doc=_near(*x), serves=(5.0,), film=((95.0, 125.0),)) for x in ((100.0, 101.5), (98.5, 100.0))] == [None, 1], 'the row of the rally is not sure: the sure row 1.5 s after it, of another point, does not give its score')
+_beside = lambda t, sure_t: spoiled(lambda d: d.update(points=[{'serve_t': t, 'sure': False}, dict(d['points'][0], serve_t=sure_t)]))
+check([_boxes(doc=_beside(*x), serves=(5.0,), film=((95.0, 125.0),)) for x in ((100.0, 101.5), (98.5, 100.0))] == [None, 1], 'the row of the rally is not sure: the sure row 1.5 s after it, of another point, does not give its score')
 check(_boxes(serves=(5.0, 45.0, 100.0), film=((95.0, 125.0),)) == 1, 'a clip with no place in the film has no box, also when its time in the clip file is the film time of a row')
 for _file in ('score-engine.json', 'score-aside/score-engine.json'):
     for _doc in ({'ok': False, 'points': []}, {}):
@@ -1753,5 +1879,73 @@ with tempfile.TemporaryDirectory() as td:
         _a = os.path.join(td, 'score-aside', 'score-sets.json'); os.makedirs(os.path.dirname(_a), exist_ok=True); open(_a, 'w').write(_text); sb.drop_count(td); check(os.path.exists(_a) is not _count_made, ('also one that a fast reel put aside', _text[:40]))
 _eng = {'score-engine.json': {'ok': False, 'points': []}}
 check(_count_run({'matches': _none, 'score_count': True}, files=_eng) == _count_run({'matches': _none}, files=_eng), 'a folder with the older score engine keeps the older rules')
+
+# ---- the row of a rally whose serve the ball moved after the count was made (honest.count_row): by the start that the finder found first, "found" of film-plan.json
+_no = lambda t: {'serve_t': t, 'sure': False}
+_yes = lambda t: _sure(t, _st([0, 0], [1, 0]), None)
+
+
+def _row_of(serve, found, rows, film=((95.0, 125.0),), **more):
+    """One rally: `serve` in film seconds, its clip starts at 95 s of the film and at 0 of the clean file. -> (the time of its row or None, the time of its serve)."""
+    p = {'id': 'c0', 'serve_t': round(serve - 95.0, 3), **more}
+    row, at = sb.honest.count_row(p, {'points': rows}, [p], [[0.0, 30.0]], list(film), found); return row and row['serve_t'], round(at, 3)
+
+
+check(_row_of(104.4, [100.0], [_yes(80.0), _yes(100.0), _yes(130.0)]) == (100.0, 104.4), 'the serve moved 4.4 s: the row at the start that was found first')
+check(_row_of(104.4, [], [_yes(100.0)]) == (None, 104.4), 'planted: without that start there is no box')
+check(_row_of(104.4, [100.0], [_yes(80.0), _yes(104.4), _yes(130.0)]) == (None, 104.4), 'no row at that start: no box, also when a row stands at the serve. A count must keep its rows at the starts that were found first')
+check(_row_of(112.0, [100.0], [_yes(97.5), _yes(112.0)]) == (None, 112.0) and _row_of(100.0, [110.0], [_yes(100.0)]) == (None, 100.0), 'the serve moved to the serve of another point: not the row of that one')
+check(_row_of(100.0, [None], [_yes(100.0)]) == (None, 100.0), 'nobody knows the start of this rally: no box, and the serve is not asked')
+check([_row_of(104.4, [100.0], r)[0] for r in ([_yes(100.0), _yes(101.5)], [_yes(98.5), _yes(100.0)], [_yes(100.0), _no(101.5)], [_yes(97.9), _yes(100.0), _yes(102.1)])] == [None, None, None, 100.0], 'two rows at the start: nobody knows which, so no box')
+check([_row_of(104.4, f, [dict(_yes(100.0), sure=v)])[0] for f in ([100.0], []) for v in (1, 'yes')] == [None] * 4 and _row_of(100.0, [], [dict(_yes(100.0), sure=1)])[0] is None, 'sure is true, and no other word or number')
+check(_row_of(104.4, [100.0], [_yes(100.0)], serve_t='9.4') == (100.0, 104.4) and _row_of(100.0, [], [_yes(100.0)], serve_t='5.0') == (100.0, 100.0), 'a serve that is written as text')
+check([_row_of(s, [], [_yes(100.0)])[0] for s in (97.9, 98.0, 102.0, 102.1)] == [None, 100.0, 100.0, None], 'no start in the plan: the row within 2 s of the serve, as before')
+check([_row_of(107.0, [f], [_yes(100.0)])[0] for f in (97.9, 98.0, 102.0, 102.1)] == [None, 100.0, 100.0, None], 'and within 2 s of the start that was found first')
+check(_row_of(104.4, [100.0], [_yes(94.0), _no(100.0), _yes(105.0)]) == (None, 104.4), 'its row is not sure: no box, and not the row of the next point, which is nearer to the serve')
+check(_row_of(95.5, [100.0], [_yes(95.0), _no(100.0), _yes(105.0)]) == (None, 95.5), 'and not the row of the point before it')
+check(_row_of(118.4, [100.0], [_yes(100.0), _yes(118.5)]) == (100.0, 118.4) and _row_of(118.4, [100.0], [_no(100.0), _yes(118.5)]) == (None, 118.4), 'two found points that are one rally: the row of the first one only')
+check(_row_of(104.4, [100.0], [_yes(9.0), _yes(100.0)]) == (100.0, 104.4), 'the time of the serve is that of the film, also when a row stands at that time of the clip')
+_p1 = {'id': 'c1', 'serve_t': 49.4}; _doc1 = {'points': [_yes(100.0), _yes(130.0)]}; _in = [[0.0, 30.0], [40.0, 70.0]], [[95.0, 125.0], [125.0, 155.0]]
+check([(sb.honest.count_row(_p1, _doc1, [_p1], *_in, f)[0] or {}).get('serve_t') for f in ([100.0, 130.0], [100.0], [90.0, 100.0, 130.0], [130.0, 100.0, 1.0], [])] == [130.0] + [None] * 4, 'each clip has its own start in the list, and a list of more or fewer clips has none')
+check(_row_of(104.4, [100.0], [_yes(100.0)], film=())[0] is None, 'a clip with no place in the film has no box')
+check([sb.honest.count_row(q, _doc1, [q], S, _in[1], [100.0, 130.0]) for q, S in ((_p1, []), (_p1, _in[0][:1]), (dict(_p1, id='c5'), _in[0]))] == [(None, 49.4)] * 3, 'nor has a clip that the clean file does not have, or a number with no clip, though the plan has its start')
+check(_row_of(104.4, [100.0], [_yes(100.0)], match_sure=False)[0] is None and _row_of(104.4, [100.0], [_yes(100.0)], match='match/match-2.json')[0] is None, 'nor has a rally of another match, or of nobody knows which')
+# the job: the plan of the clips in its folder, and the box of the rally that moved
+_CUT = [[95.0, 125.0], [125.0, 155.0], [155.0, 185.0]]; _plan_of = lambda *f, **k: {'plan': 'points', 'rallies': 9, 'stretches': _CUT, 'serves': [[104.4, 120.0], [130.0, 150.0], [160.0, 180.0]], 'found': list(f), **k}
+_moved = dict(serves=(9.4, 45.0, 85.0)); _plan = lambda *f, **k: {'film-plan.json': _plan_of(*f, **k)}; _not_used = 'the starts that were found first (match/film-plan.json) are not used: '
+_boxes = lambda **k: _count_run({'matches': _none, 'score_count': True}, **k)[0]['score'].get('points_shown')
+check(_boxes(**_moved) == 1 and SAID[0] == 'no box on the rally c0, served at 104.4 s: the count has no sure score for it', ('planted: the plan does not say where it was found first', SAID))
+check(_boxes(files=_plan(100.0, 130.0, 160.0), **_moved) == 2 and SAID == ['no box on the rally c2, served at 160.0 s: the count has no sure score for it'], ('the rally that moved has its box again', SAID))
+check(_boxes(files=_plan(100.0, None, 160.0), **_moved) == 1 and SAID[0] == 'no box on the rally c1, served at 130.0 s: the count has no sure score for it', ('nobody knows the start of c1: no box, though a row stands at its serve', SAID))
+check([_boxes(files={'film-plan.json': f}) for f in ({'plan': 'longest'}, {})] == [2] * 2 and len(SAID) == 1, ('a plan that says no starts: as before, and no word on it', SAID))
+for _f, _why in ((b'{', 'the file cannot be read'), (b'[' * 200000, 'the file cannot be read'), ([1], 'the file cannot be read'), ({'found': None}, 'it is not a list of times'), ({'found': 123}, 'it is not a list of times'), (_plan_of(500.0, 600.0, 700.0, stretches=[[495.0, 525.0], [595.0, 625.0], [695.0, 725.0]], serves=[[500.0, 520.0], [600.0, 620.0], [700.0, 720.0]]), 'the plan is of other clips')):
+    check(_boxes(files={'film-plan.json': _f}) == 2 and SAID[0] == _not_used + _why and len(SAID) == 2, ('a plan that cannot be trusted: the job goes on as with no such starts, and says why in one line', str(_f)[:40], SAID))
+with tempfile.TemporaryDirectory() as td:
+    _m = os.path.join(td, 'match'); os.makedirs(_m); _good = _plan_of(100.0, 130.0, None); _told = []
+    def _first(plan, clips=_CUT):
+        """What `first_found` gives for this plan (text: the file as it is) and these clips of the film, and the end of its one line."""
+        open(os.path.join(_m, 'film-plan.json'), 'w').write(plan if isinstance(plan, str) else json.dumps(plan)); open(os.path.join(td, 'film.json'), 'w').write(clips if isinstance(clips, str) else json.dumps({'clips': clips}))
+        _told.clear(); got = sb.honest.first_found(_m, say=_told.append); check(len(_told) <= 1 and all(x.startswith(_not_used) for x in _told), _told); return got, _told[0][len(_not_used):] if _told else None
+    check(sb.honest.first_found(_m, say=_told.append) == [] and not _told, 'no plan: an older run, and no word on it')
+    check(_first(_good) == ([100.0, 130.0, None], None) and _first({**_good, 'found': [100, 130, 160]}) == ([100, 130, 160], None), 'the plan of these clips')
+    _was = os.getcwd(); _first(_good); _here = []
+    try:
+        for _d, _to in ((_m, ''), (td, 'match')): os.chdir(_d); _here.append(sb.honest.first_found(_to))
+    finally: os.chdir(_was)
+    check(_here == [[100.0, 130.0, None]] * 2, ('a folder that is told from where the job stands', _here))
+    check([_first(p) for p in ({}, {k: v for k, v in _good.items() if k != 'found'})] == [([], None)] * 2, 'a plan with no word on the starts')
+    check([_first(p) for p in ('{', '', '[' * 200000, '[1]', 'null', '"found"', '7')] == [([], 'the file cannot be read')] * 7, 'a plan that cannot be read')
+    _none_of = lambda why, cases: check([_first(*c) for c in cases] == [([], why)] * len(cases), (why, [_first(*c) for c in cases]))
+    _none_of('it is not a list of times', [({**_good, 'found': f},) for f in (None, 123, '100', {'0': 100.0}, True, [100.0, 130.0, 'bad'], ['100', '130', '160'], [100.0, True, 160.0], [100.0, float('nan'), 160.0], [100.0, 130.0, float('inf')], [100.0, 130.0, 10 ** 400], [100.0, [130.0], 160.0])])
+    _none_of('the plan does not have the clips of this reel', [({**_good, 'found': f},) for f in ([], [100.0], [100.0, 130.0], [90.0, 100.0, 130.0, 160.0])] + [({k: v for k, v in _good.items() if k != q},) for q in ('stretches', 'serves')] + [({**_good, q: v},) for q in ('stretches', 'serves') for v in (None, 5, _CUT[:2], _CUT + [[185.0, 200.0]], [[95.0], *_CUT[1:]], [[None, 125.0], *_CUT[1:]], ['ab', *_CUT[1:]], [['95', '125'], *_CUT[1:]], [None, *_CUT[1:]])]
+             + [(_good, c) for c in (_CUT[:2], _CUT + [[185.0, 200.0]], [], None, 'x', '{', '[]', '[' * 200000, [[95.0, None], *_CUT[1:]])])
+    os.remove(os.path.join(td, 'film.json')); _told.clear(); check(sb.honest.first_found(_m, say=_told.append) == [] and len(_told) == 1, 'nobody knows where the clips are in the film')
+    _ends = lambda k, by, L=_CUT: [[x + by if (i, j) == k else x for j, x in enumerate(s)] for i, s in enumerate(L)]
+    check([_first(_good, _ends((1, 1), by))[1] for by in (-0.084, 0.09, -0.11, 0.11, -30.0)] == [None, None] + ['the plan is of other clips'] * 3, 'the film may end up to two pictures of a clip beside the plan (an even number of pictures), and no more')
+    check([_first(_good, _ends((i, j), 0.11))[1] for i in range(3) for j in range(2)] == ['the plan is of other clips'] * 6, 'each end of each clip counts')
+    _none_of('a start does not stand at its own rally', [({**_good, 'found': f},) for f in ([160.0, 100.0, 130.0], [130.0, 100.0, 160.0], [100.0, 160.0, 130.0], [100.0, 100.0, 160.0], [120.0, 130.0, 160.0], [100.0, 119.9, 160.0], [-1.0, 130.0, 160.0], [100.0, None, 149.9], [100.0, 130.0, 180.0])])
+    check([_first({**_good, 'found': f})[1] for f in ([0.0, 120.0, 150.0], [119.9, 149.9, 179.9], [None, None, None])] == [None] * 3, 'a start may stand from the dead ball of the clip before it to its own')
+    with contextlib.redirect_stdout(io.StringIO()) as _out: check(sb.honest.first_found(_m) == [None] * 3, 'none known'); open(os.path.join(_m, 'film-plan.json'), 'w').write('{'); sb.honest.first_found(_m)
+    check(_out.getvalue() == _not_used + 'the file cannot be read\n', 'the line goes to the log')
 
 print('ok', CHECKS, 'checks')
