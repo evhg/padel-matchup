@@ -33,12 +33,14 @@ How it works
   4. The sound gives clicks (each against its own half second) and level (against its own half minute), scaled against its own film. It is a weak witness, but it parts points.
      A sound that does not fit the pictures (another film, another start) is not used: the pictures alone decide, and a clip must then be surer. Damaged packets are kept as silence of
      the right length, so the sound after them stays in step.
-  5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now.
+  5. For each half second, windows of those numbers from 9 s before to 9 s after go to three small tree models: in play, a serve now, an end now. Their answers are the mean over SHAKES copies of the boxes,
+     each with all its boxes moved a little in one way (`steady`): so a box that lies a pixel higher or lower does not cut a rally in two. That mean adds no play to what the boxes as they are show (`held`).
   6. One exact pass picks the set of points that earns the most. A point pays for each clear serve that it runs over, so a long rally starts at its own serve. Small logistic models say how sure each one is.
      A very short point is taken as a first serve that did not count when the next serve comes soon and all players stand where they stood (`second_serves`): the two are one point.
      Two parts of a rally with a damaged place of the file between them are one (`mend`), and a point that starts at such a first serve is cut at the second (`late_starts`).
-     With --ball, two points of the match with a pause of 3 to 8 s between them and no serve after it that is clear or comes in order are one rally when the ball is seen in play in that pause (ball_joins.py).
-     Without --ball no pause is read, and they stay two. --ball-limit N: at most N pauses, the one that would make the longest rally first; the others stay two points.
+     With --ball the ball is asked about each pause that a lob can have made in a long rally (point_finder_rules.to_ask), also about those between parts that `second_serves` took for a first serve that did not count.
+     Where it is seen in play all the time, the two parts are one rally (ball_joins.py). No sign alone stops the question: each adds to a doubt. Without --ball no pause is read, and they stay two.
+     --ball-limit N: at most N pauses, the one that looks most like a lob first; the others stay two points. Of a 4K film 8 at most, one at a time.
      With --times the ball says when the longest rallies really begin and end (rally_times.py): the serve that counts and not the one before it, and the moment when the ball is dead. --times-limit N: N rallies at most, the best of the reel first.
      The reel then goes by the length that is proved.
   7. The guard (point_finder_rules.strange) looks for a wrong camera (`stance`: do the bodies stand where players stand, and are they as high?), a detector that misses players, and points that are not like
@@ -48,7 +50,7 @@ The model file (point_finder_model.json) was taught on three films (IMG_7826, 94
 virtual phones see them (point_finder_views.py). Its confidences were taught on the answers for each film by trees that did not see that film. What that is worth is in README.md, "The point finder".
 Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, det.py.
 """
-import argparse, contextlib, json, math, os, queue, re, resource, select, shlex, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, json, math, os, queue, re, resource, select, shlex, signal, statistics, subprocess, sys, tempfile, threading, time
 import numpy as np
 import measured, rally_times, score_readers
 from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, one_rally, reel, strange, warm_up, wrong_sound      # noqa: F401 (the callers of this file use them from here)
@@ -118,10 +120,13 @@ class Floor:
         if self.flip: P[:, 0], P[:, 1] = 10 - P[:, 0], 20 - P[:, 1]
         return cam.project(P, ok=True)
 
-    def _ray(self, cam, uv):
-        n = (np.asarray(uv, float) - cam.c) / cam.f; m = n.copy()
-        for _ in range(5): r2 = float(m @ m); m = n / (1 + cam.k1 * r2 + cam.k2 * r2 * r2)
-        return cam.R.T @ np.array([m[0], m[1], 1.0])
+    def rays(self, cam, uv):
+        """The way in which each pixel looks, in the metres of the court file: (n, 3)."""
+        n = (np.asarray(uv, float).reshape(-1, 2) - cam.c) / cam.f; m = n
+        for _ in range(5): r2 = (m * m).sum(1)[:, None]; m = n / (1 + cam.k1 * r2 + cam.k2 * r2 * r2)
+        return m[:, :1] * cam.R[0] + m[:, 1:] * cam.R[1] + cam.R[2]
+
+    def _ray(self, cam, uv): return self.rays(cam, uv)[0]
 
     def ground(self, cam, uv):
         """The floor place of a pixel, or None above the horizon."""
@@ -454,30 +459,29 @@ STAND = 180.0            # s
 MEAS = ('far_front', 'far_back', 'far_gap', 'far_mid', 'far_back_side', 'v_far', 'v_far_max', 'near_front', 'near_back', 'near_gap', 'near_mid', 'near_back_side', 'v_near', 'v_near_max', 'cross', 'front_cross')
 
 
-def bodies_on_court(floor, cam, boxes):
-    """The detector's boxes that stand on this court: [(x, y, height against a body of TALL there, cut off by the picture's edge, score, width against that body, feet hidden)].
+def bodies_in(floor, cam, B):
+    """The detector's boxes that stand on this court. B: (n, 5) -> (n, 7): x, y, height against a body of TALL there, cut off by the picture's edge (0 or 1), score, width against that body, feet hidden (0 or 1); nan where the box is no body of this court.
     The box of a far body often ends at the tape of the net, because the net hides the feet. The floor behind that line is 17 m to 25 m away, by the height of the phone, and it says
     nothing about the body. Its depth then comes from the width of the box (rough, but the same for every phone). That holds only for a box that can be such a body: by its width it
     stands behind the net and not behind the far glass, and it is as high as the part of a body that the tape leaves in view."""
-    W, H = floor.size; out = []; cx, cy = floor.lens(cam); near = 5 * H / 720 * (NET - cy) / cam.f; k = (cam.C[2] - TAPE) / (NET - cy)      # k: how much lower the ray over the tape is, a metre
-    for b in boxes:
-        u = (b[0] + b[2]) / 2; w, h = max(b[2] - b[0], 1.0), b[3] - b[1]; cut = b[3] >= H - 3; s = float(b[4]); n = None if cut else floor.at_net(cam, (u, b[3])); side = bool(b[0] <= 2 or b[2] >= W - 3)
-        tape = n is not None and abs(n[1] - TAPE) <= near; hidden = False
-        if tape:
-            y = cy + WIDE * cam.f / w; d = min(max(y, 11.0), 20.0) - cy; part = h * d / cam.f / (TALL - cam.C[2] + k * d)      # the height of the box against what the tape leaves of a body there
-            hidden = 10.5 <= y <= BEHIND and VISIBLE[0] <= part <= VISIBLE[1]
-        if hidden: y = cy + d; x = cx + (n[0] - cx) * d / (NET - cy); r = 1.0
-        else:
-            g = floor.ground(cam, (u, min(b[3], H - 1.0)))
-            if g is None: continue
-            x, y = g; r = None
-        if not (-SIDE <= x <= 10 + SIDE and -1.0 <= y <= 20 + END): continue
-        q, ok = floor.pixel(cam, [(x, max(y, .3), 0), (x, max(y, .3), TALL)]); tall = float(q[0, 1] - q[1, 1])
-        if not ok.all() or tall < 4: continue
-        if r is None: r = float(h / tall)
-        if s < (0.3 if y > NET else 0.45) or not cut and not (0.75 if tape else 0.35) <= r <= (1.3 if tape else 1.5) or tape and not hidden and w > WIDEST * tall: continue      # at the tape, but no hidden body: only one that shows its feet, and is not a wide near one
-        out.append((x, min(y, 20.0), r, cut or side, s, float(w / tall), hidden))
-    return out
+    W, H = floor.size; B = np.asarray(B, float).reshape(-1, 5); cx, cy = floor.lens(cam); near = 5 * H / 720 * (NET - cy) / cam.f; k = (cam.C[2] - TAPE) / (NET - cy)      # k: how much lower the ray over the tape is, a metre
+    x0, y0, x1, y1, s = B.T; u = (x0 + x1) / 2; w = np.maximum(x1 - x0, 1.0); h = y1 - y0; cut = y1 >= H - 3; side = (x0 <= 2) | (x1 >= W - 3)
+    with np.errstate(all='ignore'):
+        d = floor.rays(cam, np.c_[u, y1]); far = np.where(np.abs(d[:, 1]) > 1e-6, (NET - cam.C[1]) / d[:, 1], -1.0); net_x = cam.C[0] + far * d[:, 0]; net_x = 10 - net_x if floor.flip else net_x      # where the lower edge crosses the plane of the net, as `at_net`
+        tape = ~cut & (far > 0) & (np.abs(cam.C[2] + far * d[:, 2] - TAPE) <= near); y = cy + WIDE * cam.f / w; deep = np.clip(y, 11.0, 20.0) - cy; part = h * deep / cam.f / (TALL - cam.C[2] + k * deep)      # the height of the box against what the tape leaves of a body there
+        hidden = tape & (10.5 <= y) & (y <= BEHIND) & (VISIBLE[0] <= part) & (part <= VISIBLE[1])
+        g = floor.rays(cam, np.c_[u, np.minimum(y1, H - 1.0)]); down = -cam.C[2] / g[:, 2]; gx, gy = cam.C[0] + g[:, 0] * down, cam.C[1] + g[:, 1] * down      # the floor under the lower edge, as `ground`
+        if floor.flip: gx, gy = 10 - gx, 20 - gy
+        x, y = np.where(hidden, cx + (net_x - cx) * deep / (NET - cy), gx), np.where(hidden, cy + deep, gy); good = (hidden | (g[:, 2] <= -1e-4)) & (-SIDE <= x) & (x <= 10 + SIDE) & (-1.0 <= y) & (y <= 20 + END); x, y = np.where(good, x, 5.0), np.where(good, y, NET)
+        q, ok = floor.pixel(cam, np.r_[np.c_[x, np.maximum(y, .3), 0 * x], np.c_[x, np.maximum(y, .3), 0 * x + TALL]]); n = len(B); tall = q[:n, 1] - q[n:, 1]; good &= ok[:n] & ok[n:] & (tall >= 4)
+        r = np.where(hidden, 1.0, h / tall); good &= (s >= np.where(y > NET, 0.3, 0.45)) & (cut | (np.where(tape, 0.75, 0.35) <= r) & (r <= np.where(tape, 1.3, 1.5))) & (~tape | hidden | (w <= WIDEST * tall))      # at the tape, but no hidden body: only one that shows its feet, and is not a wide near one
+        out = np.c_[x, np.minimum(y, 20.0), r, cut | side, s, w / tall, hidden]
+    out[~good] = np.nan; return out
+
+
+def bodies_on_court(floor, cam, boxes):
+    """`bodies_in` as a list of those that are bodies of this court: [(x, y, height, cut off, score, width, feet hidden)]."""
+    return [(x, y, r, bool(c), s, w, bool(f)) for x, y, r, c, s, w, f in bodies_in(floor, cam, boxes).tolist() if x == x] if len(boxes) else []
 
 
 def standers(T, S):
@@ -672,6 +676,21 @@ def segments(play, serve, end, step=STEP, open_=3.0, w_serve=1.0, w_end=1.0, bia
     return out[::-1]
 
 
+HELD = 2.5               # s: so much dead time at the start or at the end of a clip is seen by everybody
+
+
+def held(seg, still):
+    """The points of the mean over the moved copies (`steady`), held against the points of the boxes as they are (`still`). The mean may cut, and it may move a start or an end a little, but it proves no play. Where it says HELD s
+    more of it at a start or at an end, or play in a pause that the boxes as they are show, they win: two parts then stay two, and only the ball can join them (point_finder_rules.one_rally). A part under MIN_POINT s that is left goes."""
+    out = []
+    for i, j in seg:
+        q = [(a, b) for a, b in still if a < j and b > i]
+        if q and (q[0][0] - i) * STEP >= HELD: i = q[0][0]
+        if q and (j - q[-1][1]) * STEP >= HELD: j = q[-1][1]
+        cut = [i, *(x for (_, b), (a, _) in zip(q, q[1:]) for x in (b, a)), j]; out += [(a, b) for a, b in zip(cut[::2], cut[1::2]) if (b - a) * STEP >= MIN_POINT]
+    return out
+
+
 def damaged(T, gap, sound, s0=0.0):
     """Where the file is damaged: [(from, to)] film seconds. A picture is missing (the next one comes later than usual, but not so late that nothing is known), or a hole is in the sound."""
     d = np.diff(T); out = [(float(T[i]), float(T[i + 1])) for i in np.flatnonzero((d > 1.5 * gap) & (d <= max(HOLE, 2.2 * gap)))]
@@ -765,12 +784,12 @@ MODEL = os.path.join(HERE, 'point_finder_model.json')
 
 def trees_answer(m, X):
     """The log odds of a boosted set of trees. m: {base, trees: [[feature, limit, nan goes left, left, right, value] a node, as columns]}; feature -1: a leaf."""
-    out = np.full(len(X), float(m['base'])); r = np.arange(len(X))
-    for f, th, nl, a, b, v in m['trees']:
-        f, th, nl, a, b, v = np.array(f), np.array(th, float), np.array(nl, bool), np.array(a), np.array(b), np.array(v, float); k = np.zeros(len(X), int)
-        while (f[k] >= 0).any():
-            x = X[r, np.maximum(f[k], 0)]; left = np.where(np.isnan(x), nl[k], x <= th[k]); k = np.where(f[k] < 0, k, np.where(left, a[k], b[k]))
-        out += v[k]
+    out = np.full(len(X), float(m['base'])); X = np.asfortranarray(X, dtype=float)      # a column at a time: that is much faster than a row at a time
+    def says(tree, k):
+        f, limit, lost, a, b, v = (c[k] for c in tree)
+        if f < 0: return float(v)
+        x = X[:, f]; return np.where(~(x > float(limit)) if lost else x <= float(limit), says(tree, a), says(tree, b))
+    for tree in m['trees']: out += says(tree, 0)
     return out
 
 
@@ -808,6 +827,32 @@ def evidence(t, play, serve, seg, T=None, end=None, at=None):
 def chance(c, E):
     """A small logistic answer: c {base, w, mean, sd} over EVID."""
     z = (E - np.array(c['mean'])) / np.array(c['sd']); return 1 / (1 + np.exp(-(c['base'] + z @ np.array(c['w']))))
+
+
+# ---------------------------------------------------------------- odds that do not hang on two pixels
+
+SHAKES, SHAKE = 48, 2.0      # the odds of each moment are the mean over so many copies of the boxes. In one copy each edge of the boxes lies a little aside, about so many pixels of the small picture. A limit such as the tape of the net moves a
+                             # player by 2 to 4 m when the edge of a box moves by 2 px: one picture was then enough to cut a rally in two. The mean goes over such a limit smoothly
+
+
+def moves(n):
+    """How far the four edges of a box (left, top, right, bottom) are moved in each of n copies: [(4 numbers)], normal with a spread of 1, and each move has its opposite, so their mean is 0. A fixed table: a row of numbers that fills
+    the space evenly (the powers of the root of x^5 = x + 1), so it needs no generator and is the same on each machine.
+    A copy has ONE move, for each box of each picture. With a new one in each picture a player who stands still would seem to walk, and a dead pause would look like play."""
+    r = 1.1673039782614187; half = [[round(statistics.NormalDist().inv_cdf((.5 + (k + 1) / r ** (d + 1)) % 1), 3) for d in range(4)] for k in range(n // 2)]
+    return [m for q in half for m in (q, [-v for v in q])]
+
+
+def steady(floor, shown, X, a, b, model):
+    """The answers of the three models (play, serve, end), each the mean over the shaken copies. shown: [(film time, camera or None, boxes or None)] of all pictures; X: the rows of the boxes as they are, whose columns of the sound hold for every copy; a, b: as for `moments`."""
+    out = np.zeros((3, len(X))); n = len(SWIN) * 6; seen = []; by = SHAKE * np.array(moves(SHAKES))
+    for t, c, B in shown:      # all copies of a picture at once
+        if c is None or B is None or not len(B): seen.append((t, None if c is None or B is None else np.zeros((0, SHAKES, 7)))); continue
+        A = np.repeat(np.asarray(B, float)[:, None], SHAKES, 1); A[:, :, :4] += by; seen.append((t, bodies_in(floor, c, A.reshape(-1, 5)).reshape(len(B), SHAKES, 7)))
+    for k in range(SHAKES):
+        T, M = measure([(t, None if S is None else [q for q in S[:, k].tolist() if q[0] == q[0]]) for t, S in seen]); Y = moments(T, M, None, a, b)[1]; Y[:, -n:] = X[:, -n:]
+        out += [trees_answer(model[m], Y) for m in ('play', 'serve', 'end')]
+    return out / SHAKES
 
 
 # ---------------------------------------------------------------- the whole tool
@@ -951,8 +996,7 @@ def find(looked, court, sound, model, s0=0.0, ball=None, limit=None, early=None,
         if c is None and r[1] is not None:      # no camera there, but the picture shows the court: the nearest camera, turned as the picture says
             n = floor.nearest(r[0]); c = None if n is None else floor.cam(n); near[-1] = c is not None
             if c is not None and r[0] in by: c = floor.turned(c, by[r[0]])
-        seen.append((r[0], None if r[1] is None or c is None else bodies_on_court(floor, c, r[1])))
-        if seen[-1][1] is not None: shown.append((c, r[1]))
+        seen.append((r[0], None if r[1] is None or c is None else bodies_on_court(floor, c, r[1]))); shown.append((r[0], c, r[1]))
     known = np.array([p is not None for _, p in seen]); a, b = float(R[0][0]), float(R[-1][0]); near = np.array(near)
     if known.mean() < .5: return nothing(f'the court file has no camera, or the picture no court, for {100 - 100 * known.mean():.0f} % of the film', a, b)
     if not any(p for _, p in seen): return nothing('no picture shows a body on the court: a wrong court file, or nobody plays')
@@ -961,19 +1005,26 @@ def find(looked, court, sound, model, s0=0.0, ball=None, limit=None, early=None,
     heard = 'used' if ears else 'not used: the sound track of the film is silent' if sound is not None and len(sound) >= SR * 8 else 'none'; about = {}
     if ears and ears[3] >= .1: about['sound_holes_s'] = round(ears[3], 1)
     if ears and (s0 + ears[1] > a + 1 or s0 + ears[2] < b - 1): about['sound_from_to_s'] = [round(s0 + v, 1) for v in ears[1:3]]
-    play, serve, end = trees_answer(model['play'], X), trees_answer(model['serve'], X) + model['shift'], trees_answer(model['end'], X) + model['shift']
-    K = T[known]; i = np.searchsorted(K, t); far = np.minimum(np.abs(K[np.minimum(i, len(K) - 1)] - t), np.abs(K[np.maximum(i - 1, 0)] - t)); gone = far > HOLE; play[gone] = serve[gone] = end[gone] = np.nan
-    seg = segments(play, serve, end, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'], w_inside=model['w_inside'], inside_from=model['inside_from'])
-    broken = damaged(T, gap, sound if ears else None, s0); seg, first = second_serves(t, mend(t, seg, serve, broken), *at); seg, first = late_starts(t, seg, first, play, serve, *at, broken)
-    sure = sure_ends(play, end, seg, model['w_end']); E = evidence(t, play, serve, seg, K, end, at); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []; edge = np.r_[True, gone, True]
-    for q, (i, j) in enumerate(seg):
-        if E[q][EVID.index('known')] * max(gap, 1.0) < 0.5: continue      # most of it lies where no picture is: the edge of a gap, not a point
-        s, e = float(t[i]), float(t[i] + (j - i) * STEP); c = {k: round(float(C[k][q]), 2) for k in C}; cut = [n for n, w in (('start', edge[max(0, i - 1):i + 1].any()), ('end', edge[j + 1:j + 3].any())) if w]
-        if cut: c['whole'] = 0.0; c.update({dict(start='serve', end='end')[n]: 0.0 for n in cut})      # the film or the camera ends there: nobody can say that the rally is whole
-        pts.append(dict(serve_t=round(s, 2), end_t=round(e, 2), **(dict(first_serve_t=round(first[q], 2)) if q in first else {}), length_s=round(e - s, 1), sure_s=round((sure[q] - i) * STEP, 1), confidence=c['point'], confidence_serve=c['serve'], confidence_end=c['end'], confidence_whole=c['whole'],
-                        **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), **(dict(sound='none') if ears and quiet(ears[0], s - s0, e - s0) else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
-    for p in pts:      # who serves, where the pictures show it: that tells the match from the knock-up
-        f = score_readers.form(who[0], who[1], p['serve_t']); p.update({k: v for k, v in (('serve_end', f['end']), ('serve_side', f['side'])) if v})
+    K = T[known]; i = np.searchsorted(K, t); far = np.minimum(np.abs(K[np.minimum(i, len(K) - 1)] - t), np.abs(K[np.maximum(i - 1, 0)] - t)); gone = far > HOLE
+    def parts_by(play, serve, end):
+        odds = np.where(gone, np.nan, [play, serve + model['shift'], end + model['shift']]); return odds, segments(*odds, open_=model['open'], w_serve=model['w_serve'], w_end=model['w_end'], bias=model['bias'], w_inside=model['w_inside'], inside_from=model['inside_from'])
+    (play, serve, end), seg = parts_by(*steady(floor, shown, X, a, b, model)); seg = held(seg, parts_by(*(trees_answer(model[k], X) for k in ('play', 'serve', 'end')))[1])
+    broken = damaged(T, gap, sound if ears else None, s0); parts = mend(t, seg, serve, broken); seg, first = second_serves(t, parts, *at); dropped = [q for q in parts if q not in seg]; seg, first = late_starts(t, seg, first, play, serve, *at, broken)
+    edge = np.r_[True, gone, True]
+
+    def points_of(seg, E, first):
+        """The points of these parts, with the evidence E, and the time of a first serve where one is known."""
+        sure = sure_ends(play, end, seg, model['w_end']); C = {k: chance(model['chance'][k], E) if len(seg) else [] for k in ('point', 'whole', 'serve', 'end')}; pts = []
+        for q, (i, j) in enumerate(seg):
+            if E[q][EVID.index('known')] * max(gap, 1.0) < 0.5: continue      # most of it lies where no picture is: the edge of a gap, not a point
+            s, e = float(t[i]), float(t[i] + (j - i) * STEP); c = {k: round(float(C[k][q]), 2) for k in C}; cut = [n for n, w in (('start', edge[max(0, i - 1):i + 1].any()), ('end', edge[j + 1:j + 3].any())) if w]
+            if cut: c['whole'] = 0.0; c.update({dict(start='serve', end='end')[n]: 0.0 for n in cut})      # the film or the camera ends there: nobody can say that the rally is whole
+            pts.append(dict(serve_t=round(s, 2), end_t=round(e, 2), **(dict(first_serve_t=round(first[q], 2)) if q in first else {}), length_s=round(e - s, 1), sure_s=round((sure[q] - i) * STEP, 1), confidence=c['point'], confidence_serve=c['serve'], confidence_end=c['end'], confidence_whole=c['whole'],
+                            **(dict(cut_off=cut) if cut else {}), **(dict(camera='nearest') if near[(T >= s) & (T <= e)].any() else {}), **(dict(sound='none') if ears and quiet(ears[0], s - s0, e - s0) else {}), evidence={k: round(float(v), 2) for k, v in zip(EVID, E[q])}))
+        for p in pts:      # who serves, where the pictures show it: that tells the match from the knock-up
+            f = score_readers.form(who[0], who[1], p['serve_t']); p.update({k: v for k, v in (('serve_end', f['end']), ('serve_side', f['side'])) if v})
+        return pts
+    pts = points_of(seg, evidence(t, play, serve, seg, K, end, at), first); hid = points_of(dropped, evidence(t, play, serve, parts, K, end, at)[[parts.index(q) for q in dropped]], {}) if ball and dropped else []      # hid: what was taken for a first serve that did not count
     start = warm_up(pts); warm = start['cut']
     for p in pts:
         if p['serve_t'] < warm: p['warm_up'] = True
@@ -987,7 +1038,7 @@ def find(looked, court, sound, model, s0=0.0, ball=None, limit=None, early=None,
     if spans and not gone[-1]: spans[-1][1] = b
     empty = lambda x, y: float(np.mean(n[(T >= x) & (T < y)] < 2)) if ((T >= x) & (T < y)).any() else 1.0
     match = [p for p in pts if not p.get('warm_up')]
-    sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, shown); sg['tape'] = None if h is None else round(h, 2); z = misfit(model['guard'], sg); sg['misfit'] = round(z[1], 2) if z[0] else None; why = wrong_sound(model['guard'], sg)
+    sg = {k: None if v != v else round(float(v), 3) for k, v in signs(seen, t, X, play, model, match, warm).items()}; h = tape_line(floor, [(c, B) for _, c, B in shown if c is not None and B is not None]); sg['tape'] = None if h is None else round(h, 2); z = misfit(model['guard'], sg); sg['misfit'] = round(z[1], 2) if z[0] else None; why = wrong_sound(model['guard'], sg)
     if why:      # the pictures alone
         def told(r): r['sound'] = why; r.get('signs', {}).update(sound_lag=sg['sound_lag'], sound_fit=sg['sound_fit']); return r
         return told(find(looked, court, None, model, ball=ball, limit=limit, early=early and (lambda r: early(told(r))), clock=clock, clock_limit=clock_limit))
@@ -998,7 +1049,7 @@ def find(looked, court, sound, model, s0=0.0, ball=None, limit=None, early=None,
     if why: return answer(match, **so_far)
     if early: early(answer(match, **so_far))
     if ball:
-        match, told = one_rally(match, ball, MAX_POINT, limit, early and (lambda points, about: early(answer(points, **{**so_far, 'ball': dict(done=False, **about)})))); so_far['ball'] = dict(done=True, **told)
+        match, told = one_rally(match, ball, MAX_POINT, limit, early and (lambda points, about: early(answer(points, **{**so_far, 'ball': dict(done=False, **about)}))), [p for p in hid if p['serve_t'] >= warm]); so_far['ball'] = dict(done=True, **told)
         if clock and early: early(answer(match, **so_far))
     if clock: match, told = rally_times.corrected(match, clock, clock_limit, early and (lambda points, about: early(answer(points, **{**so_far, 'times': dict(done=False, **about)})))); so_far['times'] = dict(done=True, **told)
     return answer(match, **so_far)
@@ -1041,10 +1092,10 @@ def run(argv=None):
     p.add_argument('--model', default=MODEL); p.add_argument('--threads', type=count(MAX_THREADS), default=2, help='of ffmpeg, and of each process that finds bodies'); p.add_argument('--procs', type=count(MAX_PROCS), default=1, help='processes that find bodies at once; the answer is the same'); p.add_argument('--read-threads', dest='read', type=count(MAX_THREADS), help='of ffmpeg, when it is not --threads')
     p.add_argument('--t0', type=float, default=0.0, help='film time of the first picture of a copy that begins later')
     p.add_argument('--sound', help='the film to take the sound from, when `film` is a copy without it'); p.add_argument('--looked', help='keep what the pictures show in this file, or use it when it is there: then the film is not read')
-    p.add_argument('--ball', action='store_true', help='look at the ball in the few pauses that a high lob may have made, and join the rally there when it was in play all the time (ball_joins.py; some minutes for each such pause of a 4K film)')
-    p.add_argument('--ball-limit', dest='limit', type=count(9999), metavar='N', help='with --ball: look at N pauses at most, the one that would make the longest rally first; not given: all')
+    p.add_argument('--ball', action='store_true', help='look at the ball in the pauses that a high lob may have made in a long rally, and join the rally there when it was in play all the time (ball_joins.py; some minutes for each such pause; side by side with --times-procs)')
+    p.add_argument('--ball-limit', dest='limit', type=count(9999), metavar='N', help='with --ball: look at N pauses at most, the one that looks most like a lob first; of a 4K film never more than 8 (rally_times.BIG_MOST); not given: all, of a 4K film 8')
     p.add_argument('--times', action='store_true', help='let the ball say when the longest rallies begin and end: the serve that counts, and the moment when the ball is dead (rally_times.py; some minutes each)')
-    p.add_argument('--times-procs', dest='times_procs', type=count(64), default=1, metavar='N', help='with --times: N rallies at once, a core and 1 GB for each; they share the threads for the read')
+    p.add_argument('--times-procs', dest='times_procs', type=count(64), default=1, metavar='N', help='N rallies at once, a core and 1 GB for each; they share the threads for the read. With --ball: as many pauses at once, but one at a time of a 4K film (up to 4.7 GB)')
     p.add_argument('--times-limit', dest='times_limit', type=count(9999), metavar='N', help='with --times: N rallies at most, the most promising first; not given: all that can come into the reel')
     p.add_argument('--wrap', default='', help='a command to put before every ffmpeg and ffprobe that reads the film (a lock); quotes hold as in a shell. The pictures are then read in pieces, so that nobody waits long for the lock'); p.add_argument('--from', dest='a', type=float); p.add_argument('--to', dest='b', type=float)
     z = p.parse_args(argv)
@@ -1065,11 +1116,10 @@ def run(argv=None):
     def write(r):
         T['points'] = round(time.time() - c, 1); me, kids = map(peak_of, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))      # with several processes `crew` says the read and the workers apart
         r = dict(film=os.path.basename(z.film), pictures=len(looked['pictures']), run_s=T, peak_gb=dict(dict(python=round(me, 2), ffmpeg=round(kids, 2)), **crew), **r); save(r, z.out, indent=1); return r
-    if z.ball: import ball_joins; ball = dict(ball=ball_joins.Ball(z.film, Floor(court, tuple(looked['size'])), looked.get('turned'), wrap, z.t0, ffbin('ffmpeg'), say, z.read or z.threads), limit=z.limit, early=write)
-    else: ball = {}
-    if z.times:
-        t = [q[0] for q in looked['pictures']]; job = dict(film=os.path.abspath(z.film), court=os.path.abspath(z.court), size=looked['size'], turned=looked.get('turned') or [], wrap=wrap, t0=z.t0, ffmpeg=ffbin('ffmpeg'), threads=max(1, (z.read or z.threads) // z.times_procs), first=t[0] if t else 0.0, last=t[-1] if t else 0.0)
-        ball.update(clock=rally_times.Clock(job, z.times_procs, say), clock_limit=z.times_limit, early=write)
+    ball = {}; read = z.read or z.threads; t = [q[0] for q in looked['pictures']]
+    job = lambda n: dict(film=os.path.abspath(z.film), court=os.path.abspath(z.court), size=looked['size'], turned=looked.get('turned') or [], wrap=wrap, t0=z.t0, ffmpeg=ffbin('ffmpeg'), threads=max(1, read // n), first=t[0] if t else 0.0, last=t[-1] if t else 0.0)
+    if z.ball: n = rally_times.at_once(looked.get('info'), z.times_procs); ball.update(ball=rally_times.Pauses(rally_times.Clock(job(n), n, say)), limit=rally_times.most(looked.get('info'), z.limit), early=write)
+    if z.times: ball.update(clock=rally_times.Clock(job(z.times_procs), z.times_procs, say), clock_limit=z.times_limit, early=write)
     r = write(find(looked, court, x, model, s0, **ball)); b = r.get('ball')
     if b:
         for q in b['over_limit']: say(f"the ball from {q['from_s']:.1f} to {q['to_s']:.1f} s: {q['why']}")

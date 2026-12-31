@@ -117,7 +117,7 @@ low = box(fl, 0, 4, 2.0); P = pf.bodies_on_court(fl, cam, [low]); check(len(P) =
 P = pf.bodies_on_court(fl, cam, [[600, 690, 640, 720, .9]]); check(len(P) == 1 and P[0][3], f'a body of which the picture holds a small part is not judged by its height: {P}')
 
 P = pf.bodies_on_court(fl, cam, [box(fl, 0, .3, 4.1), box(fl, 0, 9.7, 4.1), box(fl, 0, 3, 5)]); check(len(P) == 3 and [p[3] for p in sorted(P)] == [True, False, True], f'a body that the side of the picture cuts says so: {P}')
-hi = pf.Floor(court(C=(5.0, 0.0, 3.0), pitch=12.0), (1280, 720)); hc = hi.cam(0); P = pf.bodies_on_court(hi, hc, [box(hi, 0, x, y) for x, y in ((5, 21.2), (5, 20.2), (5, 16))]); check(sorted(round(p[1]) for p in P) == [16, 20], f'nobody behind the far glass: {P}')
+hi = pf.Floor(court(C=(5.0, 0.0, 3.0), pitch=12.0), (1280, 720)); hc = hi.cam(0); P = pf.bodies_on_court(hi, hc, [box(hi, 0, x, y) for x, y in ((5, 21.2), (5, 20.2), (5, 16))]); check(sorted(round(p[1]) for p in P) == [16, 20] and max(p[1] for p in P) == 20.0, f'nobody behind the far glass: {P}')
 P = pf.bodies_on_court(fl, cam, [box(fl, 0, x, y) for x, y in ((-.15, 14), (10.15, 14), (-.5, 14), (10.5, 14))]); check(sorted(round(p[0], 1) for p in P) in ([-.2, 10.2], [-.1, 10.1]), f'nobody beside the walls, but a player at the wall: {P}')
 
 # ---- the net hides far feet: the depth then comes from the width, from every height of the phone
@@ -139,6 +139,8 @@ def at_tape(f, x, y, z1, wide=pf.WIDE):
 q = [pf.bodies_on_court(fl, cam, [at_tape(fl, 5, y, z)]) for y, z in ((7.5, 1.75), (8.5, 2.7))]; check(q == [[], []], f'a near body that a thing cuts, or that jumps, is not put into the far half: {q}')
 u, v = fl.pixel(cam, [(5.0, pf.NET, pf.TAPE)])[0][0]; check(pf.bodies_on_court(fl, cam, [[u - 4, v - 8, u + 4, v, .9]]) == [], 'a small thing on the tape is no body'); q = pf.bodies_on_court(fl, cam, [at_tape(fl, 3, 11.2, 1.75)]); check(len(q) == 1 and q[0][6] and abs(q[0][1] - 11.2) < .3, f'a far body close behind the net is there, not further back: {q}')
 q = [any(p[6] for p in pf.bodies_on_court(fl, cam, [at_tape(fl, 5, 14, z)])) for z in (.95, 1.75, 2.6)]; check(q == [False, True, False], f'as wide as a body at 14 m, but far too low or too high for what the tape leaves of one: {q}')
+up = pf.Floor(court(pitch=-28.0), (1280, 720)); check(pf.bodies_on_court(up, up.cam(0), [[630, 679, 650, 719, .9]]) == [], 'a box that the lower edge of the picture cuts there does not end at the tape')
+u, v = fl.pixel(cam, [(3.0, pf.NET, pf.TAPE)])[0][0]; check(pf.bodies_on_court(fl, cam, [[u - 10, v - 20, u + 10, v, .9]]) == [], 'nor is a low thing whose foot is seen at the tape a body at the far glass')
 q = pf.bodies_on_court(fl, cam, [box(fl, 0, 3, 12)]); check(len(q) == 1 and not q[0][6] and abs(q[0][1] - 12) < .1, f'feet that are seen say the depth themselves: {q}')
 
 # ---- two bodies in a half, followed; what is not seen is missing, not a sign
@@ -482,7 +484,7 @@ def as_one(*a, **o):      # the decoder takes the fault and its point for one
 pf.segments = as_one
 try: g1 = pf.find(json.loads(json.dumps(dict(size=[1280, 720], focal=553.3, pictures=pics2))), court(), None, model)
 finally: pf.segments = k
-check(len(joined) == 2 and [p.get('first_serve_t') for p in g1['points']] == [p.get('first_serve_t') for p in g['points']] and all(abs(p['serve_t'] - o['serve_t']) <= 3 for p, o in zip(g1['points'], g['points'])), f"and so it is when the fault and the point were found as one: {[(p['serve_t'], p.get('first_serve_t')) for p in g1['points']]} {[(p['serve_t'], p.get('first_serve_t')) for p in g['points']]}")
+check(len(joined) == 4 and joined[:2] == joined[2:] and [p.get('first_serve_t') for p in g1['points']] == [p.get('first_serve_t') for p in g['points']] and all(abs(p['serve_t'] - o['serve_t']) <= 3 for p, o in zip(g1['points'], g['points'])), f"and so it is when the fault and the point were found as one: {[(p['serve_t'], p.get('first_serve_t')) for p in g1['points']]} {[(p['serve_t'], p.get('first_serve_t')) for p in g['points']]}")
 
 p, s, e = np.full(120, -2.0), np.full(120, -6.0), np.full(120, -2.0); p[20:26] = 1; p[30:90] = 2; s[20] = 3; s[33:36] = 0, 1.5, 0; e[90] = 2; h = pf.EVID.index('serve_inside'); ev = lambda at, p=p, s=s: pf.evidence(tt, p, s, [(20, 90)], end=e, at=at)[0][h]
 check(ev(None) == 1.5 and ev((TT, still)) == -5 and ev((TT, changed4)) == -5 and ev((TT, {k: np.where(np.arange(60)[:, None, None] >= 15, v + 3, v) for k, v in still.items()})) == 1.5, 'the second serve of the same point is no sign of two points in one, unless somebody has moved')
@@ -508,6 +510,39 @@ check(len(two[0]) == 1 and len(two[1]) == 2 and two[0][0] == (two[1][0][0], two[
 
 seen9 = []; keep = pf.evidence; pf.evidence = lambda *a, **k: (seen9.append(k.get('at', a[6] if len(a) > 6 else None)), keep(*a, **k))[1]; pf.find(look, court(), None, model); pf.evidence = keep; check(seen9[0] is not None and set(seen9[0][1]) == {True, False}, 'the tool asks where the four stood when it weighs a serve inside a point')
 
+# ---- the mean over the shaken copies: a box that lies a pixel higher or lower must not cut a rally
+q = np.array(pf.moves(48)); check(q.shape == (48, 4) and np.array_equal(q[::2], -q[1::2]) and (abs(q.std(0) - 1) < .08).all() and abs(np.corrcoef(q.T) - np.eye(4)).max() < .25 and len({tuple(v) for v in q}) == 48, f'a move for each copy, each with its opposite, about 1 wide, and the four edges each by their own: {q.std(0)}')
+check(pf.moves(48)[:4] == [[-0.367, -0.726, -1.133, -1.767], [0.367, 0.726, 1.133, 1.767], [-0.795, 1.849, 0.698, 0.195], [0.795, -1.849, -0.698, -0.195]] and pf.moves(4) == pf.moves(48)[:4], f'the table is the same on each machine: {pf.moves(48)[:4]}')
+thin = box(fl, 0, 3, 15); mid9 = (thin[0] + thin[2]) / 2; q = pf.bodies_in(fl, cam, np.array([[mid9, thin[1], mid9, thin[3], .9], [mid9 + 2, thin[1], mid9 - 2, thin[3], .9], [mid9 - .5, thin[1], mid9 + .5, thin[3], .9]])); check(np.array_equal(q[0], q[2]) and np.array_equal(q[1], q[2]) and q[0, 5] > 0, f'a box that a move leaves without a width, or turns over, counts as one pixel wide: {q}')
+thin = hidden(fl, 5, 14); mid9 = (thin[0] + thin[2]) / 2; q = pf.bodies_in(fl, cam, np.array([[mid9 + 2, thin[1], mid9 - 2, thin[3], .9], [mid9 - .5, thin[1], mid9 + .5, thin[3], .9]])); check(np.array_equal(q[0], q[1], equal_nan=True), f'and so at the tape: {q}')
+B9 = [box(fl, 0, 3, 15), hidden(fl, 5, 14), box(fl, 0, 13.5, 15), box(fl, 0, 6, 5, score=.35), [600, 690, 640, 720, .9]]; q = pf.bodies_in(fl, cam, np.array(B9)); check(q.shape == (5, 7) and np.isnan(q[:, 0]).tolist() == [False, False, True, True, False] and [tuple(v[:3]) for v in q[~np.isnan(q[:, 0])].tolist()] == [tuple(v[:3]) for v in pf.bodies_on_court(fl, cam, B9)], f'a row for each box, empty where no body of this court is: {q}')
+s9 = [(t, near.cam(0) if t % 7 else None, None if t % 11 == 5 else [] if t % 13 == 4 else [box(near, 0, 3, 3 + .2 * (t % 9)), box(near, 0, 7, 4), box(near, 0, 3, 15), box(near, 0, 7, 16)]) for t in range(60)]
+def rows9(shown): return pf.moments(*pf.measure([(t, None if c is None or B is None else pf.bodies_on_court(near, c, B)) for t, c, B in shown]), None, 0, 60)[1]
+taught9 = pf.load(pf.MODEL); one9 = lambda X: np.stack([pf.trees_answer(taught9[m], X) for m in ('play', 'serve', 'end')]); X9 = rows9(s9); keep = pf.SHAKE, pf.SHAKES
+try: pf.SHAKE, pf.SHAKES = 0.0, 2; still9 = pf.steady(near, s9, X9, 0, 60, taught9); pf.SHAKE = 4.0; two9_ = pf.steady(near, s9, X9, 0, 60, taught9); hand9 = np.mean([one9(rows9([(t, c, [[*(np.array(b[:4]) + 4.0 * np.array(pf.moves(2)[k])), b[4]] for b in B] if B else B) for t, c, B in s9])) for k in range(2)], 0)
+finally: pf.SHAKE, pf.SHAKES = keep
+check(np.allclose(still9, one9(X9)) and np.allclose(two9_, hand9) and not np.allclose(two9_, still9), 'the mean of the answers for each copy, with one move for all boxes of all its pictures; copies that do not move give the answers of the boxes themselves')
+got9 = []; keep = pf.measure; pf.measure = lambda seen, *a: (got9.append(keep(seen, *a)), got9[-1])[1]; stand9 = [(t, near.cam(0), [box(near, 0, 3, 3), box(near, 0, 7, 4), box(near, 0, 3, 15), box(near, 0, 7, 16)]) for t in range(20)]; X9 = rows9(stand9)
+try: got9.clear(); pf.steady(near, stand9, X9[:40], 0, 20, taught9)
+finally: pf.measure = keep
+v9 = [pf.MEAS.index(k) for k in pf.MEAS if k.startswith('v_')]; check(len(got9) == pf.SHAKES and v9 and all(np.nanmax(np.abs(M[:, v9])) < 1e-6 for _, M in got9), 'who stands still in the film stands still in each copy: a move of its own for each picture would be a speed')
+loud9 = X9.copy(); loud9[:, -36:] = 7.0; seen9 = []; keep = pf.trees_answer; pf.trees_answer = lambda m, X: (seen9.append(X[:, -36:].copy()), keep(m, X))[1]
+try: pf.steady(near, s9[:20], loud9[:40], 0, 20, taught9)
+finally: pf.trees_answer = keep
+check(len(seen9) == 3 * pf.SHAKES and all((q == 7.0).all() for q in seen9), 'the sound does not hang on the boxes: each copy has it as it is')
+
+# ---- the mean proves no play: it is held against the boxes as they are
+h9 = pf.held; check(h9([(10, 40)], [(0, 10), (12, 40)]) == [(10, 40)] and h9([(10, 40)], [(10, 38), (40, 60)]) == [(10, 40)], 'a part that only touches the point is not play of it: the start and the end stay')
+check(h9([(10, 40)], [(14, 36)]) == [(10, 40)] and h9([(10, 40)], [(15, 40)]) == [(15, 40)] and h9([(10, 40)], [(10, 35)]) == [(10, 35)] and h9([(14, 36)], [(5, 60)]) == [(14, 36)], 'a start or an end moves by 2 s at most into what the boxes as they are call no play; the mean may take away more')
+check(h9([(10, 60)], [(10, 25), (31, 60)]) == [(10, 25), (31, 60)] and h9([(12, 58)], [(10, 25), (31, 40), (46, 62)]) == [(12, 25), (31, 40), (46, 58)], 'a pause of the boxes as they are stays a pause: only the ball can close it')
+check(h9([(10, 25), (31, 60)], [(10, 60)]) == [(10, 25), (31, 60)] and h9([(10, 20), (40, 60)], [(70, 90)]) == [(10, 20), (40, 60)] and h9([], [(1, 9)]) == [], 'what the mean cuts stays cut, and a point that only the mean has stays')
+check(h9([(23, 60)], [(10, 25), (31, 60)]) == [(31, 60)] and h9([(22, 60)], [(10, 25), (31, 60)]) == [(22, 25), (31, 60)] and h9([(10, 33)], [(10, 25), (31, 60)]) == [(10, 25)], 'a part of less than 1.5 s that is left goes')
+keep = pf.steady, pf.held; got9 = []; pf.held = lambda seg, still: (got9.append((seg, still)), keep[1](seg, still))[1]
+def longer9(*a): v = keep[0](*a); v[0] += 4.0; return v      # a mean that says more play than the boxes
+try: pf.steady = longer9; q = pf.find(look, court(), None, model); pf.held = lambda seg, still: seg; free9 = pf.find(look, court(), None, model)
+finally: pf.steady, pf.held = keep
+check(len(got9) == 1 and got9[0][0] != got9[0][1] and len(got9[0][1]) == 7, f'the tool gives both lists, the mean first: {got9}'); check(len(free9['points']) < 7 == len(q['points']) and all(any(p['serve_t'] - o['serve_t'] > -2.5 and p['end_t'] - o['end_t'] < 2.5 for o in r['points']) for p in q['points']), f'and a mean that says play everywhere joins no two rallies and makes none longer by 2.5 s: {[(p["serve_t"], p["end_t"]) for p in q["points"]]}')
+
 # ---- the ball in a pause (--ball)
 def with_ball(ball=None, change={}, m=model, **more):
     """The tool on the made-up match; the point at 100 s begins where nobody is seen to serve, and the one at 60 s runs until 95 s."""
@@ -528,7 +563,7 @@ check({k for k in alone if g[k] != alone[k]} == {'points', 'reel'} and [(c['serv
 pause9 = dict(from_s=all9[2] - 4.0, to_s=all9[2]); check(g['ball'] == dict(done=True, limit=None, asked=[dict(pause9, joined=True, why='')], over_limit=[]) and no['ball']['asked'] == [dict(pause9, joined=False, why='')], f"the answer says what was asked and what was joined: {g['ball']}")
 asked.clear(); q = with_ball(lambda a, b: asked.append((a, b)) or (True, ''), limit=0); check(not asked and less9(q) == alone and q['ball'] == dict(done=True, limit=0, asked=[], over_limit=[dict(pause9, why='not asked: over the limit')]), f"over the limit nobody asks, the points stay, and the answer names the pause: {q['ball']}")
 order = []; q = with_ball(lambda a, b: order.append('ball') or (True, ''), limit=3, early=lambda e: order.append(json.loads(json.dumps(e)))); check(len(order) == 2 and order[1] == 'ball' and less9(order[0]) == json.loads(json.dumps(alone)) and order[0]['ball'] == dict(done=False, limit=3, asked=[], over_limit=[]) and q == dict(g, ball=dict(g['ball'], limit=3)), 'the answer without joins is told before the first read of the ball, and it is the answer of a run without the ball')
-many9 = lambda P, ball, most, limit, early: (early(P[1:], dict(limit=limit, asked=['one'], over_limit=[])), (P[2:], dict(limit=limit, asked=['one', 'two'], over_limit=[])))[1]; keep = pf.one_rally; pf.one_rally = many9; early9 = []
+many9 = lambda P, ball, most, limit, early, dropped: (early(P[1:], dict(limit=limit, asked=['one'], over_limit=[])), (P[2:], dict(limit=limit, asked=['one', 'two'], over_limit=[])))[1]; keep = pf.one_rally; pf.one_rally = many9; early9 = []
 try: q = with_ball(lambda a, b: 0, limit=3, early=early9.append); check([(len(e['points']), e['ball']) for e in [*early9, q]] == [(7, dict(done=False, limit=3, asked=[], over_limit=[])), (6, dict(done=False, limit=3, asked=['one'], over_limit=[])), (5, dict(done=True, limit=3, asked=['one', 'two'], over_limit=[]))] and set(early9[1]) == set(q), f"after each pause the whole answer with the joins so far is told: {[e['ball'] for e in early9]}")
 finally: pf.one_rally = keep
 asked.clear(); hear = lambda a, b: asked.append((a, b)) or (True, ''); q = with_ball(hear, m=dict(model, guard=dict(play=99.0))); check(q['strange_film'] and not asked and len(q['points']) == 7 and q['ball'] == dict(done=True, limit=None, asked=[], over_limit=[]), 'in a film that cannot be trusted nobody asks')
@@ -537,6 +572,23 @@ keep = pf.wrong_sound; first9 = []; pf.wrong_sound = lambda *a: None if first9 e
 early9 = []
 try: q = with_ball(hear, limit=5, early=early9.append); check([e['sound'] for e in early9] == ['another film'] and early9[0]['signs'] == q['signs'] and not early9[0]['ball']['done'] and q['ball']['limit'] == 5 and len(asked) == 1 and q['sound'] == 'another film' and len(q['points']) == 6, f'when the sound is not used, the pictures alone ask, and once: {asked}')
 finally: pf.wrong_sound = keep
+
+# a part that is taken for a first serve that did not count goes to the ball too, as a point with its evidence
+keep = pf.second_serves, pf.one_rally; got9 = []
+def drop9(t, seg, *at): S, F = keep[0](t, seg, *at); return [q for q in S if q is not S[2]], {2: float(t[S[2][0]])}
+pf.second_serves = drop9; pf.one_rally = lambda P, ball, most, limit, early, dropped: (got9.append((P, dropped)), (P, dict(limit=limit, asked=[], over_limit=[])))[1]
+try:
+    q = with_ball(lambda a, b: 0); with_ball(lambda a, b: 0, dict(cut=all9[2] + 1)); k = with_ball(); P, hid9 = got9[0]
+    check([p['serve_t'] for p in hid9] == [all9[2]] and set(hid9[0]) >= {'end_t', 'length_s', 'sure_s', 'confidence', 'confidence_serve', 'confidence_whole', 'evidence'} and hid9[0]['end_t'] == r['points'][2]['end_t'] and hid9[0]['evidence'] == r['points'][2]['evidence'] != r['points'][0]['evidence'] and [p['serve_t'] for p in P] == all9[:2] + all9[3:] and P[2]['first_serve_t'] == all9[2], f'the part that was hidden, as it was found: {hid9}')
+    check(got9[1][1] == [] and k['points'] == q['points'] and len(got9) == 2, 'none of the warm-up; and without the ball the list is the same')
+finally: pf.second_serves, pf.one_rally = keep
+keep = pf.steady; seen9 = []; pf.steady = lambda *a: (seen9.append(a), keep(*a))[1]
+try: q = pf.find(look, court(), None, model)
+finally: pf.steady = keep
+check(len(seen9) == 1 and [t for t, _, _ in seen9[0][1]] == sorted(p[0] for p in look['pictures']) and q['points'] == r['points'], 'the odds of the tool are the steady ones, from every picture')
+pf.steady = lambda *a: keep(*a) - 9.0
+try: check(pf.find(look, court(), None, model)['points'] == [], 'and they are the odds that make the points')
+finally: pf.steady = keep
 
 # ---- the end that needs no benefit of the doubt
 p, s, e = np.full(100, -2.0), np.full(100, -4.0), np.full(100, -2.0); p[20:50] = 2; p[50:64] = -.4; e[50] = 1; e[64] = 1.2; check(pf.sure_ends(p, e, [(20, 64)]) == [50] and pf.sure_ends(p, e, [(20, 50)]) == [50], 'after a clear end, play that is less likely than not is not sure')
@@ -608,19 +660,22 @@ pf.probe, pf.pictures, pf.Bodies = real
 # ---- the command line
 import tempfile, contextlib, io
 keep = pf.watch, pf.sound_of, pf.find; asked = {}
-pf.watch = lambda film, c, det, th, wrap, t0, a, b, say, **k: asked.update(watch=(film, wrap, t0)) or dict(look, seconds={}); pf.sound_of = lambda film, wrap=(): asked.update(sound=(film, wrap)) or np.zeros(9 * pf.SR, np.float32); pf.find = lambda l, c, x, m, s0=0.0, **k: asked.update(s0=s0, **k) or r
+pf.watch = lambda film, c, det, th, wrap, t0, a, b, say, **k: asked.update(watch=(film, wrap, t0)) or dict(look, seconds={}, info=dict(w=1920, h=1080)); pf.sound_of = lambda film, wrap=(): asked.update(sound=(film, wrap)) or np.zeros(9 * pf.SR, np.float32); pf.find = lambda l, c, x, m, s0=0.0, **k: asked.update(s0=s0, **k) or r
 with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
     j = lambda n_, doc: (pf.save(doc, os.path.join(d, n_)), os.path.join(d, n_))[1]; good_ = j('court.json', court())
     pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--wrap', "'a lock' me"]); check(asked == dict(watch=('copy.mp4', ['a lock', 'me'], 920.0), sound=('copy.mp4', ['a lock', 'me']), s0=920.0), f'the sound of a copy begins where the copy begins, and the lock holds for it too: {asked}')
-    import ball_joins; was9 = ball_joins.Ball; ball_joins.Ball = lambda *a: ('the ball', *a)
-    try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--wrap', "'a lock' me"])
-    finally: ball_joins.Ball = was9
-    b9 = asked.pop('ball'); check(b9[:2] == ('the ball', 'copy.mp4') and isinstance(b9[2], pf.Floor) and b9[4:7] == (['a lock', 'me'], 920.0, pf.ffbin('ffmpeg')) and b9[8] == 3, f'--ball: the ball is read in the same file, behind the same lock, by the same clock and thread count: {b9}')
-    was9 = ball_joins.Ball; ball_joins.Ball = lambda *a: ('the ball', *a)
-    try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--read-threads', '1'])
-    finally: ball_joins.Ball = was9
-    check(asked.pop('ball')[8] == 1, '--read-threads sets the thread count of Ball.cut')
-    check(asked.pop('limit') is None and callable(asked.pop('early')), 'without a number all pauses are asked')
+    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--wrap', "'a lock' me"]); b9 = asked.pop('ball'); c9 = b9.clock
+    check(isinstance(b9, pf.rally_times.Pauses) and c9.procs == 1 and c9.job == dict(film=os.path.abspath('copy.mp4'), court=os.path.abspath(good_), size=look['size'], turned=[], wrap=['a lock', 'me'], t0=920.0, ffmpeg=pf.ffbin('ffmpeg'), threads=3, first=look['pictures'][0][0], last=look['pictures'][-1][0]), f'--ball: the ball is read in the same file, behind the same lock, by the same clock and thread count: {c9.job}')
+    pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--ball', '--threads', '3', '--read-threads', '1']); check(asked.pop('ball').clock.job['threads'] == 1, '--read-threads sets the thread count of Ball.cut')
+    for w9, n9 in ((1920, 4), (3840, 1), (None, 1)):      # None: a file of what the pictures show that an older version wrote
+        with_ = pf.watch; pf.watch = lambda *a, **k: {k_: v for k_, v in dict(with_(*a, **k), info=w9 and dict(w=w9, h=w9 * 9 // 16)).items() if (k_, v) != ('info', None)}
+        try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--ball', '--times', '--times-procs', '4', '--threads', '4']); c9 = asked.pop('ball').clock; check((c9.procs, c9.job['threads'], asked.pop('clock').procs) == (n9, 4 // n9, 4), f'{n9} pauses at once of a film {w9} px wide'); asked.pop('clock_limit'); check(asked.pop('limit') == (None if n9 > 1 else 8), f'without a number all pauses of a film {w9} px wide are asked, but 8 of a 4K film')
+        finally: pf.watch = with_
+    check(callable(asked.pop('early')), 'the finder gets the tool that writes what is known so far')
+    for i9, n9 in ((dict(w=1920, h=1080), 16), (dict(w=3840, h=2160), 8), (None, 8)):
+        with_ = pf.watch; pf.watch = lambda *a, **k: {k_: v for k_, v in dict(with_(*a, **k), info=i9).items() if (k_, v) != ('info', None)}
+        try: pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--ball', '--ball-limit', '16', '--times-procs', '4']); check(asked.pop('limit') == n9, f'the film says how many pauses at most: {i9}'); [asked.pop(k) for k in ('ball', 'early')]
+        finally: pf.watch = with_
     pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920']); check(not {'ball', 'limit', 'early'} & set(asked), 'without it nobody asks about the ball')
     pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--t0', '920', '--times', '--times-limit', '3', '--times-procs', '4', '--threads', '2', '--wrap', "'a lock' me"]); c9 = asked.pop('clock'); check(asked.pop('clock_limit') == 3 and callable(asked.pop('early')) and 'ball' not in asked and c9.procs == 4 and c9.job == dict(film=os.path.abspath('copy.mp4'), court=os.path.abspath(good_), size=look['size'], turned=[], wrap=['a lock', 'me'], t0=920.0, ffmpeg=pf.ffbin('ffmpeg'), threads=1, first=look['pictures'][0][0], last=look['pictures'][-1][0]), f'--times: the same file, lock and clock, and what the processes need: {c9.job}'); json.dumps(c9.job)
     def th9(*more): pf.main(['copy.mp4', good_, os.path.join(d, 'o.json'), '--times', *more]); [asked.pop(k) for k in ('clock_limit', 'early')]; return asked.pop('clock').job['threads']

@@ -380,6 +380,12 @@ with tempfile.TemporaryDirectory() as d:
     answers = [dict(good), dict(why=rt.FAILED + 'exit 9')]; check(clock.learn([(1, 2), (3, 4)]) == answers and log[-1].endswith('seen in 1 of 2 rallies, 1 could not be read, such as: ' + rt.FAILED + 'exit 9'), f'and which reads broke: {log[-1]}')
     answers = [dict(A), dict(why='no')]; got = {}; clock.times([dict(s=0.0, e=8.0), dict(s=100.0, e=110.0)], [dict(good, t=30.0), dict(good, t=90.0)], got.__setitem__); check([q['colour']['t'] for q in seen_[-1]] == [30.0, 90.0] and seen_[-1][1]['what'] == 'times' and got[0] == A and 'the rally from 100.0 to 110.0 s: no' in log[-1] and '43.0 (drop and hit) to 58.0 (a second bounce)' in log[-2], f'each with the colour that is nearest in time: {log[-2:]}')
 
+    pauses = rt.Pauses(clock); answers = [[True, 'in play'], [False, 'in a hand'], dict(why=rt.FAILED + 'exit 9')]; got = {}; pauses.many([(1.0, 5.0), (11.0, 15.0), (21.0, 25.0)], got.__setitem__)
+    check(got == {0: (True, 'in play'), 1: (False, 'in a hand'), 2: (False, rt.FAILED + 'exit 9')} and seen_[-1] == [dict(what='pause', s=1.0, e=5.0), dict(what='pause', s=11.0, e=15.0), dict(what='pause', s=21.0, e=25.0)] and log[-3] == 'the ball from 1.0 to 5.0 s: in play' and log[-1].endswith('exit 9'), f'the pauses side by side; a process that breaks says no: {got} {log[-3:]}')
+    at = lambda w, h, n: rt.at_once(dict(w=w, h=h), n); check([at(3840, 2160, 4), at(3840, 2160, 1), at(1920, 1080, 4), at(1920, 1080, 16), at(2160, 3840, 4), at(7680, 4320, 4)] == [1, 1, 4, 4, 1, 1] and at(2560, 1440, 4) == 2 and rt.at_once(None, 4) == rt.at_once({}, 4) == 1, 'of a 4K film one pause at a time, of a smaller one more; and nobody knows the size: as of a 4K film')
+
+    big, small = dict(w=3840, h=2160), dict(w=1920, h=1080); check([rt.most(big, 16), rt.most(big, 5), rt.most(big, None), rt.most(None, None), rt.most(small, None), rt.most(big, 0), rt.most(small, 16), rt.most(None, 16), rt.most({}, 3), rt.most(dict(w=2560, h=1440), 16)] == [8, 5, 8, 8, None, 0, 16, 8, 3, 16], 'of a 4K film 8 pauses at most, whatever computer reads it')
+
     # the process itself, with a stand-in for the reader
     CODE = """import json, os, sys, time, types
 sys.path.insert(0, sys.argv[1]); mod = lambda n, **k: sys.modules.__setitem__(n, types.SimpleNamespace(**k))
@@ -387,6 +393,7 @@ import ball_joins, rally_times as rt
 class Ball:
     def __init__(self, *a, **k): self.a = a, k
     def colour(self, a, b): print('a word'); return dict(yuv=[1, 2, 3], seen=40, t=(a + b) / 2, film=self.a[0][0], threads=self.a[1]['threads'], floor=self.a[0][1])
+    def __call__(self, a, b): return a == 10.0, f'{a} to {b}'
     def window(self, a, b, colour):
         if colour == 'hang': open(sys.argv[2], 'w').close(); time.sleep(60)
         if colour == 'none': raise RuntimeError('no court camera')
@@ -400,6 +407,7 @@ rt.main()
     def talk(**more):
         p = subprocess.Popen([sys.executable, '-c', CODE, HERE, on], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True); p.stdin.write(json.dumps({**q, **more}) + '\n'); p.stdin.flush(); return p
     p = talk(what='colour'); said = p.stdout.readlines(); p.stdin.close(); rc = p.wait(30); check(rc == 0 and json.loads(said[-1])['said'] == dict(yuv=[1, 2, 3], seen=40, t=15.0, film='F', threads=2, floor=[['C', True], [4, 3]]), f'the colour, with the exact court and the size of the film: {said}'); p.stdout.close(); p.stderr.close()
+    p = talk(what='pause'); said = json.loads(p.stdout.readlines()[-1])['said']; p.stdin.close(); p.wait(30); check(said == [True, '10.0 to 20.0'], f'a pause: {said}'); p.stdout.close(); p.stderr.close()
     p = talk(what='times', colour='x'); said = json.loads(p.stdout.readlines()[-1])['said']; p.stdin.close(); p.wait(30); check(said['start'] == 'no rally was seen' and said['serve_t'] == 10.0, f'the times: {said}'); p.stdout.close(); p.stderr.close()
     p = talk(what='times', colour='none'); said = json.loads(p.stdout.readlines()[-1])['said']; p.stdin.close(); p.wait(30); check(said == dict(why='no court camera'), f'a time without a camera is a normal answer: {said}'); p.stdout.close(); p.stderr.close()
     p = talk(what='times', colour='break'); said = p.stdout.read(), p.stderr.read(); p.stdin.close(); rc = p.wait(30); check(rc == 1 and 'broke' in said[1], f'any other error is one: {rc}'); p.stdout.close(); p.stderr.close()

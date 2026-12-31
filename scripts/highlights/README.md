@@ -1226,12 +1226,12 @@ It writes the points (serve, end, a confidence for each), what is not play (warm
 The clean test is a film, or a part of one, that nobody used while the method was made. `point_finder_rules.py`, `score_readers.py` and `point_finder_model.json` must be beside `point_finder.py`.
 
 ```bash
-~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4] [--ball [--ball-limit 4]] [--times [--times-limit 20] [--times-procs 4]]
-~/kicksmash/venv/bin/python test_point_finder.py        # ok 475 checks (made-up pictures and sounds; no film, no detector)
-python3 -I test_point_finder_rules.py                   # ok 149 checks (standard library only: tests/point-finder.test.ts runs them in CI)
+~/kicksmash/venv/bin/python point_finder.py IN.MOV court.json points.json --detector yolox_s.onnx [--looked seen.json] [--wrap "a lock command"] [--procs 3] [--read-threads 4] [--ball [--ball-limit 16]] [--times [--times-limit 20] [--times-procs 4]]
+~/kicksmash/venv/bin/python test_point_finder.py        # ok 502 checks (made-up pictures and sounds; no film, no detector)
+python3 -I test_point_finder_rules.py                   # ok 185 checks (standard library only: tests/point-finder.test.ts runs them in CI)
 python3 -I test_score_readers.py                        # ok 13 checks (the same)
 ~/kicksmash/venv/bin/python -I test_ball_joins.py       # ok 95 checks (made-up balls and one drawn film; without numpy the 82 of the rules of play)
-python3 -I test_rally_times.py                         # ok 314 checks (made-up balls; standard library only)
+python3 -I test_rally_times.py                         # ok 318 checks (made-up balls; standard library only)
 ```
 
 `--looked` keeps what the pictures show. A second run with the same file does not read the film again and takes 15 seconds.
@@ -1268,14 +1268,14 @@ The top of the file has the method. It reads the key frames of the 4K film (abou
 - No exact court (its report must say `"status": "ok"`), a strange film, no sure rally, no usable clip, an error of the finder, or no answer in 190 minutes (`POINTS_WAIT`: 40, 60 for the ball in the pauses and 90 for the times of the rallies; its
   machine then stops): the job uses the sound plan as before. `"plan": {"asked", "used", "why"}` in the job's result and in `reel.json` says so. It is read from the volume, and
   there is a `"why"` each time the finder's plan was asked for and not used. Clips that were cut before with the sound plan are kept: `"why": "clips_kept: ..."`.
-- **The ball in the pauses** (29 December 2026). The finder runs with `--ball --ball-limit 4` (`BALL_PAUSES`); there is no switch. `"plan"` in `reel.json` has `"ball": {"limit", "asked", "joined", "over_limit"}`: how many
-  pauses the ball was asked about, how many are now one rally, and how many were over the limit. The log names each one. The wait for the finder grew by `BALL_WAIT`, 4 times 900 s. The finder writes its points
+- **The ball in the pauses** (29 December 2026). The finder runs with `--ball --ball-limit 16` (`BALL_PAUSES`); there is no switch. The limit is a stop for a strange film: the finder asks about every pause that is worth it. Of a 4K film it asks about 8 at most (`rally_times.BIG_MOST`). `"plan"` in `reel.json` has `"ball": {"limit", "asked", "joined", "over_limit"}`: how many
+  pauses the ball was asked about, how many are now one rally, and how many were over the limit. The log names each one. The wait for the finder grew by `BALL_WAIT`, 3600 s: 8 pauses of a 4K film, one at a time, at 450 s each (240 to 640 s were measured on a Mac; a slower machine takes the rest from the wait for the times). The finder writes its points
   before it reads the ball, and again after each pause. `finder_run` stops it two minutes before the job stops to wait, or when it breaks there, and takes the last points it wrote, with the joins that are proved by then: `"ball"` is
   `{"limit", "joined", "stopped": "<why>"}`, and `"fallbacks"` has `ball in the pauses`. A pause in which no flying ball shows its colour is a normal "no" and no way out. On the Mac nobody waits with a clock: there the ball step has two and a half hours (`POINT_BALL_LIMIT`), the two waits of the job together.
 - **The times of the rallies** (30 December 2026). The finder runs with `--times --times-limit 20` (`TIMES_RALLIES`), 4 rallies at once (`TIMES_PROCS`; on the Mac `POINT_TIMES_PROCS`, at most 4); there is no switch. `"plan"` has
   `"times": {"limit", "asked", "sure", "over_limit"}`; `sure` counts the rallies with both ends sure. The wait grew by `TIMES_WAIT`, 5400 s: 20 rallies of a 4K film of 94 minutes took 57 minutes on a Mac. More rallies need more time and no more memory. A stop works as for the ball in the pauses: the times that are known by then stay, `"times"` has `"stopped"`,
   and `"fallbacks"` has `times of the rallies`. `POINT_BALL_LIMIT` is for both steps together. A read that breaks is counted in `"errors"`, and one that should learn the colour of the ball in `"no_colour"`; both are in `"fallbacks"`.
-  That a film does not show the colour of the ball is a normal answer, and no way out. The step has 12 GB in the job, and 5 and one for each of these rallies on the Mac (`cost`): up to 4.2 for the pauses, which the tool may keep, and then a process and an ffmpeg for each rally that is read at once. These share the threads of the step.
+  That a film does not show the colour of the ball is a normal answer, and no way out. The step has 12 GB in the job, and 5 and one for each of these rallies on the Mac (`cost`): one pause of a 4K film at a time, up to 4.7 beside the 1.5 of the finder, in a process that gives it back, or up to four pauses of a 1080p film at once, about 1 each; and then a process and an ffmpeg for each rally that is read at once. These share the threads of the step.
 - On the Mac: `COURT_FF_WRAP` is the lock for every 4K read of the court and of the finder, `POINT_THREADS` its threads, `POINT_PROCS` how many processes find bodies (1), `POINT_READ_THREADS` the threads of the one read of the finder (as `POINT_THREADS`), and `CLEAN_WIDTH=2880` keeps full 4K
   pictures out of Python (the parts of the reel are then drawn at 1.5 times 1080p, not 2). A `CLEAN_WIDTH` that is no multiple of 32 goes down to the next one: its height is then even.
 - **The start that was found first** (30 December 2026). `match/film-plan.json` has `"found"`, one entry for each clip: where the finder found the rally before the ball corrected its serve (`found_s` of the point, or its
@@ -1327,25 +1327,42 @@ faulted first serve 9 s before its own serve: that version joined the two, calle
 - **A damaged place in the film does not end a rally** (`mend`). Where a picture is missing or a hole of 0.2 s or more is in the sound, two finds are one when the second comes within 6 s and no clear
   serve opens it. With one picture and half a second of sound taken out of 73 rallies, at three places each, 11 of 219 were cut in two without this rule and 4 with it.
 - **A break ends at a first serve that did not count**, but only when at least 35 s have passed (`PAUSE`): a ball that somebody passes back looks like such a serve.
+- **The odds of each moment are a mean over 48 copies of the boxes** (31 December 2026, `steady`, `SHAKES`, `SHAKE`). The box of a player is known to a pixel or two. A place behind the net, or a body at the tape, moves by 2 to 4 m with such a pixel:
+  one picture was then enough to cut a long rally, to join two, or to move an end by seconds. So all boxes are moved a little, 48 times, and the answers of the trees are averaged. In one copy each box of each picture has the same move, about 2 pixels
+  of the 1280 px picture for each edge, from a fixed table (`moves`): so each run and each machine gives the same points. A new move for each picture is wrong: a player who stands still then seems to walk, a dead pause looks like play, and two rallies became one.
+  The mean may cut a rally, and it may move a start or an end a little. It proves no play (`held`): 2.5 s or more at a start or at an end, or play in a pause, that the boxes as they are do not show, is not taken. Only the ball can join two parts.
+  Of the points of 9 s or longer, this share was found again (80 % of the time in common) after noise on the boxes, 10 copies each, without the ball:
+
+  | Film | noise 0.5 px, before | now | noise 0.1 px, before | now |
+  |---|---|---|---|---|
+  | 1080p, 39 minutes, two runs of the detector | 0.918, 0.927 | 0.971, 0.969 | 0.980, 0.986 | 1.000, 0.998 |
+  | 4K, 85 minutes | 0.934 | 0.980 | 0.981 | 0.993 |
+  | 4K, 94 minutes | 0.979 | 0.986 | 0.985 | 0.985 |
+
+  Without `held` the numbers for 0.5 px are 0.975 to 0.999, but then a start was 5 s earlier and two parts became one, and nobody had asked the ball. Moves of 1 pixel hold less. Moves of 3 and 4 pixels hold about as much, but they put the start of the match
+  of the 85-minute film back into the knock-up. It costs 5 to 15 seconds a film. The tables above are from the finder before this change. They were not made again.
 - **A rally can be cut in two.** By a high lob all players stand still for 3 to 8 s, as before a serve. A cut is now the main reason why a long rally is missing (6 of the 8 that
   the table loses; a late start and a join lost the other two). The late half is kept out of the reel when it follows closely with a weak serve (`SOON`, `NEW_SERVE`);
   else it can come in as a clip that begins in the middle of the rally.
   `--ball` joins such a cut, and only when the ball is seen in play in the pause (`point_finder_rules.one_rally`, `ball_joins.py`). How the players move cannot tell a lob from the talk after a point: a rule that
-  went by their moves alone made one join on four films, and it was wrong. The finder asks about a pause of 3 to 8 s in the match when the first part more likely than not begins with a serve and no serve
-  after the pause is as clear as `NEW_SERVE`. Serve order (`serves_next`: the same pair, not from the same side) no longer stops the question, because a lob pause can match it; instead it orders the questions when there is a limit: pauses not in serve order are asked first, and inside each group the longest joined rally first. Then `ball_exact.py` reads the pause, 3 s before it and 3 s after it, at the full size of the film, and `in_play` holds the ball against the rules of the game: no two bounces on one
+  went by their moves alone made one join on four films, and it was wrong. The finder asks about every pause of 3 s or more in the match whose join would make a rally of `REEL_MIN` or longer, alone or with the pauses beside it (`to_ask`),
+  and only when that rally can come into the reel: when eight rallies are sure already (`REEL_OF`), it must not be shorter than the eighth of them. The found points decide that, and no clock. The ball is asked about all that the join would cover: up to the serve that counts, also when a first serve that did not count came before it.
+  A lob can cut a rally into parts that are all short, so the pauses are those between the parts as they were found, before a part is taken for a first serve that did not count: that guess hid the middle of a rally.
+  No sign says no by itself, because each lies a little higher or lower when a box moves by a pixel. Each adds to the `doubt` of the pause: the odds of a serve after it, each second over 8, a first part that hardly begins with a serve, and a serve in order (`serves_next`).
+  A pause with a doubt of `DOUBT_MOST` or more is not asked. Then `ball_exact.py` reads the pause, 3 s before it and 3 s after it, at the full size of the film, and `in_play` holds the ball against the rules of the game: no two bounces on one
   half (or within 1.5 m across the net line), no two hits on one half (but when the second one, 1.6 s later or more, meets a ball that comes over the net, only the hit between them was not seen), no hit into the own half, no hit straight into the fence on the fly; measured (not bridged, conf >= 0.5) in at least 10 tenths of a second and never unseen for more than 2 s;
   no touch later than a ball can fly, and one more touch after the pause; no serve in the pause or after it (a bounce, then a low hit on the same half on a ball that hardly moves over the court; not when the ball came over the net to that bounce, as a deep lob does: `flew_in`); two-way play: a hit in the pause
   with a touch on the other half before it, after which the ball lands on the other half and is hit again, or comes back; and in nobody's hand in `[a - 0.5, b + 0.5]`. So one dead ball knocked back over the net joins nothing. A dead ball that both
   sides send to and fro until a serve that is not seen as one obeys every rule of play: that is what is left. A read that fails, a time without a camera and a colour that the film did not show all mean "no".
   The joined point says `joined_s`: from when to when it looked like a pause.
-  On five films there are 149 pauses of 3 to 8 s. The finder asked about 19 and joined four rallies, all four right by eye; with the rules of 30 December the same four join when they are read again, and none of 40 dead pauses. It is known to miss three: in one the far player's hit was not seen, one goes on
-  with a pair that seems to serve in order, and one ends in the pause itself. A knock-up looks like play to the ball too, so the pauses before the match are not asked about, nor those after a doubtful serve.
+  On five films there are 149 pauses of 3 to 8 s. The finder of 30 December asked about 19 and joined four rallies, all four right by eye; with the rules of 30 December the same four join when they are read again, and none of 40 dead pauses. It is known to miss three: in one the far player's hit was not seen, one goes on
+  with a pair that seems to serve in order, and one ends in the pause itself. A knock-up looks like play to the ball too, so the pauses before the match are not asked about, and a doubtful serve before the pause adds to the doubt.
   Without `--ball` the answer of the finder is the same as before to the last number.
-  `--ball-limit N` asks about N pauses at most: the pause whose join would make the longest rally first, the earlier one of two that are the same. The others stay two points, and the log and the answer
-  (`"ball"`: `asked`, `over_limit`) name them: "not asked: over the limit". On the five films a limit of 4 keeps three of the four joins: the fourth is a rally of 12.5 s, the shortest of the 8 of its film. It is a number and no time, so a slow computer gives the same points as a fast one. A read that fails or is killed is a "no" with its reason.
+  `--ball-limit N` asks about N pauses at most: the least doubt first, then the longest rally, then the earliest. The others stay two points, and the log and the answer
+  (`"ball"`: `asked`, `over_limit`) name them: "not asked: over the limit". It is a number and no time, so a slow computer gives the same points as a fast one. A read that fails or is killed is a "no" with its reason.
   The answer is written before the first read of the ball (`"done": false`, nothing joined), after each pause, and after the last one.
-  The cost: 4 to 10 minutes and up to 4.7 GB for each pause of a 4K film with 60 pictures a second, 2 to 3 minutes and 1 GB for 1080p with 30, on a Mac that did other work too. The 4K films of 85 to 94
-  minutes had 1, 1 and 3 such pauses, one of 116 minutes had 8. Half the width and half the pictures cost a third, but the ball was then seen in 162 places and not in 317, and in another pause in 59 and not in
+  The cost: 4 to 10 minutes and up to 4.7 GB for each pause of a 4K film with 60 pictures a second, 2 to 3 minutes and 1 GB for 1080p with 30, on a Mac that did other work too. With the rules of 31 December 2026 the 4K films of 85 and 94
+  minutes have 3 and 6 such pauses, read one at a time, and the 1080p film of 39 minutes has 11 or 12, up to four at once. Half the width and half the pictures cost a third, but the ball was then seen in 162 places and not in 317, and in another pause in 59 and not in
   358: a wrong pause was refused by a tenth of a second only, so the full size stays.
 - **When a rally begins and ends** (`--times`, `rally_times.py`, 30 December 2026). The finder knows when players move and when it sounds like play. A first serve that did not count, a ball that is handed over and the talk after a point
   look the same to it, so a found rally could begin up to 11 s before its serve, or go on for seconds after the ball was dead. With `--times` the ball says both. The rules are those of the game:
