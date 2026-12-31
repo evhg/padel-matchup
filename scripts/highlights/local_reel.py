@@ -17,6 +17,8 @@ What runs beside what never changes the reel. Two options give up something for 
            With it, a drawing from a clean file wider than 2880 counts as such a read.
 --assets   models/, fonts/, endcard/feedback.png, kicksmash-music-<name>.mp3, cheers/, gallery/faces.json, clip-vit-base-patch32/. Or the environment variable REEL_ASSETS.
 --request  a JSON file with the start request of the job (the matches and their players). Without it: one match, Team A against Team B.
+           With "score_chain" in it, and the folder of the private score module in KICKSMASH_SCORE_PAYLOAD, the reel gets the running score of that module (`Beside`; README,
+           "The running score from a private module"). The module works beside the steps and has half of --cores and --memory for that time.
 
 A step that fails stops the run, with the name of the step and its log. The same command again goes on where the run stopped.
 
@@ -161,6 +163,11 @@ def here(src, vol, home, tmp):
     return re.sub('|'.join(map(re.escape, to)), lambda m: to[m[0]], src)
 
 
+class Alone(dict):
+    """The claims of the score module (modal.Dict in the cloud) for a run on this computer: `run.lock` has made sure already that nobody else works in this folder."""
+    def put(self, key, value, *, skip_if_exists=False): new = not (skip_if_exists and key in self); self.update({key: value} if new else {}); return new
+
+
 def job_module(root, name, stand_in):
     """modal/fastreel.py with the store, /work and /tmp of this run. stand_in(function): what `@app.function` gives back."""
     import types
@@ -168,7 +175,7 @@ def job_module(root, name, stand_in):
     any_ = type('Any', (), {'__getattr__': lambda s, n: lambda *a, **k: s})()
     quiet = types.SimpleNamespace(reload=lambda: None, commit=lambda: None)
     sys.modules['modal'] = types.SimpleNamespace(App=lambda *a, **k: types.SimpleNamespace(function=lambda *a, **k: stand_in, local_entrypoint=lambda *a, **k: (lambda f: f)),
-        Volume=types.SimpleNamespace(from_name=lambda *a, **k: quiet), Secret=types.SimpleNamespace(from_dict=lambda *a, **k: 0, from_name=lambda *a, **k: 0), Image=any_)
+        Volume=types.SimpleNamespace(from_name=lambda *a, **k: quiet), Secret=types.SimpleNamespace(from_dict=lambda *a, **k: 0, from_name=lambda *a, **k: 0), Image=any_, Dict=types.SimpleNamespace(from_name=lambda *a, **k: Alone()))
     sys.modules['modal'].Image = types.SimpleNamespace(from_registry=lambda *a, **k: any_, debian_slim=lambda *a, **k: any_)
     if HERE not in sys.path: sys.path.insert(0, HERE)
     got = []
@@ -325,9 +332,13 @@ class Budget:
     PATIENCE = 120
     def __init__(self, cores, gb):
         import threading
-        self.cores, self.gb, self.used, self.used_gb, self.most, self.most_gb = cores, gb, 0, 0.0, 0, 0.0; self.free = threading.Condition(); self.queue = []; self.stop = None; self.asked = {}
+        self.cores, self.gb, self.used, self.used_gb, self.most, self.most_gb = cores, gb, 0, 0.0, 0, 0.0; self.all = cores, gb; self.free = threading.Condition(); self.queue = []; self.stop = None; self.asked = {}
 
-    def fits(self, c, gb): return self.used + c <= self.cores and (self.used_gb + gb <= self.gb + 1e-9 or self.used == 0)      # a step alone always goes
+    def fits(self, c, gb): return self.used == 0 or self.used + c <= self.cores and self.used_gb + gb <= self.gb + 1e-9      # a step alone always goes: also one that asked for its cores before `lend`
+
+    def lend(self, share):
+        """This part of the cores and of the memory goes to something beside the steps, for as long as it works; 0: the steps have all again. At least one core stays for the steps."""
+        with self.free: self.cores, self.gb = max(1, self.all[0] - int(self.all[0] * share)), self.all[1] * (1 - share); self.free.notify_all()
 
     def first(self):
         """The step that may start now, or None."""
@@ -370,6 +381,48 @@ class Later:
         if self.out[1]: raise self.out[1]
         return self.out[0]
     def cancel(self): pass
+
+
+class Beside(Later):
+    """One call of the private score module (score_door.run) in a process beside the steps. Its failure is an answer, and it never stops the run; the end of the run stops it (`Run.fail`), and so does `cancel`.
+    It gets the environment that this program was started with, and in it REEL_ASSETS, the folder of --assets. The environment of the steps has another ffmpeg first in its PATH, which is this program itself."""
+    LIMIT = 6 * 3600      # s for a phase. The module reads the film too, and waits for the same lock as the steps
+    def __init__(self, run, env, what, video, D, finder=None):
+        import threading
+        self.halt = threading.Event(); super().__init__(self.work, run, env, what, video, D, finder)
+
+    def work(self, run, env, what, video, D, finder):
+        import score_door
+        big = what in ('phase1', 'phase2'); share = 0.5 if big else 0; cores = max(1, int(run.budget.all[0] * 0.5)) if big else 1; a = time.time(); name = f'score_{what}'
+        def ended(p):
+            with run.guard:      # as in `Run.wait`: its number is of nobody else until it leaves `live`
+                code = p.poll()
+                if code is not None: run.live.discard(p)
+                return code
+        if big: run.budget.lend(share)
+        try: r = score_door.run(what, os.path.realpath(video), D, finder=finder, cores=cores, limit=self.LIMIT if big else 1800, env=env, start=lambda cmd, **k: run.start(name, cmd, **k), poll=ended, halt=self.halt)
+        finally:
+            run.busy.discard(name)
+            if big: run.budget.lend(0)
+        note(run.times, {'step': name, 'clip': None, 'id': name, 'run': run.id, **span(a, time.time()), 'lock_wait_s': 0, 'core_wait_s': 0, 'cores': cores, 'reads': 'beside the steps: the score module', 'ok': r['ok'], **({} if r['ok'] else {'why': r['why']})})
+        return r
+
+    def cancel(self): self.halt.set()
+
+
+NEVER = 'this computer never pays, so it asks no score module with the transport "anthropic"'
+
+
+def pays(req):
+    """Does this request ask for the transport of the score module that pays?"""
+    ask = req.get('score_chain'); return isinstance(ask, dict) and ask.get('transport') == 'anthropic'
+
+
+def hook_score(run, m, env, paid=False):
+    """The three functions of the score module, as programs of this computer -> the calls, as they start. paid: no phase starts, for the answer is NEVER."""
+    import types; calls = []; no = types.SimpleNamespace(get=lambda timeout=None: {'ok': False, 'why': NEVER}, cancel=lambda: None)
+    def spawn(*a): calls.append(Beside(run, env, *a)); return calls[-1]
+    m.score_phase1, m.score_phase2 = (types.SimpleNamespace(spawn=lambda video, D, job=None, what=what: no if paid else spawn(what, video, D)) for what in ('phase1', 'phase2')); m.score_rest = types.SimpleNamespace(spawn=spawn); return calls
 
 
 def key_of(args, files=(), more=None):
@@ -787,12 +840,14 @@ def model_env(z):
 
 def not_here(z, req, models=None, cheers=False):
     """What the job on Modal has and this computer has not, for this reel: a line for each. The run says it, so that a poorer reel is never a surprise. models: is this module installed? cheers: as in `request_of`"""
-    import importlib.util
+    import importlib.util, score_door
     has = models or (lambda name: importlib.util.find_spec(name) is not None); asked = json.load(open(z.request)) if z.request else {}
     return [why for no, why in ((not req['crowd'] and asked.get('crowd', cheers), f'the sounds of a crowd ({z.assets}/cheers/*.mp3)'), (req.get('music') == 'none' and asked.get('music') != 'none', f'the music ({z.assets}/kicksmash-music-<name>.mp3)'),
                                 (not z.fast and not (has('transformers') and os.path.isdir(f'{z.assets}/{CLIP}')), f'the man/woman model of who.py (the Python package transformers and the weights in {z.assets}/{CLIP}): fewer players at the far end have a name'),
                                 (not z.fast and not os.path.exists(f'{z.assets}/gallery/faces.json'), f'the known faces of players ({z.assets}/gallery/faces.json): fewer names are sure'),
                                 (bool(asked.get('ask_names')) and not z.fast, 'the question to the players who is who (ask_names): a name that is not sure stays out'),
+                                (asked.get('score_chain') is not None and not score_door.payload(), f'the private score module (its folder in {score_door.VARIABLE}): no running score'),
+                                (pays(asked), f'the running score: {NEVER}'),
                                 (asked.get('read_serves') is True, 'the paid reader of the serve (read_serves): this computer never pays, so a clip opens where the plan says')) if no]
 
 
@@ -819,7 +874,7 @@ def options(argv):
 
 def main(argv):
     import fcntl, signal
-    z = options(argv); root = z.out; os.makedirs(f'{root}/vol', exist_ok=True)
+    z = options(argv); clean_env = dict(os.environ, REEL_ASSETS=z.assets); root = z.out; os.makedirs(f'{root}/vol', exist_ok=True)
     lock = open(f'{root}/run.lock', 'w')
     try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError: raise SystemExit(f'a run works in {root} now')
@@ -829,11 +884,11 @@ def main(argv):
     os.environ.update(model_env(z))
     os.environ['CLEAN_WIDTH'] = str(z.width); run = Run(root, z.film, z.cores, z.memory, z.wrap, find_ffmpeg(), width=z.width); run.disk = z.disk
     store(z, root)
-    tmp = f'{root}/box/job/tmp'; os.makedirs(tmp, exist_ok=True); os.environ.update(run.step_env('job', min(2, z.cores)), TMPDIR=tmp); a = time.time(); ahead = None; watch(run)
+    tmp = f'{root}/box/job/tmp'; os.makedirs(tmp, exist_ok=True); os.environ.update(run.step_env('job', min(2, z.cores)), TMPDIR=tmp); a = time.time(); ahead = None; beside = []; watch(run)
     def stop(*_): raise run.fail('run', 'stopped by a signal')
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     try:
-        m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root, m.CHEERS_TIMING_PROVEN); ahead = Ahead(run, m, req); hook(run, m, ahead)
+        m = job_module(root, 'job', lambda f: Stand(run, f)); req = request_of(z, root, m.CHEERS_TIMING_PROVEN); ahead = Ahead(run, m, req); hook(run, m, ahead); beside = hook_score(run, m, clean_env, pays(req))
         run.env['REEL_BEGAN'] = began = film_began(m, req, root); m.film_start = lambda M: began
         gone = not_here(z, req, cheers=m.CHEERS_TIMING_PROVEN); print('Not on this computer, so not in this reel:\n' + '\n'.join('- ' + x for x in gone) if gone else 'This computer has everything that the job on Modal has for this reel.', flush=True)
         note(run.times, {'run': run.id, 'started': now(a), 'film': os.path.basename(z.film), 'cores': z.cores, 'memory_gb': z.memory, 'fast': z.fast, 'width': z.width, 'plan': z.plan, 'not_here': gone})
@@ -848,6 +903,7 @@ def main(argv):
     finally: run.over.set()
     drawn = ahead.drawn if ahead else {}
     if not code: run.end()
+    for b in beside: b.t.join(300)      # a phase of the score module that was stopped: its end, and the sweep after it
     mine = [x for x in lines_of(run.times) if x.get('run') == run.id and 'step' in x]; total = time.time() - a
     wait_s = sum(x.get('lock_wait_s') or 0 for x in mine)
     fell = [] if code else res.get('fallbacks') or []

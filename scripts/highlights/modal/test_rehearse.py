@@ -19,6 +19,7 @@ check(system == 'ubuntu:24.04' and py == '3.12', ('the system and the Python', s
 names = [p for a, _ in pip for p in a]; check(all('==' in p and p.split('==')[0] in src and p.split('==')[1] in src for p in names), ('each package has its version, and it is in fastreel.py', names))
 check([a for a, more in pip if '--force-reinstall' in more] == [['opencv-contrib-python==' + next(p for p in names if p.startswith('opencv-contrib')).split('==')[1]]], ('OpenCV with its extra modules goes on last', pip))
 said = subprocess.run([sys.executable, '-I', f'{HERE}/rehearse.py', 'lists'], capture_output=True, text=True); check(said.returncode == 0 and said.stdout.endswith(f'PIPS={len(pip)}\n'), said)
+said = subprocess.run([sys.executable, '-I', f'{HERE}/rehearse.py', 'lists'], capture_output=True, text=True, env=dict(os.environ, KICKSMASH_SCORE_PAYLOAD=HERE)); check(said.returncode == 0 and 'procps' in said.stdout and 'procps' not in apt, ('with a folder of the score module its image counts too', said))
 
 # ---------------------------------------------------------------- a filter graph in a text
 known = {'scale', 'crop', 'overlay', 'null', 'format', 'split', 'fade'}; f = lambda t: R.filters_in(t, known)
@@ -50,7 +51,7 @@ R.job = was[0]; os.environ.clear(); os.environ.update(was[1])
 # ---------------------------------------------------------------- one Python for each image
 later = ''
 if hasattr(sys, 'stdlib_module_names'):
-    N = R.needs(); check(set(N) == {'image', 'who_image', 'reader_image', 'sound_image'}, sorted(N)); check('transformers' in N['who_image'][1] and 'anthropic' in N['reader_image'][1] and not N['sound_image'][1] and {'cv2', 'numpy', 'rembg', 'kokoro_onnx'} <= set(N['image'][1]) and 'film_clips' in N['image'][0], N)
+    N = R.needs(); check(set(N) == {'image', 'who_image', 'reader_image', 'sound_image', 'score_image'} and N['score_image'] == ({'score_door'}, {}), sorted(N)); check('transformers' in N['who_image'][1] and 'anthropic' in N['reader_image'][1] and not N['sound_image'][1] and {'cv2', 'numpy', 'rembg', 'kokoro_onnx'} <= set(N['image'][1]) and 'film_clips' in N['image'][0], N)
     check({(i, f) for i, (_, p) in N.items() if i == 'image' for m, fs in p.items() if m.split('.')[0] in ('torch', 'transformers', 'anthropic') for f in fs} == set(R.NOT_THERE), 'every file that asks the image of the pictures for torch, transformers or anthropic is known, with its reason')
     bad = R.needs(src + "\n\n@app.function(image=image)\ndef new(x):\n    return helper(x)\ndef helper(x):\n    import torch.nn\n"); check('fastreel.py' in bad['image'][1]['torch.nn'] and ('image', 'fastreel.py') not in R.NOT_THERE, 'a new function that imports torch on the image that has none')
     top = R.needs(src.replace('\nimport modal, os', '\nimport numpy\ntry: import nosuch.part\nexcept ImportError: pass\nimport modal, os', 1)); check(all(top[i][1][m] >= {'fastreel.py'} for i in top for m in ('numpy', 'nosuch.part')) and not any('modal' in p for _, p in top.values()), ('what fastreel.py imports at its top every image needs, but for modal', top['sound_image']))

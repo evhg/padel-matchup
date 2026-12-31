@@ -126,6 +126,10 @@ describe("Python highlight pipeline CI guards", () => {
     expect(line).toMatch(/^ok [1-9]\d* checks$/);
   });
 
+  it("passes the checks of the door to the private score module (scripts/highlights/test_score_door.py)", { timeout: 120_000 }, () => {
+    expect(execFileSync("python3", ["-I", "scripts/highlights/test_score_door.py"], { encoding: "utf8" })).toMatch(/^ok [1-9]\d* checks/m);
+  });
+
   it("passes the checks of the last shot of a rally (scripts/highlights/test_last_shot.py)", () => {
     expect(execFileSync("python3", ["-I", "scripts/highlights/test_last_shot.py"], { encoding: "utf8" })).toMatch(/^ok [1-9]\d* checks$/m);
   });

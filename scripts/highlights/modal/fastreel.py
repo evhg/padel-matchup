@@ -26,6 +26,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
                                                        "score_dir" can bring that file. The rows have the names of the teams; when the job is not sure which
                                                        team a row is, or no font can draw a name, there is no box, and reel.json says why ("score": "no_box").
                                                        A fast reel knows nobody: no box
+   "score_chain": {"form": "plain", "transport": "anthropic", "max_dollars": 8}?,   a whole film with "plan": "points": a private module makes that count beside
+                                                       the job (score_door.py; README, "The running score from a private module"). Off without the key
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
   picture is decoded: `film_sound`, film_plan.js "longest": the longest rallies after the warm-up), then decodes each stretch from
@@ -137,6 +139,14 @@ image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md
 # It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
 reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
+# The private score module (score_door.py). Its folder is on the computer that deploys, and the variable names it: then the three functions of the
+# module (score_phase1, score_phase2, score_rest) have it at /root/score. No folder: `score_image` is `image`, and a request with "score_chain" hears that there is no module. The image has the same variable, so a machine of it reads these lines as the
+# computer that deployed did (Modal matches what a function needs by place). python3, ps and the DejaVu letters: programs of the module look for them in the system.
+_module = os.environ.get('KICKSMASH_SCORE_PAYLOAD') or ''
+score_image = image
+if _module and os.path.isdir(_module):
+    score_image = (base.apt_install('python3', 'procps', 'fonts-dejavu-core').pip_install('anthropic==2.14.0').env({'KICKSMASH_SCORE_PAYLOAD': '/root/score'})
+                   .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']).add_local_dir(_module, '/root/score', ignore=['**/__pycache__']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
 sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'nodejs')
@@ -1528,7 +1538,8 @@ def points_ways_out(why, M, exact):
 
 
 def points_plan(video, M, exact, warm_up=()):
-    """(the plan of the point finder, None), or (None, why the job uses the sound plan). It never stops the job. warm_up: `warm_up_of`."""
+    """(the plan of the point finder, None), or (None, why the job uses the sound plan). It never stops the job. warm_up: `warm_up_of`, or a call that gives it: it is asked after the finder, so the job
+    waits for the score module only when it needs its answer."""
     try:
         import film_clips
         if os.path.exists(f'{M}/court.json'): court = json.load(open(f'{M}/court.json'))
@@ -1538,7 +1549,7 @@ def points_plan(video, M, exact, warm_up=()):
         if ball: print('the ball in the pauses:', json.dumps(ball), flush=True)
         if times: print('the times of the rallies:', json.dumps(times), flush=True)
         if found.get('strange_film'): return None, f"strange_film: {found['strange_film']}"
-        plan = stretches_of_points(found, warm_up=warm_up); bad, out = plan.get('bad_clips') or [], plan.get('in_warm_up') or []
+        plan = stretches_of_points(found, warm_up=warm_up() if callable(warm_up) else warm_up); bad, out = plan.get('bad_clips') or [], plan.get('in_warm_up') or []
         if bad: print('clips of the point finder left out:', bad, flush=True)
         if out: print('rallies of the warm-up left out, their serves:', out, flush=True)
         if not plan['stretches']: return None, f'no_rally_after_warm_up: all {len(out)} usable rallies are in the warm-up of the request' if out else f'no_usable_clip: {len(bad)} left out, the first: {bad[0]}' if bad else 'no_sure_rally'
@@ -1551,6 +1562,78 @@ def clip_points(plan, stretches, film):
     """match/plan-points.json for fast_points.py: the serve and the dead ball of each clip on the clock of the clean file. Pure."""
     return {f'c{n}': {'serve_t': round(a + s - f, 2), 'dead_t': round(a + d - f, 2), 'sure': c}
             for n, ((s, d), c, (a, _), (f, _)) in enumerate(zip(plan['serves'], plan['sure'], stretches, film))}
+
+
+# The score module: its two phases with a model, each on a machine of its own beside the job, and what needs no model (phase 3 and the cost). The key of the paid model is on the first two only.
+SCORE_LIMIT = 7200      # s for each of the two phases. The program is stopped SCORE_STOP before: its end, the sweep after it and the last save need that time
+SCORE_STOP = 300
+SCORE_KEY = [modal.Secret.from_name('anthropic-secret')]
+
+
+def score_claims():
+    """Who counts which film now (score_door.Claim): the one thing here that all machines share and that can look and write in one step. The volume cannot: each machine has its own view of it. Made at the first request with "score_chain"."""
+    return modal.Dict.from_name('kicksmash-score-claims', create_if_missing=True)
+
+
+def score_save():
+    """vol.commit(), while the module still writes -> None, or the words of the error when it ended in the one of files that are open. By the documentation of modal.Volume only a reload minds those ("volume busy"), and by its client
+    `commit` saves first and may reload after that: so the save is done by then. No run has shown that yet, so who calls this counts these ends apart (score_door.Watch). Any other error is a save that failed."""
+    try: vol.commit()
+    except RuntimeError as e:
+        if not any(x in str(e).lower() for x in ('open files', 'volume busy')): raise
+        return str(e)
+
+
+def score_step(what, video, D, finder=None, cores=2, limit=600, job=None):
+    """One call of the module on this machine. What it spends is on the volume while it works (score_door.guarded), so a machine that is stopped or lost does not hide it from the next start."""
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door
+    r = score_door.guarded(score_claims(), score_save, vol.reload, what, video, D, job, finder=finder, cores=cores, limit=limit); print(what, json.dumps(r)[:600], flush=True)
+    return r
+
+
+@app.function(image=score_image, volumes={'/vol': vol}, secrets=SCORE_KEY, cpu=8, memory=16384, timeout=SCORE_LIMIT)
+def score_phase1(video, D, job=None): return score_step('phase1', video, D, cores=8, limit=SCORE_LIMIT - SCORE_STOP, job=job)
+
+
+@app.function(image=score_image, volumes={'/vol': vol}, secrets=SCORE_KEY, cpu=8, memory=8192, timeout=SCORE_LIMIT)
+def score_phase2(video, D, job=None): return score_step('phase2', video, D, cores=8, limit=SCORE_LIMIT - SCORE_STOP, job=job)
+
+
+@app.function(image=score_image, volumes={'/vol': vol}, cpu=2, memory=4096, timeout=900)
+def score_rest(what, video, D, finder=None): return score_step(what, video, D, finder)
+
+
+SCORE_WAIT = MAKE_LIMIT - 6000      # s after the start of the job: it waits no longer for the module, and the steps after the wait still have their time (as POINTS_WAIT)
+
+
+def score_door_of(req, P, M, t0):
+    """The score module of this run, or None without "score_chain" in the request: then nothing here happens. The other rules that the module needs are checked before it is called, so nothing is
+    paid for a reel that cannot show its count. One job at a time counts a film: the claim is on the film and on the work folder, and a second job makes its reel without a box. A count of an earlier run goes aside (score-count.before.json): a module that fails now must not leave an old score in the reel."""
+    if req.get('score_chain') is None: return None
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door
+    D = f"{P['W']}/score"; os.makedirs(D, exist_ok=True)
+    own = str(req.get('score_dir') or '').strip() or next((f for f in SCORE_FILES if os.path.exists(f'{M}/{f}')), None)
+    why = f'the score comes from {own}, so the module was not asked' if own else score_door.refused(req['score_chain']) or next((w for bad, w in (
+        (not req.get('whole'), 'only a whole film has a running score'), (is_fast(req), 'a fast reel knows nobody, so it has no score box'), (len(req['matches']) != 1, 'the upload has more than one match, and a count is of one'),
+        (req.get('plan') != 'points' or req.get('stretches'), 'the count needs the rallies of the point finder ("plan": "points")')) if bad), None)
+    if not own and os.path.exists(f'{M}/score-count.json'): os.replace(f'{M}/score-count.json', f'{M}/score-count.before.json')
+    claim = None
+    if not why:
+        try: claim = score_door.Claim(score_claims(), [os.path.realpath(P['video']), D]); why = claim.take()
+        except Exception as e: why = f'nobody can say whether another job counts this film now ({type(e).__name__})'
+    if not why: write_json({k: v for k, v in req.items() if k != 'report'}, f'{D}/request.json')      # after the claim: the folder can be at work for another job
+    if why: print('the score module is not called:', why, flush=True)
+    return score_door.Door({'phase1': score_phase1, 'phase2': score_phase2, 'rest': score_rest}, P['video'], D, t0 + SCORE_WAIT, answer_of, lambda w: warm_up_of({'warm_up': w}), why, bool(own), None if why else claim)
+
+
+def score_from(door, req, M):
+    """After the clips and the players: waits for the module and puts its count where `count_of_film` reads it, as a file of "score_dir". Anything wrong: no count, and `door.why`."""
+    box = door.count(f'{M}/point-finder.json')
+    if not box: return
+    vol.reload(); there = sorted(f for f in os.listdir(box) if f in (*SCORE_FILES, 'score-count.json')) if os.path.isdir(box) else []
+    if there != ['score-count.json']: door.why = f'phase3: it must leave score-count.json and no other score file, and it left {there}'; return
+    if seed_score_dir(dict(req, score_dir=box, score_count=True), M) != there: door.why = 'phase3: its score file could not be copied'; return
+    req['score_count'] = True
 
 
 def film_plan(M):
@@ -1579,10 +1662,11 @@ def cut_list(plan):
     except (TypeError, ValueError) as e: raise RuntimeError(f"the plan \"{plan.get('plan')}\" cannot be cut: {e}")
 
 
-def whole_film(P, W, M, R, req=None, exact=None):
+def whole_film(P, W, M, R, req=None, exact=None, door=None):
     """The step "clips" for a whole film: scored stretches when `prefer_scored_clips` + solved score files exist
     (eliminating warm-up and guaranteeing 100% live running score boxes), explicit `req['stretches']`, the point finder's
-    rallies ("plan": "points"; `exact` gives the report of court_exact), or `film_sound`."""
+    rallies ("plan": "points"; `exact` gives the report of court_exact), or `film_sound`. door: the score module of this
+    run (score_door.Door), whose first phase can say where the warm-up is."""
     import sys; sys.path.insert(0, '/root/hl'); import film_clips, score_bridge
     a = time.time(); fp = f'{M}/film-plan.json'
     plan = json.load(open(fp)) if os.path.exists(fp) else None
@@ -1596,14 +1680,16 @@ def whole_film(P, W, M, R, req=None, exact=None):
         st_scored = score_bridge.select_scored_stretches(eng_d, sc_d, max_clips=int(req.get('scored_max_clips') or 6))
         if st_scored:
             plan = {'plan': 'scored', 'rallies': max(len(eng_d.get('points') or []), len(sc_d.get('points') or [])), 'stretches': st_scored}
-    asked = req.get('plan') == 'points' and (plan or {}).get('plan') not in ('scored', 'request'); warm = warm_up_of(req)
+    asked = req.get('plan') == 'points' and (plan or {}).get('plan') not in ('scored', 'request')
+    if door and asked and (plan or {}).get('plan') == 'points': door.warm_up(req)      # the kept plan is compared with it
+    warm = warm_up_of(req)
     if asked and (plan or {}).get('plan') == 'points':
         try:
             cut_list(plan)
             if (plan.get('warm_up') or []) != warm: raise RuntimeError(f"it has the warm-up {plan.get('warm_up') or []} and the request says {warm}")
         except RuntimeError as e: print('the kept plan is made again:', e, flush=True); plan = None
     if asked and (plan or {}).get('plan') != 'points':
-        R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact, warm)
+        R.step('clips', pct=2); plan, why = points_plan(P['video'], M, exact, (lambda: warm_up_of(door.warm_up(req))) if door else warm)
         if not plan: print('point finder not used, the sound plan instead:', why, flush=True); stop_if_strict(req, points_ways_out(why, M, exact)); plan = dict(film_sound.remote(P['video']), points_why=why)
     if not plan or plan.get('plan') not in ('longest', 'request', *([] if is_fast(req) else ['scored']), *(['points'] if asked else [])):
         plan = film_sound.remote(P['video'])      # an older plan was the phone's
@@ -1904,7 +1990,14 @@ def parts_of(W, scale, env, said=None):
 
 
 def run_make(req):
-    """The whole fast reel. Each step skips what is already on the store, so `resume` goes on where it stopped."""
+    """The whole fast reel (`run_steps`). However it ends, nothing of the score module goes on after it: that would cost money for no reel."""
+    doors = []
+    try: return run_steps(req, doors)
+    finally: [d.give_up('the job is over') for d in doors]
+
+
+def run_steps(req, doors):
+    """Each step skips what is already on the store, so `resume` goes on where it stopped. doors: gets the score module of this run, when the request asks for it."""
     warm_up_of(req)      # a wrong "warm_up" stops the job here, before any work and for every kind of reel
     t0 = time.time(); vol.reload(); P = paths(req); W = P['W']; M = f'{W}/match'; os.makedirs(M, exist_ok=True)
     if not P['video'] or not os.path.exists(P['video']): raise RuntimeError('no clips for this request')
@@ -1916,7 +2009,10 @@ def run_make(req):
             raise RuntimeError(f'refusing to render reel with placeholder names: {bad}')
     fast = is_fast(req)
     drop_count(M); score_files_aside(M, fast); seeded = seed_score_dir(req, M)      # a fast reel has no score, but for a count
+    door = score_door_of(req, P, M, t0)      # None without "score_chain" in the request
+    if door: doors.append(door)
     json.dump(req, open(f'{W}/request.json', 'w')); vol.commit()
+    if door: door.start()      # beside everything below
     whole = bool(req.get('whole'))         # the whole film, not a phone's cut: its stretches come from its sound
     clock = {'seeded_score': seeded} if seeded else {}; R = Report(req, 30 if whole else 25)
     CH = choices_of(P, req); clock['choices_start'] = CH; chosen = choices_ways_out(P, req) + cheers_ways_out(CH)
@@ -1937,7 +2033,7 @@ def run_make(req):
     # 1. clips
     a = time.time()
     if whole and not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
-        clock['film'] = whole_film(P, W, M, R, req=req, exact=exact_rep); keep(clips=clock['film'].get('ways_out') or [])
+        clock['film'] = whole_film(P, W, M, R, req=req, exact=exact_rep, **({'door': door} if door and door.on else {})); keep(clips=clock['film'].get('ways_out') or [])
     elif whole: points_file(req, W, M)      # the clips are of an earlier run, and "plan" can be another one now
     elif not (os.path.exists(f'{W}/clean4k.mp4') and os.path.exists(f'{M}/stretches.json')):
         info = probe(P['video']); c = cuts.remote(P['video']); fps = c['fps']
@@ -1962,6 +2058,8 @@ def run_make(req):
         keep(clips=colour_ways_out(W, info['trc'])); vol.commit(); print('clips:', len(joins) + 1, 'clips,', len(drop), 'flash-backs cut,', j, flush=True)
     clock['clips'] = round(time.time() - a); R.step('clips')
     # the court lines of this film (court_of): exact on the film, or found in its frames, or the store's court of the place
+    if door and film_plan(M).get('plan') != 'points': door.give_up(f"the rallies of the reel are not those of the point finder: {film_plan(M).get('points_why') or film_plan(M).get('plan')}")      # first: then nobody waits for it
+    if door: door.warm_up(req)      # also when the clips are of an earlier run
     used = plan_used(req, M) if whole else None      # "plan": "points" was asked: which plan it is, and why not the point finder's
     clock['court'] = court_of(req, M, exact_rep); vol.commit(); print('court', clock['court'], flush=True)
     stop_if_strict(req, court_ways_out(clock['court']) + plan_ways_out(used))      # also those of an earlier run in this folder
@@ -2044,8 +2142,12 @@ def run_make(req):
         os.replace(f'{M}/points.json.tmp', f'{M}/points.json')
     score = None
     if whole:       # a score, a winner of each point and numbers only when the engine is sure (honest.py + score_bridge.py)
+        if door: score_from(door, req, M)
         score = apply_whole_film_score(M, req, include_numbers=CH['numbers'])
+        if door and not door.own and (door.why or score.get('tier') != 'count'): score['no_box'] = door.why or score.get('no_box') or 'the module made its count, but no rally of the reel has a sure score in it'
         clock['score'] = score; print('score', score, flush=True)
+    chain = door.cost() if door else None
+    if door: clock['score_chain'] = {'waited': door.waited, 'why': door.why, 'cost': chain}; print('the score module', clock['score_chain'], flush=True)
     final = put_final_score(M, req); print('final score', final, flush=True)
     # What the reel could not do, and why (missing.py): codes only; the match page has the words and a tip for each.
     import sys; sys.path.insert(0, '/root/hl'); import missing
@@ -2120,6 +2222,7 @@ def run_make(req):
     no_names = {'names': {'shown': False, 'why': NO_NAMES}} if fast else {}; says = opening_says(M, fast, went.get('1') or [], ops is None or 1 not in drawn_now) if look_on(req) or fast else {}
     # what the job used in the place of a step that failed, in the order of the steps
     fell = [*chosen, *(went.get('clips') or []), *court_ways_out(clock['court']), *plan_ways_out(used)]
+    if door and door.why and not door.own: fell.append(way_out('running score', 'a reel with no score box', f'no running score: {door.why}'))
     if w['who'].get('no_model'): fell.append(way_out('man/woman model', 'the names from the other signs', w['who']['no_model']))
     if no_beat: fell.append(way_out('beat of the music', 'plain cuts and the older sound', no_beat))
     fell += by_points + ([way_out('replays', 'a reel without replays and slow reactions', slow['why'])] if slow and not slow.get('mode') and any(slow['left_out'].values()) else [])
@@ -2128,7 +2231,7 @@ def run_make(req):
     fell = [r for n, r in enumerate(fell) if r not in fell[:n]]
     with open(f'{d}/reel.json.tmp', 'w') as fh:
         json.dump({'made': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'upload': req.get('upload'), 'share': share, 'whole': whole,
-                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need', 'no_box') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {})} if score else {}),
+                   **({'score': {k: score[k] for k in ('shown', 'why', 'found', 'need', 'no_box') if k in score} | ({'tier': score['tier'], 'points_shown': score.get('points_shown', 0)} if score.get('tier') else {}) | ({'chain': chain} if door else {})} if score else {'score': {'shown': False, 'no_box': door.why, 'chain': chain}} if door else {}),
                    'final_score': final, 'last_score': score_bridge.said_last_score(M, req, score), 'missing': gaps, **({'plan': used} if used else {}), 'fallbacks': fell, 'replays': replays_of(M), 'no_replay': no_replay_of(M), **judged, **says,
                    'matches': [{k: m.get(k) for k in ('code', 'title_a', 'title_b', 'score')} for m in req['matches']]}, fh, indent=1)
     os.replace(f'{d}/reel.json.tmp', f'{d}/reel.json')

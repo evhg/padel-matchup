@@ -559,7 +559,7 @@ ok(cp == {'c0': {'serve_t': 2.0, 'dead_t': 17.0, 'sure': 0.8}, 'c1': {'serve_t':
           'c2': {'serve_t': 47.0, 'dead_t': 59.0, 'sure': 0.7}}, f'film time to clip time: {cp}')
 
 
-def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]], cuts=None):
+def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]], cuts=None, **door):
     """whole_film with made-up steps -> what it did. rep: the report of court_exact (an exception is raised); found: the point finder's output; heard: the
     stretches of the sound plan. "clips" and "used" are read from the last commit: what a job that starts again finds."""
     did = {'sound': 0, 'finder': [], 'cut': None, 'cancel': 0, 'half': []}
@@ -587,7 +587,7 @@ def film_run(req, rep=None, found=None, before=None, heard=[[10, 20]], cuts=None
         M = f'{td}/match'; os.makedirs(M)
         for f, d in (before or {}).items(): json.dump(d, open(f'{M}/{f}', 'w'))
         for k, v in new.items(): setattr(fastreel, k, v)
-        try: did['out'] = fastreel.whole_film({'video': 'film.mov'}, td, M, fastreel.Report({'dry': True, 'matches': []}, 30), req=req, exact=fastreel.once(exact))
+        try: did['out'] = fastreel.whole_film({'video': 'film.mov'}, td, M, fastreel.Report({'dry': True, 'matches': []}, 30), req=req, exact=fastreel.once(exact), **door)
         finally:
             for k, v in keep.items(): setattr(fastreel, k, v)
         D = f'{td}/disk'; did['clips'] = json.load(open(f'{D}/plan-points.json')) if os.path.exists(f'{D}/plan-points.json') else None; did['used'] = fastreel.plan_used(req, D)
@@ -898,14 +898,14 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), over=None, logs=N
         def find(W_, req_, ans):
             J(req_, 'request.json'); J({'state': 'names', 'goes_on': True, **(known or {})}, 'who.json'); J({'clips': [{'a': a, 'b': b, 'match': near, 'near': [0, 1], 'far_named': False, 'no_name': [0, 1, 2, 3]} for a, b in clips]}, 'clips.json')
             [J({}, f'{k}-m{m}.json') for k in ('ident',) for m in (1, 2)]; [J({}, f'match-{m}.json') for m in (1, 2)]; [J({'kind': 'players', 'named': True, 'poster': 4.6}, f'versus-m1-{k}.json') for k in ('wide', 'tall') if f'versus-m1-{k}.json' not in (files or {})]; J({}, 'names/names.json'); return {'who': {'state': 'names', 'ask': [0, 1], **(who or {})}, 'times': {'who': 1}, 'log': 'who'}
-        def cut(P, W_, M_, R, req=None, exact=None): say('clips'); open(f'{W}/clean4k.mp4', 'w').close(); J({'stretches': clips, 'fps': 60.0, 'scale': 2}, 'stretches.json'); json.dump({'clips': clips}, open(f'{W}/film.json', 'w')); return {'plan': 'x', 'ways_out': logs.get('clips', [])}
+        def cut(P, W_, M_, R, req=None, exact=None, **more): say('clips', *more); open(f'{W}/clean4k.mp4', 'w').close(); J({'stretches': clips, 'fps': 60.0, 'scale': 2}, 'stretches.json'); json.dump({'clips': clips}, open(f'{W}/film.json', 'w')); return {'plan': 'x', 'ways_out': logs.get('clips', [])}
         info = {'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0, 'trc': ''}; clipmod = types.SimpleNamespace(**{k: getattr(film_clips, k) for k in ('real_of', 'real_slow', 'near_30', 'slow_kind', 'SHOWN', 'SLOW', 'SLOW_UNDER_60')}, clip_scale=lambda i: 2, probe=lambda p: (say('probe', p), info)[1])
         new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
                'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, [], 'card']), 'opening_hits': step('opening_hits', lambda *a: ['no shots']), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
                'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
                'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
                'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
-        new.update({k: step(k, v) if k not in ('court_of', 'whole_film', 'look_track', 'openings_to_make', 'look_of', 'no_slow_parts', 'track_of', 'look_music_of') else v for k, v in (over or {}).items()})
+        new.update({k: step(k, v) if k not in ('court_of', 'whole_film', 'look_track', 'openings_to_make', 'look_of', 'no_slow_parts', 'track_of', 'look_music_of', 'vol', 'score_phase1', 'score_phase2', 'score_rest') else v for k, v in (over or {}).items()})
         os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(job, k) for k in new}; post = job.Report.post; job.Report.post = lambda self, body, **k: say('post', {k: v if k != 'progress' else v['step'] for k, v in body.items()})
         was = sys.modules.get('film_clips'); sys.modules['film_clips'] = clipmod
         for k, v in new.items(): setattr(job, k, v)
@@ -950,7 +950,7 @@ def _reads(cached=False, **req):
 for how in ({}, {'read_serves': False}, {'read_serves': 'true'}, {'read_serves': 1}):
     for old in (False, True): ok(_reads(old, **how) == (0, 0, [1, 6]), f'the paid reader is off: no call, no clip start moves: {how}, an earlier run: {old}: {_reads(old, **how)}')
 r_ = _reads(read_serves=True); ok(r_ == (2, 2, [2.0, 7.0]), f'"read_serves": true asks it for each clip, and the starts move: {r_}')
-_src = open(fastreel.__file__).read(); ok(_src.count('read_serve.map') == 1 and '.remote(' not in ''.join(l for l in _src.splitlines() if 'read_serve' in l) and _src.count("from_name('roteo-secret')") == _src.count("from_name('anthropic-secret')") == 1 and "from_name('roteo-secret')" in _src[:_src.index('def read_serve(')].splitlines()[-1], 'one place calls the reader, and only its function holds the keys')
+_src = open(fastreel.__file__).read(); ok(_src.count('read_serve.map') == 1 and '.remote(' not in ''.join(l for l in _src.splitlines() if 'read_serve' in l) and _src.count("from_name('roteo-secret')") == _src.count("roteo-secret'), modal.Secret.from_name('anthropic-secret')") == 1 and "from_name('roteo-secret')" in _src[:_src.index('def read_serve(')].splitlines()[-1], 'one place calls the reader, and only its function holds the keys')
 
 # the honest rules on the points (`refined`): once, after the serves, with every file that the job has; what they change is what the parts are planned from
 import score_bridge
@@ -1660,4 +1660,180 @@ for _kind in ({}, {'reel': 'fast'}):
 # a file that is no count: the reel is made, with no box
 ok(_with(files={'score-count.json': ['x']}, score_count=True)[2] == full_run(known=_known)[2], 'a file that is refused: the same reel.json as without the switch')
 
-print(f'ok {checks} checks', file=_out)
+# ---- "score_chain": the running score from a private module (score_door.py). The module here is the stand-in of test_score_door.py, called as a program, through the functions of the job
+import threading, time
+import test_score_door as TD
+CLAIMS = TD.Shared(); _made = []; _modal.Dict = types.SimpleNamespace(from_name=lambda *a, **k: _made.append((a, k)) or CLAIMS)      # what all machines share. Everything above here ran without it
+CHAIN = {'plan': 'points', 'score_chain': TD.ASK}; PLAN_ = {'film-plan.json': {'plan': 'points'}, 'plan-points.json': {}, 'point-finder.json': {'points': [], 'mine': 1}}
+
+
+def chain_run(switches=None, there=True, kept=PLAN_, **k):
+    """full_run with the module -> (as full_run, what the module was asked, with the finder's file of each call). switches: how it behaves; there=False: no folder of it."""
+    asked = []; was = os.environ.pop(TD.D.VARIABLE, None)
+    def of(name):
+        def call(*a, halt): r = getattr(fastreel, '_' + name)(*a); asked[:] = TD.calls(next(x for x in a if str(x).endswith('/score'))); return r
+        return TD.Threaded(call)
+    names = ('score_phase1', 'score_phase2', 'score_rest'); [setattr(fastreel, '_' + n, getattr(fastreel, n)) for n in names]
+    with tempfile.TemporaryDirectory() as td:
+        if there: os.environ[TD.D.VARIABLE] = TD.module(td, **{'count': _count, **(switches or {})})
+        try: got = full_run(files={**kept, **k.pop('files', {})}, over={**{n: of(n) for n in names}, **k.pop('over', {})}, **{'known': _known, **{a: b for a, b in {**CHAIN, **k}.items() if b is not None}})
+        finally:
+            os.environ.pop(TD.D.VARIABLE, None)
+            if was is not None: os.environ[TD.D.VARIABLE] = was
+    return got, asked
+
+
+_says_no = lambda reel: [r for r in reel['fallbacks'] if r['step'] == 'running score']
+_whats = lambda asked: [c['what'] for c in asked if c.get('begins') and c['what'] != 'check']
+_COST = {'requests': 3, 'dollars': {'list': 0.5}}; _saves = lambda clean, late=0: {'saves': {'clean': clean, 'open_files': late}}
+# without the key: no door, no call, and the same steps, files, reel.json and answer as with a module that is there
+_none, _asked = chain_run(score_chain=None); _today = full_run(files=PLAN_, known=_known, plan='points')
+ok(_none == _today and _asked == [] and 'chain' not in _none[2]['score'] and 'door' not in str(_none[0][:3]), 'without "score_chain" the job is the one of today')
+ok(fastreel.score_door_of({}, None, None, 0) is None and _made == [] and CLAIMS.asked == [], 'and it does not even look for the module, and nothing is made that the machines share')
+# the whole way: two phases beside the job, phase 3 with the finder's file of this job, the count in the box
+(_run, _ans, _reel, _files), _asked = chain_run()
+ok(_whats(_asked) == ['phase1', 'phase2', 'phase3', 'cost'] and _files['score-count.json'] == _count and _files['score-sets.json'] == _boxed, f'the count of the module is the score file of the box: {_whats(_asked)}')
+ok([c['what'] for c in _asked if c.get('begins')][:2] == ['check', 'phase1'] and _made and all(k == {'create_if_missing': True} for _, k in _made) and CLAIMS.d == {}, f'the machine is checked first, and at the end no claim is left: {_made[:1]} {CLAIMS.d}')
+ok(_reel['score'] == {'shown': True, 'why': None, 'found': None, 'need': None, 'tier': 'count', 'points_shown': 1, 'chain': {**_COST, **_saves(6)}} and _says_no(_reel) == [] and _files['points.json']['score_box'] is True, f"reel.json has the score and what it cost: {_reel['score']}")
+ok([c['args']['--finder'].split('/work/')[1] for c in _asked if c['what'] == 'phase3'] == ['match/point-finder.json'] * 2 and all(c['args'].get('--film', 'film.mov').endswith('film.mov') for c in _asked), f"phase 3 gets the finder's file of this job: {_asked}")
+ok([x for x in _run if x[0] == 'clips'] == [['clips', 'door']], 'the step "clips" gets the module, for its warm-up')
+ok(_files['request.json'].get('report') is None and [c['cores'] for c in _asked if c.get('begins')] == ['8', '8', '8', '2', '2'], 'the cores of each function')
+_keep = fastreel.score_save; fastreel.score_save = lambda: 'volume busy'
+try: _busy = chain_run()[0][2]
+finally: fastreel.score_save = _keep
+ok(_busy['score'] == {**_reel['score'], 'chain': {**_COST, **_saves(0, 6)}}, f"saves that end in the error of open files are in reel.json, and change nothing else: {_busy['score']}")
+_seen = {}
+def _look(req_, P_, M_, t0, real=fastreel.score_door_of): r = real(req_, P_, M_, t0); _seen.update(json.load(open(f"{P_['W']}/score/request.json")), until=r.until - t0); return r
+_keep = fastreel.score_door_of; fastreel.score_door_of = _look; chain_run(report='a key', warm_up=[[1, 2]]); fastreel.score_door_of = _keep
+ok('report' not in _seen and _seen['score_chain'] == TD.ASK and _seen['warm_up'] == [[1, 2]] and _seen['until'] == fastreel.MAKE_LIMIT - 6000, f'the request of the module has the limit in dollars, and not the key of the posts: {_seen}')
+# each way to fail: the reel is there, with no box, the reason in reel.json, and what was used
+for _sw, _word, _want in (({'phase1': 'fail'}, 'phase1: the film is too dark', ['phase1', 'cost']), ({'phase2': 'fail'}, 'phase2: the film is too dark', ['phase1', 'phase2', 'cost']), ({'phase3': 'fail'}, 'phase3: the film is too dark', ['phase1', 'phase2', 'phase3', 'cost']),
+                          ({'phase1': 'broken'}, 'phase1: phase1 gave no answer', ['phase1', 'cost']), ({'phase2': 'crash'}, 'phase2: phase2 gave no answer', ['phase1', 'phase2', 'cost']), ({'phase3': 'exit'}, 'phase3: phase3 says yes, but', ['phase1', 'phase2', 'phase3', 'cost']),
+                          ({'box': []}, 'phase3: it must leave score-count.json', ['phase1', 'phase2', 'phase3', 'cost']), ({'box': ['score-count.json', 'score-engine.json']}, 'phase3: it must leave score-count.json and no other', ['phase1', 'phase2', 'phase3', 'cost'])):
+    (_run, _ans, _reel, _files), _asked = chain_run(_sw, score_count=True, files={'score-count.json': _count}); _why = _reel['score'].get('no_box', '')
+    _cut = {'cut': True} if 'gave no answer' in _word else {}; _n = _reel['score']['chain'].pop('saves'); ok(_n['clean'] >= 2 * (len(_want) - 1) and _n['open_files'] == 0, f'{_sw}: the saves of each phase that ran: {_n}')
+    ok(_whats(_asked) == _want and _why.startswith(_word) and _reel['score']['chain'] == {**_COST, **_cut} and _reel['score']['shown'] is False, f"{_sw}: {_whats(_asked)} {_reel['score']}")
+    ok(_says_no(_reel) == _says_no(_ans) == [{'step': 'running score', 'used': 'a reel with no score box', 'why': f'no running score: {_why}'}], f"{_sw}: one line in the ways out: {_reel['fallbacks']}")
+    ok('score-sets.json' not in _files and 'score-count.json' not in _files and _files['score-count.before.json'] == _count and 'score_box' not in _files['points.json'] and names_of(_run)[-1] == 'ffmpeg', f'{_sw}: no box, also not of the count of an earlier run, and the reel is made: {sorted(_files)}')
+(_run, _ans, _reel, _files), _asked = chain_run({'check': 'fail'}); _why = 'phase1: this machine cannot run it: the film is too dark'
+ok(_whats(_asked) == ['cost'] and _reel['score']['no_box'] == _why and _says_no(_reel) == [{'step': 'running score', 'used': 'a reel with no score box', 'why': f'no running score: {_why}'}] and names_of(_run)[-1] == 'ffmpeg', f"a machine that fails its check: no phase, the reason, and the reel: {_reel['score']}")
+(_run, _ans, _reel, _files), _asked = chain_run(there=False); ok('no score module' in _reel['score']['no_box'] and len(_says_no(_reel)) == 1 and _asked == [] and 'no score module' in _reel['score']['chain']['why'], f"no module on this machine: {_reel['score']}")
+(_run, _ans, _reel, _files), _asked = chain_run({'count': dict(_count, points=[])}); ok(_reel['score']['no_box'].startswith('the module made its count, but') and _says_no(_reel) == [] and not _reel['score']['shown'], f"a count with no sure score: the reason, and no step failed: {_reel['score']}")
+(_run, _ans, _reel, _files), _asked = chain_run(known={}); ok(_reel['score']['no_box'] == _nobody and _says_no(_reel) == [], f"the reason of the box itself stays: {_reel['score']}")
+fastreel.seed_score_dir = lambda req_, M_, real=fastreel.seed_score_dir: [] if str(req_.get('score_dir')).endswith('/box') else real(req_, M_)
+(_run, _ans, _reel, _files), _asked = chain_run(); fastreel.seed_score_dir = fastreel.seed_score_dir.__defaults__[0]; ok('could not be copied' in _reel['score']['no_box'] and 'score-sets.json' not in _files, f"a score file that does not arrive: {_reel['score']}")
+# refused before any call
+for _more, _word in (({'score_chain': {'form': 'plain', 'transport': 'anthropic'}}, 'max_dollars'), ({'score_chain': dict(TD.ASK, form='session')}, 'needs the form'), ({'reel': 'fast'}, 'fast reel'), ({'plan': None}, 'point finder'), ({'stretches': [[0, 5]]}, 'point finder'),
+                     ({'matches': [{'code': c, 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]} for c in ('M1', 'M2')]}, 'more than one match')):
+    (_run, _ans, _reel, _files), _asked = chain_run(**_more); ok(_asked == [] and _word in _reel['score']['no_box'] and len(_says_no(_reel)) == 1 and _reel['score']['chain'] == {'why': _reel['score']['no_box']} and ['clips'] in _run, f"{_more}: nothing is called, and nothing is paid: {_reel['score']}")
+_D = lambda **r: fastreel.score_door_of({'score_chain': TD.ASK, 'plan': 'points', 'matches': [{}], **r}, {'W': _t.name, 'video': 'f'}, _t.name, 0)
+_t = tempfile.TemporaryDirectory(); ok(_D().why == 'only a whole film has a running score' and _D(whole=True).on, "a phone's cut has no running score"); CLAIMS.d.clear(); _t.cleanup()
+# a score that the request brings itself wins, and the module is not asked
+with tempfile.TemporaryDirectory() as td:
+    json.dump(_count, open(f'{td}/score-count.json', 'w')); (_run, _ans, _reel, _files), _asked = chain_run(score_dir=td, score_count=True)
+    ok(_asked == [] and _reel['score']['tier'] == 'count' and 'no_box' not in _reel['score'] and 'was not asked' in _reel['score']['chain']['why'] and _says_no(_reel) == [], f"the score of the request wins: {_reel['score']}")
+(_run, _ans, _reel, _files), _asked = chain_run(files=SURE, **typed); ok(_asked == [] and 'score-engine.json' in _reel['score']['chain']['why'] and _reel['score']['shown'], f"and so does an engine's score in the folder: {_reel['score']}")
+# the clips are not those of the point finder: the module is given up
+(_run, _ans, _reel, _files), _asked = chain_run(kept={'film-plan.json': {'plan': 'longest', 'points_why': 'no_exact_court'}}); ok('phase3' not in _whats(_asked) and 'not those of the point finder: no_exact_court' in _reel['score']['no_box'], f"other rallies: {_whats(_asked)} {_reel['score']}")
+_halt = threading.Event(); _call = types.SimpleNamespace(get=lambda timeout: _halt.wait(30) and 1 / 0, cancel=_halt.set); _at = time.time()
+_reel = full_run(files={'film-plan.json': {'plan': 'longest', 'points_why': 'no_sure_rally'}}, over={k: types.SimpleNamespace(spawn=lambda *a: _call) for k in ('score_phase1', 'score_phase2', 'score_rest')}, known=_known, **CHAIN)[2]
+ok(_halt.is_set() and time.time() - _at < 15 and 'no_sure_rally' in _reel['score']['no_box'], f"and nobody waits for it then: {time.time() - _at:.0f} s {_reel['score']}")
+# however the job ends, the module ends with it
+try: full_run(files=PLAN_, known=_known, over={'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: 1 / 0)}, **CHAIN); _gone = 'no error'
+except ZeroDivisionError: _gone = dict(CLAIMS.d)
+ok(_gone == {}, f'also one that fails before the module starts gives its claim back: {_gone}')
+_door = types.SimpleNamespace(on=True, start=lambda: None, give_up=lambda why: _gone.append(why)); _gone = []; _keep = fastreel.score_door_of; fastreel.score_door_of = lambda *a: _door
+try: full_run(over={'whole_film': lambda *a, **k: 1 / 0}); _gone.append('no error')
+except ZeroDivisionError: pass
+finally: fastreel.score_door_of = _keep
+ok(_gone == ['the job is over'], f'a job that fails stops the module: {_gone}')
+
+# a phone's cut has a reel.json without the part of the score: with the module in its request it says why there is no box
+_clips = {'stretches.json': {'stretches': [[0, 5], [5, 9]], 'scale': 2}}; fastreel.drop_count = lambda M, real=fastreel.drop_count: (open(f'{M}/../clean4k.mp4', 'w').close(), real(M))[1]      # the step "clips" is done
+try: (_run, _ans, _reel, _files), _asked = chain_run(whole=False, kept=_clips); _bare = full_run(whole=False, files=_clips, known=_known)[2]
+finally: fastreel.drop_count = fastreel.drop_count.__defaults__[0]
+_why = 'only a whole film has a running score'; ok(_asked == [] and _reel['score'] == {'shown': False, 'no_box': _why, 'chain': {'why': _why}} and len(_says_no(_reel)) == 1 and 'score' not in _bare, f"a phone's cut: {_reel['score']}")
+
+# one job at a time for one film, and what a phase spends is on the volume
+class _Vol:
+    def __init__(self, load=lambda: None, save=lambda: None): self.did, self.load, self.save = [], load, save
+    def reload(self): self.did.append('reload'); self.load()
+    def commit(self): self.did.append('commit'); self.save()
+def _with(vol, f):
+    keep = fastreel.vol; fastreel.vol = vol
+    try: return f()
+    finally: fastreel.vol = keep
+def _claims():
+    with tempfile.TemporaryDirectory() as td:
+        W = os.path.realpath(td); M, D = f'{W}/match', f'{W}/score'; [os.makedirs(x) for x in (M, D)]; video = f'{W}/film.mov'; open(video, 'w').close(); json.dump({'score_chain': 'of the first job'}, open(f'{D}/request.json', 'w'))
+        of = lambda **r: fastreel.score_door_of({'score_chain': TD.ASK, 'plan': 'points', 'matches': [{}], 'whole': True, **r}, {'W': W, 'video': video}, M, 0); kept = lambda: json.load(open(f'{D}/request.json'))['score_chain']
+        other = TD.D.Claim(CLAIMS, [video, '/another/folder']); other.take(); go = threading.Event(); t = threading.Thread(target=lambda: [other.renew() for _ in iter(lambda: go.wait(0.1), True)], daemon=True); t.start(); d = of(); go.set(); t.join()
+        ok(d.on is False and 'another start' in d.why and d.claim is None and kept() == 'of the first job' and set(CLAIMS.d) == {video, '/another/folder'}, f'the second job hears why, and writes nothing into the folder: {d.why} {CLAIMS.d}')
+        other.drop(); d = of(); ok(d.on and kept() == TD.ASK and set(CLAIMS.d) == {video, D} and d.claim.holds(), f'the claim is on the film and on the folder: {CLAIMS.d}'); job = d.claim.me; d.give_up('x'); ok(CLAIMS.d == {}, 'and goes with the door')
+        CLAIMS.down = True; d = of(); CLAIMS.down = False; ok(d.on is False and 'nobody can say' in d.why and 'ConnectionError' in d.why, f'no answer about the claims: the module is not called: {d.why}')
+        ok(of(score_chain=dict(TD.ASK, max_dollars=10 ** 400)).on is False and of(whole=False).on is False and CLAIMS.d == {}, 'a request that is refused makes no claim')
+        os.environ[TD.D.VARIABLE] = TD.module(f'{W}/module')
+        try:
+            v = _Vol(); r = _with(v, lambda: fastreel.score_step('phase2', video, D)); ok(r['ok'] and v.did[0] == 'reload' and v.did[1:] == ['commit', 'commit'], f'loaded first, saved before and after: {v.did}')
+            v = _Vol(save=lambda: 1 / 0); r = _with(v, lambda: fastreel.score_step('phase2', video, D)); ok(not r['ok'] and 'takes no save' in r['why'], f'no save, no phase: {r}')
+            for f in (fastreel.score_phase1, fastreel.score_phase2): n = len(TD.calls(D)); r = _with(_Vol(), lambda: f(video, D, job)); ok('is over' in r['why'] and len(TD.calls(D)) == n, f'a phase of a job that is gone does not start: {r}')
+        finally: del os.environ[TD.D.VARIABLE]
+        def says(e): return _Vol(save=lambda: (_ for _ in ()).throw(e))
+        ok(_with(_Vol(), fastreel.score_save) is None, 'a clean save')
+        for x in ('there are open files preventing the operation: phase2.log', 'Volume busy', 'volume busy'): ok(_with(says(RuntimeError(x)), fastreel.score_save) == x, f'the save was done, only the load after it was not, and who saves hears it: {x}')
+        for e in (RuntimeError('conflict'), RuntimeError('the server is busy'), OSError('open files'), OSError('volume busy')):
+            try: _with(says(e), fastreel.score_save); got = None
+            except Exception as x: got = x
+            ok(got is e, f'another error is one: {got}')
+        # phase 3 worked on another machine: its box is there only after a load
+        box = f'{D}/box'; seen = []; keep = fastreel.seed_score_dir; fastreel.seed_score_dir = lambda req_, M_: ['score-count.json']; req_ = {}
+        def load(): os.makedirs(box, exist_ok=True); open(f'{box}/score-count.json', 'w').close()
+        d = types.SimpleNamespace(count=lambda finder: box, why=None)
+        try: _with(_Vol(load=load), lambda: fastreel.score_from(d, req_, M))
+        finally: fastreel.seed_score_dir = keep
+        ok(req_ == {'score_count': True} and d.why is None, f'the box of the other machine is seen: {d.why}')
+with TD.Times(BEAT=0.2, STALE=2): _claims()
+
+# the warm-up of phase 1 is in the plan of the clips: the job asks for it when the finder is ready, and a kept plan is compared with it
+_REST = {'points': [], 'strange_film': None, 'reel': [rally(300, 320, 0.9), rally(100, 115, 0.8)], 'seconds': 7}
+class _Door:
+    on = True
+    def __init__(self, w): self.w, self.asked = w, 0
+    def warm_up(self, req):
+        self.asked += 1
+        if 'warm_up' not in req: req['warm_up'] = self.w
+        return req
+_free = film_run({'plan': 'points'}, EXACT_REP, _REST); _d = _Door([[0, 200]]); f = film_run({'plan': 'points'}, EXACT_REP, _REST, door=_d)
+ok(len(_free['cut']) == 2 and f['cut'] == [c for c in _free['cut'] if c[0] > 200] and len(f['cut']) == 1 and f['out']['warm_up'] == [[0.0, 200.0]] and _d.asked == 1 and f['used']['used'] == 'points', f"the rally of the warm-up is not cut: {f['cut']} {_free['cut']} {f['used']}")
+f = film_run({'plan': 'points', 'warm_up': [[299, 330]]}, EXACT_REP, _REST, door=_Door([[0, 200]])); ok(f['cut'] == [c for c in _free['cut'] if c[0] < 200] and f['out']['warm_up'] == [[299.0, 330.0]], f"the warm-up of the request wins: {f['cut']}")
+_kept = {'film-plan.json': {'plan': 'points', 'rallies': 5, 'stretches': [[290, 330]], 'serves': [[300, 320]], 'sure': [0.9], 'warm_up': [[0.0, 200.0]]}}
+f = film_run({'plan': 'points'}, EXACT_REP, _REST, before=_kept, door=_Door([[0, 200]])); ok(f['finder'] == [] and f['cut'] == [[290, 330]], f'a kept plan with the same warm-up stays: {f}')
+f = film_run({'plan': 'points'}, EXACT_REP, _REST, before=_kept, door=_Door([[0, 50]])); ok(len(f['finder']) == 1 and f['out']['warm_up'] == [[0.0, 50.0]], f'one with another warm-up is made again: {f}')
+(_run, _ans, _reel, _files), _asked = chain_run({'warm_up': [[0, 7]]}, kept={**PLAN_, 'film-plan.json': {'plan': 'points', 'warm_up': [[0.0, 7.0]]}}); ok(_reel['plan']['used'] == 'points', f"and reel.json compares the plan with it: {_reel['plan']}")
+(_run, _ans, _reel, _files), _asked = chain_run({'warm_up': [[0, 7]]}, warm_up=[[0, 9]], kept={**PLAN_, 'film-plan.json': {'plan': 'points', 'warm_up': [[0.0, 9.0]]}}); ok(_reel['plan']['used'] == 'points' and _reel['score']['tier'] == 'count', f"the request's own stays: {_reel['plan']}")
+
+# the images and the functions: without the variable each image is that of today; with it the score module has an image of its own, and no other image changes
+class _Layers:
+    def __init__(self, did=()): self.did = did
+    def __getattr__(self, name):
+        if name.startswith('__'): raise AttributeError(name)
+        return lambda *a, **k: _Layers(self.did + ((name, a, tuple(sorted(k.items(), key=str))),))
+def _defined(folder):
+    """fastreel.py read again with this folder in the variable -> (its images, the options of each function)."""
+    made = {}; app = types.SimpleNamespace(function=lambda **k: lambda fn: made.__setitem__(fn.__name__, k) or fn, local_entrypoint=lambda *a, **k: lambda fn: fn); keep = _modal.App, _modal.Image, _modal.Secret, os.environ.pop(TD.D.VARIABLE, None)
+    _modal.App, _modal.Image, _modal.Secret = lambda *a, **k: app, types.SimpleNamespace(from_registry=lambda *a, **k: _Layers((('from', a, tuple(k.items())),))), types.SimpleNamespace(from_dict=lambda d: 'settings', from_name=lambda n: n)
+    if folder: os.environ[TD.D.VARIABLE] = folder
+    try: spec = importlib.util.spec_from_file_location('fastreel_again', fastreel.__file__); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    finally:
+        _modal.App, _modal.Image, _modal.Secret = keep[:3]; os.environ.pop(TD.D.VARIABLE, None)
+        if keep[3] is not None: os.environ[TD.D.VARIABLE] = keep[3]
+    return m, made
+_m, _f = _defined(None); _n, _g = _defined(os.path.dirname(fastreel.__file__)); _x, _ = _defined('/no/such/folder'); IM = ('base', 'image', 'reader_image', 'sound_image', 'who_image')
+ok(_m.score_image is _m.image and _x.score_image is _x.image and 'root/score' not in str([getattr(_m, i).did for i in IM]), 'no folder: the functions of the module have the image of the job, and nothing private is in it')
+ok([getattr(_m, i).did for i in IM] == [getattr(_n, i).did for i in IM], 'a folder changes no image of the job')
+_new = [x for x in _n.score_image.did if x not in _n.image.did]; ok([x[0] for x in _new] == ['apt_install', 'pip_install', 'env', 'add_local_dir'] and _new[0][1] == ('python3', 'procps', 'fonts-dejavu-core') and _new[2][1] == ({TD.D.VARIABLE: '/root/score'},) and _new[3][1] == (os.path.dirname(fastreel.__file__), '/root/score') and _new[3][2] == (('ignore', ['**/__pycache__']),) and [x[0] for x in _n.score_image.did].index('env') < [x[0] for x in _n.score_image.did].index('add_local_dir'), f'the image of the module: {_new}')
+ok({k: v['image'] is _n.score_image for k, v in _g.items() if 'score' in k} == dict.fromkeys(('score_phase1', 'score_phase2', 'score_rest'), True) and all(v['image'] is not _n.score_image for k, v in _g.items() if 'score' not in k), 'only its three functions have it')
+ok({k for k, v in _f.items() if 'anthropic-secret' in (v.get('secrets') or [])} == {'read_serve', 'score_phase1', 'score_phase2'} and 'secrets' not in _f['score_rest'], 'the key that pays: the two phases with a model, and the reader of the serve')
+ok([(_f[k]['cpu'], _f[k]['memory'], _f[k]['timeout']) for k in ('score_phase1', 'score_phase2')] == [(8, 16384, 7200), (8, 8192, 7200)] and _f['make']['timeout'] == 19800 and _f['make']['secrets'] == ['settings'], 'the machines of the two phases, and the job as before')
+
+print(f'ok {checks} checks', file=_out, flush=True)      # at once: at its end Python writes only what is in sys.stdout, and that is another one here

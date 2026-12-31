@@ -772,6 +772,48 @@ folder, and the next normal run puts them back (`score_files_aside`). They are o
 **The last clip.** `render.py` draws a part from the clean file when the pictures that can be read there go on to the end of the part (`pictures_end`). It asks this of the file, not of the length that
 the file states. Before 25 December 2026 a part that ended less than 0.1 s before the end of the file, as the last clip does, was drawn from the enlarged 1080p copy.
 
+### The running score from a private module (`score_door.py`, 31 December 2026)
+
+One command makes the reel with the running score in it. The program that counts the games from the film is not in this repository. The job knows one door to it, and it works the same without it.
+
+**The request.** `"score_chain": {"form": "plain", "transport": "anthropic", "max_dollars": 8}`, for a whole film with `"plan": "points"`. Without the key nothing changes: no step, no file, no line of
+`reel.json`. `form`: `plain` or `session`. `transport`: `anthropic` pays for each call, so it needs `max_dollars`, a number over 0 and at most 100, and the form `plain`; `sub` never gets a key that pays.
+A request that breaks one of these rules is refused before the first call. So is a phone's cut, a fast reel, an upload of more than one match, and another plan: their reel can never show the count.
+A score that the request brings itself (`score_dir`), or one that is in the folder from an older engine, wins: the module is not asked.
+
+**The module** is a folder with a program `entry.py`. The docstring of `score_door.py` has its six calls (`phase1`, `phase2`, `phase3`, `cost`, `check`, `sweep`) and the files that it writes. The variable
+`KICKSMASH_SCORE_PAYLOAD` names the folder: on a Mac when `local_reel.py` starts, and for the cloud when `fastreel.py` is deployed or run. Then the folder is in one more image, at `/root/score`, and only the
+three functions `score_phase1`, `score_phase2` and `score_rest` use that image. Without the variable each image is the one of before.
+
+**What waits for what.**
+
+| The module | Starts | Who waits for it |
+| --- | --- | --- |
+| `phase1` | with the job, before the exact court | the plan of the clips, when the point finder is ready: its `warm_up` counts as the one of the request. A `warm_up` in the request wins, and then nobody waits |
+| `phase2` | after a good `phase1`, for it needs what that made | nobody, until the step "replays" |
+| `phase3` | after a good `phase2`, when the clips, the names and the tracks are there. It gets the `point-finder.json` of this job | the score box |
+| `cost` | after `phase3`, or after the phase that failed | `reel.json` |
+
+The job waits for the module until `SCORE_WAIT` after its start (3 hours and 50 minutes) in the cloud. On a Mac there is no such limit, because the module and the steps wait for the same film; each phase has 6 hours.
+There the module has half of the cores and of the memory for as long as phase 1 or 2 works.
+
+**The money.** `max_dollars` is the limit of a work folder: all that was spent in `score/` counts, also by earlier runs. The same film uploaded again, or under another `out`, has a limit of its own.
+One job at a time counts a film. The claim is in a `modal.Dict` (`kicksmash-score-claims`), under the film and under the folder; a second job hears no, and makes its reel without a box. A job that was killed
+gives no sign of life any more: its phase stops by itself after 2 minutes, and the next job gets the claim after 7. In the cloud the folder is saved every 15 seconds while a phase works, once more at its end
+or when it is cancelled, and a phase whose saves fail for 2 minutes stops. So the next start knows what was spent. On a Mac nothing is ever paid: `local_reel.py` refuses the transport `anthropic`.
+
+**The saves.** The module has files open on the volume all the time while it works. The documentation of `modal.Volume` says that a reload fails then ("volume busy"), and says no such thing of a commit. So a commit
+that ends in that error counts as a save: the log of the phase has one line at the first time and the numbers at the end, and `score.chain.saves` in `reel.json` has both numbers, `clean` and `open_files`, for the phases
+that gave an answer. Any other error is a save that failed. A second net: the platform commits an attached volume by itself every few seconds, and once more when the container ends. No run has shown any of this yet. **The
+first run in the cloud must show, from a second container, that a save in the middle of a phase is seen there.** Until then do not trust the limit over a restart. A volume knows no lock over machines, so the claim does that work.
+
+**Its end.** When a phase is stopped, or its program dies, the job stops its process group and then calls `entry.py sweep`, which stops what has a session of its own. In the cloud `entry.py check` runs before
+`phase1`: a machine that cannot do the work starts no phase. All lines of the check, also its warnings, are in the log of that machine.
+
+**When it fails**, or when it is not there, the reel is made with no score box. A count shows only after three good phases. `reel.json` has the reason in `score.no_box`, one line in `fallbacks`
+(`running score`: `no running score: <why>`), and in `score.chain` what the module says it used, also when it stopped half way: then with `"cut": true`. A count from an earlier run in the same folder is not used: it goes aside to
+`match/score-count.before.json`. When the job ends, by itself or by an error, the module ends too. What it did so far stays in the folder `score/` beside `match/`, and the next start goes on from there.
+
 ### What a reel could not do (`missing.py`, 27 November 2026)
 
 The owner: under every reel, fast and full, the match page says what the reel could not do, why, and what the player
