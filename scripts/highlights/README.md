@@ -726,7 +726,8 @@ app does not take the address of the reel, the last line of the log says `THE AP
 
 **Threads and downloads on Modal** (26 December 2026). Each step of the job begins with `few_threads(<its cores>)`: onnxruntime, torch, OpenMP and OpenBLAS then take that many threads, through
 `local_site/sitecustomize.py`, the file that does it here. OpenCV takes one, as here: a step already works on more pictures at once, and its threads would come on top. The four people detectors share the
-threads of their step (`beside`). ffmpeg keeps its own number. A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
+threads of their step (`beside`). ffmpeg keeps its own number, except where a program measures its pictures (the court, the film report, the point finder, the faces): there it has 4 filter threads on every
+machine, here too, whatever the cores of the step (`measured.py` says why). A run downloads nothing and installs nothing: the models are on the volume, and the image with the man/woman model
 is offline (`HF_HUB_OFFLINE`) from its download line on.
 
 It runs `run_make` of `modal/fastreel.py`: there is no second copy of the steps. Only what Modal gives is made here (`local_reel.py`: the store, the calls

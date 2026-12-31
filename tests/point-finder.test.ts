@@ -63,4 +63,9 @@ describe("point finder", () => {
   it("passes the checks that need numpy, scipy and OpenCV (scripts/highlights/test_point_finder.py)", { timeout: 180_000 }, () => {
     wholeOrNone("scripts/highlights/test_point_finder.py");
   });
+
+  // The ffmpeg calls whose pictures a program measures (court, bodies, faces) have a fixed number of filter threads. Without numpy it checks the runner's rule and the source, and says so.
+  it("passes the checks of the measured pictures (scripts/highlights/test_measured.py)", { timeout: 120_000 }, () => {
+    wholeOrNone("scripts/highlights/test_measured.py");
+  });
 });

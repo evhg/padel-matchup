@@ -26,7 +26,7 @@ SEARCH_LIMIT=<seconds>: later than that it stops with an error, wherever it is (
 import json, math, os, shlex, signal, subprocess, sys, time, types
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import eyes_open as EO, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
+import eyes_open as EO, measured, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
 
 S = os.environ.get('HL_HOME') or os.path.dirname(HERE)
 POSE = f'{S}/models/rtmpose-m/20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx'
@@ -256,7 +256,7 @@ GRACE = 5.0               # after SIGTERM: the seconds that a lock around the co
 def read_film(cmd):
     """One command that reads the film, to its end or to the end of the time (END; None: no limit). -> what it wrote: stdout and stderr, bytes. A lock can stand around the command (COURT_FF_WRAP): ffmpeg is then a child of it and holds the pipe,
     so the command gets a process group of its own, and the whole group is stopped. Also out of another thread: `stop_reads`."""
-    in_time(); p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True); READS.add(p)
+    in_time(); p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=measured.env()); READS.add(p)
     try:
         while True:
             try: return types.SimpleNamespace(**dict(zip(('stdout', 'stderr'), p.communicate(timeout=1.0 if END is None else min(1.0, max(0.01, END - time.time()))))))
@@ -322,7 +322,7 @@ def read_second(film, info, o, threads):
     import film_clips as FC
     x, y, w, h = window(o['face'], info['w'], info['h']); t0 = max(0.0, o['t'] - HALF); fps = info['fps']; step = STEP if fps > 40 else 1 if fps < 26 else 2
     tone = plain(FC.TONE.get(info['trc'], 'format=yuv420p')); wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
+    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
     n = w * h * 3; return [np.frombuffer(r.stdout, np.uint8, n, i * n).reshape(h, w, 3) for i in range(len(r.stdout) // n)], (x, y, w, h), t0, step, r.stderr
 
 
@@ -553,7 +553,7 @@ def read_again(film, info, o, refs, threads):
     import film_clips as FC
     in_time()
     W, H = info['w'], info['h']; X, Y = o['at'][:2]; x0, y0, fw, fh = o['face']; whole = [(X + x0) / W, (Y + y0) / H, fw / W, fh / H]; x, y, w, h = window(whole, W, H); t0, n = o['nth']; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = read_film([*wrap, 'ffmpeg', '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
+    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
     if len(r.stdout) != w * h * 3: print('portrait search: the picture at', o['t'], 'was not read again:', r.stderr[-200:].decode(errors='replace'), flush=True); return None
     img = np.frombuffer(r.stdout, np.uint8).reshape(h, w, 3); face = [x0 + X - x, y0 + Y - y, fw, fh]
     a, b = o.get('mark'), face_of(img, face)

@@ -67,7 +67,7 @@ against lines and players it finds itself, and a film is used only after that re
 """
 import json, math, sys
 import numpy as np, cv2
-import court_file
+import court_file, measured
 from court_file import CoarseCourt, CourtError, NoCamera, load_court, turn_at     # one home for who reads a court (court_file.py)
 
 W0, H0 = 1920, 1080
@@ -1149,8 +1149,8 @@ def video_frames(path, n=27):
             vf += f',zscale=tin={trc}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{_hdr_tail()},format=yuv420p'
         out = []
         for s in np.linspace(0.03, 0.97, n) * dur:
-            r = subprocess.run(_ffwrap() + [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{s:.3f}', '-i', path, '-map', '0:v:0',
-                                '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True)
+            r = subprocess.run(_ffwrap() + [_ffbin('ffmpeg'), *measured.ARGS, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{s:.3f}', '-i', path, '-map', '0:v:0',
+                                '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True, env=measured.env())
             if r.returncode == 0 and len(r.stdout) >= W0 * H0 * 3:
                 out.append(np.frombuffer(r.stdout[:W0 * H0 * 3], np.uint8).reshape(H0, W0, 3).copy())
     except OSError as e:
@@ -1401,13 +1401,13 @@ class Film4K:
         g = [f'[0:v]split={n}' + ''.join(f'[s{i}]' for i in range(n))]
         for i, (x, y, w, h) in enumerate(boxes):
             g.append(f'[s{i}]crop={w}:{h}:{x}:{y}{self.tone()}[o{i}]')
-        film = _ffwrap() + [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path]
+        film = _ffwrap() + [_ffbin('ffmpeg'), *measured.ARGS, '-v', 'error', '-nostdin', '-y', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path]
         k = kept_frame(self.kept, t) if self.kept else None; ways = [film]
-        if k and os.path.isfile(k): ways.insert(0, [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-threads', '4', '-i', k])      # one frame, not the film: no lock
+        if k and os.path.isfile(k): ways.insert(0, [_ffbin('ffmpeg'), *measured.ARGS, '-v', 'error', '-nostdin', '-y', '-threads', '4', '-i', k])      # one frame, not the film: no lock
         for way in ways:
             self.reads += way is film; cmd = way + ['-filter_complex', ';'.join(g)]
             for i, f in enumerate(files): cmd += ['-map', f'[o{i}]', '-frames:v', '1', f]
-            r = subprocess.run(cmd, capture_output=True); done = r.returncode == 0 and all(os.path.isfile(f) for f in files)
+            r = subprocess.run(cmd, capture_output=True, env=measured.env()); done = r.returncode == 0 and all(os.path.isfile(f) for f in files)
             if done: break
             for f in files:
                 if os.path.isfile(f): os.remove(f)
@@ -1420,8 +1420,8 @@ class Film4K:
     def small(self, t):
         """The frame at t made W0 px wide by ffmpeg (BGR), or None."""
         vf = f'scale={W0}:{H0}:flags=area' + self.tone()
-        r = subprocess.run(_ffwrap() + [_ffbin('ffmpeg'), '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path, '-map', '0:v:0',
-                                        '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True)
+        r = subprocess.run(_ffwrap() + [_ffbin('ffmpeg'), *measured.ARGS, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path, '-map', '0:v:0',
+                                        '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True, env=measured.env())
         return np.frombuffer(r.stdout[:W0 * H0 * 3], np.uint8).reshape(H0, W0, 3).copy() if r.returncode == 0 and len(r.stdout) >= W0 * H0 * 3 else None
 
 
