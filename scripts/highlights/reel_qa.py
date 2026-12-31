@@ -717,8 +717,17 @@ PLAY_NEAR_HIT_S = 0.5      # ... and so near a hit the hitter in the window is e
 PLAY_ROUND_HIT_S = 0.3     # from so long before a hit to so long after it the middle of the hitter is in the window
 PLAY_ROUND_HIT = 0.9       # ... in at least this share of those pictures: one in nineteen may be a box that shook
 PLAY_ABOUT_S = 0.6         # so far off the time of a hit can be that is worked out and not heard: it is enough when the hitter was in the window then
-PLAY_SURE_SWING = 1.1      # a wrist so many times `tallfollow.SWING` says who made a hit that is heard; a slower one says nothing
+PLAY_SURE_SWING = 1.1      # a wrist so many times `tallfollow.SWING` says who made a hit that is heard; a slower one says nothing (`tallfollow.SURE_SWING` is the same number)
+PLAY_SIDE_ROOM = 160.0     # at a hit beyond the side of the film the window is at most so far from that side: the windows that lost the ball there had 271 to 633, the others 119 at most (24 rallies)
 PLAY_SAME_HIT_S = 0.35     # a heard hit so near a known one is that hit
+PLAY_BLIND_WAY = 160.0     # while no sign says where the play is, an edge of the window moves at most so many columns
+                           # ... and what it needs to stop from the speed that it had at the last sign
+PLAY_LEAST_BY_HITTER = 0.35, 0.50      # at least this share of the hits that can be a near player's is judged by the one who hit: in a rally (under it that share says "not judged"), in a reel (under it the reel fails: the check saw too little)
+PLAY_LEAST_SOUNDS = 3      # ... a rally with fewer such hits is not judged on that share: an ace is a good rally
+PLAY_BODY = 0.35           # a near player who is seen whole is so many body heights wide at least (24 rallies: one in ten boxes is narrower)
+PLAY_STRIP = 1.0 / 3.0     # of a hitter whom the side of the film cuts, so much of the strip that is seen is enough in a window that stands at that side
+PLAY_LAW_ROOM = 100.0      # a window that is so near to the best place that any legal window can have is not late
+PLAY_TOP_S = 0.5           # a ball over the far players' reach that is over the top of the picture so soon at its last speed went up out of it: a lob
 PLAY_MIN_KNOWN = 0.5       # ... judged only when the ball or a player is known in this share of the rally
 PLAY_MIN_JUDGED = 0.35     # and only when the ball's place is known, or a hit is near, in this share of it
 PLAY_JUMP_SPEED = 3000.0   # columns/s of an edge of the window from one picture to the next: more is a jump (the planner's limit is 420, the older one reached 465)
@@ -777,6 +786,63 @@ def _window_moves(vx, vw, fps, hits):
     return out
 
 
+def _law_way(seconds):
+    """The columns that an edge of the window can go in this time from a stand, under the limits of the planner. Pure."""
+    import tallfollow as tf
+    up = tf.PLAY_SPEED / tf.PLAY_ACC
+    t = max(0.0, seconds)
+    return 0.5 * tf.PLAY_ACC * t * t if t < up else tf.PLAY_SPEED * (t - 0.5 * up)
+
+
+def _moves_blind(vx, vw, boxes, known, keep, fps, lo, hi, wanted, signs_at, lobs=(), far=(), waits=()):
+    """`(seconds, [(first frame, last frame, columns), ...])`: how long no sign says where the play is (`known` under `tallfollow.KNOWN`, of `tallfollow._blind`: blind means the same here and in the planner), and the stretches of that in which the window moves all the same.
+
+    Each edge is judged by itself, to the right and to the left. It may move `PLAY_BLIND_WAY` columns from its place at the last sign, and what it needs to stop from the speed that it had then. More is right only for a goal, as far as that needs:
+    a near player whom the window had whole at the last sign and who walks; the near players that the planner keeps (`keep`: one, or both when they fit); a hit of the far side in that time; one of the next signs (`tallfollow.AHEAD_S` after the first one), whose columns are in `signs_at(frame)`.
+    It sets out in time: `tallfollow.LEAD_S` before the goal, or as much earlier as the way takes at full speed. Where it went for a goal it may stand after that; does it turn, then the way back counts from there. After a lob (`lobs`: the frames at which the ball went over the top of the picture) it may be on its way at any time:
+    nothing can happen while the ball is up there. In the frames `waits` the window stands at the side of a hit beyond the film: only a sign calls it from there, not yet the players that it keeps after that. Pure."""
+    import tallfollow as tf
+    out, dark, a = [], 0, lo
+    edges = (vx, vx + vw)
+    while a < hi:
+        if known[a] >= tf.KNOWN:
+            a += 1
+            continue
+        b = next((q for q in range(a, hi) if known[q] >= tf.KNOWN), hi)
+        dark += b - a
+        needs = lambda left, right, j=a: min(0.0, left - vx[j]) or max(0.0, right - edges[1][j])
+        whole = lambda j, p: wanted(max(0.0, boxes[j][p][0]), min(W_DESIGN, boxes[j][p][2]))
+        k = max(0, a - 3)                       # the speed over the last three pictures before the stretch, and the way from that to a stand
+        runs = [max(-tf.PLAY_SPEED, min(tf.PLAY_SPEED, (e[a] - e[k]) * fps / max(1, a - k))) for e in edges]
+        stops = [math.copysign(v * v / (2.0 * tf.PLAY_ACC), v) for v in runs]
+        lob = any(f <= a and not any(known[q] >= tf.KNOWN for q in range(f + int(round(0.2 * fps)), a)) for f in lobs)
+        # the goals, `(frame, left, right)`: the signs, and the players
+        signs = [(j, *want) for j in range(a, min(hi, b + int(round(tf.AHEAD_S * fps)))) if known[j] >= (tf.KNOWN if j >= b else tf.KNOWN_FAR) for want in signs_at(j)]
+        had = [p for p in boxes[a] if p not in far and needs(*whole(a, p)) == 0.0]
+        players = [(q, *whole(q, p)) for q in range(a, b) for p in had if p in boxes[q]]
+        for q in range(a, min(len(known), b + (int(round(tf.AHEAD_S * fps)) if b == hi else 0))):          # the end of the point is no wall for the planner
+            stay = [boxes[q][p] for p in keep[q] if p in boxes[q]] if known[q] < tf.KNOWN else []
+            if stay:
+                players.append((q, *(tf._span(stay) if len(stay) > 1 else wanted(*tf._span(stay)))))
+        goals = [(j, left, right, max(tf.LEAD_S, abs(needs(left, right)) / tf.PLAY_SPEED + 0.5), sign) for sign, some in ((True, signs), (False, players)) for j, left, right in some]
+        worst, start = (0.0, None), {(e, way): a for e in (0, 1) for way in (-1.0, 1.0)}
+        may = {(e, way): way * edges[e][a] for e, way in start}          # as far as it may go to that side, up to now
+        for q in range(a, b):
+            now = [(left, right) for j, left, right, lead, sign in goals if (lob or (j - q) / fps <= lead) and q <= j + int(round(PLAY_NEAR_HIT_S * fps)) and (sign or q not in waits)]
+            for (e, way), m in start.items():
+                x = way * edges[e][q]
+                if x < way * edges[e][m]:          # it is further on the other side than ever: from the place where it turns the whole way back counts
+                    start[e, way], may[e, way] = q, x
+                    continue
+                more = max([right - edges[1][m] if way > 0.0 else vx[m] - left for left, right in now], default=0.0)
+                may[e, way] = max(may[e, way], min(x, way * edges[e][m] + max(0.0, more) + (max(0.0, way * stops[e]) if m == a else 0.0)))
+                worst = max(worst, (float(x - may[e, way]), q), key=lambda v: v[0])
+        if worst[0] > PLAY_BLIND_WAY:
+            out.append((a, worst[1], worst[0]))
+        a = b
+    return dark / fps, out
+
+
 def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_frame, hits_s=(), fps=30.0, bfps=30.0,
                        width=W_DESIGN, body_free=False, min_body=PLAY_MIN_BODY, max_lost_s=PLAY_MAX_LOST_S, frames=None, strong=()):
     """Does the tall window show the play? Judged with the data and the rules of the planner (`tallfollow.plan_play`).
@@ -784,30 +850,45 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     1. At each hit of a near player (`tallfollow.known_play`, called as the planner calls it) the hitter is in the window: a
        hit that the ball or the sound proves, one that is worked out from the flight before it, and one at a place in the picture
        where nobody is tracked (then the place is judged: half of `lo`..`hi` is enough). A player who hits outside the picture of the film
-       cannot be in any window (`tallfollow.beside_film`): that hit is written down as "outside the film" (`hits.outside_film`, and
-       `note` in its row of `hits.cut`), and does not fail. It is one only when that player was seen last at the very side of the film, and no ball is seen in the film at that hit: a ball
+       cannot be in any window (`tallfollow.beside_film`), but the window has a place then: at that side of the film, not more than `PLAY_SIDE_ROOM` from it, so that the ball is seen as it leaves and as it comes back.
+       At the hit itself; at one moment while the ball is away, when the hit was not heard; and never away from there for longer than `PLAY_BALL_LOST_S` while the ball is known to be there (`a`..`b` of the hit).
+       `hits.outside_film` counts them, and `note` in the row of `hits.cut` says "outside the film". This is said only with a fresh sign: the ball flew over that side or came back from there, or the track of that
+       player ended there at most `tallfollow.SIDE_FRESH_S` before. Else nobody knows where the hitter is, and the hit is not judged (`heard.not_judged`). And it is said only when no ball is seen in the film at that hit: a ball
        that is seen there decides, and the window must have its place. The planner wants the whole visible box, with no
        room beside it; of a box wider than the narrowest window less 40 columns it wants the middle part. A hit fails when
        less than `min_body` of that is in the window, or when the middle of the hitter is outside in more than a few of the
        pictures from `PLAY_ROUND_HIT_S` before the hit to as long after it. The time of a hit that is worked out and not heard
        is about right only: there the hitter must be in the window at one moment within `PLAY_ABOUT_S`.
-    2. Each other hit that is heard is judged too: by the ball, where its place is known, else by the players who
+       And from the moment when the ball flies to a near player until it is on its way back (`hold` of the hit) the middle of that player is not outside for longer than `PLAY_BALL_LOST_S`;
+       not at a hit that is worked out and not heard: at the end of a point nobody may play that ball.
+       Only what is in the film counts. Of a player whom the side of the film cuts only a strip is seen: `PLAY_STRIP` of it is enough in a window that stands at that side (`fits`).
+       No window can be at two far corners at once: when the hitter before had to be shown and no window under the limits of the planner can be at this one yet, one that is at most `PLAY_LAW_ROOM` behind the best of them is right (`in_time`).
+    2. Each other hit that is heard is judged too. When the near player who made it is known (`asks` of `tallfollow.known_play`), by that player: at least `min_body` of what the planner wants of them is in the window,
+       wherever the ball is and whoever else is in it. When a near player swings and a far one does too, or the ball is seen elsewhere, nothing says who it was (`maybe`): is less than `min_body` of the near ones who swing in the window, then neither the ball nor somebody else in it
+       passes the hit, it is not judged; nor when less than half of the near player with the fastest wrist is in the window, and nothing says that the far side made the sound (`afar`), or only a slow far wrist does. Else by the ball, where its place is known, else by the players who
        swing at that time (one of them is in the window), or by the far player whom the ball gives the sound (`theirs` of `tallfollow.known_play`; not judged when nobody knows where that one stood). A place that is only worked out is a weak sign, and the planner has the same: there
        the players come first, a near one who clearly swings (not within `tallfollow.NEAR_APART_S` after a near hit that is heard). The hit of a
-       player who left the picture (`tallfollow.unseen_hits`) is outside the film too, but only when no ball is seen in the film at that moment: `heard.outside_film`.
-       When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`.
-    3. From the serve to the end of the point the ball is in the window, sideways, where its place is known: seen, a short
+       player who left the picture (`tallfollow.unseen_hits`) is outside the film too, but only when no ball is seen in the film at that moment: `heard.outside_film`, judged as in rule 1.
+       When the ball is not known and nobody clearly swings the hit counts in `heard.not_judged`. But soon after a hit outside the film (`tallfollow.STAY_MOST_S`), with no ball seen back since, that sound is that hit (`still_there`): the window is at that side then.
+    3. The point is judged up to `tallfollow.END_S` after `dead_frame`, and longer as long as the ball is in play (`live` of `tallfollow.known_play`). From the serve to its end the ball is in the window, sideways, where its place is known: seen, a short
        gap, or worked out between two hits (`tallfollow.ball_road`). It may be outside for `PLAY_BALL_LOST_S` in all; a
        picture where it is not known does not end such a stretch, and does not make it longer. Only within
        `PLAY_NEAR_HIT_S` of a hit the hitter in the window is enough.
     4. No stretch longer than `max_lost_s` is without the play. This is the only rule where the ball is not known: then a
        player in play must be in the window, the near player who hits next (from `AHEAD_S` before the hit) and the one who hit
-       in the last second; when no hit is near, or only that of a player outside the film, each near player. For a hit where nobody is tracked its place counts. A player counts
+       in the last second; when no hit is near, each near player. For a hit where nobody is tracked its place counts. A player counts
        when the middle of the visible box is in the window. A far player never counts. A picture with no ball and no near player is not known.
-    5. The window is a tall one inside the picture, there is one for each picture to the end of the point (and for `frames`
+       After a hit outside the film the ball is at that side until it is seen back, or for `tallfollow.STAY_MOST_S` (`stay` of the hit): a window that waits there has the play. A last ball that truly left over the side, with no sound and no hit after it, was out (`went_out`): nobody played it, and for that time there is no play to show.
+    5. While no sign says where the play is the window stands still (`_moves_blind`; the planner has the same rule, `tallfollow._blind`): an edge that goes more than `PLAY_BLIND_WAY` columns with no sign and no player to go to fails, counted from the place where it turned last. `no_sign` has the seconds and the number of such moves.
+    6. Of the hits that can be a near player's at least `PLAY_LEAST_BY_HITTER` are judged by the one who hit, or the check saw too little. Under the first number the share of this rally is not judged: `hitter.not_judged` says so with the numbers, and nothing fails and nothing stops.
+       Not asked with fewer than `PLAY_LEAST_SOUNDS` such hits. The second number is for the whole reel, and that one fails it (`_few_by_hitter`); so does a reel in which `hitter.shown` is 0 in each rally.
+    7. The window is a tall one inside the picture, there is one for each picture to the end of the point (and for `frames`
        pictures, when that is given), and it does not jump or swing (`_window_moves`). This fails also without a hit.
 
-    A point with no known near hit, and with nothing wrong, is not judged: a rally without a hit is no rally that this can judge. Nor is a point where
+    `hitter` says how blind the check was: of the hits that can be a near player's (`hits`) those that were judged by the one who hit (`known`): a player with a box, or the side of the film where that player is; `share` is the one by the other, and `shown` those whose near player is in the window at the hit.
+    The others were judged by the ball, by a place, by the players who swing, or not at all. The sounds of the far side (`far`) are not in `hits`, nor a ball that nobody played, nor what comes after the ball is dead.
+
+    A point with no known near hit, or with none to count, and with nothing wrong, is not judged: a rally without a hit is no rally that this can judge. Nor is a point where
     the ball's place is known, or a hit is near, in less than `PLAY_MIN_JUDGED` of the pictures. `judged` has that share,
     `blind` the longest stretch without either (look at that one by eye), and `ball` the share with a known ball and how much
     of that is in the window: a pass speaks for the judged part of the point only.
@@ -879,12 +960,14 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     ball = tf.ball_x(free, n, int(round((t0 - bt0) * bfps)), fps=fps, bfps=bfps, serve_frame=serve_frame) if free else np.full(n, np.nan)
     heard = tf.wrist_speeds_at_hits(track, [int(round((float(h) - t0) * fps)) for h in hits_s or []], t0, fps=fps) if hits_s else None
     ball, boxes = tf._clean_ball(ball, n, s), tf._clean_boxes(boxes, s)
-    after = None if dead_frame is None else int(dead_frame) + int(round(0.3 * fps))
+    after = None if dead_frame is None else int(dead_frame) + int(round(tf.END_S * fps))
     kept = {id(fl) for fl in free}
     clean = tf._clean_flights(free, s)
     facts = tf.known_play(ball if free else None, boxes, clean, clean + tf._clean_flights([fl for fl in flights if id(fl) not in kept], s),
-                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame), strong=tf._clean_flights(strong, s))
+                          heard=heard, far=far, t0=t0, bt0=bt0, fps=fps, bfps=bfps, last=after, serve=int(serve_frame), strong=tf._clean_flights(strong, s), wide=tf._widest(float(vw.min())))
     hits, wish = facts['hits'], np.where(np.isnan(facts['ball']), facts['road'], facts['ball'])
+    if after is not None:                       # the job's end of the point is a sign and no wall: the planner looks at `END_S` more, and at the ball as long as it is in play after that
+        hi = min(n, facts['live'] + 1)
     if not any(k not in far for q in range(lo, hi) for k in boxes[q]):
         return stop('no near player is tracked in the point')
 
@@ -898,29 +981,116 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     narrow, round_hit = float(vw.min()), int(round(PLAY_ROUND_HIT_S * fps))
     heard_at = sorted({int(round((float(h) - t0) * fps)) for h in hits_s or []})
     missed, inside_film = 0, [h for h in hits if not tf.beside_film(h)]
+
+    def wanted(a, b):
+        """What the planner wants of a box: the middle part of a wide one."""
+        return (a, b) if b - a <= narrow - 40.0 else (0.5 * (a + b) - 0.5 * narrow + 20.0, 0.5 * (a + b) + 0.5 * narrow - 20.0)
+
+    def body_in(j, a, b):
+        """The share of the columns a..b in the window: only what is in the film counts."""
+        return max(0.0, min(b, vx[j] + vw[j]) - max(a, vx[j])) / max(b - a, 1e-6)
+
+    def fits(j, a, b, box=None, least=None):
+        """Is enough (`least`, else `min_body`) of the columns a..b in the window? Of a body (`box`) that the side of the film cuts only a strip is seen, and a few columns are a large share of it:
+        there `PLAY_STRIP` of the strip is enough, when the window stands so near to that side of the film that it loses no more than a quarter of a whole body (and not more than `PLAY_SIDE_ROOM`)."""
+        share = body_in(j, a, b)
+        if share >= (float(min_body) if least is None else least):
+            return True
+        if box is None or not (box[0] < 0.0 or box[2] > W_DESIGN):
+            return False
+        off = vx[j] if box[0] < 0.0 else W_DESIGN - vx[j] - vw[j]
+        whole = min(narrow - 40.0, max(box[2] - box[0], PLAY_BODY * (box[3] - box[1])))
+        return bool(share >= PLAY_STRIP and off <= min(PLAY_SIDE_ROOM, 0.25 * whole))
+
+    def has(j, pid):
+        """Is this player in the window at the frame `j`: the middle of the box, or enough of a body that the side of the film cuts (`fits`)?"""
+        v = boxes[j][pid]
+        return seen(j, middle(v)) or (v[0] < 0.0 or v[2] > W_DESIGN) and fits(j, *wanted(max(0.0, v[0]), min(W_DESIGN, v[2])), v)
+
+    def in_time(h, j, a, b, share):
+        """Does the window do what a legal one can to have so much (`share`) of the columns a..b of the hit `h` at the frame `j`? The hitter before had to be in it until `PLAY_ROUND_HIT_S` after that hit: from there on
+        it can go at the speed of the planner. True when no window can be there yet and this one is not more than `PLAY_LAW_ROOM` behind the best one."""
+        old = next((g for g in reversed(hits) if g['f'] < h['f']), None)
+        if old is None or j <= old['f']:
+            return False
+        c, d = wanted(old['lo'], old['hi'])
+        wide, way = tf._widest(narrow), _law_way((j - old['f'] - round_hit) / fps)
+        if 0.5 * (a + b) > 0.5 * (c + d):       # to the right: the best window had just enough of the old hitter at its left edge
+            best, need, now = min(W_DESIGN, c + (1.0 - float(min_body)) * (d - c) + wide) + way, a + share * (b - a), vx[j] + vw[j]
+        else:
+            best, need, now = -(max(0.0, d - (1.0 - float(min_body)) * (d - c) - wide) - way), -(b - share * (b - a)), -vx[j]
+        return best < need and now >= best - PLAY_LAW_ROOM
+
+    def longest(frames, good):
+        """`(first frame, number)` of the longest row of `frames` where `good` is False."""
+        most, run = (None, 0), 0
+        for j in frames:
+            run = 0 if good(j) else run + 1
+            most = (j - run + 1, run) if run > most[1] else most
+        return most
+
+    def at_side(h, at=None):
+        """Is the window at the side of the film where the player of this hit is? The hit goes into `cut`, and into the failures when it is not. `at`: a sound that is this hit; the time of `h` was a guess then."""
+        right = h['way'] > 0.0
+        off = lambda j: float(W_DESIGN - vx[j] - vw[j] if right else vx[j])
+        q = min(max(int(h['f'] if at is None else at), 0), n - 1)
+        away = range(max(lo, h.get('a', q)), min(hi, h.get('b', q) + 1)) if at is None else ()
+        gap = off(q) if any(abs(j - q) <= 1 for j in heard_at) or not len(away) else min(off(j) for j in away)
+        since, count = longest(away, lambda j: off(j) <= PLAY_SIDE_ROOM)
+        good = gap <= PLAY_SIDE_ROOM and count / fps <= PLAY_BALL_LOST_S or h in unplayed
+        cut.append({'frame': q, 't_s': round(q / fps, 2), 'player': None, 'note': 'outside the film', 'side': 'right' if right else 'left', 'missing_px': round(gap), 'ok': good})
+        if h in unplayed:
+            cut[-1]['note'] = 'outside the film, and nothing says that anybody played this ball'
+        if not good:
+            failures.append(f"a hit beyond the {'right' if right else 'left'} side of the film at +{q / fps:.1f}s and the window {vx[q]:.0f}..{vx[q] + vw[q]:.0f} is {gap:.0f} columns from that side" if gap > PLAY_SIDE_ROOM else
+                            f"a hit beyond the {'right' if right else 'left'} side of the film at +{q / fps:.1f}s and the window is away from that side for {count / fps:.1f}s from +{since / fps:.1f}s, while the ball is there")
+        return good
+
+    def went_out():
+        """`(frame, hits)`: the last ball of the point flew over a side of the film, and nothing comes after that: no sound, and no other hit. Then it was out, and nobody played it (`hits`: the ones worked out beyond that side): the window need not wait there.
+        Only a ball that truly leaves: it is seen last at most `tallfollow.SWING_BALL` from that side, its speed takes it over it, the planner has a hit there, and the window had it when it went. Else `(inf, [])`."""
+        way = max((w for w in tf._ball_ways(facts['flights'], t0, bt0, fps, bfps) if w[-1][0] * fps < hi), key=lambda w: w[-1][0], default=None)
+        if way is None:
+            return math.inf, []
+        at, x, speed = way[-1][0] * fps, way[-1][1], tf._side_speed(way)
+        left = x if speed < 0.0 else W_DESIGN - x
+        after = [h for h in hits if h['f'] > at]
+        if left > min(tf.SWING_BALL, tf.SIDE_REACH_S * abs(speed)) or any(at < j < hi for j in heard_at) or not after or any(not tf.beside_film(h) or h['way'] * speed <= 0.0 for h in after) or not seen(min(n - 1, max(0, int(at))), x):
+            return math.inf, []
+        return at, after
+
+    out_at, unplayed = went_out()
+    shown = 0                                   # the hits of near players who are in the window at them
     for h in hits:
-        q, a, b = h['f'], h['lo'], h['hi']
-        if tf.beside_film(h):                   # no window can show that player: written down, and no fail
-            cut.append({'frame': int(q), 't_s': round(q / fps, 2), 'player': None, 'note': 'outside the film', 'ok': True})
+        q = h['f']
+        if tf.beside_film(h):                   # no window can show that player: it shows the side where they are
+            at_side(h)
             continue
-        if b - a > narrow - 40.0:
-            a, b = 0.5 * (a + b) - 0.5 * narrow + 20.0, 0.5 * (a + b) + 0.5 * narrow - 20.0
+        a, b = wanted(h['lo'], h['hi'])
         # the time of a hit that is worked out is known only when it was heard: else the window has some time for it
         about = int(round(PLAY_ABOUT_S * fps)) if h.get('road') and not any(abs(j - q) <= 1 for j in heard_at) else 0
-        shares = {j: max(0.0, min(b, vx[j] + vw[j]) - max(a, vx[j])) / max(b - a, 1e-6) for j in range(max(0, q - about), min(n, q + about + 1))}
+        flies = [j for j in range(max(lo, h['hold'][0]), min(hi, h['hold'][1] + 1)) if h['pid'] in boxes[j]] if h.get('hold') and not about else []
+        since, count = longest(flies, lambda j: has(j, h['pid']) or in_time(h, j, max(0.0, boxes[j][h['pid']][0]), min(W_DESIGN, boxes[j][h['pid']][2]), 0.5))
+        lonely = count / fps > PLAY_BALL_LOST_S
+        if lonely:
+            failures.append(f"the ball flies to player {h['pid']} and the middle of that player is outside the window for {count / fps:.1f}s from +{since / fps:.1f}s (limit {PLAY_BALL_LOST_S:.1f}s)")
+        shares = {j: body_in(j, a, b) for j in range(max(0, q - about), min(n, q + about + 1))}
         best = max(shares, key=lambda j: (shares[j], -abs(j - q)))
         share, left, right = float(shares[best]), float(vx[best]), float(vx[best] + vw[best])
-        near = [] if about else [seen(j, middle(boxes[j][h['pid']])) for j in range(max(0, q - round_hit), min(n, q + round_hit + 1)) if h['pid'] in boxes[j]]
+        near = [] if about else [has(j, h['pid']) or in_time(h, j, max(0.0, boxes[j][h['pid']][0]), min(W_DESIGN, boxes[j][h['pid']][2]), 0.5) for j in range(max(0, q - round_hit), min(n, q + round_hit + 1)) if h['pid'] in boxes[j]]
         there = float(sum(near)) / len(near) if near else 1.0
-        if share > 0.995 and there == 1.0:
+        if share > 0.995 and there == 1.0 and not lonely:
+            shown += h['pid'] is not None
             continue
         # of a hitter whom nobody tracked only the place is known: the middle of those columns is enough
-        bad = bool(share < (0.5 if h['pid'] is None else float(min_body)))
+        enough = 0.5 if h['pid'] is None else float(min_body)
+        bad = not fits(best, a, b, boxes[q].get(h['pid']), enough) and not in_time(h, best, a, b, enough)
         late = not bad and there < PLAY_ROUND_HIT
-        missed += bad or late
+        missed += bad or late or lonely
+        shown += h['pid'] is not None and not (bad or late or lonely)
         by = 'flight before it' if h.get('road') else 'sound' if h['ball'] is None else 'ball'
         cut.append({'frame': int(q), 't_s': round(q / fps, 2), 'player': h['pid'], 'by': by, 'body_in': round(share, 2), 'round_in': round(there, 2),
-                    'missing_px': round(max(left - a, b - right, 0.0)), 'ok': not (bad or late)})
+                    'missing_px': round(max(left - a, b - right, 0.0)), 'ok': not (bad or late or lonely)})
         who = 'a player in the picture whom nobody tracked' if h['pid'] is None else f"player {h['pid']}"
         if bad:
             failures.append(f"hitter outside at +{q / fps:.1f}s: {share:.0%} of {who} (x={a:.0f}..{b:.0f}) is in the window "
@@ -929,7 +1099,17 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
             failures.append(f"hitter outside round +{q / fps:.1f}s: the middle of {who} is in the window in {there:.0%} of the pictures "
                             f"from {PLAY_ROUND_HIT_S:.1f}s before the hit to {PLAY_ROUND_HIT_S:.1f}s after it; the hit is known from the {by}")
 
-    others = {'count': 0, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'outside_film': 0, 'not_judged': 0, 'not_judged_at_s': []}
+    others = {'count': 0, 'by_hitter': 0, 'by_ball': 0, 'by_players': 0, 'outside': 0, 'outside_film': 0, 'not_judged': 0, 'not_judged_at_s': []}
+    whose = afar = again = 0                    # the heard hits that were judged by the one who hit; those of the far side; those that are a hit of `hits`
+
+    def nobody_knows(q):
+        others['not_judged'] += 1
+        others['not_judged_at_s'].append(round(q / fps, 2))
+
+    def still_there(q):
+        """The hit beyond a side of the film after which nobody saw the ball come back before the sound at `q`, `tallfollow.STAY_MOST_S` after it at most, or None: the sound is that hit, its first time was worked out from the flight."""
+        return next((h for h in reversed(hits) if tf.beside_film(h) and h['f'] < q <= min(h['stay'], h['f'] + tf.STAY_MOST_S * fps)), None)
+
     for q in heard_at:
         if not lo <= q < hi or any(abs(q - h['f']) <= PLAY_SAME_HIT_S * fps for h in hits):
             continue
@@ -943,21 +1123,55 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
         guess = bool(at) and all(np.isnan(facts['ball'][j]) for j in at)
         soon = any(0 < q - h['f'] < tf.NEAR_APART_S * fps and any(abs(j - h['f']) <= PLAY_SAME_HIT_S * fps for j in heard_at) for h in hits)
         # a ball that is SEEN in the film at that moment decides, before anybody can be outside the film
-        gone = np.isnan([facts['seen'][j] for j in at]).all() and tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, after)
+        gone = np.isnan([facts['seen'][j] for j in at]).all() and tf.unseen_hits({q: (heard or {}).get(q, {})}, boxes, hits, facts['ball'], far, fps, None if after is None else facts['live'])
         if guess and (q in facts['theirs'] or not soon and any(k not in far for k in swing)):
             at = []
+        there = still_there(q)
+        if there and (gone or not (q in facts['asks'] or at or swing)):
+            others['outside_film'] += 1
+            others['outside'] += not at_side(there, q)
+            again += 1                          # it is in `hits` already
+            continue
+        if any(h.get('lost') for h in gone or ()) or any(abs(q - f) <= 1 for f in facts['lost']):
+            nobody_knows(q)                     # the hitter is not in the picture, and nothing fresh says at which side
+            continue
         if gone:                                # one who left the picture must have hit it: no window can show that player
             others['outside_film'] += 1
+            others['outside'] += not at_side(gone[0])
+            whose += 1
             continue
-        if at:
+        whose += q in facts['asks']             # one or the other: a hit of a near player, or one of the far side
+        afar += q in facts['afar'] and q not in facts['asks']
+        # A near player who swings is looked at, whoever else is in the window. When nothing says that they hit it, and they are not in it, nobody knows.
+        # The same for a ball that is in the window when the fastest wrist is that of a near player who is not: no far wrist and no ball at the far side says that it was a bounce or a far hit
+        fastest = max(((v, k) for k, v in (heard or {}).get(q, {}).items() if k in boxes[q]), default=(0.0, None))
+        pairs = facts['maybe'][q][0] if q in facts['maybe'] else (fastest[1],) if fastest[0] >= tf.SWING_LOW and fastest[1] not in far and q not in facts['afar'] and q not in facts['theirs'] else ()
+        some = [k for k in pairs if k in boxes[q]]
+        out = lambda ks, least=None: any(not fits(q, *wanted(*tf._span([boxes[q][k]])), boxes[q][k], least) for k in ks)
+        passed_by = out(some, None if q in facts['maybe'] else 0.5)
+        # the ball was seen last with a far player, but their wrist is not faster than one of few pixels can shake, and a near one who is not in the window swings as fast: the planner leaves it to the far side, and the check does not know
+        speeds = {k: v for k, v in (heard or {}).get(q, {}).items() if k in boxes[q]}
+        weak = q in facts['afar'] and q not in facts['theirs'] and max((v for k, v in speeds.items() if k in far), default=0.0) < tf.FAR_SWING * tf.SWING and out([k for k in swing if k not in far and swing[k] >= 0.7 * max(swing.values())])
+        if q in facts['asks']:                  # a near player hit it: they are in the window, whoever else is
+            others['by_hitter'] += 1
+            a, b = wanted(*(min(W_DESIGN, max(0.0, boxes[q][facts['asks'][q]][k])) for k in (0, 2)))
+            share = body_in(q, a, b)
+            good, what = fits(q, a, b, boxes[q][facts['asks'][q]]), f"{1.0 - share:.0%} of player {facts['asks'][q]}, who swings (x={a:.0f}..{b:.0f}), is"
+            shown += good
+        elif at and passed_by and any(seen(j, wish[j]) for j in at):
+            nobody_knows(q)
+            continue
+        elif at:
             others['by_ball'] += 1
             good, what = any(seen(j, wish[j]) for j in at), f'the ball (x={float(np.median(wish[at])):.0f}) is'
+        elif swing and (q in facts['maybe'] and passed_by or weak) and any(seen(q, middle(boxes[q][k])) for k, v in swing.items() if v >= 0.7 * max(swing.values())):
+            nobody_knows(q)                     # somebody else who swings is in the window: that does not pass this hit
+            continue
         elif swing:
             others['by_players'] += 1
             good, what = any(seen(q, middle(boxes[q][k])) for k, v in swing.items() if v >= 0.7 * max(swing.values())), 'the players who swing are'
         else:
-            others['not_judged'] += 1
-            others['not_judged_at_s'].append(round(q / fps, 2))
+            nobody_knows(q)
             continue
         if not good:
             others['outside'] += 1
@@ -965,11 +1179,14 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
 
     ball_in = ball_known = judged = run = 0
     away, blind, dark = (0, None), (0, None), 0
+    nearby = {q: [h for h in inside_film if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps] for q in range(lo, hi)}
+    # after the job's end of the point nothing has to come: the time after the last sign there does not count as time in which nobody knows
+    ends = min(hi, max([hi if dead_frame is None else int(dead_frame)] + [q + 1 for q in range(lo, hi) if nearby[q] or not np.isnan(wish[q])]))
     for q in range(lo, hi):
-        near = [h for h in inside_film if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps]
+        near = nearby[q]
         if near or not np.isnan(wish[q]):
             judged, dark = judged + 1, 0
-        else:
+        elif q < ends:
             dark += 1
             blind = max(blind, (dark, q - dark + 1), key=lambda v: v[0])
         if np.isnan(wish[q]):
@@ -984,15 +1201,19 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
     if away[0] / fps > PLAY_BALL_LOST_S:
         failures.append(f'the ball is outside the window for {away[0] / fps:.1f}s from +{away[1] / fps:.1f}s (limit {PLAY_BALL_LOST_S:.1f}s), and its place is known')
 
-    lost, known, first, stretch, longest = 0, 0, None, 0, (0, None)
+    lost, known, first, stretch, worst = 0, 0, None, 0, (0, None)
     for q in range(lo, hi):
         here = boxes[q]
         ahead = next((h for h in hits if h['f'] >= q), None)
         last = next((h for h in reversed(hits) if h['f'] <= q), None)
         turn = [h for h, near_s, d in ((ahead, tf.AHEAD_S, -1), (last, 1.0, 1)) if h and d * (q - h['f']) <= near_s * fps]
         has_ball = not np.isnan(wish[q])
+        if out_at < q <= out_at + tf.STAY_MOST_S * fps and not has_ball:         # as long as the window may stand at that side, and no longer
+            known, stretch = known + 1, 0
+            continue
         if has_ball:
             turn = [h for h in hits if abs(q - h['f']) <= PLAY_NEAR_HIT_S * fps]
+        beyond = [h for h in hits if tf.beside_film(h) and (any(h is t for t in turn) or h['f'] <= q <= h['stay'])]      # nobody saw the ball come back: it is still there
         turn = [h for h in turn if not tf.beside_film(h)]
         # a hitter whom nobody tracked has no box: the place of the hit stands for them
         play = [here[h['pid']] if h['pid'] in here else (h['lo'], 0.0, h['hi']) for h in turn if h['pid'] is None or h['pid'] in here]
@@ -1001,28 +1222,47 @@ def check_play_framing(vx, view, track, flights, t0, bt0, serve_frame, dead_fram
             if not play:
                 continue
         known += 1
-        if (has_ball and seen(q, wish[q])) or any(seen(q, middle(v)) for v in play):
+        if (has_ball and seen(q, wish[q])) or any(seen(q, middle(v)) for v in play) or (not has_ball and any(seen(q, min(W_DESIGN, max(0.0, h['way']))) for h in beyond)):
             stretch = 0
             continue
         lost += 1
         stretch, first = stretch + 1, q if stretch == 0 else first
-        longest = max(longest, (stretch, first), key=lambda v: v[0])
-    if hits and longest[0] / fps > float(max_lost_s):
-        failures.append(f'the play is outside the window for {longest[0] / fps:.1f}s from +{longest[1] / fps:.1f}s (limit {float(max_lost_s):.1f}s): '
+        worst = max(worst, (stretch, first), key=lambda v: v[0])
+    if hits and worst[0] / fps > float(max_lost_s):
+        failures.append(f'the play is outside the window for {worst[0] / fps:.1f}s from +{worst[1] / fps:.1f}s (limit {float(max_lost_s):.1f}s): '
                         'neither the ball nor, where its place is not known, a player in play is in it')
 
+    def signs_at(q):
+        """The columns that each sign at the frame `q` wants in the window: the ball with the room that the planner gives it, and the one who hits then or to whom the ball flies (`hold`)."""
+        out = [] if np.isnan(wish[q]) else [(max(0.0, wish[q] - tf.ROOM_BALL), min(W_DESIGN, wish[q] + tf.ROOM_BALL))]
+        for h in hits:
+            if abs(h['f'] - q) <= round_hit + 1 or h.get('hold', (0, -1))[0] <= q <= h.get('hold', (0, -1))[1] or tf.beside_film(h) and h.get('a', q + 1) <= q <= h.get('b', -1):
+                box = boxes[q].get(h['pid'])
+                out.append(wanted(box[0], box[2]) if box else wanted(h['lo'], h['hi']))
+        return out + [wanted(boxes[q][k][0], boxes[q][k][2]) for f, k in [*facts['asks'].items(), *facts['far_hits']] if abs(f - q) <= round_hit + 1 and k in boxes[q]]
+
+    # a ball that is over the top of the picture `PLAY_TOP_S` after its last place, at its last speed, and is higher there than a far player reaches: a fast flat ball to the far side goes up in the picture too
+    over = tf._far_side(boxes, far)
+    lobs = [int(round((bt0 + w[-1][0] / bfps - t0) * fps)) for w in (fl['pts'] for fl in facts['flights']) if len(w) >= 4 and w[-1][2] < w[-4][2] and (not over or w[-1][2] < over[0] - 2.5 * over[1]) and w[-1][2] + (w[-1][2] - w[-4][2]) / (w[-1][0] - w[-4][0]) * PLAY_TOP_S * bfps <= 0.0]
+    dark_s, moved = _moves_blind(vx, vw, boxes, facts['known'], facts['keep'], fps, lo, hi, wanted, signs_at, lobs, far, {q for h in hits if tf.beside_film(h) for q in range(h['f'], h['stay'] + 1)})
+    failures += [f'the window moved blind from +{a / fps:.1f}s to +{b / fps:.1f}s: {far_:.0f} columns with no ball and no hit to say so (limit {PLAY_BLIND_WAY:.0f})' for a, b, far_ in moved]
+    # of the hits that can be a near player's: not the sounds of the far side, nor a ball that nobody played
+    all_hits = len(hits) - len(unplayed) + others['count'] - again - afar
+    by_hitter = sum(h['pid'] is not None or tf.beside_film(h) for h in hits) - len(unplayed) + whose
+    few = all_hits >= PLAY_LEAST_SOUNDS and by_hitter < PLAY_LEAST_BY_HITTER[0] * all_hits
+    why = f'only {by_hitter} of {all_hits} hits could be judged by the player who hit ({by_hitter / all_hits:.0%}, limit {PLAY_LEAST_BY_HITTER[0]:.0%}), and for {dark_s:.1f}s no sign says where the play is' if few else None
     signs, outside = _near_signs(flights, records, far, float(track['t0']), float(track.get('fps') or fps), t0, bt0, fps, bfps, lo, hi, vx, vw, s)
     more = {'hits': {'checked': len(inside_film), 'outside': missed, 'outside_film': len(hits) - len(inside_film), 'cut': cut}, 'near_signs': {'count': signs, 'outside': outside},
-            'lost': {'longest_s': round(longest[0] / fps, 2), 'at_s': None if longest[1] is None else round(longest[1] / fps, 2),
+            'lost': {'longest_s': round(worst[0] / fps, 2), 'at_s': None if worst[1] is None else round(worst[1] / fps, 2),
                      'share': round(lost / float(hi - lo), 4)}, 'known': round(known / float(hi - lo), 4),
-            'heard': others, 'judged': round(judged / float(hi - lo), 4),
-            'blind': {'longest_s': round(blind[0] / fps, 2), 'at_s': None if blind[1] is None else round(blind[1] / fps, 2)},
+            'heard': others, 'hitter': {'hits': all_hits, 'known': by_hitter, 'share': round(by_hitter / all_hits, 4) if all_hits else None, 'shown': shown, 'far': afar, 'not_judged': why}, 'judged': round(judged / float(ends - lo), 4),
+            'blind': {'longest_s': round(blind[0] / fps, 2), 'at_s': None if blind[1] is None else round(blind[1] / fps, 2)}, 'no_sign': {'s': round(dark_s, 2), 'moved': len(moved)},
             'ball': {'known': round(ball_known / float(hi - lo), 4), 'inside': round(float(ball_in) / ball_known, 4) if ball_known else None,
                      'longest_out_s': round(away[0] / fps, 2), 'at_s': None if away[1] is None else round(away[1] / fps, 2)}}
-    if not failures and not hits:
+    if not failures and not (hits and all_hits):          # nor with nothing but a ball that went out and sounds of the far side
         return _not_judged('no near hit is known in the point', **more)
-    if not failures and judged < PLAY_MIN_JUDGED * (hi - lo):
-        return _not_judged(f'the place of the ball or a hit is known in only {judged / float(hi - lo):.0%} of the point', **more)
+    if not failures and judged < PLAY_MIN_JUDGED * (ends - lo):
+        return _not_judged(f'the place of the ball or a hit is known in only {judged / float(ends - lo):.0%} of the point', **more)
     if not failures and known < PLAY_MIN_KNOWN * (hi - lo):
         return _not_judged(f'the ball or a player is known in only {known / float(hi - lo):.0%} of the point', **more)
     return {'ok': not failures, 'reason': None, 'failures': failures, **more}
@@ -1113,15 +1353,30 @@ def _tag(line):
     return line.split(']')[0].split(' ')[-1].strip('[')
 
 
+def _few_by_hitter(clips):
+    """`[a line]` when fewer of the hits of the whole reel were judged by the one who hit than `PLAY_LEAST_BY_HITTER` says, or when no hit of it has its near player in the window, else `[]`. Pure."""
+    plays = [c['play'] for c in clips.values() if (c.get('play') or {}).get('hitter')]
+    hits, known = (sum(p['hitter'][k] for p in plays) for k in ('hits', 'known'))
+    dark = sum(p['no_sign']['s'] for p in plays)
+    if hits and not sum(p['hitter']['shown'] for p in plays):
+        return [f'[tall] at none of the {hits} hits of the reel is the near player who hit in the window: a reel that never shows them does not pass']
+    return [f'[tall] only {known} of {hits} hits of the reel could be judged by the player who hit ({known / hits:.0%}, limit {PLAY_LEAST_BY_HITTER[1]:.0%}), and for {dark:.1f}s of play no sign says where it is: this check saw too little to pass the reel'
+            ] if hits and known < PLAY_LEAST_BY_HITTER[1] * hits else []
+
+
 def _play_summary(clips, failures, not_judged):
     """The play check of all clips and the tall file itself in one place: `verdict`, and the counts per clip and together.
     Of the two lists only the lines marked `play` or `tall` count: another check that fails or stops says nothing about the play."""
     plays = {cid: c['play'] for cid, c in clips.items() if c.get('play')}
     failed = sum(p['ok'] is False for p in plays.values())
-    wrong = [f for f in failures if _tag(f) in ('play', 'tall')]
+    wrong = [f for f in failures if _tag(f) in ('play', 'tall')] or _few_by_hitter(clips)
     not_judged = [f for f in not_judged if _tag(f) in ('play', 'tall')] or [k for k, p in plays.items() if p['ok'] is None]
     count = lambda *keys: sum(p.get(keys[0], {}).get(keys[1], 0) for p in plays.values())
+    all_hits = count('hitter', 'hits')
     return {
+        'hits_judged_by_hitter': round(count('hitter', 'known') / all_hits, 4) if all_hits else None,
+        'hitter_not_judged': {k: [p['hitter']['known'], p['hitter']['hits']] for k, p in plays.items() if p.get('hitter', {}).get('not_judged')},
+        'no_sign_s': round(count('no_sign', 's'), 2), 'moved_blind': count('no_sign', 'moved'),
         'verdict': 'FAIL' if wrong else 'PASS' if plays and not not_judged else 'NOT JUDGED',
         'clips': len(plays), 'clips_failed': failed, 'clips_not_judged': sum(p['ok'] is None for p in plays.values()),
         'hits': count('hits', 'checked'), 'hitter_outside': count('hits', 'outside'), 'outside_film': count('hits', 'outside_film') + count('heard', 'outside_film'),
@@ -1158,8 +1413,11 @@ def play_line(play):
     least = 'nothing' if play['least_judged'] is None else f"{play['least_judged']:.0%} or more"
     blind = play['longest_blind']
     look = f", nothing known for {blind['longest_s']} s from +{blind['at_s']} s of {blind['clip']}: look there" if blind and blind['longest_s'] else ''
+    few = ', '.join(f'{k} {known} of {hits}' for k, (known, hits) in sorted((play.get('hitter_not_judged') or {}).items()))
     return (f"{play['verdict']}: hitter outside {play['hitter_outside']} of {play['hits']} known near hits ({play['outside_film']} more by a player outside the film), "
             f"{play['heard_outside']} of {play['heard_hits']} other heard hits outside, {play['heard_not_judged']} of them not judged, "
+            f"{'no hit' if play['hits_judged_by_hitter'] is None else format(play['hits_judged_by_hitter'], '.0%') + ' of all hits'} judged by the hitter{f' (too few to say, look there: {few})' if few else ''}, "
+            f"no sign of the play for {play['no_sign_s']} s ({play['moved_blind']} moves of the window in it), "
             f"longest time without a ball whose place is known {play['longest_ball_out_s']} s, judged {least} of each point{look} "
             f"({play['near_signs_outside']} of {play['near_signs']} signs of a near hit), {play['clips_failed']} clips failed, "
             f"{play['clips_not_judged']} of {play['clips']} not judged, longest time without the ball and the players in play {play['longest_lost_s']} s")
@@ -2947,6 +3205,7 @@ def evaluate_reel(work_dir, report=None, layouts=('wide', 'tall'), require_v9=Fa
             all_failures.append(f'[3d-fireball] match mean confident coverage {mean_conf_3d:.1f}% < 40.0% across {len(fire_3d_rep)} clips')
 
     if 'tall' in layouts:      # last, so that a broken file that the ending found counts too
+        all_failures += _few_by_hitter(checks['clips'])
         checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
     result = _result(all_failures, not_judged, checks)
     if write_report:
@@ -3286,6 +3545,7 @@ def preflight_reel(work_dir, view=DEFAULT_TALL_VIEW, require_v9=False, layouts=(
     if 'tall' in layouts:
         if not point_items:
             not_judged.append('[tall] there are no points to judge')
+        all_failures += _few_by_hitter(checks['clips'])
         checks['play'] = _play_summary(checks['clips'], all_failures, not_judged)
 
     clip_covs = [
