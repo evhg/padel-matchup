@@ -27,6 +27,7 @@ ahead is taken only when its plan is the same as in the job's own plan; else it 
 times.jsonl: one line for each step ("step", "clip", "start", "end", "seconds", "lock_wait_s", "core_wait_s", "cores", "cores_used", "gb", "reads"), and one
 for each command inside a step ("part", "of"). For the court also what its own Python did ("part": "python")."""
 import json, os, sys, time
+import measured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAST = 0.1      # a part of a command or of the Python work shorter than this gets no line
@@ -62,8 +63,10 @@ def short(cmd):
 def tool_args(name, args, env):
     """The real command of a call: few threads for the filters, the reader and each x264. "-threads 0" is every core on Modal. A call that names its own number of
     threads keeps it, its filters have no more than that, and no number is above what the step has.
-    A cut by the video chip has all threads of its step: there is no x264 to share with, and the colour table is its slow part. Pure."""
+    A cut by the video chip has all threads of its step: there is no x264 to share with, and the colour table is its slow part.
+    A call whose pictures are measured (measured.py: it has the mark in `env`) keeps its fixed number of filter threads, also above the cores of the step. Pure."""
     most = env.get('REEL_THREADS' if 'h264_videotoolbox' in args else 'REEL_READ', '2'); few = lambda x, top: str(min(int(x) or int(top), int(top)))
+    fixed = measured.fixed(args, env) if name == 'ffmpeg' else []; args = args[len(fixed):]
     first = args[:args.index('-i') if '-i' in args else 0]; own = [y for x, y in zip(first, first[1:]) if x == '-threads' and y.isdigit()]
     each = few(own[-1], most) if own else most
     out, last = [], None
@@ -71,7 +74,7 @@ def tool_args(name, args, env):
         if last in ('-threads', '-filter_threads', '-filter_complex_threads') and x.isdigit(): x = few(x, most)
         out.append(x); last = x
         if x == 'libx264': out += ['-threads', env.get('REEL_X264', '2')]
-    lead = (['-filter_threads', each, '-filter_complex_threads', each] if name == 'ffmpeg' else []) + ([] if own else ['-threads', each])      # ffprobe opens a decoder too, with every core
+    lead = (fixed or ['-filter_threads', each, '-filter_complex_threads', each] if name == 'ffmpeg' else []) + ([] if own else ['-threads', each])      # ffprobe opens a decoder too, with every core
     return [os.path.join(env['REEL_FF'], name), *lead, *out]
 
 

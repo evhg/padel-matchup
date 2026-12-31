@@ -40,7 +40,7 @@ import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import court_file, court_find as cf
-import hdr
+import hdr, measured
 
 FFMPEG, FFPROBE = cf._ffbin('ffmpeg'), cf._ffbin('ffprobe')      # FFBIN, else the Mac's ffmpeg-full, else the PATH (the reel job on Modal)
 W1, W_STEADY = 1920, 480
@@ -178,11 +178,11 @@ class Film:
             raise Fatal(f'the film is HDR ({self.trc}) and {FFMPEG} has no zscale for the tone curve; '
                         'set FFBIN to an ffmpeg that has it (on the Mac: /opt/homebrew/opt/ffmpeg-full/bin)')
         W, H = self.size_for(width)
-        cmd = cf._ffwrap() + [FFMPEG, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
+        cmd = cf._ffwrap() + [FFMPEG, *measured.ARGS, '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{max(0.0, t):.3f}', '-i', self.path,
                '-map', '0:v:0', '-frames:v', '1', '-vf', self.vf(width), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-']
         if self.full: keep = None
         if keep: k = cf.kept_frame(keep, t); cmd += ['-map', '0:v:0', '-frames:v', '1', '-c:v', 'ffvhuff', '-threads', '4', '-f', 'matroska', '-y', k + '.part']
-        r = subprocess.run(cmd, capture_output=True)
+        r = subprocess.run(cmd, capture_output=True, env=measured.env())
         good = r.returncode == 0 and len(r.stdout) >= W * H * 3
         if keep and os.path.isfile(k + '.part'): os.replace(k + '.part', k) if good else os.remove(k + '.part')
         if not good: return None

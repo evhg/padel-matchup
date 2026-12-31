@@ -205,7 +205,8 @@ THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB
 def few_threads(n, hl='/root/hl'):
     """The first line of each step: onnxruntime, torch, OpenMP and OpenBLAS take `n` threads, the cores that the step asks for (`cpu`), and not all processors of
     the host. OpenCV takes one, as on the Mac: its own threads would come on top of the others, and a step already works on more pictures at once. Modal bills what is used above what is asked. The way is the one of the Mac (local_site/sitecustomize.py): the environment, which `home` and each program
-    get from here, and the same file for this process. local_reel.py has set REEL_THREADS for each step already: then nothing happens. ffmpeg keeps its own number."""
+    get from here, and the same file for this process. local_reel.py has set REEL_THREADS for each step already: then nothing happens. ffmpeg keeps its own number,
+    but a call whose pictures are measured names a fixed one (measured.py)."""
     f = f'{hl}/local_site/sitecustomize.py'
     if os.environ.get('REEL_THREADS') or not os.path.exists(f): return
     os.environ.update({k: str(n) for k in ('REEL_THREADS', *THREADS)}, OPEN_JOBS=str(min(6, n)),

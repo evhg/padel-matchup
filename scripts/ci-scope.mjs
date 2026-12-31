@@ -28,6 +28,7 @@ export const HIGHLIGHT_TEST_FILES = [
   "tests/movement.test.ts",
   "tests/reel-missing.test.ts",
   "tests/rules.test.ts",
+  "tests/point-finder.test.ts",
 ];
 
 const HIGHLIGHTS_ONLY_PATTERNS = [

@@ -50,7 +50,7 @@ Needs: numpy, scipy, OpenCV, onnxruntime, ffmpeg, court_file.py, court_find.py, 
 """
 import argparse, contextlib, json, math, os, queue, re, resource, select, shlex, signal, subprocess, sys, tempfile, threading, time
 import numpy as np
-import rally_times, score_readers
+import measured, rally_times, score_readers
 from point_finder_rules import BREAK, HOLE, LEAD, NEW_SERVE, REEL_MIN, REEL_QUIET, REEL_SURE, SOON, TAIL, misfit, not_play, one_rally, reel, strange, warm_up, wrong_sound      # noqa: F401 (the callers of this file use them from here)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -199,10 +199,10 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
         import hdr
         tone = f"zscale=tin={info['hdr']}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,{hdr._TAIL},"
     key = fps is None and info['key_gap'] <= KEY_MAX_S; pre = f'fps={fps or 1},' if not key else ''
-    cmd = [*wrap, ffbin('ffmpeg'), '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-threads', str(threads), *(['-thread_type', 'slice', '-skip_frame', 'nokey'] if key else []),
+    cmd = [*wrap, ffbin('ffmpeg'), *measured.ARGS, '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-threads', str(threads), *(['-thread_type', 'slice', '-skip_frame', 'nokey'] if key else []),
            *(['-ss', f'{a:.3f}'] if a is not None else []), *(['-t', f'{b - (a or 0.0):.3f}'] if b is not None else []), '-i', film, '-map', '0:v:0', '-an',
            '-vf', f'{pre}scale={W}:{H}:flags=area,{tone}format=bgr24,showinfo=checksum=0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE); T = []; tail = []; more = threading.Condition()
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=measured.env()); T = []; tail = []; more = threading.Condition()
 
     def times():
         for l in p.stderr:
