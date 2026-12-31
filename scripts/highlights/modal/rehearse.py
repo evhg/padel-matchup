@@ -41,7 +41,7 @@ def pip_of(a, k):
 
 def layers():
     """-> (the Python of the images, the apt packages of all of them, the pip layers in their order: [packages, options])."""
-    m = job(); images = [m.base, m.image, m.sound_image, m.who_image, m.reader_image]; py, apt, pip = set(), [], []
+    m = job(); images = [m.base, m.image, m.sound_image, m.who_image, m.reader_image, m.score_image]; py, apt, pip = set(), [], []
     for im in images:
         for name, a, k in im.did:
             if name == 'from_registry': py.add((a[0], k['add_python']))

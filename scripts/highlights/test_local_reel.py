@@ -178,6 +178,71 @@ def test_a_counted_score():
     ok(code == 0 and set(rallies) <= set(new) and not os.path.exists(f'{M}/score-sets.json') and J['score']['shown'] is False, f'without the switch the box is gone, from the folder and from the parts: {new} {said[-800:]}')
 
 
+def chained(root, **switches):
+    """A stand-in for the private score module beside the run (test_score_door.module), and the request that asks for it: chain.json. -> what `go` needs"""
+    import test_score_door as TD
+    os.makedirs(root, exist_ok=True); json.dump({'look': False, 'score_chain': {'form': 'session', 'transport': 'sub'}, 'matches': [{'code': 'LOCAL', 'score': '', 'title_a': 'Team A', 'title_b': 'Team B', 'players': [{'id': f'p{k}', 'name': f'Player {k + 1}', 'team': k // 2} for k in range(4)]}]}, open(f'{root}/plain.json', 'w'))
+    TD.module(f'{root}/module', count=counted(root), **switches); shutil.copy(f'{root}/plain.json', f'{root}/chain.json'); os.environ[TD.D.VARIABLE] = f'{root}/module'; return TD
+
+
+def test_a_running_score():
+    """"score_chain" in the request: the module works beside the steps, with half of the cores and without the ffmpeg of this program; its warm-up is in the plan, and its count in the box."""
+    root = f"{engine()['d']}/chained"
+    try:
+        TD = chained(root, warm_up=[[0, 4]], nap={'phase1': 1, 'phase2': 2}); code, said, T, root = go('chained', '--request', f'{root}/chain.json', fast=False); M = f'{root}/vol/job/work/match'; W = f'{root}/vol/job/work/score'
+    finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
+    ok(code == 0, f'a run: {said[-3000:]}'); J = json.load(open(root + '/reel/reel.json')); C = TD.calls(W); K = {x['id']: x for x in T if x.get('step', '').startswith('score_')}
+    ok(J['score']['tier'] == 'count' and J['score']['chain'] == {'requests': 3, 'dollars': {'list': 0.5}} and not [r for r in J['fallbacks'] if r['step'] == 'running score'] and json.load(open(f'{M}/score-sets.json'))['pairs'] == ['Team B', 'Team A'], f"the count of the module is in the box: {J['score']} {J['fallbacks']}")
+    ok([p['serve_t'] for p in json.load(open(f'{M}/plan-points.json')).values()] != [] and json.load(open(f'{M}/film-plan.json'))['serves'] == [[9, 11.5], [15, 17.5]] and J['plan']['used'] == 'points', f"the rally in the warm-up of the module is not in the reel: {json.load(open(f'{M}/film-plan.json'))}")
+    ok(list(K) == ['score_phase1', 'score_phase2', 'score_phase3', 'score_cost'] and all(x['ok'] for x in K.values()) and K['score_phase1']['start'] < one(T, 'court_exact')['end'] and K['score_phase1']['cores'] == max(1, CORES // 2), f'its phases are in the log, and they work beside the steps: {K}')
+    ok({c['args'].get('--finder') for c in C} == {None, f'{M}/point-finder.json'} and {c['args'].get('--film') for c in C} == {None, os.path.realpath(engine()['film'])}, f"the file of this job's finder, and the film itself: {C}")
+    ok(all(f'{root}/bin' not in c['path'] and c['ff'] is None for c in C), f'the module has the programs of who started the run, not those of its steps: {C}')
+    ok({c['assets'] for c in C} == {engine()['assets']}, f'and the folder of --assets: {C}')
+    ok(not [x for x in T if x.get('step') == 'court_exact' and x['cores'] > max(1, CORES - CORES // 2)], 'the steps leave the module its cores')
+
+
+def test_a_running_score_that_stops():
+    """A step that fails stops the module too; and a computer without the module says so before the run."""
+    root = f"{engine()['d']}/unchained"
+    try: TD = chained(root, phase1='slow'); code, said, T, root = go('unchained', '--request', f'{root}/chain.json', fast=False, brk='court')
+    finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
+    P = [c.get('child', c['pid']) for c in TD.calls(f'{root}/vol/job/work/score')]; ok(code == 1 and 'step court_exact failed' in said and P and not any(map(TD.alive, P)), f'nothing of the module goes on after the run: {P} {said[-600:]}')
+    try: TD = chained(f"{engine()['d']}/unpaid"); json.dump(dict(json.load(open(f'{root}/chain.json')), score_chain=TD.ASK), open(f"{engine()['d']}/unpaid/chain.json", 'w')); code, said, T, paid = go('unpaid', '--request', f"{engine()['d']}/unpaid/chain.json", fast=False, brk='court')
+    finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
+    ok(code == 1 and '- the running score: ' + L.NEVER in said and TD.calls(f'{paid}/vol/job/work/score') == [], f'the transport that pays: this computer says that it does not, and asks nothing: {said[-900:]}')
+    z = types.SimpleNamespace(request=f'{root}/chain.json', assets='/none', fast=True); req = {'crowd': True}; has = lambda: [x for x in L.not_here(z, req) if 'score module' in x]
+    ok(len(has()) == 1, 'the list of what is not here names it'); os.environ['KICKSMASH_SCORE_PAYLOAD'] = f'{root}/module'
+    try: ok(has() == [], 'and with its folder it does not')
+    finally: del os.environ['KICKSMASH_SCORE_PAYLOAD']
+    z.request = f'{root}/plain.json'; json.dump({'matches': []}, open(z.request, 'w')); ok(has() == [], 'nor when nobody asks for it')
+    B = L.Budget(8, 12.0); B.lend(0.5); ok((B.cores, B.gb) == (4, 6.0), 'half goes to the module'); B.take(4, 1.0); w = L.Later(B.take, 1, 1.0); time.sleep(0.1); ok(w.out is None, 'and the steps wait for the rest')
+    B.lend(0); w.t.join(3); ok(w.out and w.out[1] is None and B.used == 5, f'until it comes back: {w.out} {B.used}'); B = L.Budget(8, 9); B.take(1, 1); w = L.Later(B.take, 8, 1); time.sleep(0.05); B.lend(0.5); B.give(1, 1); w.t.join(5); ok(w.out and w.out[1] is None, 'a step that asked for all cores before goes alone, and does not wait for ever')
+    B = L.Budget(1, 9); B.lend(1); ok(B.cores == 1, 'one core always stays')
+    import score_door; B = L.Budget(8, 12.0); seen = []; real = score_door.run; run = types.SimpleNamespace(budget=B, guard=threading.Lock(), live=set(), busy=set(), times=f'{root}/lent.jsonl', id='t', start=None)
+    limits = []
+    def answer(what, *a, cores, limit, **k): limits.append(limit); seen.append((what, cores, B.cores, B.gb)); return {'ok': what != 'phase2', 'why': 'x'}
+    try: score_door.run = answer; [L.Beside(run, {}, w, '/v', '/d').get() for w in ('phase1', 'phase2', 'phase3')]
+    finally: score_door.run = real
+    ok(seen == [('phase1', 4, 4, 6.0), ('phase2', 4, 4, 6.0), ('phase3', 1, 8, 12.0)] and (B.cores, B.gb) == (8, 12.0), f'a phase that reads the film has half, and gives it back also when it fails: {seen} {B.cores}'); ok(limits == [6 * 3600, 6 * 3600, 1800], f'what needs no model has half an hour: {limits}')
+    # one call of it, with a run around it: a cancel, a program that dies, and the end of the run stop all that it started, also what has a session of its own
+    r2 = f"{engine()['d']}/calls"; W = f'{r2}/work'; os.makedirs(W); shutil.copy(f'{root}/chain.json', f'{W}/request.json'); run = L.Run(r2, engine()['film'], 2, 4.0); env = dict(os.environ, KICKSMASH_SCORE_PAYLOAD=TD.module(f'{r2}/module', phase1='slow', phase2='dies')); os.environ['KICKSMASH_SCORE_PAYLOAD'] = f'{r2}/module'
+    try:
+        m = types.SimpleNamespace(); C = L.hook_score(run, m, env); b = m.score_phase1.spawn(engine()['film'], W, 'the claim of the job'); ok(TD.till(lambda: len(TD.started(W)) == 2), 'it works'); b.cancel(); r = b.get(); P = TD.started(W); ok(r['why'] == 'it was stopped' and r['cut'] and len(P) == 2 and TD.till(lambda: not any(map(TD.alive, P)), 3), f'a cancel stops it: {r} {P}'); ok(run.live == set() and run.busy == set() and C == [b], f'and the run knows that it is gone: {run.live} {run.busy}')
+        r = m.score_phase2.spawn(engine()['film'], W, None).get(); P = TD.started(W)[2:]; ok(r['cut'] and 'exit code -9' in r['why'] and len(P) == 2 and TD.till(lambda: not any(map(TD.alive, P)), 3), f'a program that is killed from outside: {r} {P}')
+        b = m.score_phase1.spawn(engine()['film'], W); ok(TD.till(lambda: len(TD.started(W)) == 6), 'it works'); run.fail('x', 'y'); r = b.get(); P = TD.started(W)[4:]; ok(r['ok'] is False and TD.till(lambda: not any(map(TD.alive, P)), 3), f'the end of the run: {r} {P}')
+        n = len(TD.calls(W)); C = L.hook_score(run, m, env, True); ok([getattr(m, f'score_phase{k}').spawn('f', W, 'j').get(timeout=1) for k in (1, 2)] == [{'ok': False, 'why': L.NEVER}] * 2 and C == [] and len(TD.calls(W)) == n, 'this computer never pays')
+    finally: del os.environ['KICKSMASH_SCORE_PAYLOAD']
+    ok([L.pays({'score_chain': x}) for x in (TD.ASK, {'form': 'plain', 'transport': 'sub'}, 'plain', None)] == [True, False, False, False], 'which request pays'); A = L.Alone(); ok(A.put('k', 1, skip_if_exists=True) and not A.put('k', 2, skip_if_exists=True) and A['k'] == 1 and A.put('k', 3) and A['k'] == 3, 'the claims of a run that is alone')
+
+
+def test_a_running_score_that_is_deaf():
+    """A module that does not listen to the signal: the run kills it, and what it started in a session of its own is found and stopped before the run ends."""
+    root = f"{engine()['d']}/deaf"
+    try: TD = chained(root, phase1='slow', deaf=True, nap={'sweep': 7}); code, said, T, root = go('deaf', '--request', f'{root}/chain.json', fast=False, brk='court')
+    finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
+    W = f'{root}/vol/job/work/score'; P = [c['pid'] for c in TD.calls(W) if c.get('begins')] + TD.started(W); ok(code == 1 and len(P) == 3 and not any(map(TD.alive, P)) and len(TD.sweeps(W)) == 1, f'nothing goes on: {P} {TD.sweeps(W)} {said[-600:]}')
+
+
 def test_with_the_look():
     """A fast reel with the look: the openings wait for the track and a still, the ball and the tracks go ahead, and no part is drawn before the order of the rallies is known."""
     code, said, T, root = go('look', look=True); ok(code == 0, f'a run: {said[-3000:]}'); M = f'{root}/vol/job/work/match'; J = json.load(open(root + '/result.json'))['clock']
