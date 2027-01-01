@@ -880,6 +880,7 @@ ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 531
 
 
 COMMITS = []      # of the last runs: (the steps so far, the files of the match) at each commit of the volume
+SAVED_POINTS = []      # of the last runs: the text of points.json at each commit of the volume (None: not there yet)
 
 
 # The whole job from the start to reel.json, with every step and every command written down instead of run.
@@ -906,7 +907,7 @@ def full_run(job=fastreel, files=None, clips=((0, 5), (5, 9)), over=None, logs=N
         new = {'sh': sh, 'whole_film': cut, 'court_exact': step('court_exact', lambda v: _PASS), 'court_of': lambda req_, M_, exact=None: (say('court'), exact and exact(), {'source': 'found'})[2], 'players': step('players', find),
                'openings': step('openings', lambda *a: {'portraits': 1, 'log': [], 'openings': []}), 'opening': step('opening', lambda j: [j[1], j[2], 1, [], 'card']), 'opening_hits': step('opening_hits', lambda *a: ['no shots']), 'follow': step('follow', lambda j: (j[1], 1.0, '')), 'ball': step('ball', lambda j: (j[1], 1.0)),
                'read_serve': step('read_serve', lambda j: (j[0], {'result': None, 'sheets': 0, 'cost': 0.0})), 'render_part': step('render_part', lambda j: (os.path.basename(j[1]), 1.0)), 'finish_layout': step('finish_layout', lambda j: (j[1], {}, 9.0)),
-               'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: COMMITS.append((names_of(seen), sorted(os.listdir(M))))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
+               'home': lambda W_: {'HL_HOME': '/work'}, 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: (COMMITS.append((names_of(seen), sorted(os.listdir(M)))), SAVED_POINTS.append(open(f'{M}/points.json').read() if os.path.exists(f'{M}/points.json') else None))), 'pysecrets': types.SimpleNamespace(token_urlsafe=lambda n: 'token'),
                'paths': lambda r: {'W': W, 'video': film, 'choices': os.path.join(td, 'choices.json'), 'answer': '', 'reels': os.path.join(td, 'reels'), 'up': None}}
         new.update({k: step(k, v) if k not in ('court_of', 'whole_film', 'look_track', 'openings_to_make', 'look_of', 'no_slow_parts', 'track_of', 'look_music_of', 'vol', 'score_phase1', 'score_phase2', 'score_rest') else v for k, v in (over or {}).items()})
         os.environ.setdefault('REELS_HOST', 'https://reels.test'); keep = {k: getattr(job, k) for k in new}; post = job.Report.post; job.Report.post = lambda self, body, **k: say('post', {k: v if k != 'progress' else v['step'] for k, v in body.items()})
@@ -1008,6 +1009,8 @@ OLD_PART = {'ways-out.json': {'parts': {'reel/99-removed.json': ['colours: the h
 
 # "reel": "fast"
 COMMITS.clear(); Q, answer, reel, files = full_run(reel='fast')
+HITS_SEE = []; full_run(matches=[{'code': 'M1', 'score': '6-4 6-3', 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]}], over={'opening_hits': lambda W_: (HITS_SEE.append((open(f'{W_}/match/points.json').read(), SAVED_POINTS[-1] if SAVED_POINTS else None)), ['no shots'])[1]})
+ok(len(HITS_SEE) == 1 and HITS_SEE[0][0] == HITS_SEE[0][1], 'the points, with the score of this run in them, are saved on the volume before another machine reads them for the hits of the opening, and before the reload after it')
 LATE_ = ['court', 'court_exact is waited for']; ok(names_of(Q) == ['court_exact starts', 'clips', *LATE_, 'opening starts', 'opening starts', 'ball starts', 'ball starts', 'follow', 'follow', 'ball is waited for', 'ball is waited for', *plan_steps, 'opening is waited for', 'opening is waited for', 'opening_hits', *parts_steps],
    f'a fast reel: no step for the people; the openings beside the tracks, when the stills of the clips are there: {names_of(Q)}')
 COMMITS.clear(); Q0 = full_run(reel='fast', look=False)[0]; ok(names_of(Q0)[:7] == ['court_exact starts', 'probe', 'opening starts', 'opening starts', 'clips', *LATE_] and names_of(Q0).count('opening starts') == 2 and sorted(names_of(Q0) + ['opening_hits']) == sorted(names_of(Q) + ['probe']), f'the plain openings need the match file only, so they start beside the court: {names_of(Q0)}')
