@@ -13,7 +13,7 @@ import test_fonts          # noqa: F401  no house font anywhere: the font of the
 import exposure, film_clips, gfx, join_parts, scorebox, stamp, ways_out
 PY = sys.executable
 cv2.setNumThreads(1)
-n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts', 'lime', 'chip']
+n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts', 'lime', 'chip', 'place']
 
 
 def check(ok, what):
@@ -671,4 +671,31 @@ if 'chip' in GROUPS:      # a part has the same pictures on each machine: drawn 
             r = subprocess.run([PY, f'{HERE}/render.py', f'{D}/film.mp4', f + '.json', f + '.mp4'], capture_output=True, text=True, env=env); check(r.returncode == 0, (name, r.stderr[-500:])); return raw(f + '.mp4')
         with cf.ThreadPoolExecutor(2) as P: B = {q: [P.submit(part, q, no) for no in ('', '1')] for q in A}; B = {q: [x.result() for x in v] for q, v in B.items()}
     for q, (a, b) in B.items(): check(len(a) == len(b) > 0, (q, 'the number of pictures', len(a), len(b))); d = np.abs(a - b); print(f'{q}: mean {d.mean():.4f}, most {d.max()}, {(d > 0).mean():.2%} of the numbers'); check(d.mean() < 0.002, ('the pictures hang on the processor', q, float(d.mean()), int(d.max())))
+
+if 'place' in GROUPS:      # the colour of a part stands where its light stands: marks of 24 px, half of them on an odd column, as a card, an opening and a clip from a film as a phone writes it (colour samples at the left)
+    with tempfile.TemporaryDirectory() as D:
+        def ff(*a, **k): return subprocess.run(['ffmpeg', '-v', 'error', '-y', *a], check=True, capture_output=True, **k).stdout
+        def J(x, f): json.dump(x, open(f, 'w'))
+        spots = [(300 + 97 * i, 200 + 51 * i) for i in range(12)]; dyes = [(200, 60, 60), (60, 200, 60), (60, 60, 200), (200, 60, 200), (60, 200, 200), (200, 200, 60)]
+        def marks(k):
+            im = np.full((int(1080 * k), int(1920 * k), 3), 60, np.uint8)
+            for i, (x, y) in enumerate(spots): im[int(y * k):int((y + 24) * k), int((x - 12) * k):int((x + 12) * k)] = dyes[i % 6]
+            return im
+        for k in (1, 2): cv2.imwrite(f'{D}/card-{k}.png', marks(k)[..., ::-1])
+        C = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-chroma_sample_location', 'left']
+        ff('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '1920x1080', '-r', '30000/1001', '-i', '-', '-f', 'lavfi', '-i', 'sine=f=500:r=48000:d=1.2', '-vf', f'scale=flags=bicubic{film_clips.EXACT}+full_chroma_inp:out_color_matrix=bt709:out_h_chr_pos=0,format=yuv420p', *C, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '4', '-c:a', 'aac', '-ac', '2', f'{D}/film.mp4', input=marks(1).tobytes() * 36)
+        J({'points': [{'id': 'c0', 'serve_t': 0.3, 't0': 0.2, 't1': 0.6, 'end_t': 0.5}]}, f'{D}/points.json')
+        def off(f, at):
+            """How far the colour of the marks stands beside their light, in pixels of the reel (+ is to the right). Each centre is weighed over all pixels of a mark: no threshold for an edge."""
+            a = np.frombuffer(ff('-ss', str(at), '-i', f, '-frames:v', '1', '-vf', f'scale=flags=bicubic{film_clips.EXACT}:in_color_matrix=bt709:in_h_chr_pos=0,format=rgb24', '-f', 'rawvideo', '-'), np.uint8).reshape(1080, 1920, 3).astype(float); Y = a @ [0.2126, 0.7152, 0.0722]; got = [[], []]
+            for x, y in spots:
+                for which, p in ((0, Y), (1, a[..., 0] - Y), (1, a[..., 2] - Y)):
+                    w = p[y - 15:y + 39, x - 30:x + 30]; w = np.abs(w - np.median(w)); w[w < 1.5] = 0
+                    if w.sum() > 200: got[which].append(float((w.sum(0) * (np.arange(60) + 0.5)).sum() / w.sum()) - 30)
+            return float(np.mean(got[1]) - np.mean(got[0]))
+        for name, s, k in (('a card drawn at 1920', {'kind': 'card', 'dur': 1.2, 'image': f'{D}/card-1.png'}, 1), ('a card drawn at 3840', {'kind': 'card', 'dur': 1.2, 'image': f'{D}/card-2.png'}, 2), ('an opening', {'kind': 'file', 'path': f'{D}/film.mp4'}, 1), ('a clip', {'kind': 'clip', 't0': 0.2, 't1': 0.5, 'dead': 0.4, 'names': [], 'team': [], 'hits': []}, 1)):
+            w = f'{D}/{name.replace(" ", "-")}'; os.makedirs(w); f = f'{w}/00-{"point0" if s["kind"] == "clip" else "part"}'; J(s, f + '.json')
+            env = dict(os.environ, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{D}/points.json', FINAL_SCORE='-', CACHE=f'{w}/cache'); [env.pop(x, None) for x in ('TALL', 'HIRES')]
+            r = subprocess.run([PY, f'{HERE}/render.py', f'{D}/film.mp4', f + '.json', f + '.mp4'], capture_output=True, text=True, env=env); check(r.returncode == 0, (name, r.stderr[-500:])); far = off(f + '.mp4', 0.6 if s['kind'] == 'card' else 0.15);      # a card comes up out of the black
+            print(f'{name}: the colour is {far:+.3f} px beside its light'); check(abs(far) < 0.2, ('the colour stands beside its light', name, far))
 print('ok', n[0], 'checks')

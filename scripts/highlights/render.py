@@ -211,7 +211,8 @@ def final_args(first, folder):
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
     # The last step names the colours of the reel itself (film_clips.TO709): an older ffmpeg does not take them from the output arguments.
     more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = ('scale=flags=bicubic' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos') + film_clips.TO709
-    plain = 'scale=flags=bicubic' + film_clips.EXACT + (':out_color_matrix=bt601' if seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53), also in a reel that got no look after all. A file without a name (versus.py) is bt601 already: nothing changes
+    # out_h_chr_pos: the colour samples of this step stand at the left of each two pixels, as the file says it (-chroma_sample_location). Without it they stand in the middle, and every colour of a part is 0.5 pixels to the left of its light.
+    plain = 'scale=flags=bicubic' + film_clips.EXACT + ':out_h_chr_pos=0' + (':out_color_matrix=bt601' if seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53), also in a reel that got no look after all. A file without a name (versus.py) is bt601 already: nothing changes
     g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
