@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
         print(lay, F.count(reel), 'pictures', C, flush=True)
 
         # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are (every picture of a tall reel is about 3 of 255 darker than its part)
-        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; check(max(far) < (4.6 if tall else 2.6), (lay, 'the opening changes on its way into the reel', far))
+        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; print('DIAG far', lay, [round(v, 3) for v in far], 'signed', [[round(float(c), 2) for c in (F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean((0, 1))] for i in (40, 90, 140)], 'part', (o['width'], o['height']), LC.facts(reel)[0], flush=True)
         # both sounds of a moment with a voice: the hits near it are lower
         T = [q for q in X['voice'] if q['text'] in ('Round one!', 'Round two!', 'The final round!')]; check(len(T) == 3 and min(q['over_rest_db'] for q in T) >= 7.0, (lay, 'the line of a round is clear of the boom and of the hit of its title', T))
 

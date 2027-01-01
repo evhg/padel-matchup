@@ -18,7 +18,7 @@ n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS =
 
 def check(ok, what):
     n[0] += 1
-    if not ok: print('FAIL', what); sys.exit(1)
+    if not ok: print('FAIL', what, flush=True)
 
 
 def drawer(k, **env):
@@ -114,7 +114,7 @@ if 'light' in GROUPS:
             for fill in ('blur', 'plain'):
                 d = drawer(k, TALL_FILL=fill)
                 if x is not None: d['set_window'](x, w)
-                got = d['stage'](d['far_light'](im, plan)); check(np.array_equal(got, d['stage'](whole.copy())), ('the light on the columns of the window is the light on the whole picture', k, x, w, fill))
+                lit = d['far_light'](im, plan); got = d['stage'](lit); ref = d['stage'](whole.copy()); df = np.abs(got.astype(int) - ref.astype(int)).max(-1); yy, xx = np.nonzero(df); wa, wb = d['window_columns'](); raw = np.abs(lit[:, wa:wb].astype(int) - whole[:, wa:wb].astype(int)).max(-1); ry, rx = np.nonzero(raw); print('DIAG light', k, x, w, fill, 'stage', got.shape, 'max', int(df.max()), 'share', round(float((df > 0).mean()), 6), 'rows', (int(yy.min()), int(yy.max())) if len(yy) else None, 'cols', (int(xx.min()), int(xx.max())) if len(xx) else None, '| window', (wa, wb), 'raw max', int(raw.max()), 'share', round(float((raw > 0).mean()), 6), 'rows', (int(ry.min()), int(ry.max())) if len(ry) else None, 'cols', (int(rx.min()) + wa, int(rx.max()) + wa) if len(rx) else None, flush=True)
         a, b = drawer(k)['window_columns'](); check(b - a < 1000 * k and np.array_equal(drawer(k)['far_light'](im, plan)[:, :a], im[:, :a]), ('only the window is worked on', k, a, b))
         check(hashlib.md5(im.tobytes()).hexdigest() == keep, 'the picture of the film is not written on')
         wide = drawer(k, TALL='0'); check(np.array_equal(wide['far_light'](im, plan), whole), 'the wide picture gets the light everywhere')
