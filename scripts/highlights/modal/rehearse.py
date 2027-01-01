@@ -3,7 +3,7 @@
   python rehearse.py lists                 what the images install, read from fastreel.py: a line of shell for each layer (standard library only)
   python rehearse.py versions              the versions that the checks run with; OpenCV without its extra modules is a failure
   python rehearse.py images <folder>       one Python for each image, from the pip list of that image alone, and in each one the modules that the functions of this image import
-  python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`)
+  python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`). And does it give the numbers that the job counts on (`MEASURES`)?
   python rehearse.py film                  a made-up film through the picture code of the job
   python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time
   python rehearse.py model                 the man/woman model as the image loads it: from the net, then without the net
@@ -259,6 +259,78 @@ def check_ffmpeg():
     print(f'ok {len(F)} filters with {sum(len(v[0]) for v in F.values())} options, {len(E)} encoders, {len(B)} bitstream filters and {len(O)} options of ffmpeg are there'); return 0
 
 
+# ---------------------------------------------------------------- does ffmpeg give the numbers that the job counts on? An option can be there and do something else
+LIME = (200, 241, 53)      # the lime of the house. With pixels of bt601 under the name of bt709 it is about (198, 226, 46)
+
+
+def made(*args):
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *args], capture_output=True)
+    if r.returncode: raise RuntimeError(f"ffmpeg cannot make {os.path.basename(args[-1])}: {r.stderr.decode(errors='replace')[-400:]}")
+    return r.stdout
+
+
+def older(D):
+    """For the tests of these checks: a folder with an ffmpeg that does not hear the names of the colours in its arguments, as 6.1 did not when it chose its filters. The real one does the rest. It goes first in the PATH."""
+    import shutil
+    with open(f'{D}/ffmpeg', 'w') as fh: fh.write(f'#!/bin/bash\na=(); while [ $# -gt 0 ]; do case "$1" in -colorspace|-color_primaries|-color_trc|-color_range) shift 2;; *) a+=("$1"); shift;; esac; done\nexec "{shutil.which("ffmpeg")}" "${{a[@]}}"\n')
+    os.chmod(f'{D}/ffmpeg', 0o755); return D
+
+
+def middle(f, size, at=0.0):
+    """R, G, B of the middle of a picture of a file, as its name (bt709) says: counted here from the stored numbers, because ffmpeg's own quick way to rgb is some levels off, and not the same in each build."""
+    w, h = size; raw = made('-ss', str(at), '-i', f, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-')
+    if len(raw) != w * h * 3 // 2: raise RuntimeError(f'{os.path.basename(f)} is not {w}x{h}')
+    half = h // 4 * (w // 2) + w // 4; y, u, v = (raw[h // 2 * w + w // 2] - 16) / 219, (raw[w * h + half] - 128) / 224, (raw[w * h * 5 // 4 + half] - 128) / 224
+    return tuple(round(255 * x) for x in (y + 1.5748 * v, y - 0.18732 * u - 0.46812 * v, y + 1.8556 * u))
+
+
+def lime_of_a_part(D):
+    """A card of the house's lime, drawn by render.py as a part that goes out (FINAL): drawn larger and made small again, and with the look of the automatic reel drawn at the size that it has. -> {name: R, G, B}"""
+    import json; got = {}; json.dump({'points': [{'id': 'c0', 'serve_t': 0.5, 't0': 0.3, 't1': 1.2, 'end_t': 0.8}]}, open(f'{D}/points.json', 'w'))
+    for name, k, look in (('drawn larger', 1.5, None), ('drawn at its size', 1, {'n': 35, 'wipe_in': 'round', 'wipe_out': 'round'})):
+        w = f'{D}/part-{k}'; os.makedirs(w); made('-f', 'lavfi', '-i', f'color=0x{bytes(LIME).hex()}:s={int(1920 * k)}x{int(1080 * k)}:d=0.1,format=rgb24', '-frames:v', '1', f'{w}/card.png')
+        json.dump({'kind': 'card', 'dur': 1.2, 'image': f'{w}/card.png', **({'look': look} if look else {})}, open(f'{w}/00-card.json', 'w'))
+        env = dict(os.environ, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{D}/points.json', FINAL_SCORE='-'); env.pop('TALL', None)
+        r = subprocess.run([sys.executable, f'{HL}/render.py', f'{w}/no-film.mp4', f'{w}/00-card.json', f'{w}/00-card.mp4'], capture_output=True, text=True, env=env)
+        if r.returncode: raise RuntimeError(f'render.py does not draw the part "{name}": {(r.stderr or r.stdout)[-400:]}')
+        got[f'a part {name}'] = middle(f'{w}/00-card.mp4', (1920, 1080), 0.6)
+    return got
+
+
+def lime_of_a_film(D):
+    """A film of the house's lime whose file does not say its colours (a player and ffmpeg then take bt601), cut by the command of film_clips.py: 8 bits, 10 bits, and wider than the clean file. -> {name: R, G, B}"""
+    import film_clips as fc; got = {}; was = fc.CLEAN_W
+    for name, pix, width in (('8 bits', 'yuv420p', 640), ('10 bits', 'yuv420p10le', 640), ('made smaller', 'yuv420p', 320)):
+        f = f'{D}/film-{pix}-{width}.mkv'; made('-f', 'lavfi', '-i', f'color=0x{bytes(LIME).hex()}:s=640x360:r=30:d=0.5,format=rgb24,scale=out_color_matrix=bt601:out_range=tv,format={pix}', '-c:v', 'ffv1', f); fc.CLEAN_W = width
+        try: info = fc.probe(f); cmd = fc.cut_command(f, 0.0, 0.3, 9, info, f'{D}/big.mp4', f'{D}/small.mp4', f'{D}/seen.txt')
+        finally: fc.CLEAN_W = was
+        made(*cmd[cmd.index('-y') + 1:]); got[f'a cut film ({name})'] = middle(f'{D}/big.mp4', (width, width * 9 // 16)); got[f'its working copy ({name})'] = middle(f'{D}/small.mp4', (1920, 1080))
+    return got
+
+
+def lime(D):
+    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 2 levels off; a cut film 6, because the film itself has whole steps of yuv, and is rounded once more."""
+    said, bad = [], []
+    for got, most in ((lime_of_a_part(D), 2), (lime_of_a_film(D), 6)):
+        said += [f'{k} {v}' for k, v in got.items()]; bad += [f'the lime of {k} is {v} and not {LIME}' for k, v in got.items() if max(abs(a - b) for a, b in zip(v, LIME)) > most]
+    return f'the lime is {LIME}: ' + ', '.join(said), bad
+
+
+MEASURES = [lime]      # each one takes an empty folder -> (what it measured, what is wrong)
+
+
+def check_numbers():
+    """What MEASURES finds with this ffmpeg. The graphs and the options come from the code of the job. -> the exit code"""
+    import tempfile; bad = []; HL in sys.path or sys.path.insert(0, HL)
+    for f in MEASURES:
+        with tempfile.TemporaryDirectory(prefix='rehearsal-') as D:
+            try: said, wrong = f(D)
+            except Exception as e: said, wrong = 'no answer', [f'{type(e).__name__}: {e}'[:600]]
+        print(f'{f.__name__}: {said}', flush=True); bad += [f'{f.__name__}: {x}' for x in wrong]
+    if bad: print('FAIL this ffmpeg gives other numbers: ' + '; '.join(bad)); return 1
+    print(f'ok {len(MEASURES)} measurements of what ffmpeg does with the calls of the job'); return 0
+
+
 # ---------------------------------------------------------------- a made-up film through the job's own functions
 def tools(name):
     """A test file of this folder for its tools only: what stands before its tests. It prints nothing."""
@@ -358,7 +430,7 @@ if __name__ == '__main__':
         import shlex; (system, py), apt, pip = layers(); print(f'SYSTEM={shlex.quote(system)}\nPYTHON={shlex.quote(py)}\nAPT={shlex.quote(" ".join(apt))}'); [print(f'PIP{i}={shlex.quote(" ".join(more + names))}') for i, (names, more) in enumerate(pip)]; print(f'PIPS={len(pip)}'); sys.exit(0)
     if what[0] == 'versions': sys.exit(versions())
     if what[0] == 'images' and len(what) > 1: sys.exit(images(what[1], what[2:]))
-    if what[0] == 'ffmpeg': sys.exit(check_ffmpeg())
+    if what[0] == 'ffmpeg': a = check_ffmpeg(); sys.exit(check_numbers() or a)
     if what[0] == 'film': sys.exit(film())
     if what[0] == 'tests': sys.exit(tests(what[1:]))
     if what[0] == 'model': sys.exit(model())

@@ -633,14 +633,14 @@ src_ = open(fastreel.__file__).read().split('\ndef run_make(')[1]; ok("'no_repla
 
 # the size of a turned film, as film_clips.probe gives it
 def probed(side, mean='0/0'):
-    run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'avg_frame_rate': mean, 'color_transfer': 'arib-std-b67', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}
+    run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'avg_frame_rate': mean, 'color_transfer': 'arib-std-b67', 'pix_fmt': 'yuv420p10le', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}
     fastreel.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({'streams': [s_]}), returncode=0)
     try: return [fastreel.probe('film.mov'), film_clips.probe('film.mov')]
     finally: fastreel.subprocess.run = run_
 import film_clips
 for side, want in ((None, (3840, 2160, False)), ([], (3840, 2160, False)), ([{'rotation': -90}], (2160, 3840, True)), ([{'rotation': 90}], (2160, 3840, True)), ([{'rotation': 270}], (2160, 3840, True)), ([{'rotation': 180}], (3840, 2160, True))):
     a_, b_ = probed(side); ok(a_ == b_ and (a_['w'], a_['h'], a_['turned']) == want, f'{side}: {a_} {b_}')
-a_, b_ = probed(None, '30000/1001'); ok(a_ == b_ and abs(a_['real'] - 29.97) < 0.01 and a_['fps'] > 59, f'both read the real rate: {a_} {b_}')
+ok(a_['pix'] == 'yuv420p10le', 'and the kind of the pixels, for the colours of the cut'); a_, b_ = probed(None, '30000/1001'); ok(a_ == b_ and abs(a_['real'] - 29.97) < 0.01 and a_['fps'] > 59, f'both read the real rate: {a_} {b_}')
 ok(all('avg_frame_rate' in open(m_.__file__).read().split('def probe(')[1][:900] for m_ in (fastreel, film_clips)), 'and ask for it')
 f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
 ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 118], [298, 323]] and f['clips']['c1']['serve_t'] == 22.0 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
@@ -873,7 +873,7 @@ def cut_width(clean, film):
     keep = {k: getattr(film_clips, k) for k in new}; [setattr(film_clips, k, v) for k, v in new.items()]
     try: film_clips.clean_stretch('film.mov', 0, 5.0, 6.0, {'w': film, 'h': film * 9 // 16, 'rate': '60/1', 'fps': 60.0, 'trc': ''}, 'W')
     finally: [setattr(film_clips, k, v) for k, v in keep.items()]
-    return [x.split(':')[0] for x in cmds[0][cmds[0].index('-filter_complex') + 1].replace('[b]', ',').split(',') if x.startswith('scale=')]
+    return [x.split(':')[0] for x in cmds[0][cmds[0].index('-filter_complex') + 1].replace('[b]', ',').split(',') if x.startswith('scale=') and x[6].isdigit()]
 
 
 ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 5312))] == [['scale=1920'], ['scale=2880', 'scale=1920'], ['scale=1920'], ['scale=3840', 'scale=1920']], 'only a film that is wider than the clean file is made smaller')
@@ -1090,6 +1090,17 @@ s = one_step('opening', (1, False, 2, 'glass'), {'portraits.json': face, 'kf_tim
 for how, want in (({}, 'score-sets.json'), ({'reel': 'fast'}, '-')):
     s = one_step('finish_layout', (False, 'none', False, 1), {'score-sets.json': {}, 'request.json': how}); c = next(c for c, _ in s if 'scorebox.py' in str(c)); ok(os.path.basename(c[5]) == want, f'the score box, {how}: {c}')
 
+# the cut of a whole film in pieces: its graph is the one of film_clips.py, also for a film that is not HDR
+def piece_graph(info):
+    seen = []; new = {'sh': lambda c, env=None, check=True: (seen.append(c), (1.0, ''))[1], 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'few_threads': lambda n: None}
+    keep = {k: getattr(fastreel, k) for k in new}; [setattr(fastreel, k, v) for k, v in new.items()]
+    try: fastreel.clean_part(('film.mov', 0, 60, [], dict({'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0}, **info), 'a.mp4', 'b.mp4'))
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+    return seen[0][seen[0].index('-filter_complex') + 1]
+for info_ in ({'trc': ''}, {'trc': '', 'w': 5120, 'h': 2880}, {'trc': 'bt709', 'pix': 'yuv420p10le'}, {'trc': 'arib-std-b67', 'pix': 'yuv420p10le'}):
+    g_ = piece_graph(info_); look_, split_, to_ = film_clips.clean_graph(dict({'w': 3840}, **info_), 3840)
+    ok(f"/TB,{look_},{split_};[b]scale=1920:-2:flags=lanczos{to_}," in g_ and bool(to_) == (info_['trc'] != 'arib-std-b67') and g_.count(film_clips.TO709) == 2 * bool(to_), f'the colours of a piece: {info_} {g_}')
+
 # The parts as they go out (25 December 2026): render.py draws the corner and the 1080p picture, and the finish only joins.
 import re as _re
 _hl = os.path.dirname(os.path.dirname(os.path.abspath(fastreel.__file__))); _box, _draw = open(f'{_hl}/scorebox.py').read(), open(f'{_hl}/render.py').read()
@@ -1136,6 +1147,7 @@ for _tall in (False, True):
     ok([c for c in cmds if c[0] == 'scorebox.py'][0][2].get('MARK') == '1' and '1080p' in times and 'corner' in times, 'the steps keep their names in the report')
     for tags in ([_done, ''], ['', ''], []):      # an older part among them, only older parts, no part: the finish does its work as before
         last = [c for c in finishing(_tall, tags)[1] if c[0] == 'ffmpeg'][-1][1]
+        ok(f'{size}:flags=lanczos{film_clips.TO709}' in last, f'and their pictures are made bt709 by the filter, not only by name: {last}')
         ok('libx264' in last and any(x.startswith(size) for x in last) and ('expr:eq(n,7)' in last) == _tall, f'parts that are not final get the 1080p encode: {tags} {last}')
     last = [c for c in cmds if c[0] == 'ffmpeg'][-1][1]; ok(last[last.index('-bsf:v') + 1] == fastreel.GRID, 'the copy puts each picture on the grid of the reel')
     # a job that goes on: a part that is missing comes out as the parts that are there; one final part among them, and all become final

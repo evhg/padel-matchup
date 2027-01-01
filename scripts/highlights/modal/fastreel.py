@@ -246,11 +246,11 @@ def home(W):
 def probe(path):
     """As film_clips.probe: the upright size (a turned film has its sides changed), "turned" and "real"."""
     import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import film_clips
-    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer,pix_fmt:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
     s = json.loads(out)['streams'][0]; n, d = s['r_frame_rate'].split('/'); w, h = s['width'], s['height']
     turn = [x['rotation'] for x in s.get('side_data_list') or [] if 'rotation' in x]
     if turn and round(float(turn[0])) % 180 == 90: w, h = h, w
-    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': film_clips.real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': bool(turn)}
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': film_clips.real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': bool(turn), 'pix': s.get('pix_fmt', '')}
 
 
 def duration(path):
@@ -765,17 +765,17 @@ def clean_part(job):
     1080p piece at half the frame rate. Every machine decodes from the start, so the frame numbers are those of the
     detector (a seek into an HEVC film after a join does not give the same pictures)."""
     few_threads(8)
+    import sys; sys.path.insert(0, '/root/hl'); import film_clips
     video, a, b, drop, info, out4k, outp = job
     vol.reload()
     keep = f'between(n,{a},{b - 1})' + ''.join(f'*not(between(n,{x},{y - 1}))' for x, y in drop if x < b and y > a)
-    tone = TONE.get(info['trc'], 'format=yuv420p')
-    big = 'scale=3840:-2:flags=lanczos,' if info['w'] > 3840 else ''
+    look, split, to = film_clips.clean_graph(info, 3840)
     # The working copy takes every second picture of the piece, and each piece keeps an even number of pictures
     # (`make`), so the 4K file and the working copy keep one clock. The fps filter drifted 0.12 s in 180 s over ten pieces.
     from fractions import Fraction
     r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r
     half = (f"select='not(mod(n,2))'," if halve else '') + f'setpts=N/({r2.numerator}/{r2.denominator})/TB'
-    graph = f"[0:v]select='{keep}',setpts=N/({info['rate']})/TB,{big}{tone},split=2[a][b];[b]scale=1920:-2:flags=lanczos,{half}[p]"
+    graph = f"[0:v]select='{keep}',setpts=N/({info['rate']})/TB,{look},{split};[b]scale=1920:-2:flags=lanczos{to},{half}[p]"
     t, _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '0', '-to', f"{(b / info['fps']) + 3:.3f}", '-i', video, '-filter_complex', graph,
                '-map', '[a]', '-r', info['rate'], '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-g', '60', '-pix_fmt', 'yuv420p', *C709, '-an', '/tmp/p4k.mp4',
                '-map', '[p]', '-r', f'{r2.numerator}/{r2.denominator}', '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-g', '30', '-pix_fmt', 'yuv420p', *C709, '-an', '/tmp/pp.mp4'])
@@ -1323,11 +1323,11 @@ def finish_layout(job):
         name, menv = track_of(music); times['track'] = [name, menv]
         times['music'], _ = sh(['python', f'{H}/music.py', src, work, f'{M}/points.json', f'{ASSETS}/{name}', f'/tmp/{k}-m.mp4'], env=dict(env, **menv))
         src = f'/tmp/{k}-m.mp4'
+    import sys; sys.path.insert(0, H); import film_clips, share
     size = '1080:1920' if tall else '1920:1080'
-    enc = ['-vf', f'scale={size}:flags=lanczos', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
+    enc = ['-vf', f'scale={size}:flags=lanczos{film_clips.TO709}', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
     keys = []
     if tall:
-        import sys; sys.path.insert(0, H); import share
         if os.path.exists(f'{W}/share.mp4'): os.remove(f'{W}/share.mp4')      # a share.mp4 of an earlier run never passes for this one
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
     # Final parts are the 1080p reel already, and each one starts with a key frame, so the end card does too. A part starts where the sound of the one

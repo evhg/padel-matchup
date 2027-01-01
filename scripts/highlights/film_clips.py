@@ -22,6 +22,9 @@ TONE = {'arib-std-b67': ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv
                       "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")}
 CHIP_Q = (80, 80)         # the quality of the chip's encoder, 1 to 100: the clean file, the 1080p copy
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+# C709 only names the colours. Since ffmpeg 7.1 the first of these options also makes ffmpeg turn the pictures into them; an older one (6.1 of Ubuntu 24.04) writes the name on pixels of
+# bt601, without an error. So a graph says it itself: these words go on behind the options of a `scale`. Pictures that are bt709 already stay as they are.
+TO709 = ':out_color_matrix=bt709,setparams=colorspace=bt709'
 # The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
 # disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
 def clean_width(text):
@@ -47,9 +50,9 @@ LOST = 0.015      # a phone loses a few pictures (up to 1.5%); 3-5% VFR dips or 
 def probe(path):
     """The size of the pictures as a player shows them (upright), the rate and the curve. "turned": the film has a display matrix, so its
     pictures lie on their side or on their head in the file. "real": `real_rate`."""
-    s = json.loads(sh(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path]))['streams'][0]
+    s = json.loads(sh(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer,pix_fmt:stream_side_data=rotation', '-of', 'json', path]))['streams'][0]
     n, d = s['r_frame_rate'].split('/'); w, h, turned = upright(s)
-    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': turned}
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': turned, 'pix': s.get('pix_fmt', '')}
 
 
 def real_rate(stream):
@@ -197,21 +200,31 @@ def holes(times, n, fps):
     return [[round(a, 3), round(b, 3)] for a, b in zip(t, t[1:]) if (b - a) * fps > 2.5]
 
 
+def clean_graph(info, width, chip=False):
+    """(what stands before the split into the clean piece and the working copy, the split, the words behind the `scale` of the working copy), for pictures of the film that become a clean piece at
+    most `width` wide, in bt709. The curve of an HDR film (TONE) ends there; the pictures of another film are turned into it once, in the same place in which ffmpeg 9.1 did it unasked: with the first
+    change of size or of the kind of pixels, and when nothing changes before the split, in each of the two files by itself. Pure."""
+    tone = TONE.get(info['trc'], 'format=yuv420p'); to = '' if info['trc'] in TONE else TO709
+    if info['w'] > width: return f'scale={width}:-2:flags=lanczos{to},{tone}', 'split=2[a][b]', to
+    if not to: return tone, 'split=2[a][b]', to
+    if chip or info.get('pix', 'yuv420p') != 'yuv420p': return f'scale=flags=bicubic{to},{tone}', 'split=2[a][b]', to       # the video chip gives nv12
+    return tone, f'split=2[c][b];[c]scale=flags=bicubic{to}[a]', to
+
+
 def cut_command(video, start, end, n, info, big, prox, seen, chip=False, fill=False):
     """The ffmpeg command of one stretch: `n` pictures of the film from `start`, as the clean piece `big` and the 1080p piece `prox`. The file
     `seen` gets the film's time of each picture that was read (`seen_times`). chip: the video chip reads the film and writes the files, and
     stops at the first error (-xerror); the size and the colours come from the same filters as in software. fill: the pictures go to their
     own time, and where the film has none the picture before stays; in software no share of errors stops it then."""
-    tone = TONE.get(info['trc'], 'format=yuv420p'); r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r; half = half_rate(info)
+    look, split, to = clean_graph(info, CLEAN_W, chip); r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r; half = half_rate(info)
     every = "*not(mod(n,2))" if half else ''; rate = f'{r2.numerator}/{r2.denominator}' if half else info['rate']
-    look = (f'scale={CLEAN_W}:-2:flags=lanczos,' if info['w'] > CLEAN_W else '') + tone
     if chip: read = ['-xerror', '-hwaccel', 'videotoolbox', '-threads', '0']; enc = lambda q, sw: ['-c:v', 'h264_videotoolbox', '-q:v', str(q)]
     else: read = [*(['-max_error_rate', '1'] if fill else []), '-threads', '0']; enc = lambda q, sw: ['-c:v', 'libx264', '-preset', 'fast', '-crf', str(sw)]
-    small = 'scale=1920:-2:flags=lanczos,'; second = "select='not(mod(n,2))'," if halve and not half else ''; small = second + small if chip else small + second     # first the choice, then the work
+    small = f'scale=1920:-2:flags=lanczos{to},'; second = "select='not(mod(n,2))'," if halve and not half else ''; small = second + small if chip else small + second     # first the choice, then the work
     times = f'metadata=mode=add:key=k:value=1,metadata=mode=print:file={in_graph(seen)},'
     first = f'STARTPTS*TB*({info["rate"]})'      # the first picture, in steps after the start: its part of a step is only where the start fell between two pictures
     if fill: times += f"setpts='PTS-({first}-gte({first},1.5)*floor({first}))/({info['rate']})/TB',fps=fps={info['rate']}:start_time=0,"
-    graph = f"[0:v]{times}select='lt(n,{n}){every}',setpts=N/({rate})/TB,{look},split=2[a][b];[b]{small}setpts=N/({r2.numerator}/{r2.denominator})/TB[p]"
+    graph = f"[0:v]{times}select='lt(n,{n}){every}',setpts=N/({rate})/TB,{look},{split};[b]{small}setpts=N/({r2.numerator}/{r2.denominator})/TB[p]"
     return ['ffmpeg', '-v', 'error', '-nostdin', '-y', *read, '-ss', f'{start:.3f}', '-t', f'{end - start + 2:.3f}', '-i', video, '-filter_complex', graph,
             '-map', '[a]', '-r', rate, *enc(CHIP_Q[0], 16), '-g', '30' if half else '60', '-pix_fmt', 'yuv420p', *C709, '-an', big,
             '-map', '[p]', '-r', f'{r2.numerator}/{r2.denominator}', *enc(CHIP_Q[1], 17), '-g', '30', '-pix_fmt', 'yuv420p', *C709, '-an', prox]

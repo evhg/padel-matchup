@@ -13,7 +13,7 @@ import test_fonts          # noqa: F401  no house font anywhere: the font of the
 import exposure, gfx, join_parts, scorebox, stamp, ways_out
 PY = sys.executable
 cv2.setNumThreads(1)
-n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts']
+n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts', 'lime']
 
 
 def check(ok, what):
@@ -622,4 +622,13 @@ if 'parts' in GROUPS:
         for name, _ in PLAN: J(json.load(open(f'{D}/new-wide/{name}.json')), f'{w}/{name}.json'); os.symlink(f"{D}/{'old' if 'replay' in name else 'new'}-wide/{name}.mp4", f'{w}/{name}.mp4')
         r = box(w, f'{D}/new-wide.mp4', f'{D}/x.mp4'); check(r.returncode != 0 and 'draw the parts again' in r.stderr, ('parts of two kinds are refused', r.returncode, r.stderr[-300:]))
 
+if 'lime' in GROUPS:      # the colours of a part that goes out are those of its name, also from an ffmpeg that does not hear "-colorspace" (6.1 of Ubuntu 24.04)
+    sys.path.insert(0, f'{HERE}/modal'); import film_clips, rehearse; got = {}; far = lambda v: max(abs(a - b) for a, b in zip(v, rehearse.LIME))
+    with tempfile.TemporaryDirectory() as D:
+        for how in ('new', 'old'):
+            os.makedirs(f'{D}/{how}'); was = os.environ['PATH']; os.environ['PATH'] = (rehearse.older(D) + os.pathsep if how == 'old' else '') + was
+            try: got[how] = rehearse.lime_of_a_part(f'{D}/{how}')
+            finally: os.environ['PATH'] = was
+    check(len(got['new']) == 2 and got['new'] == got['old'] and max(map(far, got['new'].values())) <= 2, ('the lime of a part, drawn larger and with a look at its size', got))
+    check(SOURCE.count("+ film_clips.TO709") == 1 and film_clips.TO709 == ':out_color_matrix=bt709,setparams=colorspace=bt709', 'the last step of the graph names the colours')
 print('ok', n[0], 'checks')
