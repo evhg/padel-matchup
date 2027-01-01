@@ -322,7 +322,7 @@ def read_second(film, info, o, threads):
     import film_clips as FC
     x, y, w, h = window(o['face'], info['w'], info['h']); t0 = max(0.0, o['t'] - HALF); fps = info['fps']; step = STEP if fps > 40 else 1 if fps < 26 else 2
     tone = plain(FC.TONE.get(info['trc'], 'format=yuv420p')); wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
+    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='not(mod(n,{step}))',crop={w}:{h}:{x}:{y},{tone},scale=flags={FC.NEAREST},format=bgr24", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
     n = w * h * 3; return [np.frombuffer(r.stdout, np.uint8, n, i * n).reshape(h, w, 3) for i in range(len(r.stdout) // n)], (x, y, w, h), t0, step, r.stderr
 
 
@@ -553,7 +553,7 @@ def read_again(film, info, o, refs, threads):
     import film_clips as FC
     in_time()
     W, H = info['w'], info['h']; X, Y = o['at'][:2]; x0, y0, fw, fh = o['face']; whole = [(X + x0) / W, (Y + y0) / H, fw / W, fh / H]; x, y, w, h = window(whole, W, H); t0, n = o['nth']; wrap = shlex.split(os.environ.get('COURT_FF_WRAP', ''))
-    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
+    r = read_film([*wrap, 'ffmpeg', *measured.ARGS, '-v', 'error', '-nostdin', '-threads', str(threads), '-ss', f'{t0:.3f}', '-t', f'{2 * HALF:.3f}', '-i', film, '-an', '-vf', f"select='eq(n,{n})',crop={w}:{h}:{x}:{y},{plain(FC.TONE.get(info['trc'], 'format=yuv420p'))},scale=flags={FC.NEAREST},format=bgr24", '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'])
     if len(r.stdout) != w * h * 3: print('portrait search: the picture at', o['t'], 'was not read again:', r.stderr[-200:].decode(errors='replace'), flush=True); return None
     img = np.frombuffer(r.stdout, np.uint8).reshape(h, w, 3); face = [x0 + X - x, y0 + Y - y, fw, fh]
     a, b = o.get('mark'), face_of(img, face)

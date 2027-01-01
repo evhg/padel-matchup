@@ -1,6 +1,6 @@
 """Tests of film_clips.py: who cuts a stretch (the video chip or software), turned and damaged films, the clean file at half the rate. Plain asserts, no
 network and no match film. The first part runs no ffmpeg. The second part cuts a small drawn film; it needs numpy and an ffmpeg with zscale (FFBIN or the
-PATH), and says so when it cannot run; without a video chip it cuts by software only. A name (cuts, turned, damaged) runs one part of it."""
+PATH), and says so when it cannot run; without a video chip it cuts by software only. A name (cuts, turned, damaged, colours) runs one part of it."""
 import inspect, json, os, struct, subprocess, sys, tempfile, types
 
 if os.environ.get('FFBIN'): os.environ['PATH'] = os.environ['FFBIN'] + os.pathsep + os.environ.get('PATH', '')
@@ -39,9 +39,9 @@ SEEN = 'metadata=mode=add:key=k:value=1,metadata=mode=print:file=seen.txt,'
 TONE = ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
         "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,eq=contrast=1.13:brightness=-0.02:saturation=1.22")
 C = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
-def before(tone, size, rate, rate2, half): return [
+def before(tone, size, rate, rate2, half, way=('split=2[a][b]', '')): return [
     'ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '0', '-ss', '5.000', '-t', '8.000', '-i', 'film.mov', '-filter_complex',
-    f"[0:v]{SEEN}select='lt(n,358)',setpts=N/({rate})/TB,{size}{tone},split=2[a][b];[b]scale=1920:-2:flags=lanczos,{half}setpts=N/({rate2})/TB[p]",
+    f"[0:v]{SEEN}select='lt(n,358)',setpts=N/({rate})/TB,{size}{tone},{way[0]};[b]scale=1920:-2:flags=lanczos{way[1]},{half}setpts=N/({rate2})/TB[p]",
     '-map', '[a]', '-r', rate, '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-g', '60', '-pix_fmt', 'yuv420p', *C, '-an', 'big.mp4',
     '-map', '[p]', '-r', rate2, '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-g', '30', '-pix_fmt', 'yuv420p', *C, '-an', 'small.mp4']
 EVERY2 = "select='not(mod(n,2))',"
@@ -52,7 +52,11 @@ def command(info, chip=False, width=2880, **more):
 ok(command(HLG) == before(TONE, 'scale=2880:-2:flags=lanczos,', '60000/1001', '30000/1001', EVERY2), f'an HLG film at 60: {command(HLG)}')
 ok(command(HLG, width=3840) == before(TONE, '', '60000/1001', '30000/1001', EVERY2), 'at the full size')
 SDR30 = {'w': 1920, 'h': 1080, 'rate': '30/1', 'fps': 30.0, 'trc': 'bt709'}
-ok(command(SDR30) == before('format=yuv420p', '', '30/1', '30/1', ''), f'a film in normal colours at 30: {command(SDR30)}')
+IN709 = '+accurate_rnd+full_chroma_int+bitexact:out_color_matrix=bt709,setparams=colorspace=bt709'      # the same pictures on each processor; a film that is not HDR: the filters make its pictures bt709, as C says; an older ffmpeg only writes the name
+ok(command(SDR30) == before('format=yuv420p', '', '30/1', '30/1', '', (f'split=2[c][b];[c]scale=flags=bicubic{IN709}[a]', IN709)), f'a film in normal colours at 30: {command(SDR30)}')
+ok(command(dict(SDR30, w=3840, h=2160)) == before('format=yuv420p', f'scale=2880:-2:flags=lanczos{IN709},', '30/1', '30/1', '', ('split=2[a][b]', IN709)), 'and one that is made smaller')
+for what, got in (('10 bits', command(dict(SDR30, pix='yuv420p10le'))), ('the pictures of the video chip', command(SDR30, True))): g = got[got.index('-filter_complex') + 1]; ok(f'/TB,scale=flags=bicubic{IN709},format=yuv420p,split=2[a][b];[b]' in g and g.count(IN709) == 2, f'{what}: the kind of the pixels changes before the split, and the colours with it: {g}')
+ok(command(dict(SDR30, pix='yuv420p')) == command(SDR30) and command(dict(HLG, pix='yuv420p10le')) == command(HLG), 'the tone curve of an HDR film ends in bt709 by itself: nothing is added')
 ok(command(dict(HLG, half=False)) == command(HLG), 'half: False is no option')
 ok(command(dict(SDR30, half=True)) == command(SDR30), 'a film at 30 has no half')
 
@@ -80,7 +84,7 @@ for chip in (False, True):
 c = command(HLG, True); g = c[c.index('-filter_complex') + 1]; soft = command(HLG); gs = soft[soft.index('-filter_complex') + 1]
 ok(c.index('-hwaccel') < c.index('-i') and c[c.index('-hwaccel') + 1] == 'videotoolbox' and c.count('h264_videotoolbox') == 2 and 'libx264' not in c, f'the chip reads and writes: {c}')
 ok(all(' '.join(x).count(' '.join(C)) == 2 for x in (c, command(SDR30, True), command(HLG))), 'both files have the colour tags, by both ways: an untagged film would give untagged files')
-for film in (HLG, dict(HLG, trc='smpte2084'), SDR30, dict(HLG, half=True)):
+for film in (HLG, dict(HLG, trc='smpte2084'), dict(SDR30, w=3840, h=2160), dict(HLG, half=True)):
     a, b = [x[x.index('-filter_complex') + 1].split(',split=2')[0] for x in (command(film, True), command(film))]; ok(a == b, f'the clean picture is made by the same filters: {a} {b}')
 ok("[b]select='not(mod(n,2))',scale=1920:-2" in g and "[b]scale=1920:-2:flags=lanczos,select=" in gs, 'the working copy of the chip: only the pictures that it keeps are made smaller')
 ok(c[c.index('-threads') + 1] == '0' and c.index('-threads') < c.index('-i'), 'the threads are said, as in software')
@@ -339,7 +343,23 @@ def damaged():
             ok(said and 'the film gives no pictures from 0.' in said and os.listdir(f'{td}/long-{env}') == [] == os.listdir(tempfile.tempdir), f'too long a hole: a clear error, and no file: {said}')
 
 
-PARTS = {'cuts': real, 'turned': turned, 'damaged': damaged}
+def colours():
+    """A film that does not say its colours: the files of the cut have the lime of the house, and the same one from an ffmpeg that does not hear "-colorspace" (6.1 of Ubuntu 24.04)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal')); import rehearse
+    with tempfile.TemporaryDirectory(dir=TMP.name) as td:
+        os.makedirs(f'{td}/new'); os.makedirs(f'{td}/old'); new = rehearse.lime_of_a_film(f'{td}/new'); was = os.environ['PATH']; os.environ['PATH'] = rehearse.older(td) + os.pathsep + was
+        try:
+            old = rehearse.lime_of_a_film(f'{td}/old')
+            with put(fc, TO709=fc.TO709.replace(':out_color_matrix=bt709', '')): bare = rehearse.lime_of_a_film(f'{td}/old')
+            try:
+                with put(fc, TO709=''): rehearse.lime_of_a_film(f'{td}/old'); nameless = ''
+            except RuntimeError as e: nameless = str(e)
+        finally: os.environ['PATH'] = was
+    far = lambda v: max(abs(a - b) for a, b in zip(v, rehearse.LIME)); ok(len(new) == 6 and new == old and max(map(far, new.values())) <= 6, f'the lime of a cut film: {new} {old}')
+    ok(min(map(far, bare.values())) > 10, f'without the words of TO709 the older one gives the pixels of bt601, so this test can see it: {bare}'); ok('does not say that its colours are bt709' in nameless, f'and a file that does not say its name is told: {nameless}')
+
+
+PARTS = {'cuts': real, 'turned': turned, 'damaged': damaged, 'colours': colours}
 why = ffmpeg_can()
 left = ''
 if why: n = sum(inspect.getsource(f).count('ok(') for f in PARTS.values()); left = f' (the cuts of a drawn film did not run: {why}: {n} checks in {len(PARTS)} parts did not run)'

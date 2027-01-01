@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gfx
 from people import read_frames
 import hdr
+import film_clips
 import exposure
 import reel_colour
 import court_file
@@ -99,10 +100,10 @@ def set_window(x, w):
     VY = 0.5 * (OH - VH); YS = VH / float(H)
 def window_columns():
     """The columns of the output-size picture that the stage shows in this frame, 4 more at each side for the resampling, out to a
-    whole 32: OpenCV works on 16 at a time, and what is left over at the end of a row comes out one level different."""
+    whole 64: OpenCV works on 16 at a time on a Mac and on up to 64 on a machine of the cloud, and what is left over at the end of a row comes out one level different."""
     if not TALL: return 0, PW
     x, w = PLAY if PLAY is not None else (VX, TALL_VIEW)
-    return max(0, int(np.floor(x * K)) - 4) // 32 * 32, min(PW, -(-(int(np.ceil((x + w) * K)) + 4) // 32) * 32)
+    return max(0, int(np.floor(x * K)) - 4) // 64 * 64, min(PW, -(-(int(np.ceil((x + w) * K)) + 4) // 64) * 64)
 def far_light(img, plan):
     """exposure.py on the columns that the stage shows: the rest of a wide picture never gets to the vertical reel."""
     a, b = window_columns()
@@ -208,9 +209,11 @@ def final_args(first, folder):
     ins, g, last = scorebox.part_corner(segf, FINAL, os.environ.get('FINAL_SCORE') or '-', int(round(OW * k)), int(round(OH * k)), k, folder, first, 'p')
     # The colours in the old order: first the plain yuv of a drawn part, which carries no name of its colours, then the
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
-    more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = '' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos'
-    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if LOOK and seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53)
-    g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small or 'null'}[out]"]; ins = [*ins, *more]
+    # The last step names the colours of the reel itself (film_clips.TO709): an older ffmpeg does not take them from the output arguments.
+    more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = ('scale=flags=bicubic' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos') + film_clips.TO709
+    # out_h_chr_pos: the colour samples of this step stand at the left of each two pixels, as the file says it (-chroma_sample_location). Without it they stand in the middle, and every colour of a part is 0.5 pixels to the left of its light.
+    plain = 'scale=flags=bicubic' + film_clips.EXACT + ':out_h_chr_pos=0' + (':out_color_matrix=bt601' if seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53), also in a reel that got no look after all. A file without a name (versus.py) is bt601 already: nothing changes
+    g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
     """ffmpeg that takes raw BGR frames (feed) and the given audio input, and writes the mp4. speed: how fast that sound is played."""
@@ -284,7 +287,6 @@ def source(t0, t1, rate=FPS, quiet=False):
     """The source of the pictures of [t0, t1] of the match, and one line that says which it is.
     rate: the pictures a second that the segment needs (a replay at half speed needs 60); a piece with fewer is not used. For a slow part the real pictures count, not the clock
     (film_clips.folder_rate, the number by which the plan says "real" or "twice"): a film of 30 in a container of 60 has each picture twice."""
-    import film_clips
     d = os.environ.get('HIRES'); why = ''
     if d and os.path.exists(os.path.join(d, 'index.json')):
         why = ', no 4K piece holds this window'
@@ -305,6 +307,9 @@ def source(t0, t1, rate=FPS, quiet=False):
 def coloured(src, size, cut=None):
     """The filters of the clip's own colours (reel_colour.py), for the read of the film; [] is the house tone. cut: (width, height, x, y), the part of `size` that is read."""
     return [reel_colour.filters(src.look, size, cut, NET_Y_FRAC)] if src.look else []
+def as_bgr(src):
+    """The last filter of a read of the film: R, G, B with exact rounding (film_clips.EXACT), so a picture is the same on each machine. The clip's own colours (`coloured`) end in R, G, B already."""
+    return [] if src.look else [f'scale=flags=bicubic{film_clips.EXACT},format=bgr24']
 def own_ball(src, read, high, rate):
     """The pictures that read(src, i, n) gives (n of them from the i-th on; None: all), and a large ball in them without the extra colour that a small one gets (reel_colour.py `calm`). high: the lines of the whole picture."""
     if not (src.look and src.look.get('ball')): return read(src, 0, None)
@@ -316,15 +321,15 @@ def all_pictures(src, t0, dur, fps=None, columns=None):
     """The pictures of [t0, t0 + dur) of the match with their times, in normal colours (hdr.py) and at PW x PH. columns: asked at the first picture, it gives the columns
     (from, to) that this part ever shows: with the clip's own colours only these are read and coloured, and the rest stays black."""
     if not src.hires:
-        for t, img in read_frames(video, t0, dur, fps=fps, vf=','.join(coloured(src, (W, H))) or SDRVF): yield t, fit(img)
+        for t, img in read_frames(video, t0, dur, fps=fps, vf=','.join(coloured(src, (W, H)) or ([SDRVF] if SDRVF else []) + as_bgr(src))): yield t, fit(img)
         return
     # the size first, the colours after it: this is the order in which the working video itself was made
     a, b = columns() if columns and src.look else (0, PW); cut = None if (a, b) == (0, PW) else (b - a, PH, a, 0)
-    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos']) + ([hdr.vf(src.trc)] if src.trc else []) + (['crop=%d:%d:%d:%d' % cut] if cut else []) + coloured(src, (PW, PH), cut)
+    vf = ([] if (src.w, src.h) == (PW, PH) else [f'scale={PW}:{PH}:flags=lanczos{film_clips.EXACT}']) + ([hdr.vf(src.trc)] if src.trc else []) + (['crop=%d:%d:%d:%d' % cut] if cut else []) + coloured(src, (PW, PH), cut) + as_bgr(src)
     if cut:
         for t, part in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(b - a, PH), vf=','.join(vf)): img = np.zeros((PH, PW, 3), np.uint8); img[:, a:b] = part; yield t + src.shift, img
         return
-    for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf) or None): yield t + src.shift, img
+    for t, img in read_frames(src.file, t0 - src.shift, dur, fps=fps or FPS, size=(PW, PH), vf=','.join(vf)): yield t + src.shift, img
 def count(path):
     """How many pictures a video file has; 0 for a file that cannot be read."""
     r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path], capture_output=True, text=True)
@@ -893,7 +898,7 @@ elif seg['kind'] == 'replay':
             xs, ys = zip(*(origin(cc, r) for cc in c)); ux, uy = max(0, min(xs) - 4) // 2 * 2, max(0, min(ys) - 4) // 2 * 2
             uw, uh = min(src.w - ux, (max(xs) + cws - ux + 5) // 2 * 2), min(src.h - uy, (max(ys) + chs - uy + 5) // 2 * 2)
             # setpts: each picture of the piece exactly once (a phone does not keep the time between two pictures exactly even)
-            vf = lambda s: ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(s.trc)] if s.trc else []) + coloured(s, (s.w, s.h), (uw, uh, ux, uy)) + ['setpts=N/FRAME_RATE/TB'])
+            vf = lambda s: ','.join([f'crop={uw}:{uh}:{ux}:{uy}'] + ([hdr.vf(s.trc)] if s.trc else []) + coloured(s, (s.w, s.h), (uw, uh, ux, uy)) + as_bgr(s) + ['setpts=N/FRAME_RATE/TB'])
             real = own_ball(src, lambda s, i, n: read_frames(s.file, t0 - s.shift + i / (rate or s.fps), t1 - t0 + (2 / FPS if hold > 1 else 0) if n is None else n / (rate or s.fps), fps=rate, size=(uw, uh), vf=vf(s)), src.h, rate or src.fps)
             wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{PW}x{PH}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
             for m, (t, img) in enumerate(real):
@@ -911,7 +916,7 @@ elif seg['kind'] == 'replay':
         if not os.path.exists(cfile):
             if SRMIX > 0 and not ball_static: import sr
             wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', f'{FPS_N}/{FPS_D}', '-i', '-', *CACHE_X264, '-f', 'matroska', cfile + '.part'], stdin=subprocess.PIPE)
-            stream = own_ball(src, lambda s, i, n: read_frames(video, t0 + i / FPS, t1 - t0 + 2 / FPS if n is None else n / FPS, vf=','.join(coloured(s, (W, H))) or None), H, FPS)
+            stream = own_ball(src, lambda s, i, n: read_frames(video, t0 + i / FPS, t1 - t0 + 2 / FPS if n is None else n / FPS, vf=','.join(coloured(s, (W, H)) + as_bgr(s))), H, FPS)
             for n, (t, img) in enumerate(stream):
                 if ball_static: v = np.ascontiguousarray(img)      # the whole picture: the smooth window of a ball replay is cut from it below
                 else:

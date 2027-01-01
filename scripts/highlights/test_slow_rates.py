@@ -7,7 +7,7 @@ try: import cv2, numpy as np, PIL, scipy.signal          # noqa: F401
 except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the slow replays of drawn films were not checked'); sys.exit(0)
 HL = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HL, f'{HL}/modal']
 import test_budget, test_fonts          # noqa: F401
-import fastreel, film_clips
+import film_clips, rehearse; fastreel = rehearse.job()      # fastreel.py with a stand-in for the package modal, which not every machine has (and "import modal" would then find the folder of that name)
 os.environ['CLEAN_CHIP'] = '0'; n = [0]; X0, V, T0, T1 = 300, 300.0, 1.0, 2.6; STEP = V * 1001 / 60000      # what the bar goes from one picture of the replay to the next: 5 pixels of the film
 FILMS = {'60': ('60000/1001', None), '30': ('30000/1001', None), '30 in 60': ('60/1', "select='lt(n,16)+not(mod(n,2))'"), '58 in 60': ('60/1', "select='not(eq(mod(n,30),7))'"), '50 in 60': ('60/1', "select='not(eq(mod(n,6),3))'")}
 WANT = {'60': 'real', '30': 'twice', '30 in 60': 'twice', '58 in 60': 'the film has 58 pictures a second', '50 in 60': 'the film has 50 pictures a second'}

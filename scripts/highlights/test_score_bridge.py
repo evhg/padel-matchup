@@ -1837,7 +1837,9 @@ with tempfile.TemporaryDirectory() as td:
         _no = f'no font of the job can draw the whole name "{_lost}"'; _far = _near((2, 3), (2, 3), ())
         check(_teams(match={'title_a': _fire}) == [_fire, 'Cy & Di'] and _teams(_far, match={'title_a': _fire}) == ['Cy & Di', _fire], 'a sign that no font has: the box stays, and the drawer leaves the sign out')
         check(_teams(match={'title_a': _lost}) == _no == _teams(_far, match={'title_a': _lost}), 'a letter that no font has, in the first row and in the second')
+        _fb = sb.script_fonts.FALLBACKS; sb.script_fonts.FALLBACKS = []      # a font of the cloud image has these two signs (a Mac has none): here only the house font counts, on every machine
         check([_teams(match={'title_a': a, 'title_b': b}) for a, b in (('Aces \U0001F110', 'Aces \U0001F111'), ('\U0001F110', 'Lobs'))] == ['without the signs that no font of the job can draw, the two teams do not have two different names'] * 2, 'what is left of the names is the same, or nothing')
+        sb.script_fonts.FALLBACKS = _fb
         _long = ['W' * 30 + '1', 'W' * 30 + '2']; _draws = all(importlib.util.find_spec(m_) for m_ in ('PIL', 'cv2', 'numpy'))      # without Pillow the job cannot know it, and the drawer says it
         check(_teams(match={'title_a': _long[0], 'title_b': _long[1]}) == ('cut to the width of the box, the two teams do not have two different names' if _draws else _long), 'two long names that are the same when they are cut')
         check(_teams(match={'title_a': 'W' * 30, 'title_b': 'Lobs'}) == ['W' * 30, 'Lobs'], 'one long name that is cut')

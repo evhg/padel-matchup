@@ -1,7 +1,7 @@
 """Tests of the fast drawing: the bands of the vertical reel from a small picture (render.py), and a part drawn as it goes out
 (FINAL): its corner, its size, and a finish that only joins. Made-up films, drawn by render.py itself and by the older steps.
 run: HL_HOME=<folder with fonts/> python scripts/highlights/test_finalpart.py [names of the groups]      (ffmpeg, opencv, pillow; about 50 seconds; TEST_THREADS=2: a limit for each ffmpeg)"""
-import concurrent.futures as cf, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types, unicodedata
+import concurrent.futures as cf, contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, types, unicodedata
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 if not os.environ.get('HL_HOME'):
     for p in (os.path.dirname(HERE), os.path.expanduser('~/kicksmash')):
@@ -10,10 +10,10 @@ import test_budget          # noqa: F401  TEST_THREADS=2 holds every ffmpeg of t
 try: import cv2, numpy as np, PIL          # noqa: F401
 except ImportError as e: print(f'ok 0 checks, WITHOUT {e.name}: the fast drawing was not checked'); sys.exit(0)
 import test_fonts          # noqa: F401  no house font anywhere: the font of the app stands in
-import exposure, gfx, join_parts, scorebox, stamp, ways_out
+import exposure, film_clips, gfx, join_parts, scorebox, stamp, ways_out
 PY = sys.executable
 cv2.setNumThreads(1)
-n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts']
+n = [0]; SOURCE = open(f'{HERE}/render.py').read(); FPS = 30000 / 1001; GROUPS = sys.argv[1:] or ['bands', 'light', 'plan', 'ends', 'broken', 'parts', 'lime', 'chip', 'place']
 
 
 def check(ok, what):
@@ -55,7 +55,7 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         subprocess.run([*made, *code, '-movflags', '+faststart', f'{td}/whole.mp4'], check=True)
         size = os.path.getsize(f'{td}/whole.mp4'); open(f'{td}/cut.mp4', 'wb').write(open(f'{td}/whole.mp4', 'rb').read()[:int(size * 0.8)])      # it still says 4 s
         subprocess.run([*made[:-1], 'testsrc2=s=320x180:r=30:d=3.4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=4', *code, '-c:a', 'aac', f'{td}/sound.mkv'], check=True)      # its sound is longer, and the file says 4 s
-        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None), 'reel_colour': types.SimpleNamespace(sure=lambda *a: None), 'ways_out': ways_out}
+        ns = {'os': types.SimpleNamespace(environ={'HIRES': td}, path=os.path), 'json': json, 'film_clips': film_clips, 'subprocess': subprocess, 'FPS': FPS, 'video': 'v', 'W': 1, 'H': 1, 'PW': 1, 'PH': 1, 'K': 1, 'HDR': None, 'hdr': types.SimpleNamespace(kind=lambda f: None), 'reel_colour': types.SimpleNamespace(sure=lambda *a: None), 'ways_out': ways_out}
         exec(SOURCE[SOURCE.index('from types import SimpleNamespace'):SOURCE.index('def pictures(')], ns)
         def hires(name, t1, start=0.0):
             json.dump({name: {'start': start}}, open(f'{td}/index.json', 'w'))
@@ -65,7 +65,7 @@ if 'ends' in GROUPS:      # which file the pictures of a part come from, when th
         check([hires('cut.mp4', t) for t in (2.0, 3.85, 3.95)] == [True, False, False] and ns['probe'](f'{td}/cut.mp4')[3] == 4.0, 'a file that says 4 s and whose last pictures are gone: the working video')
         check([hires('sound.mkv', t) for t in (3.35, 3.6, 3.85)] == [True, False, False] and ns['probe'](f'{td}/sound.mkv')[3] > 3.9, 'and one whose sound is longer than its pictures')
         # the plan (film_clips.real_slow, which takes the slow parts out) and the drawing agree on which film is good for a slow part
-        import film_clips; got = {}
+        got = {}
         for r in ('25', '30000/1001', '50', '59', '60000/1001', '60', '120'):
             subprocess.run([*made[:-1], f'testsrc2=s=64x36:r={r}:d=3', *code, f'{td}/r.mp4'], check=True); json.dump({'r.mp4': {'start': 0.0}}, open(f'{td}/index.json', 'w'))
             with contextlib.redirect_stdout(io.StringIO()): got[r] = (ns['source'](1.0, 2.0, FPS / film_clips.SLOW).hires, film_clips.real_slow(ns['probe'](f'{td}/r.mp4')[2]))
@@ -108,16 +108,29 @@ if 'bands' in GROUPS:
 
 if 'light' in GROUPS:
     plan = {'active': True, 'gain_top': 0.8, 'gamma_top': 1.2, 'yellow_boost': 0.2}
-    for k in (1, 1.5):
-        im = court(k); im.flags.writeable = False; keep = hashlib.md5(im.tobytes()).hexdigest(); whole = exposure.apply_graduated_nd(im, plan, net_y_frac=0.52)
+    def told(a, b):
+        """How far two pictures are apart, for the line of a failure."""
+        d = np.abs(a.astype(int) - b.astype(int)); at = np.argwhere(d.max(-1)) if d.any() else np.zeros((1, 2), int); return f'most {d.max()}, mean {d.mean():.5f}, {(d > 0).mean():.3%} of the numbers, in the rows {at[:, 0].min()} to {at[:, 0].max()} and the columns {at[:, 1].min()} to {at[:, 1].max()} of {a.shape[1]}'
+    def machine(N, real=cv2.cvtColor):
+        """OpenCV of a machine that works on N columns at a time (a Mac 16, one of the cloud 64): what is left of a row it counts one by one, 1 level different."""
+        def f(im, code, *a, **k):
+            out = real(im, code, *a, **k); n = im.shape[1]
+            if code == cv2.COLOR_HSV2BGR and n % N: out = out.copy(); rest = im[:, n // N * N:]; out[:, n // N * N:] = np.concatenate([real(rest[:, i:i + 1].copy(), code) for i in range(rest.shape[1])], 1)
+            return out
+        return f
+    def once(k):
+        """Is the way of OpenCV from HSV to BGR the same twice, and in how many columns of a row of 928 does it differ from a row of 1920? For the line of a failure."""
+        hsv = cv2.cvtColor(court(k), cv2.COLOR_BGR2HSV); a = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR); b = cv2.cvtColor(hsv[:, :928].copy(), cv2.COLOR_HSV2BGR); return f"twice the same: {np.array_equal(a, cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))}, columns that differ: {np.nonzero((a[:, :928] != b).any((0, 2)))[0].tolist()}"
+    for k, N in ((1, 16), (1.5, 16), (1, 64), (1.5, 64)):
+        cv2.cvtColor, own = machine(N) if N > 16 else cv2.cvtColor, cv2.cvtColor; im = court(k); im.flags.writeable = False; keep = hashlib.md5(im.tobytes()).hexdigest(); whole = exposure.apply_graduated_nd(im, plan, net_y_frac=0.52)
         for x, w in ((None, None), (0.0, 920.0), (400.3, 1003.7), (999.9, 920.0), (1300.4, 619.6), (0.0, 1920.0)):
             for fill in ('blur', 'plain'):
                 d = drawer(k, TALL_FILL=fill)
                 if x is not None: d['set_window'](x, w)
-                got = d['stage'](d['far_light'](im, plan)); check(np.array_equal(got, d['stage'](whole.copy())), ('the light on the columns of the window is the light on the whole picture', k, x, w, fill))
-        a, b = drawer(k)['window_columns'](); check(b - a < 1000 * k and np.array_equal(drawer(k)['far_light'](im, plan)[:, :a], im[:, :a]), ('only the window is worked on', k, a, b))
+                got = d['stage'](d['far_light'](im, plan)); want = d['stage'](whole.copy()); check(np.array_equal(got, want), ('the light on the columns of the window is the light on the whole picture', k, x, w, fill, f'{N} columns at a time', d['window_columns'](), told(got, want), '' if np.array_equal(got, want) else once(k)))
+        a, b = drawer(k)['window_columns'](); check(b - a <= 1024 * k + 32 and np.array_equal(drawer(k)['far_light'](im, plan)[:, :a], im[:, :a]), ('only the window is worked on', k, a, b))
         check(hashlib.md5(im.tobytes()).hexdigest() == keep, 'the picture of the film is not written on')
-        wide = drawer(k, TALL='0'); check(np.array_equal(wide['far_light'](im, plan), whole), 'the wide picture gets the light everywhere')
+        wide = drawer(k, TALL='0'); check(np.array_equal(wide['far_light'](im, plan), whole), 'the wide picture gets the light everywhere'); cv2.cvtColor = own
     check(SOURCE.index('set_window(follow[q], follow_w[q])') < SOURCE.index('img = far_light(img, nd_params)') < SOURCE.index('fr = stage(img if'), 'first the window of the frame, then its light, then the stage')
 
 J = lambda d, f: json.dump(d, open(f, 'w'))
@@ -335,6 +348,8 @@ if 'plan' in GROUPS:
         gfx.K = 1; gfx._fonts.clear()
         check(gfx.cut_name('ب' * 90, 16, 234)[0] == '…' and gfx.cut_name('กี่' * 60, 16, 234)[-2:] == unicodedata.normalize('NFC', 'กี่')[-1] + '…', 'the end of an Arabic word is at its left, and a letter keeps its marks')
         for word in ('कि' * 60, 'का' * 60, 'กี่' * 60):      # also a mark that has a width of its own
+            try: SF.pick(word, gfx.house())
+            except ValueError as e: check(False, ('the job draws a name in this script', word[:2], str(e)[-120:], 'the fonts of the list that are here', [p for p, _ in SF.FALLBACKS if os.path.exists(p)], 'and those that are not', [p for p, _ in SF.FALLBACKS if not os.path.exists(p)]))
             for room_ in range(200, 236): kept = gfx.cut_name(word, 16, room_)[:-1]; check(word.startswith(kept) and unicodedata.category(word[len(kept)])[0] != 'M', ('no cut between a letter and its mark', word[:2], room_, kept[-3:]))
         # the "…" stands where the last word is cut: at the left of a word that runs from the right, also after a Latin word, and at the right of a Latin word after an Arabic one
         far = 'أحمد-عبدالرحمن-الطويل-الأول-الثاني-الثالث'
@@ -390,11 +405,13 @@ if 'plan' in GROUPS:
         gfx.K = 1; gfx._fonts.clear()
         # the box of a typed score stays, whatever its names; a count with a letter that no font has, or with two names that are then the same or empty, has none, and the run says why
         J({'verdict': 'counted from the film', 'pairs': ['Aces', 'Kings'], 'points': base}, f'{D}/plain.json'); whole_ = 'no font of the job can draw the whole name "Aces ' + LOST + '"'; same_ = 'without the signs that no font of the job can draw, the two teams do not have two different names'
-        SQ = '\U0001F110', '\U0001F111'      # "A" and "B" in brackets, as one sign: a word for name_words, a sign for the fonts
+        SQ = '\U0001F110', '\U0001F111'      # "A" and "B" in brackets, as one sign: a word for name_words, a sign for the fonts. A font of the cloud image has both (none of a Mac's list): `drawn` counts only the fonts that have none of the two
         def drawn(names, count):
             J({**json.load(open(f'{D}/points.json')), 'score_names': names}, f'{D}/fire.json'); J({'verdict': 'counted from the film', 'pairs': names, 'points': base}, f'{D}/count.json')
+            fonts_ = list(SF.FALLBACKS); SF.FALLBACKS[:] = [(p, i) for p, i in fonts_ if os.path.exists(p) and not {ord(x) for x in SQ} & SF.cmap(p, i)]; gfx._fonts.clear()
             with env(**ENV(D)), tempfile.TemporaryDirectory(dir=D) as t, contextlib.redirect_stdout(io.StringIO()) as out:
-                ins = scorebox.part_corner(f'{W}/01-point0.json', f'{D}/fire.json', f'{D}/{"count" if count else "s"}.json', 1920, 1080, 1, t, 2, 'p')[0]
+                try: ins = scorebox.part_corner(f'{W}/01-point0.json', f'{D}/fire.json', f'{D}/{"count" if count else "s"}.json', 1920, 1080, 1, t, 2, 'p')[0]
+                finally: SF.FALLBACKS[:] = fonts_; gfx._fonts.clear()
                 return [gfx.cv2.imread(x) for x in ins[1::2] if 'score-' in x], [os.path.basename(x) for x in ins[1::2]], out.getvalue().strip()
         equal = lambda p, q: len(p) == len(q) > 0 and all(np.array_equal(x, y) for x, y in zip(p, q))
         for count, names, left in ((False, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings']), (False, ['Aces ' + LOST, 'Kings'], ['Aces', 'Kings']), (False, [FIRE, 'Kings'], ['', 'Kings']), (False, [LOST, FIRE], ['', '']), (False, ['Aces ' + SQ[0], 'Aces ' + SQ[1]], ['Aces', 'Aces']), (True, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings'])):
@@ -470,7 +487,7 @@ def coded(f): return hashlib.md5(subprocess.run(['ffmpeg', '-v', 'error', '-i', 
 if 'broken' in GROUPS:
     # A drawer that fails leaves nothing that looks like a part (25 December 2026): the encoder stops at once, in the middle, on its last
     # picture, or ends well with too few pictures; the drawer itself stops in the middle.
-    import shutil, time
+    import time
     with tempfile.TemporaryDirectory() as D:
         points(D, 1); film = f'{D}/film.mp4'; real = shutil.which('ffmpeg'); T = f'{D}/temp'; w = f'{D}/reel'; os.makedirs(T); os.makedirs(w)
         ff('-f', 'lavfi', '-t', '2', '-i', 'color=0x305070:s=1920x1080:r=30000/1001', '-f', 'lavfi', '-t', '1.6', '-i', 'sine=f=700:r=48000', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', film)
@@ -562,6 +579,10 @@ if 'parts' in GROUPS:
         points(D, 1); film = f'{D}/film.mp4'; K = '1.5'
         ff('-f', 'lavfi', '-t', '2.2', '-i', 'gradients=s=1920x1080:r=30000/1001:c0=0x203040:c1=0x708090:x0=0:y0=0:x1=1900:y1=1000:speed=0.00001:seed=5', '-f', 'lavfi', '-t', '2.2', '-i', 'sine=f=700:r=48000', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', film)
         cv2.imwrite(f'{D}/card.png', np.full((1620, 2880, 3), (60, 90, 40), np.uint8)); cv2.imwrite(f'{D}/card-tall.png', np.full((2880, 1620, 3), (60, 90, 40), np.uint8))
+        # The older way leaves each change of colours to ffmpeg, whose quick way rounds down (film_clips.EXACT): three encodes of it were up to 4 of 255 too dark. What is compared here is the drawing, so the older way gets an ffmpeg that rounds exactly.
+        exact = 'bicubic' + film_clips.EXACT; os.makedirs(f'{D}/exact'); real = shutil.which('ffmpeg'); older = f'{D}/exact' + os.pathsep + os.environ['PATH']
+        with open(f'{D}/exact/ffmpeg', 'w') as fh: fh.write(f'#!/bin/bash\na=(); g=; while [ $# -gt 1 ]; do a+=("$1"); case "$1" in -vf|-filter_complex) a+=("sws_flags={exact};$2"); g=1; shift;; esac; shift; done\n[ "$g" ] || a+=(-sws_flags {exact})\nexec "{real}" "${{a[@]}}" "$1"\n')
+        os.chmod(f'{D}/exact/ffmpeg', 0o755)
         for k, s in (('wide', '2880x1620'), ('tall', '1620x2880')): ff('-f', 'lavfi', '-t', '0.5', '-i', f'color=0x406080:s={s}:r=30000/1001', '-f', 'lavfi', '-t', '0.5', '-i', 'sine=f=300:r=48000', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', f'{D}/versus-{k}.mp4')
         PLAN = [('00-versus', {'kind': 'file', 'path': f'{D}/versus-wide.mp4', 'path_tall': f'{D}/versus-tall.mp4'}), ('01-point0', {'kind': 'clip', 't0': 0.3, 't1': 1.7, 'dead': 0.8, 'names': [], 'team': [], 'hits': []}),
                 ('02-replay0', {'kind': 'replay', 't0': 0.5, 't1': 0.9, 'zoom': 1.5, 'cx': 900, 'cy': 500}), ('03-outro', {'kind': 'card', 'dur': 0.6})]
@@ -569,6 +590,7 @@ if 'parts' in GROUPS:
             how, lay, name = job; w = f'{D}/{how}-{lay}'; e = {**os.environ, **ENV(D, SCALE=K, SRMIX='0', CACHE=f'{D}/cache-{how}-{lay}', COUNTER='0'), **({'TALL': '1'} if lay == 'tall' else {})}
             if not has_text: e['CLOCK_START'] = ''
             if how == 'new': e.update(FINAL=f'{D}/points.json', FINAL_SCORE=f'{D}/s.json')
+            else: e['PATH'] = older
             r = subprocess.run([sys.executable, f'{HERE}/render.py', film, f'{w}/{name}.json', f'{w}/{name}.mp4'], capture_output=True, text=True, env=e)
             return None if r.returncode == 0 and os.path.exists(f'{w}/{name}.mp4') else (job, r.stderr[-1500:])
         jobs = [(how, lay, name) for how in ('old', 'new') for lay in ('wide', 'tall') for name, _ in PLAN]
@@ -578,7 +600,7 @@ if 'parts' in GROUPS:
         check(not bad, bad)
         def box(work, reel, out, score='s.json'):
             """scorebox.py on a joined reel, as the finish runs it."""
-            return subprocess.run([sys.executable, f'{HERE}/scorebox.py', reel, work, f'{D}/points.json', f'{D}/{score}', out, '16'], capture_output=True, text=True, env={**os.environ, **ENV(D, SCALE=K), **({} if has_text else {'CLOCK_START': ''})})
+            return subprocess.run([sys.executable, f'{HERE}/scorebox.py', reel, work, f'{D}/points.json', f'{D}/{score}', out, '16'], capture_output=True, text=True, env={**os.environ, **ENV(D, SCALE=K), 'PATH': older, **({} if has_text else {'CLOCK_START': ''})})
         for lay, size, (RW, RH) in (('wide', '1920:1080', (1920, 1080)), ('tall', '1080:1920', (1080, 1920))):
             reels = {}
             for how in ('old', 'new'):
@@ -599,7 +621,7 @@ if 'parts' in GROUPS:
             # 2. the older finish on the new reel copies the pictures: no second mark, no second encode
             check(coded(f'{D}/new-{lay}-s.mp4') == coded(reels['new']) and 'copied' in box(f'{D}/new-{lay}', reels['new'], f'{D}/x.mp4').stdout, 'not one picture of a final reel is encoded again')
             # 3. the pictures: the older way, all three encodes, against the new one
-            ff('-i', f'{D}/old-{lay}-s.mp4', '-vf', f'scale={size}:flags=lanczos', '-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-an', f'{D}/o.mp4')
+            ff('-i', f'{D}/old-{lay}-s.mp4', '-vf', f'scale={size}:flags=lanczos{film_clips.EXACT}', '-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-an', f'{D}/o.mp4')
             A, B = read(f'{D}/o.mp4'), read(f'{D}/new-{lay}-s.mp4')
             gfx.K = 1; gfx._fonts.clear(); mk = gfx.watermark(*stamp.MARK); mh, mw = mk.shape[:2]; ex, ey = (40, 36) if lay == 'tall' else (48, 40); start = np.cumsum([0] + pk)
             if len(A) != len(B):      # the older encode closed the small gaps between the parts with a copy of a picture
@@ -607,7 +629,7 @@ if 'parts' in GROUPS:
             for part, kind in enumerate(('file', 'clip', 'replay', 'card')):
                 a, b = start[part], start[part + 1]; mid = (a + b) // 2; at = B[a:b, ey:ey + mh, ex:ex + mw].astype(np.float32)
                 p = psnr(A[mid], B[mid]); check(p > 38, ('the picture is the older one', lay, kind, p))
-                dm = np.abs(A[mid].reshape(-1, 3).mean(0) - B[mid].reshape(-1, 3).mean(0)).max(); check(dm < 0.8, ('the colours are the older ones', lay, kind, float(dm)))
+                dm = np.abs(A[mid].reshape(-1, 3).mean(0) - B[mid].reshape(-1, 3).mean(0)).max(); check(dm < 0.3, ('the colours are the older ones', lay, kind, float(dm)))
                 if kind in ('clip', 'replay'):
                     like = [psnr(at[i], at[len(at) // 2]) for i in range(len(at))]; check(min(like) > 32, ('the mark stands on every picture, the first and the last too', lay, kind, int(np.argmin(like)), min(like)))
                     for t in (a, mid, b - 1):      # the left half and the right half each at the same pixel as before: the same place and the same size
@@ -622,4 +644,58 @@ if 'parts' in GROUPS:
         for name, _ in PLAN: J(json.load(open(f'{D}/new-wide/{name}.json')), f'{w}/{name}.json'); os.symlink(f"{D}/{'old' if 'replay' in name else 'new'}-wide/{name}.mp4", f'{w}/{name}.mp4')
         r = box(w, f'{D}/new-wide.mp4', f'{D}/x.mp4'); check(r.returncode != 0 and 'draw the parts again' in r.stderr, ('parts of two kinds are refused', r.returncode, r.stderr[-300:]))
 
+if 'lime' in GROUPS:      # the colours of a part that goes out are those of its name, also from an ffmpeg that does not hear "-colorspace" (6.1 of Ubuntu 24.04)
+    sys.path.insert(0, f'{HERE}/modal'); import rehearse; got = {}; far = lambda v: max(abs(a - b) for a, b in zip(v, rehearse.LIME))
+    with tempfile.TemporaryDirectory() as D:
+        for how in ('new', 'old'):
+            os.makedirs(f'{D}/{how}'); was = os.environ['PATH']; os.environ['PATH'] = (rehearse.older(D) + os.pathsep if how == 'old' else '') + was
+            try: got[how] = {**rehearse.lime_of_a_part(f'{D}/{how}'), **rehearse.lime_of_an_opening(f'{D}/{how}')}
+            finally: os.environ['PATH'] = was
+    check(len(got['new']) == 4 and got['new'] == got['old'] and max(map(far, got['new'].values())) <= 2, ('the lime of a part, drawn larger and with a look at its size, and of an opening with a look and without one', got))
+    check(SOURCE.count("+ film_clips.TO709") == 1 and film_clips.TO709 == '+accurate_rnd+full_chroma_int+bitexact:out_color_matrix=bt709,setparams=colorspace=bt709', 'the last step of the graph names the colours')
+
+if 'chip' in GROUPS:      # a part has the same pictures on each machine: drawn with the code for this processor, and by an ffmpeg that leaves it out. Without film_clips.EXACT they are 0.1 to 1.2 of 255 apart
+    sys.path.insert(0, f'{HERE}/modal'); import rehearse
+    with tempfile.TemporaryDirectory() as D:
+        def ff(*a): subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True)
+        def J(x, f): json.dump(x, open(f, 'w'))
+        C = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']; made = lambda f, w, h, r, d: ff('-f', 'lavfi', '-i', f'testsrc2=s={w}x{h}:r={r}:d={d},format=rgb24', '-f', 'lavfi', '-i', f'sine=f=500:r=48000:d={d}', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', *C, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-c:a', 'aac', '-ac', '2', f)
+        made(f'{D}/film.mp4', 1920, 1080, '30000/1001', 1.2); os.makedirs(f'{D}/hires'); made(f'{D}/hires/clean4k.mp4', 2880, 1620, '60000/1001', 1.2); J({'clean4k.mp4': {'start': 0.0}}, f'{D}/hires/index.json'); os.makedirs(f'{D}/hires4k'); ff('-i', f'{D}/hires/clean4k.mp4', '-t', '0.7', '-vf', 'scale=3840:2160:flags=neighbor,noise=alls=12:all_seed=5', *C, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '14', '-an', f'{D}/hires4k/clean4k.mp4'); J({'clean4k.mp4': {'start': 0.0}}, f'{D}/hires4k/index.json'); made(f'{D}/open.mp4', 1920, 1080, '30000/1001', 0.3); J({'points': [{'id': 'c0', 'serve_t': 0.3, 't0': 0.2, 't1': 0.6, 'end_t': 0.5}]}, f'{D}/points.json')
+        cv2.imwrite(f'{D}/card.png', court(1.5)); os.makedirs(f'{D}/bin'); rehearse.plain_ffmpeg(f'{D}/bin'); clip = {'kind': 'clip', 't0': 0.2, 't1': 0.5, 'dead': 0.4, 'names': [], 'team': [], 'hits': []}; again = {'kind': 'replay', 't0': 0.2, 't1': 0.4, 'zoom': 1.4, 'speed': 0.5, 'cx': 960, 'cy': 600}
+        A = {'a clip from the 4K file': (clip, 1.5, 'hires'), 'a clip from the 4K file, made smaller': (clip, 1, 'hires4k'), 'a clip from the working copy': (clip, 1, False), 'a replay from the 4K file': (again, 1.5, 'hires'), 'a replay from the working copy': (again, 1, False),
+             'a card': ({'kind': 'card', 'dur': 0.3, 'image': f'{D}/card.png'}, 1.5, False), 'an opening': ({'kind': 'file', 'path': f'{D}/open.mp4'}, 1.5, False), 'an opening with a look': ({'kind': 'file', 'path': f'{D}/open.mp4', 'look': {'n': 8}}, 1.5, False)}
+        def raw(f): return np.frombuffer(subprocess.run(['ffmpeg', '-v', 'error', '-i', f, '-map', '0:v:0', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], capture_output=True, check=True).stdout, np.uint8).astype(int)
+        def part(name, no):
+            s, k, hires = A[name]; w = f'{D}/{list(A).index(name)}{no}'; os.makedirs(w); f = f'{w}/00-{"point0" if s["kind"] in ("clip", "replay") else "part"}'; J(s, f + '.json')
+            env = dict(os.environ, PATH=f'{D}/bin' + os.pathsep + os.environ['PATH'], NO_CHIP=no, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{D}/points.json', FINAL_SCORE='-', CACHE=f'{w}/cache', **({'HIRES': f'{D}/{hires}'} if hires else {})); env.pop('TALL', None)
+            r = subprocess.run([PY, f'{HERE}/render.py', f'{D}/film.mp4', f + '.json', f + '.mp4'], capture_output=True, text=True, env=env); check(r.returncode == 0, (name, r.stderr[-500:])); return raw(f + '.mp4')
+        with cf.ThreadPoolExecutor(2) as P: B = {q: [P.submit(part, q, no) for no in ('', '1')] for q in A}; B = {q: [x.result() for x in v] for q, v in B.items()}
+    for q, (a, b) in B.items(): check(len(a) == len(b) > 0, (q, 'the number of pictures', len(a), len(b))); d = np.abs(a - b); print(f'{q}: mean {d.mean():.4f}, most {d.max()}, {(d > 0).mean():.2%} of the numbers'); check(d.mean() < 0.002, ('the pictures hang on the processor', q, float(d.mean()), int(d.max())))
+
+if 'place' in GROUPS:      # the colour of a part stands where its light stands: marks of 24 px, half of them on an odd column, as a card, an opening and a clip from a film as a phone writes it (colour samples at the left)
+    with tempfile.TemporaryDirectory() as D:
+        def ff(*a, **k): return subprocess.run(['ffmpeg', '-v', 'error', '-y', *a], check=True, capture_output=True, **k).stdout
+        def J(x, f): json.dump(x, open(f, 'w'))
+        spots = [(300 + 97 * i, 200 + 51 * i) for i in range(12)]; dyes = [(200, 60, 60), (60, 200, 60), (60, 60, 200), (200, 60, 200), (60, 200, 200), (200, 200, 60)]
+        def marks(k):
+            im = np.full((int(1080 * k), int(1920 * k), 3), 60, np.uint8)
+            for i, (x, y) in enumerate(spots): im[int(y * k):int((y + 24) * k), int((x - 12) * k):int((x + 12) * k)] = dyes[i % 6]
+            return im
+        for k in (1, 2): cv2.imwrite(f'{D}/card-{k}.png', marks(k)[..., ::-1])
+        C = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-chroma_sample_location', 'left']
+        ff('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '1920x1080', '-r', '30000/1001', '-i', '-', '-f', 'lavfi', '-i', 'sine=f=500:r=48000:d=1.2', '-vf', f'scale=flags=bicubic{film_clips.EXACT}+full_chroma_inp:out_color_matrix=bt709:out_h_chr_pos=0,format=yuv420p', *C, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '4', '-c:a', 'aac', '-ac', '2', f'{D}/film.mp4', input=marks(1).tobytes() * 36)
+        J({'points': [{'id': 'c0', 'serve_t': 0.3, 't0': 0.2, 't1': 0.6, 'end_t': 0.5}]}, f'{D}/points.json')
+        def off(f, at):
+            """How far the colour of the marks stands beside their light, in pixels of the reel (+ is to the right). Each centre is weighed over all pixels of a mark: no threshold for an edge."""
+            a = np.frombuffer(ff('-ss', str(at), '-i', f, '-frames:v', '1', '-vf', f'scale=flags=bicubic{film_clips.EXACT}:in_color_matrix=bt709:in_h_chr_pos=0,format=rgb24', '-f', 'rawvideo', '-'), np.uint8).reshape(1080, 1920, 3).astype(float); Y = a @ [0.2126, 0.7152, 0.0722]; got = [[], []]
+            for x, y in spots:
+                for which, p in ((0, Y), (1, a[..., 0] - Y), (1, a[..., 2] - Y)):
+                    w = p[y - 15:y + 39, x - 30:x + 30]; w = np.abs(w - np.median(w)); w[w < 1.5] = 0
+                    if w.sum() > 200: got[which].append(float((w.sum(0) * (np.arange(60) + 0.5)).sum() / w.sum()) - 30)
+            return float(np.mean(got[1]) - np.mean(got[0]))
+        for name, s, k in (('a card drawn at 1920', {'kind': 'card', 'dur': 1.2, 'image': f'{D}/card-1.png'}, 1), ('a card drawn at 3840', {'kind': 'card', 'dur': 1.2, 'image': f'{D}/card-2.png'}, 2), ('an opening', {'kind': 'file', 'path': f'{D}/film.mp4'}, 1), ('a clip', {'kind': 'clip', 't0': 0.2, 't1': 0.5, 'dead': 0.4, 'names': [], 'team': [], 'hits': []}, 1)):
+            w = f'{D}/{name.replace(" ", "-")}'; os.makedirs(w); f = f'{w}/00-{"point0" if s["kind"] == "clip" else "part"}'; J(s, f + '.json')
+            env = dict(os.environ, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{D}/points.json', FINAL_SCORE='-', CACHE=f'{w}/cache'); [env.pop(x, None) for x in ('TALL', 'HIRES')]
+            r = subprocess.run([PY, f'{HERE}/render.py', f'{D}/film.mp4', f + '.json', f + '.mp4'], capture_output=True, text=True, env=env); check(r.returncode == 0, (name, r.stderr[-500:])); far = off(f + '.mp4', 0.6 if s['kind'] == 'card' else 0.15);      # a card comes up out of the black
+            print(f'{name}: the colour is {far:+.3f} px beside its light'); check(abs(far) < 0.2, ('the colour stands beside its light', name, far))
 print('ok', n[0], 'checks')

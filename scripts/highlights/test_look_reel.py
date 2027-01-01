@@ -118,8 +118,11 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LOOK_TMP') or None) as R:
         rms = lambda a, b: float(np.sqrt((x[int(a * SR):int(b * SR)] ** 2).mean())); e = len(x) / SR; check(rms(e - 0.3, e) < 0.4 * rms(e - 2.0, e - 1.5), (lay, 'the music fades out at the end', rms(e - 0.3, e), rms(e - 2.0, e - 1.5)))
         print(lay, F.count(reel), 'pictures', C, flush=True)
 
-        # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are (every picture of a tall reel is about 3 of 255 darker than its part)
-        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; far = [float(np.abs(F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) - LC.picture(reel, i, WW, HH)).mean()) for i in (40, 90, 140)]; check(max(far) < (4.6 if tall else 2.6), (lay, 'the opening changes on its way into the reel', far))
+        # the opening is the same in the reel as in its own file: drawn at 1080p and not made larger and small again, and its colours are read as what they are
+        o = LC.facts(f'{M}/versus-m1-{lay}.mp4')[0]; D = [LC.picture(reel, i, WW, HH) - F.cv2.resize(LC.picture(f'{M}/versus-m1-{lay}.mp4', i, o['width'], o['height']), (WW, HH), interpolation=F.cv2.INTER_AREA).astype(float) for i in (40, 90, 140)]; far = [float(np.abs(d).mean()) for d in D]
+        # 1.28 of 255 at the most in the wide reel and 1.02 in the tall one: the two encodes. A name that is not read (bt709) gives 4.7 and more, and a step that turns the colours without exact rounding (film_clips.EXACT) 3.1 to 3.9
+        def how(d): m = d.mean((0, 1)); r, c = np.unravel_index(np.abs(d).max(-1).argmax(), d.shape[:2]); far8 = np.abs(d).max(-1) > 8; return f'mean {np.abs(d).mean():.2f}, red green blue {m.round(2).tolist()} (darker {-m.mean():.2f}, rest {np.abs(d - m).mean():.2f}), most {np.abs(d).max():.0f} in row {r} column {c}, {(d != 0).any(-1).mean():.1%} of the pixels differ, {far8.mean():.1%} by more than 8, by quarters of the height {[round(float(q.mean()) * 100, 1) for q in np.array_split(far8, 4)]} %'
+        print(lay, 'the opening in the reel:', *(f'| {how(d)}' for d in D), flush=True); check(max(far) < 1.6, (lay, 'the opening changes on its way into the reel', far, [how(d) for d in D]))
         # both sounds of a moment with a voice: the hits near it are lower
         T = [q for q in X['voice'] if q['text'] in ('Round one!', 'Round two!', 'The final round!')]; check(len(T) == 3 and min(q['over_rest_db'] for q in T) >= 7.0, (lay, 'the line of a round is clear of the boom and of the hit of its title', T))
 
