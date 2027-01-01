@@ -107,6 +107,11 @@ if 'maths' in GROUPS:
     x = [rc.graded(A(0.66, 0.70, 0.45)[None], {'used': STATS, 'trc': HLG, 'far': f})[0] for f in (1, 0.8)]; ok(strong(x[1]) > strong(x[0]) * 1.15, f'more colour for a pale ball: {x}')
     for c in (COURT, SKY, *SKIN): x = [rc.graded(A(*c)[None], {'used': STATS, 'trc': HLG, 'far': f})[0] for f in (1, 0.8)]; ok(np.abs(x[1] - x[0]).max() < 0.004, f'and for nothing else: {c} {x}')
     grey = np.random.default_rng(4).random((50, 3)) * 0.8 + 0.1; ok('black' in rc.blank(grey, grey * 0.1) and 'flat' in rc.blank(grey, grey * 0 + 0.5) and not rc.blank(grey, grey ** 1.3) and not rc.blank(grey * 0, grey * 0), 'a black or an even picture is lost, a dark film is not')
+    # a dark place that turned white (a division that overflows, in an ffmpeg that is not the one of the Mac) is lost; what a grade does to a dark film, or to the darkest clips, is not
+    burnt = lambda x: np.where(x @ rc.LIGHT < 0.5, 1.0, x @ rc.LIGHT)[..., None].repeat(3, -1); court = scene(3).reshape(-1, 3)
+    ok('white' in rc.blank(grey, burnt(grey)) and 'white' in rc.blank(court, burnt(court)) and 'white' in rc.blank(grey, grey * 0 + 1), 'a picture whose dark places are white is lost')
+    for light in (1.0, 0.6, 0.35):
+        for s in (STATS, [0.0, 0.3, 0.8], [0.05, 0.2, 0.6], [0.0, 0.12, 0.4]): x = np.clip(court * light, 0, 1).astype(np.float32); why = rc.blank(rc.house(x, HLG), rc.graded(x, {'used': s, 'trc': HLG, 'soft': 0.5, 'ball': 0.6})); ok('white' not in why, f'the strongest grade is not taken for that: {light} {s} {why}')
 
 
 if 'veil' in GROUPS:
@@ -236,6 +241,10 @@ if 'film' in GROUPS:
         png = f"{D}/a veil, 'one':[x].png"; cv2.imwrite(png, np.round((1 - S)[..., ::-1] * 65535).astype(np.uint16)); LV = dict(L, png=png); hazy = 1 - (1 - p) * (1 - S)
         want = rc.skin_guard(rc.grade(rc.clear(rc.plain(stored(hazy), HLG), S), used)); all_ = through(hazy, rc.filters(LV, (960, 540))); d = np.abs(flat(all_) - flat(big(want)))[inside]; ok(d.mean() < 0.006 and np.quantile(d, 0.99) < 0.04, f'with a veil, whatever its folder is called: {d.mean()} {np.quantile(d, 0.99)}')
         part = through(hazy, 'crop=400:200:500:300,' + rc.filters(LV, (960, 540), (400, 200, 500, 300)), out=(200, 400)); ok(np.abs(part - all_[300:500, 500:900])[8:-8, 8:-8].max() < 0.03, 'a replay reads a part of the picture: the veil lies in its place there')
+        # the division of the veil, to the last of 65536 steps: what ffmpeg makes of large, small and equal numbers is the sum itself
+        r = np.random.default_rng(6); a, b = (r.integers(0, 65536, (3, 90, 160)) for _ in 'ab'); b[:, :8] = 0; a[:, 4:12] = 0; b[:, 20:30] = a[:, 20:30]; raw = ['-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-s', '160x90']; [open(f'{D}/{k}.raw', 'wb').write(x.astype('<u2').tobytes()) for k, x in (('a', a), ('b', b))]
+        o = np.frombuffer(ff(*raw, '-i', f'{D}/a.raw', *raw, '-i', f'{D}/b.raw', '-filter_complex', rc.DIVIDE, '-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-'), '<u2').reshape(a.shape); want = np.where(b > a, 65535 * a // np.maximum(b, 1), 65535)
+        ok((o == want).all() and f'[lk0][lk1]{rc.DIVIDE},' in rc.filters(LV, (960, 540)) and 'all_mode' not in rc.filters(LV, (960, 540)), f'the division of the veil: {int((o != want).sum())} of {o.size} numbers are wrong')
         # the far light lies on the plain picture, also with a veil (there the filters work on the negative), in a part of the picture, and with the net at another place
         for what, l, pic, net in (('no veil', dict(L, far=0.7), p, rc.NET), ('a veil', dict(LV, far=0.7), hazy, rc.NET), ('the net higher up', dict(LV, far=0.6), hazy, 0.4)):
             x = rc.plain(stored(pic), HLG); want = rc.graded(rc.far_lit(x if not l['png'] else rc.clear(x, S), l['far'], rc.far_mask(H, net)), l); o = through(pic, rc.filters(l, (960, 540), None, net)); d = np.abs(flat(o) - flat(big(want)))[inside]; ok(d.mean() < 0.006 and np.quantile(d, 0.99) < 0.04 and np.abs(o - through(pic, rc.filters(dict(l, far=1), (960, 540))))[:150].mean() > 0.05, f'the far light, {what}: {d.mean()} {np.quantile(d, 0.99)}')

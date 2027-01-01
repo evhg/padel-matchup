@@ -316,7 +316,18 @@ def lime(D):
     return f'the lime is {LIME}: ' + ', '.join(said), bad
 
 
-MEASURES = [lime]      # each one takes an empty folder -> (what it measured, what is wrong)
+def veil(D):
+    """The division with which reel_colour.filters takes a veil away, on 16 bits, cut out of the filters of a clip that has one. The numbers are so large that whole numbers of 32 bits do not hold them."""
+    import reel_colour as rc; png = f'{D}/veil.png'; made('-f', 'lavfi', '-i', 'color=white:s=16x16:d=0.1,format=rgb48be', '-frames:v', '1', png)
+    graph = rc.filters({'trc': 'arib-std-b67', 'used': [0.06, 0.48, 0.925], 'png': png}, (16, 16)); step = re.match(r"(?:'[^']*'|[^',;\[])+", graph.split('[lk0][lk1]')[1])[0]
+    said, bad = [], []; plain = lambda n: f'color=black:s=16x16:d=0.1,format=gbrp16le,lutrgb=r={n}:g={n}:b={n}'
+    for a, b, want in ((45000, 60000, 49151), (20000, 60000, 21845), (60000, 45000, 65535), (0, 0, 65535)):
+        got = int.from_bytes(made('-f', 'lavfi', '-i', plain(a), '-f', 'lavfi', '-i', plain(b), '-filter_complex', step, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-')[:2], 'little')
+        said.append(f'{a} / {b} = {got}'); bad += [f'{a} / {b} is {got} and not {want}'] if got != want else []
+    return f'{step}: ' + ', '.join(said), bad
+
+
+MEASURES = [lime, veil]      # each one takes an empty folder -> (what it measured, what is wrong)
 
 
 def check_numbers():
