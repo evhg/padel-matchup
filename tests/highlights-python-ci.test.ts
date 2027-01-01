@@ -197,7 +197,7 @@ describe("Python highlight pipeline CI guards", () => {
 // THROWAWAY BRANCH, NOT FOR MAIN: the free rehearsal of the reel job on the system of its cloud images (Ubuntu 24.04, x86-64), run once by the CI.
 describe("reel job rehearsal on the CI system", () => {
   it("scripts/highlights/modal/rehearse.sh ends with REHEARSAL OK", () => {
-    const r = spawnSync("bash", ["scripts/highlights/modal/rehearse.sh"], {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_IMAGES=0", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "ubuntu:24.04", "bash", "scripts/highlights/modal/rehearse.sh"], {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, timeout: 15 * 60 * 1000,
       env: { ...process.env, REHEARSE_IMAGES: "0" },
     });
