@@ -108,16 +108,29 @@ if 'bands' in GROUPS:
 
 if 'light' in GROUPS:
     plan = {'active': True, 'gain_top': 0.8, 'gamma_top': 1.2, 'yellow_boost': 0.2}
-    for k in (1, 1.5):
-        im = court(k); im.flags.writeable = False; keep = hashlib.md5(im.tobytes()).hexdigest(); whole = exposure.apply_graduated_nd(im, plan, net_y_frac=0.52)
+    def told(a, b):
+        """How far two pictures are apart, for the line of a failure."""
+        d = np.abs(a.astype(int) - b.astype(int)); at = np.argwhere(d.max(-1)) if d.any() else np.zeros((1, 2), int); return f'most {d.max()}, mean {d.mean():.5f}, {(d > 0).mean():.3%} of the numbers, in the rows {at[:, 0].min()} to {at[:, 0].max()} and the columns {at[:, 1].min()} to {at[:, 1].max()} of {a.shape[1]}'
+    def machine(N, real=cv2.cvtColor):
+        """OpenCV of a machine that works on N columns at a time (a Mac 16, one of the cloud 64): what is left of a row it counts one by one, 1 level different."""
+        def f(im, code, *a, **k):
+            out = real(im, code, *a, **k); n = im.shape[1]
+            if code == cv2.COLOR_HSV2BGR and n % N: out = out.copy(); rest = im[:, n // N * N:]; out[:, n // N * N:] = np.concatenate([real(rest[:, i:i + 1].copy(), code) for i in range(rest.shape[1])], 1)
+            return out
+        return f
+    def once(k):
+        """Is the way of OpenCV from HSV to BGR the same twice, and in how many columns of a row of 928 does it differ from a row of 1920? For the line of a failure."""
+        hsv = cv2.cvtColor(court(k), cv2.COLOR_BGR2HSV); a = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR); b = cv2.cvtColor(hsv[:, :928].copy(), cv2.COLOR_HSV2BGR); return f"twice the same: {np.array_equal(a, cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))}, columns that differ: {np.nonzero((a[:, :928] != b).any((0, 2)))[0].tolist()}"
+    for k, N in ((1, 16), (1.5, 16), (1, 64), (1.5, 64)):
+        cv2.cvtColor, own = machine(N) if N > 16 else cv2.cvtColor, cv2.cvtColor; im = court(k); im.flags.writeable = False; keep = hashlib.md5(im.tobytes()).hexdigest(); whole = exposure.apply_graduated_nd(im, plan, net_y_frac=0.52)
         for x, w in ((None, None), (0.0, 920.0), (400.3, 1003.7), (999.9, 920.0), (1300.4, 619.6), (0.0, 1920.0)):
             for fill in ('blur', 'plain'):
                 d = drawer(k, TALL_FILL=fill)
                 if x is not None: d['set_window'](x, w)
-                got = d['stage'](d['far_light'](im, plan)); check(np.array_equal(got, d['stage'](whole.copy())), ('the light on the columns of the window is the light on the whole picture', k, x, w, fill))
-        a, b = drawer(k)['window_columns'](); check(b - a < 1000 * k and np.array_equal(drawer(k)['far_light'](im, plan)[:, :a], im[:, :a]), ('only the window is worked on', k, a, b))
+                got = d['stage'](d['far_light'](im, plan)); want = d['stage'](whole.copy()); check(np.array_equal(got, want), ('the light on the columns of the window is the light on the whole picture', k, x, w, fill, f'{N} columns at a time', d['window_columns'](), told(got, want), '' if np.array_equal(got, want) else once(k)))
+        a, b = drawer(k)['window_columns'](); check(b - a <= 1024 * k + 32 and np.array_equal(drawer(k)['far_light'](im, plan)[:, :a], im[:, :a]), ('only the window is worked on', k, a, b))
         check(hashlib.md5(im.tobytes()).hexdigest() == keep, 'the picture of the film is not written on')
-        wide = drawer(k, TALL='0'); check(np.array_equal(wide['far_light'](im, plan), whole), 'the wide picture gets the light everywhere')
+        wide = drawer(k, TALL='0'); check(np.array_equal(wide['far_light'](im, plan), whole), 'the wide picture gets the light everywhere'); cv2.cvtColor = own
     check(SOURCE.index('set_window(follow[q], follow_w[q])') < SOURCE.index('img = far_light(img, nd_params)') < SOURCE.index('fr = stage(img if'), 'first the window of the frame, then its light, then the stage')
 
 J = lambda d, f: json.dump(d, open(f, 'w'))
@@ -335,6 +348,8 @@ if 'plan' in GROUPS:
         gfx.K = 1; gfx._fonts.clear()
         check(gfx.cut_name('ب' * 90, 16, 234)[0] == '…' and gfx.cut_name('กี่' * 60, 16, 234)[-2:] == unicodedata.normalize('NFC', 'กี่')[-1] + '…', 'the end of an Arabic word is at its left, and a letter keeps its marks')
         for word in ('कि' * 60, 'का' * 60, 'กี่' * 60):      # also a mark that has a width of its own
+            try: SF.pick(word, gfx.house())
+            except ValueError as e: check(False, ('the job draws a name in this script', word[:2], str(e)[-120:], 'the fonts of the list that are here', [p for p, _ in SF.FALLBACKS if os.path.exists(p)], 'and those that are not', [p for p, _ in SF.FALLBACKS if not os.path.exists(p)]))
             for room_ in range(200, 236): kept = gfx.cut_name(word, 16, room_)[:-1]; check(word.startswith(kept) and unicodedata.category(word[len(kept)])[0] != 'M', ('no cut between a letter and its mark', word[:2], room_, kept[-3:]))
         # the "…" stands where the last word is cut: at the left of a word that runs from the right, also after a Latin word, and at the right of a Latin word after an Arabic one
         far = 'أحمد-عبدالرحمن-الطويل-الأول-الثاني-الثالث'
@@ -390,11 +405,13 @@ if 'plan' in GROUPS:
         gfx.K = 1; gfx._fonts.clear()
         # the box of a typed score stays, whatever its names; a count with a letter that no font has, or with two names that are then the same or empty, has none, and the run says why
         J({'verdict': 'counted from the film', 'pairs': ['Aces', 'Kings'], 'points': base}, f'{D}/plain.json'); whole_ = 'no font of the job can draw the whole name "Aces ' + LOST + '"'; same_ = 'without the signs that no font of the job can draw, the two teams do not have two different names'
-        SQ = '\U0001F110', '\U0001F111'      # "A" and "B" in brackets, as one sign: a word for name_words, a sign for the fonts
+        SQ = '\U0001F110', '\U0001F111'      # "A" and "B" in brackets, as one sign: a word for name_words, a sign for the fonts. A font of the cloud image has both (none of a Mac's list): `drawn` counts only the fonts that have none of the two
         def drawn(names, count):
             J({**json.load(open(f'{D}/points.json')), 'score_names': names}, f'{D}/fire.json'); J({'verdict': 'counted from the film', 'pairs': names, 'points': base}, f'{D}/count.json')
+            fonts_ = list(SF.FALLBACKS); SF.FALLBACKS[:] = [(p, i) for p, i in fonts_ if os.path.exists(p) and not {ord(x) for x in SQ} & SF.cmap(p, i)]; gfx._fonts.clear()
             with env(**ENV(D)), tempfile.TemporaryDirectory(dir=D) as t, contextlib.redirect_stdout(io.StringIO()) as out:
-                ins = scorebox.part_corner(f'{W}/01-point0.json', f'{D}/fire.json', f'{D}/{"count" if count else "s"}.json', 1920, 1080, 1, t, 2, 'p')[0]
+                try: ins = scorebox.part_corner(f'{W}/01-point0.json', f'{D}/fire.json', f'{D}/{"count" if count else "s"}.json', 1920, 1080, 1, t, 2, 'p')[0]
+                finally: SF.FALLBACKS[:] = fonts_; gfx._fonts.clear()
                 return [gfx.cv2.imread(x) for x in ins[1::2] if 'score-' in x], [os.path.basename(x) for x in ins[1::2]], out.getvalue().strip()
         equal = lambda p, q: len(p) == len(q) > 0 and all(np.array_equal(x, y) for x, y in zip(p, q))
         for count, names, left in ((False, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings']), (False, ['Aces ' + LOST, 'Kings'], ['Aces', 'Kings']), (False, [FIRE, 'Kings'], ['', 'Kings']), (False, [LOST, FIRE], ['', '']), (False, ['Aces ' + SQ[0], 'Aces ' + SQ[1]], ['Aces', 'Aces']), (True, ['Aces ' + FIRE, 'Kings'], ['Aces', 'Kings'])):
@@ -627,8 +644,8 @@ if 'lime' in GROUPS:      # the colours of a part that goes out are those of its
     with tempfile.TemporaryDirectory() as D:
         for how in ('new', 'old'):
             os.makedirs(f'{D}/{how}'); was = os.environ['PATH']; os.environ['PATH'] = (rehearse.older(D) + os.pathsep if how == 'old' else '') + was
-            try: got[how] = rehearse.lime_of_a_part(f'{D}/{how}')
+            try: got[how] = {**rehearse.lime_of_a_part(f'{D}/{how}'), **rehearse.lime_of_an_opening(f'{D}/{how}')}
             finally: os.environ['PATH'] = was
-    check(len(got['new']) == 2 and got['new'] == got['old'] and max(map(far, got['new'].values())) <= 2, ('the lime of a part, drawn larger and with a look at its size', got))
+    check(len(got['new']) == 4 and got['new'] == got['old'] and max(map(far, got['new'].values())) <= 2, ('the lime of a part, drawn larger and with a look at its size, and of an opening with a look and without one', got))
     check(SOURCE.count("+ film_clips.TO709") == 1 and film_clips.TO709 == ':out_color_matrix=bt709,setparams=colorspace=bt709', 'the last step of the graph names the colours')
 print('ok', n[0], 'checks')

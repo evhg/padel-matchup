@@ -99,10 +99,10 @@ def set_window(x, w):
     VY = 0.5 * (OH - VH); YS = VH / float(H)
 def window_columns():
     """The columns of the output-size picture that the stage shows in this frame, 4 more at each side for the resampling, out to a
-    whole 32: OpenCV works on 16 at a time, and what is left over at the end of a row comes out one level different."""
+    whole 64: OpenCV works on 16 at a time on a Mac and on up to 64 on a machine of the cloud, and what is left over at the end of a row comes out one level different."""
     if not TALL: return 0, PW
     x, w = PLAY if PLAY is not None else (VX, TALL_VIEW)
-    return max(0, int(np.floor(x * K)) - 4) // 32 * 32, min(PW, -(-(int(np.ceil((x + w) * K)) + 4) // 32) * 32)
+    return max(0, int(np.floor(x * K)) - 4) // 64 * 64, min(PW, -(-(int(np.ceil((x + w) * K)) + 4) // 64) * 64)
 def far_light(img, plan):
     """exposure.py on the columns that the stage shows: the rest of a wide picture never gets to the vertical reel."""
     a, b = window_columns()
@@ -210,7 +210,7 @@ def final_args(first, folder):
     # corner, then the size with the colours of the reel. Without the first two words ffmpeg makes one step of it and other numbers.
     # The last step names the colours of the reel itself (film_clips.TO709): an older ffmpeg does not take them from the output arguments.
     more, h, last = look_layers(folder, first + ins.count('-i'), last, k); small = ('scale=flags=bicubic' if LOOK and k == 1 else f'scale={OW}:{OH}:flags=lanczos') + film_clips.TO709
-    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if LOOK and seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53)
+    plain = 'scale=flags=bicubic' + (':out_color_matrix=bt601' if seg['kind'] == 'file' else '')      # fight_open.py names the colours of its file (bt709): without this step its lime came out as (202, 254, 60) and not (200, 241, 53), also in a reel that got no look after all. A file without a name (versus.py) is bt601 already: nothing changes
     g = [f'[0:v]{plain},format=yuv420p,setparams=colorspace=unknown:range=unknown[p]', *g, *h, f"[{last}]{small}[out]"]; ins = [*ins, *more]
     return ins, ';'.join(g), ['-map', '[out]', *FINAL_X264, '-chroma_sample_location', 'left', '-metadata', f'comment={scorebox.TAG}']
 def encoder(out, audio_args, speed=1.0):
