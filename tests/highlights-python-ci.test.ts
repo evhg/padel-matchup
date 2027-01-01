@@ -193,3 +193,12 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: named tests of the reel job in the base system of the cloud images.
+describe("named tests on the image base system", () => {
+  it("runs them", () => {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "ubuntu:24.04", "bash", "scripts/highlights/modal/throwaway_run.sh", "test_court_find.py -v WholeFilm.test_a_slide_starts_a_new_camera WholeFilm.test_a_frame_lost_when_the_floor_is_read_again", "test_court_find.py -v WholeFilm.test_a_slide_with_a_bad_new_fit_has_no_camera WholeFilm.test_the_light_is_not_a_motion", "test_court_find.py -v WholeFilm.test_the_last_seconds_after_a_knock_have_no_camera WholeFilm.test_a_bad_stretch_is_not_the_last_word", "test_court_find.py -v WholeFilm.test_a_zoom_is_not_a_warm_lens WholeFilm.test_a_worn_floor_does_not_change_the_stretch"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    writeSync(1, "\nREHEARSAL BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nREHEARSAL END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 15.5 * 60 * 1000);
+});
