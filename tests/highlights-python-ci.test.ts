@@ -193,3 +193,12 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: one part of the free rehearsal of the reel job in the base system of the cloud images.
+describe("rehearsal on the image base system", () => {
+  it("ends with REHEARSAL OK", () => {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "-e", "REHEARSE_IMAGES=0", "-e", "REHEARSE_FILM=0", "-e", "REHEARSE_CORES=4", "-e", "REHEARSE_TEST_ONLY=test_court_find.py:WarmLightAndRefit.test_warm_light_white_map_keeps_lines_and_refuses_saturated_stripes test_court_find.py:WarmLightAndRefit.test_pale_orange_line_does_not_mislead_rough_court test_court_find.py:WarmLightAndRefit.test_warm_light_stripe_measure_and_tracker test_court_find.py:WarmLightAndRefit.test_refit_retries_warm_lamps_and_checks_rough_witness test_court_find.py:WarmLightAndRefit.test_refit_accepts_oscillating_stretch_and_refuses_wrong_or_sliding test_court_find.py:WarmLightAndRefit.test_steady_note_scales_limit_to_picture_width test_court_find.py:AnySize.test_the_tiles_cover_the_picture test_court_find.py:AnySize.test_an_odd_side test_court_find.py:AnySize.test_a_few_rows_more_or_less test_court_find.py:AnySize.test_1366 test_court_find.py:AnySize.test_1280 test_court_find.py:AnySize.test_960 test_court_find.py:AnySize.test_854 test_court_find.py:Slides", "ubuntu:24.04", "bash", "scripts/highlights/modal/rehearse.sh"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    writeSync(1, "\nREHEARSAL BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nREHEARSAL END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 15.5 * 60 * 1000);
+});
