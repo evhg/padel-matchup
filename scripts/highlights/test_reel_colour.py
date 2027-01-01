@@ -117,6 +117,15 @@ if 'maths' in GROUPS:
     # a dark place that turned white (a division that overflows, in an ffmpeg that is not the one of the Mac) is lost; what a grade does to a dark film, or to the darkest clips, is not
     burnt = lambda x: np.where(x @ rc.LIGHT < 0.5, 1.0, x @ rc.LIGHT)[..., None].repeat(3, -1); court = scene(3).reshape(-1, 3)
     ok('white' in rc.blank(grey, burnt(grey)) and 'white' in rc.blank(court, burnt(court)) and 'white' in rc.blank(grey, grey * 0 + 1), 'a picture whose dark places are white is lost')
+    dots = np.random.default_rng(5).random((1000, 1)).repeat(3, 1) * 0.3 + 0.6; dots[:5] = 0.1; ok(not rc.blank(dots, np.where(dots < 0.5, 1.0, dots)) and not rc.blank(dots[5:], dots[5:]), 'five dark dots of a thousand that turn white are no lost picture, and a picture without a dark place is none')
+    # the veil taken away by a division that overflowed (32 bits with a sign, as ffmpeg 6.1 on Linux), through the real grade: told at each step of HOLD, also when only a fifth of the picture has the veil's fault, and never for the right division
+    def unveiled(p, V, torn):
+        a, b = (np.round(65535 * (1 - x)).astype(np.int64) for x in (1 - (1 - p) * (1 - V), np.broadcast_to(V, p.shape))); k = 65535 * a; k = np.where(torn, (k + 2 ** 31) % 2 ** 32 - 2 ** 31, k)
+        return (1 - np.clip(np.where(b > a, np.trunc(k / np.maximum(b, 1)), 65535), 0, 65535) / 65535).astype(np.float32)
+    V = side(); p = scene(3); seen = rc.house(1 - (1 - p) * (1 - V), HLG); part = np.zeros((H, W, 1), bool); part[:, :W // 5] = True; ok(np.abs(unveiled(p, V, False) - p).max() < 2e-4, 'the right division gives the plain picture')
+    for soft in rc.HOLD:
+        for far in (1.0, 0.8, 0.65):
+            o = [rc.blank(seen, rc.graded(rc.far_lit(unveiled(p, V, torn), far, rc.far_mask(H)), {'used': STATS, 'trc': HLG, 'soft': soft, 'ball': 0.6, 'far': far})) for torn in (False, True, part)]; ok('white' not in o[0] and 'white' in o[1] and ('white' in o[2] or far < 1), f'held back {soft}, far light {far}: the right division, the torn one, and one that is torn in a fifth of the picture: {o}')
     for light in (1.0, 0.6, 0.35):
         for s in (STATS, [0.0, 0.3, 0.8], [0.05, 0.2, 0.6], [0.0, 0.12, 0.4]): x = np.clip(court * light, 0, 1).astype(np.float32); why = rc.blank(rc.house(x, HLG), rc.graded(x, {'used': s, 'trc': HLG, 'soft': 0.5, 'ball': 0.6})); ok('white' not in why, f'the strongest grade is not taken for that: {light} {s} {why}')
 

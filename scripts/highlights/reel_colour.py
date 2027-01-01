@@ -498,12 +498,16 @@ def sure(W, t0, t1, path, shift=0.0):
     except Exception as e: print(f"colours: the house tone for {t0:.2f}-{t1:.2f}: the grade did not pass its check: {getattr(e, 'stderr', None) or e!r}"[:400], flush=True); return None
 
 
+WHITE = HELD - 0.03       # a dark place (under half of the light) that is brighter than this has been lost. No grade does that (at most 1.6 times the light; 0.03% of all dark colours with the strongest one). A division that
+WHITES = 0.05             # overflowed does, but the grade then holds its white back to HELD: 7% of the dark places and more are over WHITE, at each step of HOLD
+
+
 def blank(old, new):
     """Has the grade lost the picture? old, new: the same picture with the house tone and with the grade -> why, or ''. Pure."""
     a, b = luma(old), luma(new)
     if a.mean() > 0.03 and b.mean() < 0.4 * a.mean(): return f'the picture is black: its light goes from {a.mean():.2f} to {b.mean():.2f}'
     dark = a < 0.5
-    if dark.mean() > 0.01 and (b[dark] > 0.95).mean() > 0.1: return f'dark places are white: {(b[dark] > 0.95).mean():.0%} of them'      # no curve here does that (`grade`: at most 1.6 times the light); numbers that overflow do
+    if dark.mean() > 0.01 and (b[dark] > WHITE).mean() > WHITES: return f'dark places are white: {(b[dark] > WHITE).mean():.0%} of them'
     if a.std() > 0.02 and b.std() < 0.4 * a.std(): return f'the picture is one flat colour: its light spreads {a.std():.3f}, then {b.std():.3f}'
     return ''
 
