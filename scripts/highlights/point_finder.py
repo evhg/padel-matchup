@@ -207,13 +207,13 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
     cmd = [*wrap, ffbin('ffmpeg'), *measured.ARGS, '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-threads', str(threads), *(['-thread_type', 'slice', '-skip_frame', 'nokey'] if key else []),
            *(['-ss', f'{a:.3f}'] if a is not None else []), *(['-t', f'{b - (a or 0.0):.3f}'] if b is not None else []), '-i', film, '-map', '0:v:0', '-an',
            '-vf', f'{pre}scale={W}:{H}:flags=area,{tone}format=bgr24,showinfo=checksum=0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=measured.env()); T = []; tail = []; more = threading.Condition()
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=measured.env()); T = []; tail = []; more = threading.Condition(); clock = measured.Clock()
 
     def times():
         for l in p.stderr:
-            l = l.decode('utf8', 'replace'); m = re.search(r'\bn: *\d+ .*pts_time:([-\d.]+)', l)
+            l = l.decode('utf8', 'replace'); t = clock.time(l)
             with more:
-                if m: T.append(float(m.group(1)))
+                if t is not None: T.append(t)
                 else: tail.append(l); del tail[:-8]
                 more.notify()
         with more: T.append(None); more.notify()

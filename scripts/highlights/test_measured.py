@@ -1,5 +1,5 @@
 """Tests for measured.py: the ffmpeg calls whose pictures a program measures have 4 filter threads, whatever the cores of their step, on the runner of a Mac and on Modal; every other call is cut to
-the cores as before. A small script stands in for ffmpeg and writes down what it was asked: no film, no model, no network.
+the cores as before. And the time of each such picture, from the log of an old and of a new ffmpeg. A small script stands in for ffmpeg and writes down what it was asked: no film, no model, no network.
 usage: python test_measured.py      (the last line is "ok <n> checks"; the calls themselves need numpy, OpenCV and scipy: without them they are left out and the line says so)"""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); os.environ['PYTHONDONTWRITEBYTECODE'] = '1'; sys.dont_write_bytecode = True
@@ -99,6 +99,40 @@ def test_the_calls():
                 ok(all(a[:4] == FOUR and threads(a, '-filter_threads') == threads(a, '-filter_complex_threads') == ['4'] for a in A), f'a step of {cores} cores on Modal: {k}: {A[0][:12]}')
 
 
+LINE = '[Parsed_showinfo_3 @ 0x7f] '
+def log61(base, pts): return [f'{LINE}config in time_base: {base[0]}/{base[1]}, frame_rate: 30000/1001\n', f'{LINE}config out time_base: 0/0, frame_rate: 0/0\n'] + [f'{LINE}n:{k:4d} pts:{p:7d} pts_time:{p * base[0] / base[1]:<7.6g} duration:   1001 duration_time:0.0333667 fmt:bgr24 cl:unspecified sar:1/1 s:64x48 i:P iskey:1 type:I \n' for k, p in enumerate(pts)]      # as ffmpeg 6.1 writes them
+
+
+def test_the_clock():
+    """The times of pictures: from the whole number and the time base, with the digits of ffmpeg 9, whatever text stands beside them."""
+    def told(lines): c = measured.Clock(); return [t for t in (c.time(l) for l in lines) if t is not None]
+    for base, pts, want in (((1, 90000), [0, 111111000, 900003003], [0.0, 1234.566667, 10000.033367]), ((1001, 60000), [1, 73999, 719281], [0.0166833, 1234.549983, 12000.004683]), ((1, 20000), [1, -1, 200001], [0.00005, -0.00005, 10.00005]), ((1, 1000000), [11, 7, 999999], [0.000011, 0.000007, 0.999999])):
+        got = told(log61(base, pts)); ok(got == want, f'the time base {base}: {got}, not {want}')
+    lines = log61((1, 90000), [111111000, 5]); ok('pts_time:1234.57 ' in lines[2] and '5.55556e-05' in lines[3], f'and the text beside it is the one of 6.1: {lines[2:]}')
+    ok(told(lines[1:]) == [] and told([lines[0], f'{LINE}n:   3 pts:  NOPTS pts_time:NOPTS   duration: 1\n', 'frame= 3 fps=0 time=00:00:01.00\n', f'{LINE}config in time_base: 1/10, x\n', f'{LINE}n:   4 pts:     25 pts_time:2.5     duration: 1\n']) == [2.5], 'no time without a time base, none for a picture that has none, and a new time base counts from there')
+    # the text that ffmpeg 9.1 wrote for these numbers (1 January 2027): the same digits
+    said = {(1, 15360): {1: '0.0000651042', 7: '0.000455729', 512: '0.0333333', 15359: '0.999935', 15361: '1.000065'}, (1001, 30000): {1: '0.0333667', 3: '0.1001', 29: '0.967633', 30: '1.001', 400001: '13346.700033'}}
+    ok(all(measured.as_told(p * (a / b)) == float(t) for (a, b), x in said.items() for p, t in x.items()), f'as ffmpeg 9 writes a time: { {p: measured.as_told(p * (a / b)) for (a, b), x in said.items() for p in x} }')
+
+
+def test_the_readers():
+    """The point finder and the ball finder take their times from that clock: an ffmpeg that writes as 6.1 does gives them the whole number, and one that says no time is an error, not a guess."""
+    import ball_exact, point_finder as pf
+    with tempfile.TemporaryDirectory() as d:
+        want = [1234.566667, 1234.600033, 1234.6334]; lines = log61((1, 90000), [111111000, 111114003, 111117006])
+        def stand_in(lines, size): open(f'{d}/log', 'w').writelines(lines); open(f'{d}/ffmpeg', 'w').write(f'#!/bin/sh\ncat {d}/log >&2\nhead -c {3 * size} /dev/zero\n'); os.chmod(f'{d}/ffmpeg', 0o755)
+        was = pf.ffbin; pf.ffbin = lambda name: f'{d}/{name}'; info = dict(w=64, h=48, seconds=2000.0, key_gap=1.0, hdr=None)
+        try:
+            stand_in(lines, 64 * 48 * 3); got = [t for t, _ in pf.pictures('film', info)]; ok(got == want, f'the point finder: {got}'); got = [t for t, _ in pf.pictures('film', info, a=10.0)]; ok(got == [t + 10.0 for t in want], f'and from a place in the film: {got}')
+            stand_in(lines[1:], 64 * 48 * 3)
+            try: list(pf.pictures('film', info)); said = ''
+            except RuntimeError as e: said = str(e)
+            ok('a picture without a time' in said, said)
+        finally: pf.ffbin = was
+        film = ball_exact.Film.__new__(ball_exact.Film); film.__dict__.update(path='film', ff=[f'{d}/ffmpeg'], seek=False, start=0.0, end=0.0, fps=30.0); clip = ball_exact.Clip(size=(48, 64), room=40)
+        stand_in(lines, 64 * 48 * 3 // 2); film.read(clip, 1234.56, 1234.64, (0, 0, 64, 48)); ok(list(clip.close().pts) == want, f'the ball finder: {clip.pts}')
+
+
 def env_of(R, cores): return {k: v for k, v in R.step_env('court_exact', cores).items() if k != measured.MARK}
 
 
@@ -112,8 +146,8 @@ def main(argv):
     try: import numpy, scipy, cv2      # noqa: F401
     except ImportError: whole = False
     else: whole = True
-    test_the_number(); test_the_runner(); test_the_source()
-    if whole: test_the_calls()
+    test_the_number(); test_the_runner(); test_the_source(); test_the_clock()
+    if whole: test_the_calls(); test_the_readers()
     print(f'ok {n_ok} checks' + ('' if whole else ', WITHOUT numpy'))
 
 

@@ -58,7 +58,7 @@ import cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path: sys.path.insert(0, HERE)
-import ball_flight as B
+import ball_flight as B, measured
 from ball_flight import BALL_D, EDGE, V_MAX, Flight, Flights, flight_test, lens, meet, pull
 
 SMALL = 6           # px: a ball that is smaller loses its shape at half size, then the map is made at full size
@@ -1240,9 +1240,10 @@ class Film:
         p = subprocess.Popen([*self.ff, '-nostdin', '-hide_banner', '-loglevel', 'info', '-threads', '4', *(['-seek_timestamp', '1', '-ss', f'{max(self.start, t0 - .25):.4f}', '-to', f'{t1 + .1:.4f}'] if self.seek else []), '-copyts', '-i', self.path, '-map', '0:v:0', '-an', '-vf',
                               f"select='gte(t\\,{t0 - e:.5f})*lte(t\\,{t1 + e:.5f})',showinfo,crop={w}:{h}:{x}:{y},format=yuv420p", '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def listen():
+            clock = measured.Clock()
             for line in p.stderr:
-                m = re.search(rb'pts_time:\s*(-?[0-9.]+)', line)
-                if m: pts.append(float(m[1]))
+                t = clock.time(line.decode(errors='replace'))
+                if t is not None: pts.append(t)
                 elif b'showinfo' not in line: said.append(line); del said[:-20]
         ear = threading.Thread(target=listen, daemon=True); ear.start(); buf = bytearray(fs); mv = memoryview(buf); n = 0; whole = True; why = lambda: b''.join(said[-6:]).decode(errors='replace').strip()[-500:]
         try:

@@ -337,7 +337,19 @@ def turned(D):
     return ', '.join(said), bad
 
 
-MEASURES = [lime, veil, turned]      # each one takes an empty folder -> (what it measured, what is wrong)
+def times(D):
+    """The times of the pictures of a film that is longer than 1000 s, as the point finder and the ball finder read them: each one against pictures * seconds of a picture."""
+    import ball_exact, point_finder as pf; f = f'{D}/long.mp4'; n, d = 30000, 10010; total = 4200      # 2.997 pictures a second: no time is a round number, and the last one is at 1401 s
+    made('-f', 'lavfi', '-i', f'color=gray:s=64x48:r={n}/{d}:d={total * d / n:.3f}', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '3', '-pix_fmt', 'yuv420p', f); bad = []
+    i = pf.probe(f); key = [t for t, _ in pf.pictures(f, i)]; every = [t for t, _ in pf.pictures(f, i, fps=n / d, a=1200.0, b=1204.0)]
+    film = ball_exact.Film(f, ['ffmpeg']); clip = ball_exact.Clip(x0=0, y0=0, size=(48, 64), room=40); film.read(clip, 1300.0, 1304.0, (0, 0, 64, 48)); clip.close(); ball = [float(t) for t in clip.pts]
+    want = [k * d / n for k in range(0, total, 3)]; off = max((abs(a - b) for a, b in zip(key, want)), default=9); grid = lambda T: max((abs(t - round(t * n / d) * d / n) for t in T), default=9)
+    if len(key) != len(want) or off > 2e-6: bad.append(f'the key pictures of the point finder: {len(key)} of {len(want)}, up to {off * 1000:.3f} ms off')
+    if len(ball) != 12 or grid(ball) > 2e-6: bad.append(f'the pictures of the ball finder: {len(ball)} of 12, up to {grid(ball) * 1000:.3f} ms off')
+    return f'{len(key)} key pictures up to {key[-1] if key else 0} s, at the most {off * 1e6:.2f} millionths of a second off; the ball finder {len(ball)} pictures from {ball[0] if ball else 0} s, {grid(ball) * 1e6:.2f} off', bad
+
+
+MEASURES = [lime, veil, turned, times]      # each one takes an empty folder -> (what it measured, what is wrong)
 
 
 def check_numbers():
