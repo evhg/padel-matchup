@@ -31,6 +31,7 @@ if HERE not in sys.path:
 import test_fonts          # noqa: F401  no house font anywhere: the font of the app stands in
 import closeup
 import fast_points
+import film_clips
 import gfx
 
 CHECKS = 0
@@ -247,10 +248,11 @@ with tempfile.TemporaryDirectory(prefix='ballrep-') as td:
             shutil.copy2(src_p, os.path.join(ref_dir, fn))
     repo_root = os.path.dirname(os.path.dirname(HERE))
     for fn_ref in ('reel_points.py', 'render.py'):
-        git_ref = subprocess.run(['git', '-C', repo_root, 'show', f'3e7b14c0:scripts/highlights/{fn_ref}'], capture_output=True, text=True)
-        if git_ref.returncode == 0 and git_ref.stdout:
+        try: git_ref = subprocess.run(['git', '-C', repo_root, 'show', f'3e7b14c0:scripts/highlights/{fn_ref}'], capture_output=True, text=True)
+        except OSError: git_ref = None      # a machine without git, as the images of the job are
+        if git_ref is not None and git_ref.returncode == 0 and git_ref.stdout:
             open(os.path.join(ref_dir, fn_ref), 'w').write(git_ref.stdout)
-        else:          # a shallow clone, or a squash merge: the present files would be compared with themselves
+        else:          # a shallow clone, a squash merge, or no git: the present files would be compared with themselves
             LEFT = ', WITHOUT commit 3e7b14c0: a replay with a name was not compared with it'
     pts_p_only = os.path.join(M, 'points-player.json'); json.dump({'points': [pts_plan['points'][2]]}, open(pts_p_only, 'w'))
     work_now_p = os.path.join(td, 'plan-p-now'); work_ref_p = os.path.join(td, 'plan-p-ref')
@@ -323,7 +325,7 @@ with tempfile.TemporaryDirectory(prefix='ballrep-') as td:
     check('4K piece clean4k.mp4' in r60.stdout and '59.94 pictures a second' in r60.stdout, f'60fps ball replay uses real pictures: {r60.stdout}')
     check(probe_mp4(out_w60)[:2] == (1920, 1080), f'60fps ball replay shape: {probe_mp4(out_w60)}')
 
-    # Requirement 1: a proved-hitter replay of a film of 60 produces the EXACT same ffmpeg commands as on 3e7b14c0
+    # Requirement 1: a proved-hitter replay of a film of 60 produces the EXACT same ffmpeg commands as on 3e7b14c0, but for one filter that came later: the one read of the film turns to R, G, B with exact rounding
     log_ff = os.path.join(td, 'ff_cmds.jsonl')
     shim_dir = os.path.join(td, 'shim'); os.makedirs(shim_dir)
     shim_ff = os.path.join(shim_dir, 'ffmpeg')
@@ -354,6 +356,9 @@ with tempfile.TemporaryDirectory(prefix='ballrep-') as td:
         import re
         s_now, s_ref = os.path.splitext(out_p30)[0], os.path.splitext(out_ref)[0]
         norm = lambda lst: sorted([[re.sub(r'\.\d+\.part\.mp4$', '.<PID>.part.mp4', a.replace(s_now, '<OUT>').replace(s_ref, '<OUT>').replace('cache-p30', '<CACHE>').replace('cache-ref', '<CACHE>')) for a in c] for c in lst])
+        exact = f'scale=flags=bicubic{film_clips.EXACT},format=bgr24,'; reads = [a for c in cmds_now for a in c if exact in a]
+        check(len(reads) == 1 and not any(exact in a for c in cmds_ref for a in c), f'the one read of the film has exact rounding: {reads}')
+        cmds_now = [[a.replace(exact, '') for a in c] for c in cmds_now]
         check(norm(cmds_now) == norm(cmds_ref), f'proved-hitter ffmpeg commands byte-identical to 3e7b14c0:\nNOW={norm(cmds_now)}\nREF={norm(cmds_ref)}')
 
 # ---------------------------------------------------------------- 4. Examiners: reel_qa.check_replay_merit & score_bridge.refine_fastreel_points

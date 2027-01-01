@@ -389,18 +389,17 @@ class Beside(Later):
     LIMIT = 6 * 3600      # s for a phase. The module reads the film too, and waits for the same lock as the steps
     def __init__(self, run, env, what, video, D, finder=None):
         import threading
+        if what in ('phase1', 'phase2'): run.budget.lend(0.5)      # here, and not in the thread: the step that the job starts next would else ask for all cores before the thread has lent them
         self.halt = threading.Event(); super().__init__(self.work, run, env, what, video, D, finder)
 
     def work(self, run, env, what, video, D, finder):
-        import score_door
-        big = what in ('phase1', 'phase2'); share = 0.5 if big else 0; cores = max(1, int(run.budget.all[0] * 0.5)) if big else 1; a = time.time(); name = f'score_{what}'
+        big = what in ('phase1', 'phase2'); cores = max(1, int(run.budget.all[0] * 0.5)) if big else 1; a = time.time(); name = f'score_{what}'
         def ended(p):
             with run.guard:      # as in `Run.wait`: its number is of nobody else until it leaves `live`
                 code = p.poll()
                 if code is not None: run.live.discard(p)
                 return code
-        if big: run.budget.lend(share)
-        try: r = score_door.run(what, os.path.realpath(video), D, finder=finder, cores=cores, limit=self.LIMIT if big else 1800, env=env, start=lambda cmd, **k: run.start(name, cmd, **k), poll=ended, halt=self.halt)
+        try: import score_door; r = score_door.run(what, os.path.realpath(video), D, finder=finder, cores=cores, limit=self.LIMIT if big else 1800, env=env, start=lambda cmd, **k: run.start(name, cmd, **k), poll=ended, halt=self.halt)
         finally:
             run.busy.discard(name)
             if big: run.budget.lend(0)

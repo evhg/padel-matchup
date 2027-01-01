@@ -484,7 +484,7 @@ def wrong(look):
 
 def sure(W, t0, t1, path, shift=0.0):
     """The look of [t0, t1] (`find`) after the last guard before the drawing: one picture of the film (`path`, whose first picture is at `shift`), small, with the colours and
-    without them (its time starts at 0: a picture from before the asked time has a time under 0, and "blend" would leave the veil out). None (the house tone) when ffmpeg cannot make it, or when it is black or one flat colour and the house tone is not."""
+    without them (its time starts at 0: a picture from before the asked time has a time under 0, and "blend" would leave the veil out). None (the house tone) when ffmpeg cannot make it, or when it is black, white or one flat colour and the house tone is not."""
     look = find(W, t0, t1); at = (t0 + t1) / 2 - shift
     if not look: return None
     try:
@@ -498,10 +498,16 @@ def sure(W, t0, t1, path, shift=0.0):
     except Exception as e: print(f"colours: the house tone for {t0:.2f}-{t1:.2f}: the grade did not pass its check: {getattr(e, 'stderr', None) or e!r}"[:400], flush=True); return None
 
 
+WHITE = HELD - 0.03       # a dark place (under half of the light) that is brighter than this has been lost. No grade does that (at most 1.6 times the light; 0.03% of all dark colours with the strongest one). A division that
+WHITES = 0.05             # overflowed does, but the grade then holds its white back to HELD: 7% of the dark places and more are over WHITE, at each step of HOLD
+
+
 def blank(old, new):
     """Has the grade lost the picture? old, new: the same picture with the house tone and with the grade -> why, or ''. Pure."""
     a, b = luma(old), luma(new)
     if a.mean() > 0.03 and b.mean() < 0.4 * a.mean(): return f'the picture is black: its light goes from {a.mean():.2f} to {b.mean():.2f}'
+    dark = a < 0.5
+    if dark.mean() > 0.01 and (b[dark] > WHITE).mean() > WHITES: return f'dark places are white: {(b[dark] > WHITE).mean():.0%} of them'
     if a.std() > 0.02 and b.std() < 0.4 * a.std(): return f'the picture is one flat colour: its light spreads {a.std():.3f}, then {b.std():.3f}'
     return ''
 
@@ -535,13 +541,18 @@ def mask_file(net):
     return f
 
 
+# The veil goes away with a division on 16 bits, A / B of the whole, written out: ffmpeg counts it with real numbers. Its own "blend=all_mode=divide" counts with whole ones of 32 bits, which are too
+# small for it: the Mac's ffmpeg 9.1 is right, 6.1 makes every dark place white, and a 9.1 that was built another way gives 43105 for 45000 / 60000 and not 49151. Nobody gets an error.
+DIVIDE = "blend=all_expr='if(gt(B,A),65535*A/B,65535)'"
+
+
 def filters(look, size, cut=None, net=NET):
     """The filters that give the pictures of the file their colours, as normal R, G, B. size: (width, height) of the whole picture where the filters stand; cut: the
     part (width, height, x, y) that is left of it there, so the veil and the far light lie in their place. net: where the net is, as a share of the height."""
     end = f'lut3d=file={in_graph(cube_of(look))}:interp=tetrahedral,zscale=min=gbr:rin=pc:m=gbr:r=pc:d=ordered,format=gbrp'
     lies = lambda f: f"movie={in_graph(f)},scale={size[0]}:{size[1]}:flags=bicubic,format=gbrp16le" + (',crop=%d:%d:%d:%d' % tuple(cut) if cut else ''); far = look.get('far', 1)
     way = undo(look['trc'])
-    if look['png']: way += f",negate[lk0];{lies(look['png'])}[lk1];[lk0][lk1]blend=all_mode=divide"
+    if look['png']: way += f",negate[lk0];{lies(look['png'])}[lk1];[lk0][lk1]{DIVIDE}"
     if far < 1:           # `far_lit`; with a veil the picture is a negative here
         v = '(1-val/65535)' if look['png'] else '(val/65535)'; new = f'{far}*pow({v},{1 + BEND * (1 - far):.5f})'; new = f"'65535*{f'(1-{new})' if look['png'] else new}'"
         way += f"[lk2];[lk2]split[lk3][lk4];[lk4]lutrgb=r={new}:g={new}:b={new}[lk5];{lies(mask_file(net))}[lk6];[lk3][lk5][lk6]maskedmerge"

@@ -212,9 +212,10 @@ COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 255), (0, 255, 255)]
 
 
 def film(path, heads, n, fps):
-    """A grey film: heads[i](t) -> the middle of the upper side of mark i, 24 x 24 px, at t seconds."""
+    """A grey film: heads[i](t) -> the middle of the upper side of mark i, 24 x 24 px, at t seconds. The marks are found by their colours, so the film keeps the colour of
+    every pixel (4:4:4): with one sample for two pixels the edge of a mark is read up to 2 px beside the mark after the zoom, and the place of the tag is what counts here."""
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '1920x1080', '-r', fps, '-i', '-', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-shortest', '-c:v', 'libx264', '-threads', '2',
-                          '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac', path], stdin=subprocess.PIPE); a, b = map(int, fps.split('/'))
+                          '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv444p', '-c:a', 'aac', path], stdin=subprocess.PIPE); a, b = map(int, fps.split('/'))
     for i in range(n):
         im = np.full((1080, 1920, 3), 60, np.uint8)
         for c, h in zip(COLOURS, heads): x, y = (int(round(v)) for v in h(i * b / a)); im[max(0, y):y + 24, max(0, x - 12):x + 12] = c

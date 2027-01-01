@@ -631,16 +631,29 @@ with tempfile.TemporaryDirectory() as td:
     for doc_, want in (({'points': []}, {}), ({'no_replay': {'c1': 'the ball is not seen'}}, {'c1': 'the ball is not seen'})): json.dump(doc_, open(f'{td}/points.json', 'w')); ok(fastreel.no_replay_of(td) == want, f'{want}')
 src_ = open(fastreel.__file__).read().split('\ndef run_make(')[1]; ok("'no_replay': no_replay_of(M)" in src_ and "'replays': replays_of(M)" in src_, 'reel.json has replays and no_replay'); ok("'fps': fps, 'real': min(fps, info.get('real') or fps)," in src_, 'a film that comes cut also says how many real pictures a second it has'); ok(src_.index('points_of(W, env)') < src_.index('refined(pts, W, M, req)') < src_.index('slow = no_slow_parts(M)') < src_.index('parts_of(W, scale, env, by_points)'), 'after the points are made, before the parts are planned')
 
+# the rate of the sound of a film, as each ffprobe writes it: an older one puts a comma behind the value when the stream has side data
+def rate_heard(said):
+    asked = []; stop = RuntimeError('enough')
+    def sh(c, *a, **k): asked.append(c[c.index('-ar') + 1]); raise stop
+    new = {'sh': sh, 'few_threads': lambda n: None, 'vol': types.SimpleNamespace(reload=lambda: None), 'subprocess': types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout=said))}; keep = {k: getattr(fastreel, k) for k in new}
+    [setattr(fastreel, k, v) for k, v in new.items()]
+    try: fastreel.film_sound('film.mov')
+    except RuntimeError as e: return asked[0] if e is stop else str(e)
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+ok([rate_heard(x) for x in ('48000\n', '48000,\n')] == ['48000'] * 2 and 'no sound' in rate_heard('\n') and 'no sound' in rate_heard(''), 'the rate of the sound, with a comma behind it and without')
+
 # the size of a turned film, as film_clips.probe gives it
 def probed(side, mean='0/0'):
-    run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'avg_frame_rate': mean, 'color_transfer': 'arib-std-b67', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}
-    fastreel.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({'streams': [s_]}), returncode=0)
+    run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'avg_frame_rate': mean, 'color_transfer': 'arib-std-b67', 'pix_fmt': 'yuv420p10le', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}
+    def run(cmd, **k):      # as ffprobe: only what the command asks for is in the answer
+        want = {w.split('=')[0]: w.split('=')[1].split(',') for w in cmd[cmd.index('-show_entries') + 1].split(':')}; return types.SimpleNamespace(stdout=json.dumps({'streams': [{q: v for q, v in s_.items() if q in want['stream'] or q == 'side_data_list' and 'rotation' in want.get('stream_side_data', ())}]}), returncode=0)
+    fastreel.subprocess.run = run
     try: return [fastreel.probe('film.mov'), film_clips.probe('film.mov')]
     finally: fastreel.subprocess.run = run_
 import film_clips
 for side, want in ((None, (3840, 2160, False)), ([], (3840, 2160, False)), ([{'rotation': -90}], (2160, 3840, True)), ([{'rotation': 90}], (2160, 3840, True)), ([{'rotation': 270}], (2160, 3840, True)), ([{'rotation': 180}], (3840, 2160, True))):
     a_, b_ = probed(side); ok(a_ == b_ and (a_['w'], a_['h'], a_['turned']) == want, f'{side}: {a_} {b_}')
-a_, b_ = probed(None, '30000/1001'); ok(a_ == b_ and abs(a_['real'] - 29.97) < 0.01 and a_['fps'] > 59, f'both read the real rate: {a_} {b_}')
+ok(a_['pix'] == 'yuv420p10le', 'and the kind of the pixels, for the colours of the cut'); a_, b_ = probed(None, '30000/1001'); ok(a_ == b_ and abs(a_['real'] - 29.97) < 0.01 and a_['fps'] > 59, f'both read the real rate: {a_} {b_}')
 ok(all('avg_frame_rate' in open(m_.__file__).read().split('def probe(')[1][:900] for m_ in (fastreel, film_clips)), 'and ask for it')
 f = film_run({'plan': 'points'}, EXACT_REP, FOUND)
 ok(f['sound'] == 0 and f['finder'] == [{'accuracy': 'exact'}] and f['cut'] == [[98, 118], [298, 323]] and f['clips']['c1']['serve_t'] == 22.0 and f['used'] == {'asked': 'points', 'used': 'points'}, f'the switch: {f}')
@@ -873,7 +886,7 @@ def cut_width(clean, film):
     keep = {k: getattr(film_clips, k) for k in new}; [setattr(film_clips, k, v) for k, v in new.items()]
     try: film_clips.clean_stretch('film.mov', 0, 5.0, 6.0, {'w': film, 'h': film * 9 // 16, 'rate': '60/1', 'fps': 60.0, 'trc': ''}, 'W')
     finally: [setattr(film_clips, k, v) for k, v in keep.items()]
-    return [x.split(':')[0] for x in cmds[0][cmds[0].index('-filter_complex') + 1].replace('[b]', ',').split(',') if x.startswith('scale=')]
+    return [x.split(':')[0] for x in cmds[0][cmds[0].index('-filter_complex') + 1].replace('[b]', ',').split(',') if x.startswith('scale=') and x[6].isdigit()]
 
 
 ok([cut_width(*x) for x in ((3840, 3840), (2880, 3840), (2880, 1920), (3840, 5312))] == [['scale=1920'], ['scale=2880', 'scale=1920'], ['scale=1920'], ['scale=3840', 'scale=1920']], 'only a film that is wider than the clean file is made smaller')
@@ -1090,6 +1103,17 @@ s = one_step('opening', (1, False, 2, 'glass'), {'portraits.json': face, 'kf_tim
 for how, want in (({}, 'score-sets.json'), ({'reel': 'fast'}, '-')):
     s = one_step('finish_layout', (False, 'none', False, 1), {'score-sets.json': {}, 'request.json': how}); c = next(c for c, _ in s if 'scorebox.py' in str(c)); ok(os.path.basename(c[5]) == want, f'the score box, {how}: {c}')
 
+# the cut of a whole film in pieces: its graph is the one of film_clips.py, also for a film that is not HDR
+def piece_graph(info):
+    seen = []; new = {'sh': lambda c, env=None, check=True: (seen.append(c), (1.0, ''))[1], 'vol': types.SimpleNamespace(reload=lambda: None, commit=lambda: None), 'few_threads': lambda n: None}
+    keep = {k: getattr(fastreel, k) for k in new}; [setattr(fastreel, k, v) for k, v in new.items()]
+    try: fastreel.clean_part(('film.mov', 0, 60, [], dict({'w': 3840, 'h': 2160, 'rate': '60/1', 'fps': 60.0}, **info), 'a.mp4', 'b.mp4'))
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+    return seen[0][seen[0].index('-filter_complex') + 1]
+for info_ in ({'trc': ''}, {'trc': '', 'w': 5120, 'h': 2880}, {'trc': 'bt709', 'pix': 'yuv420p10le'}, {'trc': 'arib-std-b67', 'pix': 'yuv420p10le'}):
+    g_ = piece_graph(info_); look_, split_, to_ = film_clips.clean_graph(dict({'w': 3840}, **info_), 3840)
+    ok(f"/TB,{look_},{split_};[b]scale=1920:-2:flags=lanczos{to_}," in g_ and bool(to_) == (info_['trc'] != 'arib-std-b67') and g_.count(film_clips.TO709) == 2 * bool(to_), f'the colours of a piece: {info_} {g_}')
+
 # The parts as they go out (25 December 2026): render.py draws the corner and the 1080p picture, and the finish only joins.
 import re as _re
 _hl = os.path.dirname(os.path.dirname(os.path.abspath(fastreel.__file__))); _box, _draw = open(f'{_hl}/scorebox.py').read(), open(f'{_hl}/render.py').read()
@@ -1136,6 +1160,7 @@ for _tall in (False, True):
     ok([c for c in cmds if c[0] == 'scorebox.py'][0][2].get('MARK') == '1' and '1080p' in times and 'corner' in times, 'the steps keep their names in the report')
     for tags in ([_done, ''], ['', ''], []):      # an older part among them, only older parts, no part: the finish does its work as before
         last = [c for c in finishing(_tall, tags)[1] if c[0] == 'ffmpeg'][-1][1]
+        ok(f'{size}:flags=lanczos{film_clips.TO709}' in last, f'and their pictures are made bt709 by the filter, not only by name: {last}')
         ok('libx264' in last and any(x.startswith(size) for x in last) and ('expr:eq(n,7)' in last) == _tall, f'parts that are not final get the 1080p encode: {tags} {last}')
     last = [c for c in cmds if c[0] == 'ffmpeg'][-1][1]; ok(last[last.index('-bsf:v') + 1] == fastreel.GRID, 'the copy puts each picture on the grid of the reel')
     # a job that goes on: a part that is missing comes out as the parts that are there; one final part among them, and all become final
@@ -1842,7 +1867,47 @@ def _defined(folder):
 _m, _f = _defined(None); _n, _g = _defined(os.path.dirname(fastreel.__file__)); _x, _ = _defined('/no/such/folder'); IM = ('base', 'image', 'reader_image', 'sound_image', 'who_image')
 ok(_m.score_image is _m.image and _x.score_image is _x.image and 'root/score' not in str([getattr(_m, i).did for i in IM]), 'no folder: the functions of the module have the image of the job, and nothing private is in it')
 ok([getattr(_m, i).did for i in IM] == [getattr(_n, i).did for i in IM], 'a folder changes no image of the job')
-_new = [x for x in _n.score_image.did if x not in _n.image.did]; ok([x[0] for x in _new] == ['apt_install', 'pip_install', 'env', 'add_local_dir'] and _new[0][1] == ('python3', 'procps', 'fonts-dejavu-core') and _new[2][1] == ({TD.D.VARIABLE: '/root/score'},) and _new[3][1] == (os.path.dirname(fastreel.__file__), '/root/score') and _new[3][2] == (('ignore', ['**/__pycache__']),) and [x[0] for x in _n.score_image.did].index('env') < [x[0] for x in _n.score_image.did].index('add_local_dir'), f'the image of the module: {_new}')
+_new = [x for x in _n.score_image.did if x not in _n.image.did]; ok([x[0] for x in _new] == ['apt_install', 'run_commands', 'pip_install', 'env', 'add_local_dir'] and _new[0][1] == ('python3', 'procps', 'fonts-dejavu-core') and _new[3][1] == ({TD.D.VARIABLE: '/root/score'},) and _new[4][1] == (os.path.dirname(fastreel.__file__), '/root/score') and _new[4][2] == (('ignore', ['**/__pycache__']),) and [x[0] for x in _n.score_image.did].index('env') < [x[0] for x in _n.score_image.did].index('add_local_dir'), f'the image of the module: {_new}')
+# the ffmpeg of the job: each image puts the pinned build over the one of apt, in the next layer, and nothing behind it brings the other one back: a later layer of apt is followed at once by the check of the four paths
+for _i in (*IM, 'score_image'):
+    _did = getattr(_n, _i).did; _at = [k for k, x in enumerate(_did) if x[0] == 'run_commands' and x[1] == (fastreel.FFMPEG_SETUP,)]; ok(len(_at) == 1 and _did[_at[0] - 1][0] == 'apt_install' and set(fastreel.FFMPEG_APT) <= set(_did[_at[0] - 1][1]) and not any('ffmpeg' in x[1] for x in _did[_at[0]:]) and all(_did[k + 1][:2] == ('run_commands', (fastreel.FFMPEG_CHECK,)) for k, x in enumerate(_did) if x[0] == 'apt_install' and k > _at[0]), f'the ffmpeg of {_i}: {[x[0] for x in _did]}')
+ok(all(_src.count(x) == 1 for x in (fastreel.FFMPEG_VERSION, fastreel.FFMPEG_URL, fastreel.FFMPEG_SHA256)) and re.fullmatch('[0-9a-f]{64}', fastreel.FFMPEG_SHA256) and fastreel.FFMPEG_VERSION.rsplit('-', 1)[0] in fastreel.FFMPEG_URL and all(x in fastreel.FFMPEG_SETUP for x in (f'"{fastreel.FFMPEG_URL}"', fastreel.FFMPEG_SHA256, 'sha256sum -c')) and fastreel.FFMPEG_SETUP.endswith('; ' + fastreel.FFMPEG_CHECK) and f'= "{fastreel.FFMPEG_VERSION}"' in fastreel.FFMPEG_CHECK, 'its version, its address and its sum stand in one place')
+ok([x for x in re.findall(r"[^\n]*/usr/bin/ff[^\n]*", _src) if not x.startswith('FFMPEG_CHECK = ')] == [], 'nothing names the program of apt')
+def _cloud(yes, f):
+    """f() on a machine whose environment says that it is one of Modal, or not."""
+    was = os.environ.pop('MODAL_IS_REMOTE', None); os.environ.update({'MODAL_IS_REMOTE': '1'} if yes else {})
+    try: return f()
+    finally: os.environ.pop('MODAL_IS_REMOTE', None); os.environ.update({'MODAL_IS_REMOTE': was} if was is not None else {})
+ok((_cloud(True, fastreel.on_cloud), _cloud(False, fastreel.on_cloud)) == (True, False), 'the variable of Modal says where the job runs')
+def _asked(said, cloud=True, code=0):
+    """`make` with a made-up ffmpeg -> (what it printed, its error, did the work start?, what Kicksmash heard)."""
+    did, heard = [], []
+    def run(cmd, **k):
+        if not cloud: raise AssertionError('asked on a Mac')
+        if said.get(cmd[0]) is None: raise FileNotFoundError(f'no {cmd[0]}')
+        return types.SimpleNamespace(stdout=said[cmd[0]] + '\nbuilt with gcc\n', stderr='a library is not here\n' if code else '', returncode=code)
+    new = {'subprocess': types.SimpleNamespace(run=run), 'few_threads': lambda n: None, 'run_make': lambda req: did.append(req) or 'made', 'Report': lambda req, n: types.SimpleNamespace(fail=heard.append)}; keep = {k: getattr(fastreel, k) for k in new}; [setattr(fastreel, k, v) for k, v in new.items()]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as o: _cloud(cloud, lambda: fastreel.make({'a': 1})); err = ''
+    except RuntimeError as e: err = str(e)
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+    return o.getvalue(), err, bool(did), heard
+_says = lambda v, p='ffmpeg': f'{p} version {v} Copyright (c) 2000-2026 the FFmpeg developers'; _v = fastreel.FFMPEG_VERSION; _both = {'ffmpeg': _says(_v), 'ffprobe': _says(_v, 'ffprobe')}
+ok(_asked(_both) == (f'ffmpeg and ffprobe {_v}\n', '', True, []), f'the log of a job starts with the version of its ffmpeg: {_asked(_both)}')
+for _bad in (dict(_both, ffmpeg=_says('6.1.1-3ubuntu5')), dict(_both, ffprobe=_says('6.1.1-3ubuntu5', 'ffprobe')), dict(_both, ffmpeg=_says(_v + '-2')), dict(_both, ffmpeg=None), dict(_both, ffmpeg='')):
+    o_, err_, did_, heard_ = _asked(_bad); ok(not did_ and not o_ and _v in err_ and 'of this machine is not' in err_ and len(heard_) == 1, f'another ffmpeg: the job stops before any work, and says it: {_bad} {err_} {heard_}')
+ok(_asked({}, cloud=False) == ('', '', True, []), 'on a Mac nobody asks: the job takes the ffmpeg of the Mac')
+o_, err_, did_, heard_ = _asked(_both, code=127); ok(not did_ and len(heard_) == 1 and 'exit code 127' in err_ and 'a library is not here' in err_, f'a program that says the version and fails is not the pinned one, and the error has its words: {err_}')
+# the other images: each function of them asks before its first work. `_g` has the image of each function, so a new one on another image has to come into this list
+_others = {'film_sound': ('v',), 'players': ('w', {}, 'a'), 'read_serve': (('c0', 'v', 0, 1, 1),), 'score_phase1': ('v', 'd'), 'score_phase2': ('v', 'd'), 'score_rest': ('cost', 'v', 'd')}; _before = []
+ok({k for k, v in _g.items() if v['image'] is not _n.image} == set(_others), f"the functions of the other images: {sorted(k for k, v in _g.items() if v['image'] is not _n.image)}")
+def _stop(): raise InterruptedError('asked first')
+_keep = {k: getattr(fastreel, k) for k in ('pinned_ffmpeg', 'few_threads', 'vol', 'sh', 'home')}; fastreel.pinned_ffmpeg = _stop; fastreel.few_threads = lambda n: None; fastreel.vol = types.SimpleNamespace(reload=lambda: _before.append('vol')); fastreel.sh = fastreel.home = lambda *a, **k: _before.append('work')
+for _name, _a in _others.items():
+    try: getattr(fastreel, _name)(*_a); _why = 'nothing'
+    except BaseException as e: _why = f'{type(e).__name__}: {e}'
+    ok(_why == 'InterruptedError: asked first' and not _before, f'{_name} looks at its ffmpeg before any work: {_why} {_before}')
+[setattr(fastreel, k, v) for k, v in _keep.items()]
 ok({k: v['image'] is _n.score_image for k, v in _g.items() if 'score' in k} == dict.fromkeys(('score_phase1', 'score_phase2', 'score_rest'), True) and all(v['image'] is not _n.score_image for k, v in _g.items() if 'score' not in k), 'only its three functions have it')
 ok({k for k, v in _f.items() if 'anthropic-secret' in (v.get('secrets') or [])} == {'read_serve', 'score_phase1', 'score_phase2'} and 'secrets' not in _f['score_rest'], 'the key that pays: the two phases with a model, and the reader of the serve')
 ok({k: v['secrets'] for k, v in _f.items() if 'runner-secret' in (v.get('secrets') or [])} == dict.fromkeys(('score_phase1', 'score_phase2'), ['anthropic-secret', 'runner-secret']), f"the key of the runner: only the two phases with a model, beside the other one: { {k: v.get('secrets') for k, v in _f.items()} }")

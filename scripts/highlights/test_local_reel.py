@@ -42,7 +42,7 @@ STUBS = {
     'render.py': HEAD + FF + 'v, seg, out = A; s = json.load(open(seg)); time.sleep(0.2)\n'
                  'if s["kind"] == "clip":\n    t = json.load(open(s["track"])); assert abs(t["t0"] - s["t0"]) < 0.2, (t["t0"], s["t0"]); assert os.path.exists(s["track"].replace("/tracks/", "/ball/")[:-5] + ".npz")\n'
                  '    I = json.load(open(os.environ["HIRES"] + "/index.json")); (name, e), = I.items(); f = os.environ["HIRES"] + "/" + name\n'
-                 '    d = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", f], capture_output=True, text=True).stdout); assert name != "piece.mp4" or e["start"] <= s["t0"] and s["t1"] <= e["start"] + d - 0.1, (e, s, d)\n'
+                 '    d = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", f], capture_output=True, text=True).stdout.strip().strip(",")); assert name != "piece.mp4" or e["start"] <= s["t0"] and s["t1"] <= e["start"] + d - 0.1, (e, s, d)\n'
                  '    if os.environ.get("TALL"): os.makedirs(os.path.dirname(seg) + "/follow", exist_ok=True); json.dump({"t0": s["t0"]}, open(os.path.dirname(seg) + "/follow/" + os.path.basename(seg)[:-5] + ".follow.json", "w"))\n'
                  'assert os.path.exists(os.environ["FINAL"]) and os.path.exists(os.environ["STRETCHES"]) and os.path.exists(os.environ["FILM"])\n'
                  'video(out, 0.2, tag="corner drawn"); open(os.environ["LOG"], "a").write(json.dumps({"began": os.environ["CLOCK_START"], "drew": os.path.basename(seg), "with": os.environ["HIRES"].split("/")[-1], "tall": os.environ.get("TALL")}) + "\\n")\n',
@@ -112,7 +112,7 @@ def test_whole_run():
     ok(J['fallbacks'] == json.load(open(root + '/result.json'))['fallbacks'] == [] and said.rstrip().splitlines()[-1].startswith('ways out: none'), f"every step did its own work, and the last line says it: {J['fallbacks']} {said[-300:]}")
     ok(steps(T, 'players') == [] and not os.path.exists(M + '/dets.jsonl'), 'the step "people and names" does not run')
     P = json.load(open(M + '/points.json'))['points']; ok([p['serve_t'] for p in P] == [1.0, 5.5, 10.0], f'the three rallies: {P}')
-    long = lambda f: float(subprocess.run([f'{L.find_ffmpeg()}/ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout)
+    long = lambda f: float(subprocess.run([f'{L.find_ffmpeg()}/ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', f], capture_output=True, text=True).stdout.strip().strip(','))      # an older ffprobe writes a comma behind it when the stream has side data
     for n in range(3): ok(long(f'{root}/clips/{n:02d}/piece.mp4') > long(f'{root}/vol/job/work/parts/v4k-{n:02d}.mp4') + 0.9, 'the piece of a clip is a second longer than the clip: render.py leaves a file that ends with the part')
     # the order: no step starts before what it reads is there
     pairs = [('court_exact', 'film_points'), ('film_points', 'film_stretch-0'), ('film_stretch-0', 'film_stretch-1'), ('film_stretch-1', 'film_stretch-2'), ('film_stretch-2', 'film_join')]
@@ -221,11 +221,12 @@ def test_a_running_score_that_stops():
     B.lend(0); w.t.join(3); ok(w.out and w.out[1] is None and B.used == 5, f'until it comes back: {w.out} {B.used}'); B = L.Budget(8, 9); B.take(1, 1); w = L.Later(B.take, 8, 1); time.sleep(0.05); B.lend(0.5); B.give(1, 1); w.t.join(5); ok(w.out and w.out[1] is None, 'a step that asked for all cores before goes alone, and does not wait for ever')
     B = L.Budget(1, 9); B.lend(1); ok(B.cores == 1, 'one core always stays')
     import score_door; B = L.Budget(8, 12.0); seen = []; real = score_door.run; run = types.SimpleNamespace(budget=B, guard=threading.Lock(), live=set(), busy=set(), times=f'{root}/lent.jsonl', id='t', start=None)
-    limits = []
+    limits = []; lent = []; lend = B.lend; B.lend = lambda share: lent.append((share, threading.current_thread() is threading.main_thread())) or lend(share)
     def answer(what, *a, cores, limit, **k): limits.append(limit); seen.append((what, cores, B.cores, B.gb)); return {'ok': what != 'phase2', 'why': 'x'}
     try: score_door.run = answer; [L.Beside(run, {}, w, '/v', '/d').get() for w in ('phase1', 'phase2', 'phase3')]
     finally: score_door.run = real
     ok(seen == [('phase1', 4, 4, 6.0), ('phase2', 4, 4, 6.0), ('phase3', 1, 8, 12.0)] and (B.cores, B.gb) == (8, 12.0), f'a phase that reads the film has half, and gives it back also when it fails: {seen} {B.cores}'); ok(limits == [6 * 3600, 6 * 3600, 1800], f'what needs no model has half an hour: {limits}')
+    ok(lent == [(0.5, True), (0, False)] * 2, f'the cores are lent before the call comes back to the job, whose next step asks for its own at once: {lent}')
     # one call of it, with a run around it: a cancel, a program that dies, and the end of the run stop all that it started, also what has a session of its own
     r2 = f"{engine()['d']}/calls"; W = f'{r2}/work'; os.makedirs(W); shutil.copy(f'{root}/chain.json', f'{W}/request.json'); run = L.Run(r2, engine()['film'], 2, 4.0); env = dict(os.environ, KICKSMASH_SCORE_PAYLOAD=TD.module(f'{r2}/module', phase1='slow', phase2='dies')); os.environ['KICKSMASH_SCORE_PAYLOAD'] = f'{r2}/module'
     try:
@@ -561,6 +562,11 @@ def test_colours_ahead():
     ok(r == {'tracks': False, 'draw': False} and seen == [{'stills': False, 'look': False}], f'the folder of a clip measures no colours: {r} {seen}')
 
 
+def test_not_the_cloud():
+    """The job in a run on this computer knows that it is not on Modal, though each folder of the images is there: it takes the ffmpeg of this computer."""
+    m = L.job_module(tempfile.mkdtemp(), 'x', L.Direct); ok(m.on_cloud() is False and m.pinned_ffmpeg() is None, 'a run on this computer is no run of the cloud')
+
+
 def test_no_slow_parts_ahead():
     """With "clean_half" the job takes the replays out of its plan; the plan of a clip that is drawn ahead loses them too, before its parts are made."""
     d = tempfile.mkdtemp(); M = f'{d}/match'; os.makedirs(M); p = {'id': 'c0', 'serve_t': 2, 'dead_t': 9, 'replay': {'t0': 5}}; write = lambda x, f: json.dump(x, open(f, 'w'))
@@ -657,6 +663,11 @@ def test_small_things():
     for size in ('1920x1080', '1080x1920', '2160x3840'): f = f'{W}/match/versus-m1-wide.mp4'; subprocess.run([f'{L.find_ffmpeg()}/ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=s={size}:d=0.1:r=10', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', f], check=True); got.append(L.reads_clean('ffmpeg', ['-i', f, 'v.jpg']))
     ok(got == [False, False, True], f'an opening of 1080p, as the card of the look, waits for no lock: {got}'); job = [W, False, 'none', False, 2]; got = [L.works_in_4k('finish_layout', [job])]
     for q in ({'master4k': True}, {}): json.dump(q, open(f'{W}/match/request.json', 'w')); got.append(L.works_in_4k('finish_layout', [job]))
+    said = {}; was = os.environ.get('REEL_FF'); os.environ['REEL_FF'] = W      # the size as each ffprobe writes it: an older one puts a comma behind it when the file has side data
+    try:
+        for text in ('1920,1080', '1920,1080,', '3840,2160', '3840,2160,', ''): open(f'{W}/ffprobe', 'w').write(f'#!/bin/sh\necho "{text}"\n'); os.chmod(f'{W}/ffprobe', 0o755); said[text] = L.is_wide('a.mp4')
+    finally: os.environ.pop('REEL_FF') if was is None else os.environ.update(REEL_FF=was)
+    ok(list(said.values()) == [False, False, True, True, True], f'a comma behind the size changes nothing: {said}')
     json.dump({'master4k': True}, open(f'{W}/match/request.json', 'w')); got += [L.works_in_4k('finish_layout', [job[:4] + [1]]), L.works_in_4k('render_part', [[]]), L.works_in_4k('follow', [[]])]; shutil.rmtree(W); ok(got == [False, True, False, False, True, False], f'a finish with the 4K master is 4K work from start to end: {got}')
     ok(int(R.step_env('openings', 2)['REEL_SEARCH_LIMIT']) < L.LONGEST['openings'], 'the search for the portraits without names ends itself before the run would stop it'); ok([R.step_env(k, 2).get('MallocLargeCache') for k in ('openings', 'opening-1-wide', 'follow-1')] == ['0', '0', None], 'the cut of a portrait gives its memory back'); shutil.rmtree(R.root)
     d = os.path.realpath(tempfile.mkdtemp()); open(f'{d}/f.mov', 'w').close(); os.symlink(f'{d}/f.mov', f'{d}/l.mov')

@@ -127,17 +127,34 @@ vol = modal.Volume.from_name('kicksmash-matches')
 # place): the operator's, or an empty one for a dry run.
 SECRETS = [modal.Secret.from_dict(SETTINGS)]
 
+# The ffmpeg of every machine of this job: a static build of 9.1, the version of the Mac on which the job was made and its answers were checked. The one of Ubuntu 24.04 (6.1.1) makes other pictures from
+# the same film: up to 60 of 255 levels in the colours of an HDR film and up to 250 in the small pictures in which the court and the people are found, without an error. This build is within 1 level of the Mac.
+# These three values are the only place that names it: the images, the rehearsal (modal/rehearse.sh) and the check at the start of a job (`pinned_ffmpeg`) read them here. To move to a newer one: change the
+# three (the version is the third word of "ffmpeg -version"), run the rehearsal on Ubuntu, and compare a reel with the one before. Take a build of a month's last day: those are kept for about two years.
+FFMPEG_VERSION = 'n9.1-70-g8012bd6348-20261231'
+FFMPEG_URL = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-31-12-43/ffmpeg-n9.1-70-g8012bd6348-linux64-gpl-9.1.tar.xz'
+FFMPEG_SHA256 = 'ccf33a202987e869a76ae369baf12e5d98d4f585086f460f8980ce51e51e9943'
+# What an image needs for it. The package ffmpeg stays for what comes with it: the settings of fontconfig (serve_reader.py draws letters and names no font file) and system libraries that the packages of
+# Python may look for. Its own programs are replaced by links to the pinned ones, so that no path leads to them, whatever name or folder a program asks for.
+FFMPEG_APT = ['ffmpeg', 'curl', 'ca-certificates', 'xz-utils']
+# One command of sh, which stops at the first thing that is not right: another file than the one with this sum, or programs that say another version, give no image. FFMPEG_CHECK asks each of the four
+# paths that lead to a program, by its full name: the PATH shows one of them only. An image with a later layer of apt (`score_image`) runs it once more behind that layer: a package that brought another ffmpeg gives no image.
+FFMPEG_CHECK = f'for p in /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/bin/ffmpeg /usr/bin/ffprobe; do test "$("$p" -version | head -n 1 | cut -d " " -f 3)" = "{FFMPEG_VERSION}" || exit 1; done'
+FFMPEG_SETUP = (f'set -e; d="$(mktemp -d)"; trap \'rm -rf "$d"\' EXIT; curl -sSfL --retry 5 -o "$d/ffmpeg.tar.xz" "{FFMPEG_URL}"; echo "{FFMPEG_SHA256}  $d/ffmpeg.tar.xz" | sha256sum -c -; '
+                f'tar -xJf "$d/ffmpeg.tar.xz" -C "$d" --strip-components=1 {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffmpeg {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffprobe; '
+                'for p in ffmpeg ffprobe; do install -m 755 "$d/bin/$p" /usr/local/bin/$p; ln -sf /usr/local/bin/$p /usr/bin/$p; done; ' + FFMPEG_CHECK)
+
 # The Python (3.12) and the packages of the Mac that makes the reels every day (26 December 2026); each one has a ready wheel for x86-64 Linux. The second line: what they
 # bring that computes a picture or a voice. rtmlib asks for both OpenCV packages, and both write the folder cv2: the last one wins. On the Mac that is the contrib one, so `base` lays it once more, last.
 PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0.16', 'scipy==1.18.1', 'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1', 'opencv-python==5.1.0.95', 'opencv-contrib-python==5.1.0.95',
       'scikit-image==0.26.0', 'pymatting==1.1.16', 'numba==0.68.1', 'llvmlite==0.50.0', 'phonemizer==3.6.0', 'espeakng-loader==0.2.4', 'joblib==1.6.0']
 # the fonts of script_fonts.py for a name or a venue that the house font has no letters for; raqm and fribidi put Thai marks and Arabic in their places
-base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
+base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').run_commands(FFMPEG_SETUP).pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
 # It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
-reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'fonts-dejavu-core').run_commands(FFMPEG_SETUP).pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # The private score module (score_door.py). Its folder is on the computer that deploys, and the variable names it: then the three functions of the
 # module (score_phase1, score_phase2, score_rest) have it at /root/score. No folder: `score_image` is `image`, and a request with "score_chain" hears that there is no module. The image has the same variable, so a machine of it reads these lines as the
@@ -146,11 +163,11 @@ reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt
 _module = os.environ.get('KICKSMASH_SCORE_PAYLOAD') or ''
 score_image = image
 if _module and os.path.isdir(_module):
-    score_image = (base.apt_install('python3', 'procps', 'fonts-dejavu-core').pip_install('anthropic==2.14.0').env({'KICKSMASH_SCORE_PAYLOAD': '/root/score'})
+    score_image = (base.apt_install('python3', 'procps', 'fonts-dejavu-core').run_commands(FFMPEG_CHECK).pip_install('anthropic==2.14.0').env({'KICKSMASH_SCORE_PAYLOAD': '/root/score'})
                    .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']).add_local_dir(_module, '/root/score', ignore=['**/__pycache__']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
-sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'nodejs')
+sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'nodejs').run_commands(FFMPEG_SETUP)
                .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
                .add_local_file(f'{HL}/film_plan.js', '/root/hl/film_plan.js')
                .add_local_file(f'{os.path.dirname(os.path.dirname(HL))}/public/lab/rf-core.js', '/root/hl/rf-core.js'))
@@ -210,6 +227,23 @@ def sh(cmd, env=None, check=True):
     return round(time.time() - a, 1), both(r.stdout, r.stderr)
 
 
+def on_cloud():
+    """Is this a machine of Modal? By the variable that Modal itself sets in each of its containers, and that its own client asks (modal/config.py, `_is_remote`). Not by a folder: local_reel.py gives this
+    file the folders of its own run, so on a Mac each of them is there."""
+    return os.environ.get('MODAL_IS_REMOTE') == '1'
+
+
+def pinned_ffmpeg():
+    """On a machine of Modal: an error when ffmpeg or ffprobe is not the pinned one, and else a line in the log. Another version gives other colours and other rallies, and no error of its own. `make` asks it
+    for its own image, and each function that runs on another image and starts one of the two asks it first. On a Mac (local_reel.py) the job takes the ffmpeg of the Mac, and nobody asks."""
+    if not on_cloud(): return
+    for p in ('ffmpeg', 'ffprobe'):
+        try: r = subprocess.run([p, '-version'], capture_output=True, text=True); said, code, more = r.stdout.split('\n')[0], r.returncode, r.stderr.strip()
+        except OSError as e: said, code, more = '', 'not started', str(e)
+        if code != 0 or said.split()[:3] != [p, 'version', FFMPEG_VERSION]: raise RuntimeError(f'{p} of this machine is not {FFMPEG_VERSION} but says "{said[:100]}" (exit code {code}): the image was made without FFMPEG_SETUP' + (f'. {more[-200:]}' if more else ''))
+    print(f'ffmpeg and ffprobe {FFMPEG_VERSION}', flush=True)
+
+
 THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
 
 
@@ -247,11 +281,11 @@ def home(W):
 def probe(path):
     """As film_clips.probe: the upright size (a turned film has its sides changed), "turned" and "real"."""
     import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import film_clips
-    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,color_transfer,pix_fmt:stream_side_data=rotation', '-of', 'json', path], capture_output=True, text=True).stdout
     s = json.loads(out)['streams'][0]; n, d = s['r_frame_rate'].split('/'); w, h = s['width'], s['height']
     turn = [x['rotation'] for x in s.get('side_data_list') or [] if 'rotation' in x]
     if turn and round(float(turn[0])) % 180 == 90: w, h = h, w
-    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': film_clips.real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': bool(turn)}
+    return {'w': w, 'h': h, 'rate': s['r_frame_rate'], 'fps': float(n) / float(d), 'real': film_clips.real_rate(s), 'trc': s.get('color_transfer', ''), 'turned': bool(turn), 'pix': s.get('pix_fmt', '')}
 
 
 def duration(path):
@@ -656,8 +690,9 @@ def film_sound(video):
     2026). Answers the plan: the stretches, and every point the sound found ("rallies"), the most the film can hold
     (honest.py)."""
     few_threads(2)
+    pinned_ffmpeg()
     vol.reload(); a = time.time()
-    rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip()
+    rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip().split(',')[0]      # an older ffprobe writes a comma behind it when the stream has side data
     if not rate.isdigit(): raise RuntimeError('the film has no sound: its stretches come from the sound')
     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', video, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', rate, '-f', 'f32le', '/tmp/sound.raw'])
     read = round(time.time() - a, 1)
@@ -766,17 +801,17 @@ def clean_part(job):
     1080p piece at half the frame rate. Every machine decodes from the start, so the frame numbers are those of the
     detector (a seek into an HEVC film after a join does not give the same pictures)."""
     few_threads(8)
+    import sys; sys.path.insert(0, '/root/hl'); import film_clips
     video, a, b, drop, info, out4k, outp = job
     vol.reload()
     keep = f'between(n,{a},{b - 1})' + ''.join(f'*not(between(n,{x},{y - 1}))' for x, y in drop if x < b and y > a)
-    tone = TONE.get(info['trc'], 'format=yuv420p')
-    big = 'scale=3840:-2:flags=lanczos,' if info['w'] > 3840 else ''
+    look, split, to = film_clips.clean_graph(info, 3840)
     # The working copy takes every second picture of the piece, and each piece keeps an even number of pictures
     # (`make`), so the 4K file and the working copy keep one clock. The fps filter drifted 0.12 s in 180 s over ten pieces.
     from fractions import Fraction
     r = Fraction(info['rate']); halve = r > 40; r2 = r / 2 if halve else r
     half = (f"select='not(mod(n,2))'," if halve else '') + f'setpts=N/({r2.numerator}/{r2.denominator})/TB'
-    graph = f"[0:v]select='{keep}',setpts=N/({info['rate']})/TB,{big}{tone},split=2[a][b];[b]scale=1920:-2:flags=lanczos,{half}[p]"
+    graph = f"[0:v]select='{keep}',setpts=N/({info['rate']})/TB,{look},{split};[b]scale=1920:-2:flags=lanczos{to},{half}[p]"
     t, _ = sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '0', '-to', f"{(b / info['fps']) + 3:.3f}", '-i', video, '-filter_complex', graph,
                '-map', '[a]', '-r', info['rate'], '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-g', '60', '-pix_fmt', 'yuv420p', *C709, '-an', '/tmp/p4k.mp4',
                '-map', '[p]', '-r', f'{r2.numerator}/{r2.denominator}', '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-g', '30', '-pix_fmt', 'yuv420p', *C709, '-an', '/tmp/pp.mp4'])
@@ -817,6 +852,7 @@ def join_clean(W, video, parts, drop_s, info):
 def players(W, req, answer):
     """People in each frame (run_det.py, cands.py, feat2.py, feat.py), then who is who (who.py)."""
     few_threads(16)
+    pinned_ffmpeg()
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
         # the detector uses 4 threads (det.py): four of them on four quarters of the frames, and all of them together the cores of the step; then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
@@ -848,7 +884,7 @@ def read_serve(job):
     of that day passed 24 of 24 calls at 4 at a time (20 of 24 at 8); the SDK waits as retry-after says
     (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
     most, a clip's reader 14 sheets at most: about $0.10 a clip through Roteo, as Roteo bills it (x-roteo-cost-usd)."""
-    import sys; sys.path.insert(0, '/root/hl'); import serve_reader
+    import sys; sys.path.insert(0, '/root/hl'); import serve_reader; pinned_ffmpeg()
     pid, video, a, b, last_t = job
     r = serve_reader.read_clip(video, a, b, last_t)
     return pid, r
@@ -1324,11 +1360,11 @@ def finish_layout(job):
         name, menv = track_of(music); times['track'] = [name, menv]
         times['music'], _ = sh(['python', f'{H}/music.py', src, work, f'{M}/points.json', f'{ASSETS}/{name}', f'/tmp/{k}-m.mp4'], env=dict(env, **menv))
         src = f'/tmp/{k}-m.mp4'
+    import sys; sys.path.insert(0, H); import film_clips, share
     size = '1080:1920' if tall else '1920:1080'
-    enc = ['-vf', f'scale={size}:flags=lanczos', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
+    enc = ['-vf', f'scale={size}:flags=lanczos{film_clips.TO709}', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', *C709]
     keys = []
     if tall:
-        import sys; sys.path.insert(0, H); import share
         if os.path.exists(f'{W}/share.mp4'): os.remove(f'{W}/share.mp4')      # a share.mp4 of an earlier run never passes for this one
         keys = share.key_args(share.body(work)[0])      # the first picture of the end card: a key frame
     # Final parts are the 1080p reel already, and each one starts with a key frame, so the end card does too. A part starts where the sound of the one
@@ -1443,9 +1479,10 @@ def teams_from_zero(req):
 def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
-    first real start failed, and the page waited for a reel that never came)."""
+    first real start failed, and the page waited for a reel that never came). Before any work it looks at the ffmpeg of the image (`pinned_ffmpeg`)."""
     few_threads(1)
     try:
+        pinned_ffmpeg()
         return run_make(req)
     except Exception as e:
         Report(req, 0).fail(f'{type(e).__name__}: {str(e)[-240:]}')
@@ -1587,7 +1624,7 @@ def score_save():
 
 def score_step(what, video, D, finder=None, cores=2, limit=600, job=None):
     """One call of the module on this machine. What it spends is on the volume while it works (score_door.guarded), so a machine that is stopped or lost does not hide it from the next start."""
-    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door; pinned_ffmpeg()
     r = score_door.guarded(score_claims(), score_save, vol.reload, what, video, D, job, finder=finder, cores=cores, limit=limit); print(what, json.dumps(r)[:600], flush=True)
     return r
 

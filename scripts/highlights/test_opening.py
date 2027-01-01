@@ -26,12 +26,15 @@ def stops(f):
 
 
 # ================================================================ portrait.py: which proven faces go on, with names and without
+clip_reads_ = []          # the commands by which portrait.py reads the film
+
+
 def proven(who, match=None, broken_=False, score={}, lean={}, **env):
     """portrait.py's main() on 4 players with 3 moments each, 2 s apart, without a model or a film. who: {player: the numbers of the face in its moments}; score: {(player, moment): the score of the detector}, else 0.95; lean: {(player, moment): how many pixels one eye is lower}. -> (portraits.json, PORTRAIT_FACES, PORTRAIT_PROOF or None)"""
     d_ = tempfile.mkdtemp(dir=T); os.makedirs(f'{d_}/kf'); rows_ = [(k, n_) for k in range(4) for n_ in range(3)]; t_ = [2.0 * i_ + 1 for i_ in range(12)]; open(f'{d_}/kf_times.txt', 'w').write('\n'.join(map(str, t_))); box_ = np.array([[50.0, 20.0, 150.0, 170.0, 0.9]] * 12, np.float32); KP = np.ones((12, 17, 3)) * 0.9; KP[:, :, 0] = np.linspace(80, 120, 17); KP[:, 3, 0], KP[:, 4, 0] = 80, 120
     names_ = [f'{i_ + 1:06d}.jpg' for i_ in range(12)]; np.savez(f'{d_}/feat2.npz', box=box_, kp=KP, frame=np.arange(12), names=np.array(names_)); open(f'{d_}/dets.jsonl', 'w').close(); [cv2.imwrite(f'{d_}/kf/{n_}', np.full((180, 320, 3), 10 * (i_ + 1), np.uint8)) for i_, n_ in enumerate(names_)]
     json.dump({'sightings': [{'id': k, 'f': names_[i_], 'zone': 'near', 'box': [50.0, 20.0, 150.0, 170.0], 'conf': 0.99, 'margin': 9.0} for i_, (k, _) in enumerate(rows_)]}, open(f'{d_}/ident-m1.json', 'w')); match is None or json.dump(match, open(f'{d_}/match-1.json', 'w'))
-    row_ = np.array([80, 40, 40, 50, 90, 55, 110, 55, 100, 68, 92, 80, 108, 80, 0.95], np.float32); film_ = lambda cmd, **k: types.SimpleNamespace(stdout=io.BytesIO(bytes([10 * (1 + int(float(cmd[cmd.index('-ss') + 1]) // 2))]) * (320 * 180 * 3)), wait=lambda: 0)          # the picture of each moment is one grey value
+    row_ = np.array([80, 40, 40, 50, 90, 55, 110, 55, 100, 68, 92, 80, 108, 80, 0.95], np.float32); film_ = lambda cmd, **k: clip_reads_.append(cmd) or types.SimpleNamespace(stdout=io.BytesIO(bytes([10 * (1 + int(float(cmd[cmd.index('-ss') + 1]) // 2))]) * (320 * 180 * 3)), wait=lambda: 0)          # the picture of each moment is one grey value
     rec_ = types.SimpleNamespace(alignCrop=lambda im, f: im, feature=lambda im: [np.array(who[rows_[int(im[0, 0, 0]) // 10 - 1][0]][rows_[int(im[0, 0, 0]) // 10 - 1][1]])]); keep = {k: getattr(PT, k) for k in ('models', 'detect_near', 'looks', 'subprocess')}; argv_, env_ = sys.argv, dict(os.environ)
     PT.models = lambda: (0, rec_); PT.detect_near = lambda det, im, *a_: np.array([*row_[:7], row_[7] + lean.get(rows_[round(int(im[0, 0, 0]) / 10) - 1], 0), *row_[8:14], score.get(rows_[round(int(im[0, 0, 0]) / 10) - 1], 0.95)], np.float32); PT.looks = lambda im, f: dict(sharp=900.0, aniso=0.5, eyes_dark=0.3, mouth_dark=0.1, smile=0.95, light=135.0, burnt=0.0, half=0.1, skin=0.6, w=96.0); PT.subprocess = types.SimpleNamespace(run=lambda *a_, **k_: types.SimpleNamespace(stdout='{"streams": [{"width": 320, "height": 180, "r_frame_rate": "30/1"}]}'), Popen=film_, PIPE=-1)
     sys.argv = ['x', d_, 'film', f'{d_}/p.json', f'{d_}/ident-m1.json']; os.environ.update(PORTRAIT_FACES=f'{d_}/f.json', **{k: v.replace('<d>', d_) for k, v in env.items()})
@@ -991,6 +994,22 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
         for off_ in (0.0, 0.007, 0.016, 0.018, 0.029):
             d_ = OS.shot(f'{T}/grey', {'id': 'c0', 'k': '0', 't': 1.0 + off_, 'box': [860, 300, 1060, 800]}, (0, 14, 29), False); g_ = np.array([float(d_(i_).mean()) for i_ in range(12)]); q_ = np.diff(g_) / (3 * 255 / 219); q_ = np.where(q_ < -20, q_ + 64, q_)
             check(np.abs(q_ - per_).max() < 0.4, f'each picture of the film once, none twice: {rate_} {off_} {q_.round(1)}')
+    # a shot and the two reads of a portrait give the same pictures with the code for this processor and without it (film_clips.EXACT and NEAREST; without them 0.6 to 1.7 of 255 apart)
+    os.makedirs(f'{T}/chip/match/tracks'); J(track(), f'{T}/chip/match/tracks/c0.json'); subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=30:d=2,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', f'{T}/chip/clean4k.mp4'], check=True); shutil.copy(f'{T}/chip/clean4k.mp4', f'{T}/chip/proxy.mp4')
+    calls_ = []; keep_ = PS.read_film, OS.subprocess.run; real_ = subprocess.run
+    def kept_(c_, **k_): calls_.append(c_); return real_(c_, **k_)
+    i_ = {'w': 1920, 'h': 1080, 'fps': 30, 'trc': ''}; wide_ = next(f_ / 1920 for f_ in range(60, 400) if PS.window([0.4, 0.4, f_ / 1920, 0.1], 1920, 1080)[2] % 32 == 0); o_ = {'k': '0', 't': 1.0, 'face': [0.4, 0.4, wide_, 0.1]}      # the quick way takes only a window whose width is a whole number of blocks
+    PS.read_film = lambda c_: kept_(c_, capture_output=True); OS.subprocess.run = kept_
+    try: PS.read_second(f'{T}/chip/clean4k.mp4', i_, o_, 1); PS.read_again(f'{T}/chip/clean4k.mp4', i_, {**o_, 'at': (0, 0, 1920, 1080), 'face': [768, 432, wide_ * 1920, 108], 'nth': (0.5, 3)}, {}, 1); OS.shot(f'{T}/chip', {'id': 'c0', 'k': '0', 't': 1.0, 'box': [860, 300, 1060, 800]}, (0, 14, 29), False)
+    finally: PS.read_film, OS.subprocess.run = keep_
+    calls_ = [c_ for c_ in calls_ if 'rawvideo' in c_]; check(len(calls_) == 3, f'two reads of a portrait and one shot: {calls_}')
+    for c_ in calls_:
+        a_, b_ = (np.frombuffer(real_([c_[0], *more_, *c_[1:]], capture_output=True, check=True).stdout, np.uint8).astype(int) for more_ in ([], ['-cpuflags', '0'])); check(len(a_) == len(b_) > 0 and np.abs(a_ - b_).mean() < 0.002, f'the pictures hang on the processor: {np.abs(a_ - b_).mean():.3f} of 255, {c_}')
+    # the three reads that choose a portrait, with that of portrait.py: the words of film_clips.NEAREST once in each, the same bytes on each processor, and they are the pictures of the quick way, by which the choice was made
+    import film_clips; ask_ = list(clip_reads_[0]); ask_[ask_.index('-i') + 1] = f'{T}/chip/clean4k.mp4'; ask_[ask_.index('-ss') + 1] = '0.5'; bytes_ = lambda c_, *more_: real_([c_[0], *more_, *c_[1:]], capture_output=True, check=True).stdout
+    for name_, c_ in (('read_second', calls_[0]), ('read_again', calls_[1]), ('portrait.py', ask_)):
+        v_ = c_.index('-vf') + 1; word_ = f',scale=flags={film_clips.NEAREST},format=bgr24'; check(c_[v_].count(word_) == c_[v_].count('scale=') == 1 and film_clips.NEAREST == 'neighbor+accurate_rnd+bitexact', f'{name_}: the nearest colour sample and the same rounding everywhere, once: {c_[v_]}')
+        a_ = bytes_(c_); check(len(a_) > 0 and a_ == bytes_(c_, '-cpuflags', '0'), f'{name_}: other bytes without the code for this processor'); quick_ = [*c_[:v_], c_[v_].replace(word_, ',format=bgr24'), *c_[v_ + 1:]]; check(a_ == bytes_(quick_, '-cpuflags', '0'), f'{name_}: not the pictures of the quick way')
     W = f'{T}/work'; os.makedirs(f'{W}/match/tracks'); run = lambda *a: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True); SR = 48000; at = [2.0, 6.0, 10.0]; x = np.random.default_rng(1).normal(0, 0.002, (12 * SR, 2))
     for t in at: i = int((t + OS.AIR) * SR); q = np.arange(int(0.05 * SR)) / SR; x[i:i + len(q)] += (0.6 * np.exp(-q * 90) * np.sin(2 * np.pi * 1500 * q))[:, None]
     sf.write(f'{T}/x.wav', x, SR)          # the film is dark, and one picture of 1/60 s is green at each contact: the reel must show it in the flash

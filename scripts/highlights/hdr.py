@@ -10,7 +10,8 @@ def _grade():
 _TAIL = "format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
 def kind(video):
     """-> the transfer curve of the source when it is HDR ('arib-std-b67' = HLG, 'smpte2084' = PQ), else None."""
-    t = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip()
+    t = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout
+    t = t.strip().split(',')[0]      # an older ffprobe (6.1) writes a comma behind the value when the film has side data, as a film that was held upright: 'arib-std-b67,'
     return t if t in ('arib-std-b67', 'smpte2084') else None
 def vf(trc):
     """The ffmpeg filter for frames read straight from the source."""

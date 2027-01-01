@@ -27,6 +27,7 @@ FALLBACKS = [
     ('/usr/share/fonts/truetype/tlwg/Loma-Bold.ttf', 0),                 # Thai with Latin
     ('/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf', 0),         # Thai
     ('/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf', 0),       # Arabic
+    ('/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf', 0),   # Hindi, Marathi, Nepali
     ('/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc', 0),          # Chinese, Japanese, Korean, Latin, Cyrillic
     ('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 0),         # Latin, Cyrillic, Greek, some Arabic
 ]

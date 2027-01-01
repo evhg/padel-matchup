@@ -180,18 +180,33 @@ check(abs(4.2 * fb.depth_scale_3d(12.0, focal_px=1150.0) - (1150.0 * 0.0327 / 12
 
 if HAS_CV2:
     # 6. the speed budget: <= ~4 ms a frame at 1080x1920 (median) with a long fast tail, at the scales of a 1080p render
-    #    (wide 1.0, tall 1.17); the 4K render (SCALE=2: tall 2.35) gets a looser bound, as its frame is 4 times as large
+    #    (wide 1.0, tall 1.17); the 4K render (SCALE=2: tall 2.35) gets a looser bound, as its frame is 4 times as large.
+    #    These are times of a Mac. A slower machine gets as much more as it needs more for `same_work`, done in turn with the fire, so other work
+    #    on the machine slows both down. The fire takes about a third of its bound on the Mac: one that is 4 times as slow as today is told on each machine.
     big = frame(1920, 1080)
+    WORK_MS = 4.3
+
+    def same_work():
+        """A fixed piece of the kind of work that the fire is made of: float pictures, an exponent, blurs, enlarging, a blend."""
+        x = big[:420, :700].astype(np.float32) * (1.0 / 255.0)
+        k = np.exp(-4.0 * x[..., :1] ** 2)
+        b = cv2.resize(cv2.GaussianBlur(x[::2, ::2], (0, 0), 1.6), (700, 420), interpolation=cv2.INTER_LINEAR)
+        return np.clip((x * k + b * (1.0 - k)) * 255.0, 0, 255).astype(np.uint8)
     long_tr = [(1.0 - k / 6.0, 200.0 + 60.0 * k, 1400.0 - 25.0 * k) for k in range(7)]
     for sc, limit in ((1.0, 4.0), (1.2, 4.0), (2.35, 6.0)):
-        ts = []
+        ts, ws = [], []
         for i in range(25):
+            t = time.perf_counter()
+            same_work()
+            ws.append((time.perf_counter() - t) * 1000.0)
             f = big.copy()
             t = time.perf_counter()
             fb.draw_fireball(f, long_tr, scale=sc, seed=i)
             ts.append((time.perf_counter() - t) * 1000.0)
         med = float(np.median(ts))
-        print(f'draw_fireball scale {sc}: median {med:.2f} ms, max {max(ts):.2f} ms')
-        check(med <= limit, f'speed budget at scale {sc}: {med:.2f} ms > {limit} ms')
+        slow = max(1.0, float(np.median(ws)) / WORK_MS)
+        limit *= slow
+        print(f'draw_fireball scale {sc}: median {med:.2f} ms, max {max(ts):.2f} ms; this machine takes {slow:.2f} times as long as the Mac, so the limit is {limit:.1f} ms')
+        check(med <= limit, f'speed budget at scale {sc}: {med:.2f} ms > {limit:.1f} ms (the same work: {float(np.median(ws)):.2f} ms, {WORK_MS} on the Mac)')
 
 print(f'ok {CHECKS} checks')
