@@ -36,7 +36,7 @@ from fractions import Fraction
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import portrait_checks as _pc
+import film_clips, portrait_checks as _pc
 
 S = os.environ.get('HL_HOME') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOMENTS = 8          # moments of each player that go to the 4K pass
@@ -274,7 +274,7 @@ def main():
         k, c = job; det, rec = models()
         m = VW / 1920.0; fx, fy, fw, fh = (v * m for v in c['face']); cx, cy = fx + fw / 2, fy + fh / 2
         t0 = max(0.0, c['t'] - HALF)
-        p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{t0:.3f}', '-i', video, '-t', f'{2 * HALF:.3f}', '-vf', f"select='not(mod(n,{step}))'",
+        p = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{t0:.3f}', '-i', video, '-t', f'{2 * HALF:.3f}', '-vf', f"select='not(mod(n,{step}))',scale=flags={film_clips.NEAREST},format=bgr24",
                               '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], stdout=subprocess.PIPE)
         best, embs, j, n = None, [], 0, VW * VH * 3
         while True:

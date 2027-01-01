@@ -28,6 +28,10 @@ C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt70
 # it ffmpeg takes its quick way, which rounds down by an amount that hangs on the processor and on the width: up to 3 of 255 darker. With it each machine gives the same pictures.
 # All three words are needed: on x86 "accurate_rnd" alone is worse than nothing (5 of 255), and without "full_chroma_int" the machines agree on a lime that is 4 levels off.
 EXACT = '+accurate_rnd+full_chroma_int+bitexact'
+# NEAREST is the whole "flags" of the reads that choose a portrait (portrait.py, portrait_search.py). Their scores hang on each pixel, and their choice was made with ffmpeg's quick way, which gives
+# two rows and two columns of light the one colour sample that stands nearest. So they take the nearest sample too and do not mix samples as EXACT does, which gives other winners. The two other words
+# make the rounding the same on each processor: these are the pictures of the quick way without code for the processor.
+NEAREST = 'neighbor+accurate_rnd+bitexact'
 TO709 = EXACT + ':out_color_matrix=bt709,setparams=colorspace=bt709'
 # The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
 # disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
