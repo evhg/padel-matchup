@@ -247,10 +247,11 @@ with tempfile.TemporaryDirectory(prefix='ballrep-') as td:
             shutil.copy2(src_p, os.path.join(ref_dir, fn))
     repo_root = os.path.dirname(os.path.dirname(HERE))
     for fn_ref in ('reel_points.py', 'render.py'):
-        git_ref = subprocess.run(['git', '-C', repo_root, 'show', f'3e7b14c0:scripts/highlights/{fn_ref}'], capture_output=True, text=True)
-        if git_ref.returncode == 0 and git_ref.stdout:
+        try: git_ref = subprocess.run(['git', '-C', repo_root, 'show', f'3e7b14c0:scripts/highlights/{fn_ref}'], capture_output=True, text=True)
+        except OSError: git_ref = None      # a machine without git, as the images of the job are
+        if git_ref is not None and git_ref.returncode == 0 and git_ref.stdout:
             open(os.path.join(ref_dir, fn_ref), 'w').write(git_ref.stdout)
-        else:          # a shallow clone, or a squash merge: the present files would be compared with themselves
+        else:          # a shallow clone, a squash merge, or no git: the present files would be compared with themselves
             LEFT = ', WITHOUT commit 3e7b14c0: a replay with a name was not compared with it'
     pts_p_only = os.path.join(M, 'points-player.json'); json.dump({'points': [pts_plan['points'][2]]}, open(pts_p_only, 'w'))
     work_now_p = os.path.join(td, 'plan-p-now'); work_ref_p = os.path.join(td, 'plan-p-ref')

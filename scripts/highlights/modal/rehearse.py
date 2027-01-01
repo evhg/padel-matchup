@@ -321,9 +321,9 @@ def lime_of_a_film(D):
 
 
 def lime(D):
-    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 2 levels off; a cut film 6, because the film itself has whole steps of yuv, and is rounded once more."""
+    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 4 levels off: it is 2 on the Mac and 3 on Linux with the same ffmpeg (the program that reads the file back rounds in its own way), and the fault of an older ffmpeg is 15. A cut film 6, because the film itself has whole steps of yuv, and is rounded once more."""
     said, bad = [], []
-    for got, most in ((lime_of_a_part(D), 2), (lime_of_a_film(D), 6)):
+    for got, most in ((lime_of_a_part(D), 4), (lime_of_a_film(D), 6)):
         said += [f'{k} {v}' for k, v in got.items()]; bad += [f'the lime of {k} is {v} and not {LIME}' for k, v in got.items() if max(abs(a - b) for a, b in zip(v, LIME)) > most]
     return f'the lime is {LIME}: ' + ', '.join(said), bad
 
