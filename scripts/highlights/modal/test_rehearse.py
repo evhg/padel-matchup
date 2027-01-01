@@ -132,5 +132,11 @@ with tempfile.TemporaryDirectory() as d:
     r = go('film'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: made-up film' and '-- Python tests: ok' in r.stdout, r);
     r = go('tests', REHEARSE_TESTS='0'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model; Python tests)' and '-- made-up film: ok' in r.stdout, ('the half without the tests', r))
     r = go('film', REHEARSE_FILM='0'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model; made-up film)' and '-- Python tests: ok' in r.stdout, ('the half without the film', r)); r = go('film')
+    r = go('nothing', REHEARSE_FILM='0', REHEARSE_TEST_PART='2/3'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model; made-up film; the Python tests outside part 2/3)', ('a part of the tests is named in the last line', r)); r = go('film')
     check('~/x is broken' in r.stdout and 'some-person' not in r.stdout, ('the home folder is not in the log', r.stdout))
+jobs = [[str(i)] for i in range(10)]; parts = [R.part(jobs, f'{k}/3')[0] for k in (1, 2, 3)]
+check(sorted(sum(parts, [])) == sorted(jobs) and [len(x) for x in parts] == [4, 3, 3] and parts[0][:2] == [['0'], ['3']] and R.part(jobs, '') == (jobs, '') and R.part(jobs, '2/3')[1] == ' (part 2 of 3: 3 of 10 runs)', ('the parts hold every run once, the first runs spread over them', parts))
+for bad in ('0/3', '4/3', '2', 'a/b', '1/0'):
+    try: R.part(jobs, bad); check(False, ('a wrong part is refused', bad))
+    except SystemExit as e: check('REHEARSE_TEST_PART' in str(e), e)
 print(f'ok {n} checks{later}')

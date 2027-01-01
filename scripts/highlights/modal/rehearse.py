@@ -5,7 +5,7 @@
   python rehearse.py images <folder>       one Python for each image, from the pip list of that image alone, and in each one the modules that the functions of this image import
   python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`). And does it give the numbers that the job counts on (`MEASURES`)?
   python rehearse.py film                  a made-up film through the picture code of the job
-  python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time
+  python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time; REHEARSE_TEST_PART=2/3 runs the second third of the runs only, for a machine with little time
   python rehearse.py model                 the man/woman model as the image loads it: from the net, then without the net
 Each one ends with a line that starts with "ok" or "FAIL", and its code says the same."""
 import ast, os, re, subprocess, sys, types
@@ -430,6 +430,14 @@ LONG = {'test_court_find.py': 0, 'test_local_reel.py': 1, 'test_look_reel.py': 2
 LEFT_OUT = {('test_tallpan.py', 'EndToEnd'): 'it writes its clip with the video chip of a Mac, and waits until no other ffmpeg runs; tallpan_render.py is a tool, the job does not start it'}
 
 
+def part(jobs, word):
+    """The runs of one part: 'k/n' is part k of n, every n-th run from the k-th on, so that the long ones at the front are spread. '' is all of them. -> (the runs, a word for the log)"""
+    if not word: return jobs, ''
+    m = re.fullmatch(r'([1-9][0-9]?)/([1-9][0-9]?)', word)
+    if not m or int(m[1]) > int(m[2]): raise SystemExit(f'FAIL REHEARSE_TEST_PART is k/n with k from 1 to n, not {word!r}')
+    k, n = int(m[1]), int(m[2]); return jobs[k - 1::n], f' (part {k} of {n}: {len(jobs[k - 1::n])} of {len(jobs)} runs)'
+
+
 def tests(only=()):
     """Every test file of this folder, each in its own process with one thread; the long test of the court in one process for each of its classes. Only LEFT_OUT stays away, and the log says so. -> the exit code"""
     import glob, time; from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -443,6 +451,8 @@ def tests(only=()):
         for c, why in away.items(): print(f'left out: {n} {c}: {why}')
         jobs += [[n, *(c for c in cases if c not in away)]] if away else [[n, c] for c in cases]
     if not jobs: print('FAIL no test has this name'); return 1
+    jobs, which = part(jobs, os.environ.get('REHEARSE_TEST_PART', ''))
+    if not jobs: print('FAIL this part has no run' + which); return 1
     def run(j):
         t = time.time()
         try: r = subprocess.run([sys.executable, *j], cwd=HL, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=3600); return j, r.returncode, r.stdout, time.time() - t
@@ -452,7 +462,7 @@ def tests(only=()):
         for f in as_completed([P.submit(run, j) for j in jobs]):
             j, code, said, s = f.result(); rows = said.strip().splitlines(); print(f'{"ok  " if code == 0 else "FAIL"} {s:5.0f} s  {" ".join(j)}' + ('' if code == 0 else f'  (exit {code})'), flush=True)
             if code != 0: bad.append(' '.join(j)); print('\n'.join('       | ' + r[:300] for r in rows[-25:]), flush=True)
-    print(f'FAIL {len(bad)} of {len(jobs)}: {", ".join(sorted(bad))}' if bad else f'ok {len(jobs)} runs of {len(names)} test files'); return 1 if bad else 0
+    print(f'FAIL {len(bad)} of {len(jobs)}: {", ".join(sorted(bad))}' if bad else f'ok {len(jobs)} runs of {len(names)} test files{which}'); return 1 if bad else 0
 
 
 def model():
