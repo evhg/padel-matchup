@@ -210,13 +210,15 @@ def pictures(film, info, threads=2, wrap=(), a=None, b=None, fps=None):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=measured.env()); T = []; tail = []; more = threading.Condition(); clock = measured.Clock()
 
     def times():
-        for l in p.stderr:
-            l = l.decode('utf8', 'replace'); t = clock.time(l)
-            with more:
-                if t is not None: T.append(t)
-                else: tail.append(l); del tail[:-8]
-                more.notify()
-        with more: T.append(None); more.notify()
+        try:
+            for l in p.stderr:
+                l = l.decode('utf8', 'replace'); t = clock.time(l)
+                with more:
+                    if t is not None: T.append(t)
+                    else: tail.append(l); del tail[:-8]
+                    more.notify()
+        finally:      # also when a line breaks this thread: else the reader waits for the next time for ever
+            with more: T.append(None); more.notify()
     threading.Thread(target=times, daemon=True).start(); i = 0; n = W * H * 3
     try:
         while True:

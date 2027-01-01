@@ -1,7 +1,7 @@
 """Tests for measured.py: the ffmpeg calls whose pictures a program measures have 4 filter threads, whatever the cores of their step, on the runner of a Mac and on Modal; every other call is cut to
 the cores as before. And the time of each such picture, from the log of an old and of a new ffmpeg. A small script stands in for ffmpeg and writes down what it was asked: no film, no model, no network.
 usage: python test_measured.py      (the last line is "ok <n> checks"; the calls themselves need numpy, OpenCV and scipy: without them they are left out and the line says so)"""
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile, threading
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); os.environ['PYTHONDONTWRITEBYTECODE'] = '1'; sys.dont_write_bytecode = True
 import local_reel as L, measured
 n_ok = 0
@@ -110,6 +110,7 @@ def test_the_clock():
         got = told(log61(base, pts)); ok(got == want, f'the time base {base}: {got}, not {want}')
     lines = log61((1, 90000), [111111000, 5]); ok('pts_time:1234.57 ' in lines[2] and '5.55556e-05' in lines[3], f'and the text beside it is the one of 6.1: {lines[2:]}')
     ok(told(lines[1:]) == [] and told([lines[0], f'{LINE}n:   3 pts:  NOPTS pts_time:NOPTS   duration: 1\n', 'frame= 3 fps=0 time=00:00:01.00\n', f'{LINE}config in time_base: 1/10, x\n', f'{LINE}n:   4 pts:     25 pts_time:2.5     duration: 1\n']) == [2.5], 'no time without a time base, none for a picture that has none, and a new time base counts from there')
+    ok(told([f'{LINE}config in time_base: 0/0, frame_rate: 0/0\n', lines[1], f'{LINE}n:   0 pts:      5 pts_time:5 duration: 1\n']) == [] and told([lines[0], f'{LINE}config in time_base: 0/0, x\n', lines[2]]) == [], 'the time base 0/0 is none: no time, and no error')
     # the text that ffmpeg 9.1 wrote for these numbers (1 January 2027): the same digits
     said = {(1, 15360): {1: '0.0000651042', 7: '0.000455729', 512: '0.0333333', 15359: '0.999935', 15361: '1.000065'}, (1001, 30000): {1: '0.0333667', 3: '0.1001', 29: '0.967633', 30: '1.001', 400001: '13346.700033'}}
     ok(all(measured.as_told(p * (a / b)) == float(t) for (a, b), x in said.items() for p, t in x.items()), f'as ffmpeg 9 writes a time: { {p: measured.as_told(p * (a / b)) for (a, b), x in said.items() for p in x} }')
@@ -128,6 +129,15 @@ def test_the_readers():
             try: list(pf.pictures('film', info)); said = ''
             except RuntimeError as e: said = str(e)
             ok('a picture without a time' in said, said)
+            # a line that breaks the thread which hears ffmpeg: the reader says so at once, and does not wait for the next time for ever
+            def torn(self, line): raise ValueError('a line that nobody can read')
+            stand_in(lines, 64 * 48 * 3); end = []; told, measured.Clock.time = measured.Clock.time, torn; hook, threading.excepthook = threading.excepthook, lambda a: None
+            def ask():
+                try: list(pf.pictures('film', info)); end.append('pictures')
+                except RuntimeError as e: end.append(str(e))
+            try: t = threading.Thread(target=ask, daemon=True); t.start(); t.join(20)
+            finally: measured.Clock.time = told; threading.excepthook = hook
+            ok(len(end) == 1 and 'a picture without a time' in end[0], f'a thread that broke: {end or "the reader waits for ever"}')
         finally: pf.ffbin = was
         film = ball_exact.Film.__new__(ball_exact.Film); film.__dict__.update(path='film', ff=[f'{d}/ffmpeg'], seek=False, start=0.0, end=0.0, fps=30.0); clip = ball_exact.Clip(size=(48, 64), room=40)
         stand_in(lines, 64 * 48 * 3 // 2); film.read(clip, 1234.56, 1234.64, (0, 0, 64, 48)); ok(list(clip.close().pts) == want, f'the ball finder: {clip.pts}')

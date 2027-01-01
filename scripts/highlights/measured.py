@@ -35,7 +35,7 @@ class Clock:
     def time(self, line):
         """A line of the log -> the time of its picture in seconds, or None: a line without a picture, or a picture without a time."""
         m = self.BASE.search(line)
-        if m: self.base = int(m[1]) / int(m[2]); return None
+        if m: self.base = int(m[1]) / int(m[2]) if int(m[2]) else None; return None      # 0/0 is no time base: no picture has a time then, and the reader says so
         m = self.PTS.search(line); return None if not m or self.base is None else as_told(int(m[1]) * self.base)
 
 
