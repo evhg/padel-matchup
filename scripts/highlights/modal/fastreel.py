@@ -47,8 +47,8 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
   where there is one. The request can say it: a rally whose serve is in one of these parts is left out before the best are
   chosen, so the reel still gets its 8. The plan keeps the parts ("warm_up") and the serves left out ("in_warm_up"). A work
   folder that has its clips from a run with another warm-up keeps them (as it keeps clips of another plan), and "plan" says so.
-  The ball (29 December 2026). A rally with a high lob is found as two points. The finder looks at the ball in the pause of at most BALL_PAUSES of them, the one that
-  would make the longest rally first (point_finder.py --ball). "plan" in reel.json says how many: "ball": {"limit", "asked", "joined", "over_limit"}. The finder writes its points
+  The ball (29 December 2026). A rally with a high lob is found as two points. The finder looks at the ball in every pause that a lob can have made in a long rally, side by side,
+  the one that looks most like a lob first, and in BALL_PAUSES at most (point_finder.py --ball). "plan" in reel.json says how many: "ball": {"limit", "asked", "joined", "over_limit"}. The finder writes its points
   before it looks at the ball, and again after each pause. When its time is over, the job takes the last ones: "ball" is then {"limit", "joined", "stopped": "<why>"}, and "fallbacks" has it too.
   The times (30 December 2026). The finder's start can be the serve before the one that counts, or no serve, and its end can be seconds beside the dead ball. For TIMES_RALLIES rallies, the best of the reel first, the ball
   says both (point_finder.py --times), and the reel takes the rallies by the length that is proved. "plan" has "times": {"limit", "asked", "sure": both ends, "over_limit"}. A stop works as for the ball.
@@ -174,8 +174,8 @@ CHOICES = {'teams': [None, None], 'crowd': CHEERS_TIMING_PROVEN, 'numbers': True
 # The seconds that the whole job may take (`make` waits for all other steps). 44 minutes when Modal is as fast as the Mac, about 105 when it is 2.5 times slower
 # (a guess of 26 December 2026). A limit costs nothing: Modal bills the time that is used. `resume` waits for `make`, so it has more.
 # The finder may also look at the ball (`film_points`): in BALL_PAUSES pauses at most, for which it gets BALL_WAIT seconds more, and so does the whole job.
-BALL_PAUSES = 4
-BALL_WAIT = BALL_PAUSES * 900      # s: a pause of 4 s in 3840 x 2160 at 60 pictures a second (10.6 s of film are read) took 642 s on a Mac that did much other work, so the longest that is asked about, 8 s, takes 890; a free one needs less
+BALL_PAUSES = 16      # a stop for a strange film, and no choice between rallies: the finder asks about every pause that is worth it, 12 at most on three films of 39 to 94 minutes (31 December 2026). Of a 4K film never more than 8 (rally_times.BIG_MOST): 6 at most on two of them
+BALL_WAIT = 3600      # s: 8 pauses in 3840 x 2160 at 60 pictures a second, one at a time (rally_times.at_once), at 450 s each. One took 240 to 640 on a Mac that did other work too. When it needs longer it takes from TIMES_WAIT: the two are one wait
 # Then the ball says when the longest rallies begin and end: TIMES_RALLIES of them at most, TIMES_PROCS at once, and TIMES_WAIT seconds more for it.
 TIMES_RALLIES, TIMES_PROCS = 20, 4
 TIMES_WAIT = 5400      # s: 20 rallies of a film of 94 minutes in 3840 x 2160, 4 at once, took 3420 on a Mac (30 December 2026). On a slower machine the times that are known by then stay
@@ -719,7 +719,7 @@ def film_points(video, court, M, until=None):
     """Every point of a whole film (point_finder.py) with the exact court: what it writes, its seconds, and the length of the film ("film_s"). What the pictures show is kept in
     match/point-looks.json, so a second run does not read the film again. COURT_FF_WRAP: the lock for a 4K read on the Mac, as for the court.
     It looks at the ball in BALL_PAUSES pauses, and at both ends of TIMES_RALLIES rallies (POINT_TIMES_PROCS at once). until: when the job stops to wait (time.time()); POINT_BALL_LIMIT: the most seconds for the ball, where nobody waits with a clock (the Mac).
-    `finder_run` then takes the points with the joins and the times so far. The 12 GB: up to 4.2 for the pauses, which the tool may keep, and then TIMES_PROCS rallies at once, each with 1 and an ffmpeg of up to 0.8."""
+    `finder_run` then takes the points with the joins and the times so far. The 12 GB: one pause of a 4K film at a time, up to 4.7, or TIMES_PROCS of a smaller one at once, up to 1.2 each, whose processes give it back; and then TIMES_PROCS rallies at once, each with 1 and an ffmpeg of up to 0.8."""
     few_threads(4)
     vol.reload(); write_json(court, '/tmp/points-court.json'); n = os.environ.get('POINT_THREADS') or '4'
     t, log, found = finder_run(['python', '/root/hl/point_finder.py', video, '/tmp/points-court.json', f'{M}/point-finder.json', '--detector', f'{ASSETS}/models/yolox_s.onnx',

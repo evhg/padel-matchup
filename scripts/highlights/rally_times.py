@@ -6,7 +6,7 @@ Here the ball says it. ball_exact.py reads the seconds around the found start an
   - the ball is dead at its second bounce on one half, at a bounce on the half of the player who hit it, at the fence on the fly, and in a hand (`follows`, `chains`).
 A time when the ball may have been dead, but nobody can say, is a doubt, and a rally with a doubt long before its end has no sure end. Where the ball was out of sight for so long that a new point can have begun, nobody knows that it is one rally (`hole`, `two`).
 `begin` and `finish` say a time only when these rules prove it, else why not: the time of the finder then stays.
-The rules are standard library only. The film is read by processes of this file (`Clock`), each with one rally: they need numpy, OpenCV and ffmpeg, as ball_joins.Ball."""
+The rules are standard library only. The film is read by processes of this file (`Clock`), each with one rally, or one pause between two found parts of a rally (`Pauses`): they need numpy, OpenCV and ffmpeg, as ball_joins.Ball."""
 import json, os, signal, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -426,6 +426,33 @@ class Clock:
         self.many([dict(q, what='times', colour=min(colours, key=lambda c: abs(c['t'] - (q['s'] + q['e']) / 2))) for q in asks], told)
 
 
+class Pauses:
+    """Is the ball in play in the pauses between the found parts of a rally (ball_joins.Ball)? Asked by the processes of a Clock, side by side, as point_finder_rules.one_rally wants it. A process gives its memory back when it ends: a pause of a 4K film needs up to 4.7 GB."""
+
+    def __init__(self, clock): self.clock = clock
+
+    def many(self, pauses, done):
+        def told(k, t):
+            said = (False, t['why']) if isinstance(t, dict) else tuple(t); a, b = pauses[k]; self.clock.say(f"the ball from {a:.1f} to {b:.1f} s: {said[1]}"); done(k, said)
+        self.clock.many([dict(what='pause', s=a, e=b) for a, b in pauses], told)
+
+
+BIG = 3840 * 2160            # pixels: of such a film one pause is read at a time, up to 4.7 GB at 60 pictures a second; of a smaller one more, by its pixels
+BIG_MOST = 8                 # pauses of such a film: about an hour, at 450 s each
+
+
+def at_once(info, procs):
+    """How many pauses of a film are read at once by a machine that reads `procs` rallies at once. The rallies are read small, the pauses in full (ball_joins.Ball.cut).
+    info: what `probe` said of the film. None, in a file of an older version: then the film counts as a 4K film."""
+    return max(1, min(procs, BIG // (info['w'] * info['h']))) if info else 1
+
+
+def most(info, limit):
+    """How many pauses are asked about at most: limit (None: all). When a film is so large that one pause is read at a time (`at_once`), BIG_MOST at the most, also when no limit is given. It hangs on the film and on no computer, so each one asks the same."""
+    if info and at_once(info, 2) > 1: return limit
+    return BIG_MOST if limit is None else min(limit, BIG_MOST)
+
+
 def main():
     """One question, a line on standard input, and its answer as the last line of standard output. It ends when the one who asked is gone (his end of the pipe closes) and on SIGTERM, and gives the lock of the film back first."""
     def end(*_): signal.signal(signal.SIGTERM, signal.SIG_IGN); raise SystemExit(128 + signal.SIGTERM)
@@ -436,7 +463,7 @@ def main():
     cv2.setNumThreads(1)
     from point_finder import Floor
     ball = ball_joins.Ball(q['film'], Floor(court_file.load_court(q['court'], need_exact=True), tuple(q['size'])), q['turned'], q['wrap'], q['t0'], q['ffmpeg'], threads=q['threads'])
-    try: said = ball.colour(q['s'], q['e']) if q['what'] == 'colour' else times(lambda a, b: ball.window(a, b, q['colour']), q['s'], q['e'], q['first'], q['last'])
+    try: said = ball.colour(q['s'], q['e']) if q['what'] == 'colour' else ball(q['s'], q['e']) if q['what'] == 'pause' else times(lambda a, b: ball.window(a, b, q['colour']), q['s'], q['e'], q['first'], q['last'])
     except RuntimeError as e:
         if str(e) != 'no court camera': raise
         said = dict(why='no court camera')

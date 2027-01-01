@@ -140,56 +140,83 @@ def not_play(points, dark, t0, t1, warm, empty):
 # ---------------------------------------------------------------- a rally that was found as two
 
 LOB = 3.0, 8.0           # s: so long all four can stand still under a high lob (README, "The point finder")
+DOUBT_MOST = 2.0         # `doubt` of a pause that is not worth a read of the ball. The pauses where the ball was seen in play had 0.9 to 1.9 on two films; of the 5 from 2.2 to 2.7 that were asked too, none was
+WEAK, ORDERLY = 2.0, 0.5 # what a first part that does not begin with a serve adds to the doubt (for each unit of confidence under 0.5), and a serve that comes in order after the pause
 OVER = 'not asked: over the limit'
 
 
 def serves_next(a, p):
-    """Is the pair that seems to serve the point p the one that must serve after the point a: the same pair, not from the same side? Such a serve is likely a new point, so pauses without it are asked first when there is a limit,
+    """Is the pair that seems to serve the point p the one that must serve after the point a: the same pair, not from the same side? Such a serve is likely a new point, so it adds to the doubt of the pause (`doubt`),
     and it does not stop the question: under a lob the pair can stand in those places too."""
     return p.get('serve_end') is not None and p['serve_end'] == a.get('serve_end') and (p.get('serve_side') is None or p['serve_side'] != a.get('serve_side'))
 
 
-def joined(points, said, most):
-    """The points with each pause joined where `said` {(a, b): (is it in play?, why)} has a plain True -> (the points, the pauses that nobody asked about yet: [(serves_next, length of the rally that the join would make, a, b)])."""
-    out, left = [], []
-    for p in points:
-        a = out[-1] if out else None
-        if a and a['confidence_serve'] >= .5 and LOB[0] <= p['serve_t'] - a['end_t'] <= LOB[1] and p['end_t'] - a['serve_t'] <= most and p['evidence']['serve'] < NEW_SERVE and 'first_serve_t' not in p \
-                and 'end' not in a.get('cut_off', ()) and 'start' not in p.get('cut_off', ()):
-            pause = a['end_t'], p['serve_t']
-            if pause not in said: left.append((serves_next(a, p), round(p['end_t'] - a['serve_t'], 2), *pause))
-            elif said[pause][0] is True: out[-1] = together(a, p); continue
-        out.append(p)
-    return out, left
+def doubt(a, p, pause):
+    """How little the pause between the parts a and p looks like a lob: 0, nothing speaks against it. Each sign adds its part, and none of them alone says no, because each lies a little higher or lower when the box of a player moves by 2 pixels:
+    the odds of a serve after the pause, each second that it is longer than a LOB, a first part that hardly begins with a serve (it can be an exchange of a knock-up, where the ball is in play too), and a serve that comes in order."""
+    return max(0.0, p['evidence']['serve']) + max(0.0, pause[1] - pause[0] - LOB[1]) + WEAK * max(0.0, 0.5 - a['confidence_serve']) + ORDERLY * serves_next(a, p)
 
 
-def one_rally(points, ball, most, limit=None, early=None):
+def to_ask(parts, most):
+    """The pauses that would make a long rally if the ball was in play there: [(doubt, length of the rally, a, b)], the least doubt first, then the longest rally, then the earliest. parts: as they were found, also those that are taken for a first serve that did not count (`dropped`).
+    A pause of LOB[0] or more, no part cut by the film at it, a doubt under DOUBT_MOST. Parts with such pauses between them are one chain, and a pause is worth its question when its chain can come into the reel: a lob can cut a long rally into parts that are all short. So the chain is REEL_MIN long or longer, and no shorter than the REEL_OF-th of the rallies that are sure already, by the length of those that is sure.
+    The pause goes to the serve of p itself, also when p has a first serve that did not count (`first_serve_t`) which is no part here: the join would cover all of it, so the ball is asked about all of it.
+    Only the found parts decide this, and never a clock, so each computer asks the same pauses."""
+    chains = []
+    for a, p in zip([None, *parts], parts):
+        pause = a and (a['end_t'], p['serve_t']); d = doubt(a, p, pause) if a else 0.0
+        if a and pause[1] - pause[0] >= LOB[0] and 'end' not in a.get('cut_off', ()) and 'start' not in p.get('cut_off', ()) and d < DOUBT_MOST and p['end_t'] - a['serve_t'] <= most: chains[-1].append((a, p, pause, d))
+        else: chains.append([])
+    own = [p for p in parts if not p.get('fault')]; sure = sorted((p.get('sure_s', p['end_t'] - p['serve_t']) for k, p in enumerate(own) if fits(own, k)), reverse=True); least = max([REEL_MIN, *sure[REEL_OF - 1:REEL_OF]])
+    return sorted(((round(d, 3), round(min(most, c[-1][1]['end_t'] - c[0][0]['serve_t']), 2), *pause) for c in chains if c and c[-1][1]['end_t'] - c[0][0]['serve_t'] >= least for _, _, pause, d in c), key=lambda q: (q[0], -q[1], q[2]))
+
+
+def joined(parts, said, most):
+    """The points with each pause joined where `said` {(a, b): (is it in play?, why)} has a plain True. A part that was taken for a first serve that did not count (`fault`) and that belongs to no rally goes: then it is what it was taken for, and the point that it belongs to (`of_fault`: the time of the first of its first serves) says its time. No other point does."""
+    out = []
+    for p in parts:
+        a = out[-1] if out else None; pause = a and (a['end_t'], p['serve_t'])
+        if a and said.get(pause, (None,))[0] is True and p['end_t'] - a['serve_t'] <= most: out[-1] = {k: v for k, v in together(a, p, pause).items() if k != 'fault'}
+        else: out.append(p)
+    done, first = [], []      # first: the times of the first serves that did not count
+    for p in out:
+        if p.get('fault'): first.append(p['serve_t']); continue
+        if 'of_fault' in p: own = [t for t in first if t >= p['of_fault']][:1]; p = {**{k: v for k, v in p.items() if k not in ('of_fault', 'first_serve_t')}, **{'first_serve_t': t for t in own}}
+        done.append(p)
+    return done
+
+
+def one_rally(points, ball, most, limit=None, early=None, dropped=()):
     """By a high lob all players stand still, and one rally is found as two points. How the players move cannot tell that from the talk after a point: only the ball can. ball(a, b) -> (is it in play all the time from
-    a to b?, why): ball_joins.Ball. It costs minutes, so it is asked only where a lob can have made the cut: the first part more likely than not begins with
-    a serve (else it can be an exchange of a knock-up, where the ball is in play too), a pause of LOB s, no serve after it as clear as NEW_SERVE, no first serve that did not count,
-    a picture up to and from the pause, and a rally of `most` s at most. Two points in one are worse than a rally in two: any other answer than a plain True leaves them apart.
-    Pauses whose next serve does not come in order (`serves_next`) are asked first, and inside each group the pause that would make the longest rally first (the earlier one of two that are the same), because the reel is for long rallies.
-    limit: so many pauses are asked about at most, None: all. It is a number and no time, so a slow computer gives the same points as a fast one.
+    a to b?, why): ball_joins.Ball. It costs minutes, so it is asked only where the join would make a long rally and where a lob can have made the cut (`to_ask`).
+    The ball is asked about the pauses between the parts as they were found: dropped has the parts that were taken for a first serve that did not count (second_serves). That is a guess by where the players stand, and it hid the middle of a rally.
+    Two points in one are worse than a rally in two: any other answer than a plain True leaves them apart, and a rally of more than `most` s is none.
+    ball.many(pauses, done), when it has one, asks about many pauses side by side: done(k, answer) as they come.
+    limit: so many pauses are asked about at most, those with the least doubt, None: all. It is a number and no time, so a slow computer gives the same points as a fast one.
     early(points, about): called after each answer but the last with what is known so far, because somebody can stop the tool in the next read: a join that is proved must not go with it. -> (the points, {"limit", "asked": [{"from_s", "to_s", "joined", "why"}], "over_limit": [{"from_s", "to_s", "why"}]})"""
-    said = {}; row = lambda a, b, **k: dict(from_s=a, to_s=b, **k)
+    starts = {p['serve_t'] for p in dropped}; mine = [p for p in points if p.get('first_serve_t') in starts]; parts = sorted([*(dict(p, of_fault=p['first_serve_t']) if p in mine else p for p in points),
+        *(dict(p, fault=True, **{'of_fault': q['first_serve_t'] for q in mine if q['first_serve_t'] <= p['serve_t'] < q['serve_t']}) for p in dropped)], key=lambda p: p['serve_t'])
+    ask = to_ask(parts, most); n = len(ask) if limit is None else limit; over = sorted(q[2:] for q in ask[n:]); ask = [q[2:] for q in ask[:n]]; said = {}; row = lambda a, b, **k: dict(from_s=a, to_s=b, **k)
 
-    def so_far(out, left):
-        in_one = [q for p in out for q in p.get('joined_s', ())]
-        return out, dict(limit=limit, asked=[row(a, b, joined=[a, b] in in_one, why=said[a, b][1]) for a, b in sorted(said)], over_limit=[row(a, b, why=OVER) for _, _, a, b in left])
-    while True:
-        out, left = joined(points, said, most)
-        if not left or limit is not None and len(said) >= limit: break
-        if said and early: early(*so_far(out, []))
-        _, _, *pause = min(left, key=lambda q: (q[0], -q[1], q[2])); said[tuple(pause)] = ball(*pause)      # a join makes the rally longer, so the pause after it is weighed again
-    return so_far(out, left)
+    def so_far(over=()):
+        out = joined(parts, said, most); in_one = [q for p in out for q in p.get('joined_s', ())]
+        return out, dict(limit=limit, asked=[row(a, b, joined=[a, b] in in_one, why=said[a, b][1]) for a, b in sorted(said)], over_limit=[row(a, b, why=OVER) for a, b in over])
+
+    def done(k, answer):
+        said[ask[k]] = answer
+        if early and len(said) < len(ask): early(*so_far())
+    if ask and hasattr(ball, 'many'): ball.many(ask, done)
+    else:
+        for k, pause in enumerate(ask): done(k, ball(*pause))
+    return so_far(over)
 
 
-def together(a, p):
-    """Two found points as the one rally that they are. It starts as the first and ends as the second. It is a point as surely as the surer part (both are parts of the same one), and one whole rally no more surely
+def together(a, p, pause):
+    """Two found points as the one rally that they are, with the pause between them. It starts as the first and ends as the second. It is a point as surely as the surer part (both are parts of the same one), and one whole rally no more surely
     than its least sure part. The odds of the pause do not count: the ball was in play there."""
     x, y = a['evidence'], p['evidence']; n, m = a['length_s'], p['length_s']; mean = lambda k: round((x[k] * n + y[k] * m) / (n + m), 2)
     return {**a, 'end_t': p['end_t'], 'length_s': round(p['end_t'] - a['serve_t'], 1), 'sure_s': round(p['serve_t'] - a['serve_t'] + p['sure_s'], 1), 'confidence': max(a['confidence'], p['confidence']), 'confidence_end': p['confidence_end'],
-            'confidence_whole': min(a['confidence_whole'], p['confidence_whole']), 'joined_s': [*a.get('joined_s', ()), [a['end_t'], p['serve_t']]], **{k: p[k] for k in ('cut_off', 'camera', 'sound') if k in p and k not in a},
+            'confidence_whole': min(a['confidence_whole'], p['confidence_whole']), 'joined_s': [*a.get('joined_s', ()), [*pause]], **{k: p[k] for k in ('cut_off', 'camera', 'sound') if k in p and k not in a},
             **(dict(cut_off=[*a['cut_off'], *p['cut_off']]) if 'cut_off' in a and 'cut_off' in p else {}),
             'evidence': {**x, 'play': mean('play'), 'known': mean('known'), 'play_low': min(x['play_low'], y['play_low']), 'serve_inside': max(x['serve_inside'], y['serve_inside']), 'length': p['end_t'] - a['serve_t'],
                          **{k: y[k] for k in ('after', 'gap_after', 'end')}}}
@@ -198,6 +225,7 @@ def together(a, p):
 # ---------------------------------------------------------------- the reel
 
 LEAD, TAIL = 2.0, 3.0     # s: a clip starts this long before the serve and runs this long after the found end of the play
+REEL_OF = 8               # so many rallies has a reel at most (POINT_CLIPS of modal/fastreel.py)
 REEL_MIN, REEL_SURE = 10.5, 0.6   # s from the serve to the dead ball (the players stop about 1.5 s later), and the least confidence that the clip holds one whole rally
 LONG, LONG_LESS = 15.0, 0.1       # s: a rally this long is what the reel is for, and may be this much less sure: of those between 0.45 and 0.6, 2 in 3 are whole on a film that the model does not know
 REEL_QUIET = 0.8          # the same for a film without a sound: the pictures alone are wrong more often at 0.6 (one clip in five on the second film)
