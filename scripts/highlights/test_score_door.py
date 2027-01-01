@@ -248,6 +248,9 @@ def test_environment():
     env = dict(A='1', ANTHROPIC_BASE_URL='x', ANTHROPIC_CUSTOM_HEADERS='x', CLAUDE_CODE_USE_BEDROCK='1', CLAUDE_CODE_USE_VERTEX='1', **{k: f'the value of {k}' for names in own.values() for k in names})
     for transport, what, keys in [(t, w, w in ('check', 'phase1', 'phase2')) for t in own for w in ('check', 'phase1', 'phase2', 'phase3', 'cost', 'sweep')]:
         got = D.child_env(env, what, '/the/module', transport, 3); ok(got == dict({'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}, **({k: env[k] for k in own[transport]} if keys else {})), f'{transport} {what}: {sorted(got)}')
+    bare = {'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}
+    for transport, what in [(t, w) for t in ('ANTHROPIC', 'runner ', '', None, 7) for w in ('check', 'phase1', 'phase2')] + [(t, w) for t in own for w in ('phase4', 'Phase1', '', None)]:      # a name that nobody knows gets no key
+        got = D.child_env(env, what, '/the/module', transport, 3); ok(got == bare, f'a transport or a call that nobody knows, {transport!r} {what!r}: {sorted(got)}')
     for transport in own:
         with Place(dict(ASK, transport=transport)) as p:
             os.environ.update(env); p.run('phase1'); p.run('phase3'); C = calls(p.work); ok([c['names'] for c in C if c.get('begins')] == [own[transport], []] and all(c['module'] == D.payload() for c in C), f'and so in a call with {transport}: {C}')
