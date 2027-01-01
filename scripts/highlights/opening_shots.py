@@ -14,7 +14,7 @@ env: HL_HOME.
 import json, math, os, subprocess, sys
 import numpy as np, cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import shots as SH                                                               # noqa: E402
+import film_clips, shots as SH                                                               # noqa: E402
 
 FPS = 30000 / 1001; SR = 48000; N, EACH = 3, 2      # three shots of two beats
 OVER, OVER_MOST, MATE = 0.75, 1.7, 0.45             # the wrist over the middle of the shoulders, in lengths of the torso: an overhead; more is a wrong skeleton; the partner stays under MATE
@@ -140,7 +140,7 @@ def shot(W, hit, span, tall):
         z = 1 + 0.22 * (1 - min(1, i / max(1, c - a))) ** 2; b = box[i]; w = view((b[0], b[3] - size / HIGH[tall], b[2], b[3]), FW, FH, tall); z = min(z, FW / w[2], FH / w[3]); w2, h2 = w[2] * z, w[3] * z; V.append((float(np.clip(w[0] - (w2 - w[2]) / 2, 0, FW - w2)), float(np.clip(w[1] - (h2 - w[3]) / 2, 0, FH - h2)), w2, h2))
     V = np.array(V); X0, Y0 = int(V[:, 0].min()) // 2 * 2, int(V[:, 1].min()) // 2 * 2; X1, Y1 = min(FW, int(np.ceil((V[:, 0] + V[:, 2]).max() / 2)) * 2), min(FH, int(np.ceil((V[:, 1] + V[:, 3]).max() / 2)) * 2); k = min(1.0, OW / V[:, 2].min()); w, h = int((X1 - X0) * k) // 2 * 2, int((Y1 - Y0) * k) // 2 * 2
     # the first picture is the one nearest to t0 (of two in a film of 60 a second the later one: a sound is heard a little early), and the clock starts at it: with the clock at the place of the seek the shot began with two pictures that were the same
-    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0, t0 - max(0.002, 1 / rate_of(clean) - 0.5 / FPS)):.5f}', '-i', clean, '-t', f'{n / FPS + 0.3:.3f}', '-an', '-vf', f'setpts=PTS-STARTPTS,fps=30000/1001:start_time=0,crop={X1 - X0}:{Y1 - Y0}:{X0}:{Y0},scale={w}:{h}:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24', '-frames:v', str(n), '-f', 'rawvideo', '-'], capture_output=True)
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{max(0, t0 - max(0.002, 1 / rate_of(clean) - 0.5 / FPS)):.5f}', '-i', clean, '-t', f'{n / FPS + 0.3:.3f}', '-an', '-vf', f'setpts=PTS-STARTPTS,fps=30000/1001:start_time=0,crop={X1 - X0}:{Y1 - Y0}:{X0}:{Y0},scale={w}:{h}:flags=lanczos{film_clips.EXACT}:in_color_matrix=bt709:in_range=tv,format=rgb24', '-frames:v', str(n), '-f', 'rawvideo', '-'], capture_output=True)
     F = np.frombuffer(r.stdout, np.uint8); m = len(F) // (w * h * 3)
     if m < n: raise RuntimeError(f'the film gave {m} of {n} pictures for a shot: {r.stderr[-300:]}')
     F = F[:n * w * h * 3].reshape(n, h, w, 3); kx, ky = w / (X1 - X0), h / (Y1 - Y0)

@@ -991,6 +991,17 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
         for off_ in (0.0, 0.007, 0.016, 0.018, 0.029):
             d_ = OS.shot(f'{T}/grey', {'id': 'c0', 'k': '0', 't': 1.0 + off_, 'box': [860, 300, 1060, 800]}, (0, 14, 29), False); g_ = np.array([float(d_(i_).mean()) for i_ in range(12)]); q_ = np.diff(g_) / (3 * 255 / 219); q_ = np.where(q_ < -20, q_ + 64, q_)
             check(np.abs(q_ - per_).max() < 0.4, f'each picture of the film once, none twice: {rate_} {off_} {q_.round(1)}')
+    # a shot and the two reads of a portrait give the same pictures with the code for this processor and without it (film_clips.EXACT; without it 0.6 to 1.7 of 255 apart)
+    os.makedirs(f'{T}/chip/match/tracks'); J(track(), f'{T}/chip/match/tracks/c0.json'); subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=30:d=2,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', f'{T}/chip/clean4k.mp4'], check=True); shutil.copy(f'{T}/chip/clean4k.mp4', f'{T}/chip/proxy.mp4')
+    calls_ = []; keep_ = PS.read_film, OS.subprocess.run; real_ = subprocess.run
+    def kept_(c_, **k_): calls_.append(c_); return real_(c_, **k_)
+    i_ = {'w': 1920, 'h': 1080, 'fps': 30, 'trc': ''}; wide_ = next(f_ / 1920 for f_ in range(60, 400) if PS.window([0.4, 0.4, f_ / 1920, 0.1], 1920, 1080)[2] % 32 == 0); o_ = {'k': '0', 't': 1.0, 'face': [0.4, 0.4, wide_, 0.1]}      # the quick way takes only a window whose width is a whole number of blocks
+    PS.read_film = lambda c_: kept_(c_, capture_output=True); OS.subprocess.run = kept_
+    try: PS.read_second(f'{T}/chip/clean4k.mp4', i_, o_, 1); PS.read_again(f'{T}/chip/clean4k.mp4', i_, {**o_, 'at': (0, 0, 1920, 1080), 'face': [768, 432, wide_ * 1920, 108], 'nth': (0.5, 3)}, {}, 1); OS.shot(f'{T}/chip', {'id': 'c0', 'k': '0', 't': 1.0, 'box': [860, 300, 1060, 800]}, (0, 14, 29), False)
+    finally: PS.read_film, OS.subprocess.run = keep_
+    calls_ = [c_ for c_ in calls_ if 'rawvideo' in c_]; check(len(calls_) == 3, f'two reads of a portrait and one shot: {calls_}')
+    for c_ in calls_:
+        a_, b_ = (np.frombuffer(real_([c_[0], *more_, *c_[1:]], capture_output=True, check=True).stdout, np.uint8).astype(int) for more_ in ([], ['-cpuflags', '0'])); check(len(a_) == len(b_) > 0 and np.abs(a_ - b_).mean() < 0.002, f'the pictures hang on the processor: {np.abs(a_ - b_).mean():.3f} of 255, {c_}')
     W = f'{T}/work'; os.makedirs(f'{W}/match/tracks'); run = lambda *a: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *a], check=True); SR = 48000; at = [2.0, 6.0, 10.0]; x = np.random.default_rng(1).normal(0, 0.002, (12 * SR, 2))
     for t in at: i = int((t + OS.AIR) * SR); q = np.arange(int(0.05 * SR)) / SR; x[i:i + len(q)] += (0.6 * np.exp(-q * 90) * np.sin(2 * np.pi * 1500 * q))[:, None]
     sf.write(f'{T}/x.wav', x, SR)          # the film is dark, and one picture of 1/60 s is green at each contact: the reel must show it in the flash
