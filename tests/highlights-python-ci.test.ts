@@ -193,3 +193,15 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: the free rehearsal of the reel job on the system of its cloud images (Ubuntu 24.04, x86-64), run once by the CI.
+describe("reel job rehearsal on the CI system", () => {
+  it("scripts/highlights/modal/rehearse.sh ends with REHEARSAL OK", () => {
+    const r = spawnSync("bash", ["scripts/highlights/modal/rehearse.sh"], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, timeout: 15 * 60 * 1000,
+      env: { ...process.env, REHEARSE_IMAGES: "0" },
+    });
+    writeSync(1, "\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nexit " + r.status + " signal " + r.signal + "\n");
+    expect(r.status).toBe(0);
+  }, 16 * 60 * 1000);
+});
