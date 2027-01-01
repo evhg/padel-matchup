@@ -193,3 +193,12 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: named tests of the reel job in the base system of the cloud images.
+describe("named tests on the image base system", () => {
+  it("runs them", () => {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "ubuntu:24.04", "bash", "scripts/highlights/modal/throwaway_run.sh", "test_court_find.py -v HiddenFarLine.test_the_band_is_not_the_line HiddenFarLine.test_a_line_beside_the_band_is_refused HiddenFarLine.test_a_strip_too_narrow_for_its_blur HiddenFarLine.test_a_wide_film_stays_as_it_was_only_there HiddenFarLine.test_no_place_of_the_zone_has_an_error HiddenFarLine.test_a_shifted_scaled_or_mirrored_court_is_refused HiddenFarLine.test_a_phone_that_slid_into_the_band", "test_court_find.py -v HiddenFarLine.test_the_first_look_does_not_pass_on_the_band HiddenFarLine.test_the_limit_of_the_open_line HiddenFarLine.test_a_floor_that_gets_lighter_is_no_line HiddenFarLine.test_a_line_in_the_open_must_be_found HiddenFarLine.test_the_length_is_asked_with_what_is_free HiddenFarLine.test_a_wrong_court_of_the_whole_film_calls_the_witness HiddenFarLine.test_a_film_from_there", "test_court_find.py -v HiddenFarLine.test_no_fit_of_the_second_look_sees_the_band HiddenFarLine.test_what_a_line_beside_the_band_is HiddenFarLine.test_every_place_of_the_line_is_measured_or_hidden HiddenFarLine.test_a_line_that_is_hidden_in_part HiddenFarLine.test_a_court_of_another_length_is_refused HiddenFarLine.test_where_the_net_is", "test_court_find.py -v HiddenFarLine.test_the_track_does_not_follow_the_band HiddenFarLine.test_a_picture_that_cannot_say_it HiddenFarLine.test_a_wide_film_that_passes_stays_as_it_was HiddenFarLine.test_no_error_is_stated_where_nobody_sees HiddenFarLine.test_no_far_end_is_refused HiddenFarLine.test_only_what_lies_on_the_band_goes"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    writeSync(1, "\nREHEARSAL BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nREHEARSAL END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 15.5 * 60 * 1000);
+});
