@@ -193,3 +193,13 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: what the ffmpeg of the base system of the cloud images (Ubuntu 24.04) answers to a few made-up pictures.
+describe("ffmpeg of the image base system", () => {
+  it("prints the lines of the self-check", () => {
+    const sh = "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg fonts-dejavu-core >/dev/null 2>&1; mkdir -p /tmp/sc && bash /repo/scripts/highlights/modal/ffmpeg-selfcheck-throwaway.sh /tmp/sc /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "ubuntu:24.04", "bash", "-c", sh], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000 });
+    writeSync(1, "\nSELFCHECK BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nSELFCHECK END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 11 * 60 * 1000);
+});
