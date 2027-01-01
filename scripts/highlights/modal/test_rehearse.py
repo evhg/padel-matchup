@@ -77,10 +77,10 @@ keep = R.MEASURES; fine, off, torn = lambda D: ('49151', []), lambda D: ('43105'
 for m, code, words in (([fine], 0, 'ok 1 measurements'), ([off, fine], 1, 'FAIL this ffmpeg gives other numbers: <lambda>: 43105 and not 49151'), ([torn, fine], 1, 'ZeroDivisionError')):
     R.MEASURES = m; r = heard(R.check_numbers); check(r[0] == code and words in r[1].splitlines()[-1] and r[1].count('49151') >= 1, r)
 R.MEASURES = keep; check([f.__name__ for f in R.MEASURES] == ['lime', 'veil', 'turned', 'times'], 'the measurements')
-parts_ = 'lime_of_a_part', 'lime_of_an_opening', 'lime_of_a_film'; keep = {k: getattr(R, k) for k in parts_}      # how far a lime may be off, for each kind of file: 7 levels are told
+parts_ = 'lime_of_a_part', 'lime_of_an_opening', 'lime_of_a_film'; keep = {k: getattr(R, k) for k in parts_}      # how far a lime may be off, for each kind of file: 3 levels are told
 for k in (None, *parts_):
-    for q in parts_: setattr(R, q, lambda D, q=q: {q: tuple(v - 7 * (q == k) for v in R.LIME)})
-    bad = R.lime('')[1]; check([k in b for b in bad] == ([True] if k else []), ('a lime that is 7 levels off', k, bad))
+    for q in parts_: setattr(R, q, lambda D, q=q: {q: tuple(v - 3 * (q == k) for v in R.LIME)})
+    bad = R.lime('')[1]; check([k in b for b in bad] == ([True] if k else []), ('a lime that is 3 levels off', k, bad))
 [setattr(R, k, v) for k, v in keep.items()]
 import importlib.util, re; unmeasured = ''
 if all(importlib.util.find_spec(m) for m in ('numpy', 'scipy', 'cv2', 'PIL')) and shutil.which('ffmpeg') and ' zscale ' in subprocess.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True).stdout:

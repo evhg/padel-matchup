@@ -52,7 +52,7 @@ def command(info, chip=False, width=2880, **more):
 ok(command(HLG) == before(TONE, 'scale=2880:-2:flags=lanczos,', '60000/1001', '30000/1001', EVERY2), f'an HLG film at 60: {command(HLG)}')
 ok(command(HLG, width=3840) == before(TONE, '', '60000/1001', '30000/1001', EVERY2), 'at the full size')
 SDR30 = {'w': 1920, 'h': 1080, 'rate': '30/1', 'fps': 30.0, 'trc': 'bt709'}
-IN709 = ':out_color_matrix=bt709,setparams=colorspace=bt709'      # a film that is not HDR: the filters make its pictures bt709, as C says; an older ffmpeg only writes the name
+IN709 = '+accurate_rnd+full_chroma_int+bitexact:out_color_matrix=bt709,setparams=colorspace=bt709'      # the same pictures on each processor; a film that is not HDR: the filters make its pictures bt709, as C says; an older ffmpeg only writes the name
 ok(command(SDR30) == before('format=yuv420p', '', '30/1', '30/1', '', (f'split=2[c][b];[c]scale=flags=bicubic{IN709}[a]', IN709)), f'a film in normal colours at 30: {command(SDR30)}')
 ok(command(dict(SDR30, w=3840, h=2160)) == before('format=yuv420p', f'scale=2880:-2:flags=lanczos{IN709},', '30/1', '30/1', '', ('split=2[a][b]', IN709)), 'and one that is made smaller')
 for what, got in (('10 bits', command(dict(SDR30, pix='yuv420p10le'))), ('the pictures of the video chip', command(SDR30, True))): g = got[got.index('-filter_complex') + 1]; ok(f'/TB,scale=flags=bicubic{IN709},format=yuv420p,split=2[a][b];[b]' in g and g.count(IN709) == 2, f'{what}: the kind of the pixels changes before the split, and the colours with it: {g}')

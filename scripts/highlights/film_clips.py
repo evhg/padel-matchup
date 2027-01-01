@@ -23,8 +23,12 @@ TONE = {'arib-std-b67': ("zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv
 CHIP_Q = (80, 80)         # the quality of the chip's encoder, 1 to 100: the clean file, the 1080p copy
 C709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
 # C709 only names the colours. Since ffmpeg 7.1 the first of these options also makes ffmpeg turn the pictures into them; an older one (6.1 of Ubuntu 24.04) writes the name on pixels of
-# bt601, without an error. So a graph says it itself: these words go on behind the options of a `scale`. Pictures that are bt709 already stay as they are.
-TO709 = ':out_color_matrix=bt709,setparams=colorspace=bt709'
+# bt601, without an error. So a graph says it itself: these words go on right behind the flags of a `scale`. Pictures that are bt709 already stay as they are.
+# EXACT goes on right behind the name of the method in the "flags" of a "scale" that turns colours (yuv into R, G, B, or one kind of yuv into another: that goes through R, G, B with 8 bits). Without
+# it ffmpeg takes its quick way, which rounds down by an amount that hangs on the processor and on the width: up to 3 of 255 darker. With it each machine gives the same pictures.
+# All three words are needed: on x86 "accurate_rnd" alone is worse than nothing (5 of 255), and without "full_chroma_int" the machines agree on a lime that is 4 levels off.
+EXACT = '+accurate_rnd+full_chroma_int+bitexact'
+TO709 = EXACT + ':out_color_matrix=bt709,setparams=colorspace=bt709'
 # The width of clean4k.mp4. On the Mac a smaller one (CLEAN_WIDTH=2880) keeps full 4K pictures out of Python and halves the
 # disk: ffmpeg scales. The parts of the reel are then drawn at that width (stretches.json "scale").
 def clean_width(text):

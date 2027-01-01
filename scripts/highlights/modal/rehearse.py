@@ -289,6 +289,13 @@ def older(D):
     os.chmod(f'{D}/ffmpeg', 0o755); return D
 
 
+def plain_ffmpeg(D):
+    """For the tests: a folder with an ffmpeg that works without its code for the processor, where $NO_CHIP is set. The pictures of a part are encoded without loss, so what differs comes from the filters. It goes first in the PATH."""
+    import shutil
+    with open(f'{D}/ffmpeg', 'w') as fh: fh.write(f'#!/bin/bash\na=(); while [ $# -gt 0 ]; do case "$1" in -crf) a+=(-qp 0); shift 2;; *) a+=("$1"); shift;; esac; done\nexec "{shutil.which("ffmpeg")}" ${{NO_CHIP:+-cpuflags 0}} "${{a[@]}}"\n')
+    os.chmod(f'{D}/ffmpeg', 0o755); return D
+
+
 def middle(f, size, at=0.0):
     """R, G, B of the middle of a picture of a file, as its name (bt709) says: counted here from the stored numbers, because ffmpeg's own quick way to rgb is some levels off, and not the same in each build."""
     said = lines('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_space', '-of', 'csv=p=0', f); name = ''.join(said).strip().strip(',')
@@ -338,9 +345,10 @@ def lime_of_a_film(D):
 
 
 def lime(D):
-    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 4 levels off: it is 2 on the Mac and 3 on Linux with the same ffmpeg (the program that reads the file back rounds in its own way), and the fault of an older ffmpeg is 15. An opening and a cut film 6: they are films already, with whole steps of yuv, and are rounded once more. Each of these files also says the name bt709 itself (`middle`)."""
+    """The colours of the files that the job writes are those that their names say (film_clips.TO709), and each of these files says the name bt709 itself (`middle`). Each step that turns colours rounds exactly (film_clips.EXACT), so a file is 1 level
+    off at the most, whatever the processor; 2 is the limit. Without the exact rounding it was up to 5, another number on each machine, and the fault of an older ffmpeg is 15."""
     said, bad = [], []
-    for got, most in ((lime_of_a_part(D), 4), (lime_of_an_opening(D), 6), (lime_of_a_film(D), 6)):
+    for got, most in ((lime_of_a_part(D), 2), (lime_of_an_opening(D), 2), (lime_of_a_film(D), 2)):
         said += [f'{k} {v}' for k, v in got.items()]; bad += [f'the lime of {k} is {v} and not {LIME}' for k, v in got.items() if max(abs(a - b) for a, b in zip(v, LIME)) > most]
     return f'the lime is {LIME}: ' + ', '.join(said), bad
 
