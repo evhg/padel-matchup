@@ -5,7 +5,7 @@
   python rehearse.py images <folder>       one Python for each image, from the pip list of that image alone, and in each one the modules that the functions of this image import
   python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`). And does it give the numbers that the job counts on (`MEASURES`)?
   python rehearse.py film                  a made-up film through the picture code of the job
-  python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time; REHEARSE_TEST_PART=2/3 runs the second third of the runs only, for a machine with little time
+  python rehearse.py tests [names]         the Python tests of this folder, REHEARSE_CORES at the same time; REHEARSE_TEST_PART=2/3 runs the second third of the runs only, for a machine with little time; names, or REHEARSE_TEST_ONLY, choose the tests (`chosen`)
   python rehearse.py model                 the man/woman model as the image loads it: from the net, then without the net
 Each one ends with a line that starts with "ok" or "FAIL", and its code says the same."""
 import ast, os, re, subprocess, sys, types
@@ -54,11 +54,11 @@ def layers():
 
 
 def setup():
-    """-> (the version, the command) of the ffmpeg that the images pin (fastreel.FFMPEG_SETUP). An image that does not run this command, or that gets the one of apt again behind it, is a failure."""
+    """-> (the version, the command) of the ffmpeg that the images pin (fastreel.FFMPEG_SETUP). An image that does not run this command behind what it needs (FFMPEG_APT), or that gets the one of apt again behind it, is a failure. The images are those that a function of fastreel.py names."""
     m = job()
-    for name in ('base', 'image', 'sound_image', 'who_image', 'reader_image', 'score_image'):
-        did = getattr(m, name).did; apt = [i for i, (x, a, _) in enumerate(did) if x == 'apt_install' and 'ffmpeg' in a]; put = [i for i, (x, a, _) in enumerate(did) if x == 'run_commands' and m.FFMPEG_SETUP in a]
-        if not put or max(apt, default=-1) > max(put): raise SystemExit(f'FAIL {name} does not have the pinned ffmpeg')
+    for name in sorted({'base', *re.findall(r'^@app\.function\(image=(\w+)', open(f'{HERE}/fastreel.py').read(), re.M)}):
+        did = getattr(m, name).did; of = lambda kind, want: [i for i, (x, a, _) in enumerate(did) if x == kind and set(want) <= set(a)]; put = of('run_commands', [m.FFMPEG_SETUP]); first = of('apt_install', m.FFMPEG_APT)
+        if not put or not first or first[0] > put[0] or max(of('apt_install', ['ffmpeg'])) > max(put): raise SystemExit(f'FAIL {name} does not have the pinned ffmpeg')
     return m.FFMPEG_VERSION, m.FFMPEG_SETUP
 
 
@@ -158,6 +158,7 @@ def images(folder, only=()):
 def versions(local=False):
     """What the checks run with. The ffmpeg has to be the one of the images, but for local. The packages of the images that nothing else here would miss are imported too. -> the exit code"""
     import importlib, platform; print('Python', sys.version.split()[0], platform.system(), platform.machine()); said, bad = [], []; want = setup()[0]
+    if os.path.exists('/proc/cpuinfo'): cpu = open('/proc/cpuinfo').read(); print('processor:', ', '.join(dict.fromkeys(re.findall(r'^model name\s*: *(.*)', cpu, re.M))), [x for x in ('avx2', 'avx512f', 'avx512bw') if re.search(rf'\b{x}\b', cpu)])      # the machines of one cloud differ, and ffmpeg, numpy and OpenCV choose their code by it: a last digit can differ
     for p in ('ffmpeg', 'ffprobe'):
         got = lines(p, '-hide_banner', '-version')[0]; print(got)
         if not local and got.split()[:3] != [p, 'version', want]: bad.append(f'{p} is not the one of the images, {want}')
@@ -290,22 +291,38 @@ def older(D):
 
 def middle(f, size, at=0.0):
     """R, G, B of the middle of a picture of a file, as its name (bt709) says: counted here from the stored numbers, because ffmpeg's own quick way to rgb is some levels off, and not the same in each build."""
+    said = lines('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_space', '-of', 'csv=p=0', f); name = ''.join(said).strip().strip(',')
+    if name != 'bt709': raise RuntimeError(f'{os.path.basename(f)} does not say that its colours are bt709, but "{name}"')
     w, h = size; raw = made('-ss', str(at), '-i', f, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-')
     if len(raw) != w * h * 3 // 2: raise RuntimeError(f'{os.path.basename(f)} is not {w}x{h}')
     half = h // 4 * (w // 2) + w // 4; y, u, v = (raw[h // 2 * w + w // 2] - 16) / 219, (raw[w * h + half] - 128) / 224, (raw[w * h * 5 // 4 + half] - 128) / 224
     return tuple(round(255 * x) for x in (y + 1.5748 * v, y - 0.18732 * u - 0.46812 * v, y + 1.8556 * u))
 
 
+def drawn(w, seg, k):
+    """One part that goes out (FINAL), drawn wide by render.py in the folder w at the scale k. -> R, G, B of its middle"""
+    import json; json.dump({'points': [{'id': 'c0', 'serve_t': 0.5, 't0': 0.3, 't1': 1.2, 'end_t': 0.8}]}, open(f'{w}/points.json', 'w')); json.dump(seg, open(f'{w}/00-part.json', 'w'))
+    env = dict(os.environ, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{w}/points.json', FINAL_SCORE='-'); env.pop('TALL', None)
+    r = subprocess.run([sys.executable, f'{HL}/render.py', f'{w}/no-film.mp4', f'{w}/00-part.json', f'{w}/00-part.mp4'], capture_output=True, text=True, env=env)
+    if r.returncode: raise RuntimeError(f'render.py does not draw a part ({os.path.basename(w)}): {(r.stderr or r.stdout)[-400:]}')
+    return middle(f'{w}/00-part.mp4', (1920, 1080), 0.3)
+
+
 def lime_of_a_part(D):
-    """A card of the house's lime, drawn by render.py as a part that goes out (FINAL): drawn larger and made small again, and with the look of the automatic reel drawn at the size that it has. -> {name: R, G, B}"""
-    import json; got = {}; json.dump({'points': [{'id': 'c0', 'serve_t': 0.5, 't0': 0.3, 't1': 1.2, 'end_t': 0.8}]}, open(f'{D}/points.json', 'w'))
+    """A card of the house's lime as a part: drawn larger and made small again, and with the look of the automatic reel drawn at the size that it has. -> {name: R, G, B}"""
+    got = {}
     for name, k, look in (('drawn larger', 1.5, None), ('drawn at its size', 1, {'n': 35, 'wipe_in': 'round', 'wipe_out': 'round'})):
         w = f'{D}/part-{k}'; os.makedirs(w); made('-f', 'lavfi', '-i', f'color=0x{bytes(LIME).hex()}:s={int(1920 * k)}x{int(1080 * k)}:d=0.1,format=rgb24', '-frames:v', '1', f'{w}/card.png')
-        json.dump({'kind': 'card', 'dur': 1.2, 'image': f'{w}/card.png', **({'look': look} if look else {})}, open(f'{w}/00-card.json', 'w'))
-        env = dict(os.environ, SCALE=str(k), SRMIX='0', COUNTER='0', MISSING='skip', MARK='1', CLOCK_START='', FINAL=f'{D}/points.json', FINAL_SCORE='-'); env.pop('TALL', None)
-        r = subprocess.run([sys.executable, f'{HL}/render.py', f'{w}/no-film.mp4', f'{w}/00-card.json', f'{w}/00-card.mp4'], capture_output=True, text=True, env=env)
-        if r.returncode: raise RuntimeError(f'render.py does not draw the part "{name}": {(r.stderr or r.stdout)[-400:]}')
-        got[f'a part {name}'] = middle(f'{w}/00-card.mp4', (1920, 1080), 0.6)
+        got[f'a part {name}'] = drawn(w, {'kind': 'card', 'dur': 1.2, 'image': f'{w}/card.png', **({'look': look} if look else {})}, k)
+    return got
+
+
+def lime_of_an_opening(D):
+    """A film of the lime whose file says bt709, as fight_open.py makes the opening, as a part: in a reel with the look, and in one that got no look after all (nobody could read the beat of its track). -> {name: R, G, B}"""
+    got = {}; f = f'{D}/opening.mp4'
+    made('-f', 'lavfi', '-i', f'color=0x{bytes(LIME).hex()}:s=1920x1080:r=30000/1001:d=0.7,format=rgb24', '-f', 'lavfi', '-i', 'sine=r=48000:d=0.7', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=bt709:range=tv', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-colorspace', 'bt709', '-color_range', 'tv', '-c:a', 'aac', f)
+    for name, look in (('with the look', {'n': 20, 'wipe_in': 'round', 'wipe_out': 'round'}), ('without a look', None)):
+        w = f'{D}/opening {name}'; os.makedirs(w); got[f'an opening {name}'] = drawn(w, {'kind': 'file', 'path': f, **({'look': look} if look else {})}, 1.5)
     return got
 
 
@@ -321,21 +338,21 @@ def lime_of_a_film(D):
 
 
 def lime(D):
-    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 4 levels off: it is 2 on the Mac and 3 on Linux with the same ffmpeg (the program that reads the file back rounds in its own way), and the fault of an older ffmpeg is 15. A cut film 6, because the film itself has whole steps of yuv, and is rounded once more."""
+    """The colours of the files that the job writes are those that their names say (film_clips.TO709). A part may be 4 levels off: it is 2 on the Mac and 3 on Linux with the same ffmpeg (the program that reads the file back rounds in its own way), and the fault of an older ffmpeg is 15. An opening and a cut film 6: they are films already, with whole steps of yuv, and are rounded once more. Each of these files also says the name bt709 itself (`middle`)."""
     said, bad = [], []
-    for got, most in ((lime_of_a_part(D), 4), (lime_of_a_film(D), 6)):
+    for got, most in ((lime_of_a_part(D), 4), (lime_of_an_opening(D), 6), (lime_of_a_film(D), 6)):
         said += [f'{k} {v}' for k, v in got.items()]; bad += [f'the lime of {k} is {v} and not {LIME}' for k, v in got.items() if max(abs(a - b) for a, b in zip(v, LIME)) > most]
     return f'the lime is {LIME}: ' + ', '.join(said), bad
 
 
 def veil(D):
-    """The division with which reel_colour.filters takes a veil away, on 16 bits, cut out of the filters of a clip that has one. The numbers are so large that whole numbers of 32 bits do not hold them."""
+    """The division with which reel_colour.filters takes a veil away, on 16 bits, cut out of the filters of a clip that has one, in each of the three colours. The numbers are so large that whole numbers of 32 bits do not hold them."""
     import reel_colour as rc; png = f'{D}/veil.png'; made('-f', 'lavfi', '-i', 'color=white:s=16x16:d=0.1,format=rgb48be', '-frames:v', '1', png)
     graph = rc.filters({'trc': 'arib-std-b67', 'used': [0.06, 0.48, 0.925], 'png': png}, (16, 16)); step = re.match(r"(?:'[^']*'|[^',;\[])+", graph.split('[lk0][lk1]')[1])[0]
-    said, bad = [], []; plain = lambda n: f'color=black:s=16x16:d=0.1,format=gbrp16le,lutrgb=r={n}:g={n}:b={n}'
+    said, bad = [], []; plain = lambda n: f'color=black:s=16x16:d=0.1,format=gbrp16le,lutrgb=r={n}:g={n}:b={n}'; whole = lambda raw: [int.from_bytes(raw[i * 512:i * 512 + 2], 'little') for i in range(3)]      # 16 x 16 numbers of 2 bytes for each colour
     for a, b, want in ((45000, 60000, 49151), (20000, 60000, 21845), (60000, 45000, 65535), (0, 0, 65535)):
-        got = int.from_bytes(made('-f', 'lavfi', '-i', plain(a), '-f', 'lavfi', '-i', plain(b), '-filter_complex', step, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-')[:2], 'little')
-        said.append(f'{a} / {b} = {got}'); bad += [f'{a} / {b} is {got} and not {want}'] if got != want else []
+        got = whole(made('-f', 'lavfi', '-i', plain(a), '-f', 'lavfi', '-i', plain(b), '-filter_complex', step, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-'))
+        said.append(f'{a} / {b} = {got[0] if len(set(got)) == 1 else got}'); bad += [f'{a} / {b} is {got} (green, blue, red) and not {want}'] if got != [want] * 3 else []
     return f'{step}: ' + ', '.join(said), bad
 
 
@@ -357,8 +374,10 @@ def times(D):
     film = ball_exact.Film(f, ['ffmpeg']); clip = ball_exact.Clip(x0=0, y0=0, size=(48, 64), room=40); film.read(clip, 1300.0, 1304.0, (0, 0, 64, 48)); clip.close(); ball = [float(t) for t in clip.pts]
     want = [k * d / n for k in range(0, total, 3)]; off = max((abs(a - b) for a, b in zip(key, want)), default=9); grid = lambda T: max((abs(t - round(t * n / d) * d / n) for t in T), default=9)
     if len(key) != len(want) or off > 2e-6: bad.append(f'the key pictures of the point finder: {len(key)} of {len(want)}, up to {off * 1000:.3f} ms off')
+    thin = [1200.0 + k * d / n for k in range(1, 13)]; far = max((abs(x - y) for x, y in zip(every, thin)), default=9)      # a read from a place in the film, all pictures at a number a second: the filter fps puts them on its own grid, which starts at that place
+    if len(every) != 12 or far > 2e-6: bad.append(f'all pictures of a few seconds, from the point finder: {len(every)} of 12, up to {far * 1000:.3f} ms off')
     if len(ball) != 12 or grid(ball) > 2e-6: bad.append(f'the pictures of the ball finder: {len(ball)} of 12, up to {grid(ball) * 1000:.3f} ms off')
-    return f'{len(key)} key pictures up to {key[-1] if key else 0} s, at the most {off * 1e6:.2f} millionths of a second off; the ball finder {len(ball)} pictures from {ball[0] if ball else 0} s, {grid(ball) * 1e6:.2f} off', bad
+    return f'{len(key)} key pictures up to {key[-1] if key else 0} s, at the most {off * 1e6:.2f} millionths of a second off; {len(every)} from a place in the film, {far * 1e6:.2f} off; the ball finder {len(ball)} pictures from {ball[0] if ball else 0} s, {grid(ball) * 1e6:.2f} off', bad
 
 
 MEASURES = [lime, veil, turned, times]      # each one takes an empty folder -> (what it measured, what is wrong)
@@ -438,20 +457,32 @@ def part(jobs, word):
     k, n = int(m[1]), int(m[2]); return jobs[k - 1::n], f' (part {k} of {n}: {len(jobs[k - 1::n])} of {len(jobs)} runs)'
 
 
+def chosen(words, names):
+    """The tests that were asked for by name: "test_gfx.py", "modal/test_serve.py", and for the long test of the court also one of its classes, or one test of a class: "test_court_find.py:Films", "test_court_find.py:Films.test_dark". A name that is no test is a failure, not a run of less. -> {file: its classes, or none of them for the whole file}"""
+    want = {}
+    for w in words:
+        f, _, c = w.partition(':')
+        if f not in names or c and f != 'test_court_find.py': raise SystemExit(f'FAIL no test has the name {w!r}')
+        want.setdefault(f, []).append(c)
+    return {f: [] if '' in c else c for f, c in want.items()}
+
+
 def tests(only=()):
-    """Every test file of this folder, each in its own process with one thread; the long test of the court in one process for each of its classes. Only LEFT_OUT stays away, and the log says so. -> the exit code"""
+    """Every test file of this folder, each in its own process with one thread; the long test of the court in one process for each of its classes. Only LEFT_OUT stays away, and the log says so. only, or REHEARSE_TEST_ONLY: see `chosen`. -> the exit code"""
     import glob, time; from concurrent.futures import ThreadPoolExecutor, as_completed
     cores = int(os.environ.get('REHEARSE_CORES') or os.cpu_count() or 2); env = dict(os.environ, TEST_THREADS='1', TEST_CORES='2', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1')
-    names = sorted((os.path.relpath(f, HL) for f in glob.glob(f'{HL}/test_*.py') + glob.glob(f'{HERE}/test_*.py')), key=lambda n: (LONG.get(n, 9), n)); names = [n for n in names if n != 'test_budget.py' and (not only or n in only)]; jobs = []
-    for n in names:      # test_budget.py is no test: the others import it
+    names = sorted((os.path.relpath(f, HL) for f in glob.glob(f'{HL}/test_*.py') + glob.glob(f'{HERE}/test_*.py')), key=lambda n: (LONG.get(n, 9), n)); names = [n for n in names if n != 'test_budget.py']; jobs = []      # test_budget.py is no test: the others import it
+    want = chosen(only or re.split(r'[,\s]+', os.environ.get('REHEARSE_TEST_ONLY', '').strip(' ,')), names) if only or os.environ.get('REHEARSE_TEST_ONLY', '').strip(' ,') else {}; names = [n for n in names if not want or n in want]
+    for n in names:
         away = {c: why for (f, c), why in LEFT_OUT.items() if f == n}
         if n != 'test_court_find.py' and not away: jobs.append([n]); continue
-        cases = [c.name for c in ast.parse(open(f'{HL}/{n}').read()).body if isinstance(c, ast.ClassDef) and any(isinstance(b, ast.Attribute) and b.attr == 'TestCase' for b in c.bases)]
+        own = {c.name: [f'{c.name}.{f.name}' for f in c.body if isinstance(f, ast.FunctionDef) and f.name.startswith('test')] for c in ast.parse(open(f'{HL}/{n}').read()).body if isinstance(c, ast.ClassDef) and any(isinstance(b, ast.Attribute) and b.attr == 'TestCase' for b in c.bases)}; cases = list(own)
         if set(away) - set(cases): print(f'FAIL {n} has no test {sorted(set(away) - set(cases))} any more: change LEFT_OUT'); return 1
+        asked = want.get(n); wrong = set(asked or ()) - {*cases, *sum(own.values(), [])}
+        if wrong: print(f'FAIL {n} has no test {sorted(wrong)}'); return 1
         for c, why in away.items(): print(f'left out: {n} {c}: {why}')
-        jobs += [[n, *(c for c in cases if c not in away)]] if away else [[n, c] for c in cases]
-    if not jobs: print('FAIL no test has this name'); return 1
-    jobs, which = part(jobs, os.environ.get('REHEARSE_TEST_PART', ''))
+        jobs += [[n, *(c for c in cases if c not in away)]] if away else [[n, c] for c in cases if not asked or c in asked] + [[n, t] for c in cases if asked and c not in asked for t in own[c] if t in asked]
+    jobs, which = part(jobs, os.environ.get('REHEARSE_TEST_PART', '')); which += ' (the other tests did not run)' if want else ''
     if not jobs: print('FAIL this part has no run' + which); return 1
     def run(j):
         t = time.time()

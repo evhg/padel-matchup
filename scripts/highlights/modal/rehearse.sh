@@ -9,6 +9,7 @@
 # The checks (rehearse.py): what the code asks of ffmpeg is there; a made-up 4K HLG film goes through the cut in software, the colours, the parts and the
 # finish; the Python tests pass; each image can import what its functions import. REHEARSE_MODEL=1 also loads the open man/woman model from the net (600 MB) and once more without the net, as the image does.
 # In two halves, for a machine with little time: REHEARSE_TESTS=0 leaves out the Python tests, REHEARSE_FILM=0 the made-up film. Each half installs everything, and its last line names what it left out. REHEARSE_TEST_PART=2/3 runs the second third of the test runs only; the last line says so.
+# REHEARSE_TEST_ONLY="test_gfx.py test_court_find.py:Films" runs these test files only, and of the long test of the court also one class, or one test of a class (test_court_find.py:Films.test_dark); the last line says that the others did not run.
 # REHEARSE_DIR: where the packages and the font go (they stay there). The log may be public: the home folder reads as ~.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; HL="$(dirname "$HERE")"
@@ -76,5 +77,5 @@ if [ "${REHEARSE_IMAGES:-$((1 - LOCAL))}" = 1 ]; then step "one Python for each 
 else skip "one Python for each image" "REHEARSE_IMAGES=1 builds them"; fi
 if [ "${REHEARSE_MODEL:-0}" = 1 ]; then step "man/woman model" "$PY" "$HERE/rehearse.py" model; else skip "man/woman model" "REHEARSE_MODEL=1 loads it"; fi
 if [ "${REHEARSE_FILM:-1}" = 1 ]; then step "made-up film" "$FILM_PY" "$HERE/rehearse.py" film; else skip "made-up film" "REHEARSE_FILM=1 makes it"; fi
-if [ "${REHEARSE_TESTS:-1}" = 1 ]; then step "Python tests" "$PY" "$HERE/rehearse.py" tests; [ -z "${REHEARSE_TEST_PART:-}" ] || SKIPPED+=("the Python tests outside part $REHEARSE_TEST_PART"); else skip "Python tests" "REHEARSE_TESTS=1 runs them"; fi
+if [ "${REHEARSE_TESTS:-1}" = 1 ]; then step "Python tests" "$PY" "$HERE/rehearse.py" tests; [ -z "${REHEARSE_TEST_PART:-}" ] || SKIPPED+=("the Python tests outside part $REHEARSE_TEST_PART"); [ -z "${REHEARSE_TEST_ONLY:-}" ] || SKIPPED+=("the Python tests other than $REHEARSE_TEST_ONLY"); else skip "Python tests" "REHEARSE_TESTS=1 runs them"; fi
 finish

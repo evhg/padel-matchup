@@ -350,10 +350,13 @@ def colours():
         os.makedirs(f'{td}/new'); os.makedirs(f'{td}/old'); new = rehearse.lime_of_a_film(f'{td}/new'); was = os.environ['PATH']; os.environ['PATH'] = rehearse.older(td) + os.pathsep + was
         try:
             old = rehearse.lime_of_a_film(f'{td}/old')
-            with put(fc, TO709=''): bare = rehearse.lime_of_a_film(f'{td}/old')
+            with put(fc, TO709=fc.TO709.replace(':out_color_matrix=bt709', '')): bare = rehearse.lime_of_a_film(f'{td}/old')
+            try:
+                with put(fc, TO709=''): rehearse.lime_of_a_film(f'{td}/old'); nameless = ''
+            except RuntimeError as e: nameless = str(e)
         finally: os.environ['PATH'] = was
     far = lambda v: max(abs(a - b) for a, b in zip(v, rehearse.LIME)); ok(len(new) == 6 and new == old and max(map(far, new.values())) <= 6, f'the lime of a cut film: {new} {old}')
-    ok(min(map(far, bare.values())) > 10, f'without the words of TO709 the older one gives the pixels of bt601, so this test can see it: {bare}')
+    ok(min(map(far, bare.values())) > 10, f'without the words of TO709 the older one gives the pixels of bt601, so this test can see it: {bare}'); ok('does not say that its colours are bt709' in nameless, f'and a file that does not say its name is told: {nameless}')
 
 
 PARTS = {'cuts': real, 'turned': turned, 'damaged': damaged, 'colours': colours}
