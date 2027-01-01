@@ -1,10 +1,10 @@
-"""THROWAWAY, NOT FOR MAIN. compare.py <folder of the references> <folder of this machine's pictures>: one line for each picture."""
-import gzip, sys
+"""THROWAWAY, NOT FOR MAIN. compare.py <folder of the references> <folder of this machine's pictures> <name>: one line for each picture."""
+import gzip, os, sys
 
-ref, here = sys.argv[1], sys.argv[2]
+ref, here, name = sys.argv[1], sys.argv[2], sys.argv[3]
 
 
-def diff(a, b, width):
+def diff(a, b, width=1):
     """a, b: bytes of the same length; width: bytes for a sample (1, or 2 little endian) -> the line."""
     if len(a) != len(b): return 'other size: %d and %d bytes' % (len(a), len(b))
     if width == 2:
@@ -16,12 +16,22 @@ def diff(a, b, width):
             other += 1; total += d
             if d > worst: worst = d
             if d > 2: big += 1
-    return 'samples %d, other %d (%.3f%%), largest step %d, mean step %.4f, over 2 steps: %d' % (n, other, 100.0 * other / n, worst, total / n, big)
+    return 'other %.3f%%, largest step %d, mean step %.4f, over 2 steps: %d of %d' % (100.0 * other / n, worst, total / n, big, n)
 
 
-for name, file, mine, width in (('decode, 10 bits', 'ref-decode.yuv.gz', 'decode.yuv', 2), ('tone curve, 8 bits', 'ref-tone.yuv.gz', 'tone.yuv', 1),
-                                ('small picture of the finder, 8 bits', 'ref-small.bgr.gz', 'small.bgr', 1)):
-    print('PIXELS %-38s %s' % (name, diff(gzip.open(ref + '/' + file).read(), open(here + '/' + mine, 'rb').read(), width)))
-base = open(here + '/small.bgr', 'rb').read()
-for t in (1, 0):
-    print('PIXELS %-38s %s' % ('small picture, %d threads against 4' % t, diff(base, open(here + '/small-t%d.bgr' % t, 'rb').read(), 1)))
+def line(what, text): print('PIXELS %s: %-44s %s' % (name, what, text))
+
+
+def read(f): return open(here + '/' + f, 'rb').read()
+
+
+def gz(f): return gzip.open(ref + '/' + f).read()
+
+
+line('decode, 10 bits', diff(gz('ref-decode.yuv.gz'), read('decode.yuv'), 2))
+Y = 1920 * 1080
+for film, r in (('h', 'ref'), ('h2', 'ref2')):
+    a, b = gz(r + '-tone.yuv.gz'), read(film + '-tone.yuv')
+    line(film + ' tone curve, Y', diff(a[:Y], b[:Y])); line(film + ' tone curve, U and V', diff(a[Y:], b[Y:]))
+    if os.path.exists(ref + '/' + r + '-tone.gbr.gz'): line(film + ' tone curve as G, B, R', diff(gz(r + '-tone.gbr.gz'), read(film + '-tone.gbr')))
+    line(film + ' small picture of the finder', diff(gz(r + '-small.bgr.gz'), read(film + '-small.bgr')))
