@@ -74,7 +74,7 @@ class Scripts(unittest.TestCase):
         house = f'{gfx.S}/fonts/BarlowCondensed-ExtraBold.ttf'
         for k in ('1', '2'):
             os.environ['SCALE'] = k; gfx.reel_scale(); K = gfx.K
-            for res in ('สมศักดิ์ & Erik beat Анна & 田中', 'علي & Bo beat Cy & Di'):
+            for res in ('สมศักดิ์ & Al beat Bo & Di', 'Анна & Al beat Bo & Di', '田中 & Al beat Bo & Di', 'علي & Bo beat Cy & Di'):      # one other script in a line: a line has one font, and only a Mac has one with all of them
                 self.assertFalse(SF.has_glyphs(house, res.upper()))
                 c = cards.end_card_result(np.zeros((1080, 1920, 3), np.uint8), res, '6-4  6-2', l1, l2, t, s)
                 band = c[int(70 * K):int(160 * K)]

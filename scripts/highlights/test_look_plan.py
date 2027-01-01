@@ -155,9 +155,12 @@ check(all(map(FO.stand_in, ('', None, '?', 'Player', 'player 12', 'PLAYER_3', 'T
 check(FO.pairs_of({'names': {'0': 'Ana', '2': 'Bo', '3': 'Cy'}, 'team': {'0': 0, '2': 1, '3': 1}}) is None and FO.pairs_of({'names': {'0': 'Ana', '1': 'Di', '2': 'Bo'}, 'team': {'0': 0, '1': 0, '2': 1}}) is None, 'three of the four names are no two pairs')
 
 # ---- a name or a place that a font cannot draw, in this order: without the sign, the stand-in of its side, the card without names
+# a font of the cloud image has some of these signs, and the card then rightly draws them: here only the fonts count that have none of them, on every machine
+every = list(SF.FALLBACKS); SF.FALLBACKS[:] = [(p, i) for p, i in every if os.path.exists(p) and not set(map(ord, '🎾🔥⚡🏆')) & SF.cmap(p, i)]
 W = FO.words_of({'title_a': 'Nora 🎾 & Emil 🔥', 'title_b': 'Zoë ⚡ & Çağla', 'venue': 'Club 🏆 Nine'}, ''); check((W['a'], W['b'], W['place']) == ('NORA & EMIL', 'ZOË & ÇAĞLA', 'CLUB NINE') and W['named'] and len(W['left_out']) == 3, f'an emoji goes, the name with its accents stays: {W}')
 W = FO.words_of({'title_a': '🎾🔥 & ⚡', 'title_b': 'Tom & Ada', 'venue': '🏆'}, ''); check((W['a'], W['b'], W['place']) == ('THE OTHER PAIR', 'TOM & ADA', '') and W['named'], f'a pair of signs only gets its stand-in, and a place of signs is left out: {W}')
 W = FO.words_of({'title_a': '🎾 & Emil', 'title_b': '🔥 & Ada'}, ''); check((W['a'], W['b'], W['named']) == ('ONE COURT', 'TWO TEAMS', False), f'half a pair is no pair, and with no pair left the card has no names: {W}')
+SF.FALLBACKS[:] = every
 check(FO.words_of({'title_a': 'Nora & Emil', 'title_b': 'Tom & Ada', 'venue': 'Nine'}, '', names=False)['named'] is False and 'NINE' not in str(FO.words_of({'title_a': 'Nora & Emil', 'title_b': 'Tom & Ada', 'venue': 'Nine'}, '', names=False)).upper(), 'NAMES=0: nothing of the match data')
 house = f"{os.environ['HL_HOME']}/fonts/BarlowCondensed-ExtraBoldItalic.ttf"; keep = list(SF.FALLBACKS); SF.FALLBACKS[:] = []; W = FO.words_of({'title_a': 'ณัฐ & สมชาย', 'title_b': 'Tom & Ada'}, ''); SF.FALLBACKS[:] = keep
 check((W['a'], W['b']) == ('THE OTHER PAIR', 'TOM & ADA') and W['left_out'] == ['ณัฐ & สมชาย'], f'a machine without the font of a name: the stand-in, no error, and the result says it: {W}'); check(SF.drawable('ณัฐ', house, []) == '' and SF.drawable('Nora', house, []) == 'Nora', 'a letter is never taken out of a name')
