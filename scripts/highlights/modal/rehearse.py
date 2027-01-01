@@ -1,7 +1,7 @@
 """The helper of rehearse.sh: a rehearsal of the reel job's machines without Modal, without a model and without a secret.
 
   python rehearse.py lists                 what the images install, read from fastreel.py: a line of shell for each layer (standard library only)
-  python rehearse.py versions              the versions that the checks run with; OpenCV without its extra modules is a failure
+  python rehearse.py versions [local]      the versions that the checks run with; OpenCV without its extra modules is a failure, and so is another ffmpeg than the one of the images ("local": this computer's own is meant)
   python rehearse.py images <folder>       one Python for each image, from the pip list of that image alone, and in each one the modules that the functions of this image import
   python rehearse.py ffmpeg                is everything there that the job asks of ffmpeg? The list comes from the code, not from a person (`asked`). And does it give the numbers that the job counts on (`MEASURES`)?
   python rehearse.py film                  a made-up film through the picture code of the job
@@ -51,6 +51,15 @@ def layers():
             elif name not in ('run_commands', 'env', 'add_local_dir', 'add_local_file'): raise SystemExit(f'FAIL an image has a layer that this rehearsal does not know: {name}')
     if len(py) != 1: raise SystemExit(f'FAIL the images have more than one system or Python: {sorted(py)}')
     return py.pop(), apt, pip
+
+
+def setup():
+    """-> (the version, the command) of the ffmpeg that the images pin (fastreel.FFMPEG_SETUP). An image that does not run this command, or that gets the one of apt again behind it, is a failure."""
+    m = job()
+    for name in ('base', 'image', 'sound_image', 'who_image', 'reader_image', 'score_image'):
+        did = getattr(m, name).did; apt = [i for i, (x, a, _) in enumerate(did) if x == 'apt_install' and 'ffmpeg' in a]; put = [i for i, (x, a, _) in enumerate(did) if x == 'run_commands' and m.FFMPEG_SETUP in a]
+        if not put or max(apt, default=-1) > max(put): raise SystemExit(f'FAIL {name} does not have the pinned ffmpeg')
+    return m.FFMPEG_VERSION, m.FFMPEG_SETUP
 
 
 # ---------------------------------------------------------------- one Python for each image
@@ -146,16 +155,19 @@ def images(folder, only=()):
     print('ok each image can import what its functions import'); return 0
 
 
-def versions():
-    """What the checks run with. The packages of the images that nothing else here would miss are imported too. -> the exit code"""
-    import importlib, platform; print('Python', sys.version.split()[0], platform.system(), platform.machine()); print(lines('ffmpeg', '-hide_banner', '-version')[0]); said, bad = [], []
+def versions(local=False):
+    """What the checks run with. The ffmpeg has to be the one of the images, but for local. The packages of the images that nothing else here would miss are imported too. -> the exit code"""
+    import importlib, platform; print('Python', sys.version.split()[0], platform.system(), platform.machine()); said, bad = [], []; want = setup()[0]
+    for p in ('ffmpeg', 'ffprobe'):
+        got = lines(p, '-hide_banner', '-version')[0]; print(got)
+        if not local and got.split()[:3] != [p, 'version', want]: bad.append(f'{p} is not the one of the images, {want}')
     for m in ('numpy', 'scipy', 'cv2', 'onnxruntime', 'PIL', 'rembg', 'rtmlib', 'kokoro_onnx', 'soundfile', 'sklearn', 'skimage', 'pymatting', 'numba', 'phonemizer', 'espeakng_loader'):
         try: said.append(f"{m} {getattr(importlib.import_module(m), '__version__', '')}".strip())
         except Exception as e: bad.append(f'{m} does not load ({type(e).__name__}: {e})'[:300])
     print(', '.join(said))
     if 'cv2' in sys.modules and not hasattr(sys.modules['cv2'], 'ximgproc'): bad.append('OpenCV has no contrib modules (cv2.ximgproc): the plain package lies over the other one')
     if bad: print('FAIL ' + '; '.join(bad)); return 1
-    print('ok all packages load, and OpenCV has its contrib modules'); return 0
+    print('ok all packages load, and OpenCV has its contrib modules' + ('' if local else '; ffmpeg is the one of the images')); return 0
 
 
 # ---------------------------------------------------------------- what the code asks of ffmpeg
@@ -460,8 +472,8 @@ def model():
 if __name__ == '__main__':
     what = sys.argv[1:] or ['']
     if what[0] == 'lists':
-        import shlex; (system, py), apt, pip = layers(); print(f'SYSTEM={shlex.quote(system)}\nPYTHON={shlex.quote(py)}\nAPT={shlex.quote(" ".join(apt))}'); [print(f'PIP{i}={shlex.quote(" ".join(more + names))}') for i, (names, more) in enumerate(pip)]; print(f'PIPS={len(pip)}'); sys.exit(0)
-    if what[0] == 'versions': sys.exit(versions())
+        import shlex; (system, py), apt, pip = layers(); print(f'SYSTEM={shlex.quote(system)}\nPYTHON={shlex.quote(py)}\nAPT={shlex.quote(" ".join(apt))}'); [print(f'PIP{i}={shlex.quote(" ".join(more + names))}') for i, (names, more) in enumerate(pip)]; v, command = setup(); print(f'FFMPEG_VERSION={shlex.quote(v)}\nFFMPEG_SETUP={shlex.quote(command)}\nPIPS={len(pip)}'); sys.exit(0)
+    if what[0] == 'versions': sys.exit(versions(what[1:] == ['local']))
     if what[0] == 'images' and len(what) > 1: sys.exit(images(what[1], what[2:]))
     if what[0] == 'ffmpeg': a = check_ffmpeg(); sys.exit(check_numbers() or a)
     if what[0] == 'film': sys.exit(film())

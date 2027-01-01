@@ -1861,6 +1861,29 @@ _m, _f = _defined(None); _n, _g = _defined(os.path.dirname(fastreel.__file__)); 
 ok(_m.score_image is _m.image and _x.score_image is _x.image and 'root/score' not in str([getattr(_m, i).did for i in IM]), 'no folder: the functions of the module have the image of the job, and nothing private is in it')
 ok([getattr(_m, i).did for i in IM] == [getattr(_n, i).did for i in IM], 'a folder changes no image of the job')
 _new = [x for x in _n.score_image.did if x not in _n.image.did]; ok([x[0] for x in _new] == ['apt_install', 'pip_install', 'env', 'add_local_dir'] and _new[0][1] == ('python3', 'procps', 'fonts-dejavu-core') and _new[2][1] == ({TD.D.VARIABLE: '/root/score'},) and _new[3][1] == (os.path.dirname(fastreel.__file__), '/root/score') and _new[3][2] == (('ignore', ['**/__pycache__']),) and [x[0] for x in _n.score_image.did].index('env') < [x[0] for x in _n.score_image.did].index('add_local_dir'), f'the image of the module: {_new}')
+# the ffmpeg of the job: each image puts the pinned build over the one of apt, in the next layer, and nothing behind it brings the other one back
+for _i in (*IM, 'score_image'):
+    _did = getattr(_n, _i).did; _at = [k for k, x in enumerate(_did) if x[0] == 'run_commands' and x[1] == (fastreel.FFMPEG_SETUP,)]; ok(len(_at) == 1 and _did[_at[0] - 1][0] == 'apt_install' and set(fastreel.FFMPEG_APT) <= set(_did[_at[0] - 1][1]) and not any('ffmpeg' in x[1] for x in _did[_at[0]:]), f'the ffmpeg of {_i}: {[x[0] for x in _did]}')
+ok(all(_src.count(x) == 1 for x in (fastreel.FFMPEG_VERSION, fastreel.FFMPEG_URL, fastreel.FFMPEG_SHA256)) and re.fullmatch('[0-9a-f]{64}', fastreel.FFMPEG_SHA256) and fastreel.FFMPEG_VERSION.rsplit('-', 1)[0] in fastreel.FFMPEG_URL and all(x in fastreel.FFMPEG_SETUP for x in (fastreel.FFMPEG_URL, fastreel.FFMPEG_SHA256, 'sha256sum -c', f'= {fastreel.FFMPEG_VERSION};')), 'its version, its address and its sum stand in one place')
+ok([x for x in re.findall(r"[^\n]*/usr/bin/ff[^\n]*", _src) if 'FFMPEG_SETUP' not in x] == [], 'nothing names the program of apt')
+def _asked(said, cloud=True):
+    """`make` with a made-up ffmpeg -> (what it printed, its error, did the work start?, what Kicksmash heard)."""
+    did, heard = [], []
+    def run(cmd, **k):
+        if not cloud: raise AssertionError('asked on a Mac')
+        if said.get(cmd[0]) is None: raise FileNotFoundError(f'no {cmd[0]}')
+        return types.SimpleNamespace(stdout=said[cmd[0]] + '\nbuilt with gcc\n')
+    new = {'subprocess': types.SimpleNamespace(run=run), 'on_cloud': lambda: cloud, 'few_threads': lambda n: None, 'run_make': lambda req: did.append(req) or 'made', 'Report': lambda req, n: types.SimpleNamespace(fail=heard.append)}; keep = {k: getattr(fastreel, k) for k in new}; [setattr(fastreel, k, v) for k, v in new.items()]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as o: fastreel.make({'a': 1}); err = ''
+    except RuntimeError as e: err = str(e)
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+    return o.getvalue(), err, bool(did), heard
+_says = lambda v, p='ffmpeg': f'{p} version {v} Copyright (c) 2000-2026 the FFmpeg developers'; _v = fastreel.FFMPEG_VERSION; _both = {'ffmpeg': _says(_v), 'ffprobe': _says(_v, 'ffprobe')}
+ok(_asked(_both) == (f'ffmpeg and ffprobe {_v}\n', '', True, []), f'the log of a job starts with the version of its ffmpeg: {_asked(_both)}')
+for _bad in (dict(_both, ffmpeg=_says('6.1.1-3ubuntu5')), dict(_both, ffprobe=_says('6.1.1-3ubuntu5', 'ffprobe')), dict(_both, ffmpeg=_says(_v + '-2')), dict(_both, ffmpeg=None), dict(_both, ffmpeg='')):
+    o_, err_, did_, heard_ = _asked(_bad); ok(not did_ and not o_ and _v in err_ and 'of this machine is not' in err_ and len(heard_) == 1, f'another ffmpeg: the job stops before any work, and says it: {_bad} {err_} {heard_}')
+ok(_asked({}, cloud=False) == ('', '', True, []), 'on a Mac nobody asks: the job takes the ffmpeg of the Mac')
 ok({k: v['image'] is _n.score_image for k, v in _g.items() if 'score' in k} == dict.fromkeys(('score_phase1', 'score_phase2', 'score_rest'), True) and all(v['image'] is not _n.score_image for k, v in _g.items() if 'score' not in k), 'only its three functions have it')
 ok({k for k, v in _f.items() if 'anthropic-secret' in (v.get('secrets') or [])} == {'read_serve', 'score_phase1', 'score_phase2'} and 'secrets' not in _f['score_rest'], 'the key that pays: the two phases with a model, and the reader of the serve')
 ok([(_f[k]['cpu'], _f[k]['memory'], _f[k]['timeout']) for k in ('score_phase1', 'score_phase2')] == [(8, 16384, 7200), (8, 8192, 7200)] and _f['make']['timeout'] == 19800 and _f['make']['secrets'] == ['settings'], 'the machines of the two phases, and the job as before')

@@ -21,6 +21,31 @@ check([a for a, more in pip if '--force-reinstall' in more] == [['opencv-contrib
 said = subprocess.run([sys.executable, '-I', f'{HERE}/rehearse.py', 'lists'], capture_output=True, text=True); check(said.returncode == 0 and said.stdout.endswith(f'PIPS={len(pip)}\n'), said)
 said = subprocess.run([sys.executable, '-I', f'{HERE}/rehearse.py', 'lists'], capture_output=True, text=True, env=dict(os.environ, KICKSMASH_SCORE_PAYLOAD=HERE)); check(said.returncode == 0 and 'procps' in said.stdout and 'procps' not in apt, ('with a folder of the score module its image counts too', said))
 
+# ---------------------------------------------------------------- the ffmpeg of the images
+J = R.job(); version, command = R.setup(); check((version, command) == (J.FFMPEG_VERSION, J.FFMPEG_SETUP) and f'FFMPEG_VERSION={version}\n' in said.stdout and "FFMPEG_SETUP='set -e; " in said.stdout and {'curl', 'ca-certificates', 'xz-utils'} <= set(apt), 'the rehearsal installs it with the command of the images')
+apt_, put, late = ('apt_install', ('ffmpeg',), {}), ('run_commands', (command,), {}), ('apt_install', ('ffmpeg', 'x'), {}); keep = R.job
+for did, good in (([apt_, put], True), ([apt_], False), ([put, apt_], False), ([apt_, put, late], False), ([], False)):
+    fake = types.SimpleNamespace(**{k: R.Image([apt_, put]) for k in ('base', 'image', 'sound_image', 'who_image', 'score_image')}, reader_image=R.Image(did), FFMPEG_VERSION=version, FFMPEG_SETUP=command); R.job = lambda: fake
+    try: R.setup(); why = ''
+    except SystemExit as e: why = str(e)
+    check((why == '') == good and (good or why == 'FAIL reader_image does not have the pinned ffmpeg'), ('an image without it is a failure', did, why))
+R.job = keep
+import hashlib, shutil, tarfile
+if shutil.which('sha256sum') and shutil.which('curl') and shutil.which('xz'):      # the command itself, with a made-up archive and folders of its own: no net, and nothing of this computer changes
+    with tempfile.TemporaryDirectory() as d:
+        top = J.FFMPEG_URL.split('/')[-1][:-len('.tar.xz')]
+        def archive(v):
+            os.makedirs(f'{d}/a/{top}/bin', exist_ok=True); [(open(f'{d}/a/{top}/bin/{p}', 'w').write(f'#!/bin/sh\necho "{p} version {v} Copyright"\n'), os.chmod(f'{d}/a/{top}/bin/{p}', 0o755)) for p in ('ffmpeg', 'ffprobe', 'ffplay')]
+            with tarfile.open(f'{d}/f.tar.xz', 'w:xz') as t: t.add(f'{d}/a/{top}', top)
+            return hashlib.sha256(open(f'{d}/f.tar.xz', 'rb').read()).hexdigest()
+        def put_in(sum_):
+            for x in ('local', 'bin'): shutil.rmtree(f'{d}/{x}', ignore_errors=True); os.makedirs(f'{d}/{x}')
+            os.makedirs(f'{d}/t', exist_ok=True); c = command.replace(J.FFMPEG_URL, f'file://{d}/f.tar.xz').replace(J.FFMPEG_SHA256, sum_).replace('/usr/local/bin/', f'{d}/local/').replace('/usr/bin/', f'{d}/bin/'); check('/usr/' not in c, c)
+            r = subprocess.run(['sh', '-c', c], capture_output=True, text=True, env=dict(os.environ, PATH=f"{d}/local:{os.environ['PATH']}", TMPDIR=f'{d}/t')); return r, sorted(os.listdir(f'{d}/local')), {x: os.path.realpath(f'{d}/bin/{x}') for x in sorted(os.listdir(f'{d}/bin'))}
+        r, local, links = put_in(archive(version)); check(r.returncode == 0 and local == ['ffmpeg', 'ffprobe'] and links == {p: os.path.realpath(f'{d}/local/{p}') for p in local} and os.listdir(f'{d}/t') == [], ('the two programs, and the name in /usr/bin leads to the same one', r, local, links))
+        r, local, links = put_in(J.FFMPEG_SHA256); check(r.returncode != 0 and local == [] and links == {}, ('another file than the one with the sum: nothing is installed, and the image is not made', r, local))
+        r, local, links = put_in(archive('6.1.1')); check(r.returncode != 0, ('programs that say another version: the image is not made', r))
+
 # ---------------------------------------------------------------- a filter graph in a text
 known = {'scale', 'crop', 'overlay', 'null', 'format', 'split', 'fade'}; f = lambda t: R.filters_in(t, known)
 check(f('scale=1920:-2:flags=lanczos,crop=w=10:h=20') == {'scale': {'flags'}, 'crop': {'w', 'h'}}, f('scale=1920:-2:flags=lanczos,crop=w=10:h=20'))
@@ -84,20 +109,28 @@ with tempfile.TemporaryDirectory() as d:
 # ---------------------------------------------------------------- the packages that the checks run with
 with tempfile.TemporaryDirectory() as d:
     for m in ('numpy', 'scipy', 'cv2', 'onnxruntime', 'PIL', 'rembg', 'rtmlib', 'kokoro_onnx', 'soundfile', 'sklearn', 'skimage', 'pymatting', 'numba', 'phonemizer', 'espeakng_loader'): open(f'{d}/{m}.py', 'w').write("__version__ = '1'\n")
-    open(f'{d}/ffmpeg', 'w').write('#!/bin/bash\nfor i in {1..20000}; do echo ffmpeg version $i; done\n'); os.chmod(f'{d}/ffmpeg', 0o755)
-    def look(): return subprocess.run([sys.executable, '-S', f'{HERE}/rehearse.py', 'versions'], capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=d, PATH=d + os.pathsep + os.environ['PATH'], PYTHONDONTWRITEBYTECODE='1'))
+    def program(p, v): open(f'{d}/{p}', 'w').write(f'#!/bin/bash\necho {p} version {v} Copyright; for i in {{1..20000}}; do echo {p} says $i; done\n'); os.chmod(f'{d}/{p}', 0o755)
+    program('ffmpeg', version); program('ffprobe', version)
+    def look(*how): return subprocess.run([sys.executable, '-S', f'{HERE}/rehearse.py', 'versions', *how], capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=d, PATH=d + os.pathsep + os.environ['PATH'], PYTHONDONTWRITEBYTECODE='1'))
     r = look(); check(r.returncode == 1 and 'no contrib modules' in r.stdout.splitlines()[-1], ('OpenCV without cv2.ximgproc', r)); open(f'{d}/cv2.py', 'a').write('ximgproc = 1\n')
-    r = look(); check(r.returncode == 0 and 'ffmpeg version 1\n' in r.stdout and r.stdout.count('ffmpeg version') == 1, ('one line of an ffmpeg that says much', r)); os.remove(f'{d}/phonemizer.py'); r = look(); check(r.returncode == 1 and 'phonemizer does not load' in r.stdout, r)
+    r = look(); check(r.returncode == 0 and f'ffmpeg version {version} Copyright\n' in r.stdout and ' says ' not in r.stdout and r.stdout.splitlines()[-1].endswith('; ffmpeg is the one of the images'), ('one line of an ffmpeg that says much', r))
+    for p in ('ffmpeg', 'ffprobe'):
+        program(p, '6.1.1-3ubuntu5'); r = look(); check(r.returncode == 1 and r.stdout.splitlines()[-1] == f'FAIL {p} is not the one of the images, {version}' and f'{p} version 6.1.1-3ubuntu5' in r.stdout, ('another ffmpeg than the one of the images', r)); r = look('local'); check(r.returncode == 0 and f'{p} version 6.1.1-3ubuntu5' in r.stdout, ('but on a computer with its own it is said only', r)); program(p, version)
+    os.remove(f'{d}/phonemizer.py'); r = look(); check(r.returncode == 1 and 'phonemizer does not load' in r.stdout, r)
 
 # ---------------------------------------------------------------- the one line at the end
+src_sh = open(f'{HERE}/rehearse.sh').read(); check('sh -c "$FFMPEG_SETUP"' in src_sh and 'github.com/BtbN' not in src_sh + open(f'{HERE}/rehearse.py').read() and src_sh.index('step "pinned ffmpeg"') > src_sh.index('step "apt packages"'), 'the shell runs the command of the images, after the packages of apt, and has no copy of it')
 with tempfile.TemporaryDirectory() as d:
     os.makedirs(f'{d}/w/home/fonts'); [open(f'{d}/w/home/fonts/BarlowCondensed-{w}.ttf', 'w').write('x') for w in ('Medium', 'SemiBold', 'Bold', 'ExtraBold', 'ExtraBoldItalic')]      # so that nothing is fetched
     def put(name, text): open(f'{d}/{name}', 'w').write('#!/bin/bash\n' + text); os.chmod(f'{d}/{name}', 0o755)
     put('ffmpeg', 'echo ffmpeg version 0\n'); put('python', '[ "$2" = "$BREAK" ] && { echo "$HOME/x is broken"; exit 1; }; echo fine\n')
     os.makedirs(f'{d}/w/images/image/bin'); open(f'{d}/w/images/image/bin/python', 'w').write('#!/bin/bash\necho the Python of the image: $2\n'); os.chmod(f'{d}/w/images/image/bin/python', 0o755)
-    def go(brk, model='0', images='0'): return subprocess.run(['bash', f'{HERE}/rehearse.sh', '--local'], capture_output=True, text=True, env=dict(os.environ, REHEARSE_DIR=f'{d}/w', HL_PYTHON=f'{d}/python', FFBIN=d, BREAK=brk, REHEARSE_MODEL=model, REHEARSE_IMAGES=images, HOME='/home/some-person'))
+    def go(brk, model='0', images='0', **half): return subprocess.run(['bash', f'{HERE}/rehearse.sh', '--local'], capture_output=True, text=True, env=dict(os.environ, REHEARSE_DIR=f'{d}/w', HL_PYTHON=f'{d}/python', FFBIN=d, BREAK=brk, REHEARSE_MODEL=model, REHEARSE_IMAGES=images, HOME='/home/some-person', **half))
     r = go('nothing'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model)', r); check('-- man/woman model: skipped, REHEARSE_MODEL=1 loads it' in r.stdout and '-- one Python for each image: skipped, ' in r.stdout and 'the Python of the image' not in r.stdout, r)
     r = go('nothing', '1', '1'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK' and 'skipped' not in r.stdout and 'the Python of the image: film' in r.stdout, r)
     r = go('versions'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: versions', r); r = go('images', '0', '1'); check(r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: one Python for each image' and 'the Python of the image' not in r.stdout, r)
-    r = go('film'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: made-up film' and '-- Python tests: ok' in r.stdout, r); check('~/x is broken' in r.stdout and 'some-person' not in r.stdout, ('the home folder is not in the log', r.stdout))
+    r = go('film'); check(r.returncode == 1 and r.stdout.splitlines()[-1] == 'REHEARSAL FAILED: made-up film' and '-- Python tests: ok' in r.stdout, r);
+    r = go('tests', REHEARSE_TESTS='0'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model; Python tests)' and '-- made-up film: ok' in r.stdout, ('the half without the tests', r))
+    r = go('film', REHEARSE_FILM='0'); check(r.returncode == 0 and r.stdout.splitlines()[-1] == 'REHEARSAL OK (skipped: one Python for each image; man/woman model; made-up film)' and '-- Python tests: ok' in r.stdout, ('the half without the film', r)); r = go('film')
+    check('~/x is broken' in r.stdout and 'some-person' not in r.stdout, ('the home folder is not in the log', r.stdout))
 print(f'ok {n} checks{later}')

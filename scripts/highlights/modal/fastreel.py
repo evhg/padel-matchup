@@ -127,17 +127,33 @@ vol = modal.Volume.from_name('kicksmash-matches')
 # place): the operator's, or an empty one for a dry run.
 SECRETS = [modal.Secret.from_dict(SETTINGS)]
 
+# The ffmpeg of every machine of this job: a static build of 9.1, the version of the Mac on which the job was made and its answers were checked. The one of Ubuntu 24.04 (6.1.1) makes other pictures from
+# the same film: up to 60 of 255 levels in the colours of an HDR film and up to 250 in the small pictures in which the court and the people are found, without an error. This build is within 1 level of the Mac.
+# These three values are the only place that names it: the images, the rehearsal (modal/rehearse.sh) and the check at the start of a job (`pinned_ffmpeg`) read them here. To move to a newer one: change the
+# three (the version is the third word of "ffmpeg -version"), run the rehearsal on Ubuntu, and compare a reel with the one before. Take a build of a month's last day: those are kept for about two years.
+FFMPEG_VERSION = 'n9.1-70-g8012bd6348-20261231'
+FFMPEG_URL = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-31-12-43/ffmpeg-n9.1-70-g8012bd6348-linux64-gpl-9.1.tar.xz'
+FFMPEG_SHA256 = 'ccf33a202987e869a76ae369baf12e5d98d4f585086f460f8980ce51e51e9943'
+# What an image needs for it. The package ffmpeg stays for what comes with it: the settings of fontconfig (serve_reader.py draws letters and names no font file) and system libraries that the packages of
+# Python may look for. Its own programs are replaced by links to the pinned ones, so that no path leads to them, whatever name or folder a program asks for.
+FFMPEG_APT = ['ffmpeg', 'curl', 'ca-certificates', 'xz-utils']
+# One command of sh, which stops at the first thing that is not right: another file than the one with this sum, or programs that say another version, give no image.
+FFMPEG_SETUP = (f'set -e; d="$(mktemp -d)"; curl -sSfL --retry 5 -o "$d/ffmpeg.tar.xz" {FFMPEG_URL}; echo "{FFMPEG_SHA256}  $d/ffmpeg.tar.xz" | sha256sum -c -; '
+                f'tar -xJf "$d/ffmpeg.tar.xz" -C "$d" --strip-components=1 {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffmpeg {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffprobe; '
+                'for p in ffmpeg ffprobe; do install -m 755 "$d/bin/$p" /usr/local/bin/$p; ln -sf /usr/local/bin/$p /usr/bin/$p; done; rm -rf "$d"; '
+                f'for p in ffmpeg ffprobe; do test "$($p -version | head -n 1 | cut -d " " -f 3)" = {FFMPEG_VERSION}; done')
+
 # The Python (3.12) and the packages of the Mac that makes the reels every day (26 December 2026); each one has a ready wheel for x86-64 Linux. The second line: what they
 # bring that computes a picture or a voice. rtmlib asks for both OpenCV packages, and both write the folder cv2: the last one wins. On the Mac that is the contrib one, so `base` lays it once more, last.
 PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0.16', 'scipy==1.18.1', 'pillow==13.0.0', 'tqdm==4.70.1', 'soundfile==0.14.0', 'rembg==2.0.87', 'kokoro-onnx==0.6.1', 'opencv-python==5.1.0.95', 'opencv-contrib-python==5.1.0.95',
       'scikit-image==0.26.0', 'pymatting==1.1.16', 'numba==0.68.1', 'llvmlite==0.50.0', 'phonemizer==3.6.0', 'espeakng-loader==0.2.4', 'joblib==1.6.0']
 # the fonts of script_fonts.py for a name or a venue that the house font has no letters for; raqm and fribidi put Thai marks and Arabic in their places
-base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
+base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').run_commands(FFMPEG_SETUP).pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
 # "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
 # It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
-reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'fonts-dejavu-core').pip_install('anthropic==2.14.0')
+reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'fonts-dejavu-core').run_commands(FFMPEG_SETUP).pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # The private score module (score_door.py). Its folder is on the computer that deploys, and the variable names it: then the three functions of the
 # module (score_phase1, score_phase2, score_rest) have it at /root/score. No folder: `score_image` is `image`, and a request with "score_chain" hears that there is no module. The image has the same variable, so a machine of it reads these lines as the
@@ -149,7 +165,7 @@ if _module and os.path.isdir(_module):
                    .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']).add_local_dir(_module, '/root/score', ignore=['**/__pycache__']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
-sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install('ffmpeg', 'nodejs')
+sound_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'nodejs').run_commands(FFMPEG_SETUP)
                .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
                .add_local_file(f'{HL}/film_plan.js', '/root/hl/film_plan.js')
                .add_local_file(f'{os.path.dirname(os.path.dirname(HL))}/public/lab/rf-core.js', '/root/hl/rf-core.js'))
@@ -207,6 +223,18 @@ def sh(cmd, env=None, check=True):
     a = time.time(); r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if check and r.returncode != 0: raise RuntimeError(f"{os.path.basename(cmd[0])} {os.path.basename(cmd[1]) if len(cmd) > 1 else ''} failed: {both(r.stdout, r.stderr)[-1500:]}")
     return round(time.time() - a, 1), both(r.stdout, r.stderr)
+
+
+def on_cloud(): return os.path.isdir('/root/hl')      # the place of this folder in the images
+
+
+def pinned_ffmpeg():
+    """What the log says of the ffmpeg of this machine. An error when ffmpeg or ffprobe is not the pinned one: another version gives other colours and other rallies, and no error of its own."""
+    for p in ('ffmpeg', 'ffprobe'):
+        try: said = subprocess.run([p, '-version'], capture_output=True, text=True).stdout.split('\n')[0]
+        except OSError as e: said = str(e)
+        if said.split()[:3] != [p, 'version', FFMPEG_VERSION]: raise RuntimeError(f'{p} of this machine is not {FFMPEG_VERSION} but says "{said[:100]}": the image was made without FFMPEG_SETUP')
+    return f'ffmpeg and ffprobe {FFMPEG_VERSION}'
 
 
 THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
@@ -1442,9 +1470,10 @@ def teams_from_zero(req):
 def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
-    first real start failed, and the page waited for a reel that never came)."""
+    first real start failed, and the page waited for a reel that never came). Before any work it looks at the ffmpeg of the image; on a Mac (local_reel.py) the job takes the one of the Mac."""
     few_threads(1)
     try:
+        if on_cloud(): print(pinned_ffmpeg(), flush=True)
         return run_make(req)
     except Exception as e:
         Report(req, 0).fail(f'{type(e).__name__}: {str(e)[-240:]}')
