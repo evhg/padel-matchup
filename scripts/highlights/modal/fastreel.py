@@ -2169,7 +2169,8 @@ def run_steps(req, doors):
             for x in (f'{M}/versus-m{m}-{k}.{e}' for k in ('wide', 'tall') for e in ('mp4', 'json')):
                 if os.path.exists(x): os.remove(x)
         vol.commit(); stop_if_strict(req, drawn)
-    if look_on(req): clock['opening_hits'] = opening_hits.remote(W); vol.reload(); print('opening', clock['opening_hits'], flush=True)
+    # the score and the points of this run are written since the last commit: another machine reads them now, and a reload must not meet files that are not saved
+    if look_on(req): vol.commit(); clock['opening_hits'] = opening_hits.remote(W); vol.reload(); print('opening', clock['opening_hits'], flush=True)
     if str(clock.get('opening_hits')).startswith('no shots: '): drawn = drawn + stop_if_strict(req, [way_out('opening', 'the opening without the hits before its title', clock['opening_hits'][10:])])
     clock['opening_wait'] = round(time.time() - a)
     clock['look'] = look_of(W); print('look', clock['look'], flush=True)
