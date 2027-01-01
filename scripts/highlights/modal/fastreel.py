@@ -137,11 +137,12 @@ FFMPEG_SHA256 = 'ccf33a202987e869a76ae369baf12e5d98d4f585086f460f8980ce51e51e994
 # What an image needs for it. The package ffmpeg stays for what comes with it: the settings of fontconfig (serve_reader.py draws letters and names no font file) and system libraries that the packages of
 # Python may look for. Its own programs are replaced by links to the pinned ones, so that no path leads to them, whatever name or folder a program asks for.
 FFMPEG_APT = ['ffmpeg', 'curl', 'ca-certificates', 'xz-utils']
-# One command of sh, which stops at the first thing that is not right: another file than the one with this sum, or programs that say another version, give no image.
-FFMPEG_SETUP = (f'set -e; d="$(mktemp -d)"; curl -sSfL --retry 5 -o "$d/ffmpeg.tar.xz" {FFMPEG_URL}; echo "{FFMPEG_SHA256}  $d/ffmpeg.tar.xz" | sha256sum -c -; '
+# One command of sh, which stops at the first thing that is not right: another file than the one with this sum, or programs that say another version, give no image. FFMPEG_CHECK asks each of the four
+# paths that lead to a program, by its full name: the PATH shows one of them only. An image with a later layer of apt (`score_image`) runs it once more behind that layer: a package that brought another ffmpeg gives no image.
+FFMPEG_CHECK = f'for p in /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/bin/ffmpeg /usr/bin/ffprobe; do test "$("$p" -version | head -n 1 | cut -d " " -f 3)" = "{FFMPEG_VERSION}" || exit 1; done'
+FFMPEG_SETUP = (f'set -e; d="$(mktemp -d)"; trap \'rm -rf "$d"\' EXIT; curl -sSfL --retry 5 -o "$d/ffmpeg.tar.xz" "{FFMPEG_URL}"; echo "{FFMPEG_SHA256}  $d/ffmpeg.tar.xz" | sha256sum -c -; '
                 f'tar -xJf "$d/ffmpeg.tar.xz" -C "$d" --strip-components=1 {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffmpeg {FFMPEG_URL.split("/")[-1][:-len(".tar.xz")]}/bin/ffprobe; '
-                'for p in ffmpeg ffprobe; do install -m 755 "$d/bin/$p" /usr/local/bin/$p; ln -sf /usr/local/bin/$p /usr/bin/$p; done; rm -rf "$d"; '
-                f'for p in ffmpeg ffprobe; do test "$($p -version | head -n 1 | cut -d " " -f 3)" = {FFMPEG_VERSION}; done')
+                'for p in ffmpeg ffprobe; do install -m 755 "$d/bin/$p" /usr/local/bin/$p; ln -sf /usr/local/bin/$p /usr/bin/$p; done; ' + FFMPEG_CHECK)
 
 # The Python (3.12) and the packages of the Mac that makes the reels every day (26 December 2026); each one has a ready wheel for x86-64 Linux. The second line: what they
 # bring that computes a picture or a voice. rtmlib asks for both OpenCV packages, and both write the folder cv2: the last one wins. On the Mac that is the contrib one, so `base` lays it once more, last.
@@ -161,7 +162,7 @@ reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt
 _module = os.environ.get('KICKSMASH_SCORE_PAYLOAD') or ''
 score_image = image
 if _module and os.path.isdir(_module):
-    score_image = (base.apt_install('python3', 'procps', 'fonts-dejavu-core').pip_install('anthropic==2.14.0').env({'KICKSMASH_SCORE_PAYLOAD': '/root/score'})
+    score_image = (base.apt_install('python3', 'procps', 'fonts-dejavu-core').run_commands(FFMPEG_CHECK).pip_install('anthropic==2.14.0').env({'KICKSMASH_SCORE_PAYLOAD': '/root/score'})
                    .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']).add_local_dir(_module, '/root/score', ignore=['**/__pycache__']))
 # A whole film's sound: the Rally Finder's core in Node, the file the phone loads (public/lab/rf-core.js), and the
 # engine's python files, which every machine of the job imports this file beside.
@@ -225,16 +226,21 @@ def sh(cmd, env=None, check=True):
     return round(time.time() - a, 1), both(r.stdout, r.stderr)
 
 
-def on_cloud(): return os.path.isdir('/root/hl')      # the place of this folder in the images
+def on_cloud():
+    """Is this a machine of Modal? By the variable that Modal itself sets in each of its containers, and that its own client asks (modal/config.py, `_is_remote`). Not by a folder: local_reel.py gives this
+    file the folders of its own run, so on a Mac each of them is there."""
+    return os.environ.get('MODAL_IS_REMOTE') == '1'
 
 
 def pinned_ffmpeg():
-    """What the log says of the ffmpeg of this machine. An error when ffmpeg or ffprobe is not the pinned one: another version gives other colours and other rallies, and no error of its own."""
+    """On a machine of Modal: an error when ffmpeg or ffprobe is not the pinned one, and else a line in the log. Another version gives other colours and other rallies, and no error of its own. `make` asks it
+    for its own image, and each function that runs on another image and starts one of the two asks it first. On a Mac (local_reel.py) the job takes the ffmpeg of the Mac, and nobody asks."""
+    if not on_cloud(): return
     for p in ('ffmpeg', 'ffprobe'):
-        try: said = subprocess.run([p, '-version'], capture_output=True, text=True).stdout.split('\n')[0]
-        except OSError as e: said = str(e)
-        if said.split()[:3] != [p, 'version', FFMPEG_VERSION]: raise RuntimeError(f'{p} of this machine is not {FFMPEG_VERSION} but says "{said[:100]}": the image was made without FFMPEG_SETUP')
-    return f'ffmpeg and ffprobe {FFMPEG_VERSION}'
+        try: r = subprocess.run([p, '-version'], capture_output=True, text=True); said, code, more = r.stdout.split('\n')[0], r.returncode, r.stderr.strip()
+        except OSError as e: said, code, more = '', 'not started', str(e)
+        if code != 0 or said.split()[:3] != [p, 'version', FFMPEG_VERSION]: raise RuntimeError(f'{p} of this machine is not {FFMPEG_VERSION} but says "{said[:100]}" (exit code {code}): the image was made without FFMPEG_SETUP' + (f'. {more[-200:]}' if more else ''))
+    print(f'ffmpeg and ffprobe {FFMPEG_VERSION}', flush=True)
 
 
 THREADS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')
@@ -683,6 +689,7 @@ def film_sound(video):
     2026). Answers the plan: the stretches, and every point the sound found ("rallies"), the most the film can hold
     (honest.py)."""
     few_threads(2)
+    pinned_ffmpeg()
     vol.reload(); a = time.time()
     rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip().split(',')[0]      # an older ffprobe writes a comma behind it when the stream has side data
     if not rate.isdigit(): raise RuntimeError('the film has no sound: its stretches come from the sound')
@@ -844,6 +851,7 @@ def join_clean(W, video, parts, drop_s, info):
 def players(W, req, answer):
     """People in each frame (run_det.py, cands.py, feat2.py, feat.py), then who is who (who.py)."""
     few_threads(16)
+    pinned_ffmpeg()
     vol.reload(); env = home(W); M = f'{W}/match'; H = '/root/hl'; times = {}
     if not os.path.exists(f'{M}/feat-dino.npz'):
         # the detector uses 4 threads (det.py): four of them on four quarters of the frames, and all of them together the cores of the step; then one list in frame order. PEOPLE_PROCS: how many (local_reel.py)
@@ -875,7 +883,7 @@ def read_serve(job):
     of that day passed 24 of 24 calls at 4 at a time (20 of 24 at 8); the SDK waits as retry-after says
     (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
     most, a clip's reader 14 sheets at most: about $0.10 a clip through Roteo, as Roteo bills it (x-roteo-cost-usd)."""
-    import sys; sys.path.insert(0, '/root/hl'); import serve_reader
+    import sys; sys.path.insert(0, '/root/hl'); import serve_reader; pinned_ffmpeg()
     pid, video, a, b, last_t = job
     r = serve_reader.read_clip(video, a, b, last_t)
     return pid, r
@@ -1470,10 +1478,10 @@ def teams_from_zero(req):
 def make(req):
     """The whole fast reel (`run_make`). A step that fails tells Kicksmash, for each match of the upload, before the
     error goes on: the page then says the reel did not work, and the note desk looks at why (25 November 2026: the
-    first real start failed, and the page waited for a reel that never came). Before any work it looks at the ffmpeg of the image; on a Mac (local_reel.py) the job takes the one of the Mac."""
+    first real start failed, and the page waited for a reel that never came). Before any work it looks at the ffmpeg of the image (`pinned_ffmpeg`)."""
     few_threads(1)
     try:
-        if on_cloud(): print(pinned_ffmpeg(), flush=True)
+        pinned_ffmpeg()
         return run_make(req)
     except Exception as e:
         Report(req, 0).fail(f'{type(e).__name__}: {str(e)[-240:]}')
@@ -1615,7 +1623,7 @@ def score_save():
 
 def score_step(what, video, D, finder=None, cores=2, limit=600, job=None):
     """One call of the module on this machine. What it spends is on the volume while it works (score_door.guarded), so a machine that is stopped or lost does not hide it from the next start."""
-    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door
+    import sys; sys.path.insert(0, '/root/hl' if os.path.isdir('/root/hl') else HL); import score_door; pinned_ffmpeg()
     r = score_door.guarded(score_claims(), score_save, vol.reload, what, video, D, job, finder=finder, cores=cores, limit=limit); print(what, json.dumps(r)[:600], flush=True)
     return r
 

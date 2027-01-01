@@ -212,7 +212,8 @@ def clean_graph(info, width, chip=False):
 
 
 def cut_command(video, start, end, n, info, big, prox, seen, chip=False, fill=False):
-    """The ffmpeg command of one stretch: `n` pictures of the film from `start`, as the clean piece `big` and the 1080p piece `prox`. The file
+    """The ffmpeg command of one stretch: `n` pictures of the film from `start`, as the clean piece `big` and the 1080p piece `prox`. Both are bt709, and the graph itself turns the colours into it
+    (`clean_graph`: the curve of an HDR film, or TO709): C709 behind it gives the files their names only, and no version of ffmpeg has to guess from these names that it must turn something. The file
     `seen` gets the film's time of each picture that was read (`seen_times`). chip: the video chip reads the film and writes the files, and
     stops at the first error (-xerror); the size and the colours come from the same filters as in software. fill: the pictures go to their
     own time, and where the film has none the picture before stays; in software no share of errors stops it then."""
