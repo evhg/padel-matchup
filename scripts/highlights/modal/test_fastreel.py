@@ -631,6 +631,17 @@ with tempfile.TemporaryDirectory() as td:
     for doc_, want in (({'points': []}, {}), ({'no_replay': {'c1': 'the ball is not seen'}}, {'c1': 'the ball is not seen'})): json.dump(doc_, open(f'{td}/points.json', 'w')); ok(fastreel.no_replay_of(td) == want, f'{want}')
 src_ = open(fastreel.__file__).read().split('\ndef run_make(')[1]; ok("'no_replay': no_replay_of(M)" in src_ and "'replays': replays_of(M)" in src_, 'reel.json has replays and no_replay'); ok("'fps': fps, 'real': min(fps, info.get('real') or fps)," in src_, 'a film that comes cut also says how many real pictures a second it has'); ok(src_.index('points_of(W, env)') < src_.index('refined(pts, W, M, req)') < src_.index('slow = no_slow_parts(M)') < src_.index('parts_of(W, scale, env, by_points)'), 'after the points are made, before the parts are planned')
 
+# the rate of the sound of a film, as each ffprobe writes it: an older one puts a comma behind the value when the stream has side data
+def rate_heard(said):
+    asked = []; stop = RuntimeError('enough')
+    def sh(c, *a, **k): asked.append(c[c.index('-ar') + 1]); raise stop
+    new = {'sh': sh, 'few_threads': lambda n: None, 'vol': types.SimpleNamespace(reload=lambda: None), 'subprocess': types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout=said))}; keep = {k: getattr(fastreel, k) for k in new}
+    [setattr(fastreel, k, v) for k, v in new.items()]
+    try: fastreel.film_sound('film.mov')
+    except RuntimeError as e: return asked[0] if e is stop else str(e)
+    finally: [setattr(fastreel, k, v) for k, v in keep.items()]
+ok([rate_heard(x) for x in ('48000\n', '48000,\n')] == ['48000'] * 2 and 'no sound' in rate_heard('\n') and 'no sound' in rate_heard(''), 'the rate of the sound, with a comma behind it and without')
+
 # the size of a turned film, as film_clips.probe gives it
 def probed(side, mean='0/0'):
     run_ = fastreel.subprocess.run; s_ = {'width': 3840, 'height': 2160, 'r_frame_rate': '60000/1001', 'avg_frame_rate': mean, 'color_transfer': 'arib-std-b67', 'pix_fmt': 'yuv420p10le', **({'side_data_list': [{'side_data_type': 'DOVI configuration record'}, *side]} if side is not None else {})}

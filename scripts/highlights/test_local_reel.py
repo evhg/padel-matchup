@@ -655,6 +655,11 @@ def test_small_things():
     for size in ('1920x1080', '1080x1920', '2160x3840'): f = f'{W}/match/versus-m1-wide.mp4'; subprocess.run([f'{L.find_ffmpeg()}/ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=s={size}:d=0.1:r=10', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', f], check=True); got.append(L.reads_clean('ffmpeg', ['-i', f, 'v.jpg']))
     ok(got == [False, False, True], f'an opening of 1080p, as the card of the look, waits for no lock: {got}'); job = [W, False, 'none', False, 2]; got = [L.works_in_4k('finish_layout', [job])]
     for q in ({'master4k': True}, {}): json.dump(q, open(f'{W}/match/request.json', 'w')); got.append(L.works_in_4k('finish_layout', [job]))
+    said = {}; was = os.environ.get('REEL_FF'); os.environ['REEL_FF'] = W      # the size as each ffprobe writes it: an older one puts a comma behind it when the file has side data
+    try:
+        for text in ('1920,1080', '1920,1080,', '3840,2160', '3840,2160,', ''): open(f'{W}/ffprobe', 'w').write(f'#!/bin/sh\necho "{text}"\n'); os.chmod(f'{W}/ffprobe', 0o755); said[text] = L.is_wide('a.mp4')
+    finally: os.environ.pop('REEL_FF') if was is None else os.environ.update(REEL_FF=was)
+    ok(list(said.values()) == [False, False, True, True, True], f'a comma behind the size changes nothing: {said}')
     json.dump({'master4k': True}, open(f'{W}/match/request.json', 'w')); got += [L.works_in_4k('finish_layout', [job[:4] + [1]]), L.works_in_4k('render_part', [[]]), L.works_in_4k('follow', [[]])]; shutil.rmtree(W); ok(got == [False, True, False, False, True, False], f'a finish with the 4K master is 4K work from start to end: {got}')
     ok(int(R.step_env('openings', 2)['REEL_SEARCH_LIMIT']) < L.LONGEST['openings'], 'the search for the portraits without names ends itself before the run would stop it'); ok([R.step_env(k, 2).get('MallocLargeCache') for k in ('openings', 'opening-1-wide', 'follow-1')] == ['0', '0', None], 'the cut of a portrait gives its memory back'); shutil.rmtree(R.root)
     d = os.path.realpath(tempfile.mkdtemp()); open(f'{d}/f.mov', 'w').close(); os.symlink(f'{d}/f.mov', f'{d}/l.mov')

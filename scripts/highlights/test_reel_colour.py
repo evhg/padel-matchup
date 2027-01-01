@@ -72,6 +72,13 @@ if 'maths' in GROUPS:
     ok(d.max() < 1 and o.max() <= 1 and o.min() >= 0, f'a strong colour is not cut off at one side: its hue stays {d.max()}')
     x = rc.table({'used': STATS})[24, 14, 10]; ok(np.abs(x - out((0.75, 0.4375, 0.3125))).max() < 1e-5 and strong(x) < 0.56, f'the table has the grade and the skin guard in it: {x}')
     ok(rc.unsure(STATS, 9) == '' and 'pictures' in rc.unsure(STATS, 3) and 'light goes' in rc.unsure([0.1, 0.2, 0.3], 9) and 'middle' in rc.unsure([0.0, 0.05, 0.9], 9) and 'middle' in rc.unsure([0.3, 0.9, 1.0], 9), 'what is not sure')
+    # the curve of a film (hdr.kind), as each ffprobe writes it: an older one puts a comma behind the value when the film has side data (a phone that was held upright)
+    import hdr, types; was = hdr.subprocess; kinds = {}
+    for said in ('arib-std-b67\n', 'arib-std-b67,\n', 'smpte2084\n', 'smpte2084,\n', 'bt709\n', 'bt709,\n', 'unknown\n', '\n', ',\n', ''):
+        hdr.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout=said))
+        try: kinds[said] = hdr.kind('film.mov')
+        finally: hdr.subprocess = was
+    ok(kinds == {**dict.fromkeys(kinds), 'arib-std-b67\n': HLG, 'arib-std-b67,\n': HLG, 'smpte2084\n': 'smpte2084', 'smpte2084,\n': 'smpte2084'}, f'the curve of a film, with a comma behind it and without: {kinds}')
     # the bright end held back: nothing burns, the light goes up all the way, and more hold gives the clouds more room
     top = {}
     for v in rc.HOLD:

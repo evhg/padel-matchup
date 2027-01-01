@@ -44,7 +44,7 @@ R.lines, R.asked = keep
 keep = R.MEASURES; fine, off, torn = lambda D: ('49151', []), lambda D: ('43105', ['43105 and not 49151']), lambda D: 1 / 0      # one wrong number fails, and so does a measurement that gives no answer; the others still run
 for m, code, words in (([fine], 0, 'ok 1 measurements'), ([off, fine], 1, 'FAIL this ffmpeg gives other numbers: <lambda>: 43105 and not 49151'), ([torn, fine], 1, 'ZeroDivisionError')):
     R.MEASURES = m; r = heard(R.check_numbers); check(r[0] == code and words in r[1].splitlines()[-1] and r[1].count('49151') >= 1, r)
-R.MEASURES = keep; check([f.__name__ for f in R.MEASURES] == ['lime', 'veil'], 'the measurements')
+R.MEASURES = keep; check([f.__name__ for f in R.MEASURES] == ['lime', 'veil', 'turned'], 'the measurements')
 was = R.job, dict(os.environ); load = lambda word: f'[ "${{HF_HUB_OFFLINE:-0}}" = {word} ] # from_pretrained'; net, env, none = ('run_commands', (load(0),), {}), ('env', ({'HF_HUB_OFFLINE': '1'},), {}), ('run_commands', (load(1),), {})
 for did, preset, code, words in (([net, env, none], None, 0, 'and then without the net'), ([net, env, none], '1', 0, 'and then without the net'), ([net, net], None, 1, 'once from the net and once without'), ([net], None, 1, 'once from the net and once without'), ([env, none], None, 1, 'once from the net and once without'), ([], None, 1, 'once from the net and once without'), ([none, env, none], None, 1, 'does not load from the net')):
     os.environ.pop('HF_HUB_OFFLINE', None)

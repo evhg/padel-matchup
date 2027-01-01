@@ -656,7 +656,7 @@ def film_sound(video):
     (honest.py)."""
     few_threads(2)
     vol.reload(); a = time.time()
-    rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip()
+    rate = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate', '-of', 'csv=p=0', video], capture_output=True, text=True).stdout.strip().split(',')[0]      # an older ffprobe writes a comma behind it when the stream has side data
     if not rate.isdigit(): raise RuntimeError('the film has no sound: its stretches come from the sound')
     sh(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', video, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', rate, '-f', 'f32le', '/tmp/sound.raw'])
     read = round(time.time() - a, 1)

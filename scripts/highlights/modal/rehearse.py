@@ -327,7 +327,17 @@ def veil(D):
     return f'{step}: ' + ', '.join(said), bad
 
 
-MEASURES = [lime, veil]      # each one takes an empty folder -> (what it measured, what is wrong)
+def turned(D):
+    """An HDR film of a phone that was held upright: its picture is turned by a note beside it. hdr.kind has to see the curve, or the reel is grey, and film_clips.probe the turn."""
+    import film_clips as fc, hdr; f, t = f'{D}/flat.mp4', f'{D}/turned.mp4'; names = 'colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited'
+    made('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=0.5,format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', f'log-level=error:pools=2:{names}', '-tag:v', 'hvc1', f)
+    made('-display_rotation', '90', '-i', f, '-c', 'copy', t); said, bad = [], []
+    for name, film, want in (('as it is', f, (320, 180, False)), ('turned', t, (180, 320, True))):
+        i = fc.probe(film); got = (hdr.kind(film), i['trc'], (i['w'], i['h'], i['turned'])); said.append(f'{name} {got}'); bad += [f'an HLG film, {name}, is read as {got}'] if got != ('arib-std-b67', 'arib-std-b67', want) else []
+    return ', '.join(said), bad
+
+
+MEASURES = [lime, veil, turned]      # each one takes an empty folder -> (what it measured, what is wrong)
 
 
 def check_numbers():
