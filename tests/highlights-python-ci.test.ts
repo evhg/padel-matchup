@@ -193,3 +193,12 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: one part of the free rehearsal of the reel job in the base system of the cloud images.
+describe("rehearsal on the image base system", () => {
+  it("ends with REHEARSAL OK", () => {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "-e", "REHEARSE_IMAGES=0", "-e", "REHEARSE_FILM=0", "-e", "REHEARSE_CORES=4", "-e", "REHEARSE_TEST_ONLY=modal/test_links.py test_ball_4k.py test_ball_score_film.py test_bench_pointend.py test_escalate.py test_fireball.py test_last_score.py test_match_technique.py test_option2c.py test_people.py test_portrait.py test_reel_checks.py test_score_calls.py test_serve_filter.py test_stamp.py test_triage_reader.py", "ubuntu:24.04", "bash", "scripts/highlights/modal/rehearse.sh"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    writeSync(1, "\nREHEARSAL BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nREHEARSAL END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 15.5 * 60 * 1000);
+});
