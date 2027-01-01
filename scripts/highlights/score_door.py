@@ -17,10 +17,11 @@ import json, os, signal, subprocess, sys, threading, time, uuid
 
 VARIABLE, PLACE = 'KICKSMASH_SCORE_PAYLOAD', '/root/score'
 CORES = 'KICKSMASH_SCORE_CORES'      # the cores that a phase may use, for entry.py
-FORMS, TRANSPORTS = ('plain', 'session'), ('anthropic', 'sub')
-PAID = 'anthropic'                   # the only transport that pays by the call: it needs a limit in dollars
+FORMS, TRANSPORTS = ('plain', 'session'), ('anthropic', 'runner', 'sub')
 MOST = 100                           # dollars: a "max_dollars" over this is taken for a typing error
-KEYS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')      # these pay: only the check and the two phases that may ask a model get them, and only with PAID
+KEYS = {'anthropic': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'),      # these pay: only the check and the two phases that may ask a model get them, and only those of the transport of the request
+        'runner': ('RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE', 'RUNNER_URL')}      # the last one is no key: the address that the signed questions go to
+PAID = tuple(KEYS)                   # the transports that pay by the call: each needs a limit in dollars
 ELSEWHERE = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX')      # these send a key or a question to another address: no call gets them
 GRACE = 60                           # s between "stop" and "kill". The module needs up to 50 s to end what it started
 KILL = 10                            # s after "kill"
@@ -41,9 +42,10 @@ def refused(ask):
     if more: return f'"score_chain" has a key that nobody knows: {words(", ".join(more), 80)}'
     for k, good in (('form', FORMS), ('transport', TRANSPORTS)):
         if ask.get(k) not in good: return f'"{k}" in "score_chain" must be one of {", ".join(good)}'
-    if ask['transport'] == PAID and ask['form'] != 'plain': return f'the transport "{PAID}" needs the form "plain"'
+    by = ask['transport']; pays = by in PAID
+    if pays and ask['form'] != 'plain': return f'the transport "{by}" needs the form "plain"'
     d = ask.get('max_dollars'); limit = isinstance(d, (int, float)) and not isinstance(d, bool) and 0 < d <= MOST      # no math.isfinite: it raises for a whole number of 400 digits
-    if ask['transport'] == PAID and not limit: return f'the transport "{PAID}" pays for each call, so "score_chain" needs "max_dollars", a number over 0 and at most {MOST}'
+    if pays and not limit: return f'the transport "{by}" pays for each call, so "score_chain" needs "max_dollars", a number over 0 and at most {MOST}'
     return f'"max_dollars" in "score_chain" must be a number over 0 and at most {MOST}' if d is not None and not limit else None
 
 
@@ -55,7 +57,8 @@ def payload():
 
 def child_env(env, what, folder, transport, cores):
     """The environment of a call. Pure."""
-    no = ELSEWHERE if transport == PAID and what in ('check', 'phase1', 'phase2') else ELSEWHERE + KEYS
+    mine = KEYS.get(transport, ()) if what in ('check', 'phase1', 'phase2') else ()
+    no = set(ELSEWHERE + sum(KEYS.values(), ())) - set(mine)
     return dict({k: v for k, v in env.items() if k not in no}, PYTHONDONTWRITEBYTECODE='1', **{VARIABLE: folder, CORES: str(cores)})
 
 

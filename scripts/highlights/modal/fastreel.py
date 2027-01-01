@@ -26,7 +26,7 @@ answer carries "fastReel" (the start request below), `assemble` starts `make` wi
                                                        "score_dir" can bring that file. The rows have the names of the teams; when the job is not sure which
                                                        team a row is, or no font can draw a name, there is no box, and reel.json says why ("score": "no_box").
                                                        A fast reel knows nobody: no box
-   "score_chain": {"form": "plain", "transport": "anthropic", "max_dollars": 8}?,   a whole film with "plan": "points": a private module makes that count beside
+   "score_chain": {"form": "plain", "transport": "anthropic" | "runner", "max_dollars": 8}?,   a whole film with "plan": "points": a private module makes that count beside
                                                        the job (score_door.py; README, "The running score from a private module"). Off without the key
 
   A whole film (27 November 2026): the same reel, with no person. The step "clips" reads the film's sound only (no
@@ -142,6 +142,7 @@ reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt
 # The private score module (score_door.py). Its folder is on the computer that deploys, and the variable names it: then the three functions of the
 # module (score_phase1, score_phase2, score_rest) have it at /root/score. No folder: `score_image` is `image`, and a request with "score_chain" hears that there is no module. The image has the same variable, so a machine of it reads these lines as the
 # computer that deployed did (Modal matches what a function needs by place). python3, ps and the DejaVu letters: programs of the module look for them in the system.
+# The two functions with a model have the secrets of both transports that pay (SCORE_KEY); a call of the module gets the keys of one (score_door.child_env). A deploy looks both secrets up by their names, so they must exist.
 _module = os.environ.get('KICKSMASH_SCORE_PAYLOAD') or ''
 score_image = image
 if _module and os.path.isdir(_module):
@@ -1564,10 +1565,10 @@ def clip_points(plan, stretches, film):
             for n, ((s, d), c, (a, _), (f, _)) in enumerate(zip(plan['serves'], plan['sure'], stretches, film))}
 
 
-# The score module: its two phases with a model, each on a machine of its own beside the job, and what needs no model (phase 3 and the cost). The key of the paid model is on the first two only.
+# The score module: its two phases with a model, each on a machine of its own beside the job, and what needs no model (phase 3 and the cost). The keys of the two transports that pay are on the first two only.
 SCORE_LIMIT = 7200      # s for each of the two phases. The program is stopped SCORE_STOP before: its end, the sweep after it and the last save need that time
 SCORE_STOP = 300
-SCORE_KEY = [modal.Secret.from_name('anthropic-secret')]
+SCORE_KEY = [modal.Secret.from_name('anthropic-secret'), modal.Secret.from_name('runner-secret')]
 
 
 def score_claims():
