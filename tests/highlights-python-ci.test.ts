@@ -193,3 +193,12 @@ describe("Python highlight pipeline CI guards", () => {
     expect(list).toContain("tests/rules.test.ts");
   });
 });
+
+// THROWAWAY BRANCH, NOT FOR MAIN: one part of the free rehearsal of the reel job in the base system of the cloud images.
+describe("rehearsal on the image base system", () => {
+  it("ends with REHEARSAL OK", () => {
+    const r = spawnSync("docker", ["run", "--rm", "-v", process.cwd() + ":/repo", "-w", "/repo", "-e", "REHEARSE_DIR=/tmp/reel-rehearsal", "-e", "REHEARSE_IMAGES=0", "-e", "REHEARSE_FILM=0", "-e", "REHEARSE_CORES=4", "-e", "REHEARSE_TEST_ONLY=modal/test_fastreel.py modal/test_links.py modal/test_option2c_job.py modal/test_rehearse.py modal/test_serve.py test_ball_3d.py test_ball_4k.py test_ball_clean.py test_ball_far.py test_ball_joins.py test_ball_replay.py test_ball_score_film.py test_ball_tracknet.py test_ball_wasb.py test_balllink.py test_bench_compare.py test_bench_pointend.py test_cards.py test_court.py test_epidemic.py test_epidemic_mcp.py test_escalate.py test_escalate_run.py test_exposure.py test_fast_points.py test_finalpart.py test_fireball.py test_fonts.py test_gemini_point_reader.py test_hits.py test_join_parts.py test_last_score.py test_last_shot.py test_local_finish.py test_look_guard.py test_look_plan.py test_match_technique.py test_measured.py test_missing.py test_movement.py test_names.py test_option2c.py test_option2c_runner.py test_pass1_extract.py test_pass1_runner.py test_pass1_score.py test_people.py test_player_tracks.py test_point_end.py test_point_finder_rules.py test_point_reader.py test_portrait.py test_portrait_film.py test_rally_motion.py test_rally_rank.py test_rally_times.py test_reel_checks.py test_reel_colour.py test_reel_qa.py test_round_sound.py test_round_title.py test_score_calls.py test_score_door.py test_score_engine.py test_score_pipeline.py test_score_readers.py test_serve_filter.py test_serve_reader.py test_slow_rates.py test_slowmo.py test_sound_witness.py test_stamp.py test_stats.py test_technique.py test_technique_overlay.py test_track.py test_triage_reader.py test_who_pairs.py test_winner.py", "ubuntu:24.04", "bash", "scripts/highlights/modal/rehearse.sh"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    writeSync(1, "\nREHEARSAL BEGIN\n" + (r.stdout ?? "") + "\n" + (r.stderr ?? "") + "\nREHEARSAL END exit " + r.status + "\n");
+    expect(r.status).toBe(0);
+  }, 15.5 * 60 * 1000);
+});
