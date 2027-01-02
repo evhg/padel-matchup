@@ -363,12 +363,19 @@ def fine(img, face):
     x, y, w, h = (float(v) for v in face[:4]); k = 96 / (0.64 * w); X, Y = int(max(0, x)), int(max(0, y)); g = cv2.cvtColor(img[Y:math.ceil(y + h), X:math.ceil(x + w)], cv2.COLOR_BGR2GRAY).astype(np.float32)
     g = cv2.GaussianBlur(cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR), (0, 0), 1.5); D = cv2.Laplacian(g, cv2.CV_32F)
     def rim(n, first, a, b): u = (np.arange(n) + 0.5) / k + first; return np.clip(np.minimum(u - a, b - u) / (0.12 * (b - a)), 0, 1)
-    W = np.outer(rim(g.shape[0], Y - y, 0.22 * h, 0.92 * h), rim(g.shape[1], X - x, 0.18 * w, 0.82 * w)); m = (W * D).sum() / W.sum(); return float((W * (D - m) ** 2).sum() / W.sum())
+    W = np.outer(rim(g.shape[0], Y - y, 0.22 * h, 0.92 * h), rim(g.shape[1], X - x, 0.18 * w, 0.82 * w))
+    if not W.sum(): return 0.0          # the inner face is outside the picture
+    m = (W * D).sum() / W.sum(); return float((W * (D - m) ** 2).sum() / W.sum())
+
+
+def number(v):
+    """v, or 0 when it is no number (NaN): max() and min() would take that for the best. Pure."""
+    return v if v == v else 0.0
 
 
 def middle(x, r=1):
     """{number of a picture: value} -> the median of each picture and the r before and after it. The detector has two boxes for some faces, one 10% larger, and noise decides which: a single picture never does. Pure."""
-    return {i: float(np.median([x[j] for j in range(i - r, i + r + 1) if j in x])) for i in x}
+    return {i: float(np.median([number(x[j]) for j in range(i - r, i + r + 1) if j in x])) for i in x}
 
 
 def nearly(x, ways=(1, 2, 1)):
@@ -399,7 +406,7 @@ def steady(rows, mid, gap):
         if (i - mid) % gap: continue
         near = [j for j in (i + 1, i - 1) if j in free]; wide = [j for j in near if i in rows and rows[i][3] < GLASSES and lids[i] < LIDS[0] and lids[j] >= lids[i] + LIDS[1]]
         line += wide[:1] or [i] * (i in free) or near[:1] * (i in s or i not in rows)
-    i = max(line or free, key=lambda i: (s[i], -i)); return i, {**{n: f[i] for n, f in F.items()}, 'open': open_(eyes[i]), 'near': nearly(b)[i] / max(1e-12, b[i])}, X[i]
+    i = max(line or free, key=lambda i: (s[i], -i)); return i, {**{n: f[i] for n, f in F.items()}, 'open': open_(eyes[i]), 'near': nearly(b)[i] / b[i] if b[i] > 0 else 1.0}, X[i]
 
 
 def open_(wide):
@@ -454,8 +461,8 @@ def room(face, x, y, W, H):
 
 def scored(rows):
     """The score of each row of one player: its factors (`steady`), and its sharpness against the player's own: the light and the skin of a face set that number. Best first; the earlier one when two are equal."""
-    top = float(np.percentile([o['fine'] for o in rows] or [1.0], 80))
-    for o in rows: o['why'] = {**o['F'], 'sharp': min(1.0, o['fine'] / (SHARP[0] * top + 1e-9)) ** SHARP[1]}; o['score'] = float(np.prod(list(o['why'].values())))
+    top = float(np.percentile([number(o['fine']) for o in rows] or [1.0], 80))
+    for o in rows: o['why'] = {**o['F'], 'sharp': min(1.0, number(o['fine']) / (SHARP[0] * top + 1e-9)) ** SHARP[1]}; o['score'] = float(np.prod(list(o['why'].values())))
     return sorted(rows, key=lambda o: (-o['score'], o.get('t', 0)))
 
 
@@ -628,20 +635,21 @@ def next_ones(M, match, film, info, rows, spare, refs, threads):
 def mended(M, match, film, info, rows, spare, refs, threads):
     """No portrait may end in a straight line. rows: all that were cut; spare: {player: the moments that were not}. The choice is made before: only the best cut of a player is looked at, and one that is whole is not touched. The
     one that ends straight is read again around the face (`read_again`) and cut again. When it is still straight, the edge of the film is in the body (or an arm goes further than WIDER): then the player gets the best other moment with a whole
-    body, as if that one had not been there: the noise of the film decides how good it is, and it must not change how the others are judged. So a picture whose first cut was refused is read again only when nothing else is whole. When there is none
-    either, the cut stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
+    body, as if that one had not been there: the noise of the film decides how good it is, and it must not change how the others are judged. So a cut that ends straight too, but is better than each whole one, is read again as well: it would have been
+    the best. A cut that was refused (its total is 0) is read again only when nothing is whole. When there is none either, the cut stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
     side = lambda o: straight(cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED), o['cut']['face']); L = {k: q for k in {o['k'] for o in rows} if (q := best_first(rows, k))}; bad = {k: s for k, q in sorted(L.items()) if (s := side(q[0]))}; out = {}
     def once_more(todo, word): new = [r for o in todo if (r := read_again(film, info, o, refs, threads))]; cut_out(M, match, new, word); return [o for o in new if o.get('cut') and o['total'] > 0]
     if not bad: return out
     new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
     for k in [k for k in bad if k in new and not side(new[k])]: out[k] = [new[k], *L[k][1:]]; print(f"portrait {k}: the cut-out at {new[k]['t']:.2f} s ended in a straight line ({', '.join(bad.pop(k))}): the window of the film was too small, the same picture was read again", flush=True)
     fit = {k: [o for o in L[k][1:] if not side(o)] for k in bad}
-    for word in ('-other', '-last'):          # the moments that were not cut yet and could be better than those that are whole; then, for who has nothing, the pictures whose first cut was refused
+    for word in ('-other', '-last'):          # the cuts that are better than those that are whole, and the moments that were not cut yet and could be; then, for who has nothing, the cuts that were refused
         todo = []
         for k in bad:
-            if word == '-other': q = [o for o in rows if o['k'] == k and not o.get('cut')] + spare.get(k, [])
-            else: q = [] if fit[k] else [o for o in rows if o['k'] == k and o.get('cut') and o is not L[k][0]]
-            todo += [o for o in q if not o.get('clip') and o['score'] > max([f['total'] for f in fit[k]], default=0)][:OTHERS]
+            top = max([f['total'] for f in fit[k]], default=0)
+            if word == '-other': q = [o for o in L[k][1:] if o['total'] > top] + [o for o in [*(o for o in rows if o['k'] == k and not o.get('cut')), *spare.get(k, [])] if o['score'] > top]
+            else: q = [] if fit[k] else [o for o in rows if o['k'] == k and o.get('cut') and o['total'] <= 0]
+            todo += [o for o in q if not o.get('clip')][:OTHERS]
         rest = once_more(todo, word) if todo else []
         fit = {k: best_first([*q, *(o for o in rest if not side(o))], k) for k, q in fit.items()}
     for k in bad:
