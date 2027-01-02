@@ -3234,7 +3234,83 @@ try:
 finally:
     tf._solve_play = price39
 check(np.array_equal(late39[0], old39[0]), 'no time for one more')
-check((tf.EARLY_WAY, tf.EARLY_DEARER, tf.EARLY_TRIES) == (80.0, 2.0, 3) and tf.EARLY_WAY <= 0.5 * reel_qa.PLAY_BLIND_WAY, 'half of what the check lets pass')
+
+
+def told39(*told, way=None):
+    """`play_window` with a solver that gives the plans `told` in turn, the last one again and again; None is no time. A plan: `{frame: (left edge, right edge)}`, straight between. Only the frames 10..99 and 110..189 have no sign; before, between and after them
+    the ball is at 960, and after the first ones at 1400 when `way` is given: nothing else is asked for. Returns (the number of the plan that is kept, [(price of a change of the width, the frames of each price above `C_STILL`)])."""
+    n, ball, known = 200, np.full(200, np.nan), np.zeros(200, int)
+    for a, b in ((0, 10), (100, 110), (190, 200)):
+        ball[a:b], known[a:b] = 1400.0 if way and a == 100 else 960.0, tf.KNOWN
+    edges = [p and [np.interp(np.arange(n), list(p), [v[k] for v in p.values()]) for k in (0, 1)] for p in told]
+    seen, real = [], tf._solve_play
+
+    def solver(*a):
+        p, price = edges[min(len(seen), len(edges) - 1)], a[8]
+        seen.append((a[7], {float(v): (int(np.nonzero(price == v)[0][0]), int(np.nonzero(price == v)[0][-1])) for v in np.unique(price) if v > tf.C_STILL}))
+        return p and (0.5 * (p[0] + p[1]), p[1] - p[0])
+    tf._solve_play = solver
+    try:
+        got = tf.play_window(ball, still(n, p7=FAR7), [], fps=30.0, far=(7,), known=known, keep=[()] * n)
+    finally:
+        tf._solve_play = real
+    return [k for k, p in enumerate(edges) if p and np.allclose(got[0], p[0]) and np.allclose(got[1], p[1] - p[0])], seen
+
+
+# a window that stands at 500..1420, and goes `first` columns to the right in frames 31 to 40, `then` columns back or on in 141 to 150: nobody asks for either
+go39 = lambda first, then=0.0: {0: (500.0, 1420.0), 30: (500.0, 1420.0), 40: (500.0 + first, 1420.0 + first), 140: (500.0 + first, 1420.0 + first), 150: (500.0 + first + then, 1420.0 + first + then), 199: (500.0 + first + then, 1420.0 + first + then)}
+twice39 = [(0.0, {}), (0.0, {60.0: (31, 40)}), (0.0, {120.0: (31, 40)}), (0.0, {240.0: (31, 40)})]
+check(told39(go39(70.0)) == ([0], twice39[:1]) and told39(go39(100.0)) == ([0], twice39), ('70 columns are left alone; at 100 each of the three tries makes only the frames of that way dearer, twice as dear as the one before', told39(go39(70.0)), told39(go39(100.0))))
+check(told39(go39(100.0), go39(0.0)) == ([1], twice39[:2]), ('a plan that waits is kept, and nothing more is asked', told39(go39(100.0), go39(0.0))))
+check(told39(go39(0.0, 100.0), go39(0.0))[1][1] == (0.0, {60.0: (141, 150)}), 'the same later, and it counts from there')
+# the window comes with 300 columns a second: the 37.5 columns that it needs to stop are no way of its own
+stop39 = lambda to: {0: (400.0, 1320.0), 9: (490.0, 1410.0), 9 + to // 10: (490.0 + to, 1410.0 + to), 199: (490.0 + to, 1410.0 + to)}
+check([len(told39(stop39(to))[1]) for to in (110, 140)] == [1, 4], ('the way to stop', [told39(stop39(to)) for to in (110, 140)]))
+# each edge counts by itself, as in the check: the left one goes 100 columns while the right one stands
+check(told39({0: (300.0, 1500.0), 30: (300.0, 1500.0), 50: (400.0, 1500.0), 199: (400.0, 1500.0)})[1][1:2] == [(0.0, {60.0: (31, 50)})], 'the other edge')
+# the ball comes at 1400, in the window, at frame 100. The window has it, and goes on for the room beside it: nobody asks for that so early. For a ball that is beyond the edge it goes in the last 1.2 s
+room39 = lambda left: {0: (left, left + 920.0), 80: (left, left + 920.0), 95: (left + 150.0, left + 1070.0), 199: (left + 150.0, left + 1070.0)}
+check([len(told39(room39(left), way=True)[1]) for left in (500.0, 340.0)] == [4, 1], ('the room is a wish, and no reason to set out', [told39(room39(left), way=True) for left in (500.0, 340.0)]))
+# which plan is kept: one that is less early, and loses the ball in no frame more
+lose39 = dict(sorted({**go39(0.0), 103: (500.0, 1420.0), 104: (980.0, 1900.0), 105: (500.0, 1420.0)}.items()))
+check(told39(go39(100.0), go39(120.0))[0] == [0] and told39(go39(100.0), go39(90.0))[0] == [1], 'less early, or not')
+check(told39(go39(100.0), lose39)[0] == [0], 'it waits, but the ball is outside in one frame')
+# the longest way goes first, because the check judges each by itself: 85 and 90 are not given for 70 and 165 (which it fails), and 165 is given for two of 90
+check(told39(go39(85.0, 90.0), go39(70.0, 165.0))[0] == [0] and told39(go39(0.0, 165.0), go39(90.0, 90.0))[0] == [1], ('the longest way first', told39(go39(85.0, 90.0), go39(70.0, 165.0))[0], told39(go39(0.0, 165.0), go39(90.0, 90.0))[0]))
+# the prices of a try that is refused, or for which there was no time, go with it: the search for a calm width plans with those of the plan that is kept
+pump39 = lambda p: {**{q: v for q, v in p.items() if q < 160}, **{q: (p[199][0], p[199][1] + w) for q, w in ((160, 0.0), (165, 50.0), (170, 0.0), (175, 50.0), (199, 50.0))}}
+wide39 = lambda *told: [v for v in told39(*map(lambda p: p and pump39(p), told))[1] if v[0] > 0.0]
+check(wide39(go39(100.0)) == [(tf.C_SIZE, {})] and wide39(go39(100.0), None)[:1] == [(tf.C_SIZE, {})] and wide39(go39(100.0), go39(0.0)) == [(tf.C_SIZE, {60.0: (31, 40)})]
+      and wide39(go39(150.0), go39(100.0), go39(120.0)) == [(tf.C_SIZE, {60.0: (31, 40)})], ('the prices in the search for the width', wide39(go39(100.0)), wide39(go39(100.0), None), wide39(go39(100.0), go39(0.0)), wide39(go39(150.0), go39(100.0), go39(120.0))))
+
+
+def real39(ball, walk, known, keep, **k):
+    """The columns too far in the eyes of the check, how often the width changes, and the prices of a change of the width in the solves: for the plan that the solver makes, with other numbers in the module."""
+    old, real, sizes = {v: getattr(tf, v) for v in k}, tf._solve_play, []
+    tf._solve_play = lambda *a: sizes.append(a[7]) or real(*a)
+    try:
+        for v, w in k.items():
+            setattr(tf, v, w)
+        plan = tf.play_window(ball, walk, [], fps=30.0, far=(7,), known=known, keep=keep)
+    finally:
+        tf._solve_play = real
+        for v, w in old.items():
+            setattr(tf, v, w)
+    over = reel_qa._moves_blind(*plan, walk, known, keep, 30.0, 0, len(walk), lambda a, b: (a, b), lambda q: [] if np.isnan(ball[q]) else [(ball[q] - tf.ROOM_BALL, ball[q] + tf.ROOM_BALL)], far=(7,))[1]
+    return [round(float(v[2])) for v in over], len(tf.width_changes(plan[1], 30.0)), sizes
+
+
+# the clip of above after 110 frames in which both fit in the narrow window: the first plan has all the changes of the width that are allowed (1), and the one that waits has one more. It is kept, and the search for the width makes it calm after that
+intro39 = (np.concatenate([np.full(110, 450.0), ball39]), [{1: [200.0, 500.0, 350.0, 1000.0], 2: [500.0, 500.0, 650.0, 1000.0], 7: list(FAR7)}] * 110 + walk39, np.concatenate([np.full(110, tf.KNOWN), known39]), [(1, 2)] * 110 + keep39)
+was39, now39 = real39(*intro39, EARLY_WAY=1e9), real39(*intro39)
+check(was39[:2] == ([186], 1) and not any(was39[2]) and now39[:2] == ([], 1) and tf.C_SIZE in now39[2], ('the width comes after the way', was39, now39))
+# two players who come together and go apart, with a ball now and then. The first try stops the way after frame 212 (210 columns too far), but makes one after frame 122 (170): only the next one, twice as dear again, is good for the check
+pair39 = [np.interp(np.arange(337), [0, 34, 87, 145, 192, 239, 295, 333, 387], v) for v in ([380, 140, 360, 170, 500, 470, 940, 770, 900], [1040, 1320, 1100, 1390, 1190, 1590, 1550, 1890, 1750])]
+apart39 = [np.full(337, np.nan), [{1: [lo, 500.0, lo + 180.0, 1000.0], 2: [hi - 180.0, 500.0, hi, 1000.0], 7: list(FAR7)} for lo, hi in zip(*pair39)], np.zeros(337, int), [(1, 2) if hi - lo <= 1200.0 else () for lo, hi in zip(*pair39)]]
+for a39, b39, x39 in ((9, 13, 380.0), (120, 122, 800.0), (204, 212, 920.0), (281, 283, 1080.0)):
+    apart39[0][a39:b39], apart39[2][a39:b39] = x39, tf.KNOWN
+check([real39(*apart39, **k)[0] for k in ({'EARLY_WAY': 1e9}, {'EARLY_TRIES': 1}, {})] == [[210], [170], []], ('a second try', [real39(*apart39, **k)[0] for k in ({'EARLY_WAY': 1e9}, {'EARLY_TRIES': 1}, {})]))
+check(tf.EARLY_WAY <= 0.5 * reel_qa.PLAY_BLIND_WAY, 'half of what the check lets pass')
 
 # who swings, too soon after a hit: also one near player and a far one leave it open
 check([ask37(v, hits=(130,)) for v in ({1: 1.35, 7: 1.4}, {1: 1.35, 7: 0.9})] == [({}, {150: ((1,), False)}), ({}, {})], ('too soon, and a far player swings too: nobody knows', ask37({1: 1.35, 7: 1.4}, hits=(130,))))

@@ -5057,17 +5057,25 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
             a = b_ + 1
         return out
 
-    def in_time(got, price):
-        """With no sign a column costs the same at each frame, so a way that somebody asks for much later is joined to an earlier one. There it gets dearer, until what can wait waits. `got` itself when nothing is too early, or no plan is better."""
+    def how_early(got):
+        """Less is better: the longest of these ways first, because the check judges each one by itself; then all of them together."""
+        ways = [v[2] for v in too_early(got)]
+        return max(ways, default=0.0), sum(ways)
+
+    def in_time(got):
+        """With no sign a column costs the same at each frame, so a way that somebody asks for much later is joined to an earlier one. There it gets dearer, until what can wait waits. `got` itself when nothing is too early, or no plan is better.
+        After this `holds` has the prices of the plan that is kept, not those of a try that was refused: the search for a calm width plans with them. That search comes after this, so here a plan may have a change of the width more."""
+        kept = holds.copy()
         for _ in range(EARLY_TRIES):
             early = too_early(got)
             for a, q, _far in early:
                 holds[a:q + 1] *= EARLY_DEARER
-            less = solve(let_go, price, {}) if early else None
+            less = solve(let_go, note={}) if early else None
             if less is None:                    # nothing to do, or no time for one more
                 break
-            if sum(v[2] for v in too_early(less)) < sum(v[2] for v in early) and len(ball_out(less)) <= len(ball_out(got)) and (calm(less) or not calm(got)):
-                got = less
+            if how_early(less) < how_early(got) and len(ball_out(less)) <= len(ball_out(got)):
+                got, kept = less, holds.copy()
+        holds[:] = kept
         return got
 
     got = solve(note=note)
@@ -5089,7 +5097,7 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
             got, let_go = less, vain | round_ball(lost)
     most = max(1, int(round(n / fps / SIZE_EACH_S)))
     calm = lambda plan: plan is not None and len(width_changes(plan[1], fps)) <= most
-    got = in_time(got, 0.0)                     # before the width: a slow machine has no time for both
+    got = in_time(got)                          # before the width: a slow machine has no time for both, and the width is planned with the prices of the way
     if C_SIZE > 0.0 and not calm(got):
         got = solve(let_go, C_SIZE, {}) or got      # no time for one more: the last one is good too
         low, high = 0.0, C_SIZE
@@ -5097,7 +5105,6 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
             price = 0.5 * (low + high)
             less = solve(let_go, price, {})
             low, high, got = (low, price, less) if calm(less) else (price, high, got)
-        got = in_time(got, high)
     vw = np.clip(got[1], view, wide)
     return np.clip(got[0] - 0.5 * vw, 0.0, W - vw), vw
 
