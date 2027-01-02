@@ -53,7 +53,7 @@ weak_run = {
         {'n': 4, 'call': 'A', 'cost': 0.0038, 'secs': 17.4},
     ],
 }
-s_weak = bc.score_run(weak_run, tmap)
+s_weak = bc.score_run(weak_run, tmap, escalate_cost=0.058)
 ok(s_weak['pct_decided'] == 50.0 and s_weak['verdict'] == 'ELIMINATED', f'weak model should be eliminated: {s_weak}')
 
 # 3. Hybrid cascade: fast model delegates unsure point #3 to strong model -> 4/4 right!

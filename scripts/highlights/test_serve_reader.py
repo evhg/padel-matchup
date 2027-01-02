@@ -47,44 +47,44 @@ for ans, why in [({'serve_t': None, 'confidence': 0.9}, 'no serve in the clip'),
 p = pts(); sr.apply_serves(p, WIN, {'c7': {'serve_t': 281.0, 'confidence': 0.9}})
 check(p[4]['start_t'] == round(280.68 + 0.05, 2), p[4])
 
-# the providers: Anthropic direct first when its key is set, then Roteo as fallback; none without keys (owner, 12 Dec 2026)
+# the providers: Anthropic direct when its key is set; none for missing, empty, or unknown keys
 names = lambda env: [x['name'] for x in sr.providers(env)]
-check(names({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}) == ['anthropic', 'roteo'], 'Anthropic first, Roteo fallback')
 check(names({'ANTHROPIC_API_KEY': 'k'}) == ['anthropic'], 'Anthropic alone')
-check(names({'ROTEO_API_KEY': 'k'}) == ['roteo'], 'Roteo alone')
-check(names({'ROTEO_API_KEY': ''}) == [], 'an empty key is no key')
-check(sr.providers({'ROTEO_API_KEY': 'k'})[0]['base_url'] == 'https://media.roteo.ai', 'the Roteo address')
+check(names({'ANTHROPIC_API_KEY': ''}) == [], 'an empty key is no key')
+check(names({'UNKNOWN_API_KEY': 'k'}) == [], 'an unknown key is no provider')
+check(names({}) == [], 'no key is no provider')
 
-# a provider that fails hands the clip to the next; a provider that works but finds no serve does not
+# read_clip calls the configured provider, keeps failures on error, and makes no call when no key is set
 def fake(outcomes):
     calls = []
     def run(prov, *args):
         calls.append(prov['name']); res, err = outcomes[prov['name']]
         return {'result': res, 'sheets': 5, 'usage': {}, 'cost': 0.02, 'error': err}
     return run, calls
-both = {'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'}
+only = {'ANTHROPIC_API_KEY': 'k'}
 keep = sr._read_with
 try:
-    sr._read_with, calls = fake({'anthropic': (None, 'APIStatusError: 429'), 'roteo': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
-    r = sr.read_clip('v.mp4', 197.4, 232.1, 227.8, env=both)
-    check(calls == ['anthropic', 'roteo'] and r['provider'] == 'roteo', r)
-    check(r['failures'] == [{'provider': 'anthropic', 'error': 'APIStatusError: 429'}] and r['cost'] == 0.04 and r['sheets'] == 10, r)
-    sr._read_with, calls = fake({'anthropic': (None, None), 'roteo': ({'serve_t': 1.0, 'confidence': 1}, None)})
-    r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
+    sr._read_with, calls = fake({'anthropic': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
+    r = sr.read_clip('v.mp4', 197.4, 232.1, 227.8, env=only)
+    check(calls == ['anthropic'] and r['provider'] == 'anthropic' and r['result'] == {'serve_t': 209.3, 'confidence': 0.8}, r)
+    check(r['failures'] == [] and r['cost'] == 0.02 and r['sheets'] == 5, r)
+    sr._read_with, calls = fake({'anthropic': (None, None)})
+    r = sr.read_clip('v.mp4', 0, 10, 9, env=only)
     check(calls == ['anthropic'] and r['provider'] == 'anthropic' and r['result'] is None and r['failures'] == [], 'no serve found is an answer')
-    sr._read_with, calls = fake({'anthropic': (None, 'APIConnectionError'), 'roteo': (None, 'APIConnectionError')})
-    r = sr.read_clip('v.mp4', 0, 10, 9, env=both)
-    check(r['result'] is None and r['provider'] is None and len(r['failures']) == 2, 'both down: the clip keeps its opening')
-    check(sr.read_clip('v.mp4', 0, 10, 9, env={})['result'] is None, 'no key: no answer, no error')
+    sr._read_with, calls = fake({'anthropic': (None, 'APIConnectionError')})
+    r = sr.read_clip('v.mp4', 0, 10, 9, env=only)
+    check(calls == ['anthropic'] and r['result'] is None and r['provider'] is None and r['failures'] == [{'provider': 'anthropic', 'error': 'APIConnectionError'}], 'provider down: the clip keeps its opening')
+    sr._read_with, calls = fake({'anthropic': ({'serve_t': 1.0, 'confidence': 1}, None)})
+    r_none = sr.read_clip('v.mp4', 0, 10, 9, env={})
+    r_unk = sr.read_clip('v.mp4', 0, 10, 9, env={'UNKNOWN_API_KEY': 'k'})
+    check(calls == [] and r_none['result'] is None and r_none['provider'] is None and r_none['failures'] == [], 'no key: no call, no error')
+    check(calls == [] and r_unk['result'] is None and r_unk['provider'] is None and r_unk['failures'] == [], 'unknown key: no call, no error')
 finally:
     sr._read_with = keep
 
-# Anthropic carries optional workspace header; Roteo carries its user agent and media.roteo.ai URL
-an, ro = sr.providers({'ROTEO_API_KEY': 'k', 'ANTHROPIC_API_KEY': 'k'})
-check(ro['headers'] == {'User-Agent': sr.ROTEO_USER_AGENT} and ro['max_body'] == sr.ROTEO_MAX_BODY and ro['retries'] == sr.ROTEO_RETRIES, ro)
-# media.roteo.ai, never api.roteo.ai: api refuses a body over 4 MB (413). The roadmap said media from 30 November 2026
-# and the code said api until 3 December 2026; this check keeps them the same.
-check(ro['base_url'] == 'https://media.roteo.ai' and sr.ROTEO_MAX_BODY > 4_000_000, (ro['base_url'], sr.ROTEO_MAX_BODY))
+# Anthropic carries optional workspace header, body cap, retries, and timeout
+an, = sr.providers({'ANTHROPIC_API_KEY': 'k'})
+check(an['base_url'] is None and an['key'] == 'ANTHROPIC_API_KEY' and an['retries'] == 2, an)
 check(an['headers'] == {} and an['max_body'] == sr.ANTHROPIC_MAX_BODY and an['timeout'] == sr.READER_TIMEOUT_S, an)
 check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'ANTHROPIC_WORKSPACE_ID': 'ws-1', 'READER_TIMEOUT_S': '90'})[0]['headers'] == {'anthropic-workspace-id': 'ws-1'}, 'workspace header forwarded')
 check(sr.providers({'ANTHROPIC_API_KEY': 'k', 'READER_TIMEOUT_S': '90'})[0]['timeout'] == 90.0, 'READER_TIMEOUT_S override')
@@ -108,7 +108,7 @@ check(imgs == [False, False, True, True, True], imgs)
 check(msgs[1]['content'][0]['content'][0]['text'].startswith('[this sheet was removed') and msgs[0]['content'] == 'task', 'older sheets become text')
 
 # Sheets that come in the first message (the point reader's two ready sheets) count too, and go first when they are the
-# oldest: the run of 3 December 2026 sent 4.0 to 4.5 MB to Roteo (413) because they were never counted.
+# oldest.
 def img(size): return {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': 'b' * size}}
 msgs = [{'role': 'user', 'content': [{'type': 'text', 'text': 'task'}, img(1_500_000), {'type': 'text', 'text': 'ready'}, img(1_500_000)]}] + \
        [{'role': 'assistant', 'content': 'x'}] + [turn(1_000_000) for _ in range(2)]

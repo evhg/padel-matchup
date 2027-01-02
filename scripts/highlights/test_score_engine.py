@@ -250,7 +250,7 @@ check(all(m is not None and m < honest.GAME_SURE for m in g_margins_36[:8]), f'n
 check(g_margins_36[8] is None, f'set-final game 9 must remain structurally forced: {g_margins_36}')
 t_v36 = honest.tiers(['3-6'], len(pts_v36), engine=out_v36)
 check(t_v36['sets'] is True and t_v36['games'] is False and t_v36['sure_games'] == [1, 9], f'only forced game 9 sure at $0: {t_v36}')
-w1_v36 = escalate.plan_decider_wave(out_v36, budget_usd=2.0)
+w1_v36 = escalate.plan_decider_wave(out_v36, budget_usd=3.0)
 check(len(w1_v36['selected']) == 8 and len(w1_v36['weak_games']) == 8, f'Wave-1 must pick all 8 non-forced games: {w1_v36}')
 
 # Pure $0 pass-1 votes on a 0-6 set: all 6 games are structurally forced by the typed score alone (game_margin=None -> 6/6 sure).

@@ -36,7 +36,7 @@ ok(er.jobs_of({}, ROWS, 'v') == ([], []) and er.jobs_of(None, None, 'v') == ([],
 
 
 def read(last, touch, returned, sure, cost=0.06):
-    return {'result': {'last': last, 'touch': touch, 'returned': returned, 'sure': sure, 'why': 'w'}, 'cost': cost, 'provider': 'roteo'}
+    return {'result': {'last': last, 'touch': touch, 'returned': returned, 'sure': sure, 'why': 'w'}, 'cost': cost, 'provider': 'anthropic'}
 
 
 J = jobs[0]     # pair A is near
@@ -48,7 +48,7 @@ r = er.row_of(J, read('near', 'wall_direct', None, 'low'), decide)
 ok(r['winner'] is None and r['confidence'] is None and r['cost'] == 0.06, 'a low answer is not sure, and still costs')
 ok(er.row_of(J, read('unsure', 'net', None, 'high'), decide)['winner'] is None, 'no last hitter: no winner')
 ok(er.row_of(J, read('near', 'floor_in', True, 'high'), decide)['winner'] is None, 'a ball played back is no end')
-r = er.row_of(J, {'result': None, 'cost': 0.03, 'failures': [{'provider': 'roteo', 'error': 'x'}]}, decide)
+r = er.row_of(J, {'result': None, 'cost': 0.03, 'failures': [{'provider': 'anthropic', 'error': 'x'}]}, decide)
 ok(r['winner'] is None and r['failed'] is True and r['cost'] == 0.03, 'a failed read')
 
 # the hard money stop
@@ -101,9 +101,9 @@ with tempfile.TemporaryDirectory() as d:
     ok(len(seen_cb) == 2 and len(loaded) == 2 and [r['serve_t'] for r in loaded] == [100.0, 200.0], (seen_cb, loaded))
     ok(res_ck['spent_usd'] == 0.72 and loaded[0]['winner'] == 0, loaded)
 
-# Provider-aware default cost: Anthropic direct ($0.36) when ANTHROPIC_API_KEY is set, else Roteo ($0.058).
-ok(escalate.default_cost_per_point({'ANTHROPIC_API_KEY': 'k', 'ROTEO_API_KEY': 'r'}) == escalate.ANTHROPIC_ESCALATE_COST_USD, 'Anthropic direct cost')
-ok(escalate.default_cost_per_point({'ROTEO_API_KEY': 'r'}) == escalate.ROTEO_ESCALATE_COST_USD, 'Roteo fallback cost')
+# Default escalation cost is Anthropic direct ($0.36).
+ok(escalate.default_cost_per_point({'ANTHROPIC_API_KEY': 'k'}) == escalate.ANTHROPIC_ESCALATE_COST_USD, 'Anthropic direct cost')
+ok(escalate.default_cost_per_point({}) == escalate.ANTHROPIC_ESCALATE_COST_USD, 'default escalation cost without env keys')
 
 # Structured Opus no_play flows cleanly from row_of -> combine_independent_reads -> merge_escalations (dropped_no_play).
 r_np = er.row_of(J, read('none', 'no_play', None, 'high', 0.14), decide)
