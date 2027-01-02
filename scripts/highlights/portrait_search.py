@@ -635,20 +635,21 @@ def next_ones(M, match, film, info, rows, spare, refs, threads):
 def mended(M, match, film, info, rows, spare, refs, threads):
     """No portrait may end in a straight line. rows: all that were cut; spare: {player: the moments that were not}. The choice is made before: only the best cut of a player is looked at, and one that is whole is not touched. The
     one that ends straight is read again around the face (`read_again`) and cut again. When it is still straight, the edge of the film is in the body (or an arm goes further than WIDER): then the player gets the best other moment with a whole
-    body, as if that one had not been there: the noise of the film decides how good it is, and it must not change how the others are judged. So a cut that ends straight too, but is better than each whole one, is read again as well: it would have been
-    the best. A cut that was refused (its total is 0) is read again only when nothing is whole. When there is none either, the cut stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
+    body, as if that one had not been there: the noise of the film decides how good it is, and it must not change how the others are judged. So first the moments are cut that were not, because that one stood before
+    them; then a cut that ends straight too is read again, when it is still better than each whole one: it would have been the best. A cut that was refused (its total is 0) is read again only when nothing is whole. When there is none either, the cut
+    stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
     side = lambda o: straight(cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED), o['cut']['face']); L = {k: q for k in {o['k'] for o in rows} if (q := best_first(rows, k))}; bad = {k: s for k, q in sorted(L.items()) if (s := side(q[0]))}; out = {}
     def once_more(todo, word): new = [r for o in todo if (r := read_again(film, info, o, refs, threads))]; cut_out(M, match, new, word); return [o for o in new if o.get('cut') and o['total'] > 0]
     if not bad: return out
     new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
     for k in [k for k in bad if k in new and not side(new[k])]: out[k] = [new[k], *L[k][1:]]; print(f"portrait {k}: the cut-out at {new[k]['t']:.2f} s ended in a straight line ({', '.join(bad.pop(k))}): the window of the film was too small, the same picture was read again", flush=True)
     fit = {k: [o for o in L[k][1:] if not side(o)] for k in bad}
-    for word in ('-other', '-last'):          # the cuts that are better than those that are whole, and the moments that were not cut yet and could be; then, for who has nothing, the cuts that were refused
+    for word in ('-other', '-last'):          # the moments that were not cut yet and could be better than the cuts that are whole; then the cuts that end straight and are better than these, and, for who has nothing, those that were refused
         todo = []
         for k in bad:
             top = max([f['total'] for f in fit[k]], default=0)
-            if word == '-other': q = [o for o in L[k][1:] if o['total'] > top] + [o for o in [*(o for o in rows if o['k'] == k and not o.get('cut')), *spare.get(k, [])] if o['score'] > top]
-            else: q = [] if fit[k] else [o for o in rows if o['k'] == k and o.get('cut') and o['total'] <= 0]
+            if word == '-other': q = [o for o in [*(o for o in rows if o['k'] == k and not o.get('cut')), *spare.get(k, [])] if o['score'] > top]
+            else: q = [o for o in L[k][1:] if o['total'] > top] + [o for o in rows if o['k'] == k and o.get('cut') and o['total'] <= 0 and not fit[k]]
             todo += [o for o in q if not o.get('clip')][:OTHERS]
         rest = once_more(todo, word) if todo else []
         fit = {k: best_first([*q, *(o for o in rest if not side(o))], k) for k, q in fit.items()}
