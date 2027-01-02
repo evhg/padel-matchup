@@ -1733,7 +1733,8 @@ ok(_files['request.json'].get('report') is None and [c['cores'] for c in _asked 
 _both = {k: 'made up' for k in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE', 'RUNNER_URL')}; _was = dict(os.environ); os.environ.update(_both)
 try: (_run2, _ans2, _reel2, _files2), _asked2 = chain_run(score_chain=dict(TD.ASK, transport='runner'))
 finally: os.environ.clear(); os.environ.update(_was)
-_mine = ['RUNNER_URL', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE']; ok(_reel2['score'] == _reel['score'] and [(c['what'], c['names']) for c in _asked2 if c.get('begins')] == [('check', _mine), ('phase1', _mine), ('phase2', _mine), ('phase3', []), ('cost', [])], f"a reel with the transport runner: {_reel2['score']} {_asked2}")
+_machine = {x for x in _was if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE', 'RUNNER_'))} - set(_both)      # what the machine has by itself under such a name (a CI machine calls its own things RUNNER_...): no key of ours
+_mine = ['RUNNER_URL', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE']; ok(_reel2['score'] == _reel['score'] and [(c['what'], [n for n in c['names'] if n not in _machine]) for c in _asked2 if c.get('begins')] == [('check', _mine), ('phase1', _mine), ('phase2', _mine), ('phase3', []), ('cost', [])], f"a reel with the transport runner: {_reel2['score']} {_asked2}")
 _keep = fastreel.score_save; fastreel.score_save = lambda: 'volume busy'
 try: _busy = chain_run()[0][2]
 finally: fastreel.score_save = _keep
