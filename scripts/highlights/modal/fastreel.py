@@ -152,7 +152,7 @@ PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0
 base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').run_commands(FFMPEG_SETUP).pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 # The serve reader (serve_reader.py): a model reads where each clip's serve is, through Anthropic (the Modal secret
-# "anthropic-secret"); only this function holds the key.
+# "anthropic-secret"); the serve reader's function gets that key.
 # It starts only when the request says "read_serves": true. A deploy still looks the secret up by its name, so it must exist.
 reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'fonts-dejavu-core').run_commands(FFMPEG_SETUP).pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))

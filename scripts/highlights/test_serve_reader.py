@@ -82,6 +82,23 @@ try:
 finally:
     sr._read_with = keep
 
+# hand-over across multiple providers: order of calls, summed cost and sheets, failures before an answer, both down
+keep_provs, keep_read = sr.providers, sr._read_with
+try:
+    sr.providers = lambda env=None: [{'name': 'first'}, {'name': 'second'}]
+    sr._read_with, calls = fake({'first': (None, 'APIStatusError: 429'), 'second': ({'serve_t': 209.3, 'confidence': 0.8}, None)})
+    r = sr.read_clip('v.mp4', 197.4, 232.1, 227.8)
+    check(calls == ['first', 'second'] and r['provider'] == 'second' and r['result'] == {'serve_t': 209.3, 'confidence': 0.8}, r)
+    check(r['failures'] == [{'provider': 'first', 'error': 'APIStatusError: 429'}] and r['cost'] == 0.04 and r['sheets'] == 10, r)
+    sr._read_with, calls = fake({'first': (None, None), 'second': ({'serve_t': 1.0, 'confidence': 1}, None)})
+    r = sr.read_clip('v.mp4', 0, 10, 9)
+    check(calls == ['first'] and r['provider'] == 'first' and r['result'] is None and r['failures'] == [], 'first working with no serve stops the loop')
+    sr._read_with, calls = fake({'first': (None, 'APIConnectionError'), 'second': (None, 'APIConnectionError')})
+    r = sr.read_clip('v.mp4', 0, 10, 9)
+    check(calls == ['first', 'second'] and r['result'] is None and r['provider'] is None and len(r['failures']) == 2 and r['cost'] == 0.04 and r['sheets'] == 10, 'both down: failures and cost kept')
+finally:
+    sr.providers, sr._read_with = keep_provs, keep_read
+
 # Anthropic carries optional workspace header, body cap, retries, and timeout
 an, = sr.providers({'ANTHROPIC_API_KEY': 'k'})
 check(an['base_url'] is None and an['key'] == 'ANTHROPIC_API_KEY' and an['retries'] == 2, an)

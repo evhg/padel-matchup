@@ -205,6 +205,8 @@ with tempfile.TemporaryDirectory() as td:
     wave1 = escalate.plan_decider_wave(eng1, budget_usd=1.75, cost_per_point=0.058)
     ok(len(wave1['selected']) < len(full_plan['selected']), f'decider wave must beat full plan: {len(wave1["selected"])} vs {len(full_plan["selected"])}')
     ok(wave1['estimated_cost_usd'] <= 0.70, f'noisy 2-set wave 1 should cost <= $0.70 API: {wave1["estimated_cost_usd"]}')
+    wave1_def = escalate.plan_decider_wave(eng1, budget_usd=1.75)
+    ok(len(wave1_def['selected']) == 4 and wave1_def['cost_per_point'] == escalate.ANTHROPIC_ESCALATE_COST_USD and wave1_def['estimated_cost_usd'] == 1.44, f'at default price ($0.36), $1.75 must select 4 reads: {wave1_def}')
 
     esc_rows = [{'serve_t': c['serve_t'], 'winner': truth_by_t[c['serve_t']], 'confidence': 0.95} for c in wave1['selected']]
     merged = escalate.merge_escalations(pts_pass1, esc_rows)
