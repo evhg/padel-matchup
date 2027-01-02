@@ -10,7 +10,7 @@ between the points a player walks to the camera. This tool looks there, with wha
    Then once more (`again`): the clips can have few and poor faces of a player, so the faces that this found, one for each moment, go to the proven ones, and all faces of the film are asked again with the same limits.
 2. The best MOMENTS of each player, a second of 4K film around each: ffmpeg cuts the window of the player, no whole 4K picture comes here. Each picture gets the
    factors of portrait.py (to the camera, level, eyes, sharp, light, skin, size, hands down, upright, nobody in front), with the shoulders to the camera and the eyes open (eyes_open.py), and its name once more: the
-   picture itself AND the mean of its second must be the player's.
+   picture itself AND the mean of its second must be the player's. Which picture wins stands on its neighbours too (`steady`), so that the noise of the film, which is not the same with each ffmpeg, does not choose.
 3. The best CUTS of each player are cut out by the function of versus.py, one after the other in one process, and the cut itself is judged (whole, down to the
    waist, no loose piece, no ball on the player, and nobody else in it: a cut with a second person is none). The best one that is left is the portrait. A player whose cuts are all refused gets the next moments cut.
 4. The portrait must not end in a straight line (`mended`): the window of 2. stands still, and a player who walks leaves it. Then the same picture is read once more with the window around the face as it is there. Where the film
@@ -48,6 +48,11 @@ FACE_FULL = 95            # a face of this many pixels in the film is large enou
 NEAR = PC.NEAR            # a face of the film must be this near to the player's proven faces: strangers pass by here, in the clips they do not
 NEAR_FEW, LEAD_FEW = 0.55, 0.15      # the same, and the lead over the next player, when not all four have proven faces: the one without can stand here
 SHOULDERS = 1.55          # shoulders as wide as this many faces: the body stands to the camera
+PICK = 0.2                # step 2: seconds between two pictures of a second that can be the portrait. Next to each other they are near equal, and then the noise of the film chooses
+WAYS = (1, 4, 6, 4, 1)    # the eyes of a picture are the mean of five pictures, the near ones count more: the count of eyes_open.py alone jumps by 5 hits when nothing but noise changes
+SMILE, MOUTH, STILL = 0.55, 4, 2     # a wide mouth counts for so much of the score; the powers of portrait.py's factors for a dark (open) mouth and for a body that moves: a grimace in a stroke is no portrait
+LIKE = 0.5                # how like the proven faces is a face: from 0.25 (nothing) to so much more (all)
+SHARP = (1.3, 0.65)       # the sharpness that is enough, against the player's own (the 80th of 100 best pictures), and its power
 SHUT = 0.15               # eyes_open.py under this: the eyes are closed. No face of a player with closed eyes goes on the card
 GLASSES = 0.6             # the share of dark pixels at the eyes (portrait.looks): so dark is no closed eye, it is a dark glass
 PART, GAP = 240.0, 20.0   # step 1 reads at most so many seconds of the film in one command (key pictures alone: 500 s took 118 s on a busy Mac), and leaves out a stretch of GAP seconds in which nobody is large: the lock of the film is free between two
@@ -101,11 +106,9 @@ def size_factor(px):
     return min(1.0, px / FACE_FULL) ** 2
 
 
-def first_score(L, G, scale=2.0, eyes=True):
-    """How good a picture looks: the light parts of portrait.py's score, without its caps for one player, and without the ball: grass in the sun has its colour, so the cut is asked for it (ball_on). scale: film pixels for each pixel of L.
-    eyes=False: without the darkness of the eyes, for a picture whose eyes eyes_open.py has judged: one fault counts once."""
+def first_score(L, G, scale=2.0):
+    """How good a picture looks: the light parts of portrait.py's score, without its caps for one player, and without the ball: grass in the sun has its colour, so the cut is asked for it (ball_on). scale: film pixels for each pixel of L."""
     f = PT.look_factors(L, {'sharp': 1200.0, 'eyes_dark': 0.3}); f['size'] = size_factor(scale * max(L['w'], L.get('h', 0))); f['ball'] = 1.0
-    if not eyes: f.pop('eyes')
     return float(np.prod([*f.values(), *G.values()]))
 
 
@@ -350,8 +353,47 @@ def shut(img, f, dark):
     v = EO.openness(img, f[4:6], f[6:8])[0]; return v < SHUT and dark < GLASSES, v
 
 
+def fine(img, face):
+    """How sharp the inner face is, at one size for every face. portrait.looks() measures it on a box of whole pixels: when noise moves the face by a part of a pixel, a hard edge at the rim (hair, a collar) comes in, and its
+    number becomes 2 or 3 times as large. Here the rim is soft, the size is the face's own, and edges finer than 1.5 pixels of 96, which the noise makes too, do not count. Pure."""
+    x, y, w, h = (float(v) for v in face[:4]); k = 96 / (0.64 * w); X, Y = int(max(0, x)), int(max(0, y)); g = cv2.cvtColor(img[Y:math.ceil(y + h), X:math.ceil(x + w)], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g = cv2.GaussianBlur(cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR), (0, 0), 1.5); D = cv2.Laplacian(g, cv2.CV_32F)
+    def rim(n, first, a, b): u = (np.arange(n) + 0.5) / k + first; return np.clip(np.minimum(u - a, b - u) / (0.12 * (b - a)), 0, 1)
+    W = np.outer(rim(g.shape[0], Y - y, 0.22 * h, 0.92 * h), rim(g.shape[1], X - x, 0.18 * w, 0.82 * w)); m = (W * D).sum() / W.sum(); return float((W * (D - m) ** 2).sum() / W.sum())
+
+
+def middle(x):
+    """{number of a picture: value} -> the median of each picture, the one before and the one after it. The detector has two boxes for some faces, one 10% larger, and noise decides which: a single picture never does. Pure."""
+    return {i: float(np.median([x[j] for j in (i - 1, i, i + 1) if j in x])) for i in x}
+
+
+def nearly(x, ways=(1, 2, 1)):
+    """{number of a picture: value} -> the mean of each picture and its neighbours, as far as they are there; the picture itself counts most. Pure."""
+    r = len(ways) // 2; q = {i: [(k, x[i + d]) for d, k in enumerate(ways, -r) if i + d in x] for i in x}; return {i: sum(k * v for k, v in q[i]) / sum(k for k, _ in q[i]) for i in x}
+
+
+def rated(L, G, P, like):
+    """Every factor of one picture but its sharpness and its eyes: those of portrait.py, with the smile, the mouth and the calm of this card. like: how like the player's proven faces. Pure."""
+    f = {**P, **PT.look_factors(L, {'sharp': 1.0, 'eyes_dark': 1.0}), 'size': size_factor(max(L['w'], L.get('h', 0))), 'ball': 1.0, **G, 'same': float(min(1.0, max(0.2, (like - 0.25) / LIKE)))}
+    f.pop('sharp'); f.pop('eyes'); f['smile'] = 1 - SMILE + SMILE * (f['smile'] - 0.85) / 0.15; f['mouth'] **= MOUTH; f['still'] = f.get('still', 1.0) ** STILL; return f
+
+
+def steady(rows, mid, gap):
+    """The best picture of a second: (its number, its factors, its sharpness), or None when the eyes are closed in all. rows: {number of a picture: (rated(), fine(), openness(), eyes_dark)}. Noise of one level in the film must not change
+    the answer, so no number stands on one picture (`middle`, `nearly`), and only every gap-th picture, counted from mid, the moment of step 1, can win. When none of those is there, any can. Pure."""
+    F = {n: middle({i: r[0][n] for i, r in rows.items()}) for n in next(iter(rows.values()))[0]} if rows else {}; X = middle({i: r[1] for i, r in rows.items()}); eyes = {i: r[2] for i, r in rows.items()}; lids, eyes = middle(eyes), nearly(eyes, WAYS)          # the lids: the last picture of a blink has open eyes beside it, and is still none
+    b = {i: float(np.prod([f[i] for f in F.values()])) * open_(eyes[i]) for i in rows if min(eyes[i], lids[i]) >= SHUT or rows[i][3] >= GLASSES}; s = nearly({i: v * X[i] ** SHARP[1] for i, v in b.items()})
+    if not s: return None
+    i = max([i for i in s if (i - mid) % gap == 0] or s, key=lambda i: (s[i], -i)); return i, {**{n: f[i] for n, f in F.items()}, 'open': open_(eyes[i]), 'near': nearly(b)[i] / max(1e-12, b[i])}, X[i]
+
+
+def open_(wide):
+    """The factor of the eyes: 0.3 closed, 1 open; half open is nearer to open. Pure."""
+    return 1 - 0.7 * (1 - wide) ** 2
+
+
 def burst(film, info, o, refs, pose, threads, got=None):
-    """The best picture of the second around o: {"img" (JPEG of the window), "face" (in it), "at" (the window), "t", "L", "G", "P", "e"}, or None. A picture with closed eyes is none. got: read_second()'s answer, when it is read already."""
+    """The best picture of the second around o (`steady`): {"img" (JPEG of the window), "face" (in it), "at" (the window), "t", "L", "F" (its factors), "fine", "like", "e"}, or None. A picture with closed eyes is none. got: read_second()'s answer, when it is read already."""
     F, (x, y, w, h), t0, step, err = got or read_second(film, info, o, threads); det, rec = PT.models(); W, H, fps = info['w'], info['h'], info['fps']
     if not F: print('no picture at', round(o['t'], 2), err[-200:], flush=True); return None
     fw = o['face'][2] * W; c0 = (o['face'][0] * W + fw / 2 - x, o['face'][1] * H + o['face'][3] * H / 2 - y); mid = int(round((o['t'] - t0) * fps / step)); rows = {}
@@ -370,20 +412,18 @@ def burst(film, info, o, refs, pose, threads, got=None):
             L['h'] = float(f[3]); rows[i] = {'i': i, 'f': f, 'L': L, 'G': PT.face_score(f), 'e': face_print(rec, F[i], f), 'c': (float(cx), float(cy))}
     es = [q['e'] for q in rows.values() if q['e'] is not None]
     if not es or whose(PC.mean_face(es), refs) != o['k']: return None          # the whole second must be this player
-    body = [o['body'][0] * W - x, o['body'][1] * H - y, o['body'][2] * W - x, o['body'][3] * H - y]; bh = body[3] - body[1]; others = [[b[0] * W - x, b[1] * H - y, b[2] * W - x, b[3] * H - y] for b in o['others']]; best = None
+    body = [o['body'][0] * W - x, o['body'][1] * H - y, o['body'][2] * W - x, o['body'][3] * H - y]; bh = body[3] - body[1]; others = [[b[0] * W - x, b[1] * H - y, b[2] * W - x, b[3] * H - y] for b in o['others']]; mine = PC.mean_face(refs[o['k']]); found = {}
     rows = [q for q in rows.values() if q['e'] is not None and whose(q['e'], refs) == o['k']]
-    for q in sorted(rows, key=lambda q: -first_score(q['L'], q['G'], 1.0))[:6]:
-        look = first_score(q['L'], q['G'], 1.0, eyes=False)
-        if best is not None and look <= best['s']: continue          # every other factor is 1 at most: this picture cannot win
-        closed, wide = shut(F[q['i']], q['f'], q['L']['eyes_dark'])
-        if closed: continue
+    for q in rows:
         near = [p for p in rows if 0 < abs(p['i'] - q['i']) <= 3]; speed = float(np.median([np.hypot(p['c'][0] - q['c'][0], p['c'][1] - q['c'][1]) / abs(p['i'] - q['i']) for p in near])) * fps / step / bh if near else None
         dx, dy = q['c'][0] - c0[0], q['c'][1] - c0[1]; bx = [body[0] + dx, body[1] + dy, body[2] + dx, body[3] + dy]; img = F[q['i']]; kp, sc = pose(img, bboxes=[bx]); kp = np.concatenate([kp[0], sc[0][:, None]], 1)
         P = PT.pose_score(kp, bx, others, float(q['f'][2]), [float(v) for v in q['f'][:4]], w if x > 0 or x + w < W else W, h, speed)
-        P['front'] = front(kp, q['f']); P['open'] = 0.3 + 0.7 * wide; P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H)
-        s = float(np.prod([*P.values(), look]))
-        if best is None or s > best['s']: best = {'k': o['k'], 't': round(t0 + q['i'] * step / fps, 3), 'nth': (t0, q['i'] * step), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'G': q['G'], 'P': P, 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 's': s, 'img': cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1], 'mark': face_of(img, q['f'])}
-    return best
+        P['front'] = front(kp, q['f']); P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H); q['like'] = float(sum(float(a) * b for a, b in zip(q['e'], mine)))
+        found[q['i']] = rated(q['L'], q['G'], P, q['like']), fine(img, q['f']), EO.openness(img, q['f'][4:6], q['f'][6:8])[0], q['L']['eyes_dark']
+    best = steady(found, mid, max(1, round(PICK * fps / step)))
+    if best is None: return None
+    i, why, sharp = best; q = next(q for q in rows if q['i'] == i)
+    return {'k': o['k'], 't': round(t0 + i * step / fps, 3), 'nth': (t0, i * step), 'face': [float(v) for v in q['f'][:4]], 'at': (x, y, w, h), 'L': q['L'], 'F': why, 'fine': sharp, 'like': round(q['like'], 3), 'e': q['e'], 'eyes': float(PT.geometry(q['f'])[3] / q['f'][2]), 'img': cv2.imencode('.png', F[i], [cv2.IMWRITE_PNG_COMPRESSION, 1])[1], 'mark': face_of(F[i], q['f'])}
 
 
 def front(kp, face):
@@ -396,15 +436,11 @@ def room(face, x, y, W, H):
     fx, fy, fw, fh = face; r = max(fw, fh); cx, cy = x + fx + fw / 2, y + fy + fh / 2; side = min(1.0, min(cx, W - cx) / (2.0 * r)); low = min(1.0, (H - cy) / (3.2 * r)); top = min(1.0, cy / (0.95 * r)); return float(max(0.02, side ** 1.5 * low ** 4 * top ** 3))
 
 
-def scored(rows, refs):
-    """portrait.py's score for the rows of one player: each against the player's own best sharpness and eyes. "eyes" (are they dark) is left out where "open" (eyes_open.py) has judged them. Best first."""
-    top = {q: float(np.percentile([o['L'][q] for o in rows] or [1.0], 80)) for q in ('sharp', 'eyes_dark')}
-    for o in rows:
-        m = PC.mean_face(refs[o['k']]); cs = float(sum(float(a) * b for a, b in zip(o['e'], m))); o['like'] = round(cs, 3)
-        o['why'] = {**o['P'], **PT.look_factors(o['L'], top), 'size': size_factor(max(o['L']['w'], o['L'].get('h', 0))), 'ball': 1.0, **o['G'], 'same': float(min(1.0, max(0.2, (cs - 0.25) / 0.4)))}
-        if 'open' in o['P']: o['why'].pop('eyes')
-        o['score'] = float(np.prod(list(o['why'].values())))
-    return sorted(rows, key=lambda o: -o['score'])
+def scored(rows):
+    """The score of each row of one player: its factors (`steady`), and its sharpness against the player's own: the light and the skin of a face set that number. Best first; the earlier one when two are equal."""
+    top = float(np.percentile([o['fine'] for o in rows] or [1.0], 80))
+    for o in rows: o['why'] = {**o['F'], 'sharp': min(1.0, o['fine'] / (SHARP[0] * top + 1e-9)) ** SHARP[1]}; o['score'] = float(np.prod(list(o['why'].values())))
+    return sorted(rows, key=lambda o: (-o['score'], o.get('t', 0)))
 
 
 # ---------------------------------------------------------------- 3. the cut
@@ -684,7 +720,7 @@ def main():
         for k in PC.looked_for(refs, none):
             rows = bursts(film, info, to_read([r for r in R if r['k'] == k]), refs, pose, threads)
             for b in rows: b['whole'] = (b['at'][0] <= 1, b['at'][0] + b['at'][2] >= info['w'] - 1)
-            rows = scored(rows, refs); got[k] = rows[:CUTS]; spare[k] = [dict(o, img=None) for o in rows[CUTS:]]
+            rows = scored(rows); got[k] = rows[:CUTS]; spare[k] = [dict(o, img=None) for o in rows[CUTS:]]
         if ask and (one := PC.two_of_one({k: [o['e'] for o in [*got[k], *spare[k]]] for k in got}, ())): proof = proof or {'span': span, 'players': {}, 'one': []}; proof['one'] = sorted({*proof['one'], *one}); print(f'portrait search: stopped, by the pictures in 4K: {film_says(M, proof)}', flush=True); return
         print(f'the film read in {a1 - a0:.0f} s, the best moments in 4K in {time.time() - a1:.0f} s', flush=True)
     elif ask and (no := film_says(M, proof)): print(f'portrait search: nothing of the film is searched: {no}', flush=True); return

@@ -12,7 +12,7 @@ APART = 70                    # the eyes are this many pixels apart in the pictu
 SIZES = [24 * 1.05 ** k for k in range(21)]          # the windows, in its pixels
 REACH = 12                    # the middle of a window is this near to an eye
 OPEN = (10, 60)               # hits of both eyes together: closed, surely open (40 pictures of four players: 0 to 25 closed or lowered, 57 to 374 open and to the camera)
-_model = []
+_model, _trees = [], []
 
 
 def model():
@@ -26,38 +26,41 @@ def model():
     return _model[0]
 
 
+def trees():
+    """model() for whole stages at once: for each stage its limit, then of its features the rows and the columns of the corners (n, 3, 4), the weights (n, 3) and which are turned (n,); then of the nodes of its trees (trees, 3)
+    the next one when the number is under the cut, the one when it is not, the feature and the cut; then the leaves of the trees (trees, 4). A next one under 0 is a leaf: -1 is leaf 0."""
+    if not _trees:
+        at, wt, turned, stages = model()
+        for limit, T in stages:
+            N = np.array([n for n, _ in T], float); ids, f = np.unique(N[..., 2].astype(int), return_inverse=True); go = N[..., :2].astype(int); go = np.where(go > 0, go, go - 1)
+            _trees.append((limit, at[ids] // (BASE + 1), at[ids] % (BASE + 1), wt[ids], turned[ids], go[..., 0], go[..., 1], f.reshape(N.shape[:2]), N[..., 3], np.array([v for _, v in T], float)))
+    return _trees
+
+
 def windows(gray, eyes):
-    """Every window near an eye, at every size: -> (sums (n, 441), turned sums (n, 441), 1 / spread (n,)). gray: the levelled picture; eyes: [(x, y)]."""
-    A, B, N = [], [], []; H, W = gray.shape; q = np.arange(BASE + 1)
+    """Every window near an eye, at every size: -> (the sums of all sizes in one row, the turned sums, where the first corner of each window is in them, how long a line is there, 1 / spread of the window). gray: the levelled picture; eyes: [(x, y)]."""
+    A, B, at, line, spread = [], [], [], [], []; H, W = gray.shape; n = 0; d = BASE - 2
     for s in SIZES:
-        k = s / BASE; w, h = int(round(W / k)), int(round(H / k)); im = cv2.resize(gray, (w, h), interpolation=cv2.INTER_LINEAR); S, S2, T = (v.astype(np.float64) for v in cv2.integral3(im))
-        for ex, ey in eyes:
-            xs = [x for x in range(max(0, int((ex - REACH) / k - BASE / 2)), min(w - BASE, int((ex + REACH) / k - BASE / 2) + 1) + 1) if abs((x + BASE / 2) * k - ex) < REACH]; ys = [y for y in range(max(0, int((ey - REACH) / k - BASE / 2)), min(h - BASE, int((ey + REACH) / k - BASE / 2) + 1) + 1) if abs((y + BASE / 2) * k - ey) < REACH]
-            for y in ys:
-                for x in xs:
-                    box = lambda M: M[y + BASE - 1, x + BASE - 1] - M[y + 1, x + BASE - 1] - M[y + BASE - 1, x + 1] + M[y + 1, x + 1]; v = (BASE - 2) ** 2 * box(S2) - box(S) ** 2
-                    A.append(S[np.ix_(y + q, x + q)].ravel()); B.append(T[np.ix_(y + q, x + q)].ravel()); N.append(1 / np.sqrt(v) if v > 0 else 1.0)
-    return (np.array(A), np.array(B), np.array(N)) if A else (np.zeros((0, 441)), np.zeros((0, 441)), np.zeros(0))
+        k = s / BASE; w, h = int(round(W / k)), int(round(H / k)); S, S2, T = (v.astype(np.float64).ravel() for v in cv2.integral3(cv2.resize(gray, (w, h), interpolation=cv2.INTER_LINEAR)))
+        for eye in eyes:
+            xs, ys = (np.array([p for p in range(max(0, int((e - REACH) / k - BASE / 2)), min(m - BASE, int((e + REACH) / k - BASE / 2) + 1) + 1) if abs((p + BASE / 2) * k - e) < REACH], int) for e, m in zip(eye, (w, h)))
+            o = (ys[:, None] * (w + 1) + xs).ravel(); i, j = o + w + 2, o + (BASE - 1) * (w + 1) + 1; v = [M[j + d] - M[i + d] - M[j] + M[i] for M in (S, S2)]; v = d ** 2 * v[1] - v[0] ** 2
+            at.append(n + o); line.append(np.full(len(o), w + 1)); spread.append(1 / np.sqrt(np.where(v > 0, v, 1.0)))
+        A.append(S); B.append(T); n += len(S)
+    return tuple(map(np.concatenate, (A, B, at, line, spread)))
 
 
 def hits(gray, eyes):
     """How many windows near the eyes pass every stage of the detector."""
-    at, wt, turned, stages = model(); S, T, spread = windows(gray, eyes); ones = np.array([1, -1, -1, 1.0])
-    for limit, trees in stages:
-        if not len(S): break
-        total = np.zeros(len(S)); val = {}
-
-        def f(i):
-            if i not in val: val[i] = ((T if turned[i] else S)[:, at[i].ravel()].reshape(-1, 3, 4) @ ones @ wt[i]) * spread
-            return val[i]
-        for nodes, leaves in trees:
-            here = np.zeros(len(S), int); done = np.zeros(len(S), bool)          # a node says left or right: a number over 0 is the next node, 0 and less a leaf
-            for k, (a, b, i, cut) in enumerate(nodes):
-                m = (here == k) & ~done
-                if not m.any(): continue
-                go = np.where(f(i) < cut, a, b)[m]; here[m] = go; total[m] += np.where(go <= 0, np.array(leaves)[np.maximum(0, -go)], 0.0); done[m] = go <= 0
-        keep = total >= limit; S, T, spread = S[keep], T[keep], spread[keep]
-    return len(S)
+    S, T, at, line, spread = windows(gray, eyes)
+    for limit, y, x, wt, turned, under, over, f, cut, leaf in trees():
+        if not len(at): break
+        V = np.zeros((len(y), len(at))); here = np.zeros((len(f), len(at)), int); t = np.arange(len(f))[:, None]; w = np.arange(len(at))
+        for M, m in ((S, ~turned), (T, turned)):
+            a, b, c, d = np.moveaxis(M[y[m][..., None] * line + x[m][..., None] + at], 2, 0); V[m] = ((a - b - c + d) * wt[m][..., None]).sum(1) * spread
+        for _ in range(f.shape[1]): n = np.maximum(here, 0); here = np.where(here < 0, here, np.where(V[f[t, n], w] < cut[t, n], under[t, n], over[t, n]))
+        keep = leaf[t, -1 - here].sum(0) >= limit; at, line, spread = at[keep], line[keep], spread[keep]
+    return len(at)
 
 
 def levelled(img, right, left):
