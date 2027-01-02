@@ -627,13 +627,16 @@ def next_ones(M, match, film, info, rows, spare, refs, threads):
 
 def mended(M, match, film, info, rows, spare, refs, threads):
     """No portrait may end in a straight line. rows: all that were cut; spare: {player: the moments that were not}. The choice is made before: only the best cut of a player is looked at, and one that is whole is not touched. The
-    one that ends straight is read again around the face (`read_again`) and cut again. When it is still straight, the edge of the film is in the body (or an arm goes further than WIDER): then the player gets the best other moment with a whole body. When there is none
+    one that ends straight is read again around the face (`read_again`) and cut again. When it is still straight, the edge of the film is in the body (or an arm goes further than WIDER): then the player gets the best other cut that is whole already:
+    the noise of the film must not decide between two ways to choose. Only when there is none, the other moments are read again too. When none of them is whole
     either, the cut stays, and a way out says it. -> {player: the rows, best first}, of the players that changed."""
     side = lambda o: straight(cv2.imread(f"{M}/{o['cut']['file']}", cv2.IMREAD_UNCHANGED), o['cut']['face']); L = {k: q for k in {o['k'] for o in rows} if (q := best_first(rows, k))}; bad = {k: s for k, q in sorted(L.items()) if (s := side(q[0]))}; out = {}
     def once_more(todo, word): new = [r for o in todo if (r := read_again(film, info, o, refs, threads))]; cut_out(M, match, new, word); return [o for o in new if o.get('cut') and o['total'] > 0]
     if not bad: return out
     new = {o['k']: o for o in once_more([L[k][0] for k in bad if not L[k][0].get('clip')], '-again')}
     for k in [k for k in bad if k in new and not side(new[k])]: out[k] = [new[k], *L[k][1:]]; print(f"portrait {k}: the cut-out at {new[k]['t']:.2f} s ended in a straight line ({', '.join(bad.pop(k))}): the window of the film was too small, the same picture was read again", flush=True)
+    for k in [*bad]:
+        if good := [o for o in L[k][1:] if not side(o)]: out[k] = good; print(f"portrait {k}: the cut-out at {L[k][0]['t']:.2f} s ends in a straight line ({', '.join(bad.pop(k))}) also when it is read again: the next one that is whole, {good[0]['t']:.2f} s", flush=True)
     rest = once_more([o for k in bad for o in [*(q for q in rows if q['k'] == k and q is not L[k][0]), *spare.get(k, [])][:OTHERS] if not o.get('clip')], '-other') if bad else []
     for k in bad:
         good = [o for o in best_first(rest, k) if not side(o)]; now = new.get(k) or L[k][0]; what = f"player {k} at {L[k][0]['t']:.2f} s: {', '.join(side(now))}"
