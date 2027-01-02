@@ -3193,6 +3193,49 @@ walk38 = tf.plan_play(None, step38(np.where((np.arange(300) // 40) % 2 == 0, 119
 way38 = float(np.abs(np.diff(walk38[0][90:270])).sum())
 check(way38 <= 100.0, ('with each step of theirs the window went to and fro', way38, walk38[0][60:270:15]))
 
+# a way that somebody asks for much later waits (`too_early`, `in_time`). The two near players fit in the window from frame 54, and need it at the right only from frame 126, when they walk there.
+# For 0.2 s round frame 80 the ball is seen: the plan joined the two ways there, and the window went 186 columns too far while nobody knew where the play was (the check fails at 160)
+at39 = [0, 20, 36, 42, 51, 60, 78, 96, 126, 138, 153, 200]
+ways39 = [np.interp(np.arange(200), at39, v) for v in ([0, 0, 40, 120, 340, 440, 600, 640, 780, 900, 980, 980], [320, 300, 340, 420, 510, 610, 750, 760, 940, 1080, 1250, 1250],
+                                                      [1800, 1740, 1540, 1460, 1330, 1290, 1170, 1180, 1410, 1520, 1680, 1680], [1900, 1900, 1760, 1650, 1500, 1420, 1310, 1340, 1560, 1690, 1860, 1860])]
+walk39 = [{1: [ways39[0][q], 500.0, ways39[1][q], 1000.0], 2: [ways39[2][q], 500.0, ways39[3][q], 1000.0], 7: list(FAR7)} for q in range(200)]
+known39, ball39, keep39 = np.zeros(200, int), np.full(200, np.nan), [(1,)] * 18 + [()] * 36 + [(1, 2)] * 146
+known39[18:42] = known39[78:84] = known39[156:] = tf.KNOWN
+ball39[18:42] = ball39[78:84] = 1000.0
+
+
+def plan39(**k):
+    """The plan of that clip with other numbers in the module, and how often it was solved."""
+    old, real, calls = {v: getattr(tf, v) for v in k}, tf._solve_play, []
+    tf._solve_play = lambda *a, **b: calls.append(1) or real(*a, **b)
+    try:
+        for v, w in k.items():
+            setattr(tf, v, w)
+        return tf.play_window(ball39, walk39, [], fps=30.0, far=(7,), known=known39, keep=keep39), len(calls)
+    finally:
+        tf._solve_play = real
+        for v, w in old.items():
+            setattr(tf, v, w)
+
+
+(new39, solves39), (old39, _) = plan39(), plan39(EARLY_TRIES=0)
+blind_way39 = lambda p: float(p[0][77] - p[0][42])
+check(blind_way39(old39) > 200.0 and blind_way39(new39) < 80.0, ('with no sign from frame 42 to 77 the window stands', blind_way39(old39), blind_way39(new39)))
+check(tf.plan_faults(*new39, 30.0, 920.0, 1200.0) == [] and all(shows26(new39, q, ways39[0][q], ways39[3][q]) for q in range(60, 140)) and all(shows26(new39, q, 1000.0, 1000.0) for q in [*range(18, 42), *range(78, 84)]), ('both players and the ball are in it, and it comes in time', new39[0][40:160:10]))
+# the one rule in the eyes of the check of the finished reel
+import reel_qa
+over39 = lambda p: reel_qa._moves_blind(*p, walk39, known39, keep39, 30.0, 0, 200, lambda a, b: (a, b), lambda q: [] if np.isnan(ball39[q]) else [(ball39[q] - tf.ROOM_BALL, ball39[q] + tf.ROOM_BALL)], far=(7,))[1]
+check([len(over39(p)) for p in (old39, new39)] == [1, 0], ('the check', over39(old39), over39(new39)))
+# a plan that is not too early is not made again, and with no time for one more the last one stays
+check(plan39(EARLY_WAY=1e9)[1] < solves39 and np.array_equal(plan39(EARLY_WAY=1e9)[0][0], old39[0]), 'nothing is too early: the same plan')
+price39, tf._solve_play = tf._solve_play, lambda *a, real=tf._solve_play, **k: None if np.max(a[8]) > tf.C_STILL else real(*a, **k)
+try:
+    late39 = tf.play_window(ball39, walk39, [], fps=30.0, far=(7,), known=known39, keep=keep39)
+finally:
+    tf._solve_play = price39
+check(np.array_equal(late39[0], old39[0]), 'no time for one more')
+check((tf.EARLY_WAY, tf.EARLY_DEARER, tf.EARLY_TRIES) == (80.0, 2.0, 3) and tf.EARLY_WAY <= 0.5 * reel_qa.PLAY_BLIND_WAY, 'half of what the check lets pass')
+
 # who swings, too soon after a hit: also one near player and a far one leave it open
 check([ask37(v, hits=(130,)) for v in ({1: 1.35, 7: 1.4}, {1: 1.35, 7: 0.9})] == [({}, {150: ((1,), False)}), ({}, {})], ('too soon, and a far player swings too: nobody knows', ask37({1: 1.35, 7: 1.4}, hits=(130,))))
 # the ball was seen last beside a far player: a far wrist that is half as fast as a near one does not have it
