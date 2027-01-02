@@ -3050,41 +3050,41 @@ linked and four have an email address.
    results). Closed: Roteo shut down on 27 December 2026, and its code and `scripts/bench/` were removed on
    2 January 2027.
 
-   Found so far:
-   - Both answer as `claude-opus-5-5`. On identical bytes (24 frozen requests, 5 times each),
+   Found before shutdown:
+   - Both answered as `claude-opus-5-5`. On identical bytes (24 frozen requests, 5 times each),
      Roteo agreed with Anthropic (21 of 39 pairs) about as often as Anthropic with itself (45%).
-     One call takes about the same time (median 10–11 s).
-   - Roteo bills exactly 24 more input tokens than Anthropic for the same bytes, every time.
-     Something adds text to each request. Ask Roteo what.
+     One call took about the same time (median 10–11 s).
+   - Roteo billed exactly 24 more input tokens than Anthropic for the same bytes, every time.
+     Something added text to each request.
    - At 8 requests at a time, 81 of 120 Roteo requests got 429 "Too many requests". The reader
      passed only because the SDK retried quietly, which also made a clip three times slower.
-   - Roteo refuses a body over about 4.5 MB (3.5 MB passes, 5.3 MB gets 413), and refuses any user
-     agent but Claude Code's until its fix (about 13 December 2026). Anthropic takes 32 MB.
+   - Roteo refused a body over about 4.5 MB (3.5 MB passed, 5.3 MB got 413), and refused any user
+     agent but Claude Code's until its planned fix (about 13 December 2026). Anthropic took 32 MB.
    - The production reader on the 24 marked clips: Roteo 11 right, 3 wrong; Anthropic 11 right,
-     3 wrong. The cost is about 76% less on Roteo (an estimate from its price list).
+     3 wrong. The cost was about 76% less on Roteo (an estimate from its price list).
    - The real bill (Roteo's usage page, 30 November 2026): $13.96 in 30 days, 3,597 Opus requests and
-     264 Haiku requests. The estimates for the same work were about 20–25% higher, so Roteo charges
+     264 Haiku requests. The estimates for the same work were about 20–25% higher, so Roteo charged
      less than the price table in `serve_reader.py`. Roteo's own figure: "$64.32 saved", about 82% less than
      Anthropic's price.
    - The 264 Haiku requests were mostly the probe's calls of about 41 tokens, yet they cost $0.27:
-     about $0.001 a request, so Roteo probably charges a minimum for each request. Confirm with Roteo.
-   - Roteo refuses every request when the balance is under 2.00 (402 "Insufficient balance"). On
+     about $0.001 a request, so Roteo appeared to charge a minimum for each request.
+   - Roteo refused every request when the balance was under 2.00 (402 "Insufficient balance"). On
      30 November 2026 at about 00:30 Bangkok time the wallet reached 1.99 during a label run, and 13
-     clips failed. That is our balance, not an outage: the probe counts a 402 as "balance" (48 of its
+     clips failed. That was our balance, not an outage: the probe counted a 402 as "balance" (48 of its
      calls that night), apart from the service's errors.
    - Roteo's real prices (to-do 10, the Roteo half; calls of known size, 30 November 2026), $ per 1M
      tokens for Opus 5.5: input 0.51, output 2.42, cache write 1.01 (twice the input, the same for a
      5-minute and a 1-hour cache), cache read 0.039; Haiku 5.5: input 0.07, cache write 0.14. Every
-     request costs at least $0.001 (a tiny call, and a Haiku answer of 786 tokens, cost exactly that).
-   - Each Roteo answer now carries `x-roteo-cost-usd`, the charge of that call (from 30 November 2026).
+     request cost at least $0.001 (a tiny call, and a Haiku answer of 786 tokens, cost exactly that).
+   - Each Roteo answer carried `x-roteo-cost-usd`, the charge of that call (from 30 November 2026).
      On three 4K reader clips it was 78% of the estimate from the price table, so the 20–25% gap
-     comes from the price table, not from the work. The reader now reports the billed figure.
-   - Roteo's changes of 30 November 2026: `media.roteo.ai` takes request bodies up to 32 MB (the same
-     key; a request over 4 MB is held in private storage for at most an hour), `api.roteo.ai` stays at
+     came from the price table, not from the work. The reader reported the billed figure.
+   - Roteo's changes of 30 November 2026: `media.roteo.ai` took request bodies up to 32 MB (the same
+     key; a request over 4 MB was held in private storage for at most an hour), `api.roteo.ai` stayed at
      4 MB, and the rate limits doubled (60 Claude calls a minute for each account).
    - Rate limit (to-do 2, done): on 29 November 2026, one request at a time, 24 of 24 passed; 2 at a
      time, 16 of 24. After Roteo doubled its limits (30 November 2026): 24 of 24 at 1, 2 and 4 at a time,
-     20 of 24 at 8. The reel job reads 4 clips at a time and waits as `retry-after` says.
+     20 of 24 at 8. The reel job read 4 clips at a time and waited as `retry-after` said.
 
    - The byte-for-byte test again (to-do 1, done on 2 December 2026, after Roteo doubled its limits; no
      retries on either side; raw results on the store, `test/bench/fair-results-2026-12-02.json`):
@@ -3094,11 +3094,11 @@ linked and four have an email address.
      bodies Anthropic was the more consistent in 11, Roteo in 6, equal in 7 (sign test p = 0.33, no
      real difference). Roteo again billed exactly 24 more input tokens on every call. Cost at each
      service's price: $0.77 on Roteo, $6.20 on Anthropic (88% less).
-   - The raw results of that run and the manifest of the 24 bodies are public in
-     `scripts/bench/results/`, and `scripts/bench/fair_report.py` computes every number above from the
-     results file alone. Anthropic's list price for Opus 5.5 is $4 input, $20 output and $0.20 cache
-     read per 1M tokens (checked 2 December 2026). The article for X is drafted; Roteo sees it one week
-     before it is posted, and Erik approves the text (the owner, 2 December 2026: option A).
+   - The raw results of that run and the manifest of the 24 bodies were in `scripts/bench/results/`,
+     and `scripts/bench/fair_report.py` computed every number above from the results file alone; they
+     were removed with the folder on 2 January 2027 and are in the git history. Anthropic's list price
+     for Opus 5.5 was $4 input, $20 output and $0.20 cache read per 1M tokens (checked 2 December 2026).
+     The article for X was drafted (the owner, 2 December 2026: option A) and was not published.
 7. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
    "Telegram crew group now, Meta clock starts today". A business cannot join a group that somebody
    else made. Meta's Groups API lets the business make its own group, and players join it by an
