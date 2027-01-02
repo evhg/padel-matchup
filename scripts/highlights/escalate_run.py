@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 RESERVE_USD = 0.20          # what one read may cost at worst (12 sheets; the dearest of 44 was under this)
-BATCH = 4                   # reads at a time: Roteo passed 24 of 24 calls at 4 at a time
+BATCH = 4                   # reads at a time
 CONFIDENCE = {'high': 0.95, 'medium': 0.85}      # a 'low' answer is "not sure": no winner
 _PAIRS = ('A', 'B')
 

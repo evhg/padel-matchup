@@ -1,6 +1,6 @@
 """Production-ready opt-in Gemini 4K point-end reader adapter (Step 33 Part 2 / Option 2C).
 
-Never changes the default Roteo/Anthropic point-end reader until the owner approves switching;
+Never changes the default Anthropic point-end reader until the owner approves switching;
 activated only when explicitly selected by caller or `POINT_END_PROVIDER=gemini`.
 
 Design constraints enforced directly in code:

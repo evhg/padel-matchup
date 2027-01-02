@@ -7,7 +7,7 @@ Supports two zero-API-spend Modal CPU entrypoints and the paid selective escalat
      and outputs a safe offload manifest targeting the owner's 20 TB Google Ultra Drive (never deletes).
 
   3. `--mode escalate` (Option A, stage 2; escalate_run.py): the plan's weak and unread points through the 4K
-     point reader (`claude-opus-5-5` by Roteo, Anthropic as the fallback), under a hard money stop, merged back
+     point reader (`claude-opus-5-5` through Anthropic), under a hard money stop, merged back
      and planned again. Without `--write --paid` it is a dry run: the jobs and the most the run can cost.
 
 Usage:
@@ -91,7 +91,7 @@ reader_img = (
     .pip_install('anthropic==2.14.0', 'numpy==2.4.6', 'scipy==1.17.1')
     .add_local_dir(HL_LOCAL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
 )
-READER_SECRETS = [modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')]
+READER_SECRETS = [modal.Secret.from_name('anthropic-secret')]
 
 
 @app.function(image=reader_img, cpu=4, memory=4096, timeout=1800, max_containers=4, volumes={'/vol': vol}, secrets=READER_SECRETS)
