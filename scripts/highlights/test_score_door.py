@@ -251,9 +251,10 @@ def test_environment():
     bare = {'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}
     for transport, what in [(t, w) for t in ('ANTHROPIC', 'runner ', '', None, 7) for w in ('check', 'phase1', 'phase2')] + [(t, w) for t in own for w in ('phase4', 'Phase1', '', None)]:      # a name that nobody knows gets no key
         got = D.child_env(env, what, '/the/module', transport, 3); ok(got == bare, f'a transport or a call that nobody knows, {transport!r} {what!r}: {sorted(got)}')
+    machine = {x for x in os.environ if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE', 'RUNNER_'))} - set(env)      # what the machine has by itself under such a name (a CI machine calls its own things RUNNER_...): no key of ours, and not what this test is about
     for transport in own:
         with Place(dict(ASK, transport=transport)) as p:
-            os.environ.update(env); p.run('phase1'); p.run('phase3'); C = calls(p.work); ok([c['names'] for c in C if c.get('begins')] == [own[transport], []] and all(c['module'] == D.payload() for c in C), f'and so in a call with {transport}: {C}')
+            os.environ.update(env); p.run('phase1'); p.run('phase3'); C = calls(p.work); ok([[n for n in c['names'] if n not in machine] for c in C if c.get('begins')] == [own[transport], []] and all(c['module'] == D.payload() for c in C), f'and so in a call with {transport}: {C}')
     was = D.PLACE
     with Place() as p:
         try: D.PLACE = os.environ.pop(D.VARIABLE); ok(D.payload() == D.PLACE and p.run('phase2')['ok'] and calls(p.work)[0]['module'] == D.PLACE, 'without the variable: the place in the image, and the module hears it')
