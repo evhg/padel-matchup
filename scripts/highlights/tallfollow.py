@@ -3397,6 +3397,7 @@ W_KEEP, C_STILL = 3.0, 30.0       # while nobody knows where the ball is (`_blin
 W_KEEP_ONE = 2.0          # ... and one who is alone in the picture: at 3 the window left them too late for a ball that goes over the other side of the film
 KEEP_ROOM = 80.0          # ... two near players who stood too far apart for the window are both in it again when they fit with so many columns to spare
 LEAD_S = 1.2              # ... so it sets out for the next sign only when it would come too late: for the check a way in the last so many seconds before a sign that needs it is none without a sign
+EARLY_WAY, EARLY_DEARER, EARLY_TRIES = 80.0, 2.0, 3       # ... a way of so many columns before that is too early (`too_early`; the check fails at 160): a column costs so many times more there, and the plan is made again, so often at most
 DEAD_S = 1.5              # the ball is dead when for so long after the job's end of the point no ball is seen and no hit is heard or proved (24 rallies: a point that went on had 0.2 and 0.5 s after it, a ball that was picked up 1.6 s and more)
 END_S = 0.3               # the planner and the check look at the play up to so long after the job's end of the point, and longer when the ball is still in play ...
 LIVE_MOST_S, LIVE_SPEED = 3.0, 5.0      # ... at most so long after it. A flight says so when it gets so many far body heights a second from its first to its last place (24 rallies: balls in play 5.8 to 8.7, balls that roll or bounce out 3.9 at most)
@@ -5031,6 +5032,52 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
         """The plan with all wishes, but without these soft ones."""
         return _solve_play(n, wishes + [w for q, pid, w in soft if (q, pid) not in but], fps, view, wide, until, note, price, holds, slow)
 
+    asks = np.array([w[:3] for w in wishes if w[3] >= W_KEEP_ONE], float).reshape(-1, 3).T       # what somebody asks for: not the room round it, nor a near player who only hits next
+
+    def too_early(got):
+        """Where the window goes on with no sign although nobody asks for it yet: `[(first frame, last frame, columns), ...]`, one for each time without a sign in which an edge goes `EARLY_WAY` columns or more further than what is asked for
+        up to `LEAD_S` later (or as much earlier as the way takes at full speed), and than it needs to stop. From the frame where it gets ahead to the one where it is furthest ahead: the way before that is asked for."""
+        edges, out, a = (got[0] - 0.5 * got[1], got[0] + 0.5 * got[1]), [], 0
+        while a < n:
+            b_ = next((q for q in range(a, n) if not dark[q]), n)
+            worst = (0.0, a, a)
+            for way, edge, side in ((-1.0, edges[0], asks[1]), (1.0, edges[1], asks[2])) if b_ > a else ():
+                turn, goal = np.minimum.accumulate(way * edge[a:b_]), way * side          # it counts from the place where it turned last: a way back to the players is asked for too
+                first = np.maximum(a, np.ceil(asks[0] - np.maximum(LEAD_S, (goal - turn[-1]) / PLAY_SPEED + 0.5) * fps)).astype(int)
+                due, asked = (asks[0] >= a) & (first < b_), np.full(b_ - a, -np.inf)
+                np.maximum.at(asked, first[due] - a, goal[due])
+                more = np.maximum(0.0, np.maximum.accumulate(asked) - turn)
+                for e in edges:
+                    x, run = way * e[a:b_], max(0.0, way * (e[a] - e[max(0, a - 1)]) * fps)
+                    ahead = x - np.minimum.accumulate(x) - more - run * run / (2.0 * PLAY_ACC)
+                    last = int(ahead.argmax())
+                    worst = max(worst, (float(ahead[last]), a + last, a + int(np.nonzero(ahead[:last + 1] <= 0.0)[0].max(initial=-1)) + 1))
+            if worst[0] >= EARLY_WAY:
+                out.append((worst[2], worst[1], worst[0]))
+            a = b_ + 1
+        return out
+
+    def how_early(got):
+        """Less is better: the longest of these ways first, because the check judges each one by itself; then all of them together."""
+        ways = [v[2] for v in too_early(got)]
+        return max(ways, default=0.0), sum(ways)
+
+    def in_time(got):
+        """With no sign a column costs the same at each frame, so a way that somebody asks for much later is joined to an earlier one. There it gets dearer, until what can wait waits. `got` itself when nothing is too early, or no plan is better.
+        After this `holds` has the prices of the plan that is kept, not those of a try that was refused: the search for a calm width plans with them. That search comes after this, so here a plan may have a change of the width more."""
+        kept = holds.copy()
+        for _ in range(EARLY_TRIES):
+            early = too_early(got)
+            for a, q, _far in early:
+                holds[a:q + 1] *= EARLY_DEARER
+            less = solve(let_go, note={}) if early else None
+            if less is None:                    # nothing to do, or no time for one more
+                break
+            if how_early(less) < how_early(got) and len(ball_out(less)) <= len(ball_out(got)):
+                got, kept = less, holds.copy()
+        holds[:] = kept
+        return got
+
     got = solve(note=note)
     if got is not None and free:
         # who is closest to the window is known only when there is a window: plan once without these frames, then with them
@@ -5050,6 +5097,7 @@ def play_window(ball, track_frames, hits, fps=30.0, view=920.0, far=(), serve_fr
             got, let_go = less, vain | round_ball(lost)
     most = max(1, int(round(n / fps / SIZE_EACH_S)))
     calm = lambda plan: plan is not None and len(width_changes(plan[1], fps)) <= most
+    got = in_time(got)                          # before the width: a slow machine has no time for both, and the width is planned with the prices of the way
     if C_SIZE > 0.0 and not calm(got):
         got = solve(let_go, C_SIZE, {}) or got      # no time for one more: the last one is good too
         low, high = 0.0, C_SIZE
