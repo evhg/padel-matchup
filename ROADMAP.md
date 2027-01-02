@@ -3045,9 +3045,10 @@ linked and four have an email address.
        marks. The reader works and is cheap; what it sees is not enough.
      - Roteo answers 503 "overloaded" at once to a request that forces a tool (`tool_choice` of type "tool"); "auto"
        works. The SDK's retries turned that into about 14 minutes a sheet before the cause was found.
-6. **Roteo against Anthropic: the benchmark for a public article** (the owner, 29 November 2026: Roteo
-   for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
-   results). The scripts are in `scripts/bench/` (its README lists what each one measures).
+6. **Roteo against Anthropic: the benchmark for a public article — closed** (the owner, 29 November 2026:
+   Roteo for the reader, Anthropic as the fallback, "trust but verify", and a Substack with the full
+   results). Closed: Roteo shut down on 27 December 2026, and its code and `scripts/bench/` were removed on
+   2 January 2027.
 
    Found so far:
    - Both answer as `claude-opus-5-5`. On identical bytes (24 frozen requests, 5 times each),
@@ -3098,24 +3099,6 @@ linked and four have an email address.
      results file alone. Anthropic's list price for Opus 5.5 is $4 input, $20 output and $0.20 cache
      read per 1M tokens (checked 2 December 2026). The article for X is drafted; Roteo sees it one week
      before it is posted, and Erik approves the text (the owner, 2 December 2026: option A).
-
-   Still to do:
-   1. Done (2 December 2026, above).
-   2. The rate-limit curve: 1, 2, 4 and 8 requests at a time; 429s and the wait.
-   3. What adds the 24 tokens: Roteo's answer, in writing.
-   4. The real bill: the Roteo wallet on the blockchain against the estimates, and Anthropic's cost
-      report.
-   5. An uptime probe every 15 minutes for 4 weeks (Haiku 5.5 and Opus 5.5 on both).
-   6. Streaming: the time to the first token.
-   7. Large requests up to each limit, and long context.
-   8. The agent replay: the reader's exact conversations, turn by turn, to both services.
-   9. Claude Code on 5–10 fixed coding tasks, through both.
-   10. Prompt-cache billing: writes (2x for 1 hour on Roteo) and reads, over an agent loop.
-   11. The same tests with identical headers, after Roteo's user-agent fix.
-   12. Roteo's data handling and terms, in writing.
-   Rules for the article: the metrics before the first run; the same code and bytes for both; list
-   price on both; the test code and raw logs published; say that we know Roteo's founders and that
-   nobody paid; Roteo sees the results one week before they are published.
 7. **A crew's own WhatsApp group (Meta's Groups API).** The owner's decision of 9 October 2026 was
    "Telegram crew group now, Meta clock starts today". A business cannot join a group that somebody
    else made. Meta's Groups API lets the business make its own group, and players join it by an
