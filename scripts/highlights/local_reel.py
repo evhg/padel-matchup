@@ -409,12 +409,12 @@ class Beside(Later):
     def cancel(self): self.halt.set()
 
 
-NEVER = 'this computer never pays, so it asks no score module with the transport "anthropic"'
+NEVER = 'this computer never pays, so it asks no score module with the transport "anthropic" or "runner"'
 
 
 def pays(req):
-    """Does this request ask for the transport of the score module that pays?"""
-    ask = req.get('score_chain'); return isinstance(ask, dict) and ask.get('transport') == 'anthropic'
+    """Does this request ask for a transport of the score module that pays?"""
+    import score_door; ask = req.get('score_chain'); return isinstance(ask, dict) and ask.get('transport') in score_door.PAID
 
 
 def hook_score(run, m, env, paid=False):

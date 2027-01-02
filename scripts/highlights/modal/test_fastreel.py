@@ -1729,6 +1729,12 @@ ok(_reel['score'] == {'shown': True, 'why': None, 'found': None, 'need': None, '
 ok([c['args']['--finder'].split('/work/')[1] for c in _asked if c['what'] == 'phase3'] == ['match/point-finder.json'] * 2 and all(c['args'].get('--film', 'film.mov').endswith('film.mov') for c in _asked), f"phase 3 gets the finder's file of this job: {_asked}")
 ok([x for x in _run if x[0] == 'clips'] == [['clips', 'door']], 'the step "clips" gets the module, for its warm-up')
 ok(_files['request.json'].get('report') is None and [c['cores'] for c in _asked if c.get('begins')] == ['8', '8', '8', '2', '2'], 'the cores of each function')
+# the other transport that pays goes the same way, and each call hears only what is its own, on a machine that has the secrets of both
+_both = {k: 'made up' for k in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE', 'RUNNER_URL')}; _was = dict(os.environ); os.environ.update(_both)
+try: (_run2, _ans2, _reel2, _files2), _asked2 = chain_run(score_chain=dict(TD.ASK, transport='runner'))
+finally: os.environ.clear(); os.environ.update(_was)
+_machine = {x for x in _was if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE', 'RUNNER_'))} - set(_both)      # what the machine has by itself under such a name (a CI machine calls its own things RUNNER_...): no key of ours
+_mine = ['RUNNER_URL', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE']; ok(_reel2['score'] == _reel['score'] and [(c['what'], [n for n in c['names'] if n not in _machine]) for c in _asked2 if c.get('begins')] == [('check', _mine), ('phase1', _mine), ('phase2', _mine), ('phase3', []), ('cost', [])], f"a reel with the transport runner: {_reel2['score']} {_asked2}")
 _keep = fastreel.score_save; fastreel.score_save = lambda: 'volume busy'
 try: _busy = chain_run()[0][2]
 finally: fastreel.score_save = _keep
@@ -1754,7 +1760,7 @@ ok(_whats(_asked) == ['cost'] and _reel['score']['no_box'] == _why and _says_no(
 fastreel.seed_score_dir = lambda req_, M_, real=fastreel.seed_score_dir: [] if str(req_.get('score_dir')).endswith('/box') else real(req_, M_)
 (_run, _ans, _reel, _files), _asked = chain_run(); fastreel.seed_score_dir = fastreel.seed_score_dir.__defaults__[0]; ok('could not be copied' in _reel['score']['no_box'] and 'score-sets.json' not in _files, f"a score file that does not arrive: {_reel['score']}")
 # refused before any call
-for _more, _word in (({'score_chain': {'form': 'plain', 'transport': 'anthropic'}}, 'max_dollars'), ({'score_chain': dict(TD.ASK, form='session')}, 'needs the form'), ({'reel': 'fast'}, 'fast reel'), ({'plan': None}, 'point finder'), ({'stretches': [[0, 5]]}, 'point finder'),
+for _more, _word in (({'score_chain': {'form': 'plain', 'transport': 'anthropic'}}, 'max_dollars'), ({'score_chain': {'form': 'plain', 'transport': 'runner'}}, 'transport "runner" pays'), ({'score_chain': dict(TD.ASK, form='session')}, 'needs the form'), ({'reel': 'fast'}, 'fast reel'), ({'plan': None}, 'point finder'), ({'stretches': [[0, 5]]}, 'point finder'),
                      ({'matches': [{'code': c, 'players': [{'id': f'p{k}', 'name': f'N{k}', 'team': k // 2} for k in range(4)]} for c in ('M1', 'M2')]}, 'more than one match')):
     (_run, _ans, _reel, _files), _asked = chain_run(**_more); ok(_asked == [] and _word in _reel['score']['no_box'] and len(_says_no(_reel)) == 1 and _reel['score']['chain'] == {'why': _reel['score']['no_box']} and ['clips'] in _run, f"{_more}: nothing is called, and nothing is paid: {_reel['score']}")
 _D = lambda **r: fastreel.score_door_of({'score_chain': TD.ASK, 'plan': 'points', 'matches': [{}], **r}, {'W': _t.name, 'video': 'f'}, _t.name, 0)
@@ -1905,6 +1911,7 @@ for _name, _a in _others.items():
 [setattr(fastreel, k, v) for k, v in _keep.items()]
 ok({k: v['image'] is _n.score_image for k, v in _g.items() if 'score' in k} == dict.fromkeys(('score_phase1', 'score_phase2', 'score_rest'), True) and all(v['image'] is not _n.score_image for k, v in _g.items() if 'score' not in k), 'only its three functions have it')
 ok({k for k, v in _f.items() if 'anthropic-secret' in (v.get('secrets') or [])} == {'read_serve', 'score_phase1', 'score_phase2'} and 'secrets' not in _f['score_rest'], 'the key that pays: the two phases with a model, and the reader of the serve')
+ok({k: v['secrets'] for k, v in _f.items() if 'runner-secret' in (v.get('secrets') or [])} == dict.fromkeys(('score_phase1', 'score_phase2'), ['anthropic-secret', 'runner-secret']), f"the key of the runner: only the two phases with a model, beside the other one: { {k: v.get('secrets') for k, v in _f.items()} }")
 ok([(_f[k]['cpu'], _f[k]['memory'], _f[k]['timeout']) for k in ('score_phase1', 'score_phase2')] == [(8, 16384, 7200), (8, 8192, 7200)] and _f['make']['timeout'] == 19800 and _f['make']['secrets'] == ['settings'], 'the machines of the two phases, and the job as before')
 
 print(f'ok {checks} checks', file=_out, flush=True)      # at once: at its end Python writes only what is in sys.stdout, and that is another one here

@@ -776,8 +776,9 @@ the file states. Before 25 December 2026 a part that ended less than 0.1 s befor
 
 One command makes the reel with the running score in it. The program that counts the games from the film is not in this repository. The job knows one door to it, and it works the same without it.
 
-**The request.** `"score_chain": {"form": "plain", "transport": "anthropic", "max_dollars": 8}`, for a whole film with `"plan": "points"`. Without the key nothing changes: no step, no file, no line of
-`reel.json`. `form`: `plain` or `session`. `transport`: `anthropic` pays for each call, so it needs `max_dollars`, a number over 0 and at most 100, and the form `plain`; `sub` never gets a key that pays.
+**The request.** `"score_chain": {"form": "plain", "transport": "runner", "max_dollars": 8}`, for a whole film with `"plan": "points"`. Without the key nothing changes: no step, no file, no line of
+`reel.json`. `form`: `plain` or `session`. `transport`: `anthropic` and `runner` pay for each call, so they need `max_dollars`, a number over 0 and at most 100, and the
+form `plain`; `sub` never gets a key that pays. `runner` asks a job server of the owner's own, paid from prepaid credit.
 A request that breaks one of these rules is refused before the first call. So is a phone's cut, a fast reel, an upload of more than one match, and another plan: their reel can never show the count.
 A score that the request brings itself (`score_dir`), or one that is in the folder from an older engine, wins: the module is not asked.
 
@@ -800,7 +801,11 @@ There the module has half of the cores and of the memory for as long as phase 1 
 **The money.** `max_dollars` is the limit of a work folder: all that was spent in `score/` counts, also by earlier runs. The same film uploaded again, or under another `out`, has a limit of its own.
 One job at a time counts a film. The claim is in a `modal.Dict` (`kicksmash-score-claims`), under the film and under the folder; a second job hears no, and makes its reel without a box. A job that was killed
 gives no sign of life any more: its phase stops by itself after 2 minutes, and the next job gets the claim after 7. In the cloud the folder is saved every 15 seconds while a phase works, once more at its end
-or when it is cancelled, and a phase whose saves fail for 2 minutes stops. So the next start knows what was spent. On a Mac nothing is ever paid: `local_reel.py` refuses the transport `anthropic`.
+or when it is cancelled, and a phase whose saves fail for 2 minutes stops. So the next start knows what was spent. On a Mac nothing is ever paid: `local_reel.py` refuses the transports `anthropic` and `runner`.
+
+**The keys.** Each transport that pays has names of its own, and a call gets only those of the transport in its request. `anthropic`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`. `runner`: `RUNNER_WALLET_KEY` or
+`RUNNER_WALLET_KEY_FILE` (the path of a file with the key), and `RUNNER_URL`, the address of the server. Only `check`, `phase1` and `phase2` get them; no other call and no call with `sub` gets any. In the cloud they come from the
+secrets `anthropic-secret` and `runner-secret`, which `score_phase1` and `score_phase2` have. The address of the runner is in its secret and not in this repository. A deploy wants both secrets to exist, also when no request asks for `runner`.
 
 **The saves.** The module has files open on the volume all the time while it works. The documentation of `modal.Volume` says that a reload fails then ("volume busy"), and says no such thing of a commit. So a commit
 that ends in that error counts as a save: the log of the phase has one line at the first time and the numbers at the end, and `score.chain.saves` in `reel.json` has both numbers, `clean` and `open_files`, for the phases

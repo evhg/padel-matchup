@@ -207,9 +207,11 @@ def test_a_running_score_that_stops():
     try: TD = chained(root, phase1='slow'); code, said, T, root = go('unchained', '--request', f'{root}/chain.json', fast=False, brk='court')
     finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
     P = [c.get('child', c['pid']) for c in TD.calls(f'{root}/vol/job/work/score')]; ok(code == 1 and 'step court_exact failed' in said and P and not any(map(TD.alive, P)), f'nothing of the module goes on after the run: {P} {said[-600:]}')
-    try: TD = chained(f"{engine()['d']}/unpaid"); json.dump(dict(json.load(open(f'{root}/chain.json')), score_chain=TD.ASK), open(f"{engine()['d']}/unpaid/chain.json", 'w')); code, said, T, paid = go('unpaid', '--request', f"{engine()['d']}/unpaid/chain.json", fast=False, brk='court')
-    finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
-    ok(code == 1 and '- the running score: ' + L.NEVER in said and TD.calls(f'{paid}/vol/job/work/score') == [], f'the transport that pays: this computer says that it does not, and asks nothing: {said[-900:]}')
+    for by in ('anthropic', 'runner'):
+        no = f"{engine()['d']}/unpaid-{by}"
+        try: TD = chained(no); json.dump(dict(json.load(open(f'{root}/chain.json')), score_chain=dict(TD.ASK, transport=by)), open(f'{no}/chain.json', 'w')); code, said, T, paid = go(f'unpaid-{by}', '--request', f'{no}/chain.json', fast=False, brk='court')
+        finally: os.environ.pop('KICKSMASH_SCORE_PAYLOAD', None)
+        ok(code == 1 and '- the running score: ' + L.NEVER in said and f'"{by}"' in L.NEVER and TD.calls(f'{paid}/vol/job/work/score') == [], f'{by}, a transport that pays: this computer says that it does not, and asks nothing: {said[-900:]}')
     z = types.SimpleNamespace(request=f'{root}/chain.json', assets='/none', fast=True); req = {'crowd': True}; has = lambda: [x for x in L.not_here(z, req) if 'score module' in x]
     ok(len(has()) == 1, 'the list of what is not here names it'); os.environ['KICKSMASH_SCORE_PAYLOAD'] = f'{root}/module'
     try: ok(has() == [], 'and with its folder it does not')
@@ -233,7 +235,7 @@ def test_a_running_score_that_stops():
         b = m.score_phase1.spawn(engine()['film'], W); ok(TD.till(lambda: len(TD.started(W)) == 6), 'it works'); run.fail('x', 'y'); r = b.get(); P = TD.started(W)[4:]; ok(r['ok'] is False and TD.till(lambda: not any(map(TD.alive, P)), 3), f'the end of the run: {r} {P}')
         n = len(TD.calls(W)); C = L.hook_score(run, m, env, True); ok([getattr(m, f'score_phase{k}').spawn('f', W, 'j').get(timeout=1) for k in (1, 2)] == [{'ok': False, 'why': L.NEVER}] * 2 and C == [] and len(TD.calls(W)) == n, 'this computer never pays')
     finally: del os.environ['KICKSMASH_SCORE_PAYLOAD']
-    ok([L.pays({'score_chain': x}) for x in (TD.ASK, {'form': 'plain', 'transport': 'sub'}, 'plain', None)] == [True, False, False, False], 'which request pays'); A = L.Alone(); ok(A.put('k', 1, skip_if_exists=True) and not A.put('k', 2, skip_if_exists=True) and A['k'] == 1 and A.put('k', 3) and A['k'] == 3, 'the claims of a run that is alone')
+    ok([L.pays({'score_chain': x}) for x in (TD.ASK, dict(TD.ASK, transport='runner'), {'form': 'plain', 'transport': 'sub'}, dict(TD.ASK, transport=['runner']), 'plain', None)] == [True, True, False, False, False, False], 'which request pays'); A = L.Alone(); ok(A.put('k', 1, skip_if_exists=True) and not A.put('k', 2, skip_if_exists=True) and A['k'] == 1 and A.put('k', 3) and A['k'] == 3, 'the claims of a run that is alone')
 
 
 def test_a_running_score_that_is_deaf():

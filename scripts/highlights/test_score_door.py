@@ -13,7 +13,7 @@ ENTRY = r'''
 import json, os, subprocess, sys, time
 a = sys.argv[1:]; what = a[0]; o = dict(zip(a[1::2], a[2::2])); work = o['--work']; here = os.path.dirname(os.path.abspath(__file__)); S = json.load(open(here + '/switches.json')); how = S.get(what, 'good')
 def note(**k):
-    with open(work + ('/sweeps.jsonl' if what == 'sweep' else '/calls.jsonl'), 'a') as f: f.write(json.dumps(dict(k, what=what, args=o, at=time.time(), key=any(x in os.environ for x in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')), names=sorted(x for x in os.environ if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE'))), module=os.environ.get('KICKSMASH_SCORE_PAYLOAD'), cores=os.environ.get('KICKSMASH_SCORE_CORES'), pid=os.getpid(), path=os.environ.get('PATH'), ff=os.environ.get('FFBIN'), assets=os.environ.get('REEL_ASSETS'))) + '\n')
+    with open(work + ('/sweeps.jsonl' if what == 'sweep' else '/calls.jsonl'), 'a') as f: f.write(json.dumps(dict(k, what=what, args=o, at=time.time(), key=any(x in os.environ for x in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE')), names=sorted(x for x in os.environ if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE', 'RUNNER_'))), module=os.environ.get('KICKSMASH_SCORE_PAYLOAD'), cores=os.environ.get('KICKSMASH_SCORE_CORES'), pid=os.getpid(), path=os.environ.get('PATH'), ff=os.environ.get('FFBIN'), assets=os.environ.get('REEL_ASSETS'))) + '\n')
 note(begins=True)
 if 'nap' in S and what in S['nap']: time.sleep(S['nap'][what])
 def start(**k):
@@ -163,6 +163,10 @@ def test_refused():
     for ask, word in ((True, 'object'), ('plain', 'object'), ([], 'object'), ({}, 'form'), ({'form': 'plain'}, 'transport'), (dict(ASK, form='other'), 'form'), (dict(ASK, form=['plain']), 'form'), (dict(ASK, transport=None), 'transport'), (dict(ASK, form='session'), 'needs the form'),
                       (dict(ASK, extra=1), 'nobody knows'), *((dict(ASK, max_dollars=x), 'max_dollars') for x in (None, 0, -1, True, '8', float('nan'), float('inf'), D.MOST + 0.01, 10 ** 400)), ({'form': 'plain', 'transport': 'anthropic'}, 'max_dollars'), ({'form': 'plain', 'transport': 'sub', 'max_dollars': 'x'}, 'max_dollars')):
         ok(word in (D.refused(ask) or ''), f'{ask} is refused for its {word}: {D.refused(ask)}')
+    for by in ('anthropic', 'runner'):      # each transport that pays has the same rules, and the reason names the one that was asked
+        paid = {'form': 'plain', 'transport': by}; ok([D.refused(dict(paid, max_dollars=x)) for x in (8, 0.5, D.MOST)] == [None] * 3, f'{by} with a good limit')
+        for ask in (paid, *(dict(paid, max_dollars=x) for x in (None, 0, -1, True, '8', D.MOST + 0.01))): ok(D.refused(ask) == f'the transport "{by}" pays for each call, so "score_chain" needs "max_dollars", a number over 0 and at most 100', f'{ask}: nothing is paid without a limit: {D.refused(ask)}')
+        ok(D.refused(dict(paid, form='session', max_dollars=8)) == f'the transport "{by}" needs the form "plain"', f'{by} with another form')
 
 
 def test_calls():
@@ -239,12 +243,18 @@ def test_what_goes_on():
 
 
 def test_environment():
-    """Who gets the key, and that no call gets another address for it."""
-    env = dict(A='1', ANTHROPIC_API_KEY='x', ANTHROPIC_AUTH_TOKEN='x', ANTHROPIC_BASE_URL='x', ANTHROPIC_CUSTOM_HEADERS='x', CLAUDE_CODE_USE_BEDROCK='1', CLAUDE_CODE_USE_VERTEX='1')
-    for transport, what, keys in [('anthropic', w, True) for w in ('check', 'phase1', 'phase2')] + [('anthropic', w, False) for w in ('phase3', 'cost', 'sweep')] + [('sub', w, False) for w in ('check', 'phase1', 'phase2', 'phase3', 'cost', 'sweep')]:
-        got = D.child_env(env, what, '/the/module', transport, 3); ok(got == dict({'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}, **({k: 'x' for k in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')} if keys else {})), f'{transport} {what}: {sorted(got)}')
-    with Place() as p:
-        os.environ.update(env); p.run('phase1'); p.run('phase3'); C = calls(p.work); ok([c['names'] for c in C if c.get('begins')] == [['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], []] and all(c['module'] == D.payload() for c in C), f'and so in a call: {C}')
+    """Who gets which keys, and that no call gets another address for them: each transport with each call."""
+    own = {'anthropic': ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], 'runner': ['RUNNER_URL', 'RUNNER_WALLET_KEY', 'RUNNER_WALLET_KEY_FILE'], 'sub': []}
+    env = dict(A='1', ANTHROPIC_BASE_URL='x', ANTHROPIC_CUSTOM_HEADERS='x', CLAUDE_CODE_USE_BEDROCK='1', CLAUDE_CODE_USE_VERTEX='1', **{k: f'the value of {k}' for names in own.values() for k in names})
+    for transport, what, keys in [(t, w, w in ('check', 'phase1', 'phase2')) for t in own for w in ('check', 'phase1', 'phase2', 'phase3', 'cost', 'sweep')]:
+        got = D.child_env(env, what, '/the/module', transport, 3); ok(got == dict({'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}, **({k: env[k] for k in own[transport]} if keys else {})), f'{transport} {what}: {sorted(got)}')
+    bare = {'A': '1', 'PYTHONDONTWRITEBYTECODE': '1', D.VARIABLE: '/the/module', D.CORES: '3'}
+    for transport, what in [(t, w) for t in ('ANTHROPIC', 'runner ', '', None, 7) for w in ('check', 'phase1', 'phase2')] + [(t, w) for t in own for w in ('phase4', 'Phase1', '', None)]:      # a name that nobody knows gets no key
+        got = D.child_env(env, what, '/the/module', transport, 3); ok(got == bare, f'a transport or a call that nobody knows, {transport!r} {what!r}: {sorted(got)}')
+    machine = {x for x in os.environ if x.startswith(('ANTHROPIC', 'CLAUDE_CODE_USE', 'RUNNER_'))} - set(env)      # what the machine has by itself under such a name (a CI machine calls its own things RUNNER_...): no key of ours, and not what this test is about
+    for transport in own:
+        with Place(dict(ASK, transport=transport)) as p:
+            os.environ.update(env); p.run('phase1'); p.run('phase3'); C = calls(p.work); ok([[n for n in c['names'] if n not in machine] for c in C if c.get('begins')] == [own[transport], []] and all(c['module'] == D.payload() for c in C), f'and so in a call with {transport}: {C}')
     was = D.PLACE
     with Place() as p:
         try: D.PLACE = os.environ.pop(D.VARIABLE); ok(D.payload() == D.PLACE and p.run('phase2')['ok'] and calls(p.work)[0]['module'] == D.PLACE, 'without the variable: the place in the image, and the module hears it')
