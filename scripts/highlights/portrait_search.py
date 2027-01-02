@@ -24,6 +24,7 @@ proves (`first_proof`) goes to the file, and when a player needs it and it does 
 SEARCH_LIMIT=<seconds>: later than that it stops with an error, wherever it is (`in_time`, `backstop`).
 """
 import json, math, os, shlex, signal, subprocess, sys, time, types
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import eyes_open as EO, measured, portrait as PT, portrait_checks as PC, ways_out          # noqa: E402
@@ -49,11 +50,15 @@ NEAR = PC.NEAR            # a face of the film must be this near to the player's
 NEAR_FEW, LEAD_FEW = 0.55, 0.15      # the same, and the lead over the next player, when not all four have proven faces: the one without can stand here
 SHOULDERS = 1.55          # shoulders as wide as this many faces: the body stands to the camera
 PICK = 0.2                # step 2: seconds between two pictures of a second that can be the portrait. Next to each other they are near equal, and then the noise of the film chooses
+JUMPY = ('yaw', 'pitch', 'roll', 'reflection', 'mesh')      # the turn of the head, the glass and the mesh before the face: where one is near its limit it jumps, by up to 0.3 of the score, from picture to picture, so it is the middle one of five, not of three
 WAYS = (1, 4, 6, 4, 1)    # the eyes of a picture are the mean of five pictures, the near ones count more: the count of eyes_open.py alone jumps by 5 hits when nothing but noise changes
 SMILE, MOUTH, STILL = 0.55, 4, 2     # a wide mouth counts for so much of the score; the powers of portrait.py's factors for a dark (open) mouth and for a body that moves: a grimace in a stroke is no portrait
 LIKE = 0.5                # how like the proven faces is a face: from 0.25 (nothing) to so much more (all)
-SHARP = (1.3, 0.65)       # the sharpness that is enough, against the player's own (the 80th of 100 best pictures), and its power
+SHARP = (1.3, 0.55)       # the sharpness that is enough, against the player's own (the 80th of 100 best pictures), and its power
+BALL = 0.08               # so much of the face in the ball's colour: a ball flies in front of it (in 6439 pictures: two balls with 0.11 and 0.09; the lawn at the rim of the box had 0.07 at most)
+EYES_AT_ONCE = 4          # the eyes of so many pictures of a second are looked at at the same time, when SEARCH_THREADS is as much
 SHUT = 0.15               # eyes_open.py under this: the eyes are closed. No face of a player with closed eyes goes on the card
+LIDS = (0.5, 0.2)         # eyes less open than the first give their place to a picture next to them with eyes that are wider open by the second: at the end of a blink the noise says closed in one run and half open in the next
 GLASSES = 0.6             # the share of dark pixels at the eyes (portrait.looks): so dark is no closed eye, it is a dark glass
 PART, GAP = 240.0, 20.0   # step 1 reads at most so many seconds of the film in one command (key pictures alone: 500 s took 118 s on a busy Mac), and leaves out a stretch of GAP seconds in which nobody is large: the lock of the film is free between two
 PART_ALL, KEY_FAR = 20.0, 10.0       # the same for a film with far key frames: there every picture is decoded, in 4K at 60 a second up to 3.6 s for each second of film with 2 threads; KEY_FAR: so many seconds it may decode before its first picture
@@ -332,7 +337,6 @@ def read_second(film, info, o, threads):
 def bursts(film, info, moments, refs, pose, threads):
     """The best picture of each moment. The next second is read while this one is judged. Moments that ffmpeg gives no picture for are said in one line: the
     job shows the lines that start with "portrait", and a search that reads nothing must not look like a film without a good picture. When it is stopped, it does not wait for the read that runs."""
-    from concurrent.futures import ThreadPoolExecutor
     out = []; none = []; in_time(); ex = ThreadPoolExecutor(1); nxt = None
     try:
         nxt = ex.submit(read_second, film, info, moments[0], threads) if moments else None
@@ -362,9 +366,9 @@ def fine(img, face):
     W = np.outer(rim(g.shape[0], Y - y, 0.22 * h, 0.92 * h), rim(g.shape[1], X - x, 0.18 * w, 0.82 * w)); m = (W * D).sum() / W.sum(); return float((W * (D - m) ** 2).sum() / W.sum())
 
 
-def middle(x):
-    """{number of a picture: value} -> the median of each picture, the one before and the one after it. The detector has two boxes for some faces, one 10% larger, and noise decides which: a single picture never does. Pure."""
-    return {i: float(np.median([x[j] for j in (i - 1, i, i + 1) if j in x])) for i in x}
+def middle(x, r=1):
+    """{number of a picture: value} -> the median of each picture and the r before and after it. The detector has two boxes for some faces, one 10% larger, and noise decides which: a single picture never does. Pure."""
+    return {i: float(np.median([x[j] for j in range(i - r, i + r + 1) if j in x])) for i in x}
 
 
 def nearly(x, ways=(1, 2, 1)):
@@ -378,13 +382,24 @@ def rated(L, G, P, like):
     f.pop('sharp'); f.pop('eyes'); f['smile'] = 1 - SMILE + SMILE * (f['smile'] - 0.85) / 0.15; f['mouth'] **= MOUTH; f['still'] = f.get('still', 1.0) ** STILL; return f
 
 
+def ball_over(img, face):
+    """How much of the face has the ball's colour. The face alone: the grass behind a player has that colour too. Pure."""
+    x, y, w, h = (float(v) for v in face[:4]); return PT.ball_in_cut(img[int(max(0, y)):int(y + h), int(max(0, x)):int(x + w)], (0, 0, w, h))
+
+
 def steady(rows, mid, gap):
-    """The best picture of a second: (its number, its factors, its sharpness), or None when the eyes are closed in all. rows: {number of a picture: (rated(), fine(), openness(), eyes_dark)}. Noise of one level in the film must not change
-    the answer, so no number stands on one picture (`middle`, `nearly`), and only every gap-th picture, counted from mid, the moment of step 1, can win. When none of those is there, any can. Pure."""
-    F = {n: middle({i: r[0][n] for i, r in rows.items()}) for n in next(iter(rows.values()))[0]} if rows else {}; X = middle({i: r[1] for i, r in rows.items()}); eyes = {i: r[2] for i, r in rows.items()}; lids, eyes = middle(eyes), nearly(eyes, WAYS)          # the lids: the last picture of a blink has open eyes beside it, and is still none
+    """The best picture of a second: (its number, its factors, its sharpness), or None when the eyes are closed in all. rows: {number of a picture: (rated(), fine(), openness(), eyes_dark, ball_over())}. Noise of one level in the film must not change
+    the answer, so no number stands on one picture (`middle`, `nearly`), and only every gap-th picture, counted from mid, the moment of step 1, can win. When such a
+    picture has no sure face, or a ball flies in front of the face, which is over in one picture or two, the one after it has its place, or the one before it. Eyes that are closed or half closed do so only for much wider eyes (LIDS). Pure."""
+    F = {n: middle({i: r[0][n] for i, r in rows.items()}, 1 + (n in JUMPY)) for n in next(iter(rows.values()))[0]} if rows else {}; X = middle({i: r[1] for i, r in rows.items()}); eyes = {i: r[2] for i, r in rows.items()}; lids, eyes = middle(eyes), nearly(eyes, WAYS)          # the lids: the last picture of a blink has open eyes beside it, and is still none
     b = {i: float(np.prod([f[i] for f in F.values()])) * open_(eyes[i]) for i in rows if min(eyes[i], lids[i]) >= SHUT or rows[i][3] >= GLASSES}; s = nearly({i: v * X[i] ** SHARP[1] for i, v in b.items()})
     if not s: return None
-    i = max([i for i in s if (i - mid) % gap == 0] or s, key=lambda i: (s[i], -i)); return i, {**{n: f[i] for n, f in F.items()}, 'open': open_(eyes[i]), 'near': nearly(b)[i] / max(1e-12, b[i])}, X[i]
+    free = [i for i in s if rows[i][4] < BALL] or [*s]; line = []
+    for i in range(min(rows), max(rows) + 1):
+        if (i - mid) % gap: continue
+        near = [j for j in (i + 1, i - 1) if j in free]; wide = [j for j in near if i in rows and rows[i][3] < GLASSES and lids[i] < LIDS[0] and lids[j] >= lids[i] + LIDS[1]]
+        line += wide[:1] or [i] * (i in free) or near[:1] * (i in s or i not in rows)
+    i = max(line or free, key=lambda i: (s[i], -i)); return i, {**{n: f[i] for n, f in F.items()}, 'open': open_(eyes[i]), 'near': nearly(b)[i] / max(1e-12, b[i])}, X[i]
 
 
 def open_(wide):
@@ -414,12 +429,13 @@ def burst(film, info, o, refs, pose, threads, got=None):
     if not es or whose(PC.mean_face(es), refs) != o['k']: return None          # the whole second must be this player
     body = [o['body'][0] * W - x, o['body'][1] * H - y, o['body'][2] * W - x, o['body'][3] * H - y]; bh = body[3] - body[1]; others = [[b[0] * W - x, b[1] * H - y, b[2] * W - x, b[3] * H - y] for b in o['others']]; mine = PC.mean_face(refs[o['k']]); found = {}
     rows = [q for q in rows.values() if q['e'] is not None and whose(q['e'], refs) == o['k']]
-    for q in rows:
+    with ThreadPoolExecutor(max(1, min(EYES_AT_ONCE, threads))) as ex: wide = list(ex.map(lambda q: EO.openness(F[q['i']], q['f'][4:6], q['f'][6:8])[0], rows))          # by far the slowest part, and no picture needs another one
+    for q, eyes in zip(rows, wide):
         near = [p for p in rows if 0 < abs(p['i'] - q['i']) <= 3]; speed = float(np.median([np.hypot(p['c'][0] - q['c'][0], p['c'][1] - q['c'][1]) / abs(p['i'] - q['i']) for p in near])) * fps / step / bh if near else None
         dx, dy = q['c'][0] - c0[0], q['c'][1] - c0[1]; bx = [body[0] + dx, body[1] + dy, body[2] + dx, body[3] + dy]; img = F[q['i']]; kp, sc = pose(img, bboxes=[bx]); kp = np.concatenate([kp[0], sc[0][:, None]], 1)
         P = PT.pose_score(kp, bx, others, float(q['f'][2]), [float(v) for v in q['f'][:4]], w if x > 0 or x + w < W else W, h, speed)
         P['front'] = front(kp, q['f']); P['room'] = room([float(v) for v in q['f'][:4]], x, y, W, H); q['like'] = float(sum(float(a) * b for a, b in zip(q['e'], mine)))
-        found[q['i']] = rated(q['L'], q['G'], P, q['like']), fine(img, q['f']), EO.openness(img, q['f'][4:6], q['f'][6:8])[0], q['L']['eyes_dark']
+        found[q['i']] = rated(q['L'], q['G'], P, q['like']), fine(img, q['f']), eyes, q['L']['eyes_dark'], ball_over(img, q['f'])
     best = steady(found, mid, max(1, round(PICK * fps / step)))
     if best is None: return None
     i, why, sharp = best; q = next(q for q in rows if q['i'] == i)

@@ -30,10 +30,11 @@ def trees():
     """model() for whole stages at once: for each stage its limit, then of its features the rows and the columns of the corners (n, 3, 4), the weights (n, 3) and which are turned (n,); then of the nodes of its trees (trees, 3)
     the next one when the number is under the cut, the one when it is not, the feature and the cut; then the leaves of the trees (trees, 4). A next one under 0 is a leaf: -1 is leaf 0."""
     if not _trees:
-        at, wt, turned, stages = model()
+        at, wt, turned, stages = model(); out = []
         for limit, T in stages:
             N = np.array([n for n, _ in T], float); ids, f = np.unique(N[..., 2].astype(int), return_inverse=True); go = N[..., :2].astype(int); go = np.where(go > 0, go, go - 1)
-            _trees.append((limit, at[ids] // (BASE + 1), at[ids] % (BASE + 1), wt[ids], turned[ids], go[..., 0], go[..., 1], f.reshape(N.shape[:2]), N[..., 3], np.array([v for _, v in T], float)))
+            out.append((limit, at[ids] // (BASE + 1), at[ids] % (BASE + 1), wt[ids], turned[ids], go[..., 0], go[..., 1], f.reshape(N.shape[:2]), N[..., 3], np.array([v for _, v in T], float)))
+        _trees[:] = out          # in one go: another thread never sees a part of them
     return _trees
 
 
