@@ -5,7 +5,7 @@
 //   node scripts/ci-scope.mjs --files a b       the same for explicit paths (git untouched)
 //   node scripts/ci-scope.mjs --highlight-tests prints the space-separated vitest files for "highlights"
 //
-// Pessimistic default: empty diffs, git failures, or ANY file outside highlights/bench/docs return "full".
+// Pessimistic default: empty diffs, git failures, or ANY file outside highlights/docs return "full".
 // Pushes to main always run "full" in .github/workflows/ci.yml.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -32,7 +32,7 @@ export const HIGHLIGHT_TEST_FILES = [
 ];
 
 const HIGHLIGHTS_ONLY_PATTERNS = [
-  /^scripts\/(highlights|bench)\//,
+  /^scripts\/highlights\//,
   /^tests\/(highlights-python-ci|score-engine|score-pipeline|score-bridge|pass1-score|pass1-extract|pass1-runner|epidemic|fastreel-report|whole-film-reel|movement|reel-missing)\.test\.ts$/,
   /^(ROADMAP|AGENTS|CLAUDE)\.md$/,
   /^docs\//,

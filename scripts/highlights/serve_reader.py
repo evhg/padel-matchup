@@ -7,17 +7,15 @@ and checks that the receiver plays the ball found 4 of 6 serves right and none w
 medium); where it is not sure it says nothing, and the clip keeps the sound's opening.
 
 It reads the 4K film (the owner, 30 November 2026: "Stop using 1080p, unless you can prove the result is as reliable
-as using the 4k resolution"). On the 24 marked clips through Roteo, the reader on real 4K pixels at up to 60 fps found
+as using the 4k resolution"). On the 24 marked clips, the reader on real 4K pixels at up to 60 fps found
 the serve time within 0.5 s in 16 of 20 serves and within 3 frames (0.05 s) in 12; the same reader on the 1080p
 30 fps proxy, 15 and 7. Right and used: 14 against 11; wrong and used: 4 against 3. Its wrong answers take the serve of
 another point or a later hit, not a blurred contact.
 
-`read_clip` asks the model through Roteo first (the owner, 29 November 2026: "use roteo API instead but keep an eye out
-on reliability"; the key is the Modal secret "roteo-secret") and through Anthropic when Roteo gives no answer (the Modal
-secret "anthropic-secret"). Each answer names the provider that gave it and the failures before it, so the reel's clock
-shows how reliable each one is. `apply_serves` is pure: it moves a clip's
-opening to SERVE_LEAD before the serve the reader found, when the serve is inside the clip and at least BEFORE_LAST
-before the point's last shot.
+`read_clip` asks the model through Anthropic (the Modal secret "anthropic-secret"). Each answer names the provider that
+gave it and any failures before it, so the reel's clock shows how reliable it is. `apply_serves` is pure: it moves a
+clip's opening to SERVE_LEAD before the serve the reader found, when the serve is inside the clip and at least
+BEFORE_LAST before the point's last shot.
 """
 import base64, json, os, re, subprocess, time
 
@@ -75,45 +73,22 @@ TOOLS = [
                       'required': ['serve_t', 'end', 'confidence', 'why'], 'additionalProperties': False}},
 ]
 PRICE = {'claude-opus-5-5': (4.0, 20.0, 5.0, 0.20), 'claude-sonnet-5-5': (2.0, 10.0, 2.5, 0.10)}      # $ per 1M: in, out, cache write, cache read
-# Roteo's prices as it bills them (x-roteo-cost-usd on calls of known size, 30 November 2026): Opus 5.5 input 0.51,
-# output 2.42, cache write 1.01 (twice the input, the same for 5 minutes and 1 hour), cache read 0.039, and at least
-# $0.001 a request (Sonnet: its list price times the same 0.78, not measured). Only an estimate for a call without
-# the header; the reader reports the billed figure.
-ROTEO_PRICE = {'claude-opus-5-5': (0.51, 2.42, 1.01, 0.039), 'claude-sonnet-5-5': (0.27, 1.21, 0.55, 0.021)}
-# media.roteo.ai takes request bodies up to 32 MB with the same key (Roteo, 30 November 2026); api.roteo.ai refuses
-# anything over 4 MB (413). This file said api.roteo.ai until 3 December 2026, three days after the roadmap, an X article
-# and a Substack post said media: 43 of 44 point-reader requests then got 413. Measured on 3 December 2026: 9.5 MB to
-# media answered in 3.9 s ($0.006); the same request to api got 413. test_serve_reader.py fails if this goes back.
-ROTEO_URL = 'https://media.roteo.ai'
-# Roteo's gateway answers 403 "This gateway currently supports Claude Code only." to any other user agent, its own SDK
-# example included: a leftover check, not a rule. Its developer asked us on 29 November 2026 to send a Claude Code user
-# agent until the fix, about two weeks later. Take this out when a request without it answers 200.
-ROTEO_USER_AGENT = 'claude-cli/2.1.251 (external, cli)'
 # A conversation sends its earlier sheets again in each turn, so `prune` keeps only the newest sheets that fit in the
-# provider's budget, and one sheet is SHEET_MAX bytes at most. Both services take 32 MB; the budget keeps the cost of a
+# provider's budget, and one sheet is SHEET_MAX bytes at most. Anthropic takes 32 MB; the budget keeps the cost of a
 # turn down, not under a limit.
-ROTEO_MAX_BODY = 12_000_000
 ANTHROPIC_MAX_BODY = 12_000_000
 SHEET_MAX = 1_200_000
-# Roteo answers 429 with a retry-after of 1 to 3 s from about 2 requests at a time (29 November 2026: 24 of 24 passed
-# one at a time, 16 of 24 two at a time, 6 of 24 four at a time). The SDK waits as retry-after says; more retries let
-# a busy minute pass instead of handing the clip to Anthropic.
-ROTEO_RETRIES = 8
 READER_TIMEOUT_S = float(os.environ.get('READER_TIMEOUT_S', 180.0))   # hard per-request HTTP timeout (prevents 60+ min hangs)
 
 
 def providers(env=None):
-    """The providers to ask, in order (owner decision, 12 December 2026): Anthropic direct API first when its key
-    is set, then Roteo as fallback when its key is set. Pure."""
+    """The providers to ask, in order: Anthropic direct API when its key is set. Pure."""
     env = os.environ if env is None else env; out = []
     timeout_s = float(env.get('READER_TIMEOUT_S') or READER_TIMEOUT_S)
     if env.get('ANTHROPIC_API_KEY'):
         ah = {'anthropic-workspace-id': env['ANTHROPIC_WORKSPACE_ID']} if env.get('ANTHROPIC_WORKSPACE_ID') else {}
         out.append({'name': 'anthropic', 'base_url': None, 'key': 'ANTHROPIC_API_KEY', 'price': PRICE,
                     'headers': ah, 'max_body': ANTHROPIC_MAX_BODY, 'retries': 2, 'timeout': timeout_s})
-    if env.get('ROTEO_API_KEY'):
-        out.append({'name': 'roteo', 'base_url': ROTEO_URL, 'key': 'ROTEO_API_KEY', 'price': ROTEO_PRICE,
-                    'headers': {'User-Agent': ROTEO_USER_AGENT}, 'max_body': ROTEO_MAX_BODY, 'retries': ROTEO_RETRIES, 'timeout': timeout_s})
     return out
 
 
@@ -227,11 +202,8 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
             prune(msgs, prov['max_body'] - 300_000); r = None
             for k in range(4):
                 try:
-                    raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
-                                                                   output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
-                    r = raw.parse(); billed = raw.headers.get('x-roteo-cost-usd')
-                    if billed is not None: use['billed'] = use.get('billed', 0.0) + float(billed)
-                    else: use['unbilled'] = use.get('unbilled', 0) + 1
+                    r = client.messages.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
+                                               output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
                     break
                 except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
                     error = f'{type(e).__name__}'; time.sleep(15 * (k + 1))
@@ -264,7 +236,6 @@ def _read_with(prov, video, a, b, last_t, model, effort, tmp, env):
         print('serve reader failed on', prov['name'], error, flush=True)
     table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
-    if 'billed' in use and not use.get('unbilled'): use['estimate'] = round(cost, 4); cost = use['billed']   # Roteo's x-roteo-cost-usd
     return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4), 'error': error if result is None else None, 'image_mb': round(sent / 1e6, 2)}
 
 

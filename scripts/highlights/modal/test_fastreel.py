@@ -154,7 +154,7 @@ with tempfile.TemporaryDirectory() as td_seed:
     calls = []
     def fake_map(jobs):
         calls.append(len(jobs))
-        return [(j[0], {'result': {'serve_t': 12.5, 'sure': 'high'}, 'cost': 0.055, 'sheets': 7, 'provider': 'roteo', 'failures': []}) for j in jobs]
+        return [(j[0], {'result': {'serve_t': 12.5, 'sure': 'high'}, 'cost': 0.055, 'sheets': 7, 'provider': 'anthropic', 'failures': []}) for j in jobs]
     j_list = [('c0', 'v.mp4', 0.0, 25.0, 22.0), ('c1', 'v.mp4', 25.0, 50.0, 47.0)]
     g1, c1 = fastreel.cached_serve_reads(cache_p, j_list, fake_map)
     ok(c1 == 0 and calls == [2] and round(sum(v['cost'] for v in g1.values()), 3) == 0.11, (g1, c1, calls))
@@ -954,12 +954,16 @@ ok([x[1] for x in run_of(N_, 'render_part')] == [['<T>/work', f'<T>/work/match/{
 import serve_reader as _sr
 def _reads(cached=False, **req):
     """A run of which the reader is sure of a serve at 2 s in each clip -> (the steps, the starts of the clips, what the log of the job says)."""
-    def one(j): return j[0], {'result': {'serve_t': j[2] + 2.0, 'confidence': 0.95}, 'sheets': 1, 'cost': 0.1, 'provider': 'roteo'}
+    def one(j): return j[0], {'result': {'serve_t': j[2] + 2.0, 'confidence': 0.95}, 'sheets': 1, 'cost': 0.1, 'provider': 'anthropic'}
     asked = []; real = _sr.apply_serves, fastreel.cached_serve_reads
     _sr.apply_serves = lambda pts, win, got: [p.update(serve_t=got[p['id']]['serve_t'], serve_by='reader') for p in pts if got.get(p.get('id'))] and len(got)
     fastreel.cached_serve_reads = lambda path, jobs, run: (asked.extend(jobs), real[1](None, jobs, lambda todo: run(todo) and [one(j) for j in todo]))[1]
     old = {'points.json': {'points': [{'id': 'c0', 'serve_t': 3.3, 'last_t': 4, 'serve_by': 'reader'}, {'id': 'c1', 'serve_t': 7.7, 'last_t': 8, 'serve_by': 'reader'}]}, 'serves-cache.json': {'c0:0.00:5.00:4.00': {'result': {'serve_t': 3.3}}, 'c1:5.00:9.00:8.00': {'result': {'serve_t': 7.7}}}} if cached else {}
-    try: run, _, _, files_ = full_run(files=old, **req)
+    try:
+        import contextlib, io
+        _buf = io.StringIO()
+        with contextlib.redirect_stdout(_buf): run, _, _, files_ = full_run(files=old, **req)
+        if req.get('read_serves') is True: ok("'by': {'anthropic': 2, 'cache': 0, None: 0}" in _buf.getvalue(), _buf.getvalue())
     finally: _sr.apply_serves, fastreel.cached_serve_reads = real
     return names_of(run).count('read_serve'), len(asked), [p['serve_t'] for p in files_['points.json']['points']]
 
@@ -967,7 +971,7 @@ def _reads(cached=False, **req):
 for how in ({}, {'read_serves': False}, {'read_serves': 'true'}, {'read_serves': 1}):
     for old in (False, True): ok(_reads(old, **how) == (0, 0, [1, 6]), f'the paid reader is off: no call, no clip start moves: {how}, an earlier run: {old}: {_reads(old, **how)}')
 r_ = _reads(read_serves=True); ok(r_ == (2, 2, [2.0, 7.0]), f'"read_serves": true asks it for each clip, and the starts move: {r_}')
-_src = open(fastreel.__file__).read(); ok(_src.count('read_serve.map') == 1 and '.remote(' not in ''.join(l for l in _src.splitlines() if 'read_serve' in l) and _src.count("from_name('roteo-secret')") == _src.count("roteo-secret'), modal.Secret.from_name('anthropic-secret')") == 1 and "from_name('roteo-secret')" in _src[:_src.index('def read_serve(')].splitlines()[-1], 'one place calls the reader, and only its function holds the keys')
+_src = open(fastreel.__file__).read(); _rs_dec = _src[:_src.index('def read_serve(')].splitlines()[-1]; ok(_src.count('read_serve.map') == 1 and '.remote(' not in ''.join(l for l in _src.splitlines() if 'read_serve' in l) and _src.count("secrets=[modal.Secret.from_name('anthropic-secret')]") == 1 and "secrets=[modal.Secret.from_name('anthropic-secret')]" in _rs_dec, 'one place calls the reader, and the serve reader function gets the key')
 
 # the honest rules on the points (`refined`): once, after the serves, with every file that the job has; what they change is what the parts are planned from
 import score_bridge

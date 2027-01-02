@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as td:
             out.append({
                 'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'},
                 'cost': 0.058,
-                'provider': 'roteo',
+                'provider': 'anthropic',
                 'sheets': 4,
             })
         return out
@@ -156,13 +156,13 @@ with tempfile.TemporaryDirectory() as td:
             for j in jobs:
                 if w1_count[0] > 0:
                     w1_count[0] -= 1
-                    out.append({'result': {'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'low', 'why': 'unclear'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+                    out.append({'result': {'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'low', 'why': 'unclear'}, 'cost': 0.058, 'provider': 'anthropic', 'sheets': 4})
                 else:
                     w2_ts.append(round(j['serve_t'], 2))
                     w, np_letter = truth2[round(j['serve_t'], 2)]
                     w_letter = 'A' if w == 0 else 'B'
                     last_end = 'near' if w_letter == np_letter else 'far'
-                    out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+                    out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean winner'}, 'cost': 0.058, 'provider': 'anthropic', 'sheets': 4})
             return out
 
         res_w2 = sp.run_two_wave_escalation(mdir2, video2, wave2_read_batch, score='6-4', budget_usd=2.00, dry=False)
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as td:
                 w, np_letter = truth3[round(j['serve_t'], 2)]
                 w_letter = 'A' if w == 0 else 'B'
                 last_end = 'near' if w_letter == np_letter else 'far'
-                out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean'}, 'cost': 0.058, 'provider': 'roteo', 'sheets': 4})
+                out.append({'result': {'last': last_end, 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'clean'}, 'cost': 0.058, 'provider': 'anthropic', 'sheets': 4})
             return out
 
         res_ad = sp.run_two_wave_escalation(mdir3, video3, adaptive_batch, score='6-4', budget_usd=1.00, dry=False, wave_mode='adaptive', batch_size=4)
@@ -208,8 +208,8 @@ with tempfile.TemporaryDirectory() as td:
             json.dump({
                 'wave_mode': 'adaptive',
                 'rows': [
-                    {'serve_t': first_t, 'winner': None, 'provider': 'roteo', 'failures': None, 'sure': 'low'},
-                    {'serve_t': second_t, 'winner': None, 'provider': None, 'failures': [{'provider': 'roteo', 'error': '402'}]},
+                    {'serve_t': first_t, 'winner': None, 'provider': 'anthropic', 'failures': None, 'sure': 'low'},
+                    {'serve_t': second_t, 'winner': None, 'provider': None, 'failures': [{'provider': 'anthropic', 'error': '429'}]},
                 ],
             }, f)
         dry_skip = sp.run_two_wave_escalation(mdir4, video4, lambda jobs: [], score='6-4', budget_usd=1.00, dry=True, wave_mode='adaptive')
@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory() as td:
                 called_only.append(j['serve_t'])
             return [
                 {'result': {'last': 'near', 'touch': 'floor_in', 'returned': False, 'sure': 'high', 'why': 'recheck'},
-                 'cost': 0.08, 'provider': 'roteo', 'sheets': 5}
+                 'cost': 0.08, 'provider': 'anthropic', 'sheets': 5}
                 for _ in jobs
             ]
         paid_only = sp.run_two_wave_escalation(
@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory() as td:
         def low_batch(jobs):
             return [
                 {'result': {'last': 'far', 'touch': 'unsure', 'returned': None, 'sure': 'low', 'why': 'hidden at net foot'},
-                 'cost': 0.06, 'provider': 'roteo', 'sheets': 6}
+                 'cost': 0.06, 'provider': 'anthropic', 'sheets': 6}
                 for _ in jobs
             ]
         # Ensure first_t is escalated=True (from test #9) and find a first-pass non-escalated point to verify it is preserved.

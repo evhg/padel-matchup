@@ -77,7 +77,7 @@ def _row_call(r):
     return 'unsure'
 
 
-def score_run(run_data, tmap, match_points=160, escalate_cost=escalate.DEFAULT_ESCALATE_COST_USD, cap_usd=escalate.FULL_REEL_BUDGET_USD):
+def score_run(run_data, tmap, match_points=160, escalate_cost=OPUS_BASELINE['cost_per_pt'], cap_usd=escalate.FULL_REEL_BUDGET_USD):
     """Score one Step 33 benchmark run JSON against `tmap` and project Option 2C full-match cost. Pure."""
     rows = _run_rows(run_data)
     model = _run_model(run_data)
@@ -169,7 +169,7 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
             escalated += 1
             sr = strong_by_n.get(n)
             if sr:
-                strong_costs.append(float(sr.get('cost') or escalate.DEFAULT_ESCALATE_COST_USD))
+                strong_costs.append(float(sr.get('cost') or OPUS_BASELINE['cost_per_pt']))
                 call = _row_call(sr)
         if call in ('A', 'B'):
             if call == truth_w:
@@ -182,7 +182,7 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
     scored = right + wrong + not_sure
     decided = right + wrong
     fast_unit = sum(fast_costs) / max(1, len(fast_costs))
-    strong_unit = (sum(strong_costs) / len(strong_costs)) if strong_costs else escalate.DEFAULT_ESCALATE_COST_USD
+    strong_unit = (sum(strong_costs) / len(strong_costs)) if strong_costs else OPUS_BASELINE['cost_per_pt']
     esc_rate = escalated / max(1, scored)
     proj = escalate.budget_summary(match_points, fast_unit, esc_rate, strong_unit, cap_usd)
     return {
@@ -200,7 +200,7 @@ def evaluate_hybrid_pair(fast_run, strong_run, tmap, match_points=160, cap_usd=e
     }
 
 
-def evaluate_n_way_consensus(runs, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD, fallback_default_cost=escalate.DEFAULT_ESCALATE_COST_USD):
+def evaluate_n_way_consensus(runs, tmap, fallback_run=None, match_points=160, cap_usd=escalate.FULL_REEL_BUDGET_USD, fallback_default_cost=OPUS_BASELINE['cost_per_pt']):
     """Evaluate unanimous N-model consensus: keep unanimous 'A'/'B' calls, mark disagreements unsure or escalate to fallback. Pure."""
     maps = [{int(r['n']): r for r in _run_rows(run)} for run in runs]
     map_fb = {int(r['n']): r for r in _run_rows(fallback_run)} if fallback_run else {}

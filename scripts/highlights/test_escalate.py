@@ -201,10 +201,12 @@ with tempfile.TemporaryDirectory() as td:
     tier1 = honest.tiers(['6-4 6-3'], len(pts_pass1), engine=eng1)
     ok(tier1['sets'] is True and tier1['games'] is False, f'expected noisy pass1 to fail games tier: {tier1}')
 
-    full_plan = escalate.plan_escalations(eng1, budget_usd=10.00)
-    wave1 = escalate.plan_decider_wave(eng1, budget_usd=1.75)
+    full_plan = escalate.plan_escalations(eng1, budget_usd=10.00, cost_per_point=0.058)
+    wave1 = escalate.plan_decider_wave(eng1, budget_usd=1.75, cost_per_point=0.058)
     ok(len(wave1['selected']) < len(full_plan['selected']), f'decider wave must beat full plan: {len(wave1["selected"])} vs {len(full_plan["selected"])}')
     ok(wave1['estimated_cost_usd'] <= 0.70, f'noisy 2-set wave 1 should cost <= $0.70 API: {wave1["estimated_cost_usd"]}')
+    wave1_def = escalate.plan_decider_wave(eng1, budget_usd=1.75)
+    ok(len(wave1_def['selected']) == 4 and wave1_def['cost_per_point'] == escalate.ANTHROPIC_ESCALATE_COST_USD and wave1_def['estimated_cost_usd'] == 1.44, f'at default price ($0.36), $1.75 must select 4 reads: {wave1_def}')
 
     esc_rows = [{'serve_t': c['serve_t'], 'winner': truth_by_t[c['serve_t']], 'confidence': 0.95} for c in wave1['selected']]
     merged = escalate.merge_escalations(pts_pass1, esc_rows)
@@ -220,8 +222,8 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'points': pts_blind}, open(rp_path, 'w'))
     subprocess.run([sys.executable, os.path.join(hl_dir, 'score_engine.py'), eng_path, '6-4 6-3', rp_path], env=env, check=True, capture_output=True)
     eng_b1 = json.load(open(eng_path))
-    fb = escalate.plan_escalations(eng_b1, budget_usd=10.00)
-    wb = escalate.plan_decider_wave(eng_b1, budget_usd=1.75)
+    fb = escalate.plan_escalations(eng_b1, budget_usd=10.00, cost_per_point=0.058)
+    wb = escalate.plan_decider_wave(eng_b1, budget_usd=1.75, cost_per_point=0.058)
     ok(fb['estimated_cost_usd'] > 5.0 and wb['estimated_cost_usd'] <= 1.15, f'blind 2-set wave1 ({wb["estimated_cost_usd"]}) vs full ({fb["estimated_cost_usd"]})')
     esc_b = [{'serve_t': c['serve_t'], 'winner': truth_by_t[c['serve_t']], 'confidence': 0.95} for c in wb['selected']]
     json.dump({'points': escalate.merge_escalations(pts_blind, esc_b)['points']}, open(rp_path, 'w'))
@@ -274,7 +276,7 @@ ok(bn4['wave'] == 'bottleneck' and len(bn4['selected']) == 4, bn4)
 ok([c['serve_t'] for c in bn4['selected']] == [60.0, 10.0, 70.0, 30.0], f'expected bottleneck mismatches+deciders first: {bn4["selected"]}')
 ok(len(bn4['bottleneck_games']) == 2 and [g['game'] for g in bn4['bottleneck_games']] == [6, 1], bn4['bottleneck_games'])
 
-# 12. combine_independent_reads fuses agreeing Gemini (0.78) + Opus (0.85) -> 0.95, demotes disputes to None, keeps single-provider reads calibrated, and does not double-count Anthropic + Roteo (same Claude family).
+# 12. combine_independent_reads fuses agreeing Gemini (0.78) + Opus (0.85) -> 0.95, demotes disputes to None, keeps single-provider reads calibrated, and does not double-count two Claude-family reads.
 gem_rows = [
     {'serve_t': 10.0, 'winner': 0, 'confidence': 0.78, 'provider': 'gemini'},   # agrees with Opus -> 0.95!
     {'serve_t': 25.0, 'winner': 1, 'confidence': 0.78, 'provider': 'gemini'},   # disagrees with Opus -> None/disputed!
@@ -295,7 +297,7 @@ ok(by_t[60]['winner'] == 1 and by_t[60]['confidence'] == 0.85, by_t[60])
 
 same_fam = escalate.combine_independent_reads(
     [{'serve_t': 10.0, 'winner': 0, 'confidence': 0.85, 'provider': 'anthropic'}],
-    [{'serve_t': 10.1, 'winner': 0, 'confidence': 0.85, 'provider': 'roteo'}],
+    [{'serve_t': 10.1, 'winner': 0, 'confidence': 0.85, 'provider': 'claude'}],
 )
 ok(same_fam['agreed'] == 0 and same_fam['single'] == 1 and same_fam['rows'][0]['confidence'] == 0.85, same_fam)
 

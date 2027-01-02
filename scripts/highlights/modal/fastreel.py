@@ -151,9 +151,9 @@ PY = ['numpy==2.3.5', 'onnxruntime==1.32.0', 'scikit-learn==1.9.1', 'rtmlib==0.0
 # the fonts of script_fonts.py for a name or a venue that the house font has no letters for; raqm and fribidi put Thai marks and Arabic in their places
 base = modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'libgl1', 'libglib2.0-0', 'fonts-noto-core', 'fonts-noto-cjk', 'fonts-thai-tlwg', 'libraqm0', 'libfribidi0').run_commands(FFMPEG_SETUP).pip_install(*PY).pip_install('opencv-contrib-python==5.1.0.95', extra_options='--force-reinstall --no-deps')
 image = base.add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js'])
-# The serve reader (serve_reader.py): a model reads where each clip's serve is, through Roteo first (the Modal secret
-# "roteo-secret") and Anthropic when Roteo gives no answer ("anthropic-secret"); only this function holds the keys.
-# It starts only when the request says "read_serves": true. A deploy still looks the two secrets up by their names, so they must exist.
+# The serve reader (serve_reader.py): a model reads where each clip's serve is, through Anthropic (the Modal secret
+# "anthropic-secret"); the serve reader's function gets that key.
+# It starts only when the request says "read_serves": true. A deploy still looks the secret up by its name, so it must exist.
 reader_image = (modal.Image.from_registry('ubuntu:24.04', add_python='3.12').apt_install(*FFMPEG_APT, 'fonts-dejavu-core').run_commands(FFMPEG_SETUP).pip_install('anthropic==2.14.0')
                 .add_local_dir(HL, '/root/hl', ignore=['__pycache__', 'modal', '*.md', '*.sh', '*.js']))
 # The private score module (score_door.py). Its folder is on the computer that deploys, and the variable names it: then the three functions of the
@@ -877,13 +877,10 @@ def players(W, req, answer):
     return {'who': json.load(open(f'{M}/who.json')), 'times': times, 'log': '\n'.join(l for l in log.splitlines() if not l.startswith('[ WARN'))[-2500:]}
 
 
-@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('roteo-secret'), modal.Secret.from_name('anthropic-secret')], cpu=4, memory=4096, timeout=1800, max_containers=4)
+@app.function(image=reader_image, volumes={'/vol': vol}, secrets=[modal.Secret.from_name('anthropic-secret')], cpu=4, memory=4096, timeout=1800, max_containers=4)
 def read_serve(job):
-    """One clip's serve, read from the 4K film (serve_reader.py; clean4k.mp4, 3840x2160 at 60 fps). Four clips at a
-    time: Roteo allows 60 Claude calls a minute for each account (its developer, 30 November 2026), and its rate curve
-    of that day passed 24 of 24 calls at 4 at a time (20 of 24 at 8); the SDK waits as retry-after says
-    (serve_reader.ROTEO_RETRIES). A reel's clips are 12 at
-    most, a clip's reader 14 sheets at most: about $0.10 a clip through Roteo, as Roteo bills it (x-roteo-cost-usd)."""
+    """One clip's serve, read from the 4K film (serve_reader.py; clean4k.mp4, 3840x2160 at 60 fps). At most four clips
+    at a time. A reel's clips are 12 at most, and a clip's reader uses 14 sheets at most."""
     import sys; sys.path.insert(0, '/root/hl'); import serve_reader; pinned_ffmpeg()
     pid, video, a, b, last_t = job
     r = serve_reader.read_clip(video, a, b, last_t)
@@ -2165,7 +2162,7 @@ def run_steps(req, doors):
         got, cached_n = cached_serve_reads(f'{M}/serves-cache.json', jobs, read_serve.map)
         moved = serve_reader.apply_serves(pts['points'], win, {k: v['result'] for k, v in got.items()})
         clock['serves'].update({'cached': cached_n, 'read': len(got) - cached_n, 'moved': moved, 'cost': round(sum(v['cost'] for v in got.values()), 2), 'sheets': sum(v['sheets'] for v in got.values()),
-                                'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('roteo', 'anthropic', 'cache', None)},
+                                'by': {name: sum(1 for v in got.values() if v.get('provider') == name) for name in ('anthropic', 'cache', None)},
                                 'failures': [f | {'clip': k} for k, v in got.items() for f in v.get('failures') or []]})
     clock['v8_refine'] = refined(pts, W, M, req)
     print('v8_refine', clock['v8_refine'], flush=True)

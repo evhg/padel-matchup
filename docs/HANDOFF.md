@@ -221,7 +221,6 @@ gh api --paginate /repos/evhg/padel-matchup/issues/374/comments \
 | [.claude/skills/social-post/SKILL.md](../.claude/skills/social-post/SKILL.md) | — | Review and publish workflow for `@kicksma.sh` official social APIs. |
 | [skills/kicksmash/SKILL.md](../skills/kicksmash/SKILL.md) | 61 | Public skill teaching external AI assistants to call Kicksmash's API/MCP. |
 | [scripts/highlights/README.md](../scripts/highlights/README.md) | 1,116 | Technical manual for Python highlight scripts, models, timings, and `modal/fastreel.py`. |
-| [scripts/bench/README.md](../scripts/bench/README.md) | 30 | Roteo vs Anthropic API latency/TTFT benchmark harness. |
 | [packages/americano/README.md](../packages/americano/README.md) | 58 | Standalone `@erikv69/americano` pairing package. |
 | [packages/levels/README.md](../packages/levels/README.md) | 46 | Standalone `@erikv69/levels` rating package. |
 | [e2e/fixtures/README.md](../e2e/fixtures/README.md) & [tests/fixtures/client-messages/README.md](../tests/fixtures/client-messages/README.md) | 21 | Test fixture docs. |

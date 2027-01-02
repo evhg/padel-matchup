@@ -95,5 +95,6 @@ ok("'adaptive'" in src and 'batch_size: int = 4' in src and 'max_waves: int = 8'
 ok('skip_prior=True' in src and 'retry_prior: bool = False' in src and 'retry_unsure: bool = False' in src and "'decided'" in src, 'skip_prior/retry_unsure wiring missing')
 ok("only_ts: str = ''" in src and 'only_ts=only_ts or None' in src, 'only_ts wiring missing')
 ok('reserve_usd: float = 0.15' in src and 'reserve: float = 0.15' in src, 'reserve CLI wiring missing')
+ok("READER_SECRETS = [modal.Secret.from_name('anthropic-secret')]" in src, 'READER_SECRETS must hold only anthropic-secret')
 
 print(f'ok {checks} checks')

@@ -143,7 +143,7 @@ learning can be a test, a gate step or a script, make it one and put the story i
   bodies up to 32 MB. The roadmap, an X article and a Substack post said so; `serve_reader.py` still said
   `api.roteo.ai` (4 MB), and a test pinned it there. On 3 December 43 of 44 point-reader requests got 413 and the
   owner had to point it out. When a document records a change of a service, change the code in the same pull
-  request, and give it a test that fails on the old value (`test_serve_reader.py` checks the Roteo address now).
+  request, and give it a test that fails on the old value.
 - **Read the build output, never the build config.** 18 MB of `@electric-sql/pglite` — the test
   database, which `createPgliteDb()` throws before importing when `onVercel()` — shipped inside every
   route while `next.config.ts` looked correct. It went unnoticed until Vercel's function storage hit

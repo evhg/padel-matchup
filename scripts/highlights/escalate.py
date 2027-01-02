@@ -1,6 +1,6 @@
 """Option 2C selective escalation planner and 4K camera-call extractor for the score engine.
 
-usage: escalate.py plan <engine.json> [--budget 2.00] [--spent 0.0] [--cost 0.058] [--out plan.json]
+usage: escalate.py plan <engine.json> [--budget 2.00] [--spent 0.0] [--cost 0.36] [--out plan.json]
        escalate.py camera-calls <engine.json> <reader.json> [--min-conf 0.85] [--out calls.json]
 
 Implements two roadmap requirements (ROADMAP.md item 5, Option 2C and 3 December 2026 option 3):
@@ -34,9 +34,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import honest
 
 FULL_REEL_BUDGET_USD = 2.00
-ROTEO_ESCALATE_COST_USD = 0.058     # measured Opus 4K point_reader.py cost/pt on Roteo
 ANTHROPIC_ESCALATE_COST_USD = 0.36  # measured Opus 4K point_reader.py cost/pt on Anthropic direct (12 Dec 2026)
-DEFAULT_ESCALATE_COST_USD = ROTEO_ESCALATE_COST_USD
+DEFAULT_ESCALATE_COST_USD = ANTHROPIC_ESCALATE_COST_USD
 NARRATION_COST_USD = 0.24           # measured Opus full-rally narration cost/pt
 WEAK_MARGIN = 0.50                  # ROADMAP.md: weak game threshold (log units)
 LOW_CONF_THRESHOLD = 0.70           # flip threshold when reader was unsure-leaning
@@ -45,11 +44,8 @@ MATCH_WINDOW_S = 4.0                # serve_t matching tolerance (same as score_
 
 
 def default_cost_per_point(env=None):
-    """Expected USD cost per 4K escalation read for the active primary Claude provider. Pure."""
-    e = os.environ if env is None else env
-    if e.get('ANTHROPIC_API_KEY'):
-        return ANTHROPIC_ESCALATE_COST_USD
-    return ROTEO_ESCALATE_COST_USD
+    """Expected USD cost per 4K escalation read for Anthropic direct. Pure."""
+    return ANTHROPIC_ESCALATE_COST_USD
 
 _CAMERA_CALL_LINES = {
     'floor_in': 'The 4K camera says this ball bounced in.',
@@ -269,8 +265,8 @@ def plan_decider_wave(
     Why this cuts API spend 4x-6x on full 2-set and 3-set matches:
       In padel, the pair that wins a game MUST win its last point (`score_engine.ends_on_last`).
       One 4K `claude-opus-5-5` high-confidence read (`0.95`) on that single last point adds
-      `log(0.95 / 0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin` in ONE call ($0.058),
-      instead of reading 6-8 points in the same weak game ($0.35-$0.46).
+      `log(0.95 / 0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin` in ONE call ($0.36),
+      instead of reading 6-8 points in the same weak game ($2.16-$2.88).
       For a weak tie-break (`rule == 'tb'` or `games == [6, 6]`), selects the last point plus up to
       `max_tb_points - 1` lowest-confidence points. If any game remains weak after Wave 1 + recount,
       Wave 2 falls back to `plan_escalations` inside the remaining budget. Pure.
@@ -650,7 +646,7 @@ def plan_bottleneck_batch(
 
 def _provider_family(provider):
     p = str(provider or '').strip().lower()
-    if any(tok in p for tok in ('anthropic', 'roteo', 'claude', 'opus')):
+    if any(tok in p for tok in ('anthropic', 'claude', 'opus')):
         return 'claude'
     if 'gemini' in p:
         return 'gemini'
@@ -730,7 +726,7 @@ def merge_escalations(base_points, escalated_rows, match_window_s=MATCH_WINDOW_S
             and (str(bp.get('source') or '').strip().lower() == 'pass1_votes' or bool(bp.get('votes')))
         )
         esc_providers = {p.strip() for p in str(esc.get('provider') or '').lower().split('+') if p.strip()}
-        esc_is_4k_provider = bool(esc_providers & {'anthropic', 'roteo', 'gemini'})
+        esc_is_4k_provider = bool(esc_providers & {'anthropic', 'gemini'})
         should_apply = esc_w is not None and (
             base_w is None
             or base_vote_only
@@ -822,7 +818,7 @@ def combine_independent_reads(
       provider's hallucination survives.
     - Verified `no_play`: marks `no_play=True, no_play_verified=True` when 1 Opus/Claude read flags `no_play`
       OR when 2 distinct providers both flag `no_play` (never 1 Gemini read alone).
-    - Same model family (e.g. Anthropic direct + Roteo relay) or single provider only: keeps the single
+    - Same model family (e.g. two Claude reads) or single provider only: keeps the single
       provider's calibrated confidence without double-counting.
     Pure.
     """

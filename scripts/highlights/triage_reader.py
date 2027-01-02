@@ -1,5 +1,5 @@
 """The serve triage reader: is each stage-1 mark of the serve finder a serve? Four marks on one sheet, one plain call
-(no agent, no tools to look further), Roteo first and Anthropic as the fallback (`serve_reader.providers`).
+(no agent, no tools to look further), through `serve_reader.providers`.
 
 Why (issue 374, steps 9 to 12, 3 December 2026): the serve finder on the Mac finds 91-96% of serves within 1 s, but it
 leaves 450-800 marks a film. The agent reader at $0.079 a mark would cost $43-65 a film, against $2 for a whole reel.
@@ -138,7 +138,7 @@ def sheet(video, times, far_xy, out):
 
 def _ask(prov, data, n, model, effort, env):
     import anthropic
-    use = {'in': 0, 'out': 0}; billed = None; error = None; answer = None
+    use = {'in': 0, 'out': 0}; error = None; answer = None
     try:
         client = anthropic.Anthropic(api_key=env[prov['key']], default_headers=prov['headers'] or None, max_retries=prov['retries'], timeout=180,
                                      **({'base_url': prov['base_url']} if prov['base_url'] else {}))
@@ -146,11 +146,8 @@ def _ask(prov, data, n, model, effort, env):
                    {'type': 'text', 'text': f'This sheet has {n} moment{"s" if n > 1 else ""}. Sort each one.'}]
         for k in range(3):
             try:
-                # No forced tool_choice: Roteo answers 503 "overloaded" at once to every request that forces a tool (3 December
-                # 2026, with and without effort; "auto" answered in 1.7 s), and the SDK's retries then spent minutes a sheet.
-                raw = client.messages.with_raw_response.create(model=model, max_tokens=4000, system=BRIEF, tools=[TOOL],
-                                                               messages=[{'role': 'user', 'content': content}], output_config={'effort': effort})
-                r = raw.parse(); b = raw.headers.get('x-roteo-cost-usd'); billed = float(b) if b is not None else None
+                r = client.messages.create(model=model, max_tokens=4000, system=BRIEF, tools=[TOOL],
+                                           messages=[{'role': 'user', 'content': content}], output_config={'effort': effort})
                 use['in'] += r.usage.input_tokens; use['out'] += r.usage.output_tokens
                 answer = next((blk.input for blk in r.content if blk.type == 'tool_use' and blk.name == 'marks'), None)
                 error = None if answer is not None else 'no tool answer'
@@ -160,7 +157,7 @@ def _ask(prov, data, n, model, effort, env):
     except Exception as e:
         error = f"{type(e).__name__}: {getattr(e, 'status_code', '')} {str(e)[:600]}"
     table = prov['price']; pin, pout = table.get(model, table[sr.MODEL])[:2]
-    cost = billed if billed is not None else use['in'] / 1e6 * pin + use['out'] / 1e6 * pout
+    cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout
     return answer, round(cost, 5), use, error
 
 

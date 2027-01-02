@@ -1,7 +1,6 @@
 """Step 33 Part 2: 4K point-end benchmarks on Modal against test/pointend/truth-44.json.
 
 Supports:
-  - Roteo API: qwen3.8-max, claude-sonnet-5-5 (requires Modal secret `roteo-secret`)
   - Gemini API: gemini-3.5-flash-lite, gemini-3.8-flash, gemini-4-hydrogen
     (requires Modal secret `gemini-secret`; feeds unshrunk 4K cropped 60 fps MP4 clips with audio +
      overview sheet + knocks, with explicit videoMetadata.fps and MEDIA_RESOLUTION_HIGH)
@@ -28,13 +27,12 @@ app = modal.App('kicksmash-step33-bench')
 vol = modal.Volume.from_name('kicksmash-matches')
 hf_vol = modal.Volume.from_name('kicksmash-hf-cache', create_if_missing=True)
 
-ROTEO_SECRET = modal.Secret.from_name('roteo-secret')
 GEMINI_SECRET = modal.Secret.from_name('gemini-secret')
 
 LOCAL_HL = os.path.dirname(HERE)
 img = (modal.Image.debian_slim(python_version='3.11')
        .apt_install('ffmpeg')
-       .pip_install('numpy==2.1.3', 'pillow==11.0.0', 'anthropic')
+       .pip_install('numpy==2.1.3', 'pillow==11.0.0')
        .add_local_file(f'{LOCAL_HL}/serve_reader.py', '/root/hl/serve_reader.py')
        .add_local_file(f'{LOCAL_HL}/point_reader.py', '/root/hl/point_reader.py')
        .add_local_file(f'{LOCAL_HL}/point_end.py', '/root/hl/point_end.py')
@@ -79,90 +77,6 @@ def save_results(vol_path, payload):
         json.dump(payload, f, indent=1)
     vol.commit()
     return vol_path
-
-
-@app.function(image=img, volumes={'/vol': vol}, secrets=[ROTEO_SECRET], cpu=4, memory=4096, timeout=300)
-def eval_qwen(item):
-    import sys; sys.path.insert(0, '/root/hl')
-    import serve_reader as sr, point_reader as pr, bench_pointend_helpers as h
-    n = item['n']
-    serve_t = item['serve_t'] - T0
-    dead_t = item['dead_t'] - T0
-    t_start = time.time()
-    n1, err1 = sr.sheet(VIDEO, max(0.0, dead_t - 3.5), 4.0, 3, 'full', f'/tmp/q1-{n}.jpg')
-    b1 = base64.standard_b64encode(open(f'/tmp/q1-{n}.jpg', 'rb').read()).decode()
-    os.remove(f'/tmp/q1-{n}.jpg')
-    n2, err2 = sr.sheet(VIDEO, max(0.0, dead_t - 1.6), 1.6, 2.5, 'box', f'/tmp/q2-{n}.jpg', box=CROP_4K)
-    b2 = base64.standard_b64encode(open(f'/tmp/q2-{n}.jpg', 'rb').read()).decode()
-    os.remove(f'/tmp/q2-{n}.jpg')
-    kn = pr.knocks(VIDEO, max(0.0, dead_t - 2.5), 4.5)
-    sys_prompt = pr.BRIEF.split('The tool `frames`')[0] + h.JSON_SUFFIX
-    user_content = [
-        {'type': 'text', 'text': (
-            f"The point starts at {serve_t:.2f} s and is over by {dead_t:.2f} s (that time can be 1 to 4 s late).\n"
-            f"Sound events:\n{kn}\n\n"
-            f"Sheet 1: full overview (640x360 tiles with 480px 4K grid, {n1} frames, {err1}).\n"
-            f"Sheet 2: unshrunk 4K crop ({n2} frames, {err2}).\n"
-            "Return strict JSON only."
-        )},
-        {'type': 'image_url', 'image_url': {'url': f'data:image/jpeg;base64,{b1}'}},
-        {'type': 'image_url', 'image_url': {'url': f'data:image/jpeg;base64,{b2}'}},
-    ]
-    key = os.environ['ROTEO_API_KEY']
-    body = json.dumps({
-        'model': 'qwen3.8-max',
-        'max_tokens': 1024,
-        'response_format': {'type': 'json_object'},
-        'messages': [{'role': 'system', 'content': sys_prompt}, {'role': 'user', 'content': user_content}],
-    }).encode()
-    req = urllib.request.Request('https://media.roteo.ai/v1/chat/completions', data=body, headers={
-        'Authorization': f'Bearer {key}',
-        'content-type': 'application/json',
-        'User-Agent': sr.ROTEO_USER_AGENT,
-    })
-    cost = 0.0; usage = None; ans = None; err = None
-    for k in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                raw_cost = r.headers.get('x-roteo-cost-usd')
-                cost = float(raw_cost) if raw_cost is not None else 0.0
-                resp = json.load(r)
-                usage = resp.get('usage')
-                txt = (resp.get('choices') or [{}])[0].get('message', {}).get('content', '')
-                ans = h.parse_json(txt)
-                if ans is None: err = f'json_parse_failed: {txt[:200]}'
-                break
-        except urllib.error.HTTPError as e:
-            err = f'HTTP {e.code}: {e.read(200).decode("utf-8", "replace")}'
-            if e.code in (429, 500, 502, 503, 504): time.sleep(4 * (k + 1)); continue
-            break
-        except Exception as e:
-            err = f'{type(e).__name__}: {str(e)[:200]}'
-            time.sleep(4 * (k + 1))
-    secs = round(time.time() - t_start, 2)
-    call = pr.winner(ans, item['near_team']) if ans else 'unsure'
-    return {'n': n, 'near_team': item['near_team'], 'answer': ans, 'call': call,
-            'cost': round(cost, 6), 'usage': usage, 'secs': secs, 'error': err,
-            'sheets': 2, 'crop': err2}
-
-
-@app.function(image=img, volumes={'/vol': vol}, secrets=[ROTEO_SECRET], cpu=4, memory=4096, timeout=600)
-def eval_sonnet(item):
-    import sys; sys.path.insert(0, '/root/hl')
-    import point_reader as pr
-    n = item['n']
-    serve_t = item['serve_t'] - T0
-    dead_t = item['dead_t'] - T0
-    t_start = time.time()
-    env = {'ROTEO_API_KEY': os.environ['ROTEO_API_KEY']}
-    r = pr.read_point(VIDEO, serve_t, dead_t, None, model='claude-sonnet-5-5', effort='high',
-                      tmp=f'/tmp/s55-{n}.jpg', env=env)
-    secs = round(time.time() - t_start, 2)
-    ans = r.get('result')
-    call = pr.winner(ans, item['near_team']) if ans else 'unsure'
-    return {'n': n, 'near_team': item['near_team'], 'answer': ans, 'call': call,
-            'cost': round(float(r.get('cost') or 0.0), 6), 'usage': r.get('usage'),
-            'secs': secs, 'error': r.get('error'), 'sheets': r.get('sheets'), 'provider': r.get('provider')}
 
 
 @app.function(image=img, volumes={'/vol': vol}, secrets=[GEMINI_SECRET], cpu=4, memory=4096, timeout=300)
@@ -368,11 +282,7 @@ def main(
             stopped_budget = True
             print(f'STOP budget cap reached: spent=${spent:.4f} >= ${budget:.2f} after {len(rows)} points', flush=True)
             break
-        if model == 'qwen3.8-max':
-            r = eval_qwen.remote(item)
-        elif model == 'claude-sonnet-5-5':
-            r = eval_sonnet.remote(item)
-        elif model in bh.GEMINI_MODELS:
+        if model in bh.GEMINI_MODELS:
             r = eval_gemini.remote(item, model=model, fps=fps)
         else:
             r = qwen_vl.eval_one.remote(item)

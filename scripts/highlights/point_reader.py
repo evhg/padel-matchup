@@ -2,7 +2,7 @@
 "decide how each point ended"). Claude Opus answers the referee's three questions with crops of real 4K pixels and
 the sound; `point_end.decide` (not the model) applies the rules. The method is the Mac's recipe
 (scripts/pointend/RECIPE.md on mac/pointend: steps, the ten rules, the sound test of rule 10), made into one agent
-that runs alone on Roteo, with Anthropic as the fallback (`serve_reader.providers`).
+that runs on Anthropic (`serve_reader.providers`).
 
 usage (a test):  read_point(video, serve_t, dead_t, last_hit_t, env) -> {'result': {...}, 'cost', 'sheets', ...}
 The answer: last ('near' | 'far' | 'unsure'), touch (point_end.TOUCHES or 'unsure'), returned (bool or None), sure
@@ -203,11 +203,8 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
             sr.prune(msgs, prov['max_body'] - 300_000); r = None
             for k in range(4):
                 try:
-                    raw = client.messages.with_raw_response.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
-                                                                   output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
-                    r = raw.parse(); billed = raw.headers.get('x-roteo-cost-usd')
-                    if billed is not None: use['billed'] = use.get('billed', 0.0) + float(billed)
-                    else: use['unbilled'] = use.get('unbilled', 0) + 1
+                    r = client.messages.create(model=model, max_tokens=16000, system=BRIEF, tools=TOOLS, messages=msgs,
+                                               output_config={'effort': effort}, cache_control={'type': 'ephemeral'})
                     break
                 except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
                     error = type(e).__name__; time.sleep(15 * (k + 1))
@@ -242,7 +239,6 @@ def _read_with(prov, video, serve_t, dead_t, last_hit_t, model, effort, tmp, env
         print('point reader failed on', prov['name'], error, flush=True)
     table = prov['price']; pin, pout, pcw, pcr = table.get(model, table[sr.MODEL])
     cost = use['in'] / 1e6 * pin + use['out'] / 1e6 * pout + use['cw'] / 1e6 * pcw + use['cr'] / 1e6 * pcr
-    if 'billed' in use and not use.get('unbilled'): use['estimate'] = round(cost, 4); cost = use['billed']
     return {'result': result, 'sheets': calls, 'usage': use, 'cost': round(cost, 4), 'error': error if result is None else None}
 
 
