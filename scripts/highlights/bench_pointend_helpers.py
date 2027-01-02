@@ -1,4 +1,4 @@
-"""Pure helpers for Step 33 Part 2 point-end benchmarks (Gemini 4K 60 fps clips + Qwen3-VL-8B + Anthropic).
+"""Pure helpers for Step 33 Part 2 point-end benchmarks (Gemini 4K 60 fps clips + Qwen3-VL-8B).
 
 Kept Modal-free and Torch-free so unit tests and CI verify the 4K crop command, Gemini video payload
 (with explicit videoMetadata.fps and MEDIA_RESOLUTION_HIGH), token/cost accounting, JSON extraction,
@@ -44,7 +44,7 @@ GEMINI_MODELS = (
     'gemini-4-hydrogen',
 )
 QWEN_VL_MODEL = 'Qwen/Qwen3-VL-8B-Instruct'
-SUPPORTED_MODELS = ('claude-sonnet-5-5', *GEMINI_MODELS, 'qwen3-vl-8b')
+SUPPORTED_MODELS = (*GEMINI_MODELS, 'qwen3-vl-8b')
 
 # Modal L4 GPU rate ($/hr) for wall-clock compute cost tracking during open-weights runs.
 L4_USD_PER_HOUR = 0.80

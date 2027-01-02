@@ -265,8 +265,8 @@ def plan_decider_wave(
     Why this cuts API spend 4x-6x on full 2-set and 3-set matches:
       In padel, the pair that wins a game MUST win its last point (`score_engine.ends_on_last`).
       One 4K `claude-opus-5-5` high-confidence read (`0.95`) on that single last point adds
-      `log(0.95 / 0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin` in ONE call ($0.058),
-      instead of reading 6-8 points in the same weak game ($0.35-$0.46).
+      `log(0.95 / 0.05) = 2.944 >= honest.GAME_SURE (2.94)` to `game_margin` in ONE call ($0.36),
+      instead of reading 6-8 points in the same weak game ($2.16-$2.88).
       For a weak tie-break (`rule == 'tb'` or `games == [6, 6]`), selects the last point plus up to
       `max_tb_points - 1` lowest-confidence points. If any game remains weak after Wave 1 + recount,
       Wave 2 falls back to `plan_escalations` inside the remaining budget. Pure.

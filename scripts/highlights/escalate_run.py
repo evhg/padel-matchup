@@ -6,7 +6,7 @@ maps each answer of the 4K point reader (point_reader.read_point: last, touch, r
 `escalate.merge_escalations` takes (the winner as 0 for pair A and 1 for pair B, which score_engine.py also reads). The reader is passed in as a function, so everything here is pure and is tested
 with no API call; modal/option2c_job.py `--mode escalate` passes the real one.
 
-The money rule: the plan's estimate is a mean ($0.058 a point), a single read can cost three times that. So before
+The money rule: the plan's estimate is a mean ($0.36 a point), and a single read can cost more than that. So before
 each batch the run needs `RESERVE_USD` for every read in it, and it stops at the first batch it cannot cover. What
 was read stays; what was not read is reported as "deferred". A reader answer with no winner still costs its money.
 """

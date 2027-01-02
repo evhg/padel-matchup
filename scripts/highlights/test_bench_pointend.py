@@ -103,5 +103,7 @@ compile(modal_src, 'modal/bench_pointend.py', 'exec')
 ok('max_pixels=2560 * 1440' in modal_src, 'Qwen3-VL preserves 4K crop pixels')
 ok('kicksmash-hf-cache' in modal_src, 'HF weights cached outside kicksmash-matches volume')
 ok('max_containers=1' in modal_src, 'single warm L4 container cap')
+ok(bh.SUPPORTED_MODELS == (*bh.GEMINI_MODELS, 'qwen3-vl-8b'), f'unexpected supported models: {bh.SUPPORTED_MODELS}')
+ok('anthropic-secret' not in modal_src and 'eval_sonnet' not in modal_src, 'no anthropic road in bench_pointend')
 
 print(f'ok {checks} checks')

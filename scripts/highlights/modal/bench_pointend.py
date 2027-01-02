@@ -1,7 +1,6 @@
 """Step 33 Part 2: 4K point-end benchmarks on Modal against test/pointend/truth-44.json.
 
 Supports:
-  - Anthropic API: claude-sonnet-5-5 (requires Modal secret `anthropic-secret`)
   - Gemini API: gemini-3.5-flash-lite, gemini-3.8-flash, gemini-4-hydrogen
     (requires Modal secret `gemini-secret`; feeds unshrunk 4K cropped 60 fps MP4 clips with audio +
      overview sheet + knocks, with explicit videoMetadata.fps and MEDIA_RESOLUTION_HIGH)
@@ -28,13 +27,12 @@ app = modal.App('kicksmash-step33-bench')
 vol = modal.Volume.from_name('kicksmash-matches')
 hf_vol = modal.Volume.from_name('kicksmash-hf-cache', create_if_missing=True)
 
-ANTHROPIC_SECRET = modal.Secret.from_name('anthropic-secret')
 GEMINI_SECRET = modal.Secret.from_name('gemini-secret')
 
 LOCAL_HL = os.path.dirname(HERE)
 img = (modal.Image.debian_slim(python_version='3.11')
        .apt_install('ffmpeg')
-       .pip_install('numpy==2.1.3', 'pillow==11.0.0', 'anthropic')
+       .pip_install('numpy==2.1.3', 'pillow==11.0.0')
        .add_local_file(f'{LOCAL_HL}/serve_reader.py', '/root/hl/serve_reader.py')
        .add_local_file(f'{LOCAL_HL}/point_reader.py', '/root/hl/point_reader.py')
        .add_local_file(f'{LOCAL_HL}/point_end.py', '/root/hl/point_end.py')
@@ -79,25 +77,6 @@ def save_results(vol_path, payload):
         json.dump(payload, f, indent=1)
     vol.commit()
     return vol_path
-
-
-@app.function(image=img, volumes={'/vol': vol}, secrets=[ANTHROPIC_SECRET], cpu=4, memory=4096, timeout=600)
-def eval_sonnet(item):
-    import sys; sys.path.insert(0, '/root/hl')
-    import point_reader as pr
-    n = item['n']
-    serve_t = item['serve_t'] - T0
-    dead_t = item['dead_t'] - T0
-    t_start = time.time()
-    env = {'ANTHROPIC_API_KEY': os.environ['ANTHROPIC_API_KEY']}
-    r = pr.read_point(VIDEO, serve_t, dead_t, None, model='claude-sonnet-5-5', effort='high',
-                      tmp=f'/tmp/s55-{n}.jpg', env=env)
-    secs = round(time.time() - t_start, 2)
-    ans = r.get('result')
-    call = pr.winner(ans, item['near_team']) if ans else 'unsure'
-    return {'n': n, 'near_team': item['near_team'], 'answer': ans, 'call': call,
-            'cost': round(float(r.get('cost') or 0.0), 6), 'usage': r.get('usage'),
-            'secs': secs, 'error': r.get('error'), 'sheets': r.get('sheets'), 'provider': r.get('provider')}
 
 
 @app.function(image=img, volumes={'/vol': vol}, secrets=[GEMINI_SECRET], cpu=4, memory=4096, timeout=300)
@@ -303,9 +282,7 @@ def main(
             stopped_budget = True
             print(f'STOP budget cap reached: spent=${spent:.4f} >= ${budget:.2f} after {len(rows)} points', flush=True)
             break
-        if model == 'claude-sonnet-5-5':
-            r = eval_sonnet.remote(item)
-        elif model in bh.GEMINI_MODELS:
+        if model in bh.GEMINI_MODELS:
             r = eval_gemini.remote(item, model=model, fps=fps)
         else:
             r = qwen_vl.eval_one.remote(item)
